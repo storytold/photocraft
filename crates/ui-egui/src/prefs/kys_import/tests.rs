@@ -240,7 +240,7 @@ fn a_windows_set_with_tool_keys_imports_as_photoshop_meant_it() {
     assert_eq!(crate::tool_shortcuts::shortcut(&app, crate::state::Tool::Pencil).as_deref(), Some("N"));
 }
 
-/// With ⌘H Hides PhotoCraft on, a set giving Extras ⌘H keeps it as an override: ⌘H is Photoshop's default but not
+/// With ⌘H Hides PhotoCraft on, a set giving Extras ⌘H keeps it as an override: ⌘H is the reference default but not
 /// the one in effect (⌃⌘H), so saving it as "the default" would move Extras off the imported key. Saving the moved
 /// default unchanged keeps no override, so turning the setting off gives Extras ⌘H back.
 #[test]

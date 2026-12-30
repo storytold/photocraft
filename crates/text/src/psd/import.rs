@@ -875,7 +875,7 @@ pub(crate) fn para_style(base: &[Option<&E>], d: &E, k: f32) -> ParagraphStyle {
     let numk = |key: &str, k: f32| num(key).map(|v| v as f32 * k).filter(|v| v.is_finite());
     let count = |key: &str| lookup(d, base, key).and_then(hyphen_count);
     let default = ParagraphStyle::default();
-    ParagraphStyle {
+    let mut style = ParagraphStyle {
         align: match num("Justification").map(|v| v as i64) {
             Some(1) => TextAlign::Right,
             Some(2) => TextAlign::Center,
@@ -892,6 +892,7 @@ pub(crate) fn para_style(base: &[Option<&E>], d: &E, k: f32) -> ParagraphStyle {
         space_after_pt: numk("SpaceAfter", k).unwrap_or(0.0),
         auto_leading: numk("AutoLeading", 1.0).unwrap_or(1.2),
         hyphenate: lookup(d, base, "AutoHyphenate").and_then(E::as_bool).unwrap_or(false),
+        hanging_punctuation: lookup(d, base, "Hanging").and_then(E::as_bool).unwrap_or(false),
         hyphenate_word_size: count("HyphenatedWordSize").unwrap_or(default.hyphenate_word_size),
         hyphenate_after_first: count("PreHyphen").unwrap_or(default.hyphenate_after_first),
         hyphenate_before_last: count("PostHyphen").unwrap_or(default.hyphenate_before_last),
@@ -899,7 +900,9 @@ pub(crate) fn para_style(base: &[Option<&E>], d: &E, k: f32) -> ParagraphStyle {
         // Not scaled with the resolution, unlike the lengths above.
         hyphenation_zone: lookup(d, base, "Zone").and_then(hyphenation_zone).unwrap_or(default.hyphenation_zone),
         ..default
-    }
+    };
+    super::spacing::read_engine(&mut style, |key| lookup(d, base, key));
+    style
 }
 
 // ---------- writing ----------

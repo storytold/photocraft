@@ -263,8 +263,7 @@ impl SamplerTool<'_> {
         let to = shift_target(press, self.shift.anchor, raw);
         let mut moved = *pointer;
         // An equal-distance diagonal stays free, where the pointer is. A row or column goes to the centre of the pixel
-        // it falls in: the stored point is a pixel's top-left corner (a whole number), which the screen round trip can
-        // bring out just under itself, into the pixel before.
+        // it falls in: on the pixel's edge the screen round trip could bring it out in the pixel before.
         if to != raw {
             let [x, y] = pixel_centre(to);
             moved.pos = space.view.to_screen(Point::new(x, y));
@@ -529,7 +528,8 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut AnalysisTools, _respons
                 status_on_err(app, result);
             }
             NoteEvent::Select { index } => {
-                app.ui.analysis.note_selected = Some(index);
+                super::select_note(app, Some(index));
+                app.ui.analysis.restored_note = None;
                 let _ = crate::panel_docking::show_panel(app, "notes", Some(true));
                 show_note_options(app, index);
             }
@@ -646,7 +646,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, host:
     } else {
         Vec::new()
     };
-    let selected = app.ui.analysis.note_selected;
+    let selected = super::selected_note(app);
     let tools = &mut app.canvas_tools.analysis;
     if scale {
         let scale = &mut tools.scale;

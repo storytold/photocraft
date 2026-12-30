@@ -993,6 +993,18 @@ fn filesystem_command_paths_and_profiles_fail_closed() {
     assert!(authorize_desktop_engine_step("file.saveACopy", &serde_json::json!({})).is_err());
 }
 
+/// The menu item's message box is fine, a file is not (#30854).
+#[test]
+fn migrate_presets_is_allowed_only_without_parameters() {
+    let migrate = |p: serde_json::Value| authorize_desktop_engine_command("edit.presets.migratePresets", &p);
+    for none in [serde_json::json!({}), serde_json::Value::Null] {
+        assert!(migrate(none).is_ok());
+    }
+    for key in ["path", "file", "merge"] {
+        assert!(migrate(serde_json::json!({ key: "presets.json" })).is_err(), "{key}");
+    }
+}
+
 #[test]
 fn desktop_mode_changes_are_refused_only_where_they_could_read_a_profile_file() {
     let desktop = |id: &str, params: serde_json::Value| authorize_desktop_engine_command(id, &params);
@@ -1285,8 +1297,11 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         ("layer.layerStyle.contours.save", serde_json::json!({"path": "/outside/set.shc"})),
         ("curves.presets.save", serde_json::json!({"path": "/outside/Curve.pcrv", "curves": {"points": [[0, 0], [255, 255]]}})),
         ("curves.presets.load", serde_json::json!({"path": "/outside/Curve.pcrv"})),
+        ("levels.presets.save", serde_json::json!({"path": "/outside/Levels.plvl"})),
+        ("levels.presets.load", serde_json::json!({"path": "/outside/Levels.plvl"})),
         ("tool.presets.load", serde_json::json!({"path": "/outside/Tools.pcpresets"})),
         ("type.characterStyle.load", serde_json::json!({"path": "/outside/Styles.psd"})),
+        ("type.paragraphStyle.load", serde_json::json!({"path": "/outside/Styles.psd"})),
         ("tool.presets.save", serde_json::json!({"path": "/outside/Tools.pcpresets"})),
         ("tool.presets.save", serde_json::json!({"path": "/outside/Tools.pcpresets", "listOnly": true})),
         ("shadowsHighlights.presets.save", serde_json::json!({"path": "/outside/Untitled.SHH"})),
@@ -1311,10 +1326,13 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         ("layer.layerStyle.contours.load", serde_json::json!({"data": "QUJD"})),
         ("tool.presets.load", serde_json::json!({"data": "QUJD"})),
         ("type.characterStyle.load", serde_json::json!({"data": "QUJD"})),
+        ("type.paragraphStyle.load", serde_json::json!({"data": "QUJD"})),
         ("tool.presets.save", serde_json::json!({})),
         ("layer.layerStyle.contours.save", serde_json::json!({"names": ["a"]})),
         ("curves.presets.load", serde_json::json!({"data": "QUJD"})),
         ("curves.presets.save", serde_json::json!({"curves": {"points": [[0, 0], [255, 255]]}})),
+        ("levels.presets.load", serde_json::json!({"data": "QUJD"})),
+        ("levels.presets.save", serde_json::json!({"name": "Punchy"})),
         ("shadowsHighlights.presets.save", serde_json::json!({"shadowAmount": 40})),
         ("shadowsHighlights.presets.save", serde_json::json!({"path": null, "shadowAmount": 40})),
         ("shadowsHighlights.presets.load", serde_json::json!({"data": "QUJD"})),
@@ -1329,6 +1347,7 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         "scriptEvents.enabled",
         ".scriptEvents",
         ".scriptEvents.enabled",
+        "historyLog",
         "historyLog.filePath",
         ".historyLog.filePath",
         "plugIns.additionalPluginsFolder",
@@ -1351,6 +1370,9 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
     );
     assert!(authorize_engine_command("prefs.set", &serde_json::json!({"path": "interface.language", "value": "fr"})).is_ok());
     assert!(authorize_engine_command("prefs.set", &serde_json::json!({"path": "fileHandling.autosave", "value": false})).is_ok());
+    assert!(authorize_engine_command("prefs.set", &serde_json::json!({"path": "historyLog.contentCredentials.document", "value": "all"})).is_ok());
+    // The per-document switch of the same setting (#27779) names an open document, no file.
+    assert!(authorize_engine_command("file.setContentCredentials", &serde_json::json!({"document": 0, "enabled": true})).is_ok());
     assert!(authorize_engine_command("prefs.set", &serde_json::json!({"path": "general.beepWhenDone", "value": true})).is_ok());
     assert!(
         authorize_engine_command("prefs.set", &serde_json::json!({"values": {"general.beepWhenDone": true, "general.autoUpdateOpenDocuments": true}})).is_err(),
@@ -1712,6 +1734,8 @@ fn documents_filesystem_path_params(id: &str, params: &str) -> bool {
             | "layer.vectorMask.info"
             | "layer.vectorMask.currentPath"
             | "paint.symmetryFromPath"
+            // The `path` form of Outline Fill fills an inline vector path, as shape.create takes it.
+            | "paint.outlineFill"
             // "New Symmetry Path" and "Transform Path" name History steps; a path symmetry's
             // source is a document path (#17381).
             | "paint.setSymmetry"

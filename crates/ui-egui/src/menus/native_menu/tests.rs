@@ -232,6 +232,7 @@ fn native_cut_without_type_edit_keeps_pixel_clipboard_behavior() {
     let (mut h, synced, events) = harness(false);
     h.state_mut().run("file.new", json!({"width": 4, "height": 4, "background": "transparent"})).unwrap();
     h.state_mut().run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    h.state_mut().run("select.all", json!({})).unwrap();
     h.run_steps(2);
     assert_eq!(synced.borrow().last().unwrap().find(&CommandRef::new("edit.cut")).map(|it| it.enabled), Some(true));
     click(&mut h, &events, "edit.cut");
@@ -297,7 +298,7 @@ fn the_menu_state_follows_the_preferences_the_rows_show() {
 }
 
 /// ⌘H Hides PhotoCraft (opt-in): Hide takes ⌘H and View › Extras moves to ⌃⌘H, in the menu and in the keymap, with
-/// no input (a `prefs.set`); a key the user gives Extras still wins. Off, Extras keeps Photoshop's ⌘H. The keymap is
+/// no input (a `prefs.set`); a key the user gives Extras still wins. Off, Extras keeps ⌘H. The keymap is
 /// the host's: the Mac's rule is checked on every host in `hide_takes_cmd_h_only_from_the_moved_extras`.
 #[test]
 #[cfg(target_os = "macos")]
@@ -308,7 +309,7 @@ fn cmd_h_hides_photocraft_and_extras_moves() {
     let hide = || craft::menu::Builtin::Hide.command();
     let key = |s: &str| craft::menu::Chord::parse(s).unwrap();
     assert_eq!(shortcut(&synced, extras()), Some(key("Cmd+H")), "off by default");
-    assert_eq!(shortcut(&synced, hide()), Some(key("Ctrl+Cmd+H")), "as in Photoshop");
+    assert_eq!(shortcut(&synced, hide()), Some(key("Ctrl+Cmd+H")), "by default");
     assert_eq!(holder(&h.ctx, &key("Cmd+H")), Some(extras()), "the key runs Extras");
 
     h.state_mut().session.edit_prefs(|p| p.interface.cmd_h_hides_app = true);
@@ -366,7 +367,7 @@ fn hide_takes_cmd_h_only_from_the_moved_extras() {
     let fill = [("Cmd+H", tint())];
     let no_own = Some(None);
 
-    // Off: Extras has ⌘H, as in Photoshop, and Hide moves to ⌃⌘H.
+    // Off: Extras has ⌘H, by default, and Hide moves to ⌃⌘H.
     assert_eq!(hide(Some("Cmd+H"), None, &[]), Some(key("Ctrl+Cmd+H")));
     // On: Extras moved to ⌃⌘H and Hide has ⌘H, also while a workspace's scoped command holds it.
     assert_eq!(hide(Some("Ctrl+Cmd+H"), no_own.clone(), &[]), Some(key("Cmd+H")));

@@ -5,8 +5,9 @@ use super::rendering::{
 };
 use super::source::{authorized_source_bytes, source_bytes};
 use super::{
-    Affine, Arc, DocId, Document, EngineError, Layer, LayerContent, LayerId, Metadata, Result, Session, SmartContentsId, SmartLink, SmartObject, SmartSource,
-    Value, affine_homography, bad, base_name, decode_source, encode_source, json, layer_param, other, placement, set_placement,
+    Affine, Arc, ColorMode, DocId, Document, EngineError, Layer, LayerContent, LayerId, Metadata, Result, SampleType, Session, SmartContentsId, SmartLink,
+    SmartObject, SmartSource, Value, affine_homography, bad, base_name, decode_source, decode_source_with_warnings, encode_source, json, layer_param, other,
+    placement, set_placement,
 };
 use photocraft_geom::warp::{Warp, WarpStyle};
 
@@ -72,22 +73,44 @@ pub(super) fn set_source(
     set_shared_source(s, id, label, keep_psd, new, None, alone)
 }
 
+/// The name of `source`'s file without its extension, as Replace Contents matches it against layer
+/// names; `None` when it is empty.
+fn source_stem(meta: &Metadata, source: &SmartSource) -> Option<String> {
+    let name = match source {
+        // Already a bare file name, so a `\` or `/` in it is part of the name.
+        SmartSource::Embedded { file_name, .. } => file_name.clone(),
+        // A PSD's file is addressed by uuid and named in its linked-layer blocks. A path on disk
+        // may come from another system, so it is split at both separators.
+        SmartSource::Linked { path } => photocraft_io::linked::linked_file_name(meta, path).unwrap_or_else(|| base_name(path)),
+    };
+    let stem = name.rsplit_once('.').map(|(stem, _)| stem).filter(|stem| !stem.is_empty()).unwrap_or(&name);
+    (!stem.is_empty()).then(|| stem.to_string())
+}
+
 // Keep the shared-instance transaction out of the per-command source-builder instantiations.
 fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, new: SmartSource, fit: Option<Fit>, alone: bool) -> Result<Value> {
     // `Fit::None` keeps every placement, so it measures only a warped instance, to report a warp
     // left on the replaced contents' box.
     let keep_placement = fit == Some(Fit::None);
+    // Only Replace Contents supplies a fit, including the keep-placement option.
+    let replacing = fit.is_some();
     let fit = fit.filter(|f| *f != Fit::None);
     let ctx = s.inline_edit_ctx();
     let (parent, contents_id, changed, remaining, warnings) = s.edit(label, |doc, _| {
         let contents_id = smart(doc, id)?.contents_id;
         let changed = if alone { vec![id] } else { instances(doc, contents_id) };
         let mut warnings = std::collections::BTreeSet::new();
+        let replacement = if replacing { source_stem(&doc.metadata, &new) } else { None };
         for &instance in &changed {
             if !keep_psd {
                 restate_psd_placement(doc, instance)?;
             }
             let sm = smart(doc, instance)?;
+            let new_name = replacement.as_ref().and_then(|stem| {
+                let old = source_stem(&doc.metadata, &sm.source)?;
+                let suffix = doc.layer(instance)?.name.strip_prefix(&old)?;
+                Some(format!("{stem}{suffix}"))
+            });
             let kept_warp = keep_placement && sm.warp.as_ref().is_some_and(|w| !w.is_identity());
             // The frame the replaced contents filled, measured while they are still the source.
             let frame = if fit.is_some() || kept_warp { contents_frame(doc, sm) } else { None };
@@ -112,6 +135,10 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
                 refresh_link_or_fail_in(doc, instance, false, &ctx)?;
             } else {
                 super::rendering::refresh_or_fail_in(doc, instance, &ctx)?;
+            }
+            // Placement warnings identify the layer by its name before the replacement.
+            if let Some(name) = new_name {
+                doc.layer_mut(instance).ok_or(EngineError::NoLayer(instance))?.name = name;
             }
         }
         // Copies that still use the old contents id: only when `alone` left some behind.
@@ -614,7 +641,9 @@ pub(super) fn replace_contents(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_param("layer.smartObjects.replaceContents", p)?.to_string();
     Fit::from_params("layer.smartObjects.replaceContents", p)?; // refuse a bad `fit` before reading the file
     let bytes = photocraft_format::read_file(std::path::Path::new(&path)).map_err(|e| other(format!("can't read {path}: {e}")))?;
-    replace_contents_from_bytes(s, p, &base_name(&path), bytes)
+    // As the host splits it: on Unix a `\` is part of the file's name.
+    let name = std::path::Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or(&path);
+    replace_contents_from_bytes(s, p, name, bytes)
 }
 
 /// Replace Contents with a file the caller already read, for the smart object `p` names (`layer`,
@@ -622,6 +651,11 @@ pub(super) fn replace_contents(s: &mut Session, p: &Value) -> Result<Value> {
 /// ambient path read (#8061).
 pub fn replace_contents_from_bytes(s: &mut Session, p: &Value, file_name: &str, bytes: Vec<u8>) -> Result<Value> {
     let fit = Fit::from_params("layer.smartObjects.replaceContents", p)?;
+    // Without `layer` the active object is the target: refuse an ambiguous selection before any edit, as the
+    // command's own precondition does (the workspace-read path calls this without it).
+    if crate::commands::explicit_layer(s, p)?.is_none() {
+        super::one_selected_for_replace(s).map_err(EngineError::Other)?;
+    }
     let id = layer_param(s, p)?;
     replace_contents_fit(s, id, file_name, bytes, fit)
 }
@@ -685,11 +719,12 @@ pub(super) fn export_contents(s: &mut Session, p: &Value) -> Result<Value> {
         crate::file_cmds::write_file(path, &bytes)?;
         return Ok(json!({"path": path, "fileName": name, "bytes": bytes.len(), "converted": false}));
     }
-    let contents = decode_source(&name, &bytes)?;
+    let (contents, mut warnings) = decode_source_with_warnings(&name, &bytes)?;
     let r = photocraft_io::export(&contents, path, &photocraft_io::ExportOptions { read_linked_files: s.authorize.is_none(), ..Default::default() })
         .map_err(|e| other(format!("can't export the contents as {}: {e}", base_name(path))))?;
     crate::file_cmds::write_file(path, &r.bytes)?;
-    Ok(json!({"path": path, "fileName": name, "bytes": r.bytes.len(), "converted": true, "warnings": r.warnings}))
+    warnings.extend(r.warnings);
+    Ok(json!({"path": path, "fileName": name, "bytes": r.bytes.len(), "converted": true, "warnings": warnings}))
 }
 
 /// The smart object Edit Contents opens: `layer`, else the top-most selected smart object.
@@ -730,7 +765,7 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
     let source = &smart(&st.doc, id)?.source;
     let (name, bytes) = authorized_source_bytes(s, "layer.smartObjects.editContents", &st.doc.metadata, source)?
         .ok_or_else(|| other("the smart object's contents are unavailable"))?;
-    let mut child = decode_source(&name, &bytes)?;
+    let (mut child, warnings) = decode_source_with_warnings(&name, &bytes)?;
     // Bundles keep their document id; each open copy needs its own.
     child.id = DocId::fresh();
     child.name = name;
@@ -752,7 +787,7 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
     let child_id = s.documents().get(index).ok_or(EngineError::NoDocument)?.doc.id;
     s.smart_links.retain(|l| l.child != child_id);
     s.smart_links.push(SmartLink { child: child_id, parent, layer: id, contents_id, opened_size });
-    Ok(json!({"document": index, "parentLayer": id.0}))
+    Ok(json!({"document": index, "parentLayer": id.0, "warnings": warnings}))
 }
 
 /// The source box the parent currently places. A PSD's stored size already defines that
@@ -770,10 +805,61 @@ fn parent_frame(doc: &Document, sm: &SmartObject, opened_size: photocraft_geom::
     Some([0.0, 0.0, f64::from(size.width), f64::from(size.height)])
 }
 
+/// The file name and new bytes of an embedded PNG whose edited contents `child` a PNG still holds (#27006); `None` for
+/// any other contents, which are stored in PhotoCraft's own format so that nothing in them is lost.
+fn png_contents(parent: &Document, contents_id: SmartContentsId, child: &Document) -> Option<(String, Vec<u8>)> {
+    let first = *instances(parent, contents_id).first()?;
+    let (name, bytes) = match &smart(parent, first).ok()?.source {
+        SmartSource::Embedded { file_name, bytes } => (file_name.clone(), bytes.as_slice()),
+        // A file embedded in an opened PSD; one linked on disk has no such block.
+        SmartSource::Linked { path } => photocraft_io::linked::embedded_payload(&parent.metadata, path)?,
+    };
+    let is_png = bytes.starts_with(b"\x89PNG\r\n\x1a\n") && name.to_ascii_lowercase().ends_with(".png");
+    if !is_png || !fits_png(child) {
+        return None;
+    }
+    // An export that had to change or drop something says so in its warnings.
+    // The file's `sTER` stereo pairing, which `fits_png` lets through, is written back as File › Save writes it.
+    let mut opts = photocraft_io::ExportOptions::default();
+    photocraft_io::apply_file_encoding(child, &mut opts.encode);
+    photocraft_io::export(child, "png", &opts).ok().filter(|r| r.warnings.is_empty()).map(|r| (name, r.bytes))
+}
+
+/// Whether a PNG holds all of `doc`: one plain pixel layer inside the canvas (clear beyond it), in RGB or Grayscale at 8 or 16 bits, and
+/// nothing else set in the layer or the document. Comparing with a bare layer and a bare document covers every other
+/// property, a later one too. Not counted as lost: the layer's name and locks, the selection, the unsaved
+/// [`Document::first_ids`], and a stereo PNG's `sTER` mark, which the export writes again.
+fn fits_png(doc: &Document) -> bool {
+    let [layer] = &doc.layers[..] else { return false };
+    let LayerContent::Raster(pixels) = &layer.content else { return false };
+    let bare_layer = Layer { id: layer.id, locks: layer.locks, ..Layer::new(layer.name.clone(), layer.content.clone()) };
+    let bare = Document {
+        id: doc.id,
+        resolution_dpi: doc.resolution_dpi,
+        icc_profile: doc.icc_profile.clone(),
+        layers: doc.layers.clone(),
+        selection: doc.selection.clone(),
+        first_ids: doc.first_ids.clone(),
+        // The PNG's `sTER` pairing is written again on export; any other remembered encoding setting is not.
+        file_encoding: photocraft_doc::FileEncoding { png_stereo: doc.file_encoding.png_stereo, ..Default::default() },
+        metadata: Metadata { xmp: doc.metadata.xmp.clone(), exif: doc.metadata.exif.clone(), text: doc.metadata.text.clone(), ..Default::default() },
+        ..Document::new(doc.name.clone(), doc.size, doc.mode, doc.depth)
+    };
+    matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale)
+        && matches!(doc.depth, SampleType::U8 | SampleType::U16)
+        // Only a clear default leaves everything outside the canvas empty: with an opaque one `covered_bounds` is just
+        // where pixels differ from it, and the default's own area beyond the canvas would be lost.
+        && pixels.default_is_clear()
+        && doc.bounds().contains_rect(&pixels.covered_bounds())
+        && *layer == bare_layer
+        && *doc == bare
+}
+
 /// Writes an Edit Contents document back into all its parent instances (one undoable step in the
-/// parent) and marks it saved. Returns `None` if `index` isn't an Edit Contents document, else the
-/// warnings for the instances it re-rendered (a PSD warp that could not be read, #10518, or a kept filter that is not
-/// applied, #28028).
+/// parent) and marks it saved, unless it has a file of its own, which this doesn't write. Returns
+/// `None` if `index` isn't an Edit Contents document, else the warnings for the instances it
+/// re-rendered (a PSD warp that could not be read, #10518, or a kept filter that is not applied,
+/// #28028).
 pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>> {
     let Some(st) = s.docs.get(index) else { return Ok(None) };
     let child = st.doc.clone();
@@ -781,9 +867,13 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
     let parent = s.docs.iter().position(|d| d.doc.id == link.parent).ok_or_else(|| other("the smart object's document was closed"))?;
     // The contents' own file once they were saved as one, else the file they came from.
     let link_base = st.link_path().map(str::to_owned);
-    let bytes = Arc::new(encode_source(&child)?);
+    let png = s.docs.get(parent).and_then(|st| png_contents(&st.doc, link.contents_id, &child));
+    let (png_name, bytes) = match png {
+        Some((name, bytes)) => (Some(name), Arc::new(bytes)),
+        None => (None, Arc::new(encode_source(&child)?)),
+    };
     // Drawn anew from the new contents, so with the preference of now (#28338).
-    let preference = photocraft_geom::Interpolation::parse(s.prefs().general.image_interpolation.name());
+    let preference = photocraft_geom::Interpolation::parse_all(s.prefs().general.image_interpolation.name());
     let prev = s.active;
     let used = s.use_order();
     s.active = Some(parent);
@@ -797,6 +887,12 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
         let mut warnings = Vec::new();
         for id in ids {
             warnings.extend(unreadable_warp_note(doc, id)?);
+            // Its masks move from the box it was drawn in (the object as it is now, kept here) onto the one the preference of
+            // now draws the new contents in, once the fit below has set their placement.
+            let method = smart(doc, id)?.interpolation.unwrap_or(preference);
+            let framed = doc.layer(id).ok_or(EngineError::NoLayer(id))?.frame.is_some();
+            let mut previous = smart(doc, id)?.clone();
+            previous.cache = None;
             for told in unapplied_filters(smart(doc, id)?).iter().map(|name| unapplied_filter_warning(name)) {
                 if !warnings.contains(&told) {
                     warnings.push(told);
@@ -804,10 +900,13 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
             }
             let old = parent_frame(doc, smart(doc, id)?, link.opened_size);
             let sm = smart_mut(doc, id)?;
+            // The fit that took the new contents' units onto the old ones, for the masks' map below.
+            let mut fit = Affine::IDENTITY;
             if let Some(m) = old.and_then(|frame| fit_map(frame, new, Fit::Contents))
                 && !already_fitted(&m)
                 && m.inverse().is_some()
             {
+                fit = m;
                 // Contents still as large as they were opened: only the PSD's stored size differs.
                 if sm.psd_raw.is_some() && child.size == link.opened_size {
                     restate_units(sm, &m, new);
@@ -820,10 +919,14 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
                 SmartSource::Linked { .. } => child.name.as_str(),
             };
             let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-            sm.source = SmartSource::Embedded { file_name: format!("{stem}.pcraft"), bytes: bytes.clone() };
+            let file_name = png_name.clone().unwrap_or_else(|| format!("{stem}.pcraft"));
+            sm.source = SmartSource::Embedded { file_name, bytes: bytes.clone() };
             sm.drawn_interpolation = Some(preference);
             sm.source_size = None;
             detach_psd(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?);
+            let map = if framed { None } else { crate::transform_cmds::box_map(doc, &previous, smart(doc, id)?, &fit, method) };
+            let fmt = doc.pixel_format();
+            crate::transform_cmds::follow_box_map(fmt, doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?, map, method)?;
             refresh_or_fail(doc, id)?;
         }
         Ok(warnings)
@@ -837,7 +940,10 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
     if let Some(origin) = link_base {
         s.note_smart_origin(link.parent, link.contents_id, origin, &bytes);
     }
-    if let Some(st) = s.docs.get_mut(index) {
+    // Contents saved as a file of their own stay changed: that file doesn't hold these edits (#27790).
+    if let Some(st) = s.docs.get_mut(index)
+        && st.path.is_none()
+    {
         st.saved_revision = st.revision;
     }
     Ok(Some(warnings))
@@ -889,8 +995,15 @@ pub(super) fn update_all(s: &mut Session) -> Result<Value> {
 }
 
 #[cfg(test)]
+#[path = "edit_contents_keeps_format_tests.rs"]
+mod edit_contents_keeps_format_tests;
+#[cfg(test)]
 #[path = "edit_contents_topmost_tests.rs"]
 mod edit_contents_topmost_tests;
 #[cfg(test)]
 #[path = "embed_linked_same_file_tests.rs"]
 mod embed_linked_same_file_tests;
+
+#[cfg(test)]
+#[path = "replace_layer_name_tests.rs"]
+mod replace_layer_name_tests;

@@ -202,7 +202,7 @@ fn in_multichannel_the_key_still_clears_the_mask() {
 /// The Eyedropper on Current Layer reads a targeted layer mask while the Quick Mask row is not the active one.
 #[test]
 fn the_eyedropper_reads_a_layer_mask_after_the_deletion() {
-    use crate::canvas::sampling::pick_for;
+    use crate::canvas::sampling::pick;
     use craft::color_ui::ui::{SampleSize, SampleSource};
 
     let mut app = in_quick_mask();
@@ -212,11 +212,12 @@ fn the_eyedropper_reads_a_layer_mask_after_the_deletion() {
     app.run("channel.target", json!({"channel": "mask"})).unwrap();
     app.sync_mask_targets();
     assert!(app.layer_mask_targeted());
-    let picked = pick_for(&mut app, [100.0, 50.0], SampleSize::Point, SampleSource::Current, true);
+    let picked = pick(&mut app, [100.0, 50.0], SampleSize::Point, SampleSource::Current);
     assert_eq!(picked, Some([1.0; 3]), "the white mask, not the red pixels' grey");
 }
 
-/// A click in the History panel that passes the deletion moves the active row as Undo and Redo do.
+/// A click in the History panel that passes the deletion moves the active row as Undo and Redo do. A targeted colour
+/// channel stays the target (#28048).
 #[test]
 fn a_history_jump_over_the_deletion_moves_the_active_row() {
     let mut app = in_quick_mask();
@@ -227,8 +228,11 @@ fn a_history_jump_over_the_deletion_moves_the_active_row() {
         (row(app, Row::QuickMask), row(app, Row::Composite).0)
     };
     app.run("channel.target", json!({"channel": "red"})).unwrap();
-    assert_eq!(jump(&mut app, before), ((true, true), false));
-    assert_eq!(jump(&mut app, before + 1), ((false, false), true));
+    // Red is the target after each of these, so neither the Quick Mask nor the composite is.
+    assert_eq!(jump(&mut app, before), ((false, true), false));
+    assert!(row(&app, Row::Color(0)).0);
+    assert_eq!(jump(&mut app, before + 1), ((false, false), false));
+    assert!(row(&app, Row::Color(0)).0);
     // Out of Quick Mask and in again: the steps between them pass too.
     app.run(QUICK_MASK, json!({})).unwrap();
     app.run(QUICK_MASK, json!({})).unwrap();
@@ -302,7 +306,8 @@ fn the_colour_handoff_ends_the_panels_mask_target_with_the_view() {
     assert!(!app.ui.mask_target && !app.layer_mask_targeted());
 }
 
-/// A History jump back over the end of an inactive Quick Mask brings back the view Undo does, with its colour target.
+/// A History jump back over the end of an inactive Quick Mask brings back its row as Undo does, and keeps the targeted
+/// colour channel (#28048).
 #[test]
 fn a_history_jump_back_over_the_exit_restores_the_saved_view() {
     let mut app = in_quick_mask();
@@ -311,7 +316,7 @@ fn a_history_jump_back_over_the_exit_restores_the_saved_view() {
     app.run(QUICK_MASK, json!({})).unwrap();
     app.run("channel.target", json!({"channel": "red"})).unwrap();
     app.run("history.selectState", json!({"state": deleted})).unwrap();
-    assert_eq!((row(&app, Row::QuickMask), row(&app, Row::Composite).0, row(&app, Row::Color(0)).0), ((false, false), true, true));
+    assert_eq!((row(&app, Row::QuickMask), row(&app, Row::Composite).0, row(&app, Row::Color(0)).0), ((false, false), false, true));
 }
 
 /// The handoff targets the composite as `channel.target` does: a mask the panel targets without showing it ends too.

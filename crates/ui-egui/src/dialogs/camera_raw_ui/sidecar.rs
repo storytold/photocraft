@@ -41,12 +41,21 @@ pub(super) fn read_sidecar(_: &str) -> Option<(CameraRaw, photocraft_io::camera_
 }
 
 /// Read a sidecar for the app's automatic open and filmstrip paths, unless the user chose to
-/// ignore adjacent XMP files. Explicit Load Settings remains a separate file-picker action.
-pub(super) fn read_configured_sidecar(app: &PhotocraftApp, path: &str) -> Option<(CameraRaw, photocraft_io::camera_raw_xmp::LoadReport, String)> {
-    if app.session.prefs().raw_defaults.ignore_xmp_sidecars { None } else { read_sidecar(path) }
+/// ignore adjacent XMP files or `document` is Image Processor's gated first preview (another document
+/// of the same file still reads it). Explicit Load Settings remains a separate file-picker action.
+pub(super) fn read_configured_sidecar(
+    app: &PhotocraftApp,
+    document: photocraft_doc::DocId,
+    path: &str,
+) -> Option<(CameraRaw, photocraft_io::camera_raw_xmp::LoadReport, String)> {
+    if app.session.prefs().raw_defaults.ignore_xmp_sidecars || crate::dialogs::image_processor_ui::first_raw::skips_implicit_sidecar(app, document) {
+        None
+    } else {
+        read_sidecar(path)
+    }
 }
 
-/// Keep the develop settings beside the raw file (Camera Raw Defaults › Write xmp sidecars):
+/// Keep the develop settings beside the raw file (RAW Defaults › Sidecars):
 /// written when the settings aren't the defaults or PhotoCraft's own sidecar is there, so a
 /// file reopens as it was developed. `loaded` are the settings the open started from: nothing
 /// is written when they didn't change, nor the rating and label the open read. Not for DNGs, never over a sidecar another application
@@ -89,8 +98,7 @@ pub(super) enum Stored {
     Failed,
 }
 
-/// Writes `params`, with `raw`'s rating and label, to `raw`'s sidecar for the explicit Done action, even when automatic writing is
-/// off. Automation and Ignore remain hard stops.
+/// Writes `params`, with `raw`'s rating and label, to `raw`'s sidecar for Open or Done when sidecars are in use.
 pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &CameraRaw) -> Stored {
     if app.automation_input || app.session.authorize.is_some() {
         log::info!("{}: sidecar not written for an automation request", raw.name);

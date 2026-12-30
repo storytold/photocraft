@@ -528,6 +528,11 @@ fn draft_keymap_listing(app: &PhotocraftApp, hide_unsaved_converts: bool) -> Key
         for row in rows.iter_mut().filter(|row| ENGINE_CONVERTS.contains(&row.command.id.as_str()) && !saved(row.command.id.as_str())) {
             row.import_paths.append(&mut row.paths);
         }
+        // A deleted built-in workspace cannot be chosen; it stays listed only with a key, to see and clear it.
+        rows.retain(|row| {
+            let id = row.command.id.as_str();
+            !id.strip_prefix("window.workspace.").is_some_and(|workspace| app.workspaces.is_hidden(workspace)) || saved(id)
+        });
     }
     // The recent-file slots (`file.openRecent.N`) are positions, not commands: they are left out of the shortcut list,
     // as [`pass`] leaves them out of the Menus tab.
@@ -1143,7 +1148,7 @@ pub(super) fn save_file(app: &mut PhotocraftApp, suggested: &str, text: String, 
 /// key belongs to the action, not to a set, so the preferences' own stay whatever set was chosen.
 pub(crate) fn save_keys(app: &mut PhotocraftApp, keymap: &Keymap, profiles: &Profiles) -> Result<Value, String> {
     let prefs = app.session.prefs();
-    // ⌘H Hides PhotoCraft moves Extras's default: that key is no override, and Photoshop's ⌘H is.
+    // ⌘H Hides PhotoCraft moves Extras's default: that key is no override, and the reference ⌘H is.
     let (mut set, mut alternates) = keymap_defs::overrides_to_prefs_under(&prefs.interface, keymap.overrides());
     let is_action = |id: &String| id.starts_with(photocraft_engine::actions_cmds::PLAY_SHORTCUT_PREFIX);
     set.retain(|id, _| !is_action(id));

@@ -88,8 +88,8 @@ fn raw_sidecar_preference_writes_treat_scalar_and_object_updates_alike() {
 
     s.execute("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
     let reply = s.execute("prefs.set", json!({"path": "rawDefaults", "value": {"writeXmpSidecars": false}})).unwrap();
-    assert_eq!(reply["rawDefaults"]["ignoreXmpSidecars"], json!(false));
-    assert!(!s.prefs().raw_defaults.write_xmp_sidecars && !s.prefs().raw_defaults.ignore_xmp_sidecars);
+    assert_eq!(reply["rawDefaults"]["ignoreXmpSidecars"], json!(true));
+    assert!(!s.prefs().raw_defaults.write_xmp_sidecars && s.prefs().raw_defaults.ignore_xmp_sidecars);
 }
 
 #[test]
@@ -715,7 +715,7 @@ fn shortcuts_normalise_and_detect_conflicts() {
 }
 
 /// ⌘H Hides PhotoCraft is opt-in: a fresh profile and an older preferences file without the
-/// field keep Photoshop's ⌘H on View › Extras. On, Extras's default moves to ⌃⌘H, and a key the
+/// field keep ⌘H on View › Extras. On, Extras's default moves to ⌃⌘H, and a key the
 /// user gave Extras (or took from it) still wins either way.
 #[test]
 fn cmd_h_hides_app_is_opt_in_and_moves_only_the_extras_default() {
@@ -753,7 +753,7 @@ fn cmd_h_hides_app_is_opt_in_and_moves_only_the_extras_default() {
     assert_eq!(p.shortcut_on(false, "view.extras", Some("Cmd+H")), Some("Cmd+H"), "nothing moved off macOS");
     assert_eq!(p.shortcut_on(true, "layer.hide", None), Some("Cmd+Ctrl+H"), "the user's own key is kept");
     p.interface.cmd_h_hides_app = false;
-    assert_eq!(p.shortcut_on(true, "view.extras", Some("Cmd+H")), Some("Cmd+H"), "pref off: Photoshop's ⌘H");
+    assert_eq!(p.shortcut_on(true, "view.extras", Some("Cmd+H")), Some("Cmd+H"), "pref off: the default ⌘H");
 }
 
 /// A preferences file copied from a Mac doesn't turn ⌘H Hides PhotoCraft on anywhere else, where
