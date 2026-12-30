@@ -76,7 +76,8 @@ fn a_selective_color_layer_lists_auto_select_the_presets_and_reset_in_order() {
 
     app.run("layer.select", json!({"layer": ink})).unwrap();
     assert!(rows(&app).is_empty(), "a pixel layer keeps the dock's rows alone");
-    app.run("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+    // Exposure: a kind with no menu rows of its own (Levels has its own since #25709).
+    app.run("layer.newAdjustmentLayer.exposure", json!({})).unwrap();
     assert!(rows(&app).is_empty(), "another adjustment kind keeps today's menu");
 }
 
