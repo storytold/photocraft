@@ -282,6 +282,11 @@ pub fn quick_mode_refusal(mode: photocraft_color::ColorMode) -> Option<&'static 
     }
 }
 
+/// The brush diameter `select.quick` paints with for the params `p`.
+pub(crate) fn quick_size(p: &Value) -> f32 {
+    f(p, "size", 30.0).clamp(1.0, 5000.0)
+}
+
 /// Expands a selection around sampled points using image gradients, optionally enhancing edges.
 fn quick_selection(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(why) = s.active().and_then(|d| quick_mode_refusal(d.doc.mode)) {
@@ -291,7 +296,7 @@ fn quick_selection(s: &mut Session, p: &Value) -> Result<Value> {
     if pts.is_empty() {
         return Err(bad("select.quick", "needs at least one point"));
     }
-    let size = f(p, "size", 30.0).clamp(1.0, 5000.0);
+    let size = quick_size(p);
     let m = match p.get("mode").and_then(Value::as_str).unwrap_or("add") {
         "subtract" => SelectionMode::Subtract,
         "replace" | "new" => SelectionMode::Replace,
