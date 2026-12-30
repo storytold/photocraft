@@ -100,12 +100,27 @@ fn a_pixel_does_not_depend_on_its_tile() {
     assert!(small.iter().zip(&large).all(|(a, b)| (a - b).abs() < 1e-5), "{} and {}", small[800], large[800]);
 }
 
+/// In row bands, and in tiles where the area goes past the image.
 #[test]
 fn far_away_and_huge_samples_give_an_even_picture_too() {
+    let past = |image: Rect| Rect::new(image.x0 - 1, image.y0, image.x1, image.y1);
     let far = Rect::new(1 << 24, 0, (1 << 24) + 100, 10);
-    assert!(in_tiles(far, far, |_| 0.5, 40.0, 64).read_region(far).iter().all(|v| (v - 0.5).abs() < 1e-5));
-    let image = Rect::new(0, 0, 40, 40);
-    for (blur, tile) in [(15.0, 64), (40.0, 64)] {
-        assert!(in_tiles(image, image, |_| f32::MAX, blur, tile).read_region(image).iter().all(|v| (v / f32::MAX - 1.0).abs() < 1e-5), "{blur} px");
+    for area in [far, past(far)] {
+        assert!(in_tiles(far, area, |_| 0.5, 40.0, 64).read_region(far).iter().all(|v| (v - 0.5).abs() < 1e-5), "{area:?}");
     }
+    let image = Rect::new(0, 0, 40, 40);
+    for blur in [15.0, 40.0, 200.0] {
+        for area in [image, past(image)] {
+            let blurred = in_tiles(image, area, |_| f32::MAX, blur, 64).read_region(image);
+            assert!(blurred.iter().all(|v| (v / f32::MAX - 1.0).abs() < 1e-5), "{blur} px, {area:?}");
+        }
+    }
+}
+
+/// Far above one row of pixels the disc reaches a single cell, so neighbouring averages are as far apart as the samples.
+#[test]
+fn huge_samples_of_both_signs_stay_finite() {
+    let row: Vec<f32> = (0..40).map(|x| if x % 4 < 2 { 2e38 } else { -2e38 }).collect();
+    let blurred = super::disc::blur(&row, Rect::new(0, 0, 40, 1), 1, Rect::new(0, -44, 40, 2), 38.6501, &photocraft_raster::Interrupt::NONE);
+    assert!(blurred.unwrap().iter().all(|v| v.is_finite()));
 }

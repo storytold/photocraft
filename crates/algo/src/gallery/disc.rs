@@ -35,7 +35,7 @@ struct Disc {
     margin: i32,
     /// Its rows from the middle one down; the upper half is the same.
     rows: Vec<DiscRow>,
-    /// One divided by the weight of the whole disc in cells. With it, and a quarter of each cell's average, no sum on the
+    /// One divided by the weight of the whole disc in cells. With it, and an eighth of each cell's average, no sum on the
     /// way to an average is larger than the samples themselves: huge 32-bit values stay finite.
     share: f32,
 }
@@ -109,8 +109,8 @@ pub(super) fn blur(source: &[f32], window: Rect, n: usize, out: Rect, radius: f3
     let averages = cells_of(out, disc.cell).inflate(disc.between());
     let read = averages.inflate(disc.margin);
 
-    // A quarter of the sum of the pixels in each cell, and of how many they are, both divided by the cell's size.
-    let part = 0.25 / (disc.cell * disc.cell) as f32;
+    // An eighth of the sum of the pixels in each cell, and of how many they are, both divided by the cell's size.
+    let part = 0.125 / (disc.cell * disc.cell) as f32;
     let (columns, stride) = (read.width() as usize, n + 1);
     let mut cells = vec![0.0f32; columns * read.height() as usize * stride];
     par_rows(&mut cells, columns, stride, |row, cells| {
@@ -168,6 +168,8 @@ pub(super) fn blur(source: &[f32], window: Rect, n: usize, out: Rect, radius: f3
         let at = (from_first as f32 + 0.5) / disc.cell as f32 - 0.5;
         (at.floor().max(0.0) as usize, at - at.floor())
     };
+    // In 64 bits, where the difference of two samples always fits.
+    let mix = |a: f64, b: f64, part: f32| a + (b - a) * f64::from(part);
     let xs: Vec<(usize, f32)> = (out.x0..out.x1).map(|x| place(x, averages.x0)).collect();
     let mut pixels = vec![0.0f32; width * height * n];
     par_rows(&mut pixels, width, n, |row, pixels| {
@@ -176,8 +178,7 @@ pub(super) fn blur(source: &[f32], window: Rect, n: usize, out: Rect, radius: f3
         for (pixel, &(x, right)) in pixels.chunks_exact_mut(n).zip(&xs) {
             let (upper, lower) = (&upper[x * n..][..2 * n], &lower[x * n..][..2 * n]);
             for (c, v) in pixel.iter_mut().enumerate() {
-                let (a, b) = (upper[c] + (upper[c + n] - upper[c]) * right, lower[c] + (lower[c + n] - lower[c]) * right);
-                *v = a + (b - a) * down;
+                *v = mix(mix(upper[c].into(), upper[c + n].into(), right), mix(lower[c].into(), lower[c + n].into(), right), down) as f32;
             }
         }
     });
