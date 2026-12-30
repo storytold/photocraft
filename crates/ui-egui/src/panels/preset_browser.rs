@@ -365,6 +365,7 @@ fn show(
     if let Some(leading) = look.leading {
         footer = footer.leading(leading);
     }
+    note_press(ui.ctx());
     let mut browser = PresetBrowser::new(tl!(panel.label), Bind::bound(&mut state), source);
     if panel.id == GRADIENTS.id {
         let exportable: Vec<_> = source.rows(ui.ctx(), &Env::of(ui)).iter().filter(|row| row.count != Some(0)).map(|row| row.key.clone()).collect();
@@ -2431,7 +2432,7 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
     }
     let (key, add, at) = match event {
         PresetEvent::Select { key: PresetKey::Item(key), mods, .. } | PresetEvent::Activate { key: PresetKey::Item(key), mods, .. } => (key, mods.shift, None),
-        PresetEvent::DropAt { key: PresetKey::Item(key), at, .. } => (key, false, Some(*at)),
+        PresetEvent::DropAt { key: PresetKey::Item(key), at, mods, .. } => (key, mods.shift && shift_at_press(app.ctx()), Some(*at)),
         _ => return None,
     };
     let select = matches!(event, PresetEvent::Select { .. });
@@ -2473,6 +2474,7 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
         "toolPresets" if at.is_some() => return None,
         "toolPresets" => Act::ToolPreset(key.clone()),
         // A drop styles the active layer; a click the selected layers, Shift adding the effects.
+        _ if at.is_some() && add => Act::Run("style.presets.apply".into(), json!({"preset": key, "add": true})),
         _ if at.is_some() => Act::Run("style.presets.apply".into(), json!({"preset": key})),
         _ => Act::Run("style.presets.apply".into(), json!({"preset": key, "add": add})),
     })
@@ -2584,6 +2586,22 @@ fn activated_by_pointer(ctx: &egui::Context) -> bool {
     }
     let state = craft::ui::runtime::pointer::press_state(ctx);
     state.press.is_some() || state.release.is_some() || !state.buttons.is_empty()
+}
+
+fn press_shift_id() -> egui::Id {
+    egui::Id::unique("photocraft.preset_browser.press_shift")
+}
+
+/// Keeps whether Shift is held as the primary button goes down.
+fn note_press(ctx: &egui::Context) {
+    if let Some(shift) = ctx.input(|i| i.pointer.primary_pressed().then_some(i.modifiers.shift)) {
+        ctx.data_mut(|data| data.insert_temp(press_shift_id(), shift));
+    }
+}
+
+/// Whether Shift was held as the drag that just ended began: Shift pressed only during the drag does not add (#32114).
+fn shift_at_press(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp(press_shift_id())).unwrap_or(false)
 }
 
 /// Whether the secondary pointer button went down or up in this pass.
@@ -3446,6 +3464,9 @@ mod shapes_drop_outside_tests;
 #[cfg(test)]
 #[path = "styles_panel_right_click_tests.rs"]
 mod styles_panel_right_click_tests;
+#[cfg(test)]
+#[path = "styles_panel_shift_drag_tests.rs"]
+mod styles_panel_shift_drag_tests;
 
 #[cfg(test)]
 mod tests;

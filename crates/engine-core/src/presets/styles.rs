@@ -251,6 +251,13 @@ fn resolve_style_effects(s: &Session, fx_list: &[Effect]) -> Result<(Vec<Effect>
 /// Writes a preset onto one layer: replaces its effects, or appends to them when `add`.
 fn apply_to_layer(l: &mut Layer, style: &StylePreset, effects: &[Effect], add: bool) {
     if add {
+        // A style's Stroke and its Bevel & Emboss replace the layer's (#32114, measured). The other effects are added:
+        // Drop Shadows as measured, the rest because it was not.
+        for once in [|e: &Effect| matches!(e, Effect::Stroke(_)), |e: &Effect| matches!(e, Effect::BevelEmboss(_))] {
+            if effects.iter().any(once) {
+                l.effects.items.retain(|effect| !once(effect));
+            }
+        }
         l.effects.items.extend(effects.iter().cloned());
     } else {
         l.effects.items = effects.to_vec();
