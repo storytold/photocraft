@@ -64,6 +64,21 @@ fn configured(
 ) -> TransformSession<SessionWarp> {
     let mut stored = settings(app);
     let default = default_interpolation(app);
+    // A previous pixel-art transform must not silently turn a new photo transform
+    // into a nearest-neighbour resample. The open box can still pick Nearest explicitly.
+    if stored.interpolation == Some(Interpolation::NearestNeighbor)
+        && default == Interpolation::BicubicAutomatic
+        && target.is_none()
+        && app.session.active().is_some_and(|st| {
+            st.doc.mode == photocraft_color::ColorMode::Rgb
+                && st.doc.depth == photocraft_color::SampleType::U8
+                && st.active_layer.and_then(|id| st.doc.layer(id)).and_then(|l| l.surface()).is_some_and(|s| {
+                    s.format().alpha && s.content_bounds().intersect(&st.doc.bounds()) != st.doc.bounds()
+                })
+        })
+    {
+        stored.interpolation = None;
+    }
     if depth_unavailable_interpolations(app, target).contains(&stored.interpolation.unwrap_or(default)) {
         stored.interpolation = Some(Interpolation::Bilinear);
     }
