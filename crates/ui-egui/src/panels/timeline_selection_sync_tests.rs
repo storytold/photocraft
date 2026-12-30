@@ -1,0 +1,56 @@
+use super::*;
+use egui::accesskit::Role;
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
+
+type Panel = Harness<'static, Box<PhotocraftApp>>;
+
+fn selected(h: &Panel, name: &str) -> Option<bool> {
+    h.query_all_by_role(Role::ListItem)
+        .find(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with(name)))
+        .unwrap_or_else(|| panic!("missing track {name}"))
+        .accesskit_node()
+        .is_selected()
+}
+
+#[test]
+fn tracks_select_layers_and_report_the_layers_selection() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 32, "background": "white"})).unwrap();
+    for name in ["Red", "Green", "Blue"] {
+        app.run("layer.new.layer", json!({"name": name})).unwrap();
+    }
+    app.run("timeline.create", json!({"duration": 150})).unwrap();
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(1000.0, 500.0)).build_ui_state(|ui, app| body(app, ui), app);
+    h.run_steps(3);
+    let before = h.state().session.active().unwrap().history.past_len();
+    let label = |name: &str| format!("{name}: clip from frame 1 to 150");
+    let red = h.get_by_label(&label("Red")).rect();
+    let pos = egui::pos2(red.left() + 10.0, red.center().y);
+    h.hover_at(pos);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+    assert_eq!(selected(&h, "Red:"), Some(true), "the track name selects Red");
+    assert_eq!(selected(&h, "Blue:"), Some(false));
+    h.get_by_label(&label("Blue")).click();
+    h.run_steps(3);
+    assert_eq!(selected(&h, "Blue:"), Some(true), "the clip selects Blue");
+    h.get_by_label(&label("Green")).focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(selected(&h, "Green:"), Some(true), "Enter selects the focused track");
+    h.state_mut().run("layer.select", json!({"layer": "Red", "mode": "add"})).unwrap();
+    h.run_steps(3);
+    assert_eq!(selected(&h, "Green:"), Some(true));
+    assert_eq!(selected(&h, "Red:"), Some(true));
+    assert_eq!(selected(&h, "Blue:"), Some(false));
+    assert_eq!(selected(&h, "Audio Track:"), None);
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), before);
+}

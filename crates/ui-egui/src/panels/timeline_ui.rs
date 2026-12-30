@@ -218,37 +218,75 @@ const TRACK_HEIGHT: f32 = 22.0;
 /// Width of the track-name column, in points.
 const TRACK_NAME_WIDTH: f32 = 120.0;
 
-/// The tracks under the scrubber, top to bottom: a video track per layer (the Background has none) with its clip
-/// across the timeline, then the audio track, which holds no clips. Read-only: the rows show `timeline.info`'s tracks.
-fn track_rows(app: &PhotocraftApp, ui: &mut egui::Ui, duration: usize, current: usize) {
-    let Some(doc) = app.session.active().map(|d| d.doc.clone()) else { return };
+#[cfg(test)]
+#[path = "timeline_selection_sync_tests.rs"]
+mod timeline_selection_sync_tests;
+
+/// Each video track selects its layer. The audio track has no layer and remains read-only.
+fn track_rows(app: &mut PhotocraftApp, ui: &mut egui::Ui, duration: usize, current: usize) {
+    let Some(state) = app.session.active() else { return };
     let tokens = crate::theme::Tokens::get(ui.ctx());
-    for track in photocraft_doc::layer_tracks(&doc) {
+    let mut picked = None;
+    for track in photocraft_doc::layer_tracks(&state.doc) {
         let first = track.clip_start + 1;
         let last = track.clip_start + track.clip_len;
         let described = crate::i18n::fmt(
             crate::i18n::t("{name}: clip from frame {first} to {last}"),
             &[("name", &track.name), ("first", &first.to_string()), ("last", &last.to_string())],
         );
-        track_row(ui, &tokens, &track.name, &described, Some((track.clip_start, track.clip_len)), duration, current);
+        let clip = (track.clip_start, track.clip_len, state.is_layer_selected(track.layer));
+        if track_row(ui, &tokens, &track.name, &described, Some(clip), duration, current) {
+            picked = Some(track.layer);
+        }
     }
     let audio = tl!("Audio Track");
     let described = crate::i18n::fmt(crate::i18n::t("{name}: no clips"), &[("name", audio)]);
     track_row(ui, &tokens, audio, &described, None, duration, current);
+    if let Some(layer) = picked {
+        let mods = ui.input(|i| i.modifiers);
+        let mode = if mods.shift {
+            "range"
+        } else if mods.command || mods.ctrl {
+            "toggle"
+        } else {
+            "replace"
+        };
+        let _ = app.run("layer.select", json!({"layer": layer.0, "mode": mode}));
+    }
 }
 
-/// One track row: the name, then the lane with the clip (`start`, `len` in frames) and the playhead.
-fn track_row(ui: &mut egui::Ui, t: &crate::theme::Tokens, name: &str, described: &str, clip: Option<(usize, usize)>, duration: usize, current: usize) {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), TRACK_HEIGHT), egui::Sense::hover());
+/// The name and lane share one focus target. A video clip carries its start, length and layer selection.
+fn track_row(
+    ui: &mut egui::Ui,
+    t: &crate::theme::Tokens,
+    name: &str,
+    described: &str,
+    clip: Option<(usize, usize, bool)>,
+    duration: usize,
+    current: usize,
+) -> bool {
+    let sense = if clip.is_some() { egui::Sense::click() } else { egui::Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), TRACK_HEIGHT), sense);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ListItem, true, described));
+    let selected = clip.is_some_and(|(_, _, selected)| selected);
+    if clip.is_some() {
+        ui.ctx().accesskit_node_builder(response.id, |node| node.set_selected(selected));
+    }
     if !ui.is_rect_visible(rect) {
-        return;
+        return false;
     }
     let painter = ui.painter_at(rect);
     let split = (rect.left() + TRACK_NAME_WIDTH).min(rect.right());
     let name_rect = egui::Rect::from_min_max(rect.min, egui::pos2(split, rect.bottom()));
     let lane = egui::Rect::from_min_max(egui::pos2(split, rect.top() + 1.0), egui::pos2(rect.right(), rect.bottom() - 1.0));
-    let galley = painter.layout_no_wrap(name.to_owned(), egui::TextStyle::Body.resolve(ui.style()), t.text);
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let font = if selected {
+        painter.rect_filled(name_rect, t.radius_sm, t.accent_soft);
+        crate::theme::semibold(font.size)
+    } else {
+        font
+    };
+    let galley = painter.layout_no_wrap(name.to_owned(), font, t.text);
     painter.with_clip_rect(name_rect.shrink2(egui::vec2(4.0, 0.0))).galley(
         egui::pos2(name_rect.left() + 4.0, rect.center().y - galley.size().y / 2.0),
         galley,
@@ -257,13 +295,18 @@ fn track_row(ui: &mut egui::Ui, t: &crate::theme::Tokens, name: &str, described:
     painter.rect_filled(lane, t.radius_sm, t.field);
     let frames = duration.max(1) as f32;
     let x_of = |frame: usize| lane.left() + lane.width() * (frame as f32 / frames).min(1.0);
-    if let Some((start, len)) = clip {
+    if let Some((start, len, _)) = clip {
         let clip_rect = egui::Rect::from_min_max(egui::pos2(x_of(start), lane.top() + 2.0), egui::pos2(x_of(start + len), lane.bottom() - 2.0));
         painter.rect_filled(clip_rect, t.radius_sm, t.accent_soft);
-        painter.rect_stroke(clip_rect, t.radius_sm, egui::Stroke::new(1.0, t.accent_border), egui::StrokeKind::Inside);
+        let stroke = if selected { egui::Stroke::new(2.0, t.accent) } else { egui::Stroke::new(1.0, t.accent_border) };
+        painter.rect_stroke(clip_rect, t.radius_sm, stroke, egui::StrokeKind::Inside);
     }
     let x = x_of(current) + lane.width() / frames / 2.0;
     painter.vline(x, lane.y_range(), egui::Stroke::new(1.0, t.accent));
+    if response.has_focus() {
+        painter.rect_stroke(rect, t.radius_sm, egui::Stroke::new(1.0, t.text), egui::StrokeKind::Inside);
+    }
+    clip.is_some() && response.clicked()
 }
 
 #[cfg(test)]
