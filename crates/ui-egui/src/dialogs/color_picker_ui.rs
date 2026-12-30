@@ -142,7 +142,7 @@ pub(crate) enum PickTarget {
     Pasteboard,
     /// The Remove tool's overlay colour (#12549).
     RemoveOverlayColor,
-    /// The Pen's Path Options popover colour (#25230).
+    /// The Path Options gear's colour (the Pen's, Path Selection's, Direct Selection's and Ellipse's): the line the path overlay draws (#25230).
     PathOptionsColor,
     /// A colour row `key` of `window`, which the app holds itself; the answer waits in [`answer_for_window`].
     Window {
@@ -387,8 +387,8 @@ fn remember_ink_converter(app: &mut PhotocraftApp, target: &PickTarget, converte
     let rgb = [color[0], color[1], color[2]];
     let profile_id = crate::tool_memory::builtin_cmyk_profile_id(&converter);
     remember_converter(app, rgb, inks, converter);
-    // Quick Mask's swatches are transient and must not authorize a persistent role profile.
-    if !app.session.tools.quick_mask_on {
+    // The swatches of Quick Mask and of every ink together are transient and must not authorize a persistent role profile.
+    if !app.session.tools.session_pair_shown() {
         let pair = usize::from(app.session.tools.mask_swatches_active());
         let role = usize::from(matches!(target, PickTarget::Background));
         app.prefs_rt.tool_cmyk_profile_write_roles[pair * 2 + role] = Some((rgb, inks, profile_id));
@@ -403,12 +403,19 @@ pub(crate) fn remember_converter(app: &mut PhotocraftApp, rgb: [f32; 3], inks: [
         .rev()
         .find(|(c, k, _)| *c == rgb && same_inks(*k, inks))
         .is_none_or(|(_, _, current)| !current.profile().same_bytes(converter.profile()));
-    // A swatch (including the pair put aside by Quick Mask) can outlive the recent picks.
+    // A swatch (including the pairs put aside by Quick Mask or every ink together, whichever is current) can outlive the recent picks.
     let tools = &app.session.tools;
-    let outer = tools.outer_pair().1;
+    let aside = [tools.quick_mask_aside.1, tools.several_aside.1];
     app.tool_ink_converters.retain(|(c, k, _)| {
         (*c != rgb || !same_inks(*k, inks))
-            && tools.cmyk_roles.iter().flatten().chain(outer.iter()).flatten().chain(tools.cmyk_picks.iter()).any(|(r, i)| r == c && same_inks(*i, *k))
+            && tools
+                .cmyk_roles
+                .iter()
+                .flatten()
+                .chain(aside.iter().flatten())
+                .flatten()
+                .chain(tools.cmyk_picks.iter())
+                .any(|(r, i)| r == c && same_inks(*i, *k))
     });
     app.tool_ink_converters.push((rgb, inks, converter));
     if profile_changed {
@@ -483,6 +490,13 @@ pub fn open(app: &mut PhotocraftApp, target: &str) -> DialogId {
     launch(app, domain.configure(dialog), None, if background { PickTarget::Background } else { PickTarget::Foreground })
 }
 
+/// Opens the foreground colour's picker on `rgb` instead of the foreground: the colour of new type a tool preset set.
+pub(crate) fn open_foreground_at(app: &mut PhotocraftApp, rgb: [f32; 3]) -> DialogId {
+    let dialog = ColorPickerDialog::foreground(Srgba::from_rgb_array(rgb)).remember_placement(TOOL_COLOR_PLACEMENT);
+    let domain = app.session.active().map_or(PickerDomain::Legacy, |st| PickerDomain::for_document(&st.doc));
+    launch(app, domain.configure(dialog), None, PickTarget::Foreground)
+}
+
 /// Opens the picker on `rgb` titled `label` for `target`, with `kept` inks as the model values it shows.
 pub(crate) fn open_for(app: &mut PhotocraftApp, label: &str, color: Srgba, kept: Option<ModelValues>, target: PickTarget) -> DialogId {
     let mut dialog = ColorPickerDialog::new(target.key(), label.to_owned(), color);
@@ -519,12 +533,19 @@ pub(crate) fn open_for_target(app: &mut PhotocraftApp, target: &str, label: &str
     Ok(open_for(app, label, Srgba::from_rgb_array(rgb), None, which))
 }
 
-/// `request` with its title in the app's form, "Color Picker (Vine Color)"; a request with no title keeps the dialog's own.
+/// `request` with its title in the app's form, "Color Picker (Vine Color)"; a request with no title keeps the dialog's own,
+/// and one that already carries a whole picker title keeps it, so it is not wrapped twice (#31237).
 fn titled(request: ColorRequest) -> ColorRequest {
-    match request.title.as_ref().map(|name| title_for(name.as_str())) {
+    match request.title.as_ref().map(|name| name.as_str()).filter(|name| !is_picker_title(name)).map(title_for) {
         Some(title) => request.title(title),
         None => request,
     }
+}
+
+/// Whether `title` is already a whole picker title, "Color Picker (…)" in the current language.
+pub(crate) fn is_picker_title(title: &str) -> bool {
+    let Some((before, after)) = tl!("Color Picker ({name})").split_once("{name}") else { return false };
+    title.len() > before.len() + after.len() && title.starts_with(before) && title.ends_with(after)
 }
 
 /// Ink metadata lives beside its swatch so Reset restores both as one selection.
@@ -541,6 +562,25 @@ pub(crate) fn request_inks(fields: &DialogFields, key: &str, color: Srgba) -> Op
     (rgb == rgb_hex(color) && inks.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v))).then_some(inks)
 }
 
+/// The colour's name in the picker title when the channel dialog `parent` opens it and its row label doesn't say it: the
+/// layer mask's overlay, and a spot channel's ink (#32133). An alpha channel's options keep the row's name, also while
+/// Spot Color is chosen there.
+fn channel_color_name(app: &PhotocraftApp, parent: &str) -> Option<&'static str> {
+    if parent == channel_options_ui::NEW_SPOT {
+        return Some(tl!("Spot Color"));
+    }
+    if parent != channel_options_ui::COMMAND {
+        return None;
+    }
+    let channel = &params::captured(app, channel_options_ui::COMMAND)["channel"];
+    if channel.as_str() == Some("mask") {
+        return Some(tl!("Mask Color"));
+    }
+    let index = usize::try_from(channel.as_u64()?).ok()?;
+    let channel = app.session.active()?.doc.channels.get(index)?;
+    channel.spot.is_some().then(|| tl!("Spot Color"))
+}
+
 /// Opens the colour child of `parent`'s `request`; its OK waits for [`answer_for`].
 pub(crate) fn open_for_request(app: &mut PhotocraftApp, parent: DialogId, request: ColorRequest) -> DialogId {
     let parent_dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(parent);
@@ -550,10 +590,11 @@ pub(crate) fn open_for_request(app: &mut PhotocraftApp, parent: DialogId, reques
     };
     let target = PickTarget::Request { parent, key: request.key.clone(), domain };
     let inks = request.color.and_then(|color| request_inks(parent_dialog?.fields(), &request.key, color));
-    let is_layer_mask_color = request.key == "color"
-        && parent_dialog.and_then(StackDialog::key) == Some(channel_options_ui::COMMAND)
-        && params::captured(app, channel_options_ui::COMMAND)["channel"].as_str() == Some("mask");
-    let request = if is_layer_mask_color { request.title(tl!("Mask Color")) } else { request };
+    let name = if request.key == "color" { parent_dialog.and_then(StackDialog::key).and_then(|key| channel_color_name(app, key)) } else { None };
+    let request = match name {
+        Some(name) => request.title(name),
+        None => request,
+    };
     let mut dialog = ColorPickerDialog::from_request(titled(request));
     if let Some(inks) = inks {
         dialog = dialog.kept(inks_model(inks));
@@ -755,8 +796,19 @@ fn commit(app: &mut PhotocraftApp, profile: Option<CmykConverter>, target: PickT
         PickTarget::Foreground => set_tool_color(app, "foreground", picked, profile),
         PickTarget::Background => set_tool_color(app, "background", picked, profile),
         PickTarget::Command { command, params, document, domain } => {
-            if *domain != PickerDomain::Legacy && *document != app.session.active().map(|st| st.doc.id) {
+            // The Count swatch's OK can make a first group (#33358), so it stays on its document at any depth.
+            let bound = *domain != PickerDomain::Legacy || command == "count.setGroup";
+            if bound && *document != app.session.active().map(|st| st.doc.id) {
                 return Err(tl!("The Color Picker's document is no longer active.").to_string());
+            }
+            // The swatch opened with no group asks for the first one, and one opened for a group asks for that group: a group
+            // made or removed since is not what it was opened for (`count.setGroup` would recolour another, or make a new one).
+            if command == "count.setGroup" {
+                let has_groups = app.session.active().is_some_and(|st| !st.doc.measurement.count_groups.is_empty());
+                let for_a_group = params.get("group").is_some();
+                if has_groups != for_a_group {
+                    return Err(tl!("The document's count groups changed, so the Color Picker's colour was not applied.").to_string());
+                }
             }
             let shown = crate::color_picker_preview::shown_for(app, &target, picked);
             let mut p = if params.is_object() { params.clone() } else { json!({}) };
@@ -833,9 +885,9 @@ fn commit(app: &mut PhotocraftApp, profile: Option<CmykConverter>, target: PickT
             app.ui.tool_options.remove_overlay_color = Some(picked.color.to_rgb_array());
             Ok(json!({ "color": color }))
         }
-        // The Pen's Path Options popover: the colour of the path's lines and anchors (#25230).
+        // The Path Options gear's Color swatch in a tool's gear: the colour the path overlay draws its line in (#25230).
         PickTarget::PathOptionsColor => {
-            app.ui.tool_options.path_options.color = Some(picked.color.to_rgb_array().map(|v| (v * 255.0).round() as u8));
+            app.ui.tool_options.path_options.color = Some(picked.color.to_rgb_array().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8));
             Ok(json!({ "color": color }))
         }
         PickTarget::Inapplicable => Ok(json!({})),
