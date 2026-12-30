@@ -26,6 +26,8 @@ pub(crate) struct BatchOpen {
     pub raw_ppi: f64,
     /// A recorded Open read a source that must not be replaced (Affinity, Krita, XCF, PDN).
     pub read_only: bool,
+    /// Per-file opening notices captured on recorded Opens when `batch_open_notices` is unset.
+    pub notices: Vec<Value>,
 }
 
 // ---------------------------------------------------------------------------------------------

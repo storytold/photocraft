@@ -248,19 +248,11 @@ fn read_adjacent_sidecar(_path: &str) -> Result<Option<PendingRawSettings>> {
     Ok(None)
 }
 
-fn reject_unsupported_prior(pending: &PendingRawSettings) -> Result<()> {
-    if !pending.unsupported.is_empty() {
-        return Err(EngineError::Other(format!("{}: unsupported prior RAW settings: {}", pending.source_name, pending.unsupported.join(", "))));
-    }
-    Ok(())
-}
-
 /// Apply stored Camera Raw settings for default Batch and Image Processor folder runs unless
 /// disabled by `ignore_xmp_sidecars`: only for a DNG that carries embedded settings, where an
 /// adjacent `.xmp` sidecar overrides those embedded settings in a trusted session. RAW files
 /// without embedded DNG settings are left untouched (no sidecar is read). Does not apply
-/// opening presets. Returns an error before applying partial settings if any stored keys are
-/// unsupported, matching [`dng_prior_settings`] and [`prior_settings`].
+/// opening presets. Returns the unsupported-setting notice when any stored keys were ignored.
 pub(super) fn apply_stored_raw_settings(
     name: &str,
     path: Option<&str>,
@@ -269,19 +261,18 @@ pub(super) fn apply_stored_raw_settings(
     defaults: &RawDefaults,
     document: &mut Document,
     warnings: &mut Vec<String>,
-) -> Result<()> {
+) -> Result<Option<String>> {
     if defaults.ignore_xmp_sidecars || !warnings.iter().any(|warning| warning.contains(photocraft_io::raw::DEVELOPED_NOTE)) {
-        return Ok(());
+        return Ok(None);
     }
     let Some((settings, report)) = photocraft_io::raw::dng_stored_settings(bytes) else {
-        return Ok(());
+        return Ok(None);
     };
     let sidecar = match path {
         Some(path) if trusted => read_adjacent_sidecar(path)?,
         _ => None,
     };
     let pending = sidecar.unwrap_or_else(|| PendingRawSettings { source_name: name.to_string(), settings, crop: report.crop, unsupported: report.ignored });
-    reject_unsupported_prior(&pending)?;
     apply_raw_settings_to_document(name, bytes, defaults, document, warnings, pending)
 }
 
@@ -292,12 +283,25 @@ pub(super) fn apply_stored_raw_settings(
 /// sidecar on disk) and keeps warning behaviour for unsupported stored keys. For a recorded
 /// Batch open (`batch_open` set), a trusted session lets an adjacent `.xmp` sidecar override
 /// embedded DNG settings (without reading ambient sidecars for RAWs without embedded settings
-/// or in gated sessions), and unsupported stored settings fail the file before applying partial
-/// adjustments. With `ignore_xmp_sidecars` on, stored settings are ignored and the configured
-/// opening preset applies instead.
+/// or in gated sessions), and unsupported stored keys are reported as warnings/notices after
+/// applying supported settings. With `ignore_xmp_sidecars` on, stored settings are ignored and
+/// the configured opening preset applies instead.
 pub fn apply_raw_opening_preset(s: &Session, name: &str, bytes: &[u8], document: &mut Document, warnings: &mut Vec<String>) -> Result<()> {
+    let _ = apply_raw_opening_preset_with_notice(s, name, bytes, document, warnings)?;
+    Ok(())
+}
+
+/// [`apply_raw_opening_preset`], returning any unsupported-setting notice produced from stored
+/// RAW settings so recorded Batch opens (`overrideOpen`) can surface it in the Batch result.
+pub(super) fn apply_raw_opening_preset_with_notice(
+    s: &Session,
+    name: &str,
+    bytes: &[u8],
+    document: &mut Document,
+    warnings: &mut Vec<String>,
+) -> Result<Option<String>> {
     if !warnings.iter().any(|warning| warning.contains(photocraft_io::raw::DEVELOPED_NOTE)) {
-        return Ok(());
+        return Ok(None);
     }
     let defaults = &s.prefs().raw_defaults;
     let stored = if defaults.ignore_xmp_sidecars { None } else { photocraft_io::raw::dng_stored_settings(bytes) };
@@ -307,12 +311,7 @@ pub fn apply_raw_opening_preset(s: &Session, name: &str, bytes: &[u8], document:
                 Some(binding) if s.authorize.is_none() && !crate::jobs::authorization_installed() => read_adjacent_sidecar(&binding.path)?,
                 _ => None,
             };
-            let pending =
-                sidecar.unwrap_or_else(|| PendingRawSettings { source_name: name.to_string(), settings, crop: report.crop, unsupported: report.ignored });
-            if s.batch_open.is_some() {
-                reject_unsupported_prior(&pending)?;
-            }
-            pending
+            sidecar.unwrap_or_else(|| PendingRawSettings { source_name: name.to_string(), settings, crop: report.crop, unsupported: report.ignored })
         }
         None => {
             let exif = document.metadata.exif.as_deref().map(Vec::as_slice);
@@ -320,7 +319,7 @@ pub fn apply_raw_opening_preset(s: &Session, name: &str, bytes: &[u8], document:
                 if let Some(warning) = defaults.opening_preset_warning(exif) {
                     warnings.push(warning.into());
                 }
-                return Ok(());
+                return Ok(None);
             };
             PendingRawSettings { source_name: name.to_string(), settings, crop: None, unsupported: Vec::new() }
         }
@@ -335,17 +334,21 @@ fn apply_raw_settings_to_document(
     document: &mut Document,
     warnings: &mut Vec<String>,
     pending: PendingRawSettings,
-) -> Result<()> {
+) -> Result<Option<String>> {
     if !photocraft_io::raw::is_raw(bytes) {
-        return Ok(());
+        return Ok(None);
     }
     let PendingRawSettings { source_name, mut settings, crop, unsupported } = pending;
     let demosaic = photocraft_io::raw::developed_demosaic(warnings).unwrap_or_else(|| defaults.demosaic.method());
     let tuning = sensor_tuning(&settings, demosaic, crop, warnings);
     develop_settings(name, bytes, document, warnings, &mut settings, &tuning).map_err(|error| crate::error::io_open_error(name, error))?;
-    if !unsupported.is_empty() {
-        warnings.push(format!("Settings from {source_name}; {} not supported: {}", unsupported.len(), unsupported.join(", ")));
-    }
+    let unsupported_notice = if !unsupported.is_empty() {
+        let notice = format!("Settings from {source_name}; {} not supported: {}", unsupported.len(), unsupported.join(", "));
+        warnings.push(notice.clone());
+        Some(notice)
+    } else {
+        None
+    };
     if !settings.is_identity() {
         // Finish the RGB controls on the working-space import, before the caller's document
         // admission and profile policies. The scratch command only works on in-memory pixels.
@@ -356,7 +359,7 @@ fn apply_raw_settings_to_document(
         let developed = state.into_document();
         *document = std::sync::Arc::try_unwrap(developed).unwrap_or_else(|doc| (*doc).clone());
     }
-    Ok(())
+    Ok(unsupported_notice)
 }
 
 /// A saved installed RAW profile could not be used. Both open paths use the factory space.

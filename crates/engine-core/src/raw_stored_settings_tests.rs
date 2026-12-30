@@ -486,28 +486,47 @@ fn default_batch_ignores_sidecars_for_dng_without_embedded_settings() {
     assert_eq!(malformed_png, plain_png, "default Batch must match plain output beside a malformed sidecar on a DNG without embedded settings");
 }
 
-/// Batch returns a per-file error without exporting when a DNG's stored settings contain
-/// unsupported keys (e.g. `VignetteAmount`), consistently across default Batch,
-/// `suppressWarnings`-only, `suppressOpenOptions`, and recorded `overrideOpen` runs.
+/// Unsupported stored DNG keys (e.g. `VignetteAmount`):
+/// - Batch with `suppressOpenOptions` keeps its existing prior-settings refusal (per-file error
+///   naming the unsupported key, no exported file).
+/// - Default Batch, `suppressWarnings`-only Batch, recorded `overrideOpen` Batch, and Image
+///   Processor without explicit `rawSettings` apply supported settings, export the file, and
+///   report the unsupported key in `notices`.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn batch_rejects_unsupported_stored_dng_settings_across_open_modes() {
     let temp = tempfile::tempdir().unwrap();
     let src = temp.path().join("src");
+    let src_plain = temp.path().join("src-plain");
     std::fs::create_dir_all(&src).unwrap();
+    std::fs::create_dir_all(&src_plain).unwrap();
 
+    let plain = dng_with_xmp(None);
     let xmp = xmp_with_crs(r#"crs:Exposure2012="+1.00" crs:VignetteAmount="-20" crs:HasSettings="True""#);
     let dng = dng_with_xmp(Some(&xmp));
+    std::fs::write(src_plain.join("lens.dng"), &plain).unwrap();
     std::fs::write(src.join("lens.dng"), &dng).unwrap();
 
-    let cases: [(&str, serde_json::Value); 4] = [
+    let open_mean_red = |path: &std::path::Path| {
+        let bytes = std::fs::read(path).unwrap();
+        let mut s = crate::session();
+        file_cmds::open_bytes_as(&mut s, path.file_name().unwrap().to_str().unwrap(), &bytes, None, None).unwrap();
+        mean_red(&s)
+    };
+
+    let out_plain = temp.path().join("out-plain");
+    let mut s = crate::session();
+    s.execute("file.automate.batch", json!({"input": src_plain.to_string_lossy(), "output": out_plain.to_string_lossy(), "format": "png", "steps": []}))
+        .unwrap();
+    let plain_red = open_mean_red(&out_plain.join("lens.png"));
+
+    let notice_cases: [(&str, serde_json::Value); 3] = [
         ("default", json!({"steps": []})),
         ("suppress-warnings", json!({"suppressWarnings": true, "steps": []})),
-        ("suppress-open-options", json!({"suppressOpenOptions": true, "steps": []})),
         ("override-open", json!({"overrideOpen": true, "steps": [["file.openAs", {"path": "recorded.dng"}]]})),
     ];
 
-    for (label, extra) in cases {
+    for (label, extra) in notice_cases {
         let out = temp.path().join(format!("out-{label}"));
         let mut params = json!({
             "input": src.to_string_lossy(),
@@ -521,11 +540,56 @@ fn batch_rejects_unsupported_stored_dng_settings_across_open_modes() {
         }
         let mut s = crate::session();
         let res = s.execute("file.automate.batch", params).unwrap();
-        let errors = res["errors"].as_array().expect("errors array");
-        assert_eq!(errors.len(), 1, "{label}: expected one per-file error, got {res}");
-        assert!(errors[0].to_string().contains("VignetteAmount"), "{label}: expected VignetteAmount in per-file error: {errors:?}");
-        assert!(!out.join("lens.png").exists(), "{label}: unsupported stored settings must fail before exporting");
+        assert_eq!(res["errors"], json!([]), "{label}: expected no per-file errors, got {res}");
+        let exported = out.join("lens.png");
+        assert!(exported.exists(), "{label}: expected exported file even with unsupported stored key");
+        assert!(open_mean_red(&exported) > plain_red, "{label}: expected supported +1 EV adjustment to apply");
+        let notices = res["notices"].as_array().unwrap_or_else(|| panic!("{label}: expected notices array in {res}"));
+        assert!(notices.iter().any(|notice| notice.to_string().contains("VignetteAmount")), "{label}: expected notice naming VignetteAmount, got {notices:?}");
     }
+
+    // suppressOpenOptions goes through prepare_with_settings -> dng_prior_settings and still refuses.
+    let out_suppress_open = temp.path().join("out-suppress-open-options");
+    let mut s = crate::session();
+    let res = s
+        .execute(
+            "file.automate.batch",
+            json!({
+                "input": src.to_string_lossy(),
+                "output": out_suppress_open.to_string_lossy(),
+                "format": "png",
+                "suppressOpenOptions": true,
+                "steps": [],
+            }),
+        )
+        .unwrap();
+    let errors = res["errors"].as_array().expect("errors array");
+    assert_eq!(errors.len(), 1, "suppress-open-options: expected one per-file error, got {res}");
+    assert!(errors[0].to_string().contains("VignetteAmount"), "suppress-open-options: expected VignetteAmount in per-file error: {errors:?}");
+    assert!(!out_suppress_open.join("lens.png").exists(), "suppress-open-options: unsupported stored settings must fail before exporting");
+
+    // Image Processor without explicit rawSettings exports with supported settings and reports a notice.
+    let out_ip = temp.path().join("out-image-processor");
+    let mut s = crate::session();
+    let ip_res = s
+        .execute(
+            "file.scripts.imageProcessor",
+            json!({
+                "input": src.to_string_lossy(),
+                "output": out_ip.to_string_lossy(),
+                "format": "png",
+            }),
+        )
+        .unwrap();
+    assert_eq!(ip_res["errors"], json!([]), "image-processor: expected no errors, got {ip_res}");
+    let ip_file = ip_res["files"][0].as_str().expect("image-processor exported file");
+    assert!(std::path::Path::new(ip_file).exists(), "image-processor: expected exported file at {ip_file}");
+    assert!(open_mean_red(std::path::Path::new(ip_file)) > plain_red, "image-processor: expected supported +1 EV adjustment to apply");
+    let ip_notices = ip_res["notices"].as_array().unwrap_or_else(|| panic!("image-processor: expected notices array in {ip_res}"));
+    assert!(
+        ip_notices.iter().any(|notice| notice.to_string().contains("VignetteAmount")),
+        "image-processor: expected notice naming VignetteAmount, got {ip_notices:?}"
+    );
 }
 
 /// Recorded Batch opens (`overrideOpen: true` with both suppress flags off and a recorded

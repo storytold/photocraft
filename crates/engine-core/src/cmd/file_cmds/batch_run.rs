@@ -649,7 +649,11 @@ fn process_one(
         Ok(None)
     })();
     if let Some(input) = options.input {
-        input.notices.borrow_mut().extend(scratch.batch_open_notices.take().unwrap_or_default());
+        let mut out_notices = input.notices.borrow_mut();
+        out_notices.extend(scratch.batch_open_notices.take().unwrap_or_default());
+        if let Some(mut binding) = scratch.batch_open.take() {
+            out_notices.extend(std::mem::take(&mut binding.notices));
+        }
     }
     result
 }
@@ -1444,7 +1448,8 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                     scratch.batch_open_notices = Some(Vec::new());
                 }
                 if override_open {
-                    scratch.batch_open = Some(crate::state::BatchOpen { path: path.to_string(), sources: Vec::new(), raw_ppi, read_only: false });
+                    scratch.batch_open =
+                        Some(crate::state::BatchOpen { path: path.to_string(), sources: Vec::new(), raw_ppi, read_only: false, notices: Vec::new() });
                 } else {
                     let bytes = read_file(path)?;
                     bytes_read.set(true);
@@ -1454,9 +1459,12 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                     } else {
                         let name = file_name(path);
                         let trusted = authorize.is_none() && !crate::jobs::authorization_installed();
-                        let (doc, read_only) =
+                        let (doc, read_only, notice) =
                             super::open::import_source_at_raw_ppi_with_stored_settings(raw_ppi, &name, Some(path), trusted, &bytes, &raw_settings)?;
                         read_only_source.set(read_only);
+                        if let Some(notice) = notice {
+                            scratch.batch_open_notices.get_or_insert_with(Vec::new).push(json!({"file": path, "warnings": [notice]}));
+                        }
                         scratch.add_document(doc, Some(path.to_string()));
                     }
                 }

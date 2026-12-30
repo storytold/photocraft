@@ -85,7 +85,8 @@ pub(super) fn import_source_at_raw_ppi(raw_ppi: f64, name: &str, bytes: &[u8]) -
 }
 
 /// [`import_source_at_raw_ppi`], also applying stored Camera Raw settings (adjacent `.xmp`
-/// sidecar in a trusted session, otherwise embedded DNG settings) when present and not ignored.
+/// sidecar in a trusted session, otherwise embedded DNG settings) when present and not ignored,
+/// returning any unsupported-setting notice.
 pub(super) fn import_source_at_raw_ppi_with_stored_settings(
     raw_ppi: f64,
     name: &str,
@@ -93,13 +94,13 @@ pub(super) fn import_source_at_raw_ppi_with_stored_settings(
     trusted: bool,
     bytes: &[u8],
     defaults: &crate::prefs::RawDefaults,
-) -> Result<(Document, bool)> {
+) -> Result<(Document, bool, Option<String>)> {
     let r = import_result(name, bytes)?;
     let mut doc = r.document;
     let mut warnings = r.warnings;
     raw_resolution(raw_ppi, &warnings, &mut doc);
-    super::raw_open::apply_stored_raw_settings(name, path, trusted, bytes, defaults, &mut doc, &mut warnings)?;
-    Ok((doc, r.source_read_only))
+    let notice = super::raw_open::apply_stored_raw_settings(name, path, trusted, bytes, defaults, &mut doc, &mut warnings)?;
+    Ok((doc, r.source_read_only, notice))
 }
 
 fn import_result(name: &str, bytes: &[u8]) -> Result<photocraft_io::ImportResult> {
@@ -318,15 +319,17 @@ pub fn open_bytes_as_with_options(
     let mut warnings = r.warnings;
     tag_exr_colorspace(s, &decode_name, &mut doc);
     raw_defaults(s, &warnings, &mut doc);
+    let mut stored_raw_notice = None;
     if raw_settings.is_none() && !s.defer_raw_opening_adjustments {
         if batch_factory_raw {
             let trusted = s.authorize.is_none() && !crate::jobs::authorization_installed();
-            super::raw_open::apply_stored_raw_settings(&decode_name, path.as_deref(), trusted, bytes, &s.prefs().raw_defaults, &mut doc, &mut warnings)?;
+            let _ =
+                super::raw_open::apply_stored_raw_settings(&decode_name, path.as_deref(), trusted, bytes, &s.prefs().raw_defaults, &mut doc, &mut warnings)?;
         } else {
-            super::raw_open::apply_raw_opening_preset(s, &decode_name, bytes, &mut doc, &mut warnings)?;
+            stored_raw_notice = super::raw_open::apply_raw_opening_preset_with_notice(s, &decode_name, bytes, &mut doc, &mut warnings)?;
         }
     }
-    let notice_path = if s.batch_open_notices.is_some() { path.clone() } else { None };
+    let notice_path = if s.batch_open_notices.is_some() || s.batch_open.is_some() { path.clone() } else { None };
     let path = match template_name(s, name) {
         Some(untitled) => {
             doc.name = untitled;
@@ -351,6 +354,12 @@ pub fn open_bytes_as_with_options(
         warnings.push(notice.into());
     }
     batch_open_notice(s, notice_path.as_deref().unwrap_or(name), &warnings, &color);
+    if s.batch_open_notices.is_none()
+        && let Some(notice) = stored_raw_notice
+        && let Some(binding) = &mut s.batch_open
+    {
+        binding.notices.push(json!({"file": notice_path.as_deref().unwrap_or(name), "warnings": [notice]}));
+    }
     // Import notes (e.g. how a camera raw was developed, or that only its preview opened).
     Ok(json!({"document": i, "color": color, "warnings": warnings}))
 }
