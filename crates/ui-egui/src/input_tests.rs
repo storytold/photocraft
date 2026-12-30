@@ -600,6 +600,7 @@ fn type_tool_format_keys_survive_hostile_state() {
             created: false,
             mask: false,
             mask_start_mode: None,
+            vertical_mask: false,
         });
         // PLAN: assumed these three keep their signatures (tools-w20); the literal lists the fields tools-w20 keeps
         crate::type_tool::toggle_char_style(&mut app, crate::type_tool::CharToggle::AllCaps);

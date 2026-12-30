@@ -74,6 +74,7 @@ fn the_lists_show_with_east_asian_features_and_set_the_targeted_paragraphs() {
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     });
     h.run_steps(3);
     pick(&mut h, "Mojikumi", "Mojikumi Set 3");
@@ -106,6 +107,7 @@ fn a_paragraph_with_runs_of_two_sets_shows_them_mixed_for_a_selection_inside_one
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     };
     for (caret, anchor) in [(1, 0), (1, 1)] {
         app.ui.text_edit = Some(edit(caret, anchor));
