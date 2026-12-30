@@ -532,3 +532,51 @@ fn save_as_tiff_through_tiff_options_is_a_copy_when_the_tiff_cant_keep_the_layer
         }
     }
 }
+
+/// Any Multichannel document saved as TIFF is written flat (merging its ink channels), so Save As
+/// TIFF is always a copy and never binds the flat TIFF to the document—even when the document has
+/// no existing path and carries a single plain Background row (#35385).
+#[test]
+fn save_as_tiff_is_a_copy_for_multichannel_without_path() {
+    use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
+    use photocraft_doc::{AlphaChannel, Document, Layer};
+    use photocraft_geom::Size;
+    use photocraft_raster::Surface;
+
+    let mut layerless = Document::new("Inks", Size::new(4, 4), ColorMode::Multichannel, SampleType::U8);
+    let mut ink = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+    ink.fill_rect(layerless.bounds(), &[1.0]);
+    let mut channel = AlphaChannel::new("Cyan", ink);
+    channel.spot = Some((Color::BLACK, 1.0));
+    layerless.channels.push(channel);
+
+    let mut with_empty_bg = layerless.clone();
+    let mut bg = Layer::raster("Background", with_empty_bg.pixel_format());
+    bg.locks.transparency = true;
+    bg.locks.position = true;
+    with_empty_bg.layers.push(bg);
+
+    let mut with_painted_bg = with_empty_bg.clone();
+    let bounds = with_painted_bg.bounds();
+    with_painted_bg.layers[0].surface_mut().unwrap().fill_rect(bounds, &[1.0; 4]);
+
+    for (label, doc) in [("layerless", layerless), ("empty Background", with_empty_bg), ("painted Background", with_painted_bg)] {
+        let mut app = app();
+        let active = app.session.active_mut().unwrap();
+        *active.doc_mut() = std::sync::Arc::new(doc);
+        active.path = None;
+        let before = identity(&app);
+        assert_eq!(app.saves_copy("inks.tif", None), Ok(true), "{label}: saves_copy(None) must be true");
+        assert_eq!(app.saves_copy("inks.tif", Some(true)), Ok(true), "{label}: saves_copy(Some(true)) must be true");
+
+        let ctx = app.ctx().clone();
+        app.save_as(Some("inks.tif".into())).unwrap();
+        crate::format_prompts::confirm(&mut app, &ctx);
+        assert_eq!(identity(&app), before, "{label}: TIFF Options save must not bind the flat TIFF");
+        assert_eq!(app.session.active().unwrap().path, None, "{label}: document stays untitled");
+
+        menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "inks.tif", "tiffCompression": "none", "tiffLayers": true})).unwrap();
+        assert_eq!(identity(&app), before, "{label}: direct Save As TIFF must not bind the flat TIFF");
+        assert_eq!(app.session.active().unwrap().path, None, "{label}: document stays untitled after direct Save As");
+    }
+}

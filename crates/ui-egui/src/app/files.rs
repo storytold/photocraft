@@ -799,7 +799,8 @@ impl PhotocraftApp {
             || (tiff(path) && photocraft_io::tiff_layers::keeps_layers(&st.doc) && holds_layers("psd"));
         let lives_layered = st.path.as_deref().is_some_and(|p| photocraft_engine::file_cmds::saves_in_place(p) || tiff(p));
         let lossy_ora = photocraft_engine::file_cmds::extension(path).as_deref() == Some("ora") && !holds;
-        Ok(tiff_layers == Some(false) || lossy_ora || (!holds && (plain_raster(&st.doc).is_none() || lives_layered)))
+        let multichannel_tiff = tiff(path) && st.doc.mode == photocraft_color::ColorMode::Multichannel;
+        Ok(tiff_layers == Some(false) || lossy_ora || multichannel_tiff || (!holds && (plain_raster(&st.doc).is_none() || lives_layered)))
     }
 
     /// Writes the active document to a known path. `tiff_layers` is the TIFF Options answer:
