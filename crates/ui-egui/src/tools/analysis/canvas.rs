@@ -835,8 +835,8 @@ pub(crate) struct NoteTool {
     moving: Option<(usize, [f64; 2], bool)>,
     /// Where the held press went down, on screen.
     origin: egui::Pos2,
-    /// The held press went past the click distance at some sample. The host also calls `drag` for a press held still
-    /// past egui's click time, so the distance is checked here, whatever the duration.
+    /// The held press went past the click distance at some sample. The host calls `drag` for moves inside that distance
+    /// too, so the distance is checked here, whatever the duration.
     dragged: bool,
     events: Vec<NoteEvent>,
 }
@@ -932,6 +932,12 @@ impl CanvasTool for NotePass<'_> {
 
     fn autoscrolls(&self) -> bool {
         false
+    }
+
+    /// While a press may still deselect as a click, every move counts: a drag past the click distance and back within
+    /// one pass must not read as a click.
+    fn takes_every_move(&self) -> bool {
+        self.state.moving.is_some_and(|(_, _, toggle)| toggle)
     }
 
     fn command_form(&self) -> ToolPath {
