@@ -171,6 +171,7 @@ fn new_filters_work_at_16_and_32_bit() {
             // Refused in these documents (#30255 and the like); `filter_document_modes_tests` checks where.
             let refused = match id {
                 "filter.stylize.extrude" => depth > 8,
+                "filter.stylize.tiles" => mode == "rgb" && depth > 8,
                 "filter.other.hsbHsl" => mode != "rgb" || depth == 32,
                 "filter.render.lensFlare" | "filter.stylize.oilPaint" | "filter.video.ntscColors" => mode != "rgb",
                 // CMYK documents refuse De-Interlace (#28024, `deinterlace_modes_tests`).

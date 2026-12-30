@@ -382,11 +382,26 @@ fn imported_group_d_playback_matches_direct_commands_across_modes_and_depths() {
             if mode == "lab" {
                 imported.actions_mut().list.set_step(0, solarize, false).unwrap();
             }
+            // Find Edges and Solarize are refused in RGB 32-bit documents (#30263): that playback leaves both steps out.
+            let find_edges = solarize - 1;
+            let rgb_32 = depth == 32 && mode == "rgb";
+            if rgb_32 {
+                imported.actions_mut().list.set_step(0, find_edges, false).unwrap();
+                imported.actions_mut().list.set_step(0, solarize, false).unwrap();
+            }
             imported.actions_mut().list.set_dialog(0, 0, true).unwrap();
             let steps = imported.actions().list.actions()[0].steps.clone();
-            // Extrude is refused in these documents (#29824).
-            let refused = steps.iter().position(|step| step.command == "filter.stylize.extrude" && (depth > 8 || mode == "lab"));
-            if let Some(index) = refused {
+            // Extrude is refused in these documents (#29824), Tiles in RGB 16 and 32 bit (#32177).
+            let refused: Vec<usize> = steps
+                .iter()
+                .enumerate()
+                .filter(|(_, step)| {
+                    (step.command == "filter.stylize.extrude" && (depth > 8 || mode == "lab"))
+                        || (step.command == "filter.stylize.tiles" && mode == "rgb" && depth > 8)
+                })
+                .map(|(index, _)| index)
+                .collect();
+            for &index in &refused {
                 imported.actions_mut().list.set_step(0, index, false).unwrap();
             }
             let mut direct = crate::session();
@@ -398,9 +413,14 @@ fn imported_group_d_playback_matches_direct_commands_across_modes_and_depths() {
             let history = imported.active().unwrap().history.past_len();
             let result = imported.execute("actions.play", json!({"action":"A"})).unwrap();
             assert!(result.get("failed").is_none(), "{depth}/{mode}: {result}");
-            assert_eq!(result["ran"], 11 - usize::from(mode == "lab") - usize::from(refused.is_some()) - usize::from(wind_refused));
+            assert_eq!(result["ran"], 11 - usize::from(mode == "lab") - 2 * usize::from(rgb_32) - refused.len() - usize::from(wind_refused));
             for (index, ActionStep { command: id, params }) in steps.into_iter().enumerate() {
-                if index != 10 && !(mode == "lab" && index == solarize) && Some(index) != refused && !(wind_refused && index == 2) {
+                if index != 10
+                    && !(mode == "lab" && index == solarize)
+                    && !(rgb_32 && (index == find_edges || index == solarize))
+                    && !refused.contains(&index)
+                    && !(wind_refused && index == 2)
+                {
                     direct.execute(&id, params).unwrap();
                 }
             }
