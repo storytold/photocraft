@@ -54,8 +54,16 @@ fn smooth_noise_and_a_lone_dark_pixel_but_keep_a_line_an_edge_and_colour_differe
 #[test]
 fn keep_faint_edges_and_lines_that_are_not_noise() {
     let area = Rect::new(0, 0, 60, 60);
-    // A step and a one-pixel line, upright and diagonal, 40 levels above grey.
-    let shapes: [fn(i32, i32) -> bool; 4] = [|x, _| x >= 30, |x, y| x + y >= 60, |x, _| x == 30, |x, y| x + y == 60];
+    // A step and a one-pixel line, upright and diagonal, and lines at angles between those, 40 levels above grey.
+    let shapes: [fn(i32, i32) -> bool; 7] = [
+        |x, _| x >= 30,
+        |x, y| x + y >= 60,
+        |x, _| x == 30,
+        |x, y| x + y == 60,
+        |x, y| y - 30 == (x - 30).div_euclid(2),
+        |x, y| x - 30 == (y - 30).div_euclid(2),
+        |x, y| y - 30 == (x - 30).div_euclid(3),
+    ];
     for alpha in [false, true] {
         for (shape, inside) in shapes.iter().enumerate() {
             let mut src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, alpha));

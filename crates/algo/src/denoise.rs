@@ -39,8 +39,8 @@ const BLOCK_SPREAD: [f32; 4] = [0.5, 0.375, 0.25, 0.125];
 /// that [`is_edge_step`] is one already.
 const SAME_AREA: f32 = 45.0 / 255.0;
 
-/// Pixels read beyond an output tile (two box passes per guided filter, the neighbour that [`quietest_steps`] looks
-/// at, sharpening and the borders of blocks).
+/// Pixels read beyond an output tile (two box passes per guided filter, the neighbours that [`quietest_steps`] and
+/// [`cross_gradients`] look at, sharpening and the borders of blocks).
 pub(crate) fn reach() -> f32 {
     (2 * MAX_LUMA_R + 1 + 2 * MAX_CHROMA_R + SHARPEN_PASSES + BLOCKS_R) as f32
 }
@@ -187,9 +187,15 @@ const LINE_DEVIATION: f32 = 30.0;
 const EDGE_SCATTER: f32 = 0.3;
 const NOISE_SCATTER: f32 = 0.6;
 
+/// The same for the gradients of [`cross_gradients`]: noise from pixel to pixel is above 0.07 in nearly every window, a
+/// straight edge or line at any angle mostly below 0.03.
+const EDGE_GRADIENT: f32 = 0.03;
+const NOISE_GRADIENT: f32 = 0.07;
+
 /// For each window of radius `r`, half the mean squared step between neighbours in the direction where that is
-/// smallest: across, down or along a diagonal. Noise steps in every direction, but a straight edge or line has one
-/// along which nothing changes. A pair counts by the product of its `alpha`.
+/// smallest: across, down or along a diagonal. Noise steps in every direction, but an edge or line that runs one of
+/// these ways has one along which nothing changes; [`cross_gradients`] covers the angles between. A pair counts by the
+/// product of its `alpha`.
 fn quietest_steps(g: &[f32], alpha: Option<&[f32]>, w: usize, h: usize, r: usize) -> Vec<f32> {
     let weight = |at: usize| alpha.map_or(1.0, |a| if a[at] > 0.0 { a[at].min(1.0) } else { 0.0 });
     // A window without any pair has no variation either.
@@ -214,10 +220,46 @@ fn quietest_steps(g: &[f32], alpha: Option<&[f32]>, w: usize, h: usize, r: usize
     quietest
 }
 
-/// How much of the extra smoothing a window gets, from its [`quietest_steps`] and variance: all of it where the
-/// variation is scattered noise, none where it is one coherent edge or line.
-fn scatter(steps: f32, variance: f32) -> f32 {
-    crate::fxutil::smoothstep(EDGE_SCATTER, NOISE_SCATTER, steps / variance.max(1e-12))
+/// For each window of radius `r`, the mean squared gradient across the direction in which the gradients mostly point
+/// (the smaller eigenvalue of the structure tensor). Noise has gradients in every direction, but those of a straight
+/// edge or line, at any angle, are nearly parallel. A pixel has a gradient (Sobel) where its whole 3 x 3 lies in the
+/// buffer and is covered, and it counts by the least `alpha` there; a window without any sets no limit.
+fn cross_gradients(g: &[f32], alpha: Option<&[f32]>, w: usize, h: usize, r: usize) -> Vec<f32> {
+    let mut tensor = vec![0.0f32; g.len() * 4];
+    for y in 1..h.saturating_sub(1) {
+        for x in 1..w.saturating_sub(1) {
+            let at = y * w + x;
+            let (up, down) = (at - w, at + w);
+            let k = alpha
+                .map_or(1.0, |a| [up, at, down].into_iter().flat_map(|mid| &a[mid - 1..=mid + 1]).fold(1.0f32, |k, &a| if a > 0.0 { k.min(a) } else { 0.0 }));
+            if k <= 0.0 {
+                continue;
+            }
+            let gx = (g[up + 1] - g[up - 1] + 2.0 * (g[at + 1] - g[at - 1]) + g[down + 1] - g[down - 1]) / 8.0;
+            let gy = (g[down - 1] - g[up - 1] + 2.0 * (g[down] - g[up]) + g[down + 1] - g[up + 1]) / 8.0;
+            tensor[at * 4..at * 4 + 4].copy_from_slice(&[k, k * gx * gx, k * gy * gy, k * gx * gy]);
+        }
+    }
+    box_blur_n(&mut tensor, w, h, 4, r);
+    tensor
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&[k, xx, yy, xy]| if k > 1e-6 { ((xx + yy - (xx - yy).hypot(2.0 * xy)) / 2.0 / k).max(0.0) } else { f32::MAX })
+        .collect()
+}
+
+/// The two measures of scatter in each window: [`quietest_steps`] and [`cross_gradients`].
+fn scatter_measures(g: &[f32], alpha: Option<&[f32]>, w: usize, h: usize, r: usize) -> Vec<(f32, f32)> {
+    quietest_steps(g, alpha, w, h, r).into_iter().zip(cross_gradients(g, alpha, w, h, r)).collect()
+}
+
+/// How much of the extra smoothing a window gets, from its [`scatter_measures`] and variance: all of it where the
+/// variation is scattered noise, none where it is one coherent edge or line. Both measures have to find noise.
+fn scatter((steps, gradient): (f32, f32), variance: f32) -> f32 {
+    let variance = variance.max(1e-12);
+    let steps = crate::fxutil::smoothstep(EDGE_SCATTER, NOISE_SCATTER, steps / variance);
+    steps.min(crate::fxutil::smoothstep(EDGE_GRADIENT, NOISE_GRADIENT, gradient / variance))
 }
 
 /// Slope and offset of the self-guided fit in a window of this `mean` and variance (`covariance` of the guide
@@ -245,11 +287,11 @@ fn luma_fit(mean: f32, covariance: f32, eps: f32, boost: f32) -> [f32; 2] {
 /// `boost` is that of [`luma_fit`].
 fn guided_luma(g: &[f32], w: usize, h: usize, r: usize, eps: f32, boost: f32) -> Vec<f32> {
     let mut ab = guide_moments(g, w, h, r);
-    let steps = (boost > 0.0).then(|| quietest_steps(g, None, w, h, r));
+    let measures = (boost > 0.0).then(|| scatter_measures(g, None, w, h, r));
     for (i, pair) in ab.as_chunks_mut::<2>().0.iter_mut().enumerate() {
         let mean = pair[0];
         let variance = pair[1] - mean * mean;
-        let boost = steps.as_ref().map_or(0.0, |steps| boost * scatter(steps[i], variance));
+        let boost = measures.as_ref().map_or(0.0, |measures| boost * scatter(measures[i], variance));
         *pair = luma_fit(mean, variance, eps, boost);
     }
     box_blur_n(&mut ab, w, h, 2, r);
@@ -267,14 +309,14 @@ fn covered_boost(g: &[f32], alpha: &[f32], (w, h, r): (usize, usize, usize), eps
         moments.extend_from_slice(&[a, a * v, a * v * v]);
     }
     box_blur_n(&mut moments, w, h, 3, r);
-    let steps = quietest_steps(g, Some(alpha), w, h, r);
+    let measures = scatter_measures(g, Some(alpha), w, h, r);
     let mut ab = Vec::with_capacity(g.len() * 2);
-    for (m, &steps) in moments.as_chunks::<3>().0.iter().zip(&steps) {
+    for (m, &measures) in moments.as_chunks::<3>().0.iter().zip(&measures) {
         // A window without coverage keeps the pixel, with or without the boost.
         let [plain, boosted] = if m[0] > 1e-6 {
             let mean = m[1] / m[0];
             let variance = (m[2] / m[0] - mean * mean).max(0.0);
-            [0.0, boost * scatter(steps, variance)].map(|boost| luma_fit(mean, variance, eps, boost))
+            [0.0, boost * scatter(measures, variance)].map(|boost| luma_fit(mean, variance, eps, boost))
         } else {
             [[1.0, 0.0]; 2]
         };
