@@ -377,10 +377,10 @@ pub(crate) fn encodes_srgb(doc: &Document) -> bool {
     doc.depth == photocraft_color::SampleType::F32 && doc.mode == photocraft_color::ColorMode::Rgb
 }
 
-/// A 32-bit RGB composite channel `v` as the Histogram panel counts it: clamped to 0..1 and sRGB-encoded.
-/// The Color Sampler markers use it too, so a marker sits on its histogram bin.
+/// A 32-bit RGB composite channel `v` as the Histogram panel counts it: clamped to 0..1 (NaN reads 0) and
+/// sRGB-encoded. The Color Sampler markers use it too, so a marker sits on its histogram bin.
 pub(crate) fn srgb_level(v: f32) -> f32 {
-    photocraft_color::convert::linear_to_srgb(v.clamp(0.0, 1.0))
+    photocraft_color::convert::linear_to_srgb(if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) })
 }
 
 /// Bin- and pixel-wise sum of two partial counts (saturating: a hostile canvas can exceed

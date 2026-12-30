@@ -112,9 +112,10 @@ impl Sample {
         [0, 1, 2].map(|i| (self.rgba[i].clamp(0.0, 1.0) * 255.0).round() as i32)
     }
 
-    /// The composite RGB before it is rounded to levels (a non-finite channel reads 0).
+    /// The composite RGB before it is rounded to levels. JSON has no infinity or NaN: an infinite channel reads as the
+    /// largest finite value of its sign, NaN as 0.
     fn composite(&self) -> [f32; 3] {
-        [0, 1, 2].map(|i| if self.rgba[i].is_finite() { self.rgba[i] } else { 0.0 })
+        [0, 1, 2].map(|i| if self.rgba[i].is_nan() { 0.0 } else { self.rgba[i].clamp(f32::MIN, f32::MAX) })
     }
 }
 
@@ -332,7 +333,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Color Samplers",
             menu: &[],
             shortcut: None,
-            params: r##"{"size":1|3|5|11|31|51|101|"point"=1 (Sample Size: each readout is the size × size average of document pixels around the point)} → {max, size, samplers:[{index, number, position, rgb (levels 0–255), composite (the unrounded composite RGB), cmyk, mode, range, readout:{space, values}}]}; `readout` is the colour in the mode and range set for that sampler, as the Info panel shows it: percent and degrees as whole numbers, two hex digits as text for Web Color"##,
+            params: r##"{"size":1|3|5|11|31|51|101|"point"=1 (Sample Size: each readout is the size × size average of document pixels around the point)} → {max, size, samplers:[{index, number, position, rgb (levels 0–255), composite (the unrounded composite RGB; an infinite channel reads as the largest finite value of its sign, NaN as 0), cmyk, mode, range, readout:{space, values}}]}; `readout` is the colour in the mode and range set for that sampler, as the Info panel shows it: percent and degrees as whole numbers, two hex digits as text for Web Color"##,
             enabled: has_doc,
             run: list,
             journal: false,

@@ -127,3 +127,21 @@ fn float_rgb_sampler_marker_sits_on_the_histogram_peak() {
         }
     }
 }
+
+#[test]
+fn float_rgb_sampler_marker_bins_non_finite_channels_like_the_histogram() {
+    for px in [[f32::INFINITY; 3], [f32::INFINITY, f32::NAN, f32::NEG_INFINITY]] {
+        let mut app = grey_doc_with_sampler("#808080", true);
+        app.session
+            .edit("paint", |d, layer| {
+                let surface = layer.and_then(|id| d.layer_mut(id)).and_then(|l| l.surface_mut()).unwrap();
+                surface.fill_rect(photocraft_geom::Rect::new(0, 0, 16, 16), &[px[0], px[1], px[2], 1.0]);
+                Ok(())
+            })
+            .unwrap();
+        for channel in [HistChannel::Composite, HistChannel::Red, HistChannel::Green, HistChannel::Blue, HistChannel::Luminosity] {
+            let (marker, peak) = marker_and_peak(&mut app, channel);
+            assert!((marker - peak as f32).abs() <= 1.0, "{px:?} {channel:?}: marker {marker}, peak {peak}");
+        }
+    }
+}
