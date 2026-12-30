@@ -403,20 +403,44 @@ fn lab_points(hist: &[(Rgb8, u32)]) -> Vec<([f32; 3], u32)> {
     hist.iter().map(lab).collect()
 }
 
+/// How often a selected pixel counts for a computed palette (#29054). Measured was one picture, in which 9 of 16 entries came
+/// from a selection of a sixteenth of it; this gives as many there.
+const SELECTED_WEIGHT: u32 = 256;
+
+/// Counts the pixels of `selected`, which are in `hist` already, as often as [`SELECTED_WEIGHT`] says.
+fn favour(hist: &mut [(Rgb8, u32)], selected: &[[f32; 4]]) {
+    for (color, count) in histogram(selected) {
+        if let Ok(at) = hist.binary_search_by_key(&color, |(color, _)| *color)
+            && let Some((_, total)) = hist.get_mut(at)
+        {
+            *total = total.saturating_add(count.saturating_mul(SELECTED_WEIGHT - 1));
+        }
+    }
+}
+
 /// Builds the palette for `px`. `colors` is the requested count (2..=256) for the computed
 /// kinds; forced colours are included first and count toward it. A Uniform cube takes none that it lacks, unless `colors`
 /// is below 8, too few for a cube, or `px` has clear pixels.
 pub fn build_palette(px: &[[f32; 4]], kind: PaletteKind, colors: usize, forced: Forced) -> Result<Vec<Rgb8>, String> {
+    build_palette_favouring(px, &[], kind, colors, forced)
+}
+
+/// [`build_palette`] with more entries from inside a selection: `selected` are the pixels of `px` in it. Only Perceptual,
+/// Selective and Adaptive heed them, and only when the picture has more colours than the palette.
+pub fn build_palette_favouring(px: &[[f32; 4]], selected: &[[f32; 4]], kind: PaletteKind, colors: usize, forced: Forced) -> Result<Vec<Rgb8>, String> {
     let colors = colors.clamp(2, 256);
     let mut pal = forced_colors(forced);
     let room = colors.saturating_sub(pal.len());
     // Fixed palettes, or computed palettes already filled by forced colours, need no scan.
     // Exact still counts every colour to enforce its 256-colour limit.
-    let hist = if kind == PaletteKind::Exact || (room > 0 && matches!(kind, PaletteKind::Adaptive | PaletteKind::Perceptual | PaletteKind::Selective)) {
+    let mut hist = if kind == PaletteKind::Exact || (room > 0 && matches!(kind, PaletteKind::Adaptive | PaletteKind::Perceptual | PaletteKind::Selective)) {
         histogram(px)
     } else {
         Vec::new()
     };
+    if kind != PaletteKind::Exact && !selected.is_empty() {
+        favour(&mut hist, selected);
+    }
     let computed: Vec<Rgb8> = match kind {
         PaletteKind::Exact => {
             if hist.len() > 256 {

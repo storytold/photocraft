@@ -602,6 +602,15 @@ fn white_first(colors: &mut [[u8; 3]], indices: &mut [u8]) {
     }
 }
 
+/// The pixels of the picture `px` that are fully selected, for the palette (#29054). None without a selection, and none when
+/// all are, which favours no colour. Partly selected pixels were not measured and count as any other.
+fn selected_pixels(doc: &Document, px: &[[f32; 4]]) -> Vec<[f32; 4]> {
+    let Some(selection) = &doc.selection else { return Vec::new() };
+    let levels = selection.read_region(doc.bounds());
+    let selected: Vec<[f32; 4]> = px.iter().zip(&levels).filter(|(_, level)| **level >= 1.0).map(|(pixel, _)| *pixel).collect();
+    if selected.len() == px.len() { Vec::new() } else { selected }
+}
+
 fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "image.mode.indexedColor";
     let kind = PaletteKind::from_id(str_or(p, "palette", "selective"))
@@ -675,7 +684,9 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
                 pixel[3] = 1.0;
             }
         }
-        let mut pal = quantize::build_palette(&px, kind, if has_clear { colors.saturating_sub(1).max(2) } else { colors }, forced).map_err(|e| bad(CMD, e))?;
+        let selected = selected_pixels(doc, &px);
+        let room = if has_clear { colors.saturating_sub(1).max(2) } else { colors };
+        let mut pal = quantize::build_palette_favouring(&px, &selected, kind, room, forced).map_err(|e| bad(CMD, e))?;
         // Exact must reserve one palette slot for clear pixels.
         if kind == PaletteKind::Exact && has_clear && pal.len() >= 256 {
             return Err(bad(CMD, "Exact with transparency needs 255 or fewer opaque palette colours plus one transparent entry"));
@@ -1359,3 +1370,7 @@ mod gray_to_indexed_brightness_tests;
 #[cfg(test)]
 #[path = "mode_indexed_index_layer_palettes_tests.rs"]
 mod mode_indexed_index_layer_palettes_tests;
+
+#[cfg(test)]
+#[path = "mode_indexed_selection_weight_tests.rs"]
+mod mode_indexed_selection_weight_tests;
