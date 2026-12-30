@@ -245,7 +245,9 @@ jobs:
       shard-command: bash scripts/ci-test-shard.sh --gpu-shard
       # Block Harden-Runner egress to the shared list (craft-common-actions#611)
       # plus the hosts this app's build reached in the audit logs.
-      egress-policy: block
+      # The allow-list was measured on pushes and PRs. Collect the cold and
+      # manually dispatched paths in audit mode before enforcing it on those runs.
+      egress-policy: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && 'block' || 'audit' }}
       allowed-endpoints: >
         www.schaik.com:80
 
@@ -340,6 +342,10 @@ jobs:
   # events skip the turn, so those jobs run at once.
   turn:
     uses: storytold/craft-common-actions/.github/workflows/main-ci-turn.yml@main
+    with:
+      # Every push to main runs its CI at once: no commit is superseded, so each has a result
+      # (the nightly signer needs one for its exact commit).
+      interval-minutes: 0
 
   # The same codecs without the optional decoder: HEIC must stay a clear "not in this build" error
   # for distributors who leave it out. Runs beside the gate and restores the gate's newest rolling

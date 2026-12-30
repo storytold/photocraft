@@ -136,6 +136,10 @@ fn filter_slider_scale(command: &str, p: &mut Param) {
         ("filter.blur.gaussianBlur", "radius") => GAUSSIAN_BLUR_RADIUS,
         ("filter.noise.dustAndScratches", "radius") => SliderScale::Table(DUST_RADIUS_TRACK),
         ("filter.noise.dustAndScratches", "threshold") => SliderScale::Table(DUST_THRESHOLD_TRACK),
+        ("filter.blurGallery.pathBlur", "taper") => {
+            const TAPER: SliderScale = SliderScale::Table(&[(0.0, 0.0), (20.0, 0.5), (100.0, 1.0)]);
+            SliderScale::custom(|value, min, max| TAPER.position(&(min..=max), value), |position, min, max| TAPER.value_at(&(min..=max), position).round())
+        }
         ("filter.distort.wave", "generators" | "wavelengthMin" | "wavelengthMax" | "amplitudeMin" | "amplitudeMax") => SliderScale::Linear,
         ("filter.noise.median", "radius") => SliderScale::Table(MEDIAN_RADIUS_TRACK),
         ("filter.other.highPass" | "filter.sharpen.unsharpMask", "radius") => SliderScale::Table(RADIUS_TRACK),
@@ -213,6 +217,8 @@ fn range_unit(command: &str, p: Param) -> Param {
     } else if command == SHADOWS_HIGHLIGHTS && matches!(p.key.as_str(), "blackClip" | "whiteClip") {
         // Black Clip and White Clip keep thousandths of a percent; Up and Down step 0.001, Shift ten times that (#26556).
         p.decimals(SHADOWS_HIGHLIGHTS_CLIP_DECIMALS).arrow_step(SHADOWS_HIGHLIGHTS_CLIP_STEP).unit(UnitKind::Percent)
+    } else if command == "filter.blur.surfaceBlur" && p.key == "threshold" {
+        p.unit_label(Label::from(tl!("levels")))
     } else if command == "filter.distort.displace" && matches!(p.key.as_str(), "horizontal" | "vertical") {
         // Percentages of the map's shift, shown bare and whole. They stay in the pixel list: the shift is a fixed number of
         // document pixels, so a proxy preview still divides them.
@@ -292,6 +298,7 @@ const FULL_RESOLUTION_PREVIEW: &[&str] = &[
     // Color Settings changes no pixels: a reduced proxy would only blur the canvas (#14230).
     "edit.colorSettings",
     "filter.distort.ripple",
+    "filter.distort.zigZag",
     "filter.distort.wave",
     "filter.stylize.diffuse",
     "filter.stylize.oilPaint",
@@ -740,6 +747,14 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
 /// The rows of `command`'s dialog for the parameter notation `spec`: the framework's parse of it,
 /// then the app's rows (documents, angle dials, units, the rows only the open document can fill).
 pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<Param> {
+    fn distort_access_key(command: &str, p: Param) -> Param {
+        match (command, p.key.as_str()) {
+            ("filter.distort.ripple", "amount") | ("filter.distort.twirl", "angle") => p.access_key('A'),
+            ("filter.distort.ripple", "size") => p.access_key('S'),
+            _ => p,
+        }
+    }
+
     fn oil_paint_lighting_row(command: &str, p: Param) -> Param {
         if command == "filter.stylize.oilPaint" && matches!(p.key.as_str(), "angle" | "shine") { p.enabled_when("lighting", true) } else { p }
     }
@@ -880,11 +895,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 p = rows::separate_installed(command, p);
             }
             p = trim_based_on(app, command, p);
-            // Warp Text's Style menu: an icon beside each style, in the reference's groups (#3656); None resets the
-            // other values (#32426).
-            if command == warp_text_styles::COMMAND && p.key == warp_text_styles::KEY {
-                p = warp_text_styles::style_row(p);
-            }
+            p = warp_text_row(command, p);
             // Find What / Change To stop at 255 characters (#18269).
             if command == "edit.findAndReplaceText" && matches!(p.key.as_str(), "find" | "replace") {
                 p = p.max_chars(255);
@@ -904,6 +915,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             p = radial_blur_amount_row(command, p);
             p = wave_slider_row(command, p);
             p = crystallize_size_row(command, p);
+            if command == "filter.stylize.tiles" && TILES_SLIDERS.contains(&p.key.as_str()) {
+                p = p.decimals(0);
+            }
             // Gaussian Blur takes tenths of a pixel (its command runs 0.1 to 1000), not whole pixels (#21811).
             if command == "filter.blur.gaussianBlur" && p.key == "radius" {
                 // A typed value rounds to them. Snapped to the step instead, 2.55 went down to 2.5 (#30276).
@@ -921,6 +935,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 };
             }
             p = defringe_width_tooltip(command, p);
+            p = distort_access_key(command, p);
             name_feather_row(command, &mut p);
             if p.key == "seed" && matches!(p.kind, ParamKind::Int { .. }) {
                 p = p.randomize();
@@ -979,6 +994,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     if command == super::shadows_highlights_dialog::COMMAND {
         list = super::shadows_highlights_dialog::rows(list);
     }
+    if command == warp_text_styles::COMMAND {
+        list = greyed_without_warp_style(list);
+    }
     if command == CONVERT_PROFILE && convert_profile_option_state(app).is_some() {
         for param in &mut list {
             if param.key == "dither" {
@@ -992,6 +1010,18 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         }
     }
     list
+}
+
+/// Warp Text's rows below Style take input only with a style; with None they are greyed and their numbers empty, as in
+/// the reference application (#32425).
+fn greyed_without_warp_style(list: Vec<Param>) -> Vec<Param> {
+    let styles: Vec<String> = match list.iter().find(|p| p.key == warp_text_styles::KEY).map(|p| &p.kind) {
+        Some(ParamKind::Choice { options, .. }) => options.iter().map(|(id, _)| id.clone()).filter(|id| id != "none").collect(),
+        _ => return list,
+    };
+    list.into_iter()
+        .map(|p| if p.key == warp_text_styles::KEY { p } else { p.enabled_when_in(warp_text_styles::KEY, styles.iter().cloned()).blank_when_disabled() })
+        .collect()
 }
 
 /// The read-only shape swatch beside Name, shared by the Edit menu and Pen path dialog. Not a full-width row: one of
@@ -2063,6 +2093,11 @@ fn open_as(
         params = params.into_iter().map(|p| crate::menus::frame_convert_row(app, layer, &p.key).unwrap_or(p)).collect();
     }
     let mut fields = fields(app, command, &params);
+    // Auto Options… keeps the Levels layer whose menu opened it, whichever layer is active at OK (#25709).
+    let levels_layer = layer.filter(|_| command == photocraft_engine::presets::levels::AUTO);
+    if let Some(layer) = levels_layer {
+        fields.set("layer", FieldValue::Json(json!(layer.0)));
+    }
     // Crystallize draws new cells on every run: the preview and OK share a seed drawn here, and the Seed field keeps
     // its 0 (#27685).
     if command == "filter.pixelate.crystallize" {
@@ -2081,13 +2116,15 @@ fn open_as(
     }
     let params = if command == "edit.definePattern" { super::define_pattern_dialog::rows(app, &fields, params)? } else { params };
     let params = if command == super::define_brush_dialog::COMMAND { brush_name_row(app, &fields, params) } else { params };
-    let captured = if command == MATCH_COLOR {
-        json!(app.session.active().map(|st| (st.doc.id, st.active_layer)))
-    } else if command == rows::LENS_BLUR {
+    let captured = match command {
+        MATCH_COLOR => json!(app.session.active().map(|st| (st.doc.id, st.active_layer))),
         // The Depth Map Source lists this document's alpha channels by index.
-        json!({ LENS_BLUR_DOCUMENT: app.session.active().map(|st| st.doc.id) })
-    } else {
-        Value::Null
+        rows::LENS_BLUR => json!({ LENS_BLUR_DOCUMENT: app.session.active().map(|st| st.doc.id) }),
+        _ if levels_layer.is_some() => {
+            // OK under another active document is refused, as a frame dialog's is.
+            json!({ "frameDocument": app.session.active().map(|st| st.doc.id) })
+        }
+        _ => Value::Null,
     };
     // Replace Color resets Fuzziness to the last confirmed value it opens with.
     // Localized Color Clusters also reopens as saved, but Reset turns it off.
@@ -2408,7 +2445,22 @@ pub fn open_smart_edit_with_spec(app: &mut PhotocraftApp, command: &str, label: 
     crate::dialogs::params::open_param_unsaved(app, command, opening, target, build)
 }
 
+/// Warp Text's rows: the Style menu has an icon beside each style, in the reference's groups (#3656) and None resets
+/// the other values (#32426), and OK over an emptied number shows the invalid-entry alert and leaves the dialog open
+/// (#32429).
+fn warp_text_row(command: &str, p: Param) -> Param {
+    if command != warp_text_styles::COMMAND {
+        return p;
+    }
+    match p.key.as_str() {
+        warp_text_styles::KEY => warp_text_styles::style_row(p),
+        "bend" | "horizontalDistortion" | "verticalDistortion" => p.alert_when_empty(),
+        _ => p,
+    }
+}
+
 const WAVE_SLIDERS: [&str; 5] = ["generators", "wavelengthMin", "wavelengthMax", "amplitudeMin", "amplitudeMax"];
+const TILES_SLIDERS: [&str; 2] = ["count", "maxOffset"];
 
 fn wave_slider_row(command: &str, p: Param) -> Param {
     if command == "filter.distort.wave" && WAVE_SLIDERS.contains(&p.key.as_str()) { p.decimals(0) } else { p }
@@ -2425,7 +2477,8 @@ fn radial_blur_amount_row(command: &str, p: Param) -> Param {
 }
 
 /// An Amount remembered or recorded (smart filter, action step) with a fraction, from before the slider moved in whole
-/// numbers, runs as Radial Blur's field shows it: halves show as the even number (#30142).
+/// numbers, runs as Radial Blur's field shows it (#30142). A half remembered or from an action step reaches the field
+/// already rounded up; a smart filter's arrives as it is, and the field shows it as the even number.
 fn apply_whole_radial_blur_amount(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
     if command == rows::RADIAL_BLUR
         && let Some(amount) = fields.number("amount")
@@ -2440,6 +2493,17 @@ fn apply_whole_crystallize_size(command: &str, fields: &DialogFields, params: &m
         && let Some(size) = fields.number("cellSize")
     {
         params.insert("cellSize".into(), json!(size.round_ties_even()));
+    }
+}
+
+/// A fraction saved by an older Tiles dialog runs as the whole number the field shows (#32174).
+fn apply_whole_tiles_values(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
+    if command == "filter.stylize.tiles" {
+        for key in TILES_SLIDERS {
+            if let Some(value) = fields.number(key) {
+                params.insert(key.into(), json!(value.round_ties_even()));
+            }
+        }
     }
 }
 
@@ -2550,6 +2614,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         }
     }
     apply_whole_crystallize_size(command, fields, &mut map);
+    apply_whole_tiles_values(command, fields, &mut map);
     if command == rows::RADIAL_BLUR
         && let Some([x, y]) = fields.point("center")
     {
@@ -2915,7 +2980,7 @@ fn warp_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
         vertical_distortion: 0.0,
         horizontal: true,
     });
-    // A style without a short id (from a PSD) shows as None, with the layer's values.
+    // A style without a short id (from a PSD) shows as None. The layer's values show once a style is picked.
     fields.insert("style".into(), json!(photocraft_text::warp::short_style(&w.style).unwrap_or("none")));
     fields.insert("bend".into(), json!(w.value));
     fields.insert("horizontalDistortion".into(), json!(w.horizontal_distortion));
@@ -3105,7 +3170,8 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
             app.ui.status_error = false;
             crate::dialogs::alerts::alert(app, tl!(EMPTY_AREA_ERROR));
         } else if !auto_align_no_match(app, &command, &error) {
-            crate::notices::error(app, error);
+            // The status and the notice say it in the interface language; the command's own error stays English.
+            crate::notices::error(app, crate::app::refusal_status(&error));
         }
     }
 }
@@ -4099,8 +4165,15 @@ mod define_custom_shape_path_tests;
 #[path = "../define_brush_empty_area_before_name_tests.rs"]
 mod define_brush_empty_area_before_name_tests;
 #[cfg(test)]
+#[path = "warp_text_empty_field_tests.rs"]
+mod warp_text_empty_field_tests;
+#[cfg(test)]
 #[path = "filter_dialog/warp_text_styles_tests.rs"]
 mod warp_text_styles_tests;
+
+#[cfg(test)]
+#[path = "warp_text_none_controls_tests.rs"]
+mod warp_text_none_controls_tests;
 
 #[cfg(test)]
 #[path = "warp_text_none_reset_tests.rs"]
@@ -4116,6 +4189,10 @@ mod feather_selection_decimals_tests;
 #[cfg(test)]
 #[path = "match_color_use_selection_state_tests.rs"]
 mod match_color_use_selection_state_tests;
+
+#[cfg(test)]
+#[path = "trace_contour_edge_tests.rs"]
+mod trace_contour_edge_tests;
 
 #[cfg(test)]
 #[test]

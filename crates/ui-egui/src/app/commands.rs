@@ -456,7 +456,9 @@ impl PhotocraftApp {
         if crate::paint_mouse::is_mixer_toggle(id) {
             return crate::paint_mouse::run_mixer_toggle(self, id, params);
         }
-        let Some(target) = target else { return jobs_ui::run_typed(self, id, params) };
+        let Some(target) = target else {
+            return jobs_ui::run_typed(self, id, params);
+        };
         let mut typed = None;
         let refocused = self.with_document(target, |app| {
             typed = Some(jobs_ui::run_typed(app, id, params));
@@ -646,11 +648,11 @@ impl PhotocraftApp {
                 match params.get("as") {
                     None => None,
                     Some(value) => match value.as_str() {
-                        Some(mode @ ("pixels" | "path" | "shape")) => Some(mode),
+                        Some(mode @ ("pixels" | "path" | "shape" | "smart")) => Some(mode),
                         _ => {
                             return Err(EngineError::Automation {
                                 code: AutomationErrorCode::InvalidParameters,
-                                message: "`as` must be pixels, path or shape".into(),
+                                message: "`as` must be pixels, path, shape or smart".into(),
                             });
                         }
                     },
@@ -841,7 +843,8 @@ impl PhotocraftApp {
             self.ui.status = loaded_type_styles_status(reply);
             self.ui.status_error = false;
         }
-        // The preset is applied but its shape is gone: the message stays until the next command that succeeds.
+        // The tool is switched but part of the preset was not applied (its shape is gone, or its options do not
+        // decode): the message stays until the next command that succeeds.
         if id == "tool.presets.select"
             && let Some(warning) = reply["warning"].as_str()
         {
@@ -1136,11 +1139,15 @@ impl PhotocraftApp {
         self.sync_document_snap();
         // The Layers panel filter belongs to the active document (#10877).
         crate::layer_filter_ui::per_document::follow_document(self);
+        // So does the status bar item (#27867).
+        let open: Vec<_> = self.session.documents().iter().map(|st| (st.doc.id, self.session.document_serial(st.doc.id))).collect();
+        crate::chrome_ui::follow_status_items(&mut self.ui.chrome, &open);
         self.sync_document_show();
         // The Paths panel selection and canvas context menu belong to the active document.
         // Ordinary edits replace the snapshot and advance its revision; a replaced snapshot
-        // without a newer revision is a reopened document, even with the same ID.
-        let document = self.session.active().map(|st| (st.doc.id, st.revision, std::sync::Arc::downgrade(&st.doc)));
+        // without a newer revision is a reopened document, even with the same ID, unless it is the same open document
+        // (same ID and admission serial) at the same revision: a save that is no edit can move it to a new allocation.
+        let document = self.session.active().map(|st| (st.doc.id, st.revision, std::sync::Arc::downgrade(&st.doc), self.session.document_serial(st.doc.id)));
         // The document that was active before this sync, which a new document opens next to (#19797).
         let previous = self.path_document.as_ref().map(|(id, ..)| *id);
         // Crop's Fill goes back to its default entry when another document that was already open
@@ -1160,7 +1167,9 @@ impl PhotocraftApp {
             self.ui.tool_options.crop.fill = craft::draw::ui::crop::CropFill::Background;
         }
         let same_document = match (&self.path_document, &document) {
-            (Some((old_id, old_revision, old_source)), Some((id, revision, source))) => old_id == id && (revision > old_revision || old_source.ptr_eq(source)),
+            (Some((old_id, old_revision, old_source, old_serial)), Some((id, revision, source, serial))) => {
+                old_id == id && (revision > old_revision || old_source.ptr_eq(source) || (revision == old_revision && serial.is_some() && serial == old_serial))
+            }
             (None, None) => true,
             _ => false,
         };
@@ -1193,6 +1202,9 @@ impl PhotocraftApp {
         // closed one's id (#19610, #32397).
         crate::view_cmds::sync_snap_to(self);
         let ids: Vec<DocId> = self.session.documents().iter().map(|d| d.doc.id).collect();
+        // A document closed and reopened under its id is another opening: the path it interrupted is gone with it.
+        let openings: Vec<(DocId, u64)> = self.session.documents().iter().map(|d| (d.doc.id, d.source())).collect();
+        self.interrupted_pens.retain(|p| openings.contains(&(p.document(), p.source())));
         // Tracked sources identify open instances even when close/reopen preserves the document ID.
         let documents = self.session.documents();
         // The Type tool's kept layouts go with their document, so a file reopened under its id is laid out anew (#5400).
