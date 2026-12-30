@@ -9,8 +9,8 @@ use craft::ui::display::Text;
 use craft::ui::form::{Field, FieldGroup, SliderField};
 use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
-use craft::ui::runtime::env::{LengthUnits, UnitKind};
-use craft::ui::text::{LinkedFields, NumberField};
+use craft::ui::runtime::env::{Env, LengthUnits, UnitKind, Word, WordRows, WordsOverride, with_env};
+use craft::ui::text::{LinkMode, LinkedFields, LinkedWords, NumberField};
 use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
 
@@ -142,12 +142,29 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         // The W/H chain: with it on, `cloneSource.set` gives a new W or H to both (#27606).
         let mut size = Mixed::each([Some(slot.scale[0]), Some(slot.scale[1])]);
         // A slot from before the range can hold a ratio that no pair inside it keeps, such as 800:1. A link is shown off
-        // for it, and an edit of W or H turns it off: following that ratio, typing would change nothing.
+        // for it, and an edit of W or H turns it off (#27601).
         let [w, h] = slot.scale;
         let keepable = w / h > 0.0 && (w / h).max(h / w) <= 400.0;
         let shown_linked = slot.linked && keepable;
         let mut linked = shown_linked;
-        let out = LinkedFields::new(tl!("Size"), Bind::bound(&mut size), Bind::bound(&mut linked)).captions(["W", "H"]).range(1.0..=400.0).decimals(1).show(ui);
+        // The fields follow the link as the command does: a value typed in one goes to both as it is (#29177). Such a link has
+        // another name in the widget, so the scope gives it this one's. Turning the link on is left to the command, so the
+        // fields start anew then instead of setting H to W themselves.
+        let name = Env::of(ui).words::<LinkedWords>().keep_ratio.clone();
+        let words = WordRows::new().row(Word::keyed("linkedFields.sameValues", "Make all settings the same"), name.as_str());
+        let out = with_env(
+            ui,
+            |scope| scope.words = Some(WordsOverride::Overlay(words)),
+            |ui| {
+                LinkedFields::new(tl!("Size"), Bind::bound(&mut size), Bind::bound(&mut linked))
+                    .mode(LinkMode::Equal)
+                    .edit_target(shown_linked)
+                    .captions(["W", "H"])
+                    .range(1.0..=400.0)
+                    .decimals(1)
+                    .show(ui)
+            },
+        );
         if let Some(new) = out.edit.events.landed() {
             let gesture = out.edit.events.last().and_then(EditEvent::id);
             if let Some(w) = new[0].same().copied().flatten().filter(|w| (w - slot.scale[0]).abs() > 1e-9) {
