@@ -1,6 +1,9 @@
 //! New Document's 8-bit Grayscale fills (#28328).
 use crate::Session;
 use crate::color_cmds::ColorExt;
+use craft_cms::pipeline::Stage;
+use craft_cms::profile::{Lut, LutKind};
+use craft_cms::{Clut, Curve, Profile, ProfileClass};
 use serde_json::json;
 
 fn level(s: &Session) -> i32 {
@@ -102,16 +105,46 @@ fn black_and_white_keep_their_levels_at_any_alpha_without_reading_the_profile() 
     }
 }
 
+/// A gray profile whose perceptual table is lighter than gamma 2.2 and whose colorimetric table is gamma 2.2, so
+/// the rendering intent changes the level. As a v4 table profile, it also has a lifted perceptual black point for Black
+/// Point Compensation to reach.
+fn intent_sensitive_gray() -> Profile {
+    let table = |gamma: f32| {
+        // The PCS is XYZ, encoded with Y = 1 at about half of the table's range: take Y to the gray level.
+        let curve = (0..1024).map(|i| (i as f32 / 1023.0 * 65535.0 / 32768.0).min(1.0).powf(gamma.recip())).collect();
+        let y = Clut::sample(vec![2; 3], 1, |xyz, out| out[0] = xyz[1]).unwrap();
+        let stages = vec![Stage::Curves(vec![Curve::Identity; 3]), Stage::Clut(y), Stage::Curves(vec![Curve::Table(curve)])];
+        Some(Lut { kind: LutKind::Lut16, inputs: 3, outputs: 1, stages })
+    };
+    // The way back, gamma 2.2 to XYZ: the black point is only the perceptual one in a profile with such a table.
+    let d50 = craft_cms::math::D50;
+    let xyz = Clut::sample(vec![2], 3, |v, out| out.iter_mut().zip(d50).for_each(|(o, w)| *o = v[0] * (w * 32768.0 / 65535.0) as f32)).unwrap();
+    let stages = vec![Stage::Curves(vec![Curve::Gamma(2.2)]), Stage::Clut(xyz), Stage::Curves(vec![Curve::Identity; 3])];
+    let mut p = Profile::gray(d50, Curve::Gamma(2.2)).unwrap();
+    p.class = ProfileClass::Output;
+    p.a2b = [None, Some(Lut { kind: LutKind::Lut16, inputs: 1, outputs: 3, stages }), None];
+    p.b2a = [table(1.8), table(2.2), None];
+    p
+}
+
 #[test]
 fn session_intent_and_black_point_setting_match_convert_to_profile() {
     let mut s = crate::session();
-    let gamma = "gray-gamma-2.2";
-    for (intent, bpc) in [("perceptual", false), ("perceptual", true), ("relative", false)] {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("intent-sensitive-gray.icc");
+    std::fs::write(&path, intent_sensitive_gray().with_encoded_bytes().to_bytes().as_slice()).unwrap();
+    let gray = path.to_str().unwrap();
+    let mut levels = Vec::new();
+    // A dark colour, where Black Point Compensation moves the level.
+    for (intent, bpc) in [("perceptual", false), ("perceptual", true), ("relative", true)] {
         s.execute("edit.colorSettings", json!({"intent": intent, "bpc": bpc})).unwrap();
-        s.execute("file.new", json!({"width":2,"height":2,"background":"#0ac81e"})).unwrap();
-        s.execute("edit.convertToProfile", json!({"profile":gamma,"dither":false})).unwrap();
+        s.execute("file.new", json!({"width":2,"height":2,"background":"#0a1e0a"})).unwrap();
+        s.execute("edit.convertToProfile", json!({"profile":gray,"dither":false})).unwrap();
         let converted = level(&s);
-        s.execute("file.new", json!({"width":2,"height":2,"mode":"gray","background":"#0ac81e","profile":gamma})).unwrap();
+        s.execute("file.new", json!({"width":2,"height":2,"mode":"gray","background":"#0a1e0a","profile":gray})).unwrap();
         assert_eq!(level(&s), converted, "{intent} bpc {bpc}");
+        levels.push(converted);
     }
+    // Each setting gives its own level, so ignoring either one would show above.
+    assert!(levels[0] < levels[1] && levels[1] < levels[2], "{levels:?}");
 }
