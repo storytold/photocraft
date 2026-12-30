@@ -13,7 +13,7 @@ use craft::ui::runtime::env::UnitKind;
 use craft::ui::sections::Section;
 use craft::ui::text::NumberField;
 use egui::Ui;
-use photocraft_doc::Layer;
+use photocraft_doc::{Document, Layer, LayerContent, LayerId};
 use serde_json::json;
 use std::ops::RangeInclusive;
 
@@ -40,6 +40,36 @@ fn field(
         .unwrap_or_default();
     let (v, change) = stroke::land(key, &events)?;
     Some((v?, change))
+}
+
+/// What the Command section's buttons work on (#31361): the frame's smart object, and whether it links to a file outside the
+/// document. `None` for an empty frame, for content that is no smart object, and with Lock All on the frame or its content.
+fn command_target(doc: &Document, frame: &Layer) -> Option<(LayerId, bool)> {
+    let content = frame.children()?.first()?;
+    let LayerContent::Smart(smart) = &content.content else { return None };
+    let linked = !photocraft_io::linked::is_embedded(&doc.metadata, &smart.source);
+    (!doc.effective_locks(content.id).all).then_some((content.id, linked))
+}
+
+/// The Command section: Edit Contents, and Convert to Linked for embedded content or Embed for linked content. It returns the
+/// command picked and the layer it runs on.
+fn commands(ui: &mut Ui, target: Option<(LayerId, bool)>) -> Option<(&'static str, LayerId)> {
+    // An empty or locked frame shows Embed, as measured for an empty one.
+    let second = match target {
+        Some((_, false)) => (tl!("Convert to Linked…"), "layer.smartObjects.convertToLinked"),
+        _ => (tl!("Embed"), "layer.smartObjects.convertToEmbedded"),
+    };
+    let mut picked = None;
+    Section::new(tl!("Command")).show(ui, |ui, _| {
+        Row::new().show(ui, |ui, _| {
+            for (label, command) in [(tl!("Edit Contents"), "layer.smartObjects.editContents"), second] {
+                if Button::new(label).enabled(target.is_some()).show(ui).clicks > 0 {
+                    picked = target.map(|(layer, _)| (command, layer));
+                }
+            }
+        });
+    });
+    picked
 }
 
 /// Frame-aware Properties: W/H/X/Y edit the container; the content can be selected, fitted or replaced.
@@ -145,6 +175,12 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
     }
     for mode in fit {
         let r = app.run("layer.frame.fit", json!({"layer":id.0,"mode":mode}));
+        report(app, r);
+    }
+    let content = app.session.active().and_then(|st| command_target(&st.doc, l));
+    if let Some((command, layer)) = commands(ui, content) {
+        let ctx = ui.ctx().clone();
+        let r = crate::menus::invoke(app, &ctx, command, json!({"layer":layer.0}));
         report(app, r);
     }
 }

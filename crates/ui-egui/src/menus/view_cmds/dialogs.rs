@@ -2892,10 +2892,10 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
     if id == "file.openExrParts" && (no_params(params) || path_only) {
         return open_exr_parts_dialog(app, params);
     }
-    // Export Contents naming its `layer` but no `path` asks for the file like the menu does, for that smart object; with
-    // a `path` the engine writes it.
-    let named_export = id == "layer.smartObjects.exportContents" && params.get("path").is_none_or(Value::is_null);
-    if !no_params(params) && !named_export {
+    // Export Contents and Convert to Linked naming their `layer` but no `path` ask for the file like the menu does, for that
+    // smart object; with a `path` the engine writes it.
+    let named = matches!(id, "layer.smartObjects.exportContents" | "layer.smartObjects.convertToLinked") && params.get("path").is_none_or(Value::is_null);
+    if !no_params(params) && !named {
         return None;
     }
     if id == "file.export.layersToFiles"
@@ -3000,8 +3000,12 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             }))
         }
         "layer.smartObjects.convertToLinked" => {
+            let layer = match photocraft_engine::cmd::explicit_layer(&app.session, params) {
+                Ok(layer) => layer,
+                Err(e) => return Some(Err(e.to_string())),
+            };
             let st = app.session.active()?;
-            let (doc, layer) = (st.doc.id, st.active_layer?);
+            let (doc, layer) = (st.doc.id, layer.or(st.active_layer)?);
             let (name, bytes) = match photocraft_engine::smart_cmds::contents_of(&st.doc, layer) {
                 Ok(c) => c,
                 Err(e) => return Some(Err(e.to_string())),
