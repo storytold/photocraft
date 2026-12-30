@@ -172,6 +172,14 @@ struct GestureOrigin {
     slot: Option<bool>,
     /// The Shape bar's tool defaults a preview may have mutated, when the bar snapshots them.
     tool_defaults: Option<ToolDefaults>,
+    /// Whether a preview (`Update`) has already named the slot, so only the first preview does.
+    preview_slot_recorded: bool,
+    /// The `field_of` of the gesture's first concrete paint/stroke `Update`, used for the
+    /// cancel's coalesce key so it lands in the preview's history step (width is `stroke-w`,
+    /// not the generic `stroke`).
+    preview_field: Option<&'static str>,
+    /// The `field_of` of the `Begin`'s `before`, the cancel's field when no preview named one.
+    begin_field: Option<&'static str>,
 }
 
 /// Only the tool defaults the Shape bar's paint/stroke arms write during a gesture: the
@@ -230,18 +238,32 @@ fn slot_of(change: &ShapeChange) -> Option<bool> {
 
 /// The slot a `Begin`'s `before` names, when it names a single value.
 fn begin_slot<T>(event: &EditEvent<T>, slot: impl FnOnce(&T) -> Option<bool>) -> Option<bool> {
-    if let EditEvent::Begin { before: Mixed::Same(before), .. } = event {
-        slot(before)
-    } else {
-        None
-    }
+    if let EditEvent::Begin { before: Mixed::Same(before), .. } = event { slot(before) } else { None }
+}
+
+/// The `field_of` of a `Begin`'s `before`, when it names a paint/stroke change.
+fn begin_field<T>(event: &EditEvent<T>, field: impl FnOnce(&T) -> Option<&'static str>) -> Option<&'static str> {
+    if let EditEvent::Begin { before: Mixed::Same(before), .. } = event { field(before) } else { None }
+}
+
+/// The `field_of` of a paint/stroke change, `None` for geometry and other changes.
+fn paint_field(change: &ShapeChange) -> Option<&'static str> {
+    slot_of(change).map(|_| field_of(change))
 }
 
 /// Remembers the selected layer's fill and stroke at a gesture's `Begin`, before any of its
 /// previews reach the document. With no selected shape but a tool-defaults snapshot (the
 /// Shape bar), records a defaults-only origin, so a `Cancel` restores the prior defaults
 /// without ever editing the document.
-fn remember_origin<T>(app: &mut PhotocraftApp, prefix: &str, event: &EditEvent<T>, target: Option<&SelectedShape>, slot: Option<bool>, tool_defaults: Option<ToolDefaults>) {
+fn remember_origin<T>(
+    app: &mut PhotocraftApp,
+    prefix: &str,
+    event: &EditEvent<T>,
+    target: Option<&SelectedShape>,
+    slot: Option<bool>,
+    field: Option<&'static str>,
+    tool_defaults: Option<ToolDefaults>,
+) {
     if let EditEvent::Begin { id, .. } = event {
         let (doc, layer, fill, stroke) = match target {
             Some(t) => (Some(t.doc), Some(t.layer), t.fill.clone(), t.stroke.clone()),
@@ -253,7 +275,10 @@ fn remember_origin<T>(app: &mut PhotocraftApp, prefix: &str, event: &EditEvent<T
             }
         };
         app.ctx().data_mut(|data| {
-            data.insert_temp(origin_key(prefix, id), GestureOrigin { doc, layer, fill, stroke, slot, tool_defaults });
+            data.insert_temp(
+                origin_key(prefix, id),
+                GestureOrigin { doc, layer, fill, stroke, slot, tool_defaults, preview_slot_recorded: false, preview_field: None, begin_field: field },
+            );
         });
     }
 }
@@ -292,18 +317,39 @@ fn cancel_slot(preferred: Option<bool>, recorded: Option<bool>) -> Option<bool> 
     preferred.or(recorded)
 }
 
-/// Records the slot of a gesture's first concrete preview (`Update`) when its `Begin` did
-/// not name one, so a later `Cancel` with no single `before` still restores the right slot.
-fn record_preview_slot<T>(app: &mut PhotocraftApp, prefix: &str, event: &EditEvent<T>, slot: Option<bool>) {
-    let Some(slot) = slot else { return };
+/// The slot and field a gesture restores after a preview, and whether a preview has named
+/// them: the first concrete paint/stroke `Update` wins over the slot its `Begin` named (a
+/// width scrub and a paint pick are different slots and fields), later previews never change
+/// it, and a non-paint `Update` (geometry, `slot`/`field` both `None`) does not consume it.
+fn preview_record(
+    recorded: Option<bool>,
+    recorded_field: Option<&'static str>,
+    preview_recorded: bool,
+    slot: Option<bool>,
+    field: Option<&'static str>,
+) -> (Option<bool>, Option<&'static str>, bool) {
+    if preview_recorded || (slot.is_none() && field.is_none()) {
+        return (recorded, recorded_field, preview_recorded);
+    }
+    (slot.or(recorded), field, true)
+}
+
+/// Records the slot and field of a gesture's first concrete paint/stroke `Update`, so a later
+/// `Cancel` restores the slot the preview actually edited (width versus paint) under the
+/// preview's own history field.
+fn record_preview_slot<T>(app: &mut PhotocraftApp, prefix: &str, event: &EditEvent<T>, slot: Option<bool>, field: Option<&'static str>) {
+    if slot.is_none() && field.is_none() {
+        return;
+    }
     let Some(id) = event.id() else { return };
     let key = origin_key(prefix, &id);
     app.ctx().data_mut(|data| {
         if let Some(mut origin) = data.get_temp::<GestureOrigin>(key) {
-            if origin.slot.is_none() {
-                origin.slot = Some(slot);
-                data.insert_temp(key, origin);
-            }
+            let (slot, field, preview_recorded) = preview_record(origin.slot, origin.preview_field, origin.preview_slot_recorded, slot, field);
+            origin.slot = slot;
+            origin.preview_field = field;
+            origin.preview_slot_recorded = preview_recorded;
+            data.insert_temp(key, origin);
         }
     });
 }
@@ -337,7 +383,7 @@ fn origin_edit(origin: &GestureOrigin, is_stroke: bool) -> Value {
 /// only a document that is no longer active, or a layer that is gone, edits nothing. A slot
 /// already back at its origin runs no empty history step. The edit carries the gesture's
 /// coalesce key, so it lands in the same history step as the previews.
-fn restore_origin<T>(app: &mut PhotocraftApp, prefix: &str, event: &EditEvent<T>, preferred: Option<bool>) -> bool {
+fn restore_origin<T>(app: &mut PhotocraftApp, prefix: &str, event: &EditEvent<T>, preferred: Option<bool>, preferred_field: Option<&'static str>) -> bool {
     let Some(origin) = take_origin(app, prefix, event) else { return false };
     let Some(is_stroke) = cancel_slot(preferred, origin.slot) else { return false };
     // A defaults-only origin (no selected shape) restores the tool defaults and edits nothing.
@@ -358,7 +404,7 @@ fn restore_origin<T>(app: &mut PhotocraftApp, prefix: &str, event: &EditEvent<T>
     }
     let unchanged = if is_stroke { current.stroke == origin.stroke } else { current.fill == origin.fill };
     if !unchanged {
-        let field = if is_stroke { "stroke" } else { "fill" };
+        let field = origin.preview_field.or(preferred_field).or(origin.begin_field).unwrap_or(if is_stroke { "stroke" } else { "fill" });
         edit_selected(app, &current, origin_edit(&origin, is_stroke), field, event);
     }
     true
@@ -1015,17 +1061,27 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
     let mut star_points_alert = false;
     for event in &out.events {
         if matches!(event, EditEvent::Begin { .. }) {
-            remember_origin(app, "photocraft.shape-options-gesture", event, target.as_ref(), begin_slot(event, slot_of), Some(tool_defaults_of(&app.ui.tool_options)));
+            remember_origin(
+                app,
+                "photocraft.shape-options-gesture",
+                event,
+                target.as_ref(),
+                begin_slot(event, slot_of),
+                begin_field(event, paint_field),
+                Some(tool_defaults_of(&app.ui.tool_options)),
+            );
             continue;
         }
         if matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. }) {
             let _ = take_origin(app, "photocraft.shape-options-gesture", event);
         }
-        if matches!(event, EditEvent::Cancel { .. }) && restore_origin(app, "photocraft.shape-options-gesture", event, proposal(event).and_then(slot_of)) {
+        if matches!(event, EditEvent::Cancel { .. })
+            && restore_origin(app, "photocraft.shape-options-gesture", event, proposal(event).and_then(slot_of), proposal(event).and_then(paint_field))
+        {
             continue;
         }
         if matches!(event, EditEvent::Update { .. }) {
-            record_preview_slot(app, "photocraft.shape-options-gesture", event, proposal(event).and_then(slot_of));
+            record_preview_slot(app, "photocraft.shape-options-gesture", event, proposal(event).and_then(slot_of), proposal(event).and_then(paint_field));
         }
         let Some(change) = proposal(event) else { continue };
         if matches!(event, EditEvent::Cancel { .. }) && already_shown(change, kind, &appearance, &settings) {
@@ -1188,17 +1244,27 @@ pub(crate) fn pen_stroke_cells(app: &mut PhotocraftApp, ui: &mut egui::Ui, ppi: 
     }
     for event in &out.events {
         if matches!(event, EditEvent::Begin { .. }) {
-            remember_origin(app, "photocraft.pen-stroke-cells-gesture", event, target.as_ref(), begin_slot(event, slot_of), None);
+            remember_origin(
+                app,
+                "photocraft.pen-stroke-cells-gesture",
+                event,
+                target.as_ref(),
+                begin_slot(event, slot_of),
+                begin_field(event, paint_field),
+                Some(tool_defaults_of(&app.ui.tool_options)),
+            );
             continue;
         }
         if matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. }) {
             let _ = take_origin(app, "photocraft.pen-stroke-cells-gesture", event);
         }
-        if matches!(event, EditEvent::Cancel { .. }) && restore_origin(app, "photocraft.pen-stroke-cells-gesture", event, Some(true)) {
+        if matches!(event, EditEvent::Cancel { .. })
+            && restore_origin(app, "photocraft.pen-stroke-cells-gesture", event, Some(true), proposal(event).and_then(paint_field))
+        {
             continue;
         }
         if matches!(event, EditEvent::Update { .. }) {
-            record_preview_slot(app, "photocraft.pen-stroke-cells-gesture", event, Some(true));
+            record_preview_slot(app, "photocraft.pen-stroke-cells-gesture", event, proposal(event).and_then(slot_of), proposal(event).and_then(paint_field));
         }
         let Some(change) = proposal(event) else { continue };
         // A cancelled gesture restoring what the cells already show reached no edit: run nothing.
@@ -1311,17 +1377,32 @@ pub(crate) fn pen_paint_swatches(app: &mut PhotocraftApp, ui: &mut egui::Ui, edi
         let prefix = if is_stroke { "photocraft.pen-paint-stroke-gesture" } else { "photocraft.pen-paint-fill-gesture" };
         for event in &out.edit.events {
             if matches!(event, EditEvent::Begin { .. }) {
-                remember_origin(app, prefix, event, target.as_ref(), Some(is_stroke), None);
+                remember_origin(
+                    app,
+                    prefix,
+                    event,
+                    target.as_ref(),
+                    Some(is_stroke),
+                    Some(if is_stroke { "stroke" } else { "fill" }),
+                    Some(tool_defaults_of(&app.ui.tool_options)),
+                );
                 continue;
             }
             if matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. }) {
                 let _ = take_origin(app, prefix, event);
             }
-            if matches!(event, EditEvent::Cancel { .. }) && restore_origin(app, prefix, event, Some(is_stroke)) {
+            if matches!(event, EditEvent::Cancel { .. }) && restore_origin(app, prefix, event, Some(is_stroke), Some(if is_stroke { "stroke" } else { "fill" }))
+            {
                 continue;
             }
             if matches!(event, EditEvent::Update { .. }) {
-                record_preview_slot(app, prefix, event, Some(is_stroke));
+                record_preview_slot(
+                    app,
+                    prefix,
+                    event,
+                    paint_proposal(event).map(|_| is_stroke),
+                    paint_proposal(event).map(|_| if is_stroke { "stroke" } else { "fill" }),
+                );
             }
             let Some(paint) = paint_proposal(event) else { continue };
             // A cancelled gesture restoring what the chip already shows reached no edit: run nothing.

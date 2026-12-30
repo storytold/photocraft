@@ -193,7 +193,7 @@ pub(super) fn parse_fill(v: &Value) -> std::result::Result<Option<Fill>, String>
             g.get("reverse").and_then(Value::as_bool).unwrap_or(false),
         );
         // The rest of a gradient, so a read-modify-write (the shape swatches) loses nothing.
-        if let Fill::Gradient { aspect_ratio, opacity_stops, midpoints, offset, dither, align, .. } = &mut fill {
+        if let Fill::Gradient { aspect_ratio, opacity_stops, midpoints, offset, dither, align, interpolation, .. } = &mut fill {
             if let Some(v) = g.get("aspectRatio") {
                 *aspect_ratio = v
                     .as_f64()
@@ -219,20 +219,141 @@ pub(super) fn parse_fill(v: &Value) -> std::result::Result<Option<Fill>, String>
             if let Some(a) = g.get("align").and_then(Value::as_bool) {
                 *align = a;
             }
+            if let Some(iv) = g.get("interpolation") {
+                *interpolation = Some(Box::new(parse_gradient_interpolation(iv)?));
+            }
         }
         return Ok(Some(fill));
     }
     if let Some(name) = v.get("pattern").and_then(Value::as_str) {
-        return Ok(Some(Fill::Pattern {
-            name: name.into(),
-            scale: f64p(v, "scale").unwrap_or(100.0) as f32 / 100.0,
-            id: String::new(),
-            angle: 0.0,
-            link: true,
-            phase: (0.0, 0.0),
-        }));
+        let finite = |key: &str| -> std::result::Result<Option<f64>, String> {
+            match v.get(key) {
+                None => Ok(None),
+                Some(Value::Null) => Err(format!("pattern `{key}` must be a finite number")),
+                Some(x) => x.as_f64().filter(|n| n.is_finite()).map(Some).ok_or_else(|| format!("pattern `{key}` must be a finite number")),
+            }
+        };
+        let scale = f32_finite(finite("scale")?.unwrap_or(100.0), "pattern `scale`")? / 100.0;
+        let id = match v.get("id") {
+            None => String::new(),
+            Some(Value::String(s)) => s.clone(),
+            Some(_) => return Err("pattern `id` must be a string".into()),
+        };
+        let angle = f32_finite(finite("angle")?.unwrap_or(0.0), "pattern `angle`")?;
+        let link = match v.get("link") {
+            None => true,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err("pattern `link` must be a boolean".into()),
+        };
+        let phase = match v.get("phase") {
+            None => (0.0, 0.0),
+            Some(Value::Array(a)) if a.len() == 2 => (
+                f32_finite(
+                    a.first().and_then(Value::as_f64).filter(|n| n.is_finite()).ok_or("pattern `phase` must be [x, y] finite numbers")?,
+                    "pattern `phase`",
+                )?,
+                f32_finite(
+                    a.get(1).and_then(Value::as_f64).filter(|n| n.is_finite()).ok_or("pattern `phase` must be [x, y] finite numbers")?,
+                    "pattern `phase`",
+                )?,
+            ),
+            Some(_) => return Err("pattern `phase` must be [x, y] finite numbers".into()),
+        };
+        return Ok(Some(Fill::Pattern { name: name.into(), scale, id, angle, link, phase }));
     }
     Err(format!("unrecognised fill {v}"))
+}
+
+/// Converts a finite `f64` to `f32`, erroring when the converted value is non-finite
+/// (a finite but overflowing `f64` such as `1e39` must not be stored as `inf`).
+fn f32_finite(n: f64, what: &str) -> std::result::Result<f32, String> {
+    let value = n as f32;
+    if value.is_finite() { Ok(value) } else { Err(format!("{what} must be representable as a finite f32")) }
+}
+
+/// A gradient's native interpolation record, as `crate::shape_paint_ui::paint_param` emits
+/// it: `method`, `smoothness` (0..=100), `stops` (`[[t, colour], …]`), and the optional
+/// `midpoints` / `opacity_stops` / `opacity_midpoints` lists. Present fields are validated
+/// strictly; absent lists default to empty.
+fn parse_gradient_interpolation(iv: &Value) -> std::result::Result<photocraft_doc::effects::GradientInterpolation, String> {
+    let obj = iv.as_object().ok_or("gradient `interpolation` must be an object")?;
+    let method = obj
+        .get("method")
+        .and_then(Value::as_str)
+        .filter(|m| matches!(*m, "classic" | "perceptual" | "linear" | "smooth"))
+        .ok_or("gradient `interpolation.method` must be one of classic, perceptual, linear, smooth")?
+        .to_owned();
+    let smoothness = obj
+        .get("smoothness")
+        .and_then(Value::as_f64)
+        .filter(|n| n.is_finite() && (0.0..=100.0).contains(n))
+        .map(|n| n as f32)
+        .ok_or("gradient `interpolation.smoothness` must be a finite number from 0 to 100")?;
+    let stops_v = obj.get("stops").and_then(Value::as_array).ok_or("gradient `interpolation.stops` must be an array")?;
+    if stops_v.len() > MAX_GRADIENT_STOPS {
+        return Err(format!("too many interpolation stops (max {MAX_GRADIENT_STOPS})"));
+    }
+    let mut stops = Vec::with_capacity(stops_v.len());
+    for s in stops_v {
+        if !s.as_array().is_some_and(|a| a.len() == 2) {
+            return Err("gradient `interpolation.stops` entries must be [location 0..=1, colour]".into());
+        }
+        let t = s
+            .get(0)
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite() && (0.0..=1.0).contains(n))
+            .map(|n| n as f32)
+            .ok_or("gradient `interpolation.stops` entries must be [location 0..=1, colour]")?;
+        let c = s.get(1).and_then(color).ok_or("gradient `interpolation.stops` entries must be [location 0..=1, colour]")?;
+        stops.push((t, c));
+    }
+    let units = |key: &str| -> std::result::Result<Vec<f32>, String> {
+        match obj.get(key) {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(Value::Array(a)) => {
+                if a.len() > MAX_GRADIENT_STOPS {
+                    return Err(format!("too many interpolation {key} (max {MAX_GRADIENT_STOPS})"));
+                }
+                a.iter()
+                    .map(|x| {
+                        x.as_f64()
+                            .filter(|n| n.is_finite() && (0.0..=1.0).contains(n))
+                            .map(|n| n as f32)
+                            .ok_or_else(|| format!("gradient `interpolation.{key}` entries must be finite numbers from 0 to 1"))
+                    })
+                    .collect()
+            }
+            Some(_) => Err(format!("gradient `interpolation.{key}` must be an array")),
+        }
+    };
+    let pairs = |key: &str| -> std::result::Result<Vec<(f32, f32)>, String> {
+        match obj.get(key) {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(Value::Array(a)) => {
+                if a.len() > MAX_GRADIENT_STOPS {
+                    return Err(format!("too many interpolation {key} (max {MAX_GRADIENT_STOPS})"));
+                }
+                a.iter()
+                    .map(|s| {
+                        if !s.as_array().is_some_and(|entry| entry.len() == 2) {
+                            return Err(format!("gradient `interpolation.{key}` entries must be [location 0..=1, value 0..=1]"));
+                        }
+                        let at = |i: usize| s.get(i).and_then(Value::as_f64).filter(|n| n.is_finite() && (0.0..=1.0).contains(n)).map(|n| n as f32);
+                        Ok((
+                            at(0).ok_or_else(|| format!("gradient `interpolation.{key}` entries must be [location 0..=1, value 0..=1]"))?,
+                            at(1).ok_or_else(|| format!("gradient `interpolation.{key}` entries must be [location 0..=1, value 0..=1]"))?,
+                        ))
+                    })
+                    .collect()
+            }
+            Some(_) => Err(format!("gradient `interpolation.{key}` must be an array")),
+        }
+    };
+    let mut record = photocraft_doc::effects::GradientInterpolation::new(method, smoothness, stops);
+    record.midpoints = units("midpoints")?;
+    record.opacity_stops = pairs("opacity_stops")?;
+    record.opacity_midpoints = units("opacity_midpoints")?;
+    Ok(record)
 }
 
 pub(super) fn stroke_json(s: &ShapeStroke) -> Value {
@@ -430,4 +551,38 @@ pub(super) fn live_from_params(cmd: &str, kind: &str, p: &Value, prev: Option<&L
         }
         o => return Err(bad(cmd, format!("unknown kind `{o}`"))),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_GRADIENT_STOPS, Value, parse_fill};
+    use serde_json::json;
+
+    #[test]
+    fn interpolation_midpoints_over_the_stop_budget_error() {
+        let midpoints: Vec<Value> = (0..=MAX_GRADIENT_STOPS).map(|_| json!(0.5)).collect();
+        let fill = json!({"gradient": {"stops": [[0.0, "#000000"], [1.0, "#ffffff"]], "interpolation": {"method": "smooth", "smoothness": 42.0, "stops": [[0.0, "#000000"], [1.0, "#ffffff"]], "midpoints": midpoints}}});
+        assert!(parse_fill(&fill).is_err(), "1025 interpolation midpoints exceed the stop budget");
+    }
+
+    #[test]
+    fn pattern_scale_overflowing_f32_errors() {
+        let fill = json!({"pattern": "Bricks", "scale": 1e39});
+        assert!(parse_fill(&fill).is_err(), "a finite f64 scale that overflows f32 must not be stored as inf");
+    }
+
+    #[test]
+    fn pattern_phase_with_three_entries_errors() {
+        let fill = json!({"pattern": "Bricks", "scale": 150.0, "phase": [1.0, 2.0, 3.0]});
+        assert!(parse_fill(&fill).is_err(), "phase is exactly [x, y], not truncated");
+    }
+
+    #[test]
+    fn pattern_with_full_metadata_parses() {
+        let fill = json!({"pattern": "Bricks", "scale": 150.0, "id": "bricks-7", "angle": -30.0, "link": false, "phase": [3.0, -4.0]});
+        assert_eq!(
+            parse_fill(&fill).unwrap(),
+            Some(photocraft_doc::Fill::Pattern { name: "Bricks".into(), scale: 1.5, id: "bricks-7".into(), angle: -30.0, link: false, phase: (3.0, -4.0) })
+        );
+    }
 }
