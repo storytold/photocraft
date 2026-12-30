@@ -1291,8 +1291,10 @@ fn form_builder(key: &'static str, title: &'static str, params: Vec<Param>) -> i
 fn open_custom_par(app: &mut PhotocraftApp) -> Result<Value, String> {
     let name = tl!("Untitled").to_string();
     let fields = DialogFields::from_pairs([("name", FieldValue::Text(name)), ("ratio", FieldValue::Number(1.0))]);
+    // No factor holds OK back: one past the range is its nearest end, and text that is no number is the lowest.
     let factor = ParamKind::number(Some(0.1), Some(10.0), 1.0, 0.1, 3);
-    let params = vec![Param::new("name", tl!("Name:"), ParamKind::text("")).select_on_focus(), Param::new("ratio", tl!("Factor:"), factor)];
+    let factor = Param::new("ratio", tl!("Factor:"), factor).refuse_letters().clamp_quietly().unreadable_as(0.1);
+    let params = vec![Param::new("name", tl!("Name:"), ParamKind::text("")).select_on_focus(), factor];
     let build = form_builder(CUSTOM_PAR, "Save Pixel Aspect Ratio", params);
     // Unsaved, so every open starts from the defaults, with the name selected to be typed over.
     let id = crate::dialogs::params::open_param_unsaved(app, CUSTOM_PAR, fields, Value::Null, move |fields| build(fields).opens_on_field(true));
@@ -1466,9 +1468,13 @@ fn custom_par(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
         let entry = named(app, n)?;
         return Ok(select_par(app, entry));
     }
-    let c = parse_custom_par(p)?;
+    let mut c = parse_custom_par(p)?;
+    let entered_ratio = c.ratio;
+    if let Some(ratio) = p.get("ratio").and_then(Value::as_f64) {
+        c.ratio = ((ratio * 1000.0).round() / 1000.0) as f32;
+    }
     let name = c.name.clone();
-    let view_id = save_par(&mut app.ui.shell, c);
+    let view_id = save_par(&mut app.ui.shell, c, entered_ratio);
     store_pars(app);
     let ratio = crate::view_cmds::pixel_aspect_ratio(&view_id);
     crate::view_cmds::choose_pixel_aspect(app, view_id);
@@ -1485,8 +1491,9 @@ fn select_par(app: &mut PhotocraftApp, entry: ParEntry) -> Value {
 /// Puts `c` on the list, which is keyed by factor, and returns the `ViewOptions::pixel_aspect` that selects it. A factor
 /// already listed gives that entry, factory ones included, the new name in its place; a new one goes at the end. Square
 /// keeps its name and the check: its factor adds an entry of its own (#27908).
-fn save_par(shell: &mut ShellUi, mut c: CustomPar) -> String {
-    let same = |ratio: f32| (ratio - c.ratio).abs() < SAME_RATIO;
+fn save_par(shell: &mut ShellUi, mut c: CustomPar, entered_ratio: f32) -> String {
+    // Match existing entries at their saved precision and reuse an exact match for the rounded value.
+    let same = |ratio: f32| (ratio - entered_ratio).abs() < SAME_RATIO || ratio == c.ratio;
     let square = same(1.0);
     // A list of an earlier version can hold a factor twice: the entry that has the name already is the one meant,
     // else the first one listed.

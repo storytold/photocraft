@@ -76,3 +76,28 @@ fn clicking_the_marquee_button_without_a_selection_opens_the_workspace() {
     assert!(h.state().select_mask_target.is_some(), "the workspace opened: {:?}", h.state().ui.status);
     assert!(!h.state().ui.status_error, "no refusal in the status bar: {:?}", h.state().ui.status);
 }
+
+/// Bitmap and Indexed Color documents with a selection: the shortcut and the menu refuse with the mode's reason, not the
+/// generic one, and the workspace opener gives the same reason (#31864).
+#[test]
+fn unsupported_modes_keep_their_reason_in_the_shortcut_menu_and_workspace_refusals() {
+    for mode in ["bitmap", "indexed"] {
+        let mut app = app_with_doc();
+        if mode == "bitmap" {
+            app.run("image.mode.grayscale", json!({})).unwrap();
+            app.run("image.mode.bitmap", json!({"method": "threshold"})).unwrap();
+        } else {
+            app.run("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "forced": "none"})).unwrap();
+        }
+        app.run("select.all", json!({})).unwrap();
+        let ctx = app.ctx().clone();
+
+        let reason = crate::shortcut_dispatch::disabled_reason(&app, SELECT_AND_MASK);
+        assert!(reason.contains("Bitmap and Indexed Color"), "{mode}: {reason}");
+        let menu = crate::menus::invoke(&mut app, &ctx, SELECT_AND_MASK, json!({})).unwrap_err();
+        assert!(menu.contains("Bitmap and Indexed Color") && !menu.contains("needs a selection"), "{mode}: {menu}");
+        let direct = crate::select_mask_ui::open_without_selection(&mut app).unwrap_err();
+        assert!(direct.contains("Bitmap and Indexed Color") && !direct.contains("needs a selection"), "{mode}: {direct}");
+        assert!(app.select_mask_target.is_none(), "{mode}");
+    }
+}
