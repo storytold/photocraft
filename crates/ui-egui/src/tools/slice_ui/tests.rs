@@ -68,3 +68,22 @@ fn dragging_a_piece_moves_the_whole_covered_slice() {
     assert_eq!(doc.slices.list[0].rect, photocraft_geom::Rect::new(5, 0, 65, 60));
     assert_eq!(app.ui.slices.preview, None);
 }
+
+#[test]
+fn send_to_back_keeps_the_moved_slice_selected_only_if_it_is_visible() {
+    for (lower, visible) in [([0, 0, 80, 30], true), ([0, 0, 40, 60], false)] {
+        let mut app = app();
+        let other = app.run("slice.new", json!({"rect": lower})).unwrap()["slice"].as_u64().unwrap() as u32;
+        let moved = app.run("slice.new", json!({"rect": [0, 0, 40, 60]})).unwrap()["slice"].as_u64().unwrap() as u32;
+        select_stored(&mut app, Some(u64::from(moved)));
+        assert_eq!(selected_target(&app), Some(SliceTarget::Stored(moved)));
+
+        run_command(&mut app, SliceCommand::SendToBack);
+        assert_eq!(number_of(&app, other), Some(1));
+        assert_eq!(selected_target(&app), visible.then_some(SliceTarget::Stored(moved)));
+        run_command(&mut app, SliceCommand::Delete);
+        let slices = &app.session.active().unwrap().doc.slices;
+        assert!(slices.get(other).is_some());
+        assert_eq!(slices.get(moved).is_some(), !visible);
+    }
+}

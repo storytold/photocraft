@@ -847,7 +847,13 @@ fn run_command(app: &mut PhotocraftApp, command: SliceCommand) {
 /// Moves the selected stored slice in the stacking order (`slice.arrange`, #26575); nothing for an auto slice.
 fn arrange(app: &mut PhotocraftApp, direction: &str) -> Result<(), String> {
     match selected_target(app) {
-        Some(SliceTarget::Stored(id)) => app.run("slice.arrange", json!({"slice": id, "direction": direction})).map(|_| ()),
+        Some(SliceTarget::Stored(id)) => {
+            let done = app.run("slice.arrange", json!({"slice": id, "direction": direction}))?;
+            if done["moved"] == true {
+                select_stored(app, Some(u64::from(id)));
+            }
+            Ok(())
+        }
         _ => Ok(()),
     }
 }
