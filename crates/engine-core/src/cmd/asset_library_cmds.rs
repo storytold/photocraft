@@ -179,13 +179,16 @@ pub fn elements(s: &Session, layer: Option<&Layer>) -> Vec<(Element, Option<Swat
     Element::ALL.into_iter().filter_map(|element| offered(element).map(|color| (element, color))).collect()
 }
 
-/// The colour of the layer's Stroke effect, or of the start of its text.
+/// The colour of the layer's Stroke effect, of a visible one if it can, or of the start of its text.
 fn layer_color(element: Element, layer: &Layer) -> Option<SwatchColor> {
     let color = match (element, &layer.content) {
-        (Element::StrokeColor, _) => layer.effects.items.iter().find_map(|effect| match effect {
-            Effect::Stroke(StrokeFx { paint: FxPaint::Color(color), .. }) => Some(*color),
-            _ => None,
-        })?,
+        (Element::StrokeColor, _) => {
+            let strokes = layer.effects.items.iter().filter_map(|effect| match effect {
+                Effect::Stroke(StrokeFx { paint: FxPaint::Color(color), .. }) => Some((effect.enabled(), *color)),
+                _ => None,
+            });
+            strokes.min_by_key(|(visible, _)| !visible)?.1
+        }
         (Element::TextColor, LayerContent::Text(text)) => crate::type_extra_cmds::style_at(text, 0).unwrap_or_default().color,
         _ => return None,
     };
@@ -238,9 +241,11 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
     for (name, asset, document) in made {
         match libraries.add(&library.id, &name, &asset, document.as_deref()) {
             Ok(item) => added.push((item, name)),
-            Err(e) => {
-                for (item, _) in &added {
-                    libraries.remove_item(&library.id, item).ok();
+            Err(mut e) => {
+                for (item, name) in &added {
+                    if libraries.remove_item(&library.id, item).is_err() {
+                        e = format!("{e}; `{name}` was added and could not be removed again");
+                    }
                 }
                 return Err(EngineError::Other(e));
             }

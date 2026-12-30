@@ -41,9 +41,13 @@ fn pick(h: &mut H, row: &str) {
     h.run_steps(8);
 }
 
-fn names(h: &mut H) -> Vec<String> {
+fn each(h: &mut H, field: &str) -> Vec<String> {
     let reply = run(h, "library.get", json!({"library": "Mine"}));
-    reply["items"].as_array().unwrap().iter().map(|item| item["name"].as_str().unwrap().to_owned()).collect()
+    reply["items"].as_array().unwrap().iter().map(|item| item[field].as_str().unwrap().to_owned()).collect()
+}
+
+fn names(h: &mut H) -> Vec<String> {
+    each(h, "name")
 }
 
 fn select(h: &mut H, layer: &str) {
@@ -87,6 +91,25 @@ fn each_row_adds_one_asset_and_add_all_everything() {
         pick(&mut h, row);
     }
     assert_eq!(names(&mut h)[5..], ["#00FF00", "Box", "Box"]);
+    assert_eq!(each(&mut h, "type")[5..], ["color", "layerStyle", "graphic"]);
+}
+
+/// With two strokes, one of them hidden, the color is that of the one to see.
+#[test]
+fn the_stroke_color_is_that_of_a_visible_stroke() {
+    let mut h = library(true);
+    select(&mut h, "Box");
+    for color in ["#00ff00", "#0000ff"] {
+        run(&mut h, "layer.layerStyle.stroke", json!({"size": 3, "color": color, "add": true}));
+    }
+    for hidden in [0, 1] {
+        run(&mut h, "layer.setEffectsVisible", json!({"index": hidden, "visible": false}));
+        run(&mut h, "library.add", json!({"library": "Mine", "type": "strokeColor"}));
+        run(&mut h, "layer.setEffectsVisible", json!({"index": hidden, "visible": true}));
+    }
+    let mut colors = names(&mut h);
+    colors.sort();
+    assert_eq!(colors, ["#0000FF", "#00FF00"]);
 }
 
 /// An empty layer has no picture: Add all says so and adds none of the others.
