@@ -35,7 +35,17 @@ fn replace_footage_leaves_all_formats_open_and_omits_presets() {
 }
 
 fn check_footage_groups(request: &PickRequest) {
-    assert_eq!(request.filters[0], FileFilter::new("All Formats", &["*"]));
+    let all = &request.filters[0];
+    assert_eq!(all.name, "All Formats");
+    // The desktop portal and Windows take `*` as it is.
+    assert!(all.extensions.iter().any(|e| e == "*"), "{all:?}");
+    if cfg!(all(unix, not(target_vendor = "apple"))) {
+        // rfd's zenity fallback writes `*.{extension}`, and zenity splits that on spaces.
+        let matches_every_name = all.extensions.iter().any(|e| format!("*.{e}").split(' ').any(|pattern| pattern == "*"));
+        assert!(matches_every_name, "zenity would hide names with no dot: {all:?}");
+    } else {
+        assert_eq!(all.extensions, ["*"]);
+    }
     let offers = |ext: &str| request.filters[1..].iter().any(|f| f.extensions.iter().any(|e| e == ext));
     for ext in ["png", "gif", "jpg", "tif", "webp", "psd", "exr", "dng"] {
         assert!(offers(ext), "{ext}");

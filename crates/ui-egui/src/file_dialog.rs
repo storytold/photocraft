@@ -912,7 +912,7 @@ impl PhotocraftApp {
 #[cfg(any(test, target_arch = "wasm32"))]
 fn web_open_extensions(request: &PickRequest) -> Option<Vec<String>> {
     let first = request.filters.first()?;
-    if first.extensions == ["*"] {
+    if first.extensions.iter().any(|e| e == "*") {
         return Some(Vec::new());
     }
     if first.extensions.iter().map(String::as_str).eq(filters::OPEN_EXTS.iter().copied()) {

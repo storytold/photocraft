@@ -71,6 +71,12 @@ pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
     ("Keyboard Shortcuts", &["kys"]),
 ];
 
+/// The All Formats extensions that show every file. Without a desktop portal, Linux and the BSDs
+/// fall back to zenity, where rfd writes each extension as `*.{extension}` and zenity reads each
+/// space-separated word as a pattern. `*` alone becomes `*.*`, which hides names with no dot;
+/// `* *` becomes `*.* *`, whose second pattern matches every name.
+const EVERY_FILE: &[&str] = if cfg!(all(unix, not(target_vendor = "apple"))) { &["*", "* *"] } else { &["*"] };
+
 /// Replace Footage reads images directly. Presets, shortcuts and Photoshop Raw (which
 /// needs Raw Options) require File › Open's own handling.
 pub(super) fn footage_request(native_macos: bool) -> PickRequest {
@@ -81,7 +87,7 @@ pub(super) fn footage_request(native_macos: bool) -> PickRequest {
     OPEN_FILTERS
         .iter()
         .filter(|(_, exts)| !exts.iter().any(|ext| matches!(*ext, "abr" | "grd" | "asl" | "pat" | "aco" | "act" | "ase" | "kys" | "raw")))
-        .fold(PickRequest::open("file").filter("All Formats", &["*"]), |req, (name, exts)| req.filter(*name, exts))
+        .fold(PickRequest::open("file").filter("All Formats", EVERY_FILE), |req, (name, exts)| req.filter(*name, exts))
 }
 
 pub(super) use photocraft_engine::prefs::save_formats::SAVE_FILTERS;
