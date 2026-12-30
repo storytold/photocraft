@@ -44,7 +44,8 @@ pub fn prepare_table(app: &PhotocraftApp, p: &mut Value) -> Result<Vec<usize>, S
     m.retain(|k, _| {
         matches!(
             k.as_str(),
-            "preset" | "format" | "palette" | "colors" | "transparency" | "matte" | "webSnap" | "convertToSrgb" | "width" | "height" | "percent" | "resample"
+            "preset" | "format" | "palette" | "colors" | "dither" | "ditherAmount" | "transparency" | "matte" | "webSnap" | "convertToSrgb"
+                | "width" | "height" | "percent" | "resample"
         )
     });
     let settings = WebSettings::from_params(&source, "preview").map_err(|e| e.to_string())?;
@@ -186,6 +187,21 @@ mod tests {
         let before = cached();
         assert_eq!(run(&[([255, 0, 0], [0, 255, 0])]), [0, 255, 0, 255, 0, 0, 255, 255], "red shifted to green");
         assert!(Arc::ptr_eq(&before, &cached()), "picker drag must not re-encode");
+    }
+
+    #[test]
+    fn popularity_counts_use_the_pane_dither_settings() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 32, "height": 32, "background": "#191919"})).unwrap();
+        let counts = |dither: &str, amount: u8| {
+            let mut p = json!({"format": "gif", "palette": "restrictive", "dither": dither, "ditherAmount": amount, "convertToSrgb": false});
+            prepare_table(&app, &mut p).unwrap()
+        };
+        let plain = counts("none", 100);
+        assert_eq!(plain.iter().filter(|count| **count != 0).count(), 1);
+        assert_eq!(plain.iter().sum::<usize>(), 32 * 32);
+        assert_eq!(counts("diffusion", 0), plain);
+        assert_ne!(counts("diffusion", 100), plain);
     }
 
     #[test]
