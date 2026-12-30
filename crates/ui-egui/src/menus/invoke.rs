@@ -84,15 +84,26 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Va
 }
 
 pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> EngineResult<Value> {
-    invoke_with_origin(app, ctx, id, params, false)
+    invoke_with_origin(app, ctx, id, params, Origin::Menu)
+}
+
+enum Origin {
+    Menu,
+    LayersPanel,
+    LockShortcut,
+}
+
+/// Ctrl+/ toggles immediately, through the same admission checks as picking Lock Layers.
+pub(crate) fn invoke_lock_shortcut(app: &mut PhotocraftApp, ctx: &egui::Context, params: Value) -> Result<Value, String> {
+    invoke_with_origin(app, ctx, crate::layers_panel_ui::LOCK_LAYERS, params, Origin::LockShortcut).map_err(|error| error.to_string())
 }
 
 /// The Layers panel footer opens fill controls directly while retaining the menu's admission checks.
 pub(crate) fn invoke_from_layers_panel(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> Result<Value, String> {
-    invoke_with_origin(app, ctx, id, params, true).map_err(|error| error.to_string())
+    invoke_with_origin(app, ctx, id, params, Origin::LayersPanel).map_err(|error| error.to_string())
 }
 
-fn invoke_with_origin(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, mut params: Value, from_layers_panel: bool) -> EngineResult<Value> {
+fn invoke_with_origin(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, mut params: Value, origin: Origin) -> EngineResult<Value> {
     let picked = crate::delete_layer_prompt::take_pick(&mut params);
     if crate::perspective_crop_ui::blocks_menu(app, id) || crate::discard_ui::kept_by_perspective_crop(app, id, &params) {
         return Err(EngineError::Automation {
@@ -167,7 +178,10 @@ fn invoke_with_origin(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, mu
     }
     let revealed = crate::layer_reveal::mark(app);
     let history = crate::panels::history::mark(app);
-    let result = invoke_unguarded_typed(app, ctx, id, params, from_layers_panel);
+    let result = match origin {
+        Origin::LockShortcut => app.run_typed(id, params),
+        Origin::Menu | Origin::LayersPanel => invoke_unguarded_typed(app, ctx, id, params, matches!(origin, Origin::LayersPanel)),
+    };
     crate::layer_reveal::file(app, revealed);
     crate::panels::history::file(app, history);
     let r = result?;
@@ -1043,7 +1057,8 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             crate::smart_filter_dialog::open(app, layer, index).map(dialog_reply).map_err(EngineError::Other)
         }
         crate::layers_panel_ui::LOCK_LAYERS
-            if (params.is_null() || params.as_object().is_some_and(|o| o.is_empty())) && crate::layers_panel_ui::background_selected_alone(app) =>
+            if (params.is_null() || params.as_object().is_some_and(|o| o.is_empty()))
+                && app.session.active().is_some_and(|st| st.selected_layers().iter().any(|id| st.doc.is_background(*id))) =>
         {
             if let Some(reason) = app.session.disabled_reason(id) {
                 return Err(disabled(reason));

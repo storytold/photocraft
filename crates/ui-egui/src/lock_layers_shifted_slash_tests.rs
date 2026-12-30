@@ -70,6 +70,22 @@ fn background_menu_opens_the_dialog_without_toggling_the_lock() {
     app.run("layer.select", json!({"layer": background.0, "mode": "add"})).unwrap();
     assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
     assert!(crate::menus::is_enabled(&app, "layer.lockLayers"));
+    let st = app.session.active().unwrap();
+    let steps = st.history.past_len();
+    let layers = st.doc.layers.clone();
+    crate::menus::invoke(&mut app, &ctx, "layer.lockLayers", json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    assert_eq!(st.history.past_len(), steps);
+    assert!(st.doc.layers == layers);
+    let dialog = app.framework.dialogs.open_dialogs().pop().unwrap();
+    assert!(crate::layers_panel_ui::owns(dialog.key.as_deref().unwrap_or_default()));
+    app.framework.dialogs.close_by_id(dialog.id);
+    key(&mut app, Key::Escape, Modifiers::NONE);
+    key(&mut app, Key::Slash, Modifiers::COMMAND);
+    assert!(!app.dialog_open());
+    let st = app.session.active().unwrap();
+    assert_eq!(st.history.past_len(), steps + 1);
+    assert!(st.doc.layers.iter().all(|l| l.locks.all));
 }
 
 /// A key given to another command in Edit › Keyboard Shortcuts after frames ran takes the key from the dialog's row at
