@@ -306,6 +306,15 @@ fn ui_set_dock_fields_map_onto_the_workspace_atomically() {
     assert!(ok(&mut app, json!({"panels": {"layers": false}})) && ok(&mut app, json!({"panels": {"layers": true}})));
     assert!(is_front(&app, "layers"), "a group the old words open shows its first tab");
 
+    // Libraries has no index, but it is a tab of the Properties group.
+    run(&mut app, vec![Action::activate("libraries".to_owned())]).unwrap();
+    assert!(ok(&mut app, json!({"dockTabs": {"layers": 1}})));
+    assert!(is_front(&app, "libraries"), "a request for another group leaves it in front");
+    assert!(ok(&mut app, json!({"panels": {"properties": false}})));
+    assert!(["properties", "adjustments", "libraries"].iter().all(|panel| !is_shown(&app, panel)));
+    assert!(ok(&mut app, json!({"panels": {"properties": true}})));
+    assert!(is_front(&app, "properties") && is_shown(&app, "libraries"));
+
     // The end dock's total after a `dockWidth` request.
     assert!(ok(&mut app, json!({"dockWidth": 400.0})));
     let sizes = DockSizes::of(&ctx);

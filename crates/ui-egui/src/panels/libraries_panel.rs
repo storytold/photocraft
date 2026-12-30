@@ -6,6 +6,8 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::sync::{MutexGuard, TryLockError};
+use std::time::Duration;
 
 use craft::behavior::{DisplayOrder, IconId, ItemSource, Selection, SelectionChange};
 use craft::theme::Variant;
@@ -34,6 +36,7 @@ use photocraft_engine::Session;
 use photocraft_engine::asset_library_cmds::{Element, elements};
 use photocraft_engine::preset_store::{Asset, Library, LibraryItem, MAX_LIBRARY_NAME, PresetStoreExt, libraries_revision};
 use photocraft_engine::presets::swatches::{SwatchConv, hex};
+use photocraft_text::TextEngine;
 use serde_json::json;
 
 use super::preset_browser::picture;
@@ -132,7 +135,7 @@ pub struct LibrariesUi {
     /// The control that asks for the focus, and the passes it still may.
     focus: Option<(Focus, u8)>,
     contents: Contents,
-    /// The window has the focus.
+    /// The main window has the focus.
     in_front: bool,
 }
 
@@ -238,6 +241,14 @@ pub(crate) fn tick(app: &mut PhotocraftApp) {
         if in_front {
             app.ui.libraries.contents.at = None;
         }
+    }
+}
+
+/// A document window's part of [`tick`] (`ctx` draws it): the user can come back to that window too.
+pub(crate) fn check_window(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    if ctx.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::WindowFocused(true)))) {
+        app.ui.libraries.contents.at = None;
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
 }
 
@@ -599,9 +610,11 @@ fn tile<'a>(app: &PhotocraftApp, conv: &SwatchConv, item: &'a LibraryItem) -> Ti
                     let high = (rect.height() * cx.painter.ctx().pixels_per_point()).round().clamp(1.0, 512.0) as u32;
                     let ink = cx.ink();
                     // While the fonts are read or a job holds them, the line under it stands alone.
-                    if fonts_free() {
-                        picture(cx, rect, (key("library-font"), high, ink, fonts), || sample(&family, &style, high, ink));
-                    }
+                    let Some(mut engine) = free_fonts() else {
+                        cx.painter.ctx().request_repaint_after(Duration::from_millis(250));
+                        return;
+                    };
+                    picture(cx, rect, (key("library-font"), high, ink, fonts), || sample(&mut engine, &family, &style, high, ink));
                 },
             )
         }
@@ -632,14 +645,17 @@ fn font_line(app: &PhotocraftApp, family: &str, style: &CharStyle) -> String {
     format!("{family} {} — {size} {unit}", type_tool::style_label(&type_tool::selected_style(style)))
 }
 
-/// Whether the fonts can be asked now, without waiting for their scan or for a job that lays out type.
-fn fonts_free() -> bool {
-    photocraft_text::try_shared().is_some_and(|engine| !matches!(engine.try_lock(), Err(std::sync::TryLockError::WouldBlock)))
+/// The fonts, unless their scan runs or a job that lays out type holds them: drawing waits for neither.
+fn free_fonts() -> Option<MutexGuard<'static, TextEngine>> {
+    match photocraft_text::try_shared()?.try_lock() {
+        Ok(engine) => Some(engine),
+        Err(TryLockError::Poisoned(engine)) => Some(engine.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
 }
 
 /// The name of `family` drawn in `style`'s font, `high` pixels high.
-pub(super) fn sample(family: &str, style: &CharStyle, high: u32, ink: Color32) -> ColorImage {
-    let mut engine = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+pub(super) fn sample(engine: &mut TextEngine, family: &str, style: &CharStyle, high: u32, ink: Color32) -> ColorImage {
     // The face alone: the size, the colour and the lines of the style do not tell the font.
     let face = CharStyle {
         font_family: style.font_family.clone(),

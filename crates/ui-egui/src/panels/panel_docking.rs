@@ -1897,6 +1897,11 @@ fn shown_member(layout: &Layout<String>, panels: &[&str]) -> Option<String> {
     panels.iter().map(|panel| (*panel).to_owned()).find(|panel| layout.contains(panel))
 }
 
+/// The Libraries tab comes and goes with the Properties group, though the old words have no index for it.
+fn unindexed_member(key: &str) -> Option<String> {
+    (key == "properties").then(|| super::libraries_panel::PANEL.to_owned())
+}
+
 /// Whether `panel` is the selected tab of the group or tab node holding it (an accordion entry always is).
 fn selected(layout: &Layout<String>, panel: &String) -> bool {
     let Some(place) = layout.place(panel) else { return false };
@@ -1946,11 +1951,15 @@ fn legacy_on(layout: &Layout<String>, panels: Option<&Value>, dock_tabs: Option<
             // front. Each open shows the panel it opens, so the first is shown again after the others.
             Some(true) if first.is_none() => {
                 actions.extend(members.iter().map(|panel| Action::open((*panel).to_owned(), None)));
+                actions.extend(unindexed_member(key).filter(|panel| !layout.contains(panel)).map(|panel| Action::open(panel, None)));
                 actions.extend(members.first().map(|panel| Action::activate((*panel).to_owned())));
                 *first = members.first().map(|panel| (*panel).to_owned());
             }
             Some(false) => {
-                actions.extend(members.iter().map(|panel| (*panel).to_owned()).filter(|panel| layout.contains(panel)).map(Action::close));
+                let members = members.iter().map(|panel| (*panel).to_owned()).filter(|panel| layout.contains(panel));
+                // Not when it stands elsewhere.
+                let beside = unindexed_member(key).filter(|panel| members.clone().any(|member| group_members(layout, &member).contains(panel)));
+                actions.extend(members.chain(beside).map(Action::close));
                 *first = None;
             }
             _ => {}

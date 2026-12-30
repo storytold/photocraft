@@ -225,6 +225,17 @@ fn an_item_written_into_a_library_that_is_being_deleted_goes_with_it() {
     }
 }
 
+#[test]
+fn a_library_that_is_deleted_while_it_moves_into_the_store_leaves_nothing_there() {
+    let files = MemBackend::default();
+    let mut s = crate::session();
+    let library = create(&mut s, "Mine");
+    add(&mut s, &library, json!({"type": "color"}));
+    s.attach_preset_store(open(Box::new(DeletedMeanwhile { files: files.clone(), left: 0.into() })));
+    assert!(libraries(&mut s).is_empty());
+    assert!(files.list().unwrap().iter().all(|(name, _)| library_file_limit(name).is_none()), "{:?}", files.list());
+}
+
 /// Files on a disk with a trouble that comes and goes.
 #[derive(Clone, Default)]
 struct Troubled {
@@ -236,7 +247,7 @@ struct Troubled {
 enum Trouble {
     #[default]
     None,
-    /// No room for documents.
+    /// No room for documents, and none can be removed.
     Full,
     /// Library files cannot be read any more once an item is written.
     AfterItem,
@@ -258,7 +269,11 @@ impl PresetBackend for Troubled {
         self.files.list()
     }
     fn read(&self, name: &str, max: u64) -> Result<Vec<u8>, String> {
-        if self.is(Trouble::Unreadable) && name.matches('.').count() == 1 { Err("the disk does not answer".into()) } else { self.files.read(name, max) }
+        if self.is(Trouble::Unreadable) && name.matches('.').count() == 1 {
+            Err(format!("{name}: Too many open files (os error 24)"))
+        } else {
+            self.files.read(name, max)
+        }
     }
     fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
         if self.is(Trouble::Full) && name.ends_with(".pcraft") {
@@ -270,6 +285,9 @@ impl PresetBackend for Troubled {
         self.files.write(name, bytes)
     }
     fn remove(&self, name: &str) -> Result<(), String> {
+        if self.is(Trouble::Full) && name.ends_with(".pcraft") {
+            return Err("the disk does not answer".into());
+        }
         self.files.remove(name)
     }
 }
@@ -301,11 +319,15 @@ fn libraries_that_could_not_move_into_the_store_try_again() {
     for library in [&deleted, &elsewhere] {
         add(&mut s, library, json!({"type": "graphic", "layer": text}));
     }
+    // What needs no document is not held up by those that do.
+    let color = add(&mut s, &kept, json!({"type": "color"}));
     let disk = Troubled::default();
     disk.set(Trouble::Full);
     assert_eq!(s.attach_preset_store(open(Box::new(disk.clone()))).len(), 1);
+    let on_disk = |id: &str| disk.list().unwrap().iter().any(|(name, _)| name.contains(id));
+    assert_eq!((on_disk(&color), on_disk(&item)), (true, false));
     let got = run(&mut s, "library.get", json!({"library": kept}));
-    assert_eq!((got["items"].as_array().unwrap().len(), got["problems"].as_array().unwrap().len()), (1, 1));
+    assert_eq!((got["items"].as_array().unwrap().len(), got["problems"].as_array().unwrap().len()), (2, 1));
     assert_eq!(graphic_document(&s, &kept, &item).unwrap().layers.len(), 1);
     run(&mut s, "library.renameItem", json!({"library": kept, "item": item, "name": "New name"}));
     run(&mut s, "library.delete", json!({"library": deleted}));
@@ -320,7 +342,9 @@ fn libraries_that_could_not_move_into_the_store_try_again() {
     assert!(run(&mut s, "library.get", json!({"library": kept}))["problems"].as_array().unwrap().is_empty());
     let (mut s, warnings) = start(&disk.files);
     assert_eq!((libraries(&mut s), warnings.len()), (vec!["Kept".to_string()], 0));
-    assert_eq!(each(&items(&mut s, &kept), "name"), ["New name"]);
+    let found = items(&mut s, &kept);
+    assert_eq!(each(&found, "id"), [item.clone(), color]);
+    assert_eq!(found[0]["name"], "New name");
     assert_eq!(graphic_document(&s, &kept, &item).unwrap().layers.len(), 1);
     assert!(disk.list().unwrap().iter().all(|(name, _)| name.contains(&kept)), "nothing of the deleted ones is left");
 }
@@ -356,6 +380,25 @@ fn a_damaged_or_missing_file_is_reported_and_costs_nothing_else() {
     assert_eq!(got["problems"].as_array().unwrap().len(), 3, "{got}");
     assert!(s.execute("library.duplicateItem", json!({"library": good, "item": bare})).is_err(), "a copy would be as empty");
     assert_eq!(files.list().unwrap(), before, "the files are left for a program that can read them");
+}
+
+#[test]
+fn an_item_whose_document_cannot_be_removed_stays_whole() {
+    let disk = Troubled::default();
+    let mut s = crate::session();
+    s.attach_preset_store(open(Box::new(disk.clone())));
+    picture(&mut s);
+    let text = layer(&s, "Hello");
+    let library = create(&mut s, "Mine");
+    let item = add(&mut s, &library, json!({"type": "graphic", "layer": text}));
+    let params = json!({"library": library, "item": item});
+    disk.set(Trouble::Full);
+    assert!(s.execute("library.removeItem", params.clone()).is_err());
+    assert_eq!(items(&mut s, &library).len(), 1);
+    assert!(graphic_document(&s, &library, &item).is_ok());
+    disk.set(Trouble::None);
+    run(&mut s, "library.removeItem", params);
+    assert!(items(&mut s, &library).is_empty());
 }
 
 /// The disk failed between the two files of an item.
@@ -454,4 +497,45 @@ fn a_folder_on_disk_keeps_them() {
     let found = (libraries(&mut again), items(&mut again, "Mine").len());
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(found, (vec!["Mine".to_string()], 1));
+}
+
+/// Brushes that are not loaded would be written over at the next change.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_libraries_folder_that_cannot_be_read_costs_no_brushes() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = || {
+        let mut s = crate::session();
+        let warnings = s.attach_preset_store(crate::preset_store::open_dir(dir.path()));
+        (s, warnings)
+    };
+    let (mut s, _) = start();
+    let presets = std::sync::Arc::make_mut(&mut *s.tools.presets);
+    let mut mine = presets[0].clone();
+    (mine.name, mine.group, mine.builtin) = ("Mine".into(), "Ink".into(), false);
+    presets.push(mine);
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    std::fs::write(dir.path().join(LIBRARIES_DIR), b"a file").unwrap();
+    let (mut s, warnings) = start();
+    assert!(s.tools.presets.iter().any(|preset| preset.name == "Mine"));
+    assert!(warnings.len() == 1 && warnings[0].starts_with("Libraries: "), "{warnings:?}");
+    assert!(s.execute("library.list", json!({})).is_err());
+}
+
+/// A gradient that is not aligned with its layer runs over the canvas, and a selection shows a part of it.
+#[test]
+fn a_part_of_a_gradient_over_the_canvas_keeps_its_colors() {
+    let (mut s, _) = start(&MemBackend::default());
+    run(&mut s, "file.new", json!({"width": 100, "height": 10}));
+    run(&mut s, "select.rect", json!({"x": 40, "y": 0, "width": 20, "height": 10}));
+    run(&mut s, "layer.newFillLayer.gradient", json!({"angle": 0, "align": false, "stops": [[0, "#000000"], [1, "#ffffff"]]}));
+    let library = create(&mut s, "Mine");
+    let item = add(&mut s, &library, json!({"type": "graphic"}));
+    let doc = &s.active().unwrap().doc;
+    let graphic = graphic_document(&s, &library, &item).unwrap();
+    let [shown, kept] = [&**doc, &graphic].map(|doc| photocraft_compose::render(doc, doc.bounds()));
+    for x in [42, 57] {
+        assert_eq!(kept.get(x, 5), shown.get(x, 5));
+    }
 }
