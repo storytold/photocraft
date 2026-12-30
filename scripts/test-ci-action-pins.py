@@ -64,9 +64,27 @@ class ActionPins(unittest.TestCase):
                      '    steps: [uses: actions/checkout@v7.0.1]', '      - &a uses: actions/checkout@v7.0.1',
                      '      - !!str uses: actions/checkout@v7.0.1', '      - { ? uses: actions/checkout@v7.0.1 }',
                      '      - { &a uses: actions/checkout@v7.0.1 }', '      - name: &key uses',
-                     r'      - "\x75ses": actions/checkout@v7.0.1'):
+                     r'      - "\x75ses": actions/checkout@v7.0.1', r'      - name: &key "\x75ses"',
+                     '      - ? "us\\',
+                     '      - ?\n          uses', '      - ? # why\n          uses', '      - ? >-\n          uses',
+                     '      - ?\n          &key\n          uses', '      - name: &key\n          uses',
+                     '      - name: &key >-\n          uses'):
             with self.subTest(line=line):
                 self.assertEqual(len(problems(line)), 1)
+
+    def test_a_hash_inside_a_quoted_string_does_not_hide_the_rest_of_the_line(self):
+        for line in (r'      - {name: "Check \" #1", uses: actions/checkout@v7.0.1}',
+                     """      - {name: 'Check '' #1', uses: actions/checkout@v7.0.1}""",
+                     """      - {name: don't, run: "' #", uses: actions/checkout@v7.0.1}""",
+                     '      - {name: "Check\n          #1", uses: actions/checkout@v7.0.1}'):
+            with self.subTest(line=line):
+                self.assertEqual(len(problems(line)), 1)
+
+    def test_a_value_that_says_uses_and_a_quoted_comment_are_not_references(self):
+        self.assertEqual(problems(
+            '        field:', '          - uses', '          - run', '        other: [uses, run]',
+            f"""      - uses: actions/checkout@{SHA} # it's "v7" """, '      # uses: actions/checkout@v7.0.1',
+        ), [])
 
     def test_an_unreadable_reference_fails_in_a_locked_workflow_too(self):
         locked, found = pins.check({'w.yml': '      - { uses: actions/checkout@v7.0.1 }\n'})
@@ -81,7 +99,7 @@ class ActionPins(unittest.TestCase):
         self.assertNotIn('ci.yml', locked)
         for name, text in workflows.items():
             with self.subTest(name=name):
-                keys = sum(bool(USES_KEY.search(pins.uncommented(line))) for line in text.splitlines())
+                keys = sum(len(USES_KEY.findall(line)) for line in text.splitlines() if not line.lstrip().startswith('#'))
                 self.assertEqual(len(pins.references(text)[0]), keys)
 
 

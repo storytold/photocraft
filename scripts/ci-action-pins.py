@@ -27,39 +27,43 @@ KEY = re.compile(r'^\s*(?:-\s+)*' + NAME + r'\s*:(?:\s+(.*))?$')
 # A double-quoted key with a hex or Unicode escape may spell `uses` too.
 ANY_NAME = r'(?:' + NAME + r'''|"[^"]*\\[xuU][0-9a-fA-F]{2}[^"]*")'''
 # What may stand before a key: block indicators or a flow opening, then `?`, anchors and tags.
-BEFORE = r'(?:^\s*(?:[-?:]\s+)*|[\[{,]\s*)(?:(?:\?|[&!]\S*)\s+)*'
+START = r'(?:^\s*(?:[-?:]\s+)*|[\[{,]\s*)'
+BEFORE = START + r'(?:(?:\?|[&!]\S*)\s+)*'
+ANCHOR = r'&[^\s,\[\]{}]+'
+# Anchors, tags and block scalar headers, which may stand between a `?` or an anchor and its text.
+PROPERTY = r'(?:[&!]\S*|[|>][-+0-9]*)'
 ELSEWHERE = re.compile('|'.join((
     BEFORE + ANY_NAME + r'\s*:',
-    r'^\s*(?:[-?:]\s+)*(?:[&!]\S*\s+)*' + ANY_NAME + r'\s*$',  # its `:` is on a later line
-    r'&[^\s,\[\]{}]+\s+' + NAME + r'(?![\w-])',  # an alias of this anchor can be a key
+    START + r'\?\s+(?:[&!]\S*\s+)*(?:' + ANY_NAME + r'\s*$|"[^"]*\\$)',  # an explicit key; `:` comes later
+    ANCHOR + r'\s+(?:!\S*\s+)*' + ANY_NAME + r'(?![\w-])',  # an alias of this anchor can be a key
 )))
+# A `?` or an anchor left waiting for its text on the following lines. A list item that only says
+# `uses` has neither, and is a value.
+WAITING = re.compile(r'(?:' + START + r'\?|(?<!\S)' + ANCHOR + r')(?:\s+' + PROPERTY + r')*$')
+PROPERTIES = re.compile(r'\s*(?:' + PROPERTY + r'(?:\s+|$))+')
+AWAITED = re.compile(r'\s*(?:' + PROPERTY + r'\s+)*' + ANY_NAME)
+# A comment, unless a quote in it comes before a key: the `#` may then sit in a quoted string that
+# closes on this line, as in `{name: "a \" #1", uses: x}`. Keeping too much is refused below;
+# dropping too much would hide a key.
+COMMENT = re.compile(r'''(?:^|[ \t])#(?![^'"]*['"].*(?:uses|\\[xuU])).*''')
 PLAIN = re.compile(r'''[^\s'"#&*!|>{}\[\],%@`][^\s#]*''')
 COMMIT = re.compile(r'[\w.-]+/[\w.-]+(?:/[^@\s]+)?@[0-9a-f]{40}')
 IMAGE = re.compile(r'docker://\S+@sha256:[0-9a-f]{64}')
 
 
-def uncommented(line):
-    """The line without its comment: a `#` at the start or after a blank, outside quotes."""
-    quote = None
-    for at, char in enumerate(line):
-        if quote:
-            if char == quote:
-                quote = None
-        elif char in '\'"':
-            quote = char
-        elif char == '#' and (at == 0 or line[at - 1] in ' \t'):
-            return line[:at].rstrip()
-    return line.rstrip()
-
-
 def references(text):
     """Each `uses` value with its line number, then the lines whose `uses` this cannot read."""
     found, unread = [], []
+    waiting = False
     for number, line in enumerate(text.splitlines(), 1):
-        line = uncommented(line)
+        line = COMMENT.sub('', line).rstrip()
+        if not line:
+            continue
+        awaited = waiting and AWAITED.fullmatch(line)
+        waiting = bool(WAITING.search(line) or (waiting and PROPERTIES.fullmatch(line)))
         match = KEY.match(line)
         if match is None:
-            if ELSEWHERE.search(line):
+            if awaited or ELSEWHERE.search(line):
                 unread.append(number)
             continue
         value = match[1] or ''
