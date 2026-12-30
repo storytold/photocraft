@@ -15,7 +15,8 @@ use crate::panels::channels_panel::Row;
 enum Target {
     /// An alpha or spot channel, by its identity: a replacement at the same index is another channel.
     Channel(photocraft_doc::ChannelId),
-    QuickMask,
+    /// The Quick Mask, by its channel identity: re-entering Quick Mask makes a new one.
+    QuickMask(photocraft_doc::ChannelId),
 }
 
 /// The pending question: the active document's identity when it was asked, and its target.
@@ -24,12 +25,35 @@ pub(crate) struct Pending {
     target: Target,
 }
 
-/// The active document's ID, its admission serial, its revision, and the session's active generation.
-type Asked = (u64, Option<u64>, u64, u64);
+/// The active document's ID, its admission serial, its channel identities in order, and the
+/// session's active generation. The revision is not part of it: a font refresh re-renders type
+/// layers and advances the revision without touching any channel, so a revision check would
+/// refuse a question whose target is still exactly the channel asked about.
+struct Asked {
+    doc: u64,
+    serial: Option<u64>,
+    channels: Vec<photocraft_doc::ChannelId>,
+    generation: u64,
+}
+
+impl PartialEq for Asked {
+    fn eq(&self, other: &Self) -> bool {
+        self.doc == other.doc
+            && self.serial == other.serial
+            && self.generation == other.generation
+            && self.channels.len() == other.channels.len()
+            && self.channels.iter().zip(&other.channels).all(|(a, b)| a.is(b))
+    }
+}
 
 fn asked(app: &PhotocraftApp) -> Option<Asked> {
     let generation = app.session.active_generation();
-    app.session.active().map(|st| (st.doc.id.0, app.session.document_serial(st.doc.id), st.revision, generation))
+    app.session.active().map(|st| Asked {
+        doc: st.doc.id.0,
+        serial: app.session.document_serial(st.doc.id),
+        channels: st.doc.channel_ids(),
+        generation,
+    })
 }
 
 /// Asks before deleting `row`: an alpha or spot channel, or the Quick Mask row.
@@ -40,7 +64,10 @@ pub(crate) fn ask(app: &mut PhotocraftApp, row: Row) {
             let Some(channel) = app.session.active().and_then(|st| st.doc.channels.get(i)) else { return };
             (channel.name.clone(), Target::Channel(channel.id.clone()))
         }
-        Row::QuickMask => (tl!("Quick Mask").to_owned(), Target::QuickMask),
+        Row::QuickMask => {
+            let Some(id) = app.session.active().and_then(|st| st.doc.quick_mask.as_ref().map(|mask| mask.id.clone())) else { return };
+            (tl!("Quick Mask").to_owned(), Target::QuickMask(id))
+        }
         _ => return,
     };
     let question = crate::i18n::fmt(tl!("Delete the channel “{name}”?"), &[("name", name.as_str())]);
@@ -73,7 +100,7 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
             };
             app.run("channel.delete", json!({ "channel": index }))
         }
-        Target::QuickMask => crate::panels::run_quick_mask(app, json!({ "on": false })),
+        Target::QuickMask(_) => crate::panels::run_quick_mask(app, json!({ "on": false })),
     };
     if let Err(error) = result {
         alerts::report_error(app, error);
@@ -103,7 +130,7 @@ pub(crate) fn command_of(app: &PhotocraftApp, id: DialogId) -> Option<(String, s
             .active()
             .and_then(|st| st.doc.channels.iter().position(|channel| channel.id.is(id)))
             .map(|index| ("channel.delete".to_owned(), json!({ "channel": index }))),
-        Target::QuickMask => Some(("select.editInQuickMaskMode".to_owned(), json!({ "on": false }))),
+        Target::QuickMask(_) => Some(("select.editInQuickMaskMode".to_owned(), json!({ "on": false }))),
     }
 }
 
@@ -114,7 +141,7 @@ fn pending_in<'a>(app: &'a PhotocraftApp, id: DialogId) -> Option<&'a Pending> {
 
 fn refusal_for(app: &PhotocraftApp, pending: &Pending) -> Option<String> {
     let changed = || tl!("The document changed. Please request deletion again.").into();
-    if asked(app) != Some(pending.asked) {
+    if asked(app).as_ref() != Some(&pending.asked) {
         return Some(changed());
     }
     match &pending.target {
@@ -124,6 +151,11 @@ fn refusal_for(app: &PhotocraftApp, pending: &Pending) -> Option<String> {
             .and_then(|st| st.doc.channels.iter().find(|channel| channel.id.is(id)))
             .is_none()
             .then(changed),
-        Target::QuickMask => app.session.active().is_none_or(|st| st.doc.quick_mask.is_none()).then(changed),
+        Target::QuickMask(id) => app
+            .session
+            .active()
+            .and_then(|st| st.doc.quick_mask.as_ref())
+            .is_none_or(|mask| !mask.id.is(id))
+            .then(changed),
     }
 }

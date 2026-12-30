@@ -159,6 +159,82 @@ fn yes_after_the_document_changed_deletes_nothing() {
     assert!(names(&app).contains(&"Alpha 1".to_owned()), "the asked-about channel survives");
 }
 
+fn app_with_type_layer() -> (Box<PhotocraftApp>, photocraft_doc::LayerId, photocraft_doc::DocId) {
+    let mut app = app_with_channels();
+    let layer = photocraft_doc::LayerId(app.run("type.create", json!({"text": "Hello", "size": 24})).unwrap()["layer"].as_u64().unwrap());
+    let doc = app.session.active().unwrap().doc.id;
+    (app, layer, doc)
+}
+
+fn refresh_type_layer(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, layer: photocraft_doc::LayerId) {
+    let revision = app.session.active().unwrap().revision;
+    let before_steps = steps(app);
+    assert!(app.session.refresh_type_layers(&[photocraft_engine::TypeLayerRef { doc, layer, first_snapshot: false }]).is_empty());
+    assert!(app.session.active().unwrap().revision > revision, "the font refresh advanced the revision");
+    assert_eq!(steps(app), before_steps, "the font refresh took no history step");
+}
+
+#[test]
+fn yes_after_a_font_refresh_deletes_the_asked_channel() {
+    let (mut app, layer, doc) = app_with_type_layer();
+    let ctx = app.ctx().clone();
+    app.run("channel.target", json!({"channel": 0})).unwrap();
+    footer(&mut app, &ctx, Row::Alpha(0), Mods::default());
+    assert!(question(&app).is_some());
+    refresh_type_layer(&mut app, doc, layer);
+    assert_eq!(names(&app), ["Alpha 1", "Alpha 2"], "the font refresh left the channels unchanged");
+    yes(&mut app, &ctx);
+    assert_eq!(names(&app), ["Alpha 2"], "the asked-about channel is still deleted after a font-only refresh");
+}
+
+#[test]
+fn yes_after_a_font_refresh_and_a_sibling_channel_change_deletes_nothing() {
+    let (mut app, layer, doc) = app_with_type_layer();
+    let ctx = app.ctx().clone();
+    app.run("channel.target", json!({"channel": 0})).unwrap();
+    footer(&mut app, &ctx, Row::Alpha(0), Mods::default());
+    assert!(question(&app).is_some());
+    refresh_type_layer(&mut app, doc, layer);
+    app.run("channel.new", json!({"name": "Later"})).unwrap();
+    let (after_change, after_steps) = (names(&app), steps(&app));
+    yes(&mut app, &ctx);
+    assert_eq!((names(&app), steps(&app)), (after_change, after_steps), "a sibling channel change still refuses, font refresh or not");
+    assert!(names(&app).contains(&"Alpha 1".to_owned()), "the asked-about channel survives");
+}
+
+#[test]
+fn yes_on_the_quick_mask_row_after_a_font_refresh_leaves_quick_mask() {
+    let (mut app, layer, doc) = app_with_type_layer();
+    let ctx = app.ctx().clone();
+    app.run("select.rect", json!({"x": 8, "y": 8, "width": 16, "height": 16})).unwrap();
+    app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    footer(&mut app, &ctx, Row::QuickMask, Mods::default());
+    assert!(question(&app).is_some());
+    refresh_type_layer(&mut app, doc, layer);
+    assert!(quick_mask_on(&app), "the font refresh left the same Quick Mask on");
+    yes(&mut app, &ctx);
+    assert!(!quick_mask_on(&app), "the asked Quick Mask is still left after a font-only refresh");
+}
+
+#[test]
+fn control_yes_on_the_quick_mask_row_after_exit_and_reenter_reports_the_refusal() {
+    let mut app = app_with_channels();
+    let ctx = app.ctx().clone();
+    app.run("select.rect", json!({"x": 8, "y": 8, "width": 16, "height": 16})).unwrap();
+    app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    footer(&mut app, &ctx, Row::QuickMask, Mods::default());
+    assert!(question(&app).is_some());
+    app.run("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    let after_reenter = steps(&app);
+    assert!(quick_mask_on(&app), "a new Quick Mask is on, but it is not the one asked about");
+    let reply = control(&mut app, "ui.dialog.confirm", json!({"choice": "yes"}));
+    assert_eq!(reply["ok"], json!(false), "{reply}");
+    assert!(reply["error"].as_str().is_some_and(|error| error.contains("document changed")), "{reply}");
+    assert!(question(&app).is_some(), "the question stays open");
+    assert!(quick_mask_on(&app) && steps(&app) == after_reenter, "the re-entered Quick Mask is untouched");
+}
+
 #[test]
 fn alt_click_and_a_drop_act_at_once() {
     let mut app = app_with_channels();
