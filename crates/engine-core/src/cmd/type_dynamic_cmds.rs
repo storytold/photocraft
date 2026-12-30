@@ -2,7 +2,7 @@
 //! (`photocraft_text` lays it out), its word and line spacing, and switching it off. The layer
 //! keeps its text and its own type sizes throughout, until Release makes the fitted sizes its own.
 
-use photocraft_doc::text::{DynamicLayout, DynamicText, Orientation, ParagraphStyle, TextRun, TextShape};
+use photocraft_doc::text::{CharStyle, DynamicLayout, DynamicText, Orientation, ParagraphStyle, TextRun, TextShape};
 use photocraft_doc::{LayerContent, LayerId, TextLayer};
 use photocraft_text::{TextEngine, TextLayout};
 use serde_json::{Value, json};
@@ -176,8 +176,6 @@ struct FittedLine {
     /// Its characters in the layer's text, with the spaces and the break that end it.
     start: usize,
     end: usize,
-    /// What the layer's own sizes are multiplied by.
-    scale: f32,
     /// Its width (px).
     width: f32,
     /// Fixed leading (pt); `None` (automatic) on the first line.
@@ -202,10 +200,10 @@ fn released(t: &TextLayer, dpi: f32) -> Result<TextLayer> {
     let fitted = engine.layout(t, dpi);
     // The same characters at the layer's own sizes; without a box none of them is hidden.
     let own = engine.layout(&TextLayer { shape: TextShape::Point, ..plain.clone() }, dpi);
-    let lines = fitted_lines(t, &fitted, &own);
-    let spaces = word_spaces(t, &fitted, &own, &lines);
+    let lines = fitted_lines(t, &fitted);
+    let spaces = word_spaces(t, &fitted, &own);
     for slack in SLACK {
-        let mut out = TextLayer { runs: released_runs(t, &lines, &spaces, slack), ..plain.clone() };
+        let mut out = TextLayer { runs: released_runs(t, &fitted, &own, &lines, &spaces, slack), ..plain.clone() };
         out.sync_summary();
         let mut laid = engine.layout(&out, dpi);
         // The Block layout makes room for raised and stretched letters above its first line, a text box does not.
@@ -224,8 +222,7 @@ fn released(t: &TextLayer, dpi: f32) -> Result<TextLayer> {
     Err(EngineError::Other("ordinary type cannot keep the look of this Dynamic Text".into()))
 }
 
-fn fitted_lines(t: &TextLayer, fitted: &TextLayout, own: &TextLayout) -> Vec<FittedLine> {
-    let size = |l: &TextLayout, at: usize| l.styles.get(style_index(l, at)).map_or(1.0, |s| s.size_pt);
+fn fitted_lines(t: &TextLayer, fitted: &TextLayout) -> Vec<FittedLine> {
     let paragraphs = t.paragraph_runs();
     let paragraph = |at: usize| {
         let mut end = 0;
@@ -245,20 +242,21 @@ fn fitted_lines(t: &TextLayer, fitted: &TextLayout, own: &TextLayout) -> Vec<Fit
             let space = if apart { paragraph(above.range.start).space_after_pt + paragraph(start).space_before_pt } else { 0.0 };
             (line.baseline - above.baseline) / fitted.px_per_pt - space
         });
-        lines.push(FittedLine {
-            start,
-            end: fitted.lines.get(i + 1).map_or(t.text.len(), |next| next.range.start),
-            scale: size(fitted, start) / size(own, start),
-            width: line.x1 - line.x0,
-            leading,
-        });
+        lines.push(FittedLine { start, end: fitted.lines.get(i + 1).map_or(t.text.len(), |next| next.range.start), width: line.x1 - line.x0, leading });
     }
     lines
 }
 
-/// The run of `l` that styles the character at byte `at`.
-fn style_index(l: &TextLayout, at: usize) -> usize {
-    l.run_starts.partition_point(|s| *s <= at).saturating_sub(1)
+/// The style `l` draws the character at byte `at` with.
+fn style_at(l: &TextLayout, at: usize) -> Option<&CharStyle> {
+    l.styles.get(l.run_starts.partition_point(|s| *s <= at).saturating_sub(1))
+}
+
+/// What the Block layout multiplied the size of the character at `at` by. Not the same all along a line: the layout
+/// takes sizes outside its range as the nearest one in it.
+fn growth(fitted: &TextLayout, own: &TextLayout, at: usize) -> f32 {
+    let sizes = style_at(fitted, at).zip(style_at(own, at));
+    sizes.map(|(fitted, own)| fitted.size_pt / own.size_pt).filter(|g| g.is_finite()).unwrap_or(1.0)
 }
 
 /// The line of `lines` that has byte `at`.
@@ -266,7 +264,7 @@ fn line_at(lines: &[FittedLine], at: usize) -> Option<&FittedLine> {
     lines.get(lines.partition_point(|l| l.start <= at).saturating_sub(1))
 }
 
-fn word_spaces(t: &TextLayer, fitted: &TextLayout, own: &TextLayout, lines: &[FittedLine]) -> Vec<WordSpace> {
+fn word_spaces(t: &TextLayer, fitted: &TextLayout, own: &TextLayout) -> Vec<WordSpace> {
     if t.dynamic.is_none_or(|d| d.normalized().word_spacing == 1.0) {
         return Vec::new();
     }
@@ -274,8 +272,8 @@ fn word_spaces(t: &TextLayer, fitted: &TextLayout, own: &TextLayout, lines: &[Fi
     let spaces = fitted.clusters.iter().filter(|c| matches!(t.text.get(c.range.clone()), Some(" " | "\u{a0}")));
     let mut spaces: Vec<WordSpace> = spaces
         .filter_map(|c| {
-            let added = c.advance - natural.get(&c.range.start)? * line_at(lines, c.range.start)?.scale;
-            let style = fitted.styles.get(style_index(fitted, c.range.start))?;
+            let added = c.advance - natural.get(&c.range.start)? * growth(fitted, own, c.range.start);
+            let style = style_at(fitted, c.range.start)?;
             let em = style.size_pt * fitted.px_per_pt * style.horizontal_scale;
             let tracking = added / em * 1000.0;
             (tracking.is_finite() && tracking.abs() > 0.01).then_some(WordSpace { start: c.range.start, end: c.range.end, tracking })
@@ -286,7 +284,7 @@ fn word_spaces(t: &TextLayer, fitted: &TextLayout, own: &TextLayout, lines: &[Fi
 }
 
 /// The character runs of `t` cut at the lines, each at the size its line is drawn at.
-fn released_runs(t: &TextLayer, lines: &[FittedLine], spaces: &[WordSpace], slack: f32) -> Vec<TextRun> {
+fn released_runs(t: &TextLayer, fitted: &TextLayout, own: &TextLayout, lines: &[FittedLine], spaces: &[WordSpace], slack: f32) -> Vec<TextRun> {
     let mut out: Vec<TextRun> = Vec::new();
     let mut at = 0;
     for run in t.char_runs() {
@@ -296,9 +294,14 @@ fn released_runs(t: &TextLayer, lines: &[FittedLine], spaces: &[WordSpace], slac
             let mut style = run.style.clone();
             if let Some(line) = line_at(lines, at) {
                 end = end.min(line.end.max(at + 1));
-                let scale = line.scale * if line.width > slack { 1.0 - slack / line.width } else { 1.0 };
-                style.size_pt *= scale;
-                style.baseline_shift_pt *= scale;
+                let narrower = if line.width > slack { 1.0 - slack / line.width } else { 1.0 };
+                let growth = growth(fitted, own, at);
+                if let Some((fitted, own)) = style_at(fitted, at).zip(style_at(own, at)) {
+                    // Without the shift of superscript and subscript, which the new size brings along.
+                    let script = (own.baseline_shift_pt - style.baseline_shift_pt) * growth;
+                    style.baseline_shift_pt = (fitted.baseline_shift_pt - script) * narrower;
+                }
+                style.size_pt *= growth * narrower;
                 style.leading_pt = line.leading;
             }
             if let Some(space) = spaces.get(spaces.partition_point(|s| s.end <= at)) {
@@ -319,15 +322,21 @@ fn released_runs(t: &TextLayer, lines: &[FittedLine], spaces: &[WordSpace], slac
     out
 }
 
-/// Whether two layouts of `text` draw the same characters in the same places.
+/// Whether two layouts of `text` draw the same characters at the same sizes in the same places.
 fn looks_the_same(a: &TextLayout, b: &TextLayout, text: &str) -> bool {
-    let drawn = |l: &TextLayout| -> Vec<(u32, f32, f32)> {
+    let drawn = |l: &TextLayout| -> Vec<(u32, [f32; 3])> {
         // Without the invisible glyphs: spaces, breaks and the direction marks a line can start with.
         let inked = |r: &std::ops::Range<usize>| text.get(r.clone()).is_some_and(|t| t.contains(|c: char| !c.is_whitespace() && !c.is_control()));
-        l.glyphs.iter().zip(&l.glyph_ranges).filter(|(_, r)| inked(r)).map(|(g, _)| (g.id, g.x, g.y)).collect()
+        let glyphs = l.glyphs.iter().zip(&l.glyph_ranges).filter(|(_, r)| inked(r));
+        glyphs
+            .map(|(g, _)| {
+                let (size, shift) = l.styles.get(g.style as usize).map_or((0.0, 0.0), |s| (s.size_pt * l.px_per_pt, s.baseline_shift_pt * l.px_per_pt));
+                (g.id, [g.x, g.y - shift, size])
+            })
+            .collect()
     };
     let (a, b) = (drawn(a), drawn(b));
-    a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() <= DRIFT && (a.2 - b.2).abs() <= DRIFT)
+    a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| a.0 == b.0 && a.1.iter().zip(&b.1).all(|(a, b)| (a - b).abs() <= DRIFT))
 }
 
 /// `key` as a percentage in `range`, as the fraction the layer stores; `None` when it is absent.

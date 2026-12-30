@@ -69,18 +69,19 @@ fn block_pressed(h: &H) -> bool {
     control(h, "Block").accesskit_node().toggled() == Some(Toggled::True)
 }
 
-/// The glyphs with ink, and where they stand.
-fn drawn(t: &TextLayer) -> Vec<(u32, f32, f32)> {
+/// The glyphs with ink: where they stand, with their baseline shift, and their size (px).
+fn drawn(t: &TextLayer) -> Vec<(u32, [f32; 3])> {
     let l = layout(t);
     let inked = |r: &std::ops::Range<usize>| t.text[r.clone()].chars().any(|c| !c.is_whitespace() && !c.is_control());
-    l.glyphs.iter().zip(&l.glyph_ranges).filter(|(_, r)| inked(r)).map(|(g, _)| (g.id, g.x, g.y)).collect()
+    let glyphs = l.glyphs.iter().zip(&l.glyph_ranges).filter(|(_, r)| inked(r));
+    glyphs.map(|(g, _)| (g.id, [g.x, g.y - l.styles[g.style as usize].baseline_shift_pt * l.px_per_pt, l.faces[g.face as usize].size_px])).collect()
 }
 
 /// `after` draws what `before` does, to within a pixel.
 fn assert_same_picture(before: &TextLayer, after: &TextLayer, case: &str) {
     let (a, b) = (drawn(before), drawn(after));
     assert_eq!(a.len(), b.len(), "{case}");
-    assert!(a.iter().zip(&b).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 1.0 && (a.2 - b.2).abs() < 1.0), "{case}: {a:?} {b:?}");
+    assert!(a.iter().zip(&b).all(|(a, b)| a.0 == b.0 && a.1.iter().zip(&b.1).all(|(a, b)| (a - b).abs() < 1.0)), "{case}: {a:?} {b:?}");
 }
 
 /// The size and leading each line's characters have; `None` where a line mixes them.
@@ -127,7 +128,7 @@ fn release_keeps_the_picture_as_ordinary_type_in_one_step() {
 #[test]
 fn release_keeps_the_picture_of_other_blocks() {
     type Setup = [(&'static str, Value)];
-    let cases: [(&str, &str, [f32; 2], &Setup); 7] = [
+    let cases: [(&str, &str, [f32; 2], &Setup); 9] = [
         ("a block shrunk to its box", PROSE, [600.0, 20.0], &[]),
         ("paragraphs", "One two\nthree four\n\nfive", [300.0, 400.0], &[("type.setStyle", json!({"spaceBefore": 6, "spaceAfter": 4}))]),
         ("wide word spaces", PROSE, [300.0, 250.0], &[("type.dynamicText.set", json!({"wordSpacing": 250}))]),
@@ -135,6 +136,14 @@ fn release_keeps_the_picture_of_other_blocks() {
         ("loose lines", PROSE, [300.0, 250.0], &[("type.dynamicText.set", json!({"lineSpacing": 200}))]),
         ("centred", PROSE, [900.0, 20.0], &[("type.setStyle", json!({"align": "center"}))]),
         ("stretched letters", PROSE, [300.0, 250.0], &[("type.setStyle", json!({"verticalScale": 150}))]),
+        // The Block layout fits both letters from the smallest size it knows, so it draws them equally large.
+        (
+            "a size too small to fit",
+            "ab",
+            [300.0, 250.0],
+            &[("type.setStyle", json!({"size": 0.1})), ("type.setStyle", json!({"size": 0.01, "range": [1, 2]}))],
+        ),
+        ("raised superscript", "E = mc2", [300.0, 250.0], &[("type.setStyle", json!({"baseline": "superscript", "baselineShift": 3, "range": [6, 7]}))]),
     ];
     for (case, words, size, setup) in cases {
         let mut s = photocraft_engine::Session::new();
