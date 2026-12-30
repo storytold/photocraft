@@ -1,7 +1,7 @@
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, ParamKind};
 use craft::ui::runtime::memory::{SaveKey, set_saved_value};
-use egui::{Event, Key, Modifiers, accesskit::Role};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, accesskit::Role};
 use egui_kittest::{
     Harness,
     kittest::{NodeT, Queryable},
@@ -29,7 +29,14 @@ fn ripple_shows_a_whole_saved_amount_and_rounds_typed_halves_away_from_zero() {
 }
 
 pub(crate) fn check_amount(command: &str) {
+    check_whole_slider(command, "amount", "Amount", &[("-12.5", -13.0), ("12.5", 13.0), ("12.4", 12.0), ("25", 25.0)]);
+}
+
+/// Opens the dialog on a remembered fraction, drags the slider, then types each of `typed` and leaves the field with Tab:
+/// the field, OK's parameter and the preview's all hold the same whole number.
+pub(crate) fn check_whole_slider(command: &str, key: &str, label: &str, typed: &[(&str, f64)]) {
     let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.background_jobs = false;
     app.use_en_us_number_region_in_raw_ui();
     app.run("file.new", json!({"width": 60, "height": 40, "background": "#808080"})).unwrap();
     let mut h = Harness::builder()
@@ -38,24 +45,52 @@ pub(crate) fn check_amount(command: &str) {
         .build_ui_state(|ui, app: &mut Box<crate::PhotocraftApp>| crate::dialogs::run(app, ui), app);
     crate::PhotocraftApp::setup_context(&h.ctx, Default::default());
     h.run_steps(2);
-    let key = SaveKey::named(crate::dialogs::params::memory_scope(command));
-    let saved = DialogFields::from_pairs([("amount", FieldValue::Number(43.77))]);
-    set_saved_value(&h.ctx, &key, Some(saved));
+    let memory = SaveKey::named(crate::dialogs::params::memory_scope(command));
+    let saved = DialogFields::from_pairs([(key, FieldValue::Number(43.77))]);
+    set_saved_value(&h.ctx, &memory, Some(saved));
     let id = crate::filter_dialog::open(h.state_mut(), command).unwrap();
     h.run_steps(4);
-    for (input, expected) in [(None, 44.0), (Some("-12.5"), -13.0), (Some("12.5"), 13.0), (Some("12.4"), 12.0)] {
-        if let Some(text) = input {
-            h.get_by_role_and_label(Role::SpinButton, "Amount").click();
-            h.run_steps(1);
-            h.key_press_modifiers(Modifiers::COMMAND, Key::A);
-            h.event(Event::Text(text.into()));
-            h.run_steps(1);
-            h.key_press(Key::Tab);
-            h.run_steps(4);
-        }
-        let shown = h.get_by_role_and_label(Role::SpinButton, "Amount").accesskit_node().value().unwrap();
-        assert_eq!(shown.trim_end_matches('%').trim().replace('−', "-"), expected.to_string(), "{command}: {input:?}");
+
+    // The number the field shows, the one it stores and the one OK sends.
+    let read = |h: &Harness<'_, Box<crate::PhotocraftApp>>| {
+        let shown = h.get_by_role_and_label(Role::SpinButton, label).accesskit_node().value().unwrap();
+        let shown: f64 = shown.trim_end_matches('%').trim_end_matches("px").trim().replace('−', "-").parse().unwrap();
         let dialog = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap();
-        assert_eq!(command_params(command, dialog.fields())["amount"], json!(expected), "{command}: {input:?}");
+        (shown, dialog.fields().number(key).unwrap(), command_params(command, dialog.fields())[key].as_f64().unwrap())
+    };
+    let (shown, _, sent) = read(&h);
+    assert_eq!((shown, sent), (44.0, 44.0), "{command}: remembered");
+
+    for share in [0.283, 0.617] {
+        let before = read(&h).1;
+        let track = h.get_by_role_and_label(Role::Slider, label).rect();
+        let pos = Pos2::new(egui::lerp(track.left()..=track.right(), share), track.center().y);
+        h.event(Event::PointerMoved(pos));
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.run_steps(1);
+        }
+        h.run_steps(2);
+        let (shown, stored, sent) = read(&h);
+        assert_ne!(stored, before, "{command}: the slider moved at {share}");
+        assert_eq!(stored.fract(), 0.0, "{command}: the slider stops on whole numbers, not {stored}");
+        assert_eq!((shown, sent), (stored, stored), "{command}: at {share}");
+    }
+
+    for &(text, expected) in typed {
+        h.get_by_role_and_label(Role::SpinButton, label).click();
+        h.run_steps(1);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.event(Event::Text(text.into()));
+        h.run_steps(1);
+        h.key_press(Key::Tab);
+        h.run_steps(4);
+        let (shown, _, sent) = read(&h);
+        assert_eq!((shown, sent), (expected, expected), "{command}: {text} typed");
+        let ctx = h.ctx.clone();
+        crate::canvas::ensure_filter_preview(h.state_mut(), 0, &ctx).expect("a preview");
+        let previewed = h.state().filter_preview.as_ref().unwrap().key.params[key].as_f64();
+        assert_eq!(previewed, Some(expected), "{command}: the preview after {text}");
     }
 }
