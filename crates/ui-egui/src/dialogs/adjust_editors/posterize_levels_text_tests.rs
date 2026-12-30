@@ -83,7 +83,12 @@ fn from(f: &mut Fixture, app: &App, start: f64) {
 #[test]
 fn letters_typed_into_the_levels_field_are_not_inserted() {
     let (mut f, app) = dialog("de-DE");
-    assert_eq!(tabbed(&mut f, &app, "a7"), Some(7.0), "\"a7\" types as 7");
+    type_over(&mut f, "a7");
+    let field = levels_field(&f).node;
+    assert_eq!(f.tree().focused_key(), field);
+    assert_eq!(f.tree().value_of(field), Some("7"));
+    f.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(levels(&app), Some(7.0));
 }
 
 #[test]

@@ -794,8 +794,17 @@ fn side_dialog_rows(ui: &mut Ui, name: &'static str, fields: &[AdjustField], val
                         .wheel_step(step.max(0.01))
                         .after_slider(AfterSlider::FocusNumber);
                     let slider = if field.key == select_key { slider.select_on_focus() } else { slider };
-                    let edit = slider.show(ui).edit;
-                    submitted |= edit.submitted && !edit.unparsed;
+                    let posterize = field.key == "levels";
+                    let slider = if posterize {
+                        slider.number_codec(NumberCodec::new(Env::of(ui).units().reader(None), 0).refuse_letters_but_marks()).invalid_entries()
+                    } else {
+                        slider
+                    };
+                    let out = slider.show(ui);
+                    if posterize && out.invalid_entry.is_some() && out.emptied.is_none() {
+                        *value = *field.range.start();
+                    }
+                    submitted |= out.edit.submitted && !out.edit.unparsed;
                 }
             });
         },
