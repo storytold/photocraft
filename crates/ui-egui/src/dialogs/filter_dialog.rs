@@ -628,7 +628,7 @@ pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>)
 /// or the control channel, as the reference does for Auto-Blend Layers (#14209), De-Interlace (#28012), Displace (#29517),
 /// Pinch (#31643), Ripple (#31800), Spherize (#32056), Twirl (#32310), Shear (#31935), ZigZag (#32482), Fibers (#29846),
 /// Lens Flare (#30718), Wave (#32453), Wind (#32465), Extrude (#29822), Pointillize (#31661), Tiles (#32176) and
-/// Mezzotint (#30880). A dialog run remembers its values itself on OK.
+/// Mezzotint (#30880). Make Work Path (#29307) uses the same journal for both OK and scripted runs.
 const STICKY_RUNS: &[&str] = &[
     "edit.autoBlendLayers",
     "filter.video.deInterlace",
@@ -648,6 +648,7 @@ const STICKY_RUNS: &[&str] = &[
     "filter.stylize.tiles",
     "filter.pixelate.mezzotint",
     super::stroke_ui::COMMAND,
+    "select.toWorkPath",
 ];
 
 /// Commands of [`STICKY_RUNS`] whose dialog keeps its own seed after a run: only their settings follow (#32465,
@@ -666,7 +667,11 @@ pub(crate) fn remember_runs(app: &mut PhotocraftApp, from: usize) {
     let filters = std::iter::once("filter.pixelate.crystallize").chain(STICKY_RUNS.iter().copied().filter(|id| id.starts_with("filter.")));
     let taken: Vec<(String, Value)> = filters.filter_map(|id| app.session.take_filter_run(id).map(|p| (id.to_owned(), p))).collect();
     for (command, passed) in runs.into_iter().chain(taken) {
-        remember_run(app, &command, &passed);
+        if command == "select.toWorkPath" {
+            crate::canvas_tool_menu::pen_dialogs::remember_work_path(app.ctx(), &passed);
+        } else {
+            remember_run(app, &command, &passed);
+        }
     }
 }
 

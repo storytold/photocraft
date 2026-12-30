@@ -2,7 +2,8 @@
 //! Selection, Stroke Path, Fill Path, Clipping Path, Transform Path, Define Custom Shape and Make
 //! Work Path. Each is a `ParamDialog` opened through `dialogs::params::open_param`, which gives it
 //! the remembered-values key `photocraft.<command>`. Fill Path remembers every row (#29250) and Stroke
-//! Path its Simulate Pressure (#10527). Make Selection's Feather Radius and Anti-aliased open with the
+//! Path its Simulate Pressure (#10527). Make Work Path keeps Tolerance (#29307).
+//! Make Selection's Feather Radius and Anti-aliased open with the
 //! values the engine keeps for `path.toSelection` (#29272) and Clipping Path's Flatness at the document's
 //! (#29185); every other row opens at its default.
 
@@ -213,7 +214,28 @@ fn transform_params(_: &PhotocraftApp) -> Vec<Param> {
 
 /// Photoshop's Make Work Path… asks for the tolerance first.
 fn work_path_params(_: &PhotocraftApp) -> Vec<Param> {
-    vec![number("tolerance", "Tolerance:", (0.5, 10.0), 2.0, 1)]
+    vec![Param::new("tolerance", tl!("Tolerance:"), ParamKind::number(Some(0.5), Some(10.0), 2.0, 1.0, 1))]
+}
+
+fn work_path_memory() -> SaveKey {
+    SaveKey::named(crate::dialogs::params::memory_scope("select.toWorkPath"))
+}
+
+/// Plain clicks in Paths follow the last successful choice, including a played action (#29307).
+pub(crate) fn work_path_tolerance(ctx: &egui::Context) -> f64 {
+    saved_value::<Option<DialogFields>>(ctx, &work_path_memory())
+        .and_then(|fields| fields.number("tolerance"))
+        .filter(|value| (0.5..=10.0).contains(value))
+        .unwrap_or(2.0)
+}
+
+/// A command that used the default or clamped an out-of-range value leaves the dialog's choice alone.
+pub(crate) fn remember_work_path(ctx: &egui::Context, passed: &Value) {
+    if let Some(value) = passed.get("tolerance").and_then(Value::as_f64).filter(|v| (0.5..=10.0).contains(v)) {
+        let mut fields = DialogFields::new();
+        fields.set("tolerance", value);
+        set_saved_value(ctx, &work_path_memory(), Some(fields));
+    }
 }
 
 /// Opens the dialog of `command` for the path `name` (the Paths panel menu, Alt-click on its Stroke
