@@ -1,5 +1,5 @@
-//! The Properties panel's dock menu: the layer-mask commands at its top, the entries of a Levels adjustment
-//! layer (#25709), and when its closing rows are greyed.
+//! The Properties panel's dock menu: the layer-mask and vector-mask commands at its top, the entries of a Levels
+//! adjustment layer (#25709), and when its closing rows are greyed.
 
 use craft::layers::ui::panel::{LayersEvent, MenuTarget};
 use craft::layers::ui::tree::{LayerPart, LayerRowKey};
@@ -14,6 +14,7 @@ use crate::app::framework::SourceStates;
 use crate::panels::{layers_events, layers_tree};
 
 const MASK_LOADS: [&str; 3] = ["add", "subtract", "intersect"];
+const VECTOR_MASK_LOAD_PREFIX: &str = "propertiesPanel:loadVectorMask:";
 
 pub(super) fn mask_layer(app: &PhotocraftApp) -> Option<LayerId> {
     let state = app.session.active()?;
@@ -112,6 +113,18 @@ fn run_levels(app: &mut PhotocraftApp, id: &str) {
     }
 }
 
+pub(super) fn vector_mask_layer(app: &PhotocraftApp) -> Option<LayerId> {
+    let state = app.session.active()?;
+    let layer = state.doc.layer(state.active_layer?)?;
+    (!crate::mask_props_ui::targeted(app, layer) && super::vector_mask_shown(app, layer)).then_some(layer.id)
+}
+
+/// Whether the menu lists the vector-mask entries. A tab click changes it with no command or target change, so the
+/// panel's version holds it (`region_versions::panel`).
+pub(crate) fn lists_vector_mask(app: &PhotocraftApp) -> bool {
+    vector_mask_layer(app).is_some()
+}
+
 /// Whether the menu greys Close and Close Tab Group: while a transform box is open and has been changed, as the
 /// reference does (#25389). An unchanged box leaves them enabled. A drag on the box counts once it ends, so the answer
 /// does not change in the middle of one; a Warp drag counts from its first move, so there the answer, and the panel's
@@ -123,17 +136,24 @@ pub(crate) fn close_held(app: &PhotocraftApp) -> bool {
 }
 
 pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
-    if mask_layer(app).is_none() {
-        return if levels_layer(app).is_some() { levels_rows() } else { Vec::new() };
+    if mask_layer(app).is_some() {
+        let mut rows = vec![PanelRow::Command(CommandRef::new(layers_tree::MASK_OPTIONS)), PanelRow::Separator];
+        rows.extend(MASK_LOADS.map(|operation| PanelRow::Command(load_command(operation))));
+        return rows;
     }
-    let mut rows = vec![PanelRow::Command(CommandRef::new(layers_tree::MASK_OPTIONS)), PanelRow::Separator];
-    rows.extend(MASK_LOADS.map(|operation| PanelRow::Command(load_command(operation))));
-    rows
+    if vector_mask_layer(app).is_some() {
+        return MASK_LOADS.into_iter().map(|operation| PanelRow::Command(vector_load_command(operation))).collect();
+    }
+    if levels_layer(app).is_some() { levels_rows() } else { Vec::new() }
 }
 
 /// Stable labels for the shortcut list, including before the first mask state is published.
 pub(crate) fn shortcut_rows() -> Vec<PanelRow> {
-    labelled_commands().into_iter().map(|(command, label)| PanelRow::Labelled(craft::ui::runtime::env::Label::from(label.to_owned()), command)).collect()
+    labelled_commands()
+        .into_iter()
+        .chain(vector_labelled_commands())
+        .map(|(command, label)| PanelRow::Labelled(craft::ui::runtime::env::Label::from(label.to_owned()), command))
+        .collect()
 }
 
 /// Whether `id` is one of the Levels rows.
@@ -143,6 +163,10 @@ fn is_levels_row(id: &str) -> bool {
 
 fn load_command(operation: &str) -> CommandRef {
     CommandRef::new(format!("{}{operation}", layers_tree::LOAD_MASK))
+}
+
+fn vector_load_command(operation: &str) -> CommandRef {
+    CommandRef::new(format!("{VECTOR_MASK_LOAD_PREFIX}{operation}"))
 }
 
 /// `title_case_label` is the title-case key already looked up with `tl!`, so the translation
@@ -173,15 +197,48 @@ fn labelled_commands() -> [(CommandRef, &'static str); 4] {
     ]
 }
 
-pub(super) fn command_states(targeted: bool, levels: Option<LevelsFacts>) -> SourceStates {
-    let masks = labelled_commands().map(|(command, label)| (command, CommandState::new().enabled(targeted).title(label)));
+fn vector_labelled_commands() -> [(CommandRef, &'static str); 3] {
+    let language = crate::i18n::current();
+    [
+        (
+            vector_load_command("add"),
+            mask_load_label(language, "Add Vector Mask To Selection", tl!("Add Vector Mask To Selection"), "Add Vector Mask to Selection"),
+        ),
+        (
+            vector_load_command("subtract"),
+            mask_load_label(language, "Subtract Vector Mask From Selection", tl!("Subtract Vector Mask From Selection"), "Subtract Vector Mask from Selection"),
+        ),
+        (
+            vector_load_command("intersect"),
+            mask_load_label(
+                language,
+                "Intersect Vector Mask With Selection",
+                tl!("Intersect Vector Mask With Selection"),
+                "Intersect Vector Mask with Selection",
+            ),
+        ),
+    ]
+}
+
+pub(super) fn command_states(pixel_targeted: bool, vector_targeted: bool, levels: Option<LevelsFacts>) -> SourceStates {
+    // Every command gets a state: the runtime treats one without a state as enabled, so the family that is not
+    // targeted is published greyed, and its assigned shortcuts are refused.
+    let state = |enabled: bool, label: &'static str| CommandState::new().enabled(enabled).title(label);
+    let pixel = labelled_commands().into_iter().map(|(command, label)| (command, state(pixel_targeted, label)));
+    let vector = vector_labelled_commands().into_iter().map(|(command, label)| (command, state(vector_targeted, label)));
     // The Levels rows have states only while they are listed.
-    masks.into_iter().chain(levels.into_iter().flat_map(levels_commands)).collect()
+    pixel.chain(vector).chain(levels.into_iter().flat_map(levels_commands)).collect()
 }
 
 pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
     if is_levels_row(&command.id) {
         run_levels(app, &command.id);
+        return true;
+    }
+    if let Some(operation) = command.id.strip_prefix(VECTOR_MASK_LOAD_PREFIX).filter(|operation| MASK_LOADS.contains(operation)) {
+        if let Some(layer) = vector_mask_layer(app) {
+            let _ = app.run("select.loadSelection", serde_json::json!({"channel": "vectorMask", "layer": layer.0, "operation": operation}));
+        }
         return true;
     }
     if command.id != layers_tree::MASK_OPTIONS && !command.id.strip_prefix(layers_tree::LOAD_MASK).is_some_and(|operation| MASK_LOADS.contains(&operation)) {
@@ -202,3 +259,7 @@ mod tests;
 #[cfg(test)]
 #[path = "levels_layer_flyout_tests.rs"]
 mod levels_layer_flyout_tests;
+
+#[cfg(test)]
+#[path = "properties_vector_mask_flyout_tests.rs"]
+mod vector_tests;
