@@ -5,7 +5,7 @@
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::burn_default_tip_tests::{app, invoke, pick};
+use crate::reset_tip_tests::{app, invoke, pick};
 use crate::state::Tool;
 
 /// Size, hardness, spacing, angle and roundness of the live brush, as `brush.get` reports them.

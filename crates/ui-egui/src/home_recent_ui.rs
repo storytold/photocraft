@@ -1,82 +1,556 @@
-//! Home screen Recent Files Thumbnail Card Grid and List views.
+//! The Home screen's recent files: the framework start screen's thumbnail source and its actions.
 //!
-//! Provides thumbnail preview loading and caching, interactive file cards with
-//! thumbnail image, document icon, filename, and file path/location, along with
-//! Grid/List view switching matching Photoshop 2026 Home screen.
+//! The start screen draws the cards and rows. This module answers what it asks of the app: each recent file's
+//! picture (the live composite of an open document, or a bounded decode of the file on disk as a background job),
+//! the version of that picture, and what each action does.
 
+use std::cell::Cell;
 use std::collections::HashMap;
-use std::path::Path;
-
-use egui::{Color32, ColorImage, Rect, Response, Sense, Stroke, TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2};
-
-use crate::theme::Tokens;
-use crate::{PhotocraftApp, icons};
-
-/// Cache key identifying the origin state of a loaded thumbnail.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum CacheKey {
-    /// Rendered from an active in-memory document with a specific revision.
-    OpenDoc { revision: u64 },
-    /// Read from a file on disk with modification time and file size.
-    #[cfg(not(target_arch = "wasm32"))]
-    DiskFile { modified: Option<std::time::SystemTime>, len: u64 },
-}
-
-#[derive(Clone)]
-pub(crate) struct ThumbnailEntry {
-    pub(crate) key: CacheKey,
-    pub(crate) texture: Option<TextureHandle>,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) last_checked: std::time::Instant,
-}
-
-/// Cache for loaded recent file preview textures.
-#[derive(Default)]
-pub(crate) struct ThumbnailCache {
-    pub(crate) entries: HashMap<String, ThumbnailEntry>,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) was_focused: bool,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) in_flight: HashMap<String, u64>,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) next_req_id: u64,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) pending: Vec<(String, u64, CacheKey, Option<ColorImage>)>,
-}
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 #[cfg(not(target_arch = "wasm32"))]
-const MAX_CONCURRENT_THUMBNAIL_LOADS: usize = 1;
+use craft::ui::primitives::{LoadedPicture, ThumbJob};
+use craft::ui::primitives::{Revision, ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails};
+use craft::ui::shell::{RecentFile, StartAction, ThumbKey};
+use egui::ColorImage;
 
-/// Minimum time between two live-document thumbnail compositions for the same path.
+use crate::PhotocraftApp;
+
+/// Minimum time between two live-document thumbnail compositions for the same path: composing runs on the UI
+/// thread, so an edited document's preview moves at most once per interval.
 #[cfg(all(not(target_arch = "wasm32"), not(test)))]
 const OPEN_DOC_REGEN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
 #[cfg(all(not(target_arch = "wasm32"), test))]
 const OPEN_DOC_REGEN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// How many recent files one pass stats (each on a thread of its own with `background_jobs`), about the cards in view on
+/// a desktop window (the old cap of Home's list was 11). Home lists the whole history, so a full one of 100 files would
+/// otherwise stat every card on opening, also those below the fold; cards are asked for in list order, so the ones in
+/// view come first and the rest follow in later passes.
+pub(crate) const STATS_PER_PASS: usize = 12;
+
+/// How long a stat of a file on disk stays valid: frames in between never touch the disk.
+#[cfg(not(test))]
+const RECHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
+#[cfg(test)]
+const RECHECK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
 
 #[cfg(not(target_arch = "wasm32"))]
 fn load_thumbnail_catching_panic(load: impl FnOnce() -> Option<ColorImage>) -> Option<ColorImage> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(load)).ok().flatten()
 }
 
+/// What a disk file looked like at its last stat: its modified time and size, or `None` when it was missing.
+#[cfg(not(target_arch = "wasm32"))]
+struct DiskStamp {
+    seen: Option<(Option<std::time::SystemTime>, u64)>,
+    checked: std::time::Instant,
+    /// The cache's focus count at this stat: a file whose count is behind the cache's has not been statted since
+    /// the window last gained focus.
+    focus: u64,
+}
+
+/// What the revision of one path is built from.
+#[derive(Default)]
+struct Stamp {
+    /// Bumped by `invalidate` and `clear`: a new generation is a new revision, so the picture is made again.
+    generation: u64,
+    /// The open document's revision the preview follows, and when it last moved.
+    #[cfg(not(target_arch = "wasm32"))]
+    open: Option<(u64, std::time::Instant)>,
+    /// The last stat of the file on disk.
+    #[cfg(not(target_arch = "wasm32"))]
+    disk: Option<DiskStamp>,
+    /// A thread is at the next stat: it can take long on a network share that is off (#14027).
+    #[cfg(not(target_arch = "wasm32"))]
+    pending: bool,
+    /// The last stat before this generation found a file. Until this generation's stat lands, its picture stands in.
+    #[cfg(not(target_arch = "wasm32"))]
+    had_file: bool,
+}
+
+/// Stat the file at `path`.
+#[cfg(not(target_arch = "wasm32"))]
+fn stat(path: &str, focus: u64) -> DiskStamp {
+    let seen = std::fs::metadata(path).ok().map(|m| (m.modified().ok(), m.len()));
+    DiskStamp { seen, checked: web_time::Instant::now(), focus }
+}
+
+/// Stat the file at `path` on a thread of its own, so a share that is off holds up no other file, and write the result
+/// into `cache` unless the path was invalidated meanwhile. Asks for a frame only when Home has something to do with the
+/// result: it differs from the last one, or the window gained focus since. Reports whether the thread started.
+#[cfg(not(target_arch = "wasm32"))]
+fn stat_in_background(cache: &Arc<Mutex<ThumbnailCache>>, path: &str, generation: u64, focus: u64, ctx: &egui::Context) -> bool {
+    spawn_stat(cache, path, generation, focus, ctx, || {}).is_ok()
+}
+
+/// [`stat_in_background`]'s thread, which calls `after_stat` once the stat is made and before the cache is locked: a
+/// test learns from it that the stat has run, and can change the cache before the result is written.
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_stat(
+    cache: &Arc<Mutex<ThumbnailCache>>,
+    path: &str,
+    generation: u64,
+    focus: u64,
+    ctx: &egui::Context,
+    after_stat: impl FnOnce() + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    let (cache, path, ctx) = (Arc::clone(cache), path.to_owned(), ctx.clone());
+    let work = move || {
+        let disk = stat(&path, focus);
+        after_stat();
+        let mut cache = lock(&cache);
+        let focused_since = cache.focus > focus;
+        let Some(stamp) = cache.stamps.get_mut(&path).filter(|s| s.generation == generation) else { return };
+        let changed = stamp.disk.as_ref().is_none_or(|d| d.seen != disk.seen);
+        stamp.disk = Some(disk);
+        stamp.pending = false;
+        if changed || focused_since {
+            ctx.request_repaint();
+        }
+    };
+    std::thread::Builder::new().name("recent-file-stat".into()).spawn(work)
+}
+
+impl Stamp {
+    /// Start the next generation: not statted and with no stat out, but it keeps whether the file was there. The
+    /// generation survives: it is what makes the next revision differ from the one the store holds.
+    fn next_generation(&mut self) {
+        // Without a stat of this generation (a save invalidates twice), what was carried over still holds.
+        #[cfg(not(target_arch = "wasm32"))]
+        let had_file = self.disk.as_ref().map_or(self.had_file, |d| d.seen.is_some());
+        *self = Self { generation: self.generation + 1, ..Self::default() };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.had_file = had_file;
+        }
+    }
+
+    /// The document revision the preview follows: the document's own, but moving at most once per
+    /// `OPEN_DOC_REGEN_INTERVAL`. While it is held a repaint is scheduled, so the last revision is still picked up.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn held_revision(&mut self, revision: u64, ctx: &egui::Context) -> u64 {
+        let now = std::time::Instant::now();
+        match self.open {
+            Some((held, _)) if held == revision => held,
+            Some((held, moved)) if now.duration_since(moved) < OPEN_DOC_REGEN_INTERVAL => {
+                ctx.request_repaint_after(OPEN_DOC_REGEN_INTERVAL.saturating_sub(now.duration_since(moved)));
+                held
+            }
+            _ => {
+                self.open = Some((revision, now));
+                revision
+            }
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn held_revision(&mut self, revision: u64, _ctx: &egui::Context) -> u64 {
+        revision
+    }
+
+    /// The revision of the file on disk, statted while the pass's `budget` has stats left. A file never statted, or not
+    /// since the window last gained focus, must be statted: past the budget it sets `must_stat_waiting`, and a repaint
+    /// picks it up in the next pass. A stat that is only older than the budget's `recheck` is made again in a pass that
+    /// runs anyway and has stats to spare. It never asks for a pass: where one takes long (no GPU), the first files
+    /// would be old again before the last ones are through, and Home would never rest. With the budget's `background`, a
+    /// thread makes the stat and the last one stands until it is done.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn disk_revision(&mut self, path: &str, budget: &StatBudget, must_stat_waiting: &mut bool, ctx: &egui::Context) -> Revision {
+        let must = self.disk.as_ref().is_none_or(|d| d.focus < budget.focus);
+        let old = self.disk.as_ref().is_some_and(|d| d.checked.elapsed() >= budget.recheck);
+        if self.pending {
+            // The start screen must not replay its last run in the pass the result asks for.
+            craft::ui::runtime::frame::note_unsettled(ctx);
+        } else if budget.left.get() > 0 && (must || (old && !budget.only_must)) {
+            budget.left.set(budget.left.get().saturating_sub(1));
+            match &budget.background {
+                Some(cache) => {
+                    self.pending = stat_in_background(cache, path, self.generation, budget.focus, ctx);
+                    craft::ui::runtime::frame::note_unsettled(ctx);
+                }
+                None => self.disk = Some(stat(path, budget.focus)),
+            }
+        } else if must {
+            // The start screen replays its last run while nothing it shows changed: this asks for a run of its own.
+            craft::ui::runtime::frame::request_repaint(ctx);
+            *must_stat_waiting = true;
+        }
+        if self.disk.is_none() {
+            return Revision::of(&(self.generation, "not statted"));
+        }
+        match self.disk.as_ref().and_then(|d| d.seen) {
+            Some((modified, len)) => Revision::of(&(self.generation, modified, len)),
+            None => Revision::of(&(self.generation, "missing")),
+        }
+    }
+
+    /// The web has no files to stat: the picture only follows its generation.
+    #[cfg(target_arch = "wasm32")]
+    fn disk_revision(&mut self, _path: &str, _budget: &StatBudget, _must_stat_waiting: &mut bool, _ctx: &egui::Context) -> Revision {
+        Revision::of(&(self.generation, "web"))
+    }
+}
+
+/// The versions of the recent files' pictures. Shared with the app (`PhotocraftApp::thumbnail_cache`), which
+/// invalidates a path when its file is saved, removed from the list or pushed out of it.
+pub(crate) struct ThumbnailCache {
+    stamps: HashMap<String, Stamp>,
+    /// A pass left a file waiting that must be statted, for lack of stats ([`STATS_PER_PASS`]).
+    must_stat_waiting: bool,
+    /// How long a stat of a file on disk stays valid (`RECHECK_INTERVAL`; a test sets its own).
+    recheck: std::time::Duration,
+    /// How many times the window has gained focus: every file is due a new stat after each.
+    focus: u64,
+    /// The folder that keeps the pictures between starts, one file per path ([`kept_file`]); `None` keeps none.
+    kept: Option<PathBuf>,
+}
+
+impl Default for ThumbnailCache {
+    fn default() -> Self {
+        Self { stamps: HashMap::new(), must_stat_waiting: false, recheck: RECHECK_INTERVAL, focus: 0, kept: None }
+    }
+}
+
 impl ThumbnailCache {
     /// Invalidate the cached thumbnail for a single path (e.g. after save, open, or remove).
     pub(crate) fn invalidate(&mut self, path: &str) {
-        self.entries.remove(path);
+        self.stamps.entry(path.to_string()).or_default().next_generation();
+        if let Some(dir) = &self.kept {
+            let _ = std::fs::remove_file(kept_file(dir, path));
+        }
+    }
+
+    /// Keep the pictures in `dir` from now on. What it holds of files that are not `listed` goes: a crash, a second
+    /// app or a reset of the settings can leave some.
+    pub(crate) fn keep_in(&mut self, dir: PathBuf, listed: &[String]) {
+        let listed: std::collections::HashSet<PathBuf> = listed.iter().map(|path| kept_file(&dir, path)).collect();
+        for file in std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|entry| entry.path()) {
+            if !listed.contains(&file) {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+        self.kept = Some(dir);
+    }
+
+    /// The size of the file at `path` from its last stat, which the thumbnails' revision makes within each pass's stat
+    /// budget (#12234); `None` before that stat, when it is missing, and on the web, which has no files.
+    fn size(&self, path: &str) -> Option<u64> {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.in_flight.remove(path);
-            self.pending.retain(|(p, ..)| p != path);
+            self.stamps.get(path)?.disk.as_ref()?.seen.map(|(_, len)| len)
         }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = path;
+            None
+        }
+    }
+
+    /// The paths whose file on disk has been statted.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn statted(&self) -> Vec<&str> {
+        self.stamps.iter().filter(|(_, s)| s.disk.is_some()).map(|(p, _)| p.as_str()).collect()
+    }
+
+    /// Set how long a stat stays valid.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn set_recheck(&mut self, recheck: std::time::Duration) {
+        self.recheck = recheck;
+    }
+
+    /// How many statted files have not been statted since the window last gained focus.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn stale_since_focus(&self) -> usize {
+        self.stamps.values().filter(|s| s.disk.as_ref().is_some_and(|d| d.focus < self.focus)).count()
     }
 
     /// Clear all cached thumbnails (e.g. on Clear Recent Files).
     pub(crate) fn clear(&mut self) {
-        self.entries.clear();
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.in_flight.clear();
-            self.pending.clear();
+        for stamp in self.stamps.values_mut() {
+            stamp.next_generation();
         }
+        if let Some(dir) = &self.kept {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// The file in `dir` that keeps the picture of the recent file at `path`. The name does not tell the path. It is the
+/// FNV-1a hash (64 bits) of the path's UTF-8 bytes, whose output is fixed: a name made by one build is the name any
+/// later build makes, so an update (or a newer toolchain) does not drop what is kept.
+fn kept_file(dir: &Path, path: &str) -> PathBuf {
+    let hash = path.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3));
+    dir.join(format!("{hash:016x}.thumb"))
+}
+
+/// Create `dir` and its missing parents. On Unix every folder made here is owner-only (`0o700`): the kept pictures
+/// are copies of private photos, and with the default mode other accounts on the machine could read them. A folder
+/// that already exists keeps its mode.
+#[cfg(not(target_arch = "wasm32"))]
+fn create_owner_only(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
+/// The picture of the recent file at `path`: the one kept in `dir` when the file's time and size are still the ones it
+/// was made from, else made by `make` and kept (not for a folder: its time does not follow its files). A kept file is those two numbers and a PNG of the premultiplied pixels.
+///
+/// Every change to the kept file (the removal of what it was before, and the rename that puts the new picture in its
+/// place) is run by `when_current`, which runs it only while the job's generation is still the path's, and holds the cache
+/// while it does: Save, Remove and Clear change the file under the same hold, so a job they have superseded cannot remove
+/// or replace the picture a newer job kept. The decode and the write of the temporary file are outside it.
+#[cfg(not(target_arch = "wasm32"))]
+fn kept_or_made(dir: &Path, path: &str, when_current: &dyn Fn(&mut dyn FnMut()), make: impl FnOnce() -> Option<ColorImage>) -> Option<ColorImage> {
+    use photocraft_codecs::{ChannelLayout, Format, Image, SampleType};
+    let stamp = std::fs::metadata(path).ok().filter(|m| m.is_file()).and_then(|m| {
+        let modified = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+        Some([(modified.as_nanos() as u64).to_le_bytes(), m.len().to_le_bytes()].concat())
+    });
+    let Some(stamp) = stamp else { return make() };
+    let file = kept_file(dir, path);
+    if let Ok(bytes) = std::fs::read(&file)
+        && let Some(png) = bytes.strip_prefix(&stamp[..])
+        && let Ok(img) = photocraft_codecs::decode(png)
+        && (img.layout(), img.sample_type()) == (ChannelLayout::Rgba, SampleType::U8)
+    {
+        return Some(ColorImage::from_rgba_premultiplied([img.width() as usize, img.height() as usize], img.data()));
+    }
+    // Of what the file was before, nothing stays, also when it gives no picture now.
+    when_current(&mut || {
+        let _ = std::fs::remove_file(&file);
+    });
+    let made = make()?;
+    let pixels = made.pixels.iter().flat_map(|p| p.to_array()).collect();
+    let png = Image::from_raw(made.width() as u32, made.height() as u32, ChannelLayout::Rgba, SampleType::U8, pixels)
+        .and_then(|img| photocraft_codecs::encode(&img, Format::Png, &Default::default()));
+    if let Ok(png) = png {
+        let bytes = [stamp, png].concat();
+        // The folder is made only when the write finds it missing, and the write never makes it itself: a folder that
+        // Clear (or another PhotoCraft) removes meanwhile is not made again with the default mode.
+        let kept = write_kept(dir, &file, &bytes, when_current).or_else(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound { create_owner_only(dir).and_then(|()| write_kept(dir, &file, &bytes, when_current)) } else { Err(e) }
+        });
+        if let Err(e) = kept {
+            log::warn!("a recent file's picture was not kept: {e}");
+        }
+    }
+    Some(made)
+}
+
+/// Write `bytes` as `file` in the existing folder `dir`: into a new temporary file beside it (owner-only on Unix), then
+/// renamed over `file` by `when_current` ([`kept_or_made`]), so a reader sees the old file or the whole new one. When
+/// `when_current` does not run the rename (the job is superseded) the temporary file is removed and `file` stays as it
+/// is. A kept picture is only a cache: a file torn by a crash fails its stamp or its decode and is made again, so
+/// nothing is flushed. Fails with `NotFound` when `dir` is missing; it does not make it.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_kept(dir: &Path, file: &Path, bytes: &[u8], when_current: &dyn Fn(&mut dyn FnMut())) -> std::io::Result<()> {
+    use std::io::Write as _;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tmp = dir.join(format!("{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut written = options.open(&tmp).and_then(|mut out| out.write_all(bytes));
+    if written.is_ok() {
+        let mut renamed = false;
+        when_current(&mut || {
+            renamed = true;
+            written = std::fs::rename(&tmp, file);
+        });
+        if !renamed {
+            // Superseded meanwhile: the newer job's picture is not to be replaced.
+            let _ = std::fs::remove_file(&tmp);
+            return Ok(());
+        }
+    }
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
+fn lock(cache: &Mutex<ThumbnailCache>) -> MutexGuard<'_, ThumbnailCache> {
+    cache.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The recent files' thumbnail source for one pass: the open documents (their live pictures), the shared version
+/// cache and this pass's stat budget.
+pub(crate) struct RecentThumbs<'a> {
+    docs: &'a [craft::ui::contract::Tracked<photocraft_engine::DocState>],
+    cache: &'a Arc<Mutex<ThumbnailCache>>,
+    ctx: egui::Context,
+    budget: StatBudget,
+}
+
+/// The stats of files on disk one pass may still make. The web has no files to stat.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) struct StatBudget {
+    /// How many more files this pass may stat ([`STATS_PER_PASS`]).
+    left: Cell<usize>,
+    /// The last pass left a file waiting that must be statted: this one stats only such files.
+    only_must: bool,
+    /// How long a stat of a file on disk stays valid ([`ThumbnailCache`]'s `recheck`).
+    recheck: std::time::Duration,
+    /// The cache's focus count: a file statted at an earlier count is due.
+    focus: u64,
+    /// The cache the stats go into when threads make them (the app's `background_jobs`); without it the pass waits.
+    background: Option<Arc<Mutex<ThumbnailCache>>>,
+}
+
+/// The thumbnail source of this pass. The focus gain is the frame's own `WindowFocused(true)` event, which egui
+/// gives only to the frame's first pass: it is counted in the cache, so a file the pass could not stat stays due
+/// in the passes that follow, and a second pass applies the stats the first pass wrote (a path is statted at most
+/// once per `RECHECK_INTERVAL`, or once per focus gain).
+pub(crate) fn source<'a>(app: &'a PhotocraftApp, ctx: &egui::Context) -> RecentThumbs<'a> {
+    let focus_gained = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true))));
+    let (only_must, recheck, focus) = {
+        let mut cache = lock(&app.thumbnail_cache);
+        if focus_gained {
+            cache.focus += 1;
+        }
+        (std::mem::take(&mut cache.must_stat_waiting), cache.recheck, cache.focus)
+    };
+    let background = app.background_jobs.then(|| Arc::clone(&app.thumbnail_cache));
+    let budget = StatBudget { left: Cell::new(STATS_PER_PASS), only_must, recheck, focus, background };
+    RecentThumbs { docs: app.session.documents(), cache: &app.thumbnail_cache, ctx: ctx.clone(), budget }
+}
+
+/// The thumbnails the Home screen stores its pictures in.
+pub(crate) fn thumbnails(ctx: &egui::Context) -> Thumbnails<ThumbKey> {
+    Thumbnails::in_context(ctx, "home-recent", ThumbnailOptions::new())
+}
+
+impl RecentThumbs<'_> {
+    /// The open document whose path is `path`.
+    fn open_doc(&self, path: &str) -> Option<&photocraft_engine::DocState> {
+        self.docs.iter().find(|d| d.path.as_deref().is_some_and(|p| paths_match(p, path))).map(|st| &**st)
+    }
+}
+
+impl ThumbSource<ThumbKey> for RecentThumbs<'_> {
+    fn revision(&self, key: &ThumbKey, _request: &ThumbRequest) -> Revision {
+        // The template previews are not PhotoCraft's: it lists none.
+        let ThumbKey::Recent(path) = key else { return Revision::new(0) };
+        let path = path.to_string_lossy();
+        let mut guard = lock(self.cache);
+        let ThumbnailCache { stamps, must_stat_waiting, .. } = &mut *guard;
+        let stamp = stamps.entry(path.to_string()).or_default();
+        // An open document's live picture wins over the file on disk.
+        if let Some(st) = self.open_doc(&path) {
+            let held = stamp.held_revision(st.revision, &self.ctx);
+            return Revision::of(&(stamp.generation, held));
+        }
+        stamp.disk_revision(&path, &self.budget, must_stat_waiting, &self.ctx)
+    }
+
+    fn render(&self, key: &ThumbKey, request: &ThumbRequest) -> ThumbRender {
+        let ThumbKey::Recent(path) = key else { return ThumbRender::Blank };
+        let path = path.to_string_lossy();
+        if let Some(st) = self.open_doc(&path) {
+            let rgba = photocraft_compose::thumbnail(&st.doc, request.side);
+            return ThumbRender::Ready(ColorImage::from_rgba_unmultiplied([rgba.width as usize, rgba.height as usize], &rgba.pixels));
+        }
+        // The size comes from the stat the revision was made from: the job decodes the file that stat saw. A missing
+        // file has none, and the web has no files to decode. While the stat of a new generation is out, a file that was
+        // there gets a job too: `Blank` would drop the picture the card holds. It may have been saved since, so that job
+        // (`len` is `None`) takes the size itself.
+        #[cfg(not(target_arch = "wasm32"))]
+        let found = {
+            let cache = lock(self.cache);
+            cache.stamps.get(&*path).and_then(|s| {
+                let len = match &s.disk {
+                    Some(disk) => disk.seen.map(|(_, len)| Some(len)),
+                    None => s.had_file.then_some(None),
+                }?;
+                Some((len, s.generation, cache.kept.clone()))
+            })
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((len, generation, kept)) = found {
+            let (path, cache) = (path.into_owned(), Arc::clone(self.cache));
+            let job: ThumbJob = Box::new(move |_cancel| {
+                let Some(len) = len.or_else(|| std::fs::metadata(&path).ok().map(|m| m.len())) else { return Ok(LoadedPicture::Blank) };
+                let make = || load_thumbnail_image_bounded(&path, len);
+                // Saved, removed or cleared meanwhile (a newer generation): this job changes nothing of the kept file any
+                // more, which the newer job or the one that removed it owns. The cache is held while the change is made, as
+                // Save, Remove and Clear change the file under the same hold: no change of an older job lands after theirs.
+                let when_current = |change: &mut dyn FnMut()| {
+                    let cache = lock(&cache);
+                    if cache.stamps.get(&path).is_some_and(|s| s.generation == generation) {
+                        change();
+                    }
+                };
+                let picture = load_thumbnail_catching_panic(|| match &kept {
+                    Some(dir) => kept_or_made(dir, &path, &when_current, make),
+                    None => make(),
+                });
+                Ok(match picture {
+                    Some(img) => LoadedPicture::Image(img),
+                    None => LoadedPicture::Blank,
+                })
+            });
+            return ThumbRender::Later(job);
+        }
+        ThumbRender::Blank
+    }
+}
+
+/// The first `cap` recent files, newest first as the app keeps them, with when each was last opened or saved, its format and its
+/// size for the list's columns. A file opened before open times were kept has no time, one whose extension PhotoCraft
+/// does not name shows the extension, and a missing file has no size. PhotoCraft keeps no created times.
+pub(crate) fn recent_files(app: &PhotocraftApp, cap: usize) -> Vec<RecentFile> {
+    let opened = &app.session.prefs().file_handling.recent_opened;
+    let cache = lock(&app.thumbnail_cache);
+    app.ui
+        .recent_files
+        .iter()
+        .take(cap)
+        .map(|p| {
+            let mut file = RecentFile::new(PathBuf::from(p), crate::file_open::display_name(p));
+            if let Some(&at) = opened.get(p) {
+                file = file.opened(at);
+            }
+            if let Some(kind) = Path::new(p).extension().and_then(|ext| ext.to_str()).and_then(crate::file_dialog::format_name) {
+                file = file.kind(tl!(kind));
+            }
+            if let Some(size) = cache.size(p) {
+                file = file.size(size);
+            }
+            file
+        })
+        .collect()
+}
+
+/// Run the start screen's `action` when it is a recent-file or Open action, and report whether it was one. New,
+/// templates and pinned folders are the start screen's owner's.
+pub(crate) fn act(app: &mut PhotocraftApp, action: &StartAction) -> bool {
+    match action {
+        StartAction::OpenRecent(path) => {
+            let path = path.to_string_lossy();
+            if let Err(e) = open_recent_gate(app, &path).and_then(|()| app.open_path(&path)) {
+                app.open_failed(&path, &e);
+            }
+            true
+        }
+        StartAction::RemoveRecent(path) => {
+            app.remove_recent(&path.to_string_lossy());
+            true
+        }
+        StartAction::ClearRecent => {
+            app.clear_recent();
+            true
+        }
+        StartAction::Open => {
+            let _ = app.open_dialog_file();
+            true
+        }
+        _ => false,
     }
 }
 
@@ -279,8 +753,8 @@ fn load_thumbnail_image_bounded(path: &str, file_len: u64) -> Option<ColorImage>
                     return downsample_rgba(rgba.width(), rgba.height(), rgba.data(), 256);
                 }
             }
-        } else if let Ok(bytes) = std::fs::read(std_path)
-            && let Ok(Some(png_bytes)) = photocraft_format::read_thumbnail(&bytes)
+        } else if let Ok(file) = std::fs::File::open(std_path)
+            && let Ok(Some(png_bytes)) = photocraft_format::read_thumbnail_seekable(file, MAX_THUMBNAIL_FILE_SIZE)
             && let Ok(img) = photocraft_codecs::decode_with(&png_bytes, &decode_opts)
         {
             let rgba = img.convert(photocraft_codecs::ChannelLayout::Rgba, photocraft_codecs::SampleType::U8);
@@ -306,460 +780,6 @@ fn load_thumbnail_image_bounded(path: &str, file_len: u64) -> Option<ColorImage>
     None
 }
 
-/// Drain completed asynchronous thumbnail results and update the texture cache on the UI thread.
-#[cfg(not(target_arch = "wasm32"))]
-fn drain_pending_thumbnails(app: &PhotocraftApp, ctx: &egui::Context, opts: TextureOptions) {
-    let pending: Vec<(String, u64, CacheKey, Option<ColorImage>)> = {
-        let mut cache = app.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if cache.pending.is_empty() {
-            return;
-        }
-        std::mem::take(&mut cache.pending)
-    };
-
-    let mut cache = app.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    for (path, req_id, key, opt_img) in pending {
-        if cache.in_flight.get(&path).copied() == Some(req_id) {
-            cache.in_flight.remove(&path);
-        } else {
-            continue;
-        }
-        // If the document is currently open in the session, do not overwrite its live in-memory thumbnail
-        if app.session.documents().iter().any(|d| d.path.as_deref().is_some_and(|p| paths_match(p, &path))) {
-            continue;
-        }
-        let tex = opt_img.map(|ci| {
-            if let Some(existing) = cache.entries.get_mut(&path).and_then(|e| e.texture.as_mut()) {
-                existing.set(ci, opts);
-                existing.clone()
-            } else {
-                ctx.load_texture(format!("recent_thumb_{path}"), ci, opts)
-            }
-        });
-        cache.entries.insert(path, ThumbnailEntry { key, texture: tex, last_checked: std::time::Instant::now() });
-    }
-}
-
-/// Retrieve, lazily load, or regenerate the preview texture for `path`.
-///
-/// If `path` is currently open in `app.session`, the thumbnail is rendered from
-/// the live document composite and re-rendered whenever its revision changes.
-/// If `path` is closed, the thumbnail is decoded from disk in the background (or inline
-/// in non-background test environments), with bounded range reads and input budgets.
-pub(crate) fn get_or_load_thumbnail(app: &PhotocraftApp, ctx: &egui::Context, path: &str) -> Option<TextureHandle> {
-    let opts = TextureOptions {
-        magnification: egui::TextureFilter::Linear,
-        minification: egui::TextureFilter::Linear,
-        wrap_mode: egui::TextureWrapMode::ClampToEdge,
-        mipmap_mode: Some(egui::TextureFilter::Linear),
-    };
-
-    #[cfg(not(target_arch = "wasm32"))]
-    drain_pending_thumbnails(app, ctx, opts);
-
-    // 1. Is this document currently open in the session?
-    if let Some(st) = app.session.documents().iter().find(|d| d.path.as_deref().is_some_and(|p| paths_match(p, path))) {
-        let current_key = CacheKey::OpenDoc { revision: st.revision };
-        let mut cache = app.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(entry) = cache.entries.get(path)
-            && entry.key == current_key
-        {
-            return entry.texture.clone();
-        }
-
-        // Composing the live document runs on the UI thread, so while the document is
-        // being edited regenerate at most once per interval and show the previous preview
-        // in between. A repaint is scheduled so the final revision is still picked up.
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(entry) = cache.entries.get(path)
-            && matches!(entry.key, CacheKey::OpenDoc { .. })
-            && entry.texture.is_some()
-        {
-            let since = entry.last_checked.elapsed();
-            if since < OPEN_DOC_REGEN_INTERVAL {
-                ctx.request_repaint_after(OPEN_DOC_REGEN_INTERVAL.saturating_sub(since));
-                return entry.texture.clone();
-            }
-        }
-
-        let rgba = photocraft_compose::thumbnail(&st.doc, 256);
-        let color_image = ColorImage::from_rgba_unmultiplied([rgba.width as usize, rgba.height as usize], &rgba.pixels);
-
-        let tex = if let Some(existing) = cache.entries.get_mut(path).and_then(|e| e.texture.as_mut()) {
-            existing.set(color_image, opts);
-            existing.clone()
-        } else {
-            ctx.load_texture(format!("recent_thumb_{path}"), color_image, opts)
-        };
-
-        cache.entries.insert(
-            path.to_string(),
-            ThumbnailEntry {
-                key: current_key,
-                texture: Some(tex.clone()),
-                #[cfg(not(target_arch = "wasm32"))]
-                last_checked: std::time::Instant::now(),
-            },
-        );
-        return Some(tex);
-    }
-
-    // 2. Otherwise inspect the file on disk
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        #[cfg(test)]
-        const RECHECK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
-        #[cfg(not(test))]
-        const RECHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
-
-        let (focus_gained, cached_entry, is_in_flight) = {
-            let mut cache = app.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let focused = ctx.input(|i| i.focused);
-            let focus_gained = focused && !cache.was_focused;
-            if focus_gained {
-                cache.was_focused = true;
-            } else if !focused {
-                cache.was_focused = false;
-            }
-
-            let entry = cache.entries.get(path).cloned();
-            let in_flight = cache.in_flight.contains_key(path);
-            (focus_gained, entry, in_flight)
-        };
-
-        // Fast path: if already cached and neither focus gained nor recheck interval elapsed,
-        // return the texture immediately from memory without touching the filesystem.
-        if !focus_gained
-            && let Some(entry) = &cached_entry
-            && entry.last_checked.elapsed() < RECHECK_INTERVAL
-        {
-            return entry.texture.clone();
-        }
-
-        let std_path = Path::new(path);
-        let Ok(meta) = std::fs::metadata(std_path) else {
-            let mut cache = app.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            cache.entries.remove(path);
-            cache.in_flight.remove(path);
-            return None;
-        };
-
-        let current_key = CacheKey::DiskFile { modified: meta.modified().ok(), len: meta.len() };
-
-        if let Some(entry) = &cached_entry
-            && entry.key == current_key
-        {
-            let mut cache = app.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(e) = cache.entries.get_mut(path) {
-                e.last_checked = std::time::Instant::now();
-            }
-            return entry.texture.clone();
-        }
-
-        if is_in_flight {
-            return cached_entry.and_then(|e| e.texture);
-        }
-
-        if app.background_jobs {
-            let req_id = {
-                let mut cache = app.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                if cache.in_flight.len() >= MAX_CONCURRENT_THUMBNAIL_LOADS {
-                    return cached_entry.and_then(|e| e.texture);
-                }
-                let id = cache.next_req_id;
-                cache.next_req_id = cache.next_req_id.wrapping_add(1);
-                cache.in_flight.insert(path.to_string(), id);
-                id
-            };
-            let cache_arc = std::sync::Arc::clone(&app.thumbnail_cache);
-            let ctx_clone = ctx.clone();
-            let path_str = path.to_string();
-            let key_clone = current_key;
-            let file_len = meta.len();
-            std::thread::spawn(move || {
-                let opt_img = load_thumbnail_catching_panic(|| load_thumbnail_image_bounded(&path_str, file_len));
-                let mut cache = cache_arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                // Only enqueue if this request generation is still the active one
-                if cache.in_flight.get(&path_str).copied() == Some(req_id) {
-                    cache.pending.push((path_str, req_id, key_clone, opt_img));
-                    ctx_clone.request_repaint();
-                }
-            });
-            cached_entry.and_then(|e| e.texture)
-        } else {
-            let opt_img = load_thumbnail_image_bounded(path, meta.len());
-            let tex = opt_img.map(|ci| {
-                let mut cache = app.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(existing) = cache.entries.get_mut(path).and_then(|e| e.texture.as_mut()) {
-                    existing.set(ci, opts);
-                    existing.clone()
-                } else {
-                    ctx.load_texture(format!("recent_thumb_{path}"), ci, opts)
-                }
-            });
-            let mut cache = app.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            cache.entries.insert(path.to_string(), ThumbnailEntry { key: current_key, texture: tex.clone(), last_checked: std::time::Instant::now() });
-            tex
-        }
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = ctx;
-        let _ = path;
-        None
-    }
-}
-
-/// Action output from the recent files view.
-pub(crate) enum RecentAction {
-    Open(String),
-    Remove(String),
-    Clear,
-    OpenDialog,
-}
-
-/// Card width in the grid.
-pub const GRID_CARD_WIDTH: f32 = 184.0;
-/// Card height in the grid.
-pub const GRID_CARD_HEIGHT: f32 = 244.0;
-/// Preview area height within a grid card.
-pub const GRID_PREVIEW_HEIGHT: f32 = 168.0;
-/// Row height in list view.
-pub const LIST_ROW_HEIGHT: f32 = 34.0;
-
-/// Render the header for Recent files with title and Grid/List toggle buttons.
-pub(crate) fn recent_header(ui: &mut Ui, is_grid: &mut bool, total_width: f32) {
-    let t = Tokens::get(ui.ctx());
-    let (header_rect, _) = ui.allocate_exact_size(vec2(total_width, 28.0), Sense::hover());
-
-    // Left label: "Recent"
-    let label_galley = ui.painter().layout_no_wrap(tl!("Recent").to_string(), crate::theme::semibold(17.0), t.text);
-    let label_pos = pos2(header_rect.left(), header_rect.center().y - label_galley.size().y / 2.0);
-    ui.painter().galley(label_pos, label_galley, t.text);
-    let label_rect = Rect::from_min_size(label_pos, vec2(100.0, 24.0));
-    let label_resp = ui.interact(label_rect, ui.scope_id().with("recent_title"), Sense::hover());
-    label_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, tl!("Recent")));
-
-    // Container box for the toggles, aligned flush to the right edge of header_rect
-    let box_size = vec2(60.0, 28.0);
-    let box_rect = Rect::from_min_size(pos2(header_rect.right() - box_size.x, header_rect.top()), box_size);
-    ui.painter().rect_filled(box_rect, 4.0, t.field);
-    ui.painter().rect_stroke(box_rect, 4.0, Stroke::new(1.0, t.field_border), egui::StrokeKind::Inside);
-
-    let grid_rect = Rect::from_min_size(box_rect.min + vec2(2.0, 2.0), vec2(28.0, 24.0));
-    let list_rect = Rect::from_min_size(pos2(box_rect.min.x + 30.0, box_rect.min.y + 2.0), vec2(28.0, 24.0));
-
-    let grid_resp = ui.interact(grid_rect, ui.scope_id().with("toggle_grid"), Sense::click());
-    let list_resp = ui.interact(list_rect, ui.scope_id().with("toggle_list"), Sense::click());
-
-    grid_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Grid view")));
-    list_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("List view")));
-
-    let grid_resp = grid_resp.on_hover_text(tl!("Grid view")).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let list_resp = list_resp.on_hover_text(tl!("List view")).on_hover_cursor(egui::CursorIcon::PointingHand);
-
-    if *is_grid {
-        ui.painter().rect_filled(grid_rect, 3.0, t.hover);
-        ui.painter().rect_stroke(grid_rect, 3.0, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
-    }
-    if !*is_grid {
-        ui.painter().rect_filled(list_rect, 3.0, t.hover);
-        ui.painter().rect_stroke(list_rect, 3.0, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
-    }
-
-    let grid_tint = if *is_grid { t.text } else { t.text_dim };
-    let list_tint = if !*is_grid { t.text } else { t.text_dim };
-
-    icons::paint(ui, grid_rect, "grid-2x2", 15.0, grid_tint);
-    icons::paint(ui, list_rect, "marquee-row", 15.0, list_tint);
-
-    if grid_resp.clicked() {
-        *is_grid = true;
-    }
-    if list_resp.clicked() {
-        *is_grid = false;
-    }
-}
-
-/// Render a single visual thumbnail card in grid view.
-pub(crate) fn render_grid_card(ui: &mut Ui, path: &str, name: &str, folder: &str, thumb: Option<&TextureHandle>) -> (Response, Option<RecentAction>) {
-    let t = Tokens::get(ui.ctx());
-    let (card_rect, resp) = ui.allocate_exact_size(vec2(GRID_CARD_WIDTH, GRID_CARD_HEIGHT), Sense::click());
-    let hovered = ui.rect_contains_pointer(card_rect);
-
-    // Card background & border
-    let bg_fill = t.card;
-    ui.painter().rect_filled(card_rect, 6.0, bg_fill);
-    let border_stroke = if hovered { Stroke::new(1.0, t.accent) } else { Stroke::new(1.0, t.card_border) };
-    ui.painter().rect_stroke(card_rect, 6.0, border_stroke, egui::StrokeKind::Inside);
-
-    // Preview area
-    let preview_rect = Rect::from_min_size(card_rect.min + vec2(1.0, 1.0), vec2(GRID_CARD_WIDTH - 2.0, GRID_PREVIEW_HEIGHT));
-    // Inner well for preview area with rounded top corners
-    ui.painter().rect_filled(preview_rect, egui::CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, t.field);
-
-    if let Some(tex) = thumb {
-        let tex_size = tex.size_vec2();
-        let avail_size = preview_rect.size() - vec2(8.0, 8.0);
-        if tex_size.x > 0.0 && tex_size.y > 0.0 {
-            let aspect = tex_size.x / tex_size.y;
-            let target_w = (avail_size.y * aspect).min(avail_size.x);
-            let target_h = target_w / aspect;
-            let img_rect = Rect::from_center_size(preview_rect.center(), vec2(target_w, target_h));
-            ui.painter().image(tex.id(), img_rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-        }
-    } else {
-        // Fallback document vector icon
-        let icon_box = Rect::from_center_size(preview_rect.center(), Vec2::splat(40.0));
-        icons::paint(ui, icon_box, "file", 34.0, t.text_faint);
-    }
-
-    // Small photo icon badge at bottom-left of preview
-    let badge_rect = Rect::from_center_size(pos2(preview_rect.left() + 16.0, preview_rect.bottom() - 14.0), vec2(16.0, 16.0));
-    icons::paint(ui, badge_rect, "image", 13.0, t.text_dim);
-
-    // Bottom info area
-    let info_top = preview_rect.bottom() + 8.0;
-    let text_x = card_rect.left() + 14.0;
-    let text_max_w = (card_rect.right() - text_x - 12.0).max(10.0);
-
-    // Filename
-    let name_galley = crate::tab_strip::elided(ui, name, crate::theme::semibold(13.0), t.text, text_max_w);
-    ui.painter().galley(pos2(text_x, info_top), name_galley, t.text);
-
-    // Monitor icon + folder / "On your computer"
-    let monitor_rect = Rect::from_center_size(pos2(text_x + 6.0, info_top + 28.0), vec2(14.0, 14.0));
-    icons::paint(ui, monitor_rect, "monitor", 12.0, t.text_faint);
-
-    let folder_display = if folder.is_empty() { tl!("On your computer").to_owned() } else { folder.to_string() };
-    let folder_galley = crate::tab_strip::elided(ui, &folder_display, egui::FontId::proportional(11.0), t.text_faint, text_max_w - 18.0);
-    ui.painter().galley(pos2(text_x + 18.0, info_top + 22.0), folder_galley, t.text_faint);
-
-    // Hover 'x' close button in top right of card
-    let mut action = None;
-    if hovered {
-        let close_rect = Rect::from_center_size(pos2(card_rect.right() - 14.0, card_rect.top() + 14.0), vec2(20.0, 20.0));
-        let x_resp = ui.interact(close_rect, resp.id.with("remove"), Sense::click());
-        let label = crate::i18n::fmt(tl!("Remove {name} from Recent"), &[("name", name)]);
-        x_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
-        ui.painter().rect_filled(close_rect, 10.0, Color32::from_black_alpha(190));
-        let x_color = if x_resp.hovered() { Color32::WHITE } else { t.text_dim };
-        icons::paint(ui, close_rect, "x", 11.0, x_color);
-        if x_resp.on_hover_text(tl!("Remove from Recent")).clicked() {
-            action = Some(RecentAction::Remove(path.to_string()));
-        }
-    }
-
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
-    let resp = resp.on_hover_text(path).on_hover_cursor(egui::CursorIcon::PointingHand);
-
-    if resp.clicked() && action.is_none() {
-        action = Some(RecentAction::Open(path.to_string()));
-    }
-
-    (resp, action)
-}
-
-/// Render a dashed/hairline drop target card inside the recent grid.
-pub(crate) fn render_inline_drop_card(ui: &mut Ui, drop_text: &str) -> bool {
-    let t = Tokens::get(ui.ctx());
-    let (card_rect, resp) = ui.allocate_exact_size(vec2(GRID_CARD_WIDTH, GRID_CARD_HEIGHT), Sense::click());
-    let hovered = ui.rect_contains_pointer(card_rect);
-
-    let border_color = if hovered { t.accent } else { t.separator };
-    let bg_color = if hovered { t.hover } else { Color32::TRANSPARENT };
-
-    ui.painter().rect_filled(card_rect, 6.0, bg_color);
-    ui.painter().rect_stroke(card_rect, 6.0, Stroke::new(1.0, border_color), egui::StrokeKind::Inside);
-
-    // Centered plus / image icon
-    let icon_box = Rect::from_center_size(pos2(card_rect.center().x, card_rect.center().y - 20.0), vec2(36.0, 36.0));
-    let icon_color = if hovered { t.text } else { t.text_dim };
-    icons::paint(ui, icon_box, "image", 28.0, icon_color);
-
-    // Message
-    let max_w = card_rect.width() - 24.0;
-    let text_color = if hovered { t.text } else { t.text_faint };
-    let job = egui::text::LayoutJob::simple(drop_text.to_string(), egui::FontId::proportional(11.5), text_color, max_w);
-    let galley = ui.painter().layout_job(job);
-    let text_pos = pos2(card_rect.center().x - galley.size().x / 2.0, card_rect.center().y + 8.0);
-    ui.painter().galley(text_pos, galley, text_color);
-
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Open…")));
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tl!("Open…")).clicked()
-}
-
-fn fit_image_rect(image_size: Vec2, bounds: Rect) -> Rect {
-    if image_size.x > 0.0 && image_size.y > 0.0 {
-        let scale = (bounds.width() / image_size.x).min(bounds.height() / image_size.y);
-        Rect::from_center_size(bounds.center(), image_size * scale)
-    } else {
-        bounds
-    }
-}
-
-/// Render a single row in list view with thumbnail icon.
-pub(crate) fn render_list_row(
-    ui: &mut Ui,
-    path: &str,
-    name: &str,
-    folder: &str,
-    thumb: Option<&TextureHandle>,
-    row_width: f32,
-) -> (Response, Option<RecentAction>) {
-    let t = Tokens::get(ui.ctx());
-    let (row, resp) = ui.allocate_exact_size(vec2(row_width, LIST_ROW_HEIGHT), Sense::click());
-    let hovered = ui.rect_contains_pointer(row);
-    if hovered {
-        ui.painter().rect_filled(row, t.radius_sm, t.hover);
-    }
-
-    let close_rect = Rect::from_center_size(pos2(row.right() - 16.0, row.center().y), vec2(22.0, 22.0));
-    let right_limit = if hovered { close_rect.left() - 4.0 } else { row.right() - 10.0 };
-
-    // Thumbnail icon on the left (24x24)
-    let thumb_box = Rect::from_center_size(pos2(row.left() + 18.0, row.center().y), vec2(24.0, 24.0));
-    ui.painter().rect_filled(thumb_box, t.radius_sm, t.field);
-    if let Some(tex) = thumb {
-        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-        ui.painter().image(tex.id(), fit_image_rect(tex.size_vec2(), thumb_box), uv, Color32::WHITE);
-    } else {
-        icons::paint(ui, thumb_box, "file", 14.0, t.text_dim);
-    }
-
-    let text_x = row.left() + 38.0;
-    let name_g = crate::tab_strip::elided(ui, name, crate::theme::semibold(12.5), t.text, 220.0);
-    let name_w = name_g.size().x;
-    ui.painter().galley(pos2(text_x, row.center().y - name_g.size().y / 2.0), name_g, t.text);
-
-    let folder_max = (right_limit - (text_x + name_w + 14.0)).max(0.0);
-    if folder_max > 20.0 && !folder.is_empty() {
-        let fg = crate::tab_strip::elided(ui, folder, egui::FontId::proportional(11.5), t.text_faint, folder_max);
-        ui.painter().galley(pos2(right_limit - fg.size().x, row.center().y - fg.size().y / 2.0), fg, t.text_faint);
-    }
-
-    let mut action = None;
-    if hovered {
-        let x_resp = ui.interact(close_rect, resp.id.with("remove"), Sense::click());
-        let label = crate::i18n::fmt(tl!("Remove {name} from Recent"), &[("name", name)]);
-        x_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
-        let color = icons::button_chrome(ui, close_rect, false, x_resp.hovered());
-        icons::paint(ui, close_rect, "x", 12.0, color);
-        if x_resp.on_hover_text(tl!("Remove from Recent")).clicked() {
-            action = Some(RecentAction::Remove(path.to_string()));
-        }
-    }
-
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
-    let resp = resp.on_hover_text(path).on_hover_cursor(egui::CursorIcon::PointingHand);
-
-    if resp.clicked() && action.is_none() {
-        action = Some(RecentAction::Open(path.to_string()));
-    }
-
-    (resp, action)
-}
-
 /// Judge a click that opens the recent file `path` as File › Open Recent's item for it, as the
 /// menu does: synthetic input from a client confined to its automation roots can't plant a recent
 /// file outside them and click its Home card open. A user's own click is always allowed.
@@ -770,141 +790,13 @@ fn open_recent_gate(app: &PhotocraftApp, path: &str) -> Result<(), String> {
     }
     // The Home list is File › Open Recent's first entries, so the card's index there is its id.
     let i = app.ui.recent_files.iter().position(|p| p == path).ok_or_else(|| "no such recent file".to_string())?;
-    authorize(&format!("file.openRecent.{i}"), &serde_json::json!({}))
-}
-
-/// The main entry point to render the Home Recent Files visual grid or list.
-pub(crate) fn show_home_recent(app: &mut PhotocraftApp, ui: &mut Ui, recent: &[String], avail_width: f32) {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let opts = TextureOptions {
-            magnification: egui::TextureFilter::Linear,
-            minification: egui::TextureFilter::Linear,
-            wrap_mode: egui::TextureWrapMode::ClampToEdge,
-            mipmap_mode: Some(egui::TextureFilter::Linear),
-        };
-        drain_pending_thumbnails(app, ui.ctx(), opts);
-    }
-
-    let is_grid = app.ui.chrome.home_recent_grid;
-    let content_width = avail_width;
-
-    let mut toggle_grid = is_grid;
-    recent_header(ui, &mut toggle_grid, content_width);
-    if toggle_grid != is_grid {
-        app.ui.chrome.home_recent_grid = toggle_grid;
-    }
-
-    ui.add_space(14.0);
-
-    if recent.is_empty() {
-        let t = Tokens::get(ui.ctx());
-        ui.label(egui::RichText::new(tl!("No recent files")).color(t.text_dim).size(13.0));
-        return;
-    }
-
-    let mut action_to_take = None;
-
-    if is_grid {
-        let spacing = 16.0;
-        let card_w = GRID_CARD_WIDTH;
-        let cols = ((content_width + spacing) / (card_w + spacing)).floor().max(1.0) as usize;
-
-        egui::Grid::new("home_recent_grid_layout").spacing(vec2(spacing, spacing)).show(ui, |ui| {
-            for (idx, path) in recent.iter().enumerate() {
-                let name = crate::file_open::display_name(path);
-                let folder = Path::new(path).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-                let thumb = get_or_load_thumbnail(app, ui.ctx(), path);
-
-                let (resp, action) = render_grid_card(ui, path, &name, &folder, thumb.as_ref());
-                if let Some(act) = action {
-                    action_to_take = Some(act);
-                }
-
-                let path_clone = path.clone();
-                resp.context_menu(|ui| {
-                    if ui.button(tl!("Remove from Recent")).clicked() {
-                        action_to_take = Some(RecentAction::Remove(path_clone));
-                        ui.close();
-                    }
-                    if ui.button(tl!("Clear Recent Files")).clicked() {
-                        action_to_take = Some(RecentAction::Clear);
-                        ui.close();
-                    }
-                });
-
-                if (idx + 1) % cols == 0 {
-                    ui.end_row();
-                }
-            }
-
-            // Inline drop card as the last card in the grid
-            let drop_idx = recent.len();
-            let drop_hint = crate::canvas::start_screen_drop_hint(app);
-            if render_inline_drop_card(ui, &drop_hint) {
-                action_to_take = Some(RecentAction::OpenDialog);
-            }
-            if (drop_idx + 1).is_multiple_of(cols) {
-                ui.end_row();
-            }
-        });
-    } else {
-        for path in recent {
-            let name = crate::file_open::display_name(path);
-            let folder = Path::new(path).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-            let thumb = get_or_load_thumbnail(app, ui.ctx(), path);
-
-            let (resp, action) = render_list_row(ui, path, &name, &folder, thumb.as_ref(), content_width);
-            if let Some(act) = action {
-                action_to_take = Some(act);
-            }
-
-            let path_clone = path.clone();
-            resp.context_menu(|ui| {
-                if ui.button(tl!("Remove from Recent")).clicked() {
-                    action_to_take = Some(RecentAction::Remove(path_clone));
-                    ui.close();
-                }
-                if ui.button(tl!("Clear Recent Files")).clicked() {
-                    action_to_take = Some(RecentAction::Clear);
-                    ui.close();
-                }
-            });
-        }
-    }
-
-    if let Some(action) = action_to_take {
-        match action {
-            RecentAction::Open(path) => {
-                if let Err(e) = open_recent_gate(app, &path).and_then(|()| app.open_path(&path)) {
-                    app.open_failed(&crate::file_open::display_name(&path), &e);
-                }
-            }
-            RecentAction::Remove(path) => {
-                app.remove_recent(&path);
-            }
-            RecentAction::Clear => {
-                app.clear_recent();
-            }
-            RecentAction::OpenDialog => {
-                let _ = app.open_dialog_file();
-            }
-        }
-    }
+    authorize(&format!("file.openRecent.{i}"), &serde_json::json!({})).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::kittest::Queryable;
-
-    #[test]
-    fn list_thumbnail_fit_preserves_aspect_ratio() {
-        let bounds = Rect::from_min_size(pos2(0.0, 0.0), vec2(24.0, 24.0));
-        let fitted = fit_image_rect(vec2(256.0, 144.0), bounds);
-        assert_eq!(fitted.size(), vec2(24.0, 13.5));
-        assert_eq!(fitted.center(), bounds.center());
-    }
+    use photocraft_engine::color_cmds::ColorExt;
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
@@ -913,226 +805,333 @@ mod tests {
         assert!(loaded.is_none());
     }
 
-    #[test]
-    fn recent_grid_and_list_toggle_switches_view_mode() {
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.push_recent("/tmp/photocraft-recent-grid/a.png");
-        app.push_recent("/tmp/photocraft-recent-grid/b.psd");
-
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(900.0, 760.0)).build_ui_state(
-            |ui, (app, ready): &mut (PhotocraftApp, bool)| {
-                if *ready {
-                    let recent: Vec<String> = app.ui.recent_files.clone();
-                    show_home_recent(app, ui, &recent, 600.0);
-                }
-            },
-            (app, false),
-        );
-        PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::default());
-        h.state_mut().1 = true;
-        h.run_steps(2);
-
-        // Initially in Grid mode
-        assert!(h.state().0.ui.chrome.home_recent_grid);
-        assert!(h.query_by_label("b.psd").is_some());
-        assert!(h.query_by_label("a.png").is_some());
-
-        // Toggle to List view
-        h.get_by_label("List view").click();
-        h.run_steps(2);
-        assert!(!h.state().0.ui.chrome.home_recent_grid);
-
-        // Toggle back to Grid view
-        h.get_by_label("Grid view").click();
-        h.run_steps(2);
-        assert!(h.state().0.ui.chrome.home_recent_grid);
-    }
-
-    #[test]
-    fn recent_grid_card_shows_filename_and_folder() {
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.push_recent("/tmp/photocraft-work/document.psd");
-
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(900.0, 760.0)).build_ui_state(
-            |ui, (app, ready): &mut (PhotocraftApp, bool)| {
-                if *ready {
-                    let recent: Vec<String> = app.ui.recent_files.clone();
-                    show_home_recent(app, ui, &recent, 600.0);
-                }
-            },
-            (app, false),
-        );
-        PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::default());
-        h.state_mut().1 = true;
-        h.run_steps(2);
-
-        assert!(h.query_by_label("document.psd").is_some());
-    }
-
-    #[test]
-    fn recent_header_view_switch_buttons_align_to_right_edge() {
-        let content_w = 640.0;
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.push_recent("/tmp/photocraft-work/document.psd");
-
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(900.0, 760.0)).build_ui_state(
-            |ui, (app, ready): &mut (PhotocraftApp, bool)| {
-                if *ready {
-                    let recent: Vec<String> = app.ui.recent_files.clone();
-                    show_home_recent(app, ui, &recent, content_w);
-                }
-            },
-            (app, false),
-        );
-        PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::default());
-        h.state_mut().1 = true;
-        h.run_steps(2);
-
-        let list_node = h.get_by_label("List view");
-        let list_rect = list_node.rect();
-        let box_right = list_rect.max.x + 2.0;
-
-        let start_x = h.get_by_label("Recent").rect().min.x;
-        assert_eq!(box_right, start_x + content_w, "toggle buttons must align flush to content right edge");
-    }
-
-    #[test]
-    fn inline_drop_card_renders_hint_and_open_button() {
-        let hint = "Drop an image or PSD anywhere to open it.";
-        let mut clicked = false;
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(400.0, 400.0)).build_ui(|ui| {
-            if render_inline_drop_card(ui, hint) {
-                clicked = true;
-            }
+    /// Drive the real Home source and store with one explicitly completed background lane.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn recent_thumbnail_pass(app: &PhotocraftApp, frames: &mut craft::ui::testing::Frames, key: &ThumbKey) -> craft::ui::primitives::TextureState {
+        let ctx = app.ctx().clone();
+        let mut state = None;
+        frames.frame(Vec::new(), |_| {
+            state = Some(thumbnails(&ctx).state(&ctx, &source(app, &ctx), key, &ThumbRequest::for_cell(64.0, 1.0), craft::ui::primitives::Priority::VISIBLE));
         });
-        PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::default());
-        h.run_steps(2);
-        assert!(h.query_by_label("Open…").is_some());
-        let _ = clicked;
+        state.expect("the Home thumbnail caller ran")
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn manual_recent_thumbnails(app: &PhotocraftApp) -> (craft::ui::testing::Frames, std::sync::Arc<craft::host::ManualJobs>) {
+        let ctx = app.ctx().clone();
+        let jobs = std::sync::Arc::new(craft::host::ManualJobs::new());
+        // The production accessor uses this same salt; its later options keep this first-created loader.
+        Thumbnails::<ThumbKey>::in_context(&ctx, "home-recent", ThumbnailOptions::new().lanes(1).jobs(jobs.clone()));
+        let mut frames = craft::ui::testing::Frames::over(ctx);
+        frames.record_paint();
+        (frames, jobs)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn assert_recent_picture(frames: &mut craft::ui::testing::Frames, state: craft::ui::primitives::TextureState, rgba: [u8; 4]) {
+        let craft::ui::primitives::TextureState::Ready(texture) = state else { panic!("the completed decoder must supply a ready picture") };
+        assert_eq!((texture.size.width, texture.size.height), (4, 4));
+        let mut paint = frames.take_paint().expect("texture uploads were recorded");
+        let delta = paint.textures_delta.set.get(&texture.id).and_then(|changes| changes.last()).expect("the real decoder's texture was uploaded");
+        let egui::ImageData::Color(image) = &delta.image;
+        assert_eq!(image.size, [4, 4]);
+        assert!(image.pixels.iter().all(|pixel| pixel.to_array() == rgba), "the picture contains the decoded file's pixels");
+        // The headless test inspected the uploads instead of rendering them.
+        paint.textures_delta.clear();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn recent_thumbnail_cleared_on_remove_and_clear_recent() {
+    fn recent_thumbnail_loads_in_background_when_background_jobs_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("background.png");
+        std::fs::write(&path, flat_png([20, 60, 100, 255])).unwrap();
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        let path1 = "/tmp/photocraft-test/thumb1.psd";
-        let path2 = "/tmp/photocraft-test/thumb2.psd";
+        app.background_jobs = true;
+        let path_string = path.to_string_lossy().into_owned();
+        app.push_recent(&path_string);
+        let kept = dir.path().join("kept");
+        app.keep_recent_thumbnails(kept.clone());
+        let key = ThumbKey::Recent(path);
+        let (mut frames, jobs) = manual_recent_thumbnails(&app);
 
-        app.push_recent(path1);
-        app.push_recent(path2);
+        wait_for_stat(&app, &path_string);
+        assert!(matches!(recent_thumbnail_pass(&app, &mut frames, &key), craft::ui::primitives::TextureState::Loading { stand_in: None, .. }));
+        assert_eq!(jobs.waiting(), 1, "the real source returned a background decoder, rather than decoding inline");
+        assert!(jobs.run_next(), "the queued decoder actually ran to completion");
+        assert!(kept_file(&kept, &path_string).exists(), "the job kept the picture for the next start");
+        assert_eq!(jobs.waiting(), 0, "no worker remains deferred");
+        let state = recent_thumbnail_pass(&app, &mut frames, &key);
+        assert_recent_picture(&mut frames, state, [20, 60, 100, 255]);
+        assert!(!jobs.run_next(), "the ready picture starts no duplicate job");
 
-        // Pre-populate dummy entries in thumbnail_cache
-        {
-            let mut cache = app.thumbnail_cache.lock().unwrap();
-            cache.entries.insert(
-                path1.to_string(),
-                ThumbnailEntry {
-                    key: CacheKey::DiskFile { modified: None, len: 100 },
-                    texture: None,
-                    #[cfg(not(target_arch = "wasm32"))]
-                    last_checked: std::time::Instant::now(),
-                },
-            );
-            cache.entries.insert(
-                path2.to_string(),
-                ThumbnailEntry {
-                    key: CacheKey::DiskFile { modified: None, len: 200 },
-                    texture: None,
-                    #[cfg(not(target_arch = "wasm32"))]
-                    last_checked: std::time::Instant::now(),
-                },
-            );
+        // A save invalidates twice. While the new stat is out the card keeps its picture, and the decode reads the file
+        // as it is now. `pending` stands for a stat that has not come back.
+        std::fs::write(&path_string, flat_png([20, 100, 60, 255])).unwrap();
+        for _ in 0..2 {
+            lock(&app.thumbnail_cache).invalidate(&path_string);
         }
+        lock(&app.thumbnail_cache).stamps.get_mut(&path_string).unwrap().pending = true;
+        assert!(matches!(recent_thumbnail_pass(&app, &mut frames, &key), craft::ui::primitives::TextureState::Loading { stand_in: Some(_), .. }));
+        assert!(jobs.run_next(), "the decoder runs without the stat");
+        let state = recent_thumbnail_pass(&app, &mut frames, &key);
+        assert_recent_picture(&mut frames, state, [20, 100, 60, 255]);
 
-        // Verify entries exist
-        assert!(app.thumbnail_cache.lock().unwrap().entries.contains_key(path1));
-        assert!(app.thumbnail_cache.lock().unwrap().entries.contains_key(path2));
-
-        // remove_recent removes from thumbnail_cache
-        app.remove_recent(path1);
-        assert!(!app.thumbnail_cache.lock().unwrap().entries.contains_key(path1));
-        assert!(app.thumbnail_cache.lock().unwrap().entries.contains_key(path2));
-
-        // clear_recent clears all entries from thumbnail_cache
-        app.clear_recent();
-        assert!(app.thumbnail_cache.lock().unwrap().entries.is_empty());
+        // The stat lands: the picture is made once more, over the one already there.
+        lock(&app.thumbnail_cache).stamps.get_mut(&path_string).unwrap().pending = false;
+        wait_for_stat(&app, &path_string);
+        assert!(matches!(recent_thumbnail_pass(&app, &mut frames, &key), craft::ui::primitives::TextureState::Loading { stand_in: Some(_), .. }));
+        assert!(jobs.run_next());
+        let state = recent_thumbnail_pass(&app, &mut frames, &key);
+        assert_recent_picture(&mut frames, state, [20, 100, 60, 255]);
+        assert!(thumbnails(app.ctx()).shutdown(std::time::Duration::from_secs(2)), "the completed loader has no running work");
     }
 
+    /// The kept picture is shown again as it was, not after the file changed, and it is gone once its file leaves the list.
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn recent_thumbnail_updates_when_open_document_revision_changes() {
+    fn a_kept_picture_follows_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = dir.path().join("state").join("kept");
+        let path = dir.path().join("photo.png").to_string_lossy().into_owned();
+        // Zeros after the image make both files the same size.
+        let photo = |rgba| {
+            let mut png = flat_png(rgba);
+            png.resize(400, 0);
+            std::fs::write(&path, png).unwrap();
+        };
+        photo([200, 100, 50, 128]);
+        let load = || load_thumbnail_image_bounded(&path, std::fs::metadata(&path).unwrap().len());
+        let made = kept_or_made(&kept, &path, &|change| change(), load).expect("a picture");
+        // The kept pictures are copies of private photos: on Unix the folder made for them, and the parent made with
+        // it, are for the owner only.
+        #[cfg(unix)]
+        for folder in [kept.as_path(), kept.parent().unwrap()] {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(folder).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "{}", folder.display());
+        }
+        // Only the picture is left in the folder, and a write does not make a folder that is missing.
+        assert_eq!(std::fs::read_dir(&kept).unwrap().count(), 1);
+        let gone = dir.path().join("gone");
+        assert_eq!(write_kept(&gone, &gone.join("x.thumb"), b"x", &|change| change()).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert!(!gone.exists());
+        // The names are fixed: they do not follow the toolchain's hasher.
+        assert_eq!(kept_file(&kept, "").file_name().unwrap(), "cbf29ce484222325.thumb");
+        assert_eq!(kept_file(&kept, "a").file_name().unwrap(), "af63dc4c8601ec8c.thumb");
+        let again = kept_or_made(&kept, &path, &|change| change(), || panic!("the photo was decoded again")).expect("the kept picture");
+        assert_eq!((again.size, &again.pixels), (made.size, &made.pixels));
+
+        // The same size with another time is another file.
+        let time = std::fs::metadata(&path).unwrap().modified().unwrap() + std::time::Duration::from_secs(5);
+        photo([50, 100, 200, 255]);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
+        let changed = kept_or_made(&kept, &path, &|change| change(), load).expect("a picture");
+        assert_ne!(changed.pixels, made.pixels);
+
+        // A job a newer one superseded (its changes are not run) leaves the file as the newer one made it, also when its
+        // own photo is not the one the file was made from.
+        let newer = std::fs::read(kept_file(&kept, &path)).unwrap();
+        photo([10, 20, 30, 255]);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(time + std::time::Duration::from_secs(5)).unwrap();
+        kept_or_made(&kept, &path, &|_| {}, load).expect("a picture");
+        assert_eq!(std::fs::read(kept_file(&kept, &path)).unwrap(), newer);
+        assert_eq!(std::fs::read_dir(&kept).unwrap().count(), 1, "no temporary file stays");
+
+        // Every way off the list takes the picture along, and so does the next start for one that was left.
+        let keep = |path: &str| {
+            std::fs::create_dir_all(&kept).unwrap();
+            std::fs::write(kept_file(&kept, path), "kept").unwrap();
+        };
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.push_recent(&path);
+        for listed in [path.as_str(), "left"] {
+            keep(listed);
+        }
+        app.keep_recent_thumbnails(kept.clone());
+        assert!(kept_file(&kept, &path).exists() && !kept_file(&kept, "left").exists());
+        app.remove_recent(&path);
+        assert!(!kept_file(&kept, &path).exists(), "removed");
+        for path in ["a", "b", "c"] {
+            app.push_recent(path);
+            keep(path);
+        }
+        app.session.prefs.edit(|p| p.file_handling.recent_file_count = 2);
+        app.sync_recent();
+        assert!(!kept_file(&kept, "a").exists(), "the list got shorter");
+        app.push_recent("d");
+        assert!(!kept_file(&kept, "b").exists() && kept_file(&kept, "c").exists(), "pushed out");
+        app.clear_recent();
+        assert!(!kept_file(&kept, "c").exists(), "cleared");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn recent_thumbnail_discards_background_result_if_invalidated_while_loading() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("invalidated.png");
+        std::fs::write(&path, flat_png([100, 20, 60, 255])).unwrap();
+        let path_string = path.to_string_lossy().into_owned();
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = true;
+        app.push_recent(&path_string);
+        let key = ThumbKey::Recent(path);
+        let (mut frames, jobs) = manual_recent_thumbnails(&app);
+
+        wait_for_stat(&app, &path_string);
+        assert!(matches!(recent_thumbnail_pass(&app, &mut frames, &key), craft::ui::primitives::TextureState::Loading { .. }));
+        let before = revision_of(&app, &path_string);
+        assert!(jobs.run_next(), "finish the actual decoder before invalidation and before its result is uploaded");
+        assert_eq!(jobs.waiting(), 0);
+        lock(&app.thumbnail_cache).invalidate(&path_string);
+        assert_ne!(before, revision_of(&app, &path_string), "invalidation must change the real source's revision");
+        wait_for_stat(&app, &path_string);
+        // Check invalidation with unchanged metadata first, then make stale and fresh decoder pixels distinct.
+        std::fs::write(&path_string, flat_png([20, 100, 60, 255])).unwrap();
+        // The revision read above statted the old file. Let that stat expire and read the new file now, so no
+        // stat between the passes below changes the revision under the replacement decoder (#18011).
+        std::thread::sleep(RECHECK_INTERVAL);
+        wait_for_stat(&app, &path_string);
+
+        // The former picture may be a stand-in, but it cannot satisfy the invalidated revision as Ready.
+        assert!(
+            matches!(recent_thumbnail_pass(&app, &mut frames, &key), craft::ui::primitives::TextureState::Loading { .. }),
+            "the completed old result is not current"
+        );
+        assert_eq!(jobs.waiting(), 1, "the production source requests a replacement decoder");
+        assert!(jobs.run_next(), "the replacement decoder completes");
+        let state = recent_thumbnail_pass(&app, &mut frames, &key);
+        assert_recent_picture(&mut frames, state, [20, 100, 60, 255]);
+        assert_eq!(jobs.waiting(), 0);
+        assert!(!jobs.run_next());
+        assert!(thumbnails(app.ctx()).shutdown(std::time::Duration::from_secs(2)), "both decoder jobs have terminated");
+    }
+
+    /// Have the file at `path` statted when it is due, and wait for the thread that does it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn wait_for_stat(app: &PhotocraftApp, path: &str) {
+        revision_of(app, path);
+        while lock(&app.thumbnail_cache).stamps[path].pending {
+            std::thread::yield_now();
+        }
+    }
+
+    /// #14027: a stat can take 20 s on a network share that is off, so Home goes on without its result.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn home_does_not_wait_for_the_stat_of_a_recent_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("recent.png");
+        std::fs::write(&file, flat_png([20, 60, 100, 255])).unwrap();
+        let path = file.to_str().unwrap();
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = true;
+        let ctx = app.ctx().clone();
+        let budget = source(&app, &ctx).budget;
+
+        // The test holds the cache, so no stat can finish before the revisions are read.
+        let mut cache = lock(&app.thumbnail_cache);
+        let stamp = cache.stamps.entry(path.to_owned()).or_default();
+        let waiting = stamp.disk_revision(path, &budget, &mut false, &ctx);
+        assert!(stamp.disk.is_none() && stamp.pending, "the pass goes on while the stat is out");
+        assert_eq!(stamp.disk_revision(path, &budget, &mut false, &ctx), waiting);
+        assert_eq!(budget.left.get(), STATS_PER_PASS - 1, "a file is statted once at a time");
+        cache.invalidate(path);
+        drop(cache);
+
+        wait_for_stat(&app, path);
+        let cache = lock(&app.thumbnail_cache);
+        assert_eq!(cache.stamps[path].generation, 1);
+        let old_len = std::fs::metadata(&file).unwrap().len();
+        assert_eq!(cache.size(path), Some(old_len), "the result arrives");
+
+        // A stat that finishes after its path was invalidated is not written; the stat of the new generation stands.
+        // The test holds the cache from before the stat runs, so the thread can only wait at the lock once its stat is made.
+        let mut cache = cache;
+        let generation = cache.stamps[path].generation;
+        let (stat_made, stat_is_made) = std::sync::mpsc::channel();
+        let stale = spawn_stat(&app.thumbnail_cache, path, generation, 0, &ctx, move || stat_made.send(()).unwrap());
+        stat_is_made.recv().unwrap();
+        std::fs::write(&file, vec![0u8; old_len as usize + 10]).unwrap();
+        cache.invalidate(path);
+        drop(cache);
+        stale.unwrap().join().unwrap();
+        assert!(lock(&app.thumbnail_cache).stamps[path].disk.is_none(), "the stale stat leaves the new generation alone");
+        wait_for_stat(&app, path);
+        assert_eq!(lock(&app.thumbnail_cache).size(path), Some(old_len + 10), "the stat of the new generation stands");
+    }
+
+    /// The thumbnail source of a fresh pass over `app`.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn revision_of(app: &PhotocraftApp, path: &str) -> Revision {
+        let ctx = app.ctx().clone();
+        source(app, &ctx).revision(&ThumbKey::Recent(PathBuf::from(path)), &ThumbRequest::for_cell(64.0, 1.0))
+    }
+
+    /// An app with a 64 x 64 document open at `path`, at document revision 0.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn app_with_open_document(path: &str) -> Box<PhotocraftApp> {
         use photocraft_doc::{ColorMode, Document, SampleType, Size};
 
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        let path = "/tmp/photocraft-test/open_doc.psd";
         app.push_recent(path);
-
         let doc = Document::new("open_doc.psd", Size::new(64, 64), ColorMode::Rgb, SampleType::U8);
         app.session.open_document(doc, Some(path.to_string()));
         if let Some(st) = app.session.active_mut() {
             st.path = Some(path.to_string());
             st.revision = 0;
         }
+        app
+    }
 
-        let ctx = egui::Context::default();
-        let tex1 = get_or_load_thumbnail(&app, &ctx, path);
-        assert!(tex1.is_some());
-
-        // Verify cache key matches revision 0
-        {
-            let cache = app.thumbnail_cache.lock().unwrap();
-            let entry = cache.entries.get(path).unwrap();
-            assert_eq!(entry.key, CacheKey::OpenDoc { revision: 0 });
-        }
-
-        // Increment revision (simulate an edit to the open document)
+    #[cfg(not(target_arch = "wasm32"))]
+    fn set_document_revision(app: &mut PhotocraftApp, revision: u64) {
         if let Some(st) = app.session.active_mut() {
-            st.revision = 1;
+            st.revision = revision;
         }
+    }
 
-        #[cfg(not(target_arch = "wasm32"))]
+    /// A 4 x 4 PNG of one colour.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn flat_png(rgba: [u8; 4]) -> Vec<u8> {
+        let img = photocraft_codecs::Image::from_raw(4, 4, photocraft_codecs::ChannelLayout::Rgba, photocraft_codecs::SampleType::U8, rgba.repeat(16)).unwrap();
+        photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &photocraft_codecs::EncodeOptions::default()).unwrap()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn recent_thumbnail_updates_when_open_document_revision_changes() {
+        let path = "/tmp/photocraft-test/open_doc.psd";
+        let mut app = app_with_open_document(path);
+        let first = revision_of(&app, path);
+
+        // An edit to the open document, once the hold interval has passed, moves the revision.
+        set_document_revision(&mut app, 1);
         std::thread::sleep(OPEN_DOC_REGEN_INTERVAL + std::time::Duration::from_millis(20));
-        let tex2 = get_or_load_thumbnail(&app, &ctx, path);
-        assert!(tex2.is_some());
-
-        // Verify cache key updated to revision 1
-        {
-            let cache = app.thumbnail_cache.lock().unwrap();
-            let entry = cache.entries.get(path).unwrap();
-            assert_eq!(entry.key, CacheKey::OpenDoc { revision: 1 });
-        }
+        let second = revision_of(&app, path);
+        assert_ne!(first, second, "an edited open document must get a new picture");
+        assert_eq!(second, revision_of(&app, path), "the same document revision keeps its revision");
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn open_document_thumbnail_regeneration_is_rate_limited() {
-        use photocraft_doc::{ColorMode, Document, SampleType, Size};
-
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         let path = "/tmp/photocraft-test/open_doc_throttle.psd";
-        app.push_recent(path);
-        let doc = Document::new("open_doc_throttle.psd", Size::new(64, 64), ColorMode::Rgb, SampleType::U8);
-        app.session.open_document(doc, Some(path.to_string()));
-        if let Some(st) = app.session.active_mut() {
-            st.path = Some(path.to_string());
-            st.revision = 0;
-        }
-        let ctx = egui::Context::default();
-        assert!(get_or_load_thumbnail(&app, &ctx, path).is_some());
+        let mut app = app_with_open_document(path);
+        let first = revision_of(&app, path);
 
-        // Rapid edits: the previous preview is served instead of recomposing every frame.
+        // Rapid edits: the previous revision is served instead of composing every frame.
         for rev in 1..=5 {
-            if let Some(st) = app.session.active_mut() {
-                st.revision = rev;
-            }
-            assert!(get_or_load_thumbnail(&app, &ctx, path).is_some());
-            let cache = app.thumbnail_cache.lock().unwrap();
-            assert_eq!(cache.entries.get(path).unwrap().key, CacheKey::OpenDoc { revision: 0 });
+            set_document_revision(&mut app, rev);
+            assert_eq!(revision_of(&app, path), first, "revision {rev} within the interval keeps the held one");
         }
 
-        // Once the interval has passed the latest revision is composed.
+        // Once the interval has passed the latest revision is taken.
         std::thread::sleep(OPEN_DOC_REGEN_INTERVAL + std::time::Duration::from_millis(20));
-        assert!(get_or_load_thumbnail(&app, &ctx, path).is_some());
-        let cache = app.thumbnail_cache.lock().unwrap();
-        assert_eq!(cache.entries.get(path).unwrap().key, CacheKey::OpenDoc { revision: 5 });
+        let latest = revision_of(&app, path);
+        assert_ne!(latest, first);
+        set_document_revision(&mut app, 6);
+        assert_eq!(revision_of(&app, path), latest, "a new edit right after the move is held again");
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1142,65 +1141,25 @@ mod tests {
         let _ = std::fs::create_dir_all(&temp_dir);
         let file_path = temp_dir.join("test_file.png");
         let path_str = file_path.to_string_lossy().into_owned();
-
-        // Write an initial 4x4 red PNG
-        let red_png = {
-            let img = photocraft_codecs::Image::from_raw(
-                4,
-                4,
-                photocraft_codecs::ChannelLayout::Rgba,
-                photocraft_codecs::SampleType::U8,
-                [255, 0, 0, 255].repeat(16),
-            )
-            .unwrap();
-            photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &photocraft_codecs::EncodeOptions::default()).unwrap()
-        };
-        std::fs::write(&file_path, &red_png).unwrap();
+        std::fs::write(&file_path, flat_png([255, 0, 0, 255])).unwrap();
 
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.push_recent(&path_str);
+        let before = revision_of(&app, &path_str);
 
-        let ctx = egui::Context::default();
-        let tex1 = get_or_load_thumbnail(&app, &ctx, &path_str);
-        assert!(tex1.is_some());
+        // A larger multi-colour PNG changes the size on disk.
+        let mut px = Vec::with_capacity(32 * 32 * 4);
+        for i in 0..(32 * 32) {
+            px.extend_from_slice(&[(i % 256) as u8, ((i * 7) % 256) as u8, ((i * 13) % 256) as u8, 255]);
+        }
+        let img = photocraft_codecs::Image::from_raw(32, 32, photocraft_codecs::ChannelLayout::Rgba, photocraft_codecs::SampleType::U8, px).unwrap();
+        let bigger = photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &photocraft_codecs::EncodeOptions::default()).unwrap();
+        std::fs::write(&file_path, bigger).unwrap();
 
-        let initial_len = {
-            let cache = app.thumbnail_cache.lock().unwrap();
-            let entry = cache.entries.get(&path_str).unwrap();
-            match entry.key {
-                CacheKey::DiskFile { len, .. } => len,
-                _ => panic!("expected DiskFile cache key"),
-            }
-        };
-
-        // Write a larger 32x32 multi-color PNG to change file size and content
-        let blue_png = {
-            let mut px = Vec::with_capacity(32 * 32 * 4);
-            for i in 0..(32 * 32) {
-                px.extend_from_slice(&[(i % 256) as u8, ((i * 7) % 256) as u8, ((i * 13) % 256) as u8, 255]);
-            }
-            let img = photocraft_codecs::Image::from_raw(32, 32, photocraft_codecs::ChannelLayout::Rgba, photocraft_codecs::SampleType::U8, px).unwrap();
-            photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &photocraft_codecs::EncodeOptions::default()).unwrap()
-        };
-        std::fs::write(&file_path, &blue_png).unwrap();
-
-        // Let the recheck interval elapse (10ms in tests)
+        // Let the recheck interval elapse (10 ms in tests).
         std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_ne!(before, revision_of(&app, &path_str), "the revision must follow the file's new size");
 
-        // get_or_load_thumbnail detects the disk metadata change and regenerates
-        let tex2 = get_or_load_thumbnail(&app, &ctx, &path_str);
-        assert!(tex2.is_some());
-
-        let new_len = {
-            let cache = app.thumbnail_cache.lock().unwrap();
-            let entry = cache.entries.get(&path_str).unwrap();
-            match entry.key {
-                CacheKey::DiskFile { len, .. } => len,
-                _ => panic!("expected DiskFile cache key"),
-            }
-        };
-
-        assert_ne!(initial_len, new_len, "thumbnail cache must reflect the updated file size on disk");
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
@@ -1211,27 +1170,23 @@ mod tests {
         let _ = std::fs::create_dir_all(&temp_dir);
         let file_path = temp_dir.join("test_file.png");
         let path_str = file_path.to_string_lossy().into_owned();
-
-        let img =
-            photocraft_codecs::Image::from_raw(4, 4, photocraft_codecs::ChannelLayout::Rgba, photocraft_codecs::SampleType::U8, [0, 255, 0, 255].repeat(16))
-                .unwrap();
-        let png = photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &photocraft_codecs::EncodeOptions::default()).unwrap();
-        std::fs::write(&file_path, &png).unwrap();
+        std::fs::write(&file_path, flat_png([0, 255, 0, 255])).unwrap();
 
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.push_recent(&path_str);
+        // An interval no test run outlasts: the passes below are inside it however slow the machine is (the
+        // 10 ms test interval ran out on a loaded CI runner, run 46983874718).
+        lock(&app.thumbnail_cache).recheck = std::time::Duration::from_secs(3600);
+        let first = revision_of(&app, &path_str);
 
-        let ctx = egui::Context::default();
-        let tex1 = get_or_load_thumbnail(&app, &ctx, &path_str);
-        assert!(tex1.is_some());
-
-        // Immediately remove the file from disk
+        // A stat would see the missing file and change the revision, so an unchanged one inside the interval
+        // (read by a second pass over the same app) shows the disk was not read.
         std::fs::remove_file(&file_path).unwrap();
+        assert_eq!(revision_of(&app, &path_str), first, "a pass within the recheck interval must not touch the disk");
 
-        // Calling get_or_load_thumbnail immediately within the recheck window serves from
-        // memory without touching disk or erroring out
-        let tex2 = get_or_load_thumbnail(&app, &ctx, &path_str);
-        assert!(tex2.is_some(), "subsequent frame within recheck interval must serve from cache");
+        // Once the interval is over, the next pass stats the file again.
+        lock(&app.thumbnail_cache).recheck = std::time::Duration::ZERO;
+        assert_ne!(revision_of(&app, &path_str), first, "after the interval the missing file is seen");
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
@@ -1352,152 +1307,6 @@ mod tests {
         assert_eq!(thumb_img.size, [256, 256], "embedded previews must be downsampled before texture creation");
 
         let _ = std::fs::remove_dir_all(&temp_dir);
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn recent_thumbnail_loads_in_background_when_background_jobs_enabled() {
-        let temp_dir = std::env::temp_dir().join(format!("photocraft_async_thumb_test_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&temp_dir);
-        let file_path = temp_dir.join("bg_test.png");
-        let path_str = file_path.to_string_lossy().into_owned();
-
-        let img =
-            photocraft_codecs::Image::from_raw(8, 8, photocraft_codecs::ChannelLayout::Rgba, photocraft_codecs::SampleType::U8, [0, 0, 255, 255].repeat(64))
-                .unwrap();
-        let png = photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &photocraft_codecs::EncodeOptions::default()).unwrap();
-        std::fs::write(&file_path, &png).unwrap();
-
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.background_jobs = true;
-
-        let ctx = egui::Context::default();
-        // First call on cache miss: should dispatch to background worker and return None immediately (no UI stall)
-        let tex1 = get_or_load_thumbnail(&app, &ctx, &path_str);
-        assert!(tex1.is_none(), "cache miss with background_jobs must not block the UI thread");
-
-        // Wait for worker thread to complete
-        let start = std::time::Instant::now();
-        while start.elapsed() < std::time::Duration::from_secs(2) {
-            let pending_done = {
-                let cache = app.thumbnail_cache.lock().unwrap();
-                !cache.pending.is_empty() || cache.entries.contains_key(&path_str)
-            };
-            if pending_done {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-
-        // Second call: drains pending and returns the loaded texture
-        let tex2 = get_or_load_thumbnail(&app, &ctx, &path_str);
-        assert!(tex2.is_some(), "subsequent frame receives the loaded thumbnail from background worker");
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn recent_thumbnail_discards_background_result_if_invalidated_while_loading() {
-        let temp_dir = std::env::temp_dir().join(format!("photocraft_inval_test_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&temp_dir);
-        let file_path = temp_dir.join("inval_test.png");
-        let path_str = file_path.to_string_lossy().into_owned();
-
-        let img =
-            photocraft_codecs::Image::from_raw(8, 8, photocraft_codecs::ChannelLayout::Rgba, photocraft_codecs::SampleType::U8, [255, 0, 0, 255].repeat(64))
-                .unwrap();
-        let png = photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &photocraft_codecs::EncodeOptions::default()).unwrap();
-        std::fs::write(&file_path, &png).unwrap();
-
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.background_jobs = true;
-
-        let ctx = egui::Context::default();
-        let tex1 = get_or_load_thumbnail(&app, &ctx, &path_str);
-        assert!(tex1.is_none());
-
-        // Immediately invalidate while thread is in flight
-        app.thumbnail_cache.lock().unwrap().invalidate(&path_str);
-
-        // Wait a short time for thread to complete
-        std::thread::sleep(std::time::Duration::from_millis(50));
-
-        // The background thread should have detected it was removed from in_flight and discarded its result
-        let cache = app.thumbnail_cache.lock().unwrap();
-        assert!(!cache.in_flight.contains_key(&path_str));
-        assert!(cache.pending.iter().all(|(p, ..)| p != &path_str));
-        assert!(!cache.entries.contains_key(&path_str));
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn recent_thumbnail_does_not_overwrite_active_document_in_drain() {
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        let doc_path = "C:/fake/path/active_project.psd".to_string();
-
-        let doc = photocraft_doc::Document::new(
-            "active_project",
-            photocraft_geom::Size::new(100, 100),
-            photocraft_color::ColorMode::Rgb,
-            photocraft_color::SampleType::U8,
-        );
-        let (doc_id, _) = app.session.open_document(doc, Some(doc_path.clone()));
-        let st = app.session.active().unwrap();
-        let revision = st.revision;
-
-        let ctx = egui::Context::default();
-        // Load initial thumbnail for open document
-        let open_tex = get_or_load_thumbnail(&app, &ctx, &doc_path);
-        assert!(open_tex.is_some());
-
-        // Simulate an obsolete disk result queued in pending with active in_flight matching generation 1
-        {
-            let mut cache = app.thumbnail_cache.lock().unwrap();
-            let disk_key = CacheKey::DiskFile { modified: None, len: 1000 };
-            cache.in_flight.insert(doc_path.clone(), 1);
-            cache.pending.push((doc_path.clone(), 1, disk_key, None));
-        }
-
-        // Drain pending thumbnails
-        let opts = egui::TextureOptions::default();
-        drain_pending_thumbnails(&app, &ctx, opts);
-
-        // Verify the cache still holds the OpenDoc entry, NOT overwritten by disk entry
-        let cache = app.thumbnail_cache.lock().unwrap();
-        let entry = cache.entries.get(&doc_path).expect("entry must exist");
-        assert_eq!(entry.key, CacheKey::OpenDoc { revision });
-
-        let _ = app.session.close(0);
-        let _ = doc_id;
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn recent_thumbnail_superseded_generation_is_discarded() {
-        let app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        let test_path = "C:/fake/path/image.png".to_string();
-        let ctx = egui::Context::default();
-        let opts = egui::TextureOptions::default();
-
-        // Simulate request generation 1 was superseded by generation 2
-        {
-            let mut cache = app.thumbnail_cache.lock().unwrap();
-            cache.in_flight.insert(test_path.clone(), 2);
-            // Stale worker 1 pushes with req_id 1
-            let disk_key = CacheKey::DiskFile { modified: None, len: 500 };
-            cache.pending.push((test_path.clone(), 1, disk_key, None));
-        }
-
-        // Drain pending: request 1 should be discarded because generation 2 is active
-        drain_pending_thumbnails(&app, &ctx, opts);
-
-        let cache = app.thumbnail_cache.lock().unwrap();
-        // Generation 2 must remain in flight and not be removed or overwritten by generation 1
-        assert_eq!(cache.in_flight.get(&test_path).copied(), Some(2));
-        assert!(!cache.entries.contains_key(&test_path));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
