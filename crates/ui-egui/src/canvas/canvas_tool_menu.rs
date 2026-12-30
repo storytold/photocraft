@@ -3097,7 +3097,7 @@ fn take_slice(app: &mut PhotocraftApp, menu: &mut CanvasToolMenu, tool: Tool, do
     if !matches!(tool, Tool::Slice | Tool::SliceSelect) {
         return true;
     }
-    if app.session.file_menu.slices_locked {
+    if app.session.slices_locked() {
         return false;
     }
     let Some(number) = crate::slice_ui::slice_at(app, doc) else { return false };
