@@ -171,8 +171,14 @@ fn levels_event_from(d: &Descriptor) -> Mapped {
 
 fn levels_event_to(id: &str, p: &Value) -> Option<Descriptor> {
     Some(match id {
-        // `Auto` is the per-channel stretch; an action file has no known key for another algorithm (#28043).
-        "image.autoTone" if p.get("algorithm").is_some_and(|a| !a.is_null() && a != "perChannel") => return None,
+        // `Auto` is the per-channel stretch without Snap Neutral Midtones; an action file has no known key for
+        // another algorithm (#28043) or for Snap Neutral Midtones (#28044).
+        "image.autoTone"
+            if p.get("algorithm").is_some_and(|a| !a.is_null() && a != "perChannel")
+                || p.get("snapNeutralMidtones").is_some_and(|s| !s.is_null() && s != false) =>
+        {
+            return None;
+        }
         // The flags have no field for a mask or channel: played back, such a step would edit the layer (#30420).
         "image.autoTone" | "image.autoContrast" if !pixel_target(p) => return None,
         "image.autoTone" => desc("null").with("Auto", D::Boolean(true)),

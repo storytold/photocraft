@@ -274,10 +274,133 @@ fn at_least_two_levels((black, white): (f32, f32)) -> (f32, f32) {
     (black.min(white - 2. / 255.), white)
 }
 
+/// Maximum source RGB chroma (`max - min`, in 0..=1) for a pixel to count as near-neutral when snapping midtones.
+const SNAP_MAX_CHROMA: f64 = 0.15;
+/// Source chroma scale for weighting near-neutral pixels toward true grays.
+const SNAP_CHROMA_SIGMA: f64 = 0.05;
+/// Stretched channel bounds: pixels near the clipped ends don't drive midtone gamma.
+const SNAP_MIN_T: f64 = 0.02;
+const SNAP_MAX_T: f64 = 0.98;
+/// Stretched mean-luma window for midtone pixels.
+const SNAP_MIN_MIDTONE: f64 = 0.15;
+const SNAP_MAX_MIDTONE: f64 = 0.85;
+/// Minimum accumulated weight before snapping; below this, keep identity gammas.
+const SNAP_MIN_WEIGHT: f64 = 1e-6;
+
+/// Accumulates near-neutral midtone pixels after stretching through per-channel `[in_black, in_white]`
+/// endpoints (in 0..=1) to compute per-channel gammas that snap those midtones to neutral gray (#28044).
+struct SnapMidtoneAccum {
+    ends: [(f64, f64); 3],
+    weight_sum: f64,
+    weighted_t: [f64; 3],
+}
+
+impl SnapMidtoneAccum {
+    fn new(ends: [(f32, f32); 3]) -> Option<Self> {
+        let mut norm = [(0.0, 1.0); 3];
+        for (dst, (black, white)) in norm.iter_mut().zip(ends) {
+            let (b, w) = (f64::from(black), f64::from(white));
+            if !b.is_finite() || !w.is_finite() || w - b <= 1e-3 {
+                return None;
+            }
+            *dst = (b, w);
+        }
+        Some(Self { ends: norm, weight_sum: 0.0, weighted_t: [0.0; 3] })
+    }
+
+    fn push_rgb(&mut self, rgb: [f64; 3]) {
+        let lo = rgb[0].min(rgb[1]).min(rgb[2]);
+        let hi = rgb[0].max(rgb[1]).max(rgb[2]);
+        let chroma = hi - lo;
+        if chroma > SNAP_MAX_CHROMA {
+            return;
+        }
+        let mut t = [0.0; 3];
+        for ((dst, value), (black, white)) in t.iter_mut().zip(rgb).zip(self.ends) {
+            let mapped = (value - black) / (white - black);
+            if mapped <= SNAP_MIN_T || mapped >= SNAP_MAX_T {
+                return;
+            }
+            *dst = mapped;
+        }
+        let avg_t = (t[0] + t[1] + t[2]) / 3.0;
+        if !(SNAP_MIN_MIDTONE..=SNAP_MAX_MIDTONE).contains(&avg_t) {
+            return;
+        }
+        let ratio = chroma / SNAP_CHROMA_SIGMA;
+        let w_neutral = (-(ratio * ratio)).exp();
+        let w_midtone = 4.0 * avg_t * (1.0 - avg_t);
+        let weight = w_neutral * w_midtone;
+        self.weight_sum += weight;
+        for (sum, mapped) in self.weighted_t.iter_mut().zip(t) {
+            *sum += weight * mapped;
+        }
+    }
+
+    fn finish(&self) -> [f32; 3] {
+        if self.weight_sum <= SNAP_MIN_WEIGHT {
+            return [1.0; 3];
+        }
+        let mean_t = self.weighted_t.map(|sum| (sum / self.weight_sum).clamp(SNAP_MIN_T, SNAP_MAX_T));
+        let target = ((mean_t[0] + mean_t[1] + mean_t[2]) / 3.0).clamp(SNAP_MIN_T, SNAP_MAX_T);
+        let log_target = target.ln();
+        if !log_target.is_finite() || log_target.abs() < 1e-9 {
+            return [1.0; 3];
+        }
+        mean_t.map(|channel| {
+            let gamma = channel.ln() / log_target;
+            if gamma.is_finite() { (gamma as f32).clamp(0.1, 9.99) } else { 1.0 }
+        })
+    }
+}
+
+/// Computes per-channel gammas for Snap Neutral Midtones (#28044) over `surface` in `area`, given the
+/// already-computed `[in_black, in_white]` endpoints (in 0..=1) for red, green and blue.
+///
+/// Near-neutral midtone pixels (source chroma `max - min <= 0.15`, stretched channels inside `(0.02, 0.98)`
+/// with mean inside `[0.15, 0.85]`) are averaged with weight `exp(-(chroma / 0.05)^2) * 4 * m * (1 - m)`.
+/// Each channel's gamma maps its weighted mean `t_c` to the neutral target `(t_r + t_g + t_b) / 3`.
+/// Returns `[1.0; 3]` when there are no near-neutral midtone pixels or any channel's range is degenerate.
+pub fn snap_neutral_midtones(surface: &Surface, area: Rect, ends: [(f32, f32); 3], ctl: &Interrupt<'_>) -> Result<[f32; 3], Error> {
+    let Some(mut accum) = SnapMidtoneAccum::new(ends) else {
+        ctl.check().map_err(|_| Error::Cancelled)?;
+        return Ok([1.0; 3]);
+    };
+    each_sample(surface, area, ctl, |pixel| {
+        accum.push_rgb(pixel.map(|v| f64::from(v) / 255.0));
+    })?;
+    Ok(accum.finish())
+}
+
+/// Computes per-channel gammas for Snap Neutral Midtones (#28044) over rendered RGBA pixels (in 0..=1),
+/// skipping transparent or non-finite pixels, using the same rule as [`snap_neutral_midtones`].
+pub fn snap_neutral_midtones_rgba(pixels: &[[f32; 4]], ends: [(f32, f32); 3]) -> [f32; 3] {
+    let Some(mut accum) = SnapMidtoneAccum::new(ends) else {
+        return [1.0; 3];
+    };
+    for px in pixels {
+        if !px[3].is_finite() || px[3] <= 0.0 || !px[0].is_finite() || !px[1].is_finite() || !px[2].is_finite() {
+            continue;
+        }
+        accum.push_rgb([f64::from(px[0].clamp(0.0, 1.0)), f64::from(px[1].clamp(0.0, 1.0)), f64::from(px[2].clamp(0.0, 1.0))]);
+    }
+    accum.finish()
+}
+
 /// Returns three native Levels rows `[in_black, in_white, gamma]` in RGB order.
 /// Uses the existing 256 display bins, ordinary alpha exclusion, sampled-grid
 /// policy, 0.1% end clipping, and Auto Color median neutralization unchanged.
 pub fn analyze(surface: &Surface, area: Rect, kind: Kind, ctl: &Interrupt<'_>) -> Result<[[f32; 3]; 3], Error> {
+    analyze_with_snap(surface, area, kind, false, ctl)
+}
+
+/// Like [`analyze`], with optional Snap Neutral Midtones (#28044).
+///
+/// With `snap_neutral_midtones == false`, returns the exact same rows as [`analyze`].
+/// With `snap_neutral_midtones == true`, [`Kind::Tone`] and [`Kind::DarkLight`] compute per-channel gammas
+/// via [`snap_neutral_midtones`]; [`Kind::Contrast`] (Enhance Monochromatic Contrast) and [`Kind::Color`]
+/// keep their existing results unchanged.
+pub fn analyze_with_snap(surface: &Surface, area: Rect, kind: Kind, snap_neutral_midtones_on: bool, ctl: &Interrupt<'_>) -> Result<[[f32; 3]; 3], Error> {
     let histogram = histograms(surface, area, ctl)?;
     let mut rows = [[0., 1., 1.]; 3];
     if kind == Kind::Contrast {
@@ -290,10 +413,16 @@ pub fn analyze(surface: &Surface, area: Rect, kind: Kind, ctl: &Interrupt<'_>) -
         let (black, white) = clip_points(&combined);
         rows.fill([black, white, 1.]);
     } else if kind == Kind::DarkLight {
-        rows = dark_light(surface, area, &histogram, ctl)?.map(|(black, white)| [black, white, 1.]);
+        let ends = dark_light(surface, area, &histogram, ctl)?;
+        let gammas = if snap_neutral_midtones_on { snap_neutral_midtones(surface, area, ends, ctl)? } else { [1.0; 3] };
+        for ((row, (black, white)), gamma) in rows.iter_mut().zip(ends).zip(gammas) {
+            *row = [black, white, gamma];
+        }
     } else {
-        for (row, channel) in rows.iter_mut().zip(&histogram) {
+        let mut ends = [(0., 1.); 3];
+        for ((row, end), channel) in rows.iter_mut().zip(&mut ends).zip(&histogram) {
             let (black, white) = clip_points(channel);
+            *end = (black, white);
             *row = [black, white, 1.];
         }
         if kind == Kind::Color {
@@ -304,6 +433,11 @@ pub fn analyze(surface: &Surface, area: Rect, kind: Kind, ctl: &Interrupt<'_>) -
                 let t = ((median - *black) / (*white - *black).max(1e-3)).clamp(0.02, 0.98);
                 let want = ((target - *black) / (*white - *black).max(1e-3)).clamp(0.02, 0.98);
                 *gamma = (t.ln() / want.ln()).clamp(0.1, 9.99);
+            }
+        } else if snap_neutral_midtones_on {
+            let gammas = snap_neutral_midtones(surface, area, ends, ctl)?;
+            for (row, gamma) in rows.iter_mut().zip(gammas) {
+                row[2] = gamma;
             }
         }
     }
@@ -374,3 +508,7 @@ mod tests {
 #[cfg(test)]
 #[path = "auto_dark_light_tests.rs"]
 mod auto_dark_light_tests;
+
+#[cfg(test)]
+#[path = "auto_snap_neutral_tests.rs"]
+mod auto_snap_neutral_tests;
