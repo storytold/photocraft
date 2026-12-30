@@ -106,8 +106,6 @@ enum Lost {
 const UNHOLDABLE: &[(&str, &[(&str, Lost)])] = &[
     // Crst carries ClSz only; replay draws new cells, as seed 0 does (#7668, #27685).
     ("filter.pixelate.crystallize", &[("seed", Lost::ReplaysAs("0"))]),
-    // RdlB carries Amnt, BlrM and BlrQ; replay spins or zooms about the middle of the layer.
-    ("filter.blur.radialBlur", &[("centerX", Lost::ReplaysAs("0.5")), ("centerY", Lost::ReplaysAs("0.5"))]),
     // Mnm /Mxm carry Rds only; replay keeps squareness, and so does the command for anything but
     // the exact string "roundness" -- see `preserve` in filters.rs.
     ("filter.other.minimum", &[("preserve", Lost::DiffersAt("roundness"))]),
@@ -553,6 +551,14 @@ pub(super) const EVENTS: &[Event] = &[
     ev!("Mdn ", "median", "Median", "filter.noise.median", &[F("Rds ", "radius", Kind::Px)]),
     ev!("DstS", "dustAndScratches", "Dust & Scratches", "filter.noise.dustAndScratches", &[F("Rds ", "radius", Kind::Px), F("Thsh", "threshold", Kind::Long)]),
     ev!("Dspc", "despeckle", "Despeckle", "filter.noise.despeckle", &[]),
+    Event {
+        code: "",
+        name: "denoise",
+        label: "Reduce Noise",
+        ids: &[super::steps_reduce_noise::COMMAND],
+        from: super::steps_reduce_noise::from,
+        to: super::steps_reduce_noise::to,
+    },
     // Photoshop records Emboss's angle, height and amount as plain integers (#7946).
     ev!(
         "Embs",
