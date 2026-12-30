@@ -853,6 +853,30 @@ fn tile_content_bounds_match_a_per_pixel_scan() {
     }
 }
 
+thread_local! {
+    pub(super) static TILE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// #7339: a diagonal move can read four source tiles for one destination.
+/// Acquire each once, even if it supplies hundreds of rows.
+#[test]
+fn translated_tile_reads_each_source_once() {
+    let mut src = Surface::with_default(PixelFormat::GRAY8, &[0.25]);
+    let dst = TileCoord::new(0, 0);
+    let area = dst.rect().translate(-7, -5);
+    let samples: Vec<_> = (0..area.width() * area.height()).map(|i| (i % 251) as f32 / 250.0).collect();
+    src.write_region(area, &samples);
+    let mut builder = shift::ShiftBuilder::new(&src, 7, 5, area);
+    for (_, tile) in src.tiles() {
+        builder.scan(tile);
+    }
+    TILE_READS.set(0);
+    let (_, tile) = builder.build(&src, dst).unwrap();
+    let reads = TILE_READS.get();
+    assert_eq!(&*tile.bytes(), src.to_interleaved(area));
+    assert!(reads <= src.tile_count(), "{reads} tile reads for {} sources", src.tile_count());
+}
+
 #[test]
 fn translated_matches_reading_the_moved_pixels() {
     // Any offset (whole tiles, negative, across tile edges), every depth, a non-zero default.

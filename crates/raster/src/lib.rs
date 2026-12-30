@@ -181,6 +181,8 @@ impl Tile {
     /// unreadable they read as zeros from a shared buffer, without an allocation that could fail
     /// under the same memory pressure as the reload ([`Tile::scratch_health`] reports it).
     pub fn bytes(&self) -> TileBytes<'_> {
+        #[cfg(test)]
+        tests::TILE_READS.set(tests::TILE_READS.get() + 1);
         let guard = self.cell.read();
         let placeholder = if guard.is_none() { read_placeholder(self.len()) } else { Cow::Borrowed(&[][..]) };
         TileBytes(guard, placeholder)

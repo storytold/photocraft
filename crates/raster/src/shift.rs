@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use photocraft_geom::{Rect, TILE_SIZE, TileCoord};
 
-use super::{Surface, Tile, TileBytes, UniformTiles, scratch};
+use super::{Surface, Tile, UniformTiles, scratch};
 
 /// What the target tiles of one shift share: the offset, the source's content bounds, rows of the
 /// default pixel, which source tiles are one solid value, and the tiles already built.
@@ -102,74 +102,57 @@ impl ShiftBuilder {
         }
 
         let mut data = scratch::take_exact((TILE_SIZE * TILE_SIZE) as usize * bpp, 0u8);
-        let (tx0, ty0) = (i64::from(dc.tx) * i64::from(TILE_SIZE), i64::from(dc.ty) * i64::from(TILE_SIZE));
-        let row_len = TILE_SIZE as usize * bpp;
-        // Per stored row: copy the source span that falls inside the content in as few
-        // memcpys as the tile grid allows, and fill the vacated edges from the default
-        // row — no whole-tile pre-fill, which rewrote nearly every byte twice.
-        for local_y in 0..i64::from(TILE_SIZE) {
-            let y = ty0 + local_y;
-            let Some(row) = data.get_mut(local_y as usize * row_len..(local_y as usize + 1) * row_len) else { continue };
-            let in_content_y = y - i64::from(dy) >= i64::from(content.y0) && y - i64::from(dy) < i64::from(content.y1);
-            // The row's target columns whose SOURCE lies inside the content are copied
-            // (the copy loop crosses source tiles as needed); the rest stays default —
-            // exactly the pixels the shift vacated.
-            let cx0 = (i64::from(content.x0) + i64::from(dx)).max(tx0);
-            let cx1 = (i64::from(content.x1) + i64::from(dx)).min(tx0 + i64::from(TILE_SIZE));
-            if !in_content_y || cx1 <= cx0 {
-                if !fill_row.is_empty() {
+        // Work in source coordinates, including when negating the offset would overflow i32.
+        let side = i64::from(TILE_SIZE);
+        let stride = TILE_SIZE as usize * bpp;
+        let x0 = i64::from(dc.tx) * side - i64::from(dx);
+        let y0 = i64::from(dc.ty) * side - i64::from(dy);
+        let left = x0.max(i64::from(content.x0));
+        let right = (x0 + side).min(i64::from(content.x1));
+        let top = y0.max(i64::from(content.y0));
+        let bottom = (y0 + side).min(i64::from(content.y1));
+        if left >= right || top >= bottom {
+            scratch::give(data);
+            return None;
+        }
+        // Only fill vacated edges. A zero default is already in the scratch buffer.
+        if !fill_row.is_empty() {
+            let start = (left - x0) as usize * bpp;
+            let end = (right - x0) as usize * bpp;
+            for (i, row) in data.chunks_exact_mut(stride).enumerate() {
+                if (top..bottom).contains(&(y0 + i as i64)) {
+                    row[..start].copy_from_slice(&fill_row[..start]);
+                    row[end..].copy_from_slice(&fill_row[end..]);
+                } else {
                     row.copy_from_slice(fill_row);
                 }
-                continue;
             }
-            let left = (cx0.max(tx0) - tx0) as usize * bpp;
-            let copied_end = (cx1.min(tx0 + i64::from(TILE_SIZE)) - tx0) as usize * bpp;
-            if !fill_row.is_empty() {
-                if left > 0 {
-                    row[..left].copy_from_slice(&fill_row[..left]);
+        }
+        // Each source tile supplies a rectangle. Hold its read guard once for all
+        // those rows, and drop it before reading another tile, even a shared one (#7339).
+        for ty in top.div_euclid(side)..=(bottom - 1).div_euclid(side) {
+            let first = top.max(ty * side);
+            let last = bottom.min((ty + 1) * side);
+            for tx in left.div_euclid(side)..=(right - 1).div_euclid(side) {
+                let x = left.max(tx * side);
+                let len = (right.min((tx + 1) * side) - x) as usize * bpp;
+                let column = (x - x0) as usize * bpp;
+                let tile = src.tiles.get(&TileCoord::new(tx as i32, ty as i32)).map(|t| t.bytes());
+                if tile.is_none() && fill_row.is_empty() {
+                    continue;
                 }
-                if copied_end < row_len {
-                    row[copied_end..].copy_from_slice(&fill_row[copied_end..]);
-                }
-            }
-            let mut x = cx0.max(tx0);
-            let x_end = cx1.min(tx0 + i64::from(TILE_SIZE));
-            // Rows run over the same one or two source tiles: cache the last lookup.
-            let mut cached: Option<(i64, i64, TileBytes<'_>)> = None;
-            while x < x_end {
-                // The source document position this target column reads, and the source
-                // tile it lives in (the shift crosses source tiles as x runs).
-                let (sx, sy) = (x - i64::from(dx), y - i64::from(dy));
-                let (tx, ty) = (sx.div_euclid(i64::from(TILE_SIZE)), sy.div_euclid(i64::from(TILE_SIZE)));
-                // A missing source tile inside the content holds the default pixel, not
-                // zeros: fill the span from the default row instead of skipping it
-                // (echelon's white-mask-with-sparse-tiles case).
-                if !matches!(&cached, Some((ctx, cty, _)) if *ctx == tx && *cty == ty) {
-                    match src.tiles.get(&TileCoord::new(tx as i32, ty as i32)) {
-                        Some(t) => cached = Some((tx, ty, t.bytes())),
-                        None => {
-                            let span_end = ((tx + 1) * i64::from(TILE_SIZE) + i64::from(dx)).min(x_end).max(x + 1);
-                            if !fill_row.is_empty() {
-                                let at = (x - tx0) as usize * bpp;
-                                let len = (span_end - x) as usize * bpp;
-                                if let Some(d) = row.get_mut(at..at + len) {
-                                    d.copy_from_slice(&fill_row[at..at + len]);
-                                }
-                            }
-                            x = span_end;
-                            continue;
+                for y in first..last {
+                    let dst = (y - y0) as usize * stride + column;
+                    let row = &mut data[dst..dst + len];
+                    if let Some(bytes) = &tile {
+                        let at = (y - ty * side) as usize * stride + (x - tx * side) as usize * bpp;
+                        if let Some(span) = bytes.get(at..at + len) {
+                            row.copy_from_slice(span);
                         }
+                    } else {
+                        row.copy_from_slice(&fill_row[..len]);
                     }
                 }
-                let Some((_, _, st)) = &cached else { break };
-                let span_end = (((tx + 1) * i64::from(TILE_SIZE) + i64::from(dx)).min(x_end)).max(x + 1);
-                let span = (span_end - x) as usize * bpp;
-                let src = ((sy - ty * i64::from(TILE_SIZE)) * row_len as i64 + (sx - tx * i64::from(TILE_SIZE)) * bpp as i64) as usize;
-                let dst = (x - tx0) as usize * bpp;
-                if let (Some(d), Some(sr)) = (row.get_mut(dst..dst + span), st.get(src..src + span)) {
-                    d.copy_from_slice(sr);
-                }
-                x = span_end;
             }
         }
         // A target that got only default pixels isn't stored, as `prune` would drop it. Checked
