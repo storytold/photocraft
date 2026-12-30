@@ -400,6 +400,27 @@ fn a_refused_channel_deletion_leaves_a_floating_selection_floating() {
 }
 
 #[test]
+fn an_over_budget_deletion_leaves_a_floating_selection_floating() {
+    let mut s = crate::session();
+    let mut sparse = Document::new("Sparse canvas", photocraft_geom::Size::new(100_000, 100_000), ColorMode::Rgb, SampleType::U8);
+    let mut layer = Layer::raster("Pixels", sparse.pixel_format());
+    layer.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 8, 8), &[1.0, 0.0, 0.0, 1.0]);
+    sparse.layers.push(layer);
+    s.add_document(sparse, None);
+    s.execute("select.rect", json!({"x":0, "y":0, "width":4, "height":4})).unwrap();
+    s.execute("select.float", json!({"dx":2, "dy":0})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let history = s.active().unwrap().history.past_len();
+
+    let error = s.execute("channel.delete", json!({"channel":{"color":1}})).unwrap_err().to_string();
+    assert!(error.contains("working memory"), "{error}");
+    let st = s.active().unwrap();
+    assert_eq!(crate::float_cmds::floating(st).map(|piece| piece.offset), Some((2, 0)), "the piece still floats");
+    assert!(std::sync::Arc::ptr_eq(&st.doc, &before), "the document stays");
+    assert_eq!(st.history.past_len(), history, "no History state");
+}
+
+#[test]
 fn an_open_liquify_refuses_to_delete_a_process_channel_only() {
     let mut s = session_with_mask_and_spot("rgb", 8);
     let before = s.active().unwrap().doc.clone();
