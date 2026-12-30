@@ -1,6 +1,6 @@
 //! Pure guide-layout calculation shared by the command and its non-destructive UI preview.
 
-use photocraft_doc::{GuideColor, Guides};
+use photocraft_doc::Guides;
 use photocraft_geom::Rect;
 use serde_json::Value;
 
@@ -36,8 +36,11 @@ pub(crate) fn preference_color(s: &Session) -> [u8; 3] {
 }
 
 pub(crate) fn color_new_guides(guides: &mut Guides, first_horizontal: usize, first_vertical: usize, rgb: [u8; 3]) {
-    guides.colors.extend(guides.vertical.iter().skip(first_vertical).map(|&position| GuideColor { vertical: true, position, rgb }));
-    guides.colors.extend(guides.horizontal.iter().skip(first_horizontal).map(|&position| GuideColor { vertical: false, position, rgb }));
+    for (vertical, first) in [(true, first_vertical), (false, first_horizontal)] {
+        let mut colors = guides.colors_of(vertical);
+        colors.iter_mut().skip(first).for_each(|c| *c = Some(rgb));
+        guides.set_colors_of(vertical, &colors);
+    }
 }
 
 fn bad(message: impl Into<String>) -> EngineError {

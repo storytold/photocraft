@@ -989,47 +989,157 @@ pub struct Guides {
     pub colors: Vec<GuideColor>,
 }
 
-/// One guide's own colour. It is keyed by orientation and position, not by index, so code that
-/// drops or reorders guide positions (crop, artboards, guide layouts) can never move a colour onto
-/// another guide: a guide whose entry no longer matches simply uses the preference colour.
+/// One guide's own colour. It is keyed by orientation, position and which of the guides at that position it is (`nth`),
+/// not by index, so code that drops guide positions (crop, artboards, guide layouts) can never move a colour onto
+/// another guide at another position: a guide whose entry no longer matches simply uses the preference colour. Guides
+/// at one position each keep their own colour (#29709).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct GuideColor {
     pub vertical: bool,
     pub position: f64,
     /// sRGB, 0–255.
     pub rgb: [u8; 3],
+    /// Which guide of this orientation at `position` it colours, counted from 0 in list order. Files from before guides
+    /// at one position could differ in colour have none: the first guide there.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub nth: u32,
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
+}
+
+/// The exact position as a map key (both zeros are one place).
+fn guide_key(position: f64) -> u64 {
+    if position == 0.0 { 0 } else { position.to_bits() }
 }
 
 impl Guides {
-    /// The guide's own colour, if it has one.
-    pub fn color(&self, vertical: bool, position: f64) -> Option<[u8; 3]> {
-        self.colors.iter().find(|c| c.vertical == vertical && c.position == position).map(|c| c.rgb)
+    fn list(&self, vertical: bool) -> &[f64] {
+        if vertical { &self.vertical } else { &self.horizontal }
     }
 
-    /// Build one lookup for callers enumerating many guides during a canvas pass.
-    pub fn color_lookup(&self) -> impl Fn(bool, f64) -> Option<[u8; 3]> {
-        let key = |vertical, position: f64| (vertical, if position == 0.0 { 0 } else { position.to_bits() });
-        let mut colors = std::collections::HashMap::with_capacity(self.colors.len());
-        for color in &self.colors {
-            if !color.position.is_nan() {
-                colors.entry(key(color.vertical, color.position)).or_insert(color.rgb);
+    /// The first guide's at `position` own colour, if it has one.
+    pub fn color(&self, vertical: bool, position: f64) -> Option<[u8; 3]> {
+        self.list(vertical).iter().position(|p| *p == position).and_then(|index| self.color_at(vertical, index)).or_else(|| {
+            // An entry whose guide is gone still reads as before.
+            self.colors.iter().find(|c| c.vertical == vertical && c.position == position && c.nth == 0).map(|c| c.rgb)
+        })
+    }
+
+    /// Guide `index`'s own colour, if it has one.
+    pub fn color_at(&self, vertical: bool, index: usize) -> Option<[u8; 3]> {
+        self.colors_of(vertical).get(index).copied().flatten()
+    }
+
+    /// Every guide's own colour of an orientation, by index.
+    pub fn colors_of(&self, vertical: bool) -> Vec<Option<[u8; 3]>> {
+        let mut stored = std::collections::HashMap::new();
+        for c in self.colors.iter().filter(|c| c.vertical == vertical && !c.position.is_nan()) {
+            stored.entry((guide_key(c.position), c.nth)).or_insert(c.rgb);
+        }
+        let mut seen = std::collections::HashMap::<u64, u32>::new();
+        self.list(vertical)
+            .iter()
+            .map(|&position| {
+                let nth = seen.entry(guide_key(position)).or_insert(0);
+                let rgb = stored.get(&(guide_key(position), *nth)).copied();
+                *nth = nth.saturating_add(1);
+                rgb
+            })
+            .collect()
+    }
+
+    /// Build one lookup by (vertical, index) for callers enumerating many guides during a canvas pass.
+    pub fn color_lookup(&self) -> impl Fn(bool, usize) -> Option<[u8; 3]> {
+        let (vertical, horizontal) = (self.colors_of(true), self.colors_of(false));
+        move |v, index| if v { &vertical } else { &horizontal }.get(index).copied().flatten()
+    }
+
+    /// Give the guides of an orientation these colours, by index (`None`: the preference colour). Indices past the list
+    /// are ignored.
+    pub fn set_colors_of(&mut self, vertical: bool, colors: &[Option<[u8; 3]>]) {
+        self.colors.retain(|c| c.vertical != vertical);
+        let mut seen = std::collections::HashMap::<u64, u32>::new();
+        let list = if vertical { &self.vertical } else { &self.horizontal };
+        for (&position, rgb) in list.iter().zip(colors) {
+            let nth = seen.entry(guide_key(position)).or_insert(0);
+            if let Some(rgb) = *rgb {
+                self.colors.push(GuideColor { vertical, position, rgb, nth: *nth });
+            }
+            *nth = nth.saturating_add(1);
+        }
+        // One order whatever order the guides were coloured in, so equal guides compare equal.
+        self.colors.sort_by(|a, b| a.vertical.cmp(&b.vertical).then(a.position.total_cmp(&b.position)).then(a.nth.cmp(&b.nth)));
+    }
+
+    /// Give guide `index` its own colour (`None` returns it to the preference colour); no other guide's changes.
+    pub fn set_color_at(&mut self, vertical: bool, index: usize, rgb: Option<[u8; 3]>) {
+        let mut colors = self.colors_of(vertical);
+        if let Some(slot) = colors.get_mut(index) {
+            *slot = rgb;
+            self.set_colors_of(vertical, &colors);
+        }
+    }
+
+    /// Give the first guide at `position` its own colour (`None` returns it to the preference colour).
+    pub fn set_color(&mut self, vertical: bool, position: f64, rgb: Option<[u8; 3]>) {
+        match self.list(vertical).iter().position(|p| *p == position) {
+            Some(index) => self.set_color_at(vertical, index, rgb),
+            None => {
+                self.colors.retain(|c| !(c.vertical == vertical && c.position == position && c.nth == 0));
+                if let Some(rgb) = rgb {
+                    self.colors.push(GuideColor { vertical, position, rgb, nth: 0 });
+                }
             }
         }
-        move |vertical, position| colors.get(&key(vertical, position)).copied()
     }
 
-    /// Give the guide at `position` its own colour (`None` returns it to the preference colour).
-    pub fn set_color(&mut self, vertical: bool, position: f64, rgb: Option<[u8; 3]>) {
-        self.colors.retain(|c| !(c.vertical == vertical && c.position == position));
-        if let Some(rgb) = rgb {
-            self.colors.push(GuideColor { vertical, position, rgb });
+    /// Add a guide at the end of its orientation's list, in its own colour (or the preference colour).
+    pub fn push_guide(&mut self, vertical: bool, position: f64, rgb: Option<[u8; 3]>) {
+        let mut colors = self.colors_of(vertical);
+        if vertical { &mut self.vertical } else { &mut self.horizontal }.push(position);
+        colors.push(rgb);
+        self.set_colors_of(vertical, &colors);
+    }
+
+    /// Remove guide `index` with its colour, leaving every other guide's colour as it was: its position and own colour.
+    pub fn remove_guide(&mut self, vertical: bool, index: usize) -> Option<(f64, Option<[u8; 3]>)> {
+        let mut colors = self.colors_of(vertical);
+        let list = if vertical { &mut self.vertical } else { &mut self.horizontal };
+        if index >= list.len() {
+            return None;
         }
+        let position = list.remove(index);
+        let rgb = colors.get(index).copied().flatten();
+        if index < colors.len() {
+            colors.remove(index);
+        }
+        self.set_colors_of(vertical, &colors);
+        Some((position, rgb))
+    }
+
+    /// Move guide `index` to `position`, keeping its index and its colour; no other guide's colour changes.
+    pub fn move_guide(&mut self, vertical: bool, index: usize, position: f64) -> Option<f64> {
+        let colors = self.colors_of(vertical);
+        let list = if vertical { &mut self.vertical } else { &mut self.horizontal };
+        let old = std::mem::replace(list.get_mut(index)?, position);
+        self.set_colors_of(vertical, &colors);
+        Some(old)
     }
 
     /// Drop colours whose guide no longer exists (after a guide moved, was deleted or cleared).
     pub fn prune_colors(&mut self) {
-        let (h, v) = (&self.horizontal, &self.vertical);
-        self.colors.retain(|c| if c.vertical { v.contains(&c.position) } else { h.contains(&c.position) });
+        let count = |list: &[f64]| {
+            let mut n = std::collections::HashMap::<u64, u32>::new();
+            for &p in list {
+                let c = n.entry(guide_key(p)).or_insert(0);
+                *c = c.saturating_add(1);
+            }
+            n
+        };
+        let (h, v) = (count(&self.horizontal), count(&self.vertical));
+        self.colors.retain(|c| (if c.vertical { &v } else { &h }).get(&guide_key(c.position)).is_some_and(|n| c.nth < *n));
     }
 }
 

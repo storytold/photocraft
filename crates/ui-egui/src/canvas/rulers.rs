@@ -235,7 +235,7 @@ fn guides_of(list: &photocraft_doc::Guides, kinds: GuideKinds, looks: &Looks, bo
     for (vertical, positions) in [(true, &list.vertical), (false, &list.horizontal)] {
         for (index, &position) in positions.iter().enumerate() {
             let Some(((color, line), span)) = place(boards, kinds, looks, vertical, position) else { continue };
-            let [r, g, b] = stored_color(vertical, position).unwrap_or(color);
+            let [r, g, b] = stored_color(vertical, index).unwrap_or(color);
             let mut guide = Guide::new(guide_select::key(vertical, index), along(vertical), position);
             guide.span = span;
             guide.color = Some(Rgba::rgb(r, g, b));
@@ -609,11 +609,14 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     let boards = if previewing { Vec::new() } else { boards_of(doc, st.active_layer) };
     let looks = Looks::new(g, (color, guide_style_line(g.guide_style)));
     let shown = guides_of(list, kinds, &looks, &boards, app.ui.extras.lock_guides);
-    // The selected guide, found by its position in the list shown; none while New Guide edits a guide.
+    // The selected guide, found by its key in the list shown (another guide at its position is another guide, #29709),
+    // or by its position in a list of other keys (a layout preview); none while New Guide edits a guide.
     let selected = edit_preview.is_none().then(|| guide_select::selected(app)).flatten().and_then(|(vertical, index)| {
         let positions = if vertical { &doc.guides.vertical } else { &doc.guides.horizontal };
         let position = *positions.get(index)?;
-        shown.iter().find(|guide| is_vertical(guide.along) == vertical && guide.position == position).map(|guide| guide.key)
+        let key = guide_select::key(vertical, index);
+        let at = |guide: &&Guide| is_vertical(guide.along) == vertical && guide.position == position;
+        shown.iter().filter(at).find(|guide| guide.key == key).or_else(|| shown.iter().find(at)).map(|guide| guide.key)
     });
     let takes = primary && !previewing && guide_select::interactive(app);
     let tool = app.ui.tool;
@@ -719,7 +722,13 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
     match output.select {
         Some(Some(key)) => {
             if let Some((vertical, position)) = select_at(committed.map_or(shown, |after| after.as_slice()), key) {
-                select_position(app, vertical, position);
+                // A guide of the document keeps its index when it moves along; one that turned or came out of a ruler is
+                // the last of its list. Another guide at the same place is not the one selected (#29709).
+                let index = match passed(key).map(|_| guide_select::unkey(key)) {
+                    Some((was_vertical, index)) if was_vertical == vertical => Some(index),
+                    _ => None,
+                };
+                select_guide(app, vertical, index, position);
             }
         }
         Some(None) => guide_select::clear(app),
@@ -738,7 +747,7 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
                 if deselect {
                     guide_select::clear(app);
                 } else {
-                    select_position(app, !vertical, position);
+                    select_guide(app, !vertical, None, position);
                 }
             }
             Err(e) => app.ui.status = e,
@@ -751,11 +760,13 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
     }
 }
 
-/// Selects the active document's guide of an orientation at `position`, if there is one.
-fn select_position(app: &mut PhotocraftApp, vertical: bool, position: f64) {
+/// Selects the active document's guide of an orientation at `position`: guide `index` when it is there (`None`: the last
+/// guide of the list), else the first guide there, if there is one.
+fn select_guide(app: &mut PhotocraftApp, vertical: bool, index: Option<usize>, position: f64) {
     let index = app.session.active().and_then(|st| {
         let list = if vertical { &st.doc.guides.vertical } else { &st.doc.guides.horizontal };
-        list.iter().position(|p| *p == position)
+        let index = index.or_else(|| list.len().checked_sub(1));
+        index.filter(|i| list.get(*i) == Some(&position)).or_else(|| list.iter().position(|p| *p == position))
     });
     if let Some(index) = index {
         guide_select::select(app, vertical, index);

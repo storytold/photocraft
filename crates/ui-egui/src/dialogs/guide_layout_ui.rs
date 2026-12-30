@@ -75,7 +75,7 @@ pub(crate) fn document_guides(guides: &Guides) -> Vec<Guide> {
     for (vertical, list) in [(false, &guides.horizontal), (true, &guides.vertical)] {
         for (index, &position) in list.iter().enumerate() {
             let mut guide = Guide::new(crate::guide_select::key(vertical, index), if vertical { Axis::Y } else { Axis::X }, position);
-            guide.color = stored_color(vertical, position).map(|[r, g, b]| Rgba::rgb(r, g, b));
+            guide.color = stored_color(vertical, index).map(|[r, g, b]| Rgba::rgb(r, g, b));
             out.push(guide);
         }
     }
@@ -341,9 +341,9 @@ pub fn preview(app: &PhotocraftApp, doc: &Document) -> Option<(Guides, Color32)>
     let dialog = app.framework.dialogs.get_by_id::<HostedGuideLayoutDialog>(id)?;
     let mut guides = Guides::default();
     let unstored_rgb = crate::canvas::rulers::unstored_guide_rgb(app, doc);
+    let (mut h_colors, mut v_colors) = (Vec::new(), Vec::new());
     for line in dialog.preview()? {
         let vertical = line.along == Axis::Y;
-        if vertical { &mut guides.vertical } else { &mut guides.horizontal }.push(line.position);
         // A guide without a stored colour (read from a file that has none) is drawn in its look's colour today (the
         // Guides preference's, or the Artboard one's on an artboard), so the preview states that colour: the dialog's
         // colour is for the layout's own guides only.
@@ -351,8 +351,11 @@ pub fn preview(app: &PhotocraftApp, doc: &Document) -> Option<(Guides, Color32)>
             Some(Rgba([r, g, b, _])) => [r, g, b],
             None => unstored_rgb(vertical, line.position),
         };
-        guides.colors.push(photocraft_doc::GuideColor { vertical, position: line.position, rgb });
+        if vertical { &mut guides.vertical } else { &mut guides.horizontal }.push(line.position);
+        if vertical { &mut v_colors } else { &mut h_colors }.push(Some(rgb));
     }
+    guides.set_colors_of(false, &h_colors);
+    guides.set_colors_of(true, &v_colors);
     let [r, g, b, _] = dialog.values().color.rgba().0;
     Some((guides, Color32::from_rgb(r, g, b)))
 }

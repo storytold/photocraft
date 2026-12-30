@@ -2246,19 +2246,15 @@ fn edit_guide(s: &mut Session, p: &Value) -> Result<Value> {
         let guides = &mut doc.guides;
         let list = if from { &guides.vertical } else { &guides.horizontal };
         let i = usize::try_from(index).ok().filter(|i| *i < list.len()).ok_or(EngineError::Other("no such guide".into()))?;
-        let old = list[i];
-        let at = pos.unwrap_or(old);
-        let rgb = color.or_else(|| guides.color(from, old));
+        let at = pos.unwrap_or(list[i]);
+        // The guide's own colour goes with it; a guide it lands on or leaves keeps its own (#29709).
+        let rgb = color.or_else(|| guides.color_at(from, i));
         if from == to {
-            let list = if from { &mut guides.vertical } else { &mut guides.horizontal };
-            list[i] = at;
+            guides.move_guide(from, i, at);
+            guides.set_color_at(to, i, rgb);
         } else {
-            (if from { &mut guides.vertical } else { &mut guides.horizontal }).remove(i);
-            (if to { &mut guides.vertical } else { &mut guides.horizontal }).push(at);
-        }
-        guides.prune_colors();
-        if rgb.is_some() {
-            guides.set_color(to, at, rgb);
+            guides.remove_guide(from, i);
+            guides.push_guide(to, at, rgb);
         }
         Ok(())
     })?;
@@ -2293,42 +2289,26 @@ fn guide_cmd(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     };
     s.edit(label, |doc, _| {
         let guides = &mut doc.guides;
-        let g = if vertical { &mut guides.vertical } else { &mut guides.horizontal };
+        let count = if vertical { guides.vertical.len() } else { guides.horizontal.len() };
         match op {
             "new" => {
                 let at = pos.ok_or(EngineError::Other("missing `position`".into()))?;
-                // Coincident guides share a colour entry; another guide at this position
-                // keeps it unless the caller explicitly asks for a colour.
-                let color = color.or_else(|| (!g.contains(&at)).then_some(preference));
-                g.push(at);
-                if color.is_some() {
-                    guides.set_color(vertical, at, color);
-                }
+                // Each guide has its own colour, also one placed on another guide (#29709).
+                guides.push_guide(vertical, at, Some(color.unwrap_or(preference)));
             }
             "move" => {
-                let i = index.filter(|i| *i < g.len()).ok_or(EngineError::Other("no such guide".into()))?;
+                let i = index.filter(|i| *i < count).ok_or(EngineError::Other("no such guide".into()))?;
                 let to = pos.ok_or(EngineError::Other("missing `position`".into()))?;
-                let from = if to_vertical == vertical {
-                    std::mem::replace(&mut g[i], to)
-                } else {
-                    let from = g.remove(i);
-                    if to_vertical {
-                        guides.vertical.push(to)
-                    } else {
-                        guides.horizontal.push(to)
-                    }
-                    from
-                };
-                // The guide takes its colour along; another guide left at the old position keeps it.
-                if let Some(rgb) = guides.color(vertical, from) {
-                    guides.set_color(to_vertical, to, Some(rgb));
+                // The guide takes its colour along; a guide it leaves or lands on keeps its own (#29709).
+                if to_vertical == vertical {
+                    guides.move_guide(vertical, i, to);
+                } else if let Some((_, rgb)) = guides.remove_guide(vertical, i) {
+                    guides.push_guide(to_vertical, to, rgb);
                 }
-                guides.prune_colors();
             }
             "delete" => {
-                let i = index.filter(|i| *i < g.len()).ok_or(EngineError::Other("no such guide".into()))?;
-                g.remove(i);
-                guides.prune_colors();
+                let i = index.filter(|i| *i < count).ok_or(EngineError::Other("no such guide".into()))?;
+                guides.remove_guide(vertical, i);
             }
             _ => {
                 guides.horizontal.clear();

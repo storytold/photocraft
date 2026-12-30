@@ -32,7 +32,8 @@ fn expected(guides: &Guides) -> Vec<GuideV2> {
     let mut v: Vec<GuideV2> = [(&guides.vertical, true), (&guides.horizontal, false)]
         .into_iter()
         .flat_map(|(list, vertical)| {
-            list.iter().map(move |&p| GuideV2 { location: (p * 32.0).round() as i32, vertical, rgb: guides.color(vertical, p).unwrap_or(DEFAULT_GUIDE_RGB) })
+            let colors = guides.colors_of(vertical);
+            list.iter().zip(colors).map(move |(&p, rgb)| GuideV2 { location: (p * 32.0).round() as i32, vertical, rgb: rgb.unwrap_or(DEFAULT_GUIDE_RGB) })
         })
         .collect();
     v.sort();
@@ -61,20 +62,31 @@ pub fn keep_resource(doc: &Document, id: u16, data: &[u8]) -> bool {
 }
 
 /// Gives the document's guides the colours an imported 1092 stores. Only guides that 1032
-/// also has are coloured, and Photoshop's default colour is left to the preference.
+/// also has are coloured, and Photoshop's default colour is left to the preference. Of several
+/// guides at one position, the n-th stored there colours the n-th one 1032 has there, so each
+/// keeps its own colour (#29709).
 pub fn apply_colors(doc: &mut Document) {
     let Some(stored) = doc.metadata.psd_resources.iter().find(|(id, _, _)| *id == GUIDES_V2).and_then(|(_, _, d)| parse_v2(d)) else {
         return;
     };
-    for g in stored {
-        if g.rgb == DEFAULT_GUIDE_RGB {
-            continue;
+    for vertical in [true, false] {
+        let mut colors = doc.guides.colors_of(vertical);
+        let list = if vertical { &doc.guides.vertical } else { &doc.guides.horizontal };
+        // The indices of the guides at each position, in list order; 1092's n-th guide there takes the n-th.
+        let key = |p: f64| if p == 0.0 { 0 } else { p.to_bits() };
+        let mut at: std::collections::HashMap<u64, std::collections::VecDeque<usize>> = std::collections::HashMap::new();
+        for (i, &p) in list.iter().enumerate() {
+            at.entry(key(p)).or_default().push_back(i);
         }
-        let pos = f64::from(g.location) / 32.0;
-        let list = if g.vertical { &doc.guides.vertical } else { &doc.guides.horizontal };
-        if list.contains(&pos) {
-            doc.guides.set_color(g.vertical, pos, Some(g.rgb));
+        for g in stored.iter().filter(|g| g.vertical == vertical) {
+            let Some(index) = at.get_mut(&key(f64::from(g.location) / 32.0)).and_then(|q| q.pop_front()) else { continue };
+            if g.rgb != DEFAULT_GUIDE_RGB
+                && let Some(slot) = colors.get_mut(index)
+            {
+                *slot = Some(g.rgb);
+            }
         }
+        doc.guides.set_colors_of(vertical, &colors);
     }
 }
 
