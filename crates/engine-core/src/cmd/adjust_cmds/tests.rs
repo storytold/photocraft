@@ -831,6 +831,12 @@ fn adjustments_on_a_smart_object_record_a_smart_filter() {
     assert_eq!(flatten(&s), original);
 }
 
+/// Desaturate is greyed on a smart object (#30386): stores its smart filter as the command used to
+/// (and as a document that already holds one has it), the selection becoming its filter mask.
+fn store_desaturate_filter(s: &mut Session) {
+    assert!(adjust_as_smart_filter(s, "desaturate", "Desaturate", &json!({})).unwrap(), "a stored Desaturate filter");
+}
+
 /// A Desaturate smart filter limited by a selection keeps the Hue/Saturation path, as the command
 /// with that selection does; without one it takes the rounded-down midpoint, so the two differ.
 #[test]
@@ -841,11 +847,11 @@ fn a_masked_desaturate_smart_filter_renders_like_the_command_with_that_selection
     plain.execute("image.adjustments.desaturate", json!({})).unwrap();
     let mut masked = smart_session();
     masked.execute("select.rect", selection).unwrap();
-    masked.execute("image.adjustments.desaturate", json!({})).unwrap();
+    store_desaturate_filter(&mut masked);
     assert_eq!(max_diff(&flatten(&masked), &flatten(&plain)), 0.0, "the masked smart filter renders the selected command's result");
 
     let mut whole = smart_session();
-    whole.execute("image.adjustments.desaturate", json!({})).unwrap();
+    store_desaturate_filter(&mut whole);
     let (whole, masked) = (flatten(&whole), flatten(&masked));
     let inside = |px: &[[f32; 4]]| (0..32).flat_map(|y| (0..24).map(move |x| px[y * 48 + x])).collect::<Vec<_>>();
     assert!(max_diff(&inside(&whole), &inside(&masked)) > 0.0, "the unmasked filter rounds the midpoint down");
@@ -858,7 +864,7 @@ fn the_pixels_below_a_smart_filter_keep_a_masked_desaturate_on_its_path() {
     let desaturated_in = |width: u32| {
         let mut s = smart_session();
         s.execute("select.rect", json!({"x": 0, "y": 0, "width": width, "height": 32})).unwrap();
-        s.execute("image.adjustments.desaturate", json!({})).unwrap();
+        store_desaturate_filter(&mut s);
         s
     };
     let smart_of = |s: &Session| match &doc(s).layer(s.active().unwrap().active_layer.unwrap()).unwrap().content {
