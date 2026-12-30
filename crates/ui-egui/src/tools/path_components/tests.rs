@@ -451,3 +451,5 @@ fn structural_selection_validation_is_cached_per_revision() {
     assert!(super::selected(&app).is_some());
     assert_eq!(computations(&app), 2, "only the next revision needs a new signature");
 }
+
+mod path_selection_several_paths_tests;

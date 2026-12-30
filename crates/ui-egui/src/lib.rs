@@ -2044,6 +2044,9 @@ mod migrate_presets_menu_item_tests;
 mod edit_menu_free_transform_path_label_tests;
 
 #[cfg(test)]
+mod free_transform_several_paths_tests;
+
+#[cfg(test)]
 mod place_visible_centre_tests;
 
 #[cfg(test)]

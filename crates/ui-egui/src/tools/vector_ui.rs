@@ -26,6 +26,7 @@ mod path_ops;
 mod paths_panel;
 mod pen;
 mod pen_resume;
+mod several_paths;
 pub(crate) mod shapes;
 
 #[cfg(test)]
@@ -42,10 +43,11 @@ pub use path_ops::{
     with_active_path,
 };
 pub(crate) use path_ops::{
-    active_shape_path, active_type_path, current_path_params, delete_key_deletes_anchors, delete_key_edits_path, deselect_loaded_path, edit_path,
-    free_transform_path, free_transform_point_anchors, free_transform_point_bounds, free_transform_points, outline_bounds, panel_path,
-    path_selection_moving_layer, path_selection_pick, path_selection_skips_locked, saved_path_components_selected, select_picked_layer, selected_work_path,
-    targeted_vector_mask, task_bar_free_transform_path, tool_free_transform_path, transforms_document_path, with_current_path, work_path_shown,
+    active_shape_path, active_type_path, current_path_params, delete_key_deletes_anchors, delete_key_edits_path, delete_key_other_path, deselect_loaded_path,
+    edit_path, free_transform_path, free_transform_point_anchors, free_transform_point_bounds, free_transform_points, keep_after_delete_key,
+    other_selected_path, outline_bounds, panel_path, path_selection_moving_layer, path_selection_pick, path_selection_skips_locked,
+    saved_path_components_selected, select_picked_layer, selected_work_path, targeted_vector_mask, task_bar_free_transform_path, tool_free_transform_path,
+    transforms_document_path, with_current_path, work_path_shown,
 };
 #[cfg(test)]
 pub(crate) use paths_panel::apply as apply_paths_event;
@@ -55,6 +57,8 @@ pub use paths_panel::{PathEntry, PathRow, path_rows, paths_panel};
 use pen::pen_path_op;
 pub(crate) use pen::{PATH_OPS, freeform_escape, freeform_escapes_work_path, pen_path, pen_path_mode_op, set_path_op};
 pub use pen::{cancel_stale, pen_commit};
+pub use several_paths::AlsoSelectedPaths;
+pub(crate) use several_paths::{also_editable as also_editable_paths, forget_stale as forget_stale_paths};
 pub use shapes::is_shape_tool;
 pub(crate) use shapes::{create_geometry, kind_of, tool_history_name};
 
@@ -219,6 +223,9 @@ mod paths_make_work_path_tests;
 
 #[cfg(test)]
 mod paths_symmetry_menu_tests;
+
+#[cfg(test)]
+mod paths_multi_select_tests;
 
 #[cfg(test)]
 mod path_drag_preview_tests;

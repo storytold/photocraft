@@ -491,13 +491,13 @@ fn a_diagonal_arrow_greys_w_and_h_so_its_arrow_settings_stay() {
 /// Selection stays picked when W scales the shape.
 #[test]
 fn a_typed_unit_stays_and_the_picked_component_too() {
-    use crate::direct_select::{DirectSelection, Owner, PathRef, path_of, still_valid};
+    use crate::direct_select::{DirectSelection, Owner, PathRef, still_valid};
     let mut h = harness(Tool::PathSelection);
     shape(&mut h);
     let layer = h.state().session.active().unwrap().active_layer.unwrap().0;
     let picked = PathRef::Layer(layer);
     let app = h.state_mut();
-    let signature = path_of(app, &picked).map(|p| crate::path_components::selection_signature(&p));
+    let signature = crate::path_components::signature_of(app, &picked);
     let (owner, anchors) = (Owner::current(app), (0..4).map(|k| [0, k]).collect());
     app.ui.direct_selection = DirectSelection { target: Some(picked), anchors, owner, signature, ..Default::default() };
     h.run_steps(4);

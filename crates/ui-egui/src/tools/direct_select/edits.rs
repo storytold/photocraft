@@ -341,10 +341,9 @@ fn delete_in_order(app: &mut PhotocraftApp, path: PathRef, mut order: Vec<[usize
                 owner: Owner::current(app),
                 ..Default::default()
             },
-            None => segments
-                .then(|| rest_of_subpaths(app, path, &order, &counts, refused.is_some()))
-                .flatten()
-                .unwrap_or_else(|| DirectSelection { target: Some(path), ..Default::default() }),
+            None => {
+                segments.then(|| rest_of_subpaths(app, path, &order, &counts, refused.is_some())).flatten().unwrap_or_else(|| nothing_selected_on(app, path))
+            }
         };
     }
     refused.map_or(Ok(()), Err)
@@ -375,11 +374,26 @@ pub(crate) fn delete_segment(app: &mut PhotocraftApp, params: Value) {
         fail(app, e);
         return;
     }
-    if let Some((path, segment)) = selected.filter(|_| app.ui.tool == Tool::DirectSelection) {
-        let counts = [before, subpath_count(app, path)];
-        app.ui.direct_selection =
-            rest_of_subpaths(app, path, &[segment], &counts, false).unwrap_or_else(|| DirectSelection { target: Some(path), ..Default::default() });
+    if let Some((path, segment)) = selected {
+        if app.ui.tool == Tool::DirectSelection {
+            let counts = [before, subpath_count(app, path)];
+            app.ui.direct_selection = rest_of_subpaths(app, path, &[segment], &counts, false).unwrap_or_else(|| nothing_selected_on(app, path));
+        } else if selected_together(app, path) {
+            app.ui.direct_selection = nothing_selected_on(app, path);
+        }
     }
+}
+
+/// Whether `path` is one of the paths selected with the target path in the Paths panel (#29911).
+fn selected_together(app: &PhotocraftApp, path: PathRef) -> bool {
+    crate::vector_ui::also_editable_paths(app).any(|(r, _)| r == path)
+}
+
+/// The selection a delete leaves on `path` when no anchor of it stays selected. On a path selected with the target path
+/// it keeps an owner, so the next Delete finds that path still selected and deletes it, not the target path (#29911).
+pub(crate) fn nothing_selected_on(app: &PhotocraftApp, path: PathRef) -> DirectSelection {
+    let owner = if selected_together(app, path) { Owner::current(app) } else { None };
+    DirectSelection { target: Some(path), owner, ..Default::default() }
 }
 
 /// A closed subpath that loses an anchor with its segments opens there and starts at the next anchor, which renumbers

@@ -1623,11 +1623,15 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
             return;
         }
         if let Some((command, params)) = crate::vector_ui::delete_key_edits_path(app) {
+            // Components of another of the paths selected together: the selection stays on that path.
+            let other = crate::vector_ui::delete_key_other_path(app, command);
             if command == "path.deleteSegment" {
                 crate::direct_select::edits::delete_segment(app, params);
             } else if let Err(e) = app.run(command, params) {
                 app.ui.status = e;
                 app.ui.status_error = true;
+            } else if let Some(path) = other {
+                crate::vector_ui::keep_after_delete_key(app, path);
             }
             return;
         }
