@@ -1656,6 +1656,10 @@ fn builder(
     // Bitmap's Custom Pattern row picks from the pattern library, as Edit > Fill's does (#29013).
     let patterns = (command == crate::bitmap_dialog::COMMAND).then(|| crate::panels::preset_browser::pattern_swatches(app));
     move |fields: &mut DialogFields| {
+        // An opening value saved with a fraction changes no row, so no row's rule rounds it.
+        if let Some((_, round)) = whole_slider(&key) {
+            round(fields);
+        }
         let reset = match &fade_opened {
             Some(opening) => fade_reset(&reset, fields, opening, &fade_state),
             None => reset.clone(),
@@ -2422,26 +2426,41 @@ fn apply_whole_radial_blur_amount(command: &str, fields: &DialogFields, params: 
     }
 }
 
+/// Holds a [`whole_slider`] row's value to whole numbers. The row sets no step or decimals, since either would keep a
+/// typed number from the preview until the field commits; the field rounds typed halves away from zero itself.
 fn whole_slider_row(command: &str, p: Param) -> Param {
-    // Keep integer slider stops, but round typed halves away from zero instead of snapping to the higher stop.
-    if whole_slider(command) == Some(p.key.as_str()) { p.decimals(0).arrow_step(1.0) } else { p }
+    match whole_slider(command) {
+        Some((key, round)) if key == p.key => p.on_change(round),
+        _ => p,
+    }
 }
 
-/// Match the displayed value even for a fraction saved before the slider used integer stops.
+/// Match the displayed value even for a fraction saved before the slider used whole numbers.
 fn apply_whole_slider(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
-    if let Some(key) = whole_slider(command)
+    if let Some((key, _)) = whole_slider(command)
         && let Some(value) = fields.number(key)
     {
         params.insert(key.into(), json!(value.round_ties_even()));
     }
 }
 
-/// These sliders display whole percentages or pixels.
-fn whole_slider(command: &str) -> Option<&'static str> {
+/// A slider's key and the rule that rounds its value to a whole number.
+type WholeSlider = (&'static str, fn(&mut DialogFields));
+
+/// The slider of `command` that displays whole percentages or pixels.
+fn whole_slider(command: &str) -> Option<WholeSlider> {
     match command {
-        "filter.distort.spherize" | "filter.distort.ripple" => Some("amount"),
-        "filter.blur.shapeBlur" => Some("radius"),
+        "filter.distort.spherize" | "filter.distort.ripple" => Some(("amount", |fields| round_field(fields, "amount"))),
+        "filter.blur.shapeBlur" => Some(("radius", |fields| round_field(fields, "radius"))),
         _ => None,
+    }
+}
+
+fn round_field(fields: &mut DialogFields, key: &str) {
+    if let Some(value) = fields.number(key)
+        && value.fract() != 0.0
+    {
+        fields.set(key, FieldValue::Number(value.round_ties_even()));
     }
 }
 

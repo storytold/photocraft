@@ -32,8 +32,9 @@ pub(crate) fn check_amount(command: &str) {
     check_whole_slider(command, "amount", "Amount", &[("-12.5", -13.0), ("12.5", 13.0), ("12.4", 12.0), ("25", 25.0)]);
 }
 
-/// Opens the dialog on a remembered fraction, drags the slider, then types each of `typed` and leaves the field with Tab:
-/// the field, OK's parameter and the preview's all hold the same whole number.
+/// Opens the dialog on a remembered fraction, clicks the slider and presses an arrow key on it, then types each of
+/// `typed`: OK's parameter and the preview's hold the whole number while the field still has focus, and after Tab the
+/// field shows it too.
 pub(crate) fn check_whole_slider(command: &str, key: &str, label: &str, typed: &[(&str, f64)]) {
     let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.background_jobs = false;
@@ -58,8 +59,7 @@ pub(crate) fn check_whole_slider(command: &str, key: &str, label: &str, typed: &
         let dialog = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap();
         (shown, dialog.fields().number(key).unwrap(), command_params(command, dialog.fields())[key].as_f64().unwrap())
     };
-    let (shown, _, sent) = read(&h);
-    assert_eq!((shown, sent), (44.0, 44.0), "{command}: remembered");
+    assert_eq!(read(&h), (44.0, 44.0, 44.0), "{command}: remembered");
 
     for share in [0.283, 0.617] {
         let before = read(&h).1;
@@ -78,19 +78,33 @@ pub(crate) fn check_whole_slider(command: &str, key: &str, label: &str, typed: &
         assert_eq!((shown, sent), (stored, stored), "{command}: at {share}");
     }
 
+    let before = read(&h).1;
+    h.get_by_role_and_label(Role::Slider, label).focus();
+    h.run_steps(1);
+    h.key_press(Key::ArrowRight);
+    h.run_steps(4);
+    let (shown, stored, sent) = read(&h);
+    assert!(stored > before, "{command}: the arrow key moved the slider");
+    assert_eq!(stored.fract(), 0.0, "{command}: the arrow key lands on a whole number, not {stored}");
+    assert_eq!((shown, sent), (stored, stored), "{command}: after the arrow key");
+
+    let previewed = |h: &mut Harness<'_, Box<crate::PhotocraftApp>>| {
+        let ctx = h.ctx.clone();
+        crate::canvas::ensure_filter_preview(h.state_mut(), 0, &ctx).expect("a preview");
+        h.state().filter_preview.as_ref().unwrap().key.params[key].as_f64()
+    };
     for &(text, expected) in typed {
         h.get_by_role_and_label(Role::SpinButton, label).click();
         h.run_steps(1);
         h.key_press_modifiers(Modifiers::COMMAND, Key::A);
         h.event(Event::Text(text.into()));
-        h.run_steps(1);
+        h.run_steps(4);
+        let (_, stored, sent) = read(&h);
+        assert_eq!((stored, sent), (expected, expected), "{command}: {text} typed, the field still focused");
+        assert_eq!(previewed(&mut h), Some(expected), "{command}: the preview while typing {text}");
         h.key_press(Key::Tab);
         h.run_steps(4);
-        let (shown, _, sent) = read(&h);
-        assert_eq!((shown, sent), (expected, expected), "{command}: {text} typed");
-        let ctx = h.ctx.clone();
-        crate::canvas::ensure_filter_preview(h.state_mut(), 0, &ctx).expect("a preview");
-        let previewed = h.state().filter_preview.as_ref().unwrap().key.params[key].as_f64();
-        assert_eq!(previewed, Some(expected), "{command}: the preview after {text}");
+        assert_eq!(read(&h), (expected, expected, expected), "{command}: {text} committed");
+        assert_eq!(previewed(&mut h), Some(expected), "{command}: the preview after {text}");
     }
 }
