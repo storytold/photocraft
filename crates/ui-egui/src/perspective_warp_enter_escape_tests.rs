@@ -1,5 +1,6 @@
 //! #31072: Enter and Escape work in Perspective Warp from the moment it opens, before a corner was clicked.
 
+use craft::ui::runtime::overlay::open_popups;
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, vec2};
 use egui_kittest::Harness;
@@ -77,6 +78,31 @@ fn escape_during_a_corner_drag_ends_the_drag_alone() {
     assert_eq!(app.distort.perspective.as_ref().map(|session| session.warp.planes()), Some(&drawn[..]));
 }
 
+/// The real window with Perspective Warp just opened on a filled layer.
+fn warping_window() -> Harness<'static, Box<PhotocraftApp>> {
+    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 200, "height": 120})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.fill", json!({"contents": "color", "color": "#3080c0"})).unwrap();
+        app
+    });
+    h.run_steps(8);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.perspectiveWarp", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(planes(h.state()), Some(0));
+    h
+}
+
+fn press_key(h: &mut Harness<'_, Box<PhotocraftApp>>, key: Key) {
+    for pressed in [true, false] {
+        h.event(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+        h.run_steps(2);
+    }
+}
+
 /// A click in a panel leaves the focus on that panel's tab: Escape still ends the session, and Enter stays the tab's. The
 /// options bar's own controls keep both keys.
 #[test]
@@ -86,26 +112,28 @@ fn escape_ends_the_session_while_a_panel_has_the_focus() {
         (Role::Tab, "Properties", Key::Enter, false),
         (Role::Button, "Cancel Perspective Warp", Key::Escape, false),
     ] {
-        let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
-            PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-            let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
-            app.run("file.new", json!({"width": 200, "height": 120})).unwrap();
-            app.run("layer.new.layer", json!({})).unwrap();
-            app.run("edit.fill", json!({"contents": "color", "color": "#3080c0"})).unwrap();
-            app
-        });
-        h.run_steps(8);
-        let ctx = h.ctx.clone();
-        crate::menus::invoke(h.state_mut(), &ctx, "edit.perspectiveWarp", json!({})).unwrap();
-        h.run_steps(4);
-        assert_eq!(planes(h.state()), Some(0));
+        let mut h = warping_window();
         h.get_by_role_and_label(role, label).focus();
         h.run_steps(3);
         assert!(h.get_by_role_and_label(role, label).is_focused(), "{label}");
-        for pressed in [true, false] {
-            h.event(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
-            h.run_steps(2);
-        }
+        press_key(&mut h, key);
         assert_eq!(planes(h.state()).is_none(), ends, "{label}, {key:?}");
+    }
+}
+
+/// The first Escape closes a menu opened with the pointer, the next one ends the session.
+#[test]
+fn escape_closes_an_open_menu_before_it_ends_the_session() {
+    for opener in ["More options", "Add image"] {
+        let mut h = warping_window();
+        let at = h.get_by_role_and_label(Role::Button, opener).rect().center();
+        crate::layers_panel_nodes::click(&mut h, at, Modifiers::NONE);
+        assert!(!open_popups(&h.ctx).is_empty(), "{opener} opens");
+        press_key(&mut h, Key::Escape);
+        h.run_steps(20);
+        assert!(open_popups(&h.ctx).is_empty(), "{opener} closes");
+        assert_eq!(planes(h.state()), Some(0), "{opener}: the session goes on");
+        press_key(&mut h, Key::Escape);
+        assert_eq!(planes(h.state()), None, "{opener}: the next Escape ends it");
     }
 }
