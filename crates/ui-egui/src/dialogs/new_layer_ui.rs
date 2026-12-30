@@ -6,6 +6,9 @@
 //! Layer › New Adjustment Layer's entries ask with the same dialog first, without the neutral fill row; OK runs the
 //! entry's `layer.newAdjustmentLayer.*` command with the values. The Layers panel's adjustment button still makes
 //! the layer at once (#25572).
+//!
+//! Layer › New Fill Layer › Solid Color… asks with the same rows first; its OK opens the Color Picker, whose OK makes
+//! the layer with the step's values in one history state (#26628).
 
 use craft::theme::Srgba;
 use craft::ui::contract::{Bind, Props as _, Show as _};
@@ -36,9 +39,13 @@ pub(crate) const ADJUSTMENT_PREFIX: &str = "layer.newAdjustmentLayer.";
 /// generic command dialogs.
 pub(crate) const STEP_PREFIX: &str = "newAdjustmentLayerStep:";
 
-/// Whether the hosted dialog with `key` is this one: New Layer, or an adjustment layer's New Layer step.
+/// The key prefix of a fill layer's New Layer step, followed by the fill's command (#26628). Its OK runs no command:
+/// it opens the fill's own dialog, which makes the layer.
+pub(crate) const FILL_STEP_PREFIX: &str = "newFillLayerStep:";
+
+/// Whether the hosted dialog with `key` is this one: New Layer, or an adjustment or fill layer's New Layer step.
 pub(crate) fn owns(key: &str) -> bool {
-    matches!(key, COMMAND | PATTERN_LAYER) || key.starts_with(STEP_PREFIX)
+    matches!(key, COMMAND | PATTERN_LAYER) || key.starts_with(STEP_PREFIX) || key.starts_with(FILL_STEP_PREFIX)
 }
 
 /// The label colour row of New Layer and New Group: "None" with a crossed chip, then each colour with its chip, as in
@@ -235,15 +242,37 @@ pub(crate) fn asks_adjustment_first(id: &str, params: &serde_json::Value) -> boo
 /// layer's numbered default name), Color, the clipping check box, Mode and Opacity, each at its default every time.
 pub(crate) fn open_adjustment(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
     let kind = command.strip_prefix(ADJUSTMENT_PREFIX).ok_or("not a new adjustment layer command")?;
+    open_step(app, format!("{STEP_PREFIX}{command}"), |doc| match photocraft_engine::adjust_params::default_for(kind, doc.mode) {
+        Ok(adjustment) => Ok(doc.next_layer_name(adjustment.layer_label())),
+        Err(error) => Err(error.to_string()),
+    })
+}
+
+/// The command of Layer › New Fill Layer › Solid Color….
+const SOLID_COLOR_FILL: &str = "layer.newFillLayer.solidColor";
+
+/// Opens the New Layer step of Layer › New Fill Layer › Solid Color… (#26628): the rows of an adjustment layer's step,
+/// the name the fill would get ("Color Fill N"), each at its default every time. OK goes on to the Color Picker.
+pub(crate) fn open_solid_color_fill(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    open_step(app, format!("{FILL_STEP_PREFIX}{SOLID_COLOR_FILL}"), |doc| Ok(doc.next_numbered_layer_name("Color Fill")))
+}
+
+/// The `layer.newFillLayer.solidColor` params a fill layer's New Layer step stands for: the layer's name (none for an
+/// empty field, so the fill takes its numbered name), colour tag, mode, opacity as a fraction and clipping.
+pub(crate) fn fill_layer_params(f: &DialogFields) -> Value {
+    let p = params(f);
+    // An unticked box leaves `clipped` out: a fill made inside a clipping stack joins it, as New Layer's does.
+    let clipped = p["clipToPrevious"].as_bool().filter(|clip| *clip);
+    json!({"name": p.get("name"), "labelColor": p["color"], "mode": p["mode"], "opacity": p["opacity"], "clipped": clipped})
+}
+
+/// Opens a New Layer step under `key` for the active document, with the name `name` gives in the Name field and no
+/// neutral fill row. It remembers nothing: every opening shows the defaults.
+fn open_step(app: &mut PhotocraftApp, key: String, name: impl FnOnce(&Document) -> Result<String, String>) -> Result<DialogId, String> {
     let doc = &app.session.active().ok_or("no document open")?.doc;
-    let base = match photocraft_engine::adjust_params::default_for(kind, doc.mode) {
-        Ok(adjustment) => adjustment.layer_label().to_string(),
-        Err(error) => return Err(error.to_string()),
-    };
-    let name = doc.next_layer_name(&base);
+    let name = name(doc)?;
     let mode_row = layer_mode_param(doc);
     let opacity_row = new_layer_opacity_param(app.ctx());
-    let key = format!("{STEP_PREFIX}{command}");
     let open_key = key.clone();
     // The step belongs to the document it opened on: OK is refused once another has been activated (like Rename Layers).
     let captured = json!({"gen": app.session.active_generation(), "document": doc.id.0});
@@ -281,7 +310,7 @@ pub(crate) fn document(captured: &Value) -> Option<DocId> {
 
 /// Refuses an adjustment layer step's OK once another document has been activated since it opened.
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
-    if !result.key.starts_with(STEP_PREFIX) {
+    if !result.key.starts_with(STEP_PREFIX) && !result.key.starts_with(FILL_STEP_PREFIX) {
         return Ok(());
     }
     let captured = params::captured(app, &result.key);
@@ -293,6 +322,13 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
 
 /// OK: makes a pixel layer or carries the fill-layer properties to the next dialog.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
+    // A Solid Color fill's step goes on to the Color Picker, which makes the layer with the step's values (#26628).
+    if result.key.strip_prefix(FILL_STEP_PREFIX) == Some(SOLID_COLOR_FILL) {
+        if crate::solid_fill_ui::open_new_with(app, fill_layer_params(&result.fields)).is_none() {
+            super::alerts::report(app, Err(tl!("no document open").to_string()));
+        }
+        return;
+    }
     if result.key == PATTERN_LAYER {
         let outcome = open_pattern_fill(app, &result.fields).map(|_| Value::Null);
         super::alerts::report(app, outcome);
@@ -568,3 +604,7 @@ mod new_layer_opacity_tooltip_tests;
 #[cfg(test)]
 #[path = "new_adjustment_layer_step_tests.rs"]
 mod new_adjustment_layer_step_tests;
+
+#[cfg(test)]
+#[path = "solid_fill_new_layer_step_tests.rs"]
+mod solid_fill_new_layer_step_tests;

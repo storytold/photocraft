@@ -163,6 +163,8 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let rows = ui.scope_id().with(("layers-rows", document_hash(st.doc.id)));
     // The scope only stands while strokes wait: a child scope renames the rows' widget ids, and a press that commits a
     // pending crop (#17660) lands on rows whose ids the pass before it (the crop's own rows) did not have to match.
+    // A footer menu opens on press: keep that press's Alt for the row picked from it later (#26628).
+    super::layers_events::note_menu_opening_alt(&ctx);
     let out = if waiting { with_env(ui, |set| set.enabled = Some(false), |ui| panel.show(ui)) } else { panel.show(ui) };
     // A press in the panel marks the key focus it gives the rows as a click's; the mark lasts while the rows keep the
     // focus or a field of the panel (a name edit) has it, and goes once they lose it with the pointer at rest (a click

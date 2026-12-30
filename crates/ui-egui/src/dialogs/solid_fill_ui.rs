@@ -100,12 +100,38 @@ pub(crate) fn refuse_locked(app: &mut PhotocraftApp, layer: LayerId) -> Option<D
     Some(crate::dialogs::alerts::alert(app, why.to_string()))
 }
 
+/// The one parameter of an interactive `layer.newFillLayer.solidColor` that skips the New Layer step: `false` opens
+/// the Color Picker at once, as the Layers panel's fill button does (#26628).
+pub(crate) const NEW_LAYER_STEP: &str = "newLayerStep";
+
+/// Whether `params` ask for the Color Picker without the New Layer step: `{"newLayerStep": false}` and nothing else.
+fn skips_new_layer_step(params: &Value) -> bool {
+    params.as_object().is_some_and(|fields| fields.len() == 1 && fields.get(NEW_LAYER_STEP).and_then(Value::as_bool) == Some(false))
+}
+
+/// Where the values of the New Layer step wait for the picker's OK: the app's per-open store, under the document the
+/// picker opened on. One picker for a new fill is open per document, and every opening writes or clears the entry.
+fn step_values_key(document: DocId) -> String {
+    format!("newSolidFillLayer:{}", document.0)
+}
+
 /// Creating a Solid Color fill is transactional: the document is unchanged until OK. While the picker is open, the
 /// canvas and the Layers panel show the new layer in a copy of it ([`display_doc`], [`listed`]).
 /// The picker is seeded with the foreground colour, matching the engine's default.
 pub(crate) fn open_new(app: &mut PhotocraftApp) -> Option<DialogId> {
+    open_new_with(app, Value::Null)
+}
+
+/// [`open_new`] after the New Layer step (#26628): OK makes the fill with `layer`, the step's `name`, `labelColor`,
+/// `mode`, `opacity` and `clipped`, in the same history state. `Value::Null` for a fill with the defaults.
+pub(crate) fn open_new_with(app: &mut PhotocraftApp, layer: Value) -> Option<DialogId> {
+    let document = app.session.active()?.doc.id;
+    if layer.is_object() {
+        app.framework.captured.insert(step_values_key(document), layer);
+    } else {
+        app.framework.captured.remove(&step_values_key(document));
+    }
     let st = app.session.active()?;
-    let document = st.doc.id;
     let domain = PickerDomain::for_document(&st.doc);
     let foreground = app.session.tools.foreground;
     let rgb = [foreground[0], foreground[1], foreground[2]];
@@ -115,9 +141,22 @@ pub(crate) fn open_new(app: &mut PhotocraftApp) -> Option<DialogId> {
     Some(color_picker_ui::open_for(app, "Color Picker (Solid Color)", Srgba::from_rgb_array(rgb), kept, PickTarget::NewSolidFill { document, domain }))
 }
 
-/// The Color Picker of an interactive `layer.newFillLayer.solidColor` or `layer.fillBehind` (`id`).
-pub(crate) fn open_interactive(app: &mut PhotocraftApp, id: &str) -> Option<DialogId> {
-    if id == cmds::FILL_BEHIND { open_fill_behind(app) } else { open_new(app) }
+/// Whether `layer.newFillLayer.solidColor` or `layer.fillBehind` (`id`) is run interactively: with no parameters, or
+/// for a new fill with only the one that skips the New Layer step.
+pub(crate) fn is_interactive(id: &str, params: &Value) -> bool {
+    params.as_object().is_none_or(|fields| fields.is_empty()) || (id != cmds::FILL_BEHIND && skips_new_layer_step(params))
+}
+
+/// The first dialog of an interactive `layer.newFillLayer.solidColor` or `layer.fillBehind` (`id`): the Color Picker,
+/// or for a new fill that does not skip it the New Layer step, whose OK opens the picker (#26628).
+pub(crate) fn open_interactive(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<DialogId> {
+    if id == cmds::FILL_BEHIND {
+        open_fill_behind(app)
+    } else if skips_new_layer_step(params) {
+        open_new(app)
+    } else {
+        crate::new_layer_ui::open_solid_color_fill(app).ok()
+    }
 }
 
 /// Fill behind the active layer (the cut-out bar's bucket, #19674): the picker opens with the foreground as for a new
@@ -150,13 +189,23 @@ pub(crate) fn confirm_fill_behind(
     app.run(cmds::FILL_BEHIND, params)
 }
 
+/// Builds the same layer parameters for the preview and for OK.
+fn new_fill_params(app: &PhotocraftApp, document: DocId, domain: PickerDomain, picked: &PickedColor) -> Value {
+    let mut params = json!({"color": domain.color_value(picked.color), "cmyk": inks_of(picked)});
+    if let (Some(params), Some(Value::Object(layer))) = (params.as_object_mut(), app.framework.captured.get(&step_values_key(document))) {
+        params.extend(layer.clone());
+    }
+    params
+}
+
 pub(crate) fn confirm_new(app: &mut PhotocraftApp, document: DocId, domain: PickerDomain, picked: &PickedColor) -> Result<Value, String> {
     let st = app.session.active().ok_or("no document open")?;
     if st.doc.id != document {
         return Err("the target document is no longer active".into());
     }
     // CMYK typed into the picker stays those inks in a CMYK document (#8568).
-    app.run(NEW, json!({"color": domain.color_value(picked.color), "cmyk": inks_of(picked)}))
+    let params = new_fill_params(app, document, domain, picked);
+    app.run(NEW, params)
 }
 
 /// The colour the fill `layer` shows: the open picker's pick while one edits it.
@@ -351,7 +400,7 @@ fn build_creation(app: &PhotocraftApp, dialog: DialogId, document: DocId, domain
     // of the session's target (an alpha channel or a layer mask has its own), as OK's does.
     s.tools = app.session.tools.clone();
     // The params `confirm_new` runs with the picker unchanged, the selected path included (`PhotocraftApp::run`).
-    let params = json!({"color": domain.color_value(opening.color), "cmyk": inks_of(&opening)});
+    let params = new_fill_params(app, document, domain, &opening);
     let params = crate::vector_ui::with_active_path(app, NEW, params);
     let path = crate::vector_ui::selected_document_path(app);
     let layer = LayerId(s.execute(NEW, params).ok()?.get("layer")?.as_u64()?);
@@ -444,6 +493,31 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         None => app.solid_fill_preview = Some(Preview { shown: Some(preview), creation: None, failed: None }),
     }
     Some((shown, key))
+}
+
+#[cfg(test)]
+#[test]
+fn the_preview_and_ok_use_the_same_new_layer_settings() {
+    use photocraft_doc::{BlendMode, LabelColor};
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 4, "height": 4, "background": "white"})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Base"})).unwrap();
+    let before = app.session.active().unwrap().history.entries().len();
+    let settings = json!({"name": "Preview Fill", "labelColor": "red", "mode": "multiply", "opacity": 0.5, "clipped": true});
+    let picker = open_new_with(&mut app, settings).unwrap();
+    let (shown, _) = display_doc(&mut app, 0).unwrap();
+    let preview = shown.layers.iter().find(|layer| layer.name == "Preview Fill").unwrap();
+    let properties = (preview.label, preview.blend, preview.opacity, preview.clipped);
+    assert_eq!(properties, (LabelColor::Red, BlendMode::Multiply, 0.5, true));
+    assert_eq!(app.session.active().unwrap().history.entries().len(), before);
+
+    crate::dialogs::testing::confirm(&mut app, picker).unwrap();
+    let state = app.session.active().unwrap();
+    let made = state.doc.layer(state.active_layer.unwrap()).unwrap();
+    assert_eq!(made.name, preview.name);
+    assert_eq!((made.label, made.blend, made.opacity, made.clipped), properties);
+    assert_eq!(state.history.entries().len(), before + 1);
 }
 
 #[cfg(test)]
