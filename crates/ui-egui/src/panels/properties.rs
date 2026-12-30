@@ -35,8 +35,8 @@ mod photo_filter_layer_flyout_tests;
 #[path = "posterize_layer_properties_flyout_tests.rs"]
 mod posterize_layer_properties_flyout_tests;
 
-/// The Properties panel menu's own rows, before the dock's: the mask entries while a mask is targeted, else the entries
-/// of a Vibrance (#19661), Photo Filter (#25851) or Posterize (#25890) layer.
+/// The Properties panel menu's own rows, before the dock's: the mask entries while a pixel mask is targeted, else the
+/// entries of a Levels (#25709), Vibrance (#19661), Photo Filter (#25851) or Posterize (#25890) layer.
 pub(super) fn flyout_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     let rows = masks_flyout::panel_rows(app);
     if rows.is_empty() { adjustments::flyout_rows(app) } else { rows }
@@ -49,9 +49,9 @@ pub(super) fn shortcut_rows() -> Vec<PanelRow> {
     rows
 }
 
-/// The states of the menu's own entries. The mask entries' are derived under a name of their own, as both are derived.
+/// The states of the menu's own entries.
 pub(super) fn flyout_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
-    adjustments::source_states(app, name, || masks_flyout::source_states(app, "properties.masks"))
+    adjustments::source_states(app, name)
 }
 
 /// Runs a fired entry of the menu; `false` for another command.
@@ -63,6 +63,10 @@ pub(super) fn run_flyout(app: &mut PhotocraftApp, ctx: &egui::Context, command: 
 mod combine_shapes_tests;
 #[cfg(test)]
 mod smart_interpolation_tests;
+
+#[cfg(test)]
+#[path = "properties_frame_header_tests.rs"]
+mod frame_header_tests;
 
 #[cfg(test)]
 #[path = "properties_combine_shapes_visibility_tests.rs"]
@@ -171,8 +175,11 @@ fn tabbed_title(content: &LayerContent) -> Option<&'static str> {
 }
 
 /// Icon for a layer kind (the same glyphs as the Layers panel's kind filter).
-fn kind_icon(content: &LayerContent) -> IconId {
-    match content {
+fn kind_icon(layer: &Layer) -> IconId {
+    if layer.frame.is_some() {
+        return IconId::new("frame_placeholder");
+    }
+    match &layer.content {
         LayerContent::Adjustment(_) | LayerContent::Filter(_) => IconId::new("adjustments"),
         LayerContent::Group(_) => IconId::new("folder"),
         LayerContent::Fill(_) => IconId::new("paint_bucket"),
@@ -250,7 +257,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
         && let Some(l) = listed.doc.layer(listed.layer)
     {
         let target = (st.doc.id, Some(l.id), app.ui.mask_target, app.ui.vector_mask_target, app.ui.properties_layer, Some(l.id));
-        inspector.target(target).header(l.name.clone()).icon(IconSpec::svg(kind_icon(&l.content))).kind(tl!(&kind_label(l)).to_string()).show(ui, |_, _| {});
+        inspector.target(target).header(l.name.clone()).icon(IconSpec::svg(kind_icon(l))).kind(tl!(&kind_label(l)).to_string()).show(ui, |_, _| {});
         return false;
     }
     let doc = st.doc.clone();
@@ -292,9 +299,9 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     // The Document properties are headed by the document, as production's panel is.
     inspector = match layer {
         Some(l) if shown != Body::Document && tabbed_title(&l.content).is_some() => {
-            inspector.header(tabbed_title(&l.content).unwrap_or_default()).icon(IconSpec::svg(kind_icon(&l.content))).kind(tl!("Adjustment"))
+            inspector.header(tabbed_title(&l.content).unwrap_or_default()).icon(IconSpec::svg(kind_icon(l))).kind(tl!("Adjustment"))
         }
-        Some(l) if shown != Body::Document => inspector.header(l.name.clone()).icon(IconSpec::svg(kind_icon(&l.content))).kind(tl!(&kind_label(l)).to_string()),
+        Some(l) if shown != Body::Document => inspector.header(l.name.clone()).icon(IconSpec::svg(kind_icon(l))).kind(tl!(&kind_label(l)).to_string()),
         _ => inspector.header(tl!("Document")).icon(IconSpec::svg(IconId::new("file"))),
     };
     inspector.show(ui, |ui, _| {
