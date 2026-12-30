@@ -52,8 +52,7 @@ fn the_scripted_export_writes_what_the_optimizer_makes() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": W, "height": H, "background": "white"})).unwrap();
-    s.execute("edit.fill", json!({"color": "#6a6a6a"})).unwrap();
+    s.execute("file.new", json!({"width": W, "height": H, "background": "#6a6a6a"})).unwrap();
     let mut written = Vec::new();
     for (dither, amount) in [("noise", 88), ("noise", 30), ("diffusion", 60)] {
         let path = dir.join(format!("{dither}-{amount}.wbmp"));

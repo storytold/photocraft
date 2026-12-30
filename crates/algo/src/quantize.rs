@@ -655,7 +655,7 @@ pub fn to_bitmap(gray: &mut [f32], w: usize, method: BitmapMethod) {
 }
 
 /// [`to_bitmap`] with the dither at `amount` (0..=1, clamped): it scales the error diffusion passes on and the noise
-/// added, so 0 gives the 50% threshold and a higher amount turns more pixels away from it. Other methods ignore it.
+/// added. Zero gives the 50% threshold. The number of changed pixels depends on the input and the diffusion history.
 pub fn to_bitmap_amount(gray: &mut [f32], w: usize, method: BitmapMethod, amount: f32) {
     BitmapStrips::new(w, method).amount(amount).convert(gray);
 }
@@ -755,7 +755,7 @@ impl<'a> BitmapStrips<'a> {
             }),
             StripKind::Noise => crate::par::chunks_mut(gray, w, par, |r, row| {
                 for (x, v) in row.iter_mut().enumerate() {
-                    *v = if *v + (hash01(x, y0 + r, 7) - 0.5) * amount >= 0.5 { 1.0 } else { 0.0 };
+                    *v = if *v > 0.0 && *v + (hash01(x, y0 + r, 7) - 0.5) * amount >= 0.5 { 1.0 } else { 0.0 };
                 }
             }),
             StripKind::Diffusion { errs } => {

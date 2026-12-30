@@ -1,5 +1,14 @@
 use super::*;
 
+#[test]
+fn full_noise_preserves_solid_black_and_white() {
+    for tone in [0.0, 1.0] {
+        let mut gray = vec![tone; 256 * 256];
+        to_bitmap_amount(&mut gray, 256, BitmapMethod::Noise, 1.0);
+        assert!(gray.iter().all(|&value| value == tone));
+    }
+}
+
 fn gradient(w: usize, h: usize) -> Vec<[f32; 4]> {
     (0..w * h).map(|i| [(i % w) as f32 / (w - 1) as f32, (i / w) as f32 / (h - 1) as f32, 0.3, 1.0]).collect()
 }
