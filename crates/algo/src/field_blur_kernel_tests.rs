@@ -106,6 +106,6 @@ fn far_away_and_huge_samples_give_an_even_picture_too() {
     assert!(in_tiles(far, far, |_| 0.5, 40.0, 64).read_region(far).iter().all(|v| (v - 0.5).abs() < 1e-5));
     let image = Rect::new(0, 0, 40, 40);
     for (blur, tile) in [(15.0, 64), (40.0, 64)] {
-        assert!(in_tiles(image, image, |_| 3e38, blur, tile).read_region(image).iter().all(|v| (v / 3e38 - 1.0).abs() < 1e-5), "{blur} px");
+        assert!(in_tiles(image, image, |_| f32::MAX, blur, tile).read_region(image).iter().all(|v| (v / f32::MAX - 1.0).abs() < 1e-5), "{blur} px");
     }
 }

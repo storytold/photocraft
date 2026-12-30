@@ -150,7 +150,8 @@ pub(super) fn blur(source: &[f32], window: Rect, n: usize, out: Rect, radius: f3
         for (result, sum) in result.chunks_exact_mut(n).zip(sums.chunks_exact(stride)) {
             // Far outside the image no pixel counts.
             let count = if sum[n] > 0.0 { sum[n] } else { 1.0 };
-            result.iter_mut().zip(sum).for_each(|(v, sum)| *v = sum / count);
+            // An average is no larger than the largest sample, but its rounding can be.
+            result.iter_mut().zip(sum).for_each(|(v, sum)| *v = (sum / count).clamp(f32::MIN, f32::MAX));
         }
     });
     if ctl.cancelled() {
