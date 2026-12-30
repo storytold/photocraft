@@ -154,7 +154,7 @@ fn new_pattern_adds_a_pattern_to_the_library() {
     let before = library(&h);
     gear_row(&mut h, "New Pattern…");
     let after = library(&h);
-    assert!(after.len() > before.len(), "the library holds one more pattern: {before:?} then {after:?}");
+    assert_eq!(after.len(), before.len() + 1, "the library holds one more pattern: {before:?} then {after:?}");
     assert!(before.iter().all(|id| after.contains(id)), "and keeps the ones it had");
 }
 
