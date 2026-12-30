@@ -219,6 +219,21 @@ fn an_ok_right_after_the_pickers_ok_runs_with_the_picked_target() {
     assert!(got[1].0 != 60.0, "the target moved the Red black: {got:?}");
 }
 
+/// The picker's OK, then a target set directly before a dialog pass (an agent's two requests in a row): the target set
+/// last stays. The picker's answer was written at its OK and is not written again on the next pass.
+#[test]
+fn a_target_set_after_the_pickers_ok_is_not_overwritten_by_it() {
+    let (mut h, _) = options_dialog("rgb", issue_document);
+    choose(&mut h, "Enhance Per Channel Contrast");
+    h.get_by_role_and_label(Role::ColorWell, "Shadows").click();
+    h.run_steps(4);
+    let picker = crate::color_picker_ui::top(h.state()).expect("Shadows opens the colour picker");
+    crate::color_picker_ui::testing::set_color(h.state_mut(), picker, "#14283c");
+    dialogs::testing::confirm(h.state_mut(), picker).unwrap();
+    set(&mut h, "targetShadows", json!([1, 2, 3])).unwrap();
+    assert_eq!(fields(&h)["targetShadows"], json!([1, 2, 3]), "the target set last stays");
+}
+
 /// The Midtones target is kept but has no effect yet: the dialog says so, and Auto gives the same rows.
 #[test]
 fn a_midtone_target_says_it_has_no_effect() {

@@ -533,20 +533,16 @@ pub(crate) fn take_range_alert(app: &mut PhotocraftApp) {
     let _ = super::alerts::show_under(app, alert, Some(parent));
 }
 
-/// Opens the colour picker a target swatch asked for, as a child of the options dialog, and writes its OK into the
-/// target (#28046). The picker's Cancel leaves the target as it was.
+/// Opens the colour picker a target swatch asked for, as a child of the options dialog (#28046). The picker's OK was
+/// written into the target at once ([`set_picked_target`]); its queued answer is only drained here, so a target set
+/// after that OK and before this pass stays. The picker's Cancel leaves the target as it was.
 pub(crate) fn take_target_picks(app: &mut PhotocraftApp) {
     let Some(dialog) = app.framework.dialogs.get_mut::<AutoOptionsDialog>() else { return };
     let (id, request) = (dialog.id(), dialog.pick.take());
     if let Some(request) = request {
         crate::color_picker_ui::open_for_request(app, id, request);
     }
-    while let Some((key, color)) = crate::color_picker_ui::answer_for(app, id) {
-        let Some(target) = Target::of_key(&key) else { continue };
-        if let Some(dialog) = app.framework.dialogs.get_mut::<AutoOptionsDialog>() {
-            *dialog.options.target_mut(target) = levels_of(color);
-        }
-    }
+    while crate::color_picker_ui::answer_for(app, id).is_some() {}
 }
 
 /// Writes a target picker's OK into the options dialog `parent` at once, so an OK of the options dialog right after it
