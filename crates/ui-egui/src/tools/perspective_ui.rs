@@ -189,19 +189,15 @@ pub fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect) {
 }
 
 /// This pass's Enter and Escape that reach no corner: the planes hear them only while one of their corners has the focus,
-/// which none has right after opening or after a plane was drawn (#31072). A dialog, menu or control with the focus keeps
-/// its keys, and Escape during a drag ends the drag alone.
+/// which none has right after opening or after a plane was drawn (#31072). A dialog, a menu or a field keeps its keys, a
+/// focused control its Enter, and Escape during a drag ends the drag alone.
 fn keys_without_a_corner(app: &PhotocraftApp, ctx: &egui::Context) -> (bool, bool) {
     if app.dialog_open() || app.ui.palette.open || app.ui.canvas_tool_menu.is_some() || ctx.input(|i| i.pointer.any_down()) {
         return (false, false);
     }
-    let mut pressed = (false, false);
     // The direction is for arrows only.
-    with_canvas_window_intents(ctx, false, |intents| {
-        pressed = (intents.take(Intent::Submit), intents.take(Intent::Cancel));
-        pressed.0 || pressed.1
-    });
-    pressed
+    let enter = with_canvas_window_intents(ctx, false, |intents| intents.take(Intent::Submit));
+    (enter, crate::window_keys::take_escape(ctx))
 }
 
 /// What the options bar shows of the open session: the mode and the plane count. A plane drawn on the canvas changes

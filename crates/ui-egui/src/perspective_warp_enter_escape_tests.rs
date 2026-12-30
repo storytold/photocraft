@@ -1,6 +1,9 @@
 //! #31072: Enter and Escape work in Perspective Warp from the moment it opens, before a corner was clicked.
 
-use egui::{Key, Modifiers};
+use egui::accesskit::Role;
+use egui::{Event, Key, Modifiers, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use photocraft_geom::Rect;
 use serde_json::json;
 
@@ -72,4 +75,32 @@ fn escape_during_a_corner_drag_ends_the_drag_alone() {
     testing::key(&mut app, Key::Escape, Modifiers::NONE);
     testing::release(&mut app, [60.0, 50.0], Modifiers::NONE);
     assert_eq!(app.distort.perspective.as_ref().map(|session| session.warp.planes()), Some(&drawn[..]));
+}
+
+/// A click in a panel leaves the focus on that panel's tab: Escape still ends the session, and Enter stays the tab's.
+#[test]
+fn escape_ends_the_session_while_a_panel_has_the_focus() {
+    for (key, ends) in [(Key::Escape, true), (Key::Enter, false)] {
+        let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
+            PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+            let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+            app.run("file.new", json!({"width": 200, "height": 120})).unwrap();
+            app.run("layer.new.layer", json!({})).unwrap();
+            app.run("edit.fill", json!({"contents": "color", "color": "#3080c0"})).unwrap();
+            app
+        });
+        h.run_steps(8);
+        h.get_by_role_and_label(Role::Tab, "Properties").focus();
+        h.run_steps(3);
+        assert!(h.get_by_role_and_label(Role::Tab, "Properties").is_focused());
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, "edit.perspectiveWarp", json!({})).unwrap();
+        h.run_steps(4);
+        assert_eq!(planes(h.state()), Some(0));
+        for pressed in [true, false] {
+            h.event(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+            h.run_steps(2);
+        }
+        assert_eq!(planes(h.state()).is_none(), ends, "{key:?}");
+    }
 }
