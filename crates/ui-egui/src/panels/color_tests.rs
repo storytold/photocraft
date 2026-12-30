@@ -202,6 +202,7 @@ fn swap_and_default_colors_recolour_selected_type() {
             created: false,
             mask: false,
             mask_start_mode: None,
+            vertical_mask: false,
         });
         let mut h = egui_kittest::Harness::builder()
             .with_context(app.ctx().clone())
