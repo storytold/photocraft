@@ -736,6 +736,7 @@ pub(super) fn paste_from(d: &Descriptor) -> Mapped {
             D::Class(value) if value.class_id.is("Pxel") => None,
             D::Class(value) if value.class_id.is("Path") => Some("path"),
             D::Class(value) if value.class_id.is("shapeClass") => Some("shape"),
+            D::Class(value) if value.class_id.is("smartObject") => Some("smart"),
             _ => return Mapped::Unsupported { harmless: false },
         };
         let in_place = match d.get("inPlace") {
@@ -778,6 +779,7 @@ pub(super) fn paste_to(id: &str, p: &Value) -> Option<Descriptor> {
             "pixels" => "Pxel",
             "path" => "Path",
             "shape" => "shapeClass",
+            "smart" => "smartObject",
             _ => return None,
         };
         d = d.with("As  ", D::Class(class(id)));

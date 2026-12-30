@@ -79,9 +79,15 @@ pub(crate) fn end_preroll(app: &mut PhotocraftApp, now: f64) {
     app.ui.timeline.clock.step(now, true);
 }
 
-/// The transport row: Play/Pause, Stop, then the frame steps.
-fn buttons() -> [TransportButton; 4] {
-    [TransportButton::PlayStop, TransportButton::custom("stop", IconId::new("square"), "Stop"), TransportButton::StepBack, TransportButton::StepForward]
+/// The transport row keeps the frame steps on either side of Play/Pause.
+fn buttons() -> [TransportButton; 5] {
+    [
+        TransportButton::custom("first", IconId::new("chevrons_left"), tl!("Go to first frame")),
+        TransportButton::StepBack,
+        TransportButton::PlayStop,
+        TransportButton::StepForward,
+        TransportButton::custom("stop", IconId::new("square"), "Stop"),
+    ]
 }
 
 /// The `timeline` panel body.
@@ -158,8 +164,8 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             let bar = TransportBar::new(tl!("Transport"), &buttons).playing(playing).editable(false).show(ui);
             match bar.pressed {
                 Some(TransportButton::PlayStop) => toggle = true,
-                Some(TransportButton::Custom { id, .. }) if id == "stop" => {
-                    if !playing {
+                Some(TransportButton::Custom { id, .. }) if (id == "first" && !held) || id == "stop" => {
+                    if id == "first" || !playing {
                         act = Some(("timeline.setFrame", json!({ "frame": 0 })));
                     }
                     stop = true;
@@ -331,6 +337,20 @@ mod tests {
         h.run_steps(2);
         assert!(!h.state().ui.timeline.playing(), "scrubbing pauses playback");
         assert!(frame(&h) > 0);
+
+        let first = "Go to first frame";
+        let order = [first, words.step_back.as_str(), words.play_stop.as_str(), words.step_forward.as_str(), "Stop"];
+        assert!(order.map(|label| h.get_by_label(label).rect().center().x).is_sorted());
+        let steps = h.state().session.active().unwrap().history.entries().len();
+        play(&mut h);
+        h.get_by_label(first).focus();
+        h.run_steps(2);
+        assert_ne!(frame(&h), 0);
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+        assert!(!h.state().ui.timeline.playing());
+        assert_eq!(frame(&h), 0);
+        assert_eq!(h.state().session.active().unwrap().history.entries().len(), steps);
     }
 
     /// The panel over a document with a timeline of 100 frames at 10 fps, playing, each pass `dt` seconds after the
@@ -437,11 +457,12 @@ mod tests {
         let photocraft_engine::jobs::Started::Job(job) = started else { panic!("the job ran inline") };
 
         let before = frame(&h);
+        h.get_by_label("Go to first frame").click();
         let during = watch(&mut h, 12);
+        gate.store(true, Ordering::Relaxed);
         assert!(during.iter().all(|at| *at == before), "the playhead waits for the job: {during:?}");
         assert!(h.state().ui.timeline.playing(), "and the timeline still plays");
 
-        gate.store(true, Ordering::Relaxed);
         assert_eq!(h.state_mut().session.wait_job(job).unwrap()["applied"], true, "the job's result applies");
         let after = watch(&mut h, 12);
         assert!(after[0] <= before + 1, "playback goes on from the frame it waited on: {after:?}");

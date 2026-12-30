@@ -46,6 +46,7 @@ const MEZZOTINT: &str = "filter.pixelate.mezzotint";
 const HDR_TONING: &str = "image.adjustments.hdrToning";
 const DIFFUSE: &str = "filter.stylize.diffuse";
 const EXTRUDE: &str = "filter.stylize.extrude";
+const TRACE_CONTOUR: &str = "filter.stylize.traceContour";
 /// Field Blur's Save Mask to Channels; Iris, Spin and Tilt-Shift have no such row.
 pub(crate) const SAVE_MASK: &str = "saveMask";
 /// The note HDR Toning shows in place of options for Highlight Compression and Equalize Histogram (#14725).
@@ -81,6 +82,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         DIFFUSE => diffuse(params),
         EXTRUDE => extrude(params),
         DE_INTERLACE => de_interlace(params),
+        TRACE_CONTOUR => trace_contour(params),
         "filter.stylize.tiles" => tiles(params),
         super::COLOR_HALFTONE => color_halftone(params),
         _ if crate::blur_pins::handles(command) => {
@@ -117,7 +119,25 @@ fn tiles(params: &mut [Param]) {
                 p.label = Label::from(tl!("Maximum Offset"));
                 p.unit = Some(super::UnitKind::Percent);
             }
-            "fill" => p.label = Label::from(tl!("Fill Empty Area With")),
+            "fill" => {
+                let default = match &p.kind {
+                    ParamKind::Choice { default, .. } => default.clone(),
+                    _ => Some("background".to_owned()),
+                };
+                *p = Param::new(
+                    "fill",
+                    Label::from(tl!("Fill Empty Area With")),
+                    ParamKind::radio(
+                        vec![
+                            ("background".into(), Label::from(tl!("Background Color"))),
+                            ("foreground".into(), Label::from(tl!("Foreground Color"))),
+                            ("inverse".into(), Label::from(tl!("Inverse Image"))),
+                            ("unaltered".into(), Label::from(tl!("Unaltered Image"))),
+                        ],
+                        default,
+                    ),
+                );
+            }
             _ => {}
         }
     }
@@ -191,6 +211,19 @@ fn retype(params: &mut [Param], key: &str, kind: impl FnOnce(&ParamKind) -> Para
     if let Some(p) = row(params, key) {
         p.kind = kind(&p.kind);
     }
+}
+
+// --- Trace Contour ---------------------------------------------------------------------------------------------
+
+/// Edge is a group of radio buttons, Lower above Upper, taking the default from the choice row it replaces (#32267).
+fn trace_contour(params: &mut [Param]) {
+    let Some(p) = row(params, "edge") else { return };
+    let default = match &p.kind {
+        ParamKind::Choice { default, .. } => default.clone(),
+        _ => None,
+    };
+    let options = vec![("lower".to_owned(), Label::from(tl!("Lower"))), ("upper".to_owned(), Label::from(tl!("Upper")))];
+    *p = Param::new("edge", Label::from(tl!("Edge")), ParamKind::radio(options, default));
 }
 
 // --- Diffuse ---------------------------------------------------------------------------------------------------
