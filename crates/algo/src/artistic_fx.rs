@@ -556,9 +556,10 @@ fn brightness(p: &Px) -> f32 {
 }
 
 /// `p` with `to` as its strongest channel and the proportions between the channels kept. Black has none and turns gray.
+/// A `to` of 0 is black: a negative channel far below a tiny strongest one overflows the division, and times 0 is NaN.
 fn with_brightness(p: Px, to: f32) -> Px {
     let from = brightness(&p);
-    if from > 0.0 { map(p, |v| v / from * to) } else { grey(to) }
+    if from > 0.0 && to != 0.0 { map(p, |v| v / from * to) } else { grey(to) }
 }
 
 /// Lifts the light tones of `p`. `before` is its brightness without Film Grain's grain or the darker tones of Smudge Stick.
@@ -583,6 +584,7 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         // Traced over the whole image before tiling (see [`Prepared`]).
         F::Cutout => 0,
         F::DryBrush | F::Fresco => kuwahara_reach(1 + g("brushSize") as usize) + gs(1.0) + 2,
+        F::Grain if grain_streaks(e) => gs(STREAK_SIGMA),
         F::RoughPastels if g("relief") == 0.0 => 0,
         // Half a diagonal stroke, its stagger and the bilinear tap.
         F::RoughPastels => (g("strokeLength") * 0.5).round() as i32 + (1.0 + g("strokeDetail") * 0.5).ceil() as i32 + 1,
@@ -2127,6 +2129,63 @@ fn window_range<const N: usize>(c: &[[f32; N]], w: usize, h: usize, width: usize
     out
 }
 
+const STREAK_SIGMA: f32 = 3.0;
+
+fn grain_streaks(e: &GalleryEffect) -> bool {
+    e.get("intensity") > 0.0 && matches!(e.choice("grainType"), "horizontal" | "vertical")
+}
+
+/// Approximate the patch tones and correlations in #28849. Only the hue comes from
+/// the blurred image, so even small black and white checks keep their sharp edges.
+fn streak_grain(p: Px, tint: Px, x: i32, y: i32, vertical: bool, intensity: f32) -> Px {
+    // Infinite and invalid 32-bit channels would turn the tone or the blend below into NaN.
+    let finite = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(-f32::MAX, f32::MAX) };
+    let (p, tint) = (map(p, finite), map(tint, finite));
+    let (along, across, seed) = if vertical { (y, x, 217) } else { (x, y, 216) };
+    // A common value along each line plus a two-pixel average for fine grain.
+    // Share some of each with adjacent lines to give the streaks their width.
+    let line = |row: i32| {
+        let base = hash01(row, 0, 0, seed) - 0.5;
+        let grain = hash01(row, along, 1, seed) + hash01(row, along.wrapping_sub(1), 1, seed) - 1.0;
+        base + 0.6 * grain
+    };
+    let noise = line(across) + 0.4 * (line(across.wrapping_sub(1)) + line(across.wrapping_add(1)));
+
+    // Equal weights keep the three primaries equally dark. Steepen the ramp and
+    // taper the noise at both ends. Vertical has darker midtones than Horizontal.
+    // The sum is in f64: three near-maximum F32 channels overflow f32 and the mean turns to NaN.
+    let mean = ((f64::from(p[0]) + f64::from(p[1]) + f64::from(p[2])) / 3.0) as f32;
+    let u = clamp01(mean + 0.11 * (brightness(&p) - mean));
+    let tone = u * u / (u * u + (1.0 - u) * (1.0 - u));
+    let middle = 4.0 * tone * (1.0 - tone);
+    let center = if vertical { tone - 0.1 * middle * middle * middle } else { tone };
+    let target = clamp01(center + middle * noise * intensity * 0.92);
+    // Fade in the tone curve up to the measured default, then increase the noise.
+    let replacement = with_brightness(tint, target);
+    let share = (intensity / 0.4).min(1.0);
+    // Interpolating to a full share can lose the end value to rounding with huge channels.
+    if share >= 1.0 { replacement } else { mix(p, replacement, share) }
+}
+
+/// The colour of `c` blurred with `sigma`, counting only the visible pixels with finite colours, so
+/// the hidden colour of an erased pixel (or an invalid sample) never reaches its neighbours. A
+/// pixel with nothing visible in reach keeps its own colour.
+fn visible_blur(c: &[Px], hidden: &[bool], (w, h): (usize, usize), sigma: f32) -> Vec<Px> {
+    let seen = |i: usize, p: &Px| hidden.get(i) != Some(&true) && p.iter().all(|v| v.is_finite());
+    let mut weight: Vec<f32> = c.iter().enumerate().map(|(i, p)| if seen(i, p) { 1.0 } else { 0.0 }).collect();
+    let mut colors: Vec<Px> = c.iter().zip(&weight).map(|(p, &v)| if v > 0.0 { *p } else { [0.0; 3] }).collect();
+    blur3(&mut colors, w, h, sigma);
+    blur1(&mut weight, w, h, sigma);
+    // The running sums leave a rounding residue where no visible pixel is in reach.
+    // The colour and weight planes are rounded on their own, so for near-maximum colours their f32
+    // quotient can pass the f32 range: divide in f64 and keep the result finite.
+    let finite = f64::from(f32::MAX);
+    for ((q, &v), p) in colors.iter_mut().zip(&weight).zip(c) {
+        *q = if v > 1e-6 { map(*q, |t| (f64::from(t) / f64::from(v)).clamp(-finite, finite) as f32) } else { *p };
+    }
+    colors
+}
+
 /// Grain's Contrast, `co` in 0..=1. It moves the largest channel of the noisy pixel and scales the
 /// other two with it, so the hue stays. 0.5 is neutral, 0 squeezes everything into a narrow band
 /// near middle gray, and 1 is a hard split at middle gray; the line steepens steadily in between.
@@ -2215,6 +2274,7 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
         F::Grain => {
             let (it, co) = (g("intensity") / 100.0, g("contrast") / 100.0);
             let ty = e.choice("grainType");
+            let tint = grain_streaks(e).then(|| visible_blur(&win.c, hidden, (w, h), STREAK_SIGMA));
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let hc = |c: u32| hash01(x, y, c, 211) - 0.5;
@@ -2249,8 +2309,7 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
                         let share = 0.08 + 0.92 * clamp01((mid - 0.25) * 2.0);
                         if hash01(x, y, 5, 211) < share { bg } else { fg }
                     }
-                    "horizontal" => map(p, |v| v + (vnoise(x as f32 / 25.0, y as f32, 216) - 0.5) * it),
-                    "vertical" => map(p, |v| v + (vnoise(x as f32, y as f32 / 25.0, 217) - 0.5) * it),
+                    "horizontal" | "vertical" => tint.as_ref().map_or(p, |colors| streak_grain(p, colors[i], x, y, ty == "vertical", it)),
                     "speckle" => {
                         if hash01(x, y, 6, 211) < it * 0.1 {
                             mix(p, fg, 0.85)
