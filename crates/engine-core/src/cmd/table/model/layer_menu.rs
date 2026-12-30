@@ -350,7 +350,7 @@ fn order_and_clipping() -> Vec<CommandSpec> {
             ["Layer"],
             Some("Cmd+Alt+G"),
             r##"{"layer":id?} (no layer: every selected layer but the lowest clips to the layer below it)"##,
-            has_layer,
+            can_create_clipping_mask,
             |s, p| set_clipped(s, p, true)
         ),
         cmd!(
@@ -363,6 +363,57 @@ fn order_and_clipping() -> Vec<CommandSpec> {
             |s, p| set_clipped(s, p, false)
         ),
     ]
+}
+
+/// Layer › Create Clipping Mask refuses states that cannot clip (#30561): a group or artboard,
+/// the bottom layer inside a group, the Background, and several selected layers that are not
+/// adjacent siblings. Several adjacent layers with a group among them were not measured and keep
+/// today's behaviour.
+fn can_create_clipping_mask(s: &Session) -> std::result::Result<(), String> {
+    has_layer(s)?;
+    let Some(st) = s.active() else { return Err("no document open".into()) };
+    let selected = st.selected_layers();
+    match selected {
+        [] => Err("no active layer".into()),
+        [id] => {
+            let Some(layer) = st.doc.layer(*id) else { return Err("no active layer".into()) };
+            if st.doc.is_background(*id) {
+                return Err("the Background cannot be clipped".into());
+            }
+            if matches!(layer.content, LayerContent::Group(_)) && layer.frame.is_none() {
+                return Err("a group cannot be clipped".into());
+            }
+            let Some(path) = st.doc.path_of(*id) else { return Err("no active layer".into()) };
+            if path.len() > 1 && path.last() == Some(&0) {
+                return Err("nothing lies below this layer in its group".into());
+            }
+            Ok(())
+        }
+        many => {
+            if !are_adjacent_siblings(&st.doc, many) {
+                return Err("selected layers must be adjacent to create a clipping mask".into());
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Whether `selected` (ordered depth-first, bottom-to-top) are consecutive siblings in the same
+/// parent list.
+fn are_adjacent_siblings(doc: &Document, selected: &[LayerId]) -> bool {
+    let mut paths = selected.iter().map(|&id| doc.path_of(id));
+    let Some(Some(first)) = paths.next() else { return false };
+    let Some((&first_idx, parent)) = first.split_last() else { return false };
+    let mut prev_idx = first_idx;
+    for path in paths {
+        let Some(path) = path else { return false };
+        let Some((&idx, p)) = path.split_last() else { return false };
+        if p != parent || idx != prev_idx.saturating_add(1) {
+            return false;
+        }
+        prev_idx = idx;
+    }
+    true
 }
 
 /// Layer mask commands.
