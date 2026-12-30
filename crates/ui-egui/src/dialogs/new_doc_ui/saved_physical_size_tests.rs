@@ -38,14 +38,33 @@ fn choose_a4(h: &mut AppHarness, save_as: Option<&str>) -> craft::ui::dialog::Di
     shown.unit = UnitKind::Millimetres;
     set_options(h, id, &shown);
     if let Some(name) = save_as {
-        h.get_by_label("Save Document Preset").click();
-        h.run_steps(3);
-        h.event(egui::Event::Text(name.into()));
-        h.run_steps(1);
-        h.get_by_label("Save Preset").click();
-        h.run_steps(3);
+        save_preset(h, name);
     }
     id
+}
+
+/// Saves the settings shown as the preset `name` with the dialog's own controls.
+fn save_preset(h: &mut AppHarness, name: &str) {
+    h.get_by_label("Save Document Preset").click();
+    h.run_steps(3);
+    h.event(egui::Event::Text(name.into()));
+    h.run_steps(1);
+    h.get_by_label("Save Preset").click();
+    h.run_steps(3);
+}
+
+/// Types `value` in the number field `label`.
+fn type_size(h: &mut AppHarness, label: &str, value: &str) {
+    let field = |h: &AppHarness| h.query_all_by_label(label).find(|n| n.accesskit_node().value().is_some()).map(|n| n.rect().center());
+    let at = field(h).unwrap_or_else(|| panic!("the {label} field is shown"));
+    h.query_all_by_label(label).find(|n| n.rect().center() == at).unwrap().click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    h.event(egui::Event::Text(value.into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
 }
 
 /// The page the settings show, in millimetres.
@@ -95,17 +114,30 @@ fn a_recent_document_keeps_the_exact_page() {
     assert_eq!((page_mm(&recent), recent.size.width, recent.size.height), (Some([210.0, 297.0]), PIXELS.0, PIXELS.1));
 }
 
-/// A size typed in the dialog replaces the page: the preset must not go on reading 210 x 297 mm.
+/// A side typed in the dialog replaces that side of the page: the preset must not go on reading 210 x 297 mm.
 #[test]
 fn another_size_does_not_keep_the_old_page() {
-    let mut h = harness(app());
-    let id = choose_a4(&mut h, None);
-    let mut shown = options(h.state(), id);
-    shown.size = craft::behavior::PixelSize::new(600, 400);
-    shown.paper = None;
-    set_options(&mut h, id, &shown);
-    let settings = super::to_settings(&options(h.state(), id));
-    assert!(settings.get("paper").is_none(), "{settings}");
+    for (sides, size, card_text) in [
+        (&[("Width", "254")][..], (3000, 3508), "254 × 297 mm @ 300 ppi"),
+        (&[("Width", "254"), ("Height", "127")][..], (3000, 1500), "254 × 127 mm @ 300 ppi"),
+    ] {
+        let mut h = harness(app());
+        let id = choose_a4(&mut h, None);
+        for (label, millimetres) in sides {
+            type_size(&mut h, label, millimetres);
+        }
+        save_preset(&mut h, "My page");
+        let ctx = h.ctx.clone();
+        h.state_mut().framework.dialogs.cancel_by_id(&ctx, id);
+        h.run_steps(3);
+        let id = open(&mut h);
+        pick_tab(&mut h, "Saved");
+        let card = pick_card(&mut h, "My page");
+        assert!(card.contains(card_text), "{sides:?}: the card reads {card:?}");
+        assert!(press_create(&mut h, id));
+        let created = h.state().session.active().expect("a document was created").doc.size;
+        assert_eq!((created.width, created.height), size, "{sides:?}");
+    }
 }
 
 fn save(s: &mut Session, name: &str, settings: Value) -> Result<Value, String> {
