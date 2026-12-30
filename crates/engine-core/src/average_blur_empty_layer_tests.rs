@@ -105,3 +105,11 @@ fn a_floating_piece_is_judged_where_it_drops() {
     assert_eq!(steps(&s), count);
     assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the piece still floats");
 }
+
+/// A piece dropped beside the canvas is paint in the selection, so Average runs as before, though it shows nothing.
+#[test]
+fn a_piece_dropped_beside_the_canvas_is_not_called_empty() {
+    let mut s = session(2);
+    s.execute("select.float", json!({"dx": 30, "dy": 0})).unwrap();
+    s.execute(AVERAGE, json!({})).unwrap();
+}

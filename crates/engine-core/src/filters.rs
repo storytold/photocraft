@@ -727,17 +727,18 @@ pub(crate) fn empty_layer_refusal(s: &Session, id: &str, p: &Value) -> Result<()
         && let LayerContent::Raster(surface) = &layer.content
         && let Some(selection) = &d.doc.selection
         && surface.format().alpha
-        && !selection_shows_paint(surface, selection, d.doc.bounds())?
+        && !selection_shows_paint(surface, selection)?
     {
         return Err(EngineError::Other(empty_layer_message(id).into()));
     }
     Ok(())
 }
 
-/// Whether any selected pixel of `s` on the canvas has alpha above 0. Reads tile by tile and stops at the first one.
-fn selection_shows_paint(s: &Surface, selection: &Surface, canvas: Rect) -> Result<bool> {
+/// Whether any selected pixel of `s` has alpha above 0, also beside the canvas. Reads tile by tile and stops at the
+/// first one.
+fn selection_shows_paint(s: &Surface, selection: &Surface) -> Result<bool> {
     let (channels, mask_channels) = (s.channels(), selection.channels());
-    let area = selection.content_bounds().intersect(&canvas);
+    let area = selection.content_bounds();
     for tile in tiles_with_alpha(s, area) {
         let part = tile.rect().intersect(&area);
         let (pixels, mask) = (s.try_read_region(part)?, selection.try_read_region(part)?);
