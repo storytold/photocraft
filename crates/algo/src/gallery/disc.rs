@@ -35,6 +35,9 @@ struct Disc {
     margin: i32,
     /// Its rows from the middle one down; the upper half is the same.
     rows: Vec<DiscRow>,
+    /// One divided by the weight of the whole disc in cells. With it, and a quarter of each cell's average, no sum on the
+    /// way to an average is larger than the samples themselves: huge 32-bit values stay finite.
+    share: f32,
 }
 
 struct DiscRow {
@@ -64,8 +67,13 @@ impl Disc {
                 let edge = edge.map(|x| (x, if x == 0 { weight(x, y) / 2.0 } else { weight(x, y) })).filter(|(_, w)| *w > 0.0).collect();
                 DiscRow { full, edge }
             })
-            .collect();
-        Self { cell, margin: margin as i32, rows }
+            .collect::<Vec<DiscRow>>();
+        let half = |row: &DiscRow| row.full.map_or(0.0, |x| x as f32 + 0.5) + row.edge.iter().map(|(_, w)| w).sum::<f32>();
+        let whole: f32 = rows.iter().enumerate().map(|(y, row)| half(row) * if y == 0 { 2.0 } else { 4.0 }).sum();
+        let mut rows = rows;
+        let share = 1.0 / whole;
+        rows.iter_mut().flat_map(|row| &mut row.edge).for_each(|(_, w)| *w *= share);
+        Self { cell, margin: margin as i32, rows, share }
     }
 
     /// Cells beside the ones an area lies in that are read to get the values between them.
@@ -101,7 +109,8 @@ pub(super) fn blur(source: &[f32], window: Rect, n: usize, out: Rect, radius: f3
     let averages = cells_of(out, disc.cell).inflate(disc.between());
     let read = averages.inflate(disc.margin);
 
-    // The sum of the pixels in each cell, and how many they are.
+    // A quarter of the sum of the pixels in each cell, and of how many they are, both divided by the cell's size.
+    let part = 0.25 / (disc.cell * disc.cell) as f32;
     let (columns, stride) = (read.width() as usize, n + 1);
     let mut cells = vec![0.0f32; columns * read.height() as usize * stride];
     par_rows(&mut cells, columns, stride, |row, cells| {
@@ -113,9 +122,9 @@ pub(super) fn blur(source: &[f32], window: Rect, n: usize, out: Rect, radius: f3
                 let from = &line[(x - window.x0) as usize * n..][..n];
                 let to = &mut cells[(x.div_euclid(disc.cell) - read.x0) as usize * stride..][..stride];
                 for (to, from) in to.iter_mut().zip(from) {
-                    *to += from;
+                    *to += from * part;
                 }
-                to[n] += 1.0;
+                to[n] += part;
             }
         }
     });
@@ -136,7 +145,7 @@ pub(super) fn blur(source: &[f32], window: Rect, n: usize, out: Rect, radius: f3
             if distance > 0 {
                 line.iter_mut().zip(at(middle + distance)).for_each(|(sum, v)| *sum += v);
             }
-            add_row(&mut sums, &line, part, disc.margin as usize, stride);
+            add_row(&mut sums, &line, part, &disc, stride);
         }
         for (result, sum) in result.chunks_exact_mut(n).zip(sums.chunks_exact(stride)) {
             // Far outside the image no pixel counts.
@@ -153,7 +162,9 @@ pub(super) fn blur(source: &[f32], window: Rect, n: usize, out: Rect, radius: f3
 
     // The values between the middles of the cells.
     let place = |v: i32, first: i32| {
-        let at = (v as f32 + 0.5) / disc.cell as f32 - 0.5 - first as f32;
+        // From the first cell on in whole numbers: far from the origin a float has no half pixels.
+        let from_first = i64::from(v) - i64::from(first) * i64::from(disc.cell);
+        let at = (from_first as f32 + 0.5) / disc.cell as f32 - 0.5;
         (at.floor().max(0.0) as usize, at - at.floor())
     };
     let xs: Vec<(usize, f32)> = (out.x0..out.x1).map(|x| place(x, averages.x0)).collect();
@@ -172,8 +183,9 @@ pub(super) fn blur(source: &[f32], window: Rect, n: usize, out: Rect, radius: f3
     Some(pixels)
 }
 
-/// Adds one row of the disc to the sums. `line` starts `margin` cells before them.
-fn add_row(sums: &mut [f32], line: &[f32], part: &DiscRow, margin: usize, stride: usize) {
+/// Adds one row of the disc to the sums. `line` starts the disc's margin before them.
+fn add_row(sums: &mut [f32], line: &[f32], part: &DiscRow, disc: &Disc, stride: usize) {
+    let (margin, share) = (disc.margin as usize, f64::from(disc.share));
     if let Some(full) = part.full {
         // The sum of the cells that count fully, moved on from cell to cell.
         let mut sum = [0.0f64; crate::fxutil::MAXC + 1];
@@ -184,7 +196,7 @@ fn add_row(sums: &mut [f32], line: &[f32], part: &DiscRow, margin: usize, stride
         // The margin is wider than the cells that count fully, so there is an entering cell at every step.
         let (leaving, entering) = (line[(margin - full) * stride..].chunks_exact(stride), line[(margin + full + 1) * stride..].chunks_exact(stride));
         for ((sums, leaving), entering) in sums.chunks_exact_mut(stride).zip(leaving).zip(entering) {
-            sums.iter_mut().zip(&*sum).for_each(|(to, sum)| *to += *sum as f32);
+            sums.iter_mut().zip(&*sum).for_each(|(to, sum)| *to += (*sum * share) as f32);
             for ((sum, leaving), entering) in sum.iter_mut().zip(leaving).zip(entering) {
                 *sum += f64::from(*entering) - f64::from(*leaving);
             }

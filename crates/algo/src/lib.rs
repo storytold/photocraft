@@ -1809,10 +1809,7 @@ fn apply_tiled_with_impl(
             (None, Halo::Radius(r)) => {
                 owned = match extent {
                     // Only the pixels inside the image count (#29871).
-                    Some(e)
-                        if matches!(params, FilterParams::FieldBlur { .. } | FilterParams::IrisBlur { .. } | FilterParams::TiltShift { .. })
-                            && t.intersect(&e) == *t =>
-                    {
+                    Some(e) if matches!(params, FilterParams::FieldBlur { .. } | FilterParams::IrisBlur { .. } | FilterParams::TiltShift { .. }) => {
                         Image::read(surface, t.inflate(r).intersect(&e))
                     }
                     Some(e) => Image::read_clamped(surface, t.inflate(r), e),
