@@ -605,6 +605,22 @@ fn highlights(p: Px, before: f32, area: f32, intensity: f32) -> Px {
     with_brightness(p, own.max(clamp01(own + lift)))
 }
 
+fn neon_glow_black_on_white(e: &GalleryEffect) -> bool {
+    rgb(e.foreground) == [0.0; 3] && rgb(e.background) == [1.0; 3]
+}
+
+/// The blur used by both the tile halo and the Neon Glow renderer.
+fn neon_glow_sigma(size: f32, black_on_white: bool) -> f32 {
+    let size = size.abs();
+    if !black_on_white {
+        size * 0.6 + 0.5
+    } else if size < 0.5 {
+        0.0
+    } else {
+        size * 1.15 + 2.0
+    }
+}
+
 /// Pixels an effect reads around an output pixel.
 pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
     // Stored values come from a project file unclamped; keep the arithmetic below inside i32.
@@ -624,7 +640,9 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::ChalkCharcoal => 5,
         // Twice: the blur reads hidden pixels within its radius, which take their colour from up to that far further.
         F::Reticulation => 2 * gs(1.3) + 2,
-        F::NeonGlow => gs(g("glowSize").abs() * 0.6 + 0.5),
+        // Black on white at Glow Brightness 0 is solid Foreground and reads no neighbour.
+        F::NeonGlow if neon_glow_black_on_white(e) && g("glowBrightness") <= 0.0 => 0,
+        F::NeonGlow => gs(neon_glow_sigma(g("glowSize"), neon_glow_black_on_white(e))),
         F::DiffuseGlow => gs(GLOW_SOFTNESS) + gs(glow_spread(g("glowAmount"))),
         F::PaintDaubs => kuwahara_reach(daubs_radius(e)) + gs(1.5) + 1,
         F::PaletteKnife => kuwahara_reach((g("strokeSize") / 3.0).max(1.0) as usize) + gs(g("softness") * 0.5),
@@ -1155,10 +1173,11 @@ fn finish(win: &Win, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     res
 }
 
-/// The alpha of the pixels in `r`, which Diffuse Glow needs: the colour stored in a transparent pixel must not glow into the
-/// others. `None` if there is no such effect or everything is opaque.
+/// The alpha of the pixels in `r`, which Diffuse Glow and the black-on-white Neon Glow need: the colour stored in a transparent
+/// pixel must not glow into the others. `None` if there is no such effect or everything is opaque.
 fn glow_cover(effects: &[GalleryEffect], src: &Image, r: Rect, ctx: &Ctx) -> Option<Vec<f32>> {
-    if !ctx.alpha || effects.iter().all(|e| e.filter != F::DiffuseGlow) {
+    let needs_cover = |e: &GalleryEffect| e.filter == F::DiffuseGlow || (e.filter == F::NeonGlow && neon_glow_black_on_white(e));
+    if !ctx.alpha || !effects.iter().any(needs_cover) {
         return None;
     }
     // An alpha that is no number counts as transparent: the running sums of the blur would carry it on.
@@ -1175,7 +1194,7 @@ fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Op
         apply_watercolor(e, win, hidden);
         return;
     }
-    let handled = apply_artistic(e, win, hidden)
+    let handled = apply_artistic(e, win, hidden, cover)
         || apply_brush_strokes(e, win, hidden)
         || apply_distort(e, win, cover)
         || apply_sketch(e, win, hidden, ctx)
@@ -1183,11 +1202,79 @@ fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Op
     debug_assert!(handled, "every gallery filter belongs to a category");
 }
 
-/// Artistic filters: the painterly looks of the gallery.
-fn apply_artistic(e: &GalleryEffect, win: &mut Win, hidden: &[bool]) -> bool {
-    let g = |k: &str| e.get(k);
+/// The tones Neon Glow compares stay between black and 1000, as Diffuse Glow's do: a 32-bit pixel can hold any finite value,
+/// and beside an extreme one the running sums of the blur would lose the small values, so the edge would depend on the tile.
+const NEON_GLOW_TONE_MAX: f32 = 1e3;
+
+fn apply_neon_glow(e: &GalleryEffect, win: &mut Win, cover: Option<&[f32]>) {
     let (w, h) = (win.w, win.h);
     let (fg, bg) = (rgb(e.foreground), rgb(e.background));
+    let size = e.get("glowSize");
+    let br = e.get("glowBrightness") / 50.0;
+    let glow = rgb(e.color);
+    let black_on_white = neon_glow_black_on_white(e);
+    let sigma = neon_glow_sigma(size, black_on_white);
+    if !black_on_white {
+        // Other foreground/background pairs keep the original luminance mix and screen blend.
+        let l = win.lum();
+        let mut m: Vec<f32> = if size >= 0.0 { l.clone() } else { l.iter().map(|v| 1.0 - v).collect() };
+        blur1(&mut m, w, h, sigma);
+        for i in 0..win.c.len() {
+            let base = mix(fg, bg, l[i]);
+            let k = clamp01(m[i] * 1.2) * br * 2.0;
+            win.c[i] = [0, 1, 2].map(|c| 1.0 - (1.0 - base[c]) * (1.0 - clamp01(glow[c] * k)));
+        }
+    } else if br <= 0.0 {
+        win.c.fill(fg);
+    } else {
+        // A plain mean treats every hue alike. Sum in f64 so finite F32 channels cannot overflow.
+        let avg: Vec<f32> = win
+            .c
+            .iter()
+            .map(|p| {
+                let v = ((f64::from(p[0]) + f64::from(p[1]) + f64::from(p[2])) / 3.0) as f32;
+                if v.is_finite() { v.clamp(0.0, NEON_GLOW_TONE_MAX) } else { 0.0 }
+            })
+            .collect();
+        let blurred = if sigma > 0.0 {
+            // Each pixel counts as much as its alpha, so the colour hidden in a transparent one is no edge.
+            let mut m = avg.clone();
+            blur_covered(&mut m, cover, (w, h), sigma);
+            Some(m)
+        } else {
+            None
+        };
+        let cut = 0.22 + 0.56 * br;
+        let fade_span = (1.0 - cut).max(0.05);
+        let flat_amp = (br / 0.20).clamp(0.0, 1.0);
+        let edge_gain = 1.0 + 2.85 * br;
+        for i in 0..win.c.len() {
+            let v = avg[i];
+            let edge = match &blurred {
+                Some(m) if size > 0.0 => (v - m[i]).max(0.0),
+                Some(m) => (m[i] - v).max(0.0),
+                None => 0.0,
+            };
+            let t_fade = ((v - cut) / fade_span).clamp(0.0, 1.0);
+            let neut_w = v * (1.0 - t_fade) * flat_amp;
+            let flat_tint = 0.31 * (1.0 - br) * (((v - 0.25) / 0.75).clamp(0.0, 1.0) * PI).sin().max(0.0).powf(1.1) * flat_amp;
+            let edge_h = edge * edge_gain;
+            let e_glow = clamp01(edge_h);
+            let e_white = clamp01((edge_h - 0.32) / 0.68).powf(1.25);
+
+            let base = mix(fg, bg, neut_w);
+            let out = [0, 1, 2].map(|c| clamp01(base[c] + glow[c] * flat_tint));
+            let edge_col = mix([glow[0] * e_glow, glow[1] * e_glow, glow[2] * e_glow], bg, e_white);
+            win.c[i] = [0, 1, 2].map(|c| clamp01(1.0 - (1.0 - out[c]) * (1.0 - edge_col[c])));
+        }
+    }
+}
+
+/// Artistic filters: the painterly looks of the gallery.
+fn apply_artistic(e: &GalleryEffect, win: &mut Win, hidden: &[bool], cover: Option<&[f32]>) -> bool {
+    let g = |k: &str| e.get(k);
+    let (w, h) = (win.w, win.h);
+    let bg = rgb(e.background);
     match e.filter {
         F::ColoredPencil => {
             let pw = g("pencilWidth");
@@ -1268,19 +1355,7 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win, hidden: &[bool]) -> bool {
                 win.c[i] = highlights(grainy, v, area, inten);
             }
         }
-        F::NeonGlow => {
-            let size = g("glowSize");
-            let br = g("glowBrightness") / 50.0;
-            let glow = rgb(e.color);
-            let l = win.lum();
-            let mut m: Vec<f32> = if size >= 0.0 { l.clone() } else { l.iter().map(|v| 1.0 - v).collect() };
-            blur1(&mut m, w, h, size.abs() * 0.6 + 0.5);
-            for i in 0..win.c.len() {
-                let base = mix(fg, bg, l[i]);
-                let k = clamp01(m[i] * 1.2) * br * 2.0;
-                win.c[i] = [0, 1, 2].map(|c| 1.0 - (1.0 - base[c]) * (1.0 - clamp01(glow[c] * k)));
-            }
-        }
+        F::NeonGlow => apply_neon_glow(e, win, cover),
         F::PaintDaubs => {
             let ty = e.choice("brushType");
             kuwahara(win, daubs_radius(e));
@@ -2762,7 +2837,7 @@ mod tests {
             let mut c = vec![[1.0; 3]; w * h];
             c[4 * w + 12] = [0.0; 3];
             let mut win = Win { r: Rect::new(0, 0, w as i32, h as i32), w, h, c };
-            assert!(apply_artistic(&e, &mut win, &vec![false; w * h]));
+            assert!(apply_artistic(&e, &mut win, &vec![false; w * h], None));
             assert!(win.c.iter().flatten().all(|v| (0.0..=1.0).contains(v)), "{coverage} {relief}");
         }
     }
