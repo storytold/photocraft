@@ -196,10 +196,11 @@ fn is_spot_class(c: &Descriptor) -> bool {
     matches!(trimmed(&c.class_id).as_str(), "SCch" | "spotColorChannel")
 }
 
-/// An RGB colour object (`RGBC` with `Rd  `, `Grn `, `Bl  ` in 0..=255) as `#rrggbb`.
+/// An RGB colour object (`RGBC` with `Rd  `, `Grn `, `Bl  ` in 0..=255) as `#rrggbb` for whole
+/// values, or `[r, g, b]` in `0..=1` when any component is fractional so saving preserves it.
 /// Library/book colours (`BkCl` with `book`, `bookID`, `bookKey`) and any other colour class or
 /// unknown key return `None` so the step stays kept and reported rather than playing a wrong ink.
-fn rgb_color_hex(v: &D) -> Option<String> {
+fn rgb_color_value(v: &D) -> Option<Value> {
     let (D::Descriptor(c) | D::GlobalObject(c)) = v else { return None };
     if !matches!(trimmed(&c.class_id).as_str(), "RGBC" | "RGBColor") || !only_keys(c, &["Rd", "Grn", "Bl"]) {
         return None;
@@ -217,7 +218,22 @@ fn rgb_color_hex(v: &D) -> Option<String> {
         )?
     };
     let (r, g, b) = (channel("Rd")?, channel("Grn")?, channel("Bl")?);
-    Some(format!("#{:02x}{:02x}{:02x}", r.round().clamp(0.0, 255.0) as u8, g.round().clamp(0.0, 255.0) as u8, b.round().clamp(0.0, 255.0) as u8))
+    if r.fract() == 0.0 && g.fract() == 0.0 && b.fract() == 0.0 {
+        Some(Value::String(format!("#{:02x}{:02x}{:02x}", r as u8, g as u8, b as u8)))
+    } else {
+        Some(json!([r / 255.0, g / 255.0, b / 255.0]))
+    }
+}
+
+fn spot_color_desc(v: &Value) -> Option<Descriptor> {
+    match v {
+        Value::String(s) => color_desc(s),
+        Value::Array(a) if a.len() == 3 => {
+            let ch = |i: usize| a.get(i)?.as_f64().filter(|n| n.is_finite() && (0.0..=1.0).contains(n)).map(|n| n * 255.0);
+            Some(desc("RGBC").with("Rd  ", D::Double(ch(0)?)).with("Grn ", D::Double(ch(1)?)).with("Bl  ", D::Double(ch(2)?)))
+        }
+        _ => None,
+    }
 }
 
 fn spot_opacity(v: &D) -> Option<Value> {
@@ -280,11 +296,11 @@ fn spot_make_params(d: &Descriptor) -> Option<Map<String, Value>> {
         },
         None,
     )??;
-    let color = setting(obj, "Clr", |v| rgb_color_hex(v).map(Some), None)??;
+    let color = setting(obj, "Clr", |v| rgb_color_value(v).map(Some), None)??;
     let solidity = setting(obj, "Opct", |v| spot_opacity(v).map(Some), None)?;
     let mut p = Map::new();
     p.insert("name".into(), Value::String(name));
-    p.insert("color".into(), Value::String(color));
+    p.insert("color".into(), color);
     if let Some(s) = solidity {
         p.insert("solidity".into(), s);
     }
@@ -301,7 +317,7 @@ pub(super) fn spot_make_to(p: &Value) -> Option<Descriptor> {
     let name = p.get("name").and_then(Value::as_str).filter(|n| !n.is_empty())?;
     let color = match p.get("color") {
         None | Some(Value::Null) => color_desc("#ff0000")?,
-        Some(v) => color_desc(v.as_str()?)?,
+        Some(v) => spot_color_desc(v)?,
     };
     let solidity = match p.get("solidity") {
         None | Some(Value::Null) => 0,
@@ -340,36 +356,46 @@ fn spot_set_params(d: &Descriptor, r: &[ReferenceItem]) -> Option<Map<String, Va
         to,
         "Nm",
         |v| match v {
-            D::Text(t) => Some(t.to_string_lossy()).filter(|s| !s.trim().is_empty()).map(Some),
+            D::Text(t) => Some(t.to_string_lossy()).filter(|s| !s.is_empty() && s.trim() == s).map(Some),
             _ => None,
         },
         None,
     )? {
         p.insert("name".into(), Value::String(name));
     }
-    if let Some(color) = setting(to, "Clr", |v| rgb_color_hex(v).map(Some), None)? {
-        p.insert("color".into(), Value::String(color));
+    if let Some(color) = setting(to, "Clr", |v| rgb_color_value(v).map(Some), None)? {
+        p.insert("color".into(), color);
     }
     if let Some(solidity) = setting(to, "Opct", |v| spot_opacity(v).map(Some), None)? {
         p.insert("solidity".into(), solidity);
     }
-    (!p.is_empty()).then_some(p)
+    if p.is_empty() {
+        return None;
+    }
+    p.insert("spotOnly".into(), Value::Bool(true));
+    Some(p)
 }
 
 /// Export `channel.options` on the current spot channel as `set` (`Chnl` `Ordn.Trgt`, `T   ` =
-/// `SCch` with only the keys present). Steps naming a channel by index/name, or carrying
-/// `indicates` or `opacity`, return `None` so they stay PhotoCraft's own event.
+/// `SCch` with only the keys present). Only steps with `spotOnly: true` export as `SCch`;
+/// unrestricted `channel.options` steps (which can also edit a plain alpha channel), steps naming
+/// a channel by index/name, carrying `indicates` or `opacity`, or carrying an explicit
+/// `color: null` (which resets color to default red at playback) return `None` so they stay
+/// PhotoCraft's own event.
 pub(super) fn spot_set_to(p: &Value) -> Option<Descriptor> {
-    if !sets_only(p, &["channel", "name", "color", "solidity"]) || p.get("channel").is_some_and(|v| !v.is_null()) {
+    if !sets_only(p, &["channel", "name", "color", "solidity", "spotOnly"])
+        || p.get("channel").is_some_and(|v| !v.is_null())
+        || p.get("spotOnly") != Some(&Value::Bool(true))
+    {
         return None;
     }
     let mut to = desc("SCch");
     if let Some(v) = p.get("name").filter(|v| !v.is_null()) {
-        let name = v.as_str().filter(|n| !n.trim().is_empty())?;
+        let name = v.as_str().filter(|n| !n.is_empty() && n.trim() == *n)?;
         to = to.with("Nm  ", text(name));
     }
-    if let Some(v) = p.get("color").filter(|v| !v.is_null()) {
-        let color = color_desc(v.as_str()?)?;
+    if let Some(v) = p.get("color") {
+        let color = spot_color_desc(v)?;
         to = to.with("Clr ", D::Descriptor(color));
     }
     if let Some(v) = p.get("solidity").filter(|v| !v.is_null()) {

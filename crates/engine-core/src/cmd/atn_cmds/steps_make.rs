@@ -1451,14 +1451,21 @@ pub(super) fn save_selection_to(p: &Value, expected_op: &str) -> Option<Descript
     })
 }
 
+fn channel_set_from(d: &Descriptor, r: &[ReferenceItem]) -> Mapped {
+    match target(r) {
+        Target::Property(p) if p == "fsel" => selection_from(d),
+        Target::Ordinal(o) if o == "Trgt" => super::steps_channels::spot_set_from(d, r),
+        Target::Name(_) if r.len() == 1 && get_ref(d, "T   ").is_some_and(is_fsel) => save_selection_replace_from(d, r),
+        _ => Mapped::Unsupported { harmless: false },
+    }
+}
+
 pub(super) fn set_from(d: &Descriptor) -> Mapped {
     let Some(r) = get_ref(d, "null") else { return Mapped::Unsupported { harmless: false } };
     let unsupported = Mapped::Unsupported { harmless: false };
     match (ref_class(r).as_deref(), target(r)) {
         (Some("Path"), Target::Property(p)) if p == "WrPt" => super::steps_path::from(d),
-        (Some("Chnl"), Target::Property(p)) if p == "fsel" => selection_from(d),
-        (Some("Chnl"), Target::Ordinal(o)) if o == "Trgt" => super::steps_channels::spot_set_from(d, r),
-        (Some("Chnl"), Target::Name(_)) if r.len() == 1 && get_ref(d, "T   ").is_some_and(is_fsel) => save_selection_replace_from(d, r),
+        (Some("Chnl"), _) => channel_set_from(d, r),
         // Quick Mask mode on (`set` of the document's quick-mask property); `clearEvent` turns it off.
         (Some("Prpr"), Target::Property(p)) if p == "QucM" => step("select.editInQuickMaskMode", json!({"on": true})),
         // Image › Analysis › Set Measurement Scale › Custom (#10723).

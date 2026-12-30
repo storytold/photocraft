@@ -415,7 +415,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Channel Options…",
             [],
             None,
-            r##"{"channel":index|name|"quickMask"|"mask","name":str?,"indicates":"masked|selected|spot"?,"color":"#rrggbb"?,"opacity":0..100?,"solidity":0..100?} (switching an alpha channel between masked and selected inverts its gray, so it keeps the selection it loads; "mask": Layer Mask Display Options, the rubylith's color and opacity for every layer mask of the active document; each document keeps its own, and the value set last is what a new document starts with (the preference layerMaskOverlay); not an undo step; returns the active document's as layerMaskOverlay)"##,
+            r##"{"channel":index|name|"quickMask"|"mask","name":str?,"indicates":"masked|selected|spot"?,"color":"#rrggbb"?,"opacity":0..100?,"solidity":0..100?,"spotOnly":bool=false} (switching an alpha channel between masked and selected inverts its gray, so it keeps the selection it loads; "mask": Layer Mask Display Options, the rubylith's color and opacity for every layer mask of the active document; each document keeps its own, and the value set last is what a new document starts with (the preference layerMaskOverlay); not an undo step; returns the active document's as layerMaskOverlay)"##,
             has_doc,
             options
         ),

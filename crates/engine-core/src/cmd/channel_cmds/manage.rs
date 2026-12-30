@@ -462,6 +462,10 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
         },
         Some(v) => parse_ref(v, doc).ok_or_else(|| bad(cmd, "missing or unknown `channel`"))?,
     };
+    if p.get("spotOnly").and_then(Value::as_bool).unwrap_or(false) && !matches!(r, ChanRef::Alpha(i) if doc.channels.get(i).is_some_and(|ch| ch.spot.is_some()))
+    {
+        return Err(bad(cmd, "targeted channel is not a spot channel"));
+    }
     let alpha = matches!(r, ChanRef::Alpha(i) if doc.channels.get(i).is_some_and(|ch| ch.spot.is_none()));
     let name = match p.get("name").and_then(Value::as_str) {
         Some("") if alpha => Some(next_alpha_name(doc, "Alpha")),
