@@ -107,6 +107,9 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
 
 /// Cancel or Escape: nothing is written.
 pub(crate) fn cancel(app: &mut PhotocraftApp, _ctx: &egui::Context, _id: DialogId) {
+    if let Some(doc) = document(&params::captured(app, KIND)) {
+        super::discard_ui::save_as_cancelled(app, doc);
+    }
     app.ui.status = tl!("Save canceled").into();
     app.ui.status_error = false;
 }
