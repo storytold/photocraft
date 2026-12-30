@@ -820,10 +820,9 @@ pub(super) fn shadow_map_shifted(shape: &Map, s: &Shadow, (dx, dy): (f32, f32), 
     // the shape off-centre (`aa_shift`); both measured the same third of a pixel. `aa_shift`
     // leaves every Choke / Spread that dilates and every Size whose blur is the identity.
     let aa = aa_shift(s.anti_alias, &s.contour, s.size, s.spread);
-    let src = if inner { shape.clone().map(|a| 1.0 - a) } else { shape.clone() };
-    let mut m = src.shifted(dx + aa, dy + aa, if inner { 1.0 } else { 0.0 });
+    let shifted = if inner { shape.clone().map(|a| 1.0 - a).shifted(dx + aa, dy + aa, 1.0) } else { shape.shifted(dx + aa, dy + aa, 0.0) };
     let (r, bw) = spread_split(s.size, s.spread);
-    m = dilate(&m, r);
+    let mut m = dilate(shifted, r);
     if inner && s.size == 1.0 && s.spread == 0.0 {
         // #14933: a Size 1 inner shadow with Choke 0. At that width the box blur is the identity
         // (`box_width` floors it at 1 px), so the map keeps the hard inverted alpha and the clip to
@@ -1037,8 +1036,7 @@ pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -
         }
         GlowTechnique::Softer => {
             let (r, bw) = spread_split(g.size, g.spread);
-            let src = soft_source();
-            let mut m = dilate(&src, r);
+            let mut m = dilate(soft_source(), r);
             if !inner && outer_glow_size_one_remainder(g.size, g.spread) {
                 // #14950, #26289: the one-pixel falloff applies the Size 1 taps to the spread shape.
                 // The default Range 50 % approximately doubles their quarter-strength edge.

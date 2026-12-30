@@ -262,7 +262,7 @@ pub(crate) fn maps_are_local(layer: &Layer) -> bool {
 }
 
 /// A single-channel map over a rectangle.
-#[derive(Clone)]
+#[cfg_attr(not(test), derive(Clone))]
 struct Map {
     w: usize,
     h: usize,
