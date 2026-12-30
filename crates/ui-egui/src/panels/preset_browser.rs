@@ -2707,8 +2707,27 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
                 if let Some(chosen) = chosen {
                     keep_chosen_shapes(app, chosen);
                 }
+                if panel.id == SHAPES.id && matches!(event, PresetEvent::DropAt { .. }) {
+                    transform_dropped_shape(app, ctx, &reply);
+                }
             }
         }
+    }
+}
+
+/// Opens Free Transform on the layer a Shapes panel drop made (#31958, measured). It is a transform of its own: Escape keeps
+/// the layer.
+fn transform_dropped_shape(app: &mut PhotocraftApp, ctx: &egui::Context, reply: &Value) {
+    let active = app.session.active().and_then(|st| st.active_layer).map(|layer| layer.0);
+    if active.is_none() || reply["layer"].as_u64() != active {
+        return;
+    }
+    // The box is the new layer's, not the one of the path or the anchors selected before the drop.
+    app.ui.selected_path = Some("layer".into());
+    app.ui.selected_path_saved = false;
+    app.ui.direct_selection.anchors.clear();
+    if let Err(e) = crate::menus::invoke(app, ctx, "edit.freeTransform", json!({})) {
+        app.ui.status = e;
     }
 }
 
@@ -3443,6 +3462,9 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
 #[cfg(test)]
 #[path = "shapes_drop_outside_tests.rs"]
 mod shapes_drop_outside_tests;
+#[cfg(test)]
+#[path = "shapes_drop_transform_tests.rs"]
+mod shapes_drop_transform_tests;
 #[cfg(test)]
 #[path = "styles_panel_right_click_tests.rs"]
 mod styles_panel_right_click_tests;
