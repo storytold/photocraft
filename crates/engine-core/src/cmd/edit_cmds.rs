@@ -1578,14 +1578,16 @@ fn auto_clip(id: &str, p: &Value) -> Result<[f64; 2]> {
     let mut clip = AUTO_CLIP;
     for (share, key) in clip.iter_mut().zip(CLIP_KEYS) {
         let Some(value) = p.get(key).filter(|v| !v.is_null()) else { continue };
-        let percent = value
-            .as_f64()
-            .filter(|v| (0.0..=CLIP_MAX).contains(v))
-            .map(|v| (v * 100.0).round() / 100.0)
-            .ok_or_else(|| EngineError::BadParams { cmd: id.into(), msg: format!("`{key}` is a percentage from 0.00 to {CLIP_MAX:.2}, got {value}") })?;
+        let percent = clip_percent(value).ok_or_else(|| EngineError::BadParams { cmd: id.into(), msg: format!("`{key}` is a percentage from 0.00 to {CLIP_MAX:.2}, got {value}") })?;
         *share = percent / 100.0;
     }
     Ok(clip)
+}
+
+/// An Auto item's clip `value` in percent, rounded to two decimals as the command plays it; `None` for a value that is
+/// no number or is outside 0.00..=9.99 before rounding.
+pub(crate) fn clip_percent(value: &Value) -> Option<f64> {
+    value.as_f64().filter(|v| (0.0..=CLIP_MAX).contains(v)).map(|v| (v * 100.0).round() / 100.0)
 }
 
 /// Image › Auto Color's id.
