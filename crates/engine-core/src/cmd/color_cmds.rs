@@ -977,7 +977,7 @@ impl ColorState {
         }
         let lut = self.display_lut_with(doc, size, hdr, on)?;
         let mut bytes = lut.to_rgba8();
-        let warn = pv.gamut_warning && !proofs_own_inks(doc, &self.document_profile(doc), &pv.setup);
+        let warn = pv.gamut_warning && has_gamut_warning(doc.mode) && !proofs_own_inks(doc, &self.document_profile(doc), &pv.setup);
         let check = if warn { Some(GamutCheck::new(&display.source, &pv.setup.profile, pv.gamut_threshold).map_err(cms_err)?) } else { None };
         let s = (size - 1) as f32;
         for (i, px) in bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
@@ -2010,6 +2010,17 @@ fn assign_profile_enabled(s: &Session) -> std::result::Result<(), String> {
     Err(format!("not available in {mode} mode"))
 }
 
+/// Whether View › Gamut Warning works in `mode`: not in Grayscale and Bitmap, where the reference application greys it and
+/// flags nothing (#30837). Duotone and Multichannel were not measured and keep it.
+pub fn has_gamut_warning(mode: ColorMode) -> bool {
+    !matches!(mode, ColorMode::Grayscale | ColorMode::Bitmap)
+}
+
+fn gamut_warning_enabled(s: &Session) -> std::result::Result<(), String> {
+    let mode = s.active().ok_or("no document open")?.doc.mode;
+    if has_gamut_warning(mode) { Ok(()) } else { Err(format!("Gamut Warning is not available for {mode:?} documents")) }
+}
+
 fn always(_: &Session) -> std::result::Result<(), String> {
     Ok(())
 }
@@ -2715,7 +2726,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Gamut Warning",
             ["View"],
             r##"{"on":bool=toggle,"threshold":deltaE=4,"profile":"<proof profile override>"}"##,
-            has_doc,
+            gamut_warning_enabled,
             gamut_warning,
             false,
             "Cmd+Shift+Y"
