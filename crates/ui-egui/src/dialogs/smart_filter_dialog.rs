@@ -1,7 +1,8 @@
 //! Per-filter blending and shared target validation for Smart Filter editors.
 //! Preview and commit dispatch the existing engine commands against the captured filter.
 
-use craft::behavior::NumberCodec;
+use craft::behavior::{NumberCodec, Reader};
+use craft::i18n::Format;
 use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
@@ -71,6 +72,19 @@ pub(crate) fn validate_target(app: &PhotocraftApp, target: &Value) -> Result<(La
     Ok((layer, index))
 }
 
+/// The Opacity row's codec: whole percents, typed or pasted as digits, minus and the decimal mark of `format`, the
+/// app's own number format. The root env's `reader` alone is not enough: a dialog opened before the first frame reads
+/// the fallback env, which knows no region. The mark comes from the format's separators, as a region's own digits are
+/// no marks.
+fn opacity_codec(reader: Reader, format: &Format) -> NumberCodec {
+    let read = NumberCodec::new(reader.decimal(format.separators().0), 0);
+    // A fraction can only be pasted, which was not measured: inside the range it rounds without the alert, as before.
+    read.clone().numeric_only().parse_with(move |text| {
+        let number = read.parse_unrounded(text, None).ok()?.0?;
+        Some(if (0.0..=100.0).contains(&number) { number.round() } else { number })
+    })
+}
+
 /// Open on the filter's recorded mode (Normal if unavailable) and opacity (shown as a percentage). A filter with
 /// others above it first says, with OK and "Don't show again", that those do not preview while it is edited (#26617).
 pub fn open(app: &mut PhotocraftApp, layer: LayerId, index: usize) -> Result<DialogId, String> {
@@ -92,16 +106,7 @@ pub fn open(app: &mut PhotocraftApp, layer: LayerId, index: usize) -> Result<Dia
     let name = crate::smart_ui::filter_label(filter).to_string();
     let title = Label::from(crate::i18n::fmt(tl!("Blending Options ({filter})"), &[("filter", name.as_str())]));
     let reader = Env::of_root(app.ctx()).units().reader(None);
-    // The app's own number format, not only the root env's, as the Fill and Stroke Opacity row reads it: a dialog
-    // opened before the first frame reads the fallback env, which knows no region.
-    let decimal =
-        crate::i18n::framework_i18n().format().number_ungrouped(0.5, 1).chars().find(|c| !c.is_ascii_digit()).unwrap_or_else(|| reader.decimal_separator());
-    let read = NumberCodec::new(reader.decimal(decimal), 0);
-    // A fraction can only be pasted, which was not measured: inside the range it rounds without the alert, as before.
-    let opacity_codec = read.clone().numeric_only().parse_with(move |text| {
-        let number = read.parse_unrounded(text, None).ok()?.0?;
-        Some(if (0.0..=100.0).contains(&number) { number.round() } else { number })
-    });
+    let opacity_codec = opacity_codec(reader, &crate::i18n::framework_i18n().format());
     let params = vec![
         blend_param("blend", tl!("Mode"), false, blend).disabled_options(greyed.iter().map(|m| m.key())),
         Param::read_only_text("blendNote", "", tl!("Dissolve is approximated: it blends without Photoshop's dither."))

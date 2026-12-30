@@ -2,6 +2,8 @@
 //! only, a value typed past the range commits as the closest end with the range alert, titled as the dialog,
 //! which stays open, and an arrow step is not typed text.
 
+use craft::behavior::{Codec, Reader};
+use craft::i18n::Format;
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
 use egui::accesskit::Role;
@@ -9,8 +11,8 @@ use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
-use super::open;
 use super::tests::{app, smart};
+use super::{opacity_codec, open};
 use crate::PhotocraftApp;
 
 const ALERT: &str = "An integer between 0 and 100 is required. Closest value inserted.";
@@ -111,7 +113,9 @@ fn ok_on_a_value_past_the_range_alerts_and_keeps_the_dialog_open() {
 /// closest whole percent without an alert, and the number is read with the app's decimal mark.
 #[test]
 fn a_pasted_fraction_inside_the_range_rounds_without_an_alert() {
-    let decimal = crate::i18n::framework_i18n().format().number_ungrouped(0.5, 1).chars().find(|c| !c.is_ascii_digit()).unwrap_or('.');
+    // The pasted text and the dialog both read the shared number format, which another test sets for its own run.
+    let _format = crate::i18n::lock_shared_number_format();
+    let decimal = crate::i18n::framework_i18n().format().separators().0;
     let (mut h, id, _) = dialog();
     type_text(&mut h, "");
     h.event(egui::Event::Paste(format!("37{decimal}6")));
@@ -119,6 +123,18 @@ fn a_pasted_fraction_inside_the_range_rounds_without_an_alert() {
     leave(&mut h);
     assert!(alerts(&h).is_empty(), "{:?}", alerts(&h));
     assert_eq!(opacity(&h, id), Some(38.0));
+}
+
+/// The row reads a pasted number with the mark of the app's number format, also over a reader that knows no region, as
+/// the root env of a dialog opened before the first frame does, and in a region that has digits of its own.
+#[test]
+fn a_pasted_fraction_is_read_with_the_mark_of_the_apps_number_format() {
+    for (region, pasted) in [("de-DE", "37,6"), ("ar-EG", "٣٧٫٦"), ("fa-IR", "۳۷٫۶")] {
+        let codec = opacity_codec(Reader::new(), &Format::from_tag(region));
+        let kept = codec.filter_draft(pasted);
+        assert_eq!(kept, pasted, "{region}: the digits and the decimal mark are kept");
+        assert_eq!(codec.parse(&kept, &None), Ok(Some(38.0)), "{region}");
+    }
 }
 
 #[test]
