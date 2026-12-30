@@ -107,7 +107,11 @@ fn new_filters() -> Vec<FilterParams> {
         FilterParams::IrisBlur { pins: vec![IrisPin { blur: 6.0, ..IrisPin::default() }] },
         FilterParams::FieldBlur { pins: vec![FieldPin { x: 0.2, y: 0.2, blur: 0.0 }, FieldPin { x: 0.8, y: 0.8, blur: 6.0 }] },
         FilterParams::SpinBlur { pins: vec![SpinPin { blur_angle: 30.0, ..SpinPin::default() }] },
-        FilterParams::PathBlur { paths: vec![BlurPath { points: vec![[0.1, 0.2], [0.9, 0.8]], speed: 8.0, taper: 30.0 }] },
+        FilterParams::PathBlur {
+            paths: vec![BlurPath { points: vec![[0.1, 0.2], [0.9, 0.8]], speed: 8.0, taper: 30.0 }],
+            strobe_strength: 0,
+            strobe_flashes: 4,
+        },
         FilterParams::Custom {
             kernel: vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0, 5.0, -1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             scale: 1.0,
@@ -275,7 +279,7 @@ fn identities_at_zero_strength() {
         FilterParams::IrisBlur { pins: vec![IrisPin { blur: 0.0, ..IrisPin::default() }] },
         FilterParams::FieldBlur { pins: vec![FieldPin { blur: 0.0, ..FieldPin::default() }] },
         FilterParams::SpinBlur { pins: vec![SpinPin { blur_angle: 0.0, ..SpinPin::default() }] },
-        FilterParams::PathBlur { paths: vec![BlurPath { speed: 0.0, ..BlurPath::default() }] },
+        FilterParams::PathBlur { paths: vec![BlurPath { speed: 0.0, ..BlurPath::default() }], strobe_strength: 0, strobe_flashes: 4 },
     ];
     for p in cases {
         let out = run(&s, &p);
@@ -718,7 +722,14 @@ fn gallery_blurs_follow_their_geometry() {
             stripes.write_pixel(x, y, &[v, v, v, 1.0]);
         }
     }
-    let pb = run(&stripes, &FilterParams::PathBlur { paths: vec![BlurPath { points: vec![[0.0, 0.5], [1.0, 0.5]], speed: 6.0, taper: 0.0 }] });
+    let pb = run(
+        &stripes,
+        &FilterParams::PathBlur {
+            paths: vec![BlurPath { points: vec![[0.0, 0.5], [1.0, 0.5]], speed: 6.0, taper: 0.0 }],
+            strobe_strength: 0,
+            strobe_flashes: 4,
+        },
+    );
     assert!((pb.pixel(20, 10)[0] - 1.0).abs() < 1e-5 && pb.pixel(20, 11)[0] < 1e-5);
 }
 
