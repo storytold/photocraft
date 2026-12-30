@@ -331,3 +331,87 @@ fn open_document_script_after_background_redevelop_fires_once_on_replacement() {
     assert!(!st.history.can_undo());
     assert!(!app.session.is_enabled("history.undo"));
 }
+
+#[test]
+fn multi_photo_filmstrip_open_preserves_existing_history() {
+    // Synchronous multi-photo open retains conversion history and Undo availability.
+    let (mut app, dng) = default_raw_app();
+    let ctx = app.ctx().clone();
+    app.run("prefs.set", json!({"values": {"rawDefaults.colorSpace": "srgb", "rawDefaults.bitDepth": "8"}})).unwrap();
+    app.open_bytes("IMG_0040.dng", &dng).unwrap();
+    app.open_bytes("IMG_0041.dng", &dng).unwrap();
+    assert_eq!(app.raw_shelf.len(), 2);
+    super::super::filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    let reply = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().unwrap();
+    assert_eq!(reply["opened"].as_array().map(Vec::len), Some(2), "{reply}");
+    assert_eq!(app.session.documents().len(), 2);
+    for st in app.session.documents() {
+        assert!(st.history.entries().len() > 1, "multi-photo open preserves conversion history: {:?}", st.history.entries());
+        assert!(st.history.can_undo(), "multi-photo open preserves Undo availability");
+        assert!(!st.is_dirty(), "multi-photo open leaves documents unmodified");
+    }
+
+    // Background multi-photo open also preserves conversion/filter history through completion.
+    let (mut app, dng) = default_raw_app();
+    let ctx = app.ctx().clone();
+    app.run("prefs.set", json!({"values": {"rawDefaults.colorSpace": "srgb", "rawDefaults.bitDepth": "8"}})).unwrap();
+    app.open_bytes("IMG_0042.dng", &dng).unwrap();
+    app.open_bytes("IMG_0043.dng", &dng).unwrap();
+    super::super::filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    app.background_jobs = true;
+    let reply = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true, "exposure": 0.4, "contrast": 20}, "commit": true}}))
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply["opened"].as_array().map(Vec::len), Some(2), "{reply}");
+    let start = std::time::Instant::now();
+    while !app.raw_redevelop.is_empty() && start.elapsed() < std::time::Duration::from_secs(30) {
+        crate::jobs_ui::tick(&mut app, &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.raw_redevelop.is_empty(), "background multi-photo jobs finished");
+    assert_eq!(app.session.documents().len(), 2);
+    for st in app.session.documents() {
+        assert!(st.history.entries().len() > 1, "background multi-photo open preserves history: {:?}", st.history.entries());
+        assert!(st.history.can_undo(), "background multi-photo open preserves Undo availability");
+        assert!(!st.is_dirty(), "background multi-photo open leaves documents unmodified");
+    }
+}
+
+#[test]
+fn open_document_script_moving_raw_tab_updates_reply_index() {
+    let (mut app, dng) = default_raw_app();
+    let ctx = app.ctx().clone();
+    app.session.execute("file.new", json!({"width": 16, "height": 16, "name": "Control"})).unwrap();
+    let control_id = app.session.documents()[0].doc.id;
+    app.session
+        .execute("file.scripts.scriptEventsManager", json!({"enabled": true, "add": {"event": "openDocument", "steps": [["document.move", {"to": 0}]]}}))
+        .unwrap();
+    app.open_bytes("IMG_0050.dng", &dng).unwrap();
+    assert_eq!(app.session.documents().len(), 2);
+    let raw_id = app.session.documents()[1].doc.id;
+    let raw = take_queued(&mut app).expect("raw open queues dialog");
+    open_raw(&mut app, &ctx, raw).unwrap();
+    let reply = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+
+    assert_eq!(app.session.documents()[0].doc.id, raw_id, "script moved RAW tab to index 0");
+    assert_eq!(app.session.documents()[1].doc.id, control_id, "control tab shifted to index 1");
+    assert_eq!(reply["document"].as_u64(), Some(0), "reply reports RAW document's post-callback index: {reply}");
+}
+
+#[test]
+fn open_document_script_closing_raw_tab_removes_reply_document() {
+    let (mut app, dng) = default_raw_app();
+    let ctx = app.ctx().clone();
+    app.session.execute("file.new", json!({"width": 16, "height": 16, "name": "Control"})).unwrap();
+    let control_id = app.session.documents()[0].doc.id;
+    app.session.execute("file.scripts.scriptEventsManager", json!({"enabled": true, "add": {"event": "openDocument", "steps": [["file.close", {}]]}})).unwrap();
+    app.open_bytes("IMG_0051.dng", &dng).unwrap();
+    assert_eq!(app.session.documents().len(), 2);
+    let raw = take_queued(&mut app).expect("raw open queues dialog");
+    open_raw(&mut app, &ctx, raw).unwrap();
+    let reply = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+
+    assert_eq!(app.session.documents().len(), 1, "script closed the RAW document");
+    assert_eq!(app.session.documents()[0].doc.id, control_id, "only the control document remains");
+    assert!(reply.get("document").is_none(), "reply omits document index when RAW was closed by callback: {reply}");
+}

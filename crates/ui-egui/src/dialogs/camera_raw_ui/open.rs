@@ -56,6 +56,10 @@ pub struct RawOpen {
     pub(super) original_from_sidecar: bool,
     /// Fire Open Document once interactive RAW development and history finalization finish.
     pub(super) notify_open: bool,
+    /// Collapse develop and workflow conversion steps into one opening history state (#28613).
+    /// Kept false for multi-photo filmstrip opens (`filmstrip::open_all`), which retain their
+    /// existing history behavior.
+    pub(super) consolidate_history: bool,
 }
 
 /// Should an interactive open of `name` show the open-time Camera Raw dialog? `warnings` are
@@ -111,6 +115,7 @@ pub fn queue_open_dialog(
         initial_auto: None,
         original_from_sidecar: false,
         notify_open: false,
+        consolidate_history: true,
     };
     let held = super::filmstrip::HeldRaw::new(app, raw);
     app.raw_shelf.push(held);
@@ -508,9 +513,21 @@ fn finish_open_raw(
     if let Err(e) = apply_raw_conversions(app, index, d) {
         crate::notices::error(app, format!("{}: {e}", raw.name));
     }
-    finish_open_history(app, index);
+    if raw.consolidate_history {
+        finish_open_history(app, index);
+    } else {
+        mark_unmodified(app, index);
+    }
     if raw.notify_open {
         fire_document_opened(app, raw.document);
+        match document_index(app, raw.document) {
+            Some(current) => result["document"] = json!(current),
+            None => {
+                if let Some(obj) = result.as_object_mut() {
+                    obj.remove("document");
+                }
+            }
+        }
     }
     Ok(result)
 }
@@ -548,6 +565,7 @@ pub fn opened_without_dialog(
         trash: false,
         original_from_sidecar: false,
         notify_open: false,
+        consolidate_history: true,
     };
     let sidecar = path.and_then(|path| read_configured_sidecar(app, document, path)).map(|(loaded, report, _)| {
         raw.crop = report.crop;
@@ -701,7 +719,11 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
                 app.session.restore_use_order(used);
             }
             if matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_)) {
-                finish_open_history(app, index);
+                if pending.raw.consolidate_history {
+                    finish_open_history(app, index);
+                } else {
+                    mark_unmodified(app, index);
+                }
             }
             app.sync_views();
         }

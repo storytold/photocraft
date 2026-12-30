@@ -1067,6 +1067,7 @@ fn auto_tone_of_a_never_shown_raw_matches_the_dialogs() {
         trash: false,
         original_from_sidecar: false,
         notify_open: false,
+        consolidate_history: true,
     };
     let (unshown, _) = filmstrip::first_settings(&app, &mut raw);
     assert_eq!(raw.initial_auto.as_deref(), Some(&unshown));
@@ -1119,6 +1120,7 @@ fn cancel_closes_the_raw_and_the_preference_skips_the_dialog() {
                 trash: false,
                 original_from_sidecar: false,
                 notify_open: false,
+                consolidate_history: true,
             }
         )
         .is_err()

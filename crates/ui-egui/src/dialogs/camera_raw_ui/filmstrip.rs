@@ -435,7 +435,10 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
         .map(|(_, h)| h.raw.document)
         .collect();
     let others: Vec<photocraft_doc::DocId> = app.raw_shelf.iter().map(|h| h.raw.document).filter(|id| *id != raw.document && !dropped.contains(id)).collect();
-    let first = open_entry(app, raw.clone(), Some((params.clone(), original.clone()))).map(|(v, params)| {
+    let consolidate_history = others.is_empty();
+    let mut first_raw = raw.clone();
+    first_raw.consolidate_history = consolidate_history;
+    let first = open_entry(app, first_raw, Some((params.clone(), original.clone()))).map(|(v, params)| {
         // Only a shown raw that opened gives Apply Previous Settings its settings.
         super::open::remember_on_success(app, &params, &v);
         v
@@ -459,7 +462,9 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
     for id in others {
         let Some(held) = app.raw_shelf.iter().find(|h| h.raw.document == id) else { continue };
         let name = held.raw.name.clone();
-        match open_entry(app, held.raw.clone(), held.kept.clone()) {
+        let mut held_raw = held.raw.clone();
+        held_raw.consolidate_history = consolidate_history;
+        match open_entry(app, held_raw, held.kept.clone()) {
             Ok((v, _)) => {
                 opened.push(tag_document(app, v));
                 app.raw_shelf.retain(|h| h.raw.document != id);
@@ -633,6 +638,14 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
         }
     }
     app.sync_views();
+    let notify_retained: Vec<photocraft_doc::DocId> =
+        raws.iter().filter(|(raw, _, _)| raw.notify_open && stay_open.contains(&raw.document)).map(|(raw, _, _)| raw.document).collect();
+    if !notify_retained.is_empty() {
+        app.raw = None;
+        for document in notify_retained {
+            super::open::document_ready(app, document);
+        }
+    }
     if !trashed.is_empty() {
         let moved = crate::i18n::fmt(tl!("Moved {files} to the trash"), &[("files", &trashed.join(", "))]);
         app.ui.status = if stored.is_empty() { moved } else { format!("{}; {moved}", app.ui.status) };
