@@ -624,8 +624,9 @@ fn write_quick_pngs(app: &mut PhotocraftApp, docs: &[Document], paths: impl Into
         } else {
             app.services.write.as_mut().ok_or("no writer configured")?
         };
-        write(&path, &bytes)?;
+        let written = write(&path, &bytes);
         app.session.file_replaced(&path);
+        written?;
         crate::notices::io_warnings(app, &format!("Exported {}", crate::file_open::display_name(&path)), &warnings);
         exported.push(json!({"path": path, "bytes": bytes.len(), "warnings": warnings}));
     }
@@ -1844,8 +1845,9 @@ fn write_export_file(
         }
         (Publish::Replace, _) => services.write.as_mut().ok_or("no writer configured")?,
     };
-    write(path, &bytes)?;
+    let written = write(path, &bytes);
     app.session.file_replaced(path);
+    written?;
     // The size the way Image Size and Canvas Size write one: the locale's decimal mark and unit names (#19302).
     let size = craft::ui::runtime::env::Env::of_root(app.ctx()).units().file_size(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
     let template = "Exported {path} ({size})";
@@ -1966,8 +1968,9 @@ fn write_layer_file(
     let export = app.services.export.as_ref().ok_or("no exporter configured")?;
     let (bytes, warnings) = export(&out, path, settings)?;
     let write = app.services.write.as_mut().ok_or("no writer configured")?;
-    write(path, &bytes)?;
+    let written = write(path, &bytes);
     app.session.file_replaced(path);
+    written?;
     let template = "Exported {path}";
     let what = crate::i18n::fmt(tl!(template), &[("path", &crate::file_open::display_name(path))]);
     crate::notices::io_warnings(app, &what, &warnings);

@@ -345,6 +345,17 @@ fn place_perspective_quad(app: &mut PhotocraftApp) {
     app.canvas_tools.perspective.tool.set(Some(quad));
 }
 
+fn open_fill_outline(app: &mut PhotocraftApp) {
+    app.ui.tool = crate::state::Tool::OutlineFill;
+    let alt = egui::Modifiers::ALT;
+    crate::canvas::testing::modifiers(app, alt);
+    for at in [[1.0, 1.0], [6.0, 2.0], [6.0, 6.0]] {
+        crate::canvas::testing::press(app, at, alt);
+        crate::canvas::testing::release(app, at, alt);
+    }
+    assert!(app.canvas_tools.outline_fill.outline_open());
+}
+
 /// Closing drops an edit that is still open, so the question must not call the document unchanged since an export that
 /// lacks it. A box nobody moved is no edit.
 #[test]
@@ -364,6 +375,7 @@ fn an_open_edit_is_a_change_since_the_export() {
     };
     assert_eq!(exported(open_untouched_transform, 1, "file.close"), json!({"path": "/pics/0.jpg", "unchanged": true}));
     assert_eq!(exported(open_transform, 1, "file.close"), json!({"path": "/pics/0.jpg", "unchanged": false}));
+    assert_eq!(exported(open_fill_outline, 1, "file.close"), json!({"path": "/pics/0.jpg", "unchanged": false}));
     assert_eq!(exported(open_transform, 1, "file.revert"), Value::Null, "no export bears on a revert");
     assert_eq!(exported(place_perspective_quad, 1, EXIT), json!({"path": "/pics/0.jpg", "unchanged": false}));
     let other = json!({"path": "/pics/1.jpg", "unchanged": true});

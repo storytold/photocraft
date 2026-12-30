@@ -352,7 +352,7 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
         let o = optimize(&buf.px, bw, wdoc.bounds(), &st, icc, exif, xmp.as_deref(), dpi, false)?;
         let name = format!("{}.{}", portable_generated_stem(slices::base_name(&doc)), o.ext);
         let target = web_derived_path(folder, &name, native_paths)?;
-        write(&target, &o.bytes)?;
+        write(&target, &o.bytes).inspect_err(|_| s.file_replaced(&target))?;
         remember_web_settings(s, cmd, &last_web);
         s.file_menu.last_web = Some(last_web);
         note_whole_export(s, &target);
@@ -363,7 +363,7 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     }
     if let Some(path) = single.filter(|_| dir.is_none() && (all.len() == 1 || p.get("slices").is_none())) {
         let o = optimize(&buf.px, bw, wdoc.bounds(), &st, icc, exif, xmp.as_deref(), dpi, false)?;
-        write(path, &o.bytes)?;
+        write(path, &o.bytes).inspect_err(|_| s.file_replaced(path))?;
         remember_web_settings(s, cmd, &last_web);
         s.file_menu.last_web = Some(last_web);
         note_whole_export(s, path);

@@ -57,6 +57,15 @@ fn an_export_stays_current_over_what_is_no_edit() {
     s.execute("edit.purge.histories", json!({})).unwrap();
     assert_eq!(last_export(&s), Some((path.clone(), true)), "the history that held the exported state is gone");
 
+    // Undo and Redo between states that differ in what is no edit.
+    s.execute("select.deselect", json!({})).unwrap();
+    s.execute("layer.setExpanded", json!({"layer": group.0})).unwrap();
+    s.execute("image.analysis.rulerTool", json!({"start": [0, 0], "end": [2, 2]})).unwrap();
+    for command in ["edit.undo", "edit.redo", "edit.undo"] {
+        s.execute(command, json!({})).unwrap();
+        assert_eq!(last_export(&s), Some((path.clone(), true)), "{command}");
+    }
+
     // Back over an edit and a selection in one move, then the states after it go.
     let selected = s.active().unwrap().history.past_len();
     s.execute("select.deselect", json!({})).unwrap();
@@ -64,6 +73,21 @@ fn an_export_stays_current_over_what_is_no_edit() {
     assert_eq!(last_export(&s), Some((path.clone(), false)));
     s.execute("history.selectState", json!({"state": selected})).unwrap();
     s.execute("edit.purge.histories", json!({})).unwrap();
+    assert_eq!(last_export(&s), Some((path, true)));
+}
+
+/// The history joins the steps of an action, and one that changed nothing brings back the document from before it.
+#[test]
+fn an_action_that_only_exports_leaves_the_export_current() {
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = path_in(&dir, "photo.png");
+    let mut s = edited();
+    let export = ActionStep::new("file.export.quickExport", json!({"path": path}));
+    let steps = vec![ActionStep::new("select.all", json!({})), export, ActionStep::new("select.deselect", json!({}))];
+    s.actions_mut().list.push(Action::new("Export", steps)).unwrap();
+    s.execute("actions.play", json!({"action": "Export"})).unwrap();
     assert_eq!(last_export(&s), Some((path, true)));
 }
 
@@ -120,4 +144,13 @@ fn a_file_exported_over_counts_only_for_the_later_document() {
         s.set_active(0);
         assert_eq!(last_export(&s), None, "{command} wrote over the file");
     }
+
+    // A failed write can have replaced the file already, so it counts as one that did.
+    s.execute("file.export.quickExport", json!({"path": path})).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    s.set_active(1);
+    s.execute("file.export.quickExport", json!({"path": path})).unwrap_err();
+    s.set_active(0);
+    assert_eq!(last_export(&s), None);
 }

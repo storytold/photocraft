@@ -15,10 +15,10 @@ pub(crate) struct Exported {
     /// `path` with its links resolved, looked up when it was just written: a later write elsewhere must not wait for a
     /// share that went offline since (#32920).
     file: Option<PathBuf>,
-    /// The document as it was exported. Weak, so that an export keeps no pixels in memory: it follows the document over
-    /// steps that are no edit ([`DocState::follow_export`], [`DocState::without_edit`]), and the history holds it for as
-    /// long as Undo can reach it.
-    doc: Weak<Document>,
+    /// The document as it was exported, and as it was after each step since that is no edit ([`DocState::follow_export`],
+    /// [`DocState::without_edit`]), the latest state last: Undo can come back to any of them. Weak, so that an export
+    /// keeps no pixels in memory: the history holds a state for as long as Undo can reach it.
+    docs: Vec<Weak<Document>>,
 }
 
 // Only `DocState::last_export` reads it, when a question opens or is listed. No view caches the answer.
@@ -34,10 +34,12 @@ impl DocState {
         Some((&exported.path, unmoved && self.as_exported()))
     }
 
-    /// Whether at most the selection differs from what was exported.
+    /// Whether the document is in a state that counts as exported, or differs from the latest one at most in its
+    /// selection.
     fn as_exported(&self) -> bool {
-        let same = |doc: Arc<Document>| Arc::ptr_eq(&doc, self.doc()) || crate::damage::selection_only_change(&doc, self.doc());
-        self.exported.as_ref().and_then(|exported| exported.doc.upgrade()).is_some_and(same)
+        let Some(exported) = &self.exported else { return false };
+        exported.docs.iter().any(|doc| std::ptr::eq(doc.as_ptr(), Arc::as_ptr(self.doc())))
+            || exported.docs.last().and_then(Weak::upgrade).is_some_and(|doc| crate::damage::selection_only_change(&doc, self.doc()))
     }
 
     /// After a step or a move in the history: an export the document is still the same as follows it, so that it
@@ -51,7 +53,8 @@ impl DocState {
     fn anchor_export(&mut self) {
         let doc = Arc::downgrade(self.doc());
         if let Some(exported) = &mut self.exported {
-            exported.doc = doc;
+            exported.docs.retain(|state| state.strong_count() > 0 && !state.ptr_eq(&doc));
+            exported.docs.push(doc);
         }
     }
 
@@ -75,11 +78,12 @@ impl Session {
         let file = resolved(path);
         self.drop_exports_to(path, file.as_deref());
         if let Some(st) = self.document_mut(written.id) {
-            st.exported = Some(Exported { path: path.to_owned(), file, doc: Arc::downgrade(written) });
+            st.exported = Some(Exported { path: path.to_owned(), file, docs: vec![Arc::downgrade(written)] });
         }
     }
 
     /// Something else was written to `path`: the file no longer holds what any open document was exported to it as.
+    /// Callers don't wait for the write to succeed: one that fails can have replaced the file (its folder was not flushed).
     pub fn file_replaced(&mut self, path: &str) {
         if self.docs.iter().any(|st| st.exported.is_some()) {
             self.drop_exports_to(path, resolved(path).as_deref());

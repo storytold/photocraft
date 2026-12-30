@@ -871,7 +871,7 @@ impl PhotocraftApp {
         let export = self.services.export.as_ref().ok_or("no exporter configured")?;
         let (bytes, warnings) = export(&st.doc, &path, settings)?;
         let write = self.services.write.as_mut().ok_or("no writer configured")?;
-        write(&path, &bytes)?;
+        write(&path, &bytes).inspect_err(|_| self.session.file_replaced(&path))?;
         let revision = saved_revision_after_write(!self.services.write_unconfirmed, written, previous);
         self.note_merged_image(doc, &path, None, merged, copy, false);
         self.saved(doc, revision, &path, &warnings, copy);

@@ -820,6 +820,7 @@ fn last_export(app: &PhotocraftApp, doc: DocId) -> Option<(&str, bool)> {
 /// or a workspace counts from when it opens. Text goes into the document as it is typed.
 fn work_open(app: &PhotocraftApp) -> bool {
     crate::vector_ui::draft_unsaved(app)
+        || app.canvas_tools.outline_fill.outline_open()
         || app.distort.active()
         || crate::distort_ui::modal_workspace(app).is_some()
         || crate::cam_transform::active(app)
