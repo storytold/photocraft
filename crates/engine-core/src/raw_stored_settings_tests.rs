@@ -430,3 +430,58 @@ fn default_batch_and_image_processor_honor_adjacent_xmp_sidecar_precedence() {
     assert_eq!(gated_size, ((W / 2) as u32, (H / 2) as u32), "gated session does not read ambient sidecar and uses embedded DNG crop");
     assert!(gated_red > plain_red, "gated session does not read ambient sidecar and uses embedded DNG exposure");
 }
+
+/// Default Batch on a DNG without embedded settings does not read an adjacent `.xmp` sidecar
+/// (neither applying a valid +1 EV sidecar nor failing on a malformed one), preserving today's
+/// default Batch behaviour for RAW files without stored DNG settings.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn default_batch_ignores_sidecars_for_dng_without_embedded_settings() {
+    let temp = tempfile::tempdir().unwrap();
+    let src_plain = temp.path().join("src-plain");
+    let src_plus_ev = temp.path().join("src-plus-ev");
+    let src_malformed = temp.path().join("src-malformed");
+    std::fs::create_dir_all(&src_plain).unwrap();
+    std::fs::create_dir_all(&src_plus_ev).unwrap();
+    std::fs::create_dir_all(&src_malformed).unwrap();
+
+    let plain = dng_with_xmp(None);
+    let mut sidecar_cr = CameraRaw::default();
+    sidecar_cr.exposure = 1.0;
+    let sidecar_xmp = photocraft_io::camera_raw_xmp::save(&sidecar_cr);
+
+    std::fs::write(src_plain.join("photo.dng"), &plain).unwrap();
+    std::fs::write(src_plus_ev.join("photo.dng"), &plain).unwrap();
+    std::fs::write(src_plus_ev.join("photo.xmp"), &sidecar_xmp).unwrap();
+    std::fs::write(src_malformed.join("photo.dng"), &plain).unwrap();
+    std::fs::write(src_malformed.join("photo.xmp"), b"not valid xmp").unwrap();
+
+    let out_plain = temp.path().join("out-plain");
+    let out_plus_ev = temp.path().join("out-plus-ev");
+    let out_malformed = temp.path().join("out-malformed");
+
+    let mut s = crate::session();
+    let res_plain = s
+        .execute("file.automate.batch", json!({"input": src_plain.to_string_lossy(), "output": out_plain.to_string_lossy(), "format": "png", "steps": []}))
+        .unwrap();
+    assert_eq!(res_plain["errors"], json!([]), "plain Batch run should succeed: {res_plain}");
+
+    let res_plus_ev = s
+        .execute("file.automate.batch", json!({"input": src_plus_ev.to_string_lossy(), "output": out_plus_ev.to_string_lossy(), "format": "png", "steps": []}))
+        .unwrap();
+    assert_eq!(res_plus_ev["errors"], json!([]), "Batch beside +1 EV sidecar should succeed: {res_plus_ev}");
+
+    let res_malformed = s
+        .execute(
+            "file.automate.batch",
+            json!({"input": src_malformed.to_string_lossy(), "output": out_malformed.to_string_lossy(), "format": "png", "steps": []}),
+        )
+        .unwrap();
+    assert_eq!(res_malformed["errors"], json!([]), "Batch beside malformed sidecar should succeed: {res_malformed}");
+
+    let plain_png = std::fs::read(out_plain.join("photo.png")).unwrap();
+    let plus_ev_png = std::fs::read(out_plus_ev.join("photo.png")).unwrap();
+    let malformed_png = std::fs::read(out_malformed.join("photo.png")).unwrap();
+    assert_eq!(plus_ev_png, plain_png, "default Batch must not apply adjacent +1 EV sidecar to a DNG without embedded settings");
+    assert_eq!(malformed_png, plain_png, "default Batch must match plain output beside a malformed sidecar on a DNG without embedded settings");
+}

@@ -249,8 +249,9 @@ fn read_adjacent_sidecar(_path: &str) -> Result<Option<PendingRawSettings>> {
 }
 
 /// Apply stored Camera Raw settings for default Batch and Image Processor folder runs unless
-/// disabled by `ignore_xmp_sidecars`: in a trusted session, an adjacent `.xmp` sidecar wins when
-/// present; otherwise settings embedded inside a DNG's own XMP metadata apply. Does not apply
+/// disabled by `ignore_xmp_sidecars`: only for a DNG that carries embedded settings, where an
+/// adjacent `.xmp` sidecar overrides those embedded settings in a trusted session. RAW files
+/// without embedded DNG settings are left untouched (no sidecar is read). Does not apply
 /// opening presets. Returns the unsupported-setting notice when any stored keys were ignored.
 pub(super) fn apply_stored_raw_settings(
     name: &str,
@@ -264,16 +265,14 @@ pub(super) fn apply_stored_raw_settings(
     if defaults.ignore_xmp_sidecars || !warnings.iter().any(|warning| warning.contains(photocraft_io::raw::DEVELOPED_NOTE)) {
         return Ok(None);
     }
-    let pending = if trusted
-        && let Some(path) = path
-        && let Some(sidecar) = read_adjacent_sidecar(path)?
-    {
-        sidecar
-    } else if let Some((settings, report)) = photocraft_io::raw::dng_stored_settings(bytes) {
-        PendingRawSettings { source_name: name.to_string(), settings, crop: report.crop, unsupported: report.ignored }
-    } else {
+    let Some((settings, report)) = photocraft_io::raw::dng_stored_settings(bytes) else {
         return Ok(None);
     };
+    let sidecar = match path {
+        Some(path) if trusted => read_adjacent_sidecar(path)?,
+        _ => None,
+    };
+    let pending = sidecar.unwrap_or_else(|| PendingRawSettings { source_name: name.to_string(), settings, crop: report.crop, unsupported: report.ignored });
     apply_raw_settings_to_document(name, bytes, defaults, document, warnings, pending)
 }
 

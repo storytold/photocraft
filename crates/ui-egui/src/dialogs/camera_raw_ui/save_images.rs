@@ -85,7 +85,7 @@ pub(super) fn inputs(app: &PhotocraftApp, raws: &[usize]) -> Vec<RawSaveInput> {
     inputs_with_notices(app, raws).0
 }
 
-fn inputs_with_notices(app: &PhotocraftApp, raws: &[usize]) -> (Vec<RawSaveInput>, Vec<String>) {
+fn inputs_with_notices(app: &PhotocraftApp, raws: &[usize]) -> (Vec<RawSaveInput>, Vec<(photocraft_doc::DocId, String)>) {
     let (Some(session_raw), Some(hosted)) = (app.raw.as_ref().and_then(|s| s.raw_open.clone()), hosted(app)) else {
         return (Vec::new(), Vec::new());
     };
@@ -101,9 +101,11 @@ fn inputs_with_notices(app: &PhotocraftApp, raws: &[usize]) -> (Vec<RawSaveInput
             // first shown may have set after the shelf copy was made.
             let mut raw = if shown { session_raw.clone() } else { held.clone() };
             // The shown raw and a raw shown before (its settings kept) have their crop resolved already.
-            let retained = shown || app.raw_shelf.iter().any(|held| held.raw.document == raw.document && held.kept.is_some());
-            let kept = app.raw_shelf.iter().find(|held| held.raw.document == raw.document).and_then(|held| held.kept.clone());
-            let mut unsupported_notice = None;
+            let shelf_held = app.raw_shelf.iter().find(|held| held.raw.document == raw.document);
+            let retained = shown || shelf_held.is_some_and(|held| held.kept.is_some());
+            let notice_reported = shelf_held.is_some_and(|held| held.notice_reported);
+            let kept = shelf_held.and_then(|held| held.kept.clone());
+            let mut unsupported_notice = if shown { None } else { shelf_held.and_then(|held| held.pending_notice.clone()) };
             let (settings, original) = match (workspace.item_settings(*index).cloned(), kept) {
                 (Some(settings), Some((_, original))) => (settings, original),
                 (Some(settings), None) => {
@@ -159,11 +161,12 @@ fn inputs_with_notices(app: &PhotocraftApp, raws: &[usize]) -> (Vec<RawSaveInput
                     raw.crop
                 }
             };
-            if !retained
+            if !shown
+                && !notice_reported
                 && !app.session.prefs().raw_defaults.ignore_xmp_sidecars
                 && let Some(notice) = unsupported_notice
             {
-                notices.push(notice);
+                notices.push((raw.document, notice));
             }
             let mut input = RawSaveInput::new(raw.name.clone(), raw.path.clone(), settings, demosaic).crop(crop);
             input.camera_matching = raw.camera_matching;
@@ -188,7 +191,11 @@ pub(super) fn start(app: &mut PhotocraftApp, raws: &[usize], options: SaveImages
         return Err(tl!("A Save Images is still running").to_string());
     }
     let (inputs, unsupported_notices) = inputs_with_notices(app, raws);
-    for notice in unsupported_notices {
+    for (doc_id, notice) in unsupported_notices {
+        if let Some(held) = app.raw_shelf.iter_mut().find(|h| h.raw.document == doc_id) {
+            held.pending_notice = None;
+            held.notice_reported = true;
+        }
         crate::notices::post(app, notice, Vec::new(), craft::theme::variant::Tone::Warn, None);
     }
     let count = inputs.len();
