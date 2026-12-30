@@ -445,7 +445,7 @@ fn variation_thumb(app: &mut PhotocraftApp, ctx: &egui::Context, layer: &Layer, 
     Some(id)
 }
 
-/// Properties › Variations, for the active generative layer, as Photoshop's Properties panel
+/// Properties › Variations, for the active generative layer, as the reference app's Properties panel
 /// shows one: a thumbnail per variation (click one and the layer shows it, one undo step), the
 /// prompt, and Generate, which asks for three more with the same picture, mask and prompt.
 /// Compact, since the dock can be short.

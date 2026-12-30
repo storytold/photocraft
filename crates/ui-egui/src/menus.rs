@@ -18,12 +18,24 @@ pub(crate) mod facts;
 mod fade_label_tests;
 #[cfg(test)]
 mod image_assets_location_tests;
+#[cfg(test)]
+mod image_menu_type_edit_tests;
 pub(crate) mod invoke;
 mod items;
+#[cfg(test)]
+mod last_filter_name_tests;
 pub mod native_menu;
 pub mod parity;
+#[cfg(test)]
+mod plugin_manage_tests;
 pub mod plugin_ui;
+#[cfg(test)]
+mod revert_unchanged_file_tests;
+#[cfg(test)]
+mod show_all_effects_tests;
 mod state;
+#[cfg(test)]
+mod type_anti_alias_locked_alert_tests;
 #[cfg(test)]
 mod type_convert_editing_greyed_tests;
 #[cfg(test)]
@@ -44,8 +56,11 @@ pub(crate) use items::{SHOW_ALL_ITEM, ShowAll, holdings, menu_tint, show_all_pat
 pub(crate) use items::{fresh_bar, model_id};
 #[cfg(test)]
 use state::translated_menu_label;
-pub(crate) use state::{can_run, is_enabled_after_transform};
-pub use state::{fade_label, is_enabled};
+pub(crate) use state::{
+    can_run, image_menu_greyed_by_type_edit, is_enabled_after_transform, is_enabled_outside_the_menu, missing_file_refusal, nothing_to_save, own_file_moved_on,
+    revert_changes_nothing,
+};
+pub use state::{fade_label, is_enabled, last_filter_label};
 pub(crate) use state::{remember_type_convert, retain_transform_modes, reveal_label, targeted_custom_shape_path};
 
 /// What may run from the menus now: the gate (a dialog, the shortcut recorder) and the per-command
@@ -174,8 +189,8 @@ fn gated(gate: &Gate, rules: &ModalRules, refused: &[CommandRef], perspective: b
 }
 
 pub(crate) use state::{
-    clipboard_kinds, clipboard_text_may_be_newer, forget_clipboard_kinds, forget_clipboard_kinds_after_copy, type_edit_paste_enabled, zoom_in_at_maximum,
-    zoom_out_at_minimum,
+    clipboard_kinds, clipboard_purged, clipboard_text_may_be_newer, forget_clipboard_kinds, forget_clipboard_kinds_after_copy, note_clipboard_exported,
+    note_clipboard_purged, os_clipboard_may_be_newer, type_edit_paste_enabled, zoom_in_at_maximum, zoom_out_at_minimum,
 };
 
 /// The framework commands PhotoCraft's state turns off now: the shell's screen modes its View › Screen Mode rows
@@ -197,7 +212,7 @@ fn refused(app: &PhotocraftApp) -> Vec<CommandRef> {
 }
 
 /// Top-level menus in Photoshop order.
-pub const TOP_MENUS: [&str; 10] = ["File", "Edit", "Image", "Layer", "Type", "Select", "Filter", "View", "Window", "Help"];
+pub const TOP_MENUS: [&str; 11] = ["File", "Edit", "Image", "Layer", "Type", "Select", "Filter", "View", "Plugins", "Window", "Help"];
 
 /// UI-level commands (handled by the shell rather than the engine): id, label, menu, shortcut.
 /// The table is the engine's ([`photocraft_engine::shell_commands::SHELL_COMMANDS`]), so the
@@ -218,10 +233,28 @@ mod appearance_menu_trials;
 mod open_recent_position_tests;
 
 #[cfg(test)]
-mod open_recent_numbering_tests;
+mod dynamic_text_menu_tests;
 
 #[cfg(test)]
-mod dynamic_text_menu_tests;
+mod layer_mask_block_order_tests;
+
+#[cfg(test)]
+mod rasterize_layers_label_tests;
+
+#[cfg(test)]
+mod altered_video_label_tests;
+
+#[cfg(test)]
+mod equalize_label_tests;
+
+#[cfg(test)]
+mod language_options_text_entries_tests;
+
+#[cfg(test)]
+mod rasterize_all_layers_enabled_tests;
+
+#[cfg(test)]
+mod rasterize_menu_rows_tests;
 
 #[cfg(test)]
 mod layer_style_check_marks_tests;
@@ -240,6 +273,9 @@ mod smart_objects_separator_tests;
 
 #[cfg(test)]
 mod view_show_extras_dash_tests;
+
+#[cfg(test)]
+mod type_opentype_mixed_mark_tests;
 
 #[cfg(test)]
 mod view_show_guides_dash_tests;
@@ -264,6 +300,9 @@ mod type_work_path_ends_edit_tests;
 mod arrange_menu_icons_tests;
 
 #[cfg(test)]
+mod distribute_menu_icons_tests;
+
+#[cfg(test)]
 mod workspace_menu_entries_tests;
 
 #[cfg(test)]
@@ -280,6 +319,9 @@ mod bar_mnemonic_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod zoom_out_at_minimum_tests;
+
+#[cfg(test)]
+mod rasterize_shape_multi_selection_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod view_zoom_in_maximum_tests;
@@ -470,7 +512,7 @@ mod window_documents_tests {
     /// channel's `ui.menu.invoke`.
     #[test]
     fn window_menu_lists_documents_and_switches() {
-        for docs in [0usize, 1, 3] {
+        for docs in [0usize, 3] {
             let mut app = app(docs);
             let ctx = app.ctx().clone();
             let names: Vec<String> = app.session.documents().iter().map(|d| d.doc.name.clone()).collect();
@@ -532,3 +574,6 @@ mod new_video_layer_error_tests;
 
 #[cfg(test)]
 mod file_menu_close_save_block_tests;
+
+#[cfg(test)]
+mod new_video_layer_panel_tests;

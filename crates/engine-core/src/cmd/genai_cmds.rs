@@ -5,8 +5,8 @@
 //!
 //! The selection's bounds plus some surrounding context are rendered (all visible layers, in
 //! sRGB) and sent with a mask of the selection and the prompt, once per variation (three by
-//! default, as Photoshop makes), the variations as separate jobs side by side. The results land in
-//! one generative layer named after the prompt, as Photoshop's do: a pixel layer showing the first
+//! default, as the reference app makes), the variations as separate jobs side by side. The results land in
+//! one generative layer named after the prompt, as the reference app's do: a pixel layer showing the first
 //! variation and keeping every one ([`photocraft_doc::Generative`]), masked by the selection grown
 //! by [`pixels::MASK_GROW`] pixels, its pixels reaching past the mask ([`pixels::CONTENT_REACH`]).
 //! Nothing under it changes and one undo removes it. `layer.generative.selectVariation` swaps the
@@ -73,7 +73,7 @@ pub const NO_AI: &str = "Generative Fill needs the PhotoCraft desktop app.";
 /// Longest side sent; larger areas are scaled down for the request and the result is scaled back
 /// up.
 const UPLOAD_SIDE: u32 = 2048;
-/// Variations a fill makes when not told: three, as Photoshop makes, each its own request.
+/// Variations a fill makes when not told: three, as the reference app makes, each its own request.
 pub const DEFAULT_VARIATIONS: usize = 3;
 const MAX_VARIATIONS: u64 = 4;
 /// Longest prompt, in bytes.
@@ -428,7 +428,7 @@ fn area_param(p: &Value) -> Result<Option<usize>> {
     }
 }
 
-/// The new layer's name: Photoshop names a generative layer after its prompt.
+/// The new layer's name: the reference app names a generative layer after its prompt.
 fn layer_name(prompt: &str) -> String {
     let p = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
     if p.is_empty() {
@@ -730,7 +730,7 @@ pub(crate) fn forget_gone(s: &mut Session) {
         .iter()
         .flat_map(|st| {
             let doc_id = st.doc.id;
-            std::iter::once(&st.doc).chain(st.history.held_docs()).chain(st.snapshots().iter().map(|x| &x.doc)).map(move |d| (doc_id, Arc::clone(d)))
+            std::iter::once(&st.doc).chain(st.history.documents()).chain(st.snapshots().iter().map(|x| &x.doc)).map(move |d| (doc_id, Arc::clone(d)))
         })
         .collect();
     let held = |doc_id: DocId, id: LayerId| docs.iter().any(|(d_id, d)| *d_id == doc_id && d.layer(id).is_some());

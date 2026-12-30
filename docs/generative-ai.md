@@ -63,7 +63,7 @@ is what tests do so they never touch a person's real settings.
    connection is billed, never a price). Its button says the number too (Generate 3).
 2. If the model runs off this computer and nothing on file covers it, PhotoCraft asks first (see
    [Consent](#consent)). Nothing is sent until the person agrees.
-3. Three variations come back, as in Photoshop. They land in one generative layer named after the
+3. Three variations come back, as in the reference app. They land in one generative layer named after the
    prompt, above the active layer, showing the first and keeping all of them. Its mask is the
    selection grown by 10 px on each side, and its pixels reach further, about 0.31 of the
    selection's longer side past each edge (measured in the reference application: a 100 × 100 px
@@ -106,7 +106,7 @@ variation (three requests by default; a metered service bills each one):
   (square, 3:2 or 2:3, so a model that returns one of those isn't stretched) and kept inside the
   canvas, rendered from all visible layers in sRGB and scaled to at most 2048 px on the long side.
   The selected area itself is replaced by a dimmed soft blur of the colours around it: the model
-  never sees the replaced content, as Photoshop's fill doesn't, so it can't paint it back. Every
+  never sees the replaced content, as the reference app's fill doesn't, so it can't paint it back. Every
   pixel the selection touches, even faintly along a feathered edge, is replaced whole, and only
   unselected pixels feed the blur; the feather lives in the mask alone.
 - **The selection's shape**: a PNG the size of that picture, transparent (and white) where the

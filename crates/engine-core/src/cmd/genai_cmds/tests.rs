@@ -376,7 +376,7 @@ fn the_results_land_in_one_generative_layer_masked_by_the_selection_and_undo_in_
     assert!(!layer.is_group(), "one layer, not a group");
     let g = layer.generative.as_ref().expect("a generative layer");
     assert_eq!((g.variations.len(), g.selected, g.prompt.as_str()), (3, 0, "a red   balloon"));
-    assert!(layer.mask.is_some(), "masked by the selection, like Photoshop's generative layer");
+    assert!(layer.mask.is_some(), "masked by the selection, like the reference app's generative layer");
     assert_eq!(s.active().unwrap().active_layer, Some(layer.id));
     assert_eq!(rgb_at(&s, 100, 50), [255, 0, 0], "inside the selection: the result");
     assert_eq!(rgb_at(&s, 64, 50), [255, 255, 255], "outside its mask: untouched, though the result covers it");

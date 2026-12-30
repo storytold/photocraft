@@ -139,7 +139,7 @@ pub(super) fn encode_rgba(px: Vec<u8>, w: u32, h: u32) -> Result<Vec<u8>> {
 /// The picture and mask sent, both `w`×`h`: `image` (sRGB, already scaled) with the selection
 /// replaced by a dimmed soft blur of the colours around it, and the selection as a PNG with alpha
 /// (transparent and white where the fill goes, opaque black where the picture is kept). The model
-/// never sees what is being replaced, as Photoshop's fill doesn't, so it can't paint it back. A
+/// never sees what is being replaced, as the reference app's fill doesn't, so it can't paint it back. A
 /// flat grey hole was tried first: a model read it as an object (a grey box, a lamp) and drew it
 /// in.
 pub(super) fn request_images(image: &Surface, sel: &Surface, area: Rect, w: u32, h: u32) -> Result<(Vec<u8>, Vec<u8>, Reference)> {
@@ -379,7 +379,7 @@ fn outside_drift(px: &[f32], r: &Reference) -> Option<f64> {
 /// unchanged; comparing it with the original measures the drift. First a tone curve on brightness
 /// (models relight: shadows lifted, highlights kept), hue untouched, fitted again without the pixels the model
 /// actually changed (an object it moved), then
-/// what is left at the edge carried smoothly inward by push-pull, as Photoshop's fills blend into
+/// what is left at the edge carried smoothly inward by push-pull, as the reference app's fills blend into
 /// their surroundings. `px` is RGBA (0..1) at the reference size. Says whether it ran.
 pub(super) fn match_surroundings(px: &mut [f32], r: &Reference) -> ColourMatch {
     let (w, h) = (r.w as usize, r.h as usize);

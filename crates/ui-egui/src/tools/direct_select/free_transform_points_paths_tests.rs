@@ -242,15 +242,15 @@ fn anchors_on_a_live_shape_ask_then_transform_alone() {
 
 /// Done when: the Edit menu reads Free Transform Points and Transform Points while anchors are
 /// selected. Otherwise the targeted saved path reads Free Transform Path (#19685) and the submenu
-/// Transform.
+/// Transform Path (#29673).
 #[test]
 fn the_edit_menu_names_the_point_transform() {
     let mut app = saved_path_app();
-    assert_eq!(edit_labels(&app), ("Free Transform Path".into(), "Transform".into()), "nothing selected");
+    assert_eq!(edit_labels(&app), ("Free Transform Path".into(), "Transform Path".into()), "nothing selected");
     select_across_subpaths(&mut app);
     assert_eq!(edit_labels(&app), ("Free Transform Points".into(), "Transform Points".into()), "anchors selected");
     app.ui.tool = Tool::PathSelection;
-    assert_eq!(edit_labels(&app), ("Free Transform Path".into(), "Transform".into()), "Path Selection transforms the whole path");
+    assert_eq!(edit_labels(&app), ("Free Transform Path".into(), "Transform Path".into()), "Path Selection transforms the whole path");
 }
 
 /// Edit › Transform Points › `id` with no box open, as the menu runs it.

@@ -9,16 +9,18 @@ use serde_json::{Value, json};
 /// The panels the presets differ in, in the order [`shown`] reports them.
 const PANELS: [&str; 6] = ["color", "properties", "navigator", "history", "character", "layers"];
 
-const PRESETS: [(&str, &str, &[&str], bool); 6] = [
+const PRESETS: [(&str, &str, &[&str], bool); 7] = [
     ("essentials", "Essentials", &["color", "properties", "navigator", "history", "layers"], false),
     ("photography", "Photography", &["properties", "navigator", "history", "layers"], false),
     ("painting", "Painting", &["color", "layers"], false),
     ("graphicAndWeb", "Graphic and Web", &["properties", "character", "layers"], false),
     ("pixelArt", "Pixel Art", &["color", "navigator", "layers"], false),
     ("motion", "Motion", &["properties", "layers"], true),
+    ("coreTools", "Core Tools", &["properties", "history", "layers"], false),
 ];
 
 fn app() -> Box<PhotocraftApp> {
+    crate::longer_scratch_wait();
     PhotocraftApp::new(Session::new(), Default::default())
 }
 
@@ -105,6 +107,7 @@ fn preset_layouts_round_trip_through_remembered_preferences() {
         dock::persist(&mut app);
         let mut session = Session::new();
         session.load_prefs_json(&app.session.prefs_to_json()).unwrap();
+        crate::longer_scratch_wait();
         let mut restored = PhotocraftApp::new(session, Default::default());
         dock::restore(&mut restored);
         assert_eq!(layout(&restored), expected, "restore {suffix}");
@@ -121,6 +124,7 @@ fn open_timeline_is_saved_without_saving_playback() {
     let prefs = app.session.prefs_to_json();
     let mut session = Session::new();
     session.load_prefs_json(&prefs).unwrap();
+    crate::longer_scratch_wait();
     let mut restored = PhotocraftApp::new(session, Default::default());
     dock::restore(&mut restored);
     assert!(is_open(&restored, "timeline"));
@@ -141,6 +145,7 @@ fn custom_workspaces_restore_timeline_visibility_and_dock_after_presets() {
         invoke(&mut app, "workspace.new", json!({"name": name}));
         let mut session = Session::new();
         session.load_prefs_json(&app.session.prefs_to_json()).unwrap();
+        crate::longer_scratch_wait();
         let mut restored = PhotocraftApp::new(session, Default::default());
         select(&mut restored, if suffix == "motion" { "essentials" } else { "motion" });
         invoke(&mut restored, "window.workspace.select", json!({"name": name}));

@@ -1,4 +1,4 @@
-use photocraft_doc::{BlendMode, LabelColor};
+use photocraft_doc::{BlendMode, Document, LabelColor, LayerId};
 
 use super::enabled::{check_all_unlocked, is_mask_target, paint_surface};
 use super::layer_params::{layer_param, mask_new_layer};
@@ -42,6 +42,7 @@ pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, kind_label: &str,
     // Several layers selected is not measured (#28269): it keeps entering a collapsed active group.
     let several = s.active().is_some_and(|st| st.selected_layers().len() > 1);
     let place = if several { crate::layer_place::Place::Adjustment } else { crate::layer_place::Place::Auto };
+    let view_before = crate::channel_cmds::view_before_step(s);
     let id = s.edit(&label, |doc, active| {
         let mut l = Layer::new(name.clone().unwrap_or_else(|| doc.next_layer_name(kind_label)), LayerContent::Adjustment(adj));
         // The menu omits Amount. A script can set it and let the new layer choose a seed.
@@ -59,55 +60,77 @@ pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, kind_label: &str,
         *active = Some(id);
         Ok(id)
     })?;
+    crate::channel_cmds::target_new_mask_over_alpha(s, view_before);
     Ok(json!({ "layer": id.0 }))
 }
 
 /// Apply `adj` in place to the targeted layer mask, the targeted alpha channel or Quick Mask, or else the active layer's pixels, as one history step named `label`.
-pub(super) fn destructive_adjust(s: &mut Session, label: &str, adj: Adjustment, p: &Value) -> Result<Value> {
-    if let Some(colors) = crate::color_channels::target(s, p)? {
-        let id = layer_param(s, p)?;
-        return s.edit(label, |doc, _| {
-            let bounds = doc.bounds();
-            let selection = doc.selection.clone();
-            let icc = crate::adjust_cmds::tone_profile(doc).cloned();
-            let surf = paint_surface(doc, id, p)?;
-            let extent = bounds.union(&surf.content_bounds());
-            crate::color_channels::adjust(surf, colors, &adj, selection.as_ref(), extent, icc.as_ref())?;
-            Ok(Value::Null)
-        });
+/// A background job from the desktop app; `warnings` go into the result either way. A target that can't be written
+/// (a lock, a missing mask or channel, a generative layer) is refused at once, before any job starts.
+/// `color_balance_choice` is the Preserve Luminosity choice a Color Balance command saves for the next dialog: it is
+/// saved when the edit lands, so a cancelled or failed job does not change it.
+pub(super) fn destructive_adjust(
+    s: &mut Session,
+    label: &str,
+    adj: Adjustment,
+    p: &Value,
+    warnings: Vec<String>,
+    color_balance_choice: Option<bool>,
+) -> Result<Value> {
+    let colors = crate::color_channels::target(s, p)?;
+    let mask = is_mask_target(p);
+    // An alpha channel and the Quick Mask belong to no layer.
+    let channel = colors.is_none() && !mask && crate::channel_cmds::is_channel_target(p);
+    let id = if channel { None } else { Some(layer_param(s, p)?) };
+    // A refusal from the job would come after OK has closed its dialog and a paused action has gone on: ask for the
+    // surface first. A channel is only looked up, not made explicit over the canvas: that stays in the job. A layer's
+    // surface is asked for on a copy that shares the pixel tiles.
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    match id {
+        Some(id) => {
+            let mut trial = (**doc).clone();
+            paint_surface(&mut trial, id, p)?;
+        }
+        None => {
+            crate::channel_cmds::read_target_surface(doc, None, p)?;
+        }
     }
-
-    if is_mask_target(p) {
-        // The targeted layer mask (#780): ⌘I inverts it, as in Photoshop.
-        let id = layer_param(s, p)?;
-        return s.edit(label, |doc, _| {
-            check_all_unlocked(doc, id)?;
-            let sel = doc.selection.clone();
-            pixels::adjust_mask(paint_surface(doc, id, p)?, &adj, sel.as_ref()).map_err(EngineError::Other)?;
-            Ok(Value::Null)
-        });
-    }
-    if crate::channel_cmds::is_channel_target(p) {
-        // Alpha channel / Quick Mask target: the adjustment runs on the grayscale channel as on
-        // a layer mask, its unstored black included, so ⌘I in Quick Mask inverts it all (#6095).
-        return s.edit(label, |doc, _| {
-            let sel = doc.selection.clone();
-            if let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, None, p)? {
+    let p = p.clone();
+    let edit = move |doc: &mut Document, _: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
+        let sel = doc.selection.clone();
+        let Some(id) = id else {
+            // Alpha channel / Quick Mask target: the adjustment runs on the grayscale channel as on
+            // a layer mask, its unstored black included, so ⌘I in Quick Mask inverts it all (#6095).
+            if let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, None, &p)? {
                 pixels::adjust_mask(surf, &adj, sel.as_ref()).map_err(EngineError::Other)?;
             }
-            Ok(Value::Null)
-        });
-    }
-    let id = layer_param(s, p)?;
-    s.edit(label, |doc, _| {
-        let sel = doc.selection.clone();
-        let mode = doc.mode;
-        let icc = doc.icc_profile.clone();
-        let surf = paint_surface(doc, id, p)?;
-        pixels::adjust_surface_with_profile(surf, &adj, sel.as_ref(), mode, icc.as_ref()).map_err(EngineError::Other)?;
+            return Ok(());
+        };
+        if let Some(colors) = colors {
+            let bounds = doc.bounds();
+            let icc = crate::adjust_cmds::tone_profile(doc).cloned();
+            let surf = paint_surface(doc, id, &p)?;
+            let extent = bounds.union(&surf.content_bounds());
+            crate::color_channels::adjust(surf, colors, &adj, sel.as_ref(), extent, icc.as_ref())?;
+        } else if mask {
+            // The targeted layer mask (#780): ⌘I inverts it, as in Photoshop.
+            check_all_unlocked(doc, id)?;
+            pixels::adjust_mask(paint_surface(doc, id, &p)?, &adj, sel.as_ref()).map_err(EngineError::Other)?;
+        } else {
+            let mode = doc.mode;
+            let icc = doc.icc_profile.clone();
+            let surf = paint_surface(doc, id, &p)?;
+            pixels::adjust_surface_with_profile(surf, &adj, sel.as_ref(), mode, icc.as_ref()).map_err(EngineError::Other)?;
+        }
         Ok(())
-    })?;
-    Ok(Value::Null)
+    };
+    crate::jobs::edit_job_then(s, label, edit, move |s, ()| {
+        // The shared Color Balance choice follows the edit: a job that is cancelled or fails leaves it alone.
+        if let Some(choice) = color_balance_choice {
+            s.edit_state.color_balance_preserve_luminosity = Some(choice);
+        }
+        Ok(crate::adjust_params::with_warnings(Value::Null, warnings))
+    })
 }
 
 /// Lenient adjustment from params for previews: bad params fall back to the kind's defaults.
@@ -173,6 +196,9 @@ pub fn adjustment_kind(a: &Adjustment) -> &'static str {
     }
 }
 
+#[cfg(test)]
+#[path = "new_adjustment_layer_alpha_target_tests.rs"]
+mod alpha_target_tests;
 #[cfg(test)]
 #[path = "new_adjustment_layer_closed_group_tests.rs"]
 mod closed_group_tests;
