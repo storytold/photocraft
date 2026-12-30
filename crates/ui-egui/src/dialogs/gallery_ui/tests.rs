@@ -29,7 +29,8 @@ fn ui(app: &mut PhotocraftApp, v: Value) -> Result<Value, String> {
 
 /// The open gallery's stack as the workspace holds it.
 fn effects_of(app: &PhotocraftApp) -> Vec<EffectLayer> {
-    serde_json::from_value(describe(app).unwrap()["effects"].clone()).unwrap()
+    let id = app.gallery.as_ref().expect("the gallery is open").id;
+    app.framework.dialogs.get_by_id::<Hosted>(id).expect("the gallery dialog").workspace().session().effects.clone()
 }
 
 fn source_of(app: &PhotocraftApp) -> Arc<PcGallerySource> {
