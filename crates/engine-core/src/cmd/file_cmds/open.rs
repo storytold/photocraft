@@ -85,8 +85,7 @@ pub(super) fn import_source_at_raw_ppi(raw_ppi: f64, name: &str, bytes: &[u8]) -
 }
 
 /// [`import_source_at_raw_ppi`], also applying stored Camera Raw settings (adjacent `.xmp`
-/// sidecar in a trusted session, otherwise embedded DNG settings) when present and not ignored,
-/// returning any unsupported-setting notice.
+/// sidecar in a trusted session, otherwise embedded DNG settings) when present and not ignored.
 pub(super) fn import_source_at_raw_ppi_with_stored_settings(
     raw_ppi: f64,
     name: &str,
@@ -94,13 +93,13 @@ pub(super) fn import_source_at_raw_ppi_with_stored_settings(
     trusted: bool,
     bytes: &[u8],
     defaults: &crate::prefs::RawDefaults,
-) -> Result<(Document, bool, Option<String>)> {
+) -> Result<(Document, bool)> {
     let r = import_result(name, bytes)?;
     let mut doc = r.document;
     let mut warnings = r.warnings;
     raw_resolution(raw_ppi, &warnings, &mut doc);
-    let notice = super::raw_open::apply_stored_raw_settings(name, path, trusted, bytes, defaults, &mut doc, &mut warnings)?;
-    Ok((doc, r.source_read_only, notice))
+    super::raw_open::apply_stored_raw_settings(name, path, trusted, bytes, defaults, &mut doc, &mut warnings)?;
+    Ok((doc, r.source_read_only))
 }
 
 fn import_result(name: &str, bytes: &[u8]) -> Result<photocraft_io::ImportResult> {

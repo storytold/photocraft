@@ -485,3 +485,149 @@ fn default_batch_ignores_sidecars_for_dng_without_embedded_settings() {
     assert_eq!(plus_ev_png, plain_png, "default Batch must not apply adjacent +1 EV sidecar to a DNG without embedded settings");
     assert_eq!(malformed_png, plain_png, "default Batch must match plain output beside a malformed sidecar on a DNG without embedded settings");
 }
+
+/// Batch returns a per-file error without exporting when a DNG's stored settings contain
+/// unsupported keys (e.g. `VignetteAmount`), consistently across default Batch,
+/// `suppressWarnings`-only, `suppressOpenOptions`, and recorded `overrideOpen` runs.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn batch_rejects_unsupported_stored_dng_settings_across_open_modes() {
+    let temp = tempfile::tempdir().unwrap();
+    let src = temp.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+
+    let xmp = xmp_with_crs(r#"crs:Exposure2012="+1.00" crs:VignetteAmount="-20" crs:HasSettings="True""#);
+    let dng = dng_with_xmp(Some(&xmp));
+    std::fs::write(src.join("lens.dng"), &dng).unwrap();
+
+    let cases: [(&str, serde_json::Value); 4] = [
+        ("default", json!({"steps": []})),
+        ("suppress-warnings", json!({"suppressWarnings": true, "steps": []})),
+        ("suppress-open-options", json!({"suppressOpenOptions": true, "steps": []})),
+        ("override-open", json!({"overrideOpen": true, "steps": [["file.openAs", {"path": "recorded.dng"}]]})),
+    ];
+
+    for (label, extra) in cases {
+        let out = temp.path().join(format!("out-{label}"));
+        let mut params = json!({
+            "input": src.to_string_lossy(),
+            "output": out.to_string_lossy(),
+            "format": "png",
+        });
+        if let (Some(dst), Some(src_obj)) = (params.as_object_mut(), extra.as_object()) {
+            for (k, v) in src_obj {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+        let mut s = crate::session();
+        let res = s.execute("file.automate.batch", params).unwrap();
+        let errors = res["errors"].as_array().expect("errors array");
+        assert_eq!(errors.len(), 1, "{label}: expected one per-file error, got {res}");
+        assert!(errors[0].to_string().contains("VignetteAmount"), "{label}: expected VignetteAmount in per-file error: {errors:?}");
+        assert!(!out.join("lens.png").exists(), "{label}: unsupported stored settings must fail before exporting");
+    }
+}
+
+/// Recorded Batch opens (`overrideOpen: true` with both suppress flags off and a recorded
+/// `file.openAs` step) honor the caller's `ignoreXmpSidecars` preference and trusted adjacent
+/// `.xmp` sidecar precedence over embedded DNG settings, while never reading ambient sidecars
+/// in gated sessions or for DNGs without embedded settings.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn batch_override_open_honors_ignore_xmp_sidecars_and_sidecar_precedence() {
+    let temp = tempfile::tempdir().unwrap();
+    let src_plain = temp.path().join("src-plain");
+    let src_embedded = temp.path().join("src-embedded");
+    let src_conflict = temp.path().join("src-conflict");
+    let src_plain_with_sidecar = temp.path().join("src-plain-sidecar");
+    for dir in [&src_plain, &src_embedded, &src_conflict, &src_plain_with_sidecar] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+
+    let plain = dng_with_xmp(None);
+    let mut embedded = CameraRaw::default();
+    embedded.exposure = 1.0;
+    let crop = Crop { top: 0.25, left: 0.25, bottom: 0.75, right: 0.75 };
+    let with_settings = dng_with_xmp(Some(&photocraft_io::camera_raw_xmp::save_with_crop(&embedded, Some(crop))));
+
+    let mut sidecar_cr = CameraRaw::default();
+    sidecar_cr.exposure = -1.0;
+    let sidecar_xmp = photocraft_io::camera_raw_xmp::save(&sidecar_cr);
+
+    std::fs::write(src_plain.join("photo.dng"), &plain).unwrap();
+    std::fs::write(src_embedded.join("photo.dng"), &with_settings).unwrap();
+    std::fs::write(src_conflict.join("photo.dng"), &with_settings).unwrap();
+    std::fs::write(src_conflict.join("photo.xmp"), &sidecar_xmp).unwrap();
+    std::fs::write(src_plain_with_sidecar.join("photo.dng"), &plain).unwrap();
+    std::fs::write(src_plain_with_sidecar.join("photo.xmp"), &sidecar_xmp).unwrap();
+
+    let open_output = |path: &std::path::Path| {
+        let bytes = std::fs::read(path).unwrap();
+        let mut s = crate::session();
+        file_cmds::open_bytes_as(&mut s, path.file_name().unwrap().to_str().unwrap(), &bytes, None, None).unwrap();
+        let doc = &s.active().unwrap().doc;
+        ((doc.size.width, doc.size.height), mean_red(&s))
+    };
+    let steps = json!([["file.openAs", {"path": "recorded.dng"}]]);
+
+    let mut s = crate::session();
+    let out_plain = temp.path().join("out-plain");
+    s.execute(
+        "file.automate.batch",
+        json!({"input": src_plain.to_string_lossy(), "output": out_plain.to_string_lossy(), "format": "png", "overrideOpen": true, "steps": steps}),
+    )
+    .unwrap();
+    let (_, plain_red) = open_output(&out_plain.join("photo.png"));
+
+    // 1. Caller's ignoreXmpSidecars = true leaves an embedded-crop DNG uncropped and unbrightened.
+    let out_ignored = temp.path().join("out-ignored");
+    s.execute("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
+    s.execute(
+        "file.automate.batch",
+        json!({"input": src_embedded.to_string_lossy(), "output": out_ignored.to_string_lossy(), "format": "png", "overrideOpen": true, "steps": steps}),
+    )
+    .unwrap();
+    let (ig_size, ig_red) = open_output(&out_ignored.join("photo.png"));
+    assert_eq!(ig_size, (W as u32, H as u32), "overrideOpen must honor caller's ignoreXmpSidecars and leave output uncropped");
+    assert!((ig_red - plain_red).abs() < 1e-3, "overrideOpen must honor caller's ignoreXmpSidecars and skip embedded exposure");
+
+    // 2. Trusted recorded Batch open lets an adjacent .xmp sidecar override embedded DNG settings.
+    let out_trusted = temp.path().join("out-trusted");
+    s.execute("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": false})).unwrap();
+    s.execute(
+        "file.automate.batch",
+        json!({"input": src_conflict.to_string_lossy(), "output": out_trusted.to_string_lossy(), "format": "png", "overrideOpen": true, "steps": steps}),
+    )
+    .unwrap();
+    let (tr_size, tr_red) = open_output(&out_trusted.join("photo.png"));
+    assert_eq!(tr_size, (W as u32, H as u32), "trusted overrideOpen uses adjacent .xmp sidecar (no crop)");
+    assert!(tr_red < plain_red, "trusted overrideOpen applies -1 EV from adjacent .xmp sidecar");
+
+    // 3. Plain DNG without embedded settings does not read an ambient adjacent .xmp sidecar.
+    let out_plain_sidecar = temp.path().join("out-plain-sidecar");
+    s.execute(
+        "file.automate.batch",
+        json!({"input": src_plain_with_sidecar.to_string_lossy(), "output": out_plain_sidecar.to_string_lossy(), "format": "png", "overrideOpen": true, "steps": steps}),
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read(out_plain_sidecar.join("photo.png")).unwrap(),
+        std::fs::read(out_plain.join("photo.png")).unwrap(),
+        "overrideOpen must not read ambient sidecars for DNGs without embedded settings"
+    );
+
+    // 4. Gated session does not read ambient sidecars; embedded DNG settings apply instead.
+    fn allow(_: &str, _: &serde_json::Value) -> crate::Result<()> {
+        Ok(())
+    }
+    s.authorize = Some(allow);
+    let out_gated = temp.path().join("out-gated");
+    s.execute(
+        "file.automate.batch",
+        json!({"input": src_conflict.to_string_lossy(), "output": out_gated.to_string_lossy(), "format": "png", "overrideOpen": true, "steps": steps}),
+    )
+    .unwrap();
+    let (ga_size, ga_red) = open_output(&out_gated.join("photo.png"));
+    assert_eq!(ga_size, ((W / 2) as u32, (H / 2) as u32), "gated overrideOpen must not read ambient sidecar and uses embedded crop");
+    assert!(ga_red > plain_red, "gated overrideOpen must not read ambient sidecar and uses embedded +1 EV");
+}

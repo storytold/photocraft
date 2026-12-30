@@ -1454,12 +1454,9 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                     } else {
                         let name = file_name(path);
                         let trusted = authorize.is_none() && !crate::jobs::authorization_installed();
-                        let (doc, read_only, notice) =
+                        let (doc, read_only) =
                             super::open::import_source_at_raw_ppi_with_stored_settings(raw_ppi, &name, Some(path), trusted, &bytes, &raw_settings)?;
                         read_only_source.set(read_only);
-                        if let Some(notice) = notice {
-                            scratch.batch_open_notices.get_or_insert_with(Vec::new).push(json!({"file": path, "warnings": [notice]}));
-                        }
                         scratch.add_document(doc, Some(path.to_string()));
                     }
                 }
@@ -1567,9 +1564,10 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 scratch.recording.script_steps = script_steps.get();
                 scratch.prefs.edit(|prefs| {
                     prefs.actions = action_prefs.clone();
-                    // Recorded commands can open another RAW with the caller's resolution.
+                    // Recorded commands can open another RAW with the caller's resolution and sidecar policy.
                     prefs.raw_defaults.resolution = raw_settings.resolution;
                     prefs.raw_defaults.resolution_unit = raw_settings.resolution_unit;
+                    prefs.raw_defaults.ignore_xmp_sidecars = raw_settings.ignore_xmp_sidecars;
                     // Only this entry: the scratch session keeps every other remembered dialog value at its default.
                     if let Some(workspace) = &caf_workspace {
                         prefs.dialogs.insert(crate::atn_cmds::CAF_WORKSPACE_PREFS.into(), workspace.clone());
