@@ -12,8 +12,7 @@ use crate::app::framework::BuildApp;
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 fn kit(name: &str, size: f32) -> paint::BrushPreset {
-    let mut brush = BrushSettings::default();
-    brush.size = size;
+    let brush = BrushSettings { size, ..Default::default() };
     paint::BrushPreset { name: name.into(), brush, builtin: false, group: "Inks".into(), folder: Vec::new(), captures: Default::default() }
 }
 
