@@ -901,7 +901,7 @@ impl Loader<'_> {
             last_applied_comp: if m.layout_comp.is_some() { m.marked_comp } else { m.last_applied_comp },
             layout_comp: m.layout_comp,
             last_document_state,
-            comp_group_visibility: Vec::new(),
+            comp_group_visibility: Default::default(),
             measurement: m.measurement.clone(),
             notes: m.notes.clone(),
             text_styles: m.text_styles.clone(),

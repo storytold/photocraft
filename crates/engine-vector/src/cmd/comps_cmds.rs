@@ -343,7 +343,7 @@ fn visibility_as_applied(doc: &Document, now: &[CompLayerState]) -> bool {
 
 /// Whether a group or artboard has the visibility the last applied comp left it.
 fn group_as_left(doc: &Document, live: &CompLayerState) -> bool {
-    doc.comp_group_visibility.iter().any(|(group, visible)| *group == live.layer && live.visible == Some(*visible))
+    doc.comp_group_visibility.0.iter().any(|(group, visible)| *group == live.layer && live.visible == Some(*visible))
 }
 
 fn apply(s: &mut Session, id: u32, label: &str) -> Result<Value> {
