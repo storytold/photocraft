@@ -2424,6 +2424,8 @@ mod artistic_film_grain_tests;
 #[cfg(test)]
 mod artistic_highlights_tests;
 #[cfg(test)]
+mod artistic_smudge_stick_tests;
+#[cfg(test)]
 mod custom_rounding_tests;
 #[cfg(test)]
 mod custom_transparent_edge_tests;
