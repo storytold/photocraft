@@ -93,8 +93,22 @@ fn layer_bounds_with_light(l: &Layer, light: &photocraft_doc::GlobalLight) -> Re
         && shadow.distance.abs() < i32::MAX as f32
         && let Some(offset) = photocraft_compose::effects::DropShadowOffset::new(shadow, light)
     {
-        let radius = photocraft_compose::effects::bounded_distant_shadow(shadow).size.ceil() as i32;
-        return own.union(&offset.destination(own.inflate(radius)));
+        use photocraft_compose::effects::{aa_shift, bounded_distant_shadow, spread_split};
+        let s = bounded_distant_shadow(shadow);
+        let radius = s.size.ceil() as i32;
+        let mut bounds = own.inflate(radius);
+        if aa_shift(s.anti_alias, &s.contour, s.size, s.spread) < 0.0 {
+            // The shifted source reaches one more sample to the top and left.
+            // Two box passes double the end tap index (see effects::blur::box_weights).
+            // Compute just the reach since slices refresh after every command.
+            let (_, width) = spread_split(s.size, s.spread);
+            let reach = 2 * (width * 0.5 - 0.5).ceil() as i32 + 1;
+            if reach > radius {
+                bounds.x0 = own.x0.saturating_sub(reach);
+                bounds.y0 = own.y0.saturating_sub(reach);
+            }
+        }
+        return own.union(&offset.destination(bounds));
     }
     own.inflate(photocraft_compose::effects::margin(l))
 }

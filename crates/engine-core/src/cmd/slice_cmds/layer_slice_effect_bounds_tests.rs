@@ -2,6 +2,29 @@ use super::*;
 use photocraft_doc::Effect;
 
 #[test]
+fn shifted_gaussian_keeps_the_outer_tap_only_where_it_reaches() {
+    let mut layer = Layer::raster("shadow", photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8, true));
+    layer.surface_mut().unwrap().fill_rect(Rect::new(450, 40, 530, 120), &[1.0, 0.0, 0.0, 1.0]);
+    layer.effects.enabled = true;
+    for (size, aa, expected) in
+        [(2.0, false, Rect::new(448, 40, 532, 132)), (2.0, true, Rect::new(447, 40, 532, 132)), (5.0, true, Rect::new(445, 40, 535, 135))]
+    {
+        let mut fx = Effect::default_drop_shadow();
+        if let Effect::DropShadow(shadow) = &mut fx {
+            shadow.use_global_light = false;
+            shadow.angle = 90.0;
+            shadow.distance = 10.0;
+            shadow.spread = 0.0;
+            shadow.size = size;
+            shadow.anti_alias = aa;
+            shadow.contour = photocraft_doc::Contour::Custom { name: "Gaussian".into(), points: Vec::new(), corners: Vec::new() };
+        }
+        layer.effects.items = vec![fx];
+        assert_eq!(layer_bounds(&layer), expected);
+    }
+}
+
+#[test]
 fn a_slice_follows_the_shadow_without_growing_on_the_opposite_side() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width":600,"height":400})).unwrap();
