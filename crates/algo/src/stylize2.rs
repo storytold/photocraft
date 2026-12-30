@@ -48,8 +48,11 @@ const RING: [(i32, i32); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1
 /// two instead ([`darken_or_lighten`]), or where the reference application was
 /// not measured (outside RGB and Grayscale, and where one of the two is partly
 /// transparent) the whole neighbour when it is darker/lighter; Anisotropic
-/// picks the most similar neighbour, softening noise.
+/// softens edges and flattens fine noise ([`anisotropic`]).
 pub(crate) fn diffuse(src: &Image, out: Rect, ctx: &Ctx, mode: DiffuseMode, seed: u32) -> Vec<f32> {
+    if mode == DiffuseMode::Anisotropic {
+        return anisotropic(src, out, ctx);
+    }
     let n = src.ch;
     let mut res = src.crop(out);
     let mut nb = [0.0f32; MAXC];
@@ -58,26 +61,7 @@ pub(crate) fn diffuse(src: &Image, out: Rect, ctx: &Ctx, mode: DiffuseMode, seed
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
         match mode {
-            DiffuseMode::Anisotropic => {
-                let me = luma(ctx, px);
-                let mut best = (f32::MAX, (0, 0));
-                // Random start so ties do not bias one direction.
-                let start = (hash01(x, y, 3, seed) * 8.0) as usize;
-                for k in 0..8 {
-                    let (dx, dy) = RING[(start + k) % 8];
-                    read_px(src, x + dx, y + dy, &mut nb[..n]);
-                    let d = (luma(ctx, &nb[..n]) - me).abs();
-                    if d < best.0 {
-                        best = (d, (dx, dy));
-                    }
-                }
-                let (dx, dy) = best.1;
-                read_px(src, x + dx, y + dy, &mut nb[..n]);
-                // Half-way move: anisotropic diffusion softens rather than shuffles.
-                for c in 0..n {
-                    px[c] = 0.5 * (px[c] + nb[c]);
-                }
-            }
+            DiffuseMode::Anisotropic => {} // Handled above.
             _ => {
                 let (dx, dy) = RING[(hash01(x, y, 1, seed) * 8.0) as usize % 8];
                 read_px(src, x + dx, y + dy, &mut nb[..n]);
@@ -95,6 +79,105 @@ pub(crate) fn diffuse(src: &Image, out: Rect, ctx: &Ctx, mode: DiffuseMode, seed
                 };
                 if take {
                     px.copy_from_slice(&nb[..n]);
+                }
+            }
+        }
+    }
+    res
+}
+
+/// Pixels Anisotropic Diffuse reads around an output pixel: the radius of its wide blur.
+pub(crate) const ANISOTROPIC_REACH: i32 = 6;
+
+/// Weights of the wide blur of [`anisotropic`]: binomial, 12th order (sum 4096).
+const WIDE: [f32; 13] = [1.0, 12.0, 66.0, 220.0, 495.0, 792.0, 924.0, 792.0, 495.0, 220.0, 66.0, 12.0, 1.0];
+
+/// Anisotropic Diffuse, every colour channel on its own; alpha and the seed play no part.
+///
+/// A channel is blurred with weights of 1, 2, 1 (divided by 4) across and along, so a step
+/// softens on the two pixels next to it and a ramp or flat area keeps its values. Where the
+/// channel is noisy, the blur widens to [`ANISOTROPIC_REACH`] px: noisy means that more than 10
+/// of the 25 pixels around are a strict extreme (higher or lower than both neighbours) across or
+/// along, and with 18 or more the wide blur is used alone. Edges, ramps, lines and lone pixels
+/// have few such extremes and only get the narrow blur. The edge pixels of `src` repeat outward.
+/// The colour stored in transparent pixels mixes in like any other.
+fn anisotropic(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
+    let n = src.ch;
+    let mut res = src.crop(out);
+    let (Ok(w), Ok(h)) = (usize::try_from(out.width()), usize::try_from(out.height())) else { return res };
+    if w == 0 || h == 0 || src.rect.is_empty() || res.len() != w * h * n {
+        return res;
+    }
+    let r = ANISOTROPIC_REACH as usize;
+    let (pw, ph) = (w + 2 * r, h + 2 * r);
+    let at = |x: usize, y: usize| y * pw + x;
+    let colours = if ctx.alpha { n.saturating_sub(1) } else { n };
+    let (sx, sy) = (out.x0 - ANISOTROPIC_REACH, out.y0 - ANISOTROPIC_REACH);
+    let mut plane = vec![0.0f32; pw * ph];
+    let mut extreme = vec![0u8; pw * ph];
+    let mut tmp = vec![0.0f32; pw * ph];
+    let mut weight = vec![0.0f32; w * h];
+    for c in 0..colours {
+        // The channel around `out`, the edge of `src` repeated.
+        for (j, line) in plane.chunks_exact_mut(pw).enumerate() {
+            let y = (sy + j as i32).clamp(src.rect.y0, src.rect.y1 - 1);
+            for (i, v) in line.iter_mut().enumerate() {
+                *v = src.get((sx + i as i32).clamp(src.rect.x0, src.rect.x1 - 1), y, c);
+            }
+        }
+        // Strict extremes across or along, within 2 px of `out`.
+        for y in r - 2..r + h + 2 {
+            for x in r - 2..r + w + 2 {
+                let v = plane[at(x, y)];
+                let ext = |a: f32, b: f32| (v > a && v > b) || (v < a && v < b);
+                let e = ext(plane[at(x - 1, y)], plane[at(x + 1, y)]) || ext(plane[at(x, y - 1)], plane[at(x, y + 1)]);
+                extreme[at(x, y)] = u8::from(e);
+            }
+        }
+        // Their count in each 5 x 5 window: rows first (in `tmp`), then columns.
+        for y in r - 2..r + h + 2 {
+            for x in r..r + w {
+                tmp[at(x, y)] = (x - 2..=x + 2).map(|k| f32::from(extreme[at(k, y)])).sum();
+            }
+        }
+        let mut any_wide = false;
+        for y in 0..h {
+            for x in 0..w {
+                let count: f32 = (y + r - 2..=y + r + 2).map(|k| tmp[at(x + r, k)]).sum();
+                let t = ((count - 10.0) / 7.5).clamp(0.0, 1.0);
+                weight[y * w + x] = t;
+                any_wide |= t > 0.0;
+            }
+        }
+        // Narrow blur: v + (mean of the two neighbours - v) / 2 keeps flat areas exact.
+        let soft = |a: f32, v: f32, b: f32| v + 0.5 * (0.5 * (a + b) - v);
+        for y in r - 1..r + h + 1 {
+            for x in r..r + w {
+                tmp[at(x, y)] = soft(plane[at(x - 1, y)], plane[at(x, y)], plane[at(x + 1, y)]);
+            }
+        }
+        for y in 0..h {
+            for x in 0..w {
+                let (px, py) = (x + r, y + r);
+                res[(y * w + x) * n + c] = soft(tmp[at(px, py - 1)], tmp[at(px, py)], tmp[at(px, py + 1)]);
+            }
+        }
+        if !any_wide {
+            continue;
+        }
+        // Wide blur where the channel is noisy: rows first (in `tmp`), then columns.
+        for y in 0..ph {
+            for x in r..r + w {
+                tmp[at(x, y)] = WIDE.iter().enumerate().map(|(k, wt)| wt * plane[at(x + k - r, y)]).sum::<f32>() / 4096.0;
+            }
+        }
+        for y in 0..h {
+            for x in 0..w {
+                let t = weight[y * w + x];
+                if t > 0.0 {
+                    let wide = WIDE.iter().enumerate().map(|(k, wt)| wt * tmp[at(x + r, y + k)]).sum::<f32>() / 4096.0;
+                    let v = &mut res[(y * w + x) * n + c];
+                    *v += t * (wide - *v);
                 }
             }
         }
@@ -572,3 +655,7 @@ mod tests;
 #[cfg(test)]
 #[path = "diffuse_darken_lighten_tests.rs"]
 mod diffuse_darken_lighten_tests;
+
+#[cfg(test)]
+#[path = "diffuse_anisotropic_tests.rs"]
+mod diffuse_anisotropic_tests;
