@@ -587,6 +587,8 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                 _ => "intersect",
             };
             p.insert("mode".into(), json!(mode));
+            // As in the engine's commands, these leave Make Selection's remembered values alone (#29272).
+            p.insert("remember".into(), json!(false));
             crate::vector_ui::path_to_selection(app, Value::Object(p))
         }
         "image.duplicate" if params.as_object().is_none_or(|o| o.is_empty()) && !ctx.input(|i| i.modifiers.alt) => {

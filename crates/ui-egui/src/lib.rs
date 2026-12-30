@@ -1221,6 +1221,8 @@ mod spherize_range_alert_tests;
 #[cfg(test)]
 mod sponge_bar_angle_pressure_tests;
 #[cfg(test)]
+mod surface_blur_threshold_unit_tests;
+#[cfg(test)]
 mod wand_no_pixels_warning_tests;
 #[cfg(test)]
 mod wave_script_values_tests;
@@ -1228,6 +1230,8 @@ mod wave_script_values_tests;
 mod wave_slider_scale_tests;
 #[cfg(test)]
 mod zigzag_last_values_tests;
+#[cfg(test)]
+mod zigzag_mnemonic_tests;
 
 #[cfg(test)]
 mod lifecycle_tests;
@@ -1425,6 +1429,8 @@ mod deinterlace_scripted_values_tests;
 mod dialog_title_ellipsis_tests;
 #[cfg(test)]
 mod displace_scripted_values_tests;
+#[cfg(test)]
+mod paragraph_styles_modifier_click_tests;
 
 #[cfg(test)]
 mod profile_open_tests;
@@ -1895,6 +1901,8 @@ mod polygon_lasso_alt_freehand_cursor_tests;
 mod polygon_lasso_close_cursor_tests;
 
 #[cfg(test)]
+mod pinch_mnemonic_tests;
+#[cfg(test)]
 mod polygon_lasso_ctrl_click_close_tests;
 #[cfg(test)]
 mod polygon_lasso_first_click_modifier_tests;
@@ -2137,7 +2145,6 @@ mod view_compare_color_mode_tests;
 
 #[cfg(test)]
 mod character_style_options_dialog_tests;
-
 #[cfg(test)]
 mod character_style_options_preview_tests;
 
@@ -2158,6 +2165,8 @@ mod guide_layout_preset_memory_tests;
 #[cfg(test)]
 mod pointillize_dialog_last_size_tests;
 #[cfg(test)]
+mod tiles_radio_buttons_tests;
+#[cfg(test)]
 mod tiles_scripted_values_tests;
 #[cfg(test)]
 mod tiles_slider_whole_numbers_tests;
@@ -2170,3 +2179,6 @@ mod vanishing_point_settings_kept_tests;
 
 #[cfg(test)]
 mod guide_layout_preview_color_tests;
+
+#[cfg(test)]
+mod new_artboard_size_fields_tests;
