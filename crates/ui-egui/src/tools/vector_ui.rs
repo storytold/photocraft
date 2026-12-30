@@ -219,6 +219,8 @@ mod paths_make_work_path_tests;
 
 #[cfg(test)]
 mod paths_symmetry_menu_tests;
+#[cfg(test)]
+mod paths_symmetry_transform_tests;
 
 #[cfg(test)]
 mod path_drag_preview_tests;

@@ -309,6 +309,10 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     if answer.skip {
         remember_skip(app, pref);
     }
+    // The one of these alerts that something waits for: the box over a new symmetry path (#31596).
+    if pref == crate::symmetry_ui::UNSUPPORTED_PATH_PREF {
+        crate::symmetry_ui::open_panel_box(app);
+    }
     true
 }
 

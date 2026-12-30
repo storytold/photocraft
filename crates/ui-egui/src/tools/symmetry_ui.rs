@@ -94,8 +94,16 @@ fn preset(app: &PhotocraftApp) -> Option<PresetSymmetry> {
 
 /// Whether Transform Symmetry can open: a painting tool with a symmetry (straight or a path) and nothing else editing.
 pub fn can_transform(app: &PhotocraftApp) -> bool {
-    matches!(app.ui.tool, Tool::Brush | Tool::Pencil | Tool::Eraser)
-        && !crate::canvas::tools::in_gesture(app)
+    paints_with_symmetry(app.ui.tool) && can_open_box(app)
+}
+
+fn paints_with_symmetry(tool: Tool) -> bool {
+    matches!(tool, Tool::Brush | Tool::Pencil | Tool::Eraser)
+}
+
+/// [`can_transform`] whatever the tool: there is a symmetry and nothing else is editing.
+fn can_open_box(app: &PhotocraftApp) -> bool {
+    !crate::canvas::tools::in_gesture(app)
         && app.session.active().is_some_and(|st| st.symmetry.is_some())
         && app.ui.transform.is_none()
         && app.ui.text_edit.is_none()
@@ -109,6 +117,10 @@ pub fn can_transform(app: &PhotocraftApp) -> bool {
 pub(crate) const UNSUPPORTED_TOOL_ALERT: &str = "Symmetry and Pattern Preview are not supported with this tool. The symmetry path is hidden with unsupported tools. Pattern Preview mode does not perform wrap-around with unsupported tools.";
 /// Where that alert's "Don't show again" is kept, with the app's other dialog preferences.
 pub(crate) const UNSUPPORTED_TOOL_PREF: &str = "symmetry.unsupportedTool";
+
+/// "Don't show again" of the same alert for Make Symmetry Path in the Paths panel. Its own entry, since it was not measured
+/// whether that box also silences the Mixer Brush.
+pub(crate) const UNSUPPORTED_PATH_PREF: &str = "symmetry.unsupportedTool.path";
 
 /// Whether a stroke of `tool` warns that symmetry is not applied. Only the Mixer Brush was measured; the other tools
 /// that paint without symmetry stay silent.
@@ -131,6 +143,34 @@ pub(crate) fn unsupported_tool_alert(app: &mut PhotocraftApp, tool: Tool, mods: 
     }
     app.ui.symmetry_unsupported_warned = true;
     crate::dialogs::alerts::alert_once(app, tl!(UNSUPPORTED_TOOL_ALERT), UNSUPPORTED_TOOL_PREF);
+}
+
+/// Make Symmetry Path in the Paths panel (#31596): makes the path `name` the symmetry and opens it in the transform box.
+/// With the Move tool, [`UNSUPPORTED_TOOL_ALERT`] comes first and its OK opens the box. Other tools that paint without
+/// symmetry were not measured and only make the symmetry.
+pub(crate) fn make_from_panel(app: &mut PhotocraftApp, name: &str) {
+    // A box still over the symmetry being replaced frames what is no longer there.
+    if in_box(app) {
+        crate::transform_tool::cancel(app);
+    }
+    if let Err(e) = app.run("paint.symmetryFromPath", json!({"name": name})) {
+        app.ui.status = e;
+        return;
+    }
+    let asked = app.ui.tool == Tool::Move && crate::dialogs::alerts::alert_once(app, tl!(UNSUPPORTED_TOOL_ALERT), UNSUPPORTED_PATH_PREF).is_some();
+    if !asked {
+        open_panel_box(app);
+    }
+}
+
+/// Opens the box of [`make_from_panel`], also under the Move tool, which cannot paint with symmetry.
+pub(crate) fn open_panel_box(app: &mut PhotocraftApp) {
+    if (app.ui.tool == Tool::Move || paints_with_symmetry(app.ui.tool))
+        && can_open_box(app)
+        && let Err(e) = crate::transform_tool::begin_symmetry(app)
+    {
+        app.ui.status = e;
+    }
 }
 
 /// Opens Transform Symmetry: the Free Transform box over the active document's symmetry, with the
