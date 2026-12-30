@@ -102,3 +102,7 @@ mod editor_dialog_tests;
 #[cfg(test)]
 #[path = "editor_eyedropper_tests.rs"]
 mod editor_eyedropper_tests;
+
+#[cfg(test)]
+#[path = "editor_stops_group_tests.rs"]
+mod editor_stops_group_tests;

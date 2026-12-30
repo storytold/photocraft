@@ -217,7 +217,8 @@ pub(crate) struct GradientEditorDialog {
     /// The Gradient tool's editor is open: its window keeps its size under a save key, where the framework would also
     /// keep a closed state that the next opening reads, so the dialog holds its open state itself.
     open: bool,
-    /// The selected marker of the stop bar: the first colour stop on opening, as the editor's own selection starts.
+    /// The selected marker of the stop bar: the first colour stop on opening, as the editor's own selection starts; in
+    /// the Gradient tool's editor none, as its Stops group starts (#28953).
     selected: Option<StopRef>,
     /// The canvas a click on samples into the selected colour stop while the Gradient tool's editor is the top dialog
     /// (#28959): its presses pass the modal layer and its view stays usable.
@@ -232,14 +233,7 @@ impl GradientEditorDialog {
 
     /// The Gradient tool's editor on its gradient `stops`, with Smoothness at 100 % (#28934).
     pub(crate) fn for_tool(stops: GradientStops) -> Self {
-        GradientEditorDialog {
-            draft: EditedGradient { stops, smoothness: 100.0 },
-            opener: Opener::Tool,
-            save: false,
-            open: true,
-            selected: Some(StopRef::Color(0)),
-            canvas: None,
-        }
+        GradientEditorDialog { draft: EditedGradient { stops, smoothness: 100.0 }, opener: Opener::Tool, save: false, open: true, selected: None, canvas: None }
     }
 
     /// The Gradient tool's editor samples a click on `canvas` (the canvas component's id) into its selected colour
@@ -330,7 +324,10 @@ impl StackDialog for GradientEditorDialog {
                 // gradient keeps neither.
                 .midpoints(!tool)
                 .opacity_midpoints(false)
-                .color_popover(true);
+                .color_popover(true)
+                // The tool's editor reads as the reference's Stops group: no stop selected on opening or after the
+                // Delete button, and both stop rows always shown (#28953). The Layer Style editor keeps its fields.
+                .stops_group(tool);
             // The tool's editor holds the selection itself, so a click on the image knows the selected colour stop.
             let editor = if tool { editor.shared_selection(Bind::bound(&mut *selected)) } else { editor };
             let _ = editor.show(ui);

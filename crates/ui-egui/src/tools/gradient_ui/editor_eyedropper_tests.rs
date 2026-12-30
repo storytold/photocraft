@@ -69,6 +69,13 @@ fn open(h: &mut H) {
     assert!(is_open(h), "the preview opened the Gradient Editor");
 }
 
+/// Opens the editor and selects its first colour stop: the editor opens with no stop selected (#28953).
+fn open_on_first_stop(h: &mut H) {
+    open(h);
+    let count = editor(h).unwrap().current().stops.color.len();
+    click_marker(h, &format!("Color stop 1 of {count}"));
+}
+
 fn window(h: &H) -> Rect {
     h.get_by_role_and_label(Role::Dialog, "Gradient Editor").rect()
 }
@@ -128,7 +135,7 @@ fn a_selected_colour_stop_shows_the_eyedropper_until_the_dialog_closes_in_any_wa
         let mut h = app();
         let steps = history(&h);
         assert_eq!(shown_tool(h.state()), Tool::Gradient, "{action}: the Gradient tool before the editor opens");
-        open(&mut h);
+        open_on_first_stop(&mut h);
         assert_eq!(shown_tool(h.state()), Tool::Eyedropper, "{action}: the Eyedropper shows while a colour stop is selected");
         assert!(h.query_by_label("Show Sampling Ring").is_some(), "{action}: the options bar is the Eyedropper's");
         assert_eq!(h.state().ui.tool, Tool::Gradient, "{action}: the Gradient tool stays selected underneath");
@@ -172,12 +179,12 @@ fn a_click_on_the_image_sets_the_selected_stop_and_cancel_drops_it() {
     close_with(&mut h, "Cancel");
     assert_eq!(tool_stops(&h), before, "Cancel drops the sampled colour");
 
-    open(&mut h);
+    open_on_first_stop(&mut h);
     click_image(&mut h, [10.5, 150.5]);
     close_with(&mut h, "Escape");
     assert_eq!(tool_stops(&h), before, "Escape drops the sampled colour");
 
-    open(&mut h);
+    open_on_first_stop(&mut h);
     click_image(&mut h, [10.5, 150.5]);
     close_with(&mut h, "OK");
     let stored = tool_stops(&h);
@@ -197,7 +204,7 @@ fn the_click_samples_with_the_eyedroppers_sample_size() {
         h.state_mut().ui.tool_options.eyedropper.size = size;
         let source = h.state().ui.tool_options.eyedropper.source;
         let picked = crate::canvas::sampling::pick(h.state_mut(), at, size, source).unwrap();
-        open(&mut h);
+        open_on_first_stop(&mut h);
         click_image(&mut h, at);
         assert!(near(stop_color(&h, 0), picked), "{size:?}: the stop took the Eyedropper's {picked:?}, got {:?}", stop_color(&h, 0));
         taken.push(stop_color(&h, 0));
