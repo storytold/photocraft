@@ -125,6 +125,16 @@ fn open_replies_with_the_tab_the_raw_has_after_the_others_close() {
     assert_eq!(app.session.documents().get(index as usize).map(|st| st.doc.id), Some(third), "{reply}");
 }
 
+/// Open gives the raws their tabs in the order of the filmstrip, whichever of them is shown.
+#[test]
+fn open_adds_the_raws_in_the_order_of_the_filmstrip() {
+    let (mut app, ctx) = three_raws();
+    ui(&mut app, &ctx, json!({"set": {"show": 2}}));
+    ui(&mut app, &ctx, json!({"set": {"selectAll": true}, "commit": true}));
+    let names: Vec<&str> = app.session.documents().iter().map(|st| st.doc.name.as_str()).collect();
+    assert_eq!(names, ["one.dng", "two.dng", "three.dng"]);
+}
+
 /// A raw that opened after the dialog has no tile in it. Done, Open and Cancel leave it alone, and it gets the next
 /// dialog.
 #[test]

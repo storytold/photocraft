@@ -91,3 +91,31 @@ fn a_demosaic_chosen_back_after_showing_another_raw_is_no_change() {
     set(&mut app, json!({"demosaic": opened_with}));
     assert!(!app.has_unsaved_work() && quits(&mut app), "the demosaic it was opened with again");
 }
+
+#[test]
+fn quitting_waits_for_changes_of_a_raw_that_waits_for_the_next_dialog() {
+    // Its Open failed while other raws still load: it is in the filmstrip with its changes, and no dialog shows it yet.
+    let (mut app, dng) = super::tests::raw_app();
+    app.open_bytes("one.dng", &dng).unwrap();
+    assert!(!app.has_unsaved_work() && quits(&mut app), "nothing changed");
+    app.raw_shelf[0].raw.marks.rating = 3;
+    assert!(!quits(&mut app), "a rating");
+    app.raw_shelf[0].raw.marks.rating = 0;
+    let mut edited = super::CameraRaw::default();
+    edited.contrast = 20.0;
+    app.raw_shelf[0].kept = Some((edited, Default::default()));
+    assert!(app.has_unsaved_work() && !quits(&mut app), "a setting");
+    assert!(app.ui.status_error && !app.ui.status.is_empty(), "the user is told");
+
+    // Beside a dialog that got its tiles before.
+    app.open_bytes("two.dng", &dng).unwrap();
+    app.raw_shelf.swap(0, 1);
+    let late = app.raw_shelf.pop().unwrap();
+    let ctx = app.ctx().clone();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    assert!(quits(&mut app), "the dialog's own raw has no change");
+    app.raw_shelf.push(late);
+    app.raw_shelf[1].kept = None;
+    app.raw_shelf[1].raw.marks.rating = 3;
+    assert!(!quits(&mut app), "the raw after its tiles has one");
+}

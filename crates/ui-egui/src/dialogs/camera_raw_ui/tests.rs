@@ -969,6 +969,75 @@ fn a_raw_that_fails_to_open_is_not_a_recent_file() {
     }
 }
 
+/// A develop the user stops leaves the raw open, developed with the defaults: it is a recent file like any other.
+#[test]
+fn a_raw_whose_develop_is_cancelled_stays_open_and_is_a_recent_file() {
+    let (mut app, dng, dir, raw_path, _) = raw_with_sidecar("cancelled-develop", None);
+    let ctx = app.ctx().clone();
+    app.open_file(&raw_path, &dng).unwrap();
+    take(&mut app, &ctx);
+    app.background_jobs = true;
+    let reply = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": 1.0}, "commit": true}})).unwrap().unwrap();
+    assert_eq!(reply["pending"], true, "{reply}");
+    assert!(!app.ui.recent_files.contains(&raw_path), "not before its develop ends");
+    app.session.cancel_job(app.raw_redevelop[0].job);
+    for _ in 0..3000 {
+        crate::jobs_ui::tick(&mut app, &ctx);
+        if app.raw_redevelop.is_empty() && !app.session.has_jobs() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.ui.status.contains("Canceled"), "{}", app.ui.status);
+    assert_eq!((app.session.documents().len(), app.ui.recent_files.first()), (1, Some(&raw_path)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The develop landed, but a step after it is refused: the raw is back in the filmstrip, with no document beside it.
+#[test]
+fn a_raw_whose_last_step_is_refused_leaves_no_document_behind() {
+    let (mut app, dng) = raw_app();
+    app.open_bytes("one.dng", &dng).unwrap();
+    let raw = app.raw_shelf[0].raw.clone();
+    // Two points of a curve on one level, which the step after the develop refuses.
+    let mut settings = cr!(exposure: 1.0);
+    settings.point_curve = vec![[0.0, 0.0], [0.5, 200.0]];
+    super::open::commit_open_raw(&mut app, &settings, &raw, None).unwrap_err();
+    assert!(app.session.documents().is_empty(), "the dialog still holds the raw");
+    assert!(raw_document(&app, &app.raw_shelf[0].raw).is_some());
+}
+
+/// More raws than can develop at once: the ones over the limit stay in the filmstrip and open the next time.
+#[test]
+fn raws_over_the_job_limit_stay_in_the_filmstrip() {
+    let (mut app, dng) = raw_app();
+    let ctx = app.ctx().clone();
+    for i in 0..18 {
+        app.open_bytes(&format!("img{i:02}.dng"), &dng).unwrap();
+        app.raw_shelf[i].kept = Some((cr!(exposure: 0.5), CameraRaw::default()));
+    }
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    app.background_jobs = true;
+    for left in [2, 0] {
+        let mut edit = json!({"selectAll": true});
+        if left == 0 {
+            take(&mut app, &ctx);
+            edit["exposure"] = json!(0.75);
+        }
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": edit, "commit": true}})).unwrap().unwrap();
+        for _ in 0..6000 {
+            crate::jobs_ui::tick(&mut app, &ctx);
+            if app.raw_redevelop.is_empty() && !app.session.has_jobs() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!((app.raw_shelf.len(), app.session.documents().len()), (left, 18 - left));
+    }
+    let names: Vec<_> = app.session.documents().iter().map(|st| st.doc.name.clone()).collect();
+    assert_eq!(names, (0..18).map(|i| format!("img{i:02}.dng")).collect::<Vec<_>>());
+}
+
 /// Raws dropped between two tabs open there, in the order they were dropped in.
 #[test]
 fn raws_dropped_between_tabs_open_there() {

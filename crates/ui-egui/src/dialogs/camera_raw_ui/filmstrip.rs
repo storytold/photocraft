@@ -6,7 +6,7 @@
 //! holds the raws and their thumbnails.
 
 use super::open::{Target, commit_open_raw, open_raw_with, raw_document, return_on_failure};
-use super::sidecar::read_configured_sidecar;
+use super::sidecar::{read_configured_sidecar, shown_marks};
 use super::{
     CameraRaw, FrameworkDemosaic, PhotocraftApp, ProxyBase, ProxyJob, RawOpen, Rect, Value, from_framework, hosted, image, json, to_framework,
     workspace_demosaic,
@@ -404,10 +404,10 @@ fn auto_settings(app: &PhotocraftApp, raw: &RawOpen) -> Option<CameraRaw> {
     Some(p)
 }
 
-/// Open with raws in the filmstrip: the shown one as the dialog has it, then every other selected
-/// raw with its own settings. `selected` holds the selected filmstrip places and how many tiles the
-/// filmstrip has; a raw queued after the dialog opened has no tile and waits for the next dialog. The raws not
-/// selected close, as Cancel closes them, once a raw has opened; when none opens, every raw stays at
+/// Open with raws in the filmstrip: the selected raws in the order of the filmstrip, so their tabs stand in it too; the
+/// shown one as the dialog has it, every other with its own settings. `selected` holds the selected filmstrip places and
+/// how many tiles the filmstrip has; a raw queued after the dialog opened has no tile and waits for the next dialog. The
+/// raws not selected close, as Cancel closes them, once a raw has opened; when none opens, every raw stays at
 /// its place in the filmstrip, so the dialog's tiles still name them. One reply for one raw, `{"opened": [...]}` for several. A
 /// raw leaves the filmstrip once it has opened or its background develop has started: one that
 /// fails stays or comes back there with its settings, so the dialog returns for it (or Cancel still
@@ -415,44 +415,35 @@ fn auto_settings(app: &PhotocraftApp, raw: &RawOpen) -> Option<CameraRaw> {
 pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpen, original: &CameraRaw, selected: (&[usize], usize)) -> Result<Value, String> {
     // A raw keeps its place in the shelf while the dialog shows; raws queued since come after the tiles and stay there.
     let (places, tiles) = selected;
-    let dropped: Vec<photocraft_doc::DocId> = app
-        .raw_shelf
-        .iter()
-        .enumerate()
-        .filter(|(at, h)| *at < tiles && !places.contains(at) && h.raw.document != raw.document)
-        .map(|(_, h)| h.raw.document)
-        .collect();
-    let others: Vec<photocraft_doc::DocId> =
-        app.raw_shelf.iter().take(tiles).map(|h| h.raw.document).filter(|id| *id != raw.document && !dropped.contains(id)).collect();
-    let first = open_entry(app, raw.clone(), Some((params.clone(), original.clone()))).map(|(v, params)| {
-        // Only a shown raw that opened gives Apply Previous Settings its settings.
-        super::open::remember_on_success(app, &params, &v);
-        v
-    });
-    if first.is_ok() {
-        app.raw_shelf.retain(|h| h.raw.document != raw.document);
+    let (mut chosen, mut dropped) = (Vec::new(), Vec::new());
+    for (at, held) in app.raw_shelf.iter().enumerate().take(tiles) {
+        let id = held.raw.document;
+        if id == raw.document || places.contains(&at) { chosen.push(id) } else { dropped.push(id) }
     }
-    if others.is_empty() {
-        let first = first.map(|v| tag_document(app, v));
-        if first.is_ok() {
-            close_raws(app, &dropped);
-        }
-        return first.map(|tagged| untag_document(app, tagged));
+    if !chosen.contains(&raw.document) {
+        chosen.push(raw.document);
     }
-    let mut opened = Vec::new();
-    let mut failed = Vec::new();
-    match first {
-        Ok(v) => opened.push(tag_document(app, v)),
-        Err(e) => failed.push(format!("{}: {e}", raw.name)),
-    }
-    for id in others {
-        let Some(held) = app.raw_shelf.iter().find(|h| h.raw.document == id) else { continue };
-        let name = held.raw.name.clone();
-        match open_entry(app, held.raw.clone(), held.kept.clone()) {
-            Ok((v, _)) => {
+    let (mut opened, mut failed) = (Vec::new(), Vec::new());
+    for id in &chosen {
+        let shown = *id == raw.document;
+        let (entry, kept) = if shown {
+            (raw.clone(), Some((params.clone(), original.clone())))
+        } else if let Some(held) = app.raw_shelf.iter().find(|h| h.raw.document == *id) {
+            (held.raw.clone(), held.kept.clone())
+        } else {
+            continue;
+        };
+        let name = entry.name.clone();
+        match open_entry(app, entry, kept) {
+            Ok((v, params)) => {
+                if shown {
+                    // Only a shown raw that opened gives Apply Previous Settings its settings.
+                    super::open::remember_on_success(app, &params, &v);
+                }
                 opened.push(tag_document(app, v));
-                app.raw_shelf.retain(|h| h.raw.document != id);
+                app.raw_shelf.retain(|h| h.raw.document != *id);
             }
+            Err(e) if chosen.len() == 1 => return Err(e),
             Err(e) => failed.push(format!("{name}: {e}")),
         }
     }
@@ -465,7 +456,12 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
         crate::notices::error(app, e);
     }
     close_raws(app, &dropped);
-    let opened: Vec<Value> = opened.into_iter().map(|tagged| untag_document(app, tagged)).collect();
+    let mut opened: Vec<Value> = opened.into_iter().map(|tagged| untag_document(app, tagged)).collect();
+    if chosen.len() == 1
+        && let Some(reply) = opened.pop()
+    {
+        return Ok(reply);
+    }
     Ok(json!({"opened": opened}))
 }
 
@@ -653,17 +649,24 @@ fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<
 /// Whether a raw being opened has settings, a demosaic, a rating, a label or a deletion mark that Done or Open has not
 /// kept yet. Its document has no changes before Open, so nothing else counts them as unsaved.
 pub(crate) fn has_unsaved_changes(app: &PhotocraftApp) -> bool {
-    let Some(session) = app.raw.as_ref().filter(|session| session.target == Target::OpenRaw) else { return false };
+    let session = app.raw.as_ref().filter(|session| session.target == Target::OpenRaw);
+    // A raw with no tile waits for the next dialog. One that came back from a failed Open has its changes with it.
+    let tiles = session.map_or(0, |session| session.tiles);
+    let held_edited = |held: &HeldRaw| has_done_edits(&held.raw, held.kept.as_ref().map(|(now, original)| (now, original)));
+    let marked = |raw: &RawOpen| raw.trash || shown_marks(&raw.marks) != shown_marks(&raw.read_marks);
+    if app.raw_shelf.iter().skip(tiles).any(|held| held_edited(held) || marked(&held.raw)) {
+        return true;
+    }
+    let Some(session) = session else { return false };
     let (Some(shown), Some(workspace)) = (&session.raw_open, hosted(app).map(|hosted| hosted.workspace())) else { return false };
     // The shown raw's settings are the workspace's; the others' reach the shelf with each edit. The demosaic in `shown` is
     // the one it was shown with, so only its tile counts for that.
     let shown_edits = settings_edited(shown, workspace.session(), &session.original);
-    let others = app.raw_shelf.iter().filter(|held| held.raw.document != shown.document);
-    let held_edits = others.into_iter().any(|held| has_done_edits(&held.raw, held.kept.as_ref().map(|(now, original)| (now, original))));
-    // The tiles hold the marks, and the demosaic of the shown raw too: one per raw of the shelf, then a shown raw that is
-    // not on it.
+    let held_edits = app.raw_shelf.iter().take(tiles).any(|held| held.raw.document != shown.document && held_edited(held));
+    // The tiles hold the marks, and the demosaic of the shown raw too: one per raw of the shelf it opened with, then
+    // a shown raw that is not on it.
     let off_shelf = app.raw_shelf.iter().all(|held| held.raw.document != shown.document).then_some(shown);
-    let raws = app.raw_shelf.iter().map(|held| &held.raw).chain(off_shelf);
+    let raws = app.raw_shelf.iter().take(tiles).map(|held| &held.raw).chain(off_shelf);
     let tile_changes = raws.zip(workspace.filmstrip()).any(|(raw, tile)| {
         tile.rating != raw.read_marks.rating.min(5)
             || tile.label != raw.read_marks.label.as_deref().and_then(RawLabel::from_xmp)

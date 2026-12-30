@@ -287,7 +287,12 @@ pub(crate) fn keep_place(app: &mut PhotocraftApp, document: photocraft_doc::DocI
     let Some(at) = app.raw_shelf.iter().position(|held| held.raw.document == document) else { return };
     let key = |order: crate::jobs_ui::OpenOrder| (order.batch, order.seq);
     let tiles = app.raw.as_ref().filter(|session| session.target == Target::OpenRaw).map_or(0, |session| session.tiles);
-    let later = |held: &super::filmstrip::HeldRaw| held.order.zip(order).is_some_and(|(held, new)| key(held) > key(new));
+    let later = |held: &super::filmstrip::HeldRaw| match (held.order, order) {
+        (Some(held), Some(new)) => key(held) > key(new),
+        // Files dropped on the tabs together have the places of their tabs instead.
+        (None, None) => held.raw.slot.zip(slot).is_some_and(|(held, new)| held > new),
+        _ => false,
+    };
     let place = app.raw_shelf.iter().take(at).skip(tiles).position(later).map(|place| place + tiles);
     let mut held = app.raw_shelf.remove(at);
     held.raw.slot = slot;
@@ -389,6 +394,7 @@ pub(super) fn raw_stage(p: &CameraRaw) -> photocraft_io::raw::Tone {
 /// The raw becomes a document here. When the open fails it is taken back: the caller's copy still holds it.
 pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpen, loaded: Option<&CameraRaw>) -> Result<Value, String> {
     let mut raw = raw.clone();
+    let before: Vec<_> = app.session.documents().iter().map(|st| st.doc.id).collect();
     let opened_now = open_held_document(app, &mut raw)?;
     let reply = commit_document(app, params, &raw, loaded);
     if opened_now {
@@ -405,7 +411,11 @@ pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: 
                 }
             }
             Err(_) => {
-                take_document(app, raw.document);
+                // A develop that landed before the step that failed put another document in its place.
+                let added: Vec<_> = app.session.documents().iter().map(|st| st.doc.id).filter(|id| !before.contains(id)).collect();
+                for id in added {
+                    take_document(app, id);
+                }
             }
         }
     }
@@ -798,12 +808,18 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
         // The usual filter reporting still applies.
         return false;
     }
+    // From the dialog, the raw is a recent file once it is open to stay, which a stopped develop leaves it too.
+    let stays = match &e.outcome {
+        photocraft_engine::jobs::JobOutcome::Done(_) => true,
+        photocraft_engine::jobs::JobOutcome::Cancelled => document_index(app, pending.raw.document).is_some(),
+        photocraft_engine::jobs::JobOutcome::Failed(_) => false,
+    };
+    if stays && pending.back_to_filmstrip.is_some() {
+        list_recent(app, &pending.raw);
+    }
     match &e.outcome {
         photocraft_engine::jobs::JobOutcome::Done(v) => match finish_redevelop(app, &pending.params, &pending.raw, v, &pending.defaults) {
             Ok(_) => {
-                if pending.back_to_filmstrip.is_some() {
-                    list_recent(app, &pending.raw);
-                }
                 if pending.remember {
                     craft::imaging::ui::raw_develop::RawDevelopWorkspace::remember_previous(app.ctx(), &pending.params);
                 }

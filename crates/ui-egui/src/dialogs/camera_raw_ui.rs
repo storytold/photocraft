@@ -982,13 +982,14 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
     reply
 }
 
-/// Whether a background open that will queue a raw is still running: a raw path, or a pathless raw whose bytes
-/// `jobs_ui::start_open` kept.
+/// Whether a background open that will queue a raw is still running or waits for a free job: a raw path, or a pathless
+/// raw whose bytes `jobs_ui::start_open` kept.
 fn raw_still_opening(app: &PhotocraftApp) -> bool {
     let raw_path = |path: &str| {
         std::path::Path::new(path).extension().is_some_and(|ext| photocraft_io::raw::EXTENSIONS.contains(&ext.to_string_lossy().to_ascii_lowercase().as_str()))
     };
     app.jobs.opens.iter().any(|o| app.jobs.open_bytes.contains_key(&o.job) || o.path.as_deref().is_some_and(raw_path))
+        || app.jobs.pending_opens.iter().any(|o| raw_path(&o.path))
 }
 
 /// Holds a request to quit while a raw being opened has changes that quitting would lose, and says so in both windows:
