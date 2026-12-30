@@ -724,7 +724,7 @@ fn default_color_noise() -> Option<FieldValue> {
 
 /// The valid Reduce Color Noise amount the last confirmed dialog saved. The Grayscale row is a custom one, which the
 /// framework neither opens with a saved value nor saves, so the ordinary dialog opens its field with this one: the
-/// run OK sends, Last Filter reuses and Reset restores is the colour document's amount, not the schema default.
+/// run OK sends, Last Filter reuses and Reset keeps is the colour document's amount, not the schema default.
 fn remembered_color_noise(app: &PhotocraftApp) -> Option<FieldValue> {
     let key = SaveKey::named(super::params::memory_scope(REDUCE_NOISE));
     let saved = MemoryStage::peek_saved::<Option<DialogFields>>(app.ctx(), &key)?;
@@ -732,13 +732,15 @@ fn remembered_color_noise(app: &PhotocraftApp) -> Option<FieldValue> {
 }
 
 /// A recorded Reduce Noise step's own Reduce Color Noise amount goes into its editor's disabled Grayscale row, which
-/// refuses values set from outside, so the editor's answer (Record Again, a paused playback) leaves the step's amount
-/// as it was. A step without a valid amount runs on the engine's default, which the row then holds.
+/// refuses values set from outside, so the editor's answer (Record Again, a paused playback), also after Reset, runs as
+/// the step does. A negative amount, which the engine runs as zero, goes in as zero; for a step without an amount the
+/// engine takes, the row holds the default.
 pub(crate) fn seed_recorded_color_noise(app: &mut PhotocraftApp, dialog: DialogId, command: &str, values: &Value) {
     if !color_noise_disabled(app, command) {
         return;
     }
-    let own = values.get(COLOR_NOISE).and_then(color_noise_amount).or_else(default_color_noise);
+    let recorded = values.get(COLOR_NOISE).and_then(Value::as_f64).and_then(|amount| color_noise_amount(&json!(amount.max(0.0))));
+    let own = recorded.or_else(default_color_noise);
     if let (Some(amount), Some(form)) = (own, app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(dialog)) {
         form.set_field(COLOR_NOISE, amount);
     }
@@ -1698,11 +1700,17 @@ fn builder(
     let reset = if command == "filter.distort.displace" { DialogFields::new() } else { reset };
     // Bitmap's Custom Pattern row picks from the pattern library, as Edit > Fill's does (#29013).
     let patterns = (command == crate::bitmap_dialog::COMMAND).then(|| crate::panels::preset_browser::pattern_swatches(app));
+    let keeps_color_noise = color_noise_disabled(app, command);
     move |fields: &mut DialogFields| {
-        let reset = match &fade_opened {
+        let mut reset = match &fade_opened {
             Some(opening) => fade_reset(&reset, fields, opening, &fade_state),
             None => reset.clone(),
         };
+        // The blank Grayscale row shows no amount and takes no edit, so Reset keeps the one it holds: a recorded step's
+        // editor puts it there after the dialog took its opening values.
+        if keeps_color_noise && let Some(held) = fields.get(COLOR_NOISE) {
+            reset.set(COLOR_NOISE, held.clone());
+        }
         let params = {
             let mut listed = listed.lock().unwrap_or_else(PoisonError::into_inner);
             let changes = photocraft_engine::installed_profiles::changes();
@@ -2094,8 +2102,8 @@ fn open_as(
         params = params.into_iter().map(|p| crate::menus::frame_convert_row(app, layer, &p.key).unwrap_or(p)).collect();
     }
     let mut fields = fields(app, command, &params);
-    // Reduce Noise on a Grayscale document opens with the colour document's last confirmed amount in its blank row, before
-    // `reset` takes its snapshot; a recorded step's editor puts its own amount over it ([`seed_recorded_color_noise`]).
+    // Reduce Noise on a Grayscale document opens with the colour document's last confirmed amount in its blank row; a
+    // recorded step's editor puts its own amount over it ([`seed_recorded_color_noise`]), and Reset keeps it ([`builder`]).
     if color_noise_disabled(app, command)
         && let Some(amount) = remembered_color_noise(app)
     {
