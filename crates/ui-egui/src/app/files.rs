@@ -1139,16 +1139,26 @@ impl PhotocraftApp {
 
     /// Note how `doc`'s own file at `path` looks now that the document read or wrote it.
     pub(crate) fn remember_stamp(&mut self, doc: photocraft_doc::DocId, path: &str) {
-        self.record_disk_stamp(doc, path);
         #[cfg(not(target_arch = "wasm32"))]
         {
-            // A background save's file may have been written again since its worker wrote it.
-            let wrote = self.doc_watch.take_wrote();
-            if let Some(wrote) = wrote {
-                self.record_disk_version(doc, path, wrote);
+            if let Some(wrote) = self.doc_watch.take_wrote() {
+                // A background save: only its worker's receipt is its own
+                // version. Statting now could adopt a version a second
+                // writer put there after the save. An unobserved save has
+                // no receipt to record, so the previous baseline is dropped
+                // rather than left stale: the document is unstamped, not
+                // changed, until its file is read or written again.
+                if let Some(wrote) = wrote {
+                    self.record_disk_version(doc, path, wrote);
+                    self.doc_watch.known_as(doc, path, Some(wrote));
+                } else {
+                    self.disk_stamps.remove(&doc);
+                    self.doc_watch.forget_known(doc, path);
+                }
+                return;
             }
-            self.doc_watch.known_as(doc, path, wrote);
         }
+        self.record_disk_stamp(doc, path);
     }
 
     /// [`Self::record_disk_stamp`] of `version`, which the document read or wrote, whatever the file is now.

@@ -82,7 +82,10 @@ pub(crate) struct DocWatch {
     reading: HashMap<String, FileStamp>,
     /// The version a save's worker wrote, while that save is recorded: one another app wrote
     /// before the save's frame came is a change.
-    wrote: Option<FileStamp>,
+    /// A background save is being recorded: its worker's receipt, or `None`
+    /// when the writer observed nothing. The outer `None` means no
+    /// background save is being recorded.
+    wrote: Option<Option<FileStamp>>,
     /// New versions of documents automation opened whose read the authority refused, to be read
     /// again once the automation services are installed anew (the agent link back, other folders).
     refused: HashMap<u64, Changed<u64>>,
@@ -174,14 +177,24 @@ impl DocWatch {
         }
     }
 
-    /// The version a save's worker wrote, before that save is recorded; `None` after.
+    /// A save's worker wrote, before that save is recorded: its receipt, or
+    /// `None` when the writer observed nothing.
     pub(crate) fn wrote(&mut self, version: Option<FileStamp>) {
-        self.wrote = version;
+        self.wrote = Some(version);
     }
 
-    /// The version the save being recorded wrote, once.
-    pub(crate) fn take_wrote(&mut self) -> Option<FileStamp> {
+    /// The save being recorded, once: its receipt, `Some(None)` when it
+    /// observed nothing, or `None` when no background save is recorded.
+    pub(crate) fn take_wrote(&mut self) -> Option<Option<FileStamp>> {
         self.wrote.take()
+    }
+
+    /// Drop any pending save receipt without reporting a save: the save that
+    /// set it has finished recording (or was never recorded, e.g. a copy or
+    /// a closed document). This is distinct from [`Self::wrote`] with `None`,
+    /// which reports an unobserved save that must still be recorded.
+    pub(crate) fn clear_wrote(&mut self) {
+        self.wrote = None;
     }
 
     /// An automation save wrote `doc`, which was at `before` (its file until then), to `path`, and
@@ -247,6 +260,23 @@ impl DocWatch {
             // The digest is taken when the setting is turned on.
             self.watch.known_stamp_only_as(doc.0, path, stamp);
         }
+        self.untold = true;
+    }
+
+    /// A background save that observed nothing wrote `doc`'s file at `path`, but no
+    /// version of it is known: forget the previous baseline instead of adopting
+    /// the destination's current version, which a second writer may have put
+    /// there after the save. The document is unstamped until its file is read
+    /// or written again.
+    pub(crate) fn forget_known(&mut self, doc: DocId, _path: &str) {
+        self.checking.remove(&doc.0);
+        self.ask.remove(&doc.0);
+        self.refused.remove(&doc.0);
+        if let Some(automation) = self.automation.get_mut(&doc.0) {
+            automation.own = None;
+            return;
+        }
+        self.watch.forget(&doc.0);
         self.untold = true;
     }
 

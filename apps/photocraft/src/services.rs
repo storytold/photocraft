@@ -125,14 +125,25 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// [`write_atomic`] for an encoded save, reporting the fraction written (a background save's
 /// progress, #3389). A PSD/PSB is serialized straight into the temporary file, so the whole file
 /// is never held in memory next to its model (#6607).
-fn write_encoded_atomic(path: &Path, encoded: &photocraft_io::Encoded, progress: &dyn Fn(f32)) -> Result<(), String> {
+fn write_encoded_atomic(
+    path: &Path,
+    encoded: &photocraft_io::Encoded,
+    progress: &dyn Fn(f32),
+    ctl: &photocraft_ui_egui::jobs_ui::SaveCtl,
+) -> Result<(), String> {
+    // The receipt is taken from the staging file's handle before publication, so a
+    // second writer replacing the destination afterwards cannot be recorded as
+    // PhotoCraft's own version.
+    let observe = |_: &Path, file: std::fs::File| file.metadata().map(|meta| craft::platform::watch::FileStamp::of(&meta));
     match encoded {
-        photocraft_io::Encoded::Bytes(bytes) => photocraft_format::atomic_write_progress(path, bytes, progress),
+        photocraft_io::Encoded::Bytes(bytes) => photocraft_format::atomic_write_observed(path, bytes, progress, observe)
+            .map(|version| ctl.note_written(version)),
         photocraft_io::Encoded::Psd(_) => {
             // Only the progress bar's scale: a model whose length can't be worked out fails the
             // write the same way, through the atomic write's "not changed" error.
             let len = encoded.encoded_len().unwrap_or(0);
-            photocraft_format::atomic_write_stream_progress(path, len, progress, &mut |w| encoded.write_to(w))
+            photocraft_format::atomic_write_stream_observed(path, len, progress, &mut |w| encoded.write_to(w), observe)
+                .map(|version| ctl.note_written(version))
         }
     }
     .map_err(|e| e.to_string())
@@ -193,7 +204,7 @@ fn save_through(
     path: &str,
     settings: &photocraft_ui_egui::ExportSettings,
     ctl: &photocraft_ui_egui::jobs_ui::SaveCtl,
-    write: impl Fn(&str, &photocraft_io::Encoded, &dyn Fn(f32)) -> photocraft_engine::Result<()>,
+    write: impl Fn(&str, &photocraft_io::Encoded, &dyn Fn(f32), &photocraft_ui_egui::jobs_ui::SaveCtl) -> photocraft_engine::Result<()>,
 ) -> photocraft_engine::Result<Vec<String>> {
     use photocraft_engine::EngineError;
     ctl.progress(0.0, "Encoding");
@@ -211,7 +222,7 @@ fn save_through(
     ctl.commit().map_err(EngineError::Other)?;
     ctl.progress(ENCODE_SHARE, "Writing");
     // The last bit is the flush and rename after the last chunk: 100% only once they're done.
-    write(path, &r.encoded, &|f| ctl.progress(ENCODE_SHARE + (0.99 - ENCODE_SHARE) * f, ""))?;
+    write(path, &r.encoded, &|f| ctl.progress(ENCODE_SHARE + (0.99 - ENCODE_SHARE) * f, ""), ctl)?;
     ctl.progress(1.0, "");
     Ok(r.warnings)
 }
@@ -222,8 +233,8 @@ fn save_file(
     settings: &photocraft_ui_egui::ExportSettings,
     ctl: &photocraft_ui_egui::jobs_ui::SaveCtl,
 ) -> Result<Vec<String>, String> {
-    save_through(doc, path, settings, ctl, |p, encoded, progress| {
-        write_encoded_atomic(Path::new(p), encoded, progress).map_err(photocraft_engine::EngineError::Other)
+    save_through(doc, path, settings, ctl, |p, encoded, progress, ctl| {
+        write_encoded_atomic(Path::new(p), encoded, progress, ctl).map_err(photocraft_engine::EngineError::Other)
     })
     .map_err(|error| error.to_string())
 }
@@ -1332,8 +1343,11 @@ pub fn automation(workspace: Option<photocraft_automation::AuthorizedWorkspace>)
         .map(|workspace| Box::new(move |path: &str, source: &str| workspace.replaces_file(path, Path::new(source))) as photocraft_ui_egui::SameFileFn);
     let save = workspace.clone().map(|workspace| {
         std::sync::Arc::new(move |doc: &Document, path: &str, settings: &photocraft_ui_egui::ExportSettings, ctl: &photocraft_ui_egui::jobs_ui::SaveCtl| {
-            save_through(doc, path, settings, ctl, |p, encoded, _| {
-                workspace.write_stream(p, &mut |w| encoded.write_to(w)).map_err(photocraft_automation::AutomationError::into_engine_error)
+            save_through(doc, path, settings, ctl, |p, encoded, _, ctl| {
+                workspace
+                    .write_stream_receipt(p, &mut |w| encoded.write_to(w))
+                    .map(|meta| ctl.note_written(craft::platform::watch::FileStamp::of(&meta)))
+                    .map_err(photocraft_automation::AutomationError::into_engine_error)
             })
         }) as photocraft_ui_egui::AutomationSaveFn
     });

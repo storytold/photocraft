@@ -185,6 +185,11 @@ impl Drop for WorkerDone {
 /// be cancelled.
 pub struct SaveCtl {
     pub job: JobCtx,
+    /// The version of the file the writer published, taken from the staging file's
+    /// handle before publication; a later stat of the destination may already see
+    /// a second writer's replacement.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub written: std::sync::Arc<std::sync::OnceLock<craft::platform::watch::FileStamp>>,
 }
 
 impl SaveCtl {
@@ -203,6 +208,18 @@ impl SaveCtl {
     /// written.
     pub fn commit(&self) -> Result<(), String> {
         self.job.commit().map_err(|_| SAVE_CANCELLED.into())
+    }
+
+    /// Record the version the writer published, from the staging file's handle
+    /// before it was renamed over the destination. Writers that cannot observe
+    /// their staging file leave this unset: the save then records no stamp and
+    /// forgets the previous baseline, rather than adopting whatever version
+    /// the destination has when the save is recorded. Production writers
+    /// (the atomic format writers and the automation workspace writer) do
+    /// observe, so only writers without a staging handle are affected.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn note_written(&self, version: craft::platform::watch::FileStamp) {
+        let _ = self.written.set(version);
     }
 }
 
@@ -869,8 +886,6 @@ fn start_save_typed(
     let merged_image = PhotocraftApp::written_merged_image(&settings, &snapshot);
     let state = Arc::new(SaveState::default());
     let worker = Arc::clone(&state);
-    #[cfg(not(target_arch = "wasm32"))]
-    let file = location.clone().unwrap_or_else(|| path.clone());
     let started = app.session.start_job(
         SAVE_JOB,
         json!({"path": path}),
@@ -878,10 +893,13 @@ fn start_save_typed(
         true,
         move |ctx| {
             let done = WorkerDone(worker);
+            #[cfg(not(target_arch = "wasm32"))]
+            let ctl = SaveCtl { job: ctx.clone(), written: std::sync::Arc::new(std::sync::OnceLock::new()) };
+            #[cfg(target_arch = "wasm32")]
             let ctl = SaveCtl { job: ctx.clone() };
             let written = save(&snapshot, &target, &settings, &ctl).map_err(|e| if ctl.check().is_err() { EngineError::Cancelled } else { e })?;
             #[cfg(not(target_arch = "wasm32"))]
-            if let Some(version) = crate::doc_watch::version_at(&file) {
+            if let Some(version) = ctl.written.get().copied() {
                 let _ = done.0.version.set(version);
             }
             drop(done);
@@ -960,7 +978,7 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, labe
                 app.saved(save.doc, revision, &save.path, &warnings_of(&v), save.copy);
             }
             #[cfg(not(target_arch = "wasm32"))]
-            app.doc_watch.wrote(None);
+            app.doc_watch.clear_wrote();
             if !save.copy {
                 crate::discard_ui::saved_document(app, ctx, save.doc);
             }
@@ -2004,6 +2022,8 @@ pub fn bytes(b: &[u8]) -> OpenSource {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod save_version_tests;
 
 /// Placements keep the canvas accessible when progress and Cancel are visible in the status bar.
 /// So does a copy of layers into another document: the reference application copies them at once
