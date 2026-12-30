@@ -124,7 +124,11 @@ fn a_value_past_the_range_alerts_and_inserts_the_closest_limit() {
 #[test]
 fn a_typed_fraction_alerts_and_rounds_half_up() {
     let (mut h, id) = open();
-    let cases = [("Hue", "hue", "12.5", 13.0, integer_alert(-180, 180)), ("Fuzziness", "fuzziness", "40.5", 41.0, integer_alert(0, 200))];
+    let cases = [
+        ("Hue", "hue", "-12.5", -12.0, integer_alert(-180, 180)),
+        ("Hue", "hue", "12.5", 13.0, integer_alert(-180, 180)),
+        ("Fuzziness", "fuzziness", "40.5", 41.0, integer_alert(0, 200)),
+    ];
     for (label, key, typed, rounded, alert) in cases {
         type_field(&mut h, label, typed);
         assert_eq!(alerts(&h), vec![alert], "{label} {typed}");
@@ -136,4 +140,21 @@ fn a_typed_fraction_alerts_and_rounds_half_up() {
     type_field(&mut h, "Saturation", "-20");
     assert!(alerts(&h).is_empty(), "{:?}", alerts(&h));
     assert_eq!(val(&h, id, "saturation"), -20.0);
+}
+
+#[test]
+fn an_arrow_key_on_a_slider_sets_a_whole_number() {
+    let (mut h, id) = open();
+    for (label, key) in [("Fuzziness", "fuzziness"), ("Hue", "hue"), ("Saturation", "saturation"), ("Lightness", "lightness")] {
+        let before = val(&h, id, key);
+        h.query_all_by_role(Role::Slider)
+            .find(|n| n.accesskit_node().label().as_deref().is_some_and(|l| l.trim_end_matches(':') == label))
+            .unwrap_or_else(|| panic!("the {label} slider"))
+            .focus();
+        h.run_steps(2);
+        h.key_press(Key::ArrowRight);
+        h.run_steps(4);
+        let after = val(&h, id, key);
+        assert!(after > before && after.fract() == 0.0, "{label}: {before} -> {after}");
+    }
 }
