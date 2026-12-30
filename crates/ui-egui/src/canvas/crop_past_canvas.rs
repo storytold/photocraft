@@ -310,17 +310,19 @@ impl Scratch {
                 let whole = DRect::new(cells.x0 * k, cells.y0 * k, cells.x1.saturating_mul(k), cells.y1.saturating_mul(k));
                 (whole.intersect(&self.doc.bounds()), look.factor)
             };
-            let render = if look.sampled { photocraft_compose::render_sampled_by } else { photocraft_compose::render_reduced_by };
-            let mut image = display(&render(&self.doc, rect, factor));
+            let over = overlay.and_then(|overlay| overlay.render(&self.doc, rect, factor));
             // A plate preview takes the picture's place inside the canvas, and a channel or mask view covers it: so they do here.
-            if overlay.is_some_and(Overlay::replaces_composite) {
-                image.pixels.fill(egui::Color32::TRANSPARENT);
-            }
-            if let Some(over) = overlay.and_then(|overlay| overlay.render(&self.doc, rect, factor)) {
-                for (under, over) in image.pixels.iter_mut().zip(over) {
+            let image = if overlay.is_some_and(Overlay::replaces_composite) {
+                let size = [rect.width(), rect.height()].map(|side| side.div_ceil(factor.max(1)) as usize);
+                ColorImage::new(size, over.unwrap_or_else(|| vec![egui::Color32::TRANSPARENT; size[0] * size[1]]))
+            } else {
+                let render = if look.sampled { photocraft_compose::render_sampled_by } else { photocraft_compose::render_reduced_by };
+                let mut image = display(&render(&self.doc, rect, factor));
+                for (under, over) in image.pixels.iter_mut().zip(over.into_iter().flatten()) {
                     *under = under.blend(over);
                 }
-            }
+                image
+            };
             (*band, [x0 + cells.x0 * k, y0 + cells.y0 * k], image)
         };
         bands.iter().map(picture).collect()
