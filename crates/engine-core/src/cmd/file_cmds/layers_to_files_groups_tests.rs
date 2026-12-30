@@ -150,6 +150,37 @@ fn empty_and_deep_groups_never_panic() {
     assert_eq!(report.files[1], "l2f-test_0001s_0000_Inner.png");
 }
 
+/// #4174: the generated name is 260 UTF-8 bytes, but only 137 UTF-16 code units.
+#[test]
+fn arabic_file_names_use_the_host_component_limit() {
+    let prefix = "ملف".repeat(41);
+    let mut written = Vec::new();
+    let result = export_layers_report_with(&session(), &json!({"prefix": prefix}), |name, _| {
+        written.push(name.to_string());
+        Ok(())
+    });
+    if cfg!(windows) {
+        let report = result.unwrap();
+        assert_eq!(report.files, written);
+        assert_eq!(written[0], format!("{prefix}_0000_Type.png"));
+    } else {
+        assert!(result.unwrap_err().to_string().contains("260 bytes"));
+        assert!(written.is_empty());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn supplementary_characters_count_as_two_windows_file_name_units() {
+    // The longest suffix, "_0000s_0000_Inner.png", takes 21 units.
+    let prefix = "\u{10400}".repeat(117);
+    let s = session();
+    let (report, _) = export(&s, json!({"prefix": prefix}));
+    assert_eq!(report.files.iter().map(|name| name.encode_utf16().count()).max(), Some(255));
+    let error = export_layers_report_with(&s, &json!({"prefix": format!("{prefix}x")}), |_, _| panic!("no partial export")).unwrap_err();
+    assert!(error.to_string().contains("256 UTF-16 code units"), "{error}");
+}
+
 /// CodeRabbit on #15201: a layer inside 42 groups gets a 264 byte file name (6 bytes per group level),
 /// which common file systems refuse. The export fails with a clear error before any file is written;
 /// 40 groups (252 bytes) still export.
@@ -177,7 +208,8 @@ fn a_file_name_longer_than_255_bytes_is_refused_before_anything_is_written() {
         Ok(())
     })
     .unwrap_err();
-    assert!(e.to_string().contains("264 bytes") && e.to_string().contains("255"), "{e}");
+    let length = if cfg!(windows) { "264 UTF-16 code units" } else { "264 bytes" };
+    assert!(e.to_string().contains(length) && e.to_string().contains("255"), "{e}");
     assert!(written.is_empty(), "nothing written before the refusal: {written:?}");
     let (report, _) = export(&nested(40), json!({"prefix": "d", "visibleOnly": false}));
     assert_eq!(report.files.iter().map(String::len).max(), Some(252), "40 groups: 252 bytes, accepted");
