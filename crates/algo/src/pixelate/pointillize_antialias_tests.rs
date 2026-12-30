@@ -162,6 +162,26 @@ fn runner_up_share_fades_out_at_its_coverage_boundary() {
 }
 
 #[test]
+fn dot_shares_of_a_pixel_stay_continuous_where_two_dots_swap() {
+    // Dot A's share of the finished pixel: the winner's coverage times A's part of the dot colour.
+    let share = |a: f32, b: f32| {
+        let (win, second) = (a.max(b), a.min(b));
+        let w = dot_blend_weight(win, second).unwrap_or(1.0);
+        (win + 0.5).clamp(0.0, 1.0) * if a >= b { w } else { 1.0 - w }
+    };
+    // Move B from out of reach to well above A, with A partly and fully covering the pixel.
+    for a in [-0.49f32, -0.25, 0.0, 0.25, 0.5, 2.0] {
+        let mut last = share(a, -0.6);
+        for k in 1..=4000 {
+            let b = -0.6 + k as f32 * 0.001;
+            let next = share(a, b);
+            assert!((next - last).abs() < 0.01, "a={a} b={b}: {last} -> {next}");
+            last = next;
+        }
+    }
+}
+
+#[test]
 fn mixing_dots_ignores_the_hidden_colour_of_a_transparent_dot() {
     let mut red = [1.0, 0.0, 0.0, 1.0];
     mix_dot_colors(&mut red, &[0.0, 0.0, 1.0, 0.0], 0.5, true);

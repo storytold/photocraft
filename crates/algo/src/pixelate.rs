@@ -288,16 +288,19 @@ fn pointillize_dot_color(src: &Image, ctx: &Ctx, cell: (i32, i32), center: (f32,
 }
 
 /// Weight of the winning dot's colour where a runner-up dot (`second` deep, still reaching the pixel) meets it
-/// within 1 px of depth; `None` when the winner's colour stays as it is. The runner-up's share is its own
-/// antialiased coverage times the depth-based share, so it fades to zero where the runner-up stops covering the
-/// pixel (depth -0.5) and equals the depth-based share where it fully covers it.
+/// within 1 px of depth; `None` when the winner's colour stays as it is. The runner-up's share is the depth-based
+/// share times the ratio of its antialiased coverage to the winner's. So it fades to zero where the runner-up stops
+/// covering the pixel (depth -0.5), is one half at equal depth however far the two cover it (no step where they
+/// swap places), and is the depth-based share where both fully cover it.
 fn dot_blend_weight(depth: f32, second: f32) -> Option<f32> {
     if second <= -0.5 || depth - second >= 1.0 {
         return None;
     }
     let w = (0.5 + 0.5 * (depth - second)).clamp(0.5, 1.0);
-    let coverage = (second + 0.5).clamp(0.0, 1.0);
-    Some(if coverage >= 1.0 { w } else { w + (1.0 - w) * (1.0 - coverage) })
+    let coverage = |d: f32| (d + 0.5).clamp(0.0, 1.0);
+    // `depth >= second > -0.5`, so the winner's coverage is never zero.
+    let ratio = coverage(second) / coverage(depth);
+    Some(if ratio >= 1.0 { w } else { w + (1.0 - w) * (1.0 - ratio) })
 }
 
 /// Mix the colour `other` into `win` with weight `w` on `win`. Samples with different alpha (the last channel
