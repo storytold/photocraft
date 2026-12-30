@@ -36,10 +36,10 @@ pub(crate) fn mode_entries(tool: Tool, behind_enabled: bool, threshold: bool) ->
             // Screen, Darken, Lighten, a rule, Color, Luminosity. Not the blend-group rules: the
             // reference starts its groups elsewhere in this short list. Replace has no letter: the
             // ⇧⌥ keys and the ⇧+ / ⇧− cycle keep the seven blend modes.
-            let blend = |b: BlendMode| Entry::new(PaintMode::Blend(b), label_of(PaintMode::Blend(b)));
+            let blend = |b: BlendMode| Entry::new(PaintMode::Blend(b), label_of(PaintMode::Blend(b))).icon(crate::panels::blend_glyph(b));
             return vec![
                 blend(BlendMode::Normal),
-                Entry::new(PaintMode::HealingReplace, label_of(PaintMode::HealingReplace)),
+                Entry::new(PaintMode::HealingReplace, label_of(PaintMode::HealingReplace)).icon(crate::panels::blend_glyph(BlendMode::Normal)),
                 Entry::separator(),
                 blend(BlendMode::Multiply),
                 blend(BlendMode::Screen),
@@ -57,8 +57,8 @@ pub(crate) fn mode_entries(tool: Tool, behind_enabled: bool, threshold: bool) ->
                 .into_iter()
                 .filter_map(|((mode, behind), _)| match (mode, behind) {
                     (Some(blend), false) => Some(crate::panels::blend_entry(PaintMode::Blend(blend), blend)),
-                    (None, true) => Some(BlendKeyEntry::behind(PaintMode::Behind)),
-                    (None, false) => Some(BlendKeyEntry::clear(PaintMode::Clear)),
+                    (None, true) => Some(crate::panels::painting_mode_entry(PaintMode::Behind, true)),
+                    (None, false) => Some(crate::panels::painting_mode_entry(PaintMode::Clear, false)),
                     _ => None,
                 })
                 .collect()
@@ -68,7 +68,7 @@ pub(crate) fn mode_entries(tool: Tool, behind_enabled: bool, threshold: bool) ->
                 .into_iter()
                 .map(|mode| match mode {
                     Some(blend) => crate::panels::blend_entry(PaintMode::Blend(blend), blend),
-                    None => BlendKeyEntry::clear(PaintMode::Clear),
+                    None => crate::panels::painting_mode_entry(PaintMode::Clear, false),
                 })
                 .collect()
         };
@@ -151,8 +151,21 @@ fn bucket_indexed(app: &PhotocraftApp) -> bool {
 /// Dissolve are enabled, Behind and Clear greyed too, as the reference shows it; the stored mode is unchanged
 /// (#17748). Other modes keep the list as it was.
 pub(crate) fn bucket_mode_entries(app: &PhotocraftApp) -> Vec<Entry<PaintMode>> {
+    bucket_mode_entries_with(app, crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind))
+}
+
+/// The Outline Fill's Mode list: the Paint Bucket's, with Behind open on the Background too when New Layer paints a new
+/// layer there, as the engine paints that layer and not the Background.
+fn outline_fill_mode_entries(app: &PhotocraftApp) -> Vec<Entry<PaintMode>> {
+    let behind = app.ui.tool_options.outline_fill_makes_layer() || crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind);
+    bucket_mode_entries_with(app, behind)
+}
+
+/// [`bucket_mode_entries`] with Behind enabled as `behind` says. Indexed Color still greys everything but Normal and
+/// Dissolve.
+fn bucket_mode_entries_with(app: &PhotocraftApp, behind: bool) -> Vec<Entry<PaintMode>> {
     let indexed = bucket_indexed(app);
-    let entries = mode_entries(Tool::PaintBucket, crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), indexed);
+    let entries = mode_entries(Tool::PaintBucket, behind, indexed);
     if !indexed {
         return entries;
     }
@@ -167,25 +180,37 @@ pub(crate) fn bucket_mode_entries(app: &PhotocraftApp) -> Vec<Entry<PaintMode>> 
 
 /// The swatch's tooltip: the pattern's name, size and, when known, the mode of the document it was defined from.
 pub(crate) fn pattern_tip(p: &photocraft_doc::Pattern) -> String {
-    let (w, h) = (p.width.to_string(), p.height.to_string());
+    pattern_tip_at(p, (p.width, p.height), p.display_name())
+}
+
+/// A library preview may be much smaller than the tile it represents.
+pub(crate) fn pattern_tip_at(p: &photocraft_doc::Pattern, (width, height): (u32, u32), name: &str) -> String {
+    let (w, h) = (width.to_string(), height.to_string());
     match p.source_mode {
         Some(mode) => {
             let mode = tl!(crate::canvas::mode_name(mode));
             // The name goes last: a placeholder written in it must not be filled in as one.
-            crate::i18n::fmt(tl!("{name} ({w} by {h} pixels, {mode} mode)"), &[("w", &w), ("h", &h), ("mode", mode), ("name", p.display_name())])
+            crate::i18n::fmt(tl!("{name} ({w} by {h} pixels, {mode} mode)"), &[("w", &w), ("h", &h), ("mode", mode), ("name", name)])
         }
-        None => crate::i18n::fmt(tl!("{name} ({w} by {h} pixels)"), &[("w", &w), ("h", &h), ("name", p.display_name())]),
+        None => crate::i18n::fmt(tl!("{name} ({w} by {h} pixels)"), &[("w", &w), ("h", &h), ("name", name)]),
     }
+}
+
+/// The pattern a Pattern fill uses: the library's current one, or its first while none is chosen.
+pub(crate) fn bucket_pattern(app: &PhotocraftApp) -> Option<&photocraft_doc::Pattern> {
+    photocraft_engine::presets::patterns::current(&app.session).or(app.session.patterns.items.first())
 }
 
 /// The swatch of the pattern a Pattern fill uses, with its picker. Greyed while the Source is Foreground. A pick selects
 /// the pattern in the library, which is the one the fill takes (#12532).
 fn pattern_swatch(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let held = photocraft_engine::presets::patterns::current(&app.session).or(app.session.patterns.items.first());
+    let held = bucket_pattern(app);
     let id = held.map(|p| p.id.clone()).unwrap_or_default();
     let tip = held.map(pattern_tip);
     let on = app.ui.tool_options.bucket_fill_pattern;
-    let picked = ui.add_enabled_ui(on, |ui| crate::panels::preset_browser::pattern_picker_with_tip(app, ui, &id, tip)).inner;
+    use craft::ui::contract::ShowContainer as _;
+    use craft::ui::layout_components::Row;
+    let picked = Row::new().enabled(on).show(ui, |ui, _| crate::panels::preset_browser::pattern_picker_with_tip(app, ui, &id, tip.clone())).inner.flatten();
     if let Some(pattern) = picked {
         select_bucket_pattern(app, &pattern);
     }
@@ -201,8 +226,8 @@ pub(crate) fn select_bucket_pattern(app: &mut PhotocraftApp, pattern: &str) {
 /// takes whole percents 1..100 and Tolerance whole numbers 0..255; a value typed past either range becomes the
 /// closest one with the reference's alert, as does a fraction typed in Tolerance; a fraction typed in Opacity rounds
 /// without one (#12533).
-pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    if app.ui.tool != Tool::PaintBucket {
+pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
+    if tool != Tool::PaintBucket {
         return;
     }
     let indexed = bucket_indexed(app);
@@ -248,17 +273,18 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
     }
     let opacity = number(tl!("Opacity"), bind_tracked!(app.ui.tool_options => fill_opacity), 1.0..=100.0)
+        .leading_plus_absolute()
         .whole()
         .unit("%")
         .popup_slider()
         .tooltip(tl!("Set opacity for fill"))
         .show(ui)
         .out_of_range;
-    let tolerance = number(tl!("Tolerance"), bind_tracked!(app.ui.tool_options => tolerance), 0.0..=255.0)
+    let tolerance = number(tl!("Tolerance"), bind_tracked!(app.ui.tool_options => bucket_tolerance), 0.0..=255.0)
         .whole_alerting_fractions()
         .tooltip(tl!("Range of colors to fill"))
         .show(ui);
-    let (anti_alias, contiguous, all_layers) = bind_tracked!(app.ui.tool_options => anti_alias, contiguous, sample_all.paint_bucket);
+    let (anti_alias, contiguous, all_layers) = bind_tracked!(app.ui.tool_options => bucket_anti_alias, bucket_contiguous, sample_all.paint_bucket);
     // An Indexed Color document greys Anti-alias and keeps its checked state (#17748).
     Checkbox::new(anti_alias).label(tl!("Anti-alias").to_owned()).tooltip(tl!("Smoothes edge transition").to_owned()).enabled(!indexed).show(ui);
     Checkbox::new(contiguous).label(tl!("Contiguous").to_owned()).tooltip(tl!("Fill only contiguous pixels").to_owned()).show(ui);
@@ -274,6 +300,121 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
+/// The Outline Fill tool's members: Shape, Style, and the stroke's Width and Position (greyed unless the outline is
+/// stroked), Fill (Foreground or Average), Mode (the Paint Bucket's list), Opacity, Feather, Anti-alias, All Layers
+/// (what Average reads; greyed for Foreground) and New Layer (greyed for Clear). Its options are its own, so changing
+/// them leaves the Paint Bucket as it was; Anti-alias is the shared one, as on every selection-shaped tool.
+pub(super) fn outline_fill_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
+    // The shown tool, not the selected one: while Fill samples a colour the bar is the Eyedropper's (`shown_tool`).
+    if tool != Tool::OutlineFill {
+        return;
+    }
+    let entries = outline_fill_mode_entries(app);
+    let shapes = [
+        Entry::new("freehand".to_owned(), tl!("Freehand").to_owned()),
+        Entry::new("rectangle".to_owned(), tl!("Rectangle").to_owned()),
+        Entry::new("ellipse".to_owned(), tl!("Ellipse").to_owned()),
+    ];
+    labelled(ui, tl!("Shape"), |ui| {
+        Select::new(tl!("Shape").to_owned(), bind_tracked!(app.ui.tool_options => outline_fill_shape), &shapes)
+            .tooltip(tl!("Draw the outline freehand, or drag a rectangle or an ellipse").to_owned())
+            .show(ui)
+    });
+    let styles = [
+        Entry::new("fill".to_owned(), tl!("Fill").to_owned()),
+        Entry::new("stroke".to_owned(), tl!("Stroke").to_owned()),
+        Entry::new("fillStroke".to_owned(), tl!("Fill & Stroke").to_owned()),
+    ];
+    labelled(ui, tl!("Style"), |ui| {
+        Select::new(tl!("Style").to_owned(), bind_tracked!(app.ui.tool_options => outline_fill_style), &styles)
+            .tooltip(tl!("Fill the outline, stroke it, or both (Fill & Stroke strokes in the background color)").to_owned())
+            .show(ui)
+    });
+    let stroked = app.ui.tool_options.outline_fill_style != "fill";
+    let _ = number(tl!("Width"), bind_tracked!(app.ui.tool_options => outline_fill_stroke_width), 1.0..=250.0)
+        .whole()
+        .unit("px")
+        .tooltip(tl!("Stroke width"))
+        .enabled(stroked)
+        .show(ui);
+    let positions = [
+        Entry::new("inside".to_owned(), tl!("Inside").to_owned()),
+        Entry::new("center".to_owned(), tl!("Center").to_owned()),
+        Entry::new("outside".to_owned(), tl!("Outside").to_owned()),
+    ];
+    labelled(ui, tl!("Position"), |ui| {
+        Select::new(tl!("Position").to_owned(), bind_tracked!(app.ui.tool_options => outline_fill_stroke_location), &positions)
+            .tooltip(tl!("Stroke inside, centered on or outside the outline").to_owned())
+            .enabled(stroked)
+            .show(ui)
+    });
+    let sources = [Entry::new(false, tl!("Foreground").to_owned()), Entry::new(true, tl!("Average").to_owned())];
+    labelled(ui, tl!("Fill"), |ui| {
+        Select::new(tl!("Fill").to_owned(), bind_tracked!(app.ui.tool_options => outline_fill_average), &sources)
+            .tooltip(tl!("Fill with the foreground color, or with the average color inside the outline").to_owned())
+            .show(ui)
+    });
+    let o = &app.ui.tool_options;
+    let shown = if o.outline_fill_clear {
+        PaintMode::Clear
+    } else if o.outline_fill_behind {
+        PaintMode::Behind
+    } else {
+        PaintMode::Blend(o.outline_fill_blend_mode)
+    };
+    let mut mode = shown;
+    labelled(ui, tl!("Mode"), |ui| mode_select(Bind::bound(&mut mode), &entries).tooltip(tl!("Fill Mode").to_owned()).show(ui));
+    if mode != shown {
+        let o = &mut app.ui.tool_options;
+        match mode {
+            PaintMode::Clear => {
+                o.outline_fill_clear = true;
+                o.outline_fill_behind = false;
+            }
+            PaintMode::Blend(blend) => {
+                o.outline_fill_clear = false;
+                o.outline_fill_behind = false;
+                o.outline_fill_blend_mode = blend;
+            }
+            PaintMode::Behind => {
+                o.outline_fill_clear = false;
+                o.outline_fill_behind = true;
+                o.outline_fill_blend_mode = BlendMode::Normal;
+            }
+            PaintMode::HealingReplace => {}
+        }
+    }
+    let opacity = number(tl!("Opacity"), bind_tracked!(app.ui.tool_options => outline_fill_opacity), 1.0..=100.0)
+        .whole()
+        .unit("%")
+        .popup_slider()
+        .tooltip(tl!("Set opacity for fill"))
+        .show(ui)
+        .out_of_range;
+    let _ = number(tl!("Feather"), bind_tracked!(app.ui.tool_options => outline_fill_feather), 0.0..=250.0)
+        .unit("px")
+        .tooltip(tl!("Soften the edge of the fill and the stroke"))
+        .show(ui);
+    let indexed = bucket_indexed(app);
+    let average = app.ui.tool_options.outline_fill_average;
+    let clear = app.ui.tool_options.outline_fill_clear;
+    let (anti_alias, all_layers, new_layer) = bind_tracked!(app.ui.tool_options => anti_alias, outline_fill_all_layers, outline_fill_new_layer);
+    Checkbox::new(anti_alias).label(tl!("Anti-alias").to_owned()).tooltip(tl!("Smoothes edge transition").to_owned()).enabled(!indexed).show(ui);
+    Checkbox::new(all_layers)
+        .label(tl!("All Layers").to_owned())
+        .tooltip(tl!("Average the colors of all visible layers, not just this one").to_owned())
+        .enabled(average)
+        .show(ui);
+    Checkbox::new(new_layer)
+        .label(tl!("New Layer").to_owned())
+        .tooltip(tl!("Paint each outline on a new layer above this one").to_owned())
+        .enabled(!clear)
+        .show(ui);
+    if opacity.is_some() {
+        let _ = crate::dialogs::alerts::alert(app, tl!(PAINT_BUCKET_OPACITY_ALERT));
+    }
+}
+
 #[cfg(test)]
 #[path = "clone_stamp_behind_bar_tests.rs"]
 mod clone_stamp_behind_bar_tests;
@@ -285,6 +426,10 @@ mod bucket_clear_background_tests;
 #[cfg(test)]
 #[path = "paint_bucket_indexed_bar_tests.rs"]
 mod paint_bucket_indexed_bar_tests;
+
+#[cfg(test)]
+#[path = "../pattern_swatch_alignment_tests.rs"]
+mod pattern_swatch_alignment_tests;
 
 #[cfg(test)]
 #[path = "fill_opacity_slider_tests.rs"]

@@ -48,9 +48,9 @@ fn enter_and_fill(h: &mut Harness<'static, Box<PhotocraftApp>>, color: &str) {
     h.run_steps(2);
 }
 
-/// Clicks the toolbar's Quick Mask button.
+/// Clicks the toolbar's Quick Mask button, named "Exit Quick Mask Mode" while in Quick Mask (#19870).
 fn click_quick_mask_button(h: &mut Harness<'static, Box<PhotocraftApp>>) {
-    h.get_by_label_contains("Edit in Quick Mask Mode").click();
+    h.get_by_label_contains("Exit Quick Mask Mode").click();
     h.run_steps(3);
 }
 

@@ -122,6 +122,28 @@ fn a_layer_mask_opens_on_the_mask() {
     assert_eq!(selected(&mut app), 400, "the mask is what is shown");
 }
 
+/// With a selection and a targeted layer mask, the Select menu route starts from the selection and outputs to the
+/// selection, so a plain OK never replaces the mask (#31862); the mask entries start from the mask and output to it.
+#[test]
+fn a_selection_over_a_targeted_mask_outputs_to_the_selection() {
+    for (on_mask, output) in [(false, OutputTo::Selection), (true, OutputTo::LayerMask)] {
+        let mut app = app_with_selection();
+        app.session.execute("layer.new.layer", json!({})).unwrap();
+        app.session.execute("layer.layerMask.revealSelection", json!({})).unwrap();
+        app.session.execute("select.rect", json!({"x": 50, "y": 10, "width": 30, "height": 30})).unwrap();
+        app.ui.mask_target = true;
+        app.sync_views();
+        assert!(app.layer_mask_targeted());
+        if on_mask {
+            open_on_mask(&mut app).unwrap();
+        } else {
+            open(&mut app).unwrap();
+        }
+        assert_eq!(workspace(&app).settings().refine.output, output, "on_mask: {on_mask}");
+        assert_eq!(src(&app).target_mask, on_mask, "on_mask: {on_mask}");
+    }
+}
+
 /// OK runs `select.refineEdge` with the edits, strokes and settings: one history step, the same
 /// result as the command with those params, and the workspace closes.
 #[test]
@@ -145,6 +167,48 @@ fn ok_is_one_step_and_matches_the_command() {
         assert_eq!(cov(&app, x, y), cov(&direct, x, y), "({x}, {y})");
     }
     assert!(cov(&app, 120, 50) > 0.5 && cov(&app, 50, 60) > 0.5 && cov(&app, 50, 80) < 0.5);
+}
+
+/// #21541: the workspace's own OK button closes it without holding OK, and its result used to be dropped, so a click
+/// on OK changed nothing. A click and a control `commit` (a held OK) each apply the refinement once, as the command
+/// does, also after the frames that follow the close.
+#[test]
+fn a_clicked_ok_applies_the_refinement_once() {
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    for route in ["click", "commit"] {
+        let app = app_with_selection();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1440.0, 900.0))
+            .with_max_steps(64)
+            .with_context(app.ctx().clone())
+            .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+        PhotocraftApp::setup_context(&h.ctx, Default::default());
+        open(h.state_mut()).unwrap();
+        h.run_steps(4);
+        ui(h.state_mut(), json!({"refine": {"feather": 6.0}}));
+        h.run_steps(4);
+        let params = commit_params(h.state());
+        let steps = h.state().session.active().unwrap().history.past_len();
+        let outside = cov(h.state(), 22, 10);
+        match route {
+            "click" => h.get_by_role_and_label(Role::Button, "OK").click(),
+            _ => _ = ui(h.state_mut(), json!({"commit": true})),
+        }
+        h.run_steps(8);
+        let app = h.state();
+        assert!(!app.dialog_open(), "{route}: OK closes");
+        let st = app.session.active().unwrap();
+        assert_eq!(st.history.past_len(), steps + 1, "{route}: one step");
+        assert_eq!(st.history.undo_label(), Some("Select and Mask"), "{route}");
+        assert!(cov(app, 22, 10) > outside, "{route}: the feather reaches past the old edge");
+        let mut direct = app_with_selection();
+        direct.session.execute(crate::select_mask_view::COMMAND, params).unwrap();
+        for (x, y) in [(5, 5), (19, 10), (22, 10), (10, 24)] {
+            assert_eq!(cov(app, x, y), cov(&direct, x, y), "{route}: ({x}, {y}) as the command gives it");
+        }
+    }
 }
 
 /// Remember Settings keeps the settings for the next time, written on OK; without it the workspace opens on
@@ -582,14 +646,14 @@ fn brush_edits_and_undo_keep_the_cached_selection_in_document_coordinates() {
     assert_preview_blocks(&both, &committed(&app, 3300, 60), 3300, 60);
 }
 
-/// A targeted layer mask supplies the starting pixels even when the document also has a selection.
+/// A targeted layer mask supplies the starting pixels when the document has no selection (#31862).
 #[test]
 fn reduced_preview_edits_the_targeted_layer_mask() {
     let mut app = wide_doc(8);
     app.session.execute("layer.new.layer", json!({})).unwrap();
     app.session.execute("select.rect", json!({"x": 90, "y": 15, "width": 60, "height": 30})).unwrap();
     app.session.execute("layer.layerMask.revealSelection", json!({})).unwrap();
-    app.session.execute("select.rect", json!({"x": 2700, "y": 30, "width": 3, "height": 3})).unwrap();
+    let _ = app.session.execute("select.deselect", json!({}));
     app.ui.mask_target = true;
     open(&mut app).unwrap();
     ui(&mut app, json!({"view": "marchingAnts"}));
@@ -603,7 +667,7 @@ fn reduced_preview_edits_the_targeted_layer_mask() {
     let st = app.session.active().unwrap();
     let mask = &st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().unwrap().surface;
     let full = photocraft_algo::selection::mask_from_surface(Some(mask), Rect::new(0, 0, 3300, 60));
-    assert!(full[30 * 3300 + 100] >= 0.5 && full[31 * 3300 + 2701] < 0.5, "the mask, rather than the separate selection");
+    assert!(full[30 * 3300 + 100] >= 0.5 && full[31 * 3300 + 2701] < 0.5, "the mask, as there is no selection");
     assert_preview_blocks(&low, &full, 3300, 60);
     assert_preview_blocks(&high, &full, 3300, 60);
 }

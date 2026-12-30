@@ -5,7 +5,7 @@ impl PhotocraftApp {
     /// Call from the app creator with `cc.wgpu_render_state`; without it the CPU path is used.
     pub fn set_wgpu(&mut self, rs: eframe::egui_wgpu::RenderState) {
         // Preferences › Performance › cache tile size (PHOTOCRAFT_GPU_TILE still overrides).
-        let tile = self.session.prefs().performance.cache_tile_size;
+        let tile = self.session.prefs().performance.cache_tile_size.tile_side();
         // Escaped driver/setup panics must leave the session and CPU canvas alive.
         self.perf.gpu_info.set_adapter(&rs.adapter.get_info());
         // The browser has no adapter list (egui-wgpu only has it natively).
@@ -96,8 +96,7 @@ impl PhotocraftApp {
         let changed = match result {
             Ok(()) => memo.remove(&key),
             Err((error, true)) if gpu.fault().is_none() => {
-                let now: chrono::DateTime<chrono::Utc> = std::time::SystemTime::now().into();
-                memo.remember(key, error, now.to_rfc3339());
+                memo.remember(key, error, crate::gpu_memo::timestamp_now());
                 true
             }
             Err(_) => false,

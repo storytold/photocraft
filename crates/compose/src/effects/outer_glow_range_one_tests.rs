@@ -8,7 +8,8 @@
 //! Range 25/50/100 keep today's profiles (the measured values, within 4 levels). #15871 measured
 //! Range 2 and Sizes 20 and 5 at Range 1 on the same document (within 3 levels). The cases still
 //! *not measured* (Precise at Range 1, Range 1 with Spread, a custom contour at Range 1, the
-//! Inner Glow Center source at Range 1) pin today's output. The inner test mirrors #14929's
+//! Inner Glow Center source at Range 1) pin today's output; the custom contour follows #15006's
+//! Softer flat-contour edge, measured at Range 50 %. The inner test mirrors #14929's
 //! measured Inner Glow Range-1 profile `0 x8, 19, 128` as a cross-check; it does not claim that
 //! issue's item.
 
@@ -170,10 +171,13 @@ fn outer_glow_range_two_gives_the_measured_profile() {
     assert_all_edges(&measured_doc(glow(0.02), false), 0, false, &[0, 0, 0, 0, 0, 0, 0, 0, 125, 255, 255, 255], 3, "Range 2 %");
 }
 
-/// Not measured, keeps today's behaviour: a custom (flat) contour at Range 1 % keeps the
-/// #11361 reach-capped transfer (solid through 10 px, then no glow).
+/// Not measured at Range 1 %: a custom (flat) contour takes #15006's Softer edge, measured at
+/// Range 50 %. The even-width floor (Size 10's last tap, 10 px out) paints nothing, as the Linear
+/// contour's does; 9 px out (coverage 1/80, about 1/100 past the floor) is nearly solid at this
+/// Range, so the profile is solid through 8 px, then 5, then no glow. Before #15006 it was solid
+/// through 10 px.
 #[test]
-fn outer_glow_range_one_custom_contour_keeps_todays_profile() {
+fn outer_glow_range_one_custom_contour_takes_the_softer_edge() {
     let g = Glow {
         contour: Contour::Custom {
             name: "flat".into(),
@@ -182,7 +186,7 @@ fn outer_glow_range_one_custom_contour_keeps_todays_profile() {
         },
         ..glow(0.01)
     };
-    assert_all_edges(&measured_doc(g, false), 0, false, &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255], 1, "flat contour at Range 1 %");
+    assert_all_edges(&measured_doc(g, false), 0, false, &[0, 0, 0, 0, 0, 0, 0, 0, 5, 255, 255, 255], 2, "flat contour at Range 1 %");
 }
 
 /// Not measured, keeps today's behaviour: an Inner Glow from the Center at Range 1 % (no glow

@@ -52,6 +52,8 @@ pub(crate) fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// [`tick`]'s work once the catalog runs.
 fn follow_catalog(app: &mut PhotocraftApp) {
     let mut layers = std::mem::take(&mut *PENDING.lock().unwrap_or_else(PoisonError::into_inner));
+    // Layers `type.resolveMissingFonts` could not redraw while their document was busy.
+    layers.append(&mut app.session.stale_type_layers);
     let generation = photocraft_text::fonts::installed_catalog().generation();
     if generation != CHECKED.load(Ordering::Relaxed)
         && let Some(engine) = photocraft_text::try_shared()

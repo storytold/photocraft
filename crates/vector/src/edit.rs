@@ -242,6 +242,52 @@ pub fn bend_segment(path: &mut Path, knot: [usize; 2], t: f64, d: [f64; 2]) -> R
     Ok(())
 }
 
+/// Constrain Path Dragging (#13214): drags the segment leaving `knot` by `d` with its two handles kept on their own
+/// lines. Only their lengths change; a drag can take a handle through its anchor to the other side. A straight segment
+/// (both handles retracted) moves as in [`bend_segment`]. As measured in the reference application, where the curve
+/// is grabbed does not matter:
+///
+/// - Lines clearly at an angle (measured from 21 degrees): `d` is split along the two directions, with the weight that
+///   keeps the middle of the curve under the pointer.
+/// - Lines close to parallel (measured up to 20.2 degrees), or one handle retracted: each handle takes the length it
+///   would have if its end moved by `d`. A retracted handle has no direction and stays retracted.
+///
+/// The drag's preview is the shared overlay's copy of this rule (`PathEdit::BendSegment` in craft-draw): change both.
+pub fn bend_segment_constrained(path: &mut Path, knot: [usize; 2], d: [f64; 2]) -> Result<(), String> {
+    let end = segment_end(path, knot)?;
+    let a = *knot_mut(path, knot)?;
+    let b = *knot_mut(path, end)?;
+    if straight(&a, &b) {
+        return move_anchors(path, &[knot, end], d);
+    }
+    let unit = |h: Point, anchor: Point| {
+        let l = dist(h, anchor);
+        if l < 1e-9 { [0.0, 0.0] } else { [(h.x - anchor.x) / l, (h.y - anchor.y) / l] }
+    };
+    let cross = |p: [f64; 2], q: [f64; 2]| p[0] * q[1] - p[1] * q[0];
+    let (va, vb) = (unit(a.out_ctrl, a.anchor), unit(b.in_ctrl, b.anchor));
+    let det = cross(va, vb);
+    let (out, into) = if det.abs() < 0.35 {
+        let along = |h: Point, anchor: Point, v: [f64; 2]| {
+            let to = [h.x - anchor.x + d[0], h.y - anchor.y + d[1]];
+            let l = to[0].hypot(to[1]).copysign(to[0] * v[0] + to[1] * v[1]);
+            add(anchor, [v[0] * l, v[1] * l])
+        };
+        (along(a.out_ctrl, a.anchor, va), along(b.in_ctrl, b.anchor, vb))
+    } else {
+        // At t = 1/2 the point moves by 3/8 of the sum of the two changes.
+        let d = [d[0] * 8.0 / 3.0, d[1] * 8.0 / 3.0];
+        let (da, db) = (cross(d, vb) / det, cross(va, d) / det);
+        (add(a.out_ctrl, [va[0] * da, va[1] * da]), add(b.in_ctrl, [vb[0] * db, vb[1] * db]))
+    };
+    if ![out.x, out.y, into.x, into.y].iter().all(|v| v.is_finite()) {
+        return Err("the drag is too long for this segment".into());
+    }
+    knot_mut(path, knot)?.out_ctrl = out;
+    knot_mut(path, end)?.in_ctrl = into;
+    Ok(())
+}
+
 fn lerp(a: Point, b: Point, t: f64) -> Point {
     Point::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
 }
@@ -275,8 +321,50 @@ pub fn add_anchor(path: &mut Path, knot: [usize; 2], t: f64) -> Result<[usize; 2
     Ok([s, at])
 }
 
-/// Delete Anchor Point: removes a knot. Its neighbours are joined by one segment that keeps the
-/// previous anchor's out handle and the next anchor's in handle; a closed subpath stays closed.
+/// Up to this sin² of the angle between two handles (about 20°, or 20° from opposite) they count as
+/// parallel in [`fit_join`]. Measured: 20.2° still does, 20.4° doesn't (#33144).
+const PARALLEL_SIN2: f64 = 0.12;
+
+/// Fits the segment from `a` to `b`, which replaces the two that met at a deleted anchor `d`, to roughly
+/// their shape (#33144): `a`'s out handle and `b`'s in handle change length along their own direction,
+/// or turn around. Handles that point different ways get the lengths that take the segment's middle
+/// (t = 0.5) through `d`. (Nearly) parallel ones, which may have no such lengths, get the length of the
+/// handle moved by the gap from the old handles' middle to `d`. A retracted handle stays retracted. Both
+/// stay as they are when one would leave the ±1,000,000 px the path commands take.
+fn fit_join(a: &mut Knot, d: Point, b: &mut Knot) {
+    let dot = |p: [f64; 2], q: [f64; 2]| p[0] * q[0] + p[1] * q[1];
+    let cross = |p: [f64; 2], q: [f64; 2]| p[0] * q[1] - p[1] * q[0];
+    // A handle within 1e-9 px of its anchor is retracted, as in `straight`: rounding has no direction.
+    let arm = |h: Point, k: Point| if dist(h, k) < 1e-9 { [0.0, 0.0] } else { [h.x - k.x, h.y - k.y] };
+    let (u, v) = (arm(a.out_ctrl, a.anchor), arm(b.in_ctrl, b.anchor));
+    let mid = eval(&[a.anchor, a.out_ctrl, b.in_ctrl, b.anchor], 0.5);
+    let gap = [d.x - mid.x, d.y - mid.y];
+    let det = cross(u, v);
+    // How much of its own length each handle grows by.
+    let (gu, gv) = if det * det > PARALLEL_SIN2 * dot(u, u) * dot(v, v) {
+        // Solves 3/8 (gu·u + gv·v) = gap; 3/8 is the weight of either control point at t = 0.5.
+        (cross(gap, v) / (0.375 * det), cross(u, gap) / (0.375 * det))
+    } else {
+        let grow = |h: [f64; 2]| {
+            let (moved, len) = ([h[0] + gap[0], h[1] + gap[1]], h[0].hypot(h[1]));
+            let scale = if len > 0.0 { moved[0].hypot(moved[1]) / len } else { 1.0 };
+            (if dot(moved, h) < 0.0 { -scale } else { scale }) - 1.0
+        };
+        (grow(u), grow(v))
+    };
+    let fitted = |k: Point, h: [f64; 2], g: f64| {
+        let to = add(k, [(1.0 + g) * h[0], (1.0 + g) * h[1]]);
+        if dist(to, k) < 1e-9 { k } else { to }
+    };
+    let (out, into) = (fitted(a.anchor, u, gu), fitted(b.anchor, v, gv));
+    if [out.x, out.y, into.x, into.y].iter().all(|c| c.abs() <= 1_000_000.0) {
+        (a.out_ctrl, b.in_ctrl) = (out, into);
+    }
+}
+
+/// Delete Anchor Point: removes a knot. Its neighbours are joined by one segment that keeps roughly
+/// the shape of the two it replaces ([`fit_join`]); a closed subpath stays closed. The last anchor of
+/// a closed pair keeps its handles.
 /// Removing a subpath's last anchor removes the subpath. Refused (unchanged) when it would leave
 /// the path with no anchors at all. Returns whether the subpath was removed.
 pub fn delete_anchor(path: &mut Path, k: [usize; 2]) -> Result<bool, String> {
@@ -289,7 +377,7 @@ pub fn delete_anchor(path: &mut Path, k: [usize; 2]) -> Result<bool, String> {
 }
 
 /// [`delete_anchor`] that also takes the path's only anchor, leaving a path with no subpaths: a
-/// saved path, which Photoshop keeps in the Paths panel empty (#12764).
+/// saved path, which Photoshop keeps in the Paths panel empty (#12764), the Work Path or a shape's path (#33463).
 pub fn delete_anchor_allow_empty(path: &mut Path, [s, k]: [usize; 2]) -> Result<bool, String> {
     knot_mut(path, [s, k])?;
     let sp = path.subpaths.get_mut(s).ok_or_else(|| format!("no subpath {s}"))?;
@@ -297,8 +385,28 @@ pub fn delete_anchor_allow_empty(path: &mut Path, [s, k]: [usize; 2]) -> Result<
         path.subpaths.remove(s);
         return Ok(true);
     }
+    // The anchors either side: an open subpath's end has only one, and a closed pair one for both sides.
+    let last = sp.knots.len() - 1;
+    let before = if k > 0 { Some(k - 1) } else { sp.closed.then_some(last) };
+    let after = if k < last { Some(k + 1) } else { sp.closed.then_some(0) };
+    if let (Some(i), Some(j)) = (before, after)
+        && let Ok([a, d, b]) = sp.knots.get_disjoint_mut([i, k, j])
+    {
+        fit_join(a, d.anchor, b);
+    }
     sp.knots.remove(k);
     Ok(false)
+}
+
+/// ⌫ / Delete with the Curvature Pen: [`delete_anchor`], or with `allow_empty` [`delete_anchor_allow_empty`],
+/// then the subpath's smooth knots get their handles solved again, as after [`move_anchors_curvature`], so the
+/// curve closes up over the gap.
+pub fn delete_anchor_curvature(path: &mut Path, [s, k]: [usize; 2], allow_empty: bool) -> Result<bool, String> {
+    let removed = if allow_empty { delete_anchor_allow_empty(path, [s, k])? } else { delete_anchor(path, [s, k])? };
+    if !removed {
+        move_anchors_curvature(path, &[[s, 0]], [0.0, 0.0])?;
+    }
+    Ok(removed)
 }
 
 /// ⌫ / Delete on a selected anchor: removes the knot and the two segments that meet at it, where
@@ -323,11 +431,66 @@ pub fn delete_anchor_and_segments(path: &mut Path, [s, k]: [usize; 2]) -> Result
     } else if sp.knots.is_empty() {
         sp.knots = after;
     } else if !after.is_empty() {
-        let rest = Subpath { closed: false, knots: after, op: sp.op };
+        let rest = Subpath { closed: false, knots: after, op: split_op(s, sp.op) };
         let at = s.checked_add(1).ok_or_else(|| format!("no subpath after {s}"))?;
         path.subpaths.insert(at, rest);
     }
     Ok(false)
+}
+
+/// The operation of the half split off subpath `s`, which stores `op`. A first subpath stored as
+/// exclude (a traced selection outline) is applied as combine, so its second half combines too.
+fn split_op(s: usize, op: PathOp) -> PathOp {
+    if s == 0 && op == PathOp::Exclude { PathOp::Combine } else { op }
+}
+
+/// [`delete_anchor_and_segments`] for several anchors at once, addressed as `path` has them before the
+/// edit: a subpath keeps each run of anchors left between the removed ones as an open subpath with its
+/// operation (the runs after the first of the path's first subpath, stored as exclude, combine: see
+/// [`split_op`]), a closed one starting after its last removed anchor, and goes with its last anchor. When a
+/// component loses its whole first subpath, the next one of it takes over the operation instead of
+/// joining the component before. May leave the path empty; a bad index changes nothing. Returns the anchors
+/// left of the subpaths that lost one.
+pub fn delete_anchors_and_segments(path: &mut Path, anchors: &[[usize; 2]]) -> Result<Vec<[usize; 2]>, String> {
+    let mut removed: Vec<Vec<bool>> = path.subpaths.iter().map(|sp| vec![false; sp.knots.len()]).collect();
+    for [s, k] in anchors {
+        *removed.get_mut(*s).and_then(|sp| sp.get_mut(*k)).ok_or_else(|| format!("no knot {k} in subpath {s}"))? = true;
+    }
+    let mut lost_head = None;
+    let mut left: Vec<Subpath> = Vec::with_capacity(path.subpaths.len());
+    let mut touched = Vec::new();
+    for (mut sp, removed) in std::mem::take(&mut path.subpaths).into_iter().zip(removed) {
+        if sp.op != PathOp::Join {
+            lost_head = None;
+        }
+        if !removed.is_empty() && removed.iter().all(|r| *r) {
+            if sp.op != PathOp::Join {
+                lost_head = Some(sp.op);
+            }
+            continue;
+        }
+        if let Some(op) = lost_head.take() {
+            sp.op = op;
+        }
+        let Some(last) = removed.iter().rposition(|r| *r) else {
+            left.push(sp);
+            continue;
+        };
+        let mut knots: Vec<(Knot, bool)> = sp.knots.into_iter().zip(removed).collect();
+        if sp.closed {
+            knots.rotate_left(last);
+        }
+        let head = left.is_empty();
+        let runs = knots.split(|(_, removed)| *removed).filter(|run| !run.is_empty());
+        for (n, run) in runs.enumerate() {
+            touched.extend((0..run.len()).map(|k| [left.len(), k]));
+            // The runs after the first of the path's first subpath: see `split_op`.
+            let op = if head && n > 0 { split_op(0, sp.op) } else { sp.op };
+            left.push(Subpath { closed: false, knots: run.iter().map(|(k, _)| *k).collect(), op });
+        }
+    }
+    path.subpaths = left;
+    Ok(touched)
 }
 
 /// Why open subpath `s` can't split in two before knot `end`, the second half keeping its op,
@@ -336,7 +499,7 @@ pub fn delete_anchor_and_segments(path: &mut Path, [s, k]: [usize; 2]) -> Result
 /// [`PathOp::Join`] subpath after the first (both halves stay in its component), or a Combine
 /// subpath that is a component of its own and whose halves don't overlap. Not a subpath that
 /// subtracts, intersects or excludes, the first subpath with another stored op (it acts as
-/// Combine, the copy wouldn't), or one a Join subpath after it belongs with. Overlapping halves
+/// Combine, the copy wouldn't; one stored as Exclude can, see [`split_op`]), or one a Join subpath after it belongs with. Overlapping halves
 /// are refused because one component sums their winding numbers while two are each filled on
 /// their own and united: where their windings cancel (a reversed half inside the other) or,
 /// under even-odd, wherever they overlap, the fill would change.
@@ -346,7 +509,7 @@ fn split_refusal(path: &Path, s: usize, end: usize) -> Option<&'static str> {
         return None;
     }
     let next_joins = s.checked_add(1).and_then(|n| path.subpaths.get(n)).is_some_and(|n| n.op == PathOp::Join);
-    if sp.op != PathOp::Combine || next_joins {
+    if split_op(s, sp.op) != PathOp::Combine || next_joins {
         return Some(
             "deleting this segment would split a shape component that subtracts, intersects, excludes or joins other subpaths; that isn't supported yet",
         );
@@ -390,7 +553,7 @@ pub fn delete_segment(path: &mut Path, [s, k]: [usize; 2]) -> Result<(), String>
         return Err(why.into());
     }
     // Open: `end` = `k + 1` < len.
-    let rest = Subpath { closed: false, knots: sp.knots.split_off(end), op: sp.op };
+    let rest = Subpath { closed: false, knots: sp.knots.split_off(end), op: split_op(s, sp.op) };
     let at = s.checked_add(1).ok_or_else(|| format!("no subpath after {s}"))?;
     path.subpaths.insert(at, rest);
     Ok(())
@@ -415,51 +578,15 @@ pub fn anchors_in(path: &Path, [x0, y0, x1, y1]: [f64; 4]) -> Vec<[usize; 2]> {
     out
 }
 
-/// The Curvature Pen's knots, `[anchor, in, out]`, through `anchors`: a smooth curve that passes
-/// through every anchor, Catmull-Rom style. An inner anchor's handles lie on the line parallel
-/// to its neighbours' chord (so they are collinear), each a third of the distance to the
-/// neighbour on its side long (the chordal scaling that keeps uneven spacing from overshooting).
-/// The ends of an open path aim at their neighbour's nearer handle. `corners[i]` retracts anchor
-/// `i`'s handles (a corner point); a missing entry is smooth. Coincident points give retracted
-/// handles, never NaN.
+/// The Curvature Pen's knots, `[anchor, in, out]`, through `anchors`: the handles of
+/// [`crate::curvature::curvature_handles`], the rule the pen overlay draws with, so an edit through the engine gives
+/// the curve the pen shows. `corners[i]` retracts anchor `i`'s handles (a corner
+/// point); a missing entry is smooth. Coincident points give retracted handles, never NaN.
 pub fn curvature_knots(anchors: &[[f64; 2]], corners: &[bool], closed: bool) -> Vec<[[f64; 2]; 3]> {
-    let n = anchors.len();
-    let mut knots: Vec<[[f64; 2]; 3]> = anchors.iter().map(|&a| [a; 3]).collect();
-    let dist = |a: [f64; 2], b: [f64; 2]| (b[0] - a[0]).hypot(b[1] - a[1]);
-    let unit = |a: [f64; 2], b: [f64; 2]| {
-        let l = dist(a, b);
-        (l > 1e-9).then(|| [(b[0] - a[0]) / l, (b[1] - a[1]) / l])
-    };
-    let corner = |i: usize| corners.get(i).copied().unwrap_or(false);
-    let inner = |i: usize| closed || (i > 0 && i + 1 < n);
-    for (i, &p) in anchors.iter().enumerate() {
-        if n < 3 || corner(i) || !inner(i) {
-            continue;
-        }
-        let prev = anchors[(i + n - 1) % n];
-        let next = anchors[(i + 1) % n];
-        let Some(d) = unit(prev, next).or_else(|| unit(p, next)) else { continue };
-        let (li, lo) = (dist(prev, p) / 3.0, dist(p, next) / 3.0);
-        knots[i] = [p, [p[0] - d[0] * li, p[1] - d[1] * li], [p[0] + d[0] * lo, p[1] + d[1] * lo]];
-    }
-    if !closed && n >= 3 {
-        for (end, nb, take_in) in [(0, 1, true), (n - 1, n - 2, false)] {
-            if corner(end) {
-                continue;
-            }
-            let p = anchors[end];
-            let aim = if take_in { knots[nb][1] } else { knots[nb][2] };
-            let Some(d) = unit(p, aim) else { continue };
-            let l = dist(p, anchors[nb]) / 3.0;
-            let h = [p[0] + d[0] * l, p[1] + d[1] * l];
-            if take_in {
-                knots[end][2] = h;
-            } else {
-                knots[end][1] = h;
-            }
-        }
-    }
-    knots
+    use crate::curvature::{V, curvature_handles};
+    let points: Vec<V> = anchors.iter().map(|&[x, y]| V::new(x, y)).collect();
+    let handles = curvature_handles(&points, corners, closed);
+    anchors.iter().zip(handles).map(|(&p, (before, after))| [p, [before.x, before.y], [after.x, after.y]]).collect()
 }
 
 /// The point at parameter `t` of the cubic segment `[anchor, out, in, anchor]`.
@@ -500,6 +627,75 @@ pub fn hit(path: &Path, p: Point, tol: f64, handles: &[([usize; 2], Handle)]) ->
         })
     });
     nearest(&mut segs)
+}
+
+/// Where Add Anchor Point splits the path for a click at `p` that landed on the anchor `knot`: the
+/// neighbouring segment nearest `p` (the one arriving at the anchor when both are equally near) as
+/// the knot it leaves, and the curve parameter of its point nearest `p`, at least `gap` away from
+/// the anchor so that the new anchor never sits on it. `None` when the anchor has no segment that
+/// reaches that far.
+pub fn split_beside_anchor(path: &Path, knot: [usize; 2], p: Point, gap: f64) -> Option<([usize; 2], f64)> {
+    let [s, k] = knot;
+    let sp = path.subpaths.get(s)?;
+    let anchor = sp.knots.get(k)?.anchor;
+    let before = k.checked_sub(1).or_else(|| if sp.closed { sp.knots.len().checked_sub(1) } else { None });
+    let beside = |from: usize, arriving: bool| {
+        let end = segment_end(path, [s, from]).ok()?;
+        let (a, b) = (sp.knots.get(from)?, sp.knots.get(end[1])?);
+        let seg = [a.anchor, a.out_ctrl, b.in_ctrl, b.anchor];
+        // The parameter `u` away from this anchor along the segment.
+        let t_at = |u: f64| if arriving { 1.0 - u } else { u };
+        let clear = |u: f64| dist(eval(&seg, t_at(u)), anchor) >= gap;
+        let mut u = t_at(nearest_t(&seg, p));
+        let near = dist(eval(&seg, t_at(u)), p);
+        // A segment with a coordinate that is no number has no nearest point.
+        if !near.is_finite() {
+            return None;
+        }
+        if !clear(u) {
+            // Walk away from the anchor to the first point `gap` off it.
+            let first = (1..=SAMPLES).find(|&i| clear(i as f64 / SAMPLES as f64))?;
+            let (mut inside, mut outside) = ((first - 1) as f64 / SAMPLES as f64, first as f64 / SAMPLES as f64);
+            for _ in 0..REFINE {
+                let mid = (inside + outside) / 2.0;
+                if clear(mid) { outside = mid } else { inside = mid }
+            }
+            u = outside;
+        }
+        let t = t_at(u);
+        (t > 0.0 && t < 1.0).then_some((near, [s, from], t))
+    };
+    let (arriving, leaving) = (before.and_then(|from| beside(from, true)), beside(k, false));
+    let chosen = match (arriving, leaving) {
+        // Equally near up to rounding: the arriving segment.
+        (Some(a), Some(l)) => {
+            if l.0 + gap * 1e-3 < a.0 {
+                l
+            } else {
+                a
+            }
+        }
+        (a, l) => a.or(l)?,
+    };
+    Some((chosen.1, chosen.2))
+}
+
+const SAMPLES: usize = 64;
+const REFINE: usize = 40;
+
+/// The parameter of the point of `seg` nearest `p`: the nearest of [`SAMPLES`] steps, narrowed
+/// between its neighbours. The work is bounded whatever the coordinates are.
+fn nearest_t(seg: &[Point; 4], p: Point) -> f64 {
+    let off = |t: f64| dist(eval(seg, t), p);
+    let step = 1.0 / SAMPLES as f64;
+    let best = (0..=SAMPLES).map(|i| i as f64 * step).min_by(|&a, &b| off(a).total_cmp(&off(b))).unwrap_or(0.5);
+    let (mut lo, mut hi) = ((best - step).max(0.0), (best + step).min(1.0));
+    for _ in 0..REFINE {
+        let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+        if off(a) <= off(b) { hi = b } else { lo = a }
+    }
+    let t = (lo + hi) / 2.0;
+    if off(best) <= off(t) { best } else { t }
 }
 
 #[cfg(test)]
@@ -770,15 +966,48 @@ mod tests {
     }
 
     #[test]
-    fn deleting_joins_the_neighbours_with_their_handles() {
+    fn deleting_joins_the_neighbours_and_keeps_the_curves_shape() {
         let mut sq = Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)])]);
         assert!(!delete_anchor(&mut sq, [0, 2]).unwrap());
-        assert_eq!((sq.subpaths[0].knots.len(), sq.subpaths[0].closed), (3, true));
-        let mut c = Path::new(vec![Subpath::polyline(&[(0.0, 50.0), (50.0, 0.0), (100.0, 50.0)])]);
-        c.subpaths[0].knots[0].out_ctrl = Point::new(10.0, 20.0);
-        c.subpaths[0].knots[2].in_ctrl = Point::new(90.0, 20.0);
-        delete_anchor(&mut c, [0, 1]).unwrap();
-        assert_eq!(c.subpaths[0].segments(), vec![[Point::new(0.0, 50.0), Point::new(10.0, 20.0), Point::new(90.0, 20.0), Point::new(100.0, 50.0)]]);
+        assert_eq!(sq, Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (10.0, 0.0), (0.0, 10.0)])]), "a corner's join is straight");
+        // Measured (#33144): a, its out handle, the deleted anchor, b's in handle, b; then the two new handles.
+        type P = (f64, f64);
+        let cases: [([P; 5], [P; 2]); 9] = [
+            // Parallel handles: an arch, its top off centre, one handle retracted, the anchor on the other side.
+            ([(100., 450.), (100., 350.), (250., 300.), (400., 350.), (400., 450.)], [(100., 275.), (400., 275.)]),
+            ([(100., 450.), (100., 350.), (200., 300.), (400., 350.), (400., 450.)], [(100., 268.), (400., 268.)]),
+            ([(100., 450.), (100., 350.), (250., 300.), (400., 450.), (400., 450.)], [(100., 237.5), (400., 450.)]),
+            ([(220., 530.), (220., 490.), (280., 570.), (340., 490.), (340., 530.)], [(220., 560.), (340., 560.)]),
+            // 20.2 degrees apart and 161 (nearly opposite) still count as parallel, 20.4 degrees doesn't.
+            ([(30., 150.), (37.015, 110.62), (80., 90.), (142.985, 110.62), (150., 150.)], [(42.26, 81.17), (137.39, 79.23)]),
+            ([(30., 150.), (69.452, 143.398), (80., 90.), (110.548, 143.398), (150., 150.)], [(97.39, 138.72), (72.05, 136.96)]),
+            ([(30., 150.), (37.083, 110.632), (80., 90.), (142.917, 110.632), (150., 150.)], [(31.06, 144.1), (122.27, -4.1)]),
+            // Handles that point different ways: an S-curve's retract, an uneven curve's first one turns around.
+            ([(100., 450.), (150., 350.), (300., 450.), (450., 350.), (500., 450.)], [(100., 450.), (500., 450.)]),
+            ([(100., 450.), (125., 400.), (194., 366.), (350., 325.), (400., 450.)], [(66.8, 516.4), (283.9, 159.6)]),
+        ];
+        let near = |p: Point, (x, y): P| dist(p, Point::new(x, y)) < 0.1;
+        for ([a, out, d, into, b], [want_out, want_in]) in cases {
+            let mut knots = Subpath::polyline(&[a, d, b]).knots;
+            knots[0].out_ctrl = Point::new(out.0, out.1);
+            knots[2].in_ctrl = Point::new(into.0, into.1);
+            // Open, and closed with the deleted anchor first, so that its neighbours wrap around.
+            for (closed, k) in [(false, 1), (true, 0)] {
+                let mut knots = knots.clone();
+                knots.rotate_left(1 - k);
+                let mut p = Path::new(vec![Subpath { closed, knots, op: PathOp::default() }]);
+                delete_anchor(&mut p, [0, k]).unwrap();
+                let (from, to) = if closed { (at(&p, 0, 1), at(&p, 0, 0)) } else { (at(&p, 0, 0), at(&p, 0, 1)) };
+                assert!(near(from.out_ctrl, want_out) && near(to.in_ctrl, want_in), "{a:?} {d:?} closed={closed}: {from:?} {to:?}");
+                assert!(near(from.in_ctrl, a) && near(to.out_ctrl, b), "the outer handles stay");
+                // A retracted handle sits exactly on its anchor, as the straight-segment checks elsewhere expect.
+                assert!([(from.out_ctrl, from.anchor), (to.in_ctrl, to.anchor)].iter().all(|(h, k)| dist(*h, *k) > 1.0 || h == k));
+            }
+        }
+        // An open end joins nothing: its neighbour keeps its handles.
+        let mut c = curve();
+        delete_anchor(&mut c, [0, 0]).unwrap();
+        assert_eq!(at(&c, 0, 0), at(&curve(), 0, 1));
     }
 
     #[test]
@@ -867,6 +1096,10 @@ mod tests {
             assert_eq!(p.subpaths.iter().map(|sp| sp.op).collect::<Vec<_>>(), [PathOp::Combine, op, op], "{op:?}");
             assert_eq!(p.components().iter().map(|r| r.end).collect::<Vec<_>>(), ends, "{op:?}");
         }
+        // A traced outline stores exclude on its first subpath, which still splits.
+        let mut p = Path::new(vec![line(PathOp::Exclude)]);
+        delete_segment(&mut p, [0, 0]).unwrap();
+        assert_eq!(p.subpaths.iter().map(|sp| sp.op).collect::<Vec<_>>(), [PathOp::Exclude, PathOp::Combine]);
     }
 
     #[test]
@@ -912,6 +1145,39 @@ mod tests {
         let mut p = line();
         delete_anchor_and_segments(&mut p, [0, 1]).unwrap();
         assert_eq!(p, Path::new(vec![Subpath::polyline(&[(0.0, 0.0)]), Subpath::polyline(&[(20.0, 0.0), (30.0, 0.0)])]));
+        // The half split off a traced outline, which stores exclude on its first subpath, combines.
+        let mut p = line();
+        p.subpaths[0].op = PathOp::Exclude;
+        delete_anchor_and_segments(&mut p, [0, 1]).unwrap();
+        assert_eq!(p.subpaths.iter().map(|sp| sp.op).collect::<Vec<_>>(), [PathOp::Exclude, PathOp::Combine]);
+    }
+
+    /// #33233: the indices are those before the edit, although the first removal opens and renumbers a closed subpath.
+    #[test]
+    fn deleting_several_anchors_keeps_the_runs_between_them() {
+        let square = Subpath::polygon(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+        let line = Subpath::polyline(&[(0.0, 0.0), (10.0, 0.0), (20.0, 0.0), (30.0, 0.0)]).with_op(PathOp::Subtract);
+        let hole = square.clone().with_op(PathOp::Join);
+        let before = Path::new(vec![square, line, hole.clone()]);
+        let mut p = before.clone();
+        let touched = delete_anchors_and_segments(&mut p, &[[0, 1], [0, 2], [1, 1]]).unwrap();
+        assert_eq!(touched, [[0, 0], [0, 1], [1, 0], [2, 0], [2, 1]], "every anchor left but the hole's");
+        let left = |pts: &[(f64, f64)]| Subpath::polyline(pts).with_op(PathOp::Subtract);
+        assert_eq!(
+            p.subpaths,
+            [Subpath::polyline(&[(0.0, 10.0), (0.0, 0.0)]), left(&[(0.0, 0.0)]), left(&[(20.0, 0.0), (30.0, 0.0)]), hole.clone()],
+            "the closed square opens after its last removed anchor, the line splits"
+        );
+        let mut p = before.clone();
+        delete_anchors_and_segments(&mut p, &[[1, 3], [1, 0], [1, 2], [1, 1]]).unwrap();
+        assert_eq!(p.subpaths.get(1), Some(&hole.with_op(PathOp::Subtract)), "the hole still subtracts, it does not join the square");
+        let mut p = before.clone();
+        assert!(delete_anchors_and_segments(&mut p, &[[0, 1], [0, 4]]).is_err());
+        assert_eq!(p, before, "a bad index changes nothing");
+        // The runs split off a traced outline, which stores exclude on its first subpath, combine.
+        let mut p = Path::new(vec![Subpath::polyline(&[(0.0, 0.0), (10.0, 0.0), (20.0, 0.0), (30.0, 0.0)]).with_op(PathOp::Exclude)]);
+        delete_anchors_and_segments(&mut p, &[[0, 1]]).unwrap();
+        assert_eq!(p.subpaths.iter().map(|sp| sp.op).collect::<Vec<_>>(), [PathOp::Exclude, PathOp::Combine]);
     }
 
     #[test]
@@ -1008,3 +1274,11 @@ mod edit_delete_last_anchor_tests;
 #[cfg(test)]
 #[path = "edit_add_anchor_straight_tests.rs"]
 mod edit_add_anchor_straight_tests;
+
+#[cfg(test)]
+#[path = "edit_split_beside_anchor_tests.rs"]
+mod edit_split_beside_anchor_tests;
+
+#[cfg(test)]
+#[path = "edit_constrain_segment_tests.rs"]
+mod edit_constrain_segment_tests;

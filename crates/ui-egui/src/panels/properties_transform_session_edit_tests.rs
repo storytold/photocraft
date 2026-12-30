@@ -304,10 +304,10 @@ fn without_a_box_the_panel_edits_the_layer() {
     assert_eq!(history(&h).len(), steps + 3, "the panel edits again after the box closed");
 }
 
-/// The section's header toggle keeps keyboard focus while the box is open: only the number fields give theirs up, so
+/// The section's header toggle can take keyboard focus while the box is open: only the number fields give theirs up, so
 /// a keyboard user who reaches the toggle can still open and close the section.
 #[test]
-fn the_transform_headers_toggle_keeps_focus_under_the_box() {
+fn the_transform_headers_toggle_takes_focus_under_the_box() {
     fn toggle_focused(h: &H) -> bool {
         h.query_all_by_role_and_label(Role::Button, "Transform").find(|node| node.rect().min.y > 100.0).expect("the Transform section's toggle").is_focused()
     }
@@ -319,7 +319,8 @@ fn the_transform_headers_toggle_keeps_focus_under_the_box() {
     focus_toggle(&mut h);
     assert!(toggle_focused(&h), "without a box the toggle takes focus");
     open(&mut h);
-    assert!(toggle_focused(&h), "the toggle keeps the focus it had when the box opened");
+    // Opening the box hands a stop that takes no letters to the canvas once, so the arrow keys move the box; the toggle
+    // is not locked out, as taking focus back below shows.
     let at = field_at(&h, "Width", true);
     click(&mut h, at);
     assert!(!caret(&h), "the fields still take no caret");
@@ -363,4 +364,210 @@ fn a_closed_transform_section_stays_closed_under_the_box() {
     h.run_steps(4);
     assert!(!is_open(&h));
     assert_eq!(panel_fields(&h), 0, "still closed after the box");
+}
+
+/// Clicking a Properties Transform field while a transform box is open keeps Enter in the panel:
+/// pressing Enter once or twice does not commit the box, and Escape still cancels with no step (#18645).
+#[test]
+fn enter_after_clicking_a_properties_transform_field_does_not_commit_and_escape_cancels() {
+    for kind in [Kind::Pixels, Kind::Shape] {
+        for label in FIELDS {
+            let mut h = harness(kind);
+            let (before, steps) = (layer(&h), history(&h));
+            open(&mut h);
+            if kind == Kind::Pixels {
+                scale_in_bar(&mut h, "125");
+            }
+            let at = field_at(&h, label, true);
+            click(&mut h, at);
+            assert!(!caret(&h), "{kind:?} {label}: no caret in the panel under the box");
+            for press in 1..=2 {
+                h.key_press(Key::Enter);
+                h.run_steps(6);
+                assert!(is_open(&h), "{kind:?} {label}: Enter #{press} must not commit the transform");
+                assert_eq!(history(&h), steps, "{kind:?} {label}: Enter #{press} adds no history step");
+                assert!(layer(&h) == before, "{kind:?} {label}: Enter #{press} leaves the layer untouched");
+            }
+            h.key_press(Key::Escape);
+            h.run_steps(6);
+            assert!(!is_open(&h), "{kind:?} {label}: Escape after Enter cancels the transform");
+            assert_eq!(history(&h), steps, "{kind:?} {label}: Escape adds no history step");
+            assert!(layer(&h) == before, "{kind:?} {label}: Escape restores the layer as before");
+        }
+    }
+}
+
+/// Returning to the canvas lets Enter commit the transform again; without a box, Enter in a
+/// Properties Transform field still commits the field as today (#18645).
+#[test]
+fn returning_to_canvas_commits_on_enter_and_without_box_panel_enter_commits() {
+    // Clicking the canvas after clicking a Properties Transform field gives Enter back to the box.
+    let mut h = harness(Kind::Pixels);
+    let steps = history(&h).len();
+    open(&mut h);
+    scale_in_bar(&mut h, "125");
+    let at = field_at(&h, "Width", true);
+    click(&mut h, at);
+    h.key_press(Key::Enter);
+    h.run_steps(6);
+    assert!(is_open(&h), "Enter stays in the panel while it holds focus");
+    let box_center = crate::canvas::testing::to_screen(h.state(), [200.0, 175.0]);
+    click(&mut h, box_center);
+    assert!(is_open(&h), "clicking inside the transform box returns focus without committing");
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    assert!(!is_open(&h), "Enter commits once focus returns to the canvas");
+    assert_eq!(history(&h).len(), steps + 1, "one Free Transform step");
+    assert_eq!(bounds(&h), [75, 81, 325, 269]);
+
+    // With no transform box open, Enter in a panel field commits the field edit as today.
+    let mut h = harness(Kind::Pixels);
+    let steps = history(&h).len();
+    let at = field_at(&h, "Width", true);
+    click(&mut h, at);
+    assert!(caret(&h), "without a box, clicking Width puts the caret there");
+    type_over(&mut h, "400");
+    h.key_press(Key::Enter);
+    h.run_steps(6);
+    assert_eq!(bounds(&h), [100, 100, 500, 400], "Enter commits W 400 (linked: 400 × 300)");
+    assert_eq!(history(&h).len(), steps + 1);
+}
+
+/// The panel moves while the section and the panel replay at their new place: the rect that decides which click holds
+/// Enter follows the fields, so a click where they were does not hold it (#18645).
+#[test]
+fn the_transform_fields_rect_follows_the_panel_when_it_moves() {
+    use craft::behavior::dock::Action;
+    let mut h = harness(Kind::Pixels);
+    open(&mut h);
+    let width = |h: &H| field_at(h, "Width", true);
+    let (before, old) = (width(&h), h.state().properties_transform_rect.expect("the fields show").1);
+    assert!(old.expand(1.0).contains(egui::pos2(before.x, before.y)), "the rect holds the fields");
+    crate::panel_docking::apply(h.state_mut(), vec![Action::set_minimized("color".to_owned(), true)]).unwrap();
+    h.run_steps(6);
+    let after = width(&h);
+    assert!((after.y - before.y).abs() > 1.0, "the minimized Color panel moves the Properties fields");
+    let (_, rect, _) = h.state().properties_transform_rect.expect("the fields still show");
+    assert!(rect.expand(1.0).contains(egui::pos2(after.x, after.y)), "the rect holds the fields where they are now");
+    assert!(!rect.expand(1.0).contains(egui::pos2(before.x, before.y)), "and not where they were");
+    click(&mut h, before);
+    assert!(!h.state().properties_transform_holds_enter, "a click where the fields were holds nothing");
+}
+
+/// Shift+Tab hides the panels without a change of their layout: a click in the fields before it holds Enter no more, so
+/// Enter commits the transform (#18645).
+#[test]
+fn hiding_the_panels_gives_enter_back_to_the_box() {
+    let mut h = harness(Kind::Pixels);
+    open(&mut h);
+    let at = field_at(&h, "Width", true);
+    click(&mut h, at);
+    assert!(h.state().properties_transform_holds_enter, "a click in the fields holds Enter");
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    h.run_steps(4);
+    assert!(crate::view_cmds::chrome_hiding(h.state()), "Shift+Tab hides the panels");
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    assert!(!is_open(&h), "Enter commits with the panel hidden");
+}
+
+/// The panel's body scrolls: the part of the fields scrolled out of sight takes no click, so a click on what shows in
+/// its place does not hold Enter (#18645).
+#[test]
+fn a_click_where_scrolled_out_transform_fields_would_be_holds_nothing() {
+    let mut h = harness(Kind::Pixels);
+    h.set_size(vec2(1400.0, 600.0));
+    h.run_steps(4);
+    open(&mut h);
+    let rect = |h: &H| h.state().properties_transform_rect.expect("the fields show").1;
+    let whole = rect(&h);
+    h.hover_at(whole.center());
+    h.run_steps(1);
+    // The section's header scrolls out first: scroll on until the panel cuts the fields.
+    for _ in 0..20 {
+        h.event(Event::MouseWheel {
+            source: egui::MouseWheelSource::Unknown,
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -10.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+        });
+        h.run_steps(20);
+        if rect(&h).height() < whole.height() - 4.0 {
+            break;
+        }
+    }
+    let shown = rect(&h);
+    assert!(shown.is_positive() && shown.height() < whole.height() - 4.0, "part of the fields is scrolled out: {whole:?} -> {shown:?}");
+    // The hidden part stands above the shown one, over the panel's header.
+    click(&mut h, egui::pos2(shown.center().x, shown.min.y - 4.0));
+    assert!(!h.state().properties_transform_holds_enter, "a click above the shown part holds nothing");
+}
+
+/// A right click away from the fields ends the hold as a click does; one on them keeps it (#18645).
+#[test]
+fn a_right_click_elsewhere_gives_enter_back_to_the_box() {
+    let mut h = harness(Kind::Pixels);
+    open(&mut h);
+    let at = field_at(&h, "Width", true);
+    click(&mut h, at);
+    let right_press = |h: &mut H, at: Pos2| {
+        h.hover_at(at);
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+            h.run_steps(1);
+        }
+        h.state().properties_transform_holds_enter
+    };
+    assert!(right_press(&mut h, at), "on the fields Enter stays held");
+    let header = egui::pos2(at.x, h.state().properties_transform_rect.expect("the fields show").1.min.y - 12.0);
+    assert!(!right_press(&mut h, header), "a right click on the section's header ends the hold");
+}
+
+/// A box opened in the frame that ended the one before it starts without that one's hold on Enter (#18645).
+#[test]
+fn a_box_opened_in_the_frame_the_last_one_ended_takes_enter() {
+    let mut h = harness(Kind::Pixels);
+    open(&mut h);
+    let at = field_at(&h, "Width", true);
+    click(&mut h, at);
+    assert!(h.state().properties_transform_holds_enter, "a click in the fields holds Enter");
+    crate::transform_tool::cancel(h.state_mut());
+    open(&mut h);
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    assert!(!is_open(&h), "Enter applies the new box");
+}
+
+/// A screen reader's click on the bar's commit button applies the box while a Properties click holds Enter: the hold is
+/// on the key, not on the button (#18645).
+#[test]
+fn an_accessible_click_on_the_commit_button_applies_the_box_while_enter_is_held() {
+    let mut h = harness(Kind::Pixels);
+    open(&mut h);
+    let at = field_at(&h, "Width", true);
+    click(&mut h, at);
+    assert!(h.state().properties_transform_holds_enter, "a click in the fields holds Enter");
+    h.get_by_role_and_label(Role::Button, "Commit transform").click_accesskit();
+    settle(&mut h);
+    assert!(!is_open(&h), "the commit button applies the box");
+}
+
+/// Shift+Tab leaves the fields at the end of its pass: an Enter that comes after it in the same batch of events gets the
+/// box, not the hold of the click that came before (#18645). A plain Tab stays in the panel (#25387).
+#[test]
+fn a_shift_tab_before_enter_in_one_batch_gives_enter_back_to_the_box() {
+    let mut h = harness(Kind::Pixels);
+    open(&mut h);
+    let at = field_at(&h, "Width", true);
+    click(&mut h, at);
+    assert!(h.state().properties_transform_holds_enter, "a click in the fields holds Enter");
+    for (key, modifiers) in [(Key::Tab, Modifiers::SHIFT), (Key::Enter, Modifiers::NONE)] {
+        for pressed in [true, false] {
+            h.event(Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers });
+        }
+    }
+    settle(&mut h);
+    assert!(!is_open(&h), "the Enter that follows the Shift+Tab applies the box");
 }

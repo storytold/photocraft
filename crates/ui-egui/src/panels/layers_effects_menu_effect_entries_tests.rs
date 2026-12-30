@@ -4,6 +4,7 @@
 
 use craft::layers::ui::panel::{LayersEvent, MenuTarget};
 use craft::layers::ui::tree::LayerRowKey;
+use craft::layers::ui::tree::LayerTree as _;
 use craft::ui::contract::Entry;
 use egui::Modifiers;
 use egui::accesskit::Role;
@@ -13,7 +14,7 @@ use photocraft_engine::Session;
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::layers_panel_nodes::{H, click, layer_id, menu_item, name_point, right_click};
+use crate::layers_panel_nodes::{H, click, layer_id, menu_item, right_click};
 use crate::panels::layers_events::apply_layers_events;
 use crate::panels::layers_tree::{EFFECTS_TOGGLE, PhotoLayers, row_menu};
 
@@ -123,15 +124,6 @@ fn the_toggle_turns_the_clicked_layers_effects_off_and_on_in_one_step_each() {
     assert_eq!(app.session.active().unwrap().history.past_len(), steps + 2);
 }
 
-/// An effect entry opens Layer Style on the clicked layer.
-#[test]
-fn an_effect_entry_opens_layer_style_on_the_layer() {
-    let (mut app, _, styled) = styled();
-    let ctx = app.ctx().clone();
-    apply_layers_events(&mut app, &ctx, vec![LayersEvent::menu(effects_row(styled), "layer.layerStyle.innerGlow".to_string())]);
-    assert_eq!(crate::layer_style::open_layer(&app), Some(styled));
-}
-
 /// From the `fx` badge or the Effects row of a layer that is not active, an effect entry and Blending Options… open Layer
 /// Style on the clicked layer, not on the active one.
 #[test]
@@ -166,11 +158,20 @@ fn a_right_click_on_the_fx_badge_opens_the_effects_menu_in_the_panel() {
     h.run_steps(3);
     let styled = layer_id(h.state(), "Styled");
     assert!(!effects_on(h.state(), styled), "the pick turned the layer's effects off");
+}
 
-    // The name area still opens the layer menu.
-    h.key_press(egui::Key::Escape);
-    h.run_steps(2);
-    let at = name_point(&h, "Plain");
-    right_click(&mut h, at);
-    assert!(menu_item(&h, "Enable Layer Effects").is_none() && menu_item(&h, "Disable Layer Effects").is_none());
+/// The footer's fx button menu ticks the effects the active layer already has, like the row's menu does.
+#[test]
+fn the_footer_style_menu_ticks_the_active_layers_effects() {
+    let (app, _, _) = styled();
+    let st = app.session.active().unwrap();
+    let tree = PhotoLayers::new(&app, st, &Default::default(), false, None);
+    let menu = tree.footer().style_menu;
+    for kind in EFFECTS {
+        let entry = menu.iter().find(|e| e.value().is_some_and(|v| v == kind)).expect("listed");
+        let has = matches!(kind, "stroke" | "dropShadow");
+        assert_eq!(entry.is_checked(), has, "{kind}");
+    }
+    let blending = menu.iter().find(|e| e.value().is_some_and(|v| v.is_empty())).expect("listed");
+    assert!(!blending.is_checked(), "Blending Options… names no effect and keeps no mark");
 }

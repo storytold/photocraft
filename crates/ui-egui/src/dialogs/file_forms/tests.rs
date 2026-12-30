@@ -17,6 +17,12 @@ fn set(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, field: &str, 
     app.framework.dialogs.set_json_field(ctx, id, field, value).unwrap_or_else(|e| panic!("{field}: {e}"));
 }
 
+/// One pass of the dialogs, so a row's own draw sees the writes the form made.
+fn pass(app: &mut PhotocraftApp) {
+    let ctx = app.ctx().clone();
+    ctx.run_ui(Default::default(), |ui| crate::dialogs::run(app, ui)).textures_delta.clear();
+}
+
 /// Actions in sets A and B: Create Droplet starts on the selected action's set and saves that action's steps, not
 /// the first action's.
 #[test]
@@ -63,15 +69,17 @@ fn create_droplet_uses_the_action_selected_in_the_form() {
     }
     app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
     let id = open_create_droplet(&mut app).unwrap();
-    assert!(app.framework.dialogs.set_json_field(&ctx, id, "action", json!("Missing")).is_err(), "the action choice offers the listed actions");
+    // The Action row follows the Set row (#13672): it takes a write as an open row does, and its next draw keeps an
+    // action the chosen Set entry holds.
     set(&mut app, &ctx, id, "action", json!("Rotate"));
+    pass(&mut app);
     set(&mut app, &ctx, id, "path", json!(path));
     // #13711: the form opens on Destination None; this flow runs a droplet, so it picks Folder.
     set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "output", json!(output));
     crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
     let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(saved["action"]["steps"], json!([["image.imageRotation.90cw", {}]]));
+    assert_eq!(saved["action"]["steps"], json!([["image.imageRotation.90cw", {}]]), "the droplet holds the chosen action");
     let result = photocraft_engine::Session::new().execute("file.automate.runDroplet", json!({"droplet": path, "input": [input]})).unwrap();
     assert_eq!(result["errors"], json!([]));
     let image = photocraft_io::import("source.png", &std::fs::read(result["files"][0].as_str().unwrap()).unwrap()).unwrap().document;
@@ -133,6 +141,7 @@ fn create_droplet_ok_stores_the_destination_in_the_droplet() {
     assert!(v["options"].get("output").is_none(), "a saveAndClose droplet stores no output folder either");
     let v = saved_at(&mut app, "folder.pcdroplet", &|app, ctx, id| {
         set(app, ctx, id, "destination", json!("folder"));
+        set(app, ctx, id, "output", json!(dir.path().to_string_lossy()));
         set(app, ctx, id, "overrideSaveAs", json!(true));
     });
     assert_eq!(v["options"]["destination"], json!("folder"));
@@ -159,12 +168,9 @@ fn create_droplet_greys_output_and_override_until_folder_is_picked() {
     h.run_steps(4);
     let greyed =
         |h: &Harness<'_, Box<PhotocraftApp>>, label: &str| h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).accesskit_node().is_disabled();
-    // Save Droplet In uses its own Choose... button. Of the Browse… buttons, Output comes first,
-    // followed by Errors' Save As… (#13713), which the Destination does not gate.
-    let browses =
-        |h: &Harness<'_, Box<PhotocraftApp>>| h.query_all_by_label("Browse…").take(1).map(|node| node.accesskit_node().is_disabled()).collect::<Vec<bool>>();
+    let browses = |h: &Harness<'_, Box<PhotocraftApp>>| h.query_all_by_label("Choose…").map(|node| node.accesskit_node().is_disabled()).collect::<Vec<bool>>();
     assert!(greyed(&h, "Override Action \"Save As\" Commands"), "the box is greyed with Destination None");
-    assert_eq!(browses(&h), vec![true], "the Output row's Browse… is greyed with Destination None");
+    assert_eq!(browses(&h), vec![true], "the Output row's Choose… is greyed with Destination None");
     let pick = |h: &mut Harness<'_, Box<PhotocraftApp>>, caption: &str| {
         h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Destination").click();
         h.run_steps(2);
@@ -173,10 +179,10 @@ fn create_droplet_greys_output_and_override_until_folder_is_picked() {
     };
     pick(&mut h, "Save and Close");
     assert!(greyed(&h, "Override Action \"Save As\" Commands"), "Save and Close keeps both off too (not measured to enable them)");
-    assert_eq!(browses(&h), vec![true], "and its Browse… is greyed");
+    assert_eq!(browses(&h), vec![true], "and its Choose… is greyed");
     pick(&mut h, "Folder");
     assert!(!greyed(&h, "Override Action \"Save As\" Commands"), "the box is live with Folder");
-    assert_eq!(browses(&h), vec![false], "and Browse… opens the folder picker with Folder");
+    assert_eq!(browses(&h), vec![false], "and Choose… opens the folder picker with Folder");
 }
 
 /// #13713: the form carries the reference application's Errors dropdown, opening on Stop for Errors
@@ -237,9 +243,9 @@ fn create_droplet_greys_save_as_until_log_errors_to_file_is_picked() {
     PhotocraftApp::setup_context(&h.ctx, Default::default());
     open_create_droplet(h.state_mut()).unwrap();
     h.run_steps(4);
-    // Save Droplet In has a separate Choose... button; Browse… belongs to Output and Save As… only.
+    // Save Droplet In has its own Choose... button and Output its Choose… (#15872): Browse… is Save As…'s only.
     let browses = |h: &Harness<'_, Box<PhotocraftApp>>| h.query_all_by_label("Browse…").map(|node| node.accesskit_node().is_disabled()).collect::<Vec<bool>>();
-    assert_eq!(browses(&h), vec![true, true], "Output is greyed with Destination None and Save As… with Stop for Errors");
+    assert_eq!(browses(&h), vec![true], "Save As… is greyed with Stop for Errors");
     let pick = |h: &mut Harness<'_, Box<PhotocraftApp>>, caption: &str| {
         h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Errors").click();
         h.run_steps(2);
@@ -247,7 +253,47 @@ fn create_droplet_greys_save_as_until_log_errors_to_file_is_picked() {
         h.run_steps(2);
     };
     pick(&mut h, "Log Errors to File");
-    assert_eq!(browses(&h), vec![true, false], "Save As… opens the log's save dialog with Log Errors to File");
+    assert_eq!(browses(&h), vec![false], "Save As… opens the log's save dialog with Log Errors to File");
     pick(&mut h, "Stop for Errors");
-    assert_eq!(browses(&h), vec![true, true], "and is greyed again back on Stop for Errors");
+    assert_eq!(browses(&h), vec![true], "and is greyed again back on Stop for Errors");
+}
+
+/// #26761: OK in Script Events Manager with a script adds that binding; with an empty Script it only sets Enabled.
+#[test]
+fn script_events_manager_ok_adds_the_binding_and_sets_enabled() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    let id = open_script_events(&mut app);
+    set(&mut app, &ctx, id, "enabled", json!(true));
+    set(&mut app, &ctx, id, "event", json!("newDocument"));
+    set(&mut app, &ctx, id, "script", json!("/scripts/tag.jsx"));
+    set(&mut app, &ctx, id, "name", json!("Tag"));
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    let events = &app.session.prefs().script_events;
+    assert!(events.enabled, "{events:?}");
+    let added: Vec<_> = events.bindings.iter().map(|b| (b.event.as_str(), b.script.as_deref(), b.name.as_str())).collect();
+    assert_eq!(added, [("newDocument", Some("/scripts/tag.jsx"), "Tag")]);
+
+    let id = open_script_events(&mut app);
+    set(&mut app, &ctx, id, "enabled", json!(false));
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    let events = &app.session.prefs().script_events;
+    assert!(!events.enabled && events.bindings.len() == 1, "{events:?}");
+}
+
+/// Adding a script turns events on even with Enabled unticked, so the next opening shows Enabled ticked: an OK that
+/// changes nothing must not turn them off.
+#[test]
+fn script_events_manager_reopens_on_the_saved_enabled_state() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    let id = open_script_events(&mut app);
+    set(&mut app, &ctx, id, "enabled", json!(false));
+    set(&mut app, &ctx, id, "script", json!("/scripts/tag.jsx"));
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    assert!(app.session.prefs().script_events.enabled, "adding a script turns events on");
+
+    let id = open_script_events(&mut app);
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    assert!(app.session.prefs().script_events.enabled, "an unchanged OK leaves them on");
 }

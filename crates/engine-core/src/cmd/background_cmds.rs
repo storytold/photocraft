@@ -34,10 +34,10 @@ pub(crate) fn keep_background_at_bottom(bg: Option<LayerId>, doc: &Document) -> 
     }
 }
 
-/// Can `l` become the Background? Groups and adjustment layers have no pixels of their own.
+/// Can `l` become the Background? Groups, adjustment and filter layers have no pixels of their own.
 fn convertible(l: &Layer) -> std::result::Result<(), String> {
     match l.content {
-        LayerContent::Group(_) | LayerContent::Adjustment(_) => {
+        LayerContent::Group(_) | LayerContent::Adjustment(_) | LayerContent::Filter(_) => {
             Err(format!("{} {} layer can't become the Background", l.content.article(), l.content.kind_name()))
         }
         _ => Ok(()),
@@ -105,17 +105,16 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => LayerId(v.as_u64().ok_or_else(|| EngineError::BadParams { cmd: CMD.into(), msg: "`layer` must be a layer id".into() })?),
     };
     // Adding a layer mask targets it and swaps the toolbox to the mask's swatches.
-    // The measured RGB/8 conversion paints the layer with the pixel background colour.
+    // The measured RGB/8 conversion paints the layer with the pixel background colour;
+    // every other mode and depth keeps the pixel pair the same way (#20647). The
+    // window targets a new fill layer's mask, so a fill layer takes the pixel pair too (#27149).
     let masked_pixels = s.tools.mask_targeted
         && !s.tools.quick_mask_on
         && s.active().is_some_and(|st| {
-            st.doc.mode == ColorMode::Rgb
-                && st.doc.depth == photocraft_doc::SampleType::U8
-                && st.active_layer == Some(id)
-                && st
-                    .doc
-                    .layer(id)
-                    .is_some_and(|layer| matches!(layer.content, LayerContent::Raster(_)) && layer.mask.as_ref().is_some_and(|mask| mask.enabled))
+            st.active_layer == Some(id)
+                && st.doc.layer(id).is_some_and(|layer| {
+                    matches!(layer.content, LayerContent::Raster(_) | LayerContent::Fill(_)) && layer.mask.as_ref().is_some_and(|mask| mask.enabled)
+                })
         });
     let swatch = if masked_pixels { s.tools.other_colors[1] } else { s.tools.background };
     // The background colour in the document's mode, as Edit › Fill uses it: a Grayscale
@@ -150,6 +149,7 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
         only.clipped = false;
         let visible = l.visible;
         let fmt = doc.pixel_format();
+        crate::allocation::check_layer(doc.bounds(), fmt.bytes_per_pixel() as u64, "Background From Layer")?;
         let blend_background = blends_with_background(&only, doc.mode);
         let rest = std::mem::replace(&mut doc.layers, vec![only].into());
         // In CMYK, keep the existing matte if the layer cannot blend directly on its inks.
@@ -180,6 +180,11 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
         // Comps, variables and slices that named the converted layer follow it to the Background's id
         // (a no-op when the layer keeps its own id), in this edit so undo restores them with it.
         crate::extra_cmds::retarget_layer_refs(doc, id, new_id);
+        // A reused id can be older or newer than the layer that takes it, and can have named another layer (#32202).
+        if new_id != id {
+            let first_id = doc.first_ids.get(&id).copied().unwrap_or(id);
+            doc.first_ids.insert(new_id, first_id);
+        }
         if let Some(clipped) = clipped {
             let layer = doc.remove(clipped).ok_or(EngineError::NoLayer(clipped))?;
             doc.layers.insert(1, layer);
@@ -209,6 +214,10 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "../background_from_layer_indexed_tests.rs"]
 mod background_from_layer_indexed_tests;
+
+#[cfg(test)]
+#[path = "../background_from_fill_layer_swatch_tests.rs"]
+mod background_from_fill_layer_swatch_tests;
 
 #[cfg(test)]
 mod tests {

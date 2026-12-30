@@ -61,9 +61,19 @@ pub fn tool_gradient_t(shape: GradientShape, from: (f32, f32), to: (f32, f32), x
         GradientShape::Radial => (px * px + py * py).sqrt() / len,
         GradientShape::Reflected => along.abs() / len,
         GradientShape::Diamond => (along.abs() + across.abs()) / len,
-        GradientShape::Angle => (across.atan2(along) / std::f32::consts::TAU).rem_euclid(1.0),
+        GradientShape::Angle => {
+            // Unnormalised, so a point exactly on the start ray gives exactly zero across and
+            // takes the start colour, as the reference application does (#13061).
+            let (along, across) = (px * dx + py * dy, -px * dy + py * dx);
+            if across == 0.0 && along >= 0.0 { 0.0 } else { (across.atan2(along) / std::f32::consts::TAU).rem_euclid(1.0) }
+        }
     };
     t.clamp(0.0, 1.0)
+}
+
+/// The centre of the pixel `p` falls in.
+fn pixel_centre(p: (f32, f32)) -> (f32, f32) {
+    (p.0.floor() + 0.5, p.1.floor() + 0.5)
 }
 
 /// Samples RGBA stops (sorted by position) at `t`.
@@ -87,10 +97,11 @@ pub fn sample_stops(stops: &[(f32, [f32; 4])], t: f32) -> [f32; 4] {
 }
 
 thread_local! {
-    /// Whether the surface painted on this thread belongs to an RGB document ([`in_document_mode`]).
-    /// Indexed and Multichannel documents keep their layers in RGB surfaces, but only an RGB
-    /// document's 8-bit pixels compare Darker / Lighter Color by whole levels, as the document
-    /// render does (#17533). Unset, an RGB surface counts as an RGB document.
+    /// Whether the surface painted or filtered on this thread belongs to an RGB document
+    /// ([`in_document_mode`]). Indexed and Multichannel documents keep their layers in RGB
+    /// surfaces, but only an RGB document's 8-bit pixels compare Darker / Lighter Color by whole
+    /// levels, as the document render does (#17533), and divide and round Filter > Other > Custom
+    /// as the reference application does (#27886). Unset, an RGB surface counts as an RGB document.
     static RGB_DOCUMENT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
@@ -108,6 +119,12 @@ pub fn in_document_mode<R>(mode: Option<photocraft_color::ColorMode>, f: impl Fn
     f()
 }
 
+/// Whether the surface worked on by this thread belongs to an RGB document, or to no document
+/// ([`in_document_mode`]). Tiles may run on other threads, so read it on the calling thread.
+pub(crate) fn in_rgb_document() -> bool {
+    RGB_DOCUMENT.with(std::cell::Cell::get)
+}
+
 /// Composites `color(i)` over `area` of the surface with per-pixel coverage. Where the coverage is
 /// zero, `rim(x, y)` (when given) is the strength of a bucket's transparent-seed fringe there: the
 /// pixel takes the fill at coverage `rim × (1 − α)`, its own transparency (#11354 review; see
@@ -123,7 +140,7 @@ fn composite_area(
     color: impl Fn(i32, i32) -> [f32; 4] + Sync,
     blend_pixel: impl Fn(BlendMode, [f32; 4], [f32; 4], f32, bool) -> [f32; 4] + Sync,
     lock_transparency: bool,
-    inks: Option<[f32; 4]>,
+    inks: Option<&(dyn Fn(i32, i32) -> [f32; 4] + Sync)>,
     rim: Option<&(dyn Fn(i32, i32) -> f32 + Sync)>,
     on_inks: bool,
 ) {
@@ -137,11 +154,12 @@ fn composite_area(
         _ => None,
     };
     // Read here, on the calling thread: the tiles below may run on other threads.
-    let eight_bit_rgb =
-        fmt.sample == photocraft_color::SampleType::U8 && fmt.mode == photocraft_color::ColorMode::Rgb && RGB_DOCUMENT.with(std::cell::Cell::get);
+    let eight_bit_rgb = fmt.sample == photocraft_color::SampleType::U8 && fmt.mode == photocraft_color::ColorMode::Rgb && in_rgb_document();
     let tiles: Vec<Rect> = area.tiles().map(|tc| tc.rect().intersect(&area)).filter(|r| !r.is_empty()).collect();
     let src: &Surface = s;
-    let work = |r: &Rect| -> Option<(Rect, Vec<f32>)> {
+    // The document's CMYK profile is active per thread, so each tile enters it again (#28529).
+    let cmyk = photocraft_color::convert::active_cmyk_space();
+    let work_tile = |r: &Rect| -> Option<(Rect, Vec<f32>)> {
         let w = r.width() as usize;
         let mut any = false;
         let mut region: Vec<f32> = Vec::new();
@@ -206,19 +224,22 @@ fn composite_area(
                     FillMode::Behind => behind(d, color(x, y), k),
                 };
                 from_rgba_into(&fmt, o, &mut enc);
-                // A colour picked as CMYK inks replaces fully covered pixels of a CMYK target as it is.
-                if let Some(i) = inks
+                // A colour picked as CMYK inks replaces fully covered pixels of a CMYK target as it is. A
+                // gradient's inks also land unchanged on an empty pixel, at any coverage, except under Lock
+                // Transparent Pixels, which keeps that pixel empty.
+                if let Some(inks) = inks
                     && fmt.mode == photocraft_color::ColorMode::Cmyk
                     && (mode == FillMode::Blend(BlendMode::Normal) || (mode == FillMode::Behind && d[3] <= 0.0))
-                    && k >= 1.0
+                    && if on_inks && d[3] <= 0.0 { !lock_transparency } else { k >= 1.0 }
                 {
-                    enc[..4].copy_from_slice(&i);
+                    enc[..4].copy_from_slice(&inks(x, y));
                 }
                 px.copy_from_slice(&enc[..n]);
             }
         }
         any.then_some((*r, region))
     };
+    let work = |r: &Rect| photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || work_tile(r));
     #[cfg(not(target_arch = "wasm32"))]
     let done: Vec<(Rect, Vec<f32>)> = {
         use rayon::prelude::*;
@@ -268,7 +289,8 @@ pub fn smooth_black_to_white_in_linear_light() -> Vec<(f32, [f32; 4])> {
 }
 
 /// Gradient tool over `area` (the selection bounds or canvas), composited by `mode` (a blend
-/// mode, or Behind, #12011).
+/// mode, or Behind, #12011). With [`FillMode::Clear`] the gradient erases: each pixel's alpha is
+/// multiplied by `1 − opacity × selection × gradient alpha` and its colour is kept (#17532).
 #[allow(clippy::too_many_arguments)]
 pub fn paint_gradient(
     s: &mut Surface,
@@ -277,6 +299,28 @@ pub fn paint_gradient(
     to: (f32, f32),
     shape: GradientShape,
     stops: &[(f32, [f32; 4])],
+    reverse: bool,
+    opacity: f32,
+    mode: FillMode,
+    dither: impl Into<GradientDither>,
+    selection: Option<&Surface>,
+    lock_transparency: bool,
+) {
+    paint_gradient_inks(s, area, from, to, shape, stops, None, reverse, opacity, mode, dither, selection, lock_transparency);
+}
+
+/// [`paint_gradient`] whose ramp also has CMYK inks (#28532): in Normal mode on a CMYK surface the
+/// pixels it covers fully, or that were empty, take `ink_stops` as they are (not the empty ones
+/// under Lock Transparent Pixels, which stay empty). `stops` is the same ramp in RGB, for the rest.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_gradient_inks(
+    s: &mut Surface,
+    area: Rect,
+    from: (f32, f32),
+    to: (f32, f32),
+    shape: GradientShape,
+    stops: &[(f32, [f32; 4])],
+    ink_stops: Option<&[(f32, [f32; 4])]>,
     reverse: bool,
     opacity: f32,
     mode: FillMode,
@@ -297,10 +341,18 @@ pub fn paint_gradient(
         && dither == GradientDither::Off;
     // 32-bit RGB keeps the blend's values outside 0..1 (#18661).
     let float_rgb = fmt.sample == photocraft_color::SampleType::F32 && fmt.mode == photocraft_color::ColorMode::Rgb;
-    let color = |x: i32, y: i32| {
+    // An Angle drag's points snap to the centre of the pixel they fall in, so its seam lies on
+    // the reference application's row whichever way the drag goes (#13061). The other shapes
+    // were not measured for it and keep the points as given.
+    let (from, to) = if shape == GradientShape::Angle { (pixel_centre(from), pixel_centre(to)) } else { (from, to) };
+    let position = |x: i32, y: i32| {
         // Sampled one pixel up and left of the pixel centre, where the reference application samples (#12018).
         let t = tool_gradient_t(shape, from, to, x as f32 - 0.5, y as f32 - 0.5);
-        let t = if reverse { 1.0 - t } else { t };
+        if reverse { 1.0 - t } else { t }
+    };
+    let inks = ink_stops.map(|stops| move |x: i32, y: i32| sample_stops(stops, position(x, y)));
+    let color = |x: i32, y: i32| {
+        let t = position(x, y);
         let mut c = sample_stops(stops, t);
         let dither_here = match dither {
             GradientDither::Off => false,
@@ -319,13 +371,21 @@ pub fn paint_gradient(
     // Dissolve (#17526, #18665): a pixel is painted whole or not at all, by the fixed canvas map
     // Edit > Fill shares, with opacity times the gradient's alpha as the strength.
     let dissolve = mode == FillMode::Blend(BlendMode::Dissolve);
+    let clear = mode == FillMode::Clear;
     composite_area(
         s,
         area,
         mode,
         |x, y| {
             let k = opacity * selection.map_or(1.0, |m| m.sample_channel(x, y, 0));
-            if dissolve && k > 0.0 { if photocraft_color::dissolve_paints(x, y, k * color(x, y)[3]) { 1.0 } else { 0.0 } } else { k }
+            if dissolve && k > 0.0 {
+                if photocraft_color::dissolve_paints(x, y, k * color(x, y)[3]) { 1.0 } else { 0.0 }
+            } else if clear && k > 0.0 {
+                // Clear has no colour to carry the gradient's alpha, so it goes into the strength.
+                k * color(x, y)[3].clamp(0.0, 1.0)
+            } else {
+                k
+            }
         },
         |x, y| {
             let mut c = color(x, y);
@@ -344,7 +404,7 @@ pub fn paint_gradient(
             }
         },
         lock_transparency,
-        None,
+        inks.as_ref().map(|inks| inks as &(dyn Fn(i32, i32) -> [f32; 4] + Sync)),
         None,
         fmt.mode == photocraft_color::ColorMode::Cmyk,
     );
@@ -356,7 +416,8 @@ fn rgb(c: [f32; 4]) -> [f32; 3] {
 
 /// The 32-bit RGB gradient's blend (#18661): the plain formulas on the stored floats, nothing clamped. Divide by a source of
 /// exactly 0 gives `b × 2^39` (a base of 0 stays 0); Hue, Saturation, Color and Luminosity are SetLum / SetSat without
-/// ClipColor. `None` for the modes that weren't measured, which keep [`blend::composite`].
+/// ClipColor. Results are bounded to `±f32::MAX`, so repeated draws cannot reach `inf`. `None` for the modes that weren't
+/// measured, which keep [`blend::composite`].
 fn blend_unclamped(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> Option<[f32; 3]> {
     fn lum(c: [f32; 3]) -> f32 {
         0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]
@@ -380,7 +441,7 @@ fn blend_unclamped(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> Option<[f32; 
         out
     }
     let each = |f: fn(f32, f32) -> f32| Some(std::array::from_fn(|i| f(cb[i], cs[i])));
-    match mode {
+    let out = match mode {
         BlendMode::Darken => each(f32::min),
         BlendMode::Lighten => each(f32::max),
         BlendMode::Multiply => each(|b, s| b * s),
@@ -401,7 +462,10 @@ fn blend_unclamped(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> Option<[f32; 
         BlendMode::Color => Some(set_lum(cs, lum(cb))),
         BlendMode::Luminosity => Some(set_lum(cb, lum(cs))),
         _ => None,
-    }
+    };
+    // Like the HDR helpers in `photocraft_color::blend`, keep the result finite: an `inf` stored in a pixel turns into
+    // NaN as soon as a later gradient composites over it (`0 × inf`).
+    out.map(|c| c.map(|v| v.clamp(-f32::MAX, f32::MAX)))
 }
 
 /// [`blend::composite`] (or [`blend::composite_atop`] when `locked`) with the blend result `b` already worked out.
@@ -511,6 +575,36 @@ pub fn bucket_fill_inks(
         return false;
     }
     let img = crate::selection::rgba8_image(s, area);
+    let Some(found) = bucket_find(s, &img, area, seed, BucketMatch { tolerance, contiguous, anti_alias }, lock_transparency) else { return false };
+    drop(img);
+    bucket_fill_found(s, &found, opacity, selection, src, inks, mode);
+    true
+}
+
+/// What the Paint Bucket found to fill: the flood's region, and whether it was clicked on transparency with Anti-alias
+/// on (the flood then gets a rim, see [`bucket_find`]).
+pub struct BucketFound {
+    pub region: crate::selection::Region,
+    rim: bool,
+    lock_transparency: bool,
+}
+
+/// How similar a pixel must be to the seed, and where, for the Paint Bucket's flood.
+#[derive(Clone, Copy)]
+pub struct BucketMatch {
+    pub tolerance: f32,
+    pub contiguous: bool,
+    pub anti_alias: bool,
+}
+
+/// The region [`bucket_fill_inks`] fills, found on `img`, the RGBA8 copy of `area` of `s`, without painting: a caller can
+/// read `img` from somewhere other than `s` (the tone of an ink channel) and prepare only the tiles under the region.
+/// `s` gives the format, and with it the match rule.
+pub fn bucket_find(s: &Surface, img: &[[u8; 4]], area: Rect, seed: (i32, i32), rule: BucketMatch, lock_transparency: bool) -> Option<BucketFound> {
+    let BucketMatch { tolerance, contiguous, anti_alias } = rule;
+    if !area.contains(seed.0, seed.1) {
+        return None;
+    }
     // #17733 measured unlocked RGB at 8 bits and at exact 8-bit alpha steps in 16 bits.
     // Keep the previous alpha band for every other mode and depth, and for the semi-transparent
     // seeds and pixels of a locked fill, which were not measured either.
@@ -522,7 +616,7 @@ pub fn bucket_fill_inks(
         (photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8 | photocraft_color::SampleType::U16, true) => crate::selection::BucketAlpha::Locked,
         _ => crate::selection::BucketAlpha::Band,
     };
-    let Some(region) = crate::selection::wand_region_bucket(&img, area, seed, tolerance, contiguous, anti_alias, alpha) else { return false };
+    let region = crate::selection::wand_region_bucket(img, area, seed, tolerance, contiguous, anti_alias, alpha)?;
     // Clicked on transparency with Anti-alias on: the wand's fringe gives the partly transparent
     // pixels around the flood no coverage (their alpha is measured against the seed's 0), but the
     // reference application fills each pixel 8-adjacent to the flood at coverage `1 − α`, so the
@@ -534,10 +628,21 @@ pub fn bucket_fill_inks(
         .ok()
         .and_then(|y| y.checked_mul(area.width() as usize))
         .and_then(|row| row.checked_add(usize::try_from(seed.0 - area.x0).ok()?));
-    let empty_seed = anti_alias && at_seed.and_then(|i| img.get(i)).is_some_and(|p| p[3] == 0);
-    drop(img);
-    fill_region(s, &region, opacity, selection, lock_transparency, src, inks, mode, empty_seed);
-    true
+    let rim = anti_alias && at_seed.and_then(|i| img.get(i)).is_some_and(|p| p[3] == 0);
+    Some(BucketFound { region, rim, lock_transparency })
+}
+
+/// Paints what [`bucket_find`] found, as [`bucket_fill_inks`] does (with the transparency lock it was found under).
+pub fn bucket_fill_found(
+    s: &mut Surface,
+    found: &BucketFound,
+    opacity: f32,
+    selection: Option<&Surface>,
+    src: impl Fn(i32, i32) -> [f32; 4] + Sync,
+    inks: Option<[f32; 4]>,
+    mode: FillMode,
+) {
+    fill_region(s, &found.region, opacity, selection, found.lock_transparency, src, inks, mode, found.rim);
 }
 
 /// Paints a bucket region sampled before the edit, so its boundary can come from the visible
@@ -598,6 +703,8 @@ fn fill_region(
         if hit == Some(&true) { strength(x, y) } else { 0.0 }
     };
     let rim: Option<&(dyn Fn(i32, i32) -> f32 + Sync)> = if use_rim { Some(&on_ring) } else { None };
+    let picked = inks.map(|inks| move |_: i32, _: i32| inks);
+    let inks = picked.as_ref().map(|inks| inks as &(dyn Fn(i32, i32) -> [f32; 4] + Sync));
     composite_area(s, b, mode, |x, y| region.at(x, y) * strength(x, y), src, composite_blend, lock_transparency, inks, rim, false);
 }
 

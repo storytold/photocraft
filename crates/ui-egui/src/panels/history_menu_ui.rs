@@ -36,12 +36,12 @@ fn resolve(cmd: &str, snapshot: Option<u64>) -> (&str, Value) {
 
 fn command_state(app: &PhotocraftApp, cmd: &str) -> bool {
     // An open Free Transform owns the history (see `panels::history`), and a drawn crop frame
-    // holds its jumps back (`crop_ui::holds_history`). A Pen path being drawn steps back anchor
+    // holds its jumps back (`crop_ui::holds_history`), as waiting Remove strokes do (`retouch_ui::wait`). A Pen path being drawn steps back anchor
     // by anchor (`vector_ui::pen_history_enabled`).
     if let Some(on) = crate::vector_ui::pen_history_enabled(app, cmd) {
         return on;
     }
-    app.ui.transform.is_none() && !crate::crop_ui::holds_history(app, cmd) && app.session.is_enabled(cmd)
+    app.ui.transform.is_none() && !crate::crop_ui::holds_history(app, cmd) && !crate::retouch_ui::wait::blocks(app, cmd) && app.session.is_enabled(cmd)
 }
 
 /// The History items of the panel menu, as command rows: their labels and chords come from the menu
@@ -79,6 +79,11 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
 pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
     if !ITEMS.iter().flatten().any(|&id| id == command.id) {
         return false;
+    }
+    // New Document is the footer button's action: both choose the state in the picker (outside a recording).
+    if command.id == "history.newDocument" {
+        crate::panels::history::apply(app, craft::ui::patterns::panels::HistoryEvent::NewDocument);
+        return true;
     }
     let snapshot = crate::panels::selected_snapshot(app);
     let (cmd, params) = resolve(&command.id, snapshot);

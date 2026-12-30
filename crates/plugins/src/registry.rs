@@ -69,9 +69,9 @@ fn open_regular(path: &std::path::Path) -> std::io::Result<std::fs::File> {
 }
 
 /// Reads a `.wasm` file (refusing anything that isn't a regular file or exceeds the module limit)
-/// and loads it.
+/// and loads it, returning both the validated plug-in and the exact bytes read.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn load_file(path: &std::path::Path, limits: Limits) -> Result<Plugin> {
+pub fn load_file_bytes(path: &std::path::Path, limits: Limits) -> Result<(Plugin, Vec<u8>)> {
     use std::io::Read;
     // Open first, without blocking on a FIFO, and judge the file that was opened: a name checked
     // and then opened again can be swapped for a special file in between.
@@ -85,7 +85,15 @@ pub fn load_file(path: &std::path::Path, limits: Limits) -> Result<Plugin> {
     }
     let mut bytes = Vec::new();
     f.take(limits.max_module_bytes as u64 + 1).read_to_end(&mut bytes).map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
-    Ok(Plugin::load(&bytes, limits)?.with_source(path.display().to_string()))
+    let plugin = Plugin::load(&bytes, limits)?.with_source(path.display().to_string());
+    Ok((plugin, bytes))
+}
+
+/// Reads a `.wasm` file (refusing anything that isn't a regular file or exceeds the module limit)
+/// and loads it.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_file(path: &std::path::Path, limits: Limits) -> Result<Plugin> {
+    load_file_bytes(path, limits).map(|(plugin, _)| plugin)
 }
 
 /// What [`load_folder`] did.
@@ -97,21 +105,50 @@ pub struct FolderReport {
     pub failed: Vec<(String, String)>,
 }
 
-/// Installs every `*.wasm` directly in `dir` (not recursive), in file-name order. A bad module is
-/// reported and skipped; the others still load.
+/// The modules [`read_folder`] loaded, not yet installed.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn load_folder(dir: &std::path::Path) -> Result<FolderReport> {
+pub struct FolderModules {
+    /// The plug-ins, in file-name order.
+    pub plugins: Vec<Plugin>,
+    /// `(file, error)` for each `.wasm` that failed to load.
+    pub failed: Vec<(String, String)>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl FolderModules {
+    /// Installs the plug-ins, in order, and reports what happened.
+    pub fn install(self) -> FolderReport {
+        FolderReport { loaded: self.plugins.into_iter().map(|p| install(p).id().to_string()).collect(), failed: self.failed }
+    }
+}
+
+/// Loads every `*.wasm` directly in `dir` (not recursive), in file-name order, without installing
+/// them: the caller decides, with [`FolderModules::install`], whether the folder is still wanted.
+/// A bad module is reported and skipped; the others still load. `wanted` is asked before each
+/// module: once it says no, the rest are left unread.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_folder(dir: &std::path::Path, wanted: &dyn Fn() -> bool) -> Result<FolderModules> {
     let rd = std::fs::read_dir(dir).map_err(|e| Error::Io(format!("{}: {e}", dir.display())))?;
     let mut files: Vec<std::path::PathBuf> =
         rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("wasm"))).collect();
     files.sort();
     files.truncate(1000);
-    let mut report = FolderReport::default();
+    let mut modules = FolderModules { plugins: Vec::new(), failed: Vec::new() };
     for f in files {
+        if !wanted() {
+            break;
+        }
         match load_file(&f, Limits::default()) {
-            Ok(p) => report.loaded.push(install(p).id().to_string()),
-            Err(e) => report.failed.push((f.display().to_string(), e.to_string())),
+            Ok(p) => modules.plugins.push(p),
+            Err(e) => modules.failed.push((f.display().to_string(), e.to_string())),
         }
     }
-    Ok(report)
+    Ok(modules)
+}
+
+/// Installs every `*.wasm` directly in `dir` (not recursive), in file-name order. A bad module is
+/// reported and skipped; the others still load.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_folder(dir: &std::path::Path) -> Result<FolderReport> {
+    read_folder(dir, &|| true).map(FolderModules::install)
 }

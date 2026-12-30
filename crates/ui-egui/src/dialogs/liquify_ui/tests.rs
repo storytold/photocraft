@@ -182,6 +182,23 @@ fn a_zoomed_read_covers_only_the_asked_region_and_a_stroke_reports_its_damage() 
     assert!(damage.x1 - damage.x0 < 120 && damage.y1 - damage.y0 < 80, "the stroke damages part of the picture, not all of it");
 }
 
+#[test]
+fn reopening_liquify_on_another_layer_requires_a_full_read() {
+    let mut app = app_with_layer();
+    open_ws(&mut app).unwrap();
+    let first_open = eng(&app).revision;
+    sweep(&mut app, 40.0);
+    let after_stroke = eng(&app).revision;
+    ctl(&mut app, json!({"commit": true})).unwrap();
+
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("paint.stroke", json!({"points": [[10, 10], [30, 20]], "size": 6, "color": "#ff0000"})).unwrap();
+    open_ws(&mut app).unwrap();
+    let next = eng(&app);
+    assert_ne!(next.revision, first_open, "a cached untouched tile belongs to the previous layer");
+    assert!(next.damage(after_stroke).is_none(), "the previous layer's last frame cannot be updated incrementally");
+}
+
 /// #7609: what each Show Backdrop › Use shows, and that a remembered Use opens on All Layers.
 #[test]
 fn backdrop_use_and_mode() {
@@ -533,13 +550,11 @@ fn opens_and_cancels(app: &mut PhotocraftApp, key: &str, what: &str, open: impl 
     assert_eq!(crate::distort_ui::modal_workspace(app), None, "{what} is cancelled");
 }
 
-/// Liquify, Adaptive Wide Angle and the Filter Gallery open on the layer when no colour set is
-/// targeted: with its mask, an alpha channel or the Quick Mask targeted. OK sends the command no
-/// `target`, so it routes the targeted surface as the command without a target does.
+/// Liquify's OK targets the same surface as a command without an explicit target.
 /// Adaptive Wide Angle is greyed out on an alpha channel or the Quick Mask, as in Photoshop
 /// (#10457).
 #[test]
-fn workspaces_open_on_the_layer_with_a_mask_channel_or_quick_mask_targeted() {
+fn workspaces_follow_their_command_with_a_mask_channel_or_quick_mask_targeted() {
     let setup = |case: &str| {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
         app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
@@ -594,6 +609,32 @@ fn workspaces_open_on_the_layer_with_a_mask_channel_or_quick_mask_targeted() {
         before.run("filter.liquify", json!({"strokes": [serde_json::to_value(engine_of(&stroke)).unwrap()], "meshSize": cell, "layer": layer.0})).unwrap();
         assert!(surfaces(&app) == surfaces(&before), "{case}: OK edits what the command without a target edits");
         assert!(surfaces(&app) != surfaces(&setup(case)), "{case}: the stroke changed something");
+    }
+}
+
+#[test]
+fn liquify_previews_and_warps_the_targeted_plane() {
+    use crate::distort_ui::component_tests::{gray_target, plane};
+
+    for case in ["mask", "adjustment", "alpha", "quickMask"] {
+        let (mut app, params) = gray_target(case);
+        let before = plane(&app, &params).clone();
+        open_ws(&mut app).unwrap();
+        let original = read_view(&app);
+        assert!(original.iter().all(|p| p.r() == p.g() && p.g() == p.b()), "{case}: grayscale preview");
+        assert!(original[0].r() < original[59].r(), "{case}: both tones are visible");
+        sweep(&mut app, 35.0);
+        let preview = read_view(&app);
+        let moved = preview.iter().zip(&original).position(|(a, b)| a.r().abs_diff(b.r()) > 60).expect("the warp moves the edge");
+        assert!(plane(&app, &params) == &before, "{case}: preview leaves the document alone");
+        if case == "alpha" {
+            app.run("channel.target", json!({"channel":"composite"})).unwrap();
+        }
+        ctl(&mut app, json!({"commit": true})).unwrap();
+        assert!(!is_open(&app));
+        let (x, y) = (30 + (moved % 60) as i32, 20 + (moved / 60) as i32);
+        let delta = plane(&app, &params).sample_channel(x, y, 0) - before.sample_channel(x, y, 0);
+        assert!(delta.abs() > 0.1 && (delta > 0.0) == (preview[moved].r() > original[moved].r()), "{case}: OK follows the previewed edge");
     }
 }
 
@@ -1095,4 +1136,54 @@ fn mapped_preview_batches_preserve_float_output_and_dirty_edges() {
             assert_eq!(*pixel, expected);
         }
     }
+}
+
+#[test]
+fn liquify_opened_on_composite_pixels_ignores_a_later_single_colour_target() {
+    let apply = |switch_channel| {
+        let mut app = app_with_layer();
+        let before = layer_pixels(&app);
+        open_ws(&mut app).unwrap();
+        sweep(&mut app, 35.0);
+        if switch_channel {
+            app.run("channel.target", json!({"channel": {"color": 0}})).unwrap();
+        }
+        ctl(&mut app, json!({"commit": true})).unwrap();
+        assert!(!is_open(&app));
+        let after = layer_pixels(&app);
+        assert!(
+            after.as_chunks::<4>().0.iter().zip(before.as_chunks::<4>().0).any(|(after, before)| after[2] != before[2]),
+            "the warp changes blue even when red is the only channel selected at OK"
+        );
+        after
+    };
+    assert_eq!(apply(true), apply(false), "OK uses the full composite target that the workspace opened on");
+}
+
+/// Switching to another layer's mask before OK does not redirect the captured pixel edit.
+#[test]
+fn liquify_commits_to_original_pixels_after_switching_to_another_layers_mask() {
+    let mut app = app_with_layer();
+    let original = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Other"})).unwrap();
+    let other = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("layer.select", json!({"layer": original.0})).unwrap();
+    app.run("channel.target", json!({"channel": "composite"})).unwrap();
+    app.ui.mask_target = false;
+    let before = app.session.active().unwrap().doc.clone();
+
+    open_ws(&mut app).unwrap();
+    sweep(&mut app, 35.0);
+    app.run("layer.select", json!({"layer": other.0})).unwrap();
+    app.ui.mask_target = true;
+    ctl(&mut app, json!({"commit": true})).unwrap();
+
+    let after = &app.session.active().unwrap().doc;
+    assert_ne!(after.layer(original).unwrap().surface(), before.layer(original).unwrap().surface());
+    assert!(after.layer(original).unwrap().mask == before.layer(original).unwrap().mask);
+    assert!(after.layer(other) == before.layer(other));
+    assert_eq!(app.session.active().unwrap().active_layer, Some(other));
+    assert!(!is_open(&app));
 }
