@@ -747,6 +747,16 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
 /// The rows of `command`'s dialog for the parameter notation `spec`: the framework's parse of it,
 /// then the app's rows (documents, angle dials, units, the rows only the open document can fill).
 pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<Param> {
+    fn reduce_noise_tooltip(command: &str, p: Param) -> Param {
+        match (command, p.key.as_str()) {
+            ("filter.noise.reduceNoise", "strength") => p.tooltip(tl!("Increase Strength to smooth grain. Higher values can soften fine details.")),
+            ("filter.noise.reduceNoise", "removeJpegArtifact") => {
+                p.tooltip(tl!("Reduce the block edges left by JPEG compression and the halos along them. Halos around edges inside a block stay unchanged."))
+            }
+            _ => p,
+        }
+    }
+
     fn distort_access_key(command: &str, p: Param) -> Param {
         match (command, p.key.as_str()) {
             ("filter.distort.ripple", "amount") | ("filter.distort.twirl", "angle") => p.access_key('A'),
@@ -942,6 +952,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 };
             }
             p = defringe_width_tooltip(command, p);
+            p = reduce_noise_tooltip(command, p);
             p = distort_access_key(command, p);
             name_feather_row(command, &mut p);
             if p.key == "seed" && matches!(p.kind, ParamKind::Int { .. }) {
@@ -966,6 +977,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     // Convert to Shape offers only Tolerance; the remaining options are for command callers.
     if command == "select.convertToShape" {
         list.retain(|p| p.key == "tolerance");
+    }
+    // Trim: the Based on radios and the Trim away sides in two rows (#26682).
+    if command == trim_dialog::COMMAND {
+        list = trim_dialog::rows(list);
     }
     // Rotate Canvas: one row of its own, without the Interpolation row (#14462).
     if command == super::rotate_canvas_ui::COMMAND {
@@ -1750,7 +1765,7 @@ fn builder(
         if key == "edit.defineCustomShape" {
             dialog = dialog.opens_on_field(true);
         }
-        if matches!(key.as_str(), "edit.definePattern" | super::define_brush_dialog::COMMAND) {
+        if matches!(key.as_str(), "edit.definePattern" | super::define_brush_dialog::COMMAND | trim_dialog::COMMAND) {
             dialog = dialog.shaped(|dialog| dialog.button_place(craft::ui::dialog::ButtonPlace::Side));
         }
         // Diffuse opens where it was last closed (#29478). Its own key: `memory_scope` holds the values. The open state
@@ -4028,6 +4043,11 @@ mod trim_alt_reset_tests;
 #[cfg(test)]
 #[path = "trim_background_tests.rs"]
 mod trim_background_tests;
+#[path = "trim_dialog.rs"]
+pub(crate) mod trim_dialog;
+#[cfg(test)]
+#[path = "trim_dialog_layout_tests.rs"]
+mod trim_dialog_layout_tests;
 
 #[cfg(test)]
 #[path = "duotone_reopen_tests.rs"]
