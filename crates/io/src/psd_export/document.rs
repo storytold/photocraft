@@ -179,6 +179,12 @@ fn export_supported_document(
     let cc = fmt.mode.color_channels();
     let big = doc.size.width > 30_000 || doc.size.height > 30_000;
     let version = psd_version(doc, opts.force_psb);
+    let index_layer_locks = doc.layers.first().and_then(|layer| match &layer.content {
+        LayerContent::Raster(s) if crate::palette_map::index_layer_has_transparency(doc, s) => {
+            Some((layer.id, crate::palette_map::index_layer_locks_for_rgb(layer.locks)))
+        }
+        _ => None,
+    });
     let mut ex = Ex {
         ctl: *ctl,
         fmt,
@@ -203,7 +209,8 @@ fn export_supported_document(
         smart: SmartOut::new(doc, depth),
         patterns: doc.patterns.clone(),
         pattern_space: photocraft_compose::pattern::PatternSpace::of_pixels(doc),
-        background: psd_background(doc),
+        background: if index_layer_locks.is_none() { psd_background(doc) } else { None },
+        index_layer_locks,
         stage: {
             let raw = doc.size.area().saturating_mul(fmt.bytes_per_pixel() as u64).saturating_mul(doc.walk().len() as u64 + 1);
             super::stage::Stage::for_document(raw, opts.stage_on_scratch_from)
