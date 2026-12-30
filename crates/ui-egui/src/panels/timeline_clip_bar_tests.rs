@@ -2,6 +2,7 @@
 
 use egui::{Rect, Shape, TextureId, vec2};
 use egui_kittest::Harness;
+use photocraft_doc::{Adjustment, Layer, LayerContent, VideoData};
 use serde_json::json;
 
 use super::{body, clip_text, contrast};
@@ -73,6 +74,21 @@ fn a_text_layer_shows_a_t_and_no_picture() {
     assert_eq!((texts(&h, "T").len(), pictures(&h, "Hello").len(), pictures(&h, "Sky").len()), (1, 0, 1));
 }
 
+/// An imported adjustment without an icon of its own shows the general one.
+#[test]
+fn an_unknown_adjustment_shows_an_icon() {
+    let h = panel(1000.0, |app| {
+        let content = LayerContent::Adjustment(Adjustment::Unsupported { psd_key: "xyzw".into(), raw: vec![1].into() });
+        app.session
+            .edit("unknown adjustment", |doc, _| {
+                doc.layers.push(Layer::new("Mystery", content));
+                Ok(())
+            })
+            .unwrap();
+    });
+    assert_eq!(pictures(&h, "Mystery").len(), 1);
+}
+
 /// Whether drawing the panel hands a new picture to the screen. The harness takes the pictures itself, so this draws without it.
 fn new_picture(app: &mut PhotocraftApp) -> bool {
     let ctx = app.ctx().clone();
@@ -103,9 +119,22 @@ fn renaming_and_painting_update_the_clip() {
 fn a_long_name_ends_inside_its_clip_and_a_narrow_clip_shows_no_picture() {
     let long = "A very long layer name that does not fit on its clip";
     let rename = |app: &mut PhotocraftApp| drop(app.run("layer.renameLayer", json!({"name": long})).unwrap());
-    let h = panel(300.0, rename);
-    assert!(texts(&h, long).iter().all(|text| text.right() <= 300.0));
+    let mut h = panel(300.0, rename);
     assert_eq!(pictures(&h, long).len(), 1);
+    // A clip that ends well before the panel does: the name is cut at the clip's own end.
+    h.state_mut()
+        .session
+        .edit("video", |doc, active| {
+            let layer = doc.layer_mut(active.unwrap()).unwrap();
+            layer.video = Some(VideoData::new(vec![layer.surface().unwrap().clone(); 6], 30.0));
+            Ok(())
+        })
+        .unwrap();
+    h.run_steps(2);
+    let [_, name] = texts(&h, long)[..] else { panic!("the name is in the column and on the clip") };
+    let bars = painted(&h).into_iter().filter_map(|(shape, _)| if let Shape::Rect(bar) = shape { Some(bar.rect) } else { None });
+    let clip = bars.filter(|bar| bar.contains(name.center())).min_by(|a, b| a.width().total_cmp(&b.width())).unwrap();
+    assert!(clip.right() < 250.0 && clip.contains_rect(name), "{clip:?} {name:?}");
     // The column of names takes 120 points.
     let h = panel(134.0, rename);
     assert!(pictures(&h, long).is_empty(), "no room for a picture");

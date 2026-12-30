@@ -298,10 +298,10 @@ impl<'a> ClipPictures<'a> {
                 painter.text(rect.center(), egui::Align2::CENTER_CENTER, "T", egui::FontId::proportional(rect.height() * 0.8), t.text);
             }
             Some(LayerContent::Adjustment(adjustment)) => {
-                if let Some(icon) = adjustment_icon(adjustment) {
-                    let spec = IconSpec::svg(icon).data_color(DataColor::new(t.text));
-                    paint_icon(painter, &self.env.tokens, self.env.direction, rect.shrink(1.0), &spec);
-                }
+                // An imported adjustment without an icon of its own gets the general one, as its Layers panel row does.
+                let icon = adjustment_icon(adjustment).unwrap_or(IconId::new("adjustments"));
+                let spec = IconSpec::svg(icon).data_color(DataColor::new(t.text));
+                paint_icon(painter, &self.env.tokens, self.env.direction, rect.shrink(1.0), &spec);
             }
             _ => {}
         }
