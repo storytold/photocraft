@@ -270,13 +270,6 @@ impl WebSettings {
     }
 }
 
-#[test]
-fn fractional_percentages_survive_a_settings_round_trip() {
-    let settings = WebSettings::from_params(&json!({"webSnap": 5.4, "ditherAmount": 37.25}), "test").unwrap();
-    let replay = WebSettings::from_params(&settings.to_params(), "test").unwrap();
-    assert_eq!(replay, settings);
-}
-
 /// A palette colour in command/control-channel notation.
 pub fn rgb_hex(c: [u8; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
@@ -334,8 +327,11 @@ pub fn target_bytes(p: &Value, cmd: &str) -> Result<Option<u64>> {
         Some(v) => v
             .as_f64()
             .filter(|k| k.is_finite() && *k >= 0.0)
-            .map(|k| Some((k * 1024.0).round() as u64))
-            .ok_or_else(|| bad(cmd, "targetK must be a file size in K, 0 or more")),
+            .map(|k| (k * 1024.0).round())
+            // The float value of u64::MAX is 2^64, so the upper bound is exclusive.
+            .filter(|bytes| *bytes < u64::MAX as f64)
+            .map(|bytes| Some(bytes as u64))
+            .ok_or_else(|| bad(cmd, "targetK must be a nonnegative file size that fits in a 64-bit byte count")),
     }
 }
 

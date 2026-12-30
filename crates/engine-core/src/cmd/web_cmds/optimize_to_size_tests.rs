@@ -92,6 +92,23 @@ fn jpeg_at_a_target_lowers_quality() {
 }
 
 #[test]
+fn fractional_percentages_survive_a_settings_round_trip() {
+    let settings = crate::web_cmds::WebSettings::from_params(&json!({"webSnap": 5.4, "ditherAmount": 37.25}), "test").unwrap();
+    let replay = crate::web_cmds::WebSettings::from_params(&settings.to_params(), "test").unwrap();
+    assert_eq!(replay, settings);
+}
+
+#[test]
+fn target_size_checks_the_rounded_byte_count() {
+    let parse = |k: f64| super::super::settings::target_bytes(&json!({"targetK": k}), "test");
+    let limit = (1u64 << 54) as f64;
+    assert_eq!(parse(0.5 / 1024.0).unwrap(), Some(1));
+    assert_eq!(parse(limit - 2.0).unwrap(), Some(u64::MAX - 2047));
+    assert!(parse(limit).is_err());
+    assert!(parse(f64::MAX).is_err());
+}
+
+#[test]
 fn settings_that_already_fit_are_kept() {
     let mut s = photo();
     let full = estimate(&mut s, json!({"preset": "GIF 128 Dithered"}));
