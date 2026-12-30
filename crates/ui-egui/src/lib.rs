@@ -1096,6 +1096,8 @@ mod character_styles_rename_tests;
 #[cfg(test)]
 mod crystallize_dialog_last_size_tests;
 #[cfg(test)]
+mod custom_pixel_aspect_factor_tests;
+#[cfg(test)]
 mod custom_pixel_aspect_layout_tests;
 #[cfg(test)]
 mod custom_pixel_aspect_list_tests;
@@ -1172,6 +1174,8 @@ mod patch_shift_constrain_tests;
 #[cfg(test)]
 mod path_blur_row_name_tests;
 #[cfg(test)]
+mod path_blur_taper_slider_tests;
+#[cfg(test)]
 mod paths_scroll_tests;
 #[cfg(test)]
 mod pattern_stamp_bar_controls_tests;
@@ -1199,6 +1203,8 @@ mod shape_blur_range_alert_tests;
 mod shape_blur_reset_tests;
 #[cfg(test)]
 mod sharpen_bar_pressure_size_tests;
+#[cfg(test)]
+mod smart_blur_range_alert_tests;
 #[cfg(test)]
 mod smart_objects_edit_contents_hint_tests;
 #[cfg(test)]

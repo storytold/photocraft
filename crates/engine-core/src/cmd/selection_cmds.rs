@@ -783,7 +783,7 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let out = if pad == 0 { out } else { crop_mask(&out, pw, pad, w, h) };
     let label = match op {
         "expand" => "Expand Selection",
-        "contract" => "Contract Selection",
+        "contract" => "Contract",
         // The reference names the step "Border"; "Border Selection" is the dialog title only (#26943).
         "border" => "Border",
         "smooth" => "Smooth",
@@ -1212,6 +1212,8 @@ mod polygon_lasso_off_canvas_selection_tests;
 
 #[cfg(test)]
 mod border_history_name_tests;
+#[cfg(test)]
+mod contract_history_name_tests;
 #[cfg(test)]
 mod feather_history_name_tests;
 
