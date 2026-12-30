@@ -611,7 +611,11 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
     }
     match turn {
         Some(Turn::By(degrees)) => {
-            run(app, "edit.transform", json!({"layer": layer.id.0, "target": "pixels", "rotate": degrees, "reference": "center", "stepName": "Rotate"}));
+            // About this layer's own centre: "center" would be that of the layers linked to it too, which turn along.
+            let own = |st: &photocraft_engine::DocState| photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &[layer.id]);
+            let frame = app.session.active().map(own).unwrap_or_default();
+            let centre = [f64::from(frame.x0) + f64::from(frame.width()) / 2.0, f64::from(frame.y0) + f64::from(frame.height()) / 2.0];
+            run(app, "edit.transform", json!({"layer": layer.id.0, "target": "pixels", "rotate": degrees, "reference": centre, "stepName": "Rotate"}));
         }
         Some(Turn::Refused(alert)) => crate::option_cells::invalid_entry_alert(app, ui, &alert),
         None => {}

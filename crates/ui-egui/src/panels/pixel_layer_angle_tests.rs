@@ -90,6 +90,24 @@ fn a_typed_angle_turns_the_layer_once_and_the_field_reads_0_again() {
     assert_eq!(undo(&h), turned, "0 adds no step");
 }
 
+/// A layer linked to it turns along, about the centre of the layer shown.
+#[test]
+fn a_linked_layer_does_not_move_the_centre() {
+    let mut h = harness();
+    let app = h.state_mut();
+    let shown = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 400, "y": 100, "width": 50, "height": 50})).unwrap();
+    app.run("edit.fill", json!({"color": "#0000ff"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.select", json!({"layer": shown.0, "mode": "add"})).unwrap();
+    app.run("layer.linkLayers", json!({})).unwrap();
+    app.run("layer.select", json!({"layer": shown.0})).unwrap();
+    h.run_steps(3);
+    enter(&mut h, "90", Key::Tab);
+    assert_eq!(bounds(&h), UPRIGHT);
+}
+
 /// A positive angle is clockwise: the mark in the top left corner goes to the top right.
 #[test]
 fn a_positive_angle_turns_clockwise() {
