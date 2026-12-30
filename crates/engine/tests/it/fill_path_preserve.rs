@@ -29,6 +29,13 @@ fn session((_, depth, convert): Document) -> Session {
     s.execute("select.deselect", json!({})).unwrap();
     if let Some(id) = convert {
         s.execute(id, json!({})).unwrap_or_else(|e| panic!("{id}: {e}"));
+        if id == "image.mode.indexedColor" {
+            // The Index layer is the locked Background here; an opacity below 1 makes it an ordinary layer.
+            let index = s.active().unwrap().active_layer.unwrap();
+            for opacity in [0.5, 1.0] {
+                s.execute("layer.setProps", json!({"layer": index.0, "opacity": opacity})).unwrap();
+            }
+        }
     }
     // History paints this state back over the green that hides it.
     let current = s.active().unwrap().history.entries().len() - 1;

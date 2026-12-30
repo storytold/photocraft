@@ -113,6 +113,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     close_stale(app, ctx);
     match app.framework.dialogs.take::<ProfileMismatchDialog>() {
         Some(DialogResult::Ok(profile)) => {
+            remember_missing(app, ctx, profile.action);
             let action = engine_action(profile.action);
             // A failed open is reported by `open` itself (`open_failed`).
             let _ = if profile.remember { answer_remembering(app, action) } else { answer(app, Some(action)) };
@@ -208,20 +209,43 @@ pub fn advance(app: &mut PhotocraftApp) {
     }
 }
 
+/// The color mode as the profile prompt words it.
+fn profile_mode(mode: ColorMode) -> ProfileMode {
+    match mode {
+        ColorMode::Cmyk => ProfileMode::Cmyk,
+        ColorMode::Grayscale => ProfileMode::Gray,
+        _ => ProfileMode::Rgb,
+    }
+}
+
+/// Whether the profile question is about a file without a profile.
+fn is_missing(question: &Value) -> bool {
+    question.get("missing").and_then(Value::as_bool) == Some(true)
+}
+
+/// Where the last choice confirmed for a file of `mode` without a profile is kept, for the session.
+fn missing_choice_id(mode: ColorMode) -> egui::Id {
+    egui::Id::unique("photocraft.open-prompt.missing-profile-choice").with(mode)
+}
+
+/// Keeps the confirmed `action` when the prompt was about a file without a profile: the prompt starts on it for the next
+/// such file of the same mode (#30902).
+fn remember_missing(app: &PhotocraftApp, ctx: &egui::Context, action: ProfileAction) {
+    let Some(front) = app.held_opens.front().filter(|front| front.question.as_ref().is_some_and(is_missing)) else { return };
+    let id = missing_choice_id(front.doc.mode);
+    ctx.data_mut(|data| data.insert_temp(id, action));
+}
+
 /// Shows the Embedded Profile Mismatch (or missing profile) prompt for the first queued file.
 fn show(app: &mut PhotocraftApp) {
     let Some(front) = app.held_opens.front() else { return };
     let Some(q) = &front.question else { return };
-    let mode = match front.doc.mode {
-        ColorMode::Cmyk => ProfileMode::Cmyk,
-        ColorMode::Grayscale => ProfileMode::Gray,
-        _ => ProfileMode::Rgb,
-    };
+    let mode = profile_mode(front.doc.mode);
     let text = |key: &str| q.get(key).and_then(Value::as_str).unwrap_or("?").to_owned();
-    let missing = q.get("missing").and_then(Value::as_bool) == Some(true);
-    let (question, action) = if missing {
-        // Only "leave as is" is a policy for a missing profile; the radios offer no other policy action.
-        (ProfileQuestion::missing(text("working")), ProfileAction::LeaveAsIs)
+    let (question, action) = if is_missing(q) {
+        // The last choice confirmed for this mode, whatever the policy is (#30902).
+        let last = app.ctx().data(|data| data.get_temp(missing_choice_id(front.doc.mode)));
+        (ProfileQuestion::missing(text("working")), last.unwrap_or(ProfileAction::LeaveAsIs))
     } else {
         let action = match q.get("action").and_then(Value::as_str) {
             Some("convert") => ProfileAction::ConvertToWorking,
@@ -317,9 +341,7 @@ pub fn answer_remembering(app: &mut PhotocraftApp, action: &str) -> Result<Value
         _ => "preserve",
     };
     app.run("edit.colorSettings", json!({key: policy, "askOnMismatch": false}))?;
-    let same = |h: &Held| {
-        !h.damage_pending && policy_key(h.doc.mode) == Some(key) && h.question.as_ref().is_some_and(|q| q.get("missing").and_then(Value::as_bool) != Some(true))
-    };
+    let same = |h: &Held| !h.damage_pending && policy_key(h.doc.mode) == Some(key) && h.question.as_ref().is_some_and(|q| !is_missing(q));
     let Some(held) = app.held_opens.pop_front() else { return Err("no file is waiting to open".into()) };
     if let Some(pos) = app.prompt_order.iter().position(|p| *p == PromptKind::Open) {
         app.prompt_order.remove(pos);
@@ -421,6 +443,7 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
     };
     app.session.set_active(index);
     crate::jobs_ui::after_open(app, document, &name, path.as_deref(), &warnings, bytes.as_ref())?;
+    crate::jobs_ui::keep_last_active(app, order);
     Ok(json!({"document": index, "action": action}))
 }
 
@@ -577,3 +600,7 @@ pub(crate) fn answer_memory(app: &mut PhotocraftApp, accept: bool) -> Result<Val
         }
     }
 }
+
+#[cfg(test)]
+#[path = "missing_profile_remember_tests.rs"]
+mod missing_profile_remember_tests;

@@ -330,7 +330,16 @@ pub(crate) fn take_font_size_alert(ctx: &egui::Context) -> Option<String> {
 
 /// "A value between {low} and {high} is required. Closest value inserted." for `range`, its ends plain numbers.
 pub(crate) fn value_message(env: &craft::ui::runtime::env::Env, range: &std::ops::RangeInclusive<f64>) -> String {
-    let end = |n: f64| env.units().number_ungrouped(n, 0..=3);
+    value_message_with_decimals(env, range, 0..=3)
+}
+
+/// The same translated sentence with the requested precision at both ends.
+pub(crate) fn value_message_with_decimals(
+    env: &craft::ui::runtime::env::Env,
+    range: &std::ops::RangeInclusive<f64>,
+    decimals: std::ops::RangeInclusive<usize>,
+) -> String {
+    let end = |n: f64| env.units().number_ungrouped(n, decimals.clone());
     let (low, high) = (end(*range.start()), end(*range.end()));
     env.words::<craft::ui::text::TextWords>().range_value.fill(&[("low", low.as_str()), ("high", high.as_str())]).to_string()
 }
