@@ -2381,6 +2381,9 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
     let mut params = params(app, command, spec.params);
     let library_shape = command == rows::SHAPE_BLUR && rows::offer_library_shape(&mut params, recorded);
+    if command == rows::PATH_BLUR {
+        rows::path_blur_in_pixels(&mut params, recorded);
+    }
     let base = fields(app, command, &params);
     let reset = reset_values(&params, &base);
     let mut opening = base;
@@ -3851,9 +3854,30 @@ fn scale_preview_params(command: &str, params: &mut Value, k: u32) {
             }
         }
     }
+    if command == rows::PATH_BLUR && k > 1 {
+        scale_path_blur(params, k);
+    }
     // Blur Gallery pins carry their blur in document pixels too.
     if command.starts_with("filter.blurGallery.") {
         crate::blur_pins::scale_for_proxy(params, k);
+    }
+}
+
+/// Path Blur's streaks on a proxy smaller by `k`. A percentage stands for a length in document pixels, so it becomes that
+/// length (#31516); each path's own speed is one too.
+fn scale_path_blur(params: &mut Value, k: u32) {
+    let Some(map) = params.as_object_mut() else { return };
+    let percent = map.remove("speedPercent").as_ref().and_then(Value::as_f64);
+    let pixels = percent.map(|percent| photocraft_engine::filters_ext::path_blur_pixels(percent.round()));
+    if let Some(pixels) = pixels {
+        map.insert("speed".into(), json!(pixels / f64::from(k)));
+    }
+    for path in map.get_mut("paths").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+        // A path that names no speed runs with the percentage, or with the 50 px of older records.
+        let speed = path.get("speed").map_or(Some(pixels.unwrap_or(50.0)), Value::as_f64);
+        if let Some(speed) = speed {
+            path.insert("speed".into(), json!(speed / f64::from(k)));
+        }
     }
 }
 
@@ -4004,6 +4028,8 @@ mod global_light_preview_tests;
 mod hdr_toning_methods_tests;
 #[cfg(test)]
 mod hdr_toning_range_tests;
+#[cfg(test)]
+mod path_blur_speed_tests;
 #[cfg(test)]
 #[path = "smooth_selection_labels_tests.rs"]
 mod smooth_selection_labels_tests;

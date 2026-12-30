@@ -216,11 +216,12 @@ fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> R
     } else if command == crate::equalize_ui::COMMAND && crate::equalize_ui::asks(app) {
         // The step's own choice, not the one the dialog last used by hand (#30381).
         Ok(crate::equalize_ui::open_step(app, values))
-    } else if command == crate::filter_dialog::rows::SHAPE_BLUR
+    } else if matches!(command, crate::filter_dialog::rows::SHAPE_BLUR | crate::filter_dialog::rows::PATH_BLUR)
         && let Some(recorded) = values.as_object().filter(|recorded| !recorded.is_empty())
     {
         // A recorded step opens on its own values, so Reset gives them back, and the Shape menu offers
-        // the step's library shape (#31907, #31918). The menu item passes no values and opens the ordinary dialog.
+        // the step's library shape (#31907, #31918). A Path Blur step with a speed in pixels keeps that unit (#31516).
+        // The menu item passes no values and opens the ordinary dialog.
         crate::filter_dialog::open_smart_edit(app, command, recorded, Value::Null)
     } else if crate::filter_dialog::has_dialog(command) || crate::adjust_dialog::has_dialog(command) {
         crate::dialogs::open_command_dialog(app, command, &label_of(command))

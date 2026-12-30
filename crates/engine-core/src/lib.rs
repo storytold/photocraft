@@ -560,6 +560,8 @@ mod offset_lock_transparency_tests;
 #[cfg(test)]
 mod path_blur_no_paths_tests;
 #[cfg(test)]
+mod path_blur_speed_percent_tests;
+#[cfg(test)]
 mod quick_mask_exit_all_white_tests;
 #[cfg(test)]
 mod quick_mask_history_name_tests;

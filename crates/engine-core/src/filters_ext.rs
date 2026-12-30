@@ -495,14 +495,34 @@ fn spin_blur(p: &Value) -> FilterParams {
     }
 }
 
+/// How far the picture moves at an end of a Path Blur path, in pixels; Speed is a percentage of it.
+const PATH_BLUR_END_POINT_SPEED: f64 = 16.0;
+
+/// The length in pixels of the streaks that Path Blur's Speed of `percent` gives.
+pub fn path_blur_pixels(percent: f64) -> f64 {
+    percent.clamp(0.0, 500.0) / 100.0 * PATH_BLUR_END_POINT_SPEED
+}
+
 /// Blur Gallery › Path Blur parameters: the listed paths with bounded speeds, or one straight path from the flat params.
 /// An empty list is no path, which blurs nothing (#31526).
+///
+/// `speedPercent` is a percentage of the end point speed (#31516). Records from before it hold `speed` in pixels, and one
+/// that names neither runs with 50 px, as when it was made.
 fn path_blur(p: &Value) -> FilterParams {
     if p.get("paths").and_then(Value::as_array).is_some_and(Vec::is_empty) {
         return FilterParams::PathBlur { paths: Vec::new() };
     }
+    let percent = p.get("speedPercent").and_then(Value::as_f64).map(|percent| path_blur_pixels(percent) as f32);
+    let mut own = p.get("paths").cloned().unwrap_or_default();
+    if let Some(speed) = percent {
+        // A path without a speed of its own takes the one for all paths.
+        for path in own.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
+            path.entry("speed").or_insert_with(|| json!(speed));
+        }
+    }
+    let own = json!({ "paths": own });
     FilterParams::PathBlur {
-        paths: list::<BlurPath>(p, "paths")
+        paths: list::<BlurPath>(&own, "paths")
             .map(|mut v| {
                 // The halo casts speeds to i32, so unclamped entries overflow (#708).
                 for b in &mut v {
@@ -513,7 +533,7 @@ fn path_blur(p: &Value) -> FilterParams {
             .unwrap_or_else(|| {
                 vec![BlurPath {
                     points: vec![[f(p, "startX", 0.2), f(p, "startY", 0.5)], [f(p, "endX", 0.8), f(p, "endY", 0.5)]],
-                    speed: f(p, "speed", 50.0).clamp(0.0, 500.0),
+                    speed: percent.unwrap_or_else(|| f(p, "speed", 50.0).clamp(0.0, 500.0)),
                     taper: f(p, "taper", 0.0).clamp(0.0, 100.0),
                 }]
             }),
@@ -555,6 +575,16 @@ pub(crate) fn prepare(s: &Session, id: &str, p: &Value) -> Value {
         && let Some(radius) = out.get_mut("maxRadius")
     {
         round_halftone_radius(radius);
+    }
+    if id == "filter.blurGallery.pathBlur"
+        && let Value::Object(m) = &mut out
+    {
+        if let Some(percent) = m.get("speedPercent").and_then(Value::as_f64) {
+            m.insert("speedPercent".into(), json!(percent.round()));
+        } else if s.recording.playing == 0 && !m.get("speed").is_some_and(Value::is_number) {
+            // A new call without a speed runs with the dialog's. An action recorded without one keeps the older default.
+            m.insert("speedPercent".into(), json!(50));
+        }
     }
     out
 }
@@ -1220,7 +1250,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "filter.blurGallery.pathBlur",
             "Path Blur…",
             ["Filter", "Blur Gallery"],
-            r##"{"speed":0..500=50,"taper":0..100=0,"startX":0..1=0.2,"startY":0..1=0.5,"endX":0..1=0.8,"endY":0..1=0.5,"paths":json,"pinSpace":"object|canvas"?}"##
+            r##"{"speedPercent":0..500=50,"taper":0..100=0,"startX":0..1=0.2,"startY":0..1=0.5,"endX":0..1=0.8,"endY":0..1=0.5,"paths":json,"speed":0..500? (in pixels; speedPercent goes first),"pinSpace":"object|canvas"?}"##
         ),
         // Other
         cmd!("filter.other.custom", "Custom…", ["Filter", "Other"], r##"{"kernel":int[25],"scale":1..9999=1,"offset":-9999..9999=0}"##),
