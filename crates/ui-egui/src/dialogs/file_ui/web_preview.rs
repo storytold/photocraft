@@ -129,19 +129,18 @@ pub fn optimized(
         full["colorTableEdits"] = Value::Object(edits);
     }
     let settings = WebSettings::from_params(&full, "preview").map_err(|e| e.to_string())?;
-    let rgba = if settings.color_table_edits.is_empty() || !settings.format.indexed() {
-        encoded.preview.clone()
-    } else {
-        encoded
-            .indices
-            .iter()
-            .flat_map(|index| {
-                let index = usize::from(*index);
-                let color = settings.color_table_edits.get(&index).copied().or_else(|| encoded.color_table.get(index).copied()).unwrap_or([0; 3]);
-                [color[0], color[1], color[2], if Some(index) == encoded.transparent_index { 0 } else { 255 }]
-            })
-            .collect()
-    };
+    // Keep the encoder's RGB for the transparent entry, which is outside the editable palette.
+    let mut rgba = encoded.preview.clone();
+    if !settings.color_table_edits.is_empty() && settings.format.indexed() {
+        for (pixel, &index) in rgba.chunks_exact_mut(4).zip(&encoded.indices) {
+            let index = usize::from(index);
+            if Some(index) != encoded.transparent_index
+                && let Some(rgb) = settings.color_table_edits.get(&index)
+            {
+                pixel[..3].copy_from_slice(rgb);
+            }
+        }
+    }
     Ok(EncodedPreview {
         rgba,
         bytes: encoded.bytes.len(),
@@ -169,6 +168,23 @@ mod tests {
         let before = cached();
         assert_eq!(run(&[([255, 0, 0], [0, 255, 0])]), [0, 255, 0, 255, 0, 0, 255, 255], "red shifted to green");
         assert!(Arc::ptr_eq(&before, &cached()), "picker drag must not re-encode");
+    }
+
+    #[test]
+    fn palette_edits_preserve_the_transparent_entrys_rgb() {
+        let ctx = egui::Context::default();
+        for format in ["gif", "png8"] {
+            let key = egui::Id::unique(("transparent-entry", format));
+            let px = vec![[1.0, 0.0, 0.0, 1.0], [0.0; 4]];
+            let p = json!({"format": format, "transparency": true, "colorTable": ["#ff0000", "#0000ff"], "dither": "none"});
+            let run = |shifted: &[([u8; 3], [u8; 3])]| optimized(&ctx, key, "fixture", &p, shifted, |_| Ok((px.clone(), 2, 1))).unwrap().rgba;
+            let before = run(&[]);
+            let after = run(&[([255, 0, 0], [0, 255, 0])]);
+            assert_eq!(&after[..4], &[0, 255, 0, 255]);
+            assert_eq!(before[7], 0);
+            assert_ne!(&before[4..7], &[0, 0, 0]);
+            assert_eq!(&after[4..], &before[4..]);
+        }
     }
 
     #[test]

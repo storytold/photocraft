@@ -4,7 +4,7 @@
 
 use craft::ui::patterns::form_dialogs::{HostedSaveForWeb, WebPixel, WebView};
 
-use super::super::tests::{app, pass, set_option};
+use super::super::tests::{app, set_option};
 use super::*;
 
 /// The olive of the document the reference application was measured with.
@@ -18,12 +18,13 @@ fn optimized_pane(format: WebFormat, shifted: &[([u8; 3], [u8; 3])]) -> WebVaria
     let id = open_web(&mut app).expect("an open document");
     set_option(&mut app, id, "format", json!(format));
     set_option(&mut app, id, "view", json!(WebView::Optimized));
-    pass(&mut app);
+    // Render the host only. The normal result taker drains wanted_variants before we can inspect it.
+    let ctx = app.ctx().clone();
+    ctx.run_ui(Default::default(), |ui| crate::dialogs::history_copy::run_host(&mut app, ui)).textures_delta.clear();
     let wanted = app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id).expect("Save for Web is open").wanted_variants();
     let pane = wanted.into_iter().filter(|w| w.index == 0).max_by_key(|w| w.request.revision).expect("the Optimized pane is wanted");
     assert_eq!(pane.request.options.format, format);
     let source = app.session.active().expect("an open document").doc.id;
-    let ctx = app.ctx().clone();
     encode(&ctx, &app, source, &pane, None, shifted)
 }
 
