@@ -45,7 +45,8 @@ fn grayscale_and_bitmap_have_no_gamut_warning() {
         assert_eq!(table.1, 0, "{mode}: nothing is flagged");
         assert_ne!(table.0, rgb.0, "{mode}: the canvas does not keep the RGB table");
         let refused = app.session.execute(ID, json!({"on": true})).unwrap_err().to_string();
-        assert!(refused.contains("Gamut Warning is not available"), "{mode}: {refused}");
+        // The status line puts "Gamut Warning is not available: " before it.
+        assert!(refused.contains("not available in ") && !refused.contains("Gamut Warning is"), "{mode}: {refused}");
     }
 }
 

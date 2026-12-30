@@ -2018,7 +2018,7 @@ pub fn has_gamut_warning(mode: ColorMode) -> bool {
 
 fn gamut_warning_enabled(s: &Session) -> std::result::Result<(), String> {
     let mode = s.active().ok_or("no document open")?.doc.mode;
-    if has_gamut_warning(mode) { Ok(()) } else { Err(format!("Gamut Warning is not available for {mode:?} documents")) }
+    if has_gamut_warning(mode) { Ok(()) } else { Err(format!("not available in {mode:?} mode")) }
 }
 
 fn always(_: &Session) -> std::result::Result<(), String> {
