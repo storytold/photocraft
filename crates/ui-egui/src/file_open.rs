@@ -131,6 +131,8 @@ pub(crate) enum DropPlace {
     At { source: Box<DropPlace>, target: CanvasDropTarget },
     /// Dropped onto the window (desktop): read from its path, or from the bytes the OS gave.
     File(OsFile),
+    /// A single canvas drop with Alt held at release. The modifier may change while queued.
+    LinkedFile(OsFile),
     /// Read by the shell itself (the browser reads dropped files asynchronously): its name and
     /// contents, delivered through [`Services::place_inbox`](crate::Services::place_inbox).
     Bytes(String, Vec<u8>),
@@ -149,7 +151,7 @@ impl DropPlace {
     fn queued_bytes(&self) -> usize {
         match self {
             Self::At { source, .. } | Self::Pages { source, .. } => source.queued_bytes(),
-            Self::File(f) => f.bytes.as_ref().map_or(0, |b| b.len()),
+            Self::File(f) | Self::LinkedFile(f) => f.bytes.as_ref().map_or(0, |b| b.len()),
             Self::Path(_) => 0,
             Self::Bytes(_, bytes) => bytes.len(),
         }
@@ -160,7 +162,7 @@ impl DropPlace {
     fn holds_bytes(&self) -> bool {
         match self {
             Self::At { source, .. } | Self::Pages { source, .. } => source.holds_bytes(),
-            Self::File(f) => f.bytes.is_some(),
+            Self::File(f) | Self::LinkedFile(f) => f.bytes.is_some(),
             Self::Path(_) => false,
             Self::Bytes(..) => true,
         }
@@ -638,6 +640,10 @@ impl PhotocraftApp {
         notices::error(self, msg);
     }
 
+    fn warn_pathless_link(&mut self, name: &str) {
+        notices::io_warnings(self, name, &[tl!("Cannot link a file without a path. PhotoCraft will embed it instead.").into()]);
+    }
+
     /// Files dropped onto the window, routed by `to` ([`DropTo`]). Preset files (brushes,
     /// gradients) always go to their libraries. A native drop carries an absolute path, read in
     /// bounded reads (#375); a drop without a path carries its bytes.
@@ -651,6 +657,7 @@ impl PhotocraftApp {
         // Photoshop does, instead of leaving it behind the source (#5687). A drop on a floating panel's window
         // brings the main window.
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+        let linked = files.len() == 1 && ctx.input(|i| i.modifiers == egui::Modifiers::ALT);
         let mut files: Vec<(String, OsFile)> = files.into_iter().map(|f| (dropped_name(&f), f)).collect();
         if !matches!(to, DropTo::Canvas { .. }) {
             files.sort_by(|a, b| natural_cmp(&a.0, &b.0));
@@ -693,7 +700,15 @@ impl PhotocraftApp {
                     continue;
                 }
                 if let Some(doc) = self.session.active().map(|st| st.doc.id) {
-                    self.queue_drop(doc, DropPlace::At { source: Box::new(DropPlace::File(f)), target });
+                    let source = if linked && f.path.as_deref().is_some_and(|path| path.is_absolute()) {
+                        DropPlace::LinkedFile(f)
+                    } else {
+                        if linked {
+                            self.warn_pathless_link(&name);
+                        }
+                        DropPlace::File(f)
+                    };
+                    self.queue_drop(doc, DropPlace::At { source: Box::new(source), target });
                 }
                 continue;
             }
@@ -746,6 +761,9 @@ impl PhotocraftApp {
         let places: Vec<bool> = names.iter().map(|n| canvas && to.route(n) == DropRoute::Place).collect();
         if places.contains(&true) && self.ui.transform.is_some() && !self.place_refused() {
             crate::transform_tool::commit(self);
+        }
+        if places == [true] && ctx.input(|i| i.modifiers == egui::Modifiers::ALT) && !self.place_refused() {
+            self.warn_pathless_link(&names[0]);
         }
         (places, destination)
     }
@@ -876,7 +894,7 @@ impl PhotocraftApp {
             // Split PDF drops into pages, keeping every page on the same artboard.
             // A frame takes a single image. Bytes tagged Canvas came from the Place dialog.
             let canvas_drop = match &next {
-                DropPlace::File(_) => !matches!(target, Some(CanvasDropTarget::Frame(_))),
+                DropPlace::File(_) | DropPlace::LinkedFile(_) => !matches!(target, Some(CanvasDropTarget::Frame(_))),
                 DropPlace::Bytes(..) => matches!(target, None | Some(CanvasDropTarget::Artboard(_))),
                 _ => false,
             };
@@ -889,21 +907,7 @@ impl PhotocraftApp {
                     self.failed(tl!("Invalid nested file drop").into());
                     continue;
                 }
-                DropPlace::File(f) => {
-                    let name = dropped_name(&f);
-                    let placed = if let Some(path) = f.path.as_deref().filter(|p| p.is_absolute()) {
-                        path_text(path, false).and_then(|path| {
-                            let mut p = params.clone();
-                            p["path"] = serde_json::json!(path);
-                            self.run("file.placeEmbedded", p)
-                        })
-                    } else if let Some(bytes) = &f.bytes {
-                        self.place_bytes_with(&name, bytes.to_vec(), None, &params)
-                    } else {
-                        Err(tl!("couldn't read the file").to_string())
-                    };
-                    (name, placed)
-                }
+                DropPlace::File(_) | DropPlace::LinkedFile(_) => self.place_dropped_source(&next, &params),
                 DropPlace::Bytes(name, bytes) => {
                     let placed = self.place_bytes_with(&name, bytes, None, &params);
                     (name, placed)
@@ -964,7 +968,7 @@ impl PhotocraftApp {
     /// A dropped path is read here, on the UI thread, to count the pages: only a `.pdf` one.
     fn dropped_pdf_pages(&mut self, source: &DropPlace) -> Option<Vec<u32>> {
         let (name, bytes): (String, std::borrow::Cow<'_, [u8]>) = match source {
-            DropPlace::File(f) => {
+            DropPlace::File(f) | DropPlace::LinkedFile(f) => {
                 let name = dropped_name(f);
                 if !is_pdf_name(&name) {
                     return None;
@@ -1001,17 +1005,18 @@ impl PhotocraftApp {
         Some(pages)
     }
 
-    /// Places one page of a dropped PDF (`params` name it) from where the file is: its path, or the
+    /// Places a dropped file or one PDF page from where the file is: its path, or the
     /// contents the drop or the browser gave. Returns the file's name and the place's result.
     fn place_dropped_source(&mut self, source: &DropPlace, params: &serde_json::Value) -> (String, Result<serde_json::Value, String>) {
         match source {
-            DropPlace::File(f) => {
+            DropPlace::File(f) | DropPlace::LinkedFile(f) => {
                 let name = dropped_name(f);
                 let placed = if let Some(path) = f.path.as_deref().filter(|p| p.is_absolute()) {
                     path_text(path, false).and_then(|path| {
                         let mut p = params.clone();
                         p["path"] = serde_json::json!(path);
-                        self.run("file.placeEmbedded", p)
+                        let command = if matches!(source, DropPlace::LinkedFile(_)) { "file.placeLinked" } else { "file.placeEmbedded" };
+                        self.run(command, p)
                     })
                 } else if let Some(bytes) = &f.bytes {
                     self.place_bytes_with(&name, bytes.to_vec(), None, params)
@@ -1248,6 +1253,9 @@ fn same_file(p: &str, path: &str, canon: Option<&std::path::Path>) -> bool {
 mod auto_update_tests;
 #[cfg(test)]
 mod dialog_order_tests;
+#[cfg(test)]
+#[path = "file_drop_linked_tests.rs"]
+mod file_drop_linked_tests;
 #[cfg(test)]
 #[path = "place_multiple_files_tests.rs"]
 mod place_multiple_files_tests;
