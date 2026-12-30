@@ -113,6 +113,24 @@ fn undo_restores_a_stored_selection_after_complete_coverage() {
 }
 
 #[test]
+fn undo_restores_a_stored_selection_after_nudging_it_under_another_slice() {
+    let mut app = app();
+    app.ui.tool = Tool::Slice;
+    app.run("slice.new", json!({"rect": [0, 0, 10, 30]})).unwrap();
+    app.run("slice.new", json!({"rect": [10, 0, 10, 30]})).unwrap();
+    let id = app.session.active().unwrap().doc.slices.list[0].id;
+    select_at(&mut app, [5.0, 5.0]);
+    assert_eq!(selected_target(&app), Some(SliceTarget::Stored(id)));
+
+    assert!(nudge(&mut app, 10.0, 0.0));
+    assert_eq!(selected_target(&app), None);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(selected_target(&app), Some(SliceTarget::Stored(id)), "edit.undo must restore the moved slice");
+    app.run("edit.redo", json!({})).unwrap();
+    assert_eq!(selected_target(&app), None);
+}
+
+#[test]
 fn switching_documents_clears_selection_even_when_slice_numbers_and_ids_match() {
     let mut app = app();
     let rect = DocRect::new(0.0, 0.0, 40.0, 30.0);

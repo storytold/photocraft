@@ -740,11 +740,11 @@ fn report(app: &mut PhotocraftApp, error: String) {
 
 fn set_selection(app: &mut PhotocraftApp, number: Option<usize>, id: Option<u32>) {
     app.ui.slices.selected = number;
-    app.ui.slices.selection = number.and_then(|_| {
-        let st = app.session.active_tracked()?;
+    app.ui.slices.selection = app.session.active_tracked().and_then(|st| {
         let piece = match id {
             Some(id) => SelectedPiece::Stored { id, instance: st.doc.slices.get(id)?.instance.clone() },
-            None => SelectedPiece::Auto { bounds: st.doc.bounds(), layout: layout(&st.doc).collect() },
+            None if number.is_some() => SelectedPiece::Auto { bounds: st.doc.bounds(), layout: layout(&st.doc).collect() },
+            None => return None,
         };
         Some(Selection { activation: app.session.active_generation(), source: st.source(), piece })
     });
@@ -880,7 +880,7 @@ pub(crate) fn select_for_menu(app: &mut PhotocraftApp, number: u32) -> bool {
     true
 }
 
-/// Selects the stored slice `id` by the first number it resolves to now; nothing for `None` or a slice that shows nowhere.
+/// Selects the first visible piece of `id`. A fully covered slice keeps its identity until it reappears or is cleared.
 pub(crate) fn select_stored(app: &mut PhotocraftApp, id: Option<u64>) {
     let id = id.and_then(|id| u32::try_from(id).ok());
     let number = id.and_then(|id| number_of(app, id));
