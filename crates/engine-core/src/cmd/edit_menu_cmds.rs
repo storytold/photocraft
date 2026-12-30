@@ -502,6 +502,7 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                     ns += 1;
                 }
+                presets_changed(s);
             }
             if want("tools") {
                 s.presets_mut().tool_presets = tools;

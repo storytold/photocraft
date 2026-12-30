@@ -15,7 +15,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    Group, Named, OUTSIDE_GROUPS, always, bad, edit_groups, find, find_param_loc, group_index, has_layer, req_str, split_outside, str_param, unique_name,
+    Group, Named, OUTSIDE_GROUPS, always, bad, edit_groups, find, find_param_loc, group_index, has_layer, preset_param, req_str, split_outside, str_param,
+    unique_name,
 };
 use crate::commands::CommandSpec;
 use crate::layer_style::effect_from_params;
@@ -425,8 +426,8 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     let action = req_str(p, "action", "style.presets.edit")?.to_string();
     // A clear style is known by its name: find one about to be renamed, so it can keep its reset.
     let styles = &s.presets().styles;
-    let clear =
-        str_param(p, "preset").filter(|_| action == "rename").and_then(|name| find_param_loc(styles, name, p)).filter(|loc| loc.item(styles).is_clear_style());
+    let renamed = if action == "rename" { preset_param(styles, p, "style.presets.edit").ok() } else { None };
+    let clear = renamed.and_then(|name| find_param_loc(styles, name, p)).filter(|loc| loc.item(styles).is_clear_style());
     let r = edit_groups(&mut s.presets_mut().styles, &action, p, "style.presets.edit")?;
     if let Some(loc) = clear {
         let style = loc.item_mut(&mut s.presets_mut().styles);

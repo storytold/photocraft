@@ -33,6 +33,24 @@ fn a_numbered_or_renamed_default_style_resets_fill_and_a_users_empty_style_does_
     }
 }
 
+/// A style of an older library can have a space after the name: renamed by that exact name, it still resets Fill.
+#[test]
+fn a_default_style_with_a_space_after_its_name_keeps_its_reset_when_renamed() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width":8, "height":8, "background":"transparent"})).unwrap();
+    s.execute("style.presets.new", json!({"name":"Tint", "fillOpacity":40})).unwrap();
+    s.execute("style.presets.new", json!({"name":"Old", "includeBlending":false, "effects":[]})).unwrap();
+    let spaced = "Default Style (None) ";
+    s.presets_mut().styles.iter_mut().flat_map(|g| &mut g.items).find(|style| style.name == "Old").unwrap().name = spaced.into();
+    s.execute("style.presets.edit", json!({"action":"rename", "preset":spaced, "name":"Clear"})).unwrap();
+    for (preset, fill) in [("Tint", 0.4), ("Clear", 1.0)] {
+        s.execute("style.presets.apply", json!({"preset":preset})).unwrap();
+        let d = s.active().unwrap();
+        let got = d.doc.layer(d.active_layer.unwrap()).unwrap().fill_opacity;
+        assert!((got - fill).abs() < 1e-6, "{preset} gave Fill {got}");
+    }
+}
+
 #[test]
 fn renaming_a_default_style_copy_keeps_the_fill_it_stores() {
     let mut s = crate::session();

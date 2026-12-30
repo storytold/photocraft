@@ -188,6 +188,40 @@ fn a_move_by_position_takes_that_shape() {
     }
 }
 
+/// `position` names the shape by itself; `preset`, when given, must be its name.
+#[test]
+fn a_move_by_position_needs_no_name() {
+    let mut s = session();
+    define(&mut s, " Tri ", json!({"preset": "Star"}));
+    let at = s.presets().shapes[0].items.iter().position(|shape| shape.name == " Tri ").unwrap();
+    let params = json!({"action": "move", "group": "Symbols", "position": at, "to": "Arrows"});
+    let mut wrong = params.clone();
+    wrong["preset"] = json!("Star");
+    assert!(s.execute("shape.presets.edit", wrong).unwrap_err().to_string().contains("no preset \"Star\" at position"));
+    let mut past = params.clone();
+    past["position"] = json!(999);
+    assert!(s.execute("shape.presets.edit", past).unwrap_err().to_string().contains("no preset at position 999"));
+    s.execute("shape.presets.edit", params).unwrap();
+    assert_eq!((knots(&s, 0, " Tri "), knots(&s, 1, " Tri ")), (vec![], vec![3]));
+    // Without a position the name is still needed.
+    assert!(s.execute("shape.presets.edit", json!({"action": "move", "group": "Symbols", "to": "Arrows"})).unwrap_err().to_string().contains("preset"));
+}
+
+/// The app saves the presets when the revision of the preferences moves, so an import of shapes alone moves it.
+#[test]
+fn an_import_of_shapes_alone_is_saved() {
+    let mut s = session();
+    define(&mut s, "Tri", json!({"preset": "Star"}));
+    let mut file = s.execute("edit.presets.exportImportPresets", json!({"action": "export", "kinds": ["customShapes"]})).unwrap();
+    // The same shape with one more corner: it replaces the one in the group, and no list gets longer.
+    let knots_of_file = file["data"]["customShapes"][0]["path"]["subpaths"][0]["knots"].as_array_mut().unwrap();
+    knots_of_file.push(knots_of_file[0].clone());
+    let before = s.prefs.rev();
+    s.execute("edit.presets.exportImportPresets", json!({"action": "import", "kinds": ["customShapes"], "data": file["data"]})).unwrap();
+    assert_eq!(knots(&s, 0, "Tri"), [4]);
+    assert!(s.prefs.rev() > before);
+}
+
 /// Export Presets writes the shapes the user made, wherever they stand, and importing the file puts each back in its place.
 #[test]
 fn export_and_import_keep_the_shapes_in_the_groups() {

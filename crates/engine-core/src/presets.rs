@@ -615,9 +615,9 @@ pub(crate) fn find_param_loc<T: Named>(groups: &[Group<T>], name: &str, p: &Valu
     }
 }
 
-/// The preset a `position` names exactly: the one at that index of the top group `group`, which must be `name`. A
-/// name alone can reach a subgroup's preset, or an earlier one of the same name.
-fn find_position<T: Named>(groups: &[Group<T>], name: &str, position: &Value, p: &Value, cmd: &str) -> Result<Loc> {
+/// The preset a `position` names exactly: the one at that index of the top group `group`, which must be `name` when that
+/// is given. A name alone can reach a subgroup's preset, or an earlier one of the same name.
+fn find_position<T: Named>(groups: &[Group<T>], name: Option<&str>, position: &Value, p: &Value, cmd: &str) -> Result<Loc> {
     let group = req_str(p, "group", cmd)?;
     if !groups.iter().any(|g| g.name == group) {
         return Err(bad(cmd, format!("no group \"{group}\"")));
@@ -627,8 +627,11 @@ fn find_position<T: Named>(groups: &[Group<T>], name: &str, position: &Value, p:
     let mut rows =
         groups.iter().enumerate().filter(|(_, g)| g.name == group).flat_map(|(gi, g)| g.items.iter().enumerate().map(move |(ii, item)| (gi, ii, item)));
     match rows.nth(position) {
-        Some((gi, ii, item)) if item.name() == name => Ok(Loc::Top(gi, ii)),
-        _ => Err(bad(cmd, format!("no preset \"{name}\" at position {position} in group \"{group}\""))),
+        Some((gi, ii, item)) if name.is_none_or(|name| item.name() == name) => Ok(Loc::Top(gi, ii)),
+        _ => {
+            let wanted = name.map(|name| format!(" \"{name}\"")).unwrap_or_default();
+            Err(bad(cmd, format!("no preset{wanted} at position {position} in group \"{group}\"")))
+        }
     }
 }
 
@@ -726,7 +729,7 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
         "delete" => {
             // A `position` names one row exactly, as it does for a move.
             if let Some(position) = p.get("position").filter(|value| !value.is_null()) {
-                find_position(groups, req_str(p, "preset", cmd)?, position, p, cmd)?.take(groups);
+                find_position(groups, Some(req_str(p, "preset", cmd)?), position, p, cmd)?.take(groups);
                 return Ok(json!({"deleted": 1}));
             }
             let names: Vec<String> = match p.get("preset") {
@@ -748,14 +751,16 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
             Ok(json!({"deleted": names.len()}))
         }
         "move" => {
-            let name = preset_param(groups, p, cmd)?;
             let to = req_str(p, "to", cmd)?;
             let parent = str_param(p, "parent");
             // A `position` names the source exactly: the preset at that index of the top group `group`.
             let source_position = p.get("position").filter(|value| !value.is_null());
             let loc = if let Some(position) = source_position {
+                let named = p.get("preset").is_some_and(|value| !value.is_null());
+                let name = if named { Some(preset_param(groups, p, cmd)?) } else { None };
                 find_position(groups, name, position, p, cmd)?
             } else {
+                let name = preset_param(groups, p, cmd)?;
                 find_param_loc(groups, name, p).ok_or_else(|| bad(cmd, format!("no preset \"{name}\"")))?
             };
             // The destination is a top group, a subgroup (named by `to` alone when no top group bears the name,
@@ -781,6 +786,7 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
                 Dest::NewTop
             };
             if cmd == "gradient.presets.edit" && matches!(loc, Loc::Sub(..)) && matches!(dest, Dest::Top(_) | Dest::NewTop) {
+                let name = loc.item(groups).name();
                 let collision = groups.iter().any(|group| group.items.iter().any(|item| item.name() == name));
                 if collision {
                     return Err(bad(cmd, format!("a top-level gradient named \"{name}\" already exists")));
