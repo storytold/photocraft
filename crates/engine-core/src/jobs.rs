@@ -2110,6 +2110,8 @@ impl Session {
         // the canvas, which Trim then refuses (#26687).
         // Merge Channels too: it refuses its sources in the command, and closes nothing when it does (#32099).
         let requires_pixels = crate::filters::requires_pixels(id);
+        // Minimum too: a piece cut away can leave its layer empty only once placed, which it then refuses (#30898).
+        let minimum = id == crate::filters::MINIMUM_ID;
         // Posterize, Selective Color and Threshold: a piece dropped beside the canvas can leave its layer empty (#25893, #34355).
         let adjustment = matches!(id, crate::adjust_cmds::POSTERIZE_ID | crate::adjust_cmds::SELECTIVE_COLOR_ID | crate::adjust_cmds::THRESHOLD_ID);
         // Displace too, for its refusal of a map file that is not 8 bits per channel (#29512), which
@@ -2126,9 +2128,14 @@ impl Session {
             || id == "image.trim"
             || id == "channel.merge"
             || requires_pixels
+            || minimum
             || adjustment
             || id == "filter.distort.displace"
             || crate::video_cmds::PIXEL_CHECKED_IDS.contains(&id)
+            // A Levels preset load or Levels Auto refuses a damaged preset file, an unknown algorithm or a canvas
+            // too large to analyse.
+            || id == "levels.presets.load"
+            || id == "levels.auto"
         {
             self.active.and_then(|index| {
                 self.docs
@@ -2161,7 +2168,9 @@ impl Session {
                 Err(EngineError::Other(format!("`{id}` failed with an internal error (logged)")))
             });
         if let Err(error) = &result
-            && (!requires_pixels || matches!(error, EngineError::Other(why) if why == crate::filters::SELECTED_AREA_EMPTY))
+            && (!(requires_pixels || minimum)
+                || matches!(error, EngineError::Other(why) if (requires_pixels && why == crate::filters::SELECTED_AREA_EMPTY)
+                    || (minimum && why == crate::filters::MINIMUM_EMPTY)))
             && let Some((index, state, action_history)) = checkpoint
             && self.docs.get(index).is_some_and(|current| current.doc.id == state.doc.id)
         {
@@ -3012,6 +3021,10 @@ mod median_multichannel_tests;
 #[cfg(test)]
 #[path = "dust_and_scratches_multichannel_tests.rs"]
 mod dust_and_scratches_multichannel_tests;
+
+#[cfg(test)]
+#[path = "wind_multichannel_tests.rs"]
+mod wind_multichannel_tests;
 
 #[cfg(test)]
 #[path = "../../io/tests/support/recovery_psd.rs"]
