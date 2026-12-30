@@ -16,6 +16,7 @@ use craft::ui::pickers::Select;
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::runtime::env::UnitKind;
 use craft::ui::sections::Section;
+use craft::ui::text::{NumberField, NumberPick, RangeAlert};
 use photocraft_doc::{Layer, LayerContent, LayerId, LiveShape};
 use photocraft_engine::prefs::Unit;
 use photocraft_geom::Interpolation;
@@ -462,8 +463,10 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     // A live line shows its own rotated box (#13265): its ends and thickness, which a flip changes while the box
     // around the line stays the same.
     key.feed_hash(&line_row(layer, [bb[0], bb[1]]).map(|(_, _, live)| format!("{live:?}")));
+    let turns = turns_by_angle(app, layer);
+    key.feed_hash(&turns);
     let open = ui.ctx().data(|data| data.get_temp(egui::Id::unique("properties.transform.open"))).unwrap_or(true);
-    let body = TransformBody { key: key.finish(), open, app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box };
+    let body = TransformBody { key: key.finish(), open, app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box, turns };
     // The fields' rect is what the view returns: a replay returns it shifted to the section's new place, which a rect
     // saved from inside the run would not be (#18645). `show_panel` keeps it from the panel's own return, in the same way.
     // Only the part the scrolled panel shows takes a click; scrolled out of view the section still exists, so it keeps
@@ -502,12 +505,14 @@ struct TransformBody<'a> {
     tol: (f64, f64),
     #[memo_props(covered_by = "key", reason = "the key holds whether the box is a type layer's changed one")]
     type_box: bool,
+    #[memo_props(covered_by = "key", reason = "the key holds whether the layer has the angle field")]
+    turns: bool,
 }
 
 /// The Transform section's run: the fields, then the edits they report. It returns where the section's body stands
 /// (`None` for a closed section), which a replay returns moved with the section.
 fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egui::Rect> {
-    let TransformBody { app, open, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box, .. } = body;
+    let TransformBody { app, open, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box, turns, .. } = body;
     let (unit, dpi, ppi, dw, dh, bb) = (*unit, *dpi, *ppi, *dw, *dh, *bb);
     let [w_text, h_text, x_text, y_text] = field_texts(*units, dpi, ppi, dw, dh);
     let line = line_row(layer, [bb[0], bb[1]]);
@@ -523,6 +528,7 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
         }
     };
     let is_line = line.is_some();
+    let turns = *turns;
     let mut unlinked = false;
     let boxed = app.ui.transform.is_some();
     let entries = field_unit_entries(boxed);
@@ -534,7 +540,7 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
     let mut open = *open;
     let shown = Section::new(tl!("Transform")).open(Bind::bound(&mut open)).show(ui, |ui, _| {
         let linked = if is_line { Bind::bound(&mut unlinked) } else { Bind::bound(&mut app.ui.properties_linked) };
-        let (fields, flip) = craft::ui::runtime::env::with_env(
+        let (fields, flip, turn) = craft::ui::runtime::env::with_env(
             ui,
             |set| {
                 if greyed {
@@ -561,12 +567,13 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
                     angle_field(ui, row, rect);
                 }
                 let flip = if is_line { flip_buttons(ui) } else { None };
-                (out, flip)
+                let turn = if turns { turn_field(ui) } else { None };
+                (out, flip, turn)
             },
         );
         // Where the section's body (the fields, not the header) stands; a closed section shows none.
         body = Some(ui.min_rect());
-        (fields, flip)
+        (fields, flip, turn)
     });
     ui.ctx().data_mut(|data| data.insert_temp(key, open));
     if boxed {
@@ -583,7 +590,7 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
         }
         return body;
     }
-    let Some((out, flip)) = shown.inner else { return body };
+    let Some((out, flip, turn)) = shown.inner else { return body };
     if let Some(picked) = out.length_unit_picked {
         app.ui.properties_field_units.pick(unit, picked);
     }
@@ -602,7 +609,67 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
     if let Some(id) = flip {
         run(app, id, json!({"layer": layer.id.0, "target": "pixels"}));
     }
+    match turn {
+        Some(Turn::By(degrees)) => {
+            run(app, "edit.transform", json!({"layer": layer.id.0, "target": "pixels", "rotate": degrees, "reference": "center", "stepName": "Rotate"}));
+        }
+        Some(Turn::Refused(alert)) => crate::option_cells::invalid_entry_alert(app, ui, &alert),
+        None => {}
+    }
     body
+}
+
+/// Whether the section turns this layer by a typed angle (#31695): one selected pixel layer. The Background and several
+/// selected layers were not measured and have no angle field.
+fn turns_by_angle(app: &PhotocraftApp, layer: &Layer) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    matches!(layer.content, LayerContent::Raster(_)) && !st.doc.is_background(layer.id) && st.selected_layers().len() <= 1
+}
+
+/// The angles the field's list offers, in degrees; a separator stands on each side of the 0.
+const TURNS: [&[f64]; 3] = [&[-180.0, -150.0, -120.0, -90.0, -60.0, -45.0, -30.0], &[0.0], &[30.0, 45.0, 60.0, 90.0, 120.0, 150.0, 180.0]];
+
+/// What the user did in [`turn_field`].
+enum Turn {
+    /// Turn by this many degrees, clockwise.
+    By(f64),
+    /// The entry was no number or out of range.
+    Refused(RangeAlert),
+}
+
+/// The Transform section's angle field with its list (#31695). It holds an amount to turn by, not the layer's own angle, so
+/// it always starts from 0: the same angle entered again turns again, and 0 turns nothing.
+fn turn_field(ui: &mut egui::Ui) -> Option<Turn> {
+    let mut list = Vec::new();
+    for angles in TURNS {
+        if !list.is_empty() {
+            list.push(Entry::separator());
+        }
+        list.extend(angles.iter().map(|&angle| Entry::new(NumberPick::Number(angle), format!("{angle}°"))));
+    }
+    let label = tl!("Angle");
+    let shown = Field::new(label)
+        .id_salt("properties.transform.turn")
+        .show(ui, |ui, _| {
+            NumberField::new(label, Bind::given(Some(0.0)))
+                .range(-180.0..=180.0)
+                .unit_kind(UnitKind::Degrees)
+                .fixed_decimals(2)
+                .commit_decimals(2)
+                .presets(&list)
+                // Typing and the arrow keys change the text; the layer turns once, when it is entered.
+                .applies_on_commit()
+                .commit_outside_range()
+                .invalid_entries()
+                .tooltip(tl!("Set the angle to rotate by"))
+                .show(ui)
+        })
+        .inner?;
+    if let Some(alert) = shown.out_of_range.or(shown.invalid_entry) {
+        return Some(Turn::Refused(alert));
+    }
+    let degrees = shown.edit.events.landed().copied().flatten()?;
+    (degrees != 0.0).then_some(Turn::By(degrees))
 }
 
 /// A live line's angle (#13265), shown read-only (#24702): what a typed angle does to a line was not
@@ -1334,6 +1401,10 @@ mod tests {
 #[cfg(test)]
 #[path = "line_properties_transform_tests.rs"]
 mod line_properties_transform_tests;
+
+#[cfg(test)]
+#[path = "pixel_layer_angle_tests.rs"]
+mod pixel_layer_angle_tests;
 
 #[cfg(test)]
 #[path = "path_components_properties_tests.rs"]
