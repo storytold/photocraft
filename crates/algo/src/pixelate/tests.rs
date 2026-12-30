@@ -261,34 +261,3 @@ fn cell_filters_tiled_storage_matches_scalar_with_soft_selection() {
         }
     }
 }
-
-#[test]
-fn mezzotint_strokes_threshold_survives_coordinate_limits() {
-    for kind in [MezzotintType::ShortStrokes, MezzotintType::MediumStrokes, MezzotintType::LongStrokes] {
-        for x in [i32::MAX - 1, i32::MAX, i32::MIN, i32::MIN + 1] {
-            for y in [-1, 0, i32::MAX, i32::MIN] {
-                let t = mezzo_threshold(kind, x, y, 0, 0);
-                assert!((0.0..=1.0).contains(&t), "{kind:?} at ({x}, {y}): {t}");
-            }
-        }
-    }
-}
-
-#[test]
-fn mezzotint_strokes_thresholds_are_uniform_so_tone_is_preserved() {
-    for kind in [MezzotintType::ShortStrokes, MezzotintType::MediumStrokes, MezzotintType::LongStrokes] {
-        for level in [0.25f32, 0.5, 0.75] {
-            let n = 512;
-            let mut white = 0usize;
-            for y in 0..n {
-                for x in 0..n {
-                    if level > mezzo_threshold(kind, x, y, 0, 1) {
-                        white += 1;
-                    }
-                }
-            }
-            let coverage = white as f32 / (n * n) as f32;
-            assert!((coverage - level).abs() < 0.04, "{kind:?} at {level}: coverage {coverage:.3}");
-        }
-    }
-}

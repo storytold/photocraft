@@ -222,7 +222,7 @@ pub(crate) fn fragment(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
 }
 
 /// Random threshold for Mezzotint pattern `kind` at a pixel.
-fn mezzo_threshold(kind: MezzotintType, x: i32, y: i32, c: u32, seed: u32) -> f32 {
+pub(crate) fn mezzo_threshold(kind: MezzotintType, x: i32, y: i32, c: u32, seed: u32) -> f32 {
     let lines = |len: i32| {
         let phase = (hash01(0, y, c + 40, seed) * len as f32) as i32;
         hash01((x + phase).div_euclid(len), y, c, seed)

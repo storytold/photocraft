@@ -5,6 +5,7 @@ use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 
+use crate::pixelate::mezzo_threshold;
 use crate::{FilterParams, MezzotintType};
 
 fn mean_white_runs(kind: MezzotintType, seed: u32) -> (f64, f64) {
@@ -79,4 +80,66 @@ fn strokes_are_horizontal_grow_from_short_to_long_and_are_thicker_than_lines() {
     let (dots_a, dots_d) = mean_white_runs(MezzotintType::FineDots, 1);
     assert!(lines_a > 8.0 && (lines_down - 2.0).abs() < 0.4, "Lines unchanged: {lines_a:.2} x {lines_down:.2}");
     assert!((dots_a - 2.0).abs() < 0.4 && (dots_d - 2.0).abs() < 0.4, "Dots unchanged: {dots_a:.2} x {dots_d:.2}");
+}
+
+#[test]
+fn mezzotint_strokes_threshold_survives_coordinate_limits() {
+    for kind in [MezzotintType::ShortStrokes, MezzotintType::MediumStrokes, MezzotintType::LongStrokes] {
+        for x in [i32::MAX - 1, i32::MAX, i32::MIN, i32::MIN + 1] {
+            for y in [-1, 0, i32::MAX, i32::MIN] {
+                let t = mezzo_threshold(kind, x, y, 0, 0);
+                assert!((0.0..=1.0).contains(&t), "{kind:?} at ({x}, {y}): {t}");
+            }
+        }
+    }
+}
+
+#[test]
+fn mezzotint_strokes_thresholds_are_uniform_so_tone_is_preserved() {
+    for kind in [MezzotintType::ShortStrokes, MezzotintType::MediumStrokes, MezzotintType::LongStrokes] {
+        for level in [0.25f32, 0.5, 0.75] {
+            let n = 512;
+            let mut white = 0usize;
+            for y in 0..n {
+                for x in 0..n {
+                    if level > mezzo_threshold(kind, x, y, 0, 1) {
+                        white += 1;
+                    }
+                }
+            }
+            let coverage = white as f32 / (n * n) as f32;
+            assert!((coverage - level).abs() < 0.04, "{kind:?} at {level}: coverage {coverage:.3}");
+        }
+    }
+}
+
+/// FNV-1a over which samples of a 256 x 64 ramp, black to white from left to right, come out white.
+fn ramp_fingerprint(kind: MezzotintType, seed: u32) -> u64 {
+    let (w, h) = (256, 64);
+    let r = Rect::new(0, 0, w, h);
+    let mut src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    for x in 0..w {
+        let v = (x as f32 + 0.5) / w as f32;
+        src.fill_rect(Rect::new(x, 0, x + 1, h), &[v, v, v, 1.0]);
+    }
+    let out = crate::apply(&src, &FilterParams::Mezzotint { kind, seed }, r, r, None);
+    out.read_region(r).iter().fold(0xcbf2_9ce4_8422_2325, |hash, &v| (hash ^ u64::from(v > 0.5)).wrapping_mul(0x0000_0100_0000_01b3))
+}
+
+/// Exact values on purpose: Dots and Lines must not change (#30869), and the run-length bounds above also accept
+/// another line length or dot pattern.
+#[test]
+fn dots_and_lines_output_is_unchanged() {
+    for (kind, expected) in [
+        (MezzotintType::FineDots, 0xf31c_97ef_2832_3ed4),
+        (MezzotintType::MediumDots, 0x6686_d047_2616_2719),
+        (MezzotintType::GrainyDots, 0x71ea_0225_62e9_ad52),
+        (MezzotintType::CoarseDots, 0x2df5_bb11_7948_8e9e),
+        (MezzotintType::ShortLines, 0x80cb_3ab4_4b8f_012d),
+        (MezzotintType::MediumLines, 0x434e_7f8a_2c84_2dd9),
+        (MezzotintType::LongLines, 0xf529_d454_a648_932c),
+    ] {
+        let got = ramp_fingerprint(kind, 1);
+        assert_eq!(got, expected, "{kind:?}: {got:#018x}");
+    }
 }
