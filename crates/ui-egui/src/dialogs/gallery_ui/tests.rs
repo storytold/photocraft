@@ -737,7 +737,10 @@ fn a_smart_filter_opened_again_keeps_its_random_patterns() {
         close(&mut app, "commit");
         assert_eq!(layer_pixels(&app), before, "older: {older}");
         open_smart_filter(&mut app, layer, 0).unwrap();
+        let seed = |app: &PhotocraftApp, at: usize| source_of(app).command_params(&effects_of(app))["effects"][at]["params"]["seed"].clone();
+        let own = seed(&app, 0);
         ui(&mut app, json!({"add": true})).unwrap();
+        assert!(seed(&app, 0) == own && seed(&app, 1) != own, "older: {older}: the added copy has its own pattern, {own} stays below");
         ui(&mut app, json!({"filter": "notePaper"})).unwrap();
         let shown = previewed(&app);
         close(&mut app, "commit");
@@ -748,4 +751,17 @@ fn a_smart_filter_opened_again_keeps_its_random_patterns() {
             .to_vec();
         assert_eq!((seeds[0] == 0.0, seeds[1] == 0.0), (older, false), "{effects}");
     }
+}
+
+/// The window has no control for a seed, so it does not take one over from a script's run either.
+#[test]
+fn the_seed_of_a_script_is_not_carried_over_into_the_window() {
+    let mut app = app();
+    app.run(KEY, json!({"effects": [{"filter": "graphicPen", "params": {"seed": 7}}]})).unwrap();
+    let scripted = layer_pixels(&app);
+    app.run("edit.undo", json!({})).unwrap();
+    open(&mut app).unwrap();
+    assert_eq!(effects_of(&app)[0].filter, "graphicPen", "it starts from the last stack");
+    assert_ne!(previewed(&app), scripted);
+    close(&mut app, "cancel");
 }
