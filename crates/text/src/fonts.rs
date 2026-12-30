@@ -2148,4 +2148,4 @@ mod tests {
 }
 
 #[cfg(test)]
-mod font_names_tests;
+pub(crate) mod font_names_tests;

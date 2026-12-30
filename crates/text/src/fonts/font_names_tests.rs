@@ -267,7 +267,7 @@ fn fixed(v: f32) -> [u8; 4] {
 /// PostScript name of its own, so its name is derived as `InstanceTest-LightCondensed`;
 /// "Heavy" (900, 100) names itself `InstanceTest-Black`. Outlines do not vary, but an `HVAR` table
 /// (see [`width_hvar`]) narrows every advance on `wdth`, so layout width shows which instance drew.
-fn instance_font(source: &[u8]) -> Vec<u8> {
+pub(crate) fn instance_font(source: &[u8]) -> Vec<u8> {
     instance_font_with_prefix(source, None)
 }
 

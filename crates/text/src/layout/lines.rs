@@ -10,7 +10,7 @@ use skrifa::instance::NormalizedCoord;
 use super::area::{LineMetrics, line_metrics};
 use super::limits::{Char, split, zero_width};
 use super::shaping::Para;
-use super::style::{effective_horizontal_scale, first_ascent, squeeze_punctuation, synthetic_bold};
+use super::style::{effective_horizontal_scale, first_ascent, matched_face_weight, squeeze_punctuation, synthetic_bold};
 use super::vertical::{VGlyph, VMetrics};
 use super::{ClusterInfo, DecorationRect, Flow, GlyphFace, GlyphOrient, LineInfo, PlacedGlyph, RLM, RunBrush, Slot, TextLayout, VClass};
 
@@ -1283,7 +1283,7 @@ impl Para<'_> {
             font: run.font().clone(),
             coords: run.normalized_coords().to_vec(),
             size_px: run.font_size(),
-            embolden: synthetic_bold(synth.embolden(), st.weight, run.font_attrs().weight.value()),
+            embolden: synth.embolden() && matched_face_weight(run.font()).is_some_and(|w| synthetic_bold(true, st.weight, w)),
             skew_deg: synth.skew().unwrap_or(0.0),
         });
         let run_x0 = lc.dx + gr.offset() + state.extra;
