@@ -721,7 +721,12 @@ pub fn replace_contents_fit(s: &mut Session, id: LayerId, file_name: &str, bytes
     super::lock_all(s, &replace_targets_of(s, id)?)?;
     let new_ppi = decode_source(file_name, &bytes)?.resolution_dpi; // fail before touching the document
     let placing = if fit == Fit::Physical {
-        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let state = s.active().ok_or(EngineError::NoDocument)?;
+        // The old contents can be a linked file: read it as the edit below does, with the session's authority and its
+        // path taken from the document's folder. A link that can't be read leaves the frame to fill.
+        let _authorization = crate::jobs::render_authorization_scope(s.authorize);
+        let _document = crate::doc_path::scope(state.link_path().map(std::path::Path::new));
+        let doc = &state.doc;
         resolution_ratio(doc, smart(doc, id)?, (file_name, &bytes, new_ppi)).map_or(Placing::Fit(Fit::Contents), Placing::Scale)
     } else {
         Placing::Fit(fit)

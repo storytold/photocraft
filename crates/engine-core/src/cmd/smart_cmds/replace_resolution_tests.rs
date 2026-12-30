@@ -145,3 +145,66 @@ fn a_warped_object_still_fills_its_frame() {
     replace(&mut s, id, file_at(100, 60, 300.0));
     assert_placed(&s, id, [100.0, 60.0], 0.0, CENTRE, "warped");
 }
+
+/// Makes the object of [`session`] a link to `path`, in a document saved in `dir`.
+fn linked(dir: &std::path::Path, path: &str) -> (Session, LayerId) {
+    let (mut s, id) = session(72.0);
+    s.edit("link", |doc, _| {
+        smart_mut(doc, id)?.source = SmartSource::Linked { path: path.into() };
+        Ok(())
+    })
+    .unwrap();
+    s.active_mut().unwrap().path = Some(dir.join("document.pcraft").to_string_lossy().into_owned());
+    (s, id)
+}
+
+/// A relative link means the document's folder.
+#[test]
+fn contents_linked_by_a_relative_path_count_with_their_resolution() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("old.png"), file_at(100, 60, 72.0)).unwrap();
+    let (mut s, id) = linked(dir.path(), "old.png");
+    replace(&mut s, id, file_at(100, 60, 300.0));
+    assert_placed(&s, id, [24.0, 14.4], 0.0, CENTRE, "after");
+}
+
+/// A link the session refuses fills the frame, as a missing one does. Passes without the fix too.
+#[test]
+fn a_link_the_session_may_not_read_fills_the_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("old.png");
+    std::fs::write(&old, file_at(100, 60, 72.0)).unwrap();
+    let old = old.to_string_lossy();
+    for (refused, size) in [(false, [24.0, 14.4]), (true, [100.0, 60.0])] {
+        let (mut s, id) = linked(dir.path(), &old);
+        if refused {
+            s.authorize = Some(|_, p| if p.get("path").is_some() { Err(EngineError::Other("outside the read roots".into())) } else { Ok(()) });
+        }
+        replace(&mut s, id, file_at(100, 60, 300.0));
+        assert_placed(&s, id, size, 0.0, CENTRE, if refused { "refused" } else { "allowed" });
+    }
+}
+
+/// Comparing the resolutions reads the linked file once more than `fit` "contents", which compares nothing, and that read
+/// asks the session's gate like the others.
+#[test]
+fn reading_the_old_resolution_asks_the_gate() {
+    thread_local!(static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("old.png");
+    std::fs::write(&old, file_at(100, 60, 72.0)).unwrap();
+    let old = old.to_string_lossy();
+    let asked = |fit: Fit| {
+        let (mut s, id) = linked(dir.path(), &old);
+        s.authorize = Some(|_, p| {
+            if p.get("path").is_some() {
+                ASKED.set(ASKED.get() + 1);
+            }
+            Ok(())
+        });
+        ASKED.set(0);
+        replace_contents_fit(&mut s, id, "new.png", file_at(100, 60, 300.0), fit).unwrap();
+        ASKED.get()
+    };
+    assert!(asked(Fit::Physical) > asked(Fit::Contents));
+}
