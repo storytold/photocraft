@@ -962,6 +962,9 @@ fn preview_from_proxy(
     let output = export_pixels(f64::from(doc.size.width), f64::from(doc.size.height), fields, None)?;
     let proxy_size = (f64::from(width), f64::from(height));
     let exact = proxy_matches_output(doc, output, proxy_size, fields);
+    // A matching proxy is the requested output, so its encoded length is the exact size; the
+    // scaled estimate uses the unrounded area and can differ for a fractional scale.
+    let estimate = if exact { encoded.as_ref().ok().map(|bytes| bytes.len() as u64) } else { estimate };
     decoded_webp_preview(&encoded?, width, height, estimate, exact)
 }
 
@@ -1379,6 +1382,7 @@ fn start_preview(app: &PhotocraftApp, open: &ExportOpen, request: PreviewRequest
 fn answer_preview(app: &mut PhotocraftApp, ctx: &egui::Context, open: &mut ExportOpen) {
     let Some(mut work) = open.work.take() else { return };
     let mut give = None;
+    let mut done = false;
     if work.answered.is_none() {
         #[cfg(not(target_arch = "wasm32"))]
         let result = if background_preview_needed(&work.doc) {
@@ -1389,13 +1393,14 @@ fn answer_preview(app: &mut PhotocraftApp, ctx: &egui::Context, open: &mut Expor
         #[cfg(target_arch = "wasm32")]
         let result = Some(sync_preview(app, &work));
         if let Some(result) = result {
+            // An exact lossy WebP preview already has the file's byte count.
+            done = result.as_ref().is_ok_and(|pixels| pixels.output_pixels && pixels.estimate.is_some());
             let preview = preview_of(ctx, open, &work, result);
             work.answered = Some(preview.clone());
             give = Some(preview);
         }
     }
-    let mut done = false;
-    if let Some(answered) = &work.answered {
+    if !done && let Some(answered) = &work.answered {
         #[cfg(not(target_arch = "wasm32"))]
         match poll_or_start_exact_preview(ctx, work.key, &work.signature, work.doc.clone(), &work.settings, work.profile.clone()) {
             Some(Some(exact)) => {
@@ -1456,6 +1461,7 @@ fn preview_of(ctx: &egui::Context, open: &mut ExportOpen, work: &PreviewWork, re
             let preview = ExportPreview::new(work.revision, state);
             let preview = if pixels.output_pixels { preview.output_pixels() } else { preview };
             match pixels.estimate {
+                Some(bytes) if pixels.output_pixels => preview.estimate(SizeEstimate::Exact(bytes)),
                 Some(bytes) => preview.estimate(SizeEstimate::Proxy(bytes)),
                 None => preview,
             }

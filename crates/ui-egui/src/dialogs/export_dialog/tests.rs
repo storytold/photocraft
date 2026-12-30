@@ -847,6 +847,70 @@ fn lossy_webp_preview_displays_the_decoded_estimate_once_per_quality() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn a_small_lossy_webp_preview_finishes_without_a_second_encode() {
+    let mut app = export_app(48, 32);
+    app.services.export = Some(Box::new(|doc, path, settings| Ok((encode_preview_native(doc, path, settings)?, Vec::new()))));
+    open(&mut app).unwrap();
+    let mut opened = app.export_open.take().unwrap();
+    let mut options = ExportOptions::default();
+    options.format = "webp".into();
+    options.quality = 80;
+    options.lossless = false;
+    opened.work = start_preview(&app, &opened, PreviewRequest::new(1, options));
+    assert!(opened.work.is_some());
+
+    let ctx = app.ctx().clone();
+    let mut output = ctx.run_ui(Default::default(), |ui| answer_preview(&mut app, ui.ctx(), &mut opened));
+    output.textures_delta.clear();
+
+    assert_eq!(opened.texture.as_ref().unwrap().size(), [48, 32]);
+    assert!(opened.work.is_none(), "the first encode supplies both the exact picture and byte count");
+    assert!(ctx.data(|data| data.get_temp::<ExactPreviewEntry>(egui::Id::unique("export-exact-preview")).is_none()));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn fractional_scale_matching_proxy_reports_the_raw_encoded_size() {
+    let mut doc =
+        Document::with_background("detail", photocraft_doc::Size::new(100, 80), ColorMode::Rgb, photocraft_doc::SampleType::U8, photocraft_doc::Color::WHITE);
+    let id = doc.layers[0].id;
+    let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+    for y in 0..80 {
+        for x in 0..100 {
+            let red = ((x * 23 + y * 13) % 32) as f32 / 31.0;
+            let green = ((x * 5 + y * 17) % 16) as f32 / 15.0;
+            surface.fill_rect(photocraft_geom::Rect::new(x, y, x + 1, y + 1), &[red, green, 1.0 - red, 1.0]);
+        }
+    }
+    let fields = json!({"format": "webp", "quality": 80, "lossless": false, "scale": 51.249, "resample": "bilinear"}).as_object().unwrap().clone();
+    let profile = photocraft_engine::color_cmds::document_profile(&doc);
+    let proxy = preview_proxy(&doc, &fields, &profile).unwrap();
+    assert_eq!((proxy.size.width, proxy.size.height), (51, 41), "the rounded proxy matches the rounded output");
+    let preview = preview_from_proxy(&doc, &proxy, &fields, encode_preview_native).unwrap();
+    assert!(preview.output_pixels);
+    assert_eq!((preview.width, preview.height), (51, 41));
+    let full = export_for_encoding(&doc, &fields, None, &profile).unwrap();
+    let full_bytes = encode_preview_native(&full, "estimate.webp", &source_scoped_settings(&doc, &fields)).unwrap();
+    let proxy_bytes = encode_preview_native(&proxy, "estimate.webp", &source_scoped_settings(&doc, &fields)).unwrap();
+    assert_ne!(scaled_estimate(proxy_bytes.len(), &doc, &proxy, &fields), full_bytes.len() as u64, "the fractional scale makes the scaled estimate inexact");
+    assert_eq!(preview.estimate, Some(full_bytes.len() as u64), "a matching proxy reports the raw encoded length");
+
+    let mut app = export_app(100, 80);
+    app.services.export = Some(Box::new(|doc, path, settings| Ok((encode_preview_native(doc, path, settings)?, Vec::new()))));
+    open(&mut app).unwrap();
+    let mut opened = app.export_open.take().unwrap();
+    opened.work = start_preview(&app, &opened, PreviewRequest::new(1, options_of(&fields)));
+    assert!(opened.work.is_some());
+    let ctx = app.ctx().clone();
+    let mut output = ctx.run_ui(Default::default(), |ui| answer_preview(&mut app, ui.ctx(), &mut opened));
+    output.textures_delta.clear();
+    assert_eq!(opened.texture.as_ref().unwrap().size(), [51, 41]);
+    assert!(opened.work.is_none(), "the first encode supplies both the exact picture and byte count");
+    assert!(ctx.data(|data| data.get_temp::<ExactPreviewEntry>(egui::Id::unique("export-exact-preview")).is_none()));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn failed_requested_source_cannot_report_actual_pixels_or_exact_size() {
     let doc = std::sync::Arc::new(Document::with_background(
         "detail",
