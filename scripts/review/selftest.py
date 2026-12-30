@@ -213,11 +213,14 @@ put("docs/scorecard.md", "**6 of 9 menu items live**\n")
 put(FLOOR, "pub const FLOOR: usize = 6;\nconst HEADLESS: u32 = 2;\n")
 ch, pack = prep(os.path.join(d, "o9"))
 check("counts that moved together are fine", hits("generated-counts") == [])
+put(FLOOR, "pub const FLOOR: usize = 4;\n")
+ch, _ = prep(os.path.join(d, "o10"))
+check("a higher live count with a lower FLOOR is named", hits("generated-counts") == [(FLOOR, 0)])
 put(COUNT, "**4 of 9 menu items live (44.4%).**\n")
 put(FLOOR, "pub const FLOOR: usize = 5;\n")
 put("docs/scorecard.md", "**5 of 9**, and another line\n")
 ch, pack = prep(os.path.join(d, "o10"))
-check("a scorecard edited elsewhere is still behind, and FLOOR is never to be lowered", hits("generated-counts") == [(COUNT, 0)])
+check("a lower live count needs a current scorecard and no higher FLOOR", hits("generated-counts") == [(COUNT, 0)])
 ch.src.meta["body"] = "THE START " + "x" * 30_000 + " THE END"
 ch.src.meta["issues"] = [{"number": n, "title": f"issue {n}", "body": "long " * 5_000 + f"done when {n}"} for n in (1, 2, 3)]
 pack = rp.pack(ch, [])
@@ -271,6 +274,59 @@ with open(os.path.join(d, "o9", "result.md"), encoding="utf-8") as f:
 check("result.md names it, and the texts that were cut", "did not fit" in text and "`fn calls_far`" in text and "issue #1 (" in text)
 second = asked.get(rp.JOINED[:40], "")
 check("the code of a place the change plugs into reaches the question that judges it", "far is used" in second and "pub fn calls_far" in second)
+
+
+def trace_lookups(out, prompt, key, *_):
+    """Both lookup passes find a defect without requesting any more code."""
+    cost = {"cost": 0, "write": 0, "read": 0, "out": 0, "sec": 0}
+    if prompt.startswith(rp.JOINS):
+        return [finding], cost
+    if prompt.startswith(rp.ALTERED):
+        return [{**finding, "need": ["show crates/a/src/loc.rs 1-4"]}], cost
+    if prompt.startswith((rp.JOINED, rp.MORE)):
+        return [{**finding, "need": []}], cost
+    if key == "results":
+        traced.append(prompt)
+        row = {**finding, "from": [1, 2], "verdict": "refuted", "reason": "r", "trace": "t", "fix": "", "need": []}
+        if prompt.startswith(rp.SETTLE):
+            return [row], cost
+        if prompt.startswith(rp.APPEAL):
+            return [{**row, "from": [1], "verdict": "open"}], cost
+        return [{**row, "from": [1], "verdict": "open", "need": ["show crates/a/src/aa.rs 1-3"]}], cost
+    return [], cost
+
+
+traced, rp.ask = [], trace_lookups
+try:
+    rp.one_part(ch, os.path.join(d, "o10"), "low", "none", True)
+finally:
+    rp.ask = real
+check("settling, appeal and both closing calls receive the lookup evidence even with empty requests",
+      len(traced) == 4 and all(t.count("pub fn calls_far") == 1 and "pub fn flip" in t for t in traced) and "struct WidgetBox" in traced[-1])
+
+report_out = os.path.join(d, "o10")
+report_file = os.path.join(report_out, "result.md")
+classified = {k: v for k, v in raw[0].items() if k != "unclassified"}
+rp.write_result(ch, report_out, [], [classified], [], {})
+with open(report_file, encoding="utf-8") as f:
+    old_report = f.read()
+check("a matching report accepts answers", rp.answer(report_out, "1 fixed the deciding code now handles it"))
+for grouping in ({"kind": "test"}, {"unclassified": True}):
+    rp.write_result(ch, report_out, [], [{**classified, **grouping}], [], {})
+    _, updated, answers = rp.load_round(report_out)
+    rv.write(report_out, "result.md", old_report)
+    check(f"a stale report is refused after changing only {next(iter(grouping))}",
+          answers and any("not the report" in p for p in rp.ready(report_out, "HEAD")) and not rp.answer(report_out, "1 wrong the same words again"))
+os.unlink(report_file)
+check("a new result without a report is refused", rp.stale_report(report_out, updated))
+os.mkdir(report_file)
+check("a report read error is reported as a mismatch", rp.stale_report(report_out, updated))
+os.rmdir(report_file)
+rp.write_result(ch, report_out, [], [classified], [], {})
+_, updated, answers = rp.load_round(report_out)
+check("rewriting the report restores readiness with the saved answer", answers and not rp.stale_report(report_out, updated))
+updated.pop("report_digest", None)
+check("a matching report from an older version is accepted", not rp.stale_report(report_out, updated))
 git("add", "-A")
 git("commit", "-qm", "texts")
 git("update-ref", "refs/remotes/origin/main", "main")

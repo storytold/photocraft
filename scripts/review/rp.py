@@ -15,9 +15,9 @@
 How it works: the program collects the changed functions whole, what they call, who calls them, the other writers of the
 fields they write, the craft-libs diff when the pin moves, past findings on these files, and the repository's own rules
 (AGENTS.md, as `main` has it). That pack is the cached first part of each question; the system prompt holds only our own words, so text
-of the change never stands there. Then calls without tools on it: four question sets and `Altered` (which guarantees does this change take away?), side
-by side; the program fetches the code elsewhere that relies on them, `More` judges it; the settling call reads the code all of
-them asked for; `Appeal` attacks its dismissals.
+of the change never stands there. Calls without tools review the pack, with `Altered` for the guarantees the change takes away
+and `Joins` for what it plugs into. `More` and `Joined` judge the code fetched for them. Settling, `Appeal` and the closing calls
+can read that code again within their lookup budgets.
 
 Reads the repo and GitHub; writes into <out>, and into .git what review.py says. Sends the changed code, the PR text and its issues to the
 model behind the `claude` command, on your account.
@@ -716,7 +716,7 @@ def r_early(ch):
 
 @rule("generated-counts")
 def r_counts(ch):
-    """The parity checklist counts other menu items than before, and what is derived from it does not say the same."""
+    """The scorecard misses a changed parity count, or the live count rises without a higher floor."""
     p, base = "docs/parity-checklist.md", ch.src.meta["merge_base"]
     was, now = [re.search(r"(\d+) of \d+ menu items live", ch.src.text(p, r)) for r in (base, None)]
     if not was or not now or was.group() == now.group():
@@ -727,8 +727,8 @@ def r_counts(ch):
         yield p, 0, f"{went}, docs/scorecard.md does not say so: run `cargo xtask scorecard`"
     f = "crates/ui-egui/src/menus/parity.rs"
     floor = [re.search(r"\bFLOOR: usize = (\d+)", ch.src.text(f, r)) for r in (base, None)]
-    if all(floor) and int(now.group(1)) > int(was.group(1)) and floor[0].group() == floor[1].group():  # it is never lowered
-        yield f, 0, f"{went}, `FLOOR` is still {floor[1].group(1)}: raise it?"
+    if all(floor) and int(now.group(1)) > int(was.group(1)) and int(floor[1].group(1)) <= int(floor[0].group(1)):
+        yield f, 0, f"{went}, `FLOOR` is {floor[1].group(1)} (was {floor[0].group(1)}). Raise it?"
 
 
 def check(ch):
@@ -1466,12 +1466,24 @@ def unfinished(m, res):
 
 
 def stale_report(out, res):
-    """A sentence when result.md is not the report of result.json (a run that stopped between writing the two): the numbers in it mean other findings."""
+    """A sentence when result.md does not match result.json, including the groups that tell the author what to answer."""
     p = os.path.join(out, "result.md")
-    if os.path.isfile(p):
-        with open(p, encoding="utf-8") as f:
-            if f"Result {result_key(res)}" not in f.read():
-                return f"{p} is not the report of {os.path.join(out, 'result.json')}: run `rp.py run <out>` again before you answer"
+    legacy = "report_digest" not in res
+    try:
+        with open(p, "rb") as f:
+            text = f.read()
+    except FileNotFoundError:
+        if legacy:  # older results could be used without a report
+            return
+    except OSError:
+        pass
+    else:
+        if legacy:
+            if f"Result {result_key(res)}".encode() in text:  # reports written before the separate digest
+                return
+        elif hashlib.sha256(text).hexdigest() == res["report_digest"]:
+            return
+    return f"{p} is not the report of {os.path.join(out, 'result.json')}: run `rp.py run <out>` again before you answer"
 
 
 def load_round(out):
@@ -1497,8 +1509,8 @@ def missing(res, ans):
 def answer(out, text):
     """Store the author's answers; returns what still has none."""
     _, res, ans = load_round(out)
-    if stale_report(out, res):
-        print("NOT TAKEN: " + stale_report(out, res).replace("<out>", out))
+    if sentence := stale_report(out, res):
+        print("NOT TAKEN: " + sentence.replace("<out>", out))
         return False
     ids = {x["id"] for x in res["results"] if "id" in x}
     bad = []
@@ -1610,28 +1622,39 @@ def one_part(ch, out, effort, model, settle):
             continue
         found += [{**f, "pass": k} for f in r]
     # code from elsewhere, searched for what the change alters and for what it plugs into, each judged by a call of its own
-    asks = []
+    asks, lookups = [], {}
     known = "\n\n# Reported already\n" + "\n".join(f"- {f['path']}:{f['line']} {f['title']}" for f in found)
     for src, name, head, title in (("Altered", "More", MORE, "Altered guarantees"), ("Joins", "Joined", JOINED, "What the change plugs into")):
         rows = far_from.get(src)
         if settle and rows:
-            far = fetch(ch, [q for f in rows for q in f["need"][:4]], 95_000)
+            lookups[name] = [q for f in rows for q in f["need"][:4]]
+            far = fetch(ch, lookups[name], 95_000)
             asks.append((name, head + known + f"\n\n# {title}\n" + "\n".join(f"- {f['title']} ({f['trigger']}) {f['why']}" for f in rows)
                          + "\n\n# Code found for them\n" + far + ASK_TAIL))
     with cf.ThreadPoolExecutor(2) as ex:
         for (name, _), (r, c) in zip(asks, list(ex.map(lambda x: ask(out, x[1], "findings", effort, model), asks))):
             cost[name] = c
             found += [{**f, "pass": name} for f in r]
-    return *decide(ch, out, effort, model, found, cost, settle), cost
+    return *decide(ch, out, effort, model, found, cost, settle, lookups), cost
 
 
-def decide(ch, out, effort, model, found, cost, settle=True):
+def decide(ch, out, effort, model, found, cost, settle=True, lookups=None):
     """Merge the raw findings and trace each: (results, raw findings)."""
+    lookups = lookups or {}
+
+    def origins(rows):
+        return [found[i - 1] for x in rows for i in x["from"] if 0 < i <= len(found)]
+
+    def earlier(rows=None):
+        # Each call needs its own evidence. A new finding from settling can come from any of the lookup passes.
+        source = found if rows is None or any(not x["from"] for x in rows) else origins(rows)
+        return [q for name in dict.fromkeys(f["pass"] for f in source) for q in lookups.get(name, ())]
+
     res = [{**f, "verdict": "open", "reason": f["why"], "fix": "", "severity": "minor", "kind": "behaviour", "unclassified": True} for f in found]
     if settle and found:
         lst = "\n".join(f"{i}. [{f['pass']}, {f['confidence']}] {f['path']}:{f['line']} {f['title']}\n   Trigger: {f['trigger']}\n   {f['why']}"
                         for i, f in enumerate(found, 1))
-        code = fetch(ch, [q for f in found for q in f["need"][:3]], 80_000, set())
+        code = fetch(ch, [q for f in found for q in f["need"][:3]] + earlier(), 80_000)
         r, cost["settle"] = ask(out, SETTLE + lst + "\n\n# Code the passes asked for\n" + code, "results", effort, model)
         res = r
         used = {i for x in res for i in x["from"]}
@@ -1640,10 +1663,10 @@ def decide(ch, out, effort, model, found, cost, settle=True):
                 for i, f in enumerate(found, 1) if i not in used]
         gone = [x for x in res if x["verdict"] == "refuted"]
         if gone:
+            src = origins(gone)
             r, cost["Appeal"] = ask(out, APPEAL + "\n".join(f"{i}. {x['path']}:{x['line']} {x['title']}\n   Trigger: {x['trigger']}\n   "
                                                             f"Dismissed because: {x['reason']}" for i, x in enumerate(gone, 1))
-                                    + "\n\n# Code\n" + fetch(ch, [q for x in gone for i in x["from"] if 0 < i <= len(found)
-                                                                  for q in found[i - 1]["need"][:3]], 40_000), "results", effort, model)
+                                    + "\n\n# Code\n" + fetch(ch, [q for f in src for q in f["need"][:3]] + earlier(gone), 40_000), "results", effort, model)
             for x in r:
                 for i in x["from"]:
                     if x["verdict"] != "refuted" and 0 < i <= len(gone):
@@ -1653,9 +1676,13 @@ def decide(ch, out, effort, model, found, cost, settle=True):
             more = [x for x in res if x["verdict"] == "open" and x["kind"] != "test"]
             if not more:
                 break
-            far = fetch(ch, [q for x in more for q in x.get("need", [])[:4]], 95_000, seen)
-            if k != "Close" and not far:
-                break  # nothing new to read
+            needs = [q for x in more for q in x.get("need", [])[:4]]
+            if k != "Close":
+                new = [q for q in needs if q.strip().strip("`") not in seen]
+                if not new:
+                    break  # nothing new to read
+                needs = new + needs
+            far = fetch(ch, needs + earlier(more), 95_000, seen if k == "Close" else None)
             r, cost[k] = ask(out, CLOSE + "\n".join(f"{i}. {x['path']}:{x['line']} {x['title']}\n   Trigger: {x['trigger']}\n   "
                                                     + (f"So far: {x['trace']}\n   " if k != "Close" and x.get("trace") else "") + x["reason"]
                                                     for i, x in enumerate(more, 1)) + "\n\n# Code\n" + far, "results", effort, model)
@@ -1676,8 +1703,6 @@ def write_result(ch, out, rules, res, found, cost):
     for i, x in enumerate(res, 1):
         x["id"] = i
     data = {"title": ch.src.meta["title"], "head": ch.src.head, "merge_base": ch.src.meta["merge_base"], "unread": ch.unread + ch.partly, "rules": rules, "broken_rules": ch.broken, "raw": found, "results": res, "calls": cost, "total": total}
-    with open(os.path.join(out, "result.json"), "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=1, ensure_ascii=False)
     md = [f"# {data['title']}\n\nReviewed: {data['head']}. Result {result_key(data)}. Tokens: {total['write']:,} written, {total['read']:,} from cache, {total['out']:,} out; "
           f"list price ${total['cost']:.2f}.\n"]
     if data["unread"]:
@@ -1708,8 +1733,10 @@ def write_result(ch, out, rules, res, found, cost):
             md.append(f"- **#{x['id']} {x['path']}:{x['line']}** ({x['verdict']}{what}) {x['title']}\n  Trigger: {x['trigger']}\n"
                       + (f"  Trace: {x['trace']}\n" if x.get("trace") and x["verdict"] != "refuted" else "") + f"  {x['reason']}"
                       + (f"\n  Fix: {x['fix']}" if x["fix"] and x["verdict"] != "refuted" else ""))
-    with open(os.path.join(out, "result.md"), "w", encoding="utf-8", newline="\n") as f:
-        f.write("\n".join(md) + "\n")
+    text = "\n".join(md) + "\n"
+    data["report_digest"] = hashlib.sha256(text.encode()).hexdigest()  # independent of the key for saved answers
+    rv.write(out, "result.json", json.dumps(data, indent=1, ensure_ascii=False))
+    rv.write(out, "result.md", text)
 
 
 def main():
