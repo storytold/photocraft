@@ -2177,6 +2177,8 @@ mod blur_gallery_row_name_tests;
 mod last_filter_dialog_values_tests;
 #[cfg(test)]
 mod lens_blur_layout_tests;
+#[cfg(test)]
+mod lens_blur_remembered_source_tests;
 
 #[cfg(test)]
 mod lens_blur_shape_menu_tests;
