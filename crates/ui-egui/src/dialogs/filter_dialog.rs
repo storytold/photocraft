@@ -853,6 +853,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             {
                 return row;
             }
+            if command == "layer.new.frameFromLayers" && p.key == "name" {
+                p = p.hint(tl!("Enter a frame name"));
+            }
             // Frame from Layers uses plain pixel fields without sliders (#17323).
             if command == "layer.new.frameFromLayers" && matches!(p.key.as_str(), "width" | "height") {
                 p = Param::new(p.key, p.label, ParamKind::int(Some(1), Some(300_000), 100)).unit(UnitKind::Pixels);
@@ -1564,6 +1567,9 @@ mod fade_reset_tests;
 #[cfg(test)]
 #[path = "fibers_reset_tests.rs"]
 mod fibers_reset_tests;
+#[cfg(test)]
+#[path = "frame_name_hint_tests.rs"]
+mod frame_name_hint_tests;
 
 /// What a range alert asks for.
 #[derive(Clone, Copy, PartialEq)]
