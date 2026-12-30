@@ -448,11 +448,11 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
     let e = &e.clamped();
     let g = |k: &str| e.get(k);
     match e.filter {
-        F::ColoredPencil => 2,
+        F::ColoredPencil | F::MosaicTiles => 2,
         // Traced over the whole image before tiling (see [`Prepared`]).
         F::Cutout => 0,
         F::DryBrush | F::Fresco => kuwahara_reach(1 + g("brushSize") as usize) + gs(1.0) + 2,
-        F::FilmGrain | F::ChalkCharcoal | F::Reticulation | F::Grain | F::MosaicTiles | F::Texturizer => 0,
+        F::FilmGrain | F::ChalkCharcoal | F::Reticulation | F::Grain | F::Texturizer => 0,
         F::RoughPastels => gs(0.6 + 1.2) + ((2.0 + g("strokeLength")) / 2.0) as i32 + 3,
         F::NeonGlow => gs(g("glowSize").abs() * 0.6 + 0.5),
         F::DiffuseGlow => gs(GLOW_SOFTNESS) + gs(glow_spread(g("glowAmount"))),
@@ -1778,22 +1778,43 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
         }
         F::MosaicTiles => {
             let (ts, gw, lg) = (g("tileSize"), g("groutWidth"), g("lightenGrout") / 10.0);
-            let edge = |x: f32, y: f32| {
-                let jx = x + (vnoise(x / ts * 0.7, y / ts * 0.7, 221) - 0.5) * ts * 0.3;
-                let jy = y + (vnoise(x / ts * 0.7, y / ts * 0.7, 222) - 0.5) * ts * 0.3;
-                let (u, v) = (jx.rem_euclid(ts), jy.rem_euclid(ts));
-                u.min(ts - u).min(v.min(ts - v))
+            let cell = ts * 1.32;
+            let wob = (ts * 0.16).min(4.0);
+            let wfreq = (ts * 0.45).max(2.0);
+            let half = gw * 0.38;
+            let tile_h = |x: f32, y: f32| {
+                let wx = x + (vnoise(x / wfreq, y / wfreq, 223) - 0.5) * wob;
+                let wy = y + (vnoise(x / wfreq, y / wfreq, 224) - 0.5) * wob;
+                let (d1, d2, _) = voronoi(wx, wy, cell, 221);
+                smoothstep(half - 0.4, half + 0.8, (d2 - d1) * 0.5)
             };
+            let src_l = win.lum();
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-                let de = edge(fx, fy);
-                let grout = smoothstep(gw * 0.5 + 0.7, gw * 0.5 - 0.3, de);
-                let hgt = |xx: f32, yy: f32| smoothstep(gw * 0.5, gw * 0.5 + 2.5, edge(xx, yy));
-                let s = (hgt(fx - 1.0, fy - 1.0) - hgt(fx + 1.0, fy + 1.0)) * 0.35;
-                let l = lum(&win.c[i]);
-                let gc = grey(clamp01(l * 0.5 + lg * 0.45));
-                win.c[i] = mix(map(win.c[i], |v| v * (1.0 + s)), gc, grout);
+                let grout = 1.0 - tile_h(fx, fy);
+                let dy_t = tile_h(fx, fy + 1.0) - tile_h(fx, fy - 1.0);
+                let col = win.c[i];
+                let v = brightness(&col);
+                let k_grout = clamp01(lg * (0.35 + 0.72 * v));
+                let relief_k = clamp01((1.0 - k_grout) * 3.0);
+                let mul_t = (1.0 + dy_t * 1.15 * relief_k).max(0.0);
+                let mut out = map(col, |c| clamp01(c * (1.0 - grout * (1.0 - k_grout)) * mul_t));
+
+                // Emboss horizontal picture boundaries lit from above (#28850), ignoring RGB under zero alpha.
+                let xi = (x - win.r.x0) as usize;
+                let ym = (y - win.r.y0 - 1).clamp(0, h as i32 - 1) as usize;
+                let yp = (y - win.r.y0 + 1).clamp(0, h as i32 - 1) as usize;
+                let lum_at = |idx: usize| if hidden.get(idx) == Some(&true) { src_l[i] } else { src_l[idx] };
+                let dy_img = lum_at(yp * w + xi) - lum_at(ym * w + xi);
+                if dy_img < -0.02 {
+                    let k = clamp01(-dy_img * 2.0);
+                    out = map(out, |c| c * (1.0 - k));
+                } else if dy_img > 0.02 {
+                    let k = clamp01(dy_img * 2.0);
+                    out = map(out, |c| c + (1.0 - c) * k);
+                }
+                win.c[i] = out;
             }
         }
         F::Patchwork => {
