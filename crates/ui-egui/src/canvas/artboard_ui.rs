@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use craft::behavior::EditEvent;
-use craft::behavior::kurbo::{Rect as DocRect, Size};
-use craft::draw::ui::artboard::{ArtboardBackground as BoardBackground, ArtboardItem, ArtboardPreset, ArtboardProperties};
+use craft::behavior::kurbo::Rect as DocRect;
+use craft::draw::ui::artboard::{ArtboardBackground as BoardBackground, ArtboardItem, ArtboardProperties};
 use craft::theme::Srgba;
 use craft::ui::canvas::PageFrame;
 use photocraft_color::BlendMode;
@@ -266,11 +266,6 @@ fn is_artboard(l: &Layer) -> bool {
     matches!(&l.content, photocraft_doc::LayerContent::Group(g) if g.artboard.is_some())
 }
 
-/// The size presets the Properties section offers, from the engine's list.
-fn presets() -> Vec<ArtboardPreset> {
-    photocraft_engine::artboard_cmds::PRESETS.iter().map(|&(name, w, h)| ArtboardPreset::new(name, Size::new(f64::from(w), f64::from(h)))).collect()
-}
-
 /// The framework's snapshot of the artboard `layer` holds.
 fn board_item(layer: &Layer, a: &photocraft_doc::Artboard) -> ArtboardItem {
     let mut item = ArtboardItem::new(layer.name.clone(), doc_rect(a.rect));
@@ -287,8 +282,10 @@ fn board_item(layer: &Layer, a: &photocraft_doc::Artboard) -> ArtboardItem {
 pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     let Some(a) = layer.artboard() else { return };
     let item = board_item(layer, a);
-    let presets = presets();
-    let out = ArtboardProperties::new(&item, &presets).show(ui);
+    let presets = crate::tools::artboard_tool::bar::presets();
+    // The board's stored preset, so Size shows it when two presets share the board's size.
+    let stored = Some(a.preset.as_str()).filter(|name| !name.is_empty());
+    let out = ArtboardProperties::new(&item, &presets).preset(stored).show(ui);
     let id = layer.id.0;
     let mut edits: Vec<Value> = Vec::new();
     if let Some(i) = out.preset {

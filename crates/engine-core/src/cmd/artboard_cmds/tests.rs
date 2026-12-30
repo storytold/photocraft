@@ -33,8 +33,8 @@ fn new_artboards_place_and_grow_canvas() {
     let r = s.execute("layer.new.artboard", json!({"background": "black"})).unwrap();
     assert_eq!(r["rect"], json!([200, 0, 100, 80]));
     assert_eq!(doc(&s).size.width, 300);
-    let r = s.execute("layer.new.artboard", json!({"preset": "iPhone 14", "x": 0, "y": 100})).unwrap();
-    assert_eq!(r["rect"], json!([0, 100, 390, 844]));
+    let r = s.execute("layer.new.artboard", json!({"preset": "Watch 38 mm", "x": 0, "y": 100})).unwrap();
+    assert_eq!(r["rect"], json!([0, 100, 272, 340]));
     assert_eq!(doc(&s).artboards().len(), 3);
     assert!(s.execute("layer.new.artboard", json!({"preset": "Nope"})).is_err());
     assert!(s.execute("layer.new.artboard", json!({"rect": [0, 0, 0, 5]})).is_err());
@@ -251,12 +251,12 @@ fn new_artboard_rejects_coordinates_past_the_32_bit_range() {
     // Default placement right of it has no room: an error naming the edge, not a wrapped x.
     let msg = assert_rejected(&mut s, "layer.new.artboard", json!({}));
     assert!(msg.contains(&i32::MAX.to_string()), "{msg}");
-    assert_rejected(&mut s, "layer.new.artboard", json!({"preset": "iPhone 14"}));
+    assert_rejected(&mut s, "layer.new.artboard", json!({"preset": "iPhone 8/7/6"}));
     // An explicit position still works beside it (the canvas grew to its 300000 px cap).
     let r = s.execute("layer.new.artboard", json!({"x": 0})).unwrap();
     assert_eq!(r["rect"], json!([0, 0, 300_000, 80]));
-    let r = s.execute("layer.new.artboard", json!({"preset": "A4", "x": 0, "y": 100})).unwrap();
-    assert_eq!(r["rect"], json!([0, 100, 595, 842]));
+    let r = s.execute("layer.new.artboard", json!({"preset": "Watch 38 mm", "x": 0, "y": 100})).unwrap();
+    assert_eq!(r["rect"], json!([0, 100, 272, 340]));
     assert_eq!(doc(&s).artboards().len(), 3);
 
     // Default placement whose x fits but whose canvas-sized width runs past the edge.
@@ -307,7 +307,7 @@ fn edit_artboard_rejects_moves_and_sizes_past_the_32_bit_range() {
     // Resizing past the edge is rejected instead of shrinking the board to fit.
     assert_rejected(&mut s, "layer.artboard.set", json!({"width": 51}));
     assert_rejected(&mut s, "layer.artboard.set", json!({"height": 3_000_000_000_i64}));
-    assert_rejected(&mut s, "layer.artboard.set", json!({"preset": "iPhone 14"}));
+    assert_rejected(&mut s, "layer.artboard.set", json!({"preset": "iPhone 8/7/6"}));
     // A board at the edge can still be shrunk or moved back in.
     let r = s.execute("layer.artboard.set", json!({"width": 20})).unwrap();
     assert_eq!(r["rect"], json!([i32::MAX - 50, i32::MAX - 50, 20, 50]));
