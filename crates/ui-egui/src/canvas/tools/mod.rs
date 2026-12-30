@@ -501,7 +501,32 @@ fn press_refused(app: &mut PhotocraftApp, tool: Tool, alt: bool, context: crate:
         }
         return true;
     }
-    false
+    refuse_before_clip(app, tool, alt)
+}
+
+/// A press that would paint a video layer before its clip starts is refused in the status bar, as the engine refuses the
+/// stroke. An ⌥-click that only picks a colour or a source goes on, and so does a Remove press that only builds the
+/// pending brushed area. Returns whether it was refused.
+fn refuse_before_clip(app: &mut PhotocraftApp, tool: Tool, alt: bool) -> bool {
+    let mods = egui::Modifiers { alt, ..Default::default() };
+    if !crate::rasterize_prompt::paints_pixels(app, tool) || crate::alt_grab::alt_click_tool(tool, mods) {
+        return false;
+    }
+    // A Remove press that only adds to or subtracts from the pending brushed area runs no command: the one that removes
+    // is refused by the engine.
+    let pending_only = tool == Tool::Remove && crate::retouch_ui::remove_stays_pending(&app.ui.tool_options, craft::keymap::Mods { alt, ..Default::default() });
+    if pending_only {
+        return false;
+    }
+    let (command, params) = match tool {
+        // Its fill can go to a new layer above the target.
+        Tool::Remove => ("paint.remove", crate::retouch_ui::remove_press_params(app)),
+        _ => ("paint.stroke", serde_json::json!({"target": super::paint_target(app)})),
+    };
+    let Some(why) = photocraft_engine::video_cmds::paint_refusal(&app.session, command, &params) else { return false };
+    app.ui.status = why.into();
+    app.ui.status_error = true;
+    true
 }
 
 /// A Remove press on a hidden active pixel layer does nothing and says nothing, as in Photoshop (#12554). Only that
@@ -526,8 +551,13 @@ fn quiet_hidden_refusal(app: &PhotocraftApp, tool: Tool) -> bool {
 /// nor the Quick Mask targeted): a group has none, so the press is refused with Photoshop's message. Returns whether it
 /// was refused.
 fn refuse_group(app: &mut PhotocraftApp, tool: Tool) -> bool {
-    let group = crate::rasterize_prompt::paints_pixels(app, tool)
-        && super::paint_target(app) == serde_json::json!("pixels")
+    crate::rasterize_prompt::paints_pixels(app, tool) && group_alert(app, tool)
+}
+
+/// The alert of [`refuse_group`] when the target is a group's pixels, for a tool that refuses at its drop instead of
+/// its press (Content-Aware Move). Returns whether it was refused.
+pub(crate) fn group_alert(app: &mut PhotocraftApp, tool: Tool) -> bool {
+    let group = super::paint_target(app) == serde_json::json!("pixels")
         && app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(photocraft_doc::Layer::is_group);
     if group {
         let message = crate::i18n::fmt(tl!("Could not use the {tool} because the target layer is a group."), &[("tool", tl!(tool.label()))]);
@@ -773,9 +803,11 @@ impl Preflight<'_, '_> {
         };
         self.scope.with_app(|app| {
             // The Adjustment Brush paints a new layer's mask whatever the active layer is (hidden, locked, a group or
-            // type): only Indexed Color refuses it (#12519).
+            // type): only Indexed Color refuses it (#12519), and a hidden adjustment layer whose own mask it would
+            // paint (#31672). An Alt-click that samples a colour paints nothing, so a hidden layer does not stop it.
             if tool == Tool::AdjustmentBrush {
-                return crate::adjustment_brush::press_refused(app);
+                return crate::adjustment_brush::press_refused(app)
+                    || (!super::cursor_policy::adjustment_brush_alt_samples(tool, mods) && crate::adjustment_brush::hidden_refused(app));
             }
             // Auto-Select's press picks the layer to move, so the hidden active layer is not its target. A press inside
             // the selection picks nothing while a layer is active (#27053); with none, it picks.
@@ -1071,6 +1103,17 @@ fn creating_selection(tools: &CanvasTools, tool: Tool, mods: Mods) -> bool {
     }
 }
 
+/// Whether the momentary tool held from the last pass (`held`) is the Hand and Space, the only key that holds it, went up
+/// in this window in this pass: the host ends the hold later in the pass, so a press in it is not the Hand's. A Hand
+/// with a key of its own besides Space, or rebound to another key, is not let go by this: neither is a Hand whose key
+/// went up in another window, which this window sees no release of. A Space down again by the end of the pass holds it.
+fn space_let_go_of_hand(ctx: &egui::Context, held: Option<MomentaryCommands>) -> bool {
+    held == Some(MomentaryCommands::Hand) && !keys::held(ctx).contains(&Key::Space) && keys::release(ctx, Key::Space).is_some() && {
+        let bindings = craft::ui::runtime::commands::bindings(ctx, &craft::ui::runtime::commands::CommandRef::from(MomentaryCommands::Hand));
+        !bindings.is_empty() && bindings.iter().all(|binding| binding.trigger.chord().is_some_and(|chord| chord.key == Key::Space))
+    }
+}
+
 /// Whether an open popup or modal keeps the canvas behind it from scrolling on hover, as in the tool host.
 fn overlay_blocks_hover(ctx: &egui::Context) -> bool {
     !craft::ui::runtime::overlay::open_popups(ctx).is_empty() || craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::AnyModal)
@@ -1089,6 +1132,24 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         return ToolHost::new().run(ui, out, &mut NoTool);
     }
     let primary = host.is_primary(app);
+    if app.session.active_index() == Some(host.idx) && !ToolHost::in_gesture(&ctx, host.canvas_id()) {
+        // Not a press that ⌘/Ctrl (Direct Selection), a held Space (Hand, Zoom), Free Transform or a dialog's pick takes.
+        // The momentary tool is the last pass's: a Space that went down in this pass already takes the press. A Space
+        // let go in this pass ends the Hand the host still holds from the last one, so the press is the selected tool's
+        // and counts as none here (`space_let_go_of_hand`). Another momentary tool let go in this pass leaves it stale the
+        // other way: the press then counts as none here, and the Pen's first anchor selects the interrupted path instead
+        // (`vector_ui::host::ensure_draft`), so the new path joins it.
+        let space_down = keys::held(&ctx).contains(&Key::Space);
+        let momentary_in_effect = app.canvas_tools.momentary.held().is_some() && !space_let_go_of_hand(&ctx, app.canvas_tools.momentary.held());
+        let draws = !out.press.mods.cmd
+            && !momentary_in_effect
+            && !space_down
+            && app.ui.transform.is_none()
+            && crate::dialogs::canvas_input::armed(app).is_none()
+            && !crate::analysis::canvas::scale_ruler_on(app, host);
+        let pressed = draws && out.press.phase.start().is_some_and(|start| start.button == PointerButton::Primary);
+        crate::vector_ui::resume_interrupted(app, pressed);
+    }
     let mut tools = std::mem::take(&mut app.canvas_tools);
     let tool = app.ui.tool;
     if tool == Tool::Type {
@@ -1313,7 +1374,7 @@ pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: 
     crate::type_tool::drain(&mut tools.type_tool, type_gesture);
     crate::gradient_ui::tool::drain(&mut tools.gradient, response);
     crate::analysis::canvas::drain(app, &mut tools.analysis, response);
-    crate::artboard_tool::drain(app, &mut tools.artboard, &mut tools.mover, response);
+    crate::artboard_tool::drain(app, &mut tools.artboard, &mut tools.mover, host, response);
     crate::frame_tool::drain(app, &mut tools.frame, response);
     crate::slice_ui::drain(app, &mut tools.slice, response);
     retouch::drain(app, &mut tools.retouch, response);
@@ -1421,7 +1482,12 @@ pub(crate) fn cancel_canvas_gesture(app: &mut PhotocraftApp, ctx: &egui::Context
 /// Whether a painting stroke is being drawn with its gesture still running, on any canvas. The stroke's record alone can
 /// outlive the gesture: after a tool change in mid-stroke the release goes to the new tool (#27470).
 pub(crate) fn stroke_held(app: &PhotocraftApp) -> bool {
-    app.canvas_tools.paint.stroke.is_some() && app.canvas_tools.gesture_on.is_some_and(|(_, host)| ToolHost::in_gesture(app.ctx(), host.canvas_id()))
+    app.canvas_tools.paint.stroke.is_some() && gesture_held(app)
+}
+
+/// Whether a tool's gesture is running, on any canvas.
+pub(crate) fn gesture_held(app: &PhotocraftApp) -> bool {
+    app.canvas_tools.gesture_on.is_some_and(|(_, host)| ToolHost::in_gesture(app.ctx(), host.canvas_id()))
 }
 
 /// Whether the active document's own canvas has a gesture running, for the readers with no `Context` at hand.

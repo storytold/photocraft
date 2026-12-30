@@ -501,6 +501,7 @@ pub(crate) fn apply_flat_format(r: &mut ImportResult, bytes: &[u8], format: Opti
         Some(Format::Gif) => codecs::gif_palette(bytes),
         _ => None,
     };
+    let no_transparent_colour = palette.as_ref().is_some_and(|(_, transparent)| transparent.is_none());
     if let Some((colors, transparent)) = palette.filter(|(c, _)| !c.is_empty())
         && r.document.mode == ColorMode::Rgb
     {
@@ -513,21 +514,20 @@ pub(crate) fn apply_flat_format(r: &mut ImportResult, bytes: &[u8], format: Opti
     if format == Some(Format::Tga) && img.is_some_and(|i| i.layout() == ChannelLayout::Rgba) {
         tga_alpha_to_channel(&mut r.document)?;
     }
+    if format == Some(Format::Gif) && no_transparent_colour && r.document.file_encoding.source_images.is_none() {
+        opaque_gif_to_background(&mut r.document);
+    }
     // A PBM file, as text or binary, holds 1-bit pixels: it opens in Bitmap mode like a 1-bit
     // TIFF, its pixels kept as gray (#31000).
     if format == Some(Format::Pnm) && (bytes.starts_with(b"P1") || bytes.starts_with(b"P4")) {
         r.document.mode = ColorMode::Bitmap;
     }
     // OpenEXR and Radiance HDR hold linear, scene-referred values (Rec. 709 primaries unless
-    // stated otherwise, and an OpenEXR `Y` is linear luminance): tag them linear sRGB or linear
-    // gray so they display and convert correctly.
+    // stated otherwise, and an OpenEXR `Y` is linear luminance), and so does a portable float map
+    // (#31002): tag them linear sRGB or linear gray so they display and convert correctly.
     let d = &mut r.document;
-    if d.icc_profile.is_none() && matches!(format, Some(Format::OpenExr | Format::Hdr)) {
-        d.icc_profile = match d.mode {
-            ColorMode::Rgb => Some(craft_cms::Builtin::LinearSrgb.profile().to_bytes()),
-            ColorMode::Grayscale => Some(craft_cms::builtin::linear_gray().to_bytes()),
-            _ => None,
-        };
+    if d.icc_profile.is_none() && format.is_some_and(|format| holds_linear_light(format, d.depth == SampleType::F32)) {
+        d.icc_profile = linear_light_profile(d.mode);
     }
     if d.icc_profile.is_none() && d.mode == ColorMode::Rgb {
         // Only an image the whole-image path decoded can carry a CICP description (a PNG never does).
@@ -540,6 +540,21 @@ pub(crate) fn apply_flat_format(r: &mut ImportResult, bytes: &[u8], format: Opti
         }
     }
     Ok(())
+}
+
+/// The profile a file that holds linear light opens with: linear sRGB or linear gray.
+pub fn linear_light_profile(mode: ColorMode) -> Option<std::sync::Arc<Vec<u8>>> {
+    match mode {
+        ColorMode::Rgb => Some(craft_cms::Builtin::LinearSrgb.profile().to_bytes()),
+        ColorMode::Grayscale => Some(craft_cms::builtin::linear_gray().to_bytes()),
+        _ => None,
+    }
+}
+
+/// Whether a file of `format` holds linear light: OpenEXR, Radiance HDR, and Netpbm with `float` samples, which is a
+/// portable float map (#30972).
+fn holds_linear_light(format: Format, float: bool) -> bool {
+    matches!(format, Format::OpenExr | Format::Hdr) || (format == Format::Pnm && float)
 }
 
 /// A PQ or HLG image, which the decoder turned into linear light, on primaries
@@ -656,6 +671,19 @@ pub fn apply_file_encoding(doc: &Document, opts: &mut codecs::EncodeOptions) {
         opts.webp_quality = q.min(100);
     }
     opts.png_stereo = e.png_stereo.and_then(codecs::PngStereo::from_mode);
+}
+
+/// A GIF with one frame and no transparent colour opens as the locked Background, as other opaque
+/// images do (#30999); its decoder always gives an alpha channel. A frame smaller than the canvas
+/// leaves clear pixels, which a Background can't hold.
+fn opaque_gif_to_background(doc: &mut Document) {
+    let canvas = doc.bounds();
+    let Some(layer) = doc.layers.first_mut() else { return };
+    if layer.surface().is_some_and(|s| s.format().alpha && opaque_surface(s, canvas)) {
+        layer.name = "Background".into();
+        layer.locks.transparency = true;
+        layer.locks.position = true;
+    }
 }
 
 /// Photoshop opens a 32-bit Targa as an opaque Background plus an "Alpha 1" channel holding the
@@ -2333,8 +2361,12 @@ fn contact_value(prop: &str, el: &craft_xml::El) -> craft_xml::El {
 /// band of rows gets what the whole image would (and the same warnings).
 fn prepare_flat(mut img: Image, format: Format, warnings: &mut Vec<String>) -> Result<Image, IoError> {
     use craft_cms::{Builtin, Intent};
-    if img.layout().has_alpha() && !format.caps().alpha {
-        // Flattened over white, as saving a transparent document without transparency does.
+    let float = img.sample_type().is_float();
+    let float_map = format == Format::Pnm && float && img.layout() != ChannelLayout::GrayA;
+    if img.layout().has_alpha() && (!format.caps().alpha || float_map) {
+        // Flattened over white, as saving a transparent document without transparency does. Netpbm
+        // holds alpha in its integer variants only (#30974). A gray float map was not measured and
+        // drops the transparency, as before.
         img = matte_over_white(&img)?;
         warnings.push(format!("transparency composited over white for {format:?}"));
     }
@@ -2342,9 +2374,23 @@ fn prepare_flat(mut img: Image, format: Format, warnings: &mut Vec<String>) -> R
         img = cmyk_image_to_srgb(&img)?;
         warnings.push(format!("CMYK converted to sRGB for {format:?} through the document's colour profile"));
     }
-    if matches!(format, Format::OpenExr | Format::Hdr) {
-        // OpenEXR and Radiance HDR store linear light (read back as linear sRGB or linear gray,
-        // see [`import_flat`]).
+    if holds_linear_light(format, float) {
+        // Read back as linear sRGB or linear gray, see [`import_flat`].
+        if format == Format::Pnm {
+            // The colours stay, but a profile of the document's own is lost.
+            let gray = img.layout().is_gray();
+            let plain =
+                if gray { [craft_cms::builtin::linear_gray(), Builtin::SGray.profile()] } else { [Builtin::LinearSrgb, Builtin::Srgb].map(Builtin::profile) };
+            let own = img.icc.as_ref().and_then(|bytes| craft_cms::Profile::parse(bytes).ok());
+            if own.is_some_and(|own| !plain.iter().any(|plain| own.same_colors(plain))) {
+                warnings.push(format!("colours converted to linear light; {format:?} can't embed the document's colour profile"));
+            }
+            if gray && img.icc.is_none() {
+                // An untagged gray document is shown in the Dot Gain 20 %-compatible working gray
+                // (see below), not sGray, which `convert_gray` would take for it.
+                img.icc = Some(Builtin::DotGain20Compat.profile().to_bytes().to_vec());
+            }
+        }
         if let Some(linear) = convert_rgb(&img, Builtin::LinearSrgb.profile(), Intent::RelativeColorimetric, false, CSample::F32)? {
             img = linear;
         } else if let Some(linear) = convert_gray(&img, craft_cms::builtin::linear_gray(), CSample::F32)? {
@@ -3842,6 +3888,10 @@ mod fused_tile_tests {
 }
 
 #[cfg(test)]
+#[path = "gif_background_tests.rs"]
+mod gif_background_tests;
+
+#[cfg(test)]
 mod png_stream_tests;
 
 #[cfg(test)]
@@ -3851,6 +3901,9 @@ mod jpeg_stream_tests;
 #[path = "pbm_bitmap_tests.rs"]
 mod pbm_bitmap_tests;
 
+#[cfg(test)]
+#[path = "pfm_linear_values_tests.rs"]
+mod pfm_linear_values_tests;
 #[cfg(test)]
 mod bilevel_tiff_tests {
     use super::*;

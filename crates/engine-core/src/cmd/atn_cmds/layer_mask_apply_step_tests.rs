@@ -112,6 +112,28 @@ fn recorded_apply_layer_mask_saves_to_atn_and_reads_back_as_apply() {
     assert_eq!(layer.surface().unwrap().content_bounds(), Rect::new(60, 10, 80, 50));
 }
 
+/// A step that names a layer keeps it as a PhotoCraft step, so it applies that layer's mask and not the active layer's.
+#[test]
+fn apply_on_a_named_layer_saves_and_plays_on_that_layer() {
+    let mut s = masked_square_session();
+    s.execute("actions.record", json!({"name": "Apply Mask", "set": "Masks"})).unwrap();
+    s.execute("layer.layerMask.apply", json!({"layer": "Square"})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let saved = s.execute("actions.save", json!({"action": "Apply Mask"})).unwrap();
+
+    let mut replay = masked_square_session();
+    replay.execute("layer.new.layer", json!({"name": "Other"})).unwrap();
+    replay.execute("select.rect", json!({"x": 0, "y": 0, "width": 20, "height": 20})).unwrap();
+    replay.execute("layer.layerMask.revealSelection", json!({})).unwrap();
+    let res = replay.execute("actions.load", json!({"data": saved["data"]})).unwrap();
+    assert_eq!(res["unsupported"], json!([]));
+    let play = replay.execute("actions.play", json!({"action": res["actions"][0]})).unwrap();
+    assert!(play.get("failed").is_none(), "{play}");
+    let masked = |name: &str| replay.active().unwrap().doc.layers.iter().find(|l| l.name == name).unwrap().mask.is_some();
+    assert!(!masked("Square"), "the named layer's mask is applied");
+    assert!(masked("Other"), "the active layer keeps its mask");
+}
+
 #[test]
 fn unmeasured_apply_targets_and_explicit_layer_param_are_not_silently_dropped() {
     // Current-channel (`Trgt`) delete without `Aply` or with `Aply: false` stays Delete.
