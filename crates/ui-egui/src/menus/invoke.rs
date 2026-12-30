@@ -146,6 +146,9 @@ fn invoke_with_origin(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, mu
     if let Some(asked) = crate::delete_layer_prompt::before_menu_delete(app, id, &params, picked) {
         return asked.map_err(EngineError::Other);
     }
+    if let Some(asked) = crate::dialogs::create_layer_warning::ask(app, id, &params) {
+        return asked.map(dialog_reply).map_err(EngineError::Other);
+    }
     // A held Type box handle applies its box before any command that may read or edit the
     // document runs; a command that edits it first would make the drag's box stale and lose it.
     // Flatten Image's and Purge's questions come first, so that their Cancel leaves the box alone.
