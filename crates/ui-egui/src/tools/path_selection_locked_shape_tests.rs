@@ -12,7 +12,7 @@ use crate::state::Tool;
 
 /// A rectangle shape at 100,100–300,200 and one at 400,100–600,200, each locked with `locks`
 /// (`null` for none), and a pixel layer "Red" above them, active, with the Path Selection tool.
-fn setup(left: serde_json::Value, right: serde_json::Value) -> (PhotocraftApp, LayerId, LayerId, LayerId) {
+fn setup(left: serde_json::Value, right: serde_json::Value) -> (Box<PhotocraftApp>, LayerId, LayerId, LayerId) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
     let shape = |app: &mut PhotocraftApp, x: i32, locks: serde_json::Value| {
