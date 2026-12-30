@@ -70,6 +70,8 @@ mod filter_gallery_glass_textures_tests;
 #[cfg(test)]
 mod filter_gallery_ocean_ripple_magnitude_tests;
 #[cfg(test)]
+mod filter_gallery_reticulation_tests;
+#[cfg(test)]
 mod filter_gallery_sketch_tone_tests;
 #[cfg(test)]
 mod filter_gallery_sprayed_strokes_tests;
