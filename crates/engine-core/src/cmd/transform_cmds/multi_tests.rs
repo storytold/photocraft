@@ -547,6 +547,23 @@ fn a_linked_layer_past_the_budget_leaves_a_floating_selection_floating() {
     }
 }
 
+/// A `withLinks` that is not a boolean is refused before a moved floating piece drops: it stays floating and History
+/// gains no step (#34698 review).
+#[test]
+fn a_non_boolean_with_links_leaves_a_floating_selection_floating() {
+    let (mut s, a, _, _) = linked_layers();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    s.execute("select.float", json!({"dx": 2})).unwrap();
+    let st = s.active().unwrap();
+    assert!(crate::float_cmds::floating(st).is_some(), "the piece floats");
+    let (before, steps) = (st.doc.clone(), st.history.past_len());
+    let err = s.execute("edit.transform", json!({"layers": [a.0], "withLinks": "yes", "matrix": [1, 0, 0, 1, 5, 0]})).unwrap_err().to_string();
+    assert!(err.contains("`withLinks` must be true or false"), "{err}");
+    let st = s.active().unwrap();
+    assert!(crate::float_cmds::floating(st).is_some(), "the piece still floats");
+    assert!(st.doc == before && st.history.past_len() == steps, "nothing changed");
+}
+
 /// `withLinks` takes the layers linked to the listed ones along, as the named layer does, while the list itself stays
 /// the caller's: Edit › Transform's presets send the selected layers with it, so a link group past the limit on a
 /// `layers` list turns whole too (#34698).

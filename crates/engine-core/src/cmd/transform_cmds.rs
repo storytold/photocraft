@@ -61,6 +61,10 @@ pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
         },
         _ => false,
     };
+    // Checked again in `transform`, but a wrong type must be refused here, before a floating selection drops.
+    if !matches!(p.get("withLinks"), None | Some(Value::Null) | Some(Value::Bool(_))) {
+        return Err(bad("`withLinks` must be true or false".into()));
+    }
     if !known {
         let got = p.get("target").map(Value::to_string).unwrap_or_default();
         let known =
