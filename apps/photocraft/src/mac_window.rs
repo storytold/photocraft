@@ -10,15 +10,19 @@
 //! All safe objc2 calls. Quitting goes through the craft runtime's close path (`craft-quit`).
 
 use objc2::MainThreadMarker;
-use objc2_app_kit::NSApplication;
+use objc2_app_kit::{NSApplication, NSWindowStyleMask};
 
-/// Stop AppKit dragging the app's windows by their title bar strip.
+/// Stop AppKit dragging the app's windows by their title bar strip. A window with the standard
+/// title bar (System Title Bar) keeps AppKit's dragging: the app's bar sits below that title bar,
+/// so nothing else would move the window by it (#27404).
 pub fn disable_native_title_drag() {
     let Some(mtm) = MainThreadMarker::new() else {
         log::warn!("title bar: not on the main thread; AppKit window dragging left on");
         return;
     };
     for window in NSApplication::sharedApplication(mtm).windows().iter() {
-        window.setMovable(false);
+        if window.styleMask().contains(NSWindowStyleMask::FullSizeContentView) {
+            window.setMovable(false);
+        }
     }
 }
