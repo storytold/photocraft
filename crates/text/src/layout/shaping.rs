@@ -1049,13 +1049,13 @@ impl<'a> Para<'a> {
     /// again narrower by its hyphen's advance, which ends it at an earlier point or between
     /// words. The lines before it don't move, so each such line costs one more break. A line whose
     /// word the paragraph's limits keep whole is broken again before that word in the same way.
-    fn break_lines(&self, layout: &mut Layout<RunBrush>, flow: &Flow) -> (Vec<Slot>, bool) {
+    fn break_lines(&self, layout: &mut Layout<RunBrush>, flow: &Flow, steps: &mut usize) -> (Vec<Slot>, bool) {
         let mut tight: Vec<(usize, f32)> = Vec::new();
         let mut refused: Vec<usize> = Vec::new();
         // Each break gets the area passes the first one had: these breaks can't hide text.
         let area_budget = self.area_budget.get();
         loop {
-            let (slots, full) = self.break_lines_once(layout, flow, &tight);
+            let (slots, full) = self.break_lines_once(layout, flow, &tight, steps);
             let left = self.hyphen_rebreaks.get();
             if self.hyphens.points.is_empty() {
                 return (slots, full);
@@ -1078,7 +1078,7 @@ impl<'a> Para<'a> {
 
     /// One break of `layout` into lines, each line in `tight` (its index and an advance, shaped
     /// px) broken that much narrower.
-    fn break_lines_once(&self, layout: &mut Layout<RunBrush>, flow: &Flow, tight: &[(usize, f32)]) -> (Vec<Slot>, bool) {
+    fn break_lines_once(&self, layout: &mut Layout<RunBrush>, flow: &Flow, tight: &[(usize, f32)], steps: &mut usize) -> (Vec<Slot>, bool) {
         let env = self.env;
         if self.first_indent != 0.0 {
             layout.set_text_indent(self.first_indent / self.break_scale, parley::IndentOptions::default());
@@ -1096,7 +1096,15 @@ impl<'a> Para<'a> {
                 // Paragraph text set to the every-line composer weighs all its line breaks
                 // together (#13403).
                 Some(max) if self.composes_every_line() => {
-                    break_every_line(layout, &self.ptext, max, self.first_indent / self.break_scale, self.space_shrink(), self.prefix.len(), self.lead());
+                    break_every_line(
+                        layout,
+                        &self.ptext,
+                        max,
+                        self.first_indent / self.break_scale,
+                        self.space_shrink(),
+                        self.prefix.len()..self.lead(),
+                        steps,
+                    );
                 }
                 _ => layout.break_all_lines(max),
             }
@@ -1145,7 +1153,13 @@ impl<'a> Para<'a> {
     /// A tab is never wider than a space plus one tab interval, so breaking lines at that width
     /// keeps the expanded tabs inside the box, but can wrap early. Break again with the tab widths
     /// that layout gives until they agree; if they don't settle, keep the safe layout.
-    pub(super) fn break_paragraph(&self, lcx: &mut LayoutContext<RunBrush>, fcx: &mut parley::FontContext, flow: &Flow) -> (Layout<RunBrush>, Vec<Slot>, bool) {
+    pub(super) fn break_paragraph(
+        &self,
+        lcx: &mut LayoutContext<RunBrush>,
+        fcx: &mut parley::FontContext,
+        flow: &Flow,
+        steps: &mut usize,
+    ) -> (Layout<RunBrush>, Vec<Slot>, bool) {
         let wide = if self.env.wraps { self.tab_px } else { 0.0 };
         let mut roman_spacing: Vec<f32> = self.roman.iter().map(|r| r.1).collect();
         let mut layout = self.shape(lcx, fcx, &vec![wide; self.tabs.len()], &roman_spacing);
@@ -1153,13 +1167,13 @@ impl<'a> Para<'a> {
         // re-breaks spent on them: those of a layout thrown away are given back.
         let start = self.tight_state();
         if !self.roman.is_empty() {
-            let _ = self.break_lines(&mut layout, flow);
+            let _ = self.break_lines(&mut layout, flow, steps);
             self.restore_tight_state(&start);
             let advances = cluster_advances(&layout, &self.roman);
             roman_spacing = self.roman.iter().zip(&advances).map(|((_, track, em, _), a)| a.map_or(*track, |a| em + track - (a - track))).collect();
             layout = self.shape(lcx, fcx, &vec![wide; self.tabs.len()], &roman_spacing);
         }
-        let (mut slots, mut full) = self.break_lines(&mut layout, flow);
+        let (mut slots, mut full) = self.break_lines(&mut layout, flow, steps);
         if self.env.wraps && !self.tabs.is_empty() {
             let safe = self.tight_state();
             if let Some((settled, settled_slots, settled_full)) = self.settle_tabs(lcx, fcx, &layout, flow, &roman_spacing, &start) {
@@ -1207,7 +1221,9 @@ impl<'a> Para<'a> {
             }
             let mut next = self.shape(lcx, fcx, &spacing, roman_spacing);
             self.restore_tight_state(start);
-            let (next_slots, next_full) = self.break_lines(&mut next, flow);
+            // A paragraph with tabs keeps greedy breaking (`composes_every_line`): it spends none
+            // of the layout's planning steps.
+            let (next_slots, next_full) = self.break_lines(&mut next, flow, &mut 0);
             let got: Vec<f32> = self.tab_widths(&next).iter().map(|t| t.width).collect();
             if got.iter().zip(&want).all(|(a, b)| (a - b).abs() < 0.01) {
                 return Some((next, next_slots, next_full));

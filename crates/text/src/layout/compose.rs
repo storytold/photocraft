@@ -17,14 +17,16 @@
 //! off parley itself). A hard line (text up to an explicit line break) falls back to parley's
 //! greedy breaking when a word is wider than the line (which then breaks inside the word), when
 //! its best plan needs more lines than greedy breaking does, or when planning it would take too
-//! long; the other hard lines of the paragraph are still planned, within one allowance of search steps
-//! for the whole paragraph, after which the rest break greedily. The whole paragraph keeps
+//! long; the other hard lines of the paragraph are still planned. One allowance of search steps
+//! serves all the paragraphs of a layer's layout: once it is spent, the hard lines and paragraphs
+//! after break greedily, as with the single-line composer. The whole paragraph keeps
 //! greedy breaking for right-to-left text, for text in a script that breaks between characters
 //! without spaces (CJK ideographs, kana, Bopomofo and Yi with their punctuation and full-width
 //! forms, Thai, Lao, Khmer and Myanmar), and when the replayed breaks don't come out as planned.
 //! The caller keeps paragraphs with tabs on greedy breaking too.
 
 use std::collections::HashSet;
+use std::ops::Range;
 
 use parley::{BreakReason, Layout, PositionedLayoutItem, YieldData};
 
@@ -37,9 +39,9 @@ const FIT_SLACK: f32 = 0.05;
 /// The most candidate lines one hard line may have: each takes room in the search's table.
 const PLAN_LINE_LIMIT: usize = PLAN_STEP_LIMIT / 10;
 
-/// The most candidate pairs the search weighs for a whole paragraph (all its hard lines together);
-/// a hard line that would take it past this, with so many words per line or after the hard lines
-/// before it spent it, is broken greedily instead.
+/// The most candidate pairs the search weighs for one layer's layout (all its paragraphs and their
+/// hard lines together); a hard line that would take it past this, with so many words per line or
+/// after the hard lines and paragraphs before it spent it, is broken greedily instead.
 const PLAN_STEP_LIMIT: usize = 10_000_000;
 
 /// How far a line's word spaces may tighten, as a fraction of their width, so that a line a little
@@ -93,25 +95,32 @@ struct PlannedLine {
 
 /// Breaks `layout` (laid out from `text`) into lines of at most `avail` px (the first line
 /// `indent` px shorter, as parley indents it; a line may run past by `shrink` of its word spaces'
-/// width, see [`SPACE_SHRINK`]; the spaces before byte `lead` of `text`, those of a list marker,
-/// are not counted, as they don't tighten), choosing the breaks for each hard line together
-/// (see the module docs). Falls back to greedy breaking where the plan can't apply.
-pub(super) fn break_every_line(layout: &mut Layout<RunBrush>, text: &str, avail: f32, indent: f32, shrink: f64, prefix: usize, lead: usize) {
+/// width, see [`SPACE_SHRINK`]; `marker` is the list marker's bytes of `text`, after the direction
+/// mark: what comes before it is no ink, and the spaces before its end are not counted, as they
+/// don't tighten), choosing the breaks for each hard line together
+/// (see the module docs). Falls back to greedy breaking where the plan can't apply. `steps` is the
+/// count of search steps the layout has spent so far, in this and the paragraphs before it: what
+/// this one spends leaves less for the next, and once [`PLAN_STEP_LIMIT`] is reached the paragraph
+/// breaks greedily.
+pub(super) fn break_every_line(layout: &mut Layout<RunBrush>, text: &str, avail: f32, indent: f32, shrink: f64, marker: Range<usize>, steps: &mut usize) {
+    if *steps >= PLAN_STEP_LIMIT {
+        layout.break_all_lines(Some(avail));
+        return;
+    }
     // Breaking at no width at all gives a line per break opportunity: parley breaks before a
     // cluster at a regular opportunity (inside a word, only at an emergency one), and after a
     // space it hangs.
     layout.break_all_lines(Some(0.0));
     let opportunities = opportunities(layout);
     layout.break_all_lines(None);
-    let Some(hard) = hard_lines(layout, text, &opportunities, prefix, lead) else {
+    let Some(hard) = hard_lines(layout, text, &opportunities, marker.start, marker.end) else {
         layout.break_all_lines(Some(avail));
         return;
     };
-    // One allowance for the whole paragraph: what planning one hard line spends leaves less for
-    // the next, which breaks greedily once it is gone.
-    let mut steps = 0usize;
+    // One allowance for the whole layout: what planning one hard line spends leaves less for the
+    // next, which breaks greedily once it is gone.
     let plans: Vec<Option<Vec<PlannedLine>>> =
-        hard.iter().enumerate().map(|(n, h)| plan(h, avail.into(), if n == 0 { indent.into() } else { 0.0 }, shrink, &mut steps)).collect();
+        hard.iter().enumerate().map(|(n, h)| plan(h, avail.into(), if n == 0 { indent.into() } else { 0.0 }, shrink, steps)).collect();
     replay(layout, avail, &plans);
     // In text order, so each hard line finds its own by search.
     let line_starts: Vec<usize> = layout.lines().map(|l| l.text_range().start).collect();
@@ -210,9 +219,9 @@ fn hard_lines(layout: &Layout<RunBrush>, text: &str, opportunities: &[usize], pr
                     trail = advance;
                 }
                 // Placement tightens the spaces between the line's first and last ink, the
-                // direction mark (before `prefix`) not ink, and leaves those of the list marker
-                // (before `lead`) alone: only those spaces are room.
-                if !space && !hard_break && start >= prefix {
+                // direction mark (before `prefix`) and a no-break space not ink, and leaves those
+                // of the list marker (before `lead`) alone: only those spaces are room.
+                if !c.is_space_or_nbsp() && !hard_break && start >= prefix {
                     seen_ink = true;
                 }
                 if space && seen_ink && start >= lead {
@@ -261,7 +270,7 @@ fn breaks_without_space(c: char) -> bool {
 /// much as its word spaces can tighten (that fraction of their width, `shrink_by`); the overrun
 /// costs [`OVERRUN_WEIGHT`] times as much as the same space left, on the last line too. `None`
 /// (greedy breaking) when a word is wider than the line, when the best plan takes more lines than
-/// greedy breaking does, or when the search would take too long (`steps`, the paragraph's count of
+/// greedy breaking does, or when the search would take too long (`steps`, the layout's count of
 /// candidate pairs weighed so far, passes [`PLAN_STEP_LIMIT`]).
 fn plan(h: &HardLine, avail: f64, first_indent: f64, shrink_by: f64, steps: &mut usize) -> Option<Vec<PlannedLine>> {
     let n = h.starts.len();
@@ -403,7 +412,73 @@ fn replay(layout: &mut Layout<RunBrush>, avail: f32, plans: &[Option<Vec<Planned
 
 #[cfg(test)]
 mod tests {
-    use super::{HardLine, PLAN_STEP_LIMIT, SPACE_SHRINK, breaks_without_space, plan};
+    use parley::Layout;
+
+    use super::{HardLine, PLAN_STEP_LIMIT, RunBrush, SPACE_SHRINK, break_every_line, breaks_without_space, hard_lines, opportunities, plan};
+
+    const TEXT: &str = "Typography is the craft of arranging type to make written language legible, readable and appealing when displayed. Justification, hyphenation and leading shape the texture of a paragraph.";
+
+    /// `text` shaped in 14 px Inter, its lines not broken yet.
+    fn shaped(text: &str) -> Layout<RunBrush> {
+        let mut fonts = crate::fonts::FontDb::new();
+        let mut lcx = parley::LayoutContext::<RunBrush>::new();
+        let mut b = lcx.ranged_builder(&mut fonts.fcx, text, 1.0, false);
+        b.push_default(parley::StyleProperty::FontFamily(parley::FontFamily::named("Inter")));
+        b.push_default(parley::StyleProperty::FontSize(14.0));
+        b.build(text)
+    }
+
+    /// Where each line of `layout` starts.
+    fn line_starts(layout: &Layout<RunBrush>) -> Vec<usize> {
+        layout.lines().map(|l| l.text_range().start).collect()
+    }
+
+    /// The search allowance is one for the whole layout: a paragraph broken after others spent
+    /// some of it plans with what is left, and one broken after it is spent breaks line by line,
+    /// as without the every-line composer.
+    #[test]
+    fn the_search_allowance_is_shared_by_the_paragraphs_of_a_layout() {
+        let avail = 260.0;
+        let mut greedy = shaped(TEXT);
+        greedy.break_all_lines(Some(avail));
+        let greedy = line_starts(&greedy);
+        let mut steps = 0;
+        let mut first = shaped(TEXT);
+        break_every_line(&mut first, TEXT, avail, 0.0, SPACE_SHRINK, 0..0, &mut steps);
+        let planned = line_starts(&first);
+        assert_ne!(planned, greedy, "the text needs planned breaks");
+        assert!(steps > 0, "planning the paragraph spent nothing of the layout's allowance");
+        let spent = steps;
+        let mut second = shaped(TEXT);
+        break_every_line(&mut second, TEXT, avail, 0.0, SPACE_SHRINK, 0..0, &mut steps);
+        assert_eq!(line_starts(&second), planned, "a paragraph within what was left lost its planned breaks");
+        assert_eq!(steps, 2 * spent, "the second paragraph did not add to the layout's count");
+        let mut gone = PLAN_STEP_LIMIT;
+        let mut late = shaped(TEXT);
+        break_every_line(&mut late, TEXT, avail, 0.0, SPACE_SHRINK, 0..0, &mut gone);
+        assert_eq!(line_starts(&late), greedy, "a paragraph after the allowance was spent did not break line by line");
+        assert_eq!(gone, PLAN_STEP_LIMIT, "a paragraph after the allowance was spent still searched");
+    }
+
+    /// A no-break space before the paragraph's first visible character is no ink, as placement
+    /// counts it: the spaces after it lead up to the text and don't tighten, so they are no room.
+    #[test]
+    fn spaces_after_a_leading_no_break_space_are_no_room() {
+        let room = |text: &str| {
+            let mut layout = shaped(text);
+            layout.break_all_lines(Some(0.0));
+            let opportunities = opportunities(&layout);
+            layout.break_all_lines(None);
+            let hard = hard_lines(&layout, text, &opportunities, 0, 0).expect("Latin text is planned");
+            hard.iter().map(|h| h.content_end_spaces.last().copied().unwrap_or_default()).sum::<f64>()
+        };
+        let plain = room("alpha beta gamma");
+        assert!(plain > 0.0, "the word spaces have no advance");
+        let led = room("\u{A0}  alpha beta gamma");
+        assert!((led - plain).abs() < 1e-3, "the spaces after a leading no-break space counted as room: {led} against {plain}");
+        // After a visible character they are word spaces.
+        assert!(room("x  alpha beta gamma") > plain + 1.0);
+    }
 
     /// The first and last code point of every kana and Myanmar block (Unicode 15.1 block
     /// boundaries): text in any of them breaks between characters, so it takes greedy breaking.

@@ -5393,6 +5393,27 @@ fn an_unstored_paragraph_takes_the_kept_composer_only_when_the_kept_data_has_one
     }
 }
 
+/// #13403: the every-line composer's search allowance is the layer's layout's, shared by all its
+/// paragraphs, and each layout starts with all of it: laying the same layer out again spends the
+/// same, and a second paragraph adds to what the first spent.
+#[test]
+fn each_layout_starts_the_composer_allowance_again() {
+    let text = "Typography is the craft of arranging type to make written language legible, readable and appealing when displayed.";
+    let every_line = ParagraphStyle { every_line_composer: true, ..Default::default() };
+    let layer = |text: String| {
+        let t = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 260.0, height: 1000.0 }, ..point(&text, 14.0) };
+        with_para(t, every_line.clone())
+    };
+    let mut e = TextEngine::new();
+    e.layout(&layer(text.to_string()), 72.0);
+    let one = e.layouter.plan_steps;
+    assert!(one > 0, "the paragraph was not planned");
+    e.layout(&layer(text.to_string()), 72.0);
+    assert_eq!(e.layouter.plan_steps, one, "a second layout did not start the allowance again");
+    e.layout(&layer(format!("{text}\n{text}")), 72.0);
+    assert_eq!(e.layouter.plan_steps, 2 * one, "the second paragraph did not add to the layout's count");
+}
+
 /// #6129: the kept keys follow their text when an edit changes its length, not the offset where
 /// the paragraph or style run now starts.
 #[test]

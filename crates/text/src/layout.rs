@@ -379,15 +379,20 @@ pub(crate) const FORCED_LINE_BREAK: char = '\u{3}';
 pub(crate) struct Layouter {
     lcx: LayoutContext<RunBrush>,
     optical: crate::optical::Cache,
+    /// The search steps the every-line composer has spent on the layout under way, all its
+    /// paragraphs together (see `compose::break_every_line`); each layout starts at 0.
+    pub(crate) plan_steps: usize,
 }
 
 impl Layouter {
     pub fn new() -> Self {
-        Self { lcx: LayoutContext::new(), optical: crate::optical::Cache::default() }
+        Self { lcx: LayoutContext::new(), optical: crate::optical::Cache::default(), plan_steps: 0 }
     }
 
     /// Lays out text runs into positioned glyphs, shaped lines, and decoration rectangles at target DPI.
     pub fn layout(&mut self, fonts: &mut FontDb, t: &TextLayer, dpi: f32) -> TextLayout {
+        // One allowance of planning for the whole layer's layout.
+        self.plan_steps = 0;
         if let Some(block) = self.layout_block(fonts, t, dpi) {
             return block;
         }
@@ -457,7 +462,7 @@ impl Layouter {
     fn layout_paragraph(&mut self, fonts: &mut FontDb, out: &mut TextLayout, flow: &mut Flow, mut para: Para<'_>) {
         let env = para.env;
         para.hang_list(&mut self.lcx, &mut fonts.fcx);
-        let (mut layout, mut area_slots, mut area_full) = para.break_paragraph(&mut self.lcx, &mut fonts.fcx, flow);
+        let (mut layout, mut area_slots, mut area_full) = para.break_paragraph(&mut self.lcx, &mut fonts.fcx, flow, &mut self.plan_steps);
         // A soft hyphen inside a ligature (the letters of "of-fice" in a font with an "ff"
         // ligature) is skipped by the shaper, so the letters still join: the line could not end
         // there, and the ligature's advance would be shared with the soft hyphen. While the lines
@@ -468,7 +473,7 @@ impl Layouter {
             // The lines of the first break are discarded: the points and the re-breaks it spent
             // on lines without room for their hyphen belong to them, not to this layout.
             para.forget_tight_lines();
-            (layout, area_slots, area_full) = para.break_paragraph(&mut self.lcx, &mut fonts.fcx, flow);
+            (layout, area_slots, area_full) = para.break_paragraph(&mut self.lcx, &mut fonts.fcx, flow, &mut self.plan_steps);
         }
         // Hyphenation: the lines are broken with room for a hyphen at each hyphenation point that
         // ends one (`break_lines`). Shape again with those hyphens' advances in the text, until
@@ -483,7 +488,7 @@ impl Layouter {
                 refused += 1;
                 let next = para.hyphens.without_word(&word);
                 para = para.with_hyphens(next);
-                (layout, area_slots, area_full) = para.break_paragraph(&mut self.lcx, &mut fonts.fcx, flow);
+                (layout, area_slots, area_full) = para.break_paragraph(&mut self.lcx, &mut fonts.fcx, flow, &mut self.plan_steps);
                 continue;
             }
             let ends = para.hyphen_ends(&layout, &area_slots);
@@ -495,7 +500,7 @@ impl Layouter {
                 next = if passes == hyphen::MAX_HYPHEN_PASSES + 1 { para.hyphens.settled(&ends) } else { hyphen::Hyphens::default() };
             }
             para = para.with_hyphens(next);
-            (layout, area_slots, area_full) = para.break_paragraph(&mut self.lcx, &mut fonts.fcx, flow);
+            (layout, area_slots, area_full) = para.break_paragraph(&mut self.lcx, &mut fonts.fcx, flow, &mut self.plan_steps);
         }
         // Letter-spaced text (tracking, faux bold) and text with a soft hyphen in a ligature: the
         // soft hyphens inside its lines split the shaping of its words, which loses the font's
@@ -506,10 +511,10 @@ impl Layouter {
         {
             let all = std::mem::take(&mut para.hyphens);
             para = para.with_hyphens(ends_only);
-            (layout, area_slots, area_full) = para.break_paragraph(&mut self.lcx, &mut fonts.fcx, flow);
+            (layout, area_slots, area_full) = para.break_paragraph(&mut self.lcx, &mut fonts.fcx, flow, &mut self.plan_steps);
             if para.hyphens.next(&para.hyphen_ends(&layout, &area_slots)).is_some() {
                 para = para.with_hyphens(all);
-                (layout, area_slots, area_full) = para.break_paragraph(&mut self.lcx, &mut fonts.fcx, flow);
+                (layout, area_slots, area_full) = para.break_paragraph(&mut self.lcx, &mut fonts.fcx, flow, &mut self.plan_steps);
             }
         }
         layout.align(para.alignment(), para.align_options());
