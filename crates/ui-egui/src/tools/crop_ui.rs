@@ -28,8 +28,8 @@ pub(crate) struct CropHost {
     /// The frames a ratio, size or preset made from an unedited one, for [`edited`]: all that the box's Undo and Redo
     /// can bring back.
     chosen: Vec<CropBox>,
-    /// A ratio or size was chosen with the pointer: the canvas takes the key focus from the control it left it on, so
-    /// the next Enter applies the crop instead of opening the list again (#27078).
+    /// A ratio, a size or Selection was chosen with the pointer: the canvas takes the key focus from the control it left
+    /// it on, so the next Enter applies the crop instead of opening the list again (#27078).
     pub(crate) canvas_focus_pending: bool,
 }
 
@@ -186,15 +186,25 @@ pub(crate) fn reset(app: &mut PhotocraftApp) {
 /// field is scrubbed. The fit makes even an untouched frame a pending crop, so any other change (an overlay, the same
 /// ratio again) leaves the frame alone.
 pub(crate) fn refit(app: &mut PhotocraftApp, before: &CropSettings, editing: bool) {
-    let now = &app.ui.tool_options.crop;
-    if now.ratio == before.ratio && now.size == before.size {
+    if same_ratio(app, before) {
         return;
     }
     let Some(document) = document(app) else { return };
     let (settings, units) = (settings(app), units(app));
+    fit(app, |tool| tool.refit(&settings, &document, &units, editing));
+}
+
+/// The options still have the ratio, its fields and the size of `before`.
+fn same_ratio(app: &PhotocraftApp, before: &CropSettings) -> bool {
+    let now = &app.ui.tool_options.crop;
+    now.ratio == before.ratio && now.ratio_fields == before.ratio_fields && now.size == before.size
+}
+
+/// Runs a ratio or size choice of the tool, and keeps the frame it makes from an unedited one in [`CropHost::chosen`].
+fn fit(app: &mut PhotocraftApp, choose: impl FnOnce(&mut CropTool) -> Option<CropEvent>) {
     let edited = edited(app);
     let host = &mut app.canvas_tools.crop;
-    let event = host.tool.refit(&settings, &document, &units, editing);
+    let event = choose(&mut host.tool);
     if !edited
         && event.is_some()
         && let Some(frame) = host.tool.frame()
@@ -203,6 +213,42 @@ pub(crate) fn refit(app: &mut PhotocraftApp, before: &CropSettings, editing: boo
         host.chosen.push(frame);
     }
     handle_event(app, event);
+}
+
+/// Escape cancelled a scrub of a ratio field over the selection's frame: the tool counts the ratio and size just put back
+/// as the stored ones again, which do not shape that frame.
+fn cancel_refit(app: &mut PhotocraftApp) {
+    let Some(document) = document(app) else { return };
+    let settings = settings(app);
+    app.canvas_tools.crop.tool.cancel_refit(&settings, &document);
+}
+
+/// The options as the controls show them: no ratio or size while Selection is the chosen entry, so choosing the stored
+/// one again is a change that [`refit`] fits the frame to.
+pub(crate) fn shown_options(app: &PhotocraftApp) -> CropSettings {
+    let mut shown = app.ui.tool_options.crop.clone();
+    if app.canvas_tools.crop.tool.shows_selection_entry(&shown) {
+        shown.clear();
+    }
+    shown
+}
+
+/// Turns the frame, or fits it to the canvas anew, after the bar's swap button swapped the two sides of `before`'s ratio
+/// or size (#32929). Two equal sides stay as they are, and so does the frame: also when the options changed only in how
+/// they name the ratio (Original on a square document becomes the 1 : 1 sides), as long as both give the same number.
+fn swap_frame(app: &mut PhotocraftApp, before: &CropSettings) {
+    if same_ratio(app, before) {
+        return;
+    }
+    let Some(document) = document(app) else { return };
+    let (settings, units) = (settings(app), units(app));
+    // A pair that gives no ratio (Free, half typed) reaches the tool.
+    if let (Some(was), Some(now)) = (before.ratio_value(&document, &units), settings.ratio_value(&document, &units))
+        && (was - now).abs() <= 1e-9 * was.abs().max(now.abs())
+    {
+        return;
+    }
+    fit(app, |tool| tool.swap_frame(&settings, &document, &units));
 }
 
 /// The Straighten button.
@@ -443,6 +489,15 @@ pub(crate) fn content_aware_fill_greyed(app: &PhotocraftApp) -> bool {
 /// Show Cropped Area is off with the Crop tool showing a frame: nothing outside it shows.
 pub(crate) fn hides_canvas_edge(app: &PhotocraftApp) -> bool {
     app.ui.tool == Tool::Crop && frame(app).is_some() && !app.ui.tool_options.crop.shield.shows_cropped_area()
+}
+
+/// The selection's marching ants are hidden, as in the reference application: the untouched frame of the selection shows
+/// in their place, and a pending crop hides them until it ends. Classic Mode keeps them, and so does a document the frame
+/// was not made for (the first pass after a switch).
+pub(crate) fn hides_ants(app: &PhotocraftApp) -> bool {
+    let session = app.canvas_tools.crop.tool.session();
+    let own = session.frame_document().is_some_and(|key| app.session.active().is_some_and(|st| key == CropDocKey::new(st.doc.id.0)));
+    own && moves_view(app) && !session.dismissed() && (session.pending() || session.from_selection())
 }
 
 /// The gestures move and turn the image rather than the frame (default mode with the Crop tool).

@@ -1,5 +1,5 @@
 //! A paragraph's word spacing, letter spacing and glyph scaling (#29156): what the desired values are shares of.
-//! Lines that are not justified are set with them; justified lines start from them and fill their width as before.
+//! Lines that are not justified are set with them; justified lines start from them (see `limits`).
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -49,9 +49,10 @@ pub(super) fn scale_glyphs(runs: &mut Vec<TextRun>, styles: &mut Vec<CharStyle>,
 }
 
 impl Layouter {
-    /// The width of each run's space (px, before horizontal scale), empty when no paragraph sets word or letter spacing.
+    /// The width of each run's space (px, before horizontal scale), empty when no paragraph sets word or letter spacing
+    /// or is justified.
     pub(super) fn space_widths(&mut self, fonts: &mut FontDb, styles: &[CharStyle], pstyles: &[&ParagraphStyle], k: f32) -> Vec<f32> {
-        if pstyles.iter().map(|p| p.desired_spacing()).all(|s| s.word == 1.0 && s.letter == 0.0) {
+        if pstyles.iter().all(|p| p.desired_spacing().word == 1.0 && p.desired_spacing().letter == 0.0 && !p.align.is_justified()) {
             return Vec::new();
         }
         let fallback: Vec<String> = fonts.fallback_stack().map(str::to_string).collect();

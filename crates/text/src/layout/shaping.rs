@@ -10,6 +10,7 @@ use photocraft_doc::text::{CharStyle, DesiredSpacing, ListMarker, ParagraphStyle
 
 use super::area::{AreaPasses, LineMetrics, MAX_AREA_PASSES, area_metrics, break_area, tight_room};
 use super::hyphen::{Hyphens, LineEnd, MAX_HYPHEN_REBREAKS, MAX_REFUSED_LINES, SOFT_HYPHEN};
+use super::limits::Reach;
 use super::paragraphs::{TabWidth, strip_break, tab_widths};
 use super::style::{
     PALT, SYNTHETIC_SMALL_CAPS_SCALE, SmallCapsMode, drawn_style, effective_horizontal_scale, feature_list, hangul_runs, letter_spacing, probe_smcp,
@@ -422,6 +423,9 @@ pub(super) struct Para<'a> {
     pub(super) split_hyphens: bool,
     /// The paragraph's word and letter spacing (shares of a space).
     spacing: DesiredSpacing,
+    /// How far its justified lines may be squeezed and stretched.
+    pub(super) least: Reach,
+    pub(super) most: Reach,
 }
 
 /// Whether a list item's wrapped lines hang under its text (#31460) wherever it is set in a
@@ -488,10 +492,13 @@ impl<'a> Para<'a> {
         let (box_x, box_y, box_w, box_h) = env.box_rect;
         let (line_origin, line_len) = if env.vertical { (box_y, box_h) } else { (box_x, box_w) };
         let avail = if env.is_box { Some((line_len - indent_start - indent_end).max(1.0)) } else { None };
+        let (least, most) = Reach::both(&ps);
         let mut para = Self {
             env,
             index,
             spacing: ps.desired_spacing(),
+            least,
+            most,
             ps,
             start: range.start,
             content_end,
@@ -676,11 +683,13 @@ impl<'a> Para<'a> {
     /// line holds nothing but the soft hyphen: its hyphen would draw on no line) and whether the
     /// line has room for it.
     pub(super) fn hyphen_ends(&self, layout: &Layout<RunBrush>, slots: &[Slot]) -> Vec<LineEnd> {
-        layout.lines().enumerate().filter_map(|(li, line)| self.hyphen_end(&line, slots.get(li))).collect()
+        let (squeezes, rtl) = (self.squeezes(layout), layout.is_rtl());
+        layout.lines().enumerate().filter_map(|(li, line)| self.hyphen_end(&line, slots.get(li), rtl, squeezes)).collect()
     }
 
-    /// The hyphenation point `line` ends at (see `hyphen_ends`), if it ends at one.
-    fn hyphen_end(&self, line: &parley::Line<'_, RunBrush>, slot: Option<&Slot>) -> Option<LineEnd> {
+    /// The hyphenation point `line` ends at (see `hyphen_ends`), if it ends at one. `rtl`: the
+    /// paragraph runs right to left. `squeezes`: the line may be squeezed to the minimum spacing.
+    fn hyphen_end(&self, line: &parley::Line<'_, RunBrush>, slot: Option<&Slot>, rtl: bool, squeezes: bool) -> Option<LineEnd> {
         let end = line.text_range().end;
         let at = end.saturating_sub(SOFT_HYPHEN.len());
         if !self.is_soft_hyphen(&(at..end)) {
@@ -701,16 +710,32 @@ impl<'a> Para<'a> {
         // text and the hyphen are no wider than the line may be.
         let fits = self.hyphens.end_width(point).is_some() || {
             let m = line.metrics();
-            let room = self.line_room(line, slot);
-            m.advance - m.trailing_whitespace + width.unwrap_or(0.0) <= room + HYPHEN_ROOM_SLACK
+            let room = self.line_room(line, slot, rtl);
+            let hyphen = width.unwrap_or(0.0);
+            let (text, hyphen) = if squeezes {
+                (self.least_width(line) / self.break_scale, hyphen * self.squeezed_hyphen(point))
+            } else {
+                (m.advance - m.trailing_whitespace, hyphen)
+            };
+            text + hyphen <= room + HYPHEN_ROOM_SLACK
         };
         Some(LineEnd { at: point, width, fits })
     }
 
-    /// The width `line` (area type: in `slot`) may be, shaped px.
-    fn line_room(&self, line: &parley::Line<'_, RunBrush>, slot: Option<&Slot>) -> f32 {
+    /// The share of its shaped width that the hyphen at `point` takes of a squeezed line's room, which is divided by the
+    /// paragraph's largest horizontal scale.
+    fn squeezed_hyphen(&self, point: usize) -> f32 {
+        // The hyphen belongs to the letter before it.
+        let run = self.env.style_at(point.saturating_sub(1).max(self.start));
+        let scale = self.env.styles.get(run).map_or(1.0, effective_horizontal_scale);
+        (1.0 + self.least.glyph) * scale / self.break_scale
+    }
+
+    /// The width `line` (area type: in `slot`) may be, shaped px, with the mark that hangs off its
+    /// start. `rtl`: the paragraph runs right to left.
+    fn line_room(&self, line: &parley::Line<'_, RunBrush>, slot: Option<&Slot>, rtl: bool) -> f32 {
         let indent = if line.text_range().start == 0 { self.first_indent } else { 0.0 };
-        slot.map(|s| s.width).or(self.avail).map_or(f32::INFINITY, |w| (w - indent) / self.break_scale)
+        slot.map(|s| s.width).or(self.avail).map_or(f32::INFINITY, |w| (w - indent) / self.break_scale) + self.leading_hang(line, rtl)
     }
 
     /// The first line of `layout` that ends at a hyphenation point it may not end at, because its
@@ -719,23 +744,26 @@ impl<'a> Para<'a> {
     /// `refused` has been moved for the limits before. `no_room` is whether to look for the first
     /// kind.
     fn tight_line(&self, layout: &Layout<RunBrush>, slots: &[Slot], tight: &[(usize, f32)], refused: &[usize], no_room: bool) -> Option<TightLine> {
+        let (squeezes, rtl) = (self.squeezes(layout), layout.is_rtl());
         let mut in_row = 0u32;
         for (li, line) in layout.lines().enumerate() {
             let slot = slots.get(li);
-            let Some(end) = self.hyphen_end(&line, slot) else {
+            let Some(end) = self.hyphen_end(&line, slot, rtl, squeezes) else {
                 in_row = 0;
                 continue;
             };
             if refused.len() < MAX_REFUSED_LINES
                 && !refused.contains(&li)
-                && let Some(before) = self.before_word(&line, end.at)
-                && (self.over_limit(in_row) || self.inside_zone(self.line_room(&line, slot) - before.text))
+                && let Some(before) = self.before_word(&line, end.at, rtl, squeezes)
+                && (self.over_limit(in_row) || self.inside_zone(self.line_room(&line, slot, rtl) - before.text + before.hang))
             {
                 // Wide enough for the text before the word, and no more.
-                let narrower = self.line_room(&line, slot) - before.with_spaces - HYPHEN_ROOM_SLACK;
+                let narrower = self.line_room(&line, slot, rtl) - before.with_spaces - HYPHEN_ROOM_SLACK;
                 return Some(TightLine { line: li, narrower, no_room: None });
             }
-            if let Some(width) = end.width.filter(|w| no_room && !end.fits && tight_room(tight, li) < *w) {
+            // A squeezed line needs less room for its hyphen.
+            let width = end.width.map(|w| w * if squeezes { self.squeezed_hyphen(end.at) } else { 1.0 });
+            if let Some(width) = width.filter(|w| no_room && !end.fits && tight_room(tight, li) < *w) {
                 return Some(TightLine { line: li, narrower: width, no_room: Some(end.at) });
             }
             in_row = in_row.saturating_add(1);
@@ -757,15 +785,19 @@ impl<'a> Para<'a> {
 
     /// The text of `line` before the word it hyphenates at layer offset `at`: up to the last place
     /// the line could break without hyphenating. `None` when there is none, so the word fills the line.
-    fn before_word(&self, line: &parley::Line<'_, RunBrush>, at: usize) -> Option<BeforeWord> {
+    /// `rtl`: the paragraph runs right to left. `squeezes`: measured at the minimum spacing, as such lines are broken.
+    fn before_word(&self, line: &parley::Line<'_, RunBrush>, at: usize, rtl: bool, squeezes: bool) -> Option<BeforeWord> {
         // In text order; a line's runs are in visual order.
-        let mut clusters: Vec<(Range<usize>, f32, bool)> =
-            line.runs().flat_map(|run| run.clusters().map(|c| (c.text_range(), c.advance(), c.is_space_or_nbsp())).collect::<Vec<_>>()).collect();
+        let mut clusters: Vec<(Range<usize>, f32, bool, bool)> =
+            line.runs().flat_map(|run| run.clusters().map(|c| (c.text_range(), c.advance(), c.is_space_or_nbsp(), c.is_rtl())).collect::<Vec<_>>()).collect();
         clusters.sort_by_key(|c| c.0.start);
-        let (mut width, mut text) = (0.0f32, 0.0f32);
+        let least = if squeezes { self.least_ends(line) } else { Vec::new() };
+        let (mut width, mut text, mut hang) = (0.0f32, 0.0f32, 0.0f32);
         let mut before = None;
         let mut previous: Option<char> = None;
-        for (range, advance, space) in clusters {
+        // The mark that starts the line hangs there (see `leading_hang`), not at its end too.
+        let mut starts = true;
+        for (i, (range, advance, space, is_rtl)) in clusters.into_iter().enumerate() {
             if self.map_offset(range.start) >= at {
                 break;
             }
@@ -775,14 +807,19 @@ impl<'a> Para<'a> {
                 && range.start > self.lead()
                 && super::block::line_may_break(a, b)
             {
-                before = Some(BeforeWord { text, with_spaces: width });
+                before = Some(BeforeWord { text, with_spaces: width, hang });
             }
             // A hyphenation point is no other place to break.
             previous = drawn.chars().next_back().filter(|_| !self.is_soft_hyphen(&range));
-            width += advance;
+            width = least.get(i).map_or(width + advance, |end| end / self.break_scale);
+            let stands = super::hanging::stands(drawn, advance);
             if !space {
                 text = width;
+                if self.hangs_punctuation() && stands {
+                    hang = if is_rtl == rtl && !starts { (advance * self.hang_share(range)).max(0.0) } else { 0.0 };
+                }
             }
+            starts &= !stands;
         }
         before.filter(|b| b.text > 0.0)
     }
@@ -793,13 +830,14 @@ impl<'a> Para<'a> {
         if self.ps.hyphenate_limit == 0 {
             return None;
         }
+        let squeezes = self.squeezes(layout);
         let mut in_row = 0u32;
         for (li, line) in layout.lines().enumerate() {
-            let Some(end) = self.hyphen_end(&line, slots.get(li)) else {
+            let Some(end) = self.hyphen_end(&line, slots.get(li), layout.is_rtl(), squeezes) else {
                 in_row = 0;
                 continue;
             };
-            if self.over_limit(in_row) && self.before_word(&line, end.at).is_none() {
+            if self.over_limit(in_row) && self.before_word(&line, end.at, layout.is_rtl(), squeezes).is_none() {
                 return Some(self.map_offset(line.text_range().start)..end.at + 1);
             }
             in_row = in_row.saturating_add(1);
@@ -1046,9 +1084,15 @@ impl<'a> Para<'a> {
         }
         let Some(a) = &env.area else {
             let max = self.avail.map(|a| a / self.break_scale);
-            match max.filter(|_| !tight.is_empty()) {
-                Some(max) => break_tight(layout, max, tight),
-                None => layout.break_all_lines(max),
+            let squeezes = self.may_squeeze() && {
+                layout.break_all_lines(None);
+                self.squeezes(layout)
+            };
+            match max {
+                Some(max) if squeezes => self.break_squeezed(layout, max, tight),
+                Some(max) if self.hangs_punctuation() => self.break_hanging(layout, max, tight),
+                Some(max) if !tight.is_empty() => break_tight(layout, max, tight),
+                _ => layout.break_all_lines(max),
             }
             return (Vec::new(), false);
         };
@@ -1175,10 +1219,12 @@ struct TightLine {
     no_room: Option<usize>,
 }
 
-/// The width (shaped px) of a line's text before a word, without and with the spaces after it.
+/// The width (shaped px) of a line's text before a word, without and with the spaces after it,
+/// and how far the mark it ends with would hang off the line.
 struct BeforeWord {
     text: f32,
     with_spaces: f32,
+    hang: f32,
 }
 
 /// Breaks `layout` into lines `max` wide, each line in `tight` (its index and an advance) that
