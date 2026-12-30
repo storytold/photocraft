@@ -882,18 +882,26 @@ fn basrelief_sigma(e: &GalleryEffect) -> f32 {
 fn patch_size(e: &GalleryEffect) -> f32 {
     e.get("squareSize").round() + 5.0
 }
-/// What preparing a stack with a Cutout holds beyond the source read: the table of square averages
-/// of its largest Patchwork before the last Cutout (the only one that runs over the whole window),
-/// for a window of `w` x `h` pixels. Patchwork reads the source alpha in place, so it adds no plane.
+/// What preparing a stack with a Cutout or Dark Strokes holds beyond the source read: the table of
+/// square averages of its largest Patchwork before the last global effect, and the whole-image
+/// working-buffer peak of Dark Strokes (`win.c`, luminance plane `l`, and RGB clone `a` held
+/// together) when any Dark Strokes runs during preparation. Patchwork reads the source alpha in
+/// place, so it adds no plane.
 pub(crate) fn preparation_bytes(effects: &[GalleryEffect], w: u64, h: u64) -> u64 {
-    let Some(last) = effects.iter().rposition(|e| e.filter == F::Cutout) else { return 0 };
+    let Some(last) = effects.iter().rposition(|e| matches!(e.filter, F::Cutout | F::DarkStrokes)) else { return 0 };
     let before = effects.get(..last).unwrap_or_default();
     // A window starts and ends inside a square, so it touches up to two more squares than it spans.
     let table = |e: &GalleryEffect| {
         let size = patch_size(&e.clamped()) as u64;
         (w / size + 2).saturating_mul(h / size + 2).saturating_mul(std::mem::size_of::<Px>() as u64)
     };
-    before.iter().filter(|e| e.filter == F::Patchwork).map(table).max().unwrap_or(0)
+    let patchwork = before.iter().filter(|e| e.filter == F::Patchwork).map(table).max().unwrap_or(0);
+    let dark_strokes = if effects.get(..=last).unwrap_or_default().iter().any(|e| e.filter == F::DarkStrokes) {
+        w.saturating_mul(h).saturating_mul((2 * std::mem::size_of::<Px>() + std::mem::size_of::<f32>()) as u64)
+    } else {
+        0
+    };
+    patchwork.max(dark_strokes)
 }
 /// The average colour of each Patchwork square that touches the window, row by row, with the
 /// column and row of the first square and the number of columns. A square cut by the edge of
@@ -1024,38 +1032,73 @@ pub(crate) fn run(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx) 
     finish(&win, src, out, ctx)
 }
 
-/// Whether a stack needs the whole image at once (Cutout traces it).
+/// Whether a stack needs the whole image at once (Cutout traces it; Dark Strokes reads its tone
+/// shares from the whole layer).
 pub(crate) fn is_global(effects: &[GalleryEffect]) -> bool {
-    effects.iter().any(|e| e.filter == F::Cutout)
+    effects.iter().any(|e| matches!(e.filter, F::Cutout | F::DarkStrokes))
 }
 
-/// A stack with a Cutout, prepared once for all tiles: the effects up to the last Cutout run
-/// over the whole image and it is traced; each tile then only fills in the traced shapes and
-/// runs the effects after it.
+/// A stack with a Cutout or Dark Strokes, prepared once for all tiles over the whole image: up to
+/// the last global effect it computes any Cutout trace and each Dark Strokes' `(black, white)` tone
+/// points. When the last global effect is a Dark Strokes, the whole-image pixels after it are kept and
+/// each tile only crops them and runs the effects after it. When it is a Cutout, each tile fills in from
+/// that Cutout's trace and runs the rest.
 pub(crate) struct Prepared {
-    traced: cutout::Traced,
+    traced: Option<cutout::Traced>,
+    /// The whole image after the last global effect, when that is a Dark Strokes.
+    whole: Option<Vec<Px>>,
     rest: Vec<GalleryEffect>,
+    dark_points: Vec<Option<(f32, f32)>>,
 }
 
 impl Prepared {
-    /// `None` for a stack that has no Cutout (it runs tile by tile as usual).
+    /// `None` for a stack with no global effect (it runs tile by tile as usual).
     pub(crate) fn new(effects: &[GalleryEffect], src: &Image, ctx: &Ctx) -> Option<Prepared> {
-        // Held to the declared ranges once here (see `run`), so the traced shapes and the tiles agree.
-        let effects = &effects.iter().map(GalleryEffect::clamped).collect::<Vec<_>>();
-        let last = effects.iter().rposition(|e| e.filter == F::Cutout)?;
+        // Held to the declared ranges once here (see `run`), so prepared values and tiles agree.
+        let effects: Vec<GalleryEffect> = effects.iter().map(GalleryEffect::clamped).collect();
+        let last_global = effects.iter().rposition(|e| matches!(e.filter, F::Cutout | F::DarkStrokes))?;
+        let last_cutout = effects.iter().rposition(|e| e.filter == F::Cutout);
         let r = src.rect;
         let (w, h) = (r.width() as usize, r.height() as usize);
         let mut win = Win { r, w, h, c: src.data.chunks_exact(src.ch).map(|px| rgb(rgba(ctx, px))).collect() };
-        // Only the effects before the last Cutout run here; the tiles run those after it.
-        let before = effects.get(..last).unwrap_or_default();
         let alpha = ctx.alpha.then_some(src);
         let hidden = hidden_mask(src, r, ctx);
-        let cover = glow_cover(before, src, r, ctx);
-        for e in before {
-            apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref());
+        let prefix = effects.get(..=last_global).unwrap_or_default();
+        let cover = glow_cover(prefix, src, r, ctx);
+        let mut traced = None;
+        let mut all_dark_points = vec![None; effects.len()];
+        for (i, e) in prefix.iter().enumerate() {
+            match e.filter {
+                F::Cutout => {
+                    let t = cutout::trace(&win.c, cutout_rect(r), &cutout_settings(e));
+                    if i < last_global {
+                        win.c = t.render(cutout_rect(r));
+                    }
+                    traced = Some(t);
+                }
+                F::DarkStrokes => {
+                    dark_strokes_strokes(e, &mut win);
+                    let pts = dark_strokes_points(&win.c, &hidden, e);
+                    all_dark_points[i] = Some(pts);
+                    // The last one stretches the kept plane too, so the tiles start after it.
+                    dark_strokes_stretch(&mut win.c, pts);
+                }
+                _ => apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref()),
+            }
         }
-        let traced = cutout::trace(&win.c, cutout_rect(r), &cutout_settings(effects.get(last)?));
-        Some(Prepared { traced, rest: effects.get(last + 1..).unwrap_or_default().to_vec() })
+        if effects.get(last_global).is_some_and(|e| e.filter == F::DarkStrokes) {
+            // No global effect follows, so the tiles need no tone points.
+            let rest = effects.get(last_global + 1..).unwrap_or_default().to_vec();
+            let dark_points = vec![None; rest.len()];
+            return Some(Prepared { traced: None, whole: Some(win.c), rest, dark_points });
+        }
+        let start = last_cutout.map_or(0, |c| c + 1);
+        Some(Prepared {
+            traced,
+            whole: None,
+            rest: effects.get(start..).unwrap_or_default().to_vec(),
+            dark_points: all_dark_points.get(start..).unwrap_or_default().to_vec(),
+        })
     }
 
     /// The stack's result over `out` (`src` is the image it was prepared from).
@@ -1065,12 +1108,31 @@ impl Prepared {
         if w == 0 || h == 0 {
             return src.crop(out);
         }
-        let mut win = Win { r, w, h, c: self.traced.render(cutout_rect(r)) };
+        let pixels = match (&self.whole, &self.traced) {
+            (Some(whole), _) => {
+                // The kept plane covers `src.rect`, row by row.
+                let sw = src.rect.width() as usize;
+                let (x0, x1) = ((r.x0 - src.rect.x0) as usize, (r.x1 - src.rect.x0) as usize);
+                (r.y0..r.y1)
+                    .flat_map(|y| {
+                        let row = (y - src.rect.y0) as usize * sw;
+                        whole.get(row + x0..row + x1).unwrap_or_default().iter().copied()
+                    })
+                    .collect()
+            }
+            (None, Some(traced)) => traced.render(cutout_rect(r)),
+            (None, None) => src.crop(r).chunks_exact(src.ch).map(|px| rgb(rgba(ctx, px))).collect(),
+        };
+        let mut win = Win { r, w, h, c: pixels };
         let alpha = ctx.alpha.then_some(src);
         let hidden = hidden_mask(src, r, ctx);
         let cover = glow_cover(&self.rest, src, r, ctx);
-        for e in &self.rest {
-            apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref());
+        for (e, pts) in self.rest.iter().zip(&self.dark_points) {
+            if e.filter == F::DarkStrokes {
+                apply_dark_strokes(e, &mut win, &hidden, *pts);
+            } else {
+                apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref());
+            }
         }
         finish(&win, src, out, ctx)
     }
@@ -1585,19 +1647,7 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win, hidden: &[bool]) -> boo
             }
             unsharp(win, HATCH_SIGMA, g("sharpness") * 0.3);
         }
-        F::DarkStrokes => {
-            let (bal, bi, wi) = (g("balance") / 10.0, g("blackIntensity") / 10.0, g("whiteIntensity") / 10.0);
-            let l = win.lum();
-            let mut a = win.c.clone();
-            line_blur3(&mut a, w, h, (1, 1), 3);
-            line_blur3(&mut win.c, w, h, (1, -1), 8);
-            let t = 0.25 + bal * 0.5;
-            for i in 0..win.c.len() {
-                let d = map(a[i], |v| v * (1.0 - bi * 0.85));
-                let li = map(win.c[i], |v| v + (1.0 - v) * wi * 0.5);
-                win.c[i] = mix(d, li, smoothstep(t - 0.1, t + 0.1, l[i]));
-            }
-        }
+        F::DarkStrokes => apply_dark_strokes(e, win, hidden, None),
         F::InkOutlines => {
             let (di, li) = (g("darkIntensity") / 50.0, g("lightIntensity") / 50.0);
             let l = win.lum();
@@ -1705,6 +1755,81 @@ fn blur_covered(plane: &mut [f32], cover: Option<&[f32]>, (w, h): (usize, usize)
     plane.iter_mut().zip(weight).for_each(|(v, a)| *v = if a > 0.0 { *v / a } else { 0.0 });
 }
 
+fn dark_strokes_strokes(e: &GalleryEffect, win: &mut Win) {
+    let bal = e.get("balance") / 10.0;
+    let (w, h) = (win.w, win.h);
+    let l = win.lum();
+    let mut a = win.c.clone();
+    line_blur3(&mut a, w, h, (1, 1), 3);
+    line_blur3(&mut win.c, w, h, (1, -1), 8);
+    let t = 0.25 + bal * 0.5;
+    for i in 0..win.c.len() {
+        win.c[i] = mix(a[i], win.c[i], smoothstep(t - 0.1, t + 0.1, l[i]));
+    }
+}
+
+fn dark_strokes_points(c: &[Px], hidden: &[bool], e: &GalleryEffect) -> (f32, f32) {
+    let mut maxs: Vec<f32> = c.iter().enumerate().filter(|&(i, _)| hidden.get(i) != Some(&true)).map(|(_, p)| clamp01(p[0].max(p[1]).max(p[2]))).collect();
+    if maxs.is_empty() {
+        return (0.0, 1.0);
+    }
+    let n = maxs.len();
+    let last = n - 1;
+    let bi = e.get("blackIntensity").clamp(0.0, 10.0);
+    let wi = e.get("whiteIntensity").clamp(0.0, 10.0);
+    let bp = if bi <= 0.0 {
+        0.0
+    } else {
+        let share = f64::from(bi) / 20.0;
+        let idx = ((share * n as f64 - 1e-9).ceil() as usize).saturating_sub(1).min(last);
+        *maxs.select_nth_unstable_by(idx, f32::total_cmp).1
+    };
+    let wp = if wi <= 0.0 {
+        1.0
+    } else {
+        let share = f64::from(wi) / 20.0;
+        let from_top = ((share * n as f64 - 1e-9).ceil() as usize).saturating_sub(1);
+        let idx = last.saturating_sub(from_top);
+        *maxs.select_nth_unstable_by(idx, f32::total_cmp).1
+    };
+    (bp, wp)
+}
+
+fn dark_strokes_stretch(c: &mut [Px], (bp, wp): (f32, f32)) {
+    let span = wp - bp;
+    for p in c {
+        let m = p[0].max(p[1]).max(p[2]);
+        if m <= 0.0 {
+            *p = [0.0; 3];
+            continue;
+        }
+        if m >= 1.0 {
+            continue;
+        }
+        // With no span left, the tone both points sit on is the one most of the layer shares: it stays as it
+        // is, and only the tones below it go black and the ones above it white.
+        let new_m = if span > 0.0 {
+            clamp01((m - bp) / span)
+        } else if m < bp.min(wp) {
+            0.0
+        } else if m > bp.max(wp) {
+            1.0
+        } else {
+            continue;
+        };
+        // Each channel is at most `m`, so dividing by it first stays finite even for a tiny `m`. A negative
+        // channel would divide to infinity there, and infinity times a `new_m` of 0 is no number: it ends black.
+        let scale = |v: f32| clamp01(v.max(0.0) / m * new_m);
+        *p = [scale(p[0]), scale(p[1]), scale(p[2])];
+    }
+}
+
+fn apply_dark_strokes(e: &GalleryEffect, win: &mut Win, hidden: &[bool], points: Option<(f32, f32)>) {
+    dark_strokes_strokes(e, win);
+    let pts = points.unwrap_or_else(|| dark_strokes_points(&win.c, hidden, e));
+    dark_strokes_stretch(&mut win.c, pts);
+}
+
 /// Maximum displacement amplitude for Sprayed Strokes in pixels.
 fn sprayed_strokes_amp(rad: f32, sl: f32) -> f32 {
     let base = 1.8 + rad * 0.55 + rad * rad * 0.14;
@@ -1754,14 +1879,16 @@ fn glass_scratch_bytes(effects: &[GalleryEffect], w: u64, h: u64) -> u64 {
 }
 
 /// What the Glass effects of a stack hold at once, for the admission of a run with `workers` tiles in flight. A stack without a
-/// Cutout runs Glass on each worker's `side` x `side` source window. With one, the effects before the last Cutout run over the
-/// whole `w` x `h` image once, and then the later ones over each worker's window grown by their reach.
+/// global effect runs Glass on each worker's `side` x `side` source window. Otherwise, effects up to the last global effect run
+/// over the whole `w` x `h` image once during preparation, and effects after the last global effect (a Dark Strokes keeps the
+/// whole-image pixels, a Cutout keeps its trace) replay on each worker's window grown by their reach.
 pub(crate) fn glass_bytes(effects: &[GalleryEffect], global: Option<(u64, u64)>, side: u64, workers: u64) -> u64 {
-    let cut = global.zip(effects.iter().rposition(|e| e.filter == F::Cutout));
-    let Some(((w, h), last)) = cut else { return glass_scratch_bytes(effects, side, side).saturating_mul(workers) };
-    let rest = effects.get(last + 1..).unwrap_or_default();
+    let Some(((w, h), last_global)) = global.zip(effects.iter().rposition(|e| matches!(e.filter, F::Cutout | F::DarkStrokes))) else {
+        return glass_scratch_bytes(effects, side, side).saturating_mul(workers);
+    };
+    let rest = effects.get(last_global + 1..).unwrap_or_default();
     let window = side.saturating_add(2 * reach(rest).max(0) as u64);
-    glass_scratch_bytes(effects.get(..last).unwrap_or_default(), w, h).max(glass_scratch_bytes(rest, window, window).saturating_mul(workers))
+    glass_scratch_bytes(effects.get(..last_global).unwrap_or_default(), w, h).max(glass_scratch_bytes(rest, window, window).saturating_mul(workers))
 }
 
 /// How far Glass moves every pixel of `r` along x and y: the slope of its texture times a gain. The numbers for Frosted fit the
