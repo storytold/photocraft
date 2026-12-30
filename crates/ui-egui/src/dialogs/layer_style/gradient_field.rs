@@ -10,16 +10,17 @@
 //! its own gradient ([`GradientEditorDialog::for_tool`], #28934).
 
 use craft::color_ui::gradient::{ColorStop, GradientStops, OpacityStop};
-use craft::color_ui::ui::gradient::{GradientEditor, StopRows, StopRules};
+use craft::color_ui::ui::gradient::{GradientEditor, StopRef, StopRows, StopRules};
 use craft::imaging::layer_style::{EffectId, EffectKind, StyleValue};
 use craft::imaging::ui::layer_style::{GradientAction, GradientKey, GradientPresetGroup, GradientRequest, HostedLayerStyle};
 use craft::theme::Srgba;
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Props as _, Sampler as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::form::Field;
 use craft::ui::patterns::form_dialogs::FormDialog;
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::SaveKey;
+use craft::ui::runtime::sampler::CanvasGesture;
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::text::NumberField;
 use photocraft_color::Color;
@@ -216,17 +217,59 @@ pub(crate) struct GradientEditorDialog {
     /// The Gradient tool's editor is open: its window keeps its size under a save key, where the framework would also
     /// keep a closed state that the next opening reads, so the dialog holds its open state itself.
     open: bool,
+    /// The selected marker of the stop bar: the first colour stop on opening, as the editor's own selection starts.
+    selected: Option<StopRef>,
+    /// The canvas a click on samples into the selected colour stop while the Gradient tool's editor is the top dialog
+    /// (#28959): its presses pass the modal layer and its view stays usable.
+    canvas: Option<egui::Id>,
 }
 
 impl GradientEditorDialog {
     /// The editor on `opening`.
     pub(crate) fn new(opening: EditedGradient) -> Self {
-        GradientEditorDialog { draft: opening, opener: Opener::LayerStyle, save: false, open: true }
+        GradientEditorDialog { draft: opening, opener: Opener::LayerStyle, save: false, open: true, selected: Some(StopRef::Color(0)), canvas: None }
     }
 
     /// The Gradient tool's editor on its gradient `stops`, with Smoothness at 100 % (#28934).
     pub(crate) fn for_tool(stops: GradientStops) -> Self {
-        GradientEditorDialog { draft: EditedGradient { stops, smoothness: 100.0 }, opener: Opener::Tool, save: false, open: true }
+        GradientEditorDialog {
+            draft: EditedGradient { stops, smoothness: 100.0 },
+            opener: Opener::Tool,
+            save: false,
+            open: true,
+            selected: Some(StopRef::Color(0)),
+            canvas: None,
+        }
+    }
+
+    /// The Gradient tool's editor samples a click on `canvas` (the canvas component's id) into its selected colour
+    /// stop (#28959). The Layer Style editor takes no canvas.
+    pub(crate) fn sampling(mut self, canvas: Option<egui::Id>) -> Self {
+        if self.opener == Opener::Tool {
+            self.canvas = canvas;
+        }
+        self
+    }
+
+    /// The colour stop selected in the Gradient tool's editor, by its index in [`current`](Self::current)'s colour
+    /// stops (#28959). `None` from the Layer Style editor, and with an opacity stop, a midpoint or nothing selected.
+    pub(crate) fn selected_color_stop(&self) -> Option<usize> {
+        match self.selected {
+            Some(StopRef::Color(i)) if self.opener == Opener::Tool && i < self.draft.stops.color.len() => Some(i),
+            _ => None,
+        }
+    }
+
+    /// Gives the selected colour stop of the Gradient tool's editor the colour `rgb` (an Eyedropper sample, #28959).
+    /// The stop no longer follows the foreground or background colour. Like every edit in the dialog it reaches the
+    /// tool only with OK. `false` when no colour stop is selected.
+    pub(crate) fn set_selected_color(&mut self, rgb: [f32; 3]) -> bool {
+        let Some(i) = self.selected_color_stop() else { return false };
+        let Some(stop) = self.draft.stops.color.get_mut(i) else { return false };
+        let [r, g, b] = rgb.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
+        stop.color = Srgba::rgb(r, g, b);
+        stop.tag = 0;
+        true
     }
 
     /// The gradient as edited.
@@ -270,16 +313,27 @@ impl StackDialog for GradientEditorDialog {
             });
         }
         let max = if tool { TOOL_MAX_STOPS } else { photocraft_engine::layer_style::MAX_STOPS };
-        let shown = form.show(ui, |ui, _form, draft| {
-            let _ = GradientEditor::new(tl!("Gradient stops").to_string(), Bind::bound(&mut draft.stops))
+        let (selected, canvas) = (&mut self.selected, self.canvas);
+        let shown = form.show(ui, |ui, form, draft| {
+            // With a colour stop selected, a click on the image samples into it (#28959): the press passes the modal
+            // layer to the dialog tool (`canvas_input::DialogPick::GradientStop`).
+            if let Some(canvas) = canvas {
+                form.keep_view_open(canvas);
+                if matches!(*selected, Some(StopRef::Color(i)) if i < draft.stops.color.len()) {
+                    form.pass_canvas_gesture(canvas, CanvasGesture::PRIMARY);
+                }
+            }
+            let editor = GradientEditor::new(tl!("Gradient stops").to_string(), Bind::bound(&mut draft.stops))
                 // No more stops a row than the command takes, so the Layer Style OK cannot refuse the edit.
                 .rules(StopRules::new(StopRows::Split).stops(2, max))
                 // The document keeps the colour midpoints only; the transparency ones stay halfway. The tool's
                 // gradient keeps neither.
                 .midpoints(!tool)
                 .opacity_midpoints(false)
-                .color_popover(true)
-                .show(ui);
+                .color_popover(true);
+            // The tool's editor holds the selection itself, so a click on the image knows the selected colour stop.
+            let editor = if tool { editor.shared_selection(Bind::bound(&mut *selected)) } else { editor };
+            let _ = editor.show(ui);
             let label = tl!("Smoothness").to_string();
             Field::new(label.clone()).show(ui, |ui, _| {
                 let mut smoothness = Some(draft.smoothness);

@@ -78,6 +78,7 @@ fn samples(pick: DialogPick) -> bool {
             | DialogPick::Color
             | DialogPick::ParamDropper
             | DialogPick::FillForeground
+            | DialogPick::GradientStop
             | DialogPick::ColorRange
     )
 }
@@ -132,6 +133,8 @@ impl CanvasTool for DialogTool<'_> {
                 // A drag after the press was not measured, so the press is the whole gesture.
                 DialogPick::FillForeground if !mods.alt && crate::stroke_ui::pick_on_canvas(app, at) => (true, true),
                 DialogPick::FillForeground => (canvas_input::pick_fill_foreground(app, at, mods), true),
+                // A drag after the press was not measured (#28959), so the press is the whole gesture.
+                DialogPick::GradientStop => (canvas_input::pick_gradient_stop(app, at), true),
                 DialogPick::ColorRange => (canvas_input::pick_color_range(app, at, mods), !follows),
                 // A drag after the locator's press does nothing (#9648).
                 DialogPick::Locator => (canvas_input::locate(app, at), true),

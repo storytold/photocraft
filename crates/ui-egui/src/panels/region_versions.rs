@@ -136,7 +136,10 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     // A Layer Style page that a drag on the image edits puts its hint in the bar: the Gradient Overlay and Drop Shadow
     // one, or the Satin one. A page change runs no command, so each hint is in the version.
     let compare = crate::canvas::compare_split::view(app);
-    let hint = (crate::layer_style::canvas_drag_hint(app), crate::dialogs::canvas_input::drag_hint(app), compare);
+    // The bar is the shown tool's: the Eyedropper's while a dialog samples the image with it (Fill, Stroke, Replace
+    // Color, the Gradient tool's Gradient Editor with a colour stop selected, #28959). Closing the dialog runs no command.
+    let hint =
+        (crate::layer_style::canvas_drag_hint(app), crate::dialogs::canvas_input::drag_hint(app), compare, crate::dialogs::canvas_input::shown_tool(app));
     let view = (bar_view(app), new_type_size(app));
     version(app, (view, sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar(), hint))
 }
@@ -179,7 +182,8 @@ pub(crate) fn toolbar_footer(app: &PhotocraftApp) -> u64 {
 /// preferences, which [`chrome`] holds with the tool), the tool each slot remembers, and what the
 /// footer shows ([`toolbar_footer`]).
 pub(crate) fn toolbar(app: &PhotocraftApp) -> u64 {
-    chrome(app, (toolbar_footer(app), serialized(&super::toolbar::remembered(app))))
+    // The current tool's highlight is the shown tool's (`canvas_input::shown_tool`), which a dialog's close changes.
+    chrome(app, (toolbar_footer(app), serialized(&super::toolbar::remembered(app)), crate::dialogs::canvas_input::shown_tool(app)))
 }
 
 /// The version of the title bar: the title it shows (the active document's name and its unsaved mark), the language

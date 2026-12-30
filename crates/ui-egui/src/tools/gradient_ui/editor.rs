@@ -7,6 +7,11 @@
 //! With a gradient fill layer selected the preview shows the Properties panel instead, which holds that layer's rows.
 //!
 //! While the dialog is open, `open_dialog` finds it and [`GradientEditorDialog::current`] holds the gradient as edited.
+//!
+//! While a colour stop is selected in it, the toolbar and the options bar show the Eyedropper and a click on the image
+//! gives the stop the colour there with the Eyedropper's Sample Size and Sample (#28959,
+//! `canvas_input::DialogPick::GradientStop`). The selected tool stays the Gradient tool underneath, so it shows again
+//! however the dialog closes; the foreground colour and the history stay as they are, and Cancel drops the sample.
 
 use craft::color_ui::ui::gradient::GradientStops;
 use craft::ui::dialog::{DialogId, DialogResult, dialog_id};
@@ -41,7 +46,9 @@ pub(crate) fn open(app: &mut PhotocraftApp) {
     }
     let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
     let shown = stops::of_preset(&app.session.presets().gradient, fg, bg);
-    app.framework.dialogs.open(GradientEditorDialog::for_tool(shown));
+    // A click on the document's canvas samples into the selected colour stop (#28959).
+    let canvas = app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
+    app.framework.dialogs.open(GradientEditorDialog::for_tool(shown).sampling(canvas));
 }
 
 /// Once per pass, among the dialog results: Save As Preset picked in the open editor adds its gradient as a preset; an
@@ -91,3 +98,7 @@ fn report(app: &mut PhotocraftApp, error: String) {
 #[cfg(test)]
 #[path = "editor_dialog_tests.rs"]
 mod editor_dialog_tests;
+
+#[cfg(test)]
+#[path = "editor_eyedropper_tests.rs"]
+mod editor_eyedropper_tests;
