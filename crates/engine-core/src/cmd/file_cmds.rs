@@ -8,6 +8,7 @@
 //! pickers) and are unavailable on the web, where there is no file system; their byte-level
 //! cores ([`place_bytes`], [`open_bytes_as`]) work everywhere.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use photocraft_algo::resample::{Resample, resize_surface, translate_surface};
@@ -17,7 +18,7 @@ use photocraft_geom::Rect;
 use photocraft_raster::{Surface, from_rgba_into};
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, layer_param};
+use crate::commands::{CommandSpec, explicit_layer};
 use crate::{EngineError, Result, Session};
 
 mod batch_run;
@@ -45,8 +46,8 @@ pub(crate) use batch_run::{PausedOpenedBatch, check_batch_depth};
 #[cfg(not(target_arch = "wasm32"))]
 pub use batch_run::{list_images_tree_filtered, validate_flat_outputs};
 pub(crate) use export::bare_format;
+use export::{GuideIndex, color_lookup_tables, layers_to_files};
 pub use export::{LayerExportReport, SkippedExportLayer, bake_cube, export_layers_report_with, export_layers_with, layers_to_files_needs_more_layers};
-use export::{color_lookup_tables, layers_to_files, push_unique};
 use info::file_info;
 pub use info::{
     CAMERA_FIELDS, camera_data, checked_file_info_preview, copyright_marked, file_info_preview, normalize_media_date, read_file_info, starting_xmp,
@@ -170,13 +171,41 @@ pub fn color_lookup_check(doc: &Document) -> std::result::Result<(), String> {
     Ok(())
 }
 
-fn has_shape(s: &Session) -> std::result::Result<(), String> {
+/// The children of a group that is neither an artboard nor a frame, which are groups too.
+fn plain_group_children(layer: &Layer) -> Option<&[Layer]> {
+    match &layer.content {
+        LayerContent::Group(g) if g.artboard.is_none() && layer.frame.is_none() => Some(&g.children),
+        _ => None,
+    }
+}
+
+/// A selected group contributes its direct shape children. For a directly selected shape,
+/// only its own eye matters, even when its parent is hidden (#30853).
+fn guide_paths<'a>(d: &'a crate::DocState, named: &'a Option<LayerId>) -> impl Iterator<Item = (LayerId, &'a photocraft_doc::Path)> {
+    let ids = if named.is_some() { named.as_slice() } else { d.selected_layers() };
+    ids.iter()
+        .filter_map(|&id| d.doc.layer(id))
+        .filter(|layer| layer.visible)
+        .flat_map(|layer| plain_group_children(layer).unwrap_or(std::slice::from_ref(layer)))
+        .filter_map(|layer| match &layer.content {
+            LayerContent::Shape(shape) if layer.visible && !shape.path.is_empty() => Some((layer.id, &shape.path)),
+            _ => None,
+        })
+}
+
+pub(crate) fn has_shape(s: &Session, named: Option<LayerId>) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
-    match d.active_layer.and_then(|id| d.doc.layer(id)) {
-        // The layer's own eye only: a visible layer in a hidden group stays available (#30853).
-        Some(l) if matches!(l.content, LayerContent::Shape(_)) && !l.visible => Err("the active layer is hidden".into()),
-        Some(l) if matches!(l.content, LayerContent::Shape(_)) => Ok(()),
-        _ => Err("the active layer is not a shape layer".into()),
+    if guide_paths(d, &named).next().is_some() {
+        return Ok(());
+    }
+    let layer = if named.is_some() { "the named layer" } else { "the active layer" };
+    match named.or(d.active_layer).and_then(|id| d.doc.layer(id)) {
+        None if named.is_some() => Err("no such layer".into()),
+        Some(l) if matches!(l.content, LayerContent::Shape(_)) && !l.visible => Err(format!("{layer} is hidden")),
+        Some(l) if matches!(l.content, LayerContent::Shape(_)) => Err("the shape has no path".into()),
+        Some(l) if plain_group_children(l).is_some() && !l.visible => Err("the group is hidden".into()),
+        Some(l) if plain_group_children(l).is_some() => Err("the group has no visible shapes".into()),
+        _ => Err(format!("{layer} is not a shape layer")),
     }
 }
 
@@ -313,25 +342,35 @@ fn new_guide_layout(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn guides_from_shape(s: &mut Session, p: &Value) -> Result<Value> {
-    let id = layer_param(s, p)?;
+    let named = explicit_layer(s, p)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let l = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-    let LayerContent::Shape(sh) = &l.content else { return Err(EngineError::Other("the layer is not a shape layer".into())) };
-    let (x0, y0, x1, y1) = sh.path.curve_bounds().ok_or(EngineError::Other("the shape has no path".into()))?;
+    // A shape selected together with its group counts once.
+    let mut taken = HashSet::new();
+    let bounds: Vec<_> = guide_paths(d, &named).filter(|(id, _)| taken.insert(*id)).filter_map(|(id, path)| Some((id, path.curve_bounds()?))).collect();
+    // Keep the command's bounds reply for the active shape, or the first shape of a group.
+    let (_, primary) = bounds
+        .iter()
+        .find(|(id, _)| Some(*id) == d.active_layer)
+        .or_else(|| bounds.first())
+        .ok_or_else(|| EngineError::Other("the shape has no path".into()))?;
     let color = crate::guide_layout::preference_color(s);
     s.edit("New Guides From Shape", |doc, _| {
         let guides = &mut doc.guides;
         let (first_horizontal, first_vertical) = (guides.horizontal.len(), guides.vertical.len());
-        for x in [x0, x1] {
-            push_unique(&mut guides.vertical, x);
-        }
-        for y in [y0, y1] {
-            push_unique(&mut guides.horizontal, y);
+        let mut vertical = GuideIndex::new(&guides.vertical);
+        let mut horizontal = GuideIndex::new(&guides.horizontal);
+        for &(_, (x0, y0, x1, y1)) in &bounds {
+            for x in [x0, x1] {
+                vertical.push_unique(&mut guides.vertical, x);
+            }
+            for y in [y0, y1] {
+                horizontal.push_unique(&mut guides.horizontal, y);
+            }
         }
         crate::guide_layout::color_new_guides(guides, first_horizontal, first_vertical, color);
         Ok(())
     })?;
-    Ok(json!({"bounds": [x0, y0, x1, y1]}))
+    Ok(json!({"bounds": primary}))
 }
 
 fn clear_canvas_guides(s: &mut Session) -> Result<Value> {
@@ -675,7 +714,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             new_guide_layout
         ),
-        spec!("view.newGuidesFromShape", "New Guides From Shape", &["View"], None, r##"{"layer":id?}"##, has_shape, guides_from_shape),
+        spec!(
+            "view.newGuidesFromShape",
+            "New Guides From Shape",
+            &["View"],
+            None,
+            r##"{"layer":id?} (one layer or the selection, including visible shapes directly in selected groups)"##,
+            |s| has_shape(s, None),
+            guides_from_shape
+        ),
         spec!("view.clearCanvasGuides", "Clear Canvas Guides", &["View"], None, "{}", crate::guide_layout::has_guide, |s, _| clear_canvas_guides(s)),
     ]
 }
@@ -891,3 +938,7 @@ mod load_stack_order_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "file_cmds/load_stack_depth_tests.rs"]
 mod load_stack_depth_tests;
+
+#[cfg(test)]
+#[path = "../guides_from_several_layers_tests.rs"]
+mod guides_from_several_layers_tests;

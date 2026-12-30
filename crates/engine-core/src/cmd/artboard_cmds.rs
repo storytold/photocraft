@@ -356,6 +356,7 @@ fn grow_canvas_by_steps(doc: &mut Document, extra: &[Rect], whole_steps: bool) -
         // Shape pixels are cut at the canvas (#2389), as in `fit_canvas`.
         crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
     }
+    move_origin(doc, (sx, sy));
     (sx, sy)
 }
 
@@ -400,7 +401,15 @@ fn fit_canvas_over(doc: &mut Document, extra: &[Rect]) -> (i32, i32) {
         // shapes against it, leaving them missing or clipped (#2389).
         crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
     }
+    move_origin(doc, (sx, sy));
     (sx, sy)
+}
+
+/// The artboards' zero point follows a shift that shows a board or a layer past the canvas corner, so every board keeps
+/// the position Properties shows for it (#31362).
+pub fn move_origin(doc: &mut Document, (dx, dy): (i32, i32)) {
+    let [x, y] = doc.artboard_origin;
+    doc.artboard_origin = [x.saturating_add(dx), y.saturating_add(dy)];
 }
 
 /// Keep the Color Sampler points and the painting symmetry on their pixels after an edit shifted
@@ -541,14 +550,18 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
 /// old canvas leaves the layer at the bottom of the stack, before fitting the canvas to the board.
 fn move_background_into(doc: &mut Document, board: LayerId, rect: Rect) {
     if rect.intersect(&doc.bounds()).is_empty() {
-        if let Some(layer) = doc.background_mut() {
-            crate::extra_cmds::unlock_background(layer);
+        if let Some(id) = doc.background().map(|l| l.id) {
+            crate::extra_cmds::background_to_layer(doc, id);
         }
         return;
     }
     let Some(bg) = doc.background().map(|l| l.id) else { return };
+    let clear_artboard = crate::extra_cmds::is_transparent_index(doc);
     let Some(mut layer) = doc.remove(bg) else { return };
     crate::extra_cmds::unlock_background(&mut layer);
+    if clear_artboard {
+        layer.locks.artboard = false;
+    }
     match doc.layer_mut(board).and_then(Layer::children_mut) {
         Some(children) => children.push(layer),
         // Unreachable for a group; put the layer back rather than lose it.
@@ -1028,6 +1041,7 @@ fn add_beside(s: &mut Session, p: &Value) -> Result<Value> {
     let (nid, rect, (fx, fy)) = s.edit(label, |doc, active| {
         if (sx, sy) != (0, 0) {
             crate::image_cmds::translate_doc(doc, cmd, sx, sy)?;
+            move_origin(doc, (sx, sy));
             doc.size = Size::new(grown(doc.size.width, sx), grown(doc.size.height, sy));
             crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
         }

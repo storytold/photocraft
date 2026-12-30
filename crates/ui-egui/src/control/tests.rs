@@ -195,7 +195,7 @@ fn engine_execute_keeps_the_command_error_and_disable_reason() {
 
     app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
     let reply = call(&mut app, &ctx, "engine.execute", json!({"command": "edit.paste", "params": {"as": "text"}}));
-    assert_eq!(reply, json!({"ok": false, "error": "`as` must be pixels, path or shape", "errorCode": "invalid_parameters"}));
+    assert_eq!(reply, json!({"ok": false, "error": "`as` must be pixels, path, shape or smart", "errorCode": "invalid_parameters"}));
 }
 
 #[test]
