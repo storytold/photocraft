@@ -269,6 +269,7 @@ fn a_held_letters_tool_made_lasting_another_way_commits_normal() {
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     });
     crate::spring_tools::tick(&mut app, &egui::Context::default());
     assert!(app.ui.spring.is_none());

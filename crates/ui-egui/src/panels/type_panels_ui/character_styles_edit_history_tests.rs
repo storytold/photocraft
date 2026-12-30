@@ -98,8 +98,17 @@ fn a_new_layer_still_being_typed_keeps_new_type_layer() {
     let look = json!({"x": 20, "y": 80, "text": "Hello world", "size": 12, "coalesce": "type-new"});
     let layer = h.state_mut().run("type.create", look).unwrap()["layer"].as_u64().unwrap();
     let document = Some(h.state().session.active().unwrap().doc.id.0);
-    h.state_mut().ui.text_edit =
-        Some(crate::state::TextEdit { layer, document, caret: 5, anchor: 0, session: "type-new".into(), created: true, mask: false, mask_start_mode: None });
+    h.state_mut().ui.text_edit = Some(crate::state::TextEdit {
+        layer,
+        document,
+        caret: 5,
+        anchor: 0,
+        session: "type-new".into(),
+        created: true,
+        mask: false,
+        mask_start_mode: None,
+        vertical_mask: false,
+    });
     h.run_steps(4);
     click(&mut h, "Loud");
     assert_eq!(sizes(&h, layer), [30.0, 12.0]);
