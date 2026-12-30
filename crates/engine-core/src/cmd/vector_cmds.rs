@@ -88,8 +88,8 @@ pub use paths::make_selection_values;
 pub use paths::names_layer;
 pub use paths::path_mut;
 use paths::{
-    clipping_path_clear, clipping_path_set, path_delete, path_fill, path_rename, path_set, path_stroke, path_to_selection, path_to_selection_with_mode,
-    path_transform, paths_list, resolve_path_for, select_to_work_path,
+    clipping_path_clear, clipping_path_set, path_delete, path_detect_edge, path_fill, path_rename, path_set, path_stroke, path_to_selection,
+    path_to_selection_with_mode, path_trace_edge, path_transform, paths_list, resolve_path_for, select_to_work_path,
 };
 pub use shape::MODIFY_COLOR_FILL;
 pub use shape::bake_path;
@@ -311,6 +311,24 @@ pub fn specs() -> Vec<CommandSpec> {
             has_layer,
             path_stroke
         ),
+        CommandSpec {
+            id: "path.detectEdge",
+            label: "Detect Edge Path",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"point":[x,y]?,"x":n?,"y":n?,"detail":1..100=50,"tracing":"detailed|normal|simplified"="normal","tolerance":0.5..100=8,"curveTolerance":0.1..10=0.75} → {found,closed,knots,path|null} (read-only: traces the visible composite edge near point without changing the document)"##,
+            enabled: has_doc,
+            run: |s, p| path_detect_edge(s, p),
+            journal: false,
+        },
+        spec!(
+            "path.traceEdge",
+            "New Traced Path",
+            [],
+            r##"{"point":[x,y]?,"x":n?,"y":n?,"detail":1..100=50,"tracing":"detailed|normal|simplified"="normal","tolerance":0.5..100=8,"curveTolerance":0.1..10=0.75,"op":"combine|subtract|intersect|exclude"="combine"} → {found,closed,knots,subpaths?,path|null,workPath?} (adds the detected visible-composite edge to the Work Path in one History step "New Traced Path"; a miss changes nothing and adds no step)"##,
+            has_doc,
+            path_trace_edge
+        ),
         spec!(
             "layer.vectorMask.add",
             "Add Vector Mask",
@@ -502,3 +520,6 @@ mod paste_fill_history_name_tests;
 
 #[cfg(test)]
 mod path_transform_step_tests;
+
+#[cfg(test)]
+mod edge_path_cmd_tests;

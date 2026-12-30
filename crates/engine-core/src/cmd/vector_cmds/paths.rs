@@ -472,9 +472,14 @@ fn transform_step_name(p: &Value) -> Result<&'static str> {
     }
 }
 
-/// The `check_params` hook: a wrong `stepName` is refused before a floating selection drops.
+/// The `check_params` hook: invalid params are refused before a floating selection drops.
 pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
-    if id == "path.transform" { transform_step_name(p).map(|_| ()) } else { Ok(()) }
+    match id {
+        "path.transform" => transform_step_name(p).map(|_| ()),
+        "path.detectEdge" => parse_edge_params(p, id, false).map(|_| ()),
+        "path.traceEdge" => parse_edge_params(p, id, true).map(|_| ()),
+        _ => Ok(()),
+    }
 }
 
 pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1668,6 +1673,219 @@ pub(super) fn path_stroke(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(dmg)
     })?;
     Ok(json!({ "damage": [dmg.x0, dmg.y0, dmg.width(), dmg.height()] }))
+}
+
+// ---------------------------------------------------------------------------
+// Edge-path detection (`path.detectEdge`, `path.traceEdge`)
+// ---------------------------------------------------------------------------
+
+const DEFAULT_EDGE_DETAIL: f32 = 50.0;
+const DEFAULT_EDGE_TOLERANCE: f64 = 8.0;
+const DEFAULT_EDGE_CURVE_TOLERANCE: f64 = 0.75;
+const HUGE_EDGE_MAX_SIDE: u32 = 2048;
+const PROXY_EDGE_AREA_LIMIT: u64 = 16 * 1024 * 1024;
+
+struct EdgeCmdParams {
+    point: Point,
+    edge: photocraft_algo::edge_path::EdgePathParams,
+    curve_tolerance: f64,
+    op: PathOp,
+}
+
+fn parse_edge_params(p: &Value, cmd: &str, allow_op: bool) -> Result<EdgeCmdParams> {
+    let point = if let Some(v) = p.get("point") {
+        super::params::pt(v).ok_or_else(|| bad(cmd, "`point` must be [x, y] or {\"x\": n, \"y\": n}"))?
+    } else if p.get("x").is_some() || p.get("y").is_some() {
+        let x = p.get("x").and_then(Value::as_f64).ok_or_else(|| bad(cmd, "`x` must be a finite number"))?;
+        let y = p.get("y").and_then(Value::as_f64).ok_or_else(|| bad(cmd, "`y` must be a finite number"))?;
+        Point::new(x, y)
+    } else {
+        return Err(bad(cmd, "missing `point`"));
+    };
+    if !point.x.is_finite() || !point.y.is_finite() {
+        return Err(bad(cmd, "`point` coordinates must be finite"));
+    }
+
+    let detail = match p.get("detail") {
+        None | Some(Value::Null) => DEFAULT_EDGE_DETAIL,
+        Some(v) => {
+            let d = v.as_f64().ok_or_else(|| bad(cmd, "`detail` must be a number in 1..=100"))?;
+            if !d.is_finite() || !(1.0..=100.0).contains(&d) {
+                return Err(bad(cmd, "`detail` must be in 1..=100"));
+            }
+            d as f32
+        }
+    };
+
+    let tracing = match p.get("tracing") {
+        None | Some(Value::Null) => photocraft_algo::edge_path::TracingSetting::Normal,
+        Some(v) => {
+            let s = v.as_str().ok_or_else(|| bad(cmd, "`tracing` must be \"detailed\", \"normal\" or \"simplified\""))?;
+            photocraft_algo::edge_path::TracingSetting::parse(s)
+                .ok_or_else(|| bad(cmd, format!("unknown `tracing` setting `{s}` (expected \"detailed\", \"normal\" or \"simplified\")")))?
+        }
+    };
+
+    let tolerance = match p.get("tolerance") {
+        None | Some(Value::Null) => DEFAULT_EDGE_TOLERANCE,
+        Some(v) => {
+            let t = v.as_f64().ok_or_else(|| bad(cmd, "`tolerance` must be a number in 0.5..=100"))?;
+            if !t.is_finite() || !(0.5..=100.0).contains(&t) {
+                return Err(bad(cmd, "`tolerance` must be in 0.5..=100"));
+            }
+            t
+        }
+    };
+
+    let curve_tolerance = match p.get("curveTolerance") {
+        None | Some(Value::Null) => DEFAULT_EDGE_CURVE_TOLERANCE,
+        Some(v) => {
+            let t = v.as_f64().ok_or_else(|| bad(cmd, "`curveTolerance` must be a number in 0.1..=10"))?;
+            if !t.is_finite() || !(0.1..=10.0).contains(&t) {
+                return Err(bad(cmd, "`curveTolerance` must be in 0.1..=10"));
+            }
+            t
+        }
+    };
+
+    let op = if allow_op {
+        match p.get("op") {
+            None | Some(Value::Null) => PathOp::Combine,
+            Some(v) => {
+                let o = v.as_str().ok_or_else(|| bad(cmd, "`op` must be a path operation string"))?;
+                op_from(o).ok_or_else(|| bad(cmd, format!("unknown op `{o}`")))?
+            }
+        }
+    } else {
+        PathOp::Combine
+    };
+
+    Ok(EdgeCmdParams { point, edge: photocraft_algo::edge_path::EdgePathParams { detail, tracing, tolerance }, curve_tolerance, op })
+}
+
+/// Composites the visible layers of `doc` (ignoring selection and active layer) and traces the
+/// connected edge nearest to `params.point`, fitting it into a cubic Bézier [`Subpath`].
+fn detect_edge_subpath(doc: &Document, params: &EdgeCmdParams) -> Option<Subpath> {
+    let canvas = doc.bounds();
+    if canvas.is_empty() {
+        return None;
+    }
+
+    // Fast exit when every layer is hidden or all visible layers have empty composite bounds.
+    let visible_bounds = doc
+        .layers
+        .iter()
+        .filter(|l| l.visible)
+        .map(|l| photocraft_compose::composite_bounds(l, canvas).unwrap_or(canvas))
+        .filter(|b| !b.is_empty())
+        .reduce(|a, b| a.union(&b))
+        .unwrap_or(Rect::EMPTY)
+        .intersect(&canvas);
+    if visible_bounds.is_empty() {
+        return None;
+    }
+
+    let (doc_w, doc_h) = (canvas.width(), canvas.height());
+    let doc_area = u64::from(doc_w).saturating_mul(u64::from(doc_h));
+    let full_res = doc_area <= photocraft_algo::edge_path::MAX_EDGE_PIXELS as u64
+        && doc_w <= photocraft_algo::edge_path::MAX_EDGE_DIM
+        && doc_h <= photocraft_algo::edge_path::MAX_EDGE_DIM;
+
+    let buf = if full_res {
+        photocraft_compose::render(doc, canvas)
+    } else if photocraft_compose::thumbnail_proxy(doc, HUGE_EDGE_MAX_SIDE).is_some() || doc_area <= PROXY_EDGE_AREA_LIMIT {
+        photocraft_compose::thumbnail_buffer(doc, HUGE_EDGE_MAX_SIDE)
+    } else {
+        let factor = doc_w.max(doc_h).div_ceil(HUGE_EDGE_MAX_SIDE).max(2);
+        photocraft_compose::render_sampled_by(doc, canvas, factor)
+    };
+
+    let (buf_w, buf_h) = (buf.rect.width(), buf.rect.height());
+    if buf_w < 3 || buf_h < 3 || buf.px.len() != (buf_w as usize).saturating_mul(buf_h as usize) {
+        return None;
+    }
+
+    let scale_x = f64::from(doc_w) / f64::from(buf_w);
+    let scale_y = f64::from(doc_h) / f64::from(buf_h);
+    let query = [params.point.x / scale_x, params.point.y / scale_y];
+    let scaled_tol = if full_res { params.edge.tolerance } else { (params.edge.tolerance / scale_x.min(scale_y)).max(2.0) };
+
+    let trace = photocraft_algo::edge_path::detect_edge(
+        &buf.px,
+        buf_w,
+        buf_h,
+        query,
+        photocraft_algo::edge_path::EdgePathParams { tolerance: scaled_tol, ..params.edge },
+    )?;
+
+    let doc_points: Vec<[f64; 2]> = if full_res { trace.points } else { trace.points.into_iter().map(|[x, y]| [x * scale_x, y * scale_y]).collect() };
+
+    vector::trace::fit_trace(&doc_points, params.curve_tolerance, trace.closed)
+}
+
+/// Read-only query: detects and fits the connected edge near `point` without changing the document.
+pub(super) fn path_detect_edge(s: &Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "path.detectEdge";
+    let params = parse_edge_params(p, CMD, false)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let Some(subpath) = detect_edge_subpath(&d.doc, &params) else {
+        return Ok(json!({ "found": false, "closed": false, "knots": 0, "path": Value::Null }));
+    };
+    let closed = subpath.closed;
+    let knots = subpath.knots.len();
+    let path = Path { subpaths: vec![subpath], fill_rule: FillRule::NonZero, inverted: false };
+    Ok(json!({
+        "found": true,
+        "closed": closed,
+        "knots": knots,
+        "path": path_json(&path),
+    }))
+}
+
+/// Traces the connected edge near `point` and adds it to the Work Path in one History step
+/// `"New Traced Path"`. A miss changes nothing and adds no step.
+pub(super) fn path_trace_edge(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "path.traceEdge";
+    let params = parse_edge_params(p, CMD, true)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let Some(mut subpath) = detect_edge_subpath(doc, &params) else {
+        return Ok(json!({ "found": false, "closed": false, "knots": 0, "path": Value::Null }));
+    };
+    subpath.op = params.op;
+    let closed = subpath.closed;
+    let knots = subpath.knots.len();
+    let traced = Path { subpaths: vec![subpath.clone()], fill_rule: FillRule::NonZero, inverted: false };
+    let mut pre_merged = doc.work_path.clone().unwrap_or_else(|| Path { subpaths: Vec::new(), fill_rule: FillRule::NonZero, inverted: false });
+    pre_merged.subpaths.push(subpath.clone());
+    vector::flatten::validate_path(&pre_merged).map_err(|e| bad(CMD, e))?;
+
+    // Drop any active floating selection only once we have a valid traced edge to commit.
+    crate::float_cmds::drop_floating(s)?;
+    let follows = crate::symmetry_cmds::follows_path(s, "work");
+
+    s.edit("New Traced Path", |doc, _| {
+        let mut merged = doc.work_path.clone().unwrap_or_else(|| Path { subpaths: Vec::new(), fill_rule: FillRule::NonZero, inverted: false });
+        merged.subpaths.push(subpath.clone());
+        vector::flatten::validate_path(&merged).map_err(|e| bad(CMD, e))?;
+        doc.work_path = Some(merged);
+        Ok(())
+    })?;
+
+    if follows {
+        crate::symmetry_cmds::follow_path_edit(s, "work");
+    }
+
+    let work = s.active().and_then(|st| st.doc.work_path.as_ref());
+    let total_subpaths = work.map_or(0, |w| w.subpaths.len());
+    let work_json = work.map_or(Value::Null, path_json);
+    Ok(json!({
+        "found": true,
+        "closed": closed,
+        "knots": knots,
+        "subpaths": total_subpaths,
+        "path": path_json(&traced),
+        "workPath": work_json,
+    }))
 }
 
 #[cfg(test)]

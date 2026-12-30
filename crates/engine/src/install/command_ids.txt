@@ -296,6 +296,8 @@ path.toShape
 select.toWorkPath
 path.fill
 path.stroke
+path.detectEdge
+path.traceEdge
 layer.vectorMask.add
 layer.vectorMask.fromPath
 layer.vectorMask.edit
