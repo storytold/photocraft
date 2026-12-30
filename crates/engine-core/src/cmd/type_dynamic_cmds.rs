@@ -324,14 +324,15 @@ fn released_runs(t: &TextLayer, fitted: &TextLayout, own: &TextLayout, lines: &[
 
 /// Whether two layouts of `text` draw the same characters at the same sizes in the same places.
 fn looks_the_same(a: &TextLayout, b: &TextLayout, text: &str) -> bool {
-    let drawn = |l: &TextLayout| -> Vec<(u32, [f32; 3])> {
+    let drawn = |l: &TextLayout| -> Vec<(u32, [f32; 4])> {
         // Without the invisible glyphs: spaces, breaks and the direction marks a line can start with.
         let inked = |r: &std::ops::Range<usize>| text.get(r.clone()).is_some_and(|t| t.contains(|c: char| !c.is_whitespace() && !c.is_control()));
         let glyphs = l.glyphs.iter().zip(&l.glyph_ranges).filter(|(_, r)| inked(r));
         glyphs
             .map(|(g, _)| {
                 let (size, shift) = l.styles.get(g.style as usize).map_or((0.0, 0.0), |s| (s.size_pt * l.px_per_pt, s.baseline_shift_pt * l.px_per_pt));
-                (g.id, [g.x, g.y - shift, size])
+                // Justified lines can stretch their letters.
+                (g.id, [g.x, g.y - shift, size, size * g.x_scale])
             })
             .collect()
     };

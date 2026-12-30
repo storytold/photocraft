@@ -248,3 +248,23 @@ fn release_is_refused_when_ordinary_type_would_look_different() {
     assert!(h.state().ui.text_edit.is_some(), "the text edit goes on");
     assert_eq!((text(&h).dynamic, &text(&h).runs, steps(&h)), (before.dynamic, &before.runs, was));
 }
+
+/// Justification stretches letters to fill the box where the fitted line is narrower. After a tiny first letter the
+/// large one hardly moves, it only gets wider.
+#[test]
+fn release_is_refused_when_justification_would_stretch_a_letter() {
+    let fit = |width: f32| {
+        let mut h = harness("a W", [width, 40.0]);
+        let spacing = |max: i32| json!({"minimum": 100, "desired": 100, "maximum": max});
+        run(&mut h, "type.setStyle", json!({"align": "justifyAll", "wordSpacing": spacing(100), "glyphScaling": spacing(200)}));
+        run(&mut h, "type.setStyle", json!({"size": 1, "range": [0, 2]}));
+        click(&mut h, "Block");
+        h
+    };
+    let line = layout(text(&fit(600.0))).lines[0].clone();
+    let mut h = fit(line.x1 - line.x0 + 5.0);
+    let (before, was) = (text(&h).clone(), steps(&h));
+    click(&mut h, "Release");
+    assert!(h.state().ui.status_error, "the status bar says why");
+    assert_eq!((text(&h).dynamic, &text(&h).runs, steps(&h)), (before.dynamic, &before.runs, was));
+}
