@@ -1580,6 +1580,33 @@ fn the_file_new_alternate_gives_way_to_a_chord_the_user_assigned_to_file_open() 
     assert_eq!(own[0], ["file.new"], "a list the user saved for New is kept");
     let default = fired(&[], &[], &["Cmd+Alt+N"]);
     assert_eq!(default[0], ["file.new"], "with nothing assigned the alternate stays");
+    let own_main = fired(&[("file.new", "Alt+Cmd+N"), ("file.open", "Cmd+Alt+N")], &[], &["Cmd+Alt+N"]);
+    assert_eq!(own_main[0], ["file.new"], "New keeps a saved main key with a different spelling");
+    let cleared_main = fired(&[("file.new", ""), ("file.open", "Cmd+Alt+N")], &[], &["Cmd+Alt+N", "Cmd+N"]);
+    assert_eq!(cleared_main[0], ["file.open"], "the remaining default alternate gives way");
+    assert!(cleared_main[1].is_empty(), "the cleared primary key stays cleared");
+}
+
+#[test]
+fn file_new_uses_the_runtime_platform_to_compare_its_alternate_with_saved_keys() {
+    use craft::keymap::Platform;
+
+    let mut session = photocraft_engine::Session::new();
+    session.prefs.edit(|prefs| {
+        prefs.shortcuts.insert("file.open".into(), "Ctrl+Alt+N".into());
+    });
+    let mut h = app_harness(PhotocraftApp::new(session, services()));
+    set_dry_run(&h.ctx, true);
+
+    let alternate = Chord::parse("Cmd+Alt+N").unwrap();
+    // Use the same window so each platform change must invalidate its overrides.
+    for (platform, expected) in [(Platform::Linux, "file.open"), (Platform::Mac, "file.new"), (Platform::Windows, "file.open")] {
+        craft::ui::testing::windows::set_os(&h.ctx, platform);
+        put_focus(&mut h, Place::Canvas);
+        h.key_press_modifiers(alternate.mods.to_egui(platform), Key::N);
+        h.run_steps(3);
+        assert_eq!(logged(&h), [expected], "{platform:?}");
+    }
 }
 
 /// #27554: a command with parameters is saved under its whole key. Its chord is the user's as well.

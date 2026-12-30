@@ -704,28 +704,31 @@ fn load_keys_give_way(app: &PhotocraftApp, rows: &[CommandDef], overrides: &mut 
 }
 
 /// File New's default further key (⌥⌘N, #31075) gives way to a chord the user saved for another command of the app, as
-/// a main or a further key: File New is an engine command, so it comes before the shell's File Open in the catalog and
-/// would take a chord both hold. New keeps its other keys, and a list the user saved for it, or a main key of its own,
-/// is theirs and stays as it is.
+/// a main or a further key. The comparison uses the keymap's platform modifiers: File New comes before File Open in
+/// the catalog and would take a chord both hold. New keeps its primary key and any further keys the user saved for it.
 fn file_new_alternate_gives_way(app: &PhotocraftApp, rows: &[CommandDef], overrides: &mut Overrides) {
     const ID: &str = "file.new";
     let prefs = app.session.prefs();
     if prefs.alternate_shortcuts.contains_key(ID) || !rows.iter().any(|row| row.command.id == ID) {
         return;
     }
+    let platform = craft::ui::runtime::windows::os_of(app.ctx());
+    let effective_chord = |key: &str| Chord::parse(key).ok().map(|chord| chord.effective(platform));
     let given = user_given_chords(app, rows);
-    let main = crate::shortcuts::effective_shortcut(app, ID, crate::shortcuts::default_shortcut(ID).as_deref());
-    let held_elsewhere = |key: &str| Chord::parse(key).is_ok_and(|chord| given.iter().any(|(other, held)| other.as_str() != ID && *held == chord));
-    let defaults: Vec<String> = photocraft_engine::prefs::default_alternates(ID).map(str::to_owned).filter(|key| held_elsewhere(key)).collect();
-    if defaults.is_empty() {
+    let conflicts: Vec<_> = photocraft_engine::prefs::default_alternates(ID)
+        .filter_map(effective_chord)
+        .filter(|&chord| given.iter().any(|(other, held)| other.as_str() != ID && held.effective(platform) == chord))
+        .collect();
+    if conflicts.is_empty() {
         return;
     }
+    let main = crate::shortcuts::effective_shortcut(app, ID, crate::shortcuts::default_shortcut(ID).as_deref());
     let mut keys = overrides.get(ID).map_or_else(|| main.iter().cloned().chain(prefs.alternates(ID, main.as_deref())).collect(), <[String]>::to_vec);
-    let kept_main = usize::from(main.is_some() && keys.first() == main.as_ref());
-    let mut at = 0;
+    let mut primary = main.as_deref().and_then(photocraft_engine::prefs::normalize_shortcut).and_then(|key| Chord::parse(&key).ok());
     keys.retain(|key| {
-        at += 1;
-        at <= kept_main || !defaults.iter().any(|default| Chord::parse(default).ok() == Chord::parse(key).ok())
+        // The overrides put the primary key first, with its spelling normalized.
+        let primary = primary.take();
+        Chord::parse(key).ok().is_none_or(|chord| Some(chord) == primary || !conflicts.contains(&chord.effective(platform)))
     });
     overrides.insert(ID, keys);
 }
