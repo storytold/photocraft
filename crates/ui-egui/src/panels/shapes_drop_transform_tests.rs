@@ -89,3 +89,35 @@ fn only_a_drop_that_makes_a_layer_opens_the_box() {
     app.run("shape.presets.place", json!({"preset": "Heart"})).unwrap();
     assert!(app.ui.transform.is_none(), "the command alone");
 }
+
+/// A second drop applies the first box and opens one of its own.
+#[test]
+fn a_second_drop_gets_its_own_box() {
+    let mut app = app(Tool::Move);
+    drop_shape(&mut app, 0.0);
+    let (first, before) = (app.ui.transform.as_ref().unwrap().layer, steps(&app));
+    app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.moved(craft::behavior::kurbo::Vec2::new(5.0, 0.0)));
+    drop_shape(&mut app, 0.0);
+    let open = app.ui.transform.as_ref().expect("the second box");
+    assert_eq!(Some(open.layer), app.session.active().unwrap().active_layer.map(|layer| layer.0));
+    assert_ne!(open.layer, first);
+    assert_eq!(steps(&app), before + 2, "the first box, then the second drop");
+}
+
+/// With an alpha channel targeted, the box is the new layer's and leaves the channel alone.
+#[test]
+fn a_targeted_channel_is_left_alone() {
+    let mut app = app(Tool::Move);
+    app.run("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    app.run("select.saveSelection", json!({"name": "Saved"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.session.active_mut().unwrap().channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::Alpha(0);
+    drop_shape(&mut app, 0.0);
+    let open = app.ui.transform.as_mut().expect("the box is open");
+    assert!(open.target.is_none());
+    open.edit_box(|b| *b = b.moved(craft::behavior::kurbo::Vec2::new(5.0, 0.0)));
+    let (channels, dropped) = (app.session.active().unwrap().doc.channels.clone(), shape(&app));
+    crate::transform_tool::commit(&mut app);
+    assert_eq!(app.session.active().unwrap().doc.channels, channels);
+    assert_eq!(shape(&app)[0], dropped[0] + 5.0);
+}
