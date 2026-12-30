@@ -132,6 +132,10 @@ pub(super) struct PatternFiles {
     /// ([`PatternLibrary::revs`]) then: not retried this session until the user brings in new
     /// pixels for them, so one failure is one warning.
     pub failed: HashMap<String, u64>,
+    /// By id, the revision ([`PatternLibrary::revs`]) of the pixels last written to the pattern's files this session.
+    /// An indexed pattern whose revision differs has new pixels the files don't hold: one deleted while the index
+    /// couldn't be saved, then imported again under its id.
+    pub saved_revs: HashMap<String, u64>,
     pub pixels_rev: u64,
     pub pending_removals: HashSet<String>,
     /// Files taken back from `pending_removals` because the library names their pattern again,
@@ -372,8 +376,11 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
         // its saved entry stays as it was: the files on disk still hold the old pixels.
         let rev = library.revs.get(&e.id).copied().unwrap_or(0);
         let failed = files.failed.get(&e.id) == Some(&rev);
+        let saved = files.saved_revs.get(&e.id).copied().unwrap_or(0) == rev;
         // Already on disk (a preview in the library included: its pixels never left the disk).
-        if files.skipped.contains(&e.file) || (!failed && ((have.contains(e.id.as_str()) && !pixels_changed) || library.stored.contains_key(&e.id))) {
+        if files.skipped.contains(&e.file)
+            || (!failed && ((have.contains(e.id.as_str()) && !pixels_changed && saved) || library.stored.contains_key(&e.id)))
+        {
             written.push(e);
             continue;
         }
@@ -381,9 +388,22 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
         // Each file on its own: a removal may have failed for the preview alone.
         let owned = |f: &str| have.contains(e.id.as_str()) || files.reclaimed.contains(f);
         let owned = Owned { file: owned(&e.file), preview: owned(&preview_name(&e.id)) };
-        let result = if failed { Err(None) } else { write_pattern(backend, p, &e, owned).map_err(Some) };
+        let result = if failed {
+            Err(None)
+        } else {
+            write_pattern(backend, p, &e, owned).map_err(|(err, preview)| {
+                // A preview written before the full file failed is the store's own: the next try may overwrite it.
+                if let Some(preview) = preview {
+                    files.reclaimed.insert(preview);
+                }
+                Some(err)
+            })
+        };
         match result {
-            Ok(()) => written.push(e),
+            Ok(()) => {
+                files.saved_revs.insert(e.id.clone(), rev);
+                written.push(e);
+            }
             Err(err) => {
                 // The index still goes out, so the deleted built-ins are kept: a pattern that was
                 // indexed keeps its entry (its file is the old one), a new one is left out, and a
@@ -468,17 +488,23 @@ struct Owned {
     preview: bool,
 }
 
-fn write_pattern(backend: &dyn PresetBackend, p: &Pattern, e: &Entry, owned: Owned) -> Result<(), String> {
-    let bytes = photocraft_io::pattern_map::write_pat(std::slice::from_ref(p)).map_err(|err| format!("Couldn't save pattern \"{}\": {err}", p.name))?;
+/// Writes `p`'s files. `Err` carries the message and, when the preview was written before the full file failed, the
+/// preview's file name.
+fn write_pattern(backend: &dyn PresetBackend, p: &Pattern, e: &Entry, owned: Owned) -> Result<(), (String, Option<String>)> {
+    let fail = |err: String| (format!("Couldn't save pattern \"{}\": {err}", p.name), None);
+    let bytes = photocraft_io::pattern_map::write_pat(std::slice::from_ref(p)).map_err(|err| fail(err.to_string()))?;
     if bytes.len() as u64 > MAX_PATTERN_BYTES {
-        return Err(format!("pattern \"{}\" is too large to save ({} MB limit)", p.name, MAX_PATTERN_BYTES >> 20));
+        return Err((format!("pattern \"{}\" is too large to save ({} MB limit)", p.name, MAX_PATTERN_BYTES >> 20), None));
     }
+    let mut preview_written = None;
     if is_large(p.width, p.height) {
         // The preview first: a full file without one still loads (by making it).
-        let small = photocraft_io::pattern_map::write_pat(&[preview(p)]).map_err(|err| format!("Couldn't save pattern \"{}\": {err}", p.name))?;
-        write_asset(backend, &preview_name(&e.id), &small, owned.preview).map_err(|err| format!("Couldn't save pattern \"{}\": {err}", p.name))?;
+        let small = photocraft_io::pattern_map::write_pat(&[preview(p)]).map_err(|err| fail(err.to_string()))?;
+        let name = preview_name(&e.id);
+        write_asset(backend, &name, &small, owned.preview).map_err(fail)?;
+        preview_written = Some(name);
     }
-    write_asset(backend, &e.file, &bytes, owned.file).map_err(|err| format!("Couldn't save pattern \"{}\": {err}", p.name))
+    write_asset(backend, &e.file, &bytes, owned.file).map_err(|err| (fail(err).0, preview_written))
 }
 
 /// The index itself is the atomic migration commit. Never consult stale PAT when it exists,

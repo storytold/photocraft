@@ -302,6 +302,8 @@ struct Flaky {
     refuse_pat: std::sync::Arc<std::sync::atomic::AtomicBool>,
     refuse_remove: std::sync::Arc<std::sync::atomic::AtomicBool>,
     refuse_preview_remove: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    refuse_full: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    refuse_index: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pat_writes: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     index_writes: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -320,6 +322,13 @@ impl Flaky {
     }
     fn refuse_preview_remove(&self, on: bool) {
         self.refuse_preview_remove.store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+    /// Refuse the full pattern files, not their previews.
+    fn refuse_full(&self, on: bool) {
+        self.refuse_full.store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn refuse_index(&self, on: bool) {
+        self.refuse_index.store(on, std::sync::atomic::Ordering::SeqCst);
     }
     fn pat_writes(&self) -> usize {
         self.pat_writes.load(std::sync::atomic::Ordering::SeqCst)
@@ -346,11 +355,14 @@ impl PresetBackend for Flaky {
         use std::sync::atomic::Ordering::SeqCst;
         if name.ends_with(".pat") {
             self.pat_writes.fetch_add(1, SeqCst);
-            if self.refuse_pat.load(SeqCst) {
+            if self.refuse_pat.load(SeqCst) || (!name.ends_with(".preview.pat") && self.refuse_full.load(SeqCst)) {
                 return Err(format!("{name}: not allowed"));
             }
         } else if name == PATTERNS_FILE {
             self.index_writes.fetch_add(1, SeqCst);
+            if self.refuse_index.load(SeqCst) {
+                return Err(format!("{name}: not allowed"));
+            }
         }
         self.mem.write(name, bytes)
     }
@@ -662,4 +674,53 @@ fn a_rename_after_a_failed_write_is_saved() {
     store.refuse_pat(false);
     let t = restart(&settings(&s), &store.mem, false);
     assert!(library_names(&t).iter().any(|n| n == "Coarse Grit"), "{:?}", library_names(&t));
+}
+
+/// Review of #33834: a pattern deleted while `patterns.json` couldn't be saved (its entry stays in the saved index),
+/// then imported again under its id with other pixels: the new pixels are written, not only the entry.
+#[test]
+fn a_pattern_back_after_its_deletion_was_not_saved_writes_its_new_pixels() {
+    let store = Flaky::default();
+    let mut s = store.attach();
+    define_pattern(&mut s, "Grit", "#202020");
+    let grit = s.patterns.items.iter().find(|p| p.name == "Grit").unwrap().clone();
+
+    store.refuse_index(true);
+    s.execute("pattern.presets.edit", json!({"action": "delete", "preset": "Grit"})).unwrap();
+    store.refuse_index(false);
+    s.patterns.upsert(sized(&grit, 14, 9, 0.5));
+    s.execute("pattern.list", json!({})).unwrap();
+    let saved = index(&store.mem);
+    assert_eq!(saved["patterns"][0]["width"].as_u64(), Some(14), "{saved}");
+
+    let t = restart(&settings(&s), &store.mem, false);
+    let back = t.patterns.items.iter().find(|p| p.name == "Grit").expect("Grit loads");
+    assert_eq!((back.width, back.height), (14, 9), "the file holds the new pixels");
+}
+
+/// Review of #33834: a new large pattern whose preview was written but whose full file failed, then replaced with
+/// other pixels once writes work: the store's own preview is overwritten and the replacement survives a restart.
+#[test]
+fn a_preview_written_before_its_full_file_failed_is_overwritten_by_the_next_pixels() {
+    let store = Flaky::default();
+    let mut s = store.attach();
+    define_pattern(&mut s, "Grit", "#202020");
+    let grit = s.patterns.items.iter().find(|p| p.name == "Grit").unwrap().clone();
+    let mut big = sized(&grit, 200, 150, 1.0);
+    big.id = "review-33834-big".into();
+    big.name = "Big".into();
+
+    store.refuse_full(true);
+    s.patterns.upsert(big.clone());
+    s.execute("pattern.list", json!({})).unwrap();
+    store.refuse_full(false);
+    let mut replaced = sized(&big, 200, 150, 0.5);
+    replaced.name = "Big".into();
+    s.patterns.upsert(replaced);
+    s.execute("pattern.list", json!({})).unwrap();
+    let saved = index(&store.mem);
+    assert!(saved["patterns"].as_array().unwrap().iter().any(|e| e["name"] == "Big"), "Big was left out: {saved}");
+
+    let t = restart(&settings(&s), &store.mem, false);
+    assert!(library_names(&t).iter().any(|n| n == "Big"), "{:?}", library_names(&t));
 }
