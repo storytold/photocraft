@@ -181,3 +181,47 @@ fn direct_channel_delete_never_asks() {
     assert!(question(&app).is_none());
     assert_eq!(names(&app), ["Alpha 2"]);
 }
+
+fn control(app: &mut PhotocraftApp, method: &str, extra: serde_json::Value) -> serde_json::Value {
+    let id = question(app).expect("the delete question is open");
+    let mut params = json!({"dialog": id.value().to_string()});
+    for (key, value) in extra.as_object().into_iter().flatten() {
+        params[key] = value.clone();
+    }
+    let ctx = app.ctx().clone();
+    let (request, _reply) = crate::control::ControlRequest::new(method, params);
+    match crate::control::handle(app, &ctx, &request) {
+        craft::automation::Reply::Done(reply) => reply,
+        _ => panic!("{method}: expected an immediate reply"),
+    }
+}
+
+#[test]
+fn control_yes_after_a_change_reports_the_refusal_and_keeps_the_question() {
+    for default in [false, true] {
+        let mut app = app_with_channels();
+        let ctx = app.ctx().clone();
+        app.run("channel.target", json!({"channel": 0})).unwrap();
+        footer(&mut app, &ctx, Row::Alpha(0), Mods::default());
+        app.run("channel.new", json!({"name": "Later"})).unwrap();
+        let (after_change, after_steps) = (names(&app), steps(&app));
+        let reply = if default { control(&mut app, "ui.dialog.confirm", json!({})) } else { control(&mut app, "ui.dialog.confirm", json!({"choice": "yes"})) };
+        assert_eq!(reply["ok"], json!(false), "default {default}: {reply}");
+        assert!(reply["error"].as_str().is_some_and(|error| error.contains("document changed")), "default {default}: {reply}");
+        assert!(question(&app).is_some(), "default {default}: the question stays open");
+        assert_eq!((names(&app), steps(&app)), (after_change, after_steps), "default {default}: nothing deleted");
+    }
+}
+
+#[test]
+fn control_yes_deletes_and_no_keeps_the_channel() {
+    let mut app = app_with_channels();
+    let ctx = app.ctx().clone();
+    app.run("channel.target", json!({"channel": 0})).unwrap();
+    footer(&mut app, &ctx, Row::Alpha(0), Mods::default());
+    assert_eq!(control(&mut app, "ui.dialog.confirm", json!({"choice": "no"}))["ok"], json!(true));
+    assert_eq!(names(&app), ["Alpha 1", "Alpha 2"], "No deletes nothing");
+    footer(&mut app, &ctx, Row::Alpha(0), Mods::default());
+    assert_eq!(control(&mut app, "ui.dialog.confirm", json!({"choice": "yes"}))["ok"], json!(true));
+    assert_eq!(names(&app), ["Alpha 2"]);
+}

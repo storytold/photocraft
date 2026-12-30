@@ -2,6 +2,8 @@
 //! or leaving Quick Mask, as in the reference application. Alt+click, a row dropped on the button, the menus and
 //! `channel.delete` run directly (automation, the command line) never ask.
 
+#[cfg(not(target_arch = "wasm32"))]
+use craft::ui::dialog::DialogId;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use serde_json::json;
 
@@ -59,8 +61,8 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     if answer.choice != PromptChoice::Proceed {
         return true;
     }
-    if asked(app) != Some(pending.asked) {
-        alerts::report_error(app, tl!("The document changed. Please request deletion again."));
+    if let Some(reason) = refusal_for(app, &pending) {
+        alerts::report_error(app, reason);
         return true;
     }
     let result = match pending.target {
@@ -71,16 +73,57 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
             };
             app.run("channel.delete", json!({ "channel": index }))
         }
-        Target::QuickMask => {
-            if app.session.active().is_none_or(|st| st.doc.quick_mask.is_none()) {
-                alerts::report_error(app, tl!("The document changed. Please request deletion again."));
-                return true;
-            }
-            crate::panels::run_quick_mask(app, json!({ "on": false }))
-        }
+        Target::QuickMask => crate::panels::run_quick_mask(app, json!({ "on": false })),
     };
     if let Err(error) = result {
         alerts::report_error(app, error);
     }
     true
+}
+
+/// Why an affirmative answer on the open question `id` cannot run now. The control channel answers with it and
+/// leaves the question open, so it reports no success for a deletion that did not happen. `None` for another dialog
+/// or a question that can still run.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn refusal(app: &PhotocraftApp, id: DialogId) -> Option<String> {
+    pending_in(app, id).and_then(|pending| refusal_for(app, pending))
+}
+
+/// The command and params the open question `id`'s affirmative answer runs, judged by the automation policy; `None`
+/// for another dialog or a stale question, whose refusal is reported instead.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn command_of(app: &PhotocraftApp, id: DialogId) -> Option<(String, serde_json::Value)> {
+    let pending = pending_in(app, id)?;
+    if refusal_for(app, pending).is_some() {
+        return None;
+    }
+    match &pending.target {
+        Target::Channel(id) => app
+            .session
+            .active()
+            .and_then(|st| st.doc.channels.iter().position(|channel| channel.id.is(id)))
+            .map(|index| ("channel.delete".to_owned(), json!({ "channel": index }))),
+        Target::QuickMask => Some(("select.editInQuickMaskMode".to_owned(), json!({ "on": false }))),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn pending_in<'a>(app: &'a PhotocraftApp, id: DialogId) -> Option<&'a Pending> {
+    alerts::prompt_tag::<Pending>(app).filter(|_| alerts::prompt_tagged::<Pending>(app) == Some(id))
+}
+
+fn refusal_for(app: &PhotocraftApp, pending: &Pending) -> Option<String> {
+    let changed = || tl!("The document changed. Please request deletion again.").into();
+    if asked(app) != Some(pending.asked) {
+        return Some(changed());
+    }
+    match &pending.target {
+        Target::Channel(id) => app
+            .session
+            .active()
+            .and_then(|st| st.doc.channels.iter().find(|channel| channel.id.is(id)))
+            .is_none()
+            .then(changed),
+        Target::QuickMask => app.session.active().is_none_or(|st| st.doc.quick_mask.is_none()).then(changed),
+    }
 }
