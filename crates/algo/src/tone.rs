@@ -33,7 +33,7 @@ pub struct ShadowsHighlights {
     pub color: f32,
     /// Midtone contrast in -100..=100.
     pub midtone: f32,
-    /// Percent of pixels clipped to black / white (0..=50).
+    /// Percent of the RGB channel values of pixels with positive alpha clipped to black / white (0..=50).
     pub black_clip: f32,
     pub white_clip: f32,
 }

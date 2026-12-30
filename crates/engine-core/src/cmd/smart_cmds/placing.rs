@@ -115,12 +115,22 @@ pub(crate) fn transform_placement(sm: &mut SmartObject, a: &Affine) {
 
 /// Draws the smart objects in the trees of the just moved layers `ids` anew where General › Image Interpolation
 /// (`preference`) is no longer the method they were drawn with (#28338). While it is the same, a whole-pixel move keeps
-/// the pixels. So do an object with a method of its own, and one that can't be re-rendered. Says whether it drew any.
+/// the pixels; so it does for an object drawn with plain Bicubic or with no method on record, while the preference is
+/// any bicubic (#28339). So do an object with a method of its own, one that can't be re-rendered, and one that Lock All (its own or a
+/// group's) keeps as it is. A linked file that has another size than the object was measured at stays out of date after
+/// the move, for Link Watch to centre the object. Says whether it drew any.
 pub(crate) fn redraw_moved(doc: &mut Document, ids: &[LayerId], preference: Interp) -> bool {
     let mut stale = Vec::new();
     let mut pending: Vec<&Layer> = ids.iter().filter_map(|id| doc.layer(*id)).collect();
     while let Some(l) = pending.pop() {
-        if matches!(&l.content, LayerContent::Smart(sm) if sm.interpolation.is_none() && sm.sampling() != preference) {
+        // An object with no method on record (one from another application's file), or with plain Bicubic on record (the
+        // method `edit.transform` stored for every transform before the variants, #28338), counts as Bicubic whichever bicubic
+        // the preference names: its first move keeps the pixels it has.
+        let differs = |sm: &SmartObject| match sm.drawn_interpolation.unwrap_or(Interp::Bicubic) {
+            Interp::Bicubic => preference.without_variants() != Interp::Bicubic,
+            drawn => drawn != preference,
+        };
+        if matches!(&l.content, LayerContent::Smart(sm) if sm.interpolation.is_none() && differs(sm)) && !doc.effective_locks(l.id).all {
             stale.push(l.id);
         }
         pending.extend(l.children().into_iter().flatten());
@@ -128,6 +138,11 @@ pub(crate) fn redraw_moved(doc: &mut Document, ids: &[LayerId], preference: Inte
     let mut drawn = Vec::new();
     for id in stale {
         let Some(mut l) = doc.layer(id).cloned() else { continue };
+        // The move shifted its masks along. The new method can draw it in another box, which they move onto too; the
+        // copy that holds them is kept only when the object is drawn.
+        if crate::transform_cmds::follow_redraw(doc, &mut l, preference).is_err() {
+            continue;
+        }
         if let LayerContent::Smart(sm) = &mut l.content {
             sm.drawn_interpolation = Some(preference);
         }
@@ -143,15 +158,26 @@ pub(crate) fn redraw_moved(doc: &mut Document, ids: &[LayerId], preference: Inte
         return false;
     }
     // A linked file's read is recorded once for all the layers that show it: while one of them keeps its pixels, the
-    // file stays as out of date as it was.
+    // file stays as out of date as it was. So it does while one of them was measured at another size than the file has
+    // now: the move draws the file, but only an update of the link (Link Watch) centres the object on its old middle and
+    // stores the new size, and it acts on a file that is out of date.
     for (_, layers) in crate::link_watch::linked_files(doc) {
         if let Some(&first) = layers.first()
             && layers.iter().all(|&id| drawn.contains(&LayerId(id)))
+            && !layers.iter().any(|&id| resized_source(doc, LayerId(id)))
         {
             crate::link_watch::record_read(doc, LayerId(first));
         }
     }
     true
+}
+
+/// Whether smart object `id` was measured at another size than its source has now. A source that can't be read counts
+/// as resized: nothing is known of what it shows.
+fn resized_source(doc: &Document, id: LayerId) -> bool {
+    let Some(LayerContent::Smart(sm)) = doc.layer(id).map(|l| &l.content) else { return false };
+    let Some(measured) = sm.source_size else { return false };
+    super::rendering::source_frame_size(doc, sm) != Some(measured)
 }
 
 /// Moves a smart object by whole pixels without re-rendering.
@@ -235,11 +261,8 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
         // The Warp is part of what the reference takes back, so the re-render below starts from the
         // unwarped contents. How far a painted Smart Filter mask should follow a cleared warp is
         // unmeasured: here it follows the placement, as it does under Free Transform.
-        if let Some(LayerContent::Smart(sm)) = doc.layer_mut(id).map(|l| &mut l.content) {
-            sm.warp = None;
-        }
-        crate::transform_cmds::transform_by_map(doc, id, &rel, None, Interp::Bicubic)?;
-        // Required, not best-effort: `transform_by_map` re-renders too, but falls back to the old
+        crate::transform_cmds::reset_by_map(doc, id, &rel)?;
+        // Required, not best-effort: `reset_by_map` re-renders too, but falls back to the old
         // pixels when that isn't possible. `Session::edit` runs this on a copy, so an `Err` here
         // records no step and leaves the document exactly as it was. The state is unchanged since
         // that render, so the guarded refresh answers from the stack cache rather than placing the
@@ -655,19 +678,11 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     refuse_open_contents(s, &ids)?;
     let new_id = s.edit("Convert to Smart Object", |doc, active| {
         let ids = crate::layer_multi_cmds::top_level(doc, &ids);
-        let top = *ids.last().ok_or_else(|| other("no layer selected"))?;
-        let l = doc.layer(top).ok_or(EngineError::NoLayer(top))?;
-        // A comp that saved a higher opacity than the layer has now could not be restored once
-        // the opacity lives inside the contents, so such a layer keeps it on the smart object.
-        // Dissolve was not measured and its coverage is not the same twice over (inside the
-        // contents and again on the smart object): it keeps the presentation on the smart object.
-        let fold = ids.len() == 1 && l.blend != BlendMode::Dissolve && !comp_saves_higher_opacity(doc, top, l.opacity);
-        let source_opacity = if fold { l.opacity } else { 1.0 };
-        let so = if fold {
-            layer_to_smart_folding_presentation(doc, l)?
-        } else if ids.len() == 1 {
-            single_layer_to_smart(doc, l, false, |inner| converted_layers(doc, &l.name, vec![inner]))?
+        let new_id = if let [only] = ids[..] {
+            convert_layer(doc, only)?
         } else {
+            let top = *ids.last().ok_or_else(|| other("no layer selected"))?;
+            let l = doc.layer(top).ok_or(EngineError::NoLayer(top))?;
             let mut children = ids.iter().map(|id| doc.layer(*id).cloned().ok_or(EngineError::NoLayer(*id))).collect::<Result<Vec<_>>>()?;
             // Layers clipped to one base leave it outside: the smart object is clipped to it in their
             // place, as measured, so a clipped layer above them keeps its base (#30215).
@@ -677,23 +692,42 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
             }
             let mut so = converted_layers(doc, &l.name, children)?;
             so.clipped = clipped;
-            so
+            let new_id = so.id;
+            // As with Group Layers, place the result in the top selected root's parent. Insert
+            // before removal so paths shifting in other parents cannot discard unselected content.
+            doc.insert_above(Some(top), so);
+            for id in &ids {
+                doc.remove(*id).ok_or(EngineError::NoLayer(*id))?;
+            }
+            new_id
         };
-        let new_id = so.id;
-        // As with Group Layers, place the result in the top selected root's parent. Insert
-        // before removal so paths shifting in other parents cannot discard unselected content.
-        doc.insert_above(Some(top), so);
-        for id in &ids {
-            doc.remove(*id).ok_or(EngineError::NoLayer(*id))?;
-        }
-        if let [only] = ids[..] {
-            retarget_layer_refs(doc, only, new_id, source_opacity);
-        }
         *active = Some(new_id);
         Ok(new_id)
     })?;
     crate::layer_multi_cmds::reselect(s, vec![new_id], Some(new_id));
     Ok(json!({"layer": new_id.0}))
+}
+
+/// Converts the one layer `id` to a smart object where it stands, as Convert to Smart Object does for a single
+/// layer, and returns the smart object's id. Also the conversion a smart filter drop onto a layer makes (#12991).
+pub(crate) fn convert_layer(doc: &mut Document, id: LayerId) -> Result<LayerId> {
+    let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    // A comp that saved a higher opacity than the layer has now could not be restored once
+    // the opacity lives inside the contents, so such a layer keeps it on the smart object.
+    // Dissolve was not measured and its coverage is not the same twice over (inside the
+    // contents and again on the smart object): it keeps the presentation on the smart object.
+    let fold = l.blend != BlendMode::Dissolve && !comp_saves_higher_opacity(doc, id, l.opacity);
+    let source_opacity = if fold { l.opacity } else { 1.0 };
+    let so = if fold {
+        layer_to_smart_folding_presentation(doc, l)?
+    } else {
+        single_layer_to_smart(doc, l, false, |inner| converted_layers(doc, &l.name, vec![inner]))?
+    };
+    let new_id = so.id;
+    doc.insert_above(Some(id), so);
+    doc.remove(id).ok_or(EngineError::NoLayer(id))?;
+    retarget_layer_refs(doc, id, new_id, source_opacity);
+    Ok(new_id)
 }
 
 /// Refuses to nest a smart object whose Edit Contents document is open: saving that document writes back into

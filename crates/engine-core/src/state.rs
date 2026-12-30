@@ -288,8 +288,8 @@ pub struct AnalysisState {
 /// Session state of the File-menu commands (not saved, not history).
 #[derive(Clone, Debug, Default)]
 pub struct FileMenuState {
-    /// View › Lock Slices.
-    pub slices_locked: bool,
+    /// Documents with View › Lock Slices on; [`Session::slices_locked`](crate::Session::slices_locked) reads the active one.
+    pub(crate) slices_locked: craft_tracked::Tracked<Vec<DocId>>,
     /// Documents with File › Generate › Image Assets on.
     pub image_assets: craft_tracked::Tracked<Vec<DocId>>,
     /// File › Print settings used last (Print One Copy repeats them).

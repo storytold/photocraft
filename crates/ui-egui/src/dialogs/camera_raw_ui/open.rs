@@ -62,6 +62,15 @@ pub fn wants_open_dialog(app: &PhotocraftApp, warnings: &[String]) -> bool {
     app.session.prefs().raw_defaults.open_in_camera_raw && warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE))
 }
 
+/// Whether the open-time dialog still has the raw `document`: queued on its filmstrip, shown, or being developed
+/// by Open (a re-develop or its Camera Raw step that has not landed). Each of these makes the raw the active
+/// document when it ends.
+pub(crate) fn holds_open_raw(app: &PhotocraftApp, document: photocraft_doc::DocId) -> bool {
+    app.raw_shelf.iter().any(|h| h.raw.document == document)
+        || app.raw.as_ref().and_then(|d| d.raw_open.as_ref()).is_some_and(|raw| raw.document == document)
+        || app.raw_redevelop.iter().any(|job| job.raw.document == document)
+}
+
 /// `warnings` without the "developed with default settings" note: the open-time dialog shows
 /// how the raw is developed.
 pub fn without_develop_note(warnings: &[String]) -> Vec<String> {
@@ -91,7 +100,7 @@ pub fn queue_open_dialog(
     }
     // Read now: a filmstrip raw that is never shown still opens with its sidecar's crop, and its tile shows the
     // sidecar's rating and label.
-    let report = path.and_then(|path| read_configured_sidecar(app, path)).map(|(_, report, _)| report).unwrap_or_default();
+    let report = path.and_then(|path| read_configured_sidecar(app, document, path)).map(|(_, report, _)| report).unwrap_or_default();
     let raw = RawOpen {
         document,
         name: name.to_string(),
@@ -143,7 +152,7 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
     }
     // The file's sidecar (`IMG_0001.xmp` beside it) fills the dialog, as Camera Raw's does; the
     // status bar names what it could not apply.
-    let (params, auto_tone) = if let Some((loaded, report, file)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, path)) {
+    let (params, auto_tone) = if let Some((loaded, report, file)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, raw.document, path)) {
         raw.crop = report.crop;
         // A filmstrip raw keeps the marks its queueing read (`queue_open_dialog`): its tile shows
         // them, and Open compares the tile's with those, so a sidecar saved elsewhere since is kept.
@@ -538,7 +547,7 @@ pub fn opened_without_dialog(
         trash: false,
         original_from_sidecar: false,
     };
-    let sidecar = path.and_then(|path| read_configured_sidecar(app, path)).map(|(loaded, report, _)| {
+    let sidecar = path.and_then(|path| read_configured_sidecar(app, document, path)).map(|(loaded, report, _)| {
         raw.crop = report.crop;
         raw.read_marks = report.marks.clone();
         raw.marks = report.marks;

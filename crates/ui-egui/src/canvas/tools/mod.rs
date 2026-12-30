@@ -803,9 +803,11 @@ impl Preflight<'_, '_> {
         };
         self.scope.with_app(|app| {
             // The Adjustment Brush paints a new layer's mask whatever the active layer is (hidden, locked, a group or
-            // type): only Indexed Color refuses it (#12519).
+            // type): only Indexed Color refuses it (#12519), and a hidden adjustment layer whose own mask it would
+            // paint (#31672). An Alt-click that samples a colour paints nothing, so a hidden layer does not stop it.
             if tool == Tool::AdjustmentBrush {
-                return crate::adjustment_brush::press_refused(app);
+                return crate::adjustment_brush::press_refused(app)
+                    || (!super::cursor_policy::adjustment_brush_alt_samples(tool, mods) && crate::adjustment_brush::hidden_refused(app));
             }
             // Auto-Select's press picks the layer to move, so the hidden active layer is not its target. A press inside
             // the selection picks nothing while a layer is active (#27053); with none, it picks.
@@ -1101,6 +1103,17 @@ fn creating_selection(tools: &CanvasTools, tool: Tool, mods: Mods) -> bool {
     }
 }
 
+/// Whether the momentary tool held from the last pass (`held`) is the Hand and Space, the only key that holds it, went up
+/// in this window in this pass: the host ends the hold later in the pass, so a press in it is not the Hand's. A Hand
+/// with a key of its own besides Space, or rebound to another key, is not let go by this: neither is a Hand whose key
+/// went up in another window, which this window sees no release of. A Space down again by the end of the pass holds it.
+fn space_let_go_of_hand(ctx: &egui::Context, held: Option<MomentaryCommands>) -> bool {
+    held == Some(MomentaryCommands::Hand) && !keys::held(ctx).contains(&Key::Space) && keys::release(ctx, Key::Space).is_some() && {
+        let bindings = craft::ui::runtime::commands::bindings(ctx, &craft::ui::runtime::commands::CommandRef::from(MomentaryCommands::Hand));
+        !bindings.is_empty() && bindings.iter().all(|binding| binding.trigger.chord().is_some_and(|chord| chord.key == Key::Space))
+    }
+}
+
 /// Whether an open popup or modal keeps the canvas behind it from scrolling on hover, as in the tool host.
 fn overlay_blocks_hover(ctx: &egui::Context) -> bool {
     !craft::ui::runtime::overlay::open_popups(ctx).is_empty() || craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::AnyModal)
@@ -1119,6 +1132,24 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         return ToolHost::new().run(ui, out, &mut NoTool);
     }
     let primary = host.is_primary(app);
+    if app.session.active_index() == Some(host.idx) && !ToolHost::in_gesture(&ctx, host.canvas_id()) {
+        // Not a press that ⌘/Ctrl (Direct Selection), a held Space (Hand, Zoom), Free Transform or a dialog's pick takes.
+        // The momentary tool is the last pass's: a Space that went down in this pass already takes the press. A Space
+        // let go in this pass ends the Hand the host still holds from the last one, so the press is the selected tool's
+        // and counts as none here (`space_let_go_of_hand`). Another momentary tool let go in this pass leaves it stale the
+        // other way: the press then counts as none here, and the Pen's first anchor selects the interrupted path instead
+        // (`vector_ui::host::ensure_draft`), so the new path joins it.
+        let space_down = keys::held(&ctx).contains(&Key::Space);
+        let momentary_in_effect = app.canvas_tools.momentary.held().is_some() && !space_let_go_of_hand(&ctx, app.canvas_tools.momentary.held());
+        let draws = !out.press.mods.cmd
+            && !momentary_in_effect
+            && !space_down
+            && app.ui.transform.is_none()
+            && crate::dialogs::canvas_input::armed(app).is_none()
+            && !crate::analysis::canvas::scale_ruler_on(app, host);
+        let pressed = draws && out.press.phase.start().is_some_and(|start| start.button == PointerButton::Primary);
+        crate::vector_ui::resume_interrupted(app, pressed);
+    }
     let mut tools = std::mem::take(&mut app.canvas_tools);
     let tool = app.ui.tool;
     if tool == Tool::Type {
