@@ -272,7 +272,11 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
         && crate::menu_catalog::CATALOG.iter().any(|item| item.3 == id)
         && !available(app, id)
     {
-        let reason = crate::enable_rules::refusal(app, id, &Value::Null).unwrap_or_else(|| crate::shortcut_dispatch::disabled_reason(app, id));
+        // The path of a missing file is for a client the policy lets revert, and so is the look at the disk.
+        let allowed = || id == "file.revert" && app.services.automation_command.as_ref().is_none_or(|authorize| authorize(id, &params).is_ok());
+        let reason = crate::enable_rules::refusal(app, id, &Value::Null)
+            .or_else(|| allowed().then(|| crate::menus::missing_file_refusal(app, id)).flatten())
+            .unwrap_or_else(|| crate::shortcut_dispatch::disabled_reason(app, id));
         return control_error(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: reason });
     }
     // A Snap To row the menu greys, or any of them while the submenu is greyed with no document open, refuses a
@@ -397,6 +401,9 @@ fn shell_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
             {
                 return Some(err(format!("no document {d}")));
             }
+            // A file opened next in the same batch, with no frame in between, starts with this document's Snap To
+            // targets and Pattern Preview (#19610, #32397).
+            crate::view_cmds::sync_snap_to(app);
             Reply::from_result(crate::menus::invoke(app, ctx, "window.newWindowForDocument", json!({})))
         }
         "ui.window.close" => {
@@ -715,19 +722,23 @@ impl ToolSet {
         if let Some(sides) = self.frame_sides {
             app.ui.frame_tool.sides = sides;
         }
+        if let Some(t) = self.tool {
+            crate::tool_memory::select(app, t);
+            // Each tool keeps its own brush (#218), so switch it in before `brushSize`
+            // sets the new tool's size.
+            crate::paint_mouse::sync_tool_brush(app);
+        }
         if let Some(stroke) = &self.shape_stroke {
+            // A preceding request can have changed the tool before frame reconciliation.
+            if app.ui.tool_options.needs_shape_stroke_sync(app.ui.tool) {
+                app.ui.tool_options.sync_shape_stroke(app.ui.tool);
+            }
             if let Some(stroke) = stroke {
                 app.ui.tool_options.stroke_width = stroke.width;
                 app.ui.tool_options.shape_stroke = crate::shape_stroke_ui::StrokeOptions::from(stroke);
             } else {
                 app.ui.tool_options.stroke_width = 0.0;
             }
-        }
-        if let Some(t) = self.tool {
-            crate::tool_memory::select(app, t);
-            // Each tool keeps its own brush (#218), so switch it in before `brushSize`
-            // sets the new tool's size.
-            crate::paint_mouse::sync_tool_brush(app);
         }
         if let Some(value) = self.use_aligned_rendering {
             app.ui.tool_options.align_edges = value;
@@ -926,7 +937,10 @@ fn shape_stroke_param(app: &PhotocraftApp, p: &Value) -> std::result::Result<Opt
             return Err(format!("unknown shapeStroke field `{key}`"));
         }
     }
-    let o = &app.ui.tool_options;
+    // Parse against the destination group's options without mutating either group before validation succeeds.
+    let mut destination = (*app.ui.tool_options).clone();
+    destination.sync_shape_stroke(tool_param(p)?.unwrap_or(app.ui.tool));
+    let o = &destination;
     let base = o.shape_stroke.stroke(o.stroke_width, photocraft_doc::Fill::Solid(photocraft_doc::Color::BLACK));
     Ok(Some(photocraft_engine::vector_cmds::parse_stroke(v, Some(base), photocraft_doc::Color::BLACK)?))
 }
@@ -1130,7 +1144,13 @@ impl PanelSet {
                 .filter(|key| crate::chrome_ui::status_item_of(key).is_some())
                 .ok_or_else(|| "statusInfo is not a status bar item".to_string())?
                 .to_string();
-            writes.push(Box::new(move |app| app.ui.chrome.status_info = key));
+            // The active document's item, or with no document the one the next document starts with (#27867).
+            writes.push(Box::new(move |app| {
+                if let Some(item) = crate::chrome_ui::status_item_of(&key) {
+                    let active = app.session.active().map(|st| st.doc.id);
+                    crate::chrome_ui::set_status_item(&mut app.ui.chrome, active, item);
+                }
+            }));
         }
         let dock_tabs = if p.get("dockTabs").is_some() {
             // Every group is a known field, hidden ones too: the request may open the group and pick its tab at once.

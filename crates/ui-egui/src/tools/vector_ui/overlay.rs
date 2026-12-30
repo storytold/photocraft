@@ -241,6 +241,8 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
     // Given, not bound: the paths come from the document each pass and only an edit's end (`Commit`, `Set`) changes
     // the document, so a drag's own updates are no outside change that cancels it.
     let overlay = BezierOverlay::new("Paths", Bind::given(paths), &selection).tool(tool).anchors(anchors).path_options(&app.ui.tool_options.path_options);
+    // The Pen's ⌥ gives the overlay Convert Point's tool too, but ⌥ on a segment is the tool's own (#12742).
+    let overlay = overlay.alt_takes_subpath(app.ui.tool == Tool::ConvertPoint);
     // Command temporarily edits with Direct Selection, but the selected tool still decides the cursor. A path being drawn
     // is told apart from a Type Path, which takes no copies either (#27211). A Freeform Pen trace left open at a tool
     // switch is not one the other tools are drawing.
@@ -258,6 +260,14 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
 #[cfg(test)]
 pub(crate) fn overlay_paths(app: &PhotocraftApp, doc: DocId) -> Vec<(PathRef, EditPath, AnchorsShown)> {
     overlay_paths_with(app, doc, Mods::default())
+}
+
+/// The selection [`show_paths`] gives `BezierOverlay::new` for the canvas of `doc` with no modifier held, without a pass.
+#[cfg(test)]
+pub(crate) fn overlay_selection_shown(app: &PhotocraftApp, doc: DocId) -> PathSelection {
+    let mods = Mods::default();
+    let (tool, _) = plan(app, doc, mods, crate::direct_select::lends_path_selection(app.ui.tool, mods));
+    overlay_selection(app, doc, tool)
 }
 
 /// [`overlay_paths`] with `mods` held.

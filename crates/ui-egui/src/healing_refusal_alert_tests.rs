@@ -163,7 +163,7 @@ mod canvas {
                     h.state_mut().run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
                 }
                 "locked" => {
-                    h.state_mut().run("layer.lockLayers", json!({"all": true})).unwrap();
+                    h.state_mut().run("layer.setProps", json!({"locks": {"all": true}})).unwrap();
                 }
                 _ => {
                     h.state_mut().run("layer.new.layer", json!({})).unwrap();

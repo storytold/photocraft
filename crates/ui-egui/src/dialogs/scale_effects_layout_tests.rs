@@ -21,6 +21,8 @@ type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    // The Background cannot carry a layer style, so the dialogs open on a normal layer.
+    app.run("layer.new.layerFromBackground", json!({})).unwrap();
     app
 }
 

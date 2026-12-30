@@ -526,9 +526,32 @@ fn gray_histogram_bin(gray: f64, hdr_gray: bool) -> usize {
     (gray.clamp(0.0, 1.0) * 255.0).round() as usize
 }
 
-/// A 16-bit gray sample (`range` 32768) rounded to Photoshop's integer levels, as a 0..1 fraction.
-fn quantise_gray(raw: f64, range: f64) -> f64 {
-    if range == 32768.0 { (raw.clamp(0.0, 1.0) * 32768.0).round() / 32768.0 } else { raw }
+/// A 16-bit sample (`range` 32768) or an 8-bit Grayscale one rounded to its stored integer level,
+/// as a 0..1 fraction; other samples come back unchanged.
+fn quantise_gray(raw: f64, mode: ColorMode, range: f64) -> f64 {
+    match whole_gray_level(raw, mode, range) {
+        Some(level) => level / range,
+        None => raw,
+    }
+}
+
+/// A gray sample as a 0..1 fraction, with its term for the sum: the whole level for a rounded sample, else the fraction.
+fn gray_sample(raw: f64, mode: ColorMode, range: f64) -> (f64, f64) {
+    match whole_gray_level(raw, mode, range) {
+        Some(level) => (level / range, level),
+        None => (raw, raw),
+    }
+}
+
+/// What the mean of the sum terms of `gray_sample` is multiplied by: 1 for whole levels, else the gray range.
+fn gray_mean_scale(mode: ColorMode, range: f64) -> f64 {
+    if whole_gray_level(0.0, mode, range).is_some() { 1.0 } else { range }
+}
+
+/// The whole stored level of a sample that `quantise_gray` rounds; `None` for samples it leaves unchanged.
+fn whole_gray_level(raw: f64, mode: ColorMode, range: f64) -> Option<f64> {
+    let whole_levels = range == gray_range(SampleType::U16) || (mode == ColorMode::Grayscale && range == gray_range(SampleType::U8));
+    whole_levels.then(|| (raw.clamp(0.0, 1.0) * range).round())
 }
 
 /// How the median of a document's gray values is taken.
@@ -743,6 +766,7 @@ fn measure_features_impl(
     let mut values: Vec<Vec<u16>> = vec![Vec::new(); n];
     let mut float_values: Vec<Vec<f32>> = vec![Vec::new(); n];
     let hdr_gray = mode == ColorMode::Grayscale && range == gray_range(SampleType::F32);
+    let mean_scale = gray_mean_scale(mode, range);
     for y in 0..h {
         for x in 0..w {
             let l = label[y * w + x];
@@ -757,10 +781,13 @@ fn measure_features_impl(
             if let Some(gray) = gray {
                 let raw = f64::from(gray[y * w + x]);
                 // Photoshop stores 16-bit channels as integer levels in 0..=32768 (#16518).
-                let g = quantise_gray(raw, range);
+                // Composited 8-bit grayscale can fall between levels, so it is rounded too.
+                let (g, summand) = gray_sample(raw, mode, range);
                 f.gray_min = f.gray_min.min(g);
                 f.gray_max = f.gray_max.max(g);
-                sums[l as usize] += g;
+                // Sum whole levels in level units, so a flat 8-bit patch totals a whole number; samples left
+                // unrounded keep the normalized sum, scaled once at the end.
+                sums[l as usize] += summand;
                 // The histogram bins the raw sample, not the quantised level.
                 if levels.is_none()
                     && let Some(hist) = f.histograms.first_mut()
@@ -782,7 +809,7 @@ fn measure_features_impl(
     }
     for (i, f) in feats.iter_mut().enumerate() {
         f.perimeter = per[i];
-        f.gray_mean = sums[i] / f.area.max(1.0) * range;
+        f.gray_mean = sums[i] / f.area.max(1.0) * mean_scale;
         f.gray_min *= range;
         f.gray_max *= range;
         f.gray_median = match median_of {
@@ -1025,7 +1052,8 @@ fn selection_rows(d: &Document, color: &ColorState, needs_gray: bool, histogram:
         MedianOf::Nothing => None,
         MedianOf::Samples => Some(median_f32(&mut selected().collect::<Vec<f32>>())),
         MedianOf::Levels(scale) => {
-            Some(median(&mut selected().map(|g| (f64::from(g.clamp(0.0, 1.0)) * scale).round() as u16).collect::<Vec<u16>>(), scale, range))
+            let level = |g: f32| (quantise_gray(f64::from(g), d.mode, range).clamp(0.0, 1.0) * scale).round() as u16;
+            Some(median(&mut selected().map(level).collect::<Vec<u16>>(), scale, range))
         }
     };
     Ok(Some((summary(&feats, med), feats)))
@@ -1651,23 +1679,29 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
         "count" => s.analysis.next_count += 1,
         _ => s.analysis.next_measurement += 1,
     }
-    let mut ids = Vec::new();
+    // The new rows are the appended suffix: a fragmented selection makes many rows, and
+    // matching each against the whole log by id was quadratic.
+    let first_new = s.analysis.log.len();
     for m in rows {
         s.analysis.next_row += 1;
-        ids.push(s.analysis.next_row);
         s.analysis.log.push(LogRow { id: s.analysis.next_row, values: m });
     }
-    let new: Vec<&LogRow> = s.analysis.log.iter().filter(|r| ids.contains(&r.id)).collect();
+    let new = &s.analysis.log[first_new..];
     Ok(json!({"source": source, "rows": new}))
 }
 
 fn log_list(s: &mut Session, _p: &Value) -> Result<Value> {
-    Ok(json!({"rows": s.analysis.log, "columns": log_columns(&s.analysis.log)}))
+    Ok(json!({"rows": s.analysis.log, "columns": log_columns(&s.analysis.log, &s.analysis.data_points)}))
 }
 
-/// Columns any row has, in Photoshop's order.
-pub fn log_columns(rows: &[LogRow]) -> Vec<&'static str> {
-    COLUMNS.iter().map(|c| c.0).filter(|k| rows.iter().any(|r| r.values.contains_key(*k))).collect()
+/// The log's columns in Photoshop's order: one per data point enabled in Select Data Points, so a log with one
+/// selection row also has Length and Angle (their cells empty), plus any column a row has a value for (a data point
+/// switched off after recording keeps its column). A log with no rows has no columns.
+pub fn log_columns(rows: &[LogRow], points: &DataPoints) -> Vec<&'static str> {
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    COLUMNS.iter().map(|c| c.0).filter(|k| points.contains(k) || rows.iter().any(|r| r.values.contains_key(*k))).collect()
 }
 
 fn ids_param(p: &Value) -> Option<Vec<u64>> {
@@ -1712,9 +1746,9 @@ fn csv_field(v: &Value) -> String {
     if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }
 }
 
-/// The log (or the given rows) as CSV with Photoshop's column headers.
-pub fn log_csv(rows: &[LogRow]) -> String {
-    let cols = log_columns(rows);
+/// The log (or the given rows) as CSV with Photoshop's column headers, the columns [`log_columns`] gives.
+pub fn log_csv(rows: &[LogRow], points: &DataPoints) -> String {
+    let cols = log_columns(rows, points);
     let mut out = String::new();
     out.push_str(&cols.iter().map(|k| COLUMNS.iter().find(|c| c.0 == *k).map_or(*k, |c| c.1)).collect::<Vec<_>>().join(","));
     out.push('\n');
@@ -1732,7 +1766,7 @@ fn log_export(s: &mut Session, p: &Value) -> Result<Value> {
         Some(ids) => s.analysis.log.iter().filter(|r| ids.contains(&r.id)).cloned().collect(),
         None => s.analysis.log.clone(),
     };
-    let csv = log_csv(&rows);
+    let csv = log_csv(&rows, &s.analysis.data_points);
     match p.get("path").and_then(Value::as_str) {
         Some(path) => {
             crate::file_cmds::write_file(path, csv.as_bytes())?;
@@ -2054,6 +2088,9 @@ mod scale_marker_names_tests;
 #[cfg(test)]
 mod scale_marker_selection_tests;
 
+#[cfg(test)]
+#[path = "analysis_cmds/grayscale_density_tests.rs"]
+mod grayscale_density_tests;
 #[cfg(test)]
 mod scale_marker_modes_tests;
 #[cfg(test)]

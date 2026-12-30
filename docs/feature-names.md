@@ -129,6 +129,21 @@ Check of 2026-12-24 (standards/naming.md rule 4), for "host menu", "Host Menu", 
   whether "host" is the right word beside its other meanings is an open question of the feature
   request.
 
+## Compare with Original (view.compareWithOriginal)
+
+View › Compare with Original (#28252) shows the image as it was opened beside the current one, with a
+line between them that can be moved. The words say what it does. The line is the **Comparison Line**
+and the options bar's button that ends the mode is **Close Comparison**. Its View dropdown (#28253) offers
+**Split Left/Right**, **Split Top/Bottom** and **Original Only**, which describe what each one shows.
+
+Check of 2026-12-24 (standards/naming.md rule 4):
+
+- *Web search:* no product was found that uses the exact words as a feature name. Many photo tools use
+  "compare", "original" and "before and after" as plain words for the same kind of view.
+- *Decision:* the reference application's own name for its mode is not used.
+- *Registers:* the owner's trademark list, USPTO, TMview and the WIPO Global Brand Database were not
+  searched.
+
 This is a naming record, not a legal determination.
 
 ## Plugins Panel and Manage Plugins (window.panel.plugins, plugin.manage)
