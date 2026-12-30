@@ -1,12 +1,23 @@
 //! Layer > Smart Objects > Convert to Linked: the suggested file name is the layer's name (#26920).
 
-use super::convert_to_linked_name;
+use super::convert_to_linked_suggestion;
 use crate::{PhotocraftApp, Services, menus};
 use craft::host::{PickKind, PickRequest, Picked, ScriptedFiles};
 use serde_json::json;
 use std::sync::Arc;
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+fn convert_to_linked_name(layer: &str, name: &str, bytes: &[u8]) -> String {
+    convert_to_linked_suggestion(layer, name, bytes).0
+}
+
+#[test]
+fn the_filter_tracks_the_contents_even_when_the_layer_already_has_the_suffix() {
+    assert_eq!(convert_to_linked_suggestion("Shot.PSD", "Original.psd", b"8BPS").1.as_deref(), Some("psd"));
+    assert_eq!(convert_to_linked_suggestion("Art", "art.XCF.GZ", b"").1.as_deref(), Some("xcf.gz"));
+    assert_eq!(convert_to_linked_suggestion("Pages", "doc.pdf", b"%PDF").1, None);
+}
 
 #[test]
 fn the_layer_name_gets_the_extension_of_the_embedded_file() {
@@ -111,6 +122,19 @@ fn the_dialog_suggests_the_renamed_layers_name() {
     let (mut app, files) = app_with_smart_object("SO-PNG");
     let request = convert_request(&mut app, &files);
     assert_eq!(request.file_name.as_deref(), Some("SO-PNG.png"));
+    assert_eq!(request.filters.len(), 1);
+    assert_eq!(request.filters[0].extensions, ["png"]);
+    assert_eq!(request.suggested_extension.as_deref(), Some("png"));
+}
+
+#[test]
+fn convert_to_linked_offers_only_the_embedded_extension_even_for_a_layer() {
+    let (mut app, files) = app_with_smart_object("Picture");
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let request = convert_request(&mut app, &files);
+    assert_eq!(request.suggested_extension.as_deref(), Some("pcraft"));
+    assert_eq!(request.filters.len(), 1);
+    assert_eq!(request.filters[0].extensions, ["pcraft"]);
 }
 
 #[test]

@@ -133,6 +133,7 @@ pub(crate) fn path_strings(picked: &Picked) -> Vec<String> {
 
 enum SaveKind {
     Document,
+    Embedded(String),
     SaveAs,
     Unnamed,
     Export,
@@ -324,6 +325,16 @@ impl PhotocraftApp {
         self.pick_save_in(suggested, SaveKind::Document, None, Listed::All, None, then)
     }
 
+    /// Convert to Linked writes the original bytes. Only offer their type when known.
+    pub(crate) fn pick_save_embedded(
+        &mut self,
+        suggested: &str,
+        extension: Option<String>,
+        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        self.pick_save_in(suggested, extension.map_or(SaveKind::Document, SaveKind::Embedded), None, Listed::All, None, then)
+    }
+
     /// [`Self::pick_save`] with a picker titled `title` on every platform that shows one (Contact Sheet II's
     /// Save…, #14182), instead of the system's default title.
     pub(crate) fn pick_save_titled(
@@ -456,7 +467,11 @@ impl PhotocraftApp {
             }
         }
         let formats = self.listed_formats(listed);
-        let mut request = save_request(if export { "export" } else { "document" }, &suggested.to_string_lossy(), copy, formats.as_ref());
+        let mut request = if let SaveKind::Embedded(ext) = &kind {
+            filters::embedded_save_request(&suggested, ext)
+        } else {
+            save_request(if export { "export" } else { "document" }, &suggested.to_string_lossy(), copy, formats.as_ref())
+        };
         if matches!(kind, SaveKind::Unnamed) && !cfg!(target_arch = "wasm32") {
             request.file_name = None;
         }
