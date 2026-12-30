@@ -115,6 +115,23 @@ fn the_indexed_history_eraser_keeps_the_indices_of_pixels_whose_colour_it_leaves
     }
 }
 
+/// The blending and scattering modes' footprints differ from the recorder's: the source's indices
+/// must not reach pixels through it.
+#[test]
+fn an_indexed_history_eraser_that_is_not_threshold_takes_no_source_index() {
+    for options in [json!({"mode": "dissolve", "opacity": 50}), json!({"brush": {"buildUp": true}})] {
+        let mut s = duplicate_white_session();
+        s.execute("select.all", json!({})).unwrap();
+        s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
+        let mut p = json!({"eraseToHistory": true, "points": [[35, 40], [75, 40]], "size": 10, "snapshot": 0});
+        p.as_object_mut().unwrap().extend(options.as_object().unwrap().clone());
+        s.execute("paint.historyBrush", p.clone()).unwrap();
+        s.execute("image.mode.colorTable", json!({"entries": {"2": "#00ff00"}})).unwrap();
+        assert!((0..80).all(|x| rgb8(&s, x, 40) != [0, 255, 0]), "{p}");
+    }
+}
+
 #[test]
 fn the_indexed_history_eraser_restores_the_indices_of_the_source() {
     let cmd = "paint.historyBrush";

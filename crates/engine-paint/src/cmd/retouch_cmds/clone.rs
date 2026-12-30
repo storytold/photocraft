@@ -593,7 +593,8 @@ impl LiveRetouch {
     /// Invalid coordinates reject the whole batch without changing the preview.
     /// Only the position and pressure of `pts` are used (and the time, for the History Brush's
     /// Airbrush; an Erase to History Airbrush stroke uses the times only while the pointer is
-    /// still): the commands take no tilt.
+    /// still): the commands take no tilt. The History Brush also reads whether the pressure was
+    /// supplied (`pressure_present`), so give each point as the committing command gets it.
     pub fn push(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         let raw_damage = self.push_inner(pts)?;
         if let Some(colors) = self.colors {

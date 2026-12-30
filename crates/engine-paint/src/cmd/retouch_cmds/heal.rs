@@ -316,7 +316,7 @@ struct HistorySource {
     /// An Indexed source was repainted with an index past the end of the current colour table (#17840).
     past_end: bool,
     /// The palette index of each pixel of the source (#22247): of a repainted source, and of a source
-    /// state a History Eraser stroke restores in an Indexed document whose table it shares.
+    /// state Erase to History reads in an Indexed document whose table it shares.
     indices: Option<Surface>,
 }
 
@@ -491,7 +491,7 @@ fn history_source_indexed(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str
     };
     match crate::history_source::read_source_target(&st.doc, source_doc.as_ref(), id, p) {
         Ok(surf) => {
-            // A History Eraser stroke in an Indexed document restores the source's own indices
+            // A Threshold History Eraser stroke restores the source's own indices
             // where they are known and the source's table is the current one: an index means the
             // same entry then, which colours of one value can't tell apart.
             let indices = id
@@ -724,9 +724,11 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let label = if erase { "History Eraser" } else { "History Brush" };
     // What the painted pixels' indices are read from.
-    // An Indexed Threshold History Eraser stroke records even without them: it keeps the index of
-    // every pixel it leaves as it was, below half opacity too.
-    let repainted = (source_indices.is_some() || (erase && threshold)).then(|| (src_surface.clone(), source_indices));
+    // Of the History Eraser's strokes only an Indexed Threshold one records, even without the
+    // source's: it keeps the index of every pixel it leaves as it was, below half opacity too.
+    // The other modes' footprints are not the recorder's, so they record none.
+    let records = if erase { threshold } else { source_indices.is_some() };
+    let repainted = records.then(|| (src_surface.clone(), source_indices));
     let paint_stroke = |pre: &Document, surf: &mut Surface, sel: Option<&Surface>, lock: bool| {
         if let Some(l) = live {
             *surf = l.surface;
