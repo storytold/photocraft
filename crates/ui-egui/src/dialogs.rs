@@ -948,7 +948,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     find_replace_ui::show(app, ui.ctx());
     match_font_ui::show(app, ui.ctx());
     image_processor_ui::feed_source_availability(app, ui.ctx());
-    history_copy::run_host(app, ui);
+    new_doc_ui::with_unit_names(app, ui, history_copy::run_host);
     take_results(app, &ui.ctx().clone());
 }
 
