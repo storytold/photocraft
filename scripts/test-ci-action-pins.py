@@ -52,6 +52,18 @@ class ActionPins(unittest.TestCase):
                     self.assertEqual(len(errors), 1)
                     self.assertIn('@main', errors[0])
 
+    def test_a_third_party_reusable_call_needs_a_full_commit_inside_a_locked_workflow(self):
+        call = '    uses: other/repo/.github/workflows/x.yml'
+        for version in ('v1', 'main', SHA[:12]):
+            with self.subTest(version=version):
+                locked, errors = pins.check({'ci.yml': f'{call}@{version}\n'})
+                self.assertEqual(locked, ['ci.yml'])
+                self.assertEqual(len(errors), 1)
+                self.assertIn('full commit SHA', errors[0])
+        for line in (f'{call}@{SHA}', '    uses: ./.github/workflows/x.yml'):
+            with self.subTest(line=line):
+                self.assertEqual(pins.check({'ci.yml': line + '\n'})[1], [])
+
     def test_a_comment_neither_pins_nor_exempts_a_reference(self):
         for comment in (f'previously {SHA}', f'@{SHA}', 'mirrors storytold/craft-common-actions/actions/x', './local'):
             with self.subTest(comment=comment):

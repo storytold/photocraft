@@ -3,9 +3,10 @@
 
 A workflow that uses a craft-common-actions step action stays out of the lockfile: org policy has
 those follow `@main`, and a lock entry would pin them to a commit. Every other action in such a
-workflow must carry a full commit SHA instead. This prints the remaining workflows, one path per
-line, for `gh actions-lock --verify` (lockfile.yml), and fails when an uncovered reference is not
-pinned.
+workflow must carry a full commit SHA instead. The lockfile records no job-level reusable workflow
+call either, so one that is neither local nor shared needs a full commit SHA in every workflow. This
+prints the remaining workflows, one path per line, for `gh actions-lock --verify` (lockfile.yml), and
+fails when an uncovered reference is not pinned.
 
 It reads the value of each `uses` key, never the whole line, so a comment cannot pin or exempt
 anything. A `uses` it cannot read is an error in every workflow rather than a reference left
@@ -101,6 +102,11 @@ def check(workflows):
         ]
         if not uses_shared_action(value for _, value in found):
             locked.append(name)
+            problems += [
+                f'{name}:{number}: pin `{value}` to a full commit SHA: actions.lock does not record reusable workflow calls'
+                for number, value in found
+                if '/.github/workflows/' in value and not value.lower().startswith(SHARED) and not pinned(value)
+            ]
             continue
         problems += [
             f'{name}:{number}: pin `{value}` to a full commit SHA: this workflow is not covered by actions.lock'
