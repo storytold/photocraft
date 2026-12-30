@@ -53,15 +53,20 @@ fn steps(h: &H) -> usize {
     h.state().session.active().unwrap().history.past_len()
 }
 
-/// Whether drawing the row hands a new picture to the screen. The harness takes the pictures itself, so this draws without it.
-fn new_picture(app: &mut PhotocraftApp) -> bool {
+/// The pictures that drawing the row hands to the screen, each as the gray at the left and at the right of its middle row. The
+/// harness takes the pictures itself, so this draws without it.
+fn new_pictures(app: &mut PhotocraftApp) -> Vec<[u8; 2]> {
     let ctx = app.ctx().clone();
     let st = app.session.active().unwrap();
     let layer = st.doc.layer(st.active_layer.unwrap()).unwrap().clone();
-    let mut new = false;
+    let mut new = Vec::new();
     for _ in 0..4 {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| super::properties(app, ui, &layer));
-        new |= !output.textures_delta.set.is_empty();
+        for delta in output.textures_delta.set.values().flatten() {
+            let egui::ImageData::Color(image) = &delta.image;
+            let [width, height] = image.size;
+            new.push([width / 4, width * 3 / 4].map(|x| image[(x, height / 2)].r()));
+        }
         output.textures_delta.clear();
     }
     new
@@ -74,11 +79,11 @@ fn the_row_stands_above_density_and_its_picture_follows_the_mask() {
     for label in [THUMBNAIL, SELECT, ADD] {
         assert!(h.get_by_label(label).rect().max.y <= density, "{label}");
     }
-    new_picture(h.state_mut());
-    assert!(!new_picture(h.state_mut()), "nothing changes by itself");
+    new_pictures(h.state_mut());
+    assert_eq!(new_pictures(h.state_mut()).len(), 0, "nothing changes by itself");
     h.state_mut().run("select.rect", json!({"x": 0, "y": 0, "width": 40, "height": 60})).unwrap();
     h.state_mut().run("edit.fill", json!({"color": "#000000", "target": "mask"})).unwrap();
-    assert!(new_picture(h.state_mut()));
+    assert_eq!(new_pictures(h.state_mut()), [[0, 255]], "black at the left, white at the right");
 }
 
 #[test]
@@ -125,6 +130,28 @@ fn the_first_button_targets_the_layer_mask() {
     click(&mut h, SELECT);
     assert!(h.state().ui.mask_target && h.state().ui.properties_layer.is_none());
     assert_eq!((pressed(&h, SELECT), steps(&h)), (Some(true), before));
+}
+
+/// The Channels panel can hold the layer mask as its target, and an Invert layer's page its settings: the vector mask becomes
+/// the target and the page all the same, new or already there.
+#[test]
+fn the_vector_button_takes_the_target_from_the_channels_panel() {
+    use photocraft_engine::channel_cmds::ChannelTarget;
+    let mut h = harness("layer.newAdjustmentLayer.invert");
+    for label in [ADD, SELECT_VECTOR] {
+        let app = h.state_mut();
+        let st = app.session.active_mut().unwrap();
+        let id = st.active_layer.unwrap();
+        st.channel_view.target = ChannelTarget::LayerMask;
+        let layer = st.doc.layer(id).unwrap().clone();
+        app.sync_mask_targets();
+        assert!(app.ui.mask_target);
+        app.ui.properties_layer = Some(id.0);
+        let ctx = app.ctx().clone();
+        super::pick_mask(app, &ctx, &layer, super::MaskKind::Vector);
+        app.sync_mask_targets();
+        assert_eq!((app.ui.mask_target, app.ui.vector_mask_target, app.ui.properties_layer), (false, true, None), "{label}");
+    }
 }
 
 #[test]
