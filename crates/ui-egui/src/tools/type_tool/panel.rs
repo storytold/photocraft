@@ -1,6 +1,6 @@
-use craft::behavior::{EditEvent, IconId, Mixed};
+use craft::behavior::{CancelReason, EditEvent, IconId, Mixed};
 use craft::text::ui::DocUnit;
-use craft::text::ui::character::{CharacterControls, OpenTypeRow, ParagraphChange, ParagraphControls};
+use craft::text::ui::character::{CharacterChange, CharacterControls, OpenTypeRow, ParagraphChange, ParagraphControls};
 use craft::text::ui::type_bar::TypeBarChange;
 use craft::text::ui::type_options::{TextAntiAlias, TextOrientation, TypeOptionWords};
 use craft::ui::buttons::ToggleButton;
@@ -167,12 +167,13 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
     }
     let mut out = controls.show(ui);
     fonts::finish_font_state(app, font_state);
+    let size_refused = !anti_alias && refuse_locked_size(app, &mut out.edits, out.out_of_range.is_some());
     values::apply_character_events(app, &out.edits);
     // A typed value outside a field's range committed the closest limit (#17864); text that is not a valid number
     // kept the size (#17865). Either opens its alert once.
     if let Some(alert) = out.invalid_size.take() {
         crate::tools::option_cells::invalid_entry_alert(app, ui, &alert);
-    } else if let Some(alert) = out.out_of_range.take() {
+    } else if let Some(alert) = out.out_of_range.take().filter(|_| !size_refused) {
         crate::tools::option_cells::range_alert(app, ui, &alert);
     }
     let owner = if anti_alias { crate::type_font_preview::PreviewOwner::CharacterPanel } else { crate::type_font_preview::PreviewOwner::PropertiesPanel };
@@ -183,6 +184,48 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
     if anti_alias {
         anti_alias_select(app, ui);
     }
+}
+
+/// Takes the size changes out of `edits` while the one selected layer is a fully locked type layer, and shows the
+/// locked-layer alert when a gesture ends with another size (#31539), or with an entry `out_of_range`, which at the largest
+/// size ends with the same one. Returns whether it showed the alert, so the caller
+/// shows no range alert for the same entry. Several layers, and a layer locked through its group, were not measured:
+/// `type.setStyle` refuses those as before, in the status bar.
+fn refuse_locked_size(app: &mut PhotocraftApp, edits: &mut Vec<EditEvent<CharacterChange>>, out_of_range: bool) -> bool {
+    let locked = app.ui.text_edit.is_none()
+        && app.session.active().is_some_and(|st| {
+            let [id] = st.selected_layers() else { return false };
+            super::text_layer(&st.doc, *id).is_some() && st.doc.layer(*id).is_some_and(|l| l.locks.all)
+        });
+    if !locked {
+        return false;
+    }
+    let size = |change: &CharacterChange| matches!(change, CharacterChange::Size(_));
+    let mut refused = false;
+    edits.retain_mut(|event| match event {
+        EditEvent::Update { value, .. } => !size(value),
+        EditEvent::Set { before, after, .. } if size(after) => {
+            refused |= out_of_range || *before != Mixed::Same(after.clone());
+            false
+        }
+        // The gesture ends without a size, so nothing it began is kept.
+        EditEvent::Commit { id, before, after, .. } if size(after) => {
+            refused |= out_of_range || *before != Mixed::Same(after.clone());
+            *event = EditEvent::cancel(*id, CancelReason::Refused, None);
+            true
+        }
+        EditEvent::Cancel { before, .. } => {
+            if matches!(before, Some(Mixed::Same(value)) if size(value)) {
+                *before = None;
+            }
+            true
+        }
+        _ => true,
+    });
+    if refused {
+        crate::transform_tool::refuse_locked(app, crate::canvas::CONTROLS_LOCKED);
+    }
+    refused
 }
 
 /// The Character panel's anti-aliasing select under an "aa" mark: the Type Options methods, the Windows ones after a
