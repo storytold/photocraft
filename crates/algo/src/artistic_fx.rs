@@ -544,7 +544,8 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::DiffuseGlow => gs(GLOW_SOFTNESS) + gs(glow_spread(g("glowAmount"))),
         F::PaintDaubs => kuwahara_reach(daubs_radius(e)) + gs(1.5) + 1,
         F::PaletteKnife => kuwahara_reach((g("strokeSize") / 3.0).max(1.0) as usize) + gs(g("softness") * 0.5),
-        F::PlasticWrap => gs(plastic_sigma(e)) + 2,
+        F::PlasticWrap if g("highlightStrength") == 0.0 => 0,
+        F::PlasticWrap => gs(plastic_spread(e)).max(gs(plastic_sigma(e))) + 1,
         F::PosterEdges => gs(0.6 + g("edgeThickness") * 0.6) + 2,
         // Twice: hidden pixels within one spread take their colour from up to one spread further.
         F::SmudgeStick => 2 * smudge_stick_spread(e),
@@ -733,8 +734,16 @@ fn daubs_radius(e: &GalleryEffect) -> usize {
     r.max(1.0) as usize
 }
 fn plastic_sigma(e: &GalleryEffect) -> f32 {
-    0.5 + e.get("smoothness") * 0.5 + (15.0 - e.get("detail")) * 0.2
+    0.4 + (15.0 - e.get("detail")) * 0.3 + e.get("smoothness") * 0.12
 }
+
+/// The sheen's blur at Smoothness 1, the narrowest.
+const PLASTIC_SPREAD_MIN: f32 = 13.6;
+
+fn plastic_spread(e: &GalleryEffect) -> f32 {
+    12.0 + e.get("smoothness") * 1.6
+}
+
 fn watercolor_radius(e: &GalleryEffect) -> usize {
     1 + ((15.0 - e.get("brushDetail")) / 2.5) as usize
 }
@@ -1072,19 +1081,49 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win, hidden: &[bool]) -> bool {
             blur3(&mut win.c, w, h, g("softness") * 0.5);
         }
         F::PlasticWrap => {
-            let hs = g("highlightStrength") / 20.0;
-            let mut l = win.lum();
-            blur1(&mut l, w, h, plastic_sigma(e));
-            let (gx, gy) = sobel(&l, w, h);
-            let lv = normalize3([-0.45, -0.65, 1.0]);
-            let hv = normalize3([lv[0], lv[1], lv[2] + 1.0]);
-            for i in 0..win.c.len() {
-                let k = 14.0;
-                let n = normalize3([-k * gx[i], -k * gy[i], 1.0]);
+            let strength = g("highlightStrength") / 20.0;
+            if strength == 0.0 {
+                return true;
+            }
+            // Spread edge strength into flat areas. A gentle gradient on its own
+            // should not light the entire surface.
+            let mut height = win.lum();
+            let mut edges = grad_mag(&height, w, h);
+            for v in &mut edges {
+                *v = (*v - 0.006).max(0.0);
+            }
+            blur1(&mut edges, w, h, plastic_spread(e));
+            let broaden = plastic_spread(e) / PLASTIC_SPREAD_MIN;
+
+            // The smaller relief supplies the sharp, directional rim.
+            let sigma = plastic_sigma(e);
+            blur1(&mut height, w, h, sigma);
+            let (gx, gy) = sobel(&height, w, h);
+            let hv = normalize3([-0.25, -0.35, 1.0]);
+            let detail = g("detail") / 16.0;
+            let smooth = (g("smoothness") - 1.0) / 14.0;
+            // Closely spaced edges reflect together most at intermediate Detail.
+            // At either extreme the individual highlights are too narrow or too broad.
+            let reflection = (1.0 - (1.0 - smooth).powi(3)) * detail * (1.0 - detail) * 4.5;
+            for (i, p) in win.c.iter_mut().enumerate() {
+                let n = normalize3([-12.0 * gx[i], -12.0 * gy[i], 1.0]);
                 let ndh = (n[0] * hv[0] + n[1] * hv[1] + n[2] * hv[2]).max(0.0);
-                let tilt = 1.0 - n[2];
-                let spec = ndh.powf(30.0) * smoothstep(0.01, 0.12, tilt) + smoothstep(0.25, 0.6, tilt) * 0.25;
-                win.c[i] = map(win.c[i], |v| v * 0.88 + spec * hs * 1.3);
+                let rim = smoothstep(0.01, 0.3, 1.0 - n[2]) * (ndh.powi(24) - 0.3);
+
+                // Let the rim take over from the broad sheen on a slope.
+                let slope = (gx[i] * gx[i] + gy[i] * gy[i]).sqrt();
+                // A wider blur lowers the peak of a long edge in proportion to its width and
+                // of a small patch, whose strength spreads over both axes, with the square of
+                // it. Compare the blurred strength scaled back to the narrowest blur's width.
+                let spread = smoothstep(0.0006, 0.005, edges[i] * broaden * broaden) * (1.0 - 0.75 * smoothstep(0.002, 0.004, slope));
+                let dense = smoothstep(0.025, 0.12, edges[i]);
+                let weight = spread * (1.0 - dense) + reflection * dense;
+                let [r, g, b] = *p;
+                // Reflect a neutral light so the brightest channel can dim as the others rise.
+                let mid = 0.5 * (r.max(g).max(b) + r.min(g).min(b));
+                let light = 0.38 + 0.44 * clamp01(mid);
+                let light = light + dense * (0.63 + 0.24 * smooth - light);
+                *p = map(*p, |v| v + strength * (0.6 * weight * (light - v) + rim * (1.0 - 0.8 * dense)));
             }
         }
         F::PosterEdges => {
