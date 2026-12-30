@@ -31,6 +31,7 @@ use photocraft_geom::{Affine, Rect};
 use photocraft_raster::Surface;
 
 use super::begin::rect_to_quad_affine;
+use super::draw::Nearest;
 use super::preview::{SourcePixels, composite_at, has_rendered_smart_filters, hide_ids, over_under, par_rows, plain};
 use crate::PhotocraftApp;
 use crate::state::FreeTransform;
@@ -143,7 +144,8 @@ enum Change<'a> {
     Moved {
         textures: &'a PreviewTextures,
         place: Place,
-        nearest: bool,
+        /// Asked at the resolution of the document the texels are put into ([`moved_pixels`]).
+        nearest: Nearest,
         /// Whether the texels have all of the layer's masks in them, not only the linked ones.
         masked: bool,
         /// The document columns the commit keeps ([`super::committed_columns`]).
@@ -190,8 +192,8 @@ pub(super) struct InPlaceSource<'a> {
 }
 
 impl<'a> InPlaceSource<'a> {
-    /// The source of the open box, when its content has to be composited in place.
-    pub(super) fn new(app: &'a PhotocraftApp) -> Option<Self> {
+    /// The source of the open box, when its content has to be composited in place at `zoom`.
+    pub(super) fn new(app: &'a PhotocraftApp, zoom: f32) -> Option<Self> {
         use std::hash::{Hash, Hasher};
         let (t, pv) = (app.ui.transform.as_ref()?, app.transform_preview.as_ref()?);
         if !pv.ready() || t.selection || t.target.is_some() || t.path.is_some() || !t.layers.is_empty() {
@@ -235,7 +237,7 @@ impl<'a> InPlaceSource<'a> {
                 return None;
             }
             unfiltered = &[];
-            let nearest = super::draw::preview_nearest(app, t);
+            let nearest = super::draw::preview_nearest(app, t, zoom);
             let mesh = |w: &SessionWarp, frame| Place::Mesh(PreviewMap::mesh(&w.mesh, frame).build(1.0, [1.0, 1.0]));
             // As the box draws the texels on their own (`draw::show_preview`).
             let (place, textures, warped) = if let Some(w) = t.session.warp() {
@@ -261,8 +263,6 @@ impl<'a> InPlaceSource<'a> {
             let masked = warped && !matches!(layer.content, LayerContent::Raster(_));
             (Change::Moved { textures, place, nearest, masked, columns }, false)
         } else {
-            let nearest = super::draw::preview_nearest(app, t);
-            nearest.hash(&mut hasher);
             let mut key = hasher.clone();
             quad.map(|p| p.map(f64::to_bits)).hash(&mut key);
             // What the commit refuses stays where it is.
@@ -277,6 +277,11 @@ impl<'a> InPlaceSource<'a> {
                 // A frame in the group can't take perspective: then the group stays too.
                 (x0, y0, x1, y1) = (x0.min(rect[0]), y0.min(rect[1]), x1.max(rect[2]), y1.max(rect[3]));
             }
+            // A reduced document reduces the group and where it goes alike, so the box's own scale decides.
+            let size = [rect[2] - rect[0], rect[3] - rect[1]].map(|v| v.round() as usize);
+            let source_scale = PreviewMap::quad(quad.map(|[x, y]| Point::new(x, y))).source_scale(size);
+            let nearest = super::draw::preview_nearest(app, t, zoom).at(1.0, source_scale);
+            nearest.hash(&mut hasher);
             // Smart objects without their filters can reach past the box, where they are and where it puts them,
             // those shown since it opened too. So can a paragraph's letters past its text box.
             let sources = super::preview::unfiltered_bounds(layer, unfiltered).union(&pv.texture_rect.unwrap_or(Rect::EMPTY));
@@ -745,12 +750,13 @@ pub(super) fn mark_reach(surface: &mut Surface, whole: Rect, shown: Rect, sample
 
 /// The moving texels where `place` (document pixels) puts them, in pixels `k` times larger, as far as `within`; and,
 /// when the layer's effects `span` its frame, the markers of how far the rest reach ([`mark_reach`]).
-fn moved_pixels(textures: &PreviewTextures, place: &Place, nearest: bool, columns: Option<(f64, f64)>, k: f64, within: Rect, span: bool) -> Surface {
+fn moved_pixels(textures: &PreviewTextures, place: &Place, nearest: Nearest, columns: Option<(f64, f64)>, k: f64, within: Rect, span: bool) -> Surface {
     let mut surface = Surface::new(photocraft_color::PixelFormat::RGBA8);
     let source_scale = match place {
         Place::Quad(quad) => PreviewMap::quad(*quad).source_scale(textures.size()),
         Place::Mesh(_) => 1.0,
     };
+    let nearest = nearest.at(1.0 / k, source_scale);
     let points = |k: f64| -> Vec<Point> { place.points().iter().map(|p| Point::new(p.x / k, p.y / k)).collect() };
     // The moved pixels over `r`, in pixels `step` times larger than the surface's.
     let sample = |r: Rect, step: i32| -> Option<Vec<[f32; 4]>> {
