@@ -269,6 +269,16 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
         crate::dialogs::convert_profile_smart_alert::keep_recorded(app, id, &values);
         if id == "file.automate.batch" {
             crate::menus::view_cmds::dialogs::batch_keep_refused(app, dialog, refused);
+        } else if id == crate::dialogs::shadows_highlights_dialog::COMMAND {
+            // A scripted value past a row's range is held aside, so that an untouched OK keeps it (#26563).
+            let held = crate::dialogs::shadows_highlights_dialog::hold_recorded(refused.iter().map(|(k, v)| (k.as_str(), v)));
+            if !held.is_empty()
+                && let Some(form) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(dialog)
+            {
+                for (key, field) in held {
+                    form.set_field(key, field);
+                }
+            }
         } else if id == crate::filter_dialog::COLOR_HALFTONE {
             // Preserve recorded screen angles outside the dialog's ±360 range when confirming untouched (#27322).
             let angles = crate::filter_dialog::color_halftone_raw_angles(refused.iter().map(|(k, v)| (k.as_str(), v)));

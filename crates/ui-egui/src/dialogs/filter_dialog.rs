@@ -1833,6 +1833,10 @@ pub(crate) fn shadows_highlights_presets(app: &mut PhotocraftApp, _ctx: &egui::C
                     .run("shadowsHighlights.presets.load", json!({"data": photocraft_engine::paint::tile::b64_encode(&bytes)}))
                     .map_err(|e| format!("{}: {e}", crate::file_open::display_name(&name)))?;
                 let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return Ok(Value::Null) };
+                // The file sets all ten, also to a value a row already shows: no recorded one is held any longer.
+                for key in super::shadows_highlights_dialog::recorded_fields() {
+                    dialog.clear_field(key);
+                }
                 for key in SHADOWS_HIGHLIGHTS_SETTINGS {
                     if let Some(v) = loaded.get(key).and_then(Value::as_f64) {
                         dialog.set_field(key, FieldValue::Number(v));
@@ -1842,7 +1846,11 @@ pub(crate) fn shadows_highlights_presets(app: &mut PhotocraftApp, _ctx: &egui::C
             })
         }
         "save" => {
-            let Some(fields) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).map(|d| d.fields().clone()) else { return };
+            let Some(mut fields) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).map(|d| d.fields().clone()) else { return };
+            // The file holds only the rows' ranges: it takes what they show, not a recorded value past them.
+            for key in super::shadows_highlights_dialog::recorded_fields() {
+                fields.remove(key);
+            }
             let params = command_params(SHADOWS_HIGHLIGHTS, &fields);
             let settings: Map<String, Value> =
                 SHADOWS_HIGHLIGHTS_SETTINGS.iter().filter_map(|key| params.get(*key).map(|v| ((*key).to_owned(), v.clone()))).collect();
@@ -2360,9 +2368,13 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
             opening.set(key, field);
         }
     }
-    // The rows show Color and Midtone as whole numbers, so OK sends what they show.
+    // The rows show Color and Midtone as whole numbers, so OK sends what they show. A scripted value past a row's range
+    // is held aside, so that an untouched OK keeps it (#26563).
     if command == super::shadows_highlights_dialog::COMMAND {
         super::shadows_highlights_dialog::whole_signed(&mut opening);
+        for (key, field) in super::shadows_highlights_dialog::hold_recorded(recorded.iter().map(|(k, v)| (k.as_str(), v))) {
+            opening.set(key, field);
+        }
     }
     if command == rows::RADIAL_BLUR
         && let Some(center) = radial_center_percent(recorded)
@@ -2550,6 +2562,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         }
     }
     apply_whole_crystallize_size(command, fields, &mut map);
+    super::shadows_highlights_dialog::send_recorded(command, &mut map);
     if command == rows::RADIAL_BLUR
         && let Some([x, y]) = fields.point("center")
     {

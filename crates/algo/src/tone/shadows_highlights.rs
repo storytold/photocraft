@@ -460,6 +460,12 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
     });
 }
 
+/// How many of `n` pixels a clip of `pct` percent may take: 0..=50 in the dialog, up to 100 from a script (#26563).
+/// At 100 it is `n` itself, as `n as f32` can round down past 2²⁴ pixels and leave the last level clipped.
+fn clip_target(pct: f32, n: u32) -> u32 {
+    if pct >= 100.0 { n } else { (pct.max(0.0) / 100.0 * n as f32) as u32 }
+}
+
 /// Black and White Clip: stretches the new luma so `black`% of pixels reach 0 and `white`% reach 1.
 fn clip_levels(y2: &mut [f32], px: &[[f32; 4]], black: f32, white: f32) {
     if black <= 0.0 && white <= 0.0 {
@@ -477,8 +483,7 @@ fn clip_levels(y2: &mut [f32], px: &[[f32; 4]], black: f32, white: f32) {
         return;
     }
     let find = |pct: f32, rev: bool| -> f32 {
-        // A scripted clip goes up to 100 % (#26563); the dialog's fields stop at 50.
-        let target = (pct.clamp(0.0, 100.0) / 100.0 * n as f32) as u32;
+        let target = clip_target(pct, n);
         let mut acc = 0;
         for k in 0..4096 {
             let i = if rev { 4095 - k } else { k };
@@ -525,6 +530,16 @@ mod tests {
                         assert_eq!(a.map(f32::to_bits), e.map(f32::to_bits), "{w}x{h}, scale {scale}, guide {guide}, cell {cell}");
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_clip_takes_every_pixel_whatever_the_count() {
+        // 4097 × 4097 opaque pixels round down as an f32.
+        for n in [1, 121 * 121, 4097 * 4097, u32::MAX] {
+            for pct in [100.0, 250.0] {
+                assert_eq!(clip_target(pct, n), n, "{pct} % of {n}");
             }
         }
     }
