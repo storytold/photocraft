@@ -61,6 +61,8 @@ fn smart_gray(s: &crate::Session) -> u8 {
 fn a_smart_desaturate_changes_its_rounding_only_under_a_filter_mask_that_hides_something() {
     let mut s = orange_smart_object();
     s.execute("image.adjustments.desaturate", json!({})).unwrap();
+    // Remove the first filter's white mask to test the unmasked rounding first.
+    s.execute("layer.smartFilter.deleteFilterMask", json!({})).unwrap();
     assert_eq!(smart_gray(&s), 127);
     s.execute("layer.smartFilter.addFilterMask", json!({})).unwrap();
     assert_eq!(smart_gray(&s), 127, "a white mask limits nothing");

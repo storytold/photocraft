@@ -113,6 +113,65 @@ pub(crate) struct ExtrudeSpec {
     pub seed: u32,
 }
 
+/// Brightness factor of a pyramid face whose measured response is `1 + slope * height` (the top face,
+/// `limit` above 1) or `1 - slope * height` (a darker face, `limit` below 1). The measured line holds
+/// up to a knee; past it the factor eases toward `limit`, with no corner at the knee. Each darker face
+/// has a limit of its own, so the faces of a high pyramid stay ordered and apart, after rounding to
+/// 8 bits too (except in very dark cells), and no factor reaches zero.
+fn pyramid_shade(slope: f32, height: f32, limit: f32) -> f32 {
+    let x = slope * height;
+    let (sign, knee) = if limit > 1.0 { (1.0, 0.3) } else { (-1.0, 0.4) };
+    let span = (limit - 1.0).abs() - knee;
+    let change = if x <= knee { x } else { knee + span * (1.0 - (-(x - knee) / span).exp()) };
+    1.0 + sign * change
+}
+
+/// Share of its measured offset that a pyramid tip moves in a cell `cell` px wide, `longest` being the
+/// longer axis of that offset. The measured offset holds up to a knee; past it the tip eases toward a
+/// limit inside the cell, still moving further with more depth, so every face keeps room for pixel
+/// centres. The limit is one pixel short of the cell's edge (a quarter of the cell in tiny cells).
+fn pyramid_tip_scale(longest: f32, cell: f32) -> f32 {
+    let limit = (cell / 2.0 - 1.0).max(cell / 4.0);
+    let knee = 0.8 * limit;
+    if longest <= knee {
+        return 1.0;
+    }
+    let (over, span) = (longest - knee, limit - knee);
+    (knee + span * over / (over + span)) / longest
+}
+
+/// Face factor of a pyramid cell `r` with tip `(tx, ty)` (#29799). The tip is kept inside `r` by the
+/// caller; if it ever leaves, only front-facing triangles can cover `r`, so the result stays clipped
+/// to the cell without painting neighbours.
+fn pyramid_face_factor(r: Rect, (tx, ty): (f32, f32), (fx, fy): (f32, f32), height: f32) -> f32 {
+    let (x0, y0, x1, y1) = (r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32);
+    let tl = (x0 - tx, y0 - ty);
+    let tr = (x1 - tx, y0 - ty);
+    let br = (x1 - tx, y1 - ty);
+    let bl = (x0 - tx, y1 - ty);
+    let p = (fx - tx, fy - ty);
+    let cross = |a: (f32, f32), b: (f32, f32)| a.0 * b.1 - a.1 * b.0;
+    let faces = [
+        (tl, tr, pyramid_shade(0.0108, height, 1.6)),
+        (bl, tl, pyramid_shade(0.0086, height, 0.3)),
+        (tr, br, pyramid_shade(0.0134, height, 0.2)),
+        (br, bl, pyramid_shade(0.0169, height, 0.1)),
+    ];
+    let mut best = (f32::NEG_INFINITY, 1.0);
+    for (a, b, factor) in faces {
+        if cross(a, b) > 0.0 {
+            let margin = cross(a, p).min(cross(p, b));
+            if margin >= 0.0 {
+                return factor;
+            }
+            if margin > best.0 {
+                best = (margin, factor);
+            }
+        }
+    }
+    best.1
+}
+
 /// Max on-screen displacement of an extruded block's front face, px.
 pub(crate) fn extrude_reach(depth: f32) -> f32 {
     depth.clamp(0.0, 255.0) * 0.25
@@ -229,15 +288,15 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
                     continue;
                 }
                 let (col, h) = info(gx, gy);
-                let (u, v) = (fx - (r.x0 as f32 + cs as f32 / 2.0), fy - (r.y0 as f32 + cs as f32 / 2.0));
-                // Face normals of a pyramid of height H over a cell of half-size s; light from the top-left.
-                let hgt = h * spec.depth.clamp(1.0, 255.0) / 255.0 * cs as f32;
-                let s = cs as f32 / 2.0;
-                let (nx, ny) = if u.abs() >= v.abs() { (u.signum() * hgt, 0.0) } else { (0.0, v.signum() * hgt) };
-                let norm = (nx * nx + ny * ny + s * s).sqrt();
-                let (lx, ly, lz) = (-0.5f32, -0.5f32, std::f32::consts::FRAC_1_SQRT_2);
-                let lambert = ((nx * lx + ny * ly + s * lz) / norm).max(0.0);
-                shade(px, &col, 0.35 + 0.9 * lambert);
+                let depth = if spec.depth.is_finite() { spec.depth.clamp(0.0, 255.0) } else { 0.0 };
+                let height = h * depth;
+                let (mx, my) = (r.x0 as f32 + cs as f32 / 2.0, r.y0 as f32 + cs as f32 / 2.0);
+                // The tip leans away from the centre by its height, held inside the cell (direction kept).
+                let (dx, dy) = ((mx - bcx) * height / 160.0, (my - bcy) * height / 160.0);
+                let k = pyramid_tip_scale(dx.abs().max(dy.abs()), cs as f32);
+                let tip = (mx + dx * k, my + dy * k);
+                let factor = pyramid_face_factor(r, tip, (fx, fy), height);
+                shade(px, &col, factor);
             }
             ExtrudeType::Blocks => {
                 // Candidate blocks: own cell and the neighbours whose front faces can reach here.
@@ -447,7 +506,7 @@ pub(crate) fn trace_contour(src: &Image, out: Rect, ctx: &Ctx, level: f32, upper
 pub(crate) fn wind_reach(method: WindMethod) -> f32 {
     match method {
         WindMethod::Wind => 16.0,
-        WindMethod::Blast => 40.0,
+        WindMethod::Blast => 50.0,
         WindMethod::Stagger => 0.0,
     }
 }
@@ -480,15 +539,16 @@ fn wind_direct(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right
         let mut best = (0.0f32, 0.0f32, x);
         let target = lum(x, y, &mut tmp);
         for k in 1..=lmax {
-            let s = x - d * k;
+            // No half-open image contains i32::MAX. Farther sources are out of range too.
+            let Some(s) = x.checked_sub(d * k).filter(|&s| s != i32::MAX) else { break };
             // Each source pixel starts a streak of random length; only drops start visible ones.
-            let len = (hash01(s, y, 44, seed).powi(2) * lmax as f32).max(1.0);
+            let len = wind::length(method, s, y, seed);
             if (k as f32) > len {
                 continue;
             }
             let bright = lum(s, y, &mut tmp);
             let edge = wind::edge_strength(ctx.mode, method, bright, lum(s + d, y, &mut tmp2));
-            let wgt = edge * (1.0 - k as f32 / (len + 1.0));
+            let wgt = wind::weight(method, edge, len, k);
             let gain = wgt * (bright - target);
             if gain > best.0 {
                 best = (gain, wgt, s);
@@ -496,9 +556,7 @@ fn wind_direct(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right
         }
         if best.0 > 0.0 {
             read_px(src, best.2, y, &mut tmp[..n]);
-            for c in 0..n {
-                px[c] += (tmp[c] - px[c]) * best.1;
-            }
+            wind::carry(px, &tmp[..n], best.1);
         }
     }
     res
