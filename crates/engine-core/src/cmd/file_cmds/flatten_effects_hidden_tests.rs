@@ -64,6 +64,32 @@ fn flatten_removes_hidden_effects_without_changing_pixels_and_undo_restores_them
 }
 
 #[test]
+fn flatten_removes_hidden_effects_from_every_layer_of_a_clipped_run() {
+    let (mut s, base) = painted(true);
+    let mut run = Vec::new();
+    s.edit("clipped run", |doc, _| {
+        let fx = doc.layer(base).unwrap().effects.clone();
+        for name in ["Middle", "Top"] {
+            let mut clipped = Layer::raster(name, doc.pixel_format());
+            clipped.clipped = true;
+            clipped.effects = fx.clone();
+            run.push(clipped.id);
+            doc.layers.push(clipped);
+        }
+        Ok(())
+    })
+    .unwrap();
+
+    assert_eq!(s.execute(FLATTEN, json!({})).unwrap()["flattened"], 2);
+    let doc = &s.active().unwrap().doc;
+    for id in run {
+        let layer = doc.layer(id).unwrap();
+        assert!(layer.clipped && layer.effects.items.is_empty(), "{}", layer.name);
+    }
+    assert!(!doc.layer(base).unwrap().effects.items.is_empty(), "the base keeps its hidden effects");
+}
+
+#[test]
 fn hidden_effects_stay_on_a_clipping_base_masked_and_reduced_fill_layers_and_groups() {
     let (mut s, base) = painted(true);
     s.edit("other layers", |doc, _| {

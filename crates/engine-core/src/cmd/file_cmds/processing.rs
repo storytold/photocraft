@@ -670,7 +670,7 @@ fn walk_ids(doc: &Document) -> Vec<LayerId> {
     doc.walk().into_iter().map(|(_, _, l)| l.id).collect()
 }
 
-/// Whether the layer right above the one at `path` among its siblings is clipped to it.
+/// Whether the layer right above the one at `path` among its siblings is clipped.
 fn next_sibling_clipped(doc: &Document, path: &[usize]) -> bool {
     let Some((&idx, parent)) = path.split_last() else { return false };
     let list = if parent.is_empty() { Some(&doc.layers[..]) } else { doc.layer_at(parent).and_then(Layer::children) };
@@ -688,7 +688,8 @@ pub(super) fn flatten_all_effects(s: &mut Session) -> Result<Value> {
             let Some(l) = doc.layer_at(&path) else { continue };
             if !has_live_effects(l) {
                 // A plain pixel layer loses hidden effects without rendering them (#30008).
-                // Even a hidden clipped layer makes this a clipping base, so leave its effects alone.
+                // A clipping base keeps them, even when the layers clipped to it are hidden. A clipped
+                // layer is never a base, whatever sits above it.
                 if !l.effects.items.is_empty()
                     && matches!(l.content, LayerContent::Raster(_))
                     && l.video.is_none()
@@ -696,8 +697,7 @@ pub(super) fn flatten_all_effects(s: &mut Session) -> Result<Value> {
                     && l.mask.is_none()
                     && l.vector_mask.is_none()
                     && l.fill_opacity == 1.0
-                    && !l.clipped
-                    && !next_sibling_clipped(doc, &path)
+                    && (l.clipped || !next_sibling_clipped(doc, &path))
                 {
                     hidden.push((path, id));
                 }
