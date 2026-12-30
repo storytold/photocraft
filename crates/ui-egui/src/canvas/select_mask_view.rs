@@ -276,8 +276,17 @@ fn show(doc: &mut Document, active: Option<LayerId>, recipe: &MaskViewRecipe, co
     if recipe.hide_other_layers
         && let Some(path) = doc.path_of(id)
     {
-        // Only the layer being masked (with its groups and contents) stays visible.
-        let others: Vec<LayerId> = doc.walk().into_iter().filter(|(p, _, _)| !path.starts_with(p) && !p.starts_with(&path)).map(|(_, _, l)| l.id).collect();
+        // Onion Skin at a root layer fades the unselected part into the visible layers below
+        // it, so only the layers above it are hidden. A nested active layer keeps the
+        // previous behaviour: only it (with its groups and contents) stays visible.
+        let hide = |p: &photocraft_doc::LayerPath| {
+            if recipe.mode == craft::imaging::ui::mask_view::MaskViewMode::OnionSkin && path.len() == 1 {
+                p.first().is_some_and(|root| *root > path[0])
+            } else {
+                !path.starts_with(p) && !p.starts_with(&path)
+            }
+        };
+        let others: Vec<LayerId> = doc.walk().into_iter().filter(|(p, _, _)| hide(p)).map(|(_, _, l)| l.id).collect();
         for other in others {
             if let Some(l) = doc.layer_mut(other) {
                 l.visible = false;
@@ -469,3 +478,7 @@ fn preview_conversion_preserves_shared_solid_tiles() {
     assert!(Arc::ptr_eq(coverage.values.tile(a).unwrap(), coverage.values.tile(b).unwrap()));
     assert!(Arc::ptr_eq(display.tile(a).unwrap(), display.tile(b).unwrap()));
 }
+
+#[cfg(test)]
+#[path = "select_mask_onion_tests.rs"]
+mod select_mask_onion_tests;
