@@ -445,3 +445,64 @@ fn large_sparse_canvas_with_small_selection_reserves_only_selection_area_for_pix
     let mask_err = crate::lens_cmds::raw_working_bytes_with_limit(&st.doc, layer, &mask_params, true, false, i32::MAX as usize).unwrap_err();
     assert!(mask_err.to_string().contains("working memory"), "full-canvas channel materialisation exceeds 32-bit allocation cap: {mask_err}");
 }
+
+#[test]
+fn smart_object_with_large_off_canvas_cache_allows_identity_raw_and_reserves_canvas() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 64, "depth": 32, "background": "white"})).unwrap();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.edit("seed oversized off-canvas smart object cache", |doc, active| {
+        let fmt = doc.pixel_format();
+        let layer = doc.layer_mut(active.unwrap()).unwrap();
+        let photocraft_doc::LayerContent::Smart(sm) = &mut layer.content else {
+            panic!("expected smart object layer");
+        };
+        let cache = sm.cache.get_or_insert_with(|| Surface::new(fmt));
+        let white = photocraft_raster::from_rgba(&cache.format(), [1.0, 1.0, 1.0, 1.0]);
+        cache.write_pixel(25000, 25000, &white);
+        Ok(())
+    })
+    .unwrap();
+
+    {
+        let st = s.active().unwrap();
+        let layer = st.active_layer.unwrap();
+        let expected_canvas = 64u64 * 64u64 * 64u64;
+        let ident = crate::lens_cmds::raw_working_bytes(&st.doc, layer, &json!({}), false, true).unwrap();
+        assert_eq!(ident, expected_canvas, "identity RAW on a Smart Object reserves canvas area * 64");
+        let ident_32 = crate::lens_cmds::raw_working_bytes_with_limit(&st.doc, layer, &json!({}), false, true, i32::MAX as usize).unwrap();
+        assert_eq!(ident_32, expected_canvas, "identity RAW on a Smart Object skips develop-area size refusal");
+
+        // Confirm the cached extent genuinely exceeds MAX_RAW_PIXELS for a non-identity develop run.
+        let non_ident_err = crate::lens_cmds::raw_working_bytes(&st.doc, layer, &json!({}), false, false).unwrap_err();
+        assert!(non_ident_err.to_string().contains("too large"), "non-identity run still guards oversized smart object cache: {non_ident_err}");
+    }
+
+    // End-to-end: default/identity RAW Develop Filter still succeeds on the Smart Object.
+    s.execute(RAW, json!({})).unwrap();
+}
+
+#[test]
+fn empty_bounds_some_selection_reserves_rgba_f32_blend_peak() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 64, "depth": 32, "background": "white"})).unwrap();
+    s.edit("seed empty-bounds Some selection", |doc, _| {
+        doc.selection = Some(Surface::new(photocraft_color::PixelFormat::GRAY8));
+        Ok(())
+    })
+    .unwrap();
+
+    {
+        let st = s.active().unwrap();
+        let layer = st.active_layer.unwrap();
+        let reserved = crate::lens_cmds::raw_working_bytes(&st.doc, layer, &json!({}), false, false).unwrap();
+        assert_eq!(reserved, 64u64 * 64u64 * 80u64, "Some empty-bounds selection on RGBA f32 reserves 80 B/px for selection blend");
+    }
+
+    // Smart Objects do not blend via `blend_selection_area`, so they stay at 64 B/px.
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let st = s.active().unwrap();
+    let layer = st.active_layer.unwrap();
+    let smart_reserved = crate::lens_cmds::raw_working_bytes(&st.doc, layer, &json!({}), false, false).unwrap();
+    assert_eq!(smart_reserved, 64u64 * 64u64 * 64u64, "Smart Object with Some empty-bounds selection stays at 64 B/px");
+}

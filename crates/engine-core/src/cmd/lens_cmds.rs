@@ -754,16 +754,18 @@ pub(crate) fn raw_working_bytes_with_limit(doc: &Document, layer: LayerId, p: &V
     let smart_target = is_smart_raw_target(doc, layer, p);
     // An identity RAW run on a pixel layer or targeted channel skips both develop and selection
     // blending, so only channel materialisation (if any) needs a reservation. A Smart Object still
-    // re-renders its filter stack in `add_smart_filter_in`, so keep its working-memory reservation.
-    if identity && !smart_target {
-        return Ok(channel_bytes);
+    // re-renders its filter stack in `add_smart_filter_in` without running the develop buffer, so
+    // keep the pre-PR canvas reservation (`doc.size.area() * 64`) and skip the develop-area size
+    // check so large off-canvas cached content is not falsely refused.
+    if identity {
+        return Ok(if smart_target { doc.size.area().saturating_mul(64) } else { channel_bytes });
     }
     let area = camera_raw_cmd_area(doc, layer, p);
     let Some(len) = raw_pixels_within(area, max_alloc) else {
         return Err(raw_too_large(area));
     };
     let fmt = target_fmt.unwrap_or_else(|| doc.pixel_format());
-    let has_selection = !smart_target && selection_bounds(doc.selection.as_ref()).is_some();
+    let has_selection = !smart_target && doc.selection.is_some();
     // 64 bytes/px covers the RGBA f32 buffer, develop intermediates, and output tiles. When a
     // selection blends the developed rectangle back onto the surface, `blend_selection_area` holds
     // `o`, `w`, and `r` (3 × channels × f32) alongside both the developed tiles and the
