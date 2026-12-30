@@ -1367,7 +1367,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::filters::BOX_BLUR_EMPTY;
     use photocraft_engine::filters::DIFFUSE_EMPTY;
     use photocraft_engine::filters::MINIMUM_EMPTY;
-    use photocraft_engine::filters::SELECTED_AREA_EMPTY;
+    use photocraft_engine::filters::{DISPLACE_EMPTY, SELECTED_AREA_EMPTY};
     use photocraft_engine::hidden_target::HIDDEN;
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
     use photocraft_engine::render_cmds::PICTURE_FRAME_TOO_SMALL;
@@ -1399,6 +1399,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         COLOR_BALANCE_BITMAP_ALERT,
         HIDDEN,
         SELECTED_AREA_EMPTY,
+        DISPLACE_EMPTY,
         WARP_TEXT_LOCKED,
         WARP_TEXT_ONE_LOCKED,
         EMPTY_AREA_COPY,
@@ -1419,6 +1420,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
             COLOR_BALANCE_BITMAP_ALERT => tl!("The command \"Color Balance\" is not currently available."),
             HIDDEN => tl!("Could not complete your request because the target layer is hidden."),
             SELECTED_AREA_EMPTY => tl!("Could not complete the command because the selected area is empty."),
+            DISPLACE_EMPTY => tl!("Could not complete the Displace command because the selected area is empty."),
             EMPTY_AREA_COPY => tl!("Copy found no pixels: the selected area is empty."),
             EMPTY_AREA_CUT => tl!("Cut found no pixels: the selected area is empty."),
             SMART_CONTENTS_OPEN => {

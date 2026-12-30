@@ -2017,6 +2017,7 @@ pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> 
         return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
     }
     small_area_alert(app, command)?;
+    displace_target(app, command, None)?;
     if command == "type.warpText"
         && let Some(targets) = crate::type_tool::formatting_params(app)
     {
@@ -2072,7 +2073,22 @@ pub(crate) fn open_for_layer(app: &mut PhotocraftApp, command: &str, layer: Opti
         return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
     }
     small_area_alert(app, command)?;
+    displace_target(app, command, layer)?;
     open_as(app, command, previews(command), layer, None)
+}
+
+/// Check the same layer and channel as OK before asking for scales or a displacement map.
+fn displace_target(app: &mut PhotocraftApp, command: &str, layer: Option<photocraft_doc::LayerId>) -> Result<(), String> {
+    if command != "filter.distort.displace" {
+        return Ok(());
+    }
+    let params = layer.map_or_else(|| json!({}), |id| json!({"layer":id.0}));
+    let params = photocraft_engine::channel_cmds::inject_target(&app.session, command, app.with_mask_target(command, params));
+    photocraft_engine::filters::displace_empty_refusal(&app.session, &params).map_err(|error| {
+        let why = error.to_string();
+        crate::dialogs::alerts::alert(app, crate::app::translated_refusal(&why).unwrap_or_else(|| tl!(&why).to_string()));
+        why
+    })
 }
 
 /// Picture Frame in an area it is too large for: an alert says so instead of opening the dialog (#31608). The error
