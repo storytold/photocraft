@@ -11,10 +11,19 @@ fn offsets(angle: f32, distance: f32) -> Vec<(f64, f64)> {
     let distance = distance.abs();
     let steps = distance.ceil() as i32;
     let (sin, cos) = angle.to_radians().sin_cos();
+    let (ux, uy) = if cos.abs() >= sin.abs() {
+        if cos < 0.0 { (-cos, sin) } else { (cos, -sin) }
+    } else if -sin < 0.0 {
+        (-cos, sin)
+    } else {
+        (cos, -sin)
+    };
+    let step = distance / steps as f32;
+    let half = steps / 2;
     (0..=steps)
         .map(|i| {
-            let t = i as f32 / steps as f32 - 0.5;
-            (f64::from(cos * distance * t), -f64::from(sin * distance * t))
+            let offset = (i - half) as f32 * step;
+            (f64::from(ux * offset), f64::from(uy * offset))
         })
         .collect()
 }
