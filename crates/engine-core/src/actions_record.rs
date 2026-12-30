@@ -460,8 +460,14 @@ pub(crate) fn tool_stroke(id: &str) -> bool {
 
 /// Visibility gestures name a layer for replay, since document-local ids change on another image.
 /// 32-bit Preview Options keeps a document's value for each one left out, so its step takes all
-/// three as the document has them now, after the command (#27409).
+/// three as the document has them now, after the command (#27409). Video Frames to Layers keeps no `askOverLimit`:
+/// a played step has no one to answer, so it imports up to the frame limit (#26747).
 pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
+    if id == "file.import.videoFramesToLayers"
+        && let Some(object) = p.as_object_mut()
+    {
+        object.remove("askOverLimit");
+    }
     if s.recording.target.is_some()
         && id == "view.thirtyTwoBitPreviewOptions"
         && let Some(h) = s.active().and_then(|st| s.color().hdr.get(&st.doc.id))

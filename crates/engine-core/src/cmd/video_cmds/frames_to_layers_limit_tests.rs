@@ -3,7 +3,7 @@
 
 use super::*;
 use photocraft_codecs::web::{GifFrame, encode_gif_animated};
-use serde_json::json;
+use serde_json::{Value, json};
 
 const COMMAND: &str = "file.import.videoFramesToLayers";
 
@@ -92,6 +92,70 @@ fn asking_first_leaves_the_document_alone_over_the_limit() {
     assert_eq!(r["layers"], 500);
     assert_eq!(s.active().unwrap().history.past_len(), history + 1);
 
-    let err = s.execute(COMMAND, json!({"path": &path, "askOverLimit": "yes"})).unwrap_err().to_string();
-    assert!(err.contains("askOverLimit"), "{err}");
+    let layers = s.active().unwrap().doc.layer_count();
+    for bad in [json!("yes"), Value::Null] {
+        let err = s.execute(COMMAND, json!({"path": &path, "askOverLimit": bad})).unwrap_err().to_string();
+        assert!(err.contains("askOverLimit"), "{bad}: {err}");
+    }
+    assert_eq!(s.active().unwrap().doc.layer_count(), layers, "a refused call imports nothing");
+}
+
+#[test]
+fn a_recorded_import_keeps_no_question_and_plays_capped() {
+    let mut s = session();
+    s.execute("actions.record", json!({"name": "Import"})).unwrap();
+    let path = footage("record", 3);
+    s.execute(COMMAND, json!({"path": &path, "askOverLimit": true})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let steps = s.execute("actions.get", json!({"action": "Import"})).unwrap()["steps"].clone();
+    assert_eq!(steps, json!([[COMMAND, {"path": &path}]]));
+
+    // The same folder holds more footage when the action is played.
+    assert_eq!(footage("record", 600), path);
+    let before = s.active().unwrap().doc.layer_count();
+    s.execute("actions.play", json!({"action": "Import"})).unwrap();
+    assert_eq!(s.active().unwrap().doc.layer_count(), before + 500);
+}
+
+#[test]
+fn a_call_that_only_asks_records_no_step() {
+    let mut s = session();
+    let path = footage("asked", 501);
+    s.execute("actions.record", json!({"name": "Asked"})).unwrap();
+    let r = s.execute(COMMAND, json!({"path": &path, "askOverLimit": true})).unwrap();
+    assert_eq!(r["overLimit"], true, "{r}");
+    s.execute("actions.stop", json!({})).unwrap();
+    let steps = s.execute("actions.get", json!({"action": "Asked"})).unwrap()["steps"].clone();
+    assert_eq!(steps, json!([]));
+}
+
+#[test]
+fn a_floating_selection_drops_only_when_frames_are_imported() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8, "background": "transparent"})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("paint", |doc, _| {
+        doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 2, 2), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 2, "height": 2})).unwrap();
+    s.execute("select.float", json!({"dx": 4, "dy": 0})).unwrap();
+    let path = footage("float", 501);
+    let st = s.active().unwrap();
+    let (doc, history) = (st.doc.clone(), st.history.past_len());
+    let offset = |s: &Session| crate::float_cmds::floating(s.active().unwrap()).map(|f| f.offset);
+
+    let r = s.execute(COMMAND, json!({"path": &path, "askOverLimit": true})).unwrap();
+    assert_eq!(r["overLimit"], true, "{r}");
+    assert!(s.execute(COMMAND, json!({"path": format!("{path}.missing")})).is_err());
+    let st = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&st.doc, &doc), "neither changes the document");
+    assert_eq!((st.history.past_len(), offset(&s)), (history, Some((4, 0))), "and the piece floats on");
+
+    // The import drops the piece first, as its own step.
+    s.execute(COMMAND, json!({"path": &path, "coalesce": "import"})).unwrap();
+    let st = s.active().unwrap();
+    assert_eq!((st.history.past_len(), offset(&s)), (history + 2, None));
+    assert_eq!(st.doc.layer(id).unwrap().surface().unwrap().rgba(4, 0)[3], 1.0, "dropped where it was shown");
 }

@@ -969,12 +969,13 @@ const FRAMES_TO_LAYERS_LIMIT: usize = 500;
 /// Footage with more than [`FRAMES_TO_LAYERS_LIMIT`] frames imports its first
 /// [`FRAMES_TO_LAYERS_LIMIT`]; the result then carries `limited` and a `note` that says so, next to
 /// `frames`, the number the footage has. With `askOverLimit` such footage changes nothing and the
-/// result is `overLimit` with no layers, so a caller can ask before it runs the capped import.
+/// result is `overLimit` with no layers, so a caller can ask before it runs the capped import. A
+/// floating selection drops only when frames are imported.
 fn frames_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.import.videoFramesToLayers";
     let path = p.get("path").and_then(Value::as_str).ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: "need `path`".into() })?.to_string();
     let ask = match p.get("askOverLimit") {
-        None | Some(Value::Null) => false,
+        None => false,
         Some(Value::Bool(ask)) => *ask,
         Some(_) => return Err(EngineError::BadParams { cmd: cmd.into(), msg: "`askOverLimit` must be true or false".into() }),
     };
@@ -984,6 +985,14 @@ fn frames_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let limit = FRAMES_TO_LAYERS_LIMIT;
     if found > limit && ask {
         return Ok(json!({"layers": 0, "frames": found, "limit": limit, "overLimit": true, "warnings": warnings}));
+    }
+    // `float_cmds` leaves a floating selection floating for this command, so that asking about the limit and footage
+    // that does not load change nothing. The Move is a step of its own, whatever key the caller gave the import.
+    if s.active().is_some_and(|st| crate::float_cmds::floating(st).is_some()) {
+        let key = s.coalesce_request.take();
+        let dropped = crate::float_cmds::drop_floating(s);
+        s.coalesce_request = key;
+        dropped?;
     }
     frames.truncate(limit);
     let n = frames.len();
