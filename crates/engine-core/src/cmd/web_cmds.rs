@@ -29,6 +29,8 @@ mod save_web;
 mod settings;
 mod share;
 
+#[cfg(any(unix, windows))]
+pub(crate) use assets::DesktopAssetDir;
 #[cfg(test)]
 pub(crate) use assets::check_svg_pixels;
 use assets::image_assets;
@@ -55,6 +57,9 @@ pub fn on_saved(s: &Session, index: usize) -> Option<Value> {
         return None;
     }
     let dir = assets_dir(d.path.as_deref()?);
+    if let Err(e) = assets::ensure_not_reserved(s, d.doc.id, &dir) {
+        return Some(json!({"dir": dir, "files": [], "errors": [{"error": e.to_string()}]}));
+    }
     let (files, errors) = generate_assets(&d.doc, &dir);
     Some(json!({"dir": dir, "files": files, "errors": errors}))
 }
@@ -121,7 +126,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Image Assets",
             &["File", "Automate", "Generator Plug-Ins"],
             None,
-            r##"{"on":bool? (default: toggle),"dir":folder? (default <document>-assets next to the file)} → {enabled, files, errors}; layers named like "foo.png", "200% foo@2x.png", "48x48 icons/a.png8", "photo.jpg80%" are exported, now and after each save"##,
+            r##"{"on":bool? (default: toggle),"dir":folder? (default <document>-assets next to the file or on the Desktop before the first save, if available)} → {enabled, dir, files, errors}; Desktop names are shortened to fit the suffix and the generated directory must have a UTF-8 path; an existing folder is reused unless another open document holds it or it replaced the folder this document claimed before. A Desktop where no folder can be made counts as no Desktop. Layers named like "foo.png", "200% foo@2x.png", "48x48 icons/a.png8", "photo.jpg80%" are exported, now and after each save"##,
             generator_enabled,
             image_assets
         ),
