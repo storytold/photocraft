@@ -590,16 +590,16 @@ pub(crate) fn transform_locks(l: &Layer, group: Locks, background: bool) -> Lock
     own.union(group)
 }
 
-/// Do `locks` stop a transform or warp of `l`? Lock all always does. A pixel layer that a selection limits
-/// (`selected`) keeps its place and gets its pixels changed, so there Lock image pixels stops it and Lock
-/// position doesn't; everything else moves whole, so Lock position does (#28136, measured). A selection on a
-/// fill or adjustment layer wasn't measured and counts as moving whole. A linked vector mask has no selected
-/// part: its path moves whole whatever is selected, so a layer that has one doesn't keep its place and Lock
-/// position stops it as well (a pixel layer with one is stopped by either lock).
+/// A selection changes the pixels of a raster layer in place, leaving its vector path fixed (#28946).
+/// Other kinds and generative layers still move whole, including their linked vector masks.
+pub fn transforms_selected_pixels(l: &Layer, selected: bool) -> bool {
+    selected && matches!(l.content, LayerContent::Raster(_)) && !moves_whole(l)
+}
+
+/// Lock all always refuses. Lock image pixels stops a change to selected pixels, and Lock position
+/// stops a whole-layer transform (#28136).
 pub(crate) fn locks_refuse(locks: Locks, l: &Layer, selected: bool) -> bool {
-    let part = selected && matches!(l.content, LayerContent::Raster(_)) && !moves_whole(l);
-    let path_moves = l.vector_mask.as_ref().is_some_and(|vm| vm.linked);
-    locks.all || (part && locks.pixels) || ((!part || path_moves) && locks.position)
+    locks.all || if transforms_selected_pixels(l, selected) { locks.pixels } else { locks.position }
 }
 
 /// Would a transform of the layer `id` be refused because it, a group around it, or (for a group)
@@ -1320,7 +1320,8 @@ fn apply_transform(
             }
         };
     }
-    if let Some(vm) = l.vector_mask.as_mut()
+    if !transforms_selected_pixels(l, lift.is_some())
+        && let Some(vm) = l.vector_mask.as_mut()
         && vm.linked
     {
         // As the linked mask above: a pixel layer's or a group's path follows the whole pixels they are drawn on.

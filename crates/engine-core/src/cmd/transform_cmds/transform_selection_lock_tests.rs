@@ -1,6 +1,5 @@
 //! #28136: with a selection on a pixel layer, Lock image pixels refuses Warp, Free Transform and the flips, and
-//! Lock position lets them run; without one it is the reverse. Lock all refuses both. A layer with a linked vector
-//! mask is refused by Lock position too, since the path moves whole.
+//! Lock position lets them run; without one it is the reverse. Lock all refuses both, including with a linked vector mask.
 
 use super::*;
 
@@ -65,24 +64,26 @@ fn without_a_selection_the_position_lock_decides() {
     check(false, &json!({"all": true}), false);
 }
 
-/// A linked vector mask's path moves whole whatever is selected, so with one the layer doesn't keep its place and
-/// Lock position refuses as well; an unlinked one stays where it is.
+/// #28946: the selection moves within the mask. Only moving the whole layer takes a linked path along.
 #[test]
-fn a_linked_vector_mask_keeps_the_position_lock_in_force_with_a_selection() {
+fn vector_masks_stay_for_selected_pixels_and_follow_the_whole_layer_when_linked() {
     let mask = |linked: bool| {
         let path = photocraft_doc::Path::new(vec![photocraft_doc::Subpath::polygon(&[(30.0, 30.0), (50.0, 30.0), (50.0, 50.0), (30.0, 50.0)])]);
         photocraft_doc::VectorMask { linked, ..photocraft_doc::VectorMask::new(path) }
     };
-    for (linked, locks, runs) in [
-        (true, json!({"position": true}), false),
-        (true, json!({"pixels": true}), false),
-        (true, json!({"all": true}), false),
-        (true, json!({}), true),
-        (false, json!({"position": true}), true),
-        (false, json!({"pixels": true}), false),
+    for (selected, linked, locks, runs) in [
+        (false, true, json!({"position": true}), false),
+        (false, true, json!({}), true),
+        (false, false, json!({}), true),
+        (true, true, json!({"position": true}), true),
+        (true, true, json!({"pixels": true}), false),
+        (true, true, json!({"all": true}), false),
+        (true, true, json!({}), true),
+        (true, false, json!({"position": true}), true),
+        (true, false, json!({"pixels": true}), false),
     ] {
         for (id, p) in commands() {
-            let mut s = session(true, json!({}));
+            let mut s = session(selected, json!({}));
             s.edit("vector mask", |doc, active| {
                 doc.layer_mut(active.unwrap()).unwrap().vector_mask = Some(mask(linked));
                 Ok(())
@@ -95,6 +96,8 @@ fn a_linked_vector_mask_keeps_the_position_lock_in_force_with_a_selection() {
             let result = s.execute(id, p);
             if runs {
                 result.unwrap_or_else(|e| panic!("{id} linked {linked} {locks}: {e}"));
+                let path = |doc: &Document| doc.layer(layer).unwrap().vector_mask.as_ref().unwrap().path.clone();
+                assert_eq!(path(&s.active().unwrap().doc) != path(&before), linked && !selected, "{id} selected {selected} linked {linked}");
             } else {
                 assert!(result.unwrap_err().to_string().contains("locked"), "{id} linked {linked} {locks}");
                 assert!(s.active().unwrap().doc == before, "{id} linked {linked} {locks}: nothing changed");

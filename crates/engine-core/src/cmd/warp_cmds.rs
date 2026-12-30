@@ -683,7 +683,8 @@ fn warp_layer_inner(
             None => whole(&m.surface)?,
         };
     }
-    if let Some(vm) = l.vector_mask.as_mut()
+    if !crate::transform_cmds::transforms_selected_pixels(l, lift.is_some())
+        && let Some(vm) = l.vector_mask.as_mut()
         && vm.linked
     {
         vm.path = crate::vector_cmds::map_path(&vm.path, None, Some(w))?;

@@ -466,10 +466,17 @@ fn box_map(t: &FreeTransform) -> Option<([f64; 4], [[f64; 2]; 4])> {
     Some((rect, corners(rect).map(|[x, y]| map.apply(Point::new(x, y))).map(|p| [p.x, p.y])))
 }
 
-/// Whether the moving pixels of layer `id` have to be composited in the layer's place: under a layer that
-/// blends with them (#27067), or in a clipping group that blends (#27073).
+/// A vector path clips the result of moving a selection, including pixels that used to be outside the path.
+pub(super) fn fixed_vector_mask(doc: &Document, id: LayerId) -> bool {
+    doc.layer(id).is_some_and(|l| {
+        l.vector_mask.as_ref().is_some_and(|v| v.enabled) && photocraft_engine::transform_cmds::transforms_selected_pixels(l, doc.selection.is_some())
+    })
+}
+
+/// Composite in the layer's place when a layer above blends with it, a clipping group blends,
+/// or its stationary vector mask must clip both the moved pixels and the remainder.
 pub(super) fn needed(doc: &Document, id: LayerId) -> bool {
-    super::has_uncovered_over(doc, id) || super::clip::blends(doc, id)
+    fixed_vector_mask(doc, id) || super::has_uncovered_over(doc, id) || super::clip::blends(doc, id)
 }
 
 /// The whole step a document can be reduced by for a composite of `scale` work pixels per document pixel.
@@ -613,10 +620,10 @@ fn as_pixels(layer: &mut Layer, shapes: bool) {
 
 /// Empties the moving layer `l` for its moved pixels, which carry its linked masks (and the others when
 /// `masked`); the rest of its look stays on it. `rest`, what a selection leaves of it, becomes its one
-/// child, with the linked masks.
+/// child, with the linked pixel mask. The vector mask stays on the group to clip both parts.
 pub(super) fn clear_for_moved(l: &mut Layer, rest: Option<&Surface>, masked: bool) {
     let empty = || LayerContent::Raster(Surface::new(photocraft_color::PixelFormat::RGBA8));
-    let linked = (l.mask.take_if(|m| masked || m.linked), l.vector_mask.take_if(|v| masked || v.linked));
+    let linked = (l.mask.take_if(|m| masked || m.linked), l.vector_mask.take_if(|v| rest.is_none() && (masked || v.linked)));
     l.content = match rest {
         Some(surface) => {
             let mut rest = Layer::new(l.name.clone(), LayerContent::Raster(surface.clone()));
