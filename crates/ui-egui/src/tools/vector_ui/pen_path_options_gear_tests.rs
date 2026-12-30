@@ -1,9 +1,10 @@
 //! #25230: the Pen's gear opens the Path Options popover (Thickness, Color, Rubber Band); the
 //! Curvature Pen has the same gear.
 
+use egui::accesskit::Role;
 use egui::vec2;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -38,6 +39,21 @@ fn a_second_click_on_the_gear_closes_path_options() {
     h.query_all_by_label("Path Options").next().unwrap().click();
     h.run_steps(3);
     assert!(h.query_by_label("Rubber Band").is_none(), "closed after the second click");
+}
+
+/// #13233: with the path colour at Default, the gear's swatch shows the colour its picker opens on.
+#[test]
+fn the_default_path_colour_swatch_shows_the_pickers_opening_colour() {
+    let mut h = bar(Tool::Pen);
+    h.get_by_label("Path Options").click();
+    h.run_steps(3);
+    let swatch = h.get_by_role_and_label(Role::ColorWell, "Color");
+    let shown = swatch.accesskit_node().value().expect("the swatch has a value");
+    swatch.click();
+    h.run_steps(3);
+    let report = crate::canvas::testing::control(h.state_mut(), "ui.inspect", json!({}));
+    let picker = report["result"]["dialogs"].as_array().and_then(|dialogs| dialogs.last()).expect("the picker opens");
+    assert_eq!(picker["fields"]["color"], json!(shown));
 }
 
 /// #33411: the Curvature Pen's gear edits the Pen's Rubber Band, and Reset Tool on it turns that off.
