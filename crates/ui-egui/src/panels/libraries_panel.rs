@@ -12,14 +12,15 @@ use craft::theme::Variant;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{
-    ActivateOn, Bind, CollectionEvent, CommandSet, MemoProps, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked,
+    ActivateOn, Bind, CollectionEvent, CommandSet, MemoProps, PopupKind, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    Trigger, clicked,
 };
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::layout_components::Row;
 use craft::ui::list::{List, ListRow, ThumbAspect, ThumbPoints, ThumbSize};
-use craft::ui::menu::PanelRow;
+use craft::ui::menu::{Menu, MenuItem, PanelRow};
 use craft::ui::notices::{Notice, NoticeIcon, NoticeLayout};
-use craft::ui::primitives::IconSpec;
+use craft::ui::primitives::{FacePaint, IconSpec};
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::Label;
@@ -30,6 +31,7 @@ use craft::ui::tile_grid::{CaptionPlace, ColumnRule, GridZoom, Tile, TileGrid};
 use egui::{Color32, ColorImage, Shape, Ui};
 use photocraft_doc::text::{CharStyle, TextRun};
 use photocraft_engine::Session;
+use photocraft_engine::asset_library_cmds::{Element, elements};
 use photocraft_engine::preset_store::{Asset, Library, LibraryItem, MAX_LIBRARY_NAME, PresetStoreExt, libraries_revision};
 use photocraft_engine::presets::swatches::{SwatchConv, hex};
 use serde_json::json;
@@ -138,6 +140,8 @@ pub struct LibrariesUi {
 enum Act {
     /// The form's button.
     Submit(NameForm),
+    /// The `type` of `library.add`, for the open library.
+    Add(String, &'static str),
     Delete(DeleteAsk),
 }
 
@@ -245,6 +249,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut Ui) {
     app.ui.libraries = state;
     match act {
         Some(Act::Submit(form)) => submit(app, form),
+        Some(Act::Add(library, what)) => add(app, &library, what),
         Some(Act::Delete(ask)) => ask_delete(app, ask),
         None => {}
     }
@@ -382,12 +387,22 @@ impl LibrariesUi {
         let library = self.library()?.clone();
         let (mut back, mut trash, mut picked, mut delete) = (false, false, None, None);
         let has_selected = self.selected.is_some();
+        let document = app.session.active();
+        let layer = document.and_then(|d| d.doc.layer(d.active_layer?));
+        let mut chosen = None;
         let mut closed = std::mem::take(&mut self.closed);
         let _ = Panel::new(tl!("Libraries"))
             .pickable()
             .footer(|ui, _| {
+                let add = FooterAction::new(IconId::new("plus"), tl!("Add elements")).enabled(document.is_some()).popup(PopupKind::Menu);
                 let delete = FooterAction::new(IconId::new(crate::icons::FOOTER_DELETE), tl!("Delete")).enabled(has_selected);
-                trash = FooterBar::actions([delete]).show_footer(ui).picked == Some(0);
+                // From the end edge, where the trash stands in every panel.
+                let bar = FooterBar::actions([delete, add]).show_footer(ui);
+                trash = bar.picked == Some(0);
+                if let Some(button) = bar.responses.get(1) {
+                    let menu = Menu::new(tl!("Add elements")).opened_by(button, Trigger::Press);
+                    chosen = menu.show(ui, |ui, _| add_rows(ui, &app.session, layer)).inner.flatten();
+                }
             })
             .show(ui, |ui, cx| {
                 if cx.surface_pressed() {
@@ -405,14 +420,10 @@ impl LibrariesUi {
                 back = clicked(&link);
                 self.notices(ui);
                 if self.contents.items.is_empty() {
-                    // The panel has no button that adds yet (#31324), so the hint names what does.
-                    let _ = Notice::new(
-                        Tone::Neutral,
-                        tl!("Scripts and agents can add colors, character styles, layer styles and graphics with the command library.add."),
-                    )
-                    .title(tl!("Start building a library"))
-                    .layout(NoticeLayout::Centred)
-                    .show(ui);
+                    let _ = Notice::new(Tone::Neutral, tl!("Select a layer and use + to add its colors, its style or a graphic of it."))
+                        .title(tl!("Start building a library"))
+                        .layout(NoticeLayout::Centred)
+                        .show(ui);
                 }
                 for kind in Kind::ALL {
                     let items: Vec<&LibraryItem> = self.contents.items.iter().filter(|item| Kind::of(&item.asset) == kind).collect();
@@ -439,6 +450,9 @@ impl LibrariesUi {
         if back {
             self.go(None);
             return None;
+        }
+        if let Some(what) = chosen {
+            return Some(Act::Add(library.id, what));
         }
         let item = delete.or_else(|| self.selected.clone().filter(|_| trash))?;
         Some(Act::Delete(DeleteAsk { library: library.id, item: Some(item) }))
@@ -491,6 +505,47 @@ impl LibrariesUi {
     }
 }
 
+/// The rows of the + button's menu: what the active layer has. → the `type` of `library.add` of the one that ran.
+fn add_rows(ui: &mut Ui, session: &Session, layer: Option<&photocraft_doc::Layer>) -> Option<&'static str> {
+    let conv = SwatchConv::new(session);
+    let elements = elements(session, layer);
+    let mut ran = None;
+    for (element, color) in &elements {
+        let (label, icon) = match element {
+            Element::StrokeColor => (tl!("Layer effect stroke color"), None),
+            Element::TextColor => (tl!("Text color"), None),
+            Element::ForegroundColor => (tl!("Foreground color"), None),
+            Element::LayerStyle => (tl!("Layer style"), Some("fx")),
+            Element::CharacterStyle => (tl!("Character style"), Some("type")),
+            Element::Graphic => (tl!("Graphic"), Some("image")),
+        };
+        let mut row = MenuItem::new(label);
+        if let Some(icon) = icon {
+            row = row.icon(IconSpec::svg(IconId::new(icon)));
+        }
+        if let Some(color) = color {
+            let rgb = conv.rgb(color);
+            let [r, g, b] = rgb8(rgb);
+            let face = FacePaint::new(u64::from(u32::from_be_bytes([0, r, g, b])), move |cx, rect| {
+                cx.data_shapes([Shape::rect_filled(rect, 0.0, Color32::from_rgb(r, g, b))]);
+            });
+            row = row.sample(ThumbAspect::SQUARE, face).description(hex(rgb).to_uppercase());
+        }
+        if row.show(ui).ran {
+            ran = Some(element.id());
+        }
+    }
+    // With the foreground colour alone it would say the same twice.
+    if elements.len() > 1 && MenuItem::new(tl!("Add all")).show(ui).ran {
+        ran = Some("all");
+    }
+    ran
+}
+
+fn rgb8(rgb: [f32; 3]) -> [u8; 3] {
+    rgb.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
 /// Rows and tiles by id, with the names typing finds them by.
 struct Keyed<'a>(Vec<(&'a str, &'a str)>);
 
@@ -525,7 +580,7 @@ fn tile<'a>(app: &PhotocraftApp, conv: &SwatchConv, item: &'a LibraryItem) -> Ti
             let rgb = conv.rgb(color);
             let value = hex(rgb).to_uppercase();
             let named = if value.eq_ignore_ascii_case(name) { value } else { format!("{name}, {value}") };
-            let [r, g, b] = rgb.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+            let [r, g, b] = rgb8(rgb);
             Tile::new(Label::from(named.clone())).tooltip(Label::from(named)).thumb(ThumbAspect::SQUARE, move |cx, rect| {
                 cx.data_shapes([Shape::rect_filled(rect, 0.0, Color32::from_rgb(r, g, b))]);
             })
@@ -656,6 +711,16 @@ fn submit(app: &mut PhotocraftApp, form: NameForm) {
         }
         Err(e) => {
             app.ui.libraries.ask_focus(Focus::Name);
+            alerts::report_error(app, e);
+        }
+    }
+}
+
+/// Adds what the active layer has, which leaves the layer as it is.
+fn add(app: &mut PhotocraftApp, library: &str, what: &'static str) {
+    match app.run("library.add", json!({"library": library, "type": what})) {
+        Ok(_) => announce(app.ctx(), tl!("Added to the library").to_owned(), Politeness::Polite),
+        Err(e) => {
             alerts::report_error(app, e);
         }
     }

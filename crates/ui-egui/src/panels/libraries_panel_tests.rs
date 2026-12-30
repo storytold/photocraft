@@ -13,10 +13,10 @@ use crate::PhotocraftApp;
 use crate::dialogs::alerts;
 use crate::panel_docking::{is_front, show_panel};
 
-type H = Harness<'static, Box<PhotocraftApp>>;
+pub(super) type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// The app with its store in `files`, the panel in front and, with `document`, a small document open.
-fn harness(files: &MemBackend, document: bool) -> H {
+pub(super) fn harness(files: &MemBackend, document: bool) -> H {
     let files = files.clone();
     let mut h = Harness::builder().with_size(vec2(1600.0, 1140.0)).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
@@ -38,7 +38,7 @@ fn harness(files: &MemBackend, document: bool) -> H {
     h
 }
 
-fn run(h: &mut H, id: &str, params: Value) -> Value {
+pub(super) fn run(h: &mut H, id: &str, params: Value) -> Value {
     let reply = h.state_mut().run(id, params).unwrap_or_else(|e| panic!("{id}: {e}"));
     h.run_steps(4);
     reply
@@ -54,16 +54,16 @@ fn write(h: &mut H, text: &str) {
     h.run_steps(4);
 }
 
-fn click(h: &mut H, role: Role, label: &str) {
+pub(super) fn click(h: &mut H, role: Role, label: &str) {
     h.get_by_role_and_label(Role::TabPanel, "Libraries").get_by_role_and_label(role, label).click();
     h.run_steps(4);
 }
 
-fn shown(h: &H, label: &str) -> bool {
+pub(super) fn shown(h: &H, label: &str) -> bool {
     h.get_by_role_and_label(Role::TabPanel, "Libraries").query_all_by_label(label).next().is_some()
 }
 
-fn enabled(h: &H, label: &str) -> bool {
+pub(super) fn enabled(h: &H, label: &str) -> bool {
     !h.get_by_role_and_label(Role::TabPanel, "Libraries").get_by_role_and_label(Role::Button, label).accesskit_node().is_disabled()
 }
 

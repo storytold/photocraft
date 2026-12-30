@@ -3,8 +3,9 @@
 //! history. A session without a preset store (headless, and tests) has libraries of its own until it ends, and says so with
 //! `stored: false`.
 
+use photocraft_color::ColorMode;
 use photocraft_doc::text::CharStyle;
-use photocraft_doc::{Document, Layer, LayerContent, Pattern};
+use photocraft_doc::{Document, Effect, FxPaint, Layer, LayerContent, Pattern, StrokeFx};
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
@@ -124,42 +125,159 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
 /// An asset to add: the name it gets when none is given, what it is, and the document it keeps beside it.
 type NewAsset = (String, Asset, Option<Document>);
 
+/// What a layer has for a library, in the order the Libraries panel offers it, and the foreground colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Element {
+    StrokeColor,
+    TextColor,
+    ForegroundColor,
+    LayerStyle,
+    CharacterStyle,
+    Graphic,
+}
+
+impl Element {
+    const ALL: [Self; 6] = [Self::StrokeColor, Self::TextColor, Self::ForegroundColor, Self::LayerStyle, Self::CharacterStyle, Self::Graphic];
+
+    /// The `type` of `library.add`.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::StrokeColor => "strokeColor",
+            Self::TextColor => "textColor",
+            Self::ForegroundColor => "color",
+            Self::LayerStyle => "layerStyle",
+            Self::CharacterStyle => "characterStyle",
+            Self::Graphic => "graphic",
+        }
+    }
+
+    fn asset(self, s: &Session, p: &Value, cmd: &str) -> Result<NewAsset> {
+        match self {
+            Self::StrokeColor | Self::TextColor => {
+                let layer = target(s, p)?;
+                let color = layer_color(self, layer).ok_or_else(|| EngineError::Other(format!("the layer has no {}", self.id())))?;
+                Ok(color_asset(s, color))
+            }
+            Self::ForegroundColor => color(s, p, cmd),
+            Self::LayerStyle => layer_style(s, p),
+            Self::CharacterStyle => character_style(s, p),
+            Self::Graphic => graphic(s, p, cmd),
+        }
+    }
+}
+
+/// The elements of `layer`, with their colours, and the foreground colour. An adjustment has no picture of its own.
+pub fn elements(s: &Session, layer: Option<&Layer>) -> Vec<(Element, Option<SwatchColor>)> {
+    let has_layers = s.active().is_some_and(|d| crate::layer_copy_cmds::layered(d.doc.mode));
+    let offered = |element: Element| match element {
+        Element::ForegroundColor => Some(Some(foreground(s))),
+        Element::StrokeColor | Element::TextColor => layer_color(element, layer?).map(Some),
+        Element::LayerStyle => (!layer?.effects.items.is_empty()).then_some(None),
+        Element::CharacterStyle => matches!(layer?.content, LayerContent::Text(_)).then_some(None),
+        Element::Graphic => (has_layers && !matches!(layer?.content, LayerContent::Adjustment(_) | LayerContent::Filter(_))).then_some(None),
+    };
+    Element::ALL.into_iter().filter_map(|element| offered(element).map(|color| (element, color))).collect()
+}
+
+/// The colour of the layer's Stroke effect, or of the start of its text.
+fn layer_color(element: Element, layer: &Layer) -> Option<SwatchColor> {
+    let color = match (element, &layer.content) {
+        (Element::StrokeColor, _) => layer.effects.items.iter().find_map(|effect| match effect {
+            Effect::Stroke(StrokeFx { paint: FxPaint::Color(color), .. }) => Some(*color),
+            _ => None,
+        })?,
+        (Element::TextColor, LayerContent::Text(text)) => crate::type_extra_cmds::style_at(text, 0).unwrap_or_default().color,
+        _ => return None,
+    };
+    let c = color.c;
+    Some(match color.mode {
+        ColorMode::Cmyk => SwatchColor::Cmyk(c),
+        ColorMode::Lab => SwatchColor::Lab([c[0] * 100.0, c[1] * 255.0 - 128.0, c[2] * 255.0 - 128.0]),
+        _ => SwatchColor::Rgb(color.to_rgb()),
+    })
+}
+
+fn target<'a>(s: &'a Session, p: &Value) -> Result<&'a Layer> {
+    let id = crate::commands::layer_param(s, p)?;
+    s.active().and_then(|d| d.doc.layer(id)).ok_or(EngineError::NoLayer(id))
+}
+
 fn add(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "library.add";
     let library = library_param(s, p, CMD)?;
-    let (own_name, asset, document) = match p.get("type").and_then(Value::as_str) {
-        Some("color") => color(s, p, CMD)?,
-        Some("characterStyle") => character_style(s, p)?,
-        Some("layerStyle") => layer_style(s, p)?,
-        Some("graphic") => graphic(s, p, CMD)?,
-        _ => return Err(bad(CMD, "pass `type`: color, characterStyle, layerStyle or graphic")),
+    let name = name_param(p, CMD)?;
+    let kind = p.get("type").and_then(Value::as_str).unwrap_or_default();
+    let all = kind == "all";
+    let wanted: Vec<Element> = if all {
+        if name.is_some() || p.get("color").is_some() {
+            return Err(bad(CMD, "`all` takes no `name` and no `color`"));
+        }
+        elements(s, Some(target(s, p)?)).into_iter().map(|(element, _)| element).collect()
+    } else {
+        vec![
+            Element::ALL
+                .into_iter()
+                .find(|element| element.id() == kind)
+                .ok_or_else(|| bad(CMD, "pass `type`: color, textColor, strokeColor, characterStyle, layerStyle, graphic or all"))?,
+        ]
     };
-    let name = name_param(p, CMD)?.unwrap_or(own_name);
-    let document = document
-        .map(|d| photocraft_format::save_to_bytes(&d, &Default::default()).map_err(|e| EngineError::Other(format!("can't keep `{name}` in the library: {e}"))))
-        .transpose()?;
+    // Everything is made before anything is written: all of it is added, or nothing.
+    let mut made = Vec::with_capacity(wanted.len());
+    for element in wanted {
+        let (own_name, asset, document) = element.asset(s, p, CMD)?;
+        let name = name.clone().unwrap_or(own_name);
+        let document = document
+            .map(|d| {
+                photocraft_format::save_to_bytes(&d, &Default::default()).map_err(|e| EngineError::Other(format!("can't keep `{name}` in the library: {e}")))
+            })
+            .transpose()?;
+        made.push((name, asset, document));
+    }
     let libraries = s.libraries()?;
-    let item = libraries.add(&library.id, &name, &asset, document.as_deref()).map_err(EngineError::Other)?;
-    Ok(json!({"library": library.id, "item": item, "name": name, "stored": libraries.stored}))
+    let mut added: Vec<(String, String)> = Vec::new();
+    for (name, asset, document) in made {
+        match libraries.add(&library.id, &name, &asset, document.as_deref()) {
+            Ok(item) => added.push((item, name)),
+            Err(e) => {
+                for (item, _) in &added {
+                    libraries.remove_item(&library.id, item).ok();
+                }
+                return Err(EngineError::Other(e));
+            }
+        }
+    }
+    let mut reply = json!({"library": library.id, "stored": libraries.stored});
+    if all {
+        reply["items"] = added.into_iter().map(|(item, name)| json!({"item": item, "name": name})).collect();
+    } else if let Some((item, name)) = added.pop() {
+        reply["item"] = json!(item);
+        reply["name"] = json!(name);
+    }
+    Ok(reply)
 }
 
-/// A colour: the one given, else the foreground colour. It is called by its hex value.
+fn foreground(s: &Session) -> SwatchColor {
+    let [r, g, b, _] = s.tools.foreground;
+    SwatchColor::Rgb([r, g, b].map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 }))
+}
+
+/// A colour: the one given, else the foreground colour.
 fn color(s: &Session, p: &Value, cmd: &str) -> Result<NewAsset> {
     let color = match p.get("color") {
-        None | Some(Value::Null) => {
-            let [r, g, b, _] = s.tools.foreground;
-            SwatchColor::Rgb([r, g, b].map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 }))
-        }
+        None | Some(Value::Null) => foreground(s),
         Some(v) => color_from_param(v).map_err(|e| bad(cmd, e))?,
     };
-    Ok((hex(SwatchConv::new(s).rgb(&color)).to_uppercase(), Asset::Color { color }, None))
+    Ok(color_asset(s, color))
+}
+
+/// A colour is called by its hex value.
+fn color_asset(s: &Session, color: SwatchColor) -> NewAsset {
+    (hex(SwatchConv::new(s).rgb(&color)).to_uppercase(), Asset::Color { color }, None)
 }
 
 /// The style a type layer's text starts with. It is called by its font.
 fn character_style(s: &Session, p: &Value) -> Result<NewAsset> {
-    let id = crate::commands::layer_param(s, p)?;
-    let layer = s.active().and_then(|d| d.doc.layer(id)).ok_or(EngineError::NoLayer(id))?;
-    let LayerContent::Text(text) = &layer.content else { return Err(EngineError::Other("the layer is not a type layer".into())) };
+    let LayerContent::Text(text) = &target(s, p)?.content else { return Err(EngineError::Other("the layer is not a type layer".into())) };
     let style = crate::type_extra_cmds::style_at(text, 0).unwrap_or_default();
     // The document's named style it was made with means nothing in another document.
     let attrs = photocraft_doc::text_styles::char_attrs(&CharStyle { style_sheet: None, ..style.clone() });
@@ -175,7 +293,7 @@ fn layer_style(s: &Session, p: &Value) -> Result<NewAsset> {
         return Err(EngineError::Other("the layer has no layer effects".into()));
     }
     // A layer with these effects alone, to find and bind the patterns as a copied layer's are.
-    let mut holder = Document::new("Patterns", photocraft_geom::Size::new(1, 1), photocraft_color::ColorMode::Rgb, doc.depth);
+    let mut holder = Document::new("Patterns", photocraft_geom::Size::new(1, 1), ColorMode::Rgb, doc.depth);
     let empty = holder.clone();
     let mut wearer = Layer::raster("", holder.pixel_format());
     wearer.effects.items.clone_from(&layer.effects.items);
@@ -301,7 +419,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "library.add",
             "Add to Library",
-            r##"{"library":id|name,"type":"color|characterStyle|layerStyle|graphic","name":str? (default a color's hex value, a character style's font, else the layer's name),"color":"#rrggbb"|{"model":"rgb|hsb|cmyk|lab|gray","values":[…]}? (color; default the foreground color),"layer":id? (the other types; default the active layer, for a graphic the selected layers),"layers":[id,…]? (graphic)} → library, item (its id), name, stored. Leaves the document as it is"##,
+            r##"{"library":id|name,"type":"color|textColor|strokeColor|characterStyle|layerStyle|graphic|all","name":str? (default a color's hex value, a character style's font, else the layer's name),"color":"#rrggbb"|{"model":"rgb|hsb|cmyk|lab|gray","values":[…]}? (color; default the foreground color),"layer":id? (the other types; default the active layer, for a graphic the selected layers),"layers":[id,…]? (graphic)} → library, item (its id), name, stored; `all` (the foreground color and everything the layer has) → library, items [{item,name}], stored. Leaves the document as it is"##,
             add,
         ),
         spec("library.renameItem", "Rename Library Item", r##"{"library":id|name,"item":id,"name":str}"##, rename_item),

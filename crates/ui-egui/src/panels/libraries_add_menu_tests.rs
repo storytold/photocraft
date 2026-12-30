@@ -1,0 +1,107 @@
+//! #31324: the + button of the Libraries panel adds what the active layer has to the open library.
+
+use egui::Key;
+use egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT as _, Queryable};
+use photocraft_engine::preset_store::MemBackend;
+use serde_json::json;
+
+use super::libraries_panel_tests::{H, click, enabled, harness, run, shown};
+
+const ADD: &str = "Add elements";
+
+/// An open library, and with `document` a red pixel layer, `Box`, under the black 48 px type layer `Hello`.
+fn library(document: bool) -> H {
+    let mut h = harness(&MemBackend::default(), document);
+    if document {
+        run(&mut h, "layer.new.layer", json!({"name": "Box"}));
+        run(&mut h, "select.rect", json!({"x": 10, "y": 10, "width": 40, "height": 10}));
+        run(&mut h, "edit.fill", json!({"color": "#ff0000"}));
+        run(&mut h, "type.create", json!({"text": "Hello", "x": 5, "y": 50, "size": 48, "color": "#000000"}));
+    }
+    run(&mut h, "tools.setColors", json!({"foreground": "#ff8000"}));
+    run(&mut h, "library.create", json!({"name": "Mine"}));
+    click(&mut h, Role::ListItem, "Mine");
+    h
+}
+
+/// The rows of the button's menu, which stays open.
+fn rows(h: &mut H) -> Vec<String> {
+    let all = |h: &H| h.query_all_by_role(Role::MenuItem).filter_map(|node| node.accesskit_node().label()).collect::<Vec<_>>();
+    let menu_bar = all(h);
+    click(h, Role::Button, ADD);
+    h.run_steps(4);
+    all(h).into_iter().filter(|row| !menu_bar.contains(row)).collect()
+}
+
+fn pick(h: &mut H, row: &str) {
+    click(h, Role::Button, ADD);
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::MenuItem, row).click();
+    h.run_steps(8);
+}
+
+fn names(h: &mut H) -> Vec<String> {
+    let reply = run(h, "library.get", json!({"library": "Mine"}));
+    reply["items"].as_array().unwrap().iter().map(|item| item["name"].as_str().unwrap().to_owned()).collect()
+}
+
+fn select(h: &mut H, layer: &str) {
+    run(h, "layer.select", json!({"layer": layer}));
+}
+
+#[test]
+fn the_menu_offers_what_the_layer_has() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = library(true);
+    assert_eq!(rows(&mut h), ["Text color", "Foreground color", "Character style", "Graphic", "Add all"]);
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+    select(&mut h, "Box");
+    assert_eq!(rows(&mut h), ["Foreground color", "Graphic", "Add all"]);
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+    run(&mut h, "layer.layerStyle.stroke", json!({"size": 3, "color": "#00ff00"}));
+    assert_eq!(rows(&mut h), ["Layer effect stroke color", "Foreground color", "Layer style", "Graphic", "Add all"]);
+}
+
+#[test]
+fn each_row_adds_one_asset_and_add_all_everything() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = library(true);
+    let document = |h: &H| {
+        let state = h.state().session.active().unwrap();
+        (state.doc.layers.clone(), state.history.past_len())
+    };
+    let before = document(&h);
+    pick(&mut h, "Foreground color");
+    pick(&mut h, "Add all");
+    let font = names(&mut h).remove(3);
+    assert_eq!(names(&mut h), ["#FF8000", "#000000", "#FF8000", font.as_str(), "Hello"], "a color can be there twice");
+    assert!(before == document(&h), "the document is as it was");
+    assert!(["Colors", "Character styles", "Graphics"].iter().all(|title| shown(&h, title)));
+
+    select(&mut h, "Box");
+    run(&mut h, "layer.layerStyle.stroke", json!({"size": 3, "color": "#00ff00"}));
+    for row in ["Layer effect stroke color", "Layer style", "Graphic"] {
+        pick(&mut h, row);
+    }
+    assert_eq!(names(&mut h)[5..], ["#00FF00", "Box", "Box"]);
+}
+
+/// An empty layer has no picture: Add all says so and adds none of the others.
+#[test]
+fn add_all_adds_everything_or_nothing() {
+    let mut h = library(true);
+    run(&mut h, "layer.new.layer", json!({"name": "Empty"}));
+    let refused = h.state_mut().run("library.add", json!({"library": "Mine", "type": "all"}));
+    assert!(refused.is_err());
+    assert_eq!(names(&mut h), Vec::<String>::new());
+}
+
+#[test]
+fn the_button_needs_a_document() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    assert!(!enabled(&library(false), ADD));
+    assert!(enabled(&library(true), ADD));
+}
