@@ -238,6 +238,16 @@ pub fn delete_returns_to(st: &crate::DocState, id: u64) -> Option<u64> {
     st.snapshots().get(i.checked_sub(1)?).map(|snap| snap.id)
 }
 
+/// The `selected` of a `history.deleteSnapshot`: false when omitted or null. Dispatch checks it with
+/// the params too, so a value that is no bool is refused before a floating selection drops.
+pub(crate) fn selected_param(p: &Value) -> Result<bool> {
+    match p.get("selected") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(bad("history.deleteSnapshot", "`selected` must be true or false")),
+    }
+}
+
 /// Deleting a snapshot. With `selected` (it is the History panel's selected snapshot) the snapshot
 /// above it becomes current and the document returns to it, as a click on that row does (#30344).
 /// Otherwise, and where [`delete_returns_to`] names none, the document and its history are unchanged.
@@ -248,11 +258,7 @@ pub fn delete_returns_to(st: &crate::DocState, id: u64) -> Option<u64> {
 fn delete_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "history.deleteSnapshot";
     let i = snapshot_index(s, CMD, p)?;
-    let selected = match p.get("selected") {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(_) => return Err(bad(CMD, "`selected` must be true or false")),
-    };
+    let selected = selected_param(p)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let id = st.snapshots().get(i).map(|snap| snap.id).ok_or_else(|| bad(CMD, "no such snapshot"))?;
     let above = if selected { delete_returns_to(st, id) } else { None };

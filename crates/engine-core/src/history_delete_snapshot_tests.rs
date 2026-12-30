@@ -111,10 +111,8 @@ fn a_session_denied_the_restore_keeps_the_snapshot_and_the_document() {
     assert_eq!(snapshot_names(&s), ["Snapshot 1"], "a delete that restores nothing is not refused");
 }
 
-/// The restore is refused before the delete's admission commits anything: a floating selection still floats.
-#[test]
-fn a_denied_restore_leaves_a_floating_selection_floating() {
-    let (mut s, _, snap) = session();
+/// Floats a selected square of the active layer and moves it by one pixel.
+fn float_a_square(s: &mut Session) {
     s.edit("square", |doc, active| {
         doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 12, 12), &[0.5, 0.5, 0.5, 1.0]);
         Ok(())
@@ -123,6 +121,30 @@ fn a_denied_restore_leaves_a_floating_selection_floating() {
     s.execute("select.rect", json!({"x": 4, "y": 4, "width": 4, "height": 4})).unwrap();
     s.execute("select.float", json!({"dx": 1})).unwrap();
     assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
+}
+
+/// A `selected` that is no bool is refused before the floating selection drops: the piece still floats.
+#[test]
+fn a_bad_selected_param_leaves_a_floating_selection_floating() {
+    let (mut s, _, snap) = session();
+    float_a_square(&mut s);
+    let before = states(&s);
+    let selection = s.active().unwrap().doc.selection.clone();
+    for bad in [json!("yes"), json!(1)] {
+        let err = s.execute("history.deleteSnapshot", json!({"snapshot": snap, "selected": bad})).unwrap_err();
+        assert!(err.to_string().contains("selected"), "{err}");
+    }
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the piece still floats");
+    assert_eq!(states(&s), before, "nothing was recorded");
+    assert!(s.active().unwrap().doc.selection == selection, "the selection stays");
+    assert_eq!(snapshot_names(&s).len(), 2, "nothing was deleted");
+}
+
+/// The restore is refused before the delete's admission commits anything: a floating selection still floats.
+#[test]
+fn a_denied_restore_leaves_a_floating_selection_floating() {
+    let (mut s, _, snap) = session();
+    float_a_square(&mut s);
     let before = states(&s);
     s.authorize = Some(|id, _| if id == "history.selectSnapshot" { Err(crate::EngineError::Other("denied".into())) } else { Ok(()) });
     assert!(s.execute("history.deleteSnapshot", json!({"snapshot": snap, "selected": true})).is_err());
