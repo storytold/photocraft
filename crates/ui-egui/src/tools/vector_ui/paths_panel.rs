@@ -405,7 +405,14 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                     open_stroke_dialog(app, &name, is_saved_layer(&doc, &selected));
                 }
                 PathsFooterButton::Stroke => {
-                    let mut params = with_params(base, json!({"tool": "brush"}));
+                    // #29327: a plain click strokes with the active tool when it is one of the
+                    // dialog's Tool list; any other tool strokes with the tool confirmed last in
+                    // the dialog (not remembered on main yet, so the Brush). The remembered
+                    // Simulate Pressure applies in both cases, and neither the active tool nor the
+                    // dialog's remembered tool changes.
+                    let tool = crate::canvas_tool_menu::pen_dialogs::stroke_tool_name(app.ui.tool).map(|name| json!(name)).unwrap_or_else(|| json!("brush"));
+                    let pressure = crate::canvas_tool_menu::pen_dialogs::remembered_simulate_pressure(app.ctx());
+                    let mut params = with_params(base, json!({"tool": tool, "simulatePressure": pressure}));
                     if let Some(subpaths) = crate::canvas_tool_menu::subpaths_selected_on(app, &name, is_saved_layer(&doc, &selected)) {
                         params["subpaths"] = json!(subpaths);
                     }
