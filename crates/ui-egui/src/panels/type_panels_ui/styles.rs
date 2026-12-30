@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::app::framework::{SourceStates, derived_states};
-use crate::dialogs::delete_character_styles_prompt;
+use crate::dialogs::delete_text_styles_prompt;
 
 /// The Type menu's commands that both styles panels' menus list as well.
 const DEFAULT_TYPE_STYLES: [&str; 2] = ["type.loadDefaultTypeStyles", "type.saveDefaultTypeStyles"];
@@ -102,18 +102,6 @@ pub(crate) fn paragraph_run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, 
 // panel kind and the panel's `Facts` (picked row, selection) are private, so the panel's own scope delivers it.
 pub(crate) fn run_fired(_app: &mut PhotocraftApp, _ctx: &egui::Context, _command: &CommandRef) -> bool {
     false
-}
-
-/// Deletes the paragraph style `id`. During a text edit it is part of the edit's state, so Cancel takes it back with
-/// the rest (#31560).
-fn delete_paragraph_style(app: &mut PhotocraftApp, id: u64) {
-    let mut p = json!({ "id": id });
-    if let Some(ed) = crate::type_tool::active_edit(app) {
-        p["coalesce"] = json!(ed.session);
-    }
-    if super::run(app, "type.paragraphStyle.delete", p).is_some() {
-        crate::type_tool::name_edit_history(app);
-    }
 }
 
 /// Whether the runs, each a length and a value, that reach into `start..end` all have the same value.
@@ -309,13 +297,9 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         Some(TextStyleAction::Duplicate(id)) => {
             super::run(app, &format!("{prefix}.duplicate"), json!({ "id": id }));
         }
-        // Deleting a character style asks first (#27579).
-        Some(TextStyleAction::Delete(id)) if !paragraph => delete_character_styles_prompt::request(app, &[id]),
-        Some(TextStyleAction::DeleteHighlighted) if !paragraph => delete_character_styles_prompt::request(app, &highlighted),
-        Some(TextStyleAction::Delete(id)) => {
-            delete_paragraph_style(app, id);
-            app.ui.type_panels.options = None;
-        }
+        // Deleting a style asks first (#27579, #31491).
+        Some(TextStyleAction::Delete(id)) => delete_text_styles_prompt::request(app, paragraph, &[id]),
+        Some(TextStyleAction::DeleteHighlighted) => delete_text_styles_prompt::request(app, paragraph, &highlighted),
         Some(TextStyleAction::Options(id)) if !paragraph => {
             if let Err(error) = u32::try_from(id).map_err(|e| e.to_string()).and_then(|id| super::options_dialog::open(app, id)) {
                 super::options_dialog::show_error(app, error);
@@ -327,12 +311,6 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
             for id in highlighted.iter().filter(|id| **id != 0 || paragraph) {
                 super::run(app, &format!("{prefix}.duplicate"), json!({ "id": id }));
             }
-        }
-        Some(TextStyleAction::DeleteHighlighted) => {
-            for id in highlighted.iter().filter(|id| **id != 0) {
-                delete_paragraph_style(app, *id);
-            }
-            app.ui.type_panels.options = None;
         }
         // Neither panel menu lists Select All Unused.
         _ => {}

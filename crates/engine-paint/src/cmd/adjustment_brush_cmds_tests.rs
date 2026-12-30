@@ -112,6 +112,28 @@ fn layer_names_count_per_label() {
     assert_eq!(active(&s).name, "Levels 2");
 }
 
+/// #31672: a stroke or an object never changes the mask of a hidden adjustment layer. Another kind still makes its own layer.
+#[test]
+fn a_hidden_adjustment_layers_mask_is_not_painted() {
+    let mut s = doc();
+    s.execute(CMD, dab("levels")).unwrap();
+    s.execute("layer.setProps", json!({"visible": false})).unwrap();
+    let before = (layer_count(&s), past(&s));
+    for target in [json!({"points": [[200, 200]]}), json!({"point": [200, 200]}), json!({"rect": [100, 100, 300, 300]})] {
+        let mut p = target.clone();
+        p["kind"] = json!("levels");
+        let e = s.execute(CMD, p).unwrap_err().to_string();
+        assert!(e.contains("the target layer is hidden"), "{target}: {e}");
+        assert_eq!((layer_count(&s), past(&s)), before, "{target}");
+        assert_eq!(mask_at(&s, 200, 200), 0.0, "{target}");
+    }
+    assert_eq!(s.execute(CMD, dab("curves")).unwrap()["created"], json!(true));
+
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("layer.setProps", json!({"visible": true})).unwrap();
+    assert_eq!(s.execute(CMD, dab("levels")).unwrap()["created"], json!(false), "shown again, it paints");
+}
+
 #[test]
 fn the_selection_becomes_the_mask_and_the_dab_is_not_clipped_to_it() {
     let mut s = doc();
@@ -247,6 +269,21 @@ fn subtract_paints_black_and_swaps_the_colours() {
     s.execute(CMD, json!({"kind": "levels", "points": [[700, 450]], "size": 40, "hardness": 1.0})).unwrap();
     assert!(mask_at(&s, 700, 450) >= 250.0, "Add paints white again");
     assert_eq!(s.tools.foreground, [1.0, 1.0, 1.0, 1.0]);
+}
+
+/// `subtract` acts on an existing layer's mask only: a new layer, by a stroke or by an object, is painted white.
+#[test]
+fn subtract_does_not_empty_a_new_layers_mask() {
+    for target in [json!({"points": [[600, 450]], "size": 100, "hardness": 1.0}), json!({"point": [600, 450]})] {
+        let mut s = doc();
+        let mut p = target.clone();
+        p["kind"] = json!("levels");
+        p["subtract"] = json!(true);
+        let r = s.execute(CMD, p).unwrap();
+        assert_eq!(r["created"], json!(true), "{target}");
+        assert!(mask_at(&s, 600, 450) >= 250.0, "{target}");
+        assert_eq!((s.tools.foreground, s.tools.background), ([1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0]), "{target}");
+    }
 }
 
 #[test]
@@ -440,6 +477,9 @@ fn a_named_colour_paints_only_an_existing_layers_mask() {
     };
     let both = grey_with("subtract", json!(true));
     let (point, rect) = (grey_with("point", json!([600, 450])), grey_with("rect", json!([500, 350, 200, 200])));
+    // A refused call leaves a moved floating selection floating: its drop would add a history state.
+    s.execute("select.rect", json!({"x": 500, "y": 350, "width": 200, "height": 200})).unwrap();
+    s.execute("select.float", json!({"target": "mask", "dx": 5})).unwrap();
     for refused in [both, point, rect, dab(json!("grey")), dab(json!(7)), dab(json!([0.5, 0.5]))] {
         let before = past(&s);
         assert!(s.execute(CMD, refused.clone()).is_err(), "{refused}");

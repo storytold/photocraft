@@ -189,10 +189,13 @@ pub struct SaveJob {
     pub path: String,
     /// A copy leaves the document's path and unsaved state alone.
     pub copy: bool,
+    /// Whether it writes a PSD's real merged image ([`PhotocraftApp::note_merged_image`]).
+    merged_image: bool,
     /// An automation save records without firing user-configured hooks.
     pub automation: bool,
     /// Where an automation save's file is on disk, recorded instead of `path` (its request path,
-    /// relative to the write root as it was when the save started; #21863).
+    /// relative to the write root as it was when the save started; #21863). Resolved then
+    /// ([`PhotocraftApp::saved_automation`]): `None` for a user's save, or a file with no location.
     pub location: Option<String>,
     /// The file the save writes, resolved when it started ([`file_written`]): a later save is
     /// compared with this, not with `location` resolved again, which a retargeted link in the write
@@ -239,6 +242,9 @@ pub struct JobsUi {
     pub place: Option<PlaceJob>,
     /// Content-Aware Fill settings waiting for their background fill: remembered when it is applied (#14254).
     pub(crate) caf_settings: Vec<(JobId, Value)>,
+    /// The Paste dialog's answers waiting for their background smart object paste: remembered when it lands
+    /// (`paste_vector_ui::on_job_event`, #11158).
+    pub(crate) paste_choices: Vec<(JobId, craft::ui::patterns::form_dialogs::ParamResult)>,
     /// The Preview box of a confirmed Diffuse dialog waiting for its background run: stored when the run is applied (#29475).
     /// Each carries the number of its confirmation (see `diffuse_confirmed`).
     pub(crate) diffuse_previews: Vec<(JobId, bool, u64)>,
@@ -261,6 +267,72 @@ pub struct JobsUi {
     pub(crate) batch_folder_jobs: Vec<(JobId, craft::ui::patterns::form_dialogs::FieldValue)>,
     /// Opened Files can pause for an error decision without creating a worker job.
     pub(crate) opened_batch_folder: Option<craft::ui::patterns::form_dialogs::FieldValue>,
+    /// Reveals of what a job added to a document that was not in view when it landed, until that
+    /// document is shown (see [`file_unseen`]).
+    unseen: Vec<UnseenReveal>,
+}
+
+/// What the Layers and History panels scroll to once document `doc` is shown.
+struct UnseenReveal {
+    doc: photocraft_doc::DocId,
+    layer: Option<photocraft_doc::LayerId>,
+    history: Option<craft::ui::patterns::panels::HistoryKey>,
+}
+
+impl UnseenReveal {
+    /// The entry for `doc`, made when there is none.
+    fn of(unseen: &mut Vec<UnseenReveal>, doc: photocraft_doc::DocId) -> &mut UnseenReveal {
+        let index = unseen.iter().position(|u| u.doc == doc).unwrap_or_else(|| {
+            unseen.push(UnseenReveal { doc, layer: None, history: None });
+            unseen.len() - 1
+        });
+        &mut unseen[index]
+    }
+}
+
+/// A job that ended in a document other than the one in view filed no reveal (both marks describe
+/// the active document), and showing the document files none either: keep what the job added
+/// for the document until it is shown ([`show_unseen`]).
+fn file_unseen(
+    app: &mut PhotocraftApp,
+    layers: Vec<(photocraft_doc::DocId, photocraft_doc::LayerId)>,
+    rows: Vec<(photocraft_doc::DocId, craft::ui::patterns::panels::HistoryKey)>,
+) {
+    for (doc, layer) in layers {
+        UnseenReveal::of(&mut app.jobs.unseen, doc).layer = Some(layer);
+    }
+    for (doc, key) in rows {
+        UnseenReveal::of(&mut app.jobs.unseen, doc).history = Some(key);
+    }
+}
+
+/// File the reveals kept for the document now in view, as a command that ran in it would have;
+/// forget those of documents that are closed.
+fn show_unseen(app: &mut PhotocraftApp) {
+    if app.jobs.unseen.is_empty() {
+        return;
+    }
+    let open: Vec<_> = app.session.documents().iter().map(|st| st.doc.id).collect();
+    app.jobs.unseen.retain(|u| open.contains(&u.doc));
+    let Some(shown) = app.session.active().map(|st| st.doc.id) else { return };
+    let Some(index) = app.jobs.unseen.iter().position(|u| u.doc == shown) else { return };
+    let unseen = app.jobs.unseen.remove(index);
+    // A reveal a command filed this frame (a control request runs before the job tick) is the
+    // newer one and stays; what was kept may be stale by now (Undo removed the layer or moved
+    // the row to redo), and then it is dropped.
+    if let Some(layer) = unseen.layer
+        && app.pending_reveal.is_none()
+        && app.session.active().is_some_and(|st| st.doc.layer(layer).is_some())
+    {
+        app.pending_reveal = Some((layer, craft::layers::ui::panel::Groups::Open));
+    }
+    if let Some(key) = unseen.history
+        && app.ui.history_reveal.is_none()
+        && crate::panels::history::selected_snapshot(app).is_none()
+        && crate::panels::history::current_key(app).as_ref() == Some(&key)
+    {
+        app.ui.history_reveal = Some(key);
+    }
 }
 
 /// A fresh identity for one failed file. Kept with the window's open bookkeeping, not persisted.
@@ -652,6 +724,8 @@ fn start_save_typed(
     let label = crate::i18n::fmt(tl!("Saving {name}"), &[("name", &name)]);
     let target = path.clone();
     let result_path = path.clone();
+    // Judged from the snapshot the worker writes: the live document may change while it runs.
+    let merged_image = PhotocraftApp::written_merged_image(&settings, &snapshot);
     let state = Arc::new(SaveState::default());
     let worker = Arc::clone(&state);
     #[cfg(not(target_arch = "wasm32"))]
@@ -677,6 +751,7 @@ fn start_save_typed(
     match started? {
         Started::Done(v) => {
             let warnings = warnings_of(&v);
+            app.note_merged_image(doc, &path, location.as_deref(), merged_image, copy, automation);
             if automation {
                 app.saved_automation(doc, revision, &path, location.as_deref(), &warnings, copy);
             } else {
@@ -694,6 +769,7 @@ fn start_save_typed(
                 revision,
                 path,
                 copy,
+                merged_image,
                 automation,
                 location,
                 written,
@@ -731,6 +807,7 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, labe
         JobOutcome::Done(v) => {
             #[cfg(not(target_arch = "wasm32"))]
             app.doc_watch.wrote(save.state.version.get().copied());
+            app.note_merged_image(save.doc, &save.path, save.location.as_deref(), save.merged_image, save.copy, save.automation);
             if save.automation {
                 // The control session's write root stores the bytes, as for an inline automation save.
                 app.saved_automation(save.doc, save.revision, &save.path, save.location.as_deref(), &warnings_of(&v), save.copy);
@@ -785,6 +862,8 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let history = crate::panels::history::mark(app);
     // A background job is journaled as it ends, after `run` returned: remember its values here (#29517, #27720).
     let journal_from = app.session.journal.len();
+    let layers_before = crate::layer_reveal::marks_all(app);
+    let rows_before = crate::panels::history::marks_all(app);
     if pressed(ctx) {
         settle_healing(app);
     }
@@ -799,7 +878,12 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if any_ended {
         crate::layer_reveal::file(app, revealed);
         crate::panels::history::file(app, history);
+        // A job's document may be another than the one in view (the user switched while it ran).
+        let layers = crate::layer_reveal::moved_unseen(app, &layers_before);
+        let rows = crate::panels::history::moved_unseen(app, &rows_before);
+        file_unseen(app, layers, rows);
     }
+    show_unseen(app);
     // Jobs that just ended freed slots: queued batch opens start now (#23908).
     app.drain_pending_opens();
     app.poll_os_clipboard_export(ctx);
@@ -982,6 +1066,13 @@ fn pressed(ctx: &egui::Context) -> bool {
     })
 }
 
+/// The same for the commands on every pixel of a layer or the picture: Image › Adjustments, Auto Tone, Auto Contrast,
+/// Auto Color, Flatten Image, Merge Visible and Stamp Visible.
+fn quiet_layer_or_adjustment(command: &str) -> bool {
+    command.starts_with("image.adjustments.")
+        || matches!(command, "image.autoTone" | "image.autoContrast" | "image.autoColor" | "layer.flattenImage" | "layer.mergeVisible" | "layer.stampVisible")
+}
+
 /// Whether `e` is a job that reports what it finished when stopped (Batch, RAW Develop's Save Images) ending with that
 /// report after a cancel: a stop the user asked for, not a finished operation.
 fn stopped_with_report(e: &JobEvent) -> bool {
@@ -1031,6 +1122,7 @@ fn beep_when_done(app: &PhotocraftApp, e: &JobEvent, cancelled_batch: bool) {
     if matches!(e.outcome, JobOutcome::Done(_))
         && !cancelled_batch
         && !QUIET_JOBS.contains(&e.command.as_str())
+        && !quiet_layer_or_adjustment(&e.command)
         && !e.command.starts_with("channel.load.slot")
         && app.session.prefs().general.beep_when_done
         && let Some(beep) = app.services.beep
@@ -1039,9 +1131,17 @@ fn beep_when_done(app: &PhotocraftApp, e: &JobEvent, cancelled_batch: bool) {
     }
 }
 
+/// The inline run's warning, which a job's immediate reply doesn't carry (`run_command`).
+fn job_warnings(app: &mut PhotocraftApp, command: &str, result: &Value) {
+    if command == "image.adjustments.gradientMap" {
+        crate::notices::io_result_warnings(app, result, tl!("Gradient Map"));
+    }
+}
+
 /// Handles one finished job: optional completion beep, waiting control replies, and the
 /// command-specific open, save, transform and recovery paths.
 fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
+    crate::adjust_preview::job_ended(app, e.id);
     let cancelled_batch = stopped_with_report(&e);
     end_batch_folder_job(app, ctx, &e);
     let loads = app.jobs.panel_channel_loads.len();
@@ -1082,6 +1182,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     // A Vanishing Point commit's session comes back when its job fails or is cancelled.
     crate::vp_ui::on_job_event(app, &e);
     crate::caf_ui::on_job_event(app, &e);
+    crate::paste_vector_ui::on_job_event(app, ctx, &e);
     crate::filter_dialog::on_diffuse_job_event(app, &e);
     crate::liquify_ui::on_job_event(app, &e);
     healing_ended(app, &e);
@@ -1200,6 +1301,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
             crate::view_cmds::dialogs::photomerge_landed(app, &e.command, result);
             app.ui.status = e.label;
             app.ui.status_error = false;
+            job_warnings(app, &e.command, result);
             app.tell_side_results(&e.command, result);
         }
         JobOutcome::Failed(err) => {

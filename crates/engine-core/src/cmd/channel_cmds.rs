@@ -45,6 +45,8 @@ mod bitmap_name_tests;
 mod calculations_new_document_tests;
 #[cfg(test)]
 mod duplicate_new_unsaved_tests;
+#[cfg(test)]
+mod new_spot_selection_tests;
 
 #[cfg(test)]
 mod reorder_history_tests;
@@ -287,7 +289,10 @@ pub use targeting::uses_multichannel_shortcuts;
 pub use targeting::{
     FILL_KEY_IDS, INK_FILTERS, follows_filter_mask, follows_target, follows_vector_mask_target, gray_target, ink_filter_refusal, read_target_surface,
 };
-pub use targeting::{InkTone, invert_region, is_multichannel_ink, is_spot_target, multichannel_grey, tone_rgba8, turned_over_within};
+pub use targeting::{
+    InkTone, ink_grey, invert_region, is_multichannel_ink, is_spot_target, mask_rgb_gray, mask_rgb_gray_deep, multichannel_grey, paints_ink_grey, tone_rgba8,
+    turned_over_within,
+};
 use targeting::{SLOT_KEY, target_cmd, target_slot};
 pub use targeting::{can_extend_target, joint_alpha_of_stroke};
 pub(crate) use targeting::{

@@ -91,10 +91,11 @@ pub(crate) mod params {
         PhotocraftApp, alerts, brush_preset_dialog, canvas_input, channel_options_ui, color_picker_ui, color_table_ui, conditional_mode_change_dialog,
         contact_sheet_ui, count_group_name_ui, duplicate_image_ui, duplicate_layer_ui, equalize_ui, file_forms, fill_script_ui, fill_ui, filter_dialog,
         history_options_ui, image_processor_ui, layer_from_background_ui, lens_batch_sources, lens_batch_ui, merge_channels_ui, new_group_ui, new_layer_ui,
-        paragraph_text_size, raw_options_ui, rename_layers_ui, smart_filter_dialog, snapshot_dialog, stack_dialog, stroke_ui,
+        paragraph_text_size, paste_vector_ui, raw_options_ui, rename_layers_ui, smart_filter_dialog, snapshot_dialog, stack_dialog, stroke_ui,
     };
     use crate::canvas::document_display::CanvasHost;
     use crate::type_tool::hyphenation_dialog;
+    use crate::type_tool::justification_dialog;
 
     /// Judges a held OK: a refusal's label, or `Ok`.
     type OkCheck = fn(&mut PhotocraftApp, &ParamResult) -> Result<(), Label>;
@@ -192,8 +193,14 @@ pub(crate) mod params {
             ..ParamFamily::new(crate::dialogs::convert_tool_presets_dialog::owns, crate::dialogs::convert_tool_presets_dialog::run_ok)
         },
         ParamFamily { check: Some(equalize_ui::check), cancel: Some(equalize_ui::cancel), ..ParamFamily::new(equalize_ui::owns, equalize_ui::run) },
+        ParamFamily { check: Some(paste_vector_ui::check), ..ParamFamily::new(paste_vector_ui::owns, paste_vector_ui::run) },
         ParamFamily { check: Some(paragraph_text_size::check), ..ParamFamily::new(paragraph_text_size::owns, paragraph_text_size::run) },
         ParamFamily { document: Some(hyphenation_dialog::document), ..ParamFamily::new(hyphenation_dialog::owns, hyphenation_dialog::run) },
+        ParamFamily {
+            check: Some(justification_dialog::check),
+            document: Some(justification_dialog::document),
+            ..ParamFamily::new(justification_dialog::owns, justification_dialog::run)
+        },
         ParamFamily {
             check: Some(crate::transform_tool::check_custom_grid),
             ..ParamFamily::new(crate::transform_tool::owns_custom_grid, crate::transform_tool::run_custom_grid)
@@ -415,9 +422,9 @@ pub(crate) mod params {
         app.framework.captured.get(key).cloned().unwrap_or(Value::Null)
     }
 
-    /// Frame forms, New Channel from a selection and a Warp Text that removes Faux Bold keep their opening document,
-    /// captured as `frameDocument`. Other families retain their own targeting policies: File Info, for example, can
-    /// edit an inactive document.
+    /// Frame forms, Paste, New Channel from a selection, Levels Auto Options, and Warp Text that removes Faux Bold
+    /// keep their opening document, captured as `frameDocument`. Other families retain their own targeting policies:
+    /// File Info, for example, can edit an inactive document.
     fn check_frame_document(app: &PhotocraftApp, key: &str) -> Result<(), Label> {
         let captured = captured(app, key);
         if let Some(document) = captured.get("frameDocument")
@@ -506,6 +513,15 @@ pub(crate) mod params {
                     }
                 }
             });
+            // An adjustment's OK runs as a background job that keeps the stored preview on screen. With Preview
+            // unticked that preview is an old one the canvas no longer shows, so it goes.
+            if answer.is_ok()
+                && result.key.starts_with("image.adjustments.")
+                && dialog_mut(app, id).is_some_and(|dialog| !dialog.is_previewing())
+                && app.filter_preview.as_ref().is_some_and(|p| p.key.dialog == id)
+            {
+                app.filter_preview = None;
+            }
             if let Some(dialog) = dialog_mut(app, id) {
                 dialog.answer_ok(answer);
             }
@@ -560,6 +576,12 @@ pub(crate) mod params {
                 let env = craft::ui::runtime::env::Env::of_root(ctx);
                 let message = contact_sheet_ui::value_message(&env, &(-999.0..=999.0));
                 range = Some(craft::ui::dialog::Alert::new(tl!("Displace"), message));
+            }
+            // Smart Blur uses the same limits in tenths for Radius and Threshold.
+            if key.as_deref() == Some("filter.blur.smartBlur") && range.is_some() {
+                let env = craft::ui::runtime::env::Env::of_root(ctx);
+                let message = contact_sheet_ui::value_message_with_decimals(&env, &(0.1..=100.0), 1..=1);
+                range = Some(craft::ui::dialog::Alert::new(tl!("Smart Blur"), message));
             }
             // These filters' alerts carry their name and plain limits, from the rows that were edited last.
             if let Some(command) = key.as_deref().filter(|command| filter_dialog::words_range_alerts(command)) {
@@ -717,11 +739,11 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     type_styles_clash_prompt::answer,
     crate::analysis::dialogs::existing_marker_answer,
     delete_brush_group_alert::answer,
-    delete_character_styles_prompt::answer,
     delete_group_alert::answer,
     delete_layer_prompt::answer,
     delete_layer_prompt::answer_menu,
     delete_layer_comp_prompt::answer,
+    delete_text_styles_prompt::answer,
     mask_trash_prompt::answer,
     disk_change_prompt::answer,
     #[cfg(not(target_arch = "wasm32"))]
@@ -871,8 +893,22 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     match_color_amounts::show_alert(app, ctx);
     // Shadows/Highlights' Color or Midtone typed past its range (#26567).
     shadows_highlights_dialog::show_alert(app, ctx);
-    // The Hyphenation dialog's Preview follows its values and ends with it (#29152).
-    crate::type_tool::hyphenation_dialog::follow(app);
+    // The Justification dialog's alerts, and its Preview, which follows its values and ends with it (#29164), and the
+    // Hyphenation dialog's Preview (#29152). Both previews are one canvas state: with one of the dialogs open only its
+    // follow runs, so the other's ending does not clear the preview it shows.
+    let open_key = app
+        .framework
+        .dialogs
+        .get::<craft::ui::patterns::form_dialogs::HostedParamDialog>()
+        .and_then(|dialog| craft::ui::dialog::StackDialog::key(dialog).map(str::to_owned));
+    let hyphenating = open_key.as_deref().is_some_and(crate::type_tool::hyphenation_dialog::owns);
+    let justifying = open_key.as_deref().is_some_and(crate::type_tool::justification_dialog::owns);
+    if !hyphenating {
+        crate::type_tool::justification_dialog::follow(app, ctx);
+    }
+    if !justifying {
+        crate::type_tool::hyphenation_dialog::follow(app);
+    }
 }
 
 /// One pass of the dialogs: the guide edit follows its dialog, the filter preview and the Preferences window are fed, the
@@ -1247,10 +1283,10 @@ mod define_pattern_empty_name_tests;
 #[cfg(test)]
 mod deinterlace_dialog_layout_tests;
 pub(crate) mod delete_brush_group_alert;
-pub(crate) mod delete_character_styles_prompt;
 pub mod delete_group_alert;
 pub(crate) mod delete_layer_comp_prompt;
 pub mod delete_layer_prompt;
+pub(crate) mod delete_text_styles_prompt;
 #[cfg(test)]
 mod diffuse_mode_tests;
 #[cfg(test)]
@@ -1358,6 +1394,7 @@ mod open_profile_modified_tests;
 pub mod open_prompt;
 pub mod palette;
 pub mod paragraph_text_size;
+pub mod paste_vector_ui;
 #[cfg(test)]
 mod paths_export_default_tests;
 #[cfg(test)]

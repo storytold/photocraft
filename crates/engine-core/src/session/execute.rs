@@ -38,6 +38,9 @@ impl Session {
         if id == "layer.new.layer" {
             crate::new_layer::precheck_mode(self, params)?;
         }
+        if id == crate::pattern_fill_cmds::CREATE {
+            crate::pattern_cmds::precheck_fill_props(self, params)?;
+        }
         if id == "layer.frame.setContent" {
             crate::frame_cmds::precheck_set_content(self, params)?;
         }
@@ -542,7 +545,7 @@ impl Session {
         // Select and Mask opened with no selection or layer mask makes its selection with the workspace's tools; OK
         // sends those edits, and they are what the command selects. The parameterless menu entry keeps its rule.
         if spec.id == "select.refineEdge" && makes_selection(params) {
-            return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
+            return crate::smartselect_cmds::select_mask_document(self);
         }
         // A warp that names its layer (an open warp session's commit) runs whatever else is
         // selected; the menu (no params) is greyed with several layers selected.

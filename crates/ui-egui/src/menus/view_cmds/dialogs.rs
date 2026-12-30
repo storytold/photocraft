@@ -800,6 +800,9 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 // The source group above draws and edits this field. Keep its typed default and
                 // remembered value here, since hosted forms don't remember custom rows.
                 Param::new("includeSubfolders", subfolders, ParamKind::bool(false)).shown(false),
+                Param::new("openFirstImage", tl!("Open First Image to Apply Settings"), ParamKind::bool(false))
+                    .enabled_when("source", "folder")
+                    .tooltip(tl!("Choose settings in RAW Develop for the first RAW image and use them for this run.")),
                 image_processor_section("2", tl!("Select location to save processed images")),
                 folder("output", tl!("Output Folder"), format!("{dir}/processed")),
                 image_processor_section("3", tl!("File Type")),
@@ -3115,6 +3118,9 @@ pub(crate) fn write_copy_with(app: &mut PhotocraftApp, doc: &photocraft_doc::Doc
     let (bytes, warnings) = export(doc, path, settings)?;
     let write = app.services.write.as_mut().ok_or("no writer configured")?;
     write(path, &bytes)?;
+    // Over the document's own file, its later plain Saves keep what this copy holds (#28449).
+    let merged = PhotocraftApp::written_merged_image(settings, doc);
+    app.note_merged_image(doc.id, path, None, merged, true, false);
     app.detach_others_from_file(path, doc.id);
     app.restamp_own_file(doc.id, path);
     if let Some(st) = app.session.document_mut(doc.id) {
