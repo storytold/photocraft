@@ -1368,6 +1368,7 @@ const RESETS_TO_OPENING: &[&str] = &[
     "filter.other.minimum",
     "filter.other.offset",
     "filter.pixelate.mezzotint",
+    emboss_angle::COMMAND,
     "filter.stylize.traceContour",
     "layer.matting.colorDecontaminate",
 ];
@@ -2284,7 +2285,7 @@ fn open_as(
     {
         fields.set("opacity", opacity);
     }
-    // Emboss opens with the last confirmed Angle; Reset gives the default, as for its other rows.
+    // Emboss opens with the last confirmed Angle. Reset restores that opening value.
     if filter_of(command) == emboss_angle::COMMAND
         && let Some(angle) = emboss_angle::remembered(app.ctx(), command)
     {
