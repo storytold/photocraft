@@ -94,8 +94,7 @@ fn example_invert_matches_builtin_invert_and_round_trips_the_registry() {
     let list = crate::session().execute("plugin.list", json!({})).unwrap();
     assert!(list["plugins"].as_array().unwrap().iter().any(|p| p["id"] == INVERT_ID));
 
-    // The built-in Invert is greyed in 32-bit RGB (#30388).
-    for depth in [8, 16] {
+    for depth in [8, 16, 32] {
         for with_selection in [false, true] {
             let mut a = doc(depth);
             let mut b = doc(depth);
@@ -104,10 +103,31 @@ fn example_invert_matches_builtin_invert_and_round_trips_the_registry() {
                 select_partial(&mut b);
             }
             let before = pixels(&a);
-            a.execute("image.adjustments.invert", json!({})).unwrap();
             let r = b.execute("plugin.run", json!({"id": INVERT_ID})).unwrap();
             assert_eq!(r["plugin"], INVERT_ID);
-            assert_eq!(pixels(&a), pixels(&b), "depth {depth}, selection {with_selection}");
+            if depth == 32 {
+                // The built-in Invert is greyed in 32-bit RGB (#30388): each colour sample moves
+                // towards 1 - v by the selection's amount, alpha kept; a clear pixel keeps its colour.
+                let amount = |x: i32, y: i32| match with_selection {
+                    false => 1.0,
+                    true if Rect::new(4, 4, 30, 9).contains(x, y) => 0.4,
+                    true if Rect::new(4, 4, 30, 20).contains(x, y) => 1.0,
+                    true => 0.0,
+                };
+                let got = pixels(&b);
+                for (i, (old, new)) in before.as_chunks::<4>().0.iter().zip(got.as_chunks::<4>().0).enumerate() {
+                    let (x, y) = ((i % 40) as i32, (i / 40) as i32);
+                    let k = if old[3] == 0.0 { 0.0 } else { amount(x, y) };
+                    for ch in 0..3 {
+                        let want = old[ch] + (1.0 - 2.0 * old[ch]) * k;
+                        assert!((new[ch] - want).abs() < 1e-5, "({x}, {y}) channel {ch}: {} want {want}", new[ch]);
+                    }
+                    assert_eq!(new[3], old[3], "({x}, {y}) alpha");
+                }
+            } else {
+                a.execute("image.adjustments.invert", json!({})).unwrap();
+                assert_eq!(pixels(&a), pixels(&b), "depth {depth}, selection {with_selection}");
+            }
             assert_ne!(pixels(&b), before);
             // One undo step.
             b.execute("edit.undo", json!({})).unwrap();

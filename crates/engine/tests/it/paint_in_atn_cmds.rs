@@ -33,12 +33,17 @@ mod fade_step_tests {
         (id.clone(), params["opacity"].as_f64().unwrap(), params["mode"].as_str().unwrap().to_owned())
     }
 
-    /// An 8 x 8 image, inverted so there is an edit to fade.
+    /// An 8 x 8 image, inverted so there is an edit to fade. At 32 bits, where Invert is greyed in
+    /// RGB (#30388), a second Fill in the inverse colour is the edit.
     fn inverted(depth: u8) -> Session {
         let mut s = Session::new();
         s.execute("file.new", json!({"width":8,"height":8,"depth":depth,"background":"transparent"})).unwrap();
         s.execute("edit.fill", json!({"contents":"color","color":"#4080c0"})).unwrap();
-        s.execute("image.adjustments.invert", json!({})).unwrap();
+        if depth == 32 {
+            s.execute("edit.fill", json!({"contents":"color","color":"#bf7f3f"})).unwrap();
+        } else {
+            s.execute("image.adjustments.invert", json!({})).unwrap();
+        }
         s
     }
 
@@ -65,8 +70,7 @@ mod fade_step_tests {
         assert_eq!(imported(desc("null")), ("edit.fade".into(), 100.0, "Normal".into()));
         assert_eq!(imported(desc("null").with("Opct", pct(40.0))), ("edit.fade".into(), 40.0, "Normal".into()));
         assert_eq!(imported(desc("null").with("Md  ", enm("BlnM", "Mltp"))), ("edit.fade".into(), 100.0, "Multiply".into()));
-        // Invert is greyed in 32-bit RGB (#30388).
-        for depth in [8, 16] {
+        for depth in [8, 16, 32] {
             assert_eq!(played(depth, desc("null")), faded(depth, json!({"opacity":100,"mode":"normal"})));
             assert_eq!(played(depth, desc("null").with("Md  ", enm("BlnM", "Mltp"))), faded(depth, json!({"opacity":100,"mode":"multiply"})));
         }
@@ -95,8 +99,7 @@ mod fade_step_tests {
             assert_eq!(opacity, expected, "{recorded}");
             assert!(opacity.is_sign_positive(), "{recorded}");
         }
-        // Invert is greyed in 32-bit RGB (#30388).
-        for depth in [8, 16] {
+        for depth in [8, 16, 32] {
             let recorded = desc("null").with("Opct", pct(150.0)).with("Md  ", enm("BlnM", "Nrml"));
             assert_eq!(played(depth, recorded), faded(depth, json!({"opacity":50,"mode":"normal"})));
         }
@@ -321,11 +324,15 @@ mod selection_tests {
     /// Zero-opacity Fade restores the preceding pixels; no previous edit fails without mutation.
     #[test]
     fn fade_action_consumes_the_previous_edit_and_fails_without_it() {
-        // Invert is greyed in 32-bit RGB (#30388).
-        for depth in [8, 16] {
+        for depth in [8, 16, 32] {
             let mut s = image(depth);
             let before = s.execute("document.pixel", json!({"x":3,"y":3})).unwrap();
-            s.execute("image.adjustments.invert", json!({})).unwrap();
+            // Invert is greyed in 32-bit RGB (#30388): a Fill in the inverse colour there.
+            if depth == 32 {
+                s.execute("edit.fill", json!({"contents":"color","color":"#bf7f3f"})).unwrap();
+            } else {
+                s.execute("image.adjustments.invert", json!({})).unwrap();
+            }
             assert_ne!(s.execute("document.pixel", json!({"x":3,"y":3})).unwrap(), before);
             let result = play(&mut s, AtnEvent::Code(*b"Fade"), desc("null").with("Opct", pct(0.0)).with("Md  ", enm("BlnM", "Nrml")));
             assert!(result.get("failed").is_none(), "{result}");
