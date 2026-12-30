@@ -62,6 +62,8 @@ pub mod faces;
 mod facet_result_tests;
 pub mod features;
 #[cfg(test)]
+mod filter_gallery_chalk_charcoal_tests;
+#[cfg(test)]
 mod filter_gallery_diffuse_glow_tests;
 #[cfg(test)]
 mod filter_gallery_displacement_colors_tests;

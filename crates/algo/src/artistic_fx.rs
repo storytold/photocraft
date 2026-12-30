@@ -143,19 +143,27 @@ fn grad_mag(p: &[f32], w: usize, h: usize) -> Vec<f32> {
 /// Running-mean blur of radius `r` steps along direction `d` ((1,0), (0,1), (1,1) or (1,-1))
 /// of an interleaved `n`-channel buffer.
 fn line_blur(buf: &mut [f32], n: usize, w: usize, h: usize, d: (i32, i32), r: usize) {
-    line_blur_padded(buf, n, w, h, d, r, false);
+    line_blur_masked_padded(buf, n, None, w, h, d, r, false);
+}
+
+/// Alpha-aware single-channel directional blur that ignores `hidden` (zero-alpha) samples and
+/// normalizes by the remaining visible weight.
+fn line_blur_visible(buf: &mut [f32], hidden: &[bool], w: usize, h: usize, d: (i32, i32), r: usize) {
+    let mask = hidden.contains(&true).then_some(hidden);
+    line_blur_masked_padded(buf, 1, mask, w, h, d, r, false);
 }
 
 /// `line_blur` for a signal that is zero outside the image (such as a corner signal): the
 /// window reads zero past the end of a line instead of repeating its end pixel, so a pixel at
 /// the border averages like an interior one.
 fn line_blur_zero3(c: &mut [Px], w: usize, h: usize, d: (i32, i32), r: usize) {
-    line_blur_padded(c.as_flattened_mut(), 3, w, h, d, r, true);
+    line_blur_masked_padded(c.as_flattened_mut(), 3, None, w, h, d, r, true);
 }
 
 /// Shared body of `line_blur`: past the end of a line the window repeats the end pixel, or
-/// reads zero when `zero_pad` is set.
-fn line_blur_padded(buf: &mut [f32], n: usize, w: usize, h: usize, d: (i32, i32), r: usize, zero_pad: bool) {
+/// reads zero when `zero_pad` is set, and ignores `hidden` samples when a mask is supplied.
+#[allow(clippy::too_many_arguments)]
+fn line_blur_masked_padded(buf: &mut [f32], n: usize, hidden: Option<&[bool]>, w: usize, h: usize, d: (i32, i32), r: usize, zero_pad: bool) {
     if r == 0 || w == 0 || h == 0 {
         return;
     }
@@ -164,6 +172,7 @@ fn line_blur_padded(buf: &mut [f32], n: usize, w: usize, h: usize, d: (i32, i32)
     let norm = 1.0 / (2 * r + 1) as f64;
     let mut idx = Vec::new();
     let mut vals = Vec::new();
+    let mut weights = Vec::new();
     for sy in 0..hi {
         for sx in 0..wi {
             if inside(sx - d.0, sy - d.1) {
@@ -177,16 +186,38 @@ fn line_blur_padded(buf: &mut [f32], n: usize, w: usize, h: usize, d: (i32, i32)
                 y += d.1;
             }
             let m = idx.len() as isize;
-            for c in 0..n {
-                vals.clear();
-                vals.extend(idx.iter().map(|&o| buf[o + c] as f64));
-                let at = |k: isize| {
-                    if zero_pad { if (0..m).contains(&k) { vals[k as usize] } else { 0.0 } } else { vals[k.clamp(0, m - 1) as usize] }
-                };
-                let mut acc: f64 = (-(r as isize)..=r as isize).map(at).sum();
-                for (k, &o) in idx.iter().enumerate() {
-                    buf[o + c] = (acc * norm) as f32;
-                    acc += at(k as isize + r as isize + 1) - at(k as isize - r as isize);
+            if let Some(hid) = hidden {
+                weights.clear();
+                weights.extend(idx.iter().map(|&o| if hid[o / n] { 0.0f64 } else { 1.0f64 }));
+                let w_at = |k: isize| weights[k.clamp(0, m - 1) as usize];
+                for c in 0..n {
+                    vals.clear();
+                    vals.extend(idx.iter().map(|&o| {
+                        let v = buf[o + c] as f64;
+                        if hid[o / n] || !v.is_finite() { 0.0 } else { v }
+                    }));
+                    let at = |k: isize| vals[k.clamp(0, m - 1) as usize];
+                    let mut acc: f64 = (-(r as isize)..=r as isize).map(at).sum();
+                    let mut wsum: f64 = (-(r as isize)..=r as isize).map(w_at).sum();
+                    for (k, &o) in idx.iter().enumerate() {
+                        buf[o + c] = if wsum > 0.0 { (acc / wsum) as f32 } else { 0.0 };
+                        let ki = k as isize;
+                        acc += at(ki + r as isize + 1) - at(ki - r as isize);
+                        wsum += w_at(ki + r as isize + 1) - w_at(ki - r as isize);
+                    }
+                }
+            } else {
+                for c in 0..n {
+                    vals.clear();
+                    vals.extend(idx.iter().map(|&o| buf[o + c] as f64));
+                    let at = |k: isize| {
+                        if zero_pad { if (0..m).contains(&k) { vals[k as usize] } else { 0.0 } } else { vals[k.clamp(0, m - 1) as usize] }
+                    };
+                    let mut acc: f64 = (-(r as isize)..=r as isize).map(at).sum();
+                    for (k, &o) in idx.iter().enumerate() {
+                        buf[o + c] = (acc * norm) as f32;
+                        acc += at(k as isize + r as isize + 1) - at(k as isize - r as isize);
+                    }
                 }
             }
         }
@@ -588,7 +619,8 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::RoughPastels if g("relief") == 0.0 => 0,
         // Half a diagonal stroke, its stagger and the bilinear tap.
         F::RoughPastels => (g("strokeLength") * 0.5).round() as i32 + (1.0 + g("strokeDetail") * 0.5).ceil() as i32 + 1,
-        F::FilmGrain | F::ChalkCharcoal | F::Grain | F::MosaicTiles | F::Texturizer => 0,
+        F::FilmGrain | F::Grain | F::MosaicTiles | F::Texturizer => 0,
+        F::ChalkCharcoal => 5,
         // Twice: the blur reads hidden pixels within its radius, which take their colour from up to that far further.
         F::Reticulation => 2 * gs(1.3) + 2,
         F::NeonGlow => gs(g("glowSize").abs() * 0.6 + 0.5),
@@ -644,6 +676,23 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
 /// How far Glowing Edges carries one pixel into another: the blur and the edge window.
 fn glowing_edges_spread(e: &GalleryEffect) -> i32 {
     gs(0.3 + e.get("smoothness") * 0.25) + (e.get("edgeWidth") / 2.0).ceil() as i32 + 2
+}
+
+/// Maps smeared Chalk & Charcoal edge/tone intensity and diagonal stroke noise under `strokePressure` (0..=5).
+fn chalk_stroke(sig: f32, n: f32, pr: f32) -> f32 {
+    if sig <= 1e-4 {
+        return 0.0;
+    }
+    let val = sig.powf(0.75) * 0.92 + (n - 0.5) * 0.42;
+    if pr < 1.0 {
+        let soft = clamp01(sig * (0.28 + 0.54 * n)).min(0.86);
+        let one = smoothstep(0.10, 0.72, val) * sig.powf(0.35);
+        soft * (1.0 - pr) + one * pr
+    } else {
+        let u = (pr - 1.0) / 4.0;
+        let aa = 0.31 * (1.0 - u) + 0.015 * u;
+        smoothstep(0.41 - aa, 0.41 + aa, val) * sig.powf(0.35 * (1.0 - u))
+    }
 }
 
 /// Pixels Sumi-e's blurs read: the diagonal stroke and the wider average Width sets, which reads the stroke averages.
@@ -1824,15 +1873,26 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) ->
             }
         }
         F::ChalkCharcoal => {
-            let (ca, ch, pr) = (g("charcoalArea") / 20.0, g("chalkArea") / 20.0, g("strokePressure") / 5.0);
-            let mid = mix(fg, bg, 0.5);
+            let (ca, ch, pr) = (g("charcoalArea"), g("chalkArea"), g("strokePressure"));
+            let dark_cut = if ca <= 6.0 { 0.04 + (ca / 6.0) * 0.345 } else { 0.385 + ((ca - 6.0) / 14.0) * 0.40 };
+            let light_cut = if ch <= 6.0 { 0.96 - (ch / 6.0) * 0.44 } else { 0.52 - ((ch - 6.0) / 14.0) * 0.42 };
+            let l: Vec<f32> = win.c.iter().map(channel_mean).collect();
+            // A 32-bit pixel can hold anything, and the running sums of the blur would carry it on, so both
+            // signals stay between 0 and 1; one that is no number counts as 0.
+            let signal = |s: f32| if s > 0.0 { s.min(1.0) } else { 0.0 };
+            let mut dark_sig: Vec<f32> = l.iter().map(|&v| signal((dark_cut - v) / dark_cut.max(1e-4))).collect();
+            let mut light_sig: Vec<f32> = l.iter().map(|&v| signal((v - light_cut) / (1.0 - light_cut).max(1e-4))).collect();
+            // Smear along each stroke's diagonal so strokes run across shape borders (#28780),
+            // ignoring RGB stored under fully transparent pixels.
+            line_blur_visible(&mut dark_sig, hidden, w, h, (1, 1), 4);
+            line_blur_visible(&mut light_sig, hidden, w, h, (1, -1), 3);
+            let mid = [0.5, 0.5, 0.5];
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
-                let l = channel_mean(&win.c[i]);
-                let cn = strokes(x, y, (1, 1), 9.0, 0.9, 121) - 0.5;
-                let kn = strokes(x, y, (1, -1), 9.0, 0.9, 122) - 0.5;
-                let cc = smoothstep(0.25, 0.6, (1.0 - l) * (0.4 + ca * 1.2) + cn * (0.6 + pr * 0.4) - 0.15);
-                let kc = smoothstep(0.25, 0.6, l * (0.4 + ch * 1.2) + kn * (0.6 + pr * 0.4) - 0.15);
+                let cn = strokes(x, y, (1, 1), 9.0, 0.9, 121);
+                let kn = strokes(x, y, (1, -1), 9.0, 0.9, 122);
+                let cc = chalk_stroke(dark_sig[i], cn, pr);
+                let kc = chalk_stroke(light_sig[i], kn, pr);
                 win.c[i] = mix(mix(mid, fg, cc), bg, kc * (1.0 - cc));
             }
         }
