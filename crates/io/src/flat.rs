@@ -3396,9 +3396,10 @@ fn export_tiff_bilevel(doc: &Document, opts: &ExportOptions, ctl: &photocraft_ra
     }
 
     if opts.encode.embed_metadata {
+        let ppi = Some((doc.resolution_dpi, doc.resolution_dpi)).filter(|d| d.0.is_finite() && d.0 > 0.0);
         let xmp_to_write = match opts.xmp {
-            XmpEmbed::All => doc.metadata.xmp.as_deref().map(std::borrow::Cow::Borrowed),
-            XmpEmbed::Contact => doc.metadata.xmp.as_deref().and_then(contact_xmp).map(std::borrow::Cow::Owned),
+            XmpEmbed::All => doc.metadata.xmp.as_deref().map(|x| codecs::export_xmp(x, ppi)),
+            XmpEmbed::Contact => doc.metadata.xmp.as_deref().and_then(contact_xmp).map(|x| std::borrow::Cow::Owned(codecs::export_xmp(&x, ppi).into_owned())),
             XmpEmbed::None => None,
         };
         if let Some(xmp) = xmp_to_write {
@@ -5043,6 +5044,54 @@ mod bilevel_tiff_tests {
             "single non-background layer flattened in bilevel TIFF must warn: {:?}",
             res_single.warnings
         );
+    }
+
+    #[test]
+    fn bilevel_tiff_normalises_xmp_orientation_and_resolution() {
+        let mut doc = import_flat("bilevel.tif", &tiff(1, 1)).unwrap().document;
+        doc.resolution_dpi = 300.0;
+        doc.metadata.xmp = Some(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:tiff="http://ns.adobe.com/tiff/1.0/"
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    tiff:Orientation="6"
+    tiff:XResolution="72/1"
+    tiff:YResolution="72/1"
+    tiff:ResolutionUnit="2">
+   <dc:title><rdf:Alt><rdf:li xml:lang="x-default">Scan</rdf:li></rdf:Alt></dc:title>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#
+                .into(),
+        );
+
+        for tiff_ccitt_g4 in [false, true] {
+            let opts = ExportOptions { tiff_ccitt_g4, ..Default::default() };
+            let res = export_flat(&doc, Format::Tiff, &opts).unwrap();
+            let parsed = craft_tiff::Tiff::parse(&res.bytes).unwrap();
+            let xmp_bytes = parsed.ifds[0].bytes(craft_tiff::tags::XMP).expect("XMP tag written");
+            let xmp_str = std::str::from_utf8(xmp_bytes).expect("valid UTF-8 XMP");
+            assert!(xmp_str.contains(r#"tiff:Orientation="1""#), "g4={tiff_ccitt_g4}: orientation must be normalised to 1: {xmp_str}");
+            assert!(!xmp_str.contains(r#"tiff:Orientation="6""#), "g4={tiff_ccitt_g4}: stale orientation 6 remained: {xmp_str}");
+            assert_eq!(codecs::xmp_resolution(xmp_str), Some((300.0, 300.0)), "g4={tiff_ccitt_g4}: XMP resolution must match exported DPI: {xmp_str}");
+
+            // Contact policy still keeps only contact properties and drops orientation/resolution.
+            let contact_opts = ExportOptions { tiff_ccitt_g4, xmp: XmpEmbed::Contact, ..Default::default() };
+            let res_contact = export_flat(&doc, Format::Tiff, &contact_opts).unwrap();
+            let parsed_contact = craft_tiff::Tiff::parse(&res_contact.bytes).unwrap();
+            let contact_bytes = parsed_contact.ifds[0].bytes(craft_tiff::tags::XMP).expect("contact XMP written");
+            let contact_str = std::str::from_utf8(contact_bytes).expect("valid UTF-8 contact XMP");
+            assert!(contact_str.contains("Scan"), "g4={tiff_ccitt_g4}: contact XMP must preserve title");
+            assert!(!contact_str.contains("Orientation"), "g4={tiff_ccitt_g4}: contact XMP must omit orientation");
+
+            // None policy still omits XMP.
+            let none_opts = ExportOptions { tiff_ccitt_g4, xmp: XmpEmbed::None, ..Default::default() };
+            let res_none = export_flat(&doc, Format::Tiff, &none_opts).unwrap();
+            let parsed_none = craft_tiff::Tiff::parse(&res_none.bytes).unwrap();
+            assert!(parsed_none.ifds[0].value(craft_tiff::tags::XMP).is_none(), "g4={tiff_ccitt_g4}: XmpEmbed::None must omit XMP");
+        }
     }
 }
 

@@ -807,9 +807,12 @@ impl PhotocraftApp {
     /// (`None`: 32 with an alpha channel or transparency, else 24), the DDS options and the JPEG
     /// Options.
     fn write_save(&mut self, path: String, tiff_layers: Option<bool>, choices: &FormatChoices) -> Result<Value, String> {
-        let g4_drops_layers =
-            choices.tiff.is_some_and(|t| t.ccitt_g4) && self.session.active().is_some_and(|st| photocraft_engine::file_cmds::tiff_would_write_layers(&st.doc));
-        let copy = self.saves_copy(&path, tiff_layers)? || g4_drops_layers;
+        let g4_drops_data = choices.tiff.is_some_and(|t| t.ccitt_g4)
+            && self
+                .session
+                .active()
+                .is_some_and(|st| photocraft_engine::file_cmds::tiff_would_write_layers(&st.doc) || !st.doc.channels.is_empty() || st.doc.quick_mask.is_some());
+        let copy = self.saves_copy(&path, tiff_layers)? || g4_drops_data;
         let settings = choices.apply(ExportSettings { tiff_layers: tiff_layers.unwrap_or(ExportSettings::default().tiff_layers), ..self.save_settings() });
         let settings = self.with_pdf_choice(choices, &self.session.active().ok_or("no document")?.doc, &path, settings, false)?;
         match self.write_document(path.clone(), &settings, copy)? {
@@ -2272,5 +2275,78 @@ mod tests {
                 assert_eq!(save(&other), !preferred, "{case}: also its plain Save, when the preference changes");
             }
         }
+    }
+
+    #[test]
+    fn g4_save_treats_background_with_extra_channels_as_copy() {
+        let make_app = || {
+            let services = crate::Services {
+                export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &ExportSettings| Ok((b"saved".to_vec(), Vec::new())))),
+                write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+                ..Default::default()
+            };
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+            app.background_jobs = false;
+            app
+        };
+
+        let make_bitmap_bg = || {
+            let mut doc =
+                photocraft_doc::Document::new("bm", photocraft_geom::Size::new(4, 4), photocraft_color::ColorMode::Bitmap, photocraft_color::SampleType::U8);
+            let mut surface = photocraft_raster::Surface::new(doc.pixel_format());
+            surface.fill_rect(photocraft_geom::Rect::new(0, 0, 4, 4), &[1.0, 1.0]);
+            let mut bg = photocraft_doc::Layer::new("Background", photocraft_doc::LayerContent::Raster(surface));
+            bg.locks.transparency = true;
+            bg.locks.position = true;
+            doc.layers.push(bg);
+            doc
+        };
+
+        let g4_choices =
+            FormatChoices { tiff: Some(crate::dialogs::tiff_options_ui::TiffChoice { ccitt_g4: true, ..Default::default() }), ..Default::default() };
+
+        // Plain Bitmap Background without extra channels: normal save (not a copy).
+        let mut app = make_app();
+        app.session.open_document(make_bitmap_bg(), None);
+        app.session.active_mut().unwrap().revision += 1;
+        app.write_save("plain.tif".into(), Some(true), &g4_choices).unwrap();
+        let st = app.session.active().unwrap();
+        assert_eq!(st.path.as_deref(), Some("plain.tif"), "plain Background G4 save binds path");
+        assert_eq!(st.saved_revision, st.revision, "plain Background G4 save marks revision saved");
+
+        // Bitmap Background with a named alpha channel: saved as a copy so closing keeps unsaved channels.
+        let mut app = make_app();
+        let mut doc_alpha = make_bitmap_bg();
+        doc_alpha.channels.push(photocraft_doc::AlphaChannel::new("Alpha 1", photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8)));
+        app.session.open_document(doc_alpha, None);
+        app.session.active_mut().unwrap().revision += 1;
+        app.write_save("alpha.tif".into(), Some(true), &g4_choices).unwrap();
+        let st = app.session.active().unwrap();
+        assert_eq!(st.path, None, "Background + alpha channel G4 save must be a copy");
+        assert_ne!(st.saved_revision, st.revision, "Background + alpha channel G4 save must leave revision unsaved");
+
+        // Bitmap Background with a spot channel: also saved as a copy.
+        let mut app = make_app();
+        let mut doc_spot = make_bitmap_bg();
+        let mut spot = photocraft_doc::AlphaChannel::new("Spot 1", photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8));
+        spot.spot = Some((photocraft_color::Color::BLACK, 1.0));
+        doc_spot.channels.push(spot);
+        app.session.open_document(doc_spot, None);
+        app.session.active_mut().unwrap().revision += 1;
+        app.write_save("spot.tif".into(), Some(true), &g4_choices).unwrap();
+        let st = app.session.active().unwrap();
+        assert_eq!(st.path, None, "Background + spot channel G4 save must be a copy");
+        assert_ne!(st.saved_revision, st.revision, "Background + spot channel G4 save must leave revision unsaved");
+
+        // Bitmap Background with a quick mask: also saved as a copy.
+        let mut app = make_app();
+        let mut doc_qm = make_bitmap_bg();
+        doc_qm.quick_mask = Some(photocraft_doc::AlphaChannel::new("Quick Mask", photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8)));
+        app.session.open_document(doc_qm, None);
+        app.session.active_mut().unwrap().revision += 1;
+        app.write_save("qm.tif".into(), Some(true), &g4_choices).unwrap();
+        let st = app.session.active().unwrap();
+        assert_eq!(st.path, None, "Background + quick mask G4 save must be a copy");
+        assert_ne!(st.saved_revision, st.revision, "Background + quick mask G4 save must leave revision unsaved");
     }
 }
