@@ -831,7 +831,9 @@ pub fn edit_contents_missing_file(s: &Session, p: &Value) -> Option<MissingLinke
         super::lock_all(s, &[id]).ok()?;
         let st = s.active()?;
         let sm = smart(&st.doc, id).ok()?;
-        if s.smart_links.iter().any(|l| l.parent == st.doc.id && l.contents_id == sm.contents_id) {
+        // Contents already open in a document: Edit Contents switches to it.
+        let open = |child| s.documents().iter().any(|d| d.doc.id == child);
+        if s.smart_links.iter().any(|l| l.parent == st.doc.id && l.contents_id == sm.contents_id && open(l.child)) {
             return None;
         }
         let SmartSource::Linked { path } = &sm.source else { return None };

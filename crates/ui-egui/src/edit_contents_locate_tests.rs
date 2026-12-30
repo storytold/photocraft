@@ -169,3 +169,16 @@ fn embedded_contents_open_as_before() {
     assert!(f.files.requests().is_empty(), "no picker");
     assert_eq!(f.app.session.documents().len(), 2);
 }
+
+#[test]
+fn contents_opened_and_closed_before_the_file_went_ask_again() {
+    let mut f = fixture(true, false);
+    invoke(&mut f.app, json!({})).unwrap();
+    assert_eq!(f.app.session.documents().len(), 2, "the contents opened");
+    f.app.run("file.close", json!({"save": false})).unwrap();
+    assert_eq!(f.app.session.documents().len(), 1);
+    std::fs::remove_file(&f.linked).unwrap();
+    invoke(&mut f.app, json!({})).unwrap();
+    let request = f.files.requests().pop().expect("a picker");
+    assert_eq!(request.title.as_deref(), Some("Locate Missing File logo.png"));
+}
