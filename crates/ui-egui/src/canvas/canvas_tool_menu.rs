@@ -3833,6 +3833,9 @@ mod clipping_path_reopen_tests;
 mod fill_path_anti_alias_tests;
 
 #[cfg(test)]
+mod make_selection_remembered_tests;
+
+#[cfg(test)]
 mod fill_path_remembered_tests;
 
 #[cfg(test)]
