@@ -1592,7 +1592,7 @@ const TARGET_KEYS: [&str; 3] = ["targetShadows", "targetMidtones", "targetHighli
 const DEFAULT_MIDTONE: [u8; 3] = [128; 3];
 
 /// `value` as an RGB colour in levels: `[r, g, b]` with whole numbers 0..=255, or `"#rrggbb"`.
-fn target_color(value: &Value) -> Option<[u8; 3]> {
+pub(crate) fn target_color(value: &Value) -> Option<[u8; 3]> {
     if let Some(hex) = value.as_str() {
         let [r, g, b, _] = super::params::parse_hex(hex).filter(|_| hex.trim_start_matches('#').len() == 6)?;
         return Some([r, g, b].map(|v| (v * 255.0).round() as u8));
@@ -1986,15 +1986,15 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
                     p.gamma = (t.ln() / want.ln()).clamp(0.1, 9.99);
                 }
             }
-            // The targets (#28046) after Auto Color's gamma, so the found ends still land on them: a sample at input
-            // share `s` comes out `s^(1/gamma)`, so the line aims at each target raised to the gamma. Black and white
-            // stay black and white. A highlight target not above the shadow target leaves the channel as it is, its
-            // gamma included.
+            // The targets (#28046) after Auto Color's gamma, so the found ends still land on them: the line aims at the
+            // input share the gamma curve takes to each target ([`gamma_share`]). Black and white stay black and white.
+            // A highlight target not above the shadow target leaves the channel as it is, its gamma included.
+            let float = surf.format().sample == photocraft_color::SampleType::F32;
             for (p, [shadow, highlight]) in per.iter_mut().zip(targets) {
                 if [shadow, highlight] != auto_levels::NO_TARGETS && highlight <= shadow {
                     p.gamma = 1.0;
                 }
-                let aimed = [shadow.powf(p.gamma), highlight.powf(p.gamma)];
+                let aimed = [shadow, highlight].map(|target| gamma_share(target, p.gamma, float));
                 (p.in_black, p.in_white) = auto_levels::aim_ends((p.in_black, p.in_white), aimed);
             }
         }
@@ -2015,6 +2015,27 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(Value::Null)
+}
+
+/// The input share (0..=1) that Levels' midtone `gamma` takes to `out`: the inverse of the curve the renderer plays at
+/// the document's depth. A 32-bit document (`float`) plays the plain power `u^(1/gamma)`; 8 and 16 bit start above
+/// gamma 1 with a shadow toe ([`photocraft_compose::adjust::levels_gamma`]), inverted here by bisection on that
+/// monotone curve. Black and white stay black and white.
+fn gamma_share(out: f32, gamma: f32, float: bool) -> f32 {
+    let out = if out.is_finite() { out.clamp(0.0, 1.0) } else { 0.0 };
+    if float || gamma <= 1.0 || out <= 0.0 || out >= 1.0 {
+        return out.powf(gamma);
+    }
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..40 {
+        let mid = (lo + hi) / 2.0;
+        if photocraft_compose::adjust::levels_gamma(mid, gamma) < out {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    (lo + hi) / 2.0
 }
 
 /// The [`auto_adjust`] kind of the algorithm `p` names for Image › Auto Tone: `perChannel`, its own, or `darkLight`,

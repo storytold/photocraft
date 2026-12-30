@@ -104,6 +104,9 @@ enum Lost {
     /// Replay leaves out this percentage of an Auto item's samples. The command rounds a clip to two
     /// decimals and refuses one outside its range, so a step survives when it rounds to this one.
     ClipReplaysAs(f64),
+    /// Replay aims an Auto item's ends at this colour. A step survives when its colour, as an array
+    /// or as hex, is this one; anything else (another colour, or one the command refuses) does not.
+    ColorReplaysAs([u8; 3]),
 }
 
 const UNHOLDABLE: &[(&str, &[(&str, Lost)])] = &[
@@ -115,14 +118,21 @@ const UNHOLDABLE: &[(&str, &[(&str, Lost)])] = &[
     ("filter.other.maximum", &[("preserve", Lost::DiffersAt("roundness"))]),
     // Eqlz is exported with no fields; replay equalizes the selected area only.
     ("image.adjustments.equalize", &[("selectedAreaOnly", Lost::ReplaysAsBool(true))]),
-    // Levels' `Auto` and `AuCo` flags and `autoColor` carry no clip; replay leaves out 0.1 % at each end (#28045).
-    ("image.autoTone", AUTO_CLIPS),
-    ("image.autoContrast", AUTO_CLIPS),
-    ("image.autoColor", AUTO_CLIPS),
+    // Levels' `Auto` and `AuCo` flags and `autoColor` carry no clip, replay leaves out 0.1 % at each end (#28045), and
+    // no target colours, replay aims at black and white (#28046).
+    ("image.autoTone", AUTO_SETTINGS),
+    ("image.autoContrast", AUTO_SETTINGS),
+    ("image.autoColor", AUTO_SETTINGS),
 ];
 
-/// The clip an Auto step plays with when its event holds none.
-const AUTO_CLIPS: &[(&str, Lost)] = &[("clipShadows", Lost::ClipReplaysAs(0.1)), ("clipHighlights", Lost::ClipReplaysAs(0.1))];
+/// The clip and the target colours an Auto step plays with when its event holds none.
+const AUTO_SETTINGS: &[(&str, Lost)] = &[
+    ("clipShadows", Lost::ClipReplaysAs(0.1)),
+    ("clipHighlights", Lost::ClipReplaysAs(0.1)),
+    ("targetShadows", Lost::ColorReplaysAs([0; 3])),
+    ("targetMidtones", Lost::ColorReplaysAs([128; 3])),
+    ("targetHighlights", Lost::ColorReplaysAs([255; 3])),
+];
 
 /// Whether every setting of `p` that its event cannot hold would play the same without it
 /// (see [`UNHOLDABLE`]).
@@ -140,6 +150,7 @@ fn holds_its_settings(id: &str, p: &Value) -> bool {
         }
         (Some(v), Lost::DiffersAt(spelling)) => v.as_str() != Some(spelling),
         (Some(v), Lost::ClipReplaysAs(played)) => crate::edit_cmds::clip_percent(v) == Some(*played),
+        (Some(v), Lost::ColorReplaysAs(played)) => crate::edit_cmds::target_color(v) == Some(*played),
     })
 }
 
@@ -186,7 +197,8 @@ fn levels_event_to(id: &str, p: &Value) -> Option<Descriptor> {
         "image.autoTone" if p.get("algorithm").is_some_and(|a| !a.is_null() && a != "perChannel") => return None,
         // The flags have no field for a mask or channel: played back, such a step would edit the layer (#30420).
         "image.autoTone" | "image.autoContrast" if !pixel_target(p) => return None,
-        // Nor for a clip: replay would leave out 0.1 % at each end (#28045).
+        // Nor for a clip or target colours: replay would leave out 0.1 % at each end and aim at black and white
+        // (#28045, #28046).
         "image.autoTone" | "image.autoContrast" if !holds_its_settings(id, p) => return None,
         "image.autoTone" => desc("null").with("Auto", D::Boolean(true)),
         "image.autoContrast" => desc("null").with("AuCo", D::Boolean(true)),

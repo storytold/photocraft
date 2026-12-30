@@ -238,3 +238,55 @@ fn auto_color_lands_the_ends_on_the_targets_through_its_gamma() {
         assert!(strip0.iter().zip([60.0, 50.0, 30.0]).all(|(got, was)| (got - was).abs() <= 1.0), "{depth} bit: {strip0:?}");
     }
 }
+
+/// Above gamma 1, Levels in an 8- or 16-bit document starts its midtone curve with a shadow toe, so Auto Color aims
+/// the shadow target through that curve, not through a plain power. Red's median sits low (50 / 70 / 200 at 25 / 50 /
+/// 25 %), so its gamma is about 2.8: its dark end still comes out at the shadow target, 60, within 4 levels (the input levels are whole levels, and
+/// the steep start of this gamma magnifies that rounding). A 32-bit
+/// document plays the plain power curve and lands there too. (Green and blue, with a gamma below 1, ask for an input
+/// black below 0 here, which stops at 0, so only red is checked.)
+#[test]
+fn auto_color_aims_through_the_shadow_toe_of_its_gamma() {
+    for depth in [8, 16, 32] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 40, "height": 40, "depth": depth, "background": "transparent"})).unwrap();
+        s.edit("strips", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            for (x0, x1, colour) in [(0, 10, [50, 50, 50]), (10, 30, [70, 150, 150]), (30, 40, [200, 200, 200])] {
+                let [r, g, b] = colour.map(|v| v as f32 / 255.0);
+                let px = photocraft_raster::from_rgba(&surf.format(), [r, g, b, 1.0]);
+                surf.fill_rect(Rect::new(x0, 0, x1, 40), &px);
+            }
+            Ok(())
+        })
+        .unwrap();
+        s.execute(AUTO_COLOR, json!({"targetShadows": [60, 60, 60]})).unwrap();
+        let red = pixels(&s).rgba(5, 20)[0] * 255.0;
+        assert!((red - 60.0).abs() <= 4.0, "{depth} bit: the dark end's red {red}");
+    }
+}
+
+/// An action file's Auto steps carry no target colours: replay aims at black and white. A step with other targets is
+/// refused on export instead of being saved as one that plays without them. Left out, null, or black and white
+/// (as arrays or as hex) and middle gray for the midtones still save.
+#[test]
+fn an_action_file_refuses_an_auto_step_with_target_colours() {
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+    for id in AUTOS {
+        for (p, saves) in [
+            (json!({}), true),
+            (json!({"targetShadows": null, "targetHighlights": null}), true),
+            (json!({"targetShadows": [0, 0, 0], "targetHighlights": [255, 255, 255], "targetMidtones": [128, 128, 128]}), true),
+            (json!({"targetShadows": "#000000", "targetHighlights": "#ffffff", "targetMidtones": "#808080"}), true),
+            (json!({"targetShadows": [20, 30, 40]}), false),
+            (json!({"targetHighlights": "#f0e6dc"}), false),
+            (json!({"targetMidtones": [100, 100, 100]}), false),
+            (json!({"targetShadows": "black"}), false),
+        ] {
+            let mut s = crate::session();
+            s.actions_mut().list.push(Action::new("Auto", vec![ActionStep::new(id, p.clone())])).unwrap();
+            let saved = s.execute("actions.save", json!({"action": "Auto"}));
+            assert_eq!(saved.is_ok(), saves, "{id} {p}: {saved:?}");
+        }
+    }
+}
