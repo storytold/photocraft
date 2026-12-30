@@ -107,6 +107,22 @@ fn a_fill_layer_in_the_selection_is_allowed_and_left_unchanged() {
 }
 
 #[test]
+fn fill_layers_do_not_count_towards_the_two_pixel_layers() {
+    let (mut s, bg, _) = new_doc_with_two_layers();
+    s.execute("layer.newFillLayer.solidColor", json!({"color": "#00ff00"})).unwrap();
+    let fill = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.newFillLayer.solidColor", json!({"color": "#0000ff"})).unwrap();
+    let fill2 = s.active().unwrap().active_layer.unwrap();
+
+    for other in [bg, fill2] {
+        s.execute("layer.select", json!({"layer": fill.0})).unwrap();
+        s.execute("layer.select", json!({"layer": other.0, "mode": "add"})).unwrap();
+        assert!(!s.is_enabled("edit.autoAlignLayers"));
+        assert!(s.execute("edit.autoAlignLayers", json!({"projection": "reposition"})).is_err());
+    }
+}
+
+#[test]
 fn a_group_holding_several_layers_is_not_aligned() {
     let (mut s, bg, p) = new_doc_with_two_layers();
     s.execute("layer.new.layer", json!({"name": "Second"})).unwrap();
