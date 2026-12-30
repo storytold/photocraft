@@ -480,7 +480,7 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::BasRelief => gs(basrelief_sigma(e)) + 2,
         F::Charcoal => gs(1.0) + 2,
         F::Chrome => gs(1.0 + g("smoothness") * 0.4) + 2,
-        F::ConteCrayon => 0,
+        F::ConteCrayon => gs(0.9),
         F::GraphicPen => (g("strokeLength") / 2.0) as i32 + 2,
         F::HalftonePattern => gs(halftone_cell(e) * 0.15),
         F::NotePaper => gs(1.0) + gs(1.2) + 2,
@@ -501,6 +501,31 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
 /// How far Glowing Edges carries one pixel into another: the blur and the edge window.
 fn glowing_edges_spread(e: &GalleryEffect) -> i32 {
     gs(0.3 + e.get("smoothness") * 0.25) + (e.get("edgeWidth") / 2.0).ceil() as i32 + 2
+}
+
+/// Luminance ramp thresholds `(fg_end, mid_lo, mid_hi, bg_start)` for Conté Crayon levels (1..=15).
+fn conte_crayon_limits(fl: f32, bl: f32) -> (f32, f32, f32, f32) {
+    let (fg_end, mut mid_lo) = if fl <= 11.0 {
+        let t = (fl - 1.0) / 10.0;
+        (-0.02 + 0.27 * t, 0.25 + 0.25 * t)
+    } else {
+        let t = (fl - 11.0) / 4.0;
+        (0.25 + 0.24 * t, 0.50 + 0.24 * t)
+    };
+    let (mut mid_hi, mut bg_start) = if bl <= 7.0 {
+        let t = (bl - 1.0) / 6.0;
+        (0.79 - 0.127 * t, 1.04 - 0.209 * t)
+    } else {
+        let t = (bl - 7.0) / 8.0;
+        (0.663 - 0.28 * t, 0.831 - 0.25 * t)
+    };
+    if fl > 11.0 {
+        let shift = (fl - 11.0) / 4.0 * 0.16;
+        mid_hi = (mid_hi + shift).min(1.02);
+        bg_start = (bg_start + shift).min(1.15);
+    }
+    mid_lo = mid_lo.min(mid_hi);
+    (fg_end, mid_lo, mid_hi, bg_start)
 }
 
 /// Which pixels of `r` (inside `src`) are fully transparent; empty without an alpha channel.
@@ -869,7 +894,7 @@ fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Op
     let handled = apply_artistic(e, win)
         || apply_brush_strokes(e, win)
         || apply_distort(e, win, cover)
-        || apply_sketch(e, win, ctx)
+        || apply_sketch(e, win, hidden, ctx)
         || apply_stylize_texture(e, win, hidden, ctx, alpha);
     debug_assert!(handled, "every gallery filter belongs to a category");
 }
@@ -1381,7 +1406,7 @@ fn photocopy_tone(p: &Px) -> f32 {
 }
 
 /// Sketch filters (foreground is ink, background is paper).
-fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
+fn apply_sketch(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) -> bool {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
     let (fg, bg) = (rgb(e.foreground), rgb(e.background));
@@ -1434,17 +1459,48 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             }
         }
         F::ConteCrayon => {
-            let (fl, bl) = (g("foregroundLevel") / 15.0, g("backgroundLevel") / 15.0);
-            let mid = mix(fg, bg, 0.5);
+            let (fl, bl) = (g("foregroundLevel"), g("backgroundLevel"));
+            let (tex, sc, rel, inv) = (e.choice("texture"), (g("scaling") / 100.0).clamp(0.5, 2.0), g("relief") / 50.0, e.flag("invert"));
+            let lt = light_dir(e.choice("light"));
+            let (fg_end, mid_lo, mid_hi, bg_start) = conte_crayon_limits(fl, bl);
+            let mut l: Vec<f32> = win.c.iter().map(channel_mean).collect();
+            let vis_cover: Option<Vec<f32>> = hidden.contains(&true).then(|| hidden.iter().map(|&h| if h { 0.0 } else { 1.0 }).collect());
+            blur_covered(&mut l, vis_cover.as_deref(), (w, h), 0.9);
+            let (bx, by) = (ctx.bounds.x0 as f32, ctx.bounds.y0 as f32);
+            let mid = [0.5, 0.5, 0.5];
+            let (w_img, amp) = if rel > 0.0 {
+                (1.0 - 0.94 * rel.powf(1.6), 0.38 * (rel / 0.08).min(1.0).powf(0.65) + 0.26 * ((rel - 0.08) / 0.92).max(0.0))
+            } else {
+                (1.0, 0.0)
+            };
+            let inv_sign = if inv { -1.0 } else { 1.0 };
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
-                let l = channel_mean(&win.c[i]);
-                let sn = strokes(x, y, (1, -1), 7.0, 1.0, 141) - 0.5;
-                let cf = clamp01((0.6 - l) * 2.0 * fl * 1.4 + sn * 0.5);
-                let cb = clamp01((l - 0.4) * 2.0 * bl * 1.4 - sn * 0.5);
-                win.c[i] = mix(mix(mid, fg, cf), bg, cb * (1.0 - cf));
+                let (px, py) = (x as f32 + 0.5 - bx, y as f32 + 0.5 - by);
+                let mut h_tex = texture(tex, px, py, sc);
+                if inv {
+                    h_tex = 1.0 - h_tex;
+                }
+                let h_lit = if amp > 0.0 {
+                    let gx = (texture(tex, px + 1.0, py, sc) - texture(tex, px - 1.0, py, sc)) * 0.5;
+                    let gy = (texture(tex, px, py + 1.0, sc) - texture(tex, px, py - 1.0, sc)) * 0.5;
+                    h_tex + (gx * lt.0 + gy * lt.1) * inv_sign * 0.8
+                } else {
+                    h_tex
+                };
+                let t = l[i] * w_img + 0.27 * (1.0 - w_img) + (h_lit - 0.5) * amp;
+                win.c[i] = if t <= fg_end {
+                    fg
+                } else if t < mid_lo {
+                    mix(fg, mid, (t - fg_end) / (mid_lo - fg_end).max(1e-5))
+                } else if t <= mid_hi {
+                    mid
+                } else if t < bg_start {
+                    mix(mid, bg, (t - mid_hi) / (bg_start - mid_hi).max(1e-5))
+                } else {
+                    bg
+                };
             }
-            texturize(win, e.choice("texture"), g("scaling"), g("relief"), e.choice("light"), e.flag("invert"));
         }
         F::GraphicPen => {
             let r = (g("strokeLength") / 2.0) as usize;
