@@ -311,6 +311,81 @@ pub fn analyze(surface: &Surface, area: Rect, kind: Kind, ctl: &Interrupt<'_>) -
     Ok(rows)
 }
 
+/// Maximum HSV saturation of the highlight colour that [`auto_color`] still neutralises to white.
+/// Above this, the highlight is a genuinely coloured light rather than a cast on white, so all three
+/// channels share its brightest level as their white point to preserve its hue without clipping.
+const AUTO_COLOR_MAX_HIGHLIGHT_SAT: f32 = 1.0 / 3.0;
+
+/// Half-width, in stretched 8-bit luma bins around middle grey (128), of the midtone band that
+/// [`auto_color`] averages to neutralise midtones.
+const AUTO_COLOR_MIDTONE_RADIUS: usize = 12;
+
+/// Input black, input white and gamma `[in_black, in_white, gamma]` for each RGB channel of Image › Auto Color (#30432).
+///
+/// 1. Starts from [`dark_light`] endpoints (0.1 % clip). If the highlight white point is strongly saturated
+///    (`(max - min) / max > 1/3`), all three channels share `max` as their white point so a coloured highlight
+///    is stretched to full brightness without bleaching to white or clipping any channel.
+/// 2. Collects opaque pixels strictly inside `(in_black, in_white)` in all three channels (gamma cannot move
+///    clipped endpoints), bins them by stretched luma, and averages the occupied midtone band closest to middle
+///    grey (within [`AUTO_COLOR_MIDTONE_RADIUS`] bins of 128, or at the nearest occupied distance when no
+///    interior pixels fall inside that window).
+/// 3. Sets each channel's gamma to move that average stretched midtone onto the mean of its three channels.
+pub fn auto_color(surface: &Surface, area: Rect, ctl: &Interrupt<'_>) -> Result<[[f32; 3]; 3], Error> {
+    let histogram = histograms(surface, area, ctl)?;
+    let mut ends = dark_light(surface, area, &histogram, ctl)?;
+    let whites = ends.map(|(_, white)| white);
+    let w_max = whites.into_iter().fold(0.0f32, f32::max);
+    let w_min = whites.into_iter().fold(1.0f32, f32::min);
+    if w_max > 0.0 && (w_max - w_min) / w_max > AUTO_COLOR_MAX_HIGHLIGHT_SAT {
+        ends = ends.map(|(black, _)| at_least_two_levels((black, w_max)));
+    }
+    let mut bins = [(0u64, [0.0f64; 3]); 256];
+    each_sample(surface, area, ctl, |pixel| {
+        let mut t = [0.0f32; 3];
+        for ((dst, sample), (black, white)) in t.iter_mut().zip(pixel).zip(ends) {
+            let span = white - black;
+            if span <= 0.0 {
+                return;
+            }
+            let v = (f32::from(sample) / 255.0 - black) / span;
+            if v <= 1e-4 || v >= 1.0 - 1e-4 {
+                return;
+            }
+            *dst = v;
+        }
+        let luma = (LUMA[0] * f64::from(t[0]) + LUMA[1] * f64::from(t[1]) + LUMA[2] * f64::from(t[2])).clamp(0.0, 1.0);
+        let bin = (luma * 255.0).round() as usize;
+        if let Some((count, sums)) = bins.get_mut(bin) {
+            *count += 1;
+            for (sum, v) in sums.iter_mut().zip(t) {
+                *sum += f64::from(v);
+            }
+        }
+    })?;
+    let mut rows = ends.map(|(black, white)| [black, white, 1.0]);
+    if let Some(min_dist) = bins.iter().enumerate().filter(|(_, (count, _))| *count > 0).map(|(bin, _)| bin.abs_diff(128)).min() {
+        let radius = min_dist.max(AUTO_COLOR_MIDTONE_RADIUS);
+        let (mut total, mut sums) = (0u64, [0.0f64; 3]);
+        for (bin, (count, bin_sums)) in bins.iter().enumerate() {
+            if *count > 0 && bin.abs_diff(128) <= radius {
+                total += *count;
+                for (sum, v) in sums.iter_mut().zip(bin_sums) {
+                    *sum += *v;
+                }
+            }
+        }
+        if total > 0 {
+            let mid = sums.map(|s| (s / total as f64).clamp(0.02, 0.98));
+            let target = ((mid[0] + mid[1] + mid[2]) / 3.0).clamp(0.02, 0.98);
+            for (row, value) in rows.iter_mut().zip(mid) {
+                row[2] = (value.ln() / target.ln()).clamp(0.1, 9.99) as f32;
+            }
+        }
+    }
+    ctl.check().map_err(|_| Error::Cancelled)?;
+    Ok(rows)
+}
+
 #[cfg(test)]
 #[path = "levels_auto_brightness_contrast_tests.rs"]
 mod levels_auto_brightness_contrast_tests;
