@@ -679,6 +679,19 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
             name_transform_submenu(&mut row.path, title);
         }
     }
+    // With exactly one selected shape layer, Layer › New's Via Copy and Via Cut read Shape Layer Via Copy and
+    // Shape Layer Via Cut (#30558); any other or several selection keeps the catalogue labels.
+    if app.session.active().is_some_and(|st| {
+        let [id] = st.selected_layers() else { return false };
+        st.doc.layer(*id).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Shape(_)))
+    }) {
+        if let Some(item) = find(&mut rows, "layer.new.layerViaCopy") {
+            item.label = "Shape Layer Via Copy".into();
+        }
+        if let Some(item) = find(&mut rows, "layer.new.layerViaCut") {
+            item.label = "Shape Layer Via Cut".into();
+        }
+    }
     name_last_filter_row(app, &mut rows);
     rows
 }
@@ -1024,6 +1037,10 @@ fn build(app: &PhotocraftApp) -> Built {
 #[cfg(test)]
 #[path = "background_entry_swap_tests.rs"]
 mod background_entry_swap_tests;
+
+#[cfg(test)]
+#[path = "shape_layer_via_labels_tests.rs"]
+mod shape_layer_via_labels_tests;
 
 #[cfg(test)]
 #[path = "view_snap_to_enabled_tests.rs"]
