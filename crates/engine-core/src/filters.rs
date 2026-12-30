@@ -331,7 +331,7 @@ pub(crate) fn apply_filter_to_surface_in(
         .then(|| photocraft_raster::memory::try_reserve_operation(algo::working_bytes_in(&fp, area, frame, surf.format().channels(), extent)))
         .transpose()
         .map_err(EngineError::Other)?;
-    algo::try_apply_in_with(surf, &fp, area, frame, selection, extent, &ctl).map(Some).map_err(filter_error)
+    algo::with_canvas(canvas, || algo::try_apply_in_with(surf, &fp, area, frame, selection, extent, &ctl)).map(Some).map_err(filter_error)
 }
 
 /// The analysis of an Image menu Auto command a Levels smart filter can hold (#28028).
@@ -881,6 +881,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             ctx.check()?;
             // Custom divides and rounds by the document's colour mode, which a layer's RGB format does not tell.
             let doc_mode = Some(doc.mode);
+            let doc_bounds = doc.bounds();
             let prepare_kernel = |fp: &mut FilterParams| ctx.stage(0.0, 0.1, "Preparing filter", |ctl| crate::filters_ext::resolve_shape_kernel(fp, &p, ctl));
             let filter = |surf: &photocraft_raster::Surface, fp: &FilterParams, area, bounds, sel: Option<&photocraft_raster::Surface>, extent| {
                 let _working = photocraft_raster::memory::try_reserve_operation(algo::working_bytes_in(fp, area, bounds, surf.format().channels(), extent))
@@ -889,15 +890,16 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 // render (`apply_filter_to_surface_in`) keeps the mean of the RGB conversion.
                 let apply =
                     if ctx.fast_filter_preview() && fp.supports_fast_preview() { algo::try_apply_preview_in_with } else { algo::try_apply_native_in_with };
-                ctx.stage(0.1, 1.0, &msg, |ctl| algo::paint::in_document_mode(doc_mode, || apply(surf, fp, area, bounds, sel, extent, ctl)))
-                    .map_err(filter_error)
+                ctx.stage(0.1, 1.0, &msg, |ctl| {
+                    algo::paint::in_document_mode(doc_mode, || algo::with_canvas(doc_bounds, || apply(surf, fp, area, bounds, sel, extent, ctl)))
+                })
+                .map_err(filter_error)
             };
             let selection = doc.selection.clone();
             let sel_bounds = selection.as_ref().map(photocraft_raster::Surface::content_bounds);
             // Distortions centre on the selection when there is one, else the canvas. Clouds and
             // Fibers place and size their pattern by the canvas either way, and Offset moves the
             // whole canvas; the selection masks them. Trace Contour compares pixels with neighbours past the selection.
-            let doc_bounds = doc.bounds();
             let bounds = if fp.sizes_by_canvas() { doc_bounds } else { sel_bounds.filter(|b| !b.is_empty()).unwrap_or(doc_bounds) };
             // Stagger turns the rows of a whole layer mask, as wide as its layer (measured, #32458).
             let whole_mask =

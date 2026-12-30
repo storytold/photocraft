@@ -642,7 +642,22 @@ fn fiber_length(e: &GalleryEffect) -> f32 {
 }
 
 fn basrelief_sigma(e: &GalleryEffect) -> f32 {
-    0.3 + e.get("smoothness") * 0.5 + (15.0 - e.get("detail")) * 0.12
+    0.30 + (e.get("smoothness").clamp(1.0, 15.0) - 1.0) * 0.35 + (15.0 - e.get("detail").clamp(1.0, 15.0)) * 0.25
+}
+
+/// Flat-area directional light weight (`0` = Foreground, `1` = Background) at normalized coordinates `(px, py)`.
+fn basrelief_base(light: &str, px: f32, py: f32) -> f32 {
+    let side = |v: f32, pos: bool| if pos { v } else { 1.0 - v };
+    match light {
+        "bottom" => py,
+        "right" => px,
+        "left" => 1.0 - px,
+        "bottomLeft" => 0.5 * (side(px, false) + side(py, true)),
+        "topLeft" => 0.5 * (side(px, false) + side(py, false)),
+        "topRight" => 0.5 * (side(px, true) + side(py, false)),
+        "bottomRight" => 0.5 * (side(px, true) + side(py, true)),
+        _ => 1.0 - py,
+    }
 }
 /// Patchwork's square size in whole pixels, grid line included.
 fn patch_size(e: &GalleryEffect) -> f32 {
@@ -1387,14 +1402,23 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
     let (fg, bg) = (rgb(e.foreground), rgb(e.background));
     match e.filter {
         F::BasRelief => {
-            let mut l = win.lum();
-            let orig = l.clone();
+            // Relief uses the plain RGB average so isoluminant equal-average colors show no edge,
+            // carries directional lighting across the canvas (starting at the selection origin with
+            // the canvas slope), and lights edges toward Background / shadows toward Foreground.
+            let mut l: Vec<f32> = win.c.iter().map(channel_mean).collect();
             blur1(&mut l, w, h, basrelief_sigma(e));
             let (gx, gy) = sobel(&l, w, h);
-            let lt = light_dir(e.choice("light"));
-            let k = 3.0 + g("detail") * 0.4;
+            let choice = e.choice("light");
+            let lt = light_dir(choice);
+            let k = 1.4 + 2.8 * (15.0 - g("detail").clamp(1.0, 15.0));
+            let canvas = crate::current_canvas(ctx.bounds);
+            let (cw, ch) = (canvas.width(), canvas.height());
             for i in 0..win.c.len() {
-                let t = clamp01(orig[i] * 0.5 + 0.25 + k * -(gx[i] * lt.0 + gy[i] * lt.1));
+                let (x, y) = win.xy(i);
+                let px = if cw <= 1 { 0.5 } else { (x - ctx.bounds.x0) as f32 / (cw - 1) as f32 };
+                let py = if ch <= 1 { 0.5 } else { (y - ctx.bounds.y0) as f32 / (ch - 1) as f32 };
+                let base = basrelief_base(choice, px, py);
+                let t = clamp01(base + k * (gx[i] * lt.0 + gy[i] * lt.1));
                 win.c[i] = mix(fg, bg, t);
             }
         }

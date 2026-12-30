@@ -52,6 +52,8 @@ pub mod exif;
 pub mod faces;
 pub mod features;
 #[cfg(test)]
+mod filter_gallery_bas_relief_tests;
+#[cfg(test)]
 mod filter_gallery_diffuse_glow_tests;
 #[cfg(test)]
 mod filter_gallery_glass_tests;
@@ -989,6 +991,29 @@ fn lens_blur_kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx, le
     )
 }
 
+thread_local! {
+    /// Canvas bounds for filters whose directional light spans the canvas even inside a selection
+    /// (Bas Relief, #28836). Unset, falls back to the caller's `extent` or `ctx.bounds`.
+    static FILTER_CANVAS: std::cell::Cell<Option<Rect>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with `canvas` recorded as the document canvas bounds for filters whose light or
+/// scale spans the canvas even inside a selection. Restores the previous value on return.
+pub fn with_canvas<R>(canvas: Rect, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<Rect>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FILTER_CANVAS.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(FILTER_CANVAS.with(|c| c.replace(Some(canvas))));
+    f()
+}
+
+pub(crate) fn current_canvas(fallback: Rect) -> Rect {
+    FILTER_CANVAS.with(std::cell::Cell::get).unwrap_or(fallback)
+}
+
 /// Runs `f`, a filter applied to one of the document's colour channels alone, so that High Pass
 /// in a 16-bit Lab document keeps adding 0.5 to a and b (#30324).
 pub fn with_one_channel<R>(f: impl FnOnce() -> R) -> R {
@@ -1699,6 +1724,7 @@ fn apply_tiled_with_impl(
     let ab_mid = sharpen::lab_ab_mid(fmt.mode, fmt.sample);
     // Read here, on the calling thread: the tiles below may run on other threads.
     let rgb_document = paint::in_rgb_document();
+    let filter_canvas = FILTER_CANVAS.with(std::cell::Cell::get).or(extent).unwrap_or(bounds);
     // Prepare the immutable sample transforms once for all output tiles. If the
     // optional table allocation fails, use the existing sampler; only a real
     // cancellation returns None. Source reads keep their upstream semantics.
@@ -1736,7 +1762,7 @@ fn apply_tiled_with_impl(
     let shared = (halo == Halo::Bounds).then(|| global_source(surface, params, area, bounds));
     // A Filter Gallery stack with a Cutout traces the whole image once; tiles only fill it in.
     let gallery = match (params, &shared) {
-        (FilterParams::FilterGallery { effects }, Some(src)) => artistic_fx::Prepared::new(effects, src, &ctx),
+        (FilterParams::FilterGallery { effects }, Some(src)) => with_canvas(filter_canvas, || artistic_fx::Prepared::new(effects, src, &ctx)),
         _ => None,
     };
     if ctl.cancelled() {
@@ -1839,7 +1865,7 @@ fn apply_tiled_with_impl(
             }
         };
         let Some(mut data) = (match (&shape, &radial) {
-            _ if gallery.is_some() => gallery.as_ref().map(|g| g.run(src, *t, &ctx)),
+            _ if gallery.is_some() => gallery.as_ref().map(|g| with_canvas(filter_canvas, || g.run(src, *t, &ctx))),
             (Some(shape), _) => shape.checked_run(src, *t, &ctx, ctl),
             (None, Some(plan)) => match plan.filter(src, *t, &ctx, ctl) {
                 Some(data) => Some(data),
@@ -1847,6 +1873,7 @@ fn apply_tiled_with_impl(
                 None => Some(kernel(params, src, *t, &ctx)),
             },
             (None, None) => match *params {
+                FilterParams::FilterGallery { .. } => Some(with_canvas(filter_canvas, || kernel(params, src, *t, &ctx))),
                 FilterParams::Blur { transparency_locked } if fmt.sample == photocraft_color::SampleType::U8 => {
                     Some(other2::blur_kernel_u8(src, *t, &ctx, transparency_locked))
                 }
