@@ -790,6 +790,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         }
     }
     let zigzag = command == "filter.distort.zigZag";
+    let original_command = command;
     let filter = filter_of(command);
     let command = filter.as_ref();
     let documents = document_keys(spec);
@@ -933,7 +934,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 _ => p,
             };
             // Surface Blur's Radius and Threshold are whole numbers, as shown in their fields.
-            if command == "filter.blur.surfaceBlur" && matches!(p.key.as_str(), "radius" | "threshold") {
+            // Only the direct filter: a New Filter Layer keeps its pre-existing precision (#32137).
+            if original_command == "filter.blur.surfaceBlur" && matches!(p.key.as_str(), "radius" | "threshold") {
                 p = p.decimals(0);
             }
             if command == "filter.stylize.tiles" && TILES_SLIDERS.contains(&p.key.as_str()) {
