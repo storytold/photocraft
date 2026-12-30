@@ -298,6 +298,10 @@ pub enum PolarMode {
     PolarToRectangular,
 }
 
+const fn default_strobe_flashes() -> u32 {
+    4
+}
+
 /// A filter and its parameters, in Photoshop's dialog units (pixels,
 /// percent, degrees, levels 0–255).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -648,6 +652,12 @@ pub enum FilterParams {
     },
     PathBlur {
         paths: Vec<BlurPath>,
+        /// 0–100 %: mix between the smooth streak (0) and separate strobe copies (100).
+        #[serde(default)]
+        strobe_strength: u32,
+        /// 1–100: how many copies the strobe spreads from one end of the streak to the other.
+        #[serde(default = "default_strobe_flashes")]
+        strobe_flashes: u32,
     },
 
     // ---- Other ----
@@ -979,7 +989,7 @@ fn halo_ext(p: &FilterParams) -> Halo {
         FilterParams::TiltShift { blur, .. } => r(gallery::reach(*blur)),
         FilterParams::IrisBlur { pins } => r(gallery::reach(pins.iter().map(|p| p.blur).fold(0.0, f32::max))),
         FilterParams::FieldBlur { pins } => r(gallery::disc_reach(pins.iter().map(|p| p.blur).fold(0.0, f32::max))),
-        FilterParams::PathBlur { paths } => r(paths.iter().map(|p| p.speed.abs()).fold(0.0, f32::max) / 2.0 + 1.0),
+        FilterParams::PathBlur { paths, .. } => r(paths.iter().map(|p| p.speed.abs()).fold(0.0, f32::max) / 2.0 + 1.0),
         FilterParams::Custom { .. } => r(2.0),
         // The farthest row Interpolation reads is three away; `r` adds one.
         FilterParams::DeInterlace { .. } => r(2.0),
@@ -1222,7 +1232,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::IrisBlur { pins } => gallery::iris(src, out, ctx, pins),
         FilterParams::FieldBlur { pins } => gallery::field(src, out, ctx, pins),
         FilterParams::SpinBlur { pins } => gallery::spin(src, out, ctx, pins),
-        FilterParams::PathBlur { paths } => gallery::path(src, out, ctx, paths),
+        FilterParams::PathBlur { paths, strobe_strength, strobe_flashes } => gallery::path(src, out, ctx, paths, *strobe_strength, *strobe_flashes),
         FilterParams::Blur { transparency_locked } => other2::blur_kernel(src, out, ctx, *transparency_locked),
         FilterParams::BlurMore { transparency_locked } => other2::blur_more_kernel(src, out, ctx, *transparency_locked),
         FilterParams::Custom { kernel, scale, offset } => other2::custom(src, out, ctx, kernel, *scale, *offset),
