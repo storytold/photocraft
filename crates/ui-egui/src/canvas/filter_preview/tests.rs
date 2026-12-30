@@ -765,3 +765,62 @@ fn round_corners_preview_rounds_the_paths_when_a_live_shape_is_active() {
         assert!(corners(&rounded) > corners(&doc), "layers {layers}: the path shape is rounded");
     }
 }
+
+/// Issue #35639: Image › Adjustments dialogs (`HostedAdjustDialog`) on a Smart Object fall back to
+/// the background filter-preview worker. Each frame's `discard_closed` must keep that worker alive
+/// while Preview is on, and still cancel it when Preview is turned off or the dialog closes.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn hue_saturation_preview_on_smart_object_survives_discard_closed() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = true;
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#e02020"})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let ctx = app.ctx().clone();
+    let original = photocraft_compose::flatten(&app.session.active().unwrap().doc).get(16, 16);
+
+    let id = crate::adjust_dialog::open(&mut app, "image.adjustments.hueSaturation").unwrap();
+    assert!(crate::adjust_dialog::apply_params(&mut app, id, &json!({"hue": 76.0})));
+
+    // Simulate the app's frame loop: `run_logic` calls `discard_closed` before the canvas calls
+    // `ensure_filter_preview`. Without the fix, `discard_closed` cancels the worker on every pass.
+    let wait_for_hue = |app: &mut PhotocraftApp, expected_hue: f64| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            crate::dialogs::filter_preview_worker::discard_closed(app);
+            let shown = ensure_filter_preview(app, 0, &ctx);
+            if shown.is_some() && app.filter_preview.as_ref().is_some_and(|p| p.key.params["hue"].as_f64() == Some(expected_hue) && p.result.is_some()) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "preview for hue {expected_hue} never published");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    };
+
+    wait_for_hue(&mut app, 76.0);
+    let shifted_pos = photocraft_compose::flatten(app.filter_preview.as_ref().unwrap().result.as_deref().unwrap()).get(16, 16);
+    assert!(shifted_pos[1] > original[1] + 0.3, "hue +76 shifts red toward green/yellow: before={original:?} after={shifted_pos:?}");
+
+    assert!(crate::adjust_dialog::apply_params(&mut app, id, &json!({"hue": -126.0})));
+    wait_for_hue(&mut app, -126.0);
+    let shifted_neg = photocraft_compose::flatten(app.filter_preview.as_ref().unwrap().result.as_deref().unwrap()).get(16, 16);
+    assert!(shifted_neg[2] > original[2] + 0.3, "hue -126 shifts red toward blue/cyan: before={original:?} after={shifted_neg:?}");
+
+    // Turning Preview off cancels a running worker job via `discard_closed`.
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    app.filter_preview_worker.wait_before_next_job = Some(wait);
+    assert!(crate::adjust_dialog::apply_params(&mut app, id, &json!({"hue": 45.0})));
+    ensure_filter_preview(&mut app, 0, &ctx);
+    assert!(app.filter_preview_worker.busy(), "worker started for new hue");
+
+    app.framework.dialogs.set_json_field(&ctx, id, "preview", json!(false)).unwrap();
+    crate::dialogs::filter_preview_worker::discard_closed(&mut app);
+    release.send(()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while app.filter_preview_worker.busy() {
+        assert!(app.filter_preview_worker.poll().is_none(), "cancelled preview must be discarded");
+        assert!(std::time::Instant::now() < deadline, "cancelled worker did not stop");
+        std::thread::yield_now();
+    }
+}
