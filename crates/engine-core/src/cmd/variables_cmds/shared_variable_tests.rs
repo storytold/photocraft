@@ -40,6 +40,7 @@ fn text_of(s: &Session, id: LayerId) -> String {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn pixel(s: &Session, x: i32, y: i32) -> [u8; 4] {
     let flat = crate::file_cmds::flattened(doc(s), photocraft_color::PixelFormat::RGBA8);
     let mut px = [[0u8; 4]; 1];
@@ -47,16 +48,13 @@ fn pixel(s: &Session, x: i32, y: i32) -> [u8; 4] {
     px[0]
 }
 
-/// A blue 8x8 PNG in a scratch folder of its own.
-fn blue_png(name: &str) -> String {
-    let dir = std::env::temp_dir().join(format!("pc-vars-{}-shared-{name}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
+/// Writes a blue 8x8 PNG.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_blue_png(path: &std::path::Path) {
     let mut src = crate::session();
     src.execute("file.new", json!({"width": 8, "height": 8, "background": "#0000ff"})).unwrap();
     let bytes = photocraft_io::export(&src.active().unwrap().doc, "png", &photocraft_io::ExportOptions::default()).unwrap().bytes;
-    let png = dir.join("blue.png");
-    std::fs::write(&png, bytes).unwrap();
-    png.to_string_lossy().into_owned()
+    std::fs::write(path, bytes).unwrap();
 }
 
 #[test]
@@ -100,10 +98,13 @@ fn a_name_of_another_type_or_the_same_layer_twice_is_still_refused() {
     assert_eq!(doc(&s).variables, before, "a refused define changes nothing");
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_data_set_value_reaches_every_linked_layer() {
     let (mut s, [left, right], [head, foot]) = session();
-    let blue = blue_png("apply");
+    let dir = tempfile::tempdir().unwrap();
+    let blue = dir.path().join("blue.png");
+    write_blue_png(&blue);
     s.execute(
         DEFINE,
         json!({

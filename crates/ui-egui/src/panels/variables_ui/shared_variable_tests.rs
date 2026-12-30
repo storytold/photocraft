@@ -111,10 +111,12 @@ fn a_typed_name_another_layer_has_is_asked_about_and_changes_nothing_yet() {
 fn a_typed_name_of_another_type_or_a_new_one_is_not_asked_about() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = page(vec![def("Line", 1, "textReplacement"), def("var2", 2, "visibility")]);
-    let spoken = type_name(&mut h, 1, "Fresh");
-    assert_eq!(names(h.state()), ["Line", "Fresh"]);
-    assert_eq!(h.state().use_existing, None);
-    assert!(!spoken.iter().any(|text| text.contains("Fresh")), "no other row changed: {spoken:?}");
+    for name in ["Fresh", "Line"] {
+        let spoken = type_name(&mut h, 1, name);
+        assert_eq!(names(h.state()), ["Line", name]);
+        assert_eq!(h.state().use_existing, None);
+        assert!(!spoken.iter().any(|text| text.contains(name)), "no link announcement: {spoken:?}");
+    }
 }
 
 #[test]
@@ -265,6 +267,17 @@ fn renaming_a_variable_takes_its_data_set_values_along() {
         [[("PhotoVis", &Cell::Flag(false)), ("Other", &Cell::Flag(true))], [("PhotoVis", &Cell::Flag(true)), ("Other", &Cell::Flag(false))]],
         "each set keeps the value it had for the variable, under the new name"
     );
+}
+
+#[test]
+fn replacing_definitions_invalidates_the_open_name_question() {
+    let (mut app, dialog, [_, badge]) = app();
+    let prompt = ask(&mut app);
+    let ctx = app.ctx().clone();
+    let defs = json!([def("Show", badge, "visibility"), def("Other", badge, "textReplacement")]);
+    app.framework.dialogs.set_json_field(&ctx, dialog, "defs", defs).unwrap();
+    crate::dialogs::testing::confirm(&mut app, prompt).unwrap();
+    assert_eq!(names(state(&mut app)), ["Show", "Other"]);
 }
 
 #[test]

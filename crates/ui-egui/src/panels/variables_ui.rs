@@ -884,7 +884,14 @@ impl StackDialog for VariablesDialog {
     fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
         let bad = |e: serde_json::Error| format!("`{field}` is not valid: {e}");
         match field {
-            "defs" => self.state.defs = serde_json::from_value(value).map_err(bad)?,
+            "defs" => {
+                let defs = serde_json::from_value(value).map_err(bad)?;
+                if self.state.defs != defs {
+                    self.state.defs = defs;
+                    self.state.use_existing = None;
+                    self.state.focus_name = None;
+                }
+            }
             "dataSets" => self.state.data_sets = serde_json::from_value(value).map_err(bad)?,
             "page" => {
                 let page = serde_json::from_value(value).map_err(bad)?;
@@ -975,6 +982,9 @@ pub(crate) fn answer_use_existing(app: &mut PhotocraftApp, ctx: &egui::Context, 
     let Some(question) = answer.take_tag::<UseExisting>() else { return false };
     let Some(dialog) = app.framework.dialogs.get_mut::<VariablesDialog>() else { return true };
     let VariablesDialog { state, layers, .. } = dialog;
+    if !state.use_existing.as_ref().is_some_and(|q| q.asked && q.row == question.row && q.layer == question.layer && q.name == question.name) {
+        return true;
+    }
     state.use_existing = None;
     match state.defs.get_mut(question.row).filter(|def| def.layer == question.layer) {
         Some(def) if answer.choice == PromptChoice::Proceed => {
