@@ -583,7 +583,9 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         // Traced over the whole image before tiling (see [`Prepared`]).
         F::Cutout => 0,
         F::DryBrush | F::Fresco => kuwahara_reach(1 + g("brushSize") as usize) + gs(1.0) + 2,
-        F::FilmGrain | F::ChalkCharcoal | F::Reticulation | F::Grain | F::MosaicTiles | F::Texturizer => 0,
+        F::FilmGrain | F::ChalkCharcoal | F::Grain | F::MosaicTiles | F::Texturizer => 0,
+        // Twice: the blur reads hidden pixels within its radius, which take their colour from up to that far further.
+        F::Reticulation => 2 * gs(1.3) + 2,
         F::RoughPastels => gs(0.6 + 1.2) + ((2.0 + g("strokeLength")) / 2.0) as i32 + 3,
         F::NeonGlow => gs(g("glowSize").abs() * 0.6 + 0.5),
         F::DiffuseGlow => gs(GLOW_SOFTNESS) + gs(glow_spread(g("glowAmount"))),
@@ -1027,7 +1029,7 @@ fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Op
     let handled = apply_artistic(e, win)
         || apply_brush_strokes(e, win)
         || apply_distort(e, win, cover)
-        || apply_sketch(e, win, ctx)
+        || apply_sketch(e, win, hidden, ctx)
         || apply_stylize_texture(e, win, hidden, ctx, alpha);
     debug_assert!(handled, "every gallery filter belongs to a category");
 }
@@ -1704,7 +1706,7 @@ fn photocopy_tone(p: &Px) -> f32 {
 }
 
 /// Sketch filters (foreground is ink, background is paper).
-fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
+fn apply_sketch(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) -> bool {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
     let (fg, bg) = (rgb(e.foreground), rgb(e.background));
@@ -1880,13 +1882,38 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
         }
         F::Reticulation => {
             let (den, fl, bl) = (g("density") / 50.0, g("foregroundLevel") / 50.0, g("backgroundLevel") / 50.0);
-            let ink_c = mix(bg, fg, 0.3 + fl * 0.7);
-            let paper = mix(bg, fg, bl * 0.6);
+            let l: Vec<f32> = win.c.iter().map(channel_mean).collect();
+            // The colour stored under transparency must not read as an edge: the blur gets a copy in
+            // which each hidden pixel near a visible one takes its neighbours' colour.
+            let mut seen = win.c.clone();
+            bleed_into_hidden(&mut seen, hidden, w, h, gs(1.3));
+            // Non-finite samples become 0 and extreme finite ones are bounded: in the blur's running
+            // sum either would leave an error along the line that depends on where a tile starts.
+            let mut l_edge: Vec<f32> = seen.iter().map(channel_mean).map(|v| if v.is_finite() { v.clamp(-1000.0, 1000.0) } else { 0.0 }).collect();
+            blur1(&mut l_edge, w, h, 1.3);
+            let lo = fl * 0.45;
+            let hi = 1.0 - bl * 0.60;
+            let span = (hi - lo).max(0.01);
+            let lift = den.powf(1.15);
+            let amp = if den <= 0.0 { 0.0 } else { (0.04 + 0.96 * (1.0 - den).powf(1.7)) * (den / 0.16).min(1.0) };
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
-                let n = 0.5 * hash01(x, y, 0, 171) + 0.5 * vnoise(x as f32 / 1.8, y as f32 / 1.8, 172);
-                let t = (1.0 - channel_mean(&win.c[i])) + (n - 0.5) * (0.4 + den * 1.2);
-                win.c[i] = mix(paper, ink_c, smoothstep(0.45, 0.55, t));
+                let v_tone = l[i] * 0.7 + l_edge[i] * 0.3;
+                let u = ((v_tone - lo) / span).clamp(0.0, 1.0);
+                let base = lift * 0.36 + u * (0.725 + lift * 0.765);
+                let n = vnoise(x as f32 / 1.7, y as f32 / 1.7, 172);
+                let blob = ((n - 0.5) * 1.8 + 0.5).clamp(0.0, 1.0);
+                let g_val = if blob > 0.5 { (blob - 0.5) * 1.6 } else { (blob - 0.5) * 2.1 } * 0.85;
+                let edge = l[i] - l_edge[i];
+                let edge_term = if edge > 0.02 {
+                    (edge * 1.8).min(0.45)
+                } else if edge < -0.02 {
+                    edge * 0.9
+                } else {
+                    0.0
+                };
+                let out = (base - 0.14 * u * amp + amp * g_val + edge_term).clamp(0.0, 1.0);
+                win.c[i] = mix(fg, bg, out);
             }
         }
         F::Stamp => {
