@@ -138,19 +138,31 @@ fn the_menu_item_asks_for_one_file_starting_on_all_formats() {
 fn picking_one_animated_file_imports_each_of_its_frames() {
     let dir = tempfile::tempdir().unwrap();
     let gif = dir.path().join("three.gif");
-    write_gif(&gif, &[[255, 0, 0], [0, 255, 0], [0, 0, 255]]);
+    let gif_colors = [[255, 0, 0], [0, 255, 0], [0, 0, 255]];
+    write_gif(&gif, &gif_colors);
     let webp = dir.path().join("two.webp");
-    write_webp(&webp, &[[255, 0, 0], [0, 0, 255]]);
+    let webp_colors = [[255, 0, 0], [0, 0, 255]];
+    write_webp(&webp, &webp_colors);
     let tiff = dir.path().join("four.tif");
-    write_tiff(&tiff, &[10, 80, 160, 240]);
+    let levels = [0, 255, 0, 255];
+    write_tiff(&tiff, &levels);
+    let tiff_colors = levels.map(|level| [level; 3]);
     // Other stills beside the picked file stay out: the file is imported, not its folder.
     write_png(&dir.path().join("beside.png"));
-    for (file, frames) in [(&gif, 3), (&webp, 2), (&tiff, 4)] {
+    for (file, colors) in [(&gif, gif_colors.as_slice()), (&webp, webp_colors.as_slice()), (&tiff, tiff_colors.as_slice())] {
         let (mut app, _) = app_picking(vec![picked(file)]);
         let (layers, states) = state(&app);
         choose(&mut app, json!({}));
         assert!(!app.ui.status_error, "{}: {}", file.display(), app.ui.status);
-        assert_eq!(state(&app), (layers + frames, states + 1), "{}: one layer per frame, in one history state", file.display());
+        assert_eq!(state(&app), (layers + colors.len(), states + 1), "{}: one layer per frame, in one history state", file.display());
+        let doc = &app.session.active().unwrap().doc;
+        for (i, expected) in colors.iter().enumerate() {
+            let layer = &doc.layers[layers + i];
+            assert_eq!(layer.name, format!("Frame {}", i + 1));
+            let pixel = layer.surface().unwrap().pixel(0, 0);
+            let rgb = [pixel[0], pixel[1], pixel[2]].map(|v| (v * 255.0).round() as u8);
+            assert_eq!(&rgb, expected, "{}: {}", file.display(), layer.name);
+        }
     }
 }
 
