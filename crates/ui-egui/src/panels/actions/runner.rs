@@ -231,9 +231,21 @@ fn pause_menu_item(app: &mut PhotocraftApp, action: &PlayRef, from: usize, id: &
     Ok(Some(dialog))
 }
 
+/// The values a Shape Blur or Lens Blur editor opens on: an object's own, and none for null, which a step records as
+/// no values just as `{}` does. Only a recorded step's editor takes them when they are none; other values that hold any
+/// open on them too.
+fn recorded_blur_values(values: &Value, opening_recorded_step: bool) -> Option<serde_json::Map<String, Value>> {
+    match values {
+        Value::Object(object) if !object.is_empty() || opening_recorded_step => Some(object.clone()),
+        Value::Null if opening_recorded_step => Some(serde_json::Map::new()),
+        _ => None,
+    }
+}
+
 /// Route playback and Record Again to the same settings editor used by the command. A sizing
-/// command, Batch, Layer Comps to Files and Equalize open on `values`, and so does Shape Blur when `values` hold any
-/// (Reset gives them back); the other editors take theirs from [`open_recorded_editor`].
+/// command, Batch, Layer Comps to Files and Equalize open on `values`, and so do Shape Blur and Lens Blur for a
+/// recorded step, whether its `values` hold any or not, and for any other caller when they hold some (Reset gives them
+/// back); the other editors take theirs from [`open_recorded_editor`].
 fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> Result<DialogId, String> {
     if command == crate::dialogs::conditional_mode_change_dialog::COMMAND {
         crate::dialogs::conditional_mode_change_dialog::open_recorded(app, values)
@@ -250,12 +262,13 @@ fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> R
     } else if command == crate::equalize_ui::COMMAND && crate::equalize_ui::asks(app) {
         // The step's own choice, not the one the dialog last used by hand (#30381).
         Ok(crate::equalize_ui::open_step(app, values))
-    } else if command == crate::filter_dialog::rows::SHAPE_BLUR
-        && let Some(recorded) = values.as_object().filter(|recorded| !recorded.is_empty())
+    } else if matches!(command, crate::filter_dialog::rows::SHAPE_BLUR | crate::filter_dialog::rows::LENS_BLUR)
+        && let Some(recorded) = recorded_blur_values(values, crate::bitmap_dialog::is_opening_recorded_step(app.ctx()))
     {
-        // A recorded step opens on its own values, so Reset gives them back, and the Shape menu offers
-        // the step's library shape (#31907, #31918). The menu item passes no values and opens the ordinary dialog.
-        crate::filter_dialog::open_smart_edit(app, command, recorded, Value::Null)
+        // A recorded step opens on its own values, none included (`{}` or null), so Reset gives them back and not the
+        // menu's last ones, and Shape Blur's Shape menu offers the step's library shape (#31907, #31918, #30691). The menu
+        // item of an interactive Play is no recorded step: it passes no values and opens the ordinary dialog.
+        crate::filter_dialog::open_smart_edit(app, command, &recorded, Value::Null)
     } else if command == crate::filter_dialog::rows::COLOR_TABLE {
         crate::filter_dialog::open_recorded_color_table(app, values)
     } else if crate::filter_dialog::has_dialog(command) || crate::adjust_dialog::has_dialog(command) {
