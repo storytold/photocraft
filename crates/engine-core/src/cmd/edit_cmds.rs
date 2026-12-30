@@ -1578,7 +1578,8 @@ fn auto_clip(id: &str, p: &Value) -> Result<[f64; 2]> {
     let mut clip = AUTO_CLIP;
     for (share, key) in clip.iter_mut().zip(CLIP_KEYS) {
         let Some(value) = p.get(key).filter(|v| !v.is_null()) else { continue };
-        let percent = clip_percent(value).ok_or_else(|| EngineError::BadParams { cmd: id.into(), msg: format!("`{key}` is a percentage from 0.00 to {CLIP_MAX:.2}, got {value}") })?;
+        let percent = clip_percent(value)
+            .ok_or_else(|| EngineError::BadParams { cmd: id.into(), msg: format!("`{key}` is a percentage from 0.00 to {CLIP_MAX:.2}, got {value}") })?;
         *share = percent / 100.0;
     }
     Ok(clip)
