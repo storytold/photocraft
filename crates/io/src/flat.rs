@@ -3067,7 +3067,7 @@ fn dpi_rational(dpi: f32) -> Option<(u32, u32)> {
     }
     let denom = 10_000u64;
     let scaled = (f64::from(dpi) * denom as f64).round();
-    if !scaled.is_finite() || scaled < 0.0 || scaled > u64::MAX as f64 {
+    if !scaled.is_finite() || scaled < 1.0 || scaled > u64::MAX as f64 {
         return None;
     }
     let num = scaled as u64;
@@ -3347,7 +3347,7 @@ fn export_tiff_bilevel(doc: &Document, opts: &ExportOptions, ctl: &photocraft_ra
         let band_w = band.rect.width() as usize;
         let band_h = band.rect.height() as usize;
         for row_pixels in band.px.chunks_exact(band_w).take(band_h) {
-            if row_pixels.iter().any(|p| p[3] < 1.0) {
+            if row_pixels.iter().any(|p| p[3] < 1.0 || p[3].is_nan()) {
                 if opts.tiff_transparency != Some(false) {
                     fallback_to_general = true;
                     return Err(IoError::Cancelled);
@@ -3404,13 +3404,15 @@ fn export_tiff_bilevel(doc: &Document, opts: &ExportOptions, ctl: &photocraft_ra
     }
 
     if opts.encode.embed_metadata {
+        let ppi = Some((doc.resolution_dpi, doc.resolution_dpi)).filter(|d| d.0.is_finite() && d.0 > 0.0);
         let xmp_to_write = match opts.xmp {
             XmpEmbed::All => doc.metadata.xmp.as_deref().map(std::borrow::Cow::Borrowed),
             XmpEmbed::Contact => doc.metadata.xmp.as_deref().and_then(contact_xmp).map(std::borrow::Cow::Owned),
             XmpEmbed::None => None,
         };
         if let Some(xmp) = xmp_to_write {
-            ifd.set(craft_tiff::tags::XMP, craft_tiff::Value::Byte(xmp.as_bytes().to_vec()));
+            let normalized = codecs::export_xmp(&xmp, ppi);
+            ifd.set(craft_tiff::tags::XMP, craft_tiff::Value::Byte(normalized.as_bytes().to_vec()));
         }
         if !opts.strip_exif
             && let Some(exif) = doc.metadata.exif.as_deref()
@@ -4441,6 +4443,17 @@ mod bilevel_tiff_tests {
         assert!(parsed.ifds[0].value(craft_tiff::tags::XMP).is_some());
         assert_eq!(dpi_rational(299.5), Some((599, 2)));
         assert_eq!(dpi_rational(500_000.5), Some((1_000_001, 2)));
+        assert_eq!(dpi_rational(0.00001), None);
+        assert_eq!(dpi_rational(0.0001), Some((1, 10_000)));
+
+        // Tiny positive DPI that rounds to zero omits resolution tags rather than writing 1 DPI.
+        let mut tiny_dpi_doc = import_flat("bilevel.tif", &tiff(1, 1)).unwrap().document;
+        tiny_dpi_doc.resolution_dpi = 0.00001;
+        let tiny_res = export_flat(&tiny_dpi_doc, Format::Tiff, &ExportOptions::default()).unwrap();
+        let tiny_parsed = craft_tiff::Tiff::parse(&tiny_res.bytes).unwrap();
+        assert!(tiny_parsed.ifds[0].value(craft_tiff::tags::X_RESOLUTION).is_none());
+        assert!(tiny_parsed.ifds[0].value(craft_tiff::tags::Y_RESOLUTION).is_none());
+        assert!(tiny_parsed.ifds[0].value(craft_tiff::tags::RESOLUTION_UNIT).is_none());
 
         // With XmpEmbed::None, XMP is omitted while DPI remains.
         let opts_no_xmp = ExportOptions { xmp: XmpEmbed::None, ..Default::default() };
@@ -4500,6 +4513,18 @@ mod bilevel_tiff_tests {
         let top = Surface::from_interleaved(photocraft_color::PixelFormat::RGBA8, Rect::new(0, 0, 2, 1), &[255, 255, 255, 255, 0, 0, 0, 255]);
         multi.layers.push(photocraft_doc::Layer::new("Top", photocraft_doc::LayerContent::Raster(top)));
         assert!(export_flat(&multi, Format::Tiff, &opaque_opts).is_ok());
+
+        // Non-finite (NaN) alpha is treated as non-opaque: preserve_alpha rejects flattening,
+        // and default transparency falls back to the general TIFF writer.
+        let mut nan_doc = Document::new("nan_alpha", Size::new(2, 1), ColorMode::Bitmap, SampleType::U8);
+        let mut nan_surface = Surface::new(photocraft_color::PixelFormat::RGBA32F);
+        nan_surface.fill_rect(Rect::new(0, 0, 2, 1), &[0.0, 0.0, 0.0, 1.0]);
+        nan_surface.fill_rect(Rect::new(0, 0, 1, 1), &[0.0, 0.0, 0.0, f32::NAN]);
+        nan_doc.layers.push(photocraft_doc::Layer::new("Layer 1", photocraft_doc::LayerContent::Raster(nan_surface)));
+
+        let nan_err = export_flat(&nan_doc, Format::Tiff, &opts).unwrap_err();
+        assert!(matches!(nan_err, IoError::Unsupported(_)));
+        assert!(export_tiff_bilevel(&nan_doc, &ExportOptions::default(), &photocraft_raster::Interrupt::NONE).unwrap().is_none());
     }
 
     #[test]
