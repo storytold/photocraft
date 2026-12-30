@@ -1,25 +1,31 @@
-//! Blur Gallery: Tilt-Shift, Iris, Field (spatially varying Gaussian blur),
-//! Spin (rotational blur inside ellipses) and Path (motion along paths).
+//! Blur Gallery: Tilt-Shift and Iris (spatially varying Gaussian blur), Field
+//! (the same with even discs), Spin (rotational blur inside ellipses) and Path
+//! (motion along paths).
 //!
-//! Spatially varying blur interpolates between a stack of Gaussian levels
-//! (σ = 0 and a geometric series up to the maximum), each computed with a
-//! radius-independent box cascade, so cost grows with the number of levels,
-//! not the blur size.
+//! Spatially varying blur interpolates between a stack of levels (no blur and a
+//! geometric series up to the maximum). A Gaussian level is computed with a
+//! radius-independent box cascade, a disc in cells that grow with it ([`disc`]).
 
 use photocraft_geom::Rect;
+use photocraft_raster::Interrupt;
 
+mod disc;
 mod field_bands;
 mod sample;
 mod spin_plan;
 mod spin_rings;
 mod streak;
 
+pub(crate) use disc::reach as disc_reach;
 pub(crate) use field_bands::{BAND_BUDGET, Bands, Layer, apply as apply_field_bands};
 
 use crate::fxutil::{MAXC, add_sample_premul, gauss_blur_n, gauss_box_radii, premul_window, smoothstep, unpremul_px, xy};
 use crate::image::{Image, premultiply};
 use crate::{BlurPath, Ctx, FieldPin, IrisPin, SpinPin};
 
+#[cfg(test)]
+#[path = "field_blur_kernel_tests.rs"]
+mod field_blur_kernel_tests;
 #[cfg(test)]
 #[path = "field_blur_two_pin_tests.rs"]
 mod field_blur_two_pin_tests;
@@ -43,30 +49,20 @@ pub(crate) fn reach(blur: f32) -> f32 {
 
 const LEVELS: usize = 6;
 
-/// Hat weights below this go to the neighbouring level. Float rounding in a σ map (Field's
-/// weighted mean) leaves σ a few ulps off a level; without the snap a whole level would be
+/// Hat weights below this go to the neighbouring level. Float rounding in Field Blur's map of amounts (its
+/// weighted mean) leaves an amount a few ulps off a level; without the snap a whole level would be
 /// blurred for a weight near 1e-7. The output moves by at most this fraction of a level step.
 const MIN_WEIGHT: f32 = 1e-5;
 
-/// How the level blend relates to earlier output.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Blend {
-    /// Iris and Tilt-Shift: bit-identical to their frozen references (trimmed level windows,
-    /// exact hat weights).
-    Frozen,
-    /// Field: hat weights within [`MIN_WEIGHT`] of 0 or 1 snap to it.
-    Snapped,
-}
-
-/// Level σs: 0, then smax / 2^(LEVELS-1) … smax.
+/// The levels, σs or radii: 0, then smax / 2^(LEVELS-1) … smax.
 fn level_sigmas(smax: f32) -> [f32; LEVELS + 1] {
     std::array::from_fn(|k| if k == 0 { 0.0 } else { smax / 2f32.powi((LEVELS - k) as i32) })
 }
 
-/// Hat-function weight of level `k` for σ `s`.
-fn hat_weight(lv: &[f32; LEVELS + 1], k: usize, s: f32, blend: Blend) -> f32 {
+/// Hat-function weight of level `k` for σ or radius `s`.
+fn hat_weight(lv: &[f32; LEVELS + 1], k: usize, s: f32) -> f32 {
     let c = lv[k];
-    let w = if k > 0 && s >= lv[k - 1] && s <= c {
+    if k > 0 && s >= lv[k - 1] && s <= c {
         (s - lv[k - 1]) / (c - lv[k - 1]).max(1e-6)
     } else if k + 1 < lv.len() && s >= c && s <= lv[k + 1] {
         (lv[k + 1] - s) / (lv[k + 1] - c).max(1e-6)
@@ -74,18 +70,21 @@ fn hat_weight(lv: &[f32; LEVELS + 1], k: usize, s: f32, blend: Blend) -> f32 {
         1.0
     } else {
         0.0
-    };
-    match blend {
-        Blend::Frozen => w,
-        Blend::Snapped if w < MIN_WEIGHT => 0.0,
-        Blend::Snapped if w > 1.0 - MIN_WEIGHT => 1.0,
-        Blend::Snapped => w,
     }
 }
 
-/// Blurs `src` over `out` with a per-pixel σ (`sigma(x, y)`, ≤ `smax`).
-fn variable_blur(src: &Image, out: Rect, ctx: &Ctx, smax: f32, blend: Blend, sigma: impl Fn(f32, f32) -> f32) -> Vec<f32> {
-    let trim_levels = blend == Blend::Frozen;
+/// [`hat_weight`] where a weight within [`MIN_WEIGHT`] of 0 or 1 snaps to it.
+fn snapped_weight(lv: &[f32; LEVELS + 1], k: usize, s: f32) -> f32 {
+    match hat_weight(lv, k, s) {
+        w if w < MIN_WEIGHT => 0.0,
+        w if w > 1.0 - MIN_WEIGHT => 1.0,
+        w => w,
+    }
+}
+
+/// Blurs `src` over `out` with a per-pixel σ (`sigma(x, y)`, ≤ `smax`). Bit-identical to the frozen references of Iris
+/// and Tilt-Shift.
+fn variable_blur(src: &Image, out: Rect, ctx: &Ctx, smax: f32, sigma: impl Fn(f32, f32) -> f32) -> Vec<f32> {
     let n = src.ch;
     if n == 0 || out.is_empty() {
         return Vec::new();
@@ -100,7 +99,7 @@ fn variable_blur(src: &Image, out: Rect, ctx: &Ctx, smax: f32, blend: Blend, sig
     let Some(source_len) = row_len.checked_mul(wh) else { return Vec::new() };
     let Some(pixels) = ow.checked_mul(oh) else { return Vec::new() };
     let Some(samples) = pixels.checked_mul(n) else { return Vec::new() };
-    if trim_levels && src.data.len() != source_len {
+    if src.data.len() != source_len {
         return Vec::new();
     }
     let lv = level_sigmas(smax);
@@ -110,16 +109,11 @@ fn variable_blur(src: &Image, out: Rect, ctx: &Ctx, smax: f32, blend: Blend, sig
             sigma(x as f32 + 0.5, y as f32 + 0.5).clamp(0.0, smax)
         })
         .collect();
-    let weight = |k: usize, s: f32| hat_weight(&lv, k, s, blend);
-    let p = if trim_levels {
-        // The window is exactly src.rect: read interleaved channels together,
-        // retaining the same multiplication and alpha order as premul_window.
-        let mut p = src.data.clone();
-        premultiply(&mut p, n, ctx.alpha);
-        p
-    } else {
-        premul_window(src, win, ctx.alpha)
-    };
+    let weight = |k: usize, s: f32| hat_weight(&lv, k, s);
+    // The window is exactly src.rect: read interleaved channels together,
+    // retaining the same multiplication and alpha order as premul_window.
+    let mut p = src.data.clone();
+    premultiply(&mut p, n, ctx.alpha);
     let mut acc = vec![0.0f32; samples];
     let mut buf = Vec::new();
     for (k, &lvk) in lv.iter().enumerate() {
@@ -129,10 +123,10 @@ fn variable_blur(src: &Image, out: Rect, ctx: &Ctx, smax: f32, blend: Blend, sig
         let (level, lw): (&[f32], usize) = if k == 0 {
             (&p, ww)
         } else {
-            // Iris and Tilt-Shift opt in. Each level needs its own box-cascade reach,
+            // Each level needs its own box-cascade reach,
             // not the maximum blur's trailing halo. Keep the original top/left:
             // moving the running sums' start changes floating-point cancellation.
-            let trim = trim_levels && win.intersect(&out) == out;
+            let trim = win.intersect(&out) == out;
             let reach = if !trim || lvk < 0.3 { 0 } else { gauss_box_radii(lvk).iter().sum::<usize>() };
             let reach = i32::try_from(reach).unwrap_or(i32::MAX);
             let lw = if trim { (i64::from(out.x1.saturating_add(reach).min(win.x1)) - i64::from(win.x0)) as usize } else { ww };
@@ -192,7 +186,7 @@ pub(crate) fn tilt_shift(src: &Image, out: Rect, ctx: &Ctx, blur: f32, centre: (
     // A NaN amount must not become the upper bound of f32::clamp below.
     let smax = sigma_of(blur).max(0.0);
     let (f0, f1) = (focus.max(0.0), focus.max(0.0) + transition.max(1e-3));
-    variable_blur(src, out, ctx, smax, Blend::Frozen, |x, y| {
+    variable_blur(src, out, ctx, smax, |x, y| {
         let d = ((x - cx) * nx + (y - cy) * ny).abs() / ss;
         smax * smoothstep(f0, f1, d)
     })
@@ -229,7 +223,7 @@ pub(crate) fn iris(src: &Image, out: Rect, ctx: &Ctx, pins: &[IrisPin]) -> Vec<f
     } else {
         None
     };
-    variable_blur(src, out, ctx, smax, Blend::Frozen, |x, y| {
+    variable_blur(src, out, ctx, smax, |x, y| {
         if let Some(prepared) = &prepared {
             prepared.iter().map(|p| p.sigma(x, y)).fold(f32::MAX, f32::min)
         } else {
@@ -289,14 +283,51 @@ impl PreparedIris {
 /// squared distance.
 pub(crate) fn field(src: &Image, out: Rect, ctx: &Ctx, pins: &[FieldPin]) -> Vec<f32> {
     let Some(map) = FieldMap::new(pins, ctx.bounds) else { return src.crop(out) };
-    variable_blur(src, out, ctx, map.smax, Blend::Snapped, |x, y| map.sigma(x, y))
+    disc_blur(src, out, ctx, map.most, |x, y| map.amount(x, y))
 }
 
-/// Field Blur's σ map: a linear ramp along the line through two pins, held beyond them (#29872). More pins were not
-/// measured; their σs are weighted by inverse squared distance.
+/// Blurs `src` over `out` with a disc whose radius is `amount(x, y)` (≤ `most`). Only the pixels of `src` count.
+fn disc_blur(src: &Image, out: Rect, ctx: &Ctx, most: f32, amount: impl Fn(f32, f32) -> f32) -> Vec<f32> {
+    let (n, window) = (src.ch, src.rect);
+    if n == 0 || out.is_empty() || src.data.len() != window.width() as usize * window.height() as usize * n {
+        return Vec::new();
+    }
+    if disc::is_sharp(most) {
+        return src.crop(out);
+    }
+    let levels = level_sigmas(most);
+    let amounts: Vec<f32> = (0..out.width() as usize * out.height() as usize)
+        .map(|i| {
+            let (x, y) = xy(out, i);
+            // Values that are no number leave a pixel sharp.
+            Some(amount(x as f32 + 0.5, y as f32 + 0.5)).filter(|a| !a.is_nan()).unwrap_or(0.0).clamp(0.0, most)
+        })
+        .collect();
+    let mut source = src.data.clone();
+    premultiply(&mut source, n, ctx.alpha);
+    let mut result = vec![0.0f32; amounts.len() * n];
+    for (k, &radius) in levels.iter().enumerate() {
+        if !amounts.iter().any(|&a| snapped_weight(&levels, k, a) > 0.0) {
+            continue;
+        }
+        let blurred = if disc::is_sharp(radius) { None } else { disc::blur(&source, window, n, out, radius, &Interrupt::NONE) };
+        let level = blurred.unwrap_or_else(|| premul_window(src, out, ctx.alpha));
+        for ((result, level), &a) in result.chunks_exact_mut(n).zip(level.chunks_exact(n)).zip(&amounts) {
+            let weight = snapped_weight(&levels, k, a);
+            if weight > 0.0 {
+                result.iter_mut().zip(level).for_each(|(to, v)| *to += v * weight);
+            }
+        }
+    }
+    result.chunks_exact_mut(n).for_each(|px| unpremul_px(px, ctx.alpha));
+    result
+}
+
+/// Field Blur's map of blur amounts: a linear ramp along the line through two pins, held beyond them (#29872). More pins
+/// were not measured; their amounts are weighted by inverse squared distance.
 struct FieldMap {
     pins: Vec<(f32, f32, f32)>,
-    smax: f32,
+    most: f32,
 }
 
 impl FieldMap {
@@ -305,12 +336,13 @@ impl FieldMap {
         if pins.is_empty() {
             return None;
         }
-        let smax = pins.iter().map(|p| sigma_of(p.blur)).fold(0.0, f32::max);
-        let pins = pins.iter().map(|p| (b.x0 as f32 + p.x * b.width() as f32, b.y0 as f32 + p.y * b.height() as f32, sigma_of(p.blur))).collect();
-        Some(Self { pins, smax })
+        let amount = |p: &FieldPin| p.blur.clamp(0.0, 500.0);
+        let most = pins.iter().map(amount).fold(0.0, f32::max);
+        let pins = pins.iter().map(|p| (b.x0 as f32 + p.x * b.width() as f32, b.y0 as f32 + p.y * b.height() as f32, amount(p))).collect();
+        Some(Self { pins, most })
     }
 
-    fn sigma(&self, x: f32, y: f32) -> f32 {
+    fn amount(&self, x: f32, y: f32) -> f32 {
         if let [(ax, ay, a), (bx, by, b)] = self.pins[..] {
             let (dx, dy) = (bx - ax, by - ay);
             let along = ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy);
@@ -319,10 +351,10 @@ impl FieldMap {
             return a + (b - a) * along;
         }
         let (mut ws, mut s) = (0.0f32, 0.0f32);
-        for &(px, py, sg) in &self.pins {
+        for &(px, py, amount) in &self.pins {
             let w = 1.0 / ((x - px).powi(2) + (y - py).powi(2) + 1.0);
             ws += w;
-            s += w * sg;
+            s += w * amount;
         }
         s / ws
     }
