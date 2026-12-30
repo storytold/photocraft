@@ -265,8 +265,9 @@ fn cancel_after_a_conversion_under_the_dialog_keeps_the_rows_of_the_new_mode() {
     assert_eq!(levels(&h, id), reseeded, "no RGB row comes back after the conversion");
 }
 
-/// A change made while the Levels dialog's target is gone runs again once the target is back, so the rows then match
-/// the options the dialog shows instead of staying at the run before the change.
+/// A change made while the Levels dialog's target is gone runs nothing and reports nothing, on this pass or the next
+/// ones. It runs once the target is back, so the rows then match the options the dialog shows instead of staying at the
+/// run before the change. OK with the target gone still says why it can't run.
 #[test]
 fn a_change_while_the_target_is_gone_runs_once_it_is_back() {
     let (mut h, id) = levels_dialog(None);
@@ -275,12 +276,28 @@ fn a_change_while_the_target_is_gone_runs_once_it_is_back() {
     pick(&mut h, MONOCHROMATIC);
     assert_eq!(rows(&h, id), MONOCHROMATIC_ROWS);
     adjust_dialog::apply_params(h.state_mut(), id, &json!({"layer": 987_654}));
+    h.state_mut().ui.status = "before".into();
     pick(&mut h, PER_CHANNEL);
-    assert!(h.state().ui.status.contains("missing or unavailable"), "the gone target is reported: {}", h.state().ui.status);
+    h.run_steps(4);
+    assert_eq!(h.state().ui.status, "before", "a live change with the target gone reports nothing");
+    assert!(!h.state().ui.status_error);
+    assert_eq!(rows(&h, id), MONOCHROMATIC_ROWS, "and changes no row");
     adjust_dialog::apply_params(h.state_mut(), id, &json!({"layer": layer}));
     h.run_steps(4);
     assert_eq!(rows(&h, id), PER_CHANNEL_ROWS, "the change runs once the target is back");
     assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+}
+
+/// OK of the options dialog with the Levels dialog's target gone reports it, as before.
+#[test]
+fn ok_with_the_target_gone_reports_it() {
+    let (mut h, id) = levels_dialog(None);
+    open_options(&mut h);
+    pick(&mut h, MONOCHROMATIC);
+    adjust_dialog::apply_params(h.state_mut(), id, &json!({"layer": 987_654}));
+    pick(&mut h, PER_CHANNEL);
+    press(&mut h, Key::Enter);
+    assert!(h.state().ui.status_error && h.state().ui.status.contains("missing or unavailable"), "{}", h.state().ui.status);
 }
 
 /// After a conversion to Grayscale under the dialog no algorithm can run: a change in the dialog runs nothing and
