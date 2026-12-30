@@ -175,8 +175,13 @@ fn row_ids(s: &Session) -> Vec<(u64, String)> {
 
 /// Plays one action of `steps` with Create Single History State on.
 fn play(s: &mut Session, steps: Vec<(&str, serde_json::Value)>) {
-    use crate::actions_cmds::{Action, ActionList, ActionStep, ActionsExt, ActionsFile};
     s.execute("actions.setHistory", json!({"singleState": true})).unwrap();
+    play_set(s, steps);
+}
+
+/// [`play`] with Create Single History State already on, so nothing runs between the steps before and the action.
+fn play_set(s: &mut Session, steps: Vec<(&str, serde_json::Value)>) {
+    use crate::actions_cmds::{Action, ActionList, ActionStep, ActionsExt, ActionsFile};
     let action = Action::new("Spell", steps.into_iter().map(|(id, p)| ActionStep::from((id.to_string(), p))).collect());
     s.actions_mut().list = ActionList::from_file(ActionsFile::new(vec![action], Vec::new()));
     let result = s.execute("actions.play", json!({"action": 0})).unwrap();
@@ -463,4 +468,54 @@ fn after_an_action_undo_takes_back_its_snapshot_deletion_not_a_forgotten_state_d
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(s.active().unwrap().snapshots().len(), 1, "Undo brings the snapshot back");
     assert_eq!(row_ids(&s), rows_after, "and leaves the states as they were");
+}
+
+/// Review of #34317: an action that brings back a held snapshot deletion, renames the snapshot and deletes it again:
+/// Undo after the action brings it back with the name it had when the action deleted it.
+#[test]
+fn undo_after_an_action_that_renames_and_deletes_a_snapshot_again_brings_back_the_new_name() {
+    let mut s = session(2, false);
+    s.execute("actions.setHistory", json!({"singleState": true})).unwrap();
+    let snap = s.execute("history.newSnapshot", json!({"name": "Old"})).unwrap()["snapshot"].as_u64().unwrap();
+    s.execute("history.deleteSnapshot", json!({"snapshot": snap})).unwrap();
+    assert!(s.active().unwrap().history.is_deleted(), "the deletion is held as the action starts");
+    play_set(
+        &mut s,
+        vec![
+            ("history.undo", json!({})),
+            ("history.renameSnapshot", json!({"snapshot": snap, "name": "New"})),
+            ("history.deleteSnapshot", json!({"snapshot": snap})),
+        ],
+    );
+    assert!(s.active().unwrap().snapshots().iter().all(|sn| sn.id != snap), "the snapshot is deleted after the action");
+    s.execute("edit.undo", json!({})).unwrap();
+    let names: Vec<String> = s.active().unwrap().snapshots().iter().filter(|sn| sn.id == snap).map(|sn| sn.name.clone()).collect();
+    assert_eq!(names, ["New"]);
+}
+
+/// Review of #34317: an action that only deletes a snapshot, after a coalescing edit: the next edit with the same key
+/// is a step of its own, which Undo takes back first, as after a deletion outside an action.
+#[test]
+fn an_edit_after_an_action_that_deletes_a_snapshot_is_undone_first() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    let id = s.execute("layer.newAdjustmentLayer.vibrance", json!({})).unwrap()["layer"].as_u64().unwrap();
+    let vibrance = |s: &Session| match &s.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).unwrap().content {
+        photocraft_doc::LayerContent::Adjustment(photocraft_doc::Adjustment::Vibrance { vibrance, .. }) => *vibrance,
+        other => panic!("{other:?}"),
+    };
+    let edit = |s: &mut Session, v: i32| {
+        s.execute("layer.setAdjustment", json!({"layer": id, "vibrance": v, "coalesce": "properties:layer-1"})).unwrap();
+    };
+    let snap = s.execute("history.newSnapshot", json!({})).unwrap()["snapshot"].as_u64().unwrap();
+    let snapshots = s.active().unwrap().snapshots().len();
+    s.execute("actions.setHistory", json!({"singleState": true})).unwrap();
+    edit(&mut s, 10);
+    edit(&mut s, 20);
+    assert!(s.active().unwrap().coalesce.is_some(), "the edit is open for merging as the action starts");
+    play_set(&mut s, vec![("history.deleteSnapshot", json!({"snapshot": snap}))]);
+    edit(&mut s, 40);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(vibrance(&s), 20.0, "Undo takes back the edit made after the action");
+    assert_eq!(s.active().unwrap().snapshots().len(), snapshots - 1, "the snapshot stays deleted");
 }
