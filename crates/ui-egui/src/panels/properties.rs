@@ -52,7 +52,7 @@ pub(super) fn shortcut_rows() -> Vec<PanelRow> {
 
 /// The states of the menu's own entries.
 pub(super) fn flyout_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
-    adjustments::source_states(app, name)
+    masks_flyout::artboard_states(app).unwrap_or_else(|| adjustments::source_states(app, name))
 }
 
 /// Runs a fired entry of the menu; `false` for another command.

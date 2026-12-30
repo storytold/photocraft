@@ -393,6 +393,29 @@ fn board_locked(app: &PhotocraftApp, id: LayerId) -> bool {
     app.session.active().and_then(|st| st.doc.layer(id)).is_some_and(|l| l.locks.all)
 }
 
+pub(crate) const SHOW_PROPERTIES: &str = "propertiesPanel:showOnArtboardCreation";
+
+/// The panel option belongs to the workspace preferences, so resetting the tool leaves it alone.
+pub(crate) fn show_properties_on_creation(app: &PhotocraftApp) -> bool {
+    app.session.prefs().dialogs.get(SHOW_PROPERTIES).and_then(Value::as_bool).unwrap_or(true)
+}
+
+/// Switch tabs only in an expanded group. Leave closed panels, icons and minimized groups alone.
+fn reveal_properties_tab(app: &mut PhotocraftApp) -> Result<(), String> {
+    use craft::behavior::dock::{Node, PanelState};
+    let panel = "properties".to_owned();
+    let layout = app.ui.docking.layout();
+    if show_properties_on_creation(app)
+        && layout.panel_state(&panel) == PanelState::Open
+        && let Some(place) = layout.place(&panel)
+        && !layout.opens_in_flyout(&panel)
+        && (layout.group(&place).is_some_and(|group| !group.minimized) || matches!(layout.node_of(&place), Some(Node::Tabs { .. })))
+    {
+        crate::panel_docking::show_panel(app, &panel, Some(true))?;
+    }
+    Ok(())
+}
+
 /// Turns the framework's events into engine commands, one undo step each.
 pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
     for event in events {
@@ -483,6 +506,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
             ArtboardEvent::AddBeside { index, side, copy, .. } => {
                 let Some(id) = id_of(index) else { continue };
                 app.run("layer.artboard.addBeside", json!({"layer": id.0, "side": side_name(side), "duplicate": copy}))
+                    .and_then(|reply| reveal_properties_tab(app).map(|()| reply))
             }
             ArtboardEvent::Select { indices, .. } => {
                 let Some(id) = indices.first().copied().and_then(id_of) else { continue };

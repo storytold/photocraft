@@ -458,5 +458,9 @@ mod artboard_outside_layers_tests;
 mod artboard_properties_origin_tests;
 
 #[cfg(test)]
+#[path = "artboard_properties_show_on_creation_tests.rs"]
+mod artboard_properties_show_on_creation_tests;
+
+#[cfg(test)]
 #[path = "artboard_canvas_wide_tests.rs"]
 mod artboard_canvas_wide_tests;
