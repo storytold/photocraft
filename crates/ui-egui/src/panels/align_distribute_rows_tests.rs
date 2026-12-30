@@ -98,11 +98,12 @@ fn buttons_are_enabled_as_their_commands_are() {
 
 #[test]
 fn a_button_runs_its_command() {
+    // 10 and 20 px wide, at x 10 and 40: the left edges, the centres and the right edges each align differently.
     let mut app = layers(2);
     let ids: Vec<u64> = app.session.active().unwrap().selected_layers().iter().map(|l| l.0).collect();
     for (i, id) in ids.iter().enumerate() {
         app.run("layer.select", json!({"layer": id})).unwrap();
-        app.run("select.rect", json!({"x": 10 + 30 * i, "y": 10, "width": 10, "height": 10})).unwrap();
+        app.run("select.rect", json!({"x": 10 + 30 * i, "y": 10, "width": 10 + 10 * i, "height": 10})).unwrap();
         app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
         app.run("select.deselect", json!({})).unwrap();
     }
@@ -111,8 +112,9 @@ fn a_button_runs_its_command() {
     button(&h, "Align left edges").click();
     h.run_steps(8);
     let st = h.state().session.active().unwrap();
-    let lefts: Vec<i32> = ids.iter().map(|&id| st.doc.layer(photocraft_doc::LayerId(id)).and_then(|l| l.surface()).unwrap().content_bounds().x0).collect();
-    assert_eq!(lefts[0], lefts[1], "aligned: {lefts:?}");
+    let xs: Vec<[i32; 2]> =
+        ids.iter().map(|&id| st.doc.layer(photocraft_doc::LayerId(id)).and_then(|l| l.surface()).unwrap().content_bounds()).map(|r| [r.x0, r.x1]).collect();
+    assert_eq!(xs, [[10, 20], [10, 30]], "both left edges at the selection's left edge, widths kept");
 }
 
 #[test]
