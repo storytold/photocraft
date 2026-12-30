@@ -809,6 +809,9 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         projects_glyphs = false;
     }
     let Some(ed) = app.ui.text_edit.take() else { return };
+    // The key of the edit's latest step, while nothing else came after it.
+    let own_step = app.session.active().filter(|_| latest_step_matches(app, &ed.session)).and_then(|st| st.coalesce.clone());
+    app.type_edit_origin = None;
     // An undone step still counts while it is available to redo.
     let recorded = app
         .recorded_type_edit
@@ -890,12 +893,25 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
             app.ui.status = error;
             app.ui.status_error = true;
         }
+    } else if let Some(key) = own_step.filter(|_| ends_an_edit && text.is_empty() && auto_named_empty(app, layer)) {
+        // #33088: the reference application names a layer kept without its text "Layer N", in the edit's own state.
+        // A name the user gave it stays.
+        if let Some(name) = app.session.active().map(|st| st.doc.next_layer_name("Layer")) {
+            let _ = app.run("type.edit", json!({"layer": ed.layer, "name": name, "provisionalName": true, "coalesce": key}));
+        }
     } else if ends_an_edit && worked_on_layer(app, &ed) && !recorded {
         // Ending an edit of an existing layer is a step of its own even when the session changed
         // nothing (#12050), so the History list shows the edit the user just ended. The Cancel
         // button ends through `cancel`, which never runs this.
         let _ = app.run("type.edit", json!({"layer": ed.layer, "coalesce": ed.session}));
     }
+}
+
+/// Does the layer have the name the engine gives a type layer whose text was deleted, and not one the user typed that
+/// reads the same?
+fn auto_named_empty(app: &PhotocraftApp, layer: LayerId) -> bool {
+    app.session.active().and_then(|st| st.doc.layer(layer)).is_some_and(|l| l.name == photocraft_engine::type_cmds::layer_name(""))
+        && photocraft_engine::type_cmds::follows_text(&app.session, layer)
 }
 
 /// The `type.createSelection` `operation` the mode a Type Mask was started with (#12508) asks for.
@@ -1064,7 +1080,7 @@ pub(crate) fn tell_edited_layer(app: &mut PhotocraftApp) {
 /// Forward, Toggle Last State and the History panel's states), which reach the session's step
 /// themselves, keep it open; ending it first would spend one of their steps. So do the commands
 /// that leave the document alone (queries, the tool colours), Save Default Type Styles and a Load of
-/// them that replaces nothing, which record no step (#27923, #28285). A mask with text keeps today's behaviour. The command also learns
+/// them that replaces nothing, which record no step (#27923, #28285), and `prefs.set` of Search preferences only. A mask with text keeps today's behaviour. The command also learns
 /// here which layer is the mask's working layer.
 pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) {
     tell_edited_layer(app);
@@ -1072,7 +1088,12 @@ pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &
     let Some(ed) = app.ui.text_edit.as_ref().filter(|ed| ed.mask) else { return };
     let own = format!("{}-", ed.session);
     let key = params.get("coalesce").and_then(serde_json::Value::as_str);
-    if key.is_some_and(|k| k == ed.session || k.starts_with(own.as_str())) || steps_history(id) || leaves_document(id) || keeps_edit_open(app, id, params) {
+    if key.is_some_and(|k| k == ed.session || k.starts_with(own.as_str()))
+        || steps_history(id)
+        || leaves_document(id)
+        || keeps_edit_open(app, id, params)
+        || sets_only_search_prefs(id, params)
+    {
         return;
     }
     let Some(home) = edit_home(app, ed).and_then(|i| app.session.documents().get(i)) else { return };
@@ -1080,6 +1101,20 @@ pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &
     if empty {
         commit_ending(app, false);
     }
+}
+
+/// `prefs.set` that sets only Search preferences (`search.*`, the switches on the Search panel's Preferences page): it
+/// records no step and leaves the document alone, so an empty mask stays open through it. Any other path, or a mix of
+/// paths, ends the mask like any other command.
+fn sets_only_search_prefs(id: &str, params: &serde_json::Value) -> bool {
+    if id != "prefs.set" {
+        return false;
+    }
+    let search = |path: &str| path.starts_with("search.");
+    if let Some(path) = params.get("path").and_then(serde_json::Value::as_str) {
+        return params.get("values").is_none() && search(path);
+    }
+    params.get("values").and_then(serde_json::Value::as_object).is_some_and(|values| !values.is_empty() && values.keys().all(|path| search(path)))
 }
 
 /// Tells the session which layer of the active document is the open Type Mask's working layer.
@@ -1239,6 +1274,7 @@ pub fn cancel(app: &mut PhotocraftApp) {
     crate::type_transform::reset(app);
     let Some(ed) = app.ui.text_edit.take() else { return };
     let recorded = app.recorded_type_edit.take();
+    app.type_edit_origin = None;
     if let Some(tool) = app.ui.text_edit_return_tool.take()
         && app.ui.tool.is_type()
     {
@@ -1284,6 +1320,76 @@ fn drop_new_layer(app: &mut PhotocraftApp, layer: u64) {
     // A failure is already in the status bar ([`PhotocraftApp::run`]) and the layer stays in the Layers panel.
     let _ = app.run("layer.delete", json!({"layer": layer}));
     app.session.type_tool_dropping_layer = None;
+}
+
+/// How many History states an open edit that deleted all the text of an existing type layer has to take back to be as
+/// before the edit (#33088). `None` when the text is not gone or was not there before, or when the edit cannot be taken
+/// back alone: another change came between its states or after them (also one stepped back over, which stays to redo),
+/// the state before it is no longer held, or stepping back would land on another state than the one the edit began on
+/// (non-linear History keeps later states between them).
+fn emptied_steps(app: &PhotocraftApp) -> Option<usize> {
+    let ed = app.ui.text_edit.as_ref().filter(|ed| !ed.created && !ed.mask)?;
+    let st = app.session.active()?;
+    let layer = LayerId(ed.layer);
+    if !text_layer(&st.doc, layer)?.text.is_empty() {
+        return None;
+    }
+    let (_, rows) = app.recorded_type_edit.as_ref().filter(|(key, _)| *key == ed.session)?;
+    let h = &st.history;
+    let own = |i: usize| h.row_id(i).is_some_and(|id| rows.contains(&id));
+    let steps = (0..=h.past_len()).rev().take_while(|&i| own(i)).count();
+    let start = (h.past_len() + 1).checked_sub(steps + 1)?;
+    // With non-linear History, later states can sit between the state the edit began on and its own rows: stepping back
+    // must land on the state the edit began on, not on another one.
+    let (_, origin) = app.type_edit_origin.as_ref().filter(|(key, _)| *key == ed.session)?;
+    if h.row_id(start) != Some(*origin) {
+        return None;
+    }
+    // A state of another change that was stepped back over still holds the emptied text in its snapshot: it would stay
+    // to redo into the discarded edit, so the edit is committed instead.
+    let redo_rows = h.past_len() + 1..h.past_len() + 1 + h.redo_labels().count();
+    if !redo_rows.into_iter().all(own) {
+        return None;
+    }
+    let had_text = text_layer(&*h.state(start)?, layer).is_some_and(|t| !t.text.is_empty());
+    (steps > 0 && had_text && !(0..start).any(own)).then_some(steps)
+}
+
+/// Would [`discard_emptied`] take the open edit back?
+pub(super) fn emptied(app: &PhotocraftApp) -> bool {
+    emptied_steps(app).is_some()
+}
+
+/// Ends an edit that deleted all the text of an existing layer as Escape and a click outside do in the reference
+/// application (#33088): the text and the name are as before the edit, and none of its History states stays, not even to
+/// redo; a recorded action keeps neither the edit nor the History steps made during it ([`photocraft_engine::type_edit_steps::drop_discarded`]).
+/// Returns false, with the edit still open, when there is nothing to take back (see [`emptied_steps`]). A step back that
+/// fails (a background job holds the document) takes nothing: the edit stays open, the status says why, and this returns
+/// true, so the caller neither commits nor cancels it.
+pub(super) fn discard_emptied(app: &mut PhotocraftApp) -> bool {
+    let Some(steps) = emptied_steps(app) else { return false };
+    let rows = app.recorded_type_edit.as_ref().map(|(_, rows)| rows.clone()).unwrap_or_default();
+    let mark = app.session.journal.len();
+    for taken in 0..steps {
+        // Step Backward, not Undo: with the legacy undo shortcuts a second Undo is a redo.
+        if let Err(error) = app.run("history.stepBackward", json!({})) {
+            for _ in 0..taken {
+                let _ = app.run("history.stepForward", json!({}));
+            }
+            app.session.journal.truncate(mark);
+            app.ui.status = error;
+            app.ui.status_error = true;
+            return true;
+        }
+    }
+    if let Some(st) = app.session.active_mut() {
+        while st.history.row_id(st.history.past_len() + 1).is_some_and(|id| rows.contains(&id)) && st.history.remove_later(0) {}
+    }
+    if let Some((key, layer)) = app.ui.text_edit.as_ref().map(|ed| (ed.session.clone(), LayerId(ed.layer))) {
+        photocraft_engine::type_edit_steps::drop_discarded(&mut app.session, &key, layer, mark);
+    }
+    cancel(app);
+    true
 }
 
 /// Remove only this mask's hidden worker in its owning document. An unrelated retained-layer

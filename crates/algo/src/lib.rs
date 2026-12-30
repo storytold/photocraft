@@ -40,6 +40,8 @@ mod denoise;
 pub mod dff;
 pub mod direct;
 #[cfg(test)]
+mod displace_stretch_alignment_tests;
+#[cfg(test)]
 mod displace_wrap_seam_tests;
 mod distort;
 mod distort2;
@@ -48,21 +50,31 @@ mod dust_and_scratches_window_tests;
 pub mod erase;
 pub mod exif;
 pub mod faces;
+#[cfg(test)]
+mod facet_result_tests;
 pub mod features;
+#[cfg(test)]
+mod filter_gallery_diffuse_glow_tests;
 #[cfg(test)]
 mod filter_gallery_glass_tests;
 #[cfg(test)]
 mod filter_gallery_ocean_ripple_magnitude_tests;
+#[cfg(test)]
+mod filter_gallery_sketch_tone_tests;
 #[cfg(test)]
 mod filter_gallery_stained_glass_cells_tests;
 mod fxutil;
 mod gallery;
 pub mod hdr;
 pub mod histogram;
+#[cfg(test)]
+mod hsb_hsl_hue_scale_tests;
 mod image;
 pub mod inpaint;
 pub mod lcp;
 pub mod lens;
+#[cfg(test)]
+mod lens_blur_noise_tests;
 mod lens_flare;
 #[cfg(test)]
 mod lens_flare_brightness_tests;
@@ -98,6 +110,8 @@ mod render;
 pub mod render2;
 #[cfg(test)]
 mod render2_flame_candle_tests;
+#[cfg(test)]
+mod render2_flame_direction_tests;
 #[cfg(test)]
 mod render2_flame_strength_tests;
 pub mod resample;
@@ -930,6 +944,53 @@ pub struct Ctx {
     pub alpha: bool,
 }
 
+/// Lens Blur for one tile. The full-range noise scaling was measured only for 8-bit RGB
+/// documents; every other mode and depth (16-bit, 32-bit, CMYK, Lab, Indexed, Multichannel, ...)
+/// keeps the earlier, weaker scaling when `legacy_noise` is set.
+fn lens_blur_kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx, legacy_noise: bool) -> Vec<f32> {
+    let FilterParams::LensBlur {
+        radius,
+        blades,
+        curvature,
+        rotation,
+        depth,
+        focal_distance,
+        invert_depth,
+        brightness,
+        threshold,
+        noise,
+        distribution,
+        monochromatic,
+        seed,
+        depth_map,
+    } = params
+    else {
+        return Vec::new();
+    };
+    blur2::lens_blur(
+        src,
+        out,
+        ctx,
+        &blur2::LensSpec {
+            radius: *radius,
+            blades: *blades,
+            curvature: *curvature,
+            rotation: *rotation,
+            depth: *depth,
+            focal: *focal_distance,
+            invert: *invert_depth,
+            brightness: *brightness,
+            threshold: *threshold,
+            noise: *noise,
+            distribution: *distribution,
+            mono: *monochromatic,
+            seed: *seed,
+            depth_map: depth_map.as_deref(),
+            legacy_noise,
+        },
+    )
+}
+
 /// Runs `f`, a filter applied to one of the document's colour channels alone, so that High Pass
 /// in a 16-bit Lab document keeps adding 0.5 to a and b (#30324).
 pub fn with_one_channel<R>(f: impl FnOnce() -> R) -> R {
@@ -1069,42 +1130,10 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
             },
         ),
         FilterParams::SmartBlur { radius, threshold, quality, mode } => blur2::smart_blur(src, out, ctx, *radius, *threshold, *quality, *mode),
-        FilterParams::LensBlur {
-            radius,
-            blades,
-            curvature,
-            rotation,
-            depth,
-            focal_distance,
-            invert_depth,
-            brightness,
-            threshold,
-            noise,
-            distribution,
-            monochromatic,
-            seed,
-            depth_map,
-        } => blur2::lens_blur(
-            src,
-            out,
-            ctx,
-            &blur2::LensSpec {
-                radius: *radius,
-                blades: *blades,
-                curvature: *curvature,
-                rotation: *rotation,
-                depth: *depth,
-                focal: *focal_distance,
-                invert: *invert_depth,
-                brightness: *brightness,
-                threshold: *threshold,
-                noise: *noise,
-                distribution: *distribution,
-                mono: *monochromatic,
-                seed: *seed,
-                depth_map: depth_map.as_deref(),
-            },
-        ),
+        // The context carries neither the sample depth nor the document's mode, so a direct call
+        // keeps the earlier noise scaling that is right for every depth; `apply_tiled_with_impl`
+        // picks the full scaling for 8-bit RGB documents.
+        FilterParams::LensBlur { .. } => lens_blur_kernel(params, src, out, ctx, true),
         FilterParams::ShapeBlur { radius, shape } => blur2::shape_blur(src, out, ctx, *radius, *shape),
         FilterParams::CustomShapeBlur { radius, kernel } => kernel
             .as_ref()
@@ -1119,7 +1148,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::PathBlur { paths } => gallery::path(src, out, ctx, paths),
         FilterParams::Blur { transparency_locked } => other2::blur_kernel(src, out, ctx, *transparency_locked),
         FilterParams::Custom { kernel, scale, offset } => other2::custom(src, out, ctx, kernel, *scale, *offset),
-        FilterParams::HsbHsl { input, output } => other2::hsb_hsl(src, out, ctx, *input, *output),
+        FilterParams::HsbHsl { input, output } => other2::hsb_hsl(src, out, ctx, *input, *output, photocraft_color::SampleType::F32),
         FilterParams::HdrToning(options) => tone::checked_hdr::run_image(src, out, ctx, options),
         FilterParams::Percentile(options) => rank::run_image(src, out, ctx, options),
         FilterParams::ChannelNoise(options) => channel_noise::run_image(src, out, ctx, options),
@@ -1414,7 +1443,9 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
     // Result groups hold at most RESULT_BUDGET bytes of floats, and never more than the area.
     let base = area.size().area().saturating_mul(floats).min(RESULT_BUDGET as u64).saturating_mul(3);
     let windows = match params.halo_for(bounds) {
-        Halo::Bounds => base.saturating_add(global_source_bytes(params, area, bounds, channels)),
+        Halo::Bounds => {
+            base.saturating_add(global_source_bytes(params, area, bounds, channels)).saturating_add(gallery_cutout_bytes(params, area, bounds, tile, threads))
+        }
         Halo::Radius(r) => {
             // Field Blur runs in row bands of one window each (gallery::Bands).
             let bands = match params {
@@ -1425,10 +1456,14 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
                 base.saturating_add(bands.bytes)
             } else {
                 let side = tile.saturating_add((r.max(0) as u64).saturating_mul(2));
+                let window = side.saturating_mul(side);
                 // Minimum and Maximum change a copy of the window (`min_max_ink`).
-                let windows = if matches!(params, FilterParams::Minimum { .. } | FilterParams::Maximum { .. }) { 2 } else { 1 };
+                let copies = if matches!(params, FilterParams::Minimum { .. } | FilterParams::Maximum { .. }) { 2 } else { 1 };
                 let scratch = tile.saturating_mul(tile).saturating_mul(tile_buffers(params));
-                base.saturating_add(side.saturating_mul(side).saturating_mul(windows).saturating_add(scratch).saturating_mul(floats).saturating_mul(threads))
+                // A Filter Gallery worker's working copy and planes cover its whole window, not only the tile.
+                let working = window.saturating_mul((gallery_working_samples(params) as u64).saturating_mul(4));
+                let worker = window.saturating_mul(copies).saturating_add(scratch).saturating_mul(floats).saturating_add(working);
+                base.saturating_add(worker.saturating_mul(threads))
             }
         }
     };
@@ -1470,6 +1505,26 @@ fn gallery_glass_bytes(params: &FilterParams, area: Rect, bounds: Rect, tile: u6
             artistic_fx::glass_bytes(effects, Some((u64::from(whole.width()), u64::from(whole.height()))), tile, threads)
         }
     }
+}
+
+/// What a Filter Gallery stack with a Cutout works in beside its whole-image source (see
+/// [`artistic_fx::Prepared`]): first the effects up to the last Cutout run over that whole image,
+/// then each worker runs the effects after it over its own window. The two never overlap, so the
+/// larger one counts. A phase with no effects to run charges nothing.
+fn gallery_cutout_bytes(params: &FilterParams, area: Rect, bounds: Rect, tile: u64, threads: u64) -> u64 {
+    let FilterParams::FilterGallery { effects } = params else { return 0 };
+    let Some(last) = effects.iter().rposition(|e| e.filter == GalleryFilter::Cutout) else { return 0 };
+    let per_pixel = (gallery_working_samples(params) as u64).saturating_mul(4);
+    let image = bounds.union(&area).size().area();
+    let before = if last == 0 { 0 } else { image.saturating_mul(per_pixel) };
+    let rest = effects.get(last.saturating_add(1)..).unwrap_or_default();
+    let after = if rest.is_empty() {
+        0
+    } else {
+        let side = tile.saturating_add((artistic_fx::reach(rest).max(0) as u64).saturating_mul(2));
+        side.saturating_mul(side).min(image).saturating_mul(per_pixel).saturating_mul(threads)
+    };
+    before.max(after)
 }
 
 /// Tile-sized float buffers a radius filter's worker holds beside its source window. Shape Blur
@@ -1809,7 +1864,17 @@ fn apply_tiled_with_impl(
                         .and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, radius, scale, ctl, sharpen::smart_combine(amount, reduce_noise)));
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
                 }
+                // A kernel is told neither the depth nor the document's mode (Indexed and Multichannel
+                // layers are RGB too), so the tile code picks Lens Blur's noise scaling.
+                FilterParams::LensBlur { .. } => Some(lens_blur_kernel(
+                    params,
+                    src,
+                    *t,
+                    &ctx,
+                    !rgb_document || fmt.mode != photocraft_color::ColorMode::Rgb || fmt.sample != photocraft_color::SampleType::U8,
+                )),
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
+                FilterParams::HsbHsl { input, output } if rgb_document => Some(other2::hsb_hsl(src, *t, &ctx, input, output, fmt.sample)),
                 FilterParams::TraceContour { level, upper } => Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample)),
                 _ => Some(kernel(params, src, *t, &ctx)),
             },
@@ -1920,7 +1985,7 @@ fn apply_box_blur(
     let band = i32::try_from(RESULT_BUDGET / column_bytes.max(1)).unwrap_or(i32::MAX).max(blur::STRIP) / blur::STRIP * blur::STRIP;
     let bands: Vec<Rect> = (area.x0..area.x1).step_by(band as usize).map(|x| Rect::new(x, area.y0, x.saturating_add(band).min(area.x1), area.y1)).collect();
     for (i, b) in bands.iter().enumerate() {
-        let strips = blur::box_blur(src, &read, *b, n, fmt.alpha, boxes, ctl)?;
+        let strips = blur::box_blur(src, &read, *b, (n, fmt.alpha), boxes, matches!(params, FilterParams::GaussianBlur { .. }), ctl)?;
         // Each strip lies in one tile column: the columns' tiles are written in parallel.
         let mut columns: Vec<(Surface, Vec<blur::Strip>)> = Vec::new();
         for (t, data) in strips {
@@ -2064,6 +2129,9 @@ mod wave_sine_shape_tests;
 mod tests;
 
 #[cfg(test)]
+mod zigzag_mapping_tests;
+
+#[cfg(test)]
 mod wave_generator_sum_tests;
 
 #[cfg(test)]
@@ -2073,10 +2141,16 @@ mod wave_wrap_seam_tests;
 mod wave_triangle_square_tests;
 
 #[cfg(test)]
+mod wind_blast_tests;
+
+#[cfg(test)]
 mod wind_step_edge_tests;
 
 #[cfg(test)]
 mod wind_stagger_tests;
+
+#[cfg(test)]
+mod fragment_result_tests;
 
 /// The current upstream sampler through the identical source/selection/tile pipeline.
 #[cfg(test)]
@@ -2178,6 +2252,8 @@ mod extrude_grid_tests;
 #[cfg(test)]
 mod extrude_level_height_tests;
 #[cfg(test)]
+mod extrude_pyramid_tests;
+#[cfg(test)]
 mod extrude_side_shade_tests;
 #[cfg(test)]
 mod filter_gallery_glowing_edges_transparency_tests;
@@ -2192,15 +2268,21 @@ mod filter_gallery_grain_strength_tests;
 #[cfg(test)]
 mod filter_gallery_graphic_pen_tests;
 #[cfg(test)]
+mod filter_gallery_patchwork_relief_tests;
+#[cfg(test)]
 mod filter_gallery_patchwork_squares_tests;
 #[cfg(test)]
 mod filter_gallery_photocopy_tests;
+#[cfg(test)]
+mod filter_gallery_stained_glass_light_tests;
 #[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;
 #[cfg(test)]
 mod high_pass_lab16_neutral_tests;
 #[cfg(test)]
 mod high_pass_small_radius_tests;
+#[cfg(test)]
+mod mezzotint_strokes_tests;
 #[cfg(test)]
 mod minimum_maximum_transparency_tests;
 #[cfg(test)]
@@ -2218,11 +2300,15 @@ mod pinch_profile_tests;
 #[cfg(test)]
 mod polar_non_square_tests;
 #[cfg(test)]
+mod radial_blur_zoom_extent_tests;
+#[cfg(test)]
 mod reduce_noise_feather_tests;
 #[cfg(test)]
 mod reduce_noise_jpeg_tests;
 #[cfg(test)]
 mod reduce_noise_sharpen_tests;
+#[cfg(test)]
+mod reduce_noise_strength_tests;
 #[cfg(test)]
 mod ripple_pattern_tests;
 #[cfg(test)]
@@ -2238,6 +2324,8 @@ mod tiles_grid_tests;
 mod clouds_cmyk_tests;
 #[cfg(test)]
 mod twirl_mapping_tests;
+#[cfg(test)]
+mod wind_streak_length_tests;
 
 #[cfg(test)]
 mod find_edges_transparency_tests;
