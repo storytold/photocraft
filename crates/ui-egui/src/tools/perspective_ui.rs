@@ -16,16 +16,19 @@ use craft::imaging::ui::warp::perspective::{PerspectiveBar, PerspectiveEdit, Per
 use craft::imaging::ui::{PreviewMap, PreviewQuality, TransformPreview};
 use craft::theme::variant::Tone;
 use craft::ui::contract::{Bind, Politeness, Props as _, Show as _};
+use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::FocusRequest;
 use craft::ui::runtime::measure;
+use craft::ui::sections::DialogRole;
 use photocraft_algo::perspective::{PerspectiveMap, Plane as AlgoPlane, Straighten as AlgoStraighten};
 use photocraft_doc::{DocId, Document, LayerId};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::state::Tool;
 
 /// Dialog preference key remembering that the user closed the Warp step hint.
 const WARP_HINT_PREF: &str = "perspectiveWarp.warpHint";
@@ -235,16 +238,88 @@ pub(crate) fn cancel(app: &mut PhotocraftApp) {
 /// Commits the session: one `edit.perspectiveWarp` step. No planes, or planes that all map onto themselves, run no
 /// command.
 pub fn commit(app: &mut PhotocraftApp) {
-    let Some(s) = app.distort.perspective.take() else { return };
+    let _ = try_commit(app);
+}
+
+fn try_commit(app: &mut PhotocraftApp) -> Result<(), String> {
+    let Some(s) = app.distort.perspective.take() else { return Ok(()) };
+    if let Some(planes) = s.warp.result()
+        && let Err(error) = app.run(&s.command, json!({"planes": to_algo(planes), "layer": s.layer.0}))
+    {
+        app.distort.perspective = Some(s);
+        return Err(error);
+    }
     clear_mode_status(app);
-    let Some(planes) = s.warp.result() else { return };
-    let _ = app.run(&s.command, json!({"planes": to_algo(planes), "layer": s.layer.0}));
+    Ok(())
+}
+
+struct ApplyWarp {
+    key: u64,
+    revision: u64,
+    tool: Option<Tool>,
+}
+
+/// Whether an open Perspective Warp keeps the tool letter `letter` for itself: L, W and H switch no tool and ask
+/// nothing while it is open, whichever tool holds them.
+pub(crate) fn keeps_letter(app: &PhotocraftApp, letter: char) -> bool {
+    app.distort.perspective.is_some() && is_warp_letter(letter)
+}
+
+/// Whether `letter` is one of the tool letters (L, W, H) an open Perspective Warp keeps.
+pub(crate) fn is_warp_letter(letter: char) -> bool {
+    matches!(letter.to_ascii_uppercase(), 'L' | 'W' | 'H')
+}
+
+/// A tool key waits for the answer. An unclaimed arrow asks without picking a tool.
+pub(crate) fn ask(app: &mut PhotocraftApp, tool: Option<Tool>) -> bool {
+    let Some(s) = app.distort.perspective.as_ref() else { return false };
+    let Some(st) = app.session.active().filter(|st| st.doc.id == s.document) else { return true };
+    if !app.dialog_open() && !s.warp.dragging() {
+        let prompt = StandardPrompt::custom(tl!("Apply the Perspective Warp?").to_owned())
+            .title(tl!("PhotoCraft").to_owned())
+            .button(PromptChoice::Proceed, tl!("Apply").to_owned())
+            .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+            .button(PromptChoice::Alternate, tl!("Don't Apply").to_owned())
+            .alternate_role(DialogRole::Other)
+            .preserve_button_order(true)
+            .tag(ApplyWarp { key: s.key, revision: st.revision, tool });
+        let _ = crate::dialogs::alerts::open_prompt(app, prompt);
+    }
+    true
+}
+
+pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(ApplyWarp { key, revision, tool }) = answer.take_tag::<ApplyWarp>() else { return false };
+    if answer.choice == PromptChoice::Cancel {
+        return true;
+    }
+    if !app
+        .distort
+        .perspective
+        .as_ref()
+        .is_some_and(|s| s.key == key && app.session.active().is_some_and(|st| st.doc.id == s.document && st.revision == revision))
+    {
+        crate::dialogs::alerts::report_error(app, tl!("The Perspective Warp or its document has changed."));
+        return true;
+    }
+    if answer.choice == PromptChoice::Proceed {
+        if let Err(error) = try_commit(app) {
+            crate::dialogs::alerts::report_error(app, error);
+            return true;
+        }
+    } else {
+        cancel(app);
+    }
+    if let Some(tool) = tool {
+        crate::tool_memory::select(app, tool);
+    }
+    true
 }
 
 /// Control channel: `edit.perspectiveWarp {"ui": {...}}` while the mode is active.
 pub fn control(app: &mut PhotocraftApp, ui: &Value) -> Result<Value, String> {
     if ui.get("commit").and_then(Value::as_bool) == Some(true) {
-        commit(app);
+        try_commit(app)?;
         return Ok(json!({"committed": true}));
     }
     if ui.get("cancel").and_then(Value::as_bool) == Some(true) {
@@ -371,10 +446,25 @@ pub fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect, primar
         cancel(app);
         return;
     }
+    if output.planes.events.is_empty() && arrow_without_corner(ui.ctx()) {
+        ask(app, None);
+    }
     sync_mode_status(app);
     if primary {
         show_hint(app, ui, at);
     }
+}
+
+/// A focused corner gets first refusal through the warp overlay's nudge edit.
+fn arrow_without_corner(ctx: &egui::Context) -> bool {
+    use craft::ui::runtime::{focus, keys};
+    use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
+    if egui::Popup::is_any_open(ctx) || focus::keyboard_in_menu(ctx) || (focus::focused_rec(ctx).is_some() && !focus::document_focused(ctx)) {
+        return false;
+    }
+    keys::pass_events(ctx).iter().any(|(_, e)| {
+        matches!(e, egui::Event::Key { key: ArrowLeft | ArrowRight | ArrowUp | ArrowDown, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none())
+    })
 }
 
 /// What the options bar shows of the open session: the mode and the plane count. A plane drawn on the canvas changes
@@ -404,7 +494,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 mod tests {
     use super::*;
 
-    fn perspective_app() -> Box<PhotocraftApp> {
+    pub(super) fn perspective_app() -> Box<PhotocraftApp> {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
         app.session.execute("file.new", json!({"width": 200, "height": 120, "depth": 8})).unwrap();
         app.session.execute("layer.new.layer", json!({})).unwrap();
@@ -465,3 +555,7 @@ mod tests {
         assert_eq!(past_len(&app), past);
     }
 }
+
+#[cfg(test)]
+#[path = "../perspective_warp_apply_prompt_tests.rs"]
+mod perspective_warp_apply_prompt_tests;
