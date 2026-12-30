@@ -101,13 +101,14 @@ enum Lost {
     /// The command reads only this one spelling as anything other than what replay does, so every
     /// other value survives -- a differently cased one included, because it too plays as replay's.
     DiffersAt(&'static str),
+    /// Replay leaves out this percentage of an Auto item's samples. The command rounds a clip to two
+    /// decimals and refuses one outside its range, so a step survives when it rounds to this one.
+    ClipReplaysAs(f64),
 }
 
 const UNHOLDABLE: &[(&str, &[(&str, Lost)])] = &[
     // Crst carries ClSz only; replay draws new cells, as seed 0 does (#7668, #27685).
     ("filter.pixelate.crystallize", &[("seed", Lost::ReplaysAs("0"))]),
-    // RdlB carries Amnt, BlrM and BlrQ; replay spins or zooms about the middle of the layer.
-    ("filter.blur.radialBlur", &[("centerX", Lost::ReplaysAs("0.5")), ("centerY", Lost::ReplaysAs("0.5"))]),
     // Mnm /Mxm carry Rds only; replay keeps squareness, and so does the command for anything but
     // the exact string "roundness" -- see `preserve` in filters.rs.
     ("filter.other.minimum", &[("preserve", Lost::DiffersAt("roundness"))]),
@@ -121,7 +122,7 @@ const UNHOLDABLE: &[(&str, &[(&str, Lost)])] = &[
 ];
 
 /// The clip an Auto step plays with when its event holds none.
-const AUTO_CLIPS: &[(&str, Lost)] = &[("clipShadows", Lost::ReplaysAs("0.1")), ("clipHighlights", Lost::ReplaysAs("0.1"))];
+const AUTO_CLIPS: &[(&str, Lost)] = &[("clipShadows", Lost::ClipReplaysAs(0.1)), ("clipHighlights", Lost::ClipReplaysAs(0.1))];
 
 /// Whether every setting of `p` that its event cannot hold would play the same without it
 /// (see [`UNHOLDABLE`]).
@@ -138,6 +139,7 @@ fn holds_its_settings(id: &str, p: &Value) -> bool {
                 || v.as_bool().is_some_and(|b| played.parse::<bool>() == Ok(b))
         }
         (Some(v), Lost::DiffersAt(spelling)) => v.as_str() != Some(spelling),
+        (Some(v), Lost::ClipReplaysAs(played)) => crate::edit_cmds::clip_percent(v) == Some(*played),
     })
 }
 
@@ -553,6 +555,14 @@ pub(super) const EVENTS: &[Event] = &[
     ev!("Mdn ", "median", "Median", "filter.noise.median", &[F("Rds ", "radius", Kind::Px)]),
     ev!("DstS", "dustAndScratches", "Dust & Scratches", "filter.noise.dustAndScratches", &[F("Rds ", "radius", Kind::Px), F("Thsh", "threshold", Kind::Long)]),
     ev!("Dspc", "despeckle", "Despeckle", "filter.noise.despeckle", &[]),
+    Event {
+        code: "",
+        name: "denoise",
+        label: "Reduce Noise",
+        ids: &[super::steps_reduce_noise::COMMAND],
+        from: super::steps_reduce_noise::from,
+        to: super::steps_reduce_noise::to,
+    },
     // Photoshop records Emboss's angle, height and amount as plain integers (#7946).
     ev!(
         "Embs",

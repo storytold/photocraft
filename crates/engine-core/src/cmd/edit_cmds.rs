@@ -26,6 +26,27 @@ pub fn clip_from_svg(bytes: &[u8]) -> Result<Clip> {
     super::vector_clipboard::from_svg(bytes)
 }
 
+/// Whether Paste with `as` (pixels, path, shape or smart) can paste into the active document now:
+/// a layered document with its layer composite targeted (no layer mask, Quick Mask or channel), no
+/// background job on it, and no lock on the group the new layer would go into. Where it can't,
+/// Edit › Paste keeps its ordinary route, which pastes the bitmap into the targeted mask or channel,
+/// or as an editable layer past a locked group (#11158).
+pub fn explicit_paste_target(s: &Session) -> bool {
+    super::vector_clipboard::validate_target(s).is_ok() && super::vector_clipboard::layer_target(s).is_ok()
+}
+
+/// Why Paste with `as` = `mode` would be refused now, or `Ok`: what [`explicit_paste_target`] checks
+/// for the mode itself (a locked group refuses every mode but Path). For a dialog to judge its
+/// choice before it closes.
+pub fn explicit_paste_refusal(s: &Session, mode: &str) -> Result<()> {
+    let Some(mode) = super::vector_clipboard::mode(&json!({ "as": mode }))? else { return Ok(()) };
+    super::vector_clipboard::validate_target(s)?;
+    if mode != super::vector_clipboard::Mode::Path {
+        super::vector_clipboard::layer_target(s)?;
+    }
+    Ok(())
+}
+
 /// Photoshop's layer-based copy (CC 2018 on): with no selection, Copy takes the active layer
 /// whole, whatever its kind: a smart object (#2428), a type or shape layer, a group with its
 /// whole subtree (#2670), a fill or adjustment layer (#2344) or a pixel layer (#29629), so Paste
@@ -826,9 +847,9 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     }
     let mode = super::vector_clipboard::mode(p)?;
     if let Some(mode) = mode {
-        super::vector_clipboard::validate(s, p, in_place)?;
+        let center = super::vector_clipboard::validate(s, p, in_place)?;
         if mode != super::vector_clipboard::Mode::Pixels || s.clipboard.as_ref().is_some_and(|clip| clip.svg.is_some()) {
-            return super::vector_clipboard::paste(s, p, mode);
+            return super::vector_clipboard::paste(s, mode, center);
         }
         super::vector_clipboard::layer_target(s)?;
     }
@@ -856,7 +877,7 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     let fmt = d.doc.pixel_format();
     let shift = board_shift(&clip, &d.doc, d.active_layer, p, true);
     let board = shift.map(|(_, _, b)| b);
-    let selection = if !in_place && mode.is_none() && !placed_as_layers(&clip) && clip.svg.is_none() {
+    let selection = if !in_place && !placed_as_layers(&clip) && clip.svg.is_none() {
         d.doc.selection.as_ref().map(Surface::content_bounds).filter(|bounds| !bounds.is_empty())
     } else {
         None
@@ -1064,10 +1085,21 @@ pub fn paste_centres_on_canvas(s: &Session, p: &Value) -> bool {
     canvas_centre_offset(clip, &d.doc, p).is_some()
 }
 
+fn paste_point(p: &Value, key: &str) -> Option<[f64; 2]> {
+    let a = p.get(key)?.as_array()?;
+    Some([a.first()?.as_f64().unwrap_or(0.0), a.get(1)?.as_f64().unwrap_or(0.0)])
+}
+
+/// The centre for both ordinary and explicit pastes when the caller supplied no `center`.
+pub(super) fn paste_default_center(canvas: Rect, p: &Value, selection: Option<Rect>) -> [f64; 2] {
+    let center = |b: Rect| [mid(b.x0, b.x1), mid(b.y0, b.y1)];
+    selection.map(center).or_else(|| paste_point(p, "viewportCenter")).unwrap_or_else(|| center(canvas))
+}
+
 /// How far a paste that [`canvas_centre_offset`] does not place moves the clipboard pixels: not at
 /// all in place (a mask or channel; layers go through [`in_place_offset`]), or when they lie on the
-/// canvas and no `center` is given, else onto `center` (the view centre from the UI) or the
-/// canvas centre, then kept on the canvas as Photoshop keeps it: pixels that fit stay wholly
+/// canvas and no placement is given. Otherwise it uses `center` or [`paste_default_center`], then
+/// keeps pixels on the canvas as Photoshop keeps them: pixels that fit stay wholly
 /// inside, larger ones start at the canvas's top-left corner (#6759). `"clampToCanvas": false`
 /// skips that, for Paste Into / Outside a selection with a mask or channel targeted, around an
 /// explicit `center` or in a document with artboards.
@@ -1080,9 +1112,7 @@ fn paste_offset(clip: &Clip, doc: DocId, canvas: Rect, p: &Value, in_place: bool
     if in_place || (home && clip.bounds.intersect(&canvas) == clip.bounds && unplaced) {
         return (0, 0);
     }
-    let point = |key| p.get(key).and_then(Value::as_array).filter(|a| a.len() >= 2).map(|a| (a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0)));
-    let center = |bounds: Rect| (mid(bounds.x0, bounds.x1), mid(bounds.y0, bounds.y1));
-    let (cx, cy) = point("center").or_else(|| selection.map(center)).or_else(|| point("viewportCenter")).unwrap_or_else(|| center(canvas));
+    let [cx, cy] = paste_point(p, "center").unwrap_or_else(|| paste_default_center(canvas, p, selection));
     // A selection in the source document centres the painted pixels (#21540),
     // even when the clipboard image includes a transparent border.
     let clamp = p.get("clampToCanvas").and_then(Value::as_bool) != Some(false);
@@ -1503,7 +1533,7 @@ fn several_bins(h: &[u64; 256]) -> bool {
 }
 
 /// Black and white points with the shares `clip` (fractions of the samples, at the dark and at the light end) clipped.
-fn clip_points(h: &[u64; 256], clip: [f64; 2]) -> (f32, f32) {
+pub(crate) fn clip_points(h: &[u64; 256], clip: [f64; 2]) -> (f32, f32) {
     let total: u64 = h.iter().sum();
     if total == 0 {
         return (0.0, 1.0);
@@ -1548,14 +1578,17 @@ fn auto_clip(id: &str, p: &Value) -> Result<[f64; 2]> {
     let mut clip = AUTO_CLIP;
     for (share, key) in clip.iter_mut().zip(CLIP_KEYS) {
         let Some(value) = p.get(key).filter(|v| !v.is_null()) else { continue };
-        let percent = value
-            .as_f64()
-            .filter(|v| (0.0..=CLIP_MAX).contains(v))
-            .map(|v| (v * 100.0).round() / 100.0)
+        let percent = clip_percent(value)
             .ok_or_else(|| EngineError::BadParams { cmd: id.into(), msg: format!("`{key}` is a percentage from 0.00 to {CLIP_MAX:.2}, got {value}") })?;
         *share = percent / 100.0;
     }
     Ok(clip)
+}
+
+/// An Auto item's clip `value` in percent, rounded to two decimals as the command plays it; `None` for a value that is
+/// no number or is outside 0.00..=9.99 before rounding.
+pub(crate) fn clip_percent(value: &Value) -> Option<f64> {
+    value.as_f64().filter(|v| (0.0..=CLIP_MAX).contains(v)).map(|v| (v * 100.0).round() / 100.0)
 }
 
 /// Image › Auto Color's id.
@@ -2460,7 +2493,7 @@ pub fn specs() -> Vec<CommandSpec> {
             &["Edit"],
             Some("Cmd+V"),
             concat!(
-                r#"{"as":"pixels|path|shape"? (explicit mode: active layered document/composite only; SVG canvas is centred, Path/Shape require retained vector source),"center":[x,y]? (finite explicit coordinates within ±10 million; default centres on the active selection, else on the canvas; copied in the same document, a paste into a mask or channel, a whole layer or an explicit mode pasted with a selection and a paste in a document with artboards keep the original position when it fits; content larger than the canvas is not centred),"keepPosition":bool=false (without a selection, center or viewportCenter, content copied in the same document keeps its original position when it fits),"viewportCenter":[x,y]? (fallback view center if there is no selection placement),"clampToCanvas":bool=true (legacy mode only; keep the paste on the canvas, or at its top-left when larger),"#,
+                r#"{"as":"pixels|path|shape|smart"? (explicit mode: active layered document/composite only; SVG canvas is centred, Path/Shape/Smart require retained vector source; Smart embeds the SVG as a smart object layer named "Vector Smart Object"),"center":[x,y]? (finite explicit coordinates within ±10 million; explicit SVG modes default to the active selection, then viewportCenter, then the canvas; ordinary placement also accounts for same-document copies, masks, channels, whole layers, artboards and oversized content),"keepPosition":bool=false (without a selection, center or viewportCenter, content copied in the same document keeps its original position when it fits),"viewportCenter":[x,y]? (fallback view center if there is no selection placement),"clampToCanvas":bool=true (legacy mode only; keep the paste on the canvas, or at its top-left when larger),"#,
                 paste_target!(),
                 "}"
             ),

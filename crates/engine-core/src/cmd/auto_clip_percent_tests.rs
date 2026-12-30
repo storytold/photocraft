@@ -174,9 +174,7 @@ fn one_colour_and_empty_layers_at_both_ends_of_the_range() {
                     }
                     let ran = s.execute(id, json!({"clipShadows": clip, "clipHighlights": clip}));
                     let case = format!("{depth} bit, {fill:?}, {clip} %, {id}: {ran:?}");
-                    if fill.is_some() {
-                        assert!(ran.is_ok(), "{case}");
-                    }
+                    assert!(ran.is_ok(), "{case}");
                     let px = pixels(&s).rgba(16, 12);
                     assert!(px.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)), "{case}: {px:?}");
                 }
@@ -252,7 +250,7 @@ fn a_clip_of_a_whole_number_of_samples_leaves_all_of_them_out() {
 }
 
 /// An action file's Auto steps carry no clip: a step with another clip is refused instead of being saved as one that
-/// plays with 0.10 %. The default clip, spelled out or not, still saves.
+/// plays with 0.10 %. The default clip, spelled out, left out or rounding to it, still saves.
 #[test]
 fn an_action_file_refuses_an_auto_step_with_another_clip() {
     use crate::actions_cmds::{Action, ActionStep, ActionsExt};
@@ -261,6 +259,9 @@ fn an_action_file_refuses_an_auto_step_with_another_clip() {
             (json!({}), true),
             (json!({"clipShadows": 0.1, "clipHighlights": 0.1}), true),
             (json!({"clipShadows": null}), true),
+            // Both round to 0.10 %, so they play as replay does.
+            (json!({"clipShadows": 0.104, "clipHighlights": 0.096}), true),
+            (json!({"clipShadows": 0.106}), false),
             (json!({"clipShadows": 9.99}), false),
             (json!({"clipHighlights": 0}), false),
         ] {
