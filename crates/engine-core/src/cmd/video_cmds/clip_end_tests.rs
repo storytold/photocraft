@@ -262,11 +262,8 @@ fn a_refused_adjustment_keeps_a_floating_selection_past_the_end_of_the_clip() {
 /// Rasterize and Free Transform likewise.
 #[test]
 fn a_refused_rasterize_or_transform_keeps_a_floating_selection_past_the_end_of_the_clip() {
-    let edits = [
-        ("layer.videoLayers.rasterize", json!({})),
-        ("layer.rasterize.video", json!({})),
-        ("edit.transform", json!({"rect": [0, 0, 8, 6], "scaleX": 50})),
-    ];
+    let edits =
+        [("layer.videoLayers.rasterize", json!({})), ("layer.rasterize.video", json!({})), ("edit.transform", json!({"rect": [0, 0, 8, 6], "scaleX": 50}))];
     for (id, params) in edits {
         let mut s = floating_past_the_end();
         refuses(&mut s, id, params);
