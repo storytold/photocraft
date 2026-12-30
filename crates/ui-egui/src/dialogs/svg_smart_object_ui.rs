@@ -26,6 +26,9 @@ use crate::dialogs::params;
 /// The dialog's key (and its `ui.dialog.open` kind).
 pub const KIND: &str = "svgSmartObject";
 
+/// The command OK runs.
+pub const COMMAND: &str = "file.openAsSmartObject";
+
 /// The resolution the dialog starts at, in pixels/inch.
 pub const RESOLUTION: f64 = 300.0;
 
@@ -69,12 +72,22 @@ fn side(v: f64) -> i64 {
     if v.is_finite() { (v.round() as i64).clamp(1, i64::from(MAX_DIMENSION)) } else { 1 }
 }
 
+/// `w` × `h` pixels as [`side`] makes them, both scaled down by one factor first when either is over the command's
+/// range, so the proportions hold at the limit too.
+fn pair(w: f64, h: f64) -> (i64, i64) {
+    let max = f64::from(MAX_DIMENSION);
+    let over = (w / max).max(h / max);
+    let k = if over.is_finite() && over > 1.0 { 1.0 / over } else { 1.0 };
+    (side(w * k), side(h * k))
+}
+
 /// The form's values for a drawing of `points` (its size at 72 pixels to the inch) at [`RESOLUTION`].
 pub(crate) fn fields_of(points: (f64, f64)) -> DialogFields {
     let (pw, ph) = points;
-    let mut f = DialogFields::from_pairs([
-        ("width", FieldValue::Int(side(pw * RESOLUTION / 72.0))),
-        ("height", FieldValue::Int(side(ph * RESOLUTION / 72.0))),
+    let (width, height) = pair(pw * RESOLUTION / 72.0, ph * RESOLUTION / 72.0);
+    DialogFields::from_pairs([
+        ("width", FieldValue::Int(width)),
+        ("height", FieldValue::Int(height)),
         ("resolution", FieldValue::Number(RESOLUTION)),
         ("mode", FieldValue::Text("rgb".into())),
         ("antiAlias", FieldValue::Bool(true)),
@@ -82,10 +95,9 @@ pub(crate) fn fields_of(points: (f64, f64)) -> DialogFields {
         (POINTS_WIDE, FieldValue::Number(pw)),
         (POINTS_HIGH, FieldValue::Number(ph)),
         (INCHES_WIDE, FieldValue::Number(pw / 72.0)),
+        // The page's own size in inches, not the rounded pixels': a new resolution draws the page at that size.
         (INCHES_HIGH, FieldValue::Number(ph / 72.0)),
-    ]);
-    keep_inches(&mut f);
-    f
+    ])
 }
 
 /// Records the document's size in inches from its pixels and resolution.
@@ -114,7 +126,9 @@ fn width_changed(f: &mut DialogFields) {
     if constrained(f)
         && let (Some(w), Some(a)) = (f.int("width"), aspect(f))
     {
-        f.set("height", FieldValue::Int(side(w as f64 / a)));
+        let (w, h) = pair(w as f64, w as f64 / a);
+        f.set("width", FieldValue::Int(w));
+        f.set("height", FieldValue::Int(h));
     }
     keep_inches(f);
 }
@@ -124,7 +138,9 @@ fn height_changed(f: &mut DialogFields) {
     if constrained(f)
         && let (Some(h), Some(a)) = (f.int("height"), aspect(f))
     {
-        f.set("width", FieldValue::Int(side(h as f64 * a)));
+        let (w, h) = pair(h as f64 * a, h as f64);
+        f.set("width", FieldValue::Int(w));
+        f.set("height", FieldValue::Int(h));
     }
     keep_inches(f);
 }
@@ -133,8 +149,9 @@ fn height_changed(f: &mut DialogFields) {
 fn resolution_changed(f: &mut DialogFields) {
     let Some(res) = f.number("resolution").filter(|r| r.is_finite() && *r > 0.0) else { return };
     if let (Some(w), Some(h)) = (f.number(INCHES_WIDE), f.number(INCHES_HIGH)) {
-        f.set("width", FieldValue::Int(side(w * res)));
-        f.set("height", FieldValue::Int(side(h * res)));
+        let (w, h) = pair(w * res, h * res);
+        f.set("width", FieldValue::Int(w));
+        f.set("height", FieldValue::Int(h));
     }
 }
 
@@ -154,12 +171,12 @@ pub(crate) fn open_path(app: &mut PhotocraftApp, path: &str) -> Result<DialogId,
 
 /// The form's rows.
 fn rows(points: (f64, f64)) -> Vec<Param> {
-    let (pw, ph) = points;
+    let (width, height) = pair(points.0 * RESOLUTION / 72.0, points.1 * RESOLUTION / 72.0);
     let max = i64::from(MAX_DIMENSION);
     let modes = MODES.iter().map(|(id, label)| ((*id).to_owned(), Label::from(tl!(label)))).collect();
     vec![
-        Param::new("width", tl!("Width:"), ParamKind::int(Some(1), Some(max), side(pw * RESOLUTION / 72.0))).unit(UnitKind::Pixels).on_change(width_changed),
-        Param::new("height", tl!("Height:"), ParamKind::int(Some(1), Some(max), side(ph * RESOLUTION / 72.0))).unit(UnitKind::Pixels).on_change(height_changed),
+        Param::new("width", tl!("Width:"), ParamKind::int(Some(1), Some(max), width)).unit(UnitKind::Pixels).on_change(width_changed),
+        Param::new("height", tl!("Height:"), ParamKind::int(Some(1), Some(max), height)).unit(UnitKind::Pixels).on_change(height_changed),
         Param::new("resolution", tl!("Resolution:"), ParamKind::number(Some(RESOLUTIONS.0), Some(RESOLUTIONS.1), RESOLUTION, 1.0, 3))
             .unit(UnitKind::PixelsPerInch)
             .on_change(resolution_changed),

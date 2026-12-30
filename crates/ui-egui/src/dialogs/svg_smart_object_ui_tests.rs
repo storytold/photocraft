@@ -180,3 +180,52 @@ fn the_dialog_opens_by_kind_for_an_svg_path() {
     h.run_steps(3);
     assert_eq!(size(&h), (417, 250));
 }
+
+/// Review of #35165: a page of 100.4 pt keeps its exact size in inches when the dialog opens, so 1200 ppi gives the
+/// 1673 px that 100.4 pt at 1200 ppi is, not 1672 from the rounded 418 px at 300 ppi.
+#[test]
+fn a_new_resolution_draws_the_page_at_its_own_size() {
+    let mut f = fields_of((100.4, 60.0));
+    assert_eq!(f.int("width"), Some(418));
+    f.set("resolution", FieldValue::Number(1200.0));
+    resolution_changed(&mut f);
+    assert_eq!((f.int("width"), f.int("height")), (Some(1673), Some(1000)));
+}
+
+/// Review of #35165: at the 300,000 px limit both sides scale together, so Constrain Proportions keeps a 10,000:1 page
+/// at 10,000:1 instead of clamping the long side alone.
+#[test]
+fn the_proportions_hold_at_the_size_limit() {
+    let mut f = fields_of((100_000.0, 10.0));
+    assert_eq!((f.int("width"), f.int("height")), (Some(300_000), Some(30)));
+    f.set("width", FieldValue::Int(150_000));
+    width_changed(&mut f);
+    assert_eq!((f.int("width"), f.int("height")), (Some(150_000), Some(15)));
+    let mut tall = fields_of((10.0, 100_000.0));
+    tall.set("height", FieldValue::Int(300_000));
+    height_changed(&mut tall);
+    assert_eq!((tall.int("width"), tall.int("height")), (Some(30), Some(300_000)));
+    tall.set("resolution", FieldValue::Number(600.0));
+    resolution_changed(&mut tall);
+    assert_eq!((tall.int("width"), tall.int("height")), (Some(30), Some(300_000)), "a higher resolution stays at the limit");
+}
+
+/// Review of #35165: `ui.dialog.open` of this dialog is judged as `file.openAsSmartObject` of its path before the file
+/// is read, so a control client the policy refuses gets an error and no dialog.
+#[test]
+fn a_control_client_refused_the_open_gets_no_dialog() {
+    let paths = files("authority", &["drawing.svg"], DRAWING.as_bytes());
+    let mut h = harness(&[]);
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&asked);
+    h.state_mut().services.automation_command = Some(Box::new(move |id: &str, p: &Value| {
+        seen.lock().unwrap().push((id.to_string(), p.clone()));
+        Err(photocraft_engine::EngineError::Other(format!("automation command `{id}` is disabled")))
+    }));
+    let (_, opener) = crate::control::dialogs::KINDS.iter().find(|(kind, _)| *kind == KIND).unwrap();
+    let ctx = h.ctx.clone();
+    assert!(opener(h.state_mut(), &ctx, &json!({"path": paths[0]})).is_err());
+    h.run_steps(3);
+    assert!(dialog(&h).is_none(), "no dialog");
+    assert_eq!(*asked.lock().unwrap(), [("file.openAsSmartObject".to_string(), json!({"path": paths[0]}))]);
+}

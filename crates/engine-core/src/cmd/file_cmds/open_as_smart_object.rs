@@ -30,8 +30,12 @@ pub(super) fn open_as_smart_object(s: &mut Session, p: &Value) -> Result<Value> 
     // An interactive caller (the app) asks before opening a PSD that had damaged data, and before
     // opening a PSD or layered TIFF over the soft memory limit, as File › Open does.
     let interactive = p.get("confirmDamage").and_then(Value::as_bool).unwrap_or(false);
-    // The size, resolution and mode asked for an SVG (#28429), checked before anything is read.
-    let svg = SvgSize::from_params(p)?;
+    // The size, resolution and mode asked for an SVG (#28429): checked before anything is read for a path named as an
+    // SVG; any other file ignores them, unless its bytes turn out to be an SVG.
+    let svg = match SvgSize::from_params(p) {
+        Err(e) if names_svg(&path) => return Err(e),
+        svg => svg,
+    };
     let test_memory = photocraft_io::memory::TestMemoryScope::capture();
     crate::jobs::run(
         s,
@@ -75,7 +79,7 @@ pub(super) fn start_approved(s: &mut Session, preflight: PendingPsdPreflight, ba
         background,
         move |ctx| {
             let _test_memory = test_memory.enter();
-            let outcome = decode(ctx, &name, bytes, &opts, confirm_damage, None)?;
+            let outcome = decode(ctx, &name, bytes, &opts, confirm_damage, Ok(None))?;
             Ok((name, outcome))
         },
         move |s, (name, outcome)| finish(s, &name, origin.as_deref(), outcome, confirm_damage),
@@ -110,8 +114,9 @@ struct Decoded {
 
 /// The worker's decode and flatten of `bytes`. A memory refusal an interactive caller can answer
 /// becomes [`Outcome::NeedsApproval`]; any other caller keeps the typed refusal. An SVG with a size
-/// asked for (`svg`) is drawn at that size instead of flattened at its own.
-fn decode(ctx: &JobCtx, name: &str, bytes: Arc<Vec<u8>>, opts: &photocraft_io::ImportOptions, interactive: bool, svg: Option<SvgSize>) -> Result<Outcome> {
+/// asked for (`svg`) is drawn at that size instead of flattened at its own; another file ignores `svg`, a refusal
+/// included.
+fn decode(ctx: &JobCtx, name: &str, bytes: Arc<Vec<u8>>, opts: &photocraft_io::ImportOptions, interactive: bool, svg: Result<Option<SvgSize>>) -> Result<Outcome> {
     ctx.progress(0.05, "Decoding");
     let (mut r, damaged) = match import_result_for_open(name, &bytes, opts) {
         Ok(imported) => imported,
@@ -121,7 +126,8 @@ fn decode(ctx: &JobCtx, name: &str, bytes: Arc<Vec<u8>>, opts: &photocraft_io::I
         Err(e) => return Err(e),
     };
     ctx.check()?;
-    if let Some(size) = svg.filter(|_| photocraft_io::is_svg_input(name, &bytes)) {
+    let svg = if photocraft_io::is_svg_input(name, &bytes) { svg? } else { None };
+    if let Some(size) = svg {
         ctx.progress(0.5, "Rendering");
         let (document, pixels, placement) = size.document(name, &bytes, &r.document)?;
         r.document = document;
@@ -215,7 +221,8 @@ fn apply(s: &mut Session, file: &str, origin: Option<&str>, Decoded { r, pixels,
 
     // Embedded (not linked): the original file name keeps its extension, so Edit Contents opens it.
     let source = SmartSource::Embedded { file_name: file.to_string(), bytes: bytes.clone() };
-    let so = SmartObject::new(source, placement, Some(pixels));
+    let mut so = SmartObject::new(source, placement, Some(pixels));
+    so.svgz_as_vector = svgz_as_vector(file, &bytes);
     // Edit Contents resolves the contents' relative links against the file they came from (#12239).
     if let Some(origin) = origin {
         s.note_smart_origin(doc.id, so.contents_id, origin.to_string(), &bytes);
@@ -284,6 +291,20 @@ pub(super) struct SvgSize {
     mode: photocraft_color::ColorMode,
 }
 
+/// The most pixels a smart object draws an SVG at (the renderer's budget).
+const SVG_PIXEL_BUDGET: u64 = 24_000_000;
+
+/// Whether `path` names an SVG or SVGZ file by its extension.
+fn names_svg(path: &str) -> bool {
+    matches!(photocraft_io::extension(path).as_str(), "svg" | "svgz")
+}
+
+/// Whether a smart object of the file `name` holding `bytes` draws them as a compressed SVG, as Place Embedded
+/// marks an SVGZ (`SmartObject::svgz_as_vector`).
+fn svgz_as_vector(name: &str, bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x1f, 0x8b]) && photocraft_io::is_svg_input(name, bytes)
+}
+
 /// The parameters that ask for an [`SvgSize`].
 const SVG_SIZE_KEYS: [&str; 4] = ["width", "height", "resolution", "mode"];
 
@@ -325,7 +346,13 @@ impl SvgSize {
             None => photocraft_color::ColorMode::Rgb,
             Some(v) => v.as_str().and_then(svg_mode).ok_or_else(|| bad("\"mode\" must be \"rgb\", \"grayscale\", \"cmyk\" or \"lab\"".into()))?,
         };
-        Ok(Some(SvgSize { width: side("width")?, height: side("height")?, resolution, mode }))
+        let (width, height) = (side("width")?, side("height")?);
+        if let (Some(w), Some(h)) = (width, height)
+            && u64::from(w) * u64::from(h) > SVG_PIXEL_BUDGET
+        {
+            return Err(bad(format!("\"width\" × \"height\" must be at most {SVG_PIXEL_BUDGET} pixels")));
+        }
+        Ok(Some(SvgSize { width, height, resolution, mode }))
     }
 
     /// The document's width and height in pixels for a page of `points` (its size at 72 pixels to the inch).
@@ -350,6 +377,9 @@ impl SvgSize {
             (None, Some(h)) => (at(f64::from(h) * pw / ph)?, h),
             (None, None) => (at(pw * k)?, at(ph * k)?),
         };
+        if u64::from(w) * u64::from(h) > SVG_PIXEL_BUDGET {
+            return Err(EngineError::Other(format!("Open as Smart Object: the SVG would be more than {SVG_PIXEL_BUDGET} pixels at this size")));
+        }
         Ok(photocraft_geom::Size::new(w, h))
     }
 
@@ -372,7 +402,8 @@ impl SvgSize {
         // An RGB document keeps the profile File › Open gives the SVG; another mode takes its working space.
         doc.icc_profile = if self.mode == opened.mode { opened.icc_profile.clone() } else { None };
         let source = SmartSource::Embedded { file_name: name.to_string(), bytes: Arc::clone(bytes) };
-        let so = SmartObject::new(source, placement, None);
+        let mut so = SmartObject::new(source, placement, None);
+        so.svgz_as_vector = svgz_as_vector(name, bytes);
         let pixels =
             crate::smart_cmds::render(&doc, &so)?.ok_or_else(|| EngineError::Other("Open as Smart Object: the SVG could not be drawn at this size".into()))?;
         Ok((doc, pixels, placement))

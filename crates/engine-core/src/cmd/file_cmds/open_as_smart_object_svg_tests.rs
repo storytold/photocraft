@@ -171,3 +171,49 @@ fn the_size_is_checked_before_the_file_is_read() {
     let e = s.execute(CMD, json!({"path": "/no/such/file.svg", "width": 0})).unwrap_err();
     assert!(e.to_string().contains("width"), "{e}");
 }
+
+/// Review of #35165: a file that is not an SVG also ignores size values the SVG path would refuse.
+#[test]
+fn a_file_that_is_not_an_svg_ignores_values_an_svg_would_refuse() {
+    let img = photocraft_codecs::Image::from_u8(8, 6, photocraft_codecs::ChannelLayout::Rgb, vec![200; 8 * 6 * 3]).unwrap();
+    let png = photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &Default::default()).unwrap();
+    let path = write("refused.png", &png);
+    for extra in [json!({"antiAlias": false}), json!({"width": 0}), json!({"resolution": "high"}), json!({"mode": "indexed"})] {
+        let mut p = json!({"path": path});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let mut s = crate::session();
+        s.execute(CMD, p.clone()).unwrap_or_else(|e| panic!("{p}: {e}"));
+        assert_eq!(doc(&s).size, photocraft_geom::Size::new(8, 6), "{p}");
+    }
+}
+
+/// Review of #35165: a width and height whose product is over the renderer's 24 MP budget are refused as bad
+/// parameters before the file is read.
+#[test]
+fn a_size_over_the_pixel_budget_is_refused_before_the_file_is_read() {
+    let mut s = crate::session();
+    let e = s.execute(CMD, json!({"path": "/no/such/file.svg", "width": 300_000, "height": 300_000})).unwrap_err();
+    assert!(matches!(e, EngineError::BadParams { .. }), "{e:?}");
+    assert!(s.execute(CMD, json!({"path": "/no/such/file.svg", "width": 6000, "height": 4000})).is_err_and(|e| !matches!(e, EngineError::BadParams { .. })));
+    let size = SvgSize::from_params(&json!({"width": 6000})).unwrap().unwrap();
+    assert!(size.pixels((100.0, 60.0)).is_ok(), "6000 x 3600 fits");
+    assert!(size.pixels((100.0, 200.0)).is_err(), "6000 x 12000 is over the budget");
+}
+
+/// Review of #35165: a compressed SVG opened at a size is a vector smart object, drawn from the SVG at that size, as
+/// the plain SVG is.
+#[test]
+fn an_svgz_at_a_size_is_drawn_as_the_svg_is() {
+    let gz = {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut encoder, DRAWING.as_bytes()).unwrap();
+        encoder.finish().unwrap()
+    };
+    let (plain, _) = open(json!({"resolution": 144}));
+    let path = write("drawing.svgz", &gz);
+    let mut s = crate::session();
+    s.execute(CMD, json!({"path": path, "resolution": 144})).unwrap();
+    let LayerContent::Smart(so) = &doc(&s).layers[0].content else { panic!("not a smart object") };
+    assert!(so.svgz_as_vector, "the SVGZ is drawn as a vector");
+    assert_eq!(layer_bounds(doc(&s)), layer_bounds(doc(&plain)));
+}
