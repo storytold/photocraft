@@ -1,10 +1,10 @@
 //! Photoshop's channel and colour steps (#10609): Split Channels, Merge Spot Channel, Trap and
 //! Match Color, with the keys Photoshop records.
 
-use super::descriptors::{PX, boolean, desc, px, trimmed};
+use super::descriptors::{PCT, PX, boolean, color_desc, desc, px, target_ref, text, trimmed};
 use super::events::pixel_target;
 use super::fields::{Mapped, step};
-use super::{D, Descriptor, Value, json};
+use super::{D, Descriptor, Map, ReferenceItem, Value, json};
 use std::ops::RangeInclusive;
 
 /// Whether every key of `d` is one of `keys` (codes compare without their space padding).
@@ -183,4 +183,197 @@ pub(super) fn match_color_to(_: &str, p: &Value) -> Option<Descriptor> {
         None | Some(Value::Null | Value::Bool(false)) => Some(d.with("selection", D::Boolean(true))),
         Some(_) => None,
     }
+}
+
+/// Spot channel steps whose parameters the standard ATN form has no key for (`fromSelection: false`,
+/// a channel named by index or name, `indicates`, `opacity`, etc.) stay PhotoCraft's own event,
+/// as before these events were mapped, rather than refusing export (#32131).
+pub(super) fn refused_stays_native(id: &str) -> bool {
+    matches!(id, "channel.newSpot" | "channel.options")
+}
+
+fn is_spot_class(c: &Descriptor) -> bool {
+    matches!(trimmed(&c.class_id).as_str(), "SCch" | "spotColorChannel")
+}
+
+/// An RGB colour object (`RGBC` with `Rd  `, `Grn `, `Bl  ` in 0..=255) as `#rrggbb`.
+/// Library/book colours (`BkCl` with `book`, `bookID`, `bookKey`) and any other colour class or
+/// unknown key return `None` so the step stays kept and reported rather than playing a wrong ink.
+fn rgb_color_hex(v: &D) -> Option<String> {
+    let (D::Descriptor(c) | D::GlobalObject(c)) = v else { return None };
+    if !matches!(trimmed(&c.class_id).as_str(), "RGBC" | "RGBColor") || !only_keys(c, &["Rd", "Grn", "Bl"]) {
+        return None;
+    }
+    let channel = |key: &str| {
+        setting(
+            c,
+            key,
+            |v| match v {
+                D::Double(n) if n.is_finite() && (0.0..=255.0).contains(n) => Some(Some(*n)),
+                D::Integer(n) if (0..=255).contains(n) => Some(Some(f64::from(*n))),
+                _ => None,
+            },
+            None,
+        )?
+    };
+    let (r, g, b) = (channel("Rd")?, channel("Grn")?, channel("Bl")?);
+    Some(format!("#{:02x}{:02x}{:02x}", r.round().clamp(0.0, 255.0) as u8, g.round().clamp(0.0, 255.0) as u8, b.round().clamp(0.0, 255.0) as u8))
+}
+
+fn spot_opacity(v: &D) -> Option<Value> {
+    match v {
+        D::Integer(n) if (0..=100).contains(n) => Some(Value::from(*n)),
+        D::UnitFloat { unit, value } if *unit == PCT && value.is_finite() && (0.0..=100.0).contains(value) => {
+            Some(if value.fract() == 0.0 { Value::from(*value as i64) } else { Value::from(*value) })
+        }
+        _ => None,
+    }
+}
+
+fn spot_solidity_int(v: &Value) -> Option<i32> {
+    let n = v.as_f64()?;
+    (n.is_finite() && n.fract() == 0.0 && (0.0..=100.0).contains(&n)).then_some(n as i32)
+}
+
+/// New Spot Channel (`make` with `Nw  ` = `spotColorChannel` / `SCch`). Returns `None` when the
+/// `make` step is not for a spot channel so `make_from` can try other shapes.
+pub(super) fn spot_make_from(d: &Descriptor) -> Option<Mapped> {
+    let is_spot = d.items.iter().any(|(k, v)| trimmed(k) == "Nw" && matches!(v, D::Descriptor(o) | D::GlobalObject(o) if is_spot_class(o)));
+    if !is_spot {
+        return None;
+    }
+    Some(match spot_make_params(d) {
+        Some(p) => step("channel.newSpot", Value::Object(p)),
+        None => Mapped::Unsupported { harmless: false },
+    })
+}
+
+fn single_item<'a>(d: &'a Descriptor, key: &str) -> Option<&'a D> {
+    let mut found = d.items.iter().filter(|(k, _)| trimmed(k) == key.trim_end());
+    match (found.next(), found.next()) {
+        (Some((_, v)), None) => Some(v),
+        _ => None,
+    }
+}
+
+fn spot_object<'a>(d: &'a Descriptor, key: &str) -> Option<&'a Descriptor> {
+    match single_item(d, key)? {
+        D::Descriptor(o) | D::GlobalObject(o) if is_spot_class(o) => Some(o),
+        _ => None,
+    }
+}
+
+fn spot_make_params(d: &Descriptor) -> Option<Map<String, Value>> {
+    if !only_keys(d, &["Nw"]) {
+        return None;
+    }
+    let obj = spot_object(d, "Nw")?;
+    if !only_keys(obj, &["Nm", "Clr", "Opct"]) {
+        return None;
+    }
+    let name = setting(
+        obj,
+        "Nm",
+        |v| match v {
+            D::Text(t) => Some(t.to_string_lossy()).filter(|s| !s.is_empty()).map(Some),
+            _ => None,
+        },
+        None,
+    )??;
+    let color = setting(obj, "Clr", |v| rgb_color_hex(v).map(Some), None)??;
+    let solidity = setting(obj, "Opct", |v| spot_opacity(v).map(Some), None)?;
+    let mut p = Map::new();
+    p.insert("name".into(), Value::String(name));
+    p.insert("color".into(), Value::String(color));
+    if let Some(s) = solidity {
+        p.insert("solidity".into(), s);
+    }
+    Some(p)
+}
+
+/// Export `channel.newSpot` as `make` with `Nw  ` = `SCch`. Steps without a name or with
+/// parameters the standard form has no key for (such as `fromSelection: false`) return `None` so
+/// they stay PhotoCraft's own event without losing them.
+pub(super) fn spot_make_to(p: &Value) -> Option<Descriptor> {
+    if !sets_only(p, &["name", "color", "solidity", "fromSelection"]) || p.get("fromSelection").is_some_and(|v| !v.is_null() && *v != Value::Bool(true)) {
+        return None;
+    }
+    let name = p.get("name").and_then(Value::as_str).filter(|n| !n.is_empty())?;
+    let color = match p.get("color") {
+        None | Some(Value::Null) => color_desc("#ff0000")?,
+        Some(v) => color_desc(v.as_str()?)?,
+    };
+    let solidity = match p.get("solidity") {
+        None | Some(Value::Null) => 0,
+        Some(v) => spot_solidity_int(v)?,
+    };
+    let spot = desc("SCch").with("Nm  ", text(name)).with("Clr ", D::Descriptor(color)).with("Opct", D::Integer(solidity));
+    Some(desc("null").with("Nw  ", D::Descriptor(spot)))
+}
+
+/// Spot Channel Options (`set` on the current channel `Chnl` ordinal `Trgt`, with `T   ` = `SCch`
+/// holding only the changed keys).
+pub(super) fn spot_set_from(d: &Descriptor, r: &[ReferenceItem]) -> Mapped {
+    match spot_set_params(d, r) {
+        Some(p) => step("channel.options", Value::Object(p)),
+        None => Mapped::Unsupported { harmless: false },
+    }
+}
+
+fn spot_set_params(d: &Descriptor, r: &[ReferenceItem]) -> Option<Map<String, Value>> {
+    let [ReferenceItem::Enumerated { class, type_id, value }] = r else { return None };
+    if trimmed(&class.class_id) != "Chnl" || trimmed(type_id) != "Ordn" || trimmed(value) != "Trgt" {
+        return None;
+    }
+    if !only_keys(d, &["null", "T"]) {
+        return None;
+    }
+    if !matches!(single_item(d, "null"), Some(D::Reference(_))) {
+        return None;
+    }
+    let to = spot_object(d, "T")?;
+    if to.items.is_empty() || !only_keys(to, &["Nm", "Clr", "Opct"]) {
+        return None;
+    }
+    let mut p = Map::new();
+    if let Some(name) = setting(
+        to,
+        "Nm",
+        |v| match v {
+            D::Text(t) => Some(t.to_string_lossy()).filter(|s| !s.trim().is_empty()).map(Some),
+            _ => None,
+        },
+        None,
+    )? {
+        p.insert("name".into(), Value::String(name));
+    }
+    if let Some(color) = setting(to, "Clr", |v| rgb_color_hex(v).map(Some), None)? {
+        p.insert("color".into(), Value::String(color));
+    }
+    if let Some(solidity) = setting(to, "Opct", |v| spot_opacity(v).map(Some), None)? {
+        p.insert("solidity".into(), solidity);
+    }
+    (!p.is_empty()).then_some(p)
+}
+
+/// Export `channel.options` on the current spot channel as `set` (`Chnl` `Ordn.Trgt`, `T   ` =
+/// `SCch` with only the keys present). Steps naming a channel by index/name, or carrying
+/// `indicates` or `opacity`, return `None` so they stay PhotoCraft's own event.
+pub(super) fn spot_set_to(p: &Value) -> Option<Descriptor> {
+    if !sets_only(p, &["channel", "name", "color", "solidity"]) || p.get("channel").is_some_and(|v| !v.is_null()) {
+        return None;
+    }
+    let mut to = desc("SCch");
+    if let Some(v) = p.get("name").filter(|v| !v.is_null()) {
+        let name = v.as_str().filter(|n| !n.trim().is_empty())?;
+        to = to.with("Nm  ", text(name));
+    }
+    if let Some(v) = p.get("color").filter(|v| !v.is_null()) {
+        let color = color_desc(v.as_str()?)?;
+        to = to.with("Clr ", D::Descriptor(color));
+    }
+    if let Some(v) = p.get("solidity").filter(|v| !v.is_null()) {
+        to = to.with("Opct", D::Integer(spot_solidity_int(v)?));
+    }
+    (!to.items.is_empty()).then(|| desc("null").with("null", target_ref("Chnl")).with("T   ", D::Descriptor(to)))
 }
