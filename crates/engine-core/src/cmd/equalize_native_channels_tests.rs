@@ -88,7 +88,7 @@ fn only_the_lightness_of_lab_changes() {
 /// The histogram counts the selected pixels, and only they change unless the whole image is asked for.
 #[test]
 fn a_selection_limits_what_is_counted_and_what_changes() {
-    const INKS: [[f32; 4]; 4] = [[0.1; 4], [0.3; 4], [0.5; 4], [0.3; 4]];
+    const INKS: [[f32; 4]; 4] = [[0.1; 4], [0.3; 4], [0.5; 4], [0.1; 4]];
     for whole in [false, true] {
         let mut s = bands("cmyk", 8, &INKS);
         let before = stored::<4>(&s);
@@ -96,7 +96,8 @@ fn a_selection_limits_what_is_counted_and_what_changes() {
         run(&mut s, json!({"selectedAreaOnly": !whole}));
         let after = stored::<4>(&s);
         assert_eq!((after[0], after[2]), ([0.0; 4], [1.0; 4]), "whole: {whole}");
-        assert_eq!(after[3], if whole { after[1] } else { before[3] }, "whole: {whole}");
+        assert!(after[1].iter().all(|ink| (ink - 0.5).abs() < 0.003), "the fourth band does not count, whole: {whole}: {after:?}");
+        assert_eq!(after[3], if whole { after[0] } else { before[3] }, "whole: {whole}");
     }
 }
 
