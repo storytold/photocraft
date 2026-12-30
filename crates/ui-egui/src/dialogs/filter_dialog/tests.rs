@@ -608,7 +608,7 @@ fn color_lookup_dialog_lists_and_applies_lut_folder_files() {
 }
 
 /// #7400: Lens Blur's Source lists the document's alpha channels, each choosable even when two
-/// share a name; like the other references it isn't remembered, so a channel source opens as None.
+/// share a name. The one chosen at OK is shown again at the next opening on the document (#30691).
 #[test]
 fn lens_blur_source_lists_the_alpha_channels() {
     let mut app = new_app();
@@ -623,7 +623,7 @@ fn lens_blur_source_lists_the_alpha_channels() {
     assert!(try_set(&mut app, id, "depthMap", json!("channel:2")).is_err(), "only the document's channels are offered");
     ok(&mut app, id);
     let again = open(&mut app, LENS_BLUR).unwrap();
-    assert_eq!(fields_of(&app, again).text("depthMap"), Some("none"), "no channel was remembered with it");
+    assert_eq!(fields_of(&app, again).text("depthMap"), Some("channel:1"), "the second of the two is remembered");
 }
 
 #[test]
