@@ -266,13 +266,18 @@ fn a_refused_rasterize_or_transform_keeps_a_floating_selection_past_the_end_of_t
         ("layer.videoLayers.rasterize", json!({})),
         ("layer.rasterize.video", json!({})),
         ("edit.transform", json!({"rect": [0, 0, 8, 6], "scaleX": 50})),
-        ("edit.transform.rotate180", json!({})),
     ];
     for (id, params) in edits {
         let mut s = floating_past_the_end();
         refuses(&mut s, id, params);
         assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "{id}: it still floats");
     }
+    // The presets find no pixels to turn, and say that.
+    let mut s = floating_past_the_end();
+    let before = steps(&s);
+    s.execute("edit.transform.rotate180", json!({"target": "pixels"})).unwrap_err();
+    assert_eq!(steps(&s), before, "no history step");
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "it still floats");
 }
 
 /// Cut takes a mask, an alpha channel or the Quick Mask by itself: no frame is touched, so it works.
