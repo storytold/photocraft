@@ -135,6 +135,9 @@ enum Lost {
     /// Replay uses this boolean, and the command refuses any other type, so only a step at this
     /// boolean survives: a string such as `"true"` is refused.
     ReplaysAsBool(bool),
+    /// The command reads only a boolean `true` as a change from what replay does, so every other
+    /// value survives: anything else plays as `false`, replay's own value.
+    OnlyTrue,
 }
 
 const UNHOLDABLE: &[(&str, &[(&str, Lost)])] = &[
@@ -142,6 +145,9 @@ const UNHOLDABLE: &[(&str, &[(&str, Lost)])] = &[
     ("filter.pixelate.crystallize", &[("seed", Lost::ReplaysAs("0"))]),
     // Eqlz is exported with no fields; replay equalizes the selected area only.
     ("image.adjustments.equalize", &[("selectedAreaOnly", Lost::ReplaysAsBool(true))]),
+    // Grow and Similar carry Tlrn only; replay keeps a hard edge, as `antiAlias: false` does.
+    ("select.grow", &[("antiAlias", Lost::OnlyTrue)]),
+    ("select.similar", &[("antiAlias", Lost::OnlyTrue)]),
 ];
 
 /// Whether every setting of `p` that its event cannot hold would play the same without it
@@ -158,6 +164,7 @@ fn holds_its_settings(id: &str, p: &Value) -> bool {
                 || v.as_f64().is_some_and(|n| played.parse::<f64>().is_ok_and(|d| n == d))
                 || v.as_bool().is_some_and(|b| played.parse::<bool>() == Ok(b))
         }
+        (Some(v), Lost::OnlyTrue) => v.as_bool() != Some(true),
     })
 }
 

@@ -950,7 +950,8 @@ fn a_selective_color_step_in_the_scalar_form_keeps_its_values() {
 /// A setting the exported event has no field for is dropped by export, and the step then plays back
 /// as a different edit: Crystallize's `seed` (#7668), a Radial Blur centre that is non-numeric or
 /// outside 0..1, a fractional Radial Blur amount, a Radial Blur centre together with a layer or
-/// `rasterize: true`, Equalize's `selectedAreaOnly`. Such a step is refused, as one with no
+/// `rasterize: true`, Equalize's `selectedAreaOnly`, Grow's and Similar's `antiAlias: true`. Such a
+/// step is refused, as one with no
 /// equivalent event already is. So is an adjustment edit that names its layer: the event edits the
 /// active one (#8532).
 #[test]
@@ -964,6 +965,9 @@ fn a_setting_the_event_cannot_hold_is_refused() {
         ("image.adjustments.equalize", json!({"selectedAreaOnly": null})),
         ("layer.setAdjustment", json!({"kind": "exposure", "layer": "Target_existing", "exposure": -0.75, "offset": 0.035, "gamma": 1.37})),
         ("layer.setAdjustment", json!({"kind": "exposure", "document": 2, "exposure": -0.75})),
+        // Grow and Similar carry the tolerance only: smoothing the edge would be lost.
+        ("select.grow", json!({"tolerance": 10, "antiAlias": true})),
+        ("select.similar", json!({"tolerance": 10, "antiAlias": true})),
     ] {
         let mut s = crate::session();
         s.actions_mut().list.push(Action::new("A", vec![ActionStep::new(id, params)])).unwrap();
@@ -998,6 +1002,10 @@ fn settings_at_the_value_the_event_plays_still_export() {
         ("filter.other.maximum", json!({"radius": 4, "preserve": "Roundness"})),
         ("image.adjustments.equalize", json!({"selectedAreaOnly": true})),
         ("image.adjustments.equalize", json!({})),
+        ("select.grow", json!({"tolerance": 10, "antiAlias": false})),
+        ("select.grow", json!({"tolerance": 10})),
+        ("select.similar", json!({"tolerance": 10, "antiAlias": false})),
+        ("select.similar", json!({"tolerance": 10})),
     ] {
         let mut s = crate::session();
         s.actions_mut().list.push(Action::new("A", vec![ActionStep::new(id, params.clone())])).unwrap();
