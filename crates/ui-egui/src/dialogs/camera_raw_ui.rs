@@ -448,6 +448,11 @@ impl PcRawSource {
                 let visible = detail.to_document(request.visible);
                 detail.want(&self.ctx, order, &request.settings, &self.inputs, visible);
             } else {
+                // An edit at Fit supersedes a refinement started while zoomed in.
+                // A zoom alone can still use that work when zooming back in (#6021).
+                if generation == order {
+                    detail.stop_refinement();
+                }
                 detail.unwant();
             }
         }
