@@ -28,6 +28,8 @@ mod artistic;
 mod artistic_fresco_tests;
 mod artistic_fx;
 #[cfg(test)]
+mod artistic_neon_glow_tests;
+#[cfg(test)]
 mod artistic_poster_edges_tests;
 pub mod average;
 mod blur;
@@ -1317,7 +1319,7 @@ pub fn output_area(params: &FilterParams, content: Rect, bounds: Rect, selection
 /// selection coverage (channel 0 of `selection`); Dust & Scratches takes any coverage as full.
 /// Returns the new surface.
 pub fn apply(surface: &Surface, params: &FilterParams, area: Rect, bounds: Rect, selection: Option<&Surface>) -> Surface {
-    apply_tiled(surface, params, area, bounds, selection, auto_tile(params, bounds), None)
+    apply_tiled(surface, params, area, bounds, selection, surface_auto_tile(surface, params, bounds), None)
 }
 
 /// [`apply`] for a layer in a document: neighbourhood filters repeat the edge pixels of `extent`
@@ -1325,7 +1327,7 @@ pub fn apply(surface: &Surface, params: &FilterParams, area: Rect, bounds: Rect,
 /// it, and the output is clipped to `extent`, as Photoshop does at the canvas edge. Field Blur repeats no pixel: it averages
 /// the part of its disc that lies in `extent` (#29871).
 pub fn apply_in(surface: &Surface, params: &FilterParams, area: Rect, bounds: Rect, selection: Option<&Surface>, extent: Rect) -> Surface {
-    apply_tiled(surface, params, area.intersect(&extent), bounds, selection, auto_tile(params, bounds), Some(extent))
+    apply_tiled(surface, params, area.intersect(&extent), bounds, selection, surface_auto_tile(surface, params, bounds), Some(extent))
 }
 
 /// [`apply_in`] that can be cancelled (checked before each tile) and reports progress per tile
@@ -1389,7 +1391,7 @@ pub fn try_apply_in_with(
     if let Some(result) = checked_native_filter(surface, params, area, bounds, selection, Some(extent), ctl) {
         return result;
     }
-    apply_tiled_with(surface, params, area, bounds, selection, auto_tile(params, bounds), Some(extent), ctl)
+    apply_tiled_with(surface, params, area, bounds, selection, surface_auto_tile(surface, params, bounds), Some(extent), ctl)
         .ok_or_else(|| if ctl.cancelled() { ApplyError::Cancelled } else { ApplyError::WorkingData })
 }
 
@@ -1428,7 +1430,8 @@ pub fn try_apply_preview_in_with(
     if !params.supports_fast_preview() {
         return try_apply_in_with(surface, params, area, bounds, selection, extent, ctl);
     }
-    apply_tiled_with_impl(surface, params, area.intersect(&extent), bounds, selection, auto_tile(params, bounds), Some(extent), ctl, ApplyQuality::FastPreview)
+    let tile = surface_auto_tile(surface, params, bounds);
+    apply_tiled_with_impl(surface, params, area.intersect(&extent), bounds, selection, tile, Some(extent), ctl, ApplyQuality::FastPreview)
         .ok_or_else(|| if ctl.cancelled() { ApplyError::Cancelled } else { ApplyError::WorkingData })
 }
 
@@ -1473,6 +1476,35 @@ fn auto_tile(params: &FilterParams, bounds: Rect) -> i32 {
     }
 }
 
+/// Samples one tile's source window may hold (see the check in [`apply_tiled_with_impl`]).
+const WINDOW_SAMPLE_LIMIT: usize = 512 * 1024 * 1024;
+
+/// The automatic tile of a run on `surface`: [`auto_tile`], narrowed for a Filter Gallery stack by [`fit_gallery_tile`]. Only
+/// the entry points that choose the tile themselves use it; a tile a caller passes to [`apply_tiled`] is never changed.
+fn surface_auto_tile(surface: &Surface, params: &FilterParams, bounds: Rect) -> i32 {
+    fit_gallery_tile(params, bounds, surface.format().channels(), auto_tile(params, bounds))
+}
+
+/// The automatic `tile` of a Filter Gallery stack, narrowed so that its source window (the tile grown by the stack's reach on
+/// every side, at `channels` plus the working samples per pixel) stays inside [`WINDOW_SAMPLE_LIMIT`]. A stack of wide Neon
+/// Glows reaches further than a full 2048 px tile can carry. Any other filter, and a stack whose reach leaves no room, keeps
+/// `tile`.
+fn fit_gallery_tile(params: &FilterParams, bounds: Rect, channels: usize, tile: i32) -> i32 {
+    if !matches!(params, FilterParams::FilterGallery { .. }) {
+        return tile;
+    }
+    let Halo::Radius(reach) = params.halo_for(bounds) else { return tile };
+    let per_pixel = channels.saturating_add(gallery_working_samples(params)).max(1) as u64;
+    let side = (WINDOW_SAMPLE_LIMIT as u64 / per_pixel).isqrt();
+    let room = side.saturating_sub(2 * u64::from(reach.max(0).unsigned_abs()));
+    if room == 0 {
+        return tile;
+    }
+    // Whole multiples of 32 px where there is room for one.
+    let room = if room >= 32 { room / 32 * 32 } else { room };
+    tile.min(room.min(i32::MAX as u64) as i32)
+}
+
 /// [`working_bytes`] for a run through [`apply_in`] / [`apply_in_with`]: they clip `area` to
 /// `extent` before tiling, so admission counts only the tiles (and workers) the run really
 /// processes, not the halo-inflated [`output_area`] around the canvas (#11493).
@@ -1506,7 +1538,7 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
         let vertical = (h + margin).saturating_mul(2 * band.min(strip * threads));
         return band_bytes.saturating_mul(3).saturating_add(horizontal.max(vertical).saturating_mul(pixel));
     }
-    let tile = auto_tile(params, bounds).max(1) as u64;
+    let tile = fit_gallery_tile(params, bounds, channels, auto_tile(params, bounds)).max(1) as u64;
     // Each worker holds one tile's windows at a time, so no more workers than tiles hold them
     // at once (a 24 MP image at a 1024 px tile has 24 tiles, fewer than 32 threads).
     let tiles = u64::from(area.width()).div_ceil(tile).saturating_mul(u64::from(area.height()).div_ceil(tile)).max(1);
@@ -1820,7 +1852,7 @@ fn apply_tiled_with_impl(
         // Reject hostile source-window sizes before Image::read allocates them.
         // Ordinary filter parameters and automatic tiles fit these bounds.
         let too_many_tiles = checked_sharpen && tile_count > 1_048_576;
-        if read_samples > 512 * 1024 * 1024 || read_samples.checked_mul(std::mem::size_of::<f32>())? > isize::MAX as usize || too_many_tiles {
+        if read_samples > WINDOW_SAMPLE_LIMIT || read_samples.checked_mul(std::mem::size_of::<f32>())? > isize::MAX as usize || too_many_tiles {
             return None;
         }
     }
