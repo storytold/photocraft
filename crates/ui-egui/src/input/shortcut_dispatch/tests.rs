@@ -1285,6 +1285,25 @@ fn zoom(h: &Harness<'static, Box<PhotocraftApp>>) -> f32 {
 }
 
 #[test]
+fn zoom_keys_change_the_view_without_adding_action_steps() {
+    let mut h = harness();
+    h.state_mut().run("actions.record", json!({"name": "Zoom then fit"})).unwrap();
+    let start = zoom(&h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Plus);
+    h.run_steps(2);
+    assert!(zoom(&h) > start);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Minus);
+    h.run_steps(2);
+    assert!((zoom(&h) - start).abs() < 1e-4);
+    press(&mut h, "Cmd+0");
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "view.zoomIn", json!({})).unwrap();
+    h.run_steps(2);
+    h.state_mut().run("actions.stop", json!({})).unwrap();
+    assert_eq!(h.state().session.actions().list.actions()[0].steps.iter().map(|s| s.command.as_str()).collect::<Vec<_>>(), ["view.fitOnScreen", "view.zoomIn"]);
+}
+
+#[test]
 fn ctrl_plus_zooms_the_canvas_not_the_interface() {
     let mut h = harness();
     let z0 = zoom(&h);
