@@ -23,6 +23,8 @@ mod add_noise_strength_tests;
 pub mod art_history;
 mod artistic;
 mod artistic_fx;
+#[cfg(test)]
+mod artistic_neon_glow_tests;
 pub mod average;
 mod blur;
 mod blur2;

@@ -454,7 +454,10 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::DryBrush | F::Fresco => kuwahara_reach(1 + g("brushSize") as usize) + gs(1.0) + 2,
         F::FilmGrain | F::ChalkCharcoal | F::Reticulation | F::Grain | F::MosaicTiles | F::Texturizer => 0,
         F::RoughPastels => gs(0.6 + 1.2) + ((2.0 + g("strokeLength")) / 2.0) as i32 + 3,
-        F::NeonGlow => gs(g("glowSize").abs() * 0.6 + 0.5),
+        F::NeonGlow => {
+            let size = g("glowSize").abs();
+            if size < 0.5 { 0 } else { gs(size * 1.15 + 2.0) }
+        }
         F::DiffuseGlow => gs(GLOW_SOFTNESS) + gs(glow_spread(g("glowAmount"))),
         F::PaintDaubs => kuwahara_reach(daubs_radius(e)) + gs(1.5) + 1,
         F::PaletteKnife => kuwahara_reach((g("strokeSize") / 3.0).max(1.0) as usize) + gs(g("softness") * 0.5),
@@ -928,14 +931,42 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
         F::NeonGlow => {
             let size = g("glowSize");
             let br = g("glowBrightness") / 50.0;
-            let glow = rgb(e.color);
-            let l = win.lum();
-            let mut m: Vec<f32> = if size >= 0.0 { l.clone() } else { l.iter().map(|v| 1.0 - v).collect() };
-            blur1(&mut m, w, h, size.abs() * 0.6 + 0.5);
-            for i in 0..win.c.len() {
-                let base = mix(fg, bg, l[i]);
-                let k = clamp01(m[i] * 1.2) * br * 2.0;
-                win.c[i] = [0, 1, 2].map(|c| 1.0 - (1.0 - base[c]) * (1.0 - clamp01(glow[c] * k)));
+            if br <= 0.0 {
+                win.c.fill(fg);
+            } else {
+                let glow = rgb(e.color);
+                // Plain channel mean matches Filter Gallery's Neon Glow tone curve across R/G/B hues.
+                let avg: Vec<f32> = win.c.iter().map(|p| (p[0] + p[1] + p[2]) / 3.0).collect();
+                let blurred = if size.abs() >= 0.5 {
+                    let mut m = avg.clone();
+                    blur1(&mut m, w, h, size.abs() * 1.15 + 2.0);
+                    Some(m)
+                } else {
+                    None
+                };
+                let cut = 0.22 + 0.56 * br;
+                let fade_span = (1.0 - cut).max(0.05);
+                let flat_amp = (br / 0.20).clamp(0.0, 1.0);
+                let edge_gain = 1.0 + 2.85 * br;
+                for i in 0..win.c.len() {
+                    let v = avg[i];
+                    let edge = match &blurred {
+                        Some(m) if size > 0.0 => (v - m[i]).max(0.0),
+                        Some(m) => (m[i] - v).max(0.0),
+                        None => 0.0,
+                    };
+                    let t_fade = ((v - cut) / fade_span).clamp(0.0, 1.0);
+                    let neut_w = v * (1.0 - t_fade) * flat_amp;
+                    let flat_tint = 0.31 * (1.0 - br) * (((v - 0.25) / 0.75).clamp(0.0, 1.0) * PI).sin().max(0.0).powf(1.1) * flat_amp;
+                    let edge_h = edge * edge_gain;
+                    let e_glow = clamp01(edge_h);
+                    let e_white = clamp01((edge_h - 0.32) / 0.68).powf(1.25);
+
+                    let base = mix(fg, bg, neut_w);
+                    let out = [0, 1, 2].map(|c| clamp01(base[c] + glow[c] * flat_tint));
+                    let edge_col = mix([glow[0] * e_glow, glow[1] * e_glow, glow[2] * e_glow], bg, e_white);
+                    win.c[i] = [0, 1, 2].map(|c| clamp01(1.0 - (1.0 - out[c]) * (1.0 - edge_col[c])));
+                }
             }
         }
         F::PaintDaubs => {
