@@ -66,6 +66,9 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
     }
     if pointer.press.is_some() {
         app.ui.direct_selection.press_at = pointer.press;
+        // The Curvature overlay takes a press only on an anchor, which it selects, or on a segment.
+        let on_anchor = tool == Tool::CurvaturePen && mods == Mods::NONE && output.select.as_ref().is_some_and(|selection| selection.anchors.len() == 1);
+        app.ui.direct_selection.pressed_anchor = on_anchor.then_some(output.edit.response.id);
         // The press selects what it lands on, unless that is selected already: then the part under it names the path.
         let hit = output.select.as_ref().and_then(|s| s.path).or_else(|| output.hover.as_ref().map(|h| h.path()));
         app.ui.direct_selection.pressed = hit.filter(|_| !output.pressed_empty).and_then(|key| known(key, refs));
@@ -80,6 +83,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
                 app.ui.direct_selection.editing = Owner::current(app);
                 app.ui.direct_selection.editing_mods = mods;
                 app.ui.direct_selection.editing_overlay = Some(output.edit.response.id);
+                app.ui.direct_selection.pressed_anchor = None;
             }
             // A gesture runs only on the document, revision and target it began on, with the modifiers it began with.
             EditEvent::Commit { .. } => {
@@ -88,7 +92,10 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
                 dragged = true;
                 named_mods = std::mem::take(&mut app.ui.direct_selection.editing_mods);
             }
-            EditEvent::Cancel { .. } => app.ui.direct_selection.editing = None,
+            EditEvent::Cancel { .. } => {
+                app.ui.direct_selection.editing = None;
+                app.ui.direct_selection.pressed_anchor = None;
+            }
             EditEvent::Set { .. } => {
                 commit = true;
                 // An arrow-key nudge: the clock its run of nudges is measured by (`nudge`).
@@ -111,6 +118,9 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
         let ds = std::mem::take(&mut app.ui.direct_selection);
         app.ui.direct_selection =
             DirectSelection { editing: ds.editing, editing_mods: ds.editing_mods, editing_overlay: ds.editing_overlay, press_at: ds.press_at, ..before };
+    }
+    if pointer.released && app.ui.direct_selection.pressed_anchor.take_if(|overlay| *overlay == output.edit.response.id).is_some() && output.change.is_none() {
+        curvature_click(app, refs);
     }
     if let Some(delete) = &output.delete
         && let Some(r) = known(delete.path, refs)
@@ -216,6 +226,10 @@ fn activate_clicked(app: &mut PhotocraftApp, at: Point, off_paths: bool) {
 pub(crate) fn not_shown(app: &mut PhotocraftApp, doc: photocraft_doc::DocId) {
     if app.ui.direct_selection.editing.as_ref().is_none_or(|owner| owner.document == doc) {
         app.ui.direct_selection.editing = None;
+    }
+    // Nor does a press on an anchor get its release once the active document shows no overlay.
+    if app.session.active().is_some_and(|st| st.doc.id == doc) {
+        app.ui.direct_selection.pressed_anchor = None;
     }
 }
 
@@ -526,6 +540,19 @@ fn ids(anchors: &[KnotRef]) -> Vec<[usize; 2]> {
     anchors.iter().map(|k| [k.subpath, k.knot]).collect()
 }
 
+/// The Curvature Pen's click on an anchor of the Work Path or a saved path: the reference records it as "Drag Anchor
+/// Point" though nothing moved (#12752). It goes in without `curvature`, so the curve is not solved again under a
+/// click. A layer's path was not measured and an edit would end a live shape: nothing is recorded there.
+fn curvature_click(app: &mut PhotocraftApp, refs: &[PathRef]) {
+    let ds = &app.ui.direct_selection;
+    let Some(r) = ds.target.filter(|r| refs.contains(r) && matches!(r, PathRef::Work | PathRef::Saved(_))) else { return };
+    if ds.anchors.len() != 1 {
+        return;
+    }
+    let params = json!({"anchors": ds.anchors, "move": [0.0, 0.0], "stepName": "Drag Anchor Point"});
+    command(app, r, "path.moveAnchors", params);
+}
+
 /// Did a drag move at all? A click moves nothing and commits nothing.
 fn moved(x: f64, y: f64) -> bool {
     x != 0.0 || y != 0.0
@@ -537,16 +564,17 @@ fn doc_knot(app: &PhotocraftApp, r: PathRef, knot: KnotRef) -> Option<photocraft
 }
 
 /// The ⇧ Convert Point lock (#12739): the point `p` of `knot` on `r` moved onto a 45° step about
-/// the anchor; `step` is the rule of the gesture measured — a handle-END drag takes the nearest
+/// the anchor, which stands `shift` from where the document has it (Space moved it during the drag); `step` is the rule of the gesture measured — a handle-END drag takes the nearest
 /// band ([`crate::stroke_constraint::handle_step_nearest_band`], whose (+60,+25) gives
 /// (+60,+60)), a drag from the ANCHOR the step keeping the x component
 /// ([`crate::stroke_constraint::handle_step_keep_x`], whose (+60,+25) gives (+60,0)). `None` when
 /// the helper declines the lock (the unmeasured vertical band, a zero or non-finite offset) and
 /// when the path, subpath or anchor is gone.
-fn shift_lock(app: &PhotocraftApp, r: PathRef, knot: KnotRef, p: Point, step: fn(f64, f64) -> Option<[f64; 2]>) -> Option<Point> {
+fn shift_lock(app: &PhotocraftApp, r: PathRef, knot: KnotRef, shift: Vec2, p: Point, step: fn(f64, f64) -> Option<[f64; 2]>) -> Option<Point> {
     let anchor = doc_knot(app, r, knot)?.anchor;
-    let [dx, dy] = step(p.x - anchor.x, p.y - anchor.y)?;
-    Some(Point::new(anchor.x + dx, anchor.y + dy))
+    let (ax, ay) = (anchor.x + shift.x, anchor.y + shift.y);
+    let [dx, dy] = step(p.x - ax, p.y - ay)?;
+    Some(Point::new(ax + dx, ay + dy))
 }
 
 /// Where the Convert Point tool's ⇧ handle-end drag lands (#12739). The overlay has already
@@ -560,7 +588,7 @@ fn convert_handle_lock(app: &PhotocraftApp, r: PathRef, knot: KnotRef, side: Han
         let from = if matches!(side, HandleSide::In) { k.in_ctrl } else { k.out_ctrl };
         Some(Point::new(from.x + by.x, from.y + by.y))
     });
-    raw.and_then(|raw| shift_lock(app, r, knot, raw, crate::stroke_constraint::handle_step_nearest_band)).unwrap_or(turned)
+    raw.and_then(|raw| shift_lock(app, r, knot, Vec2::ZERO, raw, crate::stroke_constraint::handle_step_nearest_band)).unwrap_or(turned)
 }
 
 /// How the pass that ends an edit left the pointer, for the Convert Point ⇧ lock (#12739).
@@ -647,7 +675,12 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
             }
         }
         PathEdit::MoveCurvature { anchors, by, .. } if moved(by.x, by.y) => {
-            command(app, r, "path.moveAnchors", json!({"anchors": ids(anchors), "move": [by.x, by.y], "curvature": true}));
+            let mut params = json!({"anchors": ids(anchors), "move": [by.x, by.y], "curvature": true});
+            // An arrow-key nudge was not measured and keeps the command's own name (#12752).
+            if dragged {
+                params["stepName"] = json!("Drag Anchor Point");
+            }
+            command(app, r, "path.moveAnchors", params);
         }
         PathEdit::MoveHandle { knot, side, to, alone, .. } => {
             // The Convert Point tool's own drags and its ⌥ forms (Direct Selection ⌥, the Pen's ⌥ on a finished path), which move
@@ -662,13 +695,18 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
             }
             command_ask(app, r, tool, "path.moveHandle", params);
         }
-        PathEdit::BendSegment { segment, t, by, .. } if moved(by.x, by.y) => {
-            command_ask(app, r, tool, "path.bendSegment", json!({"subpath": segment.subpath, "knot": segment.knot, "t": t, "move": [by.x, by.y]}));
+        PathEdit::BendSegment { segment, t, by, constrain, .. } if moved(by.x, by.y) => {
+            let params = json!({"subpath": segment.subpath, "knot": segment.knot, "t": t, "move": [by.x, by.y], "constrain": constrain});
+            command_ask(app, r, tool, "path.bendSegment", params);
         }
-        PathEdit::Convert { knot, out, .. } => {
+        PathEdit::Convert { knot, by, out, .. } => {
             let mut params = json!({"subpath": knot.subpath, "knot": knot.knot});
+            // Space held during the drag: the anchor moved with its handles, and `out` already includes that move.
+            if moved(by.x, by.y) {
+                params["move"] = json!([by.x, by.y]);
+            }
             if let Some(out) = out {
-                let out = if lock { shift_lock(app, r, *knot, *out, crate::stroke_constraint::handle_step_keep_x).unwrap_or(*out) } else { *out };
+                let out = if lock { shift_lock(app, r, *knot, *by, *out, crate::stroke_constraint::handle_step_keep_x).unwrap_or(*out) } else { *out };
                 params["out"] = json!([out.x, out.y]);
             }
             // ⌥ held at the press on a corner: only the out handle is pulled out, as the preview shows it (#12740).

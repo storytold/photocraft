@@ -129,6 +129,10 @@ pub struct DirectSelection {
     /// The path the primary press still down landed on, until a drag begins: its release is a click on that path (#33489).
     #[serde(skip)]
     pub(crate) pressed: Option<PathRef>,
+    /// The overlay that took the Curvature Pen's press on an anchor of a finished path, until it drags or is released:
+    /// a click there is a History step of its own (#12752). Tiled panes each run one, and all see the release.
+    #[serde(skip)]
+    pub(crate) pressed_anchor: Option<egui::Id>,
     #[serde(skip)]
     pub(crate) owner: Option<Owner>,
     /// The saved path whose anchors the first Escape hid (#13072): the next Escape deactivates it,
@@ -169,6 +173,9 @@ struct SelectionValidation {
 pub(crate) struct Owner {
     document: photocraft_doc::DocId,
     source: std::sync::Weak<photocraft_doc::Document>,
+    /// The admission serial of the open document ([`photocraft_engine::Session::document_serial`]): a reopened document
+    /// with the same ID has another one.
+    serial: Option<u64>,
     revision: u64,
     layer: Option<photocraft_doc::LayerId>,
     selected_path: Option<String>,
@@ -193,6 +200,7 @@ impl Owner {
         Some(Self {
             document: st.doc.id,
             source: std::sync::Arc::downgrade(&st.doc),
+            serial: app.session.document_serial(st.doc.id),
             revision: st.revision,
             layer: st.active_layer,
             selected_path: app.ui.selected_path.clone(),
@@ -206,6 +214,19 @@ impl Owner {
     #[cfg(test)]
     pub(crate) fn selection_computations(&self) -> usize {
         self.validation.borrow().computations
+    }
+
+    /// A save that is no edit can leave the open document another allocation at the same revision: the owner follows it
+    /// while it is still the same open document (same ID and admission serial). A document reopened under its ID, or an
+    /// edit, does not.
+    fn follow(&mut self, session: &photocraft_engine::Session) {
+        if let Some(st) = session.documents().iter().find(|st| st.doc.id == self.document)
+            && st.revision == self.revision
+            && self.serial.is_some()
+            && session.document_serial(self.document) == self.serial
+        {
+            self.source = std::sync::Arc::downgrade(&st.doc);
+        }
     }
 
     fn same_target(&self, app: &PhotocraftApp) -> bool {
@@ -499,6 +520,11 @@ pub(crate) fn clear_stale_escape(app: &mut PhotocraftApp) {
 /// Clear stale anchors and gestures. True when a gesture was running and is cancelled with them.
 pub(crate) fn cancel_stale(app: &mut PhotocraftApp) -> bool {
     clear_stale_escape(app);
+    // A save over the document's own file can move it to a new allocation at the same revision.
+    let ds = &mut app.ui.direct_selection;
+    for owner in ds.owner.iter_mut().chain(ds.editing.iter_mut()) {
+        owner.follow(&app.session);
+    }
     track_drawn_shape(app);
     // Once anything ended it the shape layer's path stays selected (#27735).
     if app.ui.unselected_shape_path.is_some() && !crate::vector_ui::shape_path_unselected(app) {
@@ -897,6 +923,9 @@ mod live_shape_warning_tests;
 
 #[cfg(test)]
 mod history_names_tests;
+
+#[cfg(test)]
+mod constrain_segment_tests;
 
 #[cfg(test)]
 mod options_bar_tests;

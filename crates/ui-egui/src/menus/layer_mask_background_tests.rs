@@ -48,7 +48,7 @@ fn the_background_takes_a_mask_from_the_menu() {
 fn a_background_that_cannot_take_a_mask_greys_every_entry() {
     for (id, params) in [
         ("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": false})),
-        ("layer.lockLayers", json!({"all": true})),
+        ("layer.setProps", json!({"locks": {"all": true}})),
         ("select.editInQuickMaskMode", json!({"on": true})),
     ] {
         let mut app = app(true);

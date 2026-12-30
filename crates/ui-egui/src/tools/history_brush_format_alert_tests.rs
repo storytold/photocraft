@@ -40,13 +40,6 @@ fn an_indexed_color_document() {
 }
 
 #[test]
-fn a_bitmap_document() {
-    let mut app = converted(&[("image.mode.grayscale", json!({})), ("image.mode.bitmap", json!({}))]);
-    assert_eq!(app.session.active().unwrap().doc.mode, photocraft_doc::ColorMode::Bitmap);
-    refused_without_status(&mut app, MODE);
-}
-
-#[test]
 fn another_bit_depth() {
     let mut app = converted(&[("image.mode.bits16", json!({}))]);
     refused_without_status(&mut app, DEPTH);

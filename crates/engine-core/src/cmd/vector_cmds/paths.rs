@@ -140,9 +140,10 @@ const TOOL_HISTORY_NAMES: [&str; 7] =
 
 /// The names the Pen's per-click path edits record themselves under (#12890): the Work Path is written anchor by
 /// anchor, and each click is the step the reference application names. They belong to the Pen's drawing, like the
-/// tool names above; any other `path.set` keeps the normal Work Path or Save Path label. The last three (a handle
-/// dragged alone, an anchor removed, one inserted) were not measured in the reference.
-pub const PEN_STEP_NAMES: [&str; 9] = [
+/// tool names above; any other `path.set` keeps the normal Work Path or Save Path label. For the Pen the three after
+/// "Drag Anchor Point" (a handle dragged alone, an anchor removed, one inserted) were not measured in the reference;
+/// "Toggle Corner Point" is the Curvature Pen's (#12752). `shape.edit` takes them as its `stepName`.
+pub const PEN_STEP_NAMES: [&str; 10] = [
     "New Work Path",
     "New Anchor Point",
     "Close Path",
@@ -152,6 +153,7 @@ pub const PEN_STEP_NAMES: [&str; 9] = [
     "Drag Direction Point",
     "Delete Anchor Point",
     "Add Anchor Point",
+    "Toggle Corner Point",
 ];
 
 /// The step Path Selection's drag of a whole saved path or shape layer records (#13290), as the
@@ -171,7 +173,7 @@ pub(super) fn pen_history_name<'a>(p: &Value, cmd: &str, default: &'a str) -> Re
                 cmd,
                 "`historyName` must be \"Freeform Pen\", \"Line Tool\", \"Triangle Tool\", \"Ellipse Tool\", \"Polygon Tool\", \"Custom Shape Tool\", \"Make Shape from Path\" or a Pen step name: \
                      \"New Work Path\", \"New Anchor Point\", \"Close Path\", \"New Path Component\", \"Pick-up Path\", \"Drag Anchor Point\", \
-                     \"Drag Direction Point\", \"Delete Anchor Point\", \"Add Anchor Point\"",
+                     \"Drag Direction Point\", \"Delete Anchor Point\", \"Add Anchor Point\", \"Toggle Corner Point\"",
             )
         }),
     }
@@ -187,6 +189,7 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
     let label = match p.get("historyName").and_then(Value::as_str) {
         Some(DRAG_PATHS) => DRAG_PATHS,
         Some(DUPLICATE_PATH) => DUPLICATE_PATH,
+        Some("New Path") => "New Path",
         _ => pen_history_name(p, CMD, if is_work(name.as_deref()) { "Work Path" } else { "Save Path" })?,
     };
     // Editing the path the painting symmetry is taken from moves the symmetry with it.
@@ -837,11 +840,40 @@ fn crossing_x(top: (f64, f64), bottom: (f64, f64), centre: f64) -> f64 {
     near.0 + (bottom.0 / 2.0 - top.0 / 2.0) * ratio * 2.0
 }
 
+/// Where Make Selection's last Feather Radius and Anti-aliased are kept: the preferences' `dialogs` map.
+pub const MAKE_SELECTION: &str = "path.toSelection";
+
+/// The Feather Radius and Anti-aliased Make Selection last ran with: 0 and on before the first time.
+pub fn make_selection_values(s: &Session) -> (f64, bool) {
+    let kept = s.prefs().dialogs.get(MAKE_SELECTION);
+    let feather = kept.and_then(|v| v.get("feather")).and_then(Value::as_f64).filter(|n| n.is_finite()).map(|n| n.clamp(0.0, 250.0));
+    let aa = kept.and_then(|v| v.get("antiAlias")).and_then(Value::as_bool);
+    (feather.unwrap_or(0.0), aa.unwrap_or(true))
+}
+
+/// Keep the values a `path.toSelection` call gave; one left out stays as it was.
+fn remember_make_selection(s: &mut Session, p: &Value) {
+    let (feather, aa) = make_selection_values(s);
+    let feather = p.get("feather").and_then(Value::as_f64).unwrap_or(feather);
+    let aa = p.get("antiAlias").and_then(Value::as_bool).unwrap_or(aa);
+    let kept = json!({ "feather": feather, "antiAlias": aa });
+    if s.prefs().dialogs.get(MAKE_SELECTION) != Some(&kept) {
+        s.prefs.edit(|prefs| prefs.dialogs.insert(MAKE_SELECTION.into(), kept));
+    }
+}
+
 pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.toSelection")?;
+    // `"remember": false` (the shortcuts, the Paths panel's other loads) neither reads nor stores the kept values.
+    let remember = match p.get("remember") {
+        None => true,
+        Some(Value::Bool(v)) => *v,
+        _ => return Err(bad("path.toSelection", "`remember` must be a boolean")),
+    };
     // Validate before rasterizing or touching selection history. An unchecked feather value
     // could silently become zero (string), or expand into an excessive blur.
     let feather = match p.get("feather") {
+        None if remember => make_selection_values(s).0 as f32,
         None => 0.0,
         Some(v) => v
             .as_f64()
@@ -883,6 +915,9 @@ pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
         };
         Ok(doc.selection.is_some())
     })?;
+    if remember && (p.get("feather").is_some() || p.get("antiAlias").is_some()) {
+        remember_make_selection(s, p);
+    }
     Ok(json!({ "selected": selected }))
 }
 
@@ -955,6 +990,7 @@ pub(super) fn path_to_selection_with_mode(s: &mut Session, p: &Value, mode: &str
         _ => json!({}),
     };
     q["mode"] = json!(mode);
+    q["remember"] = json!(false);
     path_to_selection(s, &q)
 }
 
@@ -968,7 +1004,8 @@ pub(super) fn select_to_work_path(s: &mut Session, p: &Value) -> Result<Value> {
     vector::trace::set_work_path_ops(&mut path, &mask, area);
     let knots: usize = path.subpaths.iter().map(|s| s.knots.len()).sum();
     let subpaths = path.subpaths.len();
-    s.edit("Make Work Path", |doc, _| {
+    s.edit("Make Path", |doc, _| {
+        doc.selection = None;
         doc.work_path = Some(path);
         Ok(())
     })?;

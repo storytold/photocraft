@@ -970,6 +970,11 @@ fn jobs_that_only_keep_the_window_drawing_finish_without_beeping() {
     // is new noise.
     finish("edit.copy");
     assert_eq!(BEEPS.load(Ordering::Relaxed), 0, "no beep for a copy");
+    // Auto Tone and Auto Contrast on a mask or channel run as jobs too.
+    for command in ["image.autoTone", "image.autoContrast", "image.autoColor"] {
+        finish(command);
+        assert_eq!(BEEPS.load(Ordering::Relaxed), 0, "no beep for {command}");
+    }
     finish("filter.blur.gaussianBlur");
     assert_eq!(BEEPS.load(Ordering::Relaxed), 1, "other jobs still beep");
 }
@@ -1462,7 +1467,7 @@ fn open_identity_keeps_same_poll_results_in_the_profile_queue() {
 fn cancelling_the_open_prompt_drops_files_queued_past_the_job_limit() {
     let mut app = identity_app();
     for name in ["late1.png", "late2.png"] {
-        app.jobs.pending_opens.push_back(super::PendingOpen { path: name.into(), order: None });
+        app.jobs.pending_opens.push_back(super::PendingOpen { path: name.into(), order: None, may_be_raw: crate::jobs_ui::RawGuess::not_raw() });
     }
     assert_eq!(crate::open_prompt::answer(&mut app, None).unwrap()["cancelled"], 2);
     assert!(app.jobs.pending_opens.is_empty(), "nothing is left to start once slots free");
@@ -1478,4 +1483,233 @@ fn asynchronous_place_completion_displays_result_warnings() {
     // A frame placement bypasses transform startup but must still display its warnings.
     super::finish_place(&mut app, &egui::Context::default(), place, photocraft_engine::jobs::JobOutcome::Done(json!({"frame":1,"warnings":[warning]})));
     assert!(app.ui.notices.iter().any(|notice| notice.lines.iter().any(|line| line == warning)));
+}
+
+/// Waits for a file's guess and says whether it may be a raw.
+fn guess_may_be_raw(dir: &std::path::Path, name: &str, bytes: &[u8]) -> bool {
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    let guess = super::RawGuess::of_path(path.to_str().unwrap());
+    assert!(guess.wait_settled(std::time::Duration::from_secs(30)), "the guess was never answered");
+    guess.may_be_raw()
+}
+
+/// Only a file whose contents are a raw's holds back RAW Develop's filmstrip, whatever its name: a TIFF-based raw
+/// looks like a TIFF but a plain TIFF, a PDF, a PNG and an empty file are not raws, and a DNG is one under any name.
+#[test]
+fn only_other_formats_rule_a_file_out_of_the_raw_filmstrip() {
+    let dng = {
+        use photocraft_raw::testgen::{DngSpec, mosaic, scene};
+        let (w, h) = (48, 32);
+        DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 30000)).build()
+    };
+    let (png, tiff) = {
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        let doc = (*s.active().unwrap().doc).clone();
+        let export = |name: &str| photocraft_io::export(&doc, name, &Default::default()).unwrap().bytes;
+        (export("a.png"), export("a.tif"))
+    };
+    let dir = tempfile::tempdir().unwrap();
+    assert!(guess_may_be_raw(dir.path(), "shot.dng", &dng));
+    assert!(guess_may_be_raw(dir.path(), "shot.raw", &dng));
+    assert!(guess_may_be_raw(dir.path(), "shot.png", &dng), "a raw named .png is a raw");
+    assert!(guess_may_be_raw(dir.path(), "magic.raf", b"FUJIFILMCCD-RAW 0201"));
+    assert!(!guess_may_be_raw(dir.path(), "plain.tif", &tiff), "a plain TIFF is not a raw");
+    assert!(!guess_may_be_raw(dir.path(), "plain.dng", &tiff), "nor is it one named .dng");
+    assert!(!guess_may_be_raw(dir.path(), "a.png", &png));
+    assert!(!guess_may_be_raw(dir.path(), "doc.pdf", b"%PDF-1.7\n1 0 obj"));
+    assert!(!guess_may_be_raw(dir.path(), "empty.raw", b""));
+}
+
+/// A path that can't be read through, or isn't a regular file, stays a possible raw: the open decides.
+#[test]
+fn a_path_that_cannot_be_read_stays_a_possible_raw() {
+    let dir = tempfile::tempdir().unwrap();
+    for path in [dir.path().join("missing.dng"), dir.path().to_path_buf()] {
+        let guess = super::RawGuess::of_path(path.to_str().unwrap());
+        assert!(guess.wait_settled(std::time::Duration::from_secs(30)));
+        assert!(guess.may_be_raw(), "{}", path.display());
+    }
+    assert!(super::RawGuess::maybe_raw().may_be_raw());
+    assert!(!super::RawGuess::not_raw().may_be_raw());
+}
+
+/// A TIFF too large to read whole is not held against RAW Develop: it is ruled out from its size, without being read.
+#[test]
+fn a_tiff_over_the_read_limit_is_not_a_possible_raw() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("huge.tif");
+    let file = std::fs::File::create(&path).unwrap();
+    file.set_len(600 << 20).unwrap();
+    use std::io::Write;
+    let mut file = file;
+    file.write_all(b"II*\0").unwrap();
+    drop(file);
+    let guess = super::RawGuess::of_path(path.to_str().unwrap());
+    assert!(guess.wait_settled(std::time::Duration::from_secs(30)), "the guess was never answered");
+    assert!(!guess.may_be_raw());
+}
+
+/// A file queued behind the job limit keeps its guess when it starts: it isn't read a second time.
+#[test]
+fn a_queued_open_hands_its_guess_to_the_open() {
+    let mut app = identity_app();
+    app.background_jobs = true;
+    let guess = super::RawGuess::maybe_raw();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queued.png");
+    let png = {
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        let doc = (*s.active().unwrap().doc).clone();
+        photocraft_io::export(&doc, "a.png", &Default::default()).unwrap().bytes
+    };
+    std::fs::write(&path, png).unwrap();
+    let path = path.to_str().unwrap().to_string();
+    app.jobs.pending_opens.push_back(super::PendingOpen { path, order: None, may_be_raw: guess.clone() });
+    app.drain_pending_opens();
+    assert!(app.jobs.pending_opens.is_empty());
+    let tab = app.jobs.opens.first().expect("the open started as a job");
+    // The file is a PNG: a fresh guess would end as "not a raw", the queued one never changes.
+    assert!(tab.may_be_raw.wait_settled(std::time::Duration::from_secs(30)));
+    assert!(tab.may_be_raw.may_be_raw(), "the open keeps the queued guess instead of reading the file again");
+}
+
+/// A TIFF queued behind the job limit is not read whole: it stays a possible raw until its open starts, which then
+/// reads it and rules a plain TIFF out. Other files are settled from their first bytes while queued.
+#[test]
+fn a_queued_tiff_is_read_whole_only_once_its_open_starts() {
+    let (png, tiff) = {
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        let doc = (*s.active().unwrap().doc).clone();
+        let export = |name: &str| photocraft_io::export(&doc, name, &Default::default()).unwrap().bytes;
+        (export("a.png"), export("a.tif"))
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let queued = |name: &str, bytes: &[u8]| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let path = path.to_str().unwrap().to_string();
+        let guess = super::RawGuess::of_queued_path(&path);
+        assert!(guess.wait_settled(std::time::Duration::from_secs(30)), "the guess was never answered");
+        (path, guess)
+    };
+    let (_, guess) = queued("queued.png", &png);
+    assert!(!guess.may_be_raw());
+    let (path, guess) = queued("queued.tif", &tiff);
+    assert!(guess.may_be_raw(), "a queued TIFF is not read whole");
+    guess.start_whole_read(&path);
+    assert!(guess.wait_settled(std::time::Duration::from_secs(30)));
+    assert!(!guess.may_be_raw(), "the started open reads the TIFF and finds it plain");
+}
+
+/// A Gradient Map run as a job warns in the window about a method it doesn't know, as the inline run does.
+#[test]
+fn a_gradient_map_job_shows_its_warning_when_it_lands() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.background_jobs = true;
+    let source = json!({"stops": [[0, "#000000"], [1, "#ff0000"]], "method": "no such method"});
+    let reply = app.run("image.adjustments.gradientMap", json!({"source": source})).unwrap();
+    assert_eq!(reply["pending"], true);
+    let ctx = app.ctx().clone();
+    let started = Instant::now();
+    while app.session.active_job().is_some() {
+        assert!(started.elapsed() < Duration::from_secs(60), "the job ends");
+        crate::jobs_ui::tick(&mut app, &ctx);
+    }
+    assert!(app.ui.notices.iter().any(|notice| format!("{:?}", notice.lines).contains("source.method")), "{:?}", app.ui.status);
+}
+
+/// A job that lands in a document the user switched away from still scrolls the Layers and History
+/// panels to what it added, once that document is shown again.
+#[test]
+fn a_job_that_lands_in_another_document_reveals_its_result_when_shown() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    // A pixel layer with content: Stamp Visible adds a layer above it instead of filling an empty one.
+    app.run("edit.fill", json!({"color": "#3366cc"})).unwrap();
+    app.background_jobs = true;
+    let ctx = app.ctx().clone();
+    let a = app.session.active_index().unwrap();
+    let a_layer = app.session.active().unwrap().active_layer;
+    let reply = app.run("layer.stampVisible", json!({})).unwrap();
+    assert_eq!(reply["pending"], true);
+    // The user opens another document and shows it while the job runs.
+    app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let b_doc = app.session.active().unwrap().doc.id;
+    // `active_job` looks at the document in view (B has no job), so wait on the job by its id.
+    let job = app.session.jobs().first().map(|j| j.id).expect("the stamp job is running");
+    let started = Instant::now();
+    while app.session.job(job).is_some() {
+        assert!(started.elapsed() < Duration::from_secs(60), "the job ends");
+        crate::jobs_ui::tick(&mut app, &ctx);
+    }
+    crate::jobs_ui::tick(&mut app, &ctx);
+    assert_eq!(app.session.active().unwrap().doc.id, b_doc);
+    assert!(app.pending_reveal.is_none() && app.ui.history_reveal.is_none(), "nothing for the document in view");
+    let _ = (crate::layer_reveal::take(&mut app), crate::panels::history::take(&mut app));
+    // Back to the first document: its new layer and history row come into view.
+    assert!(app.session.set_active(a));
+    crate::jobs_ui::tick(&mut app, &ctx);
+    let stamped = app.session.active().unwrap().active_layer;
+    assert_ne!(stamped, a_layer, "the job added a layer");
+    assert_eq!(app.pending_reveal.map(|(layer, _)| layer), stamped, "the Layers panel scrolls to the stamped layer");
+    assert_eq!(crate::panels::history::take(&mut app), crate::panels::history::current_key(&app), "History scrolls to the new state");
+    // Once only.
+    crate::jobs_ui::tick(&mut app, &ctx);
+    assert!(crate::panels::history::take(&mut app).is_none());
+}
+
+/// A document A whose Stamp Visible job landed while document B was in view, with the reveals of
+/// that job kept for A. Returns the app, A's index and A's active layer before the job.
+fn stamp_landed_while_another_document_is_shown() -> (Box<PhotocraftApp>, usize, Option<photocraft_doc::LayerId>) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#3366cc"})).unwrap();
+    app.background_jobs = true;
+    let ctx = app.ctx().clone();
+    let a = app.session.active_index().unwrap();
+    let a_layer = app.session.active().unwrap().active_layer;
+    assert_eq!(app.run("layer.stampVisible", json!({})).unwrap()["pending"], true);
+    app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let job = app.session.jobs().first().map(|j| j.id).expect("the stamp job is running");
+    let started = Instant::now();
+    while app.session.job(job).is_some() {
+        assert!(started.elapsed() < Duration::from_secs(60), "the job ends");
+        crate::jobs_ui::tick(&mut app, &ctx);
+    }
+    crate::jobs_ui::tick(&mut app, &ctx);
+    let _ = (crate::layer_reveal::take(&mut app), crate::panels::history::take(&mut app));
+    (app, a, a_layer)
+}
+
+/// What a job added to a document that is shown again is dropped when Undo took it away first.
+#[test]
+fn a_kept_reveal_is_dropped_when_undo_removed_its_target() {
+    let (mut app, a, _) = stamp_landed_while_another_document_is_shown();
+    let ctx = app.ctx().clone();
+    assert!(app.session.set_active(a));
+    app.session.execute("edit.undo", json!({})).unwrap();
+    crate::jobs_ui::tick(&mut app, &ctx);
+    assert!(app.pending_reveal.is_none(), "the stamped layer is gone");
+    assert!(app.ui.history_reveal.is_none(), "the stamped state is a redo row now");
+}
+
+/// A reveal filed by a command in the same frame stays when the kept one would replace it.
+#[test]
+fn a_kept_reveal_does_not_replace_one_a_command_filed() {
+    let (mut app, a, a_layer) = stamp_landed_while_another_document_is_shown();
+    let ctx = app.ctx().clone();
+    assert!(app.session.set_active(a));
+    let explicit = a_layer.expect("a layer");
+    app.pending_reveal = Some((explicit, craft::layers::ui::panel::Groups::Keep));
+    let row = crate::panels::history::current_key(&app);
+    app.ui.history_reveal = row;
+    crate::jobs_ui::tick(&mut app, &ctx);
+    assert_eq!(app.pending_reveal.map(|(layer, _)| layer), Some(explicit));
 }

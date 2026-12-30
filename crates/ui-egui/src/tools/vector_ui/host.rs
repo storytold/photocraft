@@ -118,10 +118,11 @@ fn configure(app: &PhotocraftApp, state: &mut VectorTools) -> Which {
             .star_ratio(ratio)
             .line_weight(f64::from(o.line_weight))
             .mode(o.shape_mode);
-        // The gear belongs to the Rectangle tool alone.
-        if tool == Tool::Rectangle {
-            options = options.constraints(super::shapes::constraints_of(o));
+        if let Some(constraints) = super::shapes::constraints_of(o, tool) {
+            options = options.constraints(constraints);
         }
+        // The Ellipse's gear offers the Path Options, so its live outline follows them.
+        state.shapes.path_options((tool == Tool::EllipseShape).then_some(o.path_options));
         state.shapes.options(options).snapping(SHAPE_SNAP).box_pixels(crate::canvas::snap_ui::box_pixels(app)).preview(true);
         return Which::Shapes;
     }
@@ -352,7 +353,13 @@ impl CanvasTool for PenPass<'_> {
         if self.pen.key(key, cx) {
             return true;
         }
-        !self.pressed && matches!(key, ToolKey::Submit) && cx.mods == Mods::NONE && self.scope.with_app(deselect_idle_work_path)
+        if self.pressed || cx.mods != Mods::NONE {
+            return false;
+        }
+        if matches!(key, ToolKey::Submit | ToolKey::Cancel) && self.scope.with_app(super::pen_resume::end_interrupted) {
+            return true;
+        }
+        matches!(key, ToolKey::Submit) && self.scope.with_app(deselect_idle_work_path)
     }
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         self.pen.paint(draw, cx);
@@ -383,6 +390,11 @@ impl CanvasTool for PenPass<'_> {
     }
 }
 
+/// Do two drafts have the same number of knots, anchors, smooth flags and closed state? Only the handles may differ.
+fn same_anchors(a: &EditSubpath, b: &EditSubpath) -> bool {
+    a.closed == b.closed && a.knots.len() == b.knots.len() && a.knots.iter().zip(&b.knots).all(|(x, y)| x.anchor == y.anchor && x.smooth == y.smooth)
+}
+
 /// After the run: the owner check, then what each tool reported. Every tool is drained, whichever is selected: a tool
 /// switch ends the Pen's gesture with an event of the old tool.
 pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response: &ToolHostResponse) {
@@ -394,14 +406,33 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
     cancel_stale_pen(app);
     let before = app.ui.pen.as_ref().map(|p| p.draft.clone());
     let events = state.pen.take_events();
+    let presses = craft::ui::runtime::pointer::press_state(app.ctx());
+    // The Curvature Pen's press on an anchor of its draft leaves the anchors alone: every other press changes them. The
+    // handles may differ (the press solves the curve again, which a Ctrl/Cmd-drag left undone).
+    let grabbed = presses.press.is_some()
+        && events.iter().any(|e| matches!(e, PenEvent::Edit(EditEvent::Update { value, .. }) if before.as_ref().is_some_and(|b| same_anchors(b, value))));
+    // Backspace or Delete on the only anchor ends the drawing; a live Curvature Pen Work Path loses that anchor too.
+    let removed = app.ui.pen.clone().filter(|_| events.iter().any(|e| matches!(e, PenEvent::Finished(PenEnd::Removed))));
     apply_pen(app, events);
+    if let Some(pen) = removed.filter(|_| app.ui.pen.is_none()) {
+        pen::remove_live_anchor(app, &pen);
+    }
+    if grabbed && let Some(pen) = app.ui.pen.as_mut().filter(|p| p.curvature && (p.live_layer || p.live_path)) {
+        pen.pressed_anchor = true;
+    }
     // A live shape layer takes the draft's anchors once a press is over (a release, or a key that changed the draft):
     // a drag's updates make no History steps of their own (#12909).
-    let presses = craft::ui::runtime::pointer::press_state(app.ctx());
     let changed = app.ui.pen.as_ref().map(|p| &p.draft) != before.as_ref();
     if presses.buttons.is_empty() && (changed || presses.release.is_some()) {
         pen::sync_live_layer_from_draft(app);
         pen::sync_live_path_from_draft(app);
+    }
+    // No button is down: the press that marked an anchor is over, even when it ended by a cancel that left the draft as it
+    // was and reported no release.
+    if presses.buttons.is_empty()
+        && let Some(pen) = app.ui.pen.as_mut()
+    {
+        pen.pressed_anchor = false;
     }
     end_for_other_tool(app);
     if presses.press.is_some() {
@@ -553,7 +584,8 @@ pub(crate) fn remove_last(app: &mut PhotocraftApp) -> bool {
         && pen.kept > 0
         && pen.draft.knots.len() <= pen.kept
         && app.session.active().is_some_and(|st| st.history.row_id(st.history.past_len()).is_some_and(|id| pen.live_steps.first() == Some(&id)));
-    if (pen.live_layer || pen.live_path) && !pen::live_anchors_pending(app) {
+    // A path the Curvature Pen picked up and has not written to has no step of its own either: Undo ends it below.
+    if (pen.live_layer || pen.live_path) && !pen::live_anchors_pending(app) && !pen::before_the_carry_on(app) {
         let undone = pen::undo_live_step(app);
         if only_the_pick_up {
             // Past the anchors its clicks added, Undo takes the "Pick-up Path" step back too and the draft goes with
@@ -654,6 +686,9 @@ fn apply_pen(app: &mut PhotocraftApp, events: Vec<PenEvent>) {
 /// The app's draft, created at the first edit with the destination captured then.
 fn ensure_draft(app: &mut PhotocraftApp) -> Option<&mut PenPath> {
     if app.ui.pen.is_none() {
+        if app.ui.tool == Tool::CurvaturePen {
+            super::pen_resume::join_interrupted(app);
+        }
         let owner = capture_pen_owner(app)?;
         app.ui.pen_doc = app.session.active().map(|st| st.doc.id);
         app.ui.pen = Some(PenPath { owner: Some(owner), curvature: app.ui.tool == Tool::CurvaturePen, ..Default::default() });
@@ -862,7 +897,7 @@ fn resume(app: &mut PhotocraftApp, key: u64, knot: KnotRef) {
     app.ui.pen_doc = app.session.active().map(|st| st.doc.id);
     app.ui.pen = Some(pen);
     // On the Work Path that press is the step "Pick-up Path", and the path goes on being drawn live (#12890).
-    pen::pick_up_live_path(app);
+    pen::pick_up_live_path(app, knot.knot);
 }
 
 #[cfg(test)]

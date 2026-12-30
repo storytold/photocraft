@@ -1630,6 +1630,7 @@ fn a_set_of_background_opens_keeps_its_order_however_they_finish() {
         error_source: None,
         slot: None,
         order: Some(OpenOrder { batch, seq }),
+        may_be_raw: crate::jobs_ui::RawGuess::not_raw(),
     };
     app.jobs.opens.extend((0..4).map(tab));
     // f1 opened at once (a preset file, say, or background jobs off for it).
@@ -1649,15 +1650,31 @@ fn a_set_of_background_opens_keeps_its_order_however_they_finish() {
         jobs_ui::finish_open_tab(&mut app, &tab, &json!({"document": index, "docId": id.0})).unwrap();
     }
     assert_eq!(doc_names(&app), ["existing.psd", "f0.psd", "f1.psd", "f2.psd", "f3.psd"]);
-    assert_eq!(app.session.active().map(|d| d.doc.name.as_str()), Some("f2.psd"), "the one that just opened is active");
+    assert_eq!(app.session.active().map(|d| d.doc.name.as_str()), Some("f3.psd"), "the last of the set is active, though f2 opened after it");
     assert_eq!(app.ui.views.len(), 5, "views follow their documents");
     assert!(app.jobs.batches.is_empty(), "forgotten once every member opened");
     // A tab with a slot (dropped on the tabs) keeps it; one from a forgotten set goes to the end.
-    let dropped = OpenTab { job: JobId(200), name: "dropped.psd".into(), path: None, error_source: None, slot: Some(0), order: None };
+    let dropped = OpenTab {
+        job: JobId(200),
+        name: "dropped.psd".into(),
+        path: None,
+        error_source: None,
+        slot: Some(0),
+        order: None,
+        may_be_raw: crate::jobs_ui::RawGuess::not_raw(),
+    };
     let index = app.session.add_document(Document::new("dropped.psd", Size::new(4, 4), ColorMode::Rgb, SampleType::U8), None);
     let id = app.session.documents()[index].doc.id;
     jobs_ui::finish_open_tab(&mut app, &dropped, &json!({"document": index, "docId": id.0})).unwrap();
-    let late = OpenTab { job: JobId(201), name: "late.psd".into(), path: None, error_source: None, slot: None, order: Some(OpenOrder { batch: 999, seq: 0 }) };
+    let late = OpenTab {
+        job: JobId(201),
+        name: "late.psd".into(),
+        path: None,
+        error_source: None,
+        slot: None,
+        order: Some(OpenOrder { batch: 999, seq: 0 }),
+        may_be_raw: crate::jobs_ui::RawGuess::not_raw(),
+    };
     let index = app.session.add_document(Document::new("late.psd", Size::new(4, 4), ColorMode::Rgb, SampleType::U8), None);
     let id = app.session.documents()[index].doc.id;
     jobs_ui::finish_open_tab(&mut app, &late, &json!({"document": index, "docId": id.0})).unwrap();
@@ -2182,9 +2199,9 @@ fn open_as_smart_object_dialog_opens_one_document_per_selected_file() {
 }
 
 /// File > Open as Smart Object... runs each file as a tracked background job like File > Open
-/// does: a tab per file, the documents landing in name order, untitled, failures reported.
+/// does: a tab per file, the documents landing in the order picked (#28779), untitled, failures reported.
 #[test]
-fn open_as_smart_object_opens_in_the_background_in_name_order() {
+fn open_as_smart_object_opens_in_the_background_in_the_order_picked() {
     let ctx = egui::Context::default();
     let (dir, paths) = files("open-as-so-bg", &["two.png", "one.png", "bad.png"], &png_bytes(8, 6));
     std::fs::write(&paths[2], b"not an image").unwrap();
@@ -2197,7 +2214,7 @@ fn open_as_smart_object_opens_in_the_background_in_name_order() {
     assert!(app.session.documents().is_empty(), "nothing is on the UI thread's critical path");
 
     tick_until(&mut app, &ctx, |app| app.jobs.opens.is_empty());
-    assert_eq!(app.session.documents().iter().map(|d| d.doc.name.as_str()).collect::<Vec<_>>(), ["one-1", "two-1"]);
+    assert_eq!(app.session.documents().iter().map(|d| d.doc.name.as_str()).collect::<Vec<_>>(), ["two-1", "one-1"]);
     assert!(app.session.documents().iter().all(|d| d.path.is_none() && d.doc.layers.len() == 1));
     assert_eq!(
         open_error_messages(&app),

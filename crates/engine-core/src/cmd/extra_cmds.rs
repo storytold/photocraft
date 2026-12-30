@@ -749,6 +749,9 @@ fn layer_from_background(s: &mut Session, p: &Value) -> Result<Value> {
             *active = Some(id);
         }
         retarget_layer_refs(doc, old_id, id);
+        // The same layer under a new id (#32202).
+        let first_id = doc.first_ids.get(&old_id).copied().unwrap_or(old_id);
+        doc.first_ids.insert(id, first_id);
         Ok((old_id, id))
     })?;
     retarget_show_only_in_step(s, solo_before, old_id, id);
@@ -1167,8 +1170,8 @@ pub fn can_delete_hidden_layers(s: &Session) -> std::result::Result<(), String> 
 
 /// The layers Delete Hidden Layers removes: those whose own eye is off, and those clipped to one of them, which don't
 /// show either (#30499). A visible clipped layer with Lock All on it, around it or inside it stays, and `delete_where`
-/// releases it.
-fn hidden_layers(doc: &Document) -> Vec<LayerId> {
+/// releases it. The menu reads this list to grey Hidden Layers when it would take every top-level layer.
+pub fn hidden_layers(doc: &Document) -> Vec<LayerId> {
     // A hidden layer goes even when locked, so it keeps nothing around it.
     fn holds_lock(l: &Layer) -> bool {
         l.visible && (l.locks.all || l.children().is_some_and(|c| c.iter().any(holds_lock)))
@@ -2092,6 +2095,14 @@ mod reveal_all_enabled_tests;
 #[cfg(test)]
 #[path = "paste_style_resolution_tests.rs"]
 mod paste_style_resolution_tests;
+
+#[cfg(test)]
+#[path = "reveal_all_selection_tests.rs"]
+mod reveal_all_selection_tests;
+
+#[cfg(test)]
+#[path = "reveal_all_fill_tests.rs"]
+mod reveal_all_fill_tests;
 
 #[cfg(test)]
 #[path = "equalize_formula_tests.rs"]

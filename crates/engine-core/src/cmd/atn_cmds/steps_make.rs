@@ -899,7 +899,15 @@ pub(super) fn make_to(id: &str, p: &Value) -> Option<Descriptor> {
             desc("null").with("null", class_ref("contentLayer")).with("Usng", D::Descriptor(desc("contentLayer").with("Type", D::Descriptor(t))))
         }
         "layer.newFillLayer.pattern" => {
-            if p.get("path").is_some() {
+            // The currently supported pattern descriptor carries only pattern placement.
+            // A recorded creation with layer properties must not silently lose them on export. Even a
+            // property at its default is refused: on an empty layer the step reuses, it resets the
+            // layer's own value, while the descriptor leaves it alone. Only an omitted property, or
+            // `clipped: false` (a reused layer's clipping is never assigned), loses nothing.
+            if p.get("path").is_some()
+                || ["name", "labelColor", "mode", "opacity"].iter().any(|key| p.get(key).is_some_and(|v| !v.is_null()))
+                || p.get("clipped").is_some_and(|v| !v.is_null() && *v != Value::Bool(false))
+            {
                 return None;
             }
             let t = pattern_desc(p)?;

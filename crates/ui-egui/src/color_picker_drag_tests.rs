@@ -42,10 +42,10 @@ fn drag(h: &mut Harness<'static, Box<PhotocraftApp>>, at: Pos2) {
 #[test]
 fn the_color_picker_moves_by_the_padding_above_and_beside_its_title() {
     let mut h = harness();
-    // The frame's padding, from the picker's top-left corner: 6 points inside the top edge (at the middle), and 6
-    // points inside the left edge at the title's height.
+    // The frame's padding, from the picker's top-left corner: 6 points inside the top edge (at the middle), and 12
+    // points inside the left edge at the title's height, between the edge's resize grip and the title.
     let width = picker(&h).width();
-    let spots = [("above the title", vec2(width / 2.0, 6.0)), ("before the title", vec2(6.0, 30.0))];
+    let spots = [("above the title", vec2(width / 2.0, 6.0)), ("before the title", vec2(12.0, 30.0))];
     for (what, spot) in spots {
         let before = picker(&h);
         drag(&mut h, before.min + spot);
