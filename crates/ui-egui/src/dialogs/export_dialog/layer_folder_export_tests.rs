@@ -122,7 +122,8 @@ mod planted_link {
         let (mut app, ids, _, written, files) = app();
         let saved = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let record = saved.clone();
-        app.services.save_file = Some(Arc::new(move |_, path, _, _| {
+        app.services.save_file = Some(Arc::new(move |_, path, settings, _| {
+            assert!(settings.layer_alpha, "a layer keeps its alpha channel, as when written on the UI thread");
             record.lock().unwrap().push(path.to_string());
             Ok(Vec::new())
         }));

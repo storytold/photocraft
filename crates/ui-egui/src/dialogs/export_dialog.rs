@@ -950,7 +950,7 @@ fn write_quick(app: &mut PhotocraftApp, docs: Vec<Arc<Document>>, paths: Vec<Str
     forget_layer_source();
     let files: Vec<(Arc<Document>, String)> = docs.into_iter().zip(paths).collect();
     let plan: ExportPlan = Box::new(move |_| Ok(files));
-    start_export(app, &first, plan, None, ExportSettings { xmp_all: false, ..Default::default() }, profile, None)
+    start_export(app, &first, plan, None, ExportSettings { layer_alpha: true, xmp_all: false, ..Default::default() }, profile, None)
 }
 
 fn write_quick_pngs(app: &mut PhotocraftApp, docs: &[Arc<Document>], paths: impl IntoIterator<Item = String>, new_files_only: bool) -> Result<Value, String> {
@@ -1792,9 +1792,10 @@ fn export_to(app: &mut PhotocraftApp, f: &Map<String, Value>, path: &str) -> Res
         // Composited (a layer not kept yet), converted, encoded and written on the export's worker.
         let doc = app.session.active().ok_or("no document")?.doc.clone();
         let source_profile = effective_source_profile(app, &doc);
+        let settings = source_scoped_settings(&doc, f);
         let (fields, target) = (f.clone(), path.to_string());
         let plan: ExportPlan = Box::new(move |_: &photocraft_engine::jobs::JobCtx| Ok(vec![(source_document_from(doc, &fields)?, target)]));
-        return start_export(app, path, plan, Some(f.clone()), settings(f), source_profile, step);
+        return start_export(app, path, plan, Some(f.clone()), settings, source_profile, step);
     }
     let doc = source_document(app, f);
     // The export holds its own reference: the kept composite isn't needed after it.
