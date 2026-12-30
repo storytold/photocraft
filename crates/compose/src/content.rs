@@ -78,10 +78,13 @@ pub(crate) fn render_content_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx:
                     match gradient_fill::render_cmyk_fill(f, native_rect, frame, cx.depth) {
                         Some(s) if matches!(f, Fill::Solid(_)) => alloc.filled(rect, s.rgba(0, 0))?,
                         Some(s) => surface_to_buffer_with(&s, rect, alloc)?,
-                        None => render_fill_with(f, rect, frame, cx.patterns, adjustment_quantum(cx.depth), alloc)?,
+                        None => render_fill_with(f, rect, frame, Some(pattern_anchor(layer, frame)), cx.patterns, adjustment_quantum(cx.depth), alloc)?,
                     }
                 }
-                _ => render_fill_with(f, rect, fill_frame(layer, cx.canvas), cx.patterns, adjustment_quantum(cx.depth), alloc)?,
+                _ => {
+                    let frame = fill_frame(layer, cx.canvas);
+                    render_fill_with(f, rect, frame, Some(pattern_anchor(layer, frame)), cx.patterns, adjustment_quantum(cx.depth), alloc)?
+                }
             };
             // A valid cache keeps the shape its pixels give it, past the canvas too.
             if let Some(end) = alloc.fills_end_at().filter(|end| cache.is_none() && !end.contains_rect(&rect)) {
@@ -207,6 +210,7 @@ fn render_fill_with<A: BufferAlloc>(
     fill: &Fill,
     rect: Rect,
     frame: Rect,
+    anchor: Option<(f64, f64)>,
     patterns: &pattern::PreparedPatterns<'_>,
     quantum: Option<f32>,
     alloc: &A,
@@ -224,7 +228,11 @@ fn render_fill_with<A: BufferAlloc>(
         Fill::Pattern { name, id, scale, angle, link, phase } => {
             let mut buffer = alloc.filled(rect, [0.0; 4])?;
             if let Some(tile) = patterns.get(id, name) {
-                pattern::render_into(&tile, &pattern::Placement::fill(frame, *link, *phase, *scale, *angle), rect, &mut buffer.px);
+                let place = match anchor {
+                    Some(pt) => pattern::Placement::fill_anchored(pt, *link, *phase, *scale, *angle),
+                    None => pattern::Placement::fill(frame, *link, *phase, *scale, *angle),
+                };
+                pattern::render_into(&tile, &place, rect, &mut buffer.px);
                 patterns.project_buffer(&mut buffer.px);
             }
             Ok(buffer)
@@ -246,6 +254,18 @@ pub(crate) fn surface_to_scratch_with<A: BufferAlloc>(s: &Surface, rect: Rect, c
     let mut buf = alloc.filled(rect, [0.0; 4])?;
     s.read_rgba_into(rect, &mut buf.px);
     Ok(buf)
+}
+
+/// Anchor point for a pattern fill layer: its PSD `fxrp` effects reference point rounded to
+/// whole pixels when present, else the top-left of `frame`.
+pub fn pattern_anchor(layer: &Layer, frame: Rect) -> (f64, f64) {
+    if let Some((x, y)) = layer.effects.reference
+        && x.is_finite()
+        && y.is_finite()
+    {
+        return (x.round(), y.round());
+    }
+    if frame.is_empty() { (0.0, 0.0) } else { (f64::from(frame.x0), f64::from(frame.y0)) }
 }
 
 /// The frame a fill layer's gradient is laid out in ("Align with layer", Photoshop's default):
@@ -327,7 +347,8 @@ pub fn render_fill_content(layer: &Layer, f: &Fill, canvas: Rect, patterns: &[Pa
 /// what the compositor shows for the layer.
 pub fn render_fill_content_in(layer: &Layer, f: &Fill, canvas: Rect, patterns: &[Pattern], space: pattern::PatternSpace) -> Buffer {
     let prepared = pattern::PreparedPatterns::new(patterns, pattern::PREPARED_PATTERN_BYTES).in_space(space);
-    render_fill(f, canvas, fill_frame(layer, canvas), &prepared, None)
+    let frame = fill_frame(layer, canvas);
+    render_fill_anchored(f, canvas, frame, Some(pattern_anchor(layer, frame)), &prepared, None)
 }
 
 /// [`render_fill_content_in`] over `rect` alone, the fill still laid out as it is over `canvas`:
@@ -342,7 +363,8 @@ pub fn try_render_fill_content_over(
     space: pattern::PatternSpace,
 ) -> Result<Buffer, photocraft_raster::AllocationError> {
     let prepared = pattern::PreparedPatterns::new(patterns, pattern::PREPARED_PATTERN_BYTES).in_space(space);
-    render_fill_with(f, rect, fill_frame(layer, canvas), &prepared, None, &crate::FallibleBufferAlloc)
+    let frame = fill_frame(layer, canvas);
+    render_fill_with(f, rect, frame, Some(pattern_anchor(layer, frame)), &prepared, None, &crate::FallibleBufferAlloc)
 }
 
 /// The native inks of the solid or gradient fill `f` over `canvas`, written into `out` block by block. They come in a
@@ -384,6 +406,7 @@ pub fn render_fill_content_bands(
     }
     let prepared = pattern::PreparedPatterns::new(patterns, pattern::PREPARED_PATTERN_BYTES).in_space(space);
     let frame = fill_frame(layer, canvas);
+    let anchor = pattern_anchor(layer, frame);
     let fmt = out.format();
     if mode == photocraft_color::ColorMode::Cmyk && !matches!(f, Fill::Pattern { .. }) {
         return render_cmyk_fill_blocks(f, canvas, frame, depth, out);
@@ -393,7 +416,7 @@ pub fn render_fill_content_bands(
     let mut y = canvas.y0;
     while y < canvas.y1 {
         let band = Rect::new(canvas.x0, y, canvas.x1, y.saturating_add(rows).min(canvas.y1));
-        let buf = render_fill(f, band, frame, &prepared, adjustment_quantum(depth));
+        let buf = render_fill_anchored(f, band, frame, Some(anchor), &prepared, adjustment_quantum(depth));
         values.clear();
         values.extend(buf.px.iter().flat_map(|p| photocraft_raster::from_rgba(&fmt, *p)));
         out.write_region(band, &values);
@@ -403,8 +426,20 @@ pub fn render_fill_content_bands(
 
 /// `quantum`: the document depth's levels, which a dithered gradient is rounded to
 /// ([`gradient_fill::render_quantized`]); `None` keeps it in float.
+#[cfg(test)]
 pub(crate) fn render_fill(f: &Fill, rect: Rect, canvas: Rect, patterns: &pattern::PreparedPatterns<'_>, quantum: Option<f32>) -> Buffer {
-    match render_fill_with(f, rect, canvas, patterns, quantum, &InfallibleBufferAlloc) {
+    render_fill_anchored(f, rect, canvas, None, patterns, quantum)
+}
+
+fn render_fill_anchored(
+    f: &Fill,
+    rect: Rect,
+    canvas: Rect,
+    anchor: Option<(f64, f64)>,
+    patterns: &pattern::PreparedPatterns<'_>,
+    quantum: Option<f32>,
+) -> Buffer {
+    match render_fill_with(f, rect, canvas, anchor, patterns, quantum, &InfallibleBufferAlloc) {
         Ok(buffer) => buffer,
         Err(never) => match never {},
     }

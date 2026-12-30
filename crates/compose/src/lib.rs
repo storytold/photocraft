@@ -73,8 +73,8 @@ use content::render_content;
 #[cfg(test)]
 use content::render_fill;
 pub use content::{
-    RENDER_TILE, channel_weights, fill_frame, gradient_stroke_layout, layer_shape, pixel_mask_frame_shift, render_fill_content, render_fill_content_bands,
-    render_fill_content_in, stroke_frame, surface_to_buffer, try_render_fill_content_over,
+    RENDER_TILE, channel_weights, fill_frame, gradient_stroke_layout, layer_shape, pattern_anchor, pixel_mask_frame_shift, render_fill_content,
+    render_fill_content_bands, render_fill_content_in, stroke_frame, surface_to_buffer, try_render_fill_content_over,
 };
 use ctx::{Ctx, prepare_effects};
 #[cfg(test)]

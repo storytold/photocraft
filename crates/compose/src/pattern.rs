@@ -927,7 +927,13 @@ impl Placement {
     /// of the plain rotation (#26332).
     /// Other placements keep the existing transform, including all shape and effect patterns.
     pub fn fill(frame: Rect, link: bool, phase: (f32, f32), scale: f32, angle: f32) -> Placement {
-        let mut place = Self::new(frame, link, phase, scale, angle);
+        let anchor = if frame.is_empty() { (0.0, 0.0) } else { (f64::from(frame.x0), f64::from(frame.y0)) };
+        Self::fill_anchored(anchor, link, phase, scale, angle)
+    }
+
+    /// Like [`Placement::fill`], anchored at an explicit reference point (such as PSD `fxrp`).
+    pub fn fill_anchored(anchor: (f64, f64), link: bool, phase: (f32, f32), scale: f32, angle: f32) -> Placement {
+        let mut place = Self::anchored(anchor, link, phase, scale, angle);
         if !link && phase == (0.0, 0.0) && scale == 1.0 && angle.abs() == 90.0 {
             let sin = f64::from(angle.signum());
             place.origin = ((1.0 - sin) / 2.0, (1.0 + sin) / 2.0);

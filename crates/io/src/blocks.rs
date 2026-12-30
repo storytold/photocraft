@@ -718,6 +718,9 @@ pub(crate) fn pattern_placement(d: &Descriptor) -> (f32, bool, (f32, f32)) {
 /// shift, opening takes it off again. `None` when the two agree: no hide-all mask, Link with
 /// Layer off, or another kind of layer.
 pub(crate) fn pattern_phase_shift(l: &photocraft_doc::Layer, canvas: photocraft_geom::Rect) -> Option<(f32, f32)> {
+    if l.effects.reference.is_some_and(|(x, y)| x.is_finite() && y.is_finite()) {
+        return None;
+    }
     let photocraft_doc::LayerContent::Fill(Fill::Pattern { link: true, .. }) = &l.content else { return None };
     let (dx, dy) = photocraft_compose::pixel_mask_frame_shift(l, canvas);
     ((dx, dy) != (0, 0)).then_some((dx as f32, dy as f32))
