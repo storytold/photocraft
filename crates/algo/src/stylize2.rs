@@ -181,11 +181,12 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
     let w = out.width() as usize;
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = (out.x0 + (i % w) as i32, out.y0 + (i / w) as i32);
-        if !b.contains(x, y) {
-            continue;
-        }
+        // Before the bounds check: a row may start outside the bounds.
         if i % w == 0 && !keep_all {
             cache.clear();
+        }
+        if !b.contains(x, y) {
+            continue;
         }
         let mut info = |gx: i32, gy: i32| -> ([f32; MAXC], f32) { *cache.entry((gx, gy)).or_insert_with(|| cell_info(gx, gy)) };
         let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
