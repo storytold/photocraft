@@ -264,6 +264,10 @@ fn exact_limit() -> u64 {
 /// Each level of the Histogram panel halves both dimensions, keeping at least 400 pixels
 /// on the longer side. A cap of 1 requests an exact count.
 pub fn cache_level(doc: &Document, max_level: u32) -> u32 {
+    // Keep the exact count for thin strips that already fit the full-resolution budget.
+    if doc.size.width.min(doc.size.height) < 400 && doc.size.area() <= exact_limit() {
+        return 1;
+    }
     let steps = doc.size.width.max(doc.size.height) / 400;
     if steps < 2 || !photocraft_compose::proxy::proxy_faithful(doc) {
         return 1;

@@ -3,6 +3,8 @@ use super::*;
 #[test]
 fn panel_uses_the_measured_cache_levels_and_pixel_counts() {
     for (width, height, level, count) in [
+        (4000, 10, 1, 40_000),
+        (10, 4000, 1, 40_000),
         (400, 400, 1, 160_000),
         (600, 600, 1, 360_000),
         (800, 800, 2, 160_000),
