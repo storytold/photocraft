@@ -9,7 +9,7 @@ use super::{Dither, DocId, Document, EngineError, LayerContent, LayerId, Result,
 pub struct AssetSpec {
     /// Relative output path (folders allowed), extension included.
     pub file: String,
-    /// png8 | png24 | png32 | jpg | gif | webp
+    /// png8 | png24 | png32 | jpg | gif | webp | svg
     pub format: String,
     /// JPEG quality 1..=100.
     pub quality: Option<u8>,
@@ -136,6 +136,7 @@ fn parse_items(name: &str, dpi: f64) -> Vec<std::result::Result<AssetSpec, Strin
                 "png8" => ("png8".to_string(), None),
                 "gif" => ("gif".to_string(), None),
                 "webp" => ("webp".to_string(), None),
+                "svg" => ("svg".to_string(), None),
                 _ => continue,
             }
         };
@@ -415,7 +416,12 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
                 let o = optimize(&buf.px, wdoc.size.width as usize, wdoc.bounds(), &st, None, None, None, wdoc.resolution_dpi, false)?;
                 scratch.check()?;
                 let (out, reported) = asset_output_path(dir, &rel)?;
-                write_file(&out, &o.bytes)?;
+                if spec.format == "svg" {
+                    let id = rel.rsplit(['/', '\\']).next().unwrap_or(&rel);
+                    write_file(&out, &svg_from_png(id, wdoc.size.width, wdoc.size.height, &o.bytes))?;
+                } else {
+                    write_file(&out, &o.bytes)?;
+                }
                 written.insert(key);
                 Ok(Some(reported))
             })();
@@ -426,6 +432,26 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
         }
     }
     (files, errors)
+}
+
+/// Wraps a PNG image in a standalone SVG of `width` x `height` px with one `<image>` element.
+fn svg_from_png(id: &str, width: u32, height: u32, png: &[u8]) -> Vec<u8> {
+    let mut escaped = String::with_capacity(id.len());
+    for c in id.chars() {
+        match c {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&apos;"),
+            _ => escaped.push(c),
+        }
+    }
+    let data = photocraft_paint::tile::b64_encode(png);
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">\n  <image id=\"{escaped}\" width=\"{width}\" height=\"{height}\" href=\"data:image/png;base64,{data}\"/>\n</svg>\n"
+    )
+    .into_bytes()
 }
 
 /// Whether any pixel of `doc` is not fully transparent.
