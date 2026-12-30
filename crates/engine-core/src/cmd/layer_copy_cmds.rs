@@ -1316,10 +1316,12 @@ fn land_copies(
             (true, true) => crate::artboard_cmds::fit_canvas_for_duplicated_boards(doc),
             (true, false) => crate::artboard_cmds::fit_canvas(doc),
         };
-        // The canvas stops at its largest size: refuse rather than land an artboard beside it, out of sight.
+        // The canvas stops at its largest size: when Auto-size Canvas is on, refuse rather than land
+        // an artboard beside it, out of sight. When Auto-size Canvas is off, the canvas is meant to
+        // stay unchanged and the copied artboard may land outside it (#30865).
         let canvas = doc.bounds();
         let shows = |id: &LayerId| doc.layer(*id).and_then(Layer::artboard).is_none_or(|b| canvas.contains_rect(&b.rect));
-        if beside.is_some() && !new.iter().all(shows) {
+        if doc.artboard_auto_size_canvas && beside.is_some() && !new.iter().all(shows) {
             return Err(bad("the destination's canvas can't grow enough to hold the copied artboards"));
         }
         Ok((new, grown))

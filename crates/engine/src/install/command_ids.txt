@@ -911,6 +911,7 @@ layer.new.artboardFromLayers
 layer.artboard.set
 view.clearSelectedArtboardGuides
 layer.artboard.addBeside
+layer.artboard.autoSizeCanvas
 view.show.artboardNames
 file.export.artboardsToFiles
 file.export.artboardsToPdf
