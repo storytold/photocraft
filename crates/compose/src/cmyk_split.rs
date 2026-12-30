@@ -222,7 +222,8 @@ pub(crate) fn gradient_part(layer: &Layer, rect: Rect, cx: &Ctx) -> Option<Surfa
     let source = original.layer(layer.id)?;
     let LayerContent::Fill(f @ Fill::Gradient { .. }) = &source.content else { return None };
     let frame = crate::fill_frame(source, cx.canvas);
-    let ink = crate::gradient_fill::render_cmyk_fill(f, rect, frame, original.depth)?;
+    let space = crate::cmyk_space(original);
+    let ink = photocraft_color::convert::with_cmyk_space(space.as_ref(), || crate::gradient_fill::render_cmyk_fill(f, rect, frame, original.depth))?;
     Some(stand_in_surface(&ink, planes))
 }
 
@@ -354,6 +355,34 @@ pub(super) fn render_planes(doc: &Document, rect: Rect, planes: Planes) -> Buffe
 #[cfg(test)]
 mod batch_tests {
     use super::*;
+
+    #[test]
+    fn split_gradient_uses_the_document_profile_for_rgb_stops() {
+        let mut doc = Document::new("Gradient", photocraft_geom::Size::new(8, 4), ColorMode::Cmyk, SampleType::U8);
+        let profile = craft_cms::synth::cmyk_profile(&craft_cms::synth::CmykParams {
+            tvi: [0.26, 0.26, 0.26, 0.3],
+            grid_a2b: 5,
+            grid_b2a: 9,
+            ..Default::default()
+        })
+        .unwrap();
+        doc.icc_profile = Some(profile.to_bytes());
+        let rgb = Color { mode: ColorMode::Rgb, c: [0.2, 0.5, 0.8, 0.0], alpha: 1.0 };
+        let gradient = Fill::gradient(vec![(0.0, rgb), (1.0, rgb)], 0.0, 1.0, Default::default(), false);
+        doc.layers.push(Layer::new("Gradient", LayerContent::Fill(gradient)));
+        let space = crate::cmyk_space(&doc).expect("custom profile");
+        let expected = photocraft_color::convert::with_cmyk_space(Some(&space), || rgb.in_mode(ColorMode::Cmyk).c);
+        let builtin = rgb.in_mode(ColorMode::Cmyk).c;
+        assert!((0..4).any(|i| (expected[i] - builtin[i]).abs() > 0.02));
+        for planes in [CMY, K] {
+            let tile = render_planes(&doc, doc.bounds(), planes);
+            for pixel in &tile.px {
+                for (i, ink) in planes.into_iter().enumerate() {
+                    assert!((1.0 - pixel[i] - expected[ink]).abs() <= 1.0 / 255.0);
+                }
+            }
+        }
+    }
 
     /// A surface over many tiles converts alike one tile at a time or all at once, and a hidden
     /// layer is left unconverted (the compositor never draws it).
