@@ -1113,6 +1113,16 @@ pub(crate) fn fields(app: &PhotocraftApp, command: &str, params: &[Param]) -> Di
     if command == rows::LENS_BLUR {
         rows::lens_blur_channels(app, &mut fields);
     }
+    // Indexed Color's greyed Amount is empty (#29034): its stand-in rows have no value. A Matte greyed for an image
+    // with no transparency sends None.
+    if command == "image.mode.indexedColor" {
+        for key in rows::INDEXED_AMOUNT_OFF {
+            fields.set_mixed(key);
+        }
+        if params.iter().any(|p| p.key == "matte" && !p.enabled(&fields)) {
+            fields.set(rows::INDEXED_MATTE_OFF, FieldValue::Bool(true));
+        }
+    }
     if command == crate::bitmap_dialog::COMMAND {
         crate::bitmap_dialog::defaults(app, &mut fields);
     }
@@ -2588,13 +2598,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.remove("tableOrder");
     }
     if command == "image.mode.indexedColor" {
-        // The matte colour row belongs to the "custom" choice, which the command takes as the colour itself.
-        let color = map.remove(rows::MATTE_COLOR);
-        if map.get("matte").and_then(Value::as_str) == Some("custom")
-            && let Some(color) = color
-        {
-            map.insert("matte".into(), color);
-        }
+        indexed_color_params(&mut map);
     }
     // Lens Blur's Source menu names an alpha channel `channel:N` (by index: two channels may share a name); the command
     // takes the `channel` source and the channel's index.
@@ -2664,6 +2668,30 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.retain(|key, _| key.starts_with('_') || KEEP.contains(&key.as_str()) || schema.has_key(key));
     }
     params_of(&map)
+}
+
+/// Indexed Color's rows as the command takes them: the custom matte as its colour, and neutral values for the rows the
+/// palette greys.
+fn indexed_color_params(map: &mut Map<String, Value>) {
+    // The matte colour row belongs to the "custom" choice, which the command takes as the colour itself.
+    let color = map.remove(rows::MATTE_COLOR);
+    if map.get("matte").and_then(Value::as_str) == Some("custom")
+        && let Some(color) = color
+    {
+        map.insert("matte".into(), color);
+    }
+    // Greyed rows have no effect (#29034): the fixed palettes take no forced colours, Exact is not dithered, and an
+    // image with no transparency takes no matte.
+    if map.remove(rows::INDEXED_MATTE_OFF) == Some(json!(true)) {
+        map.insert("matte".into(), json!("none"));
+    }
+    let palette = map.get("palette").and_then(Value::as_str).unwrap_or("selective").to_owned();
+    if matches!(palette.as_str(), "systemMac" | "systemWindows" | "web" | "uniform") {
+        map.insert("forced".into(), json!("none"));
+    }
+    if palette == "exact" {
+        map.insert("dither".into(), json!("none"));
+    }
 }
 
 /// Nest the Calculations picker fields before command-schema filtering.

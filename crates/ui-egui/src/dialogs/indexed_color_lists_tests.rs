@@ -15,7 +15,8 @@ fn list_of(value: &str) -> Vec<String> {
         .with_size(egui::vec2(900.0, 1000.0))
         .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
     PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
-    h.state_mut().run("file.new", json!({"width": 2, "height": 1})).unwrap();
+    // Transparent: Matte takes input only on an image with transparency (#29034).
+    h.state_mut().run("file.new", json!({"width": 2, "height": 1, "background": "transparent"})).unwrap();
     open(h.state_mut(), "image.mode.indexedColor").unwrap();
     h.run_steps(3);
     h.query_all_by_role(Role::ComboBox).find(|node| node.value().as_deref() == Some(value)).expect("the menu at its default").click();
