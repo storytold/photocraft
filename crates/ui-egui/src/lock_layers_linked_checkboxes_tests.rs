@@ -1,0 +1,76 @@
+//! #30762: a lock can temporarily force other boxes on without overwriting their draft values.
+
+use egui::accesskit::{Role, Toggled};
+use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::input::shortcut_dispatch::tests::app_harness;
+use crate::new_layer_ui::testing::set;
+
+fn app() -> Box<PhotocraftApp> {
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    PhotocraftApp::new(s, crate::Services::default())
+}
+
+#[test]
+fn nested_locks_restore_the_individual_boxes_and_block_edits_while_disabled() {
+    let mut h = app_harness(app());
+    let id = super::open_lock_layers(h.state_mut());
+    let check = |h: &egui_kittest::Harness<'_, Box<PhotocraftApp>>, label: &str, checked: bool, disabled: bool| {
+        let row = h.get_by_role(Role::Dialog).get_by_role_and_label(Role::CheckBox, label);
+        assert_eq!(row.accesskit_node().is_disabled(), disabled, "{label}");
+        assert_eq!(row.accesskit_node().toggled(), Some(if checked { Toggled::True } else { Toggled::False }), "{label}");
+    };
+    set(h.state_mut(), id, "position", json!(true)).unwrap();
+    set(h.state_mut(), id, "pixels", json!(true)).unwrap();
+    h.run_steps(4);
+    check(&h, "Transparency", true, true);
+    check(&h, "Position", true, false);
+    check(&h, "Prevent Auto-Nesting", false, false);
+    assert!(set(h.state_mut(), id, "transparency", json!(false)).is_err());
+
+    set(h.state_mut(), id, "all", json!(true)).unwrap();
+    h.run_steps(3);
+    for label in ["Transparency", "Image", "Position", "Prevent Auto-Nesting"] {
+        check(&h, label, true, true);
+    }
+    assert!(set(h.state_mut(), id, "pixels", json!(false)).is_err());
+    let inspected = crate::control::inspect(h.state(), h.state().ctx());
+    let fields = &inspected["dialogs"][0]["fields"];
+    assert_eq!(fields["artboard"], true);
+    assert_eq!(fields["transparency"], true);
+
+    set(h.state_mut(), id, "all", json!(false)).unwrap();
+    h.run_steps(3);
+    check(&h, "Image", true, false);
+    check(&h, "Transparency", true, true);
+    check(&h, "Position", true, false);
+    check(&h, "Prevent Auto-Nesting", false, false);
+    set(h.state_mut(), id, "pixels", json!(false)).unwrap();
+    h.run_steps(3);
+    check(&h, "Transparency", false, false);
+}
+
+#[test]
+fn stored_image_and_confirmed_all_seed_the_next_opening() {
+    let mut app = app();
+    app.run(super::LOCK_LAYERS, json!({"pixels":true})).unwrap();
+    let id = super::open_lock_layers(&mut app);
+    set(&mut app, id, "pixels", json!(false)).unwrap();
+    let inspected = crate::control::inspect(&app, app.ctx());
+    assert_eq!(inspected["dialogs"][0]["fields"]["transparency"], true);
+    set(&mut app, id, "transparency", json!(false)).unwrap();
+    set(&mut app, id, "all", json!(true)).unwrap();
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+
+    let id = super::open_lock_layers(&mut app);
+    set(&mut app, id, "all", json!(false)).unwrap();
+    let inspected = crate::control::inspect(&app, app.ctx());
+    for key in ["pixels", "position", "artboard"] {
+        assert_eq!(inspected["dialogs"][0]["fields"][key], true, "{key}");
+    }
+    assert!(set(&mut app, id, "transparency", json!(false)).is_err());
+}
