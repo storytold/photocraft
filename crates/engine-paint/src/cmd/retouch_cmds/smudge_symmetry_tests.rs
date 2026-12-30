@@ -414,3 +414,67 @@ fn initially_coincident_arms_diverge_in_live_and_replay() {
         }
     }
 }
+
+#[test]
+fn curved_path_repeated_live_updates_stay_linear_and_match_replay() {
+    let mut live_s = symmetric_bars_session();
+    let mut replay_s = symmetric_bars_session();
+    let curved_path = json!({
+        "name": "work",
+        "path": {
+            "subpaths": [{
+                "knots": [
+                    {"anchor": [100, 10], "out": [135, 35]},
+                    {"anchor": [95, 90], "in": [60, 65]}
+                ]
+            }]
+        }
+    });
+    for s in [&mut live_s, &mut replay_s] {
+        s.edit("gradient", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surf.fill_rect(Rect::new(70, 15, 130, 50), &[0.9, 0.2, 0.1, 1.0]);
+            surf.fill_rect(Rect::new(70, 50, 130, 85), &[0.1, 0.3, 0.9, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("tools.setBrush", json!({"brush": {"smoothing": {"enabled": false}}})).unwrap();
+        s.execute("path.set", curved_path.clone()).unwrap();
+        s.execute("paint.symmetryFromPath", json!({"name": "work"})).unwrap();
+    }
+
+    // Repeat the curved-path segment forward and backward to reach 128 incremental points.
+    let forward: Vec<[f64; 2]> = (0..=14).map(|i| [84.0 + i as f64 * 2.5, 22.0 + i as f64 * 4.2]).collect();
+    let backward: Vec<[f64; 2]> = forward.iter().copied().rev().skip(1).collect();
+    let mut pts: Vec<[f64; 2]> = Vec::with_capacity(128);
+    let mut going_forward = true;
+    while pts.len() < 128 {
+        let seg = if going_forward { &forward } else { &backward };
+        let start_idx = usize::from(!pts.is_empty() && going_forward);
+        for &p in seg.iter().skip(start_idx) {
+            if pts.len() == 128 {
+                break;
+            }
+            pts.push(p);
+        }
+        going_forward = !going_forward;
+    }
+
+    let params = json!({"points": pts, "size": 16, "hardness": 100, "spacing": 25, "strength": 75, "fingerPainting": true});
+    let mut start = params.clone();
+    start["points"] = json!([pts[0]]);
+    let mut live = LiveDab::begin(&live_s, "paint.smudge", &start).unwrap();
+    for p in &pts[1..] {
+        live.push(&[StrokePoint::new(p[0], p[1], 1.0)]).unwrap();
+    }
+    assert_eq!(live.symmetric_replay_count(), 0, "curved-path incremental pushes must not trigger full-stroke replays");
+    // Linear work bound: ~128 points at spacing 25% of 16px produces well under 2,000 total dabs
+    // across both arms (versus >36,000 under quadratic full-stroke replay).
+    assert!(live.applied_dab_count() < 2000, "curved-path live dab applications should scale linearly, got {}", live.applied_dab_count());
+
+    live_s.offer_live_dab(live).unwrap();
+    let res = live_s.execute("paint.smudge", params.clone()).unwrap();
+    assert_eq!(res["fromLive"], true, "curved-path 128-point stroke should commit from live preview");
+    replay_s.execute("paint.smudge", params).unwrap();
+    assert_eq!(layer_pixels(&live_s), layer_pixels(&replay_s), "128-point curved-path live preview must match replay bit-for-bit");
+}

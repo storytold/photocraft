@@ -1554,7 +1554,7 @@ type DabEffectFactory = Box<dyn Fn(&Surface) -> DabEffect + Send>;
 /// state sharing the stroke's working tiles.
 struct DabMirror {
     generator: photocraft_paint::dynamics::DabGenerator,
-    pending: Vec<photocraft_paint::Dab>,
+    pending: std::collections::VecDeque<photocraft_paint::Dab>,
     dual_pending: Vec<photocraft_paint::Dab>,
     done: usize,
     effect: DabEffect,
@@ -1628,8 +1628,9 @@ pub struct LiveDab {
     /// Fresh generator snapshot used when replaying a symmetric stroke from scratch to preserve
     /// global interleaved dab order.
     base_generator: photocraft_paint::dynamics::DabGenerator,
-    /// Only the current batch is retained; sequential effects don't use accumulated coverage.
-    pending: Vec<photocraft_paint::Dab>,
+    /// Unexecuted dabs for the primary arm; in symmetric strokes, steps past the common frontier
+    /// across distinct arms stay queued until all distinct arms reach them or the stroke finishes.
+    pending: std::collections::VecDeque<photocraft_paint::Dab>,
     dual_pending: Vec<photocraft_paint::Dab>,
     done: usize,
     effect: DabEffect,
@@ -1639,10 +1640,12 @@ pub struct LiveDab {
     /// Active painting symmetry for `paint.smudge`, and one mirror arm per reflected pass (#35006).
     symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
     mirrors: Vec<DabMirror>,
-    /// Effect factory used to rebuild per-arm effects when an out-of-order step triggers a replay.
+    /// Effect factory used to rebuild per-arm effects when a mirror's distinctness changes mid-stroke.
     effect_factory: Option<DabEffectFactory>,
-    /// Furthest `(global_step, arm_index)` executed into `self.work` so far.
-    last_executed: Option<(usize, usize)>,
+    #[cfg(test)]
+    replay_count: usize,
+    #[cfg(test)]
+    applied_dabs: usize,
     pre_surf: Surface,
     colors: Option<crate::color_channels::ColorChannels>,
     work: WorkTiles,
@@ -1815,7 +1818,7 @@ impl LiveDab {
             (Some(sym), Some(factory)) => (0..sym.mirror_count())
                 .map(|idx| DabMirror {
                     generator: base_generator.clone(),
-                    pending: Vec::new(),
+                    pending: std::collections::VecDeque::new(),
                     dual_pending: Vec::new(),
                     done: 0,
                     effect: factory(&pre_surf),
@@ -1835,7 +1838,7 @@ impl LiveDab {
             ctx,
             generator,
             base_generator,
-            pending: Vec::new(),
+            pending: std::collections::VecDeque::new(),
             dual_pending: Vec::new(),
             done: 0,
             effect,
@@ -1844,7 +1847,10 @@ impl LiveDab {
             symmetry,
             mirrors,
             effect_factory,
-            last_executed: None,
+            #[cfg(test)]
+            replay_count: 0,
+            #[cfg(test)]
+            applied_dabs: 0,
             work: WorkTiles::new(pre_surf.channels()),
             pre_surf,
             colors,
@@ -1906,10 +1912,21 @@ impl LiveDab {
         self.airbrush
     }
 
+    #[cfg(test)]
+    pub(super) fn symmetric_replay_count(&self) -> usize {
+        self.replay_count
+    }
+
+    #[cfg(test)]
+    pub(super) fn applied_dab_count(&self) -> usize {
+        self.applied_dabs
+    }
+
     /// Run this batch's primary (and any distinct mirrored) dabs in global interleaved step order,
-    /// rasterizing each footprint exactly once. If a newly distinct mirror or uneven curved-path
-    /// dab counts introduce a dab at an earlier `(step, arm)` than already executed, replays the
-    /// accumulated stroke from scratch in exact global step order so live preview and commit match
+    /// rasterizing each footprint exactly once. During live updates (`finish == false`), symmetric
+    /// strokes advance only up to the common frontier across primary and all distinct mirrors so
+    /// slower arms on curved symmetry paths never force full-stroke replays; `finish == true`
+    /// flushes all remaining queued dabs in exact `(step, arm)` order matching
     /// `apply_symmetric_smudge` bit-for-bit.
     fn run_new_dabs(&mut self, finish: bool) -> Vec<Rect> {
         // As in `apply_dab_stroke`, sequential effects consume only primary footprints. Keep
@@ -1917,78 +1934,85 @@ impl LiveDab {
         self.dual_pending.clear();
         if self.mirrors.is_empty() {
             let tile_ctx = TileDabCtx { ctx: &self.ctx, neighborhood: self.neighborhood, footprint_mods: self.footprint_mods, pre_surf: &self.pre_surf };
-            let mut new = std::mem::take(&mut self.pending);
             let mut dmg = Rect::EMPTY;
-            for (k, d) in new.iter().enumerate() {
-                let written = tile_ctx.apply(&mut self.work, &mut self.previous_smudge, &mut self.effect, d, self.done.saturating_add(k));
+            while let Some(d) = self.pending.pop_front() {
+                let written = tile_ctx.apply(&mut self.work, &mut self.previous_smudge, &mut self.effect, &d, self.done);
                 dmg = dmg.union(&written);
+                self.done = self.done.saturating_add(1);
+                #[cfg(test)]
+                {
+                    self.applied_dabs = self.applied_dabs.saturating_add(1);
+                }
             }
-            self.done = self.done.saturating_add(new.len());
-            new.clear();
-            self.pending = new;
             return if dmg.is_empty() { Vec::new() } else { vec![dmg] };
         }
-        let primary_out_of_order = !self.pending.is_empty() && self.last_executed.is_some_and(|last| (self.done, 0) < last);
-        let mirror_out_of_order = self
-            .mirrors
-            .iter()
-            .enumerate()
-            .any(|(idx, m)| m.distinct && !m.pending.is_empty() && self.last_executed.is_some_and(|last| (m.done, idx + 1) < last));
-        if primary_out_of_order || mirror_out_of_order {
+        if self.mirrors.iter().any(|m| m.distinct && m.done != self.done) {
             return self.replay_symmetric_interleaved(finish);
+        }
+        let has_distinct = self.mirrors.iter().any(|m| m.distinct);
+        let steps_to_run = if finish {
+            let mut max_pending = self.pending.len();
+            for mirror in &self.mirrors {
+                if mirror.distinct {
+                    max_pending = max_pending.max(mirror.pending.len());
+                }
+            }
+            max_pending
+        } else if has_distinct {
+            let mut min_pending = self.pending.len();
+            for mirror in &self.mirrors {
+                if mirror.distinct {
+                    min_pending = min_pending.min(mirror.pending.len());
+                }
+            }
+            min_pending
+        } else {
+            self.pending.len()
+        };
+        if steps_to_run == 0 {
+            return Vec::new();
         }
         let tile_ctx = TileDabCtx { ctx: &self.ctx, neighborhood: self.neighborhood, footprint_mods: self.footprint_mods, pre_surf: &self.pre_surf };
         let mut arm_dmgs = vec![Rect::EMPTY; 1 + self.mirrors.len()];
-        let mut primary_dabs = std::mem::take(&mut self.pending);
-        let mirror_dabs: Vec<Vec<photocraft_paint::Dab>> =
-            self.mirrors.iter_mut().map(|m| if m.distinct { std::mem::take(&mut m.pending) } else { Vec::new() }).collect();
-        let mut min_step = usize::MAX;
-        let mut max_end = 0usize;
-        if !primary_dabs.is_empty() {
-            min_step = min_step.min(self.done);
-            max_end = max_end.max(self.done.saturating_add(primary_dabs.len()));
-        }
-        for (mirror, dabs) in self.mirrors.iter().zip(&mirror_dabs) {
-            if !dabs.is_empty() {
-                min_step = min_step.min(mirror.done);
-                max_end = max_end.max(mirror.done.saturating_add(dabs.len()));
-            }
-        }
-        if min_step < max_end {
-            for step in min_step..max_end {
-                if step >= self.done
-                    && let Some(d) = primary_dabs.get(step - self.done)
+        for _ in 0..steps_to_run {
+            if let Some(d) = self.pending.pop_front() {
+                let written = tile_ctx.apply(&mut self.work, &mut self.previous_smudge, &mut self.effect, &d, self.done);
+                arm_dmgs[0] = arm_dmgs[0].union(&written);
+                self.done = self.done.saturating_add(1);
+                #[cfg(test)]
                 {
-                    let written = tile_ctx.apply(&mut self.work, &mut self.previous_smudge, &mut self.effect, d, step);
-                    arm_dmgs[0] = arm_dmgs[0].union(&written);
-                    self.last_executed = Some((step, 0));
+                    self.applied_dabs = self.applied_dabs.saturating_add(1);
                 }
-                for (idx, (mirror, dabs)) in self.mirrors.iter_mut().zip(&mirror_dabs).enumerate() {
-                    if step >= mirror.done
-                        && let Some(d) = dabs.get(step - mirror.done)
+            }
+            for (idx, mirror) in self.mirrors.iter_mut().enumerate() {
+                if !mirror.distinct {
+                    continue;
+                }
+                if let Some(d) = mirror.pending.pop_front() {
+                    let written = tile_ctx.apply(&mut self.work, &mut mirror.previous_smudge, &mut mirror.effect, &d, mirror.done);
+                    arm_dmgs[idx + 1] = arm_dmgs[idx + 1].union(&written);
+                    mirror.done = mirror.done.saturating_add(1);
+                    #[cfg(test)]
                     {
-                        let written = tile_ctx.apply(&mut self.work, &mut mirror.previous_smudge, &mut mirror.effect, d, step);
-                        arm_dmgs[idx + 1] = arm_dmgs[idx + 1].union(&written);
-                        self.last_executed = Some((step, idx + 1));
+                        self.applied_dabs = self.applied_dabs.saturating_add(1);
                     }
                 }
             }
-        }
-        self.done = self.done.saturating_add(primary_dabs.len());
-        primary_dabs.clear();
-        self.pending = primary_dabs;
-        for (mirror, dabs) in self.mirrors.iter_mut().zip(&mirror_dabs) {
-            mirror.done = mirror.done.saturating_add(dabs.len());
         }
         arm_dmgs.into_iter().filter(|r| !r.is_empty()).collect()
     }
 
     /// Rebuilds the working tiles from `self.points` in exact global `(step, arm)` order matching
-    /// `apply_symmetric_smudge`, returning per-tile damaged rects to re-show.
+    /// `apply_symmetric_smudge` (up to the common frontier when `finish == false`, or all steps
+    /// when `finish == true`), returning per-tile damaged rects to re-show.
     fn replay_symmetric_interleaved(&mut self, finish: bool) -> Vec<Rect> {
         let (Some(symmetry), Some(factory)) = (&self.symmetry, &self.effect_factory) else {
             return Vec::new();
         };
+        #[cfg(test)]
+        {
+            self.replay_count = self.replay_count.saturating_add(1);
+        }
         let old_tiles: Vec<(i32, i32)> = self.work.tiles.keys().copied().collect();
         self.work = WorkTiles::new(self.pre_surf.channels());
         self.effect = factory(&self.pre_surf);
@@ -1997,17 +2021,17 @@ impl LiveDab {
         self.generator = self.base_generator.clone();
         self.pending.clear();
         self.dual_pending.clear();
-        self.last_executed = None;
 
-        let mut primary_dabs = Vec::new();
-        self.generator.push(&self.points, &mut primary_dabs, &mut self.dual_pending);
+        let mut primary_batch = Vec::new();
+        self.generator.push(&self.points, &mut primary_batch, &mut self.dual_pending);
         if finish {
-            self.generator.finish(&mut primary_dabs, &mut self.dual_pending);
+            self.generator.finish(&mut primary_batch, &mut self.dual_pending);
         }
         self.dual_pending.clear();
+        let mut primary_queue = std::collections::VecDeque::from(primary_batch);
 
         let reflected = symmetry.reflected_passes(&self.points);
-        let mut mirror_dabs: Vec<Vec<photocraft_paint::Dab>> = Vec::with_capacity(self.mirrors.len());
+        let mut mirror_queues: Vec<std::collections::VecDeque<photocraft_paint::Dab>> = Vec::with_capacity(self.mirrors.len());
         for (mirror, rpts) in self.mirrors.iter_mut().zip(reflected) {
             mirror.effect = factory(&self.pre_surf);
             mirror.previous_smudge = None;
@@ -2015,46 +2039,76 @@ impl LiveDab {
             mirror.generator = self.base_generator.clone();
             mirror.pending.clear();
             mirror.dual_pending.clear();
-            let mut dabs = Vec::new();
-            mirror.generator.push(&rpts, &mut dabs, &mut mirror.dual_pending);
-            if finish && mirror.distinct {
-                mirror.generator.finish(&mut dabs, &mut mirror.dual_pending);
-            }
-            mirror.dual_pending.clear();
             if mirror.distinct {
-                mirror_dabs.push(dabs);
+                let mut dabs = Vec::new();
+                mirror.generator.push(&rpts, &mut dabs, &mut mirror.dual_pending);
+                if finish {
+                    mirror.generator.finish(&mut dabs, &mut mirror.dual_pending);
+                }
+                mirror.dual_pending.clear();
+                mirror_queues.push(std::collections::VecDeque::from(dabs));
             } else {
-                mirror.pending = dabs;
-                mirror_dabs.push(Vec::new());
+                mirror_queues.push(std::collections::VecDeque::new());
             }
         }
 
+        let has_distinct = self.mirrors.iter().any(|m| m.distinct);
+        let steps_to_run = if finish {
+            let mut max_len = primary_queue.len();
+            for (mirror, q) in self.mirrors.iter().zip(&mirror_queues) {
+                if mirror.distinct {
+                    max_len = max_len.max(q.len());
+                }
+            }
+            max_len
+        } else if has_distinct {
+            let mut min_len = primary_queue.len();
+            for (mirror, q) in self.mirrors.iter().zip(&mirror_queues) {
+                if mirror.distinct {
+                    min_len = min_len.min(q.len());
+                }
+            }
+            min_len
+        } else {
+            primary_queue.len()
+        };
+
         let tile_ctx = TileDabCtx { ctx: &self.ctx, neighborhood: self.neighborhood, footprint_mods: self.footprint_mods, pre_surf: &self.pre_surf };
         let mut tile_bounds: std::collections::HashMap<(i32, i32), Rect> = std::collections::HashMap::new();
-        let max_steps = primary_dabs.len().max(mirror_dabs.iter().map(Vec::len).max().unwrap_or(0));
-        for step in 0..max_steps {
-            if let Some(d) = primary_dabs.get(step) {
-                let written = tile_ctx.apply(&mut self.work, &mut self.previous_smudge, &mut self.effect, d, step);
+        for _ in 0..steps_to_run {
+            if let Some(d) = primary_queue.pop_front() {
+                let written = tile_ctx.apply(&mut self.work, &mut self.previous_smudge, &mut self.effect, &d, self.done);
                 for coord in WorkTiles::coords(written) {
                     let part = written.intersect(&WorkTiles::tile_rect(coord));
                     tile_bounds.entry(coord).and_modify(|b| *b = b.union(&part)).or_insert(part);
                 }
-                self.last_executed = Some((step, 0));
+                self.done = self.done.saturating_add(1);
+                #[cfg(test)]
+                {
+                    self.applied_dabs = self.applied_dabs.saturating_add(1);
+                }
             }
-            for (idx, (mirror, dabs)) in self.mirrors.iter_mut().zip(&mirror_dabs).enumerate() {
-                if let Some(d) = dabs.get(step) {
-                    let written = tile_ctx.apply(&mut self.work, &mut mirror.previous_smudge, &mut mirror.effect, d, step);
+            for (mirror, queue) in self.mirrors.iter_mut().zip(&mut mirror_queues) {
+                if !mirror.distinct {
+                    continue;
+                }
+                if let Some(d) = queue.pop_front() {
+                    let written = tile_ctx.apply(&mut self.work, &mut mirror.previous_smudge, &mut mirror.effect, &d, mirror.done);
                     for coord in WorkTiles::coords(written) {
                         let part = written.intersect(&WorkTiles::tile_rect(coord));
                         tile_bounds.entry(coord).and_modify(|b| *b = b.union(&part)).or_insert(part);
                     }
-                    self.last_executed = Some((step, idx + 1));
+                    mirror.done = mirror.done.saturating_add(1);
+                    #[cfg(test)]
+                    {
+                        self.applied_dabs = self.applied_dabs.saturating_add(1);
+                    }
                 }
             }
         }
-        self.done = primary_dabs.len();
-        for (mirror, dabs) in self.mirrors.iter_mut().zip(&mirror_dabs) {
-            mirror.done = dabs.len();
+        self.pending = primary_queue;
+        for (mirror, queue) in self.mirrors.iter_mut().zip(mirror_queues) {
+            mirror.pending = queue;
         }
         for coord in old_tiles {
             let part = WorkTiles::tile_rect(coord).intersect(&self.bounds);
@@ -2155,9 +2209,12 @@ impl LiveDab {
             self.extent = extent;
             self.point_bounds = next_bounds;
         }
+        let had_points = !self.points.is_empty();
         self.points.extend_from_slice(&pts);
-        self.generator.push(&pts, &mut self.pending, &mut self.dual_pending);
-        let mut distinct_dropped = false;
+        let mut primary_batch = Vec::new();
+        self.generator.push(&pts, &mut primary_batch, &mut self.dual_pending);
+        self.pending.extend(primary_batch);
+        let mut distinct_changed = false;
         let mut kept_indices: Vec<usize> = Vec::with_capacity(self.mirrors.len());
         for (idx, ((mirror, rpts), next_m_extent)) in self.mirrors.iter_mut().zip(&reflected).zip(next_mirror_extents).enumerate() {
             if let Some(ext) = next_m_extent {
@@ -2175,13 +2232,20 @@ impl LiveDab {
             mirror.distinct = distinct;
             if distinct {
                 kept_indices.push(idx);
-            } else if was_distinct {
-                distinct_dropped = true;
             }
-            mirror.generator.push(rpts, &mut mirror.pending, &mut mirror.dual_pending);
-            mirror.dual_pending.clear();
+            if distinct != was_distinct {
+                distinct_changed = true;
+            }
+            if distinct && (!distinct_changed || !had_points) {
+                let mut mirror_batch = Vec::new();
+                mirror.generator.push(rpts, &mut mirror_batch, &mut mirror.dual_pending);
+                mirror.dual_pending.clear();
+                mirror.pending.extend(mirror_batch);
+            } else {
+                mirror.pending.clear();
+            }
         }
-        let dmg_rects = if distinct_dropped { self.replay_symmetric_interleaved(false) } else { self.run_new_dabs(false) };
+        let dmg_rects = if distinct_changed && had_points { self.replay_symmetric_interleaved(false) } else { self.run_new_dabs(false) };
         let ctx = &self.ctx;
         // The finishing dabs, run on a scratch copy of the working pixels.
         let mut tail = None;
@@ -2241,11 +2305,15 @@ impl LiveDab {
         if now != tool || stroke.brush != *brush || id != self.id || now_symmetry != self.symmetry {
             return Err(bad(&self.cmd, "the brush, tool options, symmetry or layer changed during the stroke"));
         }
-        self.generator.finish(&mut self.pending, &mut self.dual_pending);
+        let mut primary_batch = Vec::new();
+        self.generator.finish(&mut primary_batch, &mut self.dual_pending);
+        self.pending.extend(primary_batch);
         for mirror in &mut self.mirrors {
             if mirror.distinct {
-                mirror.generator.finish(&mut mirror.pending, &mut mirror.dual_pending);
+                let mut mirror_batch = Vec::new();
+                mirror.generator.finish(&mut mirror_batch, &mut mirror.dual_pending);
                 mirror.dual_pending.clear();
+                mirror.pending.extend(mirror_batch);
             }
         }
         let mut shown = self.run_new_dabs(true);
