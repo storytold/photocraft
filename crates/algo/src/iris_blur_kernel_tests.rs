@@ -89,3 +89,16 @@ fn an_even_picture_and_0_px_change_nothing() {
         assert!((0..400).step_by(7).all(|x| (at(&picture, x, 75) - stripes(x, 75)[0]).abs() < 0.01), "{params:?}");
     }
 }
+
+/// Also where the area to write goes past the image, so that a tile lies across its edge.
+#[test]
+fn a_pixel_does_not_depend_on_its_tile() {
+    let mut surface = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false));
+    let image = Rect::new(0, 0, 40, 40);
+    surface.write_region(image, &(0..1600).map(|i| if i % 40 < 8 { 0.0 } else { 1.0 }).collect::<Vec<_>>());
+    for params in [iris(15.0), tilt(15.0)] {
+        let [small, large] =
+            [10, 64].map(|tile| crate::apply_tiled(&surface, &params, Rect::new(-10, 0, 40, 40), image, None, tile, Some(image)).read_region(image));
+        assert!(small.iter().zip(&large).all(|(a, b)| (a - b).abs() < 1e-5), "{params:?}");
+    }
+}

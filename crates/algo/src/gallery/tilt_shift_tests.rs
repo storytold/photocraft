@@ -141,8 +141,12 @@ fn tilt_shift_depths_models_selection_and_tile_edges() {
                         let mut want = surface.clone();
                         want.write_region(area, &whole);
                         let got = crate::apply_tiled(&surface, &p, area, bounds, Some(&selection), tile, extent);
-                        let worst = got.read_region(bounds).iter().zip(want.read_region(bounds)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-                        assert!(worst < if sample == SampleType::U8 { 1.01 / 255.0 } else { 2e-4 }, "{fmt:?}, tile {tile}, extent {extent:?}: {worst}");
+                        let most = if sample == SampleType::U8 { 1.01 / 255.0 } else { 2e-4 };
+                        // Sample by sample, so that one that is no number does not pass.
+                        assert!(
+                            got.read_region(bounds).iter().zip(want.read_region(bounds)).all(|(a, b)| (a - b).abs() < most),
+                            "{fmt:?}, tile {tile}, extent {extent:?}"
+                        );
                     }
                 }
                 assert_eq!(surface, original);
