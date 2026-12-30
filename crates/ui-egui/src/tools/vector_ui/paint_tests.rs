@@ -438,6 +438,7 @@ fn selected_shape_swatch_clicks_in_one_popup_are_one_undo_step_and_keep_tool_def
     click_swatch(&mut h, "RGB Green");
     assert_eq!(shape(h.state()).fill, Some(solid_paint([0.0, 1.0, 0.0, 0.5])), "the fill's alpha stays");
     click_swatch(&mut h, "RGB Blue");
+    assert_eq!(shape(h.state()).fill, Some(solid_paint([0.0, 0.0, 1.0, 0.5])), "the second pick is on the shape");
     assert_eq!(history(h.state()), before + 1, "picks in one open popup are one step (#31393)");
     assert_eq!(shape(h.state()).stroke, original.stroke);
     h.key_press(Key::Escape);
