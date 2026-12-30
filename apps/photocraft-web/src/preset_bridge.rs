@@ -629,6 +629,97 @@ impl PresetBackend for Bridge {
         Ok(())
     }
 
+    fn compare_and_swap_batch(&self, writes: &[preset_store::CasWrite<'_>]) -> Result<(), preset_store::CasError> {
+        let mut s = self.state();
+        for w in writes {
+            let limit = record_limit(w.name).map_err(preset_store::CasError::Failed)?;
+            if w.bytes.len() as u64 > limit {
+                let e = format!("{}: preset record too large", w.name);
+                s.rejected.insert(w.name.to_string(), e.clone());
+                return Err(preset_store::CasError::Failed(e));
+            }
+            if w.name == ACTIONS_FILE
+                && let Some(error) = s.action_quarantine.clone()
+            {
+                s.rejected.insert(w.name.into(), error.clone());
+                return Err(preset_store::CasError::Failed(error));
+            }
+        }
+        let mut stale = false;
+        let mut pending: Vec<&preset_store::CasWrite<'_>> = Vec::with_capacity(writes.len());
+        let mut already_identical: Vec<&str> = Vec::new();
+        for w in writes {
+            let current = s.files.get(w.name);
+            if current.is_some_and(|b| b.len() as u64 > w.max_read) {
+                return Err(preset_store::CasError::Failed(format!("{}: preset record too large", w.name)));
+            }
+            let current_hash = current.map(|b| preset_store::record_hash(b));
+            let already_target = current_hash == Some(preset_store::record_hash(w.bytes));
+            if !already_target && current_hash != w.expected {
+                stale = true;
+            }
+            if already_target {
+                already_identical.push(w.name);
+            } else {
+                pending.push(w);
+            }
+        }
+        if stale {
+            return Err(preset_store::CasError::Stale(None));
+        }
+        // Validate capacity limits across all pending writes before mutating state so a rejected
+        // companion file (such as a pattern preview) never leaves the primary file staged alone.
+        let mut sim_bytes = s.bytes;
+        let mut sim_files = s.files.len();
+        let mut sim_dirty = s.dirty.len();
+        let mut seen_new_files = BTreeSet::new();
+        let mut seen_new_dirty = BTreeSet::new();
+        let mut prev_sizes: BTreeMap<&str, u64> = BTreeMap::new();
+        for w in &pending {
+            if !s.dirty.contains(w.name) && seen_new_dirty.insert(w.name) {
+                if sim_dirty >= MAX_RECORDS {
+                    let e = "too many pending preset records".to_string();
+                    s.rejected.insert(w.name.to_string(), e.clone());
+                    return Err(preset_store::CasError::Failed(e));
+                }
+                sim_dirty += 1;
+            }
+            let old = prev_sizes.get(w.name).copied().unwrap_or_else(|| s.files.get(w.name).map_or(0, |b| b.len() as u64));
+            let is_new_file = !s.files.contains_key(w.name) && seen_new_files.insert(w.name);
+            let next_bytes = sim_bytes.saturating_sub(old).saturating_add(w.bytes.len() as u64);
+            let next_files = sim_files + usize::from(is_new_file);
+            if next_bytes > MAX_STORE_BYTES || next_files > MAX_RECORDS {
+                let e = "browser preset store is full".to_string();
+                s.rejected.insert(w.name.to_string(), e.clone());
+                return Err(preset_store::CasError::Failed(e));
+            }
+            sim_bytes = next_bytes;
+            sim_files = next_files;
+            prev_sizes.insert(w.name, w.bytes.len() as u64);
+        }
+        for name in already_identical {
+            if name == ACTIONS_FILE {
+                s.actions_unsynced = false;
+            }
+            s.rejected.remove(name);
+        }
+        for w in pending {
+            let prev = if w.name != ACTIONS_FILE && !s.committed_base.contains_key(w.name) { Some(s.files.get(w.name).cloned()) } else { None };
+            let old = s.files.get(w.name).map_or(0, |b| b.len() as u64);
+            s.files.insert(w.name.to_string(), Arc::from(w.bytes));
+            s.bytes = s.bytes.saturating_sub(old).saturating_add(w.bytes.len() as u64);
+            if let Some(base) = prev {
+                s.committed_base.insert(w.name.to_string(), base);
+            }
+            s.dirty.insert(w.name.to_string());
+            if w.name == ACTIONS_FILE {
+                s.actions_unsynced = false;
+            }
+            s.rejected.remove(w.name);
+        }
+        Ok(())
+    }
+
     fn remove(&self, name: &str) -> Result<(), String> {
         record_limit(name)?;
         let mut s = self.state();
@@ -1442,5 +1533,32 @@ mod tests {
 
         let (_, reopened) = idb.hydrate();
         assert!(reopened.patterns.items.iter().any(|p| p.name == "Local"), "local pattern must be persisted after retry");
+    }
+
+    #[test]
+    fn compare_and_swap_batch_rejects_atomically_without_staging_primary() {
+        let bridge = Bridge::default();
+        // Fill the store to MAX_RECORDS - 1 so adding `full` alone would fit, while adding
+        // `full` + `preview` exceeds MAX_RECORDS.
+        for i in 0..(MAX_RECORDS - 1) {
+            bridge.load(&format!("filler-{i}.pcbrushes"), vec![0xABu8; 8]).unwrap();
+        }
+        let full = vec![1u8; 64];
+        let preview = vec![2u8; 64];
+        let writes = [
+            preset_store::CasWrite { name: "pattern-0001.pat", expected: None, max_read: MAX_PATTERN_BYTES, bytes: &full },
+            preset_store::CasWrite { name: "pattern-0001.preview.pat", expected: None, max_read: MAX_PATTERN_BYTES, bytes: &preview },
+        ];
+        assert!(matches!(bridge.compare_and_swap_batch(&writes), Err(preset_store::CasError::Failed(_))));
+        assert!(bridge.read("pattern-0001.pat", MAX_PATTERN_BYTES).is_err(), "primary file must NOT be staged when companion exceeds store capacity");
+        assert!(bridge.read("pattern-0001.preview.pat", MAX_PATTERN_BYTES).is_err(), "preview file must NOT be staged");
+        assert!(bridge.begin().is_none(), "no partial batch may be flushed to IndexedDB after atomic rejection");
+
+        // Also reject a batch whose target record exceeds its per-record limit (e.g. index.json).
+        let fresh = Bridge::default();
+        let oversized_index = vec![b' '; (MAX_INDEX_BYTES + 1) as usize];
+        let oversized = [preset_store::CasWrite { name: INDEX_FILE, expected: None, max_read: MAX_INDEX_BYTES, bytes: &oversized_index }];
+        assert!(matches!(fresh.compare_and_swap_batch(&oversized), Err(preset_store::CasError::Failed(_))));
+        assert!(fresh.read(INDEX_FILE, MAX_INDEX_BYTES).is_err(), "oversized target must not be staged");
     }
 }

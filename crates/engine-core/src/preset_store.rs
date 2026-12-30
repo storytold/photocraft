@@ -209,11 +209,12 @@ pub trait PresetBackend: Send {
         self.write(name, bytes).map_err(CasError::Failed)
     }
     /// Atomically validate every entry in `writes` before committing any of them.
-    /// Succeeds without writing if every file already matches its target `bytes`; otherwise
-    /// requires every file's current hash to match its `expected` hash, returning
-    /// [`CasError::Stale`] and leaving all files untouched on any mismatch.
+    /// Each file is accepted when its current hash matches either its `expected` hash or its
+    /// target `bytes` hash (allowing safe retry after a partial failure); files already at their
+    /// target hash are skipped. Returns [`CasError::Stale`] and leaves all files untouched if any
+    /// file matches neither its `expected` hash nor its target hash.
     fn compare_and_swap_batch(&self, writes: &[CasWrite<'_>]) -> Result<(), CasError> {
-        let mut all_identical = !writes.is_empty();
+        let mut needs_write = Vec::with_capacity(writes.len());
         let mut stale = false;
         for w in writes {
             let current_hash = match self.hash(w.name, w.max_read) {
@@ -221,21 +222,19 @@ pub trait PresetBackend: Send {
                 Err(e) if missing_file(&e) => None,
                 Err(e) => return Err(CasError::Failed(e)),
             };
-            if current_hash != Some(record_hash(w.bytes)) {
-                all_identical = false;
-            }
-            if current_hash != w.expected {
+            let already_target = current_hash == Some(record_hash(w.bytes));
+            if !already_target && current_hash != w.expected {
                 stale = true;
             }
-        }
-        if all_identical {
-            return Ok(());
+            needs_write.push(!already_target);
         }
         if stale {
             return Err(CasError::Stale(None));
         }
-        for w in writes {
-            self.write(w.name, w.bytes).map_err(CasError::Failed)?;
+        for (w, should_write) in writes.iter().zip(needs_write) {
+            if should_write {
+                self.write(w.name, w.bytes).map_err(CasError::Failed)?;
+            }
         }
         Ok(())
     }
@@ -344,7 +343,7 @@ impl PresetBackend for MemBackend {
             }
         }
         let mut files = self.lock().map_err(CasError::Failed)?;
-        let mut all_identical = !writes.is_empty();
+        let mut needs_write = Vec::with_capacity(writes.len());
         let mut stale = false;
         for w in writes {
             let current = files.get(w.name);
@@ -354,21 +353,19 @@ impl PresetBackend for MemBackend {
                 return Err(CasError::Failed(format!("{}: too large ({} bytes)", w.name, b.len())));
             }
             let current_hash = current.map(|b| record_hash(b));
-            if current_hash != Some(record_hash(w.bytes)) {
-                all_identical = false;
-            }
-            if current_hash != w.expected {
+            let already_target = current_hash == Some(record_hash(w.bytes));
+            if !already_target && current_hash != w.expected {
                 stale = true;
             }
-        }
-        if all_identical {
-            return Ok(());
+            needs_write.push(!already_target);
         }
         if stale {
             return Err(CasError::Stale(None));
         }
-        for w in writes {
-            files.insert(w.name.to_string(), w.bytes.to_vec());
+        for (w, should_write) in writes.iter().zip(needs_write) {
+            if should_write {
+                files.insert(w.name.to_string(), w.bytes.to_vec());
+            }
         }
         Ok(())
     }
@@ -568,7 +565,7 @@ impl PresetBackend for DirBackend {
             }
         }
         let _lock = self.lock_store().map_err(CasError::Failed)?;
-        let mut all_identical = !writes.is_empty();
+        let mut needs_write = Vec::with_capacity(writes.len());
         let mut stale = false;
         for w in writes {
             let current_hash = match self.hash(w.name, w.max_read) {
@@ -576,21 +573,19 @@ impl PresetBackend for DirBackend {
                 Err(e) if missing_file(&e) => None,
                 Err(e) => return Err(CasError::Failed(e)),
             };
-            if current_hash != Some(record_hash(w.bytes)) {
-                all_identical = false;
-            }
-            if current_hash != w.expected {
+            let already_target = current_hash == Some(record_hash(w.bytes));
+            if !already_target && current_hash != w.expected {
                 stale = true;
             }
-        }
-        if all_identical {
-            return Ok(());
+            needs_write.push(!already_target);
         }
         if stale {
             return Err(CasError::Stale(None));
         }
-        for w in writes {
-            self.write_unlocked(w.name, w.bytes).map_err(CasError::Failed)?;
+        for (w, should_write) in writes.iter().zip(needs_write) {
+            if should_write {
+                self.write_unlocked(w.name, w.bytes).map_err(CasError::Failed)?;
+            }
         }
         Ok(())
     }
@@ -2668,16 +2663,16 @@ impl PresetStoreExt for Session {
         apply_preset_order(&mut rebuilt_arc, &order, entry_order);
         let has_unaccepted_brushes = !pending.unaccepted_groups.is_empty();
         if has_unaccepted_brushes {
-            let merged_unaccepted: Vec<(String, Vec<BrushPreset>)> = pending
+            let merged_unaccepted: Vec<(String, Vec<BrushPreset>, Option<String>)> = pending
                 .unaccepted_groups
                 .into_iter()
-                .map(|(group, base_items, live_items)| {
-                    let remote_items: Vec<BrushPreset> = rebuilt_arc.iter().filter(|p| !p.builtin && p.group == group).cloned().collect();
-                    let merged = merge::merge_named_items(&base_items, &live_items, &remote_items, |p| p.name.to_ascii_lowercase());
-                    (group, merged)
+                .map(|pg| {
+                    let remote_items: Vec<BrushPreset> = rebuilt_arc.iter().filter(|p| !p.builtin && p.group == pg.group).cloned().collect();
+                    let merged = merge::merge_named_items(&pg.base_items, &pg.live_items, &remote_items, |p| p.name.to_ascii_lowercase());
+                    (pg.group, merged, pg.insert_before)
                 })
                 .collect();
-            apply_merged_groups(&mut rebuilt_arc, merged_unaccepted);
+            apply_merged_groups_with_anchors(&mut rebuilt_arc, merged_unaccepted);
         }
         let has_unaccepted_order = pending.unaccepted_order.is_some();
         if let Some(pending_order) = pending.unaccepted_order {
@@ -2726,9 +2721,16 @@ struct PendingPattern {
     failed: bool,
 }
 
+struct PendingGroup {
+    group: String,
+    base_items: Vec<BrushPreset>,
+    live_items: Vec<BrushPreset>,
+    insert_before: Option<String>,
+}
+
 #[derive(Default)]
 struct PendingReload {
-    unaccepted_groups: Vec<(String, Vec<BrushPreset>, Vec<BrushPreset>)>,
+    unaccepted_groups: Vec<PendingGroup>,
     /// Live library order when it differs from the last accepted index.
     unaccepted_order: Option<PendingOrder>,
     unaccepted_patterns: Vec<PendingPattern>,
@@ -2738,6 +2740,63 @@ struct PendingReload {
     prev_brushes_stuck: bool,
     has_pending_group_removals: bool,
     prev_patterns_pixels_unsynced: bool,
+}
+
+fn is_default_preset_order(presets: &[BrushPreset]) -> bool {
+    let names = builtin_names();
+    let mut seen_non_builtin = false;
+    let mut last_builtin: Option<usize> = None;
+    for p in presets {
+        if p.builtin {
+            if seen_non_builtin {
+                return false;
+            }
+            let Some(pos) = names.iter().position(|n| *n == p.name) else {
+                return false;
+            };
+            if last_builtin.is_some_and(|prev| pos <= prev) {
+                return false;
+            }
+            last_builtin = Some(pos);
+        } else {
+            seen_non_builtin = true;
+        }
+    }
+    true
+}
+
+/// Returns `true` when elements present in both `base` and `live` appear in a different relative
+/// order, ignoring pure additions or removals (including extra occurrences of an existing key).
+fn shared_order_changed<T: Eq + std::hash::Hash>(base: &[T], live: &[T]) -> bool {
+    let mut base_counts: HashMap<&T, usize> = HashMap::new();
+    for x in base {
+        *base_counts.entry(x).or_insert(0) += 1;
+    }
+    let mut live_counts: HashMap<&T, usize> = HashMap::new();
+    for x in live {
+        *live_counts.entry(x).or_insert(0) += 1;
+    }
+    let mut shared_base: HashMap<&T, usize> = base_counts.into_iter().filter_map(|(k, c)| live_counts.get(k).map(|&lc| (k, c.min(lc)))).collect();
+    let mut shared_live = shared_base.clone();
+    let base_shared = base.iter().filter(|x| {
+        if let Some(rem) = shared_base.get_mut(x)
+            && *rem > 0
+        {
+            *rem -= 1;
+            return true;
+        }
+        false
+    });
+    let live_shared = live.iter().filter(|x| {
+        if let Some(rem) = shared_live.get_mut(x)
+            && *rem > 0
+        {
+            *rem -= 1;
+            return true;
+        }
+        false
+    });
+    base_shared.ne(live_shared)
 }
 
 /// Capture Actions tracking and any unaccepted/pending local brush, built-in visibility, or
@@ -2780,9 +2839,20 @@ fn collect_pending_reload(session: &Session, prev: &PresetStore, builtins: &[pho
     }
     let live_files: Vec<String> = live_by_group.iter().map(|(g, _)| group_file_name(g)).collect();
     let live_index = IndexFile::for_library(&session.tools.presets, live_files);
+    let live_names_lower: Vec<String> = session.tools.presets.iter().map(|p| p.name.to_ascii_lowercase()).collect();
     let order_differs = match prev.index.as_ref() {
-        Some(accepted) => accepted.groups != live_index.groups || accepted.order != live_index.order || accepted.entry_order != live_index.entry_order,
-        None => !live_index.order.is_empty() || !live_index.entry_order.is_empty() || live_index.groups.len() > 1,
+        Some(accepted) => {
+            let groups_reordered = shared_order_changed(&accepted.groups, &live_index.groups);
+            let presets_reordered = if accepted.order.is_empty() {
+                !is_default_preset_order(&session.tools.presets)
+            } else {
+                let accepted_lower: Vec<String> = accepted.order.iter().map(|n| n.to_ascii_lowercase()).collect();
+                shared_order_changed(&accepted_lower, &live_names_lower)
+            };
+            let entries_reordered = shared_order_changed(&accepted.entry_order, &live_index.entry_order);
+            groups_reordered || presets_reordered || entries_reordered
+        }
+        None => !is_default_preset_order(&session.tools.presets),
     };
     if order_differs {
         let order = session.tools.presets.iter().map(|p| p.name.clone()).collect();
@@ -2790,25 +2860,37 @@ fn collect_pending_reload(session: &Session, prev: &PresetStore, builtins: &[pho
     }
 
     let live_groups: HashSet<&str> = live_by_group.iter().map(|(g, _)| g.as_str()).collect();
-    for (group, live_items) in &live_by_group {
+    for (idx, (group, live_items)) in live_by_group.iter().enumerate() {
         let file = group_file_name(group);
         let accepted = prev.groups.get(&file).is_some_and(|s| !s.stale && s.presets == *live_items);
         if !accepted {
             let base_items = prev.groups.get(&file).map(|s| s.presets.clone()).unwrap_or_default();
-            out.unaccepted_groups.push((group.clone(), base_items, live_items.clone()));
+            // For a brand-new local group inserted before an existing group, record that following
+            // group as an anchor so reload preserves its placement without overriding remote reorders.
+            let insert_before = if base_items.is_empty() {
+                live_by_group[idx + 1..].iter().find(|(g, _)| prev.groups.contains_key(&group_file_name(g))).map(|(g, _)| g.clone())
+            } else {
+                None
+            };
+            out.unaccepted_groups.push(PendingGroup { group: group.clone(), base_items, live_items: live_items.clone(), insert_before });
         }
     }
     let mut recorded_removed_groups: HashSet<String> = HashSet::new();
     for (group, base_items) in prev.pending_group_removals.values() {
         if !live_groups.contains(group.as_str()) && recorded_removed_groups.insert(group.clone()) {
-            out.unaccepted_groups.push((group.clone(), base_items.clone(), Vec::new()));
+            out.unaccepted_groups.push(PendingGroup { group: group.clone(), base_items: base_items.clone(), live_items: Vec::new(), insert_before: None });
         }
     }
     if out.prev_brushes_unsynced {
         for synced in prev.groups.values() {
             let group = &synced.base_file.group;
             if !live_groups.contains(group.as_str()) && recorded_removed_groups.insert(group.clone()) {
-                out.unaccepted_groups.push((group.clone(), synced.presets.clone(), Vec::new()));
+                out.unaccepted_groups.push(PendingGroup {
+                    group: group.clone(),
+                    base_items: synced.presets.clone(),
+                    live_items: Vec::new(),
+                    insert_before: None,
+                });
             }
         }
     }
@@ -2933,13 +3015,21 @@ struct DecodedMergedGroup {
 }
 
 /// Replace each merged group's non-builtin presets in the session's live library at the group's
-/// first occurrence, keeping all other groups and built-ins in place.
+/// first occurrence (or before its optional insertion anchor for newly added groups), keeping all
+/// other groups and built-ins in place.
 fn apply_merged_groups(presets: &mut Arc<Vec<BrushPreset>>, merged_groups: Vec<(String, Vec<BrushPreset>)>) {
+    apply_merged_groups_with_anchors(presets, merged_groups.into_iter().map(|(g, items)| (g, items, None)).collect());
+}
+
+fn apply_merged_groups_with_anchors(presets: &mut Arc<Vec<BrushPreset>>, merged_groups: Vec<(String, Vec<BrushPreset>, Option<String>)>) {
     let lib = Arc::make_mut(presets);
-    for (group, rebuilt) in merged_groups {
+    for (group, rebuilt, insert_before) in merged_groups {
         let first_pos = lib.iter().position(|p| !p.builtin && p.group == group);
         lib.retain(|p| p.builtin || p.group != group);
-        let at = first_pos.unwrap_or(lib.len()).min(lib.len());
+        let at = first_pos
+            .or_else(|| insert_before.as_deref().and_then(|anchor| lib.iter().position(|p| !p.builtin && p.group == anchor)))
+            .unwrap_or(lib.len())
+            .min(lib.len());
         lib.splice(at..at, rebuilt);
     }
 }

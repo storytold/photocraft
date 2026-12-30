@@ -390,20 +390,45 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
         warnings.push(e);
         return false;
     }
-    let have: HashSet<&str> = files.index.iter().map(|e| e.id.as_str()).collect();
+    let prev_by_id: HashMap<&str, &Entry> = files.index.iter().map(|e| (e.id.as_str(), e)).collect();
     let mut written = Vec::with_capacity(want.len());
     for e in want {
+        if files.skipped.contains(&e.file) {
+            written.push(e);
+            continue;
+        }
+        let prev_entry = prev_by_id.get(e.id.as_str()).copied();
+        let owned = prev_entry.is_some();
         // Already on disk (a preview in the library included: its pixels never left the disk).
-        if (have.contains(e.id.as_str()) && !pixels_changed) || files.skipped.contains(&e.file) || library.stored.contains_key(&e.id) {
+        let skip_write = (owned && !pixels_changed)
+            || library.stored.contains_key(&e.id)
+            || (owned
+                && !files.failed.contains(&e.id)
+                && library.items.iter().find(|p| p.id == e.id).is_some_and(|p| files.accepted_generations.get(&e.id).copied() == Some(p.surface.generation())));
+        if skip_write {
+            // Before committing a metadata-only edit (such as a rename) for an existing pattern,
+            // verify the on-disk asset still matches the version this session last accepted so a
+            // remote pixel/dimension replacement is never paired with stale dimensions in the index.
+            if prev_entry.is_some_and(|prev| prev != &e) {
+                match verify_accepted_asset(backend, &e, &files.asset_hashes) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        warnings.push(format!("Couldn't save pattern \"{}\": changed concurrently in another session", e.name));
+                        files.failed.insert(e.id);
+                        return false;
+                    }
+                    Err(err) => {
+                        warnings.push(format!("Couldn't save pattern \"{}\": {err}", e.name));
+                        files.failed.insert(e.id);
+                        return false;
+                    }
+                }
+            }
             written.push(e);
             continue;
         }
         let Some(p) = library.items.iter().find(|p| p.id == e.id) else { continue };
-        if have.contains(e.id.as_str()) && !files.failed.contains(&e.id) && files.accepted_generations.get(&e.id).copied() == Some(p.surface.generation()) {
-            written.push(e);
-            continue;
-        }
-        match write_pattern(backend, p, &e, have.contains(e.id.as_str()), &mut files.asset_hashes) {
+        match write_pattern(backend, p, &e, owned, &mut files.asset_hashes) {
             Ok(()) => {
                 files.failed.remove(&e.id);
                 written.push(e);
@@ -556,6 +581,23 @@ fn reconcile_library_with_index(
     }
 }
 
+fn verify_accepted_asset(backend: &dyn PresetBackend, e: &Entry, asset_hashes: &HashMap<String, RecordHash>) -> Result<bool, String> {
+    let check_file = |name: &str| -> Result<bool, String> {
+        let expected = asset_hashes.get(name).copied();
+        let current = match backend.hash(name, MAX_PATTERN_BYTES) {
+            Ok(h) => Some(h),
+            Err(err) if missing_file(&err) => None,
+            Err(err) => return Err(err),
+        };
+        Ok(current == expected)
+    };
+    if !check_file(&e.file)? {
+        return Ok(false);
+    }
+    let preview_key = preview_name(&e.id);
+    if is_large(e.width, e.height) || asset_hashes.contains_key(&preview_key) { check_file(&preview_key) } else { Ok(true) }
+}
+
 fn write_pattern(backend: &dyn PresetBackend, p: &Pattern, e: &Entry, owned: bool, asset_hashes: &mut HashMap<String, RecordHash>) -> Result<(), String> {
     let bytes = photocraft_io::pattern_map::write_pat(std::slice::from_ref(p)).map_err(|err| format!("Couldn't save pattern \"{}\": {err}", p.name))?;
     if bytes.len() as u64 > MAX_PATTERN_BYTES {
@@ -588,7 +630,21 @@ fn write_pattern(backend: &dyn PresetBackend, p: &Pattern, e: &Entry, owned: boo
                     if owned { "changed concurrently in another session".to_string() } else { format!("unrecognized existing asset {} preserved", e.file) };
                 Err(format!("Couldn't save pattern \"{}\": {msg}", p.name))
             }
-            Err(CasError::Failed(err)) => Err(format!("Couldn't save pattern \"{}\": {err}", p.name)),
+            Err(CasError::Failed(err)) => {
+                // If the full asset landed before the preview write failed, record its hash and
+                // conditionally remove the stale preview so reload rebuilds it from the new full
+                // file and a subsequent retry can publish the preview cleanly.
+                if backend.hash(&e.file, MAX_PATTERN_BYTES).ok() == Some(full_hash) {
+                    asset_hashes.insert(e.file.clone(), full_hash);
+                    if let Some(old_preview_hash) = asset_hashes.get(&preview_key).copied()
+                        && old_preview_hash != preview_hash
+                        && backend.compare_and_remove(&preview_key, Some(old_preview_hash), MAX_PATTERN_BYTES).is_ok()
+                    {
+                        asset_hashes.remove(&preview_key);
+                    }
+                }
+                Err(format!("Couldn't save pattern \"{}\": {err}", p.name))
+            }
         }
     } else {
         if owned && asset_hashes.get(&e.file) == Some(&full_hash) {
