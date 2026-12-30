@@ -9,7 +9,9 @@ use photocraft_algo::ZigZagStyle;
 use photocraft_geom::Rect;
 use serde_json::{Map, Value, json};
 
-use crate::dialogs::filter_dialog::rows::distortion_grid::{GridLines, SIDE, polylines_moved, zigzag_lines, zigzag_moved, zigzag_style};
+use crate::dialogs::filter_dialog::rows::distortion_grid::{
+    GridLines, SIDE, inside_square, polylines_moved, zigzag_bounds, zigzag_lines, zigzag_moved, zigzag_style,
+};
 use crate::{PhotocraftApp, Services, filter_dialog};
 
 const ZIGZAG: &str = "filter.distort.zigZag";
@@ -39,6 +41,7 @@ fn around_center_shows_two_crossing_lines_and_the_others_16_cells() {
     assert_eq!(cross.len(), 2);
     assert!(cross[0].iter().all(|&(x, _)| x == 0.0) && cross[1].iter().all(|&(_, y)| y == 0.0), "through the centre");
     assert_eq!(lines(bounds, 0.0, 5.0, ZigZagStyle::PondRipples).len(), 34, "17 lines down and 17 across");
+    assert_eq!(lines(bounds, 0.0, 5.0, ZigZagStyle::PondRipples)[0][0], (-1.0, -1.0), "the first line starts at the top left corner");
 }
 
 #[test]
@@ -47,6 +50,8 @@ fn the_lines_are_straight_at_amount_0_or_ridges_0_and_bend_otherwise() {
     for style in STYLES {
         assert_eq!(most_moved(bounds, 100.0, 0.0, style), 0.0, "{style:?} at Ridges 0");
         assert_eq!(most_moved(bounds, 0.0, 5.0, style), 0.0, "{style:?} at Amount 0");
+        // Against the straight lines themselves, not another drawing at Amount 0.
+        assert_eq!(lines(bounds, 0.0, 5.0, style), polylines_moved(zigzag_lines(style), |u, v| (u, v)), "{style:?} at Amount 0 is the straight grid");
         for amount in [10.0, -10.0, 100.0] {
             assert!(most_moved(bounds, amount, 5.0, style) > 0.005, "{style:?} at Amount {amount}");
         }
@@ -57,22 +62,25 @@ fn the_lines_are_straight_at_amount_0_or_ridges_0_and_bend_otherwise() {
 #[test]
 fn the_lines_are_where_the_filter_shows_them_while_the_ripples_are_gentle() {
     // Around Center turns each point back by its own angle, which is exact at any amount; the other two styles are
-    // exact to within the ripple's change over its own push, small at a low amount.
-    let bounds = Rect::new(10, 20, 1010, 1020);
-    let (rx, ry, cx, cy) = (500.0, 500.0, 510.0, 520.0);
-    for (style, amount, tolerance) in [
-        (ZigZagStyle::AroundCenter, 100.0, 1e-4),
-        (ZigZagStyle::AroundCenter, -40.0, 1e-4),
-        (ZigZagStyle::PondRipples, 2.0, 2e-3),
-        (ZigZagStyle::OutFromCenter, 2.0, 2e-3),
-    ] {
-        let source = photocraft_algo::zigzag_source(bounds, amount, 5.0, style).unwrap();
-        let straight = lines(bounds, 0.0, 5.0, style);
-        for (line, bent) in straight.iter().zip(lines(bounds, amount, 5.0, style)) {
-            for (&(sx, sy), &(x, y)) in line.iter().zip(&bent) {
-                let (rx_, ry_) = source(cx + x * rx, cy + y * ry);
-                let (u, v) = ((rx_ - cx) / rx, (ry_ - cy) / ry);
-                assert!((u - sx).abs() < tolerance && (v - sy).abs() < tolerance, "{style:?} {amount}: {x},{y} reads {u},{v}, not {sx},{sy}");
+    // exact to within the ripple's change over its own push, small at a low amount. The filter works on pixel
+    // positions, half a sample off the sample centres it is given, so the check goes through them as the drawing does.
+    for bounds in [Rect::new(10, 20, 1010, 1020), Rect::new(10, 20, 1210, 1020)] {
+        let (rx, ry) = (bounds.width() as f32 / 2.0, bounds.height() as f32 / 2.0);
+        let (cx, cy) = (bounds.x0 as f32 + rx, bounds.y0 as f32 + ry);
+        for (style, amount, tolerance) in [
+            (ZigZagStyle::AroundCenter, 100.0, 1e-4),
+            (ZigZagStyle::AroundCenter, -40.0, 1e-4),
+            (ZigZagStyle::PondRipples, 2.0, 2e-3),
+            (ZigZagStyle::OutFromCenter, 2.0, 2e-3),
+        ] {
+            let source = photocraft_algo::zigzag_source(bounds, amount, 5.0, style).unwrap();
+            let straight = lines(bounds, 0.0, 5.0, style);
+            for (line, bent) in straight.iter().zip(lines(bounds, amount, 5.0, style)) {
+                for (&(sx, sy), &(x, y)) in line.iter().zip(&bent) {
+                    let (rx_, ry_) = source(cx + x * rx + 0.5, cy + y * ry + 0.5);
+                    let (u, v) = ((rx_ - 0.5 - cx) / rx, (ry_ - 0.5 - cy) / ry);
+                    assert!((u - sx).abs() < tolerance && (v - sy).abs() < tolerance, "{bounds:?} {style:?} {amount}: {x},{y} reads {u},{v}, not {sx},{sy}");
+                }
             }
         }
     }
@@ -85,9 +93,14 @@ fn pond_ripples_and_out_from_center_push_by_pixels_so_a_small_area_bends_more() 
         let large = most_moved(Rect::new(0, 0, 3000, 3000), 20.0, 5.0, style);
         assert!(small > large, "{style:?}: {small} {large}");
     }
-    // Around Center turns by an angle, the same on any size.
-    let turn = |side| most_moved(Rect::new(0, 0, side, side), 20.0, 5.0, ZigZagStyle::AroundCenter);
-    assert!((turn(300) - turn(3000)).abs() < 1e-3, "{} {}", turn(300), turn(3000));
+    // Around Center turns by an angle, the same on any size: point by point, and its centre stays put.
+    let turn = |side| lines(Rect::new(0, 0, side, side), 20.0, 5.0, ZigZagStyle::AroundCenter);
+    for side in [16, 300] {
+        for (a, b) in turn(side).iter().flatten().zip(turn(3000).iter().flatten()) {
+            assert!((a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3, "{side} and 3000: {a:?} {b:?}");
+        }
+        assert!(turn(side)[0].contains(&(0.0, 0.0)), "{side}: the centre stays at the centre");
+    }
 }
 
 #[test]
@@ -125,4 +138,29 @@ fn the_zigzag_dialog_shows_the_drawing_as_a_picture_without_focus() {
         assert!((rect.width() - SIDE).abs() < 1.0 && (rect.height() - SIDE).abs() < 1.0, "smart {smart}: {rect:?}");
         assert!(!grid.accesskit_node().data().supports_action(Action::Focus), "smart {smart}: the drawing takes no focus");
     }
+}
+
+/// A stretch of a line beyond the square's edge is left out, not drawn along the edge; what lies inside is unchanged.
+#[test]
+fn lines_are_cut_at_the_edge_of_the_square() {
+    let close = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4;
+    let cut = inside_square(vec![vec![(0.5, 0.0), (1.2, 0.1), (1.2, 0.3), (0.5, 0.4)], vec![(-0.5, 0.5), (0.5, -0.5)], vec![(2.0, 2.0), (3.0, 3.0)]]);
+    assert_eq!(cut.len(), 3, "{cut:?}");
+    assert!(cut[0].len() == 2 && close(cut[0][0], (0.5, 0.0)) && close(cut[0][1], (1.0, 0.1 * 0.5 / 0.7)), "out at the edge: {cut:?}");
+    assert!(cut[1].len() == 2 && close(cut[1][0], (1.0, 0.3 + 0.1 * 0.2 / 0.7)) && close(cut[1][1], (0.5, 0.4)), "back in: {cut:?}");
+    assert_eq!(cut[2], vec![(-0.5, 0.5), (0.5, -0.5)], "a line inside stays as it is");
+    // The outer grid lines lie on the edge and stay.
+    assert_eq!(inside_square(vec![vec![(1.0, -1.0), (1.0, 1.0)]]), vec![vec![(1.0, -1.0), (1.0, 1.0)]]);
+}
+
+/// On a Smart Object ZigZag ripples the canvas, as the engine renders it, not the object's own bounds.
+#[test]
+fn on_a_smart_object_the_drawing_uses_the_canvas() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48, "background": "transparent"})).unwrap();
+    app.run("select.rect", json!({"x": 8, "y": 8, "width": 16, "height": 16})).unwrap();
+    app.run("edit.fill", json!({"color": "#336699"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    assert_eq!(zigzag_bounds(&mut app), Rect::new(0, 0, 64, 48));
 }

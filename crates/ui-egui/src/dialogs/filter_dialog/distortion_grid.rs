@@ -142,6 +142,75 @@ pub(crate) fn show_moved(ui: &mut egui::Ui, name: &str, lines: GridLines, moved:
     draw(ui, name, polylines_moved(lines, moved))
 }
 
+/// `lines` cut where they leave the square (-1..=1 on both axes): a stretch outside is left out, not drawn along the
+/// edge, and what lies inside stays as it is. A line that leaves and comes back becomes two.
+pub(crate) fn inside_square(lines: Vec<Vec<(f32, f32)>>) -> Vec<Vec<(f32, f32)>> {
+    let mut cut = Vec::new();
+    for line in lines {
+        let mut run: Vec<(f32, f32)> = Vec::new();
+        for pair in line.windows(2) {
+            let &[a, b] = pair else { continue };
+            let Some((from, to)) = segment_inside(a, b) else {
+                if run.len() > 1 {
+                    cut.push(std::mem::take(&mut run));
+                }
+                run.clear();
+                continue;
+            };
+            if run.last() != Some(&from) {
+                if run.len() > 1 {
+                    cut.push(std::mem::take(&mut run));
+                }
+                run.clear();
+                run.push(from);
+            }
+            run.push(to);
+        }
+        if run.len() > 1 {
+            cut.push(run);
+        }
+    }
+    cut
+}
+
+/// The part of the segment from `a` to `b` inside the square, if any (Liang-Barsky). An end inside is kept exactly. The
+/// edge has a hair of slack, a thousandth of a point at [`SIDE`], so an outer line a rounding error past it stays.
+fn segment_inside(a: (f32, f32), b: (f32, f32)) -> Option<((f32, f32), (f32, f32))> {
+    const EDGE: f32 = 1.0 + 1e-5;
+    if ![a.0, a.1, b.0, b.1].iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (mut enter, mut leave) = (0f32, 1f32);
+    for (p, q) in [(-dx, a.0 + EDGE), (dx, EDGE - a.0), (-dy, a.1 + EDGE), (dy, EDGE - a.1)] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+            continue;
+        }
+        let t = q / p;
+        if p < 0.0 {
+            enter = enter.max(t);
+        } else {
+            leave = leave.min(t);
+        }
+        if enter > leave {
+            return None;
+        }
+    }
+    let at = |t: f32| {
+        if t <= 0.0 {
+            a
+        } else if t >= 1.0 {
+            b
+        } else {
+            (a.0 + dx * t, a.1 + dy * t)
+        }
+    };
+    Some((at(enter), at(leave)))
+}
+
 /// Draws the square with `lines`, given in its coordinates.
 fn draw(ui: &mut egui::Ui, name: &str, lines: Vec<Vec<(f32, f32)>>) -> egui::Response {
     let t = crate::theme::Tokens::get(ui.ctx());
@@ -150,11 +219,9 @@ fn draw(ui: &mut egui::Ui, name: &str, lines: Vec<Vec<(f32, f32)>>) -> egui::Res
     painter.rect_filled(rect, 0.0, t.field);
     // Half a point in from the edge, so the outer lines are as wide as the inner ones.
     let inner = rect.shrink(0.5);
-    let to_screen = |(x, y): (f32, f32)| {
-        egui::pos2(inner.center().x + x.clamp(-1.0, 1.0) * inner.width() / 2.0, inner.center().y + y.clamp(-1.0, 1.0) * inner.height() / 2.0)
-    };
+    let to_screen = |(x, y): (f32, f32)| egui::pos2(inner.center().x + x * inner.width() / 2.0, inner.center().y + y * inner.height() / 2.0);
     let stroke = egui::Stroke::new(1.0, t.text);
-    for line in lines {
+    for line in inside_square(lines) {
         painter.add(egui::Shape::line(line.into_iter().map(to_screen).collect(), stroke));
     }
     painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, t.field_border), egui::StrokeKind::Inside);
@@ -234,11 +301,11 @@ pub(crate) fn add_zigzag(app: &mut crate::PhotocraftApp, params: &mut Vec<Param>
     insert_after(params, after, grid);
 }
 
-/// The area a new ZigZag filter ripples: the selection's bounds, else the canvas (a Smart Object's own bounds on one), or
-/// the square's own size without a document.
-fn zigzag_bounds(app: &mut crate::PhotocraftApp) -> photocraft_geom::Rect {
+/// The area a new ZigZag filter ripples: the selection's bounds, else the canvas (also on a Smart Object, where the engine
+/// renders ZigZag over the canvas, not the object's own bounds), or the square's own size without a document.
+pub(crate) fn zigzag_bounds(app: &mut crate::PhotocraftApp) -> photocraft_geom::Rect {
     let side = SIDE as i32;
-    crate::blur_pins::document_bounds(app, true)
+    crate::blur_pins::document_bounds(app, false)
         .map(|[x0, y0, x1, y1]| photocraft_geom::Rect::new(x0 as i32, y0 as i32, x1 as i32, y1 as i32))
         .filter(|b| !b.is_empty())
         .unwrap_or(photocraft_geom::Rect::new(0, 0, side, side))
@@ -270,10 +337,12 @@ pub(crate) fn zigzag_moved(bounds: photocraft_geom::Rect, amount: f32, ridges: f
     let source = photocraft_algo::zigzag_source(bounds, -amount, ridges, style);
     let (rx, ry) = (bounds.width() as f32 / 2.0, bounds.height() as f32 / 2.0);
     let (cx, cy) = (bounds.x0 as f32 + rx, bounds.y0 as f32 + ry);
+    // The filter takes and gives sample centres and works on pixel positions half a sample off them, around (cx, cy):
+    // the half goes on before and comes off after, so the centre stays put on any size.
     move |u, v| match &source {
         Some(source) => {
-            let (x, y) = source(cx + u * rx, cy + v * ry);
-            ((x - cx) / rx, (y - cy) / ry)
+            let (x, y) = source(cx + u * rx + 0.5, cy + v * ry + 0.5);
+            ((x - 0.5 - cx) / rx, (y - 0.5 - cy) / ry)
         }
         None => (u, v),
     }
