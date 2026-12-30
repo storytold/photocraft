@@ -369,6 +369,9 @@ mod parse_hex_tests {
 mod color_balance_identity_tests;
 
 #[cfg(test)]
+mod fill_path_mask_tests;
+
+#[cfg(test)]
 mod fill_path_locked_transparency_tests;
 
 #[cfg(test)]
