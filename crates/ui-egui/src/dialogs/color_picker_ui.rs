@@ -23,7 +23,11 @@ use serde_json::{Value, json};
 use std::hash::Hash;
 
 use crate::PhotocraftApp;
-use crate::dialogs::{channel_options_ui, params};
+use crate::dialogs::{
+    channel_options_ui,
+    filter_dialog::rows::{INDEXED_COLOR, MATTE, MATTE_COLOR},
+    params,
+};
 use crate::shape_fill_ui::{GradientStopTarget, ShapeTarget};
 
 /// RGB precision of the target captured when a picker opens.
@@ -124,6 +128,8 @@ pub(crate) enum PickTarget {
         parent: DialogId,
         key: String,
         domain: PickerDomain,
+        /// The previous Matte when choosing Custom… opened the picker, possibly absent from the fields.
+        matte_before: Option<Option<FieldValue>>,
     },
     /// The Crop shield's custom colour.
     CropShield,
@@ -582,13 +588,18 @@ fn channel_color_name(app: &PhotocraftApp, parent: &str) -> Option<&'static str>
 }
 
 /// Opens the colour child of `parent`'s `request`; its OK waits for [`answer_for`].
-pub(crate) fn open_for_request(app: &mut PhotocraftApp, parent: DialogId, request: ColorRequest) -> DialogId {
+pub(crate) fn open_for_request(app: &mut PhotocraftApp, parent: DialogId, mut request: ColorRequest) -> DialogId {
     let parent_dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(parent);
+    let matte_before = parent_dialog.filter(|dialog| dialog.key() == Some(INDEXED_COLOR) && request.key == MATTE).map(|dialog| {
+        request.key = MATTE_COLOR.to_owned();
+        request.title = Some(tl!("Matte Color").into());
+        dialog.fields().get(MATTE).cloned()
+    });
     let domain = match parent_dialog.and_then(StackDialog::key) {
         Some(command @ ("edit.fill" | "edit.stroke")) if request.key == "color" => PickerDomain::for_form(&params::captured(app, command)),
         _ => PickerDomain::Legacy,
     };
-    let target = PickTarget::Request { parent, key: request.key.clone(), domain };
+    let target = PickTarget::Request { parent, key: request.key.clone(), domain, matte_before };
     let inks = request.color.and_then(|color| request_inks(parent_dialog?.fields(), &request.key, color));
     let name = if request.key == "color" { parent_dialog.and_then(StackDialog::key).and_then(|key| channel_color_name(app, key)) } else { None };
     let request = match name {
@@ -740,12 +751,6 @@ fn close(app: &mut PhotocraftApp, id: DialogId, picked: Option<PickedColor>) {
     crate::dialogs::canvas_input::disarm_dropper(app);
     let profile = app.tool_picker_converters.remove(&id);
     let Some(target) = app.color_targets.remove(&id) else { return };
-    // A cancelled Matte Color picker that choosing Custom… opened puts back the Matte chosen before (#29053).
-    if let PickTarget::Request { parent, key, .. } = &target
-        && key == crate::filter_dialog::rows::MATTE_COLOR
-    {
-        crate::filter_dialog::rows::matte_picker_closed(app, *parent, picked.is_none());
-    }
     let Some(picked) = picked else { return };
     // A colour that applies to nothing is not a colour used, so it stays out of the Recently Used Colors too.
     if matches!(target, PickTarget::Inapplicable) {
@@ -831,8 +836,12 @@ fn commit(app: &mut PhotocraftApp, profile: Option<CmykConverter>, target: PickT
         PickTarget::SolidFill { document, layer, domain } => crate::solid_fill_ui::confirm(app, *document, *layer, *domain, picked),
         PickTarget::NewSolidFill { document, domain } => crate::solid_fill_ui::confirm_new(app, *document, *domain, picked),
         PickTarget::FillBehind { document, layer, domain } => crate::solid_fill_ui::confirm_fill_behind(app, *document, *layer, *domain, picked),
-        PickTarget::Request { parent, key, domain } => {
+        PickTarget::Request { parent, key, domain, matte_before } => {
             if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(*parent) {
+                // Commit Custom… and its colour in the same history step. Keep any later Matte choice from automation.
+                if matte_before.as_ref().is_some_and(|before| before.as_ref() == dialog.fields().get(MATTE)) {
+                    dialog.set_field(MATTE, FieldValue::from("custom"));
+                }
                 // The colour goes in with its inks at once, so an OK of the parent right after this one (an agent's next
                 // request, before a dialog pass has taken the answer) fills with it; a row with opacity keeps its own.
                 let [r, g, b] = picked.color.to_rgb_array();

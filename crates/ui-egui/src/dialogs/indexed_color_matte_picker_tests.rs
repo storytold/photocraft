@@ -1,6 +1,6 @@
 //! #29053: choosing Custom… in the Indexed Color dialog's Matte list opens "Color Picker (Matte Color)" at once, at
-//! white the first time whatever the foreground colour; Cancel puts back the Matte chosen before, OK applies the colour.
-//! Automation still sets `matte` to `custom` with `matteColor` and opens no picker.
+//! white the first time whatever the foreground colour. Cancel preserves the Matte and its history, and OK applies
+//! Custom… and its colour in one step. Automation still sets `matte` to `custom` with `matteColor` and opens no picker.
 
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog};
@@ -17,7 +17,7 @@ use crate::dialogs::testing::{cancel, confirm};
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// A 2 x 1 32-bit document whose left pixel is red at 75 % and whose right pixel is clear, with a black foreground.
-fn harness() -> H {
+fn app() -> Box<PhotocraftApp> {
     let mut session = photocraft_engine::Session::new();
     session.execute("file.new", json!({"width": 2, "height": 1, "depth": 32, "background": "transparent"})).unwrap();
     session
@@ -28,7 +28,11 @@ fn harness() -> H {
         })
         .unwrap();
     session.execute("tools.setColors", json!({"foreground": "#000000"})).unwrap();
-    let app = PhotocraftApp::new(session, crate::Services::default());
+    PhotocraftApp::new(session, crate::Services::default())
+}
+
+fn harness() -> H {
+    let app = app();
     let h = Harness::builder()
         .with_context(app.ctx().clone())
         .with_size(egui::vec2(900.0, 1000.0))
@@ -75,7 +79,7 @@ fn custom_opens_the_matte_color_picker_at_white() {
     assert!(h.query_all_by_label(&title_for(tl!("Matte Color"))).next().is_some(), "titled Color Picker (Matte Color)");
     let start = picker::current(h.state(), picker_id).expect("the picker shows a colour").color.to_rgb_array();
     assert_eq!(start, [1.0, 1.0, 1.0], "white the first time, though the foreground is black");
-    assert_eq!(fields(&h, id).text("matte"), Some("custom"));
+    assert_eq!(fields(&h, id).text("matte"), Some("none"), "the Matte choice waits for the picker to be confirmed");
 }
 
 #[test]
@@ -89,6 +93,44 @@ fn cancel_puts_back_the_matte_chosen_before() {
     assert!(crate::color_picker_ui::top(h.state()).is_none(), "Cancel closes the picker");
     assert_eq!(fields(&h, id).text("matte"), Some("gray"), "the Matte chosen before is back");
     assert!(h.query_all_by_role(Role::ComboBox).any(|node| node.value().as_deref() == Some("50% Gray")), "the list shows it");
+}
+
+#[test]
+fn undo_and_redo_skip_the_cancelled_custom_matte() {
+    use crate::shortcut_dispatch::tests::{app_harness, tap};
+    use egui::{Key, Modifiers};
+
+    let mut h = app_harness(app());
+    let id = open_indexed(&mut h);
+    assert!(choose_matte(&mut h, "None", "50% Gray").is_none());
+    let picker_id = choose_matte(&mut h, "50% Gray", "Custom…").expect("the picker opens");
+    picker::set_color(h.state_mut(), picker_id, "#0000ff");
+    cancel(h.state_mut(), picker_id).unwrap();
+    h.run_steps(4);
+    assert_eq!(fields(&h, id).text("matte"), Some("gray"));
+
+    tap(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(fields(&h, id).text("matte"), Some("none"));
+    let picker_id = choose_matte(&mut h, "None", "Custom…").expect("Custom… can be picked after Undo");
+    cancel(h.state_mut(), picker_id).unwrap();
+    h.run_steps(4);
+    tap(&mut h, Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert_eq!(fields(&h, id).text("matte"), Some("gray"));
+    tap(&mut h, Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert_eq!(fields(&h, id).text("matte"), Some("gray"), "there is no redo entry for the cancelled picker");
+
+    let before = fields(&h, id);
+    let picker_id = choose_matte(&mut h, "50% Gray", "Custom…").expect("Custom… can be picked again");
+    picker::set_color(h.state_mut(), picker_id, "#0000ff");
+    confirm(h.state_mut(), picker_id).unwrap();
+    h.run_steps(4);
+    let accepted = fields(&h, id);
+    assert_eq!(accepted.text("matte"), Some("custom"));
+    assert_eq!(accepted.color("matteColor"), Some([0.0, 0.0, 1.0]));
+    tap(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(fields(&h, id), before, "one Undo restores both the earlier choice and colour");
+    tap(&mut h, Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert_eq!(fields(&h, id), accepted, "one Redo reapplies both the choice and colour");
 }
 
 #[test]
@@ -129,6 +171,19 @@ fn automation_sets_a_custom_matte_without_a_picker() {
     h.run_steps(3);
     let [r, g, b, _] = edge(&h);
     assert!((r - 0.75).abs() <= 1.0 / 255.0 && g.abs() <= 1.0 / 255.0 && (b - 0.25).abs() <= 1.0 / 255.0, "{:?}", edge(&h));
+}
+
+#[test]
+fn picker_ok_preserves_a_matte_set_while_it_was_open() {
+    let mut h = harness();
+    let id = open_indexed(&mut h);
+    let picker_id = choose_matte(&mut h, "None", "Custom…").expect("the picker opens");
+    set(&mut h, id, "matte", json!("gray"));
+    picker::set_color(h.state_mut(), picker_id, "#0000ff");
+    confirm(h.state_mut(), picker_id).unwrap();
+    h.run_steps(4);
+    assert_eq!(fields(&h, id).text("matte"), Some("gray"));
+    assert_eq!(fields(&h, id).color("matteColor"), Some([0.0, 0.0, 1.0]));
 }
 
 #[test]

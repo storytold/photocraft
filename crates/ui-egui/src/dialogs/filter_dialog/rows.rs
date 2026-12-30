@@ -23,7 +23,7 @@ use craft::ui::choice::{Checkbox, Swatch};
 use craft::ui::contract::{Bind, Entry, Outcome as _, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::{DialogId, StackDialog as _};
 use craft::ui::layout_components::Row;
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamKind};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamKind, set_param_field};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Label;
@@ -49,6 +49,8 @@ const EXTRUDE: &str = "filter.stylize.extrude";
 /// The note HDR Toning shows in place of options for Highlight Compression and Equalize Histogram (#14725).
 const HDR_NO_OPTIONS: &str = "__hdrNoOptions";
 
+/// The Indexed Color choice and the request key when its menu opens the picker.
+pub(crate) const MATTE: &str = "matte";
 /// Where Indexed Color's custom matte colour is kept; `matte` is `custom` while it applies.
 pub(crate) const MATTE_COLOR: &str = "matteColor";
 /// The Replace Color dropper armed: `sample`, `add`, `subtract`, or empty when none is.
@@ -290,72 +292,46 @@ fn indexed_color(params: &mut Vec<Param>) {
         ("noise", Label::from(tl!("Noise"))),
     ]);
     relist(params, "dither", dither, &[1]);
-    let Some(at) = params.iter().position(|p| p.key == "matte") else { return };
-    relist(params, "matte", matte_options(), &[1, 7]);
-    // Choosing Custom…, also while it is the current one, opens "Color Picker (Matte Color)" at once (#29053), at white
-    // the first time, as the reference does, then at the colour picked last. A cancelled picker puts back the Matte
-    // chosen before ([`follow_matte`], [`matte_picker_closed`]).
-    if let Some(matte) = row(params, "matte") {
-        *matte = matte.clone().option_picks_color("custom", MATTE_COLOR, tl!("Matte Color"));
-    }
-    let matte_color = Param::new(MATTE_COLOR, Label::from(tl!("Matte Color")), ParamKind::color(Some([1.0; 3]))).visible_when("matte", "custom");
-    params.insert(at + 1, matte_color);
+    let Some(at) = params.iter().position(|p| p.key == MATTE) else { return };
+    relist(params, MATTE, matte_options(), &[]);
+    // The choice schema supplies defaults and remembers the selection. The drawn row handles the picker transaction.
+    let label = params[at].label.clone();
+    params[at].shown = false;
+    params.insert(at, matte_menu(label));
+    let matte_color = Param::new(MATTE_COLOR, Label::from(tl!("Matte Color")), ParamKind::color(Some([1.0; 3]))).visible_when(MATTE, "custom");
+    params.insert(at + 2, matte_color);
 }
 
-/// What the Indexed Color dialog showed of its Matte, kept beside the dialog rather than in its values, so it is no
-/// step of the dialog's own Undo (#29053).
-#[derive(Clone, Default)]
-struct MatteSeen {
-    /// The Matte shown after the last pass; `None` for the row's default.
-    shown: Option<String>,
-    /// The Matte to put back when the picker Custom… opened is cancelled: `Some(None)` for the row's default.
-    before: Option<Option<String>>,
-}
-
-/// One slot: one Indexed Color dialog is open at a time, and each opening starts it afresh ([`forget_matte_seen`]).
-fn matte_seen_id() -> egui::Id {
-    egui::Id::unique("pc-indexed-matte")
-}
-
-/// The Indexed Color dialog opens: nothing an earlier opening kept for a Cancel carries over (#29053).
-pub(crate) fn forget_matte_seen(ctx: &egui::Context) {
-    ctx.data_mut(|data| data.remove::<MatteSeen>(matte_seen_id()));
-}
-
-/// After a pass of the Indexed Color dialog, whose colour request (if any) asked for `requested`: a Matte Color
-/// picker asked for while the dialog showed another Matte than Custom… came from choosing Custom… in the list, so the
-/// Matte shown before is kept for a Cancel (#29053). One asked for while Custom… was showing (its colour row, or Custom…
-/// chosen again) keeps nothing, so its Cancel changes nothing. The dialog's remembered values count, as they are what
-/// it showed.
-pub(crate) fn follow_matte(ctx: &egui::Context, dialog: &HostedParamDialog, requested: Option<&str>) {
-    let mut seen = ctx.data(|data| data.get_temp::<MatteSeen>(matte_seen_id())).unwrap_or_default();
-    let now = dialog.fields().text("matte").map(str::to_owned);
-    if requested == Some(MATTE_COLOR) && seen.shown.as_deref() != Some("custom") {
-        seen.before = Some(seen.shown.clone());
-    }
-    seen.shown = now;
-    ctx.data_mut(|data| data.insert_temp(matte_seen_id(), seen));
-}
-
-/// The Matte Color picker of the dialog `parent` closed, cancelled when `cancelled`. A Cancel of the picker that
-/// choosing Custom… opened puts back the Matte chosen before, in the list and the preview (#29053); OK keeps Custom….
-/// Nothing changes for another dialog.
-pub(crate) fn matte_picker_closed(app: &mut PhotocraftApp, parent: DialogId, cancelled: bool) {
-    let ctx = app.ctx().clone();
-    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(parent) else { return };
-    if dialog.key() != Some(INDEXED_COLOR) {
-        return;
-    }
-    let mut seen = ctx.data(|data| data.get_temp::<MatteSeen>(matte_seen_id())).unwrap_or_default();
-    let Some(before) = seen.before.take() else { return };
-    if cancelled {
-        match &before {
-            Some(matte) => dialog.set_field("matte", FieldValue::Text(matte.clone())),
-            None => dialog.clear_field("matte"),
+/// Custom… opens the picker at the last chosen colour (white the first time, #29053). The picker commits the
+/// selection and colour together on OK, so Cancel leaves the Matte and the dialog's history alone.
+fn matte_menu(label: Label) -> Param {
+    let mut entries = Vec::new();
+    for (at, (id, name)) in matte_options().into_iter().enumerate() {
+        if matches!(at, 1 | 7) {
+            entries.push(Entry::separator());
         }
-        seen.shown = before;
+        entries.push(Entry::new(id.clone(), name).key(id));
     }
-    ctx.data_mut(|data| data.insert_temp(matte_seen_id(), seen));
+    Param::custom("matteMenu", label.clone(), move |ui, fields, cx| {
+        let current = fields.text(MATTE).unwrap_or("none").to_owned();
+        let mut select = Select::new(label.clone(), Bind::given(current), &entries);
+        if let Some(key) = cx.part_key(MATTE) {
+            select = select.automation_key(key);
+        }
+        let shown = select.show(ui);
+        match shown.events.committed().map(String::as_str) {
+            Some("custom") => cx.pick_color(MATTE, Srgba::from_rgb_array(fields.color(MATTE_COLOR).unwrap_or([1.0; 3]))),
+            Some(matte) => fields.set(MATTE, matte),
+            None => {}
+        }
+        shown.response().clone()
+    })
+    .companions([MATTE, MATTE_COLOR])
+    .on_set(|fields, key, value| {
+        // Automation uses the same choice validation and can set the colour regardless of the visible swatch.
+        let choice = Param::new(MATTE, Label::Empty, ParamKind::choice(matte_options(), None)).option_picks_color("custom", MATTE_COLOR, Label::Empty);
+        set_param_field(&[choice], fields, key, value)
+    })
 }
 
 // --- Shape Blur ------------------------------------------------------------------------------------------------
