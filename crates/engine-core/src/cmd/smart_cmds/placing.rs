@@ -436,6 +436,17 @@ fn holds_canvas_laid_fill(layers: &[Layer]) -> bool {
         .any(|l| matches!(l.content, LayerContent::Fill(Fill::Gradient { .. } | Fill::Pattern { .. })) || l.children().is_some_and(holds_canvas_laid_fill))
 }
 
+/// Whether the layer's paint is laid out over the canvas and not in the layer's own frame, so that a smaller canvas would stretch
+/// or move it.
+fn painted_over_canvas(l: &Layer) -> bool {
+    let over_canvas = |fill: &Fill| matches!(fill, Fill::Gradient { align: false, .. } | Fill::Pattern { link: false, .. });
+    match &l.content {
+        LayerContent::Fill(fill) => over_canvas(fill),
+        LayerContent::Shape(shape) => shape.fill.as_ref().is_some_and(over_canvas) || shape.stroke.as_ref().is_some_and(|stroke| over_canvas(&stroke.paint)),
+        _ => false,
+    }
+}
+
 fn any_layer(l: &Layer, f: &dyn Fn(&Layer) -> bool) -> bool {
     f(l) || l.children().is_some_and(|c| c.iter().any(|c| any_layer(c, f)))
 }
@@ -591,7 +602,8 @@ pub fn layers_to_smart(doc: &Document, name: &str, layers: Vec<Layer>) -> Result
 }
 
 /// The layers `ids` of `doc` as a document of their own, for a graphic of the Libraries panel (#31322): cropped to what they
-/// show, as Convert to Smart Object crops its contents. `None` when they show nothing.
+/// show, as Convert to Smart Object crops its contents, but to the canvas when their paint depends on it. `None` when they show
+/// nothing.
 pub(crate) fn document_of_layers(doc: &Document, name: &str, ids: &[LayerId]) -> Result<Option<Document>> {
     let layer = |id: &LayerId| doc.layer(*id).ok_or(EngineError::NoLayer(*id));
     let layers = if let [only] = ids {
@@ -603,12 +615,13 @@ pub(crate) fn document_of_layers(doc: &Document, name: &str, ids: &[LayerId]) ->
         }
         layers
     };
-    Ok(cropped_contents(doc, name, layers, None)?.map(|(contents, ..)| contents))
+    Ok(cropped_contents(doc, name, layers, None, &painted_over_canvas)?.map(|(contents, ..)| contents))
 }
 
 /// [`layers_to_smart`], with the bounds the contents get when `layers` render nothing (`None`: an error).
 fn build_smart(doc: &Document, name: &str, layers: Vec<Layer>, empty_bounds: Option<Rect>) -> Result<Layer> {
-    let (sub, b, buf) = cropped_contents(doc, name, layers, empty_bounds)?.ok_or_else(|| other("the layer is empty, so there is nothing to convert"))?;
+    let (sub, b, buf) =
+        cropped_contents(doc, name, layers, empty_bounds, &|_| false)?.ok_or_else(|| other("the layer is empty, so there is nothing to convert"))?;
     let fmt = doc.pixel_format();
     let mut cache = buffer_to_surface(&buf, fmt);
     cache = photocraft_algo::resample::crop_surface(&cache, b);
@@ -636,12 +649,13 @@ fn build_smart(doc: &Document, name: &str, layers: Vec<Layer>, empty_bounds: Opt
 }
 
 /// The document a smart object keeps `layers` in, cropped to what they show, with those bounds in `doc` and the render they were
-/// found in. `None` when they show nothing and there are no `empty_bounds`.
+/// found in. `None` when they show nothing and there are no `empty_bounds`. With a layer that `keeps_canvas` nothing is cropped.
 fn cropped_contents(
     doc: &Document,
     name: &str,
     layers: Vec<Layer>,
     empty_bounds: Option<Rect>,
+    keeps_canvas: &dyn Fn(&Layer) -> bool,
 ) -> Result<Option<(Document, Rect, photocraft_compose::Buffer)>> {
     let (mut sub, region, buf) = render_smart_contents(doc, name, layers)?;
     let mut b = alpha_bounds(&buf, region);
@@ -662,6 +676,9 @@ fn cropped_contents(
     // render what the cache holds.
     if sub.layers.iter().any(|l| any_layer(l, &|x| matches!(x.content, LayerContent::Filter(_)))) {
         b = region;
+    }
+    if sub.layers.iter().any(|l| any_layer(l, keeps_canvas)) {
+        b = doc.bounds();
     }
     sub.layers.iter_mut().for_each(|l| shift_layer(l, -b.x0, -b.y0));
     sub.size = Size::new(b.width(), b.height());

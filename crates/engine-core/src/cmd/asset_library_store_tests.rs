@@ -510,12 +510,32 @@ fn a_libraries_folder_that_cannot_be_read_costs_no_brushes() {
         (s, warnings)
     };
     let (mut s, _) = start();
-    picture(&mut s);
-    run(&mut s, "edit.defineBrushPreset", json!({"name": "Mine"}));
+    let presets = std::sync::Arc::make_mut(&mut *s.tools.presets);
+    let mut mine = presets[0].clone();
+    (mine.name, mine.group, mine.builtin) = ("Mine".into(), "Ink".into(), false);
+    presets.push(mine);
+    s.brush_presets_changed();
     s.sync_preset_store();
     std::fs::write(dir.path().join(LIBRARIES_DIR), b"a file").unwrap();
     let (mut s, warnings) = start();
     assert!(s.tools.presets.iter().any(|preset| preset.name == "Mine"));
     assert!(warnings.len() == 1 && warnings[0].starts_with("Libraries: "), "{warnings:?}");
     assert!(s.execute("library.list", json!({})).is_err());
+}
+
+/// A gradient that is not aligned with its layer runs over the canvas, and a selection shows a part of it.
+#[test]
+fn a_part_of_a_gradient_over_the_canvas_keeps_its_colors() {
+    let (mut s, _) = start(&MemBackend::default());
+    run(&mut s, "file.new", json!({"width": 100, "height": 10}));
+    run(&mut s, "select.rect", json!({"x": 40, "y": 0, "width": 20, "height": 10}));
+    run(&mut s, "layer.newFillLayer.gradient", json!({"angle": 0, "align": false, "stops": [[0, "#000000"], [1, "#ffffff"]]}));
+    let library = create(&mut s, "Mine");
+    let item = add(&mut s, &library, json!({"type": "graphic"}));
+    let doc = &s.active().unwrap().doc;
+    let graphic = graphic_document(&s, &library, &item).unwrap();
+    let [shown, kept] = [&**doc, &graphic].map(|doc| photocraft_compose::render(doc, doc.bounds()));
+    for x in [42, 57] {
+        assert_eq!(kept.get(x, 5), shown.get(x, 5));
+    }
 }
