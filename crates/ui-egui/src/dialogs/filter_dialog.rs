@@ -225,6 +225,8 @@ fn range_unit(command: &str, p: Param) -> Param {
         p.decimals(0)
     } else if is_pixel_param_of(command, &p.key) {
         p.unit(UnitKind::Pixels)
+    } else if command == "filter.noise.reduceNoise" && matches!(p.key.as_str(), "preserveDetails" | "reduceColorNoise" | "sharpenDetails") {
+        p.unit(UnitKind::Percent)
     } else if p.key == "angle" {
         p.unit(UnitKind::Degrees)
     } else if (p.key == "amount" && (max <= 500.0 || command == "filter.distort.ripple"))
@@ -957,6 +959,11 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         .map(|p| super::match_color_amounts::row(command, &p).unwrap_or(p))
         .map(|p| if command == "filter.distort.pinch" && p.key == "amount" { p.access_key('A') } else { p })
         .collect();
+    if command == "filter.noise.reduceNoise"
+        && let Some(row) = list.iter_mut().find(|p| p.key == "removeJpegArtifact")
+    {
+        row.label = Label::from(tl!("Remove JPEG Artifact"));
+    }
     if command == crate::bitmap_dialog::COMMAND {
         list = crate::bitmap_dialog::params(app);
     }
