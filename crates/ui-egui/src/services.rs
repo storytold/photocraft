@@ -709,6 +709,11 @@ pub struct Services {
     /// start a control server that only environment variables asked for (#35237).
     #[cfg(not(target_arch = "wasm32"))]
     pub agent_link: Option<craft::automation::agents::AgentLink>,
+    /// Why [`Self::agent_link`] is `None` when the person can do something about it, in English
+    /// (translated when shown): [`CONTROL_SERVER_FAILED`]. The Agents page and Window › Agent show
+    /// it. `None` otherwise, and with a link.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub agent_link_problem: Option<&'static str>,
     /// The ArtCraft Launcher's agents switch behind the suite's `AI-MCP` flag, watched on its own
     /// thread. `None` is no flag and no launcher (the web, tests that don't set it).
     #[cfg(not(target_arch = "wasm32"))]
@@ -843,7 +848,25 @@ pub struct Services {
     pub at_exit: Option<AtExitFn>,
 }
 
+/// The [`Services::agent_link_problem`] of a launch that couldn't start the control server only
+/// environment variables asked for (#35237); the startup notice says it too.
+#[cfg(not(target_arch = "wasm32"))]
+pub const CONTROL_SERVER_FAILED: &str = tl_en!(
+    "The control server that the environment variables asked for couldn't start. Agents can connect again once you fix or remove those variables and restart PhotoCraft."
+);
+
 impl Services {
+    /// The agent link's status. Without a link, its problem is [`Self::agent_link_problem`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn agent_link_status(&self) -> craft::automation::agents::AgentLinkStatus {
+        if let Some(link) = &self.agent_link {
+            return link.status().clone();
+        }
+        let mut status = craft::automation::agents::AgentLinkStatus::default();
+        status.problem = self.agent_link_problem.map(|why| craft::automation::agents::LinkProblem::App(tl!(why).to_owned()));
+        status
+    }
+
     /// Install the automation services (see [`AutomationServices`]).
     pub fn set_automation(&mut self, a: AutomationServices) {
         self.automation_generation = self.automation_generation.wrapping_add(1);

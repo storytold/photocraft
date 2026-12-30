@@ -493,6 +493,8 @@ fn control_not_started_notice(error: &ControlError) -> ControlNotice {
     let remove =
         i18n::t("If you no longer use the add-on, remove the environment variables whose names start with PHOTOCRAFT_CONTROL_ or PHOTOCRAFT_AUTOMATION_.");
     lines.push(remove.to_owned());
+    // The window's own agent connection is off too (`own_agent_link`). Translated when shown.
+    lines.push(photocraft_ui_egui::CONTROL_SERVER_FAILED.to_owned());
     ControlNotice { title: i18n::t("Add-ons can't connect"), lines, failed: true, args }
 }
 
@@ -528,10 +530,11 @@ fn open_control(
 
 /// The agent link of a window with no launch server: the agents switch and Preferences › AI
 /// Integrations start and stop its own server. None after a server that only variables asked for
-/// couldn't start (`env_failed`): the notice says to remove the variables, and a server that came
-/// up on the same port meanwhile would run under other credentials and folders.
+/// couldn't start (`env_failed`): a server that came up on the same port meanwhile would run under
+/// other credentials and folders. The window then keeps why, for the Agents page and Window › Agent.
 fn own_agent_link(app: &mut PhotocraftApp, env_failed: bool) -> Option<craft::automation::agents::AgentLink> {
     if env_failed {
+        app.services.agent_link_problem = Some(photocraft_ui_egui::CONTROL_SERVER_FAILED);
         return None;
     }
     app.services.agent_automation = Some(Box::new(services::agent_automation));
@@ -1444,8 +1447,11 @@ mod tests {
         let mut app = super::PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
         assert!(super::own_agent_link(&mut app, true).is_none());
         assert!(app.services.agent_automation.is_none(), "no policy for a server that isn't there");
+        assert!(app.services.agent_link_problem.is_some(), "the window keeps why");
+        let mut app = super::PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
         assert!(super::own_agent_link(&mut app, false).is_some());
         assert!(app.services.agent_automation.is_some());
+        assert!(app.services.agent_link_problem.is_none());
     }
 
     fn agent_prefs(allow: bool, port: u32) -> photocraft_engine::prefs::Integrations {
