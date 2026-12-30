@@ -681,7 +681,8 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
             (amplitude + drift).ceil() as i32 + 2
         }
         F::BasRelief => gs(basrelief_sigma(e)) + 2,
-        F::Charcoal => gs(1.0) + 2,
+        // Twice: hidden pixels within the reach take their colour from up to that far further.
+        F::Charcoal => 2 * charcoal_radius(e).max(CHARCOAL_DETAIL) as i32,
         F::Chrome => gs(1.0 + g("smoothness") * 0.4) + 2,
         F::ConteCrayon => 0,
         F::GraphicPen => (g("strokeLength") / 2.0) as i32 + 2,
@@ -2255,6 +2256,58 @@ fn sketch_note_paper(e: &GalleryEffect, win: &mut Win, hidden: &[bool], fg: Px, 
     }
 }
 
+/// The thin stick picks up detail up to an eight-pixel check. At maximum
+/// thickness the dark side of a step carries an outline about 11 pixels wide in every
+/// direction (#28781).
+const CHARCOAL_DETAIL: usize = 8;
+
+fn charcoal_radius(e: &GalleryEffect) -> usize {
+    (e.get("charcoalThickness") * 1.5).round() as usize
+}
+
+/// How far the tone at `p` stands out from the two samples `r` away on one axis, a line of `len`
+/// window pixels that starts at `origin` and is read by `tone`: positive only when both samples are
+/// lighter or both are darker. Beside the edge of `frame` (start, end) a sample that would leave it
+/// is reflected about the border, so a band that touches the border counts as twice its width and a
+/// feature there still has contrasting neighbours. The result is `(contrast, lone)`. The inside
+/// sample counts only if the border pixel is not across the pixel's tone from it, and only as far as
+/// the change towards it is not a steady slope, so a gradient that runs into the border has no detail
+/// there. When the reflected sample does not contrast (a plain step, or a band wider than `r`), that
+/// value is not contrast but `lone`, signed by the direction of the sample: the caller counts it only
+/// when the other axis has a lone sample in the same direction, as in the corner cell of a checker.
+/// A frame too small for either side gives zero.
+fn charcoal_contrast(p: usize, r: usize, origin: i64, len: usize, frame: (i64, i64), tone: impl Fn(usize) -> f32) -> (f32, f32) {
+    let at = origin + p as i64;
+    let r = r as i64;
+    let inside = |v: i64| v >= frame.0 && v < frame.1;
+    let read = |v: i64| tone((v - origin).clamp(0, len as i64 - 1) as usize);
+    let t = tone(p);
+    let (below, above) = (inside(at - r), inside(at + r));
+    if !inside(at) || (below && above) {
+        let (a, b) = (read(at - r), read(at + r));
+        return ((a.min(b) - t).max(t - a.max(b)), 0.0);
+    }
+    if !(below || above) {
+        return (0.0, 0.0);
+    }
+    let (toward, border) = if above { (1, frame.0) } else { (-1, frame.1 - 1) };
+    // In f64 no difference of two finite tones overflows.
+    let t = f64::from(t);
+    let sample = f64::from(read(at + toward * r));
+    if (f64::from(read(border)) - t) * (sample - t) < 0.0 {
+        return (0.0, 0.0);
+    }
+    // The missing sample, reflected about the border.
+    let missing = at - toward * r;
+    let reflected = f64::from(read(2 * if above { frame.0 } else { frame.1 } - 1 - missing));
+    // The border pixel itself has nothing behind it to show a slope, so compare the two halves of
+    // the way to the sample (for the nearest sample, the two steps inwards): equal on a ramp.
+    let middle = f64::from(read(at + toward * (r / 2).max(1)));
+    let far = f64::from(read((at + toward * r.max(2)).clamp(frame.0, frame.1 - 1)));
+    let steady = (sample - t).abs().min((far - 2.0 * middle + t).abs());
+    if (reflected - t) * (sample - t) > 0.0 { (steady.min((reflected - t).abs()) as f32, 0.0) } else { (0.0, (steady * (sample - t).signum()) as f32) }
+}
+
 /// Sketch filters (foreground is ink, background is paper).
 fn apply_sketch(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) -> bool {
     let g = |k: &str| e.get(k);
@@ -2298,15 +2351,72 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) ->
             }
         }
         F::Charcoal => {
-            let (th, det, bal) = (g("charcoalThickness"), g("detail") / 5.0, g("lightDarkBalance") / 100.0);
-            let mut l = win.lum();
-            blur1(&mut l, w, h, 1.0);
-            let edge = grad_mag(&l, w, h);
+            let radius = charcoal_radius(e);
+            let thick = (g("charcoalThickness") - 1.0) / 6.0;
+            // Fit the share of the checker covered by strokes at Detail 0 and 5,
+            // keeping peak ink strength roughly constant as the marks grow.
+            let amount = g("detail") / 5.0;
+            let threshold = 0.77 - 0.08 * amount;
+            let strength = (1.0 - thick) * 0.84 / (1.0 - threshold);
+            let pressure = 0.5 + g("lightDarkBalance") / 100.0;
+            // The colour stored under transparency must not read as detail or an edge, and every
+            // pixel read below is within the reach of a visible one.
+            bleed_into_hidden(&mut win.c, hidden, w, h, radius.max(CHARCOAL_DETAIL) as i32);
+            let tone: Vec<_> = win
+                .c
+                .iter()
+                .map(|&p| {
+                    // Sum in a fixed order in f64 so channel swaps and finite HDR values cannot create false edges.
+                    let mut channels = p;
+                    channels.sort_unstable_by(f32::total_cmp);
+                    let [low, middle, high] = channels.map(f64::from);
+                    // Add the extremes first so large opposite values can cancel before adding the middle.
+                    let t = ((low + high + middle) / 3.0) as f32;
+                    // Keep every tone finite so no difference of two tones can be NaN: infinity
+                    // counts as the largest value, and no number as black.
+                    if t.is_nan() { 0.0 } else { t.clamp(f32::MIN, f32::MAX) }
+                })
+                .collect();
+            let (frame_x, frame_y) = ((ctx.bounds.x0 as i64, ctx.bounds.x1 as i64), (ctx.bounds.y0 as i64, ctx.bounds.y1 as i64));
+            let origin = (win.r.x0 as i64, win.r.y0 as i64);
             for i in 0..win.c.len() {
-                let (x, y) = win.xy(i);
-                let sn = strokes(x, y, (1, 1), 8.0 + th * 3.0, 0.6 + th * 0.5, 131) - 0.5;
-                let cov = smoothstep(1.0 - bal - 0.2, 1.0 - bal + 0.2, 1.0 - l[i] + sn * 0.6) + clamp01(edge[i] * det * 6.0);
-                win.c[i] = mix(bg, fg, clamp01(cov));
+                let (x, y) = (i % w, i / w);
+                // A light or dark feature has contrasting neighbours on both sides.
+                // Flats, ramps and isolated steps have no such fine detail.
+                let mut detail = 0.0_f32;
+                for r in [1, 2, 4, CHARCOAL_DETAIL] {
+                    let (row, row_lone) = charcoal_contrast(x, r, origin.0, w, frame_x, |x| tone[y * w + x]);
+                    let (column, column_lone) = charcoal_contrast(y, r, origin.1, h, frame_y, |y| tone[y * w + x]);
+                    detail = detail.max(row).max(column);
+                    // Only in a corner, where both axes lack a side, is one sample enough.
+                    if row_lone * column_lone > 0.0 {
+                        detail = detail.max(row_lone.abs().min(column_lone.abs()));
+                    }
+                }
+                let fine = smoothstep(0.01, 0.2, detail);
+                let mut ink = 0.0;
+                if fine > 0.0 && strength > 0.0 {
+                    let (x, y) = win.xy(i);
+                    let grain = strokes(x, y, (1, -1), 8.0, 1.0 + thick, 131);
+                    ink = fine * (grain - threshold).max(0.0) * strength;
+                }
+                // The brightest tone within a disc, so the outline is as wide on a diagonal edge as on
+                // a straight one and a small highlight gets a round halo. Every row of the disc is
+                // scanned whole, so the outline touches the dark side of even a narrow highlight.
+                if thick > 0.0 {
+                    let mut light = tone[i];
+                    for dy in 0..=2 * radius {
+                        let Some(ny) = (y + dy).checked_sub(radius).filter(|&ny| ny < h) else { continue };
+                        let half = (radius * radius - dy.abs_diff(radius).pow(2)).isqrt();
+                        let row = &tone[ny * w + x.saturating_sub(half)..=ny * w + (x + half).min(w - 1)];
+                        light = row.iter().fold(light, |m, &t| m.max(t));
+                    }
+                    // Only a real step inks, so a gentle ramp, whose brighter side grows with the
+                    // reach, stays paper at every Thickness.
+                    let rise = light - tone[i];
+                    ink += thick * (rise * smoothstep(0.2, 0.4, rise) + fine * 0.05 * amount);
+                }
+                win.c[i] = mix(bg, fg, clamp01(pressure * ink));
             }
         }
         F::Chrome => {

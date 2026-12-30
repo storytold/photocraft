@@ -72,6 +72,8 @@ pub mod features;
 #[cfg(test)]
 mod filter_gallery_chalk_charcoal_tests;
 #[cfg(test)]
+mod filter_gallery_charcoal_tests;
+#[cfg(test)]
 mod filter_gallery_dark_strokes_tones_tests;
 #[cfg(test)]
 mod filter_gallery_diffuse_glow_tests;
