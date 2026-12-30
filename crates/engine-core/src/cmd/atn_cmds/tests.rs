@@ -948,7 +948,9 @@ fn a_selective_color_step_in_the_scalar_form_keeps_its_values() {
 }
 
 /// A setting the exported event has no field for is dropped by export, and the step then plays back
-/// as a different edit: Crystallize's `seed` (#7668), Radial Blur's centre, Minimum's and
+/// as a different edit: Crystallize's `seed` (#7668), a Radial Blur centre that is non-numeric or
+/// outside 0..1, a fractional Radial Blur amount, a Radial Blur centre together with a layer or
+/// `rasterize: true`, Minimum's and
 /// Maximum's `preserve`, Equalize's `selectedAreaOnly`. Such a step is refused, as one with no
 /// equivalent event already is. So is an adjustment edit that names its layer: the event edits the
 /// active one (#8532).
@@ -956,7 +958,7 @@ fn a_selective_color_step_in_the_scalar_form_keeps_its_values() {
 fn a_setting_the_event_cannot_hold_is_refused() {
     for (id, params) in [
         ("filter.pixelate.crystallize", json!({"cellSize": 5, "seed": 37})),
-        ("filter.blur.radialBlur", json!({"amount": 10, "centerX": 0.25, "centerY": 0.5})),
+        ("filter.blur.radialBlur", json!({"amount": 10, "centerX": "0.25", "centerY": 0.5})),
         ("filter.other.minimum", json!({"radius": 4, "preserve": "roundness"})),
         ("filter.other.maximum", json!({"radius": 4, "preserve": "roundness"})),
         ("image.adjustments.equalize", json!({"selectedAreaOnly": false})),
@@ -1060,9 +1062,17 @@ fn bitmap_output_resolution_survives_save_load_and_play() {
         let loaded = replay.execute("actions.load", json!({"data": data})).unwrap();
         assert_eq!(loaded["unsupported"], json!([]), "{loaded}");
         assert_eq!(loaded["warnings"], json!([]), "{loaded}");
+        let journal_start = replay.journal.len();
         let played = replay.execute("actions.play", json!({"action": "Bitmap"})).unwrap();
         assert!(played.get("failed").is_none(), "{played}");
         assert_eq!(played["ran"], 1, "one Bitmap conversion: {played}");
+        // Pure black and white are stable across fresh grain, but Threshold also leaves them
+        // unchanged. Check the method the loaded action actually dispatched.
+        let mut conversions = replay.journal[journal_start..].iter().filter(|(command, _)| command == "image.mode.bitmap");
+        let (_, params) = conversions.next().expect("the replay journals its Bitmap conversion");
+        assert_eq!(params["method"].as_str(), Some(method));
+        assert_eq!(params["resolution"].as_f64(), Some(300.0));
+        assert!(conversions.next().is_none());
         assert_eq!(result(&replay), expected, "{method}");
         assert_eq!(pixels(&replay), pixels(&direct), "{method}");
     }
@@ -1202,6 +1212,11 @@ fn every_mapped_command_exports_and_imports_back() {
         ("select.rect", json!({"x":1,"y":2,"width":3,"height":4,"mode":"add","ellipse":true,"antiAlias":false})),
         ("select.rect", json!({"x":1,"y":2,"width":3,"height":4,"mode":"subtract"})),
         ("select.rect", json!({"x":1,"y":2,"width":3,"height":4,"mode":"intersect"})),
+        ("select.saveSelection", json!({"channel": "new", "operation": "new", "name": "Mask"})),
+        ("select.saveSelection", json!({"channel": {"name": "Mask"}, "operation": "replace"})),
+        ("select.saveSelection", json!({"channel": {"name": "Mask"}, "operation": "add"})),
+        ("select.saveSelection", json!({"channel": {"name": "Mask"}, "operation": "subtract"})),
+        ("select.saveSelection", json!({"channel": {"name": "Mask"}, "operation": "intersect"})),
         ("edit.pasteSpecial.pasteInto", json!({})),
         ("edit.pasteSpecial.pasteOutside", json!({})),
         (
@@ -1251,6 +1266,7 @@ fn every_mapped_command_exports_and_imports_back() {
         ("filter.sharpen.unsharpMask", json!({"amount": 120, "radius": 1.5, "threshold": 3})),
         ("filter.noise.addNoise", json!({"amount": 12.5, "distribution": "gaussian", "monochromatic": true, "seed": 7})),
         ("filter.noise.median", json!({"radius": 2})),
+        ("filter.noise.reduceNoise", json!({"strength":7,"preserveDetails":51,"reduceColorNoise":12.5,"sharpenDetails":19,"removeJpegArtifact":true})),
         ("filter.stylize.emboss", json!({"angle": 135, "height": 3, "amount": 100})),
         ("image.calculations", json!({"source1":{"channel":{"color":"red"}},"source2":{"channel":{"color":"green"}},"blending":"add","scale":1,"offset":0})),
         ("image.adjustments.colorLookup", color_lookup_case()),
@@ -4276,14 +4292,18 @@ fn radial_blur_off_center_strict_export_refuses_silent_recentering() {
         ))
         .unwrap();
     let before_actions = s.actions().list.actions().to_vec();
-    let err = s.execute("actions.save", json!({"action": "OffCenter"}));
-    assert!(err.is_err(), "strict export must reject off-center radial blur rather than silently recentering it");
-    assert_eq!(s.actions().list.actions(), before_actions, "actions list must remain unchanged after rejected save");
-
-    // With skipUnsupported: true, off-center radial blur is skipped
-    let skipped = s.execute("actions.save", json!({"action": "OffCenter", "skipUnsupported": true})).unwrap();
-    assert_eq!(skipped["steps"], 0);
-    assert_eq!(skipped["skipped"][0]["id"], "filter.blur.radialBlur");
+    for skip in [false, true] {
+        let saved = s.execute("actions.save", json!({"action": "OffCenter", "skipUnsupported": skip})).unwrap();
+        assert_eq!(saved["steps"], 1);
+        assert_eq!(saved["skipped"], json!([]));
+        assert_eq!(s.actions().list.actions(), before_actions);
+        let bytes = photocraft_paint::tile::b64_decode(saved["data"].as_str().unwrap()).unwrap();
+        let back = import(&bytes).unwrap();
+        let step = &back.actions[0].steps[0];
+        assert_eq!(step.command, "filter.blur.radialBlur");
+        assert_eq!(step.params["centerX"], 0.1);
+        assert_eq!(step.params["centerY"], 0.2);
+    }
 
     // Radial blur targeting a mask must not export as a plain filter that edits pixels
     s.actions_mut()

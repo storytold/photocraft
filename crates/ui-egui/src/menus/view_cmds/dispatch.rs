@@ -11,6 +11,9 @@ use super::screen_mode_names;
 use super::{GuideKinds, LANGUAGE, PhotocraftApp, SCREEN_MODES, Show, SnapTo, TILE_BOUNDS, Value, json};
 use crate::canvas::compare_split::COMMAND as COMPARE;
 
+/// The dialog preference of the Pattern Preview warning's "Don't show again" box.
+pub(crate) const PATTERN_PREVIEW_PREF: &str = "patternPreviewWarning";
+
 /// The ids `panel_docking::command` runs for Window › panels and Type › Panels.
 const PANEL_IDS: [&str; 30] = [
     "window.panel.layerComps",
@@ -1001,8 +1004,16 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             if o.pattern_preview && !was {
                 // Turning Pattern Preview on checks the document's Pattern Preview Tile Bounds again.
                 o.tile_bounds_hidden.retain(|d| Some(*d) != active);
+                // A command can run before the first app frame, with no window to dismiss a modal.
+                if app.frame > 0 && !app.control_invoked && !app.automation_input && !app.programmatic_playback {
+                    let _ = crate::dialogs::alerts::warning_once(
+                        app,
+                        tl!("Transforming pixel layers in Pattern Preview can give unexpected results. For best results, use Smart Objects."),
+                        PATTERN_PREVIEW_PREF,
+                    );
+                }
             }
-            Ok(json!(o.pattern_preview))
+            Ok(json!(on))
         }
         "view.pixelArtPreview" => {
             o.pixel_art_preview = flag_param(p, o.pixel_art_preview);
@@ -1101,3 +1112,6 @@ mod view_show_enabled_states_tests;
 #[cfg(test)]
 #[path = "../type_orientation_check_tests.rs"]
 mod type_orientation_check_tests;
+#[cfg(test)]
+#[path = "../view_pattern_preview_note_tests.rs"]
+mod view_pattern_preview_note_tests;

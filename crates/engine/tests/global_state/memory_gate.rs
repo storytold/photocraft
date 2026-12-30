@@ -132,6 +132,59 @@ fn refused_bitmap_resize_keeps_the_pending_move_for_retry() {
 }
 
 #[test]
+fn refused_bitmap_resize_in_a_loaded_action_keeps_the_pending_move_for_retry() {
+    let room = Room::new(None);
+    let gray = json!({"width": 24, "height": 12, "mode": "grayscale", "resolution": 72, "background": "white"});
+    let call = json!({"action": "Bitmap Output"});
+    let mut record = Session::new();
+    record.execute("file.new", gray.clone()).unwrap();
+    record.execute("actions.record", json!({"name": "Bitmap Output"})).unwrap();
+    record.execute("image.mode.bitmap", json!({"method": "threshold", "resolution": 300})).unwrap();
+    record.execute("actions.stop", json!({})).unwrap();
+    let saved = record.execute("actions.save", json!({"action": "Bitmap Output", "skipUnsupported": false})).unwrap();
+    assert_eq!(saved["skipped"], json!([]));
+    let data = saved["data"].as_str().unwrap();
+
+    for single_history in [false, true] {
+        room.set(None);
+        let mut s = Session::new();
+        s.prefs.edit(|prefs| prefs.actions.create_single_history_state = single_history);
+        s.execute("file.new", gray.clone()).unwrap();
+        let loaded = s.execute("actions.load", json!({"data": data})).unwrap();
+        assert_eq!(loaded["unsupported"], json!([]));
+        s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+        s.execute("select.float", json!({"dx": 3})).unwrap();
+        let before = state(&s);
+        let original = s.active().unwrap().doc.clone();
+        let floating = s.active().unwrap().floating.clone().unwrap();
+
+        room.set(Some(headroom::RESERVE));
+        let refused = s.execute("actions.play", call.clone()).unwrap();
+        assert_eq!(refused["ran"], 0, "{refused}");
+        assert_eq!(refused["failed"]["id"], "image.mode.bitmap");
+        assert!(refused["failed"]["error"].as_str().unwrap().contains("Not enough memory to resize the image to 100 x 50 px"), "{refused}");
+        assert_eq!(state(&s), before);
+        let st = s.active().unwrap();
+        assert_eq!(*st.doc, *original);
+        let pending = st.floating.as_ref().unwrap();
+        assert_eq!(pending.offset, floating.offset);
+        assert!(std::sync::Arc::ptr_eq(&pending.parts, &floating.parts));
+
+        room.set(None);
+        let retried = s.execute("actions.play", call.clone()).unwrap();
+        assert_eq!(retried["ran"], 1, "{retried}");
+        assert!(retried.get("failed").is_none(), "{retried}");
+        let st = s.active().unwrap();
+        let doc = &st.doc;
+        assert!(st.floating.is_none());
+        assert_eq!((doc.size.width, doc.size.height, doc.mode, doc.resolution_dpi), (100, 50, ColorMode::Bitmap, 300.0));
+        assert_eq!(st.history.past_len(), before.1 + 2, "the separate move still precedes the conversion");
+        let label = if single_history { "Action: Bitmap Output" } else { "Bitmap" };
+        assert_eq!(st.history.undo_label(), Some(label));
+    }
+}
+
+#[test]
 fn image_size_that_does_not_fit_fails_and_leaves_the_document_alone() {
     let room = Room::new(None);
     let mut s = new_doc();
@@ -395,4 +448,60 @@ fn the_save_wording_leads_with_freeing_memory_and_keeps_the_document() {
     assert!(err.contains("Edit \u{203a} Purge \u{203a} All"), "{err}");
     assert!(err.contains("still open"), "{err}");
     drop(room);
+}
+
+/// Contract that follows a lasso past the canvas reads a window of several canvases, so it asks
+/// the gate first and, refused, leaves the selection and history as they were.
+#[test]
+fn contract_of_an_enlarged_window_that_does_not_fit_leaves_the_selection_alone() {
+    let room = Room::new(None);
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
+    // A thin strip across the canvas, and a thin one down it: Add keeps the first outside the second.
+    s.execute("select.lasso", json!({"points": [[-1000, 100], [1400, 100], [1400, 110], [-1000, 110]]})).unwrap();
+    s.execute("select.lasso", json!({"points": [[100, -1000], [110, -1000], [110, 1300], [100, 1300]], "mode": "add"})).unwrap();
+    let bounds = |s: &Session| s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+    let before = (state(&s), bounds(&s));
+
+    // 75 MiB lies between the old three-mask estimate and the four-mask budget.
+    for available in [75, 16] {
+        room.set(Some(headroom::RESERVE + available * MIB));
+        for radius in [1, 2] {
+            let err = s.execute("select.modify.contract", json!({"radius": radius, "applyAtCanvasBounds": true})).unwrap_err().to_string();
+            assert!(err.contains("Not enough memory to contract the selection"), "{err}");
+            assert_eq!((state(&s), bounds(&s)), before);
+        }
+    }
+
+    // Unchecked reads the canvas alone, which fits.
+    s.execute("select.modify.contract", json!({"radius": 1, "applyAtCanvasBounds": false})).unwrap();
+    s.execute("history.undo", json!({})).unwrap();
+    assert_eq!(bounds(&s), before.1);
+
+    room.set(Some(headroom::RESERVE + 96 * MIB));
+    s.execute("select.modify.contract", json!({"radius": 1, "applyAtCanvasBounds": true})).unwrap();
+    assert_ne!(bounds(&s), before.1);
+}
+
+/// The drop moves the selection across the canvas edge, where checked Contract needs a larger mask.
+#[test]
+fn contract_that_does_not_fit_restores_the_floating_selection() {
+    let room = Room::new(None);
+    let mut s = new_doc();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    s.execute("select.float", json!({"dx": -15})).unwrap();
+    let bounds = |s: &Session| s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+    let before = (state(&s), bounds(&s));
+    let contract = json!({"radius": 1, "applyAtCanvasBounds": true});
+
+    room.set(Some(headroom::RESERVE));
+    let err = s.execute("select.modify.contract", contract.clone()).unwrap_err().to_string();
+    assert!(err.contains("Not enough memory to contract the selection"), "{err}");
+    assert_eq!((state(&s), bounds(&s)), before);
+    assert!(s.active().unwrap().floating.is_some());
+
+    room.set(None);
+    s.execute("select.modify.contract", contract).unwrap();
+    assert!(s.active().unwrap().floating.is_none());
+    assert!(bounds(&s).x0 < 0);
 }
