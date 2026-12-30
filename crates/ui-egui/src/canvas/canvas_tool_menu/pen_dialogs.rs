@@ -26,7 +26,7 @@ const COMMANDS: [&str; 7] =
 
 /// The brush-based tools Stroke Path can stroke with: `path.stroke`'s `tool`, its label and the tool
 /// whose brush it paints with.
-const STROKE_TOOLS: [(&str, &str, Tool); 17] = [
+const STROKE_TOOLS: [(&str, &str, Tool); 18] = [
     ("pencil", "Pencil", Tool::Pencil),
     ("brush", "Brush", Tool::Brush),
     ("eraser", "Eraser", Tool::Eraser),
@@ -44,6 +44,7 @@ const STROKE_TOOLS: [(&str, &str, Tool); 17] = [
     ("burn", "Burn", Tool::Burn),
     ("sponge", "Sponge", Tool::Sponge),
     ("colorReplacement", "Color Replacement Tool", Tool::ColorReplacement),
+    ("quickSelection", "Quick Selection Tool", Tool::QuickSelection),
 ];
 
 /// The Make Selection operations, in Photoshop's order: (`path.toSelection` mode, label).
@@ -367,13 +368,27 @@ pub(crate) fn stroke(app: &mut PhotocraftApp, mut params: Value) -> Result<(), S
         };
         return Err(message.to_string());
     }
+    let brush = crate::paint_mouse::tool_brush(app, tool);
     // Capture the chosen tool's mode in the command so Action replay keeps it too.
     if tool == Tool::SpotHealing
         && let Some(fields) = params.as_object_mut()
     {
         fields.entry("mode").or_insert_with(|| json!(app.ui.tool_options.spot_mode));
     }
-    let brush = crate::paint_mouse::tool_brush(app, tool);
+    if tool == Tool::QuickSelection
+        && let Some(fields) = params.as_object_mut()
+    {
+        let o = &app.ui.tool_options;
+        let mode = match o.quick_selection_mode {
+            crate::state::QuickSelectionMode::New => "replace",
+            crate::state::QuickSelectionMode::Add => "add",
+            crate::state::QuickSelectionMode::Subtract => "subtract",
+        };
+        fields.entry("size").or_insert_with(|| json!(brush.size));
+        fields.entry("mode").or_insert_with(|| json!(mode));
+        fields.entry("sampleAllLayers").or_insert_with(|| json!(o.sample_all.quick_selection));
+        fields.entry("enhanceEdge").or_insert_with(|| json!(o.enhance_edge));
+    }
     let live = std::mem::replace(&mut *app.session.tools.brush, brush);
     let result = app.run("path.stroke", params);
     *app.session.tools.brush = live;

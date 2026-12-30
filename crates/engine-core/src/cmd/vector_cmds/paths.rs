@@ -1385,6 +1385,7 @@ pub const STROKE_PATH_TOOLS: &[(&str, &str)] = &[
     ("sponge", "paint.sponge"),
     ("colorReplacement", "paint.colorReplacement"),
     ("mixerBrush", "paint.mixerBrush"),
+    ("quickSelection", "select.quick"),
 ];
 
 /// At most this many points per subpath when Simulate Pressure resamples it.
@@ -1433,26 +1434,48 @@ fn stroke_points(pts: &[(f64, f64)], closed: bool, simulate: bool) -> Vec<photoc
 /// with the caller's params (size, opacity, the tool's options) and the path's points, all in one
 /// history step. Only `path.stroke` itself is journalled, so a recorded action replays it once.
 fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::Polyline], simulate: bool) -> Result<Value> {
-    let mut params = p.as_object().cloned().unwrap_or_default();
-    for k in ["name", "subpaths", "tool", "simulatePressure", "coalesce"] {
-        params.remove(k);
-    }
-    // The path is the exact geometry, as in `path_stroke`: with the tool's Smoothing on, the stroke trails behind the
-    // path and stops before its end (#29314). This switches it off for these strokes only.
-    params.insert("smoothing".into(), Value::Bool(false));
+    let quick = cmd == "select.quick";
+    let params = if quick {
+        // `select.quick` rejects unknown keys (`param_check`), so forward only its own parameters.
+        p.as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(k, _)| matches!(k.as_str(), "size" | "mode" | "sampleAllLayers" | "enhanceEdge"))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    } else {
+        let mut map = p.as_object().cloned().unwrap_or_default();
+        for k in ["name", "subpaths", "tool", "simulatePressure", "coalesce"] {
+            map.remove(k);
+        }
+        // The path is the exact geometry, as in `path_stroke`: with the tool's Smoothing on, the stroke trails behind the
+        // path and stops before its end (#29314). This switches it off for these strokes only.
+        map.insert("smoothing".into(), Value::Bool(false));
+        map
+    };
+    let replace_first = quick && matches!(params.get("mode").and_then(Value::as_str), Some("replace" | "new"));
     let journal = s.journal.len();
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
     let r = crate::analysis_cmds::compound(s, "Stroke Path", |s| {
         // The stroke follows the path alone: Paint Symmetry must not mirror it.
         let symmetry = s.active_mut().and_then(|st| st.symmetry.take());
+        let mut first = true;
         for pl in lines {
             let pts = stroke_points(&pl.pts, pl.closed, simulate);
             if pts.is_empty() {
                 continue;
             }
             let mut call = params.clone();
-            call.insert("points".into(), Value::Array(pts.iter().map(|q| json!([q.x, q.y, q.pressure])).collect()));
+            if quick {
+                if replace_first && !first {
+                    call.insert("mode".into(), json!("add"));
+                }
+                call.insert("points".into(), Value::Array(pts.iter().map(|q| json!([q.x, q.y])).collect()));
+            } else {
+                call.insert("points".into(), Value::Array(pts.iter().map(|q| json!([q.x, q.y, q.pressure])).collect()));
+            }
             s.execute(cmd, Value::Object(call))?;
+            first = false;
         }
         if let Some(st) = s.active_mut() {
             st.symmetry = symmetry;
@@ -1473,6 +1496,14 @@ fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::P
 fn stroke_tool_refusal(s: &Session, p: &Value) -> Option<String> {
     use photocraft_color::{ColorMode, SampleType};
     let tool = p.get("tool").and_then(Value::as_str).unwrap_or("brush");
+    if tool == "quickSelection" {
+        let st = s.active()?;
+        return crate::smartselect_cmds::quick_mode_refusal(st.doc.mode).map(str::to_owned).or_else(|| {
+            (st.doc.mode == ColorMode::Multichannel).then(|| {
+                "Could not use the Quick Selection because it does not work with Multichannel images (convert image to RGB Color mode to edit).".into()
+            })
+        });
+    }
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
         return None;
     }
