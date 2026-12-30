@@ -78,7 +78,7 @@ fn halftone_cache_matches_scalar_screen_angles_radii_and_models() {
                 let src = fixture(ctx.bounds, &ctx, pattern);
                 for (i, radius) in [1.0, 2.0, 3.75, 8.0, 64.0].into_iter().enumerate() {
                     let angles = if (i + pattern as usize).is_multiple_of(2) { [108.0, 162.0, 90.0, 45.0] } else { [0.0, -17.5, 359.99, 720.0] };
-                    assert_bits(&color_halftone(&src, out, &ctx, radius, angles), &reference::halftone(&src, out, &ctx, radius, angles));
+                    assert_bits(&color_halftone(&src, out, &ctx, src.rect, radius, angles), &reference::halftone(&src, out, &ctx, src.rect, radius, angles));
                 }
             }
         }
@@ -92,7 +92,7 @@ fn halftone_unusual_coordinates_and_params_keep_direct_semantics() {
         let src = fixture(out.inflate(2), &ctx, 2);
         for radius in [f32::NAN, f32::INFINITY, -10.0, 1.0] {
             for angles in [[f32::NAN, 0.0, f32::INFINITY, 45.0], [0.0; 4]] {
-                assert_bits(&color_halftone(&src, out, &ctx, radius, angles), &reference::halftone(&src, out, &ctx, radius, angles));
+                assert_bits(&color_halftone(&src, out, &ctx, src.rect, radius, angles), &reference::halftone(&src, out, &ctx, src.rect, radius, angles));
             }
         }
     }
@@ -136,7 +136,9 @@ fn tiled_filters_match_scalar_at_all_depths_with_soft_selection() {
                         };
                         let mut expected_data = match params {
                             FilterParams::Facet => reference::facet(&image, bounds, &ctx),
-                            FilterParams::ColorHalftone { max_radius, angles } => reference::halftone(&image, bounds, &ctx, max_radius, angles),
+                            FilterParams::ColorHalftone { max_radius, angles } => {
+                                reference::halftone(&image, bounds, &ctx, extent.unwrap_or(image.rect), max_radius, angles)
+                            }
                             _ => Vec::new(),
                         };
                         crate::mix_selection(&mut expected_data, bounds, &selection, &image, ctx.alpha);
@@ -163,7 +165,7 @@ fn extended_channels_and_large_screen_offsets_match_scalar() {
             *sample = (i * 73 % 257) as f32 / 256.0;
         }
         assert_bits(&facet(&src, out, &ctx), &reference::facet(&src, out, &ctx));
-        assert_bits(&color_halftone(&src, out, &ctx, 1.0, [0.0; 4]), &reference::halftone(&src, out, &ctx, 1.0, [0.0; 4]));
+        assert_bits(&color_halftone(&src, out, &ctx, src.rect, 1.0, [0.0; 4]), &reference::halftone(&src, out, &ctx, src.rect, 1.0, [0.0; 4]));
     }
 }
 

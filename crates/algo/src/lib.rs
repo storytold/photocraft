@@ -945,7 +945,8 @@ pub fn with_one_channel<R>(f: impl FnOnce() -> R) -> R {
 /// Runs the filter kernel for `out` from `src` (which covers `out` grown by
 /// the halo, or the bounds for global filters). Returns interleaved samples.
 /// `ctx` has no sample depth, so High Pass adds 0.5 to a and b here also in 16-bit Lab, which the
-/// `apply` functions correct except inside [`with_one_channel`].
+/// `apply` functions correct except inside [`with_one_channel`]. Color Halftone
+/// uses `src.rect` as the available area for its nearest-visible-pixel search.
 pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     match params {
         FilterParams::Average => average::kernel(src, out, ctx),
@@ -990,7 +991,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         ),
         FilterParams::Ripple { amount, size } => distort::ripple(src, out, ctx, *amount, *size),
         FilterParams::PolarCoordinates { mode } => distort::polar(src, out, ctx, *mode),
-        FilterParams::ColorHalftone { max_radius, angles } => pixelate::color_halftone(src, out, ctx, *max_radius, *angles),
+        FilterParams::ColorHalftone { max_radius, angles } => pixelate::color_halftone(src, out, ctx, src.rect, *max_radius, *angles),
         FilterParams::Crystallize { cell_size, seed } => pixelate::crystallize(src, out, ctx, *cell_size, *seed),
         FilterParams::Facet => pixelate::facet(src, out, ctx),
         FilterParams::Fragment => pixelate::fragment(src, out, ctx),
@@ -1229,6 +1230,7 @@ pub fn apply(surface: &Surface, params: &FilterParams, area: Rect, bounds: Rect,
 /// [`apply`] for a layer in a document: neighbourhood filters repeat the edge pixels of `extent`
 /// (the canvas plus any off-canvas pixels the layer has) instead of reading transparency beyond
 /// it, and the output is clipped to `extent`, as Photoshop does at the canvas edge.
+/// Color Halftone limits its nearest-visible-pixel search to `extent`.
 pub fn apply_in(surface: &Surface, params: &FilterParams, area: Rect, bounds: Rect, selection: Option<&Surface>, extent: Rect) -> Surface {
     apply_tiled(surface, params, area.intersect(&extent), bounds, selection, auto_tile(params, bounds), Some(extent))
 }
@@ -1843,6 +1845,9 @@ fn apply_tiled_with_impl(
                 }
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
                 FilterParams::TraceContour { level, upper } => Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample)),
+                FilterParams::ColorHalftone { max_radius, angles } => {
+                    Some(pixelate::color_halftone(src, *t, &ctx, extent.unwrap_or(src.rect), max_radius, angles))
+                }
                 _ => Some(kernel(params, src, *t, &ctx)),
             },
         }) else {

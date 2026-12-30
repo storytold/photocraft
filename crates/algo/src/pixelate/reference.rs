@@ -1,6 +1,6 @@
 //! Original scalar kernels, kept as independent test oracles.
 use super::*;
-pub(crate) fn halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32, angles: [f32; 4]) -> Vec<f32> {
+pub(crate) fn halftone(src: &Image, out: Rect, ctx: &Ctx, extent: Rect, max_radius: f32, angles: [f32; 4]) -> Vec<f32> {
     let n = src.ch;
     let cc = ncol(ctx, n);
     let rmax = max_radius.max(1.0);
@@ -28,13 +28,14 @@ pub(crate) fn halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32, angle
         }
         if visible.is_empty() {
             // Screen-relative centre in f64 and a pixel of slack: the coverage test is relative
-            // to the origin, and layer pixels outside the bounds still count.
+            // to the origin. Candidates come from the layer extent, which can extend past the screen bounds.
             let (cx, cy) = (f64::from(rel.0), f64::from(rel.1));
             let reach = f64::from(rmax) + 1.0;
             let (bx, by) = (f64::from(b.x0), f64::from(b.y0));
             let dots =
                 Rect::new((bx + cx - reach).floor() as i32, (by + cy - reach).floor() as i32, (bx + cx + reach).ceil() as i32, (by + cy + reach).ceil() as i32)
-                    .intersect(&src.rect);
+                    .intersect(&src.rect)
+                    .intersect(&extent);
             let closest =
                 (dots.y0..dots.y1).flat_map(|iy| (dots.x0..dots.x1).map(move |ix| (ix, iy))).filter(|&(ix, iy)| src.get(ix, iy, cc) > 0.0).min_by(|&a, &b| {
                     let dist = |(ix, iy): (i32, i32)| ((f64::from(ix) + 0.5 - bx - cx) as f32).powi(2) + ((f64::from(iy) + 0.5 - by - cy) as f32).powi(2);

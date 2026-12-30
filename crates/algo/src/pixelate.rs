@@ -25,7 +25,8 @@ use crate::{Ctx, MezzotintType};
 /// Colour Halftone: each channel is screened at its own angle into dots
 /// whose area follows the channel's ink (1 − value in additive models, and in Lab, whose L, a and
 /// b are screened as they are: #27350).
-pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32, angles: [f32; 4]) -> Vec<f32> {
+/// The fallback searches real source pixels within `extent`, including off-canvas pixels.
+pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, extent: Rect, max_radius: f32, angles: [f32; 4]) -> Vec<f32> {
     let n = src.ch;
     let cc = ncol(ctx, n);
     let rmax = max_radius.max(1.0);
@@ -40,6 +41,8 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
     if clip.is_empty() {
         return res;
     }
+    // The source tile can include repeated edge pixels beyond the layer extent.
+    let search_area = src.rect.intersect(&extent);
     // Channel value at a point averaged over five taps.
     // `rel` is the dot centre relative to the screen origin, as the coverage test sees it.
     let value = |x: f32, y: f32, rel: (f32, f32), c: usize| -> f32 {
@@ -61,13 +64,13 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
             let mut nearest = 0.0;
             // The footprint is built from the screen-relative centre in f64, with a pixel of
             // slack at every side for the antialiased edge, so adding a large origin in f32
-            // cannot drop a covered pixel. Layer pixels outside the screen bounds count too.
+            // cannot drop a covered pixel.
             let (cx, cy) = (f64::from(rel.0), f64::from(rel.1));
             let reach = f64::from(rmax) + 1.0;
             let (bx, by) = (f64::from(b.x0), f64::from(b.y0));
             let footprint =
                 Rect::new((bx + cx - reach).floor() as i32, (by + cy - reach).floor() as i32, (bx + cx + reach).ceil() as i32, (by + cy + reach).ceil() as i32)
-                    .intersect(&src.rect);
+                    .intersect(&search_area);
             for iy in footprint.y0..footprint.y1 {
                 for ix in footprint.x0..footprint.x1 {
                     if src.get(ix, iy, cc) > 0.0 {
