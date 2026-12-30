@@ -249,6 +249,12 @@ enum Trouble {
     None,
     /// No room for documents, and none can be removed.
     Full,
+    /// No room for anything.
+    NoRoom,
+    /// Documents can be removed, but nothing else.
+    RecordsStay,
+    /// Nothing can be written or removed.
+    Stuck,
     /// Library files cannot be read any more once an item is written.
     AfterItem,
     Unreadable,
@@ -276,7 +282,7 @@ impl PresetBackend for Troubled {
         }
     }
     fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
-        if self.is(Trouble::Full) && name.ends_with(".pcraft") {
+        if self.is(Trouble::NoRoom) || self.is(Trouble::Stuck) || (self.is(Trouble::Full) && name.ends_with(".pcraft")) {
             return Err("the disk is full".into());
         }
         if self.is(Trouble::AfterItem) && name.matches('.').count() == 2 {
@@ -285,7 +291,8 @@ impl PresetBackend for Troubled {
         self.files.write(name, bytes)
     }
     fn remove(&self, name: &str) -> Result<(), String> {
-        if self.is(Trouble::Full) && name.ends_with(".pcraft") {
+        let stays = if name.ends_with(".pcraft") { Trouble::Full } else { Trouble::RecordsStay };
+        if self.is(Trouble::Stuck) || self.is(stays) {
             return Err("the disk does not answer".into());
         }
         self.files.remove(name)
@@ -328,6 +335,11 @@ fn libraries_that_could_not_move_into_the_store_try_again() {
     assert_eq!((on_disk(&color), on_disk(&item)), (true, false));
     let got = run(&mut s, "library.get", json!({"library": kept}));
     assert_eq!((got["items"].as_array().unwrap().len(), got["problems"].as_array().unwrap().len()), (2, 1));
+    assert_eq!(graphic_document(&s, &kept, &item).unwrap().layers.len(), 1);
+    // A failed removal costs nothing, though the document is in memory alone.
+    disk.set(Trouble::Stuck);
+    assert!(s.execute("library.removeItem", json!({"library": kept, "item": item})).is_err());
+    disk.set(Trouble::Full);
     assert_eq!(graphic_document(&s, &kept, &item).unwrap().layers.len(), 1);
     run(&mut s, "library.renameItem", json!({"library": kept, "item": item, "name": "New name"}));
     run(&mut s, "library.delete", json!({"library": deleted}));
@@ -383,22 +395,28 @@ fn a_damaged_or_missing_file_is_reported_and_costs_nothing_else() {
 }
 
 #[test]
-fn an_item_whose_document_cannot_be_removed_stays_whole() {
+fn a_removed_item_is_gone_though_the_disk_keeps_its_files_for_a_while() {
     let disk = Troubled::default();
     let mut s = crate::session();
     s.attach_preset_store(open(Box::new(disk.clone())));
     picture(&mut s);
     let text = layer(&s, "Hello");
     let library = create(&mut s, "Mine");
-    let item = add(&mut s, &library, json!({"type": "graphic", "layer": text}));
-    let params = json!({"library": library, "item": item});
-    disk.set(Trouble::Full);
-    assert!(s.execute("library.removeItem", params.clone()).is_err());
-    assert_eq!(items(&mut s, &library).len(), 1);
-    assert!(graphic_document(&s, &library, &item).is_ok());
-    disk.set(Trouble::None);
-    run(&mut s, "library.removeItem", params);
-    assert!(items(&mut s, &library).is_empty());
+    for trouble in [Trouble::Full, Trouble::RecordsStay, Trouble::NoRoom] {
+        let item = add(&mut s, &library, json!({"type": "graphic", "layer": text}));
+        let params = json!({"library": library, "item": item});
+        disk.set(Trouble::Stuck);
+        assert!(s.execute("library.removeItem", params.clone()).is_err());
+        assert!(graphic_document(&s, &library, &item).is_ok(), "it is whole while nothing can be changed");
+        disk.set(trouble);
+        run(&mut s, "library.removeItem", params);
+        let got = run(&mut s, "library.get", json!({"library": library}));
+        assert_eq!((got["items"].as_array().unwrap().len(), got["problems"].as_array().unwrap().len()), (0, 0));
+        assert!(graphic_document(&s, &library, &item).is_err());
+        disk.set(Trouble::None);
+        items(&mut s, &library);
+        assert!(disk.list().unwrap().iter().all(|(name, _)| !name.contains(&item)), "its files went when the library was read");
+    }
 }
 
 /// The disk failed between the two files of an item.

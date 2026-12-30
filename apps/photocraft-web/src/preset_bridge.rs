@@ -388,7 +388,8 @@ impl PresetBackend for Bridge {
             s.rejected.remove(name);
             return Ok(());
         }
-        if !s.dirty.contains(name) && s.dirty.len() >= MAX_RECORDS {
+        // A file that is not there takes no pending record, whether or not there is room for one.
+        if s.files.contains_key(name) && !s.dirty.contains(name) && s.dirty.len() >= MAX_RECORDS {
             let e = "too many pending preset records".to_string();
             s.rejected.insert(name.to_string(), e.clone());
             return Err(e);
@@ -701,13 +702,18 @@ mod tests {
         let b = Bridge::default();
         let (mut s, _) = session(b.clone());
         for n in 1..MAX_RECORDS {
-            b.load(&format!("{n}.pcbrushes"), Vec::new()).unwrap();
+            b.write(&format!("{n}.pcbrushes"), &[]).unwrap();
         }
         let library = s.execute("library.create", json!({"name": "Mine"})).unwrap()["library"].clone();
-        b.finish(b.begin().unwrap(), Ok(()));
-        assert!(s.execute("library.create", json!({"name": "Other"})).is_err());
-        assert!(s.execute("library.add", json!({"library": library, "type": "color"})).is_err());
-        assert!(!b.unsaved());
+        // First too many edits wait to be saved, then there are too many files.
+        for _ in 0..2 {
+            assert!(s.execute("library.create", json!({"name": "Other"})).is_err());
+            assert!(s.execute("library.add", json!({"library": library, "type": "color"})).is_err());
+            while let Some(batch) = b.begin() {
+                b.finish(batch, Ok(()));
+            }
+            assert!(!b.unsaved());
+        }
     }
 
     #[test]
