@@ -31,7 +31,7 @@ pub(crate) use dialogs::{
 #[cfg(test)]
 use dispatch::is_enabled_with_engine;
 pub use dispatch::{active_path_targeted, handles, leave_full_screen_without_document, needs_document, nothing_to_correct, opentype_dashed, show_dashed};
-pub(crate) use dispatch::{choose_pixel_aspect, opentype_deferral, opentype_greyed_by_pixel_layer};
+pub(crate) use dispatch::{choose_pixel_aspect, flip_checked, opentype_deferral, opentype_greyed_by_pixel_layer};
 pub(crate) use options::{DocumentShow, PerDocShow};
 pub use options::{persist, pixel_aspect_ratio, restore};
 
@@ -135,8 +135,6 @@ pub struct ViewOptions {
     #[serde(skip)]
     #[memo_props(covered_by = "snap_to", reason = "the active document's targets are `snap_to`; the others are drawn only once active")]
     pub snap_to_docs: HashMap<DocId, SnapTo>,
-    /// View › Flip Horizontal: mirror the view only (the document is untouched).
-    pub flip_horizontal: bool,
     /// View › Pixel Aspect Ratio preset id ("square", "d1DvNtsc", …) and its correction toggle.
     pub pixel_aspect: String,
     pub pixel_aspect_correction: bool,
@@ -181,7 +179,6 @@ impl Default for ViewOptions {
             snap_to: SnapTo::default(),
             snap_to_doc: None,
             snap_to_docs: HashMap::new(),
-            flip_horizontal: false,
             pixel_aspect: "square".into(),
             // Photoshop shows non-square pixels corrected until the user turns it off.
             pixel_aspect_correction: true,

@@ -344,6 +344,8 @@ fn open_with(app: &mut PhotocraftApp, on_mask: bool) -> Result<DialogId, String>
     if app.framework.dialogs.is_open::<Hosted>() {
         return Err("Select and Mask is already open".into());
     }
+    // The document mode refuses with its own reason.
+    photocraft_engine::smartselect_cmds::select_mask_document(&app.session)?;
     let mask_targeted = app.layer_mask_targeted();
     let st = app.session.active().ok_or("no document")?;
     // From the Select menu and the toolbar a selection is what is refined, and a targeted layer mask supplies the start

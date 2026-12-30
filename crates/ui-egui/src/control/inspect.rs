@@ -248,6 +248,10 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     tool_options.transform.show_reference_point = app.session.prefs().tools.show_reference_point;
     // The Adjustment Brush's Subtract as its options bar shows it: a mask's black foreground is Subtract (#31172).
     tool_options.adjustment_brush_subtract = crate::adjustment_brush::subtracts(app);
+    // ...and its kind as the next stroke has it, before a frame has taken over a layer selected in this drain.
+    if let Some(followed) = crate::adjustment_brush::kind_to_follow(app) {
+        tool_options.adjustment_brush_kind = followed.into();
+    }
     // Window › Options (#16795): whether the options bar is on; where it sits (docked under the menu bar, or floating
     // with its top-left corner `at` in the document area) and whether its grip takes a drag.
     let mut options_bar = crate::workspace_ui::options_place_json(app.workspaces.options_place);
@@ -318,7 +322,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         "taskBar": task_bar,
         "dockTabs": legacy.get("dockTabs").cloned().unwrap_or(Value::Null),
         "docking": app.ui.docking,
-        "statusInfo": app.ui.chrome.status_info,
+        "statusInfo": crate::chrome_ui::status_key(&app.ui.chrome, app.session.active().map(|st| st.doc.id)),
         "view": view,
         "views": app.ui.views,
         // Read-only transient view state: the document itself and its history are unchanged.
