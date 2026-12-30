@@ -62,11 +62,16 @@ fn mode_is_not_gray16(s: &Session, modes: &[ColorMode], what: &str) -> Enabled {
 }
 
 /// #30414, measured: Indexed Color needs an RGB, Grayscale or Duotone document and is greyed in RGB 16 bit, CMYK
-/// and Lab. Grayscale 16 bit is [`mode_is_not_gray16`]'s; RGB 32 bit and Grayscale 32 bit were not measured.
+/// 8 and 16 bit and Lab 8 and 16 bit. Grayscale 16 bit is [`mode_is_not_gray16`]'s; RGB, Grayscale, CMYK and Lab at
+/// 32 bit were not measured and stay enabled.
 fn indexed_color_enabled(s: &Session) -> Enabled {
     const WHAT: &str = "Indexed Color needs an RGB or Grayscale image";
-    mode_is_not_gray16(s, &[ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Indexed, ColorMode::Duotone], WHAT)?;
+    let modes = [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Indexed, ColorMode::Duotone, ColorMode::Cmyk, ColorMode::Lab];
+    mode_is_not_gray16(s, &modes, WHAT)?;
     let d = s.active().ok_or("no document open")?;
+    if matches!(d.doc.mode, ColorMode::Cmyk | ColorMode::Lab) && d.doc.depth != SampleType::F32 {
+        return Err(format!("{WHAT} (the document is {:?})", d.doc.mode));
+    }
     if d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::U16 {
         return Err("Needs an 8 Bits/Channel image (Image › Mode › 8 Bits/Channel first)".into());
     }

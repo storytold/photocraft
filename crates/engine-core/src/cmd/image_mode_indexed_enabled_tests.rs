@@ -1,5 +1,5 @@
 //! Image > Mode > Indexed Color is greyed in RGB 16 bit, CMYK and Lab, and stays enabled in RGB 8, Grayscale 8 and
-//! Duotone 8 (#30414).
+//! Duotone 8 (#30414). CMYK and Lab at 32 bit were not measured and keep it.
 
 use super::*;
 
@@ -44,4 +44,13 @@ fn duotone_8_and_an_indexed_document_keep_indexed_color() {
     let mut s = session("rgb", 8);
     s.execute(CMD, json!({"palette": "web", "forced": "none", "dither": "none"})).unwrap();
     assert!(s.is_enabled(CMD), "indexed");
+}
+
+#[test]
+fn cmyk_and_lab_at_32_bit_keep_indexed_color() {
+    for mode in ["cmyk", "lab"] {
+        let s = session(mode, 32);
+        assert_eq!(s.active().unwrap().doc.depth, SampleType::F32, "{mode}");
+        assert!(s.is_enabled(CMD), "{mode} 32: not measured, stays enabled");
+    }
 }
