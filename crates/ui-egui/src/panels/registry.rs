@@ -483,6 +483,9 @@ const TOOLBAR_DOCK_WIDTH: f32 = 60.0;
 /// The panels of the History group that start closed, in every built-in workspace, and are not among [`LEGACY_GROUPS`].
 pub(super) const STARTS_CLOSED: [&str; 2] = [PLUGINS, NOTES];
 
+/// The panels that share a group with [`LEGACY_GROUPS`] and have no index there.
+pub(super) const UNINDEXED: [&str; 3] = [PLUGINS, NOTES, LIBRARIES];
+
 /// A built-in workspace group. Plugins (the third tab) and Notes (the last) share the History group, and Libraries (the last
 /// tab) the Properties group, without joining the legacy visibility settings.
 fn workspace_group(key: &str) -> Group<String> {

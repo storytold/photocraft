@@ -30,13 +30,11 @@ use craft::ui::tile_grid::{CaptionPlace, ColumnRule, GridZoom, Tile, TileGrid};
 use egui::{Color32, ColorImage, Shape, Ui};
 use photocraft_doc::text::{CharStyle, TextRun};
 use photocraft_engine::Session;
-use photocraft_engine::asset_library_cmds::item_layer_style;
-use photocraft_engine::pattern_cmds::PatternLibrary;
 use photocraft_engine::preset_store::{Asset, Library, LibraryItem, MAX_LIBRARY_NAME, PresetStoreExt, libraries_revision};
 use photocraft_engine::presets::swatches::{SwatchConv, hex};
 use serde_json::json;
 
-use super::preset_browser::{picture, preview_style_image};
+use super::preset_browser::picture;
 use crate::PhotocraftApp;
 use crate::dialogs::alerts;
 use crate::type_tool;
@@ -132,7 +130,7 @@ pub struct LibrariesUi {
     /// The control that asks for the focus, and the passes it still may.
     focus: Option<(Focus, u8)>,
     contents: Contents,
-    /// The window had the focus when the panel was last drawn.
+    /// The window has the focus.
     in_front: bool,
 }
 
@@ -177,11 +175,9 @@ impl LibrariesUi {
     }
 
     /// Reads the files again when they may have changed.
-    fn refresh(&mut self, session: &Session, in_front: bool) {
-        let returned = in_front && !self.in_front;
-        self.in_front = in_front;
+    fn refresh(&mut self, session: &Session) {
         let at = Some((libraries_revision(), self.open.clone()));
-        if self.contents.at == at && !returned {
+        if self.contents.at == at {
             return;
         }
         self.contents = Contents::read(session, self.open.as_deref());
@@ -225,14 +221,26 @@ impl Contents {
 pub(crate) fn panel_key(app: &PhotocraftApp) -> impl std::hash::Hash + use<> {
     let state = &app.ui.libraries;
     let form = state.form.as_ref().map(|form| (form.library.clone(), form.name.clone()));
+    let stale = state.contents.at.is_none();
+    (libraries_revision(), state.open.clone(), form, state.selected.clone(), state.focus, stale, type_tool::families_key())
+}
+
+/// Runs in every frame, also while the panel is hidden: another program may change the files while the user is in its
+/// window, so they are read again after that.
+pub(crate) fn tick(app: &mut PhotocraftApp) {
     let in_front = app.ctx().input(|i| i.focused);
-    (libraries_revision(), state.open.clone(), form, state.selected.clone(), state.focus, in_front, type_tool::families_key())
+    if in_front != app.ui.libraries.in_front {
+        app.ui.libraries.in_front = in_front;
+        if in_front {
+            app.ui.libraries.contents.at = None;
+        }
+    }
 }
 
 /// The panel body.
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut Ui) {
     let mut state = std::mem::take(&mut app.ui.libraries);
-    state.refresh(&app.session, ui.input(|i| i.focused));
+    state.refresh(&app.session);
     let act = state.show(app, ui);
     app.ui.libraries = state;
     match act {
@@ -413,7 +421,7 @@ impl LibrariesUi {
                     }
                     let mut open = !closed.contains(&kind);
                     let _ = Section::new(kind.title()).open(Bind::bound(&mut open)).show(ui, |ui, _| {
-                        if let Some(change) = self.tiles(app, ui, &library.id, kind, &items, &mut delete) {
+                        if let Some(change) = self.tiles(app, ui, kind, &items, &mut delete) {
                             picked = Some(change);
                         }
                     });
@@ -438,15 +446,7 @@ impl LibrariesUi {
 
     /// The items of one section. → the item selected now, when that changed. The Delete key is the panel's while the focus is
     /// on an item, or it would reach the document's layer: `delete` gets the item.
-    fn tiles(
-        &self,
-        app: &PhotocraftApp,
-        ui: &mut Ui,
-        library: &str,
-        kind: Kind,
-        items: &[&LibraryItem],
-        delete: &mut Option<String>,
-    ) -> Option<Option<String>> {
+    fn tiles(&self, app: &PhotocraftApp, ui: &mut Ui, kind: Kind, items: &[&LibraryItem], delete: &mut Option<String>) -> Option<Option<String>> {
         let source = Keyed(items.iter().map(|item| (item.id.as_str(), item.name.as_str())).collect());
         let selected = self.selected.clone().filter(|id| items.iter().any(|item| item.id == *id));
         let conv = SwatchConv::new(&app.session);
@@ -470,7 +470,7 @@ impl LibrariesUi {
                 .caption(CaptionPlace::Below),
         };
         let out = grid.show_items(ui, &source, &mut |id, _| match items.iter().find(|item| item.id == *id) {
-            Some(item) => tile(app, &conv, library, item),
+            Some(item) => tile(app, &conv, item),
             None => Tile::new(Label::default()),
         });
         let mut picked = None;
@@ -516,7 +516,7 @@ impl DisplayOrder<String> for Keyed<'_> {
 
 impl ItemSource<String> for Keyed<'_> {}
 
-fn tile<'a>(app: &'a PhotocraftApp, conv: &SwatchConv, library: &'a str, item: &'a LibraryItem) -> Tile<'a> {
+fn tile<'a>(app: &PhotocraftApp, conv: &SwatchConv, item: &'a LibraryItem) -> Tile<'a> {
     let name = item.name.as_str();
     // Renaming keeps the id and moves `modified`, as every other change to an item will.
     let key = move |what: &'static str| (what, item.id.clone(), item.modified);
@@ -550,9 +550,9 @@ fn tile<'a>(app: &'a PhotocraftApp, conv: &SwatchConv, library: &'a str, item: &
                 },
             )
         }
-        Asset::LayerStyle { .. } => {
+        Asset::LayerStyle { preview, .. } => {
             Tile::new(Label::from(name.to_owned())).tooltip(Label::from(name.to_owned())).thumb(ThumbAspect::SQUARE, move |cx, rect| {
-                picture(cx, rect, key("library-style"), || style_picture(&app.session, library, &item.id));
+                picture(cx, rect, key("library-style"), || decode(preview).unwrap_or_else(clear));
             })
         }
         Asset::Graphic { preview, .. } => {
@@ -620,18 +620,7 @@ pub(super) fn sample(family: &str, style: &CharStyle, high: u32, ink: Color32) -
     }
 }
 
-/// The square that shows a layer style, with the patterns the library keeps for it.
-fn style_picture(session: &Session, library: &str, item: &str) -> ColorImage {
-    match item_layer_style(session, library, item) {
-        Ok((style, patterns)) => {
-            let patterns = PatternLibrary { items: patterns, ..Default::default() };
-            preview_style_image(&patterns, &style)
-        }
-        Err(_) => clear(),
-    }
-}
-
-/// The picture a graphic's record holds, in the middle of a clear square.
+/// The picture the record of a graphic or a layer style holds, in the middle of a clear square.
 pub(super) fn decode(preview: &str) -> Option<ColorImage> {
     // The store writes far smaller ones; a file can claim any size.
     const SIDE: u32 = 1024;

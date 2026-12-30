@@ -184,8 +184,12 @@ fn layer_style(s: &Session, p: &Value) -> Result<NewAsset> {
     crate::layer_copy_cmds::bind_copied_patterns(&mut holder, &empty);
     let effects = holder.layers.pop().map(|l| l.effects.items).unwrap_or_default();
     let style = StylePreset { name: String::new(), effects, blend: None, fill_opacity: None, opacity: None, builtin_reset: false };
+    // Drawn with its own patterns, as it will be used.
+    let mut scratch = Session::new();
+    scratch.patterns.items.clone_from(&holder.patterns);
+    let preview = png(STYLE_PREVIEW_SIDE, STYLE_PREVIEW_SIDE, crate::presets::styles::thumbnail(&scratch, &style, STYLE_PREVIEW_SIDE))?;
     let patterns = (!holder.patterns.is_empty()).then_some(holder);
-    Ok((usable_name(&layer.name, "Layer Style"), Asset::LayerStyle { style, patterns: patterns.is_some() }, patterns))
+    Ok((usable_name(&layer.name, "Layer Style"), Asset::LayerStyle { style, patterns: patterns.is_some(), preview }, patterns))
 }
 
 /// Layers, cropped to what they show: the ones given, else the selected ones. The graphic is called as the topmost.
@@ -225,11 +229,18 @@ fn graphic(s: &Session, p: &Value, cmd: &str) -> Result<NewAsset> {
 
 /// The longest side of a graphic's preview in pixels.
 const PREVIEW_SIDE: u32 = 160;
+/// The side of a layer style's preview, as in the Styles panel.
+const STYLE_PREVIEW_SIDE: u32 = 64;
 
 fn preview(graphic: &Document) -> Result<String> {
-    use photocraft_codecs::{ChannelLayout, Format, Image, SampleType};
     let small = photocraft_compose::thumbnail(graphic, PREVIEW_SIDE);
-    let png = Image::from_raw(small.width, small.height, ChannelLayout::Rgba, SampleType::U8, small.pixels)
+    png(small.width, small.height, small.pixels)
+}
+
+/// RGBA pixels as a PNG in base64.
+fn png(width: u32, height: u32, pixels: Vec<u8>) -> Result<String> {
+    use photocraft_codecs::{ChannelLayout, Format, Image, SampleType};
+    let png = Image::from_raw(width, height, ChannelLayout::Rgba, SampleType::U8, pixels)
         .and_then(|image| photocraft_codecs::encode(&image, Format::Png, &Default::default()))
         .map_err(|e| EngineError::Other(format!("can't draw the preview: {e}")))?;
     Ok(crate::paint::tile::b64_encode(&png))

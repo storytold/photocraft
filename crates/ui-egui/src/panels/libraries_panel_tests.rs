@@ -223,6 +223,8 @@ fn a_library_another_program_made_shows_when_the_window_is_back_in_front() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let files = MemBackend::default();
     let mut h = harness(&files, true);
+    // The panel need not show meanwhile.
+    show_panel(h.state_mut(), PANEL, Some(false)).unwrap();
     h.input_mut().focused = false;
     h.run_steps(4);
     let id = "0123456789abcdef";
@@ -230,6 +232,8 @@ fn a_library_another_program_made_shows_when_the_window_is_back_in_front() {
     files.write(&format!("{LIBRARIES_DIR}/fedcba9876543210.json"), b"damaged").unwrap();
     h.input_mut().focused = true;
     h.run_steps(4);
+    show_panel(h.state_mut(), PANEL, Some(true)).unwrap();
+    h.run_steps(6);
     assert!(shown(&h, "Shared"));
     let damaged = |label: String| label.contains("Some library files can't be read");
     let panel = h.get_by_role_and_label(Role::TabPanel, "Libraries");
@@ -248,6 +252,9 @@ fn previews_show_the_graphic_and_the_font() {
     let middle = graphic[(graphic.width() / 2, graphic.height() / 2)];
     assert!(middle.r() > 200 && middle.g() < 60, "the red box: {middle:?}");
     assert_eq!(graphic[(graphic.width() / 2, 0)].a(), 0, "a flat graphic is not stretched to the square");
+
+    let preview = assets.iter().find_map(|asset| if let Asset::LayerStyle { preview, .. } = asset { Some(preview) } else { None }).unwrap();
+    assert!(decode(preview).unwrap().pixels.iter().any(|px| px.a() > 0), "the style on its square");
 
     let ink = |name: &str, bold: bool| {
         let style = CharStyle { weight: if bold { 700 } else { 400 }, ..Default::default() };

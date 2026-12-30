@@ -270,17 +270,18 @@ fn a_relocated_history_tab_keeps_the_legacy_color_fallback() {
     assert_eq!(legacy_view(&app)["dockTabs"]["color"], json!(0));
 }
 
-/// Plugins or Notes in front of History's group is no tab of the old words: `dockTabs.history` is left out, not a tab that is not showing.
+/// Plugins, Notes or Libraries in front of a group is no tab of the old words: the group's `dockTabs` entry is left out, not a tab that is not
+/// showing.
 #[test]
-fn legacy_dock_tabs_leave_out_a_group_fronted_by_plugins_or_notes() {
-    for panel in registry::STARTS_CLOSED {
+fn legacy_dock_tabs_leave_out_a_group_fronted_by_a_panel_without_an_index() {
+    for (panel, group, indexed) in [("plugins", "history", "history"), ("notes", "history", "history"), ("libraries", "properties", "properties")] {
         let mut app = app();
-        run(&mut app, vec![Action::activate("history".to_owned())]).unwrap();
-        assert_eq!(legacy_view(&app)["dockTabs"]["history"], json!(0));
+        run(&mut app, vec![Action::activate(indexed.to_owned())]).unwrap();
+        assert_eq!(legacy_view(&app)["dockTabs"][group], json!(0));
         run(&mut app, vec![Action::open(panel.to_owned(), None), Action::activate(panel.to_owned())]).unwrap();
         let view = legacy_view(&app);
-        assert_eq!(view["panels"]["history"], json!(true));
-        assert!(view["dockTabs"].get("history").is_none(), "{panel} has no index in the old tab order");
+        assert_eq!(view["panels"][group], json!(true));
+        assert!(view["dockTabs"].get(group).is_none(), "{panel} has no index in the old tab order");
         assert_eq!(view["dockTabs"]["color"], json!(0), "other groups still report their tab");
     }
 }

@@ -60,13 +60,15 @@ pub enum Asset {
         attrs: photocraft_doc::text_styles::StyleAttrs,
     },
     /// The style's own name is empty: the item has it. `patterns`: the item's document has patterns its effects paint with.
+    /// `preview`: a small picture (a PNG in base64), so that showing a library opens no document. Empty without one.
     LayerStyle {
         style: StylePreset,
         #[serde(default)]
         patterns: bool,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        preview: String,
     },
-    /// The size of its document in pixels, and a small picture of it (a PNG in base64), so that showing the library opens
-    /// no document. Empty without one.
+    /// The size of its document in pixels, and a picture as a layer style's.
     Graphic {
         width: u32,
         height: u32,
