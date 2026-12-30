@@ -11,13 +11,15 @@ use craft::behavior::geometry::{Constraint, SelectionOperation, SnapKind};
 use craft::behavior::kurbo::{Point, Rect, Vec2};
 use craft::behavior::{CancelReason, Cursor, CursorIcon, EditEvent, Mixed, PaintedCursor, PixelSize, PointerButton, PointerGlyph};
 use craft::imaging::ui::select::{
-    DragKind, LassoTool, MagneticLassoTool, MarqueeKind, MarqueeTool, PolygonLassoTool, PressRule, SelectEvent, SelectPhase, SelectSnap, SelectionDrag,
-    SelectionProbe, SelectionShape, drag_kind,
+    DragKind, LassoTool, MagneticLassoTool, MarqueeKind, MarqueeTool, PolygonLassoTool, PressRule, SelectEvent, SelectPhase, SelectSnap, SelectWords,
+    SelectionDrag, SelectionProbe, SelectionShape, drag_kind,
 };
 use craft::keymap::Mods;
 use craft::ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer};
 use craft::ui::primitives::Draw;
+use craft::ui::runtime::env::Units;
 use photocraft_doc::DocId;
+use photocraft_engine::prefs::Unit;
 use serde_json::{Value, json};
 
 use super::{FamilyTool, ToolScope};
@@ -578,7 +580,7 @@ fn marquee_tool(kind: MarqueeKind) -> Tool {
 /// The selection family's tool for this pass. Before each run the options bar's operation and style are set on the
 /// tools.
 pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SelectionTools, host: CanvasHost) -> FamilyTool<'a> {
-    let (mut probe, tool, bar, constraint, zoom, canvas) = scope.with_app(|app| {
+    let (mut probe, tool, bar, constraint, zoom, canvas, ruler) = scope.with_app(|app| {
         let tool = app.ui.tool;
         if tool == Tool::MagneticLasso {
             // PLAN: assumed `magnetic_lasso_ui::prepare(app: &mut PhotocraftApp, tool: &mut MagneticLassoTool<PcEdges>)` (tools-w64).
@@ -591,6 +593,7 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SelectionTools, 
             app.ui.tool_options.marquee(tool).map_or(Constraint::Free, MarqueeOptions::constraint),
             app.current_zoom(),
             app.session.documents().get(host.idx).map(|state| (state.doc.id, host.window)),
+            RulerLengths::of(app, host.idx),
         )
     });
     if zoom == 1.0
@@ -611,7 +614,39 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SelectionTools, 
     state.polygon.operation(bar);
     state.magnetic.operation(bar);
     state.wand.drag.operation(bar);
-    Box::new(SelectionPass { scope, state: RefCell::new(state), probe, which: which(tool), bar, canvas })
+    Box::new(SelectionPass { scope, state: RefCell::new(state), probe, which: which(tool), bar, canvas, ruler })
+}
+
+/// What turns a length in document pixels into the ruler unit (Preferences > Units & Rulers).
+#[derive(Clone, Copy)]
+struct RulerLengths {
+    unit: Unit,
+    dpi: f64,
+    points_per_inch: f64,
+    canvas: [f64; 2],
+}
+
+impl RulerLengths {
+    /// Those of document `idx`, the one its canvas shows.
+    fn of(app: &PhotocraftApp, idx: usize) -> Option<Self> {
+        let doc = &app.session.documents().get(idx)?.doc;
+        let prefs = &app.session.prefs().units_and_rulers;
+        Some(Self {
+            unit: prefs.rulers,
+            dpi: f64::from(doc.resolution_dpi),
+            points_per_inch: prefs.point_size.per_inch(),
+            canvas: [f64::from(doc.size.width), f64::from(doc.size.height)],
+        })
+    }
+
+    /// The width and height of `rect` as text, percent of the canvas along each axis.
+    fn size(&self, units: &Units, rect: Rect) -> [String; 2] {
+        let text = |px: f64, extent: f64| {
+            let value = self.unit.from_px(px, self.dpi, extent, self.points_per_inch);
+            units.text(crate::prefs::unit_kind(self.unit), value, 0..=self.unit.decimals())
+        };
+        [text(rect.width(), self.canvas[0]), text(rect.height(), self.canvas[1])]
+    }
 }
 
 /// The pass's tool: the chosen framework tool built over this pass's probe in each call (the probe lives here, the
@@ -623,6 +658,7 @@ struct SelectionPass<'a> {
     which: Which,
     bar: SelectionOperation,
     canvas: Option<(DocId, Option<u64>)>,
+    ruler: Option<RulerLengths>,
 }
 
 impl SelectionPass<'_> {
@@ -655,6 +691,25 @@ impl SelectionPass<'_> {
             Which::Polygon => f(&mut s.polygon.pass(&self.probe)),
             Which::Magnetic => f(&mut s.magnetic.pass(&self.probe)),
             Which::Wand => f(&mut WandPass { state: &mut s.wand, probe: &self.probe, bar: self.bar, refused: self.refused_wand() }),
+        }
+    }
+
+    /// The W and H in the ruler unit of the rectangle or ellipse being dragged. The framework's marquee words them in
+    /// pixels. `None` for the single-line marquees, whose one pixel would round to nothing in most units.
+    fn marquee_size(&self, units: &Units) -> Option<[String; 2]> {
+        let state = self.state.borrow();
+        if self.which != Which::Marquee || !matches!(state.marquee.marquee_kind(), MarqueeKind::Rectangle | MarqueeKind::Ellipse) {
+            return None;
+        }
+        let SelectPhase::Marquee { rect: Some(rect), .. } = state.marquee.phase() else { return None };
+        Some(self.ruler?.size(units, rect))
+    }
+
+    /// Replaces the framework marquee's readout in pixels: the last readout of a pass is the one shown.
+    fn show_marquee_size(&self, cx: &mut ToolContext<'_>) {
+        if let Some([w, h]) = self.marquee_size(&cx.units()) {
+            let words = cx.words::<SelectWords>();
+            cx.readout(vec![(words.width.clone(), w), (words.height.clone(), h)]);
         }
     }
 }
@@ -731,12 +786,15 @@ impl CanvasTool for SelectionPass<'_> {
                 self.with(|t| t.each_pass(cx));
             }
         }
-        self.with(|t| t.press(pointer, cx))
+        let action = self.with(|t| t.press(pointer, cx));
+        self.show_marquee_size(cx);
+        action
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         leave_click_slop(&mut self.state.borrow_mut().line_press, pointer, cx);
         self.with(|t| t.drag(pointer, cx));
+        self.show_marquee_size(cx);
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
@@ -816,7 +874,11 @@ impl CanvasTool for SelectionPass<'_> {
     }
 
     fn access(&self, cx: &ToolContext<'_>) -> Option<ToolAccess> {
-        self.with(|t| t.access(cx))
+        let access = self.with(|t| t.access(cx))?;
+        Some(match self.marquee_size(&cx.units()) {
+            Some([w, h]) => access.value(cx.words::<SelectWords>().size.fill(&[("w", &w), ("h", &h)])),
+            None => access,
+        })
     }
 
     fn command_form(&self) -> ToolPath {
@@ -1190,6 +1252,10 @@ fn deselect_or_apply(app: &mut PhotocraftApp, prompted: &mut bool, tool: Tool, k
 #[cfg(test)]
 #[path = "../../single_line_marquee_click_deselect_tests.rs"]
 mod single_line_marquee_click_deselect_tests;
+
+#[cfg(test)]
+#[path = "marquee_readout_ruler_unit_tests.rs"]
+mod marquee_readout_ruler_unit_tests;
 
 #[cfg(test)]
 #[path = "marquee_fixed_size_edge_tests.rs"]
