@@ -276,8 +276,9 @@ fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt,
 /// Reads a one-page flat PDF written by PhotoCraft back from its stored `/Im0` image XObject at
 /// its original pixel dimensions, resolution and colour mode, as a locked `Background` layer
 /// (#30991). Returns `Ok(None)` so the caller falls back to normal page rendering whenever the
-/// file is not marked as PhotoCraft's own, has artboard labels, spot plates, vector/text content
-/// or an unexpected/damaged image stream.
+/// file is not marked as PhotoCraft's own, has artboard labels, spot plates, vector/text content,
+/// annotations requiring rendering, exceeds the pixel-memory budget, or has an unexpected/damaged
+/// image stream.
 #[cfg(not(target_arch = "wasm32"))]
 fn try_import_own_flat(
     name: &str,
@@ -311,6 +312,9 @@ fn try_import_own_flat(
         return Ok(None);
     }
     if (crop.x0 - media.x0).abs() > 0.05 || (crop.y0 - media.y0).abs() > 0.05 || (crop.x1 - media.x1).abs() > 0.05 || (crop.y1 - media.y1).abs() > 0.05 {
+        return Ok(None);
+    }
+    if !own_flat_annotations_ok(page, pdf.xref()) {
         return Ok(None);
     }
     let Some(resources) = page.raw().get::<Dict>(b"Resources") else {
@@ -357,6 +361,9 @@ fn try_import_own_flat(
     }
     let dpi = if width >= height { dpi_x } else { dpi_y };
 
+    const BAND_ROWS: usize = 256;
+    let out_channels = channels + 1;
+    let band_rows = BAND_ROWS.min(height as usize);
     let Some(expected_bytes_u64) = u64::from(width).checked_mul(u64::from(height)).and_then(|p| p.checked_mul(channels as u64)) else {
         return Ok(None);
     };
@@ -365,11 +372,13 @@ fn try_import_own_flat(
     };
     let tiles_x = u64::from(width).div_ceil(256);
     let tiles_y = u64::from(height).div_ceil(256);
-    let surface_bytes = tiles_x.saturating_mul(tiles_y).saturating_mul(256 * 256).saturating_mul((channels + 1) as u64);
-    let estimate = surface_bytes.saturating_add(expected_bytes_u64);
+    let surface_bytes = tiles_x.saturating_mul(tiles_y).saturating_mul(256 * 256).saturating_mul(out_channels as u64);
+    let band_buf_bytes =
+        u64::from(width).saturating_mul(out_channels as u64).saturating_mul(band_rows as u64).saturating_mul(std::mem::size_of::<f32>() as u64);
+    let estimate = surface_bytes.saturating_add(expected_bytes_u64).saturating_add(band_buf_bytes);
     let budget = if opts.flat_max_pixel_bytes > 0 { opts.flat_max_pixel_bytes } else { default_budget };
     if estimate > budget {
-        return Err(IoError::Unsupported(format!("PDF import needs about {} MB of pixel memory; the limit is {} MB", estimate >> 20, budget >> 20)));
+        return Ok(None);
     }
 
     ctl.check().map_err(|_| IoError::Cancelled)?;
@@ -385,15 +394,13 @@ fn try_import_own_flat(
         _ => return Ok(None),
     };
 
-    const BAND_ROWS: usize = 256;
-    let out_channels = channels + 1;
     let Some(in_row_bytes) = (width as usize).checked_mul(channels) else {
         return Ok(None);
     };
-    let Some(in_band_bytes) = in_row_bytes.checked_mul(BAND_ROWS) else {
+    let Some(in_band_bytes) = in_row_bytes.checked_mul(band_rows) else {
         return Ok(None);
     };
-    let Some(out_band_len) = (width as usize).checked_mul(out_channels).and_then(|n| n.checked_mul(BAND_ROWS)) else {
+    let Some(out_band_len) = (width as usize).checked_mul(out_channels).and_then(|n| n.checked_mul(band_rows)) else {
         return Ok(None);
     };
     let mut data: Vec<f32> = Vec::new();
@@ -410,7 +417,7 @@ fn try_import_own_flat(
             }
             data.push(1.0);
         }
-        let top = (band * BAND_ROWS) as i32;
+        let top = (band * band_rows) as i32;
         let band_height = (rows.len() / in_row_bytes) as u32;
         surface.write_region(Rect::from_xywh(0, top, width, band_height), &data);
     }
@@ -430,6 +437,41 @@ fn try_import_own_flat(
     doc.layers.push(bg);
     ctl.progress(1.0);
     Ok(Some(ImportResult { warnings: Vec::new(), document: doc, source_read_only: false, preview_only: false }))
+}
+
+/// Returns `true` when `page` has no annotations that require page rendering: either `/Annots` is
+/// absent/empty, or every entry is a plain note annotation (`/Subtype /Text` or `/Subtype /Popup`)
+/// without an `/AP` appearance dictionary, matching what PhotoCraft writes for document notes.
+#[cfg(not(target_arch = "wasm32"))]
+fn own_flat_annotations_ok(page: &craft_pdf::syntax::page::Page<'_>, xref: &craft_pdf::syntax::xref::XRef) -> bool {
+    use craft_pdf::syntax::object::{Array, Dict, MaybeRef, Name, Object};
+
+    if !page.raw().contains_key(b"Annots") {
+        return true;
+    }
+    let Some(annots) = page.raw().get::<Array>(b"Annots") else {
+        return false;
+    };
+    for item in annots.raw_iter() {
+        let annot = match item {
+            MaybeRef::Ref(r) => match xref.get::<Dict>(r.into()) {
+                Some(d) => d,
+                None => return false,
+            },
+            MaybeRef::NotRef(Object::Dict(d)) => d,
+            MaybeRef::NotRef(_) => return false,
+        };
+        if annot.contains_key(b"AP") {
+            return false;
+        }
+        let Some(subtype) = annot.get::<Name>(b"Subtype") else {
+            return false;
+        };
+        if !matches!(subtype.as_ref(), b"Text" | b"Popup") {
+            return false;
+        }
+    }
+    true
 }
 
 /// Verifies that `page`'s content stream draws only the PhotoCraft flat-page template (optional

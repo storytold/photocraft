@@ -235,7 +235,10 @@ fn hostile_or_multipage_pdfs_with_photocraft_creator_never_panic() -> Result<(),
     let mut huge_bytes = Vec::new();
     huge.save_to(&mut huge_bytes).map_err(|e| format!("write oversized PDF: {e}"))?;
     let res = import_with_options_and_interrupt("huge.pdf", &huge_bytes, &ImportOptions::default(), &Interrupt::NONE);
-    assert!(res.is_err(), "oversized PhotoCraft-marked image must be refused cleanly");
+    if let Ok(opened) = res {
+        assert_ne!(opened.document.size, Size::new(100_000, 100_000), "oversized PhotoCraft-marked image must not bypass the memory budget");
+        assert!(matches!(&opened.document.layers[0].content, LayerContent::Group(g) if g.artboard.is_some()));
+    }
 
     // Truncated stream with /Creator (PhotoCraft) must not panic (falls back safely).
     let mut bad = PdfDocument::with_version("1.5");
@@ -288,5 +291,73 @@ fn flat_pdf_with_notes_keeps_creator_mark_and_reopens_at_saved_size() -> Result<
     let (notes, _) = crate::pdf::read_notes(&saved.bytes).map_err(|e| format!("read notes back: {e}"))?;
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0].text, "check edge");
+    Ok(())
+}
+
+/// Adding a visible annotation appearance (such as a stamp, form widget, or a note with `/AP`) to
+/// a PhotoCraft-saved flat PDF makes it fall back to page rendering so the annotation appearance
+/// is preserved instead of silently dropped.
+#[test]
+fn own_flat_pdf_with_visible_stamp_or_widget_annotation_falls_back_to_page_rendering() -> Result<(), String> {
+    let src = flat_doc(120, 80, 72.0, ColorMode::Rgb, &[0.0, 0.0, 1.0, 1.0], &[0.0, 0.0, 1.0, 1.0]);
+    let saved = export(&src, "annotated.pdf", &ExportOptions::default()).map_err(|e| format!("save PDF: {e}"))?;
+
+    for subtype in ["Stamp", "Widget", "Text"] {
+        let mut pdf = PdfDocument::load_mem(&saved.bytes).map_err(|e| format!("load saved PDF: {e}"))?;
+        let page_id = *pdf.get_pages().values().next().ok_or("saved PDF has no page")?;
+        let ap_stream = pdf.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => Object::Array(vec![0.into(), 0.into(), 120.into(), 80.into()]),
+            },
+            b"1 0 0 rg 0 0 120 80 re f\n".to_vec(),
+        ));
+        let annot_id = pdf.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => subtype,
+            "Rect" => Object::Array(vec![0.into(), 0.into(), 120.into(), 80.into()]),
+            "F" => 4,
+            "AP" => dictionary! { "N" => Object::Reference(ap_stream) },
+        });
+        let page_dict = pdf.get_object_mut(page_id).and_then(Object::as_dict_mut).map_err(|e| format!("page dict: {e}"))?;
+        page_dict.set("Annots", Object::Array(vec![Object::Reference(annot_id)]));
+        let mut bytes = Vec::new();
+        pdf.save_to(&mut bytes).map_err(|e| format!("save {subtype} PDF: {e}"))?;
+
+        let opened = import_with_options_and_interrupt("annotated.pdf", &bytes, &ImportOptions::default(), &Interrupt::NONE)
+            .map_err(|e| format!("open {subtype}: {e}"))?;
+        let doc = &opened.document;
+        assert_eq!(doc.size, Size::new(500, 333), "{subtype} annotation must fall back to 300 ppi page rendering");
+        assert!((doc.resolution_dpi - 300.0).abs() < 0.01, "{subtype}: got {} dpi", doc.resolution_dpi);
+        let LayerContent::Group(group) = &doc.layers[0].content else {
+            return Err(format!("{subtype}: expected Page 1 artboard group"));
+        };
+        assert!(group.artboard.is_some(), "{subtype}: expected artboard");
+        let surface = group.children[0].surface().ok_or("rendered page layer must be raster")?;
+        let px = surface.read_region(Rect::from_xywh(10, 10, 1, 1));
+        assert!(px[0] > 0.9 && px[2] < 0.1, "{subtype}: visible red annotation appearance must be rendered, got {px:?}");
+    }
+    Ok(())
+}
+
+/// When a valid PhotoCraft-saved flat PDF exceeds the own-flat pixel-memory budget, import falls
+/// back to page rendering (which respects `pdf_dpi` and `effective_dpi`) rather than failing with
+/// `IoError::Unsupported`.
+#[test]
+fn over_budget_own_flat_pdf_falls_back_to_page_rendering() -> Result<(), String> {
+    // 512x512 CMYK at 300 ppi: own-flat estimate (~4.75 MiB: 1 MiB decoded + 1.25 MiB surface +
+    // 2.5 MiB band conversion buffer) exceeds a 2 MiB budget, while page rendering at 72 ppi fits.
+    let src = flat_doc(512, 512, 300.0, ColorMode::Cmyk, &[0.1, 0.3, 0.5, 0.2, 1.0], &[0.8, 0.0, 0.4, 0.1, 1.0]);
+    let saved = export(&src, "large_cmyk.pdf", &ExportOptions::default()).map_err(|e| format!("save CMYK PDF: {e}"))?;
+
+    let opts = ImportOptions { pdf_dpi: 72.0, flat_max_pixel_bytes: 2 << 20, ..Default::default() };
+    let opened = import_with_options_and_interrupt("large_cmyk.pdf", &saved.bytes, &opts, &Interrupt::NONE)
+        .map_err(|e| format!("over-budget own-flat PDF should fall back to page rendering: {e}"))?;
+    let doc = &opened.document;
+    assert_eq!(doc.size, Size::new(123, 123));
+    assert!((doc.resolution_dpi - 72.0).abs() < 0.01);
+    assert_eq!(doc.layers[0].name, "Page 1");
+    assert!(matches!(&doc.layers[0].content, LayerContent::Group(g) if g.artboard.is_some()));
     Ok(())
 }
