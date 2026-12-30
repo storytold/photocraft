@@ -68,6 +68,15 @@ pub fn wants_open_dialog(app: &PhotocraftApp, warnings: &[String]) -> bool {
     app.session.prefs().raw_defaults.open_in_camera_raw && warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE))
 }
 
+/// Whether the open-time dialog still has the raw `document`: queued on its filmstrip, shown, or being developed
+/// by Open (a re-develop or its Camera Raw step that has not landed). Each of these makes the raw the active
+/// document when it ends.
+pub(crate) fn holds_open_raw(app: &PhotocraftApp, document: photocraft_doc::DocId) -> bool {
+    app.raw_shelf.iter().any(|h| h.raw.document == document)
+        || app.raw.as_ref().and_then(|d| d.raw_open.as_ref()).is_some_and(|raw| raw.document == document)
+        || app.raw_redevelop.iter().any(|job| job.raw.document == document)
+}
+
 /// `warnings` without the "developed with default settings" note: the open-time dialog shows
 /// how the raw is developed.
 pub fn without_develop_note(warnings: &[String]) -> Vec<String> {

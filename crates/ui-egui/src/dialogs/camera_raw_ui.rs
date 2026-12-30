@@ -63,7 +63,7 @@ pub use open::{
     without_develop_note,
 };
 use open::{Target, non_defaults};
-pub(crate) use open::{document_ready, prepare_open_events};
+pub(crate) use open::{document_ready, holds_open_raw, prepare_open_events};
 use proxy::{ProxyBase, ProxyJob, Retoned, Toned};
 pub(crate) use save_images::RawSave;
 pub use save_images::on_save_event;
@@ -977,6 +977,8 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
         Some(_) => app.raw = None,
         None => {}
     }
+    // Whatever the dialog opened or closed moved the focus: a set of files picked together gets its last pick back.
+    crate::jobs_ui::settle_raw_batches(app);
     reply
 }
 
