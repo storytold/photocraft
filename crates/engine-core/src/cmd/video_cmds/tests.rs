@@ -331,8 +331,9 @@ fn radiance_frames_load_in_filename_order() {
         std::fs::write(format!("{dir}/{name}"), bytes).unwrap();
     }
     std::fs::write(format!("{dir}/notes.txt"), "not a frame").unwrap();
-    let fmt = photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::F32, true);
-    let frames = load_frames(&dir, fmt, &photocraft_io::ImportOptions::default()).unwrap().frames;
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 1, "height": 1, "depth": 32})).unwrap();
+    let frames = load_frames(&s, &dir, &photocraft_io::ImportOptions::default()).unwrap().frames;
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(frames.len(), 2);
     assert!(frames[0].pixel(0, 0)[0] > frames[0].pixel(0, 0)[1]);
@@ -550,18 +551,113 @@ fn tga_sequence_frames_keep_their_transparency() {
     let dir = tmpdir("tga");
     write_tga(&format!("{dir}/f01.tga"));
     write_tga(&format!("{dir}/f02.tga"));
-    let frames = load_frames(
-        &dir,
-        photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8, true),
-        &photocraft_io::ImportOptions::default(),
-    )
-    .unwrap()
-    .frames;
+    let frames = load_frames(&session(), &dir, &photocraft_io::ImportOptions::default()).unwrap().frames;
     assert_eq!(frames.len(), 2);
     for f in &frames {
         assert_eq!(f.pixel(2, 6), vec![1.0, 0.0, 0.0, 1.0]);
         assert_eq!(f.pixel(12, 6)[3], 0.0, "the right half stays transparent");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An OpenEXR frame stores linear light, so its numbers are far darker than the picture looks.
+/// Loaded into a document it has to show what a display-encoded copy of the picture shows, not
+/// those numbers; a document in the file's own colour space takes the numbers as they are.
+#[test]
+fn a_float_frame_lands_in_the_documents_colour_space() {
+    let dir = tmpdir("float");
+    let (png, exr) = (format!("{dir}/grey.png"), format!("{dir}/grey.exr"));
+    // One mid-grey picture, written display-encoded and as linear light.
+    let mut picture = crate::session();
+    picture.execute("file.new", json!({"width": 16, "height": 12, "background": "#808080"})).unwrap();
+    for (file, format) in [(&png, "png"), (&exr, "exr")] {
+        let bytes = photocraft_io::export(&picture.active().unwrap().doc, format, &photocraft_io::ExportOptions::default()).unwrap().bytes;
+        std::fs::write(file, bytes).unwrap();
+    }
+    let stored = match &photocraft_io::import("grey.exr", &std::fs::read(&exr).unwrap()).unwrap().document.layers[0].content {
+        LayerContent::Raster(surface) => surface.pixel(1, 1)[0],
+        _ => panic!("an OpenEXR opens as pixels"),
+    };
+    let shown = |s: &mut Session, file: &str| {
+        let r = s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": file})).unwrap();
+        frame_rgb(s, LayerId(r["layer"].as_u64().unwrap()), 0)[0]
+    };
+
+    let mut s = session();
+    let (display, linear) = (shown(&mut s, &png), shown(&mut s, &exr));
+    assert!(display - stored > 0.2, "the file's numbers ({stored}) should be far darker than the picture ({display})");
+    assert!((linear - display).abs() < 0.01, "the OpenEXR frame shows {linear}, its display-encoded copy {display}");
+
+    let mut own = crate::session();
+    own.execute("file.new", json!({"width": 16, "height": 12, "depth": 32, "profile": "linear-srgb"})).unwrap();
+    let kept = shown(&mut own, &exr);
+    assert!((kept - stored).abs() < 0.001, "a linear sRGB document shows {kept} for the stored {stored}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Automation reads no profile file named only by Color Settings: a float frame that needs the working space for an
+/// untagged document is refused, and loads once the document has a profile of its own.
+#[test]
+fn a_float_frame_does_not_make_automation_read_a_working_space_file() {
+    let dir = tmpdir("floatworking");
+    let (exr, icc) = (format!("{dir}/grey.exr"), format!("{dir}/working.icc"));
+    let mut s = session();
+    let bytes = photocraft_io::export(&s.active().unwrap().doc, "exr", &photocraft_io::ExportOptions::default()).unwrap().bytes;
+    std::fs::write(&exr, bytes).unwrap();
+    std::fs::write(&icc, craft_cms::Builtin::DisplayP3.profile().to_bytes().as_slice()).unwrap();
+    s.execute("edit.colorSettings", json!({"workingRgb": icc})).unwrap();
+    s.edit("Untag", |doc, _| {
+        doc.icc_profile = None;
+        Ok(())
+    })
+    .unwrap();
+    let load = |s: &mut Session| s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": exr}));
+
+    s.authorize = Some(|_, _| Ok(()));
+    let steps = s.active().unwrap().history.past_len();
+    let refused = load(&mut s).unwrap_err().to_string();
+    assert!(refused.contains("profile file") && refused.contains("edit.assignProfile"), "{refused}");
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+    s.execute("edit.assignProfile", json!({"profile": "srgb"})).unwrap();
+    load(&mut s).expect("a document with a profile needs no working space");
+
+    // The footage file is the one without a profile: a profile for the document would not help, so none is asked for.
+    let untagged = format!("{dir}/untagged.pcraft");
+    let mut picture = crate::session();
+    picture.execute("file.new", json!({"width": 16, "height": 12, "depth": 32})).unwrap();
+    let mut frame = (*picture.active().unwrap().doc).clone();
+    frame.icc_profile = None;
+    std::fs::write(&untagged, photocraft_format::save_to_bytes(&frame, &Default::default()).unwrap()).unwrap();
+    let refused = s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": untagged})).unwrap_err().to_string();
+    assert!(refused.contains("profile file") && !refused.contains("edit.assignProfile"), "{refused}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A layered 32-bit frame is the picture its file shows: its adjustments work on the file's linear
+/// values, and what they give is converted. So it lands as the same picture saved flat does.
+#[test]
+fn a_layered_float_frame_lands_as_its_flattened_picture_does() {
+    let dir = tmpdir("floatlayers");
+    let (plain, layered, flat) = (format!("{dir}/plain.exr"), format!("{dir}/darker.pcraft"), format!("{dir}/darker.exr"));
+    let mut picture = crate::session();
+    picture.execute("file.new", json!({"width": 16, "height": 12, "depth": 32, "profile": "linear-srgb", "background": "#808080"})).unwrap();
+    let write = |picture: &Session, file: &str, format: &str| {
+        let bytes = photocraft_io::export(&picture.active().unwrap().doc, format, &photocraft_io::ExportOptions::default()).unwrap().bytes;
+        std::fs::write(file, bytes).unwrap();
+    };
+    write(&picture, &plain, "exr");
+    picture.execute("layer.newAdjustmentLayer.exposure", json!({"exposure": -1.0})).unwrap();
+    write(&picture, &layered, "pcraft");
+    write(&picture, &flat, "exr");
+
+    let mut s = session();
+    let mut shown = |file: &str| {
+        let r = s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": file})).unwrap();
+        frame_rgb(&s, LayerId(r["layer"].as_u64().unwrap()), 0)[0]
+    };
+    let (before, layers, one) = (shown(&plain), shown(&layered), shown(&flat));
+    assert!(before - one > 0.05, "the Exposure layer should darken the picture: {before} without it, {one} with it");
+    assert!((layers - one).abs() < 0.01, "the layered frame shows {layers}, its flattened copy {one}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
