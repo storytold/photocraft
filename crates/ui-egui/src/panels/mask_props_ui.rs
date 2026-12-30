@@ -1,10 +1,16 @@
 //! Non-destructive layer-mask controls (pixel and vector), shown in the Properties panel.
 
+use craft::behavior::IconId;
 use craft::keymap::CommandRef;
 use craft::ui::bars::{Bar, BarKind};
-use craft::ui::buttons::Button;
+use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{Bind, Props as _, Show, ShowContainer};
+use craft::ui::display::{Picture, PictureSize, Text};
 use craft::ui::form::SliderField;
+use craft::ui::layout::RowAlign;
+use craft::ui::layout_components::Row;
+use craft::ui::list::ThumbSize;
+use craft::ui::primitives::textures::Revision;
 use craft::ui::runtime::env::{UnitKind, with_env};
 use craft::ui::sections::Section;
 use craft::ui::text::RangeAlert;
@@ -13,6 +19,7 @@ use photocraft_doc::{Layer, LayerContent};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::mask_thumbs_ui::MaskKind;
 use crate::option_cells::{invalid_entry_alert, range_alert};
 
 /// Image › Adjustments › Invert, which inverts a targeted layer mask in place (#780).
@@ -55,7 +62,110 @@ enum Refine {
 pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     let Some(mask) = &layer.mask else { return };
     let section = MaskSection { key: "pixel-mask", title: tl!("Layer Mask"), command: "layer.layerMask.edit", refine: Refine::Live, tooltips: true };
-    mask_section(app, ui, layer, &section, mask.density, mask.feather);
+    let bounds = app.session.active().map(|st| st.doc.bounds()).unwrap_or_default();
+    // A tile that fails to read shows black, and its pixels again once it reads.
+    let state = Revision::of(&(mask.surface.generation(), crate::scratch_reads::generation(), bounds.width(), bounds.height()));
+    let picture = |side: usize| {
+        let mut value = [0.0f32; 1];
+        super::layers_tree::reduced_image(bounds, side as u32, 1.0, |x, y| {
+            mask.surface.read_pixel(x, y, &mut value);
+            let gray = value[0].clamp(0.0, 1.0);
+            [gray, gray, gray, 1.0]
+        })
+    };
+    let top = TopRow { targets: MaskTargets::of(app, layer), thumbnail: tl!("Layer mask thumbnail"), state, picture: &picture };
+    if let Some(picked) = mask_section(app, ui, layer, &section, Some(&top), mask.density, mask.feather) {
+        pick_mask(app, ui.ctx(), layer, picked);
+    }
+}
+
+/// The row above Density: the mask's thumbnail and name, then the buttons for the layer mask and the vector mask (#31687).
+struct TopRow<'a> {
+    targets: MaskTargets,
+    /// The thumbnail's name for a screen reader.
+    thumbnail: &'static str,
+    /// Changes with what the thumbnail shows.
+    state: Revision,
+    /// The thumbnail at this many pixels a side.
+    picture: &'a dyn Fn(usize) -> egui::ColorImage,
+}
+
+/// What the two buttons show: which mask is the target, and whether the layer has a vector mask or can get one.
+struct MaskTargets {
+    layer_mask: bool,
+    vector_mask: bool,
+    has_vector_mask: bool,
+    adds_vector_mask: bool,
+}
+
+impl MaskTargets {
+    fn of(app: &PhotocraftApp, layer: &Layer) -> Self {
+        let has_vector_mask = layer.vector_mask.is_some();
+        // A shape layer's path is its vector mask already.
+        let shape = matches!(layer.content, LayerContent::Shape(_));
+        MaskTargets {
+            layer_mask: app.ui.mask_target,
+            vector_mask: app.ui.vector_mask_target,
+            has_vector_mask,
+            adds_vector_mask: !has_vector_mask && !shape && crate::menus::is_enabled(app, "layer.vectorMask.revealAll"),
+        }
+    }
+}
+
+/// Draws the row for the mask called `name`; the button clicked.
+fn top_row(ui: &mut egui::Ui, name: &'static str, row: &TopRow<'_>) -> Option<MaskKind> {
+    let mut picked = None;
+    let targets = &row.targets;
+    Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+        Row::new().show(ui, |ui, _| {
+            let picture = Picture::sized(row.thumbnail, 0, row.picture).id_salt("thumbnail").revision(row.state);
+            picture.extent(PictureSize::Thumb(ThumbSize::Medium)).checker(false).show(ui);
+            Text::new(name).show(ui);
+        });
+        Row::new().show(ui, |ui, _| {
+            let select = tl!("Select the layer mask");
+            if IconButton::new(IconId::new("layer_mask")).label(select).tooltip(select).selected(targets.layer_mask).show(ui).clicked() {
+                picked = Some(MaskKind::Pixel);
+            }
+            let vector = if targets.has_vector_mask { tl!("Select the vector mask") } else { tl!("Add a vector mask") };
+            let button = IconButton::new(IconId::new("pen_tool")).label(vector).tooltip(vector).selected(targets.vector_mask);
+            if button.enabled(targets.has_vector_mask || targets.adds_vector_mask).show(ui).clicked() {
+                picked = Some(MaskKind::Vector);
+            }
+        });
+    });
+    picked
+}
+
+/// Targets a mask of the row. A vector mask the layer does not have is added first (#31384, measured): from a targeted saved
+/// path, else one that reveals all, with Alt one that hides all.
+fn pick_mask(app: &mut PhotocraftApp, ctx: &egui::Context, layer: &Layer, kind: MaskKind) {
+    if kind == MaskKind::Vector && layer.vector_mask.is_none() {
+        // The Work Path was not measured and is not taken.
+        let saved = || crate::vector_ui::current_path_params(app).is_some_and(|path| path["name"] != "work");
+        let command = if ctx.input(|i| i.modifiers.alt) {
+            "layer.vectorMask.hideAll"
+        } else if saved() {
+            "layer.vectorMask.currentPath"
+        } else {
+            "layer.vectorMask.revealAll"
+        };
+        if let Err(error) = crate::menus::invoke(app, ctx, command, json!({})) {
+            app.ui.status = error;
+            app.ui.status_error = true;
+        }
+        return;
+    }
+    // As a click on the mask's thumbnail in the Layers panel, but a click on the target keeps it.
+    let target = if kind == MaskKind::Vector {
+        app.ui.selected_path = Some("layer".into());
+        app.ui.selected_path_saved = false;
+        "ui.vectorMaskTarget"
+    } else {
+        app.ui.properties_layer = None;
+        "ui.maskTarget"
+    };
+    super::layers_events::run_actions(app, ctx, vec![(target.into(), json!(true))]);
 }
 
 /// The vector-mask section: Density and Feather, likewise non-destructive. The Refine row is drawn
@@ -63,7 +173,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
 pub fn vector_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     let Some(vm) = &layer.vector_mask else { return };
     let section = MaskSection { key: "vector-mask", title: tl!("Vector Mask"), command: "layer.vectorMask.edit", refine: Refine::Greyed, tooltips: true };
-    mask_section(app, ui, layer, &section, vm.density, vm.feather);
+    mask_section(app, ui, layer, &section, None, vm.density, vm.feather);
 }
 
 /// A shape layer's path is its vector mask (Photoshop's Properties › Masks): its Density and
@@ -74,7 +184,7 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Laye
         return;
     }
     let section = MaskSection { key: "shape-mask", title: tl!("Vector Mask"), command: "layer.vectorMask.edit", refine: Refine::Greyed, tooltips: false };
-    mask_section(app, ui, layer, &section, sh.density, sh.feather);
+    mask_section(app, ui, layer, &section, None, sh.density, sh.feather);
 }
 
 fn feather_scale(key: &str) -> SliderScale {
@@ -90,9 +200,19 @@ fn feather_scale(key: &str) -> SliderScale {
 mod mask_feather_curve_tests;
 
 /// A section of Density (%) and Feather (px) fields writing one undoable edit per gesture: the value lives on
-/// the mask, not in its pixels. The gesture's id keys the coalescing, so two drags are two undo steps.
-fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, section: &MaskSection, density: f32, feather: f32) {
-    let Some(document) = app.session.active().map(|s| s.doc.id.0) else { return };
+/// the mask, not in its pixels. The gesture's id keys the coalescing, so two drags are two undo steps. `top` stands above
+/// them; the button of it clicked is returned.
+fn mask_section(
+    app: &mut PhotocraftApp,
+    ui: &mut egui::Ui,
+    layer: &Layer,
+    section: &MaskSection,
+    top: Option<&TopRow<'_>>,
+    density: f32,
+    feather: f32,
+) -> Option<MaskKind> {
+    let document = app.session.active().map(|s| s.doc.id.0)?;
+    let mut picked = None;
     let layer_id = layer.id.0;
     let mut edits: Vec<Value> = Vec::new();
     let mut alerts: Vec<(RangeAlert, bool)> = Vec::new();
@@ -101,6 +221,9 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
         |set| set.id_salt = Some(egui::Id::unique((document, layer.id, section.key))),
         |ui| {
             Section::new(section.title).show(ui, |ui, _| {
+                if let Some(top) = top {
+                    picked = top_row(ui, section.title, top);
+                }
                 // Feather's track is curved like Photoshop's, so a few px can be dragged to (#6545).
                 let rows = [
                     (
@@ -175,6 +298,7 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
             app.ui.status_error = true;
         }
     }
+    picked
 }
 
 /// Photoshop's Refine row below Density and Feather: Select and Mask… and Color Range… open their
@@ -201,3 +325,7 @@ mod mask_refine_row_width_tests;
 #[cfg(test)]
 #[path = "properties_vector_mask_refine_row_tests.rs"]
 mod properties_vector_mask_refine_row_tests;
+
+#[cfg(test)]
+#[path = "mask_thumbnail_row_tests.rs"]
+mod mask_thumbnail_row_tests;
