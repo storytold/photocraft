@@ -1,0 +1,292 @@
+//! #30991: a flat RGB, Grayscale or CMYK PDF saved by PhotoCraft reopens at its saved pixel
+//! size, resolution and colour mode with a locked `Background` layer, while PDFs from other
+//! programs and unmeasured cases (artboards, spot plates, live vectors/text, multi-page or
+//! damaged files) keep the normal page-rendering import path.
+
+use lopdf::{Document as PdfDocument, Object, Stream, dictionary};
+use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
+use photocraft_doc::{AlphaChannel, Artboard, Document, Fill, Group, Layer, LayerContent, Path, ShapeLayer, Size, Subpath};
+use photocraft_geom::Rect;
+use photocraft_raster::{Interrupt, Surface};
+
+use crate::{ExportOptions, ImportOptions, export, import_with_options_and_interrupt};
+
+/// Builds a flat single-layer raster document of `width` x `height` at `dpi` in `mode`, filled
+/// with `pixel` (device channels + alpha 1.0) and a distinct top-left corner pixel `corner`.
+fn flat_doc(width: u32, height: u32, dpi: f32, mode: ColorMode, pixel: &[f32], corner: &[f32]) -> Document {
+    let fmt = PixelFormat::new(mode, SampleType::U8, true);
+    let mut surface = Surface::new(fmt);
+    let count = (width as usize) * (height as usize);
+    let mut data: Vec<f32> = pixel.iter().copied().cycle().take(count * pixel.len()).collect();
+    data[..corner.len()].copy_from_slice(corner);
+    surface.write_region(Rect::from_xywh(0, 0, width, height), &data);
+    let mut doc = Document::new("flat.pdf", Size::new(width, height), mode, SampleType::U8);
+    doc.resolution_dpi = dpi;
+    doc.layers = vec![Layer::new("Layer 0", LayerContent::Raster(surface))].into();
+    doc
+}
+
+/// Checks that `doc` has a single locked `Background` layer (no artboard) with exact pixel values
+/// at `(0, 0)` and `(1, 0)`.
+fn assert_background_pixels(doc: &Document, want_corner: &[f32], want_rest: &[f32]) -> Result<(), String> {
+    assert_eq!(doc.layers.len(), 1, "expected a single Background layer");
+    let layer = &doc.layers[0];
+    assert_eq!(layer.name, "Background");
+    assert!(doc.is_background(layer.id), "layer must be structurally identified as Background");
+    let surface = layer.surface().ok_or_else(|| "Background layer must be a raster surface".to_string())?;
+    let corner = surface.read_region(Rect::from_xywh(0, 0, 1, 1));
+    let rest = surface.read_region(Rect::from_xywh(1, 0, 1, 1));
+    for (got, want) in corner.iter().zip(want_corner) {
+        assert!((got - want).abs() <= 1.0 / 255.0 + 1e-6, "corner mismatch: got {corner:?}, want {want_corner:?}");
+    }
+    for (got, want) in rest.iter().zip(want_rest) {
+        assert!((got - want).abs() <= 1.0 / 255.0 + 1e-6, "body mismatch: got {rest:?}, want {want_rest:?}");
+    }
+    Ok(())
+}
+
+/// Reopening a flat RGB, Grayscale or CMYK PDF saved by PhotoCraft preserves pixel size,
+/// resolution, colour mode, embedded profile and exact pixels on a locked `Background` layer,
+/// ignoring the 300 ppi import default.
+#[test]
+fn flat_rgb_grayscale_and_cmyk_pdfs_reopen_at_saved_size_resolution_and_mode() -> Result<(), String> {
+    let cases = [
+        (120, 80, 72.0_f32, ColorMode::Rgb, vec![0.2, 0.6, 0.8, 1.0], vec![0.9, 0.1, 0.3, 1.0], craft_cms::Builtin::DisplayP3),
+        (90, 60, 150.0_f32, ColorMode::Grayscale, vec![0.4, 1.0], vec![0.8, 1.0], craft_cms::Builtin::SGray),
+        (64, 48, 200.0_f32, ColorMode::Cmyk, vec![0.1, 0.3, 0.5, 0.2, 1.0], vec![0.8, 0.0, 0.4, 0.1, 1.0], craft_cms::Builtin::CoatedCmyk),
+    ];
+
+    for (w, h, dpi, mode, body, corner, builtin) in cases {
+        for embed_icc in [false, true] {
+            let mut src = flat_doc(w, h, dpi, mode, &body, &corner);
+            let profile = builtin.profile().to_bytes();
+            if embed_icc {
+                src.icc_profile = Some(profile.clone());
+            }
+            let saved = export(&src, "saved.pdf", &ExportOptions::default()).map_err(|e| format!("save PDF: {e}"))?;
+            // Default ImportOptions asks for 300 ppi; our own flat PDF must ignore that and open
+            // at its saved size and resolution.
+            let opened = import_with_options_and_interrupt("saved.pdf", &saved.bytes, &ImportOptions::default(), &Interrupt::NONE)
+                .map_err(|e| format!("reopen saved PDF: {e}"))?;
+            let doc = &opened.document;
+            assert_eq!(doc.size, Size::new(w, h), "{mode:?} embed_icc={embed_icc}");
+            assert!((doc.resolution_dpi - dpi).abs() < 0.01, "{mode:?}: got {} dpi, want {dpi}", doc.resolution_dpi);
+            assert_eq!(doc.mode, mode, "{mode:?} embed_icc={embed_icc}");
+            assert_eq!(doc.depth, SampleType::U8);
+            assert_background_pixels(doc, &corner, &body)?;
+            if embed_icc {
+                assert_eq!(doc.icc_profile.as_deref(), Some(profile.as_ref()), "{mode:?} keeps embedded ICC profile");
+            } else {
+                assert!(doc.icc_profile.is_none());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A PDF from another program (no PhotoCraft creator mark) still opens through the normal
+/// rasterizer at the requested import DPI as a `Page 1` artboard.
+#[test]
+fn pdf_from_another_program_opens_through_normal_rasterizer() -> Result<(), String> {
+    let mut pdf = PdfDocument::with_version("1.5");
+    let pages_id = pdf.new_object_id();
+    let content_id = pdf.add_object(Stream::new(dictionary! {}, b"0 0 1 rg 0 0 120 80 re f".to_vec()));
+    let page_id = pdf.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => Object::Array(vec![Object::Real(0.0), Object::Real(0.0), Object::Real(120.0), Object::Real(80.0)]),
+        "Contents" => content_id,
+        "Resources" => dictionary! {},
+    });
+    pdf.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => Object::Array(vec![Object::Reference(page_id)]),
+            "Count" => 1,
+        }),
+    );
+    let catalog = pdf.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    pdf.trailer.set("Root", catalog);
+    let mut bytes = Vec::new();
+    pdf.save_to(&mut bytes).map_err(|e| format!("write third-party PDF: {e}"))?;
+
+    let opened =
+        import_with_options_and_interrupt("third_party.pdf", &bytes, &ImportOptions::default(), &Interrupt::NONE).map_err(|e| format!("open PDF: {e}"))?;
+    let doc = &opened.document;
+    // 120 x 80 pt rendered at default 300 ppi -> 500 x 333 px inside an artboard `Page 1`.
+    assert_eq!(doc.size, Size::new(500, 333));
+    assert!((doc.resolution_dpi - 300.0).abs() < 0.01);
+    assert_eq!(doc.layers.len(), 1);
+    assert_eq!(doc.layers[0].name, "Page 1");
+    assert!(matches!(&doc.layers[0].content, LayerContent::Group(g) if g.artboard.is_some()));
+    Ok(())
+}
+
+/// Unmeasured PhotoCraft PDF cases (artboards, spot channels, live vector shapes) keep today's
+/// rasterized artboard import path.
+#[test]
+fn artboard_spot_and_vector_pdfs_keep_existing_import_path() -> Result<(), String> {
+    // 1. Single artboard document (72 ppi, 120x80) -> still opens at 300 ppi as an artboard.
+    let mut ab_doc = Document::new("ab.pdf", Size::new(120, 80), ColorMode::Rgb, SampleType::U8);
+    ab_doc.resolution_dpi = 72.0;
+    let group = Group {
+        children: vec![Layer::new("Bg", LayerContent::Raster(Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true))))],
+        expanded: true,
+        artboard: Some(Artboard::new(Rect::from_xywh(0, 0, 120, 80))),
+        frame_stroke: None,
+    };
+    ab_doc.layers = vec![Layer::new("Artboard 1", LayerContent::Group(group))].into();
+    let ab_saved = export(&ab_doc, "ab.pdf", &ExportOptions::default()).map_err(|e| format!("save artboard PDF: {e}"))?;
+    let ab_opened = import_with_options_and_interrupt("ab.pdf", &ab_saved.bytes, &ImportOptions::default(), &Interrupt::NONE)
+        .map_err(|e| format!("open artboard PDF: {e}"))?;
+    assert_eq!(ab_opened.document.size, Size::new(500, 333));
+    assert!(matches!(&ab_opened.document.layers[0].content, LayerContent::Group(g) if g.artboard.is_some()));
+
+    // 2. Spot channel document -> still opens at 300 ppi as an artboard.
+    let mut spot_doc = flat_doc(120, 80, 72.0, ColorMode::Rgb, &[1.0, 1.0, 1.0, 1.0], &[1.0, 1.0, 1.0, 1.0]);
+    let mut spot_surface = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+    spot_surface.write_region(Rect::from_xywh(0, 0, 120, 80), &vec![0.5; 120 * 80]);
+    spot_doc.channels.push(AlphaChannel { spot: Some((Color::rgb(1.0, 0.0, 0.0), 1.0)), ..AlphaChannel::new("Spot 1", spot_surface) });
+    let spot_saved = export(&spot_doc, "spot.pdf", &ExportOptions::default()).map_err(|e| format!("save spot PDF: {e}"))?;
+    let spot_opened = import_with_options_and_interrupt("spot.pdf", &spot_saved.bytes, &ImportOptions::default(), &Interrupt::NONE)
+        .map_err(|e| format!("open spot PDF: {e}"))?;
+    assert_eq!(spot_opened.document.size, Size::new(500, 333));
+
+    // 3. Live vector shape on top -> still opens at 300 ppi as an artboard.
+    let mut vec_doc = flat_doc(120, 80, 72.0, ColorMode::Rgb, &[1.0, 1.0, 1.0, 1.0], &[1.0, 1.0, 1.0, 1.0]);
+    let shape = ShapeLayer {
+        path: Path::new(vec![Subpath::polygon(&[(10.0, 10.0), (50.0, 10.0), (50.0, 50.0)])]),
+        fill: Some(Fill::Solid(Color::rgb(1.0, 0.0, 0.0))),
+        ..Default::default()
+    };
+    vec_doc.layers.push(Layer::new("Shape", LayerContent::Shape(shape)));
+    let vec_saved = export(&vec_doc, "vec.pdf", &ExportOptions::default()).map_err(|e| format!("save vector PDF: {e}"))?;
+    let vec_opened = import_with_options_and_interrupt("vec.pdf", &vec_saved.bytes, &ImportOptions::default(), &Interrupt::NONE)
+        .map_err(|e| format!("open vector PDF: {e}"))?;
+    assert_eq!(vec_opened.document.size, Size::new(500, 333));
+    Ok(())
+}
+
+/// Multi-page, truncated, oversized or otherwise malformed PDFs claiming `/Creator (PhotoCraft)`
+/// never panic or OOM: they either fall back safely or return a clean error.
+#[test]
+fn hostile_or_multipage_pdfs_with_photocraft_creator_never_panic() -> Result<(), String> {
+    // Multi-page PDF with /Creator (PhotoCraft) falls back to normal multi-page artboard import.
+    let mut pdf = PdfDocument::with_version("1.5");
+    let pages_id = pdf.new_object_id();
+    let c1 = pdf.add_object(Stream::new(dictionary! {}, b"1 0 0 rg 0 0 60 40 re f".to_vec()));
+    let c2 = pdf.add_object(Stream::new(dictionary! {}, b"0 1 0 rg 0 0 60 40 re f".to_vec()));
+    let p1 = pdf.add_object(dictionary! {
+        "Type" => "Page", "Parent" => pages_id,
+        "MediaBox" => Object::Array(vec![0.into(), 0.into(), 60.into(), 40.into()]),
+        "Contents" => c1, "Resources" => dictionary! {},
+    });
+    let p2 = pdf.add_object(dictionary! {
+        "Type" => "Page", "Parent" => pages_id,
+        "MediaBox" => Object::Array(vec![0.into(), 0.into(), 60.into(), 40.into()]),
+        "Contents" => c2, "Resources" => dictionary! {},
+    });
+    pdf.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages", "Kids" => Object::Array(vec![Object::Reference(p1), Object::Reference(p2)]), "Count" => 2,
+        }),
+    );
+    let catalog = pdf.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    let info = pdf.add_object(dictionary! { "Creator" => Object::string_literal("PhotoCraft") });
+    pdf.trailer.set("Root", catalog);
+    pdf.trailer.set("Info", info);
+    let mut multi_bytes = Vec::new();
+    pdf.save_to(&mut multi_bytes).map_err(|e| format!("write multi-page PDF: {e}"))?;
+    let multi = import_with_options_and_interrupt("multi.pdf", &multi_bytes, &ImportOptions { pdf_dpi: 72.0, ..Default::default() }, &Interrupt::NONE)
+        .map_err(|e| format!("open multi-page PDF: {e}"))?;
+    assert_eq!(multi.document.layers.len(), 2);
+
+    // Oversized image dimensions with /Creator (PhotoCraft) must be refused cleanly, never OOM.
+    let mut huge = PdfDocument::with_version("1.5");
+    let pages_id = huge.new_object_id();
+    let img_id = huge.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Image",
+            "Width" => 100_000_i64, "Height" => 100_000_i64,
+            "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8,
+            "Filter" => "FlateDecode",
+        },
+        vec![0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01],
+    ));
+    let content_id = huge.add_object(Stream::new(dictionary! {}, b"q 100 0 0 100 0 0 cm /Im0 Do Q\n".to_vec()));
+    let page_id = huge.add_object(dictionary! {
+        "Type" => "Page", "Parent" => pages_id,
+        "MediaBox" => Object::Array(vec![0.into(), 0.into(), 100.into(), 100.into()]),
+        "Contents" => content_id,
+        "Resources" => dictionary! { "XObject" => dictionary! { "Im0" => img_id } },
+    });
+    huge.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages", "Kids" => Object::Array(vec![Object::Reference(page_id)]), "Count" => 1,
+        }),
+    );
+    let catalog = huge.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    let info = huge.add_object(dictionary! { "Creator" => Object::string_literal("PhotoCraft") });
+    huge.trailer.set("Root", catalog);
+    huge.trailer.set("Info", info);
+    let mut huge_bytes = Vec::new();
+    huge.save_to(&mut huge_bytes).map_err(|e| format!("write oversized PDF: {e}"))?;
+    let res = import_with_options_and_interrupt("huge.pdf", &huge_bytes, &ImportOptions::default(), &Interrupt::NONE);
+    assert!(res.is_err(), "oversized PhotoCraft-marked image must be refused cleanly");
+
+    // Truncated stream with /Creator (PhotoCraft) must not panic (falls back safely).
+    let mut bad = PdfDocument::with_version("1.5");
+    let pages_id = bad.new_object_id();
+    let img_id = bad.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Image",
+            "Width" => 20_i64, "Height" => 20_i64,
+            "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8,
+            "Filter" => "FlateDecode",
+        },
+        vec![0xFF, 0x00, 0xAB], // invalid zlib stream
+    ));
+    let content_id = bad.add_object(Stream::new(dictionary! {}, b"q 20 0 0 20 0 0 cm /Im0 Do Q\n".to_vec()));
+    let page_id = bad.add_object(dictionary! {
+        "Type" => "Page", "Parent" => pages_id,
+        "MediaBox" => Object::Array(vec![0.into(), 0.into(), 20.into(), 20.into()]),
+        "Contents" => content_id,
+        "Resources" => dictionary! { "XObject" => dictionary! { "Im0" => img_id } },
+    });
+    bad.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages", "Kids" => Object::Array(vec![Object::Reference(page_id)]), "Count" => 1,
+        }),
+    );
+    let catalog = bad.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    let info = bad.add_object(dictionary! { "Creator" => Object::string_literal("PhotoCraft") });
+    bad.trailer.set("Root", catalog);
+    bad.trailer.set("Info", info);
+    let mut bad_bytes = Vec::new();
+    bad.save_to(&mut bad_bytes).map_err(|e| format!("write corrupt stream PDF: {e}"))?;
+    let _ = import_with_options_and_interrupt("bad.pdf", &bad_bytes, &ImportOptions::default(), &Interrupt::NONE);
+    Ok(())
+}
+
+/// A flat PDF with notes still round-trips its size, resolution and mode cleanly, and its notes
+/// remain readable.
+#[test]
+fn flat_pdf_with_notes_keeps_creator_mark_and_reopens_at_saved_size() -> Result<(), String> {
+    let mut src = flat_doc(120, 80, 72.0, ColorMode::Rgb, &[0.5, 0.5, 0.5, 1.0], &[1.0, 0.0, 0.0, 1.0]);
+    src.notes.push(photocraft_doc::Note { text: "check edge".into(), position: [20.0, 30.0], ..Default::default() });
+    let saved = export(&src, "noted.pdf", &ExportOptions::default()).map_err(|e| format!("save noted PDF: {e}"))?;
+    let opened = import_with_options_and_interrupt("noted.pdf", &saved.bytes, &ImportOptions::default(), &Interrupt::NONE)
+        .map_err(|e| format!("open noted PDF: {e}"))?;
+    assert_eq!(opened.document.size, Size::new(120, 80));
+    assert!((opened.document.resolution_dpi - 72.0).abs() < 0.01);
+    assert_eq!(opened.document.layers.len(), 1);
+    assert!(opened.document.is_background(opened.document.layers[0].id));
+    let (notes, _) = crate::pdf::read_notes(&saved.bytes).map_err(|e| format!("read notes back: {e}"))?;
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].text, "check edge");
+    Ok(())
+}

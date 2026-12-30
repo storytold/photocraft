@@ -103,6 +103,16 @@ fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt,
     let page_count = last - first + 1;
     let count = page_count.min(MAX_PAGES);
 
+    // A one-page flat PDF saved by PhotoCraft itself carries its original pixels at its saved
+    // resolution and colour mode: read that image back as a Background layer instead of drawing
+    // the page at the import DPI (#30991).
+    if total == 1
+        && !opts.pdf_editable
+        && let Some(result) = try_import_own_flat(name, &pdf, opts, DEFAULT_MAX_PIXEL_BYTES, ctl)?
+    {
+        return Ok(result);
+    }
+
     // Page sizes in points first: the effective DPI must fit the renderer's bounds without
     // changing any page's physical size.
     let mut sizes = Vec::with_capacity(count);
@@ -261,6 +271,269 @@ fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt,
     }
 
     Ok(ImportResult { warnings, document: doc, source_read_only: false, preview_only: false })
+}
+
+/// Reads a one-page flat PDF written by PhotoCraft back from its stored `/Im0` image XObject at
+/// its original pixel dimensions, resolution and colour mode, as a locked `Background` layer
+/// (#30991). Returns `Ok(None)` so the caller falls back to normal page rendering whenever the
+/// file is not marked as PhotoCraft's own, has artboard labels, spot plates, vector/text content
+/// or an unexpected/damaged image stream.
+#[cfg(not(target_arch = "wasm32"))]
+fn try_import_own_flat(
+    name: &str,
+    pdf: &craft_pdf::syntax::Pdf,
+    opts: &ImportOptions,
+    default_budget: u64,
+    ctl: &Interrupt,
+) -> Result<Option<ImportResult>, IoError> {
+    use craft_pdf::syntax::object::{Dict, Name, Stream, stream::ImageDecodeParams};
+    use craft_pdf::syntax::page::Rotation;
+
+    if pdf.metadata().creator.as_deref() != Some(b"PhotoCraft") {
+        return Ok(None);
+    }
+    let Some(catalog) = pdf.xref().get::<Dict>(pdf.xref().root_id()) else {
+        return Ok(None);
+    };
+    if catalog.contains_key(b"PageLabels") {
+        return Ok(None);
+    }
+    let Some(page) = pdf.pages().first() else {
+        return Ok(None);
+    };
+    if !matches!(page.rotation(), Rotation::None) || (page.user_unit() - 1.0).abs() > 1e-6 {
+        return Ok(None);
+    }
+    let media = page.media_box();
+    let crop = page.intersected_crop_box();
+    let (media_w, media_h) = (media.width(), media.height());
+    if !media_w.is_finite() || !media_h.is_finite() || media_w <= 0.0 || media_h <= 0.0 {
+        return Ok(None);
+    }
+    if (crop.x0 - media.x0).abs() > 0.05 || (crop.y0 - media.y0).abs() > 0.05 || (crop.x1 - media.x1).abs() > 0.05 || (crop.y1 - media.y1).abs() > 0.05 {
+        return Ok(None);
+    }
+    let Some(resources) = page.raw().get::<Dict>(b"Resources") else {
+        return Ok(None);
+    };
+    let Some(xobjects) = resources.get::<Dict>(b"XObject") else {
+        return Ok(None);
+    };
+    if xobjects.len() != 1 || !xobjects.contains_key(b"Im0") {
+        return Ok(None);
+    }
+    let Some((img_w_pt, img_h_pt)) = own_flat_image_transform(page, media) else {
+        return Ok(None);
+    };
+    let Some(image) = page.resources().get_x_object(&Name::new_unescaped(b"Im0")) else {
+        return Ok(None);
+    };
+    let dict = image.dict();
+    if dict.get::<Name>(b"Subtype").as_deref() != Some(b"Image")
+        || dict.get::<u32>(b"BitsPerComponent") != Some(8)
+        || dict.get::<bool>(b"ImageMask").unwrap_or(false)
+        || dict.contains_key(b"SMask")
+        || dict.contains_key(b"Mask")
+        || dict.contains_key(b"Decode")
+    {
+        return Ok(None);
+    }
+    let (Some(width), Some(height)) = (dict.get::<u32>(b"Width"), dict.get::<u32>(b"Height")) else {
+        return Ok(None);
+    };
+    if width == 0 || height == 0 {
+        return Ok(None);
+    }
+    let Some((mode, channels, icc)) = own_flat_color_space(dict) else {
+        return Ok(None);
+    };
+    let dpi_x = f64::from(width) * 72.0 / img_w_pt;
+    let dpi_y = f64::from(height) * 72.0 / img_h_pt;
+    if !dpi_x.is_finite() || !dpi_y.is_finite() || dpi_x <= 0.0 || dpi_y <= 0.0 {
+        return Ok(None);
+    }
+    if (dpi_x - dpi_y).abs() > dpi_x.max(dpi_y) * 0.01 + 0.5 {
+        return Ok(None);
+    }
+    let dpi = if width >= height { dpi_x } else { dpi_y };
+
+    let Some(expected_bytes_u64) = u64::from(width).checked_mul(u64::from(height)).and_then(|p| p.checked_mul(channels as u64)) else {
+        return Ok(None);
+    };
+    let Ok(expected_bytes) = usize::try_from(expected_bytes_u64) else {
+        return Ok(None);
+    };
+    let tiles_x = u64::from(width).div_ceil(256);
+    let tiles_y = u64::from(height).div_ceil(256);
+    let surface_bytes = tiles_x.saturating_mul(tiles_y).saturating_mul(256 * 256).saturating_mul((channels + 1) as u64);
+    let estimate = surface_bytes.saturating_add(expected_bytes_u64);
+    let budget = if opts.flat_max_pixel_bytes > 0 { opts.flat_max_pixel_bytes } else { default_budget };
+    if estimate > budget {
+        return Err(IoError::Unsupported(format!("PDF import needs about {} MB of pixel memory; the limit is {} MB", estimate >> 20, budget >> 20)));
+    }
+
+    ctl.check().map_err(|_| IoError::Cancelled)?;
+    let decoded = match image.decoded_image(&ImageDecodeParams {
+        is_indexed: false,
+        bpc: Some(8),
+        num_components: Some(channels as u8),
+        target_dimension: None,
+        width,
+        height,
+    }) {
+        Ok(decoded) if decoded.data.len() == expected_bytes => decoded.data,
+        _ => return Ok(None),
+    };
+
+    const BAND_ROWS: usize = 256;
+    let out_channels = channels + 1;
+    let Some(in_row_bytes) = (width as usize).checked_mul(channels) else {
+        return Ok(None);
+    };
+    let Some(in_band_bytes) = in_row_bytes.checked_mul(BAND_ROWS) else {
+        return Ok(None);
+    };
+    let Some(out_band_len) = (width as usize).checked_mul(out_channels).and_then(|n| n.checked_mul(BAND_ROWS)) else {
+        return Ok(None);
+    };
+    let mut data: Vec<f32> = Vec::new();
+    if data.try_reserve_exact(out_band_len).is_err() {
+        return Err(IoError::Unsupported("PDF page needs more memory than is available".into()));
+    }
+    let mut surface = Surface::new(PixelFormat::new(mode, SampleType::U8, true));
+    for (band, rows) in decoded.chunks(in_band_bytes).enumerate() {
+        ctl.check().map_err(|_| IoError::Cancelled)?;
+        data.clear();
+        for px in rows.chunks_exact(channels) {
+            for &sample in px {
+                data.push(f32::from(sample) / 255.0);
+            }
+            data.push(1.0);
+        }
+        let top = (band * BAND_ROWS) as i32;
+        let band_height = (rows.len() / in_row_bytes) as u32;
+        surface.write_region(Rect::from_xywh(0, top, width, band_height), &data);
+    }
+
+    let mut doc = Document::new(name, Size::new(width, height), mode, SampleType::U8);
+    doc.resolution_dpi = dpi as f32;
+    doc.icc_profile = icc.map(Arc::new);
+    if let Some(meta) = catalog.get::<Stream>(b"Metadata")
+        && let Ok(raw) = meta.decoded()
+        && let Ok(text) = std::str::from_utf8(&raw)
+    {
+        doc.metadata.xmp = Some(Arc::from(text));
+    }
+    let mut bg = Layer::new("Background", LayerContent::Raster(surface));
+    bg.locks.transparency = true;
+    bg.locks.position = true;
+    doc.layers.push(bg);
+    ctl.progress(1.0);
+    Ok(Some(ImportResult { warnings: Vec::new(), document: doc, source_read_only: false, preview_only: false }))
+}
+
+/// Verifies that `page`'s content stream draws only the PhotoCraft flat-page template (optional
+/// white paper fill, `/Im0` covering the page, and an optional empty marks graphics-state block)
+/// and returns `/Im0`'s drawn width and height in points.
+#[cfg(not(target_arch = "wasm32"))]
+fn own_flat_image_transform(page: &craft_pdf::syntax::page::Page<'_>, media: craft_pdf::syntax::object::Rect) -> Option<(f64, f64)> {
+    use craft_pdf::syntax::content::ops::TypedInstruction;
+
+    enum FlatOp {
+        Save,
+        Restore,
+        WhiteFill,
+        Rect,
+        Fill,
+        Transform([f64; 6]),
+        DrawIm0,
+        StrokeGray,
+        LineWidth,
+    }
+
+    let mut ops = Vec::with_capacity(14);
+    let mut iter = page.typed_operations();
+    while let Some(inst) = iter.next() {
+        if ops.len() >= 16 {
+            return None;
+        }
+        let op = match inst {
+            TypedInstruction::SaveState(_) => FlatOp::Save,
+            TypedInstruction::RestoreState(_) => FlatOp::Restore,
+            TypedInstruction::NonStrokeColorDeviceGray(g) if (g.0.as_f64() - 1.0).abs() < 1e-6 => FlatOp::WhiteFill,
+            TypedInstruction::RectPath(_) => FlatOp::Rect,
+            TypedInstruction::FillPathNonZero(_) => FlatOp::Fill,
+            TypedInstruction::Transform(t) => FlatOp::Transform([t.0.as_f64(), t.1.as_f64(), t.2.as_f64(), t.3.as_f64(), t.4.as_f64(), t.5.as_f64()]),
+            TypedInstruction::XObject(x) if x.0.as_ref() == b"Im0" => FlatOp::DrawIm0,
+            TypedInstruction::StrokeColorDeviceGray(_) => FlatOp::StrokeGray,
+            TypedInstruction::LineWidth(_) => FlatOp::LineWidth,
+            _ => return None,
+        };
+        ops.push(op);
+    }
+
+    let rest = match ops.as_slice() {
+        [FlatOp::Save, FlatOp::WhiteFill, FlatOp::Rect, FlatOp::Fill, FlatOp::Restore, tail @ ..] => tail,
+        all => all,
+    };
+    let ([a, b, c, d, e, f], tail) = match rest {
+        [FlatOp::Save, FlatOp::Transform(m), FlatOp::DrawIm0, FlatOp::Restore, tail @ ..] => (*m, tail),
+        _ => return None,
+    };
+    match tail {
+        [] | [FlatOp::Save, FlatOp::StrokeGray, FlatOp::LineWidth, FlatOp::Restore] => {}
+        _ => return None,
+    }
+    if !a.is_finite()
+        || !d.is_finite()
+        || a <= 0.0
+        || d <= 0.0
+        || b != 0.0
+        || c != 0.0
+        || (e - media.x0).abs() > 0.05
+        || (f - media.y0).abs() > 0.05
+        || (a - media.width()).abs() > 0.05
+        || (d - media.height()).abs() > 0.05
+    {
+        return None;
+    }
+    Some((a, d))
+}
+
+/// Reads the colour mode, channel count and optional embedded ICC profile from `/Im0`'s
+/// `/ColorSpace` entry.
+#[cfg(not(target_arch = "wasm32"))]
+fn own_flat_color_space(dict: &craft_pdf::syntax::object::Dict<'_>) -> Option<(ColorMode, usize, Option<Vec<u8>>)> {
+    use craft_pdf::syntax::object::{Name, Object, Stream};
+
+    match dict.get::<Object>(b"ColorSpace")? {
+        Object::Name(name) => match name.as_ref() {
+            b"DeviceGray" => Some((ColorMode::Grayscale, 1, None)),
+            b"DeviceRGB" => Some((ColorMode::Rgb, 3, None)),
+            b"DeviceCMYK" => Some((ColorMode::Cmyk, 4, None)),
+            _ => None,
+        },
+        Object::Array(array) => {
+            let mut entries = array.flex_iter();
+            let tag = entries.next::<Name>()?;
+            if tag.as_ref() != b"ICCBased" {
+                return None;
+            }
+            let stream = entries.next::<Stream>()?;
+            if entries.next::<Object>().is_some() {
+                return None;
+            }
+            let (mode, channels) = match stream.dict().get::<u32>(b"N")? {
+                1 => (ColorMode::Grayscale, 1),
+                3 => (ColorMode::Rgb, 3),
+                4 => (ColorMode::Cmyk, 4),
+                _ => return None,
+            };
+            let icc = stream.decoded().ok()?.into_owned();
+            Some((mode, channels, Some(icc)))
+        }
+        _ => None,
+    }
 }
 
 /// One premultiplied RGBA8 pixel from craft-pdf as straight-alpha floats in 0..=1. A fully clear
@@ -484,3 +757,7 @@ mod tests {
         assert!(polls.load(Ordering::SeqCst) >= 10, "the watcher must keep polling the interrupt");
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "pdf_own_file_tests.rs"]
+mod own_file_tests;
