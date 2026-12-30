@@ -698,7 +698,8 @@ fn smaller_file_exports_a_16_bit_rgb_cmyk_or_lab_document_as_an_indexed_png() {
         let f = settings_of(&f);
         let out = export_for_encoding(&source, &f, None, &profile).unwrap_or_else(|e| panic!("{mode} {depth}: {e}"));
         assert_eq!(out.mode, ColorMode::Indexed, "{mode} {depth}");
-        assert_eq!((source.mode, source.depth), (out_source_mode(mode), source.depth), "the source is untouched");
+        let depth_type = if depth == 16 { SampleType::U16 } else { SampleType::U8 };
+        assert_eq!((source.mode, source.depth), (out_source_mode(mode), depth_type), "{mode} {depth}: the source keeps its mode and depth");
         let (mut h, writes) = harness(source);
         invoke(&mut h, COMMAND);
         allow_smaller_file(&mut h);
