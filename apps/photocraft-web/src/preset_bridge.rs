@@ -707,7 +707,7 @@ mod tests {
         b.finish(b.begin().unwrap(), Ok(()));
         assert!(s.execute("library.create", json!({"name": "Other"})).is_err());
         assert!(s.execute("library.add", json!({"library": library, "type": "color"})).is_err());
-        assert!(!b.unsaved(), "{:?}", b.error());
+        assert!(!b.unsaved());
     }
 
     #[test]
