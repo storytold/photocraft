@@ -105,13 +105,15 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
         let had_warp = t.session.warp().is_some();
         let hint = t.hint_state();
         let angle = crate::haptics::box_angle(t.session.quad());
+        let was_dragging = t.session.dragging();
         need_warp = apply_edits(t, &edits, now);
         turned = (held == Some(BoxPart::Outside)).then(|| (angle, crate::haptics::box_angle(t.session.quad())));
+        // Before `note_press`: it reads the press the last pass held.
+        let hover_unread = t.note_pointed(pointed, was_dragging);
         t.note_press(held, craft::ui::runtime::pointer::mods(ui.ctx()), &settings);
-        t.pointed = pointed;
         // The Info panel may have run before the canvas in this frame: its hint names the drag (#25382) or, for
         // Content-Aware Scale, what is under the pointer (#30956).
-        if t.hint_state() != hint {
+        if hover_unread || t.hint_state() != hint {
             ui.ctx().request_repaint();
         }
         // The box's menu can switch Warp off: its texels come back as on [`begin::leave_warp`].
@@ -208,6 +210,7 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
                 out.snapped = shown.snapped;
                 out.apply = shown.apply;
                 out.discard = shown.discard;
+                out.held = shown.held;
                 out.pointed = shown.pointed;
             } else {
                 // Resolved against the canvas `ui` before `with_env` opens its child, so the id matches the Move tool's controls.

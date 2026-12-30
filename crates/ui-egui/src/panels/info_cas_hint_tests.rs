@@ -1,5 +1,6 @@
 //! #30956: Info panel hints during Content-Aware Scale.
 
+use craft::ui::runtime::frame::take_output;
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton};
 use egui_kittest::Harness;
@@ -177,4 +178,68 @@ fn content_aware_scale_keeps_the_tools_hint_where_a_drag_does_not_move_the_box()
     h.event(Event::ModifiersChanged(Modifiers::NONE));
     h.run_steps(4);
     assert!(shows(&h, INSIDE_HINT));
+}
+
+/// Sends `events`, then runs one frame at a time: no frame shows or announces a line of `never`.
+fn step_without(h: &mut H, events: Vec<Event>, never: &[&str], case: &str) {
+    take_output(&h.ctx);
+    for event in events {
+        h.event(event);
+    }
+    for frame in 0..4 {
+        h.step();
+        let heard: Vec<String> = take_output(&h.ctx).announcements.iter().map(ToString::to_string).collect();
+        for line in never {
+            assert!(!shows(h, line), "{case}, frame {frame}: shows {line}");
+            assert!(!heard.iter().any(|text| text.starts_with(line)), "{case}, frame {frame}: {heard:?}");
+        }
+    }
+}
+
+#[test]
+fn ending_a_press_on_the_content_aware_scale_box_shows_no_other_line_on_the_way() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = harness();
+    crate::tool_memory::select(h.state_mut(), Tool::SelectionBrush);
+    h.run_steps(4);
+    open(&mut h, "edit.contentAwareScale");
+    let button = |pos, pressed, modifiers| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+    let escape = |pressed| Event::Key { key: Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+
+    // A click keeps its line: the move hint inside the box, the tool's on a corner.
+    pointer(&mut h, BODY, None);
+    pointer(&mut h, BODY, Some(true));
+    let pos = testing::to_screen(h.state(), BODY);
+    step_without(&mut h, vec![button(pos, false, Modifiers::NONE)], &[OUTSIDE_HINT, SELECTION_BRUSH_HINT], "click inside");
+    assert!(shows(&h, INSIDE_HINT));
+    pointer(&mut h, CORNER, None);
+    pointer(&mut h, CORNER, Some(true));
+    let pos = testing::to_screen(h.state(), CORNER);
+    step_without(&mut h, vec![button(pos, false, Modifiers::NONE)], &[OUTSIDE_HINT, INSIDE_HINT], "click on a corner");
+    assert!(shows(&h, SELECTION_BRUSH_HINT));
+
+    // A move released inside goes from the tool's line to the move hint.
+    drag(&mut h, BODY);
+    let pos = testing::to_screen(h.state(), [BODY[0] + 6.0, BODY[1] + 9.0]);
+    step_without(&mut h, vec![button(pos, false, Modifiers::NONE)], &[OUTSIDE_HINT], "move released inside");
+    assert!(shows(&h, INSIDE_HINT));
+
+    // Escape ends the press too, with the pointer still on the box.
+    drag(&mut h, BODY);
+    step_without(&mut h, vec![escape(true), escape(false)], &[OUTSIDE_HINT], "Escape during a move");
+    assert!(shows(&h, INSIDE_HINT));
+    let pos = testing::to_screen(h.state(), [BODY[0] + 6.0, BODY[1] + 9.0]);
+    step_without(&mut h, vec![button(pos, false, Modifiers::NONE)], &[OUTSIDE_HINT], "release after Escape");
+
+    // A Shift move keeps to one axis, so it can end with the pointer off the box.
+    let off = [BODY[0] + 100.0, BODY[1] + 60.0];
+    pointer(&mut h, BODY, None);
+    let pos = testing::to_screen(h.state(), BODY);
+    h.event(Event::ModifiersChanged(Modifiers::SHIFT));
+    h.event(button(pos, true, Modifiers::SHIFT));
+    h.run_steps(4);
+    pointer(&mut h, off, None);
+    let pos = testing::to_screen(h.state(), off);
+    step_without(&mut h, vec![button(pos, false, Modifiers::SHIFT)], &[INSIDE_HINT], "move released off the box");
+    assert!(shows(&h, OUTSIDE_HINT));
 }

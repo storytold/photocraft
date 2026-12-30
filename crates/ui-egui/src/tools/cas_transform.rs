@@ -172,6 +172,8 @@ pub(crate) struct OverlayShown<W> {
     pub snapped: Vec<SnapLine>,
     pub apply: Option<ApplyBy>,
     pub discard: bool,
+    /// The part of the box the open press holds.
+    pub held: Option<BoxPart>,
     /// The part the open press holds, else the one a press at the pointer would take ([`FreeTransform::pointed`]).
     pub pointed: Option<BoxPart>,
 }
@@ -179,7 +181,7 @@ pub(crate) struct OverlayShown<W> {
 /// The Content-Aware Scale box on the canvas: the same overlay as Free Transform, with
 /// [`context_menu`] on the right click so every entry is greyed.
 pub(crate) fn show_overlay<W: TransformWarp>(session: &TransformSession<W>, settings: &TransformSettings, ui: &mut Ui, rect: egui::Rect) -> OverlayShown<W> {
-    let mut out = OverlayShown { edits: Vec::new(), snapped: Vec::new(), apply: None, discard: false, pointed: None };
+    let mut out = OverlayShown { edits: Vec::new(), snapped: Vec::new(), apply: None, discard: false, held: None, pointed: None };
     if session.phase() == TransformPhase::Warp {
         return out;
     }
@@ -197,6 +199,7 @@ pub(crate) fn show_overlay<W: TransformWarp>(session: &TransformSession<W>, sett
     out.apply = shown.apply;
     out.discard = shown.discard;
     out.snapped = shown.snapped;
+    out.held = shown.held;
     // With Alt a press inside places the reference point instead of moving the box.
     let alt = craft::ui::runtime::pointer::mods(ui.ctx()).alt;
     out.pointed = shown.held.or_else(|| shown.hovered.map(|part| if alt && part == BoxPart::Inside { BoxPart::Pivot } else { part }));

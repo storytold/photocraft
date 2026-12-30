@@ -274,7 +274,7 @@ pub struct FreeTransform {
 
     /// The part of the Content-Aware Scale box the open press holds, else the one a press at the pointer would take,
     /// as the canvas last reported it: the box's Info hint follows it (#30956). `None` off the box and its handles,
-    /// and for every other box.
+    /// and for every other box. The pass that ends a press is the exception ([`note_pointed`](Self::note_pointed)).
     pub(crate) pointed: Option<BoxPart>,
 }
 
@@ -305,6 +305,21 @@ impl FreeTransform {
     /// Keeps what the canvas's open press holds, and what dragging it with `mods` does.
     pub(crate) fn note_press(&mut self, held: Option<BoxPart>, mods: Mods, settings: &TransformSettings) {
         self.drag = held.map(|part| (part, self.session.box_rules(settings).drag_kind(part, mods)));
+    }
+
+    /// Keeps the part of the Content-Aware Scale box this canvas pass reported ([`pointed`](Self::pointed)). The pass
+    /// that ends a press (a release, or Escape) reports none although the pointer may be on one, so the hint keeps its
+    /// line, and `true` asks for another pass to read the hover. `was_dragging` is from before this pass's edits.
+    /// Call before [`note_press`](Self::note_press).
+    pub(crate) fn note_pointed(&mut self, pointed: Option<BoxPart>, was_dragging: bool) -> bool {
+        let hover_unread = self.content_aware.is_some() && self.drag.is_some() && pointed.is_none();
+        if !hover_unread {
+            self.pointed = pointed;
+        } else if was_dragging {
+            // A drag's line was the tool's, as on the reference point; the pointer may have left the part it held.
+            self.pointed = Some(BoxPart::Pivot);
+        }
+        hover_unread
     }
 
     /// What the Info panel's hint describes (#25382, #30956). `None` for what was not measured in the reference
