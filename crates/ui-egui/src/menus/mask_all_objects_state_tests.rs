@@ -31,6 +31,15 @@ fn mask_all_objects_takes_the_background_but_only_one_layer() {
 }
 
 #[test]
+fn mask_all_objects_keeps_the_grayscale_background_menu_rule() {
+    let mut app = app("grayscale");
+    assert!(!crate::menus::is_enabled(&app, ID));
+    assert!(app.session.is_enabled(ID));
+    app.run("layer.new.layer", json!({})).unwrap();
+    check(&app, true);
+}
+
+#[test]
 fn mask_all_objects_stays_unavailable_in_indexed_and_bitmap_documents() {
     for (mode, convert) in [("rgb", "image.mode.indexedColor"), ("grayscale", "image.mode.bitmap")] {
         let mut app = app(mode);

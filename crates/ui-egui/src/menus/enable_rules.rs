@@ -157,6 +157,9 @@ fn adds_mask_to_background(doc: &Document, background: &Layer, id: &str) -> bool
 /// Commands Photoshop greys while the Background layer is the active layer. [`adds_vector_mask_to_background`] has the
 /// exception for two of the Vector Mask entries.
 fn background_blocks(doc: &Document, background: &Layer, id: &str) -> bool {
+    if id == "layer.maskAllObjects" {
+        return doc.mode != ColorMode::Rgb;
+    }
     if id.starts_with("layer.layerMask.") {
         return !adds_mask_to_background(doc, background, id);
     }
