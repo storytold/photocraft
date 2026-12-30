@@ -1,7 +1,8 @@
 name: PhotoCraft release-ref nightly signer
 
-# Dormant source registration. Main/release contents must match after reviewed promotion.
-# A reusable callee does not change context; this must be a real top-level release dispatch.
+# Enabled for supervised manual dispatch on the dedicated nightly-signer branch, which only ever
+# fast-forwards to reviewed main commits (never the stable release branch).
+# A reusable callee does not change context; this must be a real top-level signer-branch dispatch.
 on:
   workflow_dispatch:
     inputs:
@@ -23,21 +24,36 @@ concurrency:
 
 jobs:
   release:
-    # Literal off until independent qualification. Actual context guards stay after activation.
+    # Actual context guards: official repository, manual dispatch, real nightly-signer branch.
     if: >-
-      false && github.repository == 'storytold/photocraft' &&
+      github.repository == 'storytold/photocraft' &&
       github.event_name == 'workflow_dispatch' &&
-      github.ref == 'refs/heads/release' && github.ref_type == 'branch'
+      github.ref == 'refs/heads/nightly-signer' && github.ref_type == 'branch'
     permissions:
       contents: write
       actions: read
       checks: read
       attestations: write
       id-token: write
-    uses: storytold/craft-common-actions/.github/workflows/nightly-release.yml@a4f6fd51e854773de8b24b4f92e1ad7e770c08d7
+    uses: storytold/craft-common-actions/.github/workflows/nightly-release.yml@main
     with:
-      tooling-revision: a4f6fd51e854773de8b24b4f92e1ad7e770c08d7
+      tooling-revision: main
+      app-name: photocraft
       producer_run_id: ${{ inputs.producer_run_id }}
       producer_run_attempt: ${{ inputs.producer_run_attempt }}
-    # No secrets: inherit or raw platform values in this caller. Only the isolated native
-    # callee job may bind the existing release environment and export keys in its signing step.
+    # Declare only same-name inputs required by the reusable signer. Only native callee
+    # signing jobs bind the release environment; do not copy credentials to caller scope.
+    secrets:
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+      AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+      AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+      AZURE_CERT_PROFILE: ${{ secrets.AZURE_CERT_PROFILE }}
+      LINUX_SIGNING_KEY: ${{ secrets.LINUX_SIGNING_KEY }}

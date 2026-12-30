@@ -4,9 +4,10 @@
 //! just enough to show its row, unless the row is already in view. The panel does both
 //! (`LayersPanel::reveal`); this module decides when, and whether the groups open.
 //!
-//! The command dispatch takes a [`mark`] before a command and calls [`file`] after it; when the
+//! The command dispatch takes a [`mark`] before a command and calls [`file`] after it, and the
+//! frame's job poll does the same around the background jobs that end (`jobs_ui::tick`); when the
 //! active layer moved, the reveal waits in `PhotocraftApp::pending_reveal` until the panel next
-//! draws and [`take`]s it, so a hidden panel reveals the layer when it is shown again.
+//! draws and applies it, so a hidden panel reveals the layer when it is shown again.
 //!
 //! Only a change of the active layer reveals: closing the group that holds it, or scrolling
 //! away, is left alone until the next change.
@@ -50,9 +51,30 @@ pub(crate) fn file(app: &mut PhotocraftApp, before: Mark) {
     app.pending_reveal = Some((id, groups));
 }
 
-/// The pending reveal, for the Layers panel's draw: the layer and what its closed parent groups
-/// do. The first pass of a frame takes it, so a second pass in the same frame reveals nothing
-/// again.
+/// The pending reveal: the layer and what its closed parent groups do. The Layers panel takes it
+/// once its real run applied it (`LayersOutput::requests_taken`), so a measuring run or a later
+/// pass of the same frame reveals nothing again.
 pub(crate) fn take(app: &mut PhotocraftApp) -> Option<(LayerId, Groups)> {
     app.pending_reveal.take()
+}
+
+/// The active layer of every open document, by id: what [`moved_unseen`] compares across a job
+/// that can end in a document that is not in view.
+pub(crate) fn marks_all(app: &PhotocraftApp) -> Vec<(photocraft_doc::DocId, Option<LayerId>)> {
+    app.session.documents().iter().map(|st| (st.doc.id, st.active_layer)).collect()
+}
+
+/// The documents other than the active one whose active layer moved since `before` (taken with
+/// [`marks_all`]), with the layer now. A document that was not open then is left out.
+pub(crate) fn moved_unseen(app: &PhotocraftApp, before: &[(photocraft_doc::DocId, Option<LayerId>)]) -> Vec<(photocraft_doc::DocId, LayerId)> {
+    let shown = app.session.active().map(|st| st.doc.id);
+    app.session
+        .documents()
+        .iter()
+        .filter(|st| Some(st.doc.id) != shown)
+        .filter_map(|st| {
+            let (_, was) = before.iter().find(|(id, _)| *id == st.doc.id)?;
+            if *was == st.active_layer { None } else { st.active_layer.map(|layer| (st.doc.id, layer)) }
+        })
+        .collect()
 }

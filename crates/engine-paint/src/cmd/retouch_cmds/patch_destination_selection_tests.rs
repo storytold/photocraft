@@ -9,12 +9,20 @@ fn session() -> Session {
         let b = doc.bounds();
         let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
         let fmt = surf.format();
-        let mut data = Vec::new();
+        let dark = photocraft_raster::from_rgba(&fmt, [0.2, 0.2, 0.2, 1.0]);
+        let light = photocraft_raster::from_rgba(&fmt, [0.8, 0.8, 0.8, 1.0]);
+        let green = photocraft_raster::from_rgba(&fmt, [0.1, 0.6, 0.2, 1.0]);
+        let mut data = Vec::with_capacity(b.width() as usize * b.height() as usize * surf.channels());
         for y in b.y0..b.y1 {
             for x in b.x0..b.x1 {
-                let v = if (x / 8 + y / 8) % 2 == 0 { 0.2 } else { 0.8 };
-                let px = if x >= 400 { [0.1, 0.6, 0.2, 1.0] } else { [v, v, v, 1.0] };
-                data.extend(photocraft_raster::from_rgba(&fmt, px));
+                let px = if x >= 400 {
+                    &green
+                } else if (x / 8 + y / 8) % 2 == 0 {
+                    &dark
+                } else {
+                    &light
+                };
+                data.extend_from_slice(px);
             }
         }
         surf.write_region(b, &data);
@@ -156,12 +164,12 @@ fn source_mode_keeps_the_selection() {
 fn content_aware_keeps_the_selection_and_changes_the_pixels() {
     let mut s = session();
     select_rect(&mut s);
-    // Content-Aware ignores the mode and fills the selection itself from the dragged-to place (the
-    // green half), so the pixels under the selection change.
-    let before = px(&s, 140, 140);
+    // Content-Aware fills the selection from its surroundings (the grey checker here), not from
+    // the dragged-to place (the green half), and keeps the selection (#12118).
     s.execute("paint.patch", json!({"offset": [400, 0], "contentAware": true})).unwrap();
     assert_eq!(bounds(&mut s), json!([120, 120, 40, 40]));
-    assert_ne!(px(&s, 140, 140), before, "the selected area was filled");
+    let got = px(&s, 140, 140);
+    assert!((got[0] - got[1]).abs() < 0.05 && (got[1] - got[2]).abs() < 0.05, "filled with the grey surroundings, not the dragged-to green: {got:?}");
 }
 
 #[test]

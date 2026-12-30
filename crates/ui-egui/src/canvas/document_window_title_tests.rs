@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use craft::ui::runtime::windows::{ResizeEdge, WindowHit, WindowHost};
 use egui::accesskit::{Node, NodeId, Role};
 use egui::{Event, Modifiers, PointerButton, Pos2, Rect, ViewportId, pos2, vec2};
 use egui_kittest::Harness;
@@ -29,6 +30,8 @@ struct Host {
     moved: Option<Rect>,
     /// The height of a system title bar over the floating window: its outer rect reaches that far above its inner rect.
     decorated: f32,
+    /// The title the app gave the OS window in its last pass, which the taskbar and window switcher show.
+    os_title: Option<String>,
 }
 
 impl Host {
@@ -72,6 +75,7 @@ impl Host {
         let mut full = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
         full.textures_delta.clear();
         let mut host = host.borrow_mut();
+        host.os_title = viewport.builder.title.clone();
         if let Some(update) = full.platform_output.accesskit_update.take() {
             host.nodes.entry(id).or_default().extend(update.nodes);
         }
@@ -102,14 +106,14 @@ fn desktop() -> (Harness<'static, App>, Rc<RefCell<Host>>) {
         let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout: craft::window::Layout::default() });
         let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
         let decision = Decision { frame, overridden: None, desktop };
-        PhotocraftApp::setup_window(&cc.egui_ctx, crate::theme::AppTheme::pro(), decision);
+        PhotocraftApp::setup_window(&cc.egui_ctx, crate::theme::AppTheme::pro(), decision, None);
         cc.egui_ctx.set_embed_viewports(false);
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         app.background_jobs = false;
         app.run("file.new", json!({"width": 200, "height": 150, "name": "floated.png"})).unwrap();
         app.sync_views();
         let document = app.session.documents()[0].doc.id;
-        assert!(app.ui.document_windows.float(&document, window_rect()).is_some(), "the document floats");
+        assert!(app.ui.document_windows.float(&crate::state::ViewKey::first(document), window_rect()).is_some(), "the document floats");
         app
     });
     h.run_steps(4);
@@ -152,6 +156,29 @@ fn a_floating_document_window_has_a_title_bar_at_its_top() {
     let bar = title_bar(&host, id).expect("the floating window has a title bar named after its document");
 
     assert!(close_button(&host, id).is_some_and(|c| bar.contains(c.center())), "the bar has a Close button");
+}
+
+#[test]
+fn floating_document_rulers_leave_the_resize_grips_reachable() {
+    let (mut h, host) = desktop();
+    craft::ui::testing::windows::set_os(&h.ctx, craft::host::target::Os::Windows);
+    h.state_mut().ui.extras.rulers = true;
+    let id = window(&host);
+    let window_host = WindowHost::of(&h.ctx);
+    let sink = window_host.install_hit_sink(id);
+    steps(&mut h, &host, id, 4);
+
+    let regions = window_host.caption_regions(id).expect("the floating window publishes its resize grips");
+    let vertical = nodes_bounds(&host, id, Role::Group, "Vertical ruler")[0];
+    let horizontal = nodes_bounds(&host, id, Role::Group, "Horizontal ruler")[0];
+    let left = vertical.left_center() + vec2(1.0, 0.0);
+    let right = horizontal.right_center() - vec2(1.0, 0.0);
+    for (edge, ruler_point) in [(ResizeEdge::Left, left), (ResizeEdge::Right, right)] {
+        let grip = regions.edges.iter().find(|(candidate, _)| *candidate == edge).expect("the side still has a resize grip").1;
+        let grip_point = pos2(grip.center().x, ruler_point.y);
+        assert_eq!(sink.answer(grip_point), Some(WindowHit::Resize(edge)));
+        assert_eq!(sink.answer(ruler_point), None, "the visible ruler must receive the press at {ruler_point:?}");
+    }
 }
 
 /// Runs `n` frames with the OS windows listed in the main window's input, the floating one with the keyboard, as an
@@ -312,6 +339,23 @@ fn an_os_move_of_the_floating_window_ending_over_the_tabs_docks_it() {
     let over = Rect::from_min_size(target.center() - grab.to_vec2(), window_rect().size());
     assert_eq!(os_move(&mut h, over), 0, "an OS move ending on the tabs docks it");
     assert_eq!(h.state().session.documents().len(), 1, "the document stays open");
+}
+
+/// #24803: the OS window's title, which the taskbar and window switcher show, is the document's title as the window's
+/// title bar shows it, not the app's internal number for the window.
+#[test]
+fn the_os_title_of_a_floating_window_is_its_documents_title() {
+    let (_h, host) = desktop();
+    let id = window(&host);
+    let title = host.borrow().os_title.clone().expect("the app titles the OS window");
+    assert!(title.starts_with("floated.png @ ") && title.contains('%'), "the title names the document and its zoom: {title:?}");
+    assert!(!title.contains("window"), "the title holds no internal window number: {title:?}");
+    let host = host.borrow();
+    let bar = host.nodes.get(&id).into_iter().flat_map(|nodes| nodes.values()).find_map(|n| {
+        let b = n.bounds()?;
+        (n.role() == Role::Group && b.y0 <= 1.0 && b.y1 - b.y0 < 60.0 && n.label().is_some_and(|l| l.starts_with("floated.png"))).then(|| n.label())?
+    });
+    assert_eq!(bar, Some(title.as_str()), "the title bar shows the same text");
 }
 
 /// #16415: a floating document window has a status bar along its bottom with its own document's readout, as the

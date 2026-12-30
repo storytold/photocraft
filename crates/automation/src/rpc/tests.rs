@@ -4,6 +4,23 @@ fn session() -> Mutex<Headless> {
     Mutex::new(Headless::trusted_local())
 }
 
+/// Authenticate a TCP test client with the challenge handshake, never sending the token.
+fn authenticate_tcp(reader: &mut impl std::io::BufRead, writer: &mut impl std::io::Write, token: &str) -> Value {
+    let client_nonce = crate::security::generate_nonce().unwrap();
+    writeln!(writer, "{}", json!({"id": 1, "method": crate::security::CHALLENGE_METHOD, "params": {"clientNonce": client_nonce}})).unwrap();
+    writer.flush().unwrap();
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let challenge: Value = serde_json::from_str(&line).unwrap();
+    let server_nonce = challenge["result"]["serverNonce"].as_str().unwrap();
+    let proof = crate::security::handshake_proof(token, crate::security::ProofRole::Client, &client_nonce, server_nonce).unwrap();
+    writeln!(writer, "{}", json!({"id": 2, "method": crate::security::AUTH_METHOD, "params": {"proof": proof}})).unwrap();
+    writer.flush().unwrap();
+    line.clear();
+    reader.read_line(&mut line).unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
 #[test]
 fn document_activation_reply_survives_engine_rpc() {
     let h = session();
@@ -15,6 +32,57 @@ fn document_activation_reply_survives_engine_rpc() {
     assert_eq!(reply, json!({"document": 0}));
     let reply = g.handle("engine.execute", json!({"command": "document.activate", "params": {"document": 1}})).unwrap();
     assert_eq!(reply, json!({"document": 1}));
+}
+
+#[test]
+fn serve_exports_measurement_log_csv_without_writing_a_file() {
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let mut nonce = [0; 16];
+    getrandom::fill(&mut nonce).unwrap();
+    let path = std::env::temp_dir().join(format!("pc-rpc-measurement-log-{:032x}", u128::from_ne_bytes(nonce)));
+    std::fs::create_dir(&path).unwrap();
+    let root = TempDir(path);
+    let workspace = crate::AuthorizedWorkspace::new(None, Some(&root.0)).unwrap();
+    let h = Mutex::new(Headless::with_workspace(workspace));
+    let input = concat!(
+        r#"{"method":"doc.new","params":{"width":16,"height":16}}"#,
+        "\n",
+        r#"{"method":"engine.execute","params":{"command":"image.analysis.selectDataPoints","params":{"selection":["area"]}}}"#,
+        "\n",
+        r#"{"method":"engine.execute","params":{"command":"select.all"}}"#,
+        "\n",
+        r#"{"method":"engine.execute","params":{"command":"image.analysis.recordMeasurements","params":{"source":"selection"}}}"#,
+        "\n",
+        r#"{"method":"engine.execute","params":{"command":"measurementLog.export"}}"#,
+        "\n",
+        r#"{"method":"engine.execute","params":{"command":"measurementLog.export","params":{"rows":[]}}}"#,
+        "\n",
+    );
+    let mut out = Vec::new();
+    serve_lines(&h, input.as_bytes(), &mut out).unwrap();
+    let replies: Vec<Value> = std::str::from_utf8(&out).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(replies.len(), 6);
+    assert!(replies.iter().all(|reply| reply["ok"] == true), "{replies:?}");
+    assert_eq!(replies[4]["result"], json!({"rows": 1, "csv": "Area,Length,Angle\n256.0,,\n"}));
+    assert_eq!(replies[5]["result"], json!({"rows": 0, "csv": "\n"}));
+    let row = replies[3]["result"]["rows"][0]["id"].as_u64().unwrap();
+    let filtered = json!({"method": "engine.execute", "params": {"command": "measurementLog.export", "params": {"rows": [row]}}});
+    assert_eq!(respond(&h, &filtered.to_string())["result"], replies[4]["result"]);
+
+    let path = root.0.join("measurements.csv");
+    for path_arg in [json!(path), Value::Null, json!(42)] {
+        let input = json!({"method": "engine.execute", "params": {"command": "measurementLog.export", "params": {"path": path_arg}}});
+        let denied = respond(&h, &input.to_string());
+        assert_eq!(denied["ok"], false, "{denied}");
+        assert!(denied["error"].as_str().unwrap().contains("ambient filesystem paths"), "{denied}");
+    }
+    assert!(!path.exists());
 }
 
 #[test]
@@ -433,11 +501,15 @@ fn doc_place_reads_through_the_read_root_and_never_outside_it() {
 
     let mut h = Headless::with_workspace(crate::AuthorizedWorkspace::new(Some(&root), Some(&root)).unwrap());
     h.handle("doc.new", json!({"width": 40, "height": 30})).unwrap();
-    let placed = h.handle("doc.place", json!({"path": "logo.png", "scale": 50})).unwrap();
+    let placed = h.handle("doc.place", json!({"path": "logo.png", "scale": 50, "center": [14.0, 11.5]})).unwrap();
     assert!(placed["layer"].as_u64().is_some(), "{placed}");
     assert_eq!(placed["scale"].as_f64(), Some(50.0), "the options reach the command: {placed}");
+    assert_eq!(placed["boundsLTRB"], json!([12.0, 10.0, 16.0, 13.0]));
+    assert_eq!(placed["bounds"], placed["boundsLTRB"], "the legacy field keeps its format");
     let inspected = h.handle("doc.inspect", json!({})).unwrap();
     assert_eq!(inspected["layers"].as_array().map(Vec::len), Some(2), "the placed layer is in the document: {inspected}");
+    let layer = inspected["layers"].as_array().unwrap().iter().find(|layer| layer["id"] == placed["layer"]).unwrap();
+    assert_eq!(layer["bounds"], json!([12, 10, 4, 3]), "inspection still reports x, y, width and height");
     // A path outside the read root is refused the way the ambient command is (#2810).
     for (path, reason) in [("../outside/logo.png", "parent traversal"), (absolute.as_str(), "must be inside an automation read root")] {
         let refused = h.handle("doc.place", json!({"path": path})).unwrap_err().to_string();
@@ -542,6 +614,8 @@ fn doc_replace_smart_object_reads_through_the_read_root_and_never_outside_it() {
         (json!({"path": absolute}), "must be inside an automation read root"),
         (json!({"path": "logo.png", "layer": 999_999}), "no such layer"),
         (json!({}), "needs `path`"),
+        // A bad `fit` is refused before the file is read, so a missing file can't hide it (#8065).
+        (json!({"path": "missing.png", "layer": layer, "fit": true}), "`fit` is"),
     ] {
         let refused = h.handle("doc.replaceSmartObject", params).unwrap_err().to_string();
         assert!(refused.contains(reason), "{refused}");
@@ -569,11 +643,14 @@ fn doc_export_layers_reports_skips_in_workspace_and_trusted_sessions() {
     for trusted in [false, true] {
         let base = std::env::temp_dir().join(format!("pc-export-skips-{}-{trusted}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).unwrap();
+        // Layers to Files writes only into an existing folder (#13969).
+        for folder in ["out", "all"] {
+            std::fs::create_dir_all(base.join(folder)).unwrap();
+        }
         let mut h =
             if trusted { Headless::trusted_local() } else { Headless::with_workspace(crate::AuthorizedWorkspace::new(Some(&base), Some(&base)).unwrap()) };
         h.handle("doc.new", json!({"width": 4, "height": 4, "background": "white", "name": "card"})).unwrap();
-        let adjustment = h.handle("engine.execute", json!({"command": "layer.newAdjustmentLayer.levels"})).unwrap()["layer"].clone();
+        h.handle("engine.execute", json!({"command": "layer.newAdjustmentLayer.levels"})).unwrap();
         h.handle("engine.execute", json!({"command": "layer.setProps", "params": {"name": "Levels"}})).unwrap();
         let hidden = h.handle("engine.execute", json!({"command": "layer.new.layer", "params": {"name": "Hidden"}})).unwrap()["layer"].clone();
         h.handle("engine.execute", json!({"command": "layer.setProps", "params": {"visible": false}})).unwrap();
@@ -586,23 +663,22 @@ fn doc_export_layers_reports_skips_in_workspace_and_trusted_sessions() {
         let reply: Value = serde_json::from_slice(&output).unwrap();
         assert_eq!(reply["id"], 8491);
         assert_eq!(reply["ok"], true, "{reply}");
-        assert_eq!(reply["result"]["files"], json!([format!("{out_dir}/card_0002_Background.png")]));
+        assert_eq!(reply["result"]["files"], json!([format!("{out_dir}/card_0001_Levels.png"), format!("{out_dir}/card_0002_Background.png")]));
         if !trusted {
-            assert_eq!(reply["result"]["count"], 1);
+            assert_eq!(reply["result"]["count"], 2);
         }
         assert_eq!(
             reply["result"]["skipped"],
             json!([
-                {"layer": hidden, "name": "Hidden", "reason": "hidden by visibleOnly"},
-                {"layer": adjustment, "name": "Levels", "reason": "adjustment layer has no pixels of its own"}
+                {"layer": hidden, "name": "Hidden", "reason": "hidden by visibleOnly"}
             ])
         );
-        assert_eq!(std::fs::read_dir(base.join("out")).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(base.join("out")).unwrap().count(), 2);
         let mut h = h.into_inner().unwrap();
         let all_dir = base.join("all").to_string_lossy().into_owned();
         let all = h.export_layers(None, &all_dir, &json!({"visibleOnly": false})).unwrap();
-        assert_eq!(all["files"].as_array().unwrap().len(), 2);
-        assert_eq!(all["skipped"].as_array().unwrap().len(), 1);
+        assert_eq!(all["files"].as_array().unwrap().len(), 3);
+        assert_eq!(all["skipped"].as_array().unwrap().len(), 0);
         // Workspace no-overwrite errors still fail and remove only newly created files.
         if !trusted {
             let collision = base.join("collision");
@@ -624,9 +700,12 @@ fn doc_export_layers_writes_only_beneath_the_write_root() {
     std::fs::create_dir_all(&root).unwrap();
     let mut h = Headless::with_workspace(crate::AuthorizedWorkspace::new(Some(&root), Some(&root)).unwrap());
     h.handle("doc.new", json!({"width": 12, "height": 8, "background": "white", "name": "card"})).unwrap();
-    h.handle("engine.execute", json!({"command": "layer.new.layer", "params": {"name": "Badge"}})).unwrap();
-
     let out = root.join("out");
+    let refused = h.handle("doc.exportLayers", json!({"dir": out.to_string_lossy()})).unwrap_err().to_string();
+    assert!(refused.contains("Layers to Files needs a document with multiple layers."), "{refused}");
+    assert!(!out.exists() || std::fs::read_dir(&out).unwrap().next().is_none(), "the refusal wrote no files");
+
+    h.handle("engine.execute", json!({"command": "layer.new.layer", "params": {"name": "Badge"}})).unwrap();
     let exported = h.handle("doc.exportLayers", json!({"dir": out.to_string_lossy(), "format": "png", "prefix": "card"})).unwrap();
     assert_eq!(exported["count"].as_u64(), Some(2), "{exported}");
     let mut names: Vec<String> = std::fs::read_dir(&out).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
@@ -672,8 +751,10 @@ fn doc_export_data_sets_refuse_collisions_and_import_reads_the_root() {
     .unwrap();
 
     let sets = root.join("sets");
-    let exported = h.handle("doc.exportDataSets", json!({"dir": sets.to_string_lossy(), "format": "png"})).unwrap();
+    let exported = h.handle("doc.exportDataSets", json!({"dir": sets.to_string_lossy()})).unwrap();
     assert_eq!(exported["count"].as_u64(), Some(2), "{exported}");
+    assert!(exported["files"].as_array().unwrap().iter().all(|f| f.as_str().unwrap().ends_with(".psd")), "{exported}");
+    assert!(exported["warnings"].is_array(), "{exported}");
     assert_eq!(std::fs::read_dir(&sets).unwrap().count(), 2, "{exported}");
     // Colliding names are refused as in the command, before any file is written.
     let clash = root.join("clash");
@@ -759,7 +840,7 @@ fn doc_export_data_sets_judges_pixel_replacement_paths_like_apply() {
     let applied = h.handle("engine.execute", json!({"command": "image.applyDataSet", "params": {"name": "swap"}})).unwrap_err().to_string();
     assert!(applied.contains("ambient filesystem paths"), "{applied}");
     let sets = root.join("sets");
-    let exported = h.handle("doc.exportDataSets", json!({"dir": sets.to_string_lossy(), "format": "png"})).unwrap_err().to_string();
+    let exported = h.handle("doc.exportDataSets", json!({"dir": sets.to_string_lossy()})).unwrap_err().to_string();
     assert!(exported.contains("ambient filesystem paths"), "{exported}");
     assert_eq!(std::fs::read_dir(&sets).map_or(0, Iterator::count), 0, "nothing of the refused batch is written");
     // Release directory capabilities before cleanup on Windows.
@@ -941,10 +1022,7 @@ fn idle_tcp_daemon_releases_its_port_but_keeps_active_clients() {
     let client = std::net::TcpStream::connect(addr).unwrap();
     client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
     let mut reader = BufReader::new(&client);
-    writeln!(&client, r#"{{"id":"auth","method":"auth","params":{{"token":"{TOKEN}"}}}}"#).unwrap();
-    let mut line = String::new();
-    reader.read_line(&mut line).unwrap();
-    let auth: Value = serde_json::from_str(&line).unwrap();
+    let auth = authenticate_tcp(&mut reader, &mut &client, TOKEN);
     assert_eq!(auth["result"]["authenticated"], true);
     // The port stays owned well past the idle limit while a client is connected.
     assert!(matches!(done_rx.recv_timeout(Duration::from_millis(450)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)), "daemon exited with a live client");
@@ -966,18 +1044,28 @@ fn tcp_serves_loopback() {
     });
     let addr = rx.recv().unwrap();
     let s = std::net::TcpStream::connect(addr).unwrap();
-    writeln!(&s, r#"{{"id":"auth","method":"auth","params":{{"token":"{TOKEN}"}}}}"#).unwrap();
     let mut reader = BufReader::new(&s);
-    let mut line = String::new();
-    reader.read_line(&mut line).unwrap();
-    let auth: Value = serde_json::from_str(&line).unwrap();
+    let auth = authenticate_tcp(&mut reader, &mut &s, TOKEN);
     assert_eq!(auth["result"]["authenticated"], true);
     writeln!(&s, r#"{{"id":"a","method":"methods"}}"#).unwrap();
-    line.clear();
+    let mut line = String::new();
     reader.read_line(&mut line).unwrap();
     let v: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(v["id"], "a");
     assert!(v["result"].as_array().unwrap().iter().any(|m| m == "batch"));
+}
+
+/// #22717: the loopback refusal must come before the socket exists. 192.0.2.54 (RFC 5737
+/// TEST-NET-1) is never assigned to an interface, so a bind-first order reports the bind
+/// failure; the refusal of the address has to win, with no listener ever opened.
+#[test]
+fn tcp_refuses_non_loopback_before_binding() {
+    let h = Arc::new(Mutex::new(Headless::new()));
+    let err = serve_tcp("192.0.2.54:1", h, "unused".into(), |_| {}).unwrap_err();
+    match err {
+        AutomationError::BadRequest(m) => assert!(m.contains("not a loopback"), "{m}"),
+        other => panic!("expected the loopback refusal before any bind, got: {other}"),
+    }
 }
 
 /// #4965: a connection that keeps sending without authenticating is closed at the deadline,
@@ -1014,13 +1102,12 @@ fn tcp_connections_must_authenticate_before_the_deadline_whatever_they_send() {
     // Authenticates at once, then asks again 300 ms after the deadline.
     let s = std::net::TcpStream::connect(addr).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    writeln!(&s, r#"{{"id":"auth","method":"auth","params":{{"token":"{TOKEN}"}}}}"#).unwrap();
     // On Windows a socket from `try_clone` is inherited by processes that other tests start,
     // and the connection then stays open after `s` is dropped. Read and write through `&s`.
     let mut reader = BufReader::new(&s);
+    let auth = authenticate_tcp(&mut reader, &mut &s, TOKEN);
+    assert_eq!(auth["result"]["authenticated"], true);
     let mut line = String::new();
-    reader.read_line(&mut line).unwrap();
-    assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["result"]["authenticated"], true);
     std::thread::sleep(Duration::from_millis(600));
     writeln!(&s, r#"{{"id":"a","method":"methods"}}"#).unwrap();
     line.clear();
@@ -1048,12 +1135,11 @@ fn tcp_repeat_auth_reports_already_authenticated_and_keeps_serving() {
     let addr = rx.recv().unwrap();
     let s = std::net::TcpStream::connect(addr).unwrap();
     let mut reader = BufReader::new(&s);
+    let auth = authenticate_tcp(&mut reader, &mut &s, TOKEN);
+    assert_eq!(auth["result"]["authenticated"], true);
     let mut line = String::new();
-    for id in ["auth", "again"] {
-        writeln!(&s, r#"{{"id":"{id}","method":"auth","params":{{"token":"{TOKEN}"}}}}"#).unwrap();
-        line.clear();
-        reader.read_line(&mut line).unwrap();
-    }
+    writeln!(&s, r#"{{"id":"again","method":"auth"}}"#).unwrap();
+    reader.read_line(&mut line).unwrap();
     let again: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(again["id"], "again");
     assert_eq!(again["ok"], false);
@@ -1084,6 +1170,33 @@ fn tcp_rejects_requests_before_authentication() {
     assert_eq!(v["ok"], false);
     assert_eq!(v["error"], "authentication required");
     assert!(v.get("result").is_none());
+}
+
+/// The headless TCP daemon accepts only the challenge handshake: a single `auth` frame carrying
+/// the correct token is refused and the connection closed, so the token never has to cross the wire.
+#[test]
+fn tcp_refuses_the_token_in_one_auth_frame() {
+    use std::io::{BufReader, Write as _};
+    const TOKEN: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let h = Arc::new(Mutex::new(Headless::new()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = serve_tcp("127.0.0.1:0", h, TOKEN.into(), move |a| tx.send(a).unwrap());
+    });
+    let addr = rx.recv().unwrap();
+    let s = std::net::TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    writeln!(&s, "{}", json!({"id": "auth", "method": "auth", "params": {"token": TOKEN}})).unwrap();
+    let mut reader = BufReader::new(&s);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let v: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(v["ok"], false, "{v}");
+    assert_eq!(v["error"], "authentication required");
+    assert!(v.get("result").is_none());
+    // The refusal ends the connection.
+    line.clear();
+    assert_eq!(reader.read_line(&mut line).unwrap(), 0, "connection stayed open: {line}");
 }
 
 #[test]

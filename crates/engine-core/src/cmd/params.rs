@@ -72,7 +72,7 @@ pub(crate) fn check_f32_values(cmd: &str, value: &Value) -> Result<()> {
 /// `p[key]` as CMYK inks 0..1 (`[c, m, y, k]`), the values a colour was picked as, or `None`
 /// when absent or null. A CMYK document stores exactly these instead of what the colour's sRGB
 /// stand-in converts back to (#4196, #8568).
-pub(crate) fn cmyk_param(cmd: &str, p: &Value, key: &str) -> Result<Option<[f32; 4]>> {
+pub fn cmyk_param(cmd: &str, p: &Value, key: &str) -> Result<Option<[f32; 4]>> {
     let Some(v) = p.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
     let inks: Option<Vec<f32>> =
         v.as_array().filter(|a| a.len() == 4).and_then(|a| a.iter().map(|x| x.as_f64().filter(|x| x.is_finite()).map(|x| x.clamp(0.0, 1.0) as f32)).collect());
@@ -143,6 +143,9 @@ pub(super) fn set_clipped(s: &mut Session, p: &Value, clip: bool) -> Result<Valu
         }
         all
     };
+    if clip {
+        refuse_clipping_filter_layers(s, &ids)?;
+    }
     s.edit(label, |doc, _| {
         for id in &ids {
             doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?.clipped = clip;
@@ -150,4 +153,14 @@ pub(super) fn set_clipped(s: &mut Session, p: &Value, clip: bool) -> Result<Valu
         Ok(())
     })?;
     Ok(json!({"layers": ids.iter().map(|id| id.0).collect::<Vec<_>>()}))
+}
+
+/// A filter layer filters the composite of its whole stack beneath it; clipped to one layer it
+/// would draw nothing yet (#11408), so clipping one is refused rather than left without effect.
+pub(super) fn refuse_clipping_filter_layers(s: &Session, ids: &[LayerId]) -> Result<()> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    if let Some(l) = ids.iter().filter_map(|id| doc.layer(*id)).find(|l| matches!(l.content, photocraft_doc::LayerContent::Filter(_))) {
+        return Err(EngineError::Other(format!("filter layer \"{}\" can't be clipped to the layer below", l.name)));
+    }
+    Ok(())
 }

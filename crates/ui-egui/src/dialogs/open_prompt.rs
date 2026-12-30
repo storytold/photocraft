@@ -55,6 +55,8 @@ pub struct Held {
     /// Held by Open as Smart Object: the document holds the smart object layer already, and is
     /// admitted by [`photocraft_engine::file_cmds::admit_as_smart_object`].
     pub smart_object: bool,
+    /// The files its smart objects came from, given back once the document is admitted.
+    pub smart_origins: Vec<photocraft_engine::smart_cmds::SmartOrigin>,
 }
 
 /// Item kind in the arrival-ordered open prompt queue.
@@ -70,6 +72,8 @@ pub struct MemoryPrompt {
     pub id: u64,
     pub name: String,
     pub path: Option<String>,
+    /// Original read source when an untitled open has no save/recent path.
+    pub error_source: Option<String>,
     pub slot: Option<usize>,
     pub order: Option<crate::jobs_ui::OpenOrder>,
     pub estimated: u64,
@@ -109,6 +113,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     close_stale(app, ctx);
     match app.framework.dialogs.take::<ProfileMismatchDialog>() {
         Some(DialogResult::Ok(profile)) => {
+            remember_missing(app, ctx, profile.action);
             let action = engine_action(profile.action);
             // A failed open is reported by `open` itself (`open_failed`).
             let _ = if profile.remember { answer_remembering(app, action) } else { answer(app, Some(action)) };
@@ -204,20 +209,43 @@ pub fn advance(app: &mut PhotocraftApp) {
     }
 }
 
+/// The color mode as the profile prompt words it.
+fn profile_mode(mode: ColorMode) -> ProfileMode {
+    match mode {
+        ColorMode::Cmyk => ProfileMode::Cmyk,
+        ColorMode::Grayscale => ProfileMode::Gray,
+        _ => ProfileMode::Rgb,
+    }
+}
+
+/// Whether the profile question is about a file without a profile.
+fn is_missing(question: &Value) -> bool {
+    question.get("missing").and_then(Value::as_bool) == Some(true)
+}
+
+/// Where the last choice confirmed for a file of `mode` without a profile is kept, for the session.
+fn missing_choice_id(mode: ColorMode) -> egui::Id {
+    egui::Id::unique("photocraft.open-prompt.missing-profile-choice").with(mode)
+}
+
+/// Keeps the confirmed `action` when the prompt was about a file without a profile: the prompt starts on it for the next
+/// such file of the same mode (#30902).
+fn remember_missing(app: &PhotocraftApp, ctx: &egui::Context, action: ProfileAction) {
+    let Some(front) = app.held_opens.front().filter(|front| front.question.as_ref().is_some_and(is_missing)) else { return };
+    let id = missing_choice_id(front.doc.mode);
+    ctx.data_mut(|data| data.insert_temp(id, action));
+}
+
 /// Shows the Embedded Profile Mismatch (or missing profile) prompt for the first queued file.
 fn show(app: &mut PhotocraftApp) {
     let Some(front) = app.held_opens.front() else { return };
     let Some(q) = &front.question else { return };
-    let mode = match front.doc.mode {
-        ColorMode::Cmyk => ProfileMode::Cmyk,
-        ColorMode::Grayscale => ProfileMode::Gray,
-        _ => ProfileMode::Rgb,
-    };
+    let mode = profile_mode(front.doc.mode);
     let text = |key: &str| q.get(key).and_then(Value::as_str).unwrap_or("?").to_owned();
-    let missing = q.get("missing").and_then(Value::as_bool) == Some(true);
-    let (question, action) = if missing {
-        // Only "leave as is" is a policy for a missing profile; the radios offer no other policy action.
-        (ProfileQuestion::missing(text("working")), ProfileAction::LeaveAsIs)
+    let (question, action) = if is_missing(q) {
+        // The last choice confirmed for this mode, whatever the policy is (#30902).
+        let last = app.ctx().data(|data| data.get_temp(missing_choice_id(front.doc.mode)));
+        (ProfileQuestion::missing(text("working")), last.unwrap_or(ProfileAction::LeaveAsIs))
     } else {
         let action = match q.get("action").and_then(Value::as_str) {
             Some("convert") => ProfileAction::ConvertToWorking,
@@ -243,6 +271,14 @@ fn engine_action(action: ProfileAction) -> &'static str {
     }
 }
 
+/// Whether the opened document counts as modified after the answer `action`, as measured in the
+/// reference application (#30907): the working space assigned to a file without a profile, or a
+/// conversion although the policy is to preserve embedded profiles.
+fn marks_modified(question: Option<&Value>, action: &str) -> bool {
+    let policy = question.and_then(|q| q.get("policy")).and_then(Value::as_str);
+    action == "assignWorking" || (action == "convert" && policy == Some("preserve"))
+}
+
 /// The Color Settings policy that answers this mode's files when Ask On Mismatch is off.
 fn policy_key(mode: ColorMode) -> Option<&'static str> {
     match photocraft_engine::color_cmds::mode_space(mode) {
@@ -260,7 +296,7 @@ pub fn answer(app: &mut PhotocraftApp, action: Option<&str>) -> Result<Value, St
         return Err("answer the damaged PSD confirmation first".into());
     }
     let Some(action) = action else {
-        let dropped = app.held_opens.len() + app.held_memory_prompts.len();
+        let dropped = app.held_opens.len() + app.held_memory_prompts.len() + app.jobs.pending_opens.len();
         let name = app.held_opens.front().map(|h| h.name.clone()).or_else(|| app.held_memory_prompts.front().map(|m| m.name.clone())).unwrap_or_default();
         for m in app.held_memory_prompts.drain(..) {
             app.session.cancel_pending_preflight(m.id);
@@ -272,7 +308,10 @@ pub fn answer(app: &mut PhotocraftApp, action: Option<&str>) -> Result<Value, St
             app.session.cancel_job(job);
         }
         app.jobs.opens.clear();
+        app.jobs.open_bytes.clear();
         app.jobs.batches.clear();
+        // Files still queued behind the job limit (#23908) belong to the cancelled request too.
+        app.jobs.pending_opens.clear();
         app.ui.status = crate::i18n::fmt(tl!("Canceled opening {name}"), &[("name", &name)]);
         app.ui.status_error = false;
         return Ok(json!({"cancelled": dropped}));
@@ -302,9 +341,7 @@ pub fn answer_remembering(app: &mut PhotocraftApp, action: &str) -> Result<Value
         _ => "preserve",
     };
     app.run("edit.colorSettings", json!({key: policy, "askOnMismatch": false}))?;
-    let same = |h: &Held| {
-        !h.damage_pending && policy_key(h.doc.mode) == Some(key) && h.question.as_ref().is_some_and(|q| q.get("missing").and_then(Value::as_bool) != Some(true))
-    };
+    let same = |h: &Held| !h.damage_pending && policy_key(h.doc.mode) == Some(key) && h.question.as_ref().is_some_and(|q| !is_missing(q));
     let Some(held) = app.held_opens.pop_front() else { return Err("no file is waiting to open".into()) };
     if let Some(pos) = app.prompt_order.iter().position(|p| *p == PromptKind::Open) {
         app.prompt_order.remove(pos);
@@ -362,7 +399,10 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
     if held.damage_pending {
         return Err("damaged PSD cannot be opened before confirmation".into());
     }
-    let Held { mut doc, read_only, damage_pending: _, name, path, warnings, bytes, slot, order, question, policy_applied, smart_object } = held;
+    app.sync_document_snap();
+    app.sync_document_show();
+    let Held { mut doc, read_only, damage_pending: _, name, path, warnings, bytes, slot, order, question, policy_applied, smart_object, smart_origins } = held;
+    let modified = action.is_some_and(|action| marks_modified(question.as_ref(), action));
     let index = if question.is_some() || policy_applied {
         if let Some(action) = action
             && let Err(e) = app.session.color().resolve_open(&mut doc, action)
@@ -382,10 +422,17 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
     };
     // add_document may remap a persisted ID already owned by another open document.
     let document = app.session.documents().get(index).map(|st| st.doc.id).ok_or("the opened document is missing")?;
+    app.session.give_smart_origins(document, smart_origins);
     if let Some(st) = app.session.active_mut() {
         st.source_read_only = read_only;
+        if modified {
+            // No revision ever equals this, so closing asks to save the user's conversion or
+            // assignment; an undone edit doesn't make the document read as saved either.
+            st.saved_revision = 0;
+        }
+        photocraft_engine::fx_view_cmds::collapse_all(st);
     }
-    let slot = crate::jobs_ui::tab_slot(app, slot, order);
+    let slot = crate::jobs_ui::tab_slot(app, document, slot, order);
     let index = match slot {
         Some(slot) => app
             .run("document.move", json!({"document": index, "to": slot}))
@@ -396,6 +443,7 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
     };
     app.session.set_active(index);
     crate::jobs_ui::after_open(app, document, &name, path.as_deref(), &warnings, bytes.as_ref())?;
+    crate::jobs_ui::keep_last_active(app, order);
     Ok(json!({"document": index, "action": action}))
 }
 
@@ -406,6 +454,7 @@ pub fn arrive_memory(
     id: u64,
     name: String,
     path: Option<String>,
+    error_source: Option<String>,
     slot: Option<usize>,
     order: Option<crate::jobs_ui::OpenOrder>,
     estimated: u64,
@@ -413,7 +462,18 @@ pub fn arrive_memory(
     capacity_unknown: bool,
     uncertain_capacity_warning: bool,
 ) {
-    app.held_memory_prompts.push_back(MemoryPrompt { id, name, path, slot, order, estimated, available, capacity_unknown, uncertain_capacity_warning });
+    app.held_memory_prompts.push_back(MemoryPrompt {
+        id,
+        name,
+        path,
+        error_source,
+        slot,
+        order,
+        estimated,
+        available,
+        capacity_unknown,
+        uncertain_capacity_warning,
+    });
     app.prompt_order.push_back(PromptKind::Memory);
     advance_memory(app);
 }
@@ -480,6 +540,7 @@ pub(crate) fn answer_memory(app: &mut PhotocraftApp, accept: bool) -> Result<Val
     let id = front.id;
     let name = front.name.clone();
     let path = front.path.clone();
+    let error_source = front.error_source.clone();
     let slot = front.slot;
     let order = front.order;
 
@@ -489,13 +550,27 @@ pub(crate) fn answer_memory(app: &mut PhotocraftApp, accept: bool) -> Result<Val
         Ok(r) => {
             if accept {
                 if let Some(job) = r.get("job").and_then(Value::as_u64) {
-                    app.jobs.opens.push(crate::jobs_ui::OpenTab { job: photocraft_engine::jobs::JobId(job), name: name.clone(), path, slot, order });
+                    app.jobs.opens.push(crate::jobs_ui::OpenTab {
+                        job: photocraft_engine::jobs::JobId(job),
+                        name: name.clone(),
+                        path,
+                        error_source: error_source.clone(),
+                        slot,
+                        order,
+                    });
                     app.jobs.focus = Some(photocraft_engine::jobs::JobId(job));
                     app.ui.chrome.home = None;
                     app.ui.status = crate::i18n::fmt(tl!("Opening {name}…"), &[("name", &name)]);
                     app.ui.status_error = false;
                 } else if let Some(result) = r.get("result") {
-                    let tab = crate::jobs_ui::OpenTab { job: photocraft_engine::jobs::JobId(0), name: name.clone(), path: path.clone(), slot, order };
+                    let tab = crate::jobs_ui::OpenTab {
+                        job: photocraft_engine::jobs::JobId(0),
+                        name: name.clone(),
+                        path: path.clone(),
+                        error_source: error_source.clone(),
+                        slot,
+                        order,
+                    };
                     if let Err(e) = crate::jobs_ui::finish_open_tab(app, &tab, result) {
                         app.ui.status = e;
                         app.ui.status_error = true;
@@ -511,8 +586,13 @@ pub(crate) fn answer_memory(app: &mut PhotocraftApp, accept: bool) -> Result<Val
             Ok(r)
         }
         Err(err) => {
-            app.ui.status = err.clone();
-            app.ui.status_error = true;
+            let source = path.as_deref().or(error_source.as_deref()).unwrap_or(&name);
+            // A template may have reserved an Untitled name; presentation names its read source,
+            // while the returned error keeps the approval command's original wrapper.
+            let prefix = format!("{name}: ");
+            let error = err.strip_prefix(&prefix).unwrap_or(&err);
+            let reason = if name != crate::file_open::display_name(source) { error.strip_prefix(&prefix).unwrap_or(error) } else { error };
+            app.open_failed_in_batch(source, reason, order);
             crate::jobs_ui::end_batch(app);
             advance(app);
             crate::jobs_ui::end_batch(app);
@@ -520,3 +600,7 @@ pub(crate) fn answer_memory(app: &mut PhotocraftApp, accept: bool) -> Result<Val
         }
     }
 }
+
+#[cfg(test)]
+#[path = "missing_profile_remember_tests.rs"]
+mod missing_profile_remember_tests;

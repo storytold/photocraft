@@ -243,11 +243,11 @@ fn channel_commands_follow_the_target() {
     fire(&mut app, &ctx, Duplicate);
     assert_eq!(alpha_names(&app), ["Ink", "Ink copy"]);
     fire(&mut app, &ctx, Delete);
-    assert_eq!(alpha_names(&app), ["Ink copy"], "the targeted channel is deleted");
+    assert_eq!(alpha_names(&app), ["Ink"], "the targeted channel, the copy, is deleted");
     app.run("channel.target", json!({"channel": {"color": 1}})).unwrap();
     assert!(!enabled(&app, Delete), "colour channels aren't deleted here");
     fire(&mut app, &ctx, Duplicate);
-    assert_eq!(alpha_names(&app), ["Ink copy", "Green copy"]);
+    assert_eq!(alpha_names(&app), ["Ink", "Green copy"]);
 
     // The gray composite is its one channel; the RGB composite has nothing to duplicate.
     assert!(!enabled(&app_with("rgb"), Duplicate));
@@ -303,6 +303,57 @@ fn channel_commands_follow_the_target() {
     assert_eq!(alpha_names(&app).len(), 1, "OK in New Channel adds a channel");
 }
 
+#[test]
+fn bitmap_disables_new_channel_in_the_panel_menu_and_refuses_creation() {
+    let mut app = app_with("rgb");
+    let ctx = app.ctx().clone();
+    assert!(enabled(&app, ChannelsCommands::NewChannel));
+
+    app.run("file.new", json!({"width": 32, "height": 24, "mode": "bitmap", "depth": 1})).unwrap();
+    assert!(!enabled(&app, ChannelsCommands::NewChannel));
+    assert!(crate::menus::invoke(&mut app, &ctx, "channel.new", json!({})).is_err());
+    apply_footer(&mut app, &ctx, ChannelsFooterButton::New, &[], Mods::default());
+
+    assert!(!app.dialog_open());
+    assert!(alpha_names(&app).is_empty());
+}
+
+/// What automation answers to a menu click on New Spot Channel….
+fn click_new_spot(app: &mut PhotocraftApp, ctx: &egui::Context) -> Value {
+    let (request, _) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"id": "channel.newSpot"}));
+    let crate::control::Reply::Done(reply) = crate::control::handle(app, ctx, &request) else { panic!("New Spot Channel replies at once") };
+    reply
+}
+
+/// #32128: the panel menu greys New Spot Channel in Bitmap and 32-bit documents, where neither the menu nor
+/// automation opens its dialog, and Merge Spot Channel in Grayscale.
+#[test]
+fn the_mode_greys_the_spot_channel_commands_in_the_panel_menu() {
+    use ChannelsCommands::{MergeSpot, NewChannel, NewSpotChannel};
+    let ctx = app_with("rgb").ctx().clone();
+    for (params, new_channel) in [(json!({"mode": "bitmap", "depth": 1}), false), (json!({"mode": "rgb", "depth": 32}), true)] {
+        let mut app = app_with("rgb");
+        assert!(enabled(&app, NewSpotChannel));
+        let mut new = json!({"width": 32, "height": 24});
+        new.as_object_mut().unwrap().extend(params.as_object().unwrap().clone());
+        app.run("file.new", new).unwrap();
+        assert_eq!((enabled(&app, NewSpotChannel), enabled(&app, NewChannel)), (false, new_channel), "{params}");
+        fire(&mut app, &ctx, NewSpotChannel);
+        let reply = click_new_spot(&mut app, &ctx);
+        assert_eq!((&reply["ok"], &reply["errorCode"]), (&json!(false), &json!("command_disabled")), "{params}: {reply}");
+        assert!(reply["reason"].is_string(), "{params}: {reply}");
+        assert!(!app.dialog_open(), "{params}");
+    }
+    let mut none = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    assert_eq!(click_new_spot(&mut none, &ctx)["errorCode"], "no_document");
+    for (mode, merges) in [("rgb", true), ("cmyk", true), ("grayscale", false)] {
+        let mut app = app_with(mode);
+        app.run("channel.newSpot", json!({"name": "Ink"})).unwrap();
+        app.run("channel.target", json!({"channel": 0})).unwrap();
+        assert_eq!((enabled(&app, MergeSpot), enabled(&app, NewSpotChannel)), (merges, true), "{mode}");
+    }
+}
+
 /// Merge Spot Channel prints the targeted spot channel into the image and removes it: a solid blue ink over the left
 /// half turns those pixels blue and leaves the rest white.
 #[test]
@@ -312,8 +363,7 @@ fn panel_menu_merges_the_targeted_spot_channel() {
     app.run("channel.new", json!({"name": "Alpha 1"})).unwrap();
     app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 24})).unwrap();
     app.run("channel.newSpot", json!({"name": "Ink", "color": "#0000ff", "solidity": 100})).unwrap();
-    app.run("select.deselect", json!({})).unwrap();
-    app.run("channel.target", json!({"channel": 1})).unwrap();
+    app.run("channel.target", json!({"channel": 0})).unwrap();
     let pixel = |app: &PhotocraftApp, x: usize, y: usize| {
         let doc = &app.session.active().unwrap().doc;
         let comp = photocraft_compose::render(doc, doc.bounds());

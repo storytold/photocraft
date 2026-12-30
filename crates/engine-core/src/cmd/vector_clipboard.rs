@@ -6,10 +6,11 @@ use std::sync::Arc;
 use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Layer, LayerContent, NamedPath, Path};
 use photocraft_geom::Affine;
+use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
-use super::edit_cmds::Clip;
-use crate::{EngineError, Result, Session};
+use super::edit_cmds::{Clip, paste_default_center};
+use crate::{DocState, EngineError, Result, Session};
 
 const MAX_SOURCE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CACHE_PIXELS: u64 = 24_000_000;
@@ -19,7 +20,12 @@ pub(super) enum Mode {
     Pixels,
     Path,
     Shape,
+    /// An embedded smart object holding the original SVG, as File > Place Embedded makes one.
+    Smart,
 }
+
+/// The name of the smart object a vector paste makes; the layer takes it without the extension.
+const SMART_NAME: &str = "Vector Smart Object.svg";
 
 fn bad(message: &str) -> EngineError {
     EngineError::BadParams { cmd: "edit.paste".into(), msg: message.into() }
@@ -33,19 +39,22 @@ pub(super) fn mode(p: &Value) -> Result<Option<Mode>> {
             "pixels" => Ok(Some(Mode::Pixels)),
             "path" => Ok(Some(Mode::Path)),
             "shape" => Ok(Some(Mode::Shape)),
-            _ => Err(bad("`as` must be pixels, path or shape")),
+            "smart" => Ok(Some(Mode::Smart)),
+            _ => Err(bad("`as` must be pixels, path, shape or smart")),
         },
-        Some(_) => Err(bad("`as` must be pixels, path or shape")),
+        Some(_) => Err(bad("`as` must be pixels, path, shape or smart")),
     }
 }
 
 /// Imported data is temporary; only original bytes and their raster mirror survive in Clip.
-fn prepare(bytes: &[u8]) -> Result<(Document, Vec<String>)> {
+/// `geometry` is for the modes that take the shapes' outlines and not their paint: a gradient
+/// that would turn its shape into pixels stays an approximated fill on an editable shape.
+fn prepare(bytes: &[u8], geometry: bool) -> Result<(Document, Vec<String>)> {
     if bytes.is_empty() || bytes.len() > MAX_SOURCE_BYTES || !photocraft_io::svg::is_svg(bytes) {
         return Err(bad("SVG clipboard source must be valid markup between 1 byte and 16 MiB"));
     }
-    let mut imported = photocraft_io::svg::import_svg_bounded("Clipboard.svg", bytes, MAX_CACHE_PIXELS)
-        .map_err(|e| EngineError::Other(format!("can't import clipboard SVG: {e}")))?;
+    let import = if geometry { photocraft_io::svg::import_svg_bounded_shapes } else { photocraft_io::svg::import_svg_bounded };
+    let mut imported = import("Clipboard.svg", bytes, MAX_CACHE_PIXELS).map_err(|e| EngineError::Other(format!("can't import clipboard SVG: {e}")))?;
     if imported.document.layers.is_empty() {
         return Err(bad("the SVG contains no drawable objects"));
     }
@@ -54,7 +63,7 @@ fn prepare(bytes: &[u8]) -> Result<(Document, Vec<String>)> {
 }
 
 pub(super) fn from_svg(bytes: &[u8]) -> Result<Clip> {
-    let _ = prepare(bytes)?;
+    let _ = prepare(bytes, false)?;
     let image = crate::smart_cmds::svg_source_image(bytes, PixelFormat::RGBA32F, 1.0)?;
     let mut owned = crate::allocation::capacity(bytes.len(), "copying SVG clipboard source")?;
     owned.extend_from_slice(bytes);
@@ -68,17 +77,11 @@ pub(super) fn from_svg(bytes: &[u8]) -> Result<Clip> {
         source: None,
         // An image from another app came from no artboard.
         board: None,
+        canvas: None,
     })
 }
 
-/// Explicit modes do not fall through to new-document, mask, channel or in-place operations.
-pub(super) fn validate(s: &Session, p: &Value, in_place: bool) -> Result<[f64; 2]> {
-    if in_place || ["inPlace", "clampToCanvas", "document", "layer", "layers", "path"].iter().any(|key| p.get(key).is_some()) {
-        return Err(bad("explicit Paste modes do not support these placement or target options"));
-    }
-    if p.get("target").is_some_and(|v| v.as_str() != Some("pixels")) {
-        return Err(bad("explicit Paste requires the layer composite target"));
-    }
+pub(super) fn validate_target(s: &Session) -> Result<&DocState> {
     let state = s.active().ok_or(EngineError::NoDocument)?;
     if s.tools.mask_targeted
         || state.doc.quick_mask.is_some()
@@ -91,8 +94,23 @@ pub(super) fn validate(s: &Session, p: &Value, in_place: bool) -> Result<[f64; 2
     if s.job_on(state.doc.id).is_some() {
         return Err(bad("the destination has a running background job"));
     }
+    Ok(state)
+}
+
+/// Validate the explicit paste target and resolve its centre from the current document.
+pub(super) fn validate(s: &Session, p: &Value, in_place: bool) -> Result<[f64; 2]> {
+    if in_place || ["inPlace", "clampToCanvas", "document", "layer", "layers", "path"].iter().any(|key| p.get(key).is_some()) {
+        return Err(bad("explicit Paste modes do not support these placement or target options"));
+    }
+    if p.get("target").is_some_and(|v| v.as_str() != Some("pixels")) {
+        return Err(bad("explicit Paste requires the layer composite target"));
+    }
+    let state = validate_target(s)?;
     match p.get("center") {
-        None => Ok([f64::from(state.doc.size.width) / 2.0, f64::from(state.doc.size.height) / 2.0]),
+        None => {
+            let selection = state.doc.selection.as_ref().map(Surface::content_bounds).filter(|bounds| !bounds.is_empty());
+            Ok(paste_default_center(state.doc.bounds(), p, selection))
+        }
         Some(Value::Array(a)) if a.len() == 2 => {
             let x = a.first().and_then(Value::as_f64);
             let y = a.get(1).and_then(Value::as_f64);
@@ -189,10 +207,9 @@ pub(super) fn layer_target(s: &Session) -> Result<()> {
 }
 
 /// Prepare all fallible work before a single insertion, retaining the original clipboard source.
-pub(super) fn paste(s: &mut Session, p: &Value, mode: Mode) -> Result<Value> {
-    let center = validate(s, p, false)?;
+pub(super) fn paste(s: &mut Session, mode: Mode, center: [f64; 2]) -> Result<Value> {
     let bytes = s.clipboard.as_ref().and_then(|clip| clip.svg.clone()).ok_or_else(|| bad("this Paste mode requires original vector clipboard source"))?;
-    let (mut copies, warnings) = prepare(&bytes)?;
+    let (mut copies, warnings) = prepare(&bytes, mode != Mode::Pixels)?;
     let state = s.active().ok_or(EngineError::NoDocument)?;
     let destination = state.doc.clone();
     let (dx, dy) = ((center[0] - f64::from(copies.size.width) / 2.0).round(), (center[1] - f64::from(copies.size.height) / 2.0).round());
@@ -200,6 +217,28 @@ pub(super) fn paste(s: &mut Session, p: &Value, mode: Mode) -> Result<Value> {
         return Err(bad("the paste offset is not addressable"));
     }
     let (dx, dy) = (dx as i32, dy as i32);
+    if mode == Mode::Smart {
+        layer_target(s)?;
+        // The SVG keeps its own size, centred like the other modes; Place Embedded's fit, its
+        // physical size (an SVG reads as 72 ppi, so a document below that would shrink it) and the
+        // smart-object preference are for files, not for a paste.
+        let place = json!({"smartObject": true, "fit": false, "scale": 100.0, "center": center, "frame": false});
+        let mut result = crate::file_cmds::place_bytes(s, SMART_NAME, bytes.to_vec(), None, &place)?;
+        if let Some(fields) = result.as_object_mut() {
+            fields.insert("as".into(), json!("smart"));
+            // The place step's warnings (those of rendering the smart object included) stay,
+            // with the import warnings found before it.
+            let mut all = fields.get("warnings").and_then(Value::as_array).cloned().unwrap_or_default();
+            for warning in warnings {
+                let warning = json!(warning);
+                if !all.contains(&warning) {
+                    all.push(warning);
+                }
+            }
+            fields.insert("warnings".into(), Value::Array(all));
+        }
+        return Ok(result);
+    }
     if mode == Mode::Path {
         let path = paths(&copies)?.transform(&Affine::translate(f64::from(dx), f64::from(dy)));
         photocraft_vector::flatten::validate_path(&path).map_err(bad)?;
@@ -208,7 +247,7 @@ pub(super) fn paste(s: &mut Session, p: &Value, mode: Mode) -> Result<Value> {
             .find(|name| !destination.paths.iter().any(|p| &p.name == name))
             .ok_or_else(|| bad("no free path name"))?;
         s.edit("Paste Path", |doc, _| {
-            doc.paths.push(NamedPath { name: name.clone(), path, psd_raw: None });
+            doc.paths.push(NamedPath { name: name.clone(), path, psd_raw: None, symmetry: None });
             Ok(())
         })?;
         return Ok(json!({"as":"path","path":name,"offset":[dx,dy],"warnings":warnings}));

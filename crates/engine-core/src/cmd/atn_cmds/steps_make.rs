@@ -91,9 +91,14 @@ const GRADIENT_DESCRIPTOR: &str = "__atnDescriptor";
 
 /// A `gradientLayer` descriptor as the params of `layer.newFillLayer.gradient` /
 /// `gradient.fill.set`. Midpoint k belongs to the segment that ends at stop k + 1, as the PSD
-/// reader reads it; all-default midpoints give `[]`, which clears custom ones on a Set. None for
-/// what the fill does not play: a Noise gradient, a smoothness below 100 %, a non-classic
-/// interpolation, a transparency midpoint, stops out of order or values out of range.
+/// reader reads it; all-default midpoints give `[]`, which clears custom ones on a Set. On a
+/// gradient recorded as Linear (`Type` Linear) `Intr` 4096 (Smoothness 100 %) plays as `method`
+/// classic at `smoothness` 100, Classic's eased ramp (#19911). Other shapes, and a step without
+/// `Type` (a Set of one keeps the layer's shape), were not measured: `Intr` 4096 plays their stops
+/// as they are. None for what the fill does not play:
+/// a Noise gradient, any other smoothness (not measured), an interpolation other than Classic and
+/// Smooth, Smooth with `Intr` (not measured, and not what [`gradient_desc`] writes, #27124), a
+/// transparency midpoint, stops out of order or values out of range.
 fn gradient_params(t: &Descriptor) -> Option<Map<String, Value>> {
     if t.items.iter().any(|(k, _)| !GRADIENT_LAYER_KEYS.iter().any(|g| k.is(g))) {
         return None;
@@ -117,12 +122,30 @@ fn gradient_params(t: &Descriptor) -> Option<Map<String, Value>> {
         let D::Descriptor(o) = o else { return None };
         p.insert("offset".into(), json!([get_num(o, "Hrzn")?, get_num(o, "Vrtc")?]));
     }
-    if t.get("gradientsInterpolationMethod").is_some_and(|m| enumerated(m).as_deref() != Some("Gcls")) {
+    let smooth = match t.get("gradientsInterpolationMethod").map(enumerated) {
+        None => false,
+        Some(Some(m)) if m == "Gcls" => false,
+        Some(Some(m)) if m == "Smoo" => true,
+        Some(_) => return None,
+    };
+    let g = get_obj(t, "Grad")?;
+    if get_enum(g, "GrdF").as_deref() != Some("CstS") {
         return None;
     }
-    let g = get_obj(t, "Grad")?;
-    if get_enum(g, "GrdF").as_deref() != Some("CstS") || g.get("Intr").is_some_and(|i| num(i) != Some(4096.0)) {
-        return None;
+    // Smoothness 100 % (`Intr` 4096) on a Linear gradient, with the method: a Set replaces the
+    // layer's own interpolation.
+    match g.get("Intr").map(num) {
+        None if smooth => {
+            p.insert("method".into(), "smooth".into());
+        }
+        None => {}
+        Some(Some(4096.0)) if !smooth => {
+            if p.get("style").is_some_and(|s| s == "linear") {
+                p.insert("method".into(), "classic".into());
+                p.insert("smoothness".into(), json!(100));
+            }
+        }
+        Some(_) => return None,
     }
     let (mut stops, mut mids, mut previous) = (Vec::new(), Vec::new(), 0.0);
     for (i, s) in get_list(g, "Clrs").filter(|c| (2..=1024).contains(&c.len()))?.iter().enumerate() {
@@ -180,11 +203,40 @@ fn gradient_step(t: &Descriptor) -> Option<Value> {
     Some(Value::Object(p))
 }
 
+/// A Gradient Fill stop's colour as the event records it. A foreground or background stop is left
+/// out: Photoshop records the colour it had too. An opaque colour (any hex spelling the command
+/// reads, or [r, g, b(, 1)] in 0..1) is kept as 8-bit values, as every colour is; one with alpha
+/// is left out, as the event has no stop alpha.
+fn opaque_stop_colour(color: &Value) -> Option<[f32; 3]> {
+    let c = match color {
+        Value::Array(c) if (3..=4).contains(&c.len()) => {
+            let c: Vec<f32> = c.iter().map(|v| v.as_f64().filter(|v| (0.0..=1.0).contains(v)).map(|v| v as f32)).collect::<Option<_>>()?;
+            [c[0], c[1], c[2], c.get(3).copied().unwrap_or(1.0)]
+        }
+        c => crate::cmd::parse_hex(c.as_str()?)?,
+    };
+    (c[3] == 1.0).then_some([c[0], c[1], c[2]])
+}
+
+/// The event's code for a Gradient Fill step's method, `Some(None)` without one, None for a method the event is not
+/// written with: Classic goes with a Smoothness, and Smooth without one on a new layer only (#27124); a Set of Smooth
+/// is not measured.
+fn gradient_method_code(p: &Value, set: bool) -> Option<Option<&'static str>> {
+    let given = |k: &str| p.get(k).filter(|v| !v.is_null());
+    match (given("method").map(Value::as_str), given("smoothness").is_some()) {
+        (None, _) => Some(None),
+        (Some(Some("classic")), true) => Some(Some("Gcls")),
+        (Some(Some("smooth")), false) if !set => Some(Some("Smoo")),
+        _ => None,
+    }
+}
+
 /// The `gradientLayer` descriptor for a Gradient Fill step: the recorded one while the params are
 /// still what it imports as, else one written from the params. That needs every stop as
 /// `#rrggbb` on a 1/4096 location, whole-percent midpoints and, for a Set (`set`), the
-/// transparency stops: Photoshop's Set replaces the whole gradient, where the command keeps the
-/// layer's own transparency.
+/// transparency stops and the midpoints: Photoshop's Set replaces the whole gradient, where the
+/// command keeps the layer's own transparency, and its own midpoints when the stop count stays
+/// (#20004).
 fn gradient_desc(p: &Value, set: bool) -> Option<Descriptor> {
     if let Some(t) = jstr(p, GRADIENT_DESCRIPTOR).and_then(photocraft_paint::tile::b64_decode).and_then(|b| Descriptor::from_bytes(&b).ok()) {
         let (mut a, mut b) = (Value::Object(gradient_params(&t)?), p.clone());
@@ -195,14 +247,39 @@ fn gradient_desc(p: &Value, set: bool) -> Option<Descriptor> {
             return Some(t);
         }
     }
-    const KEYS: &[&str] = &["style", "angle", "reverse", "dither", "align", "scale", "offset", "stops", "transparency", "midpoints", GRADIENT_DESCRIPTOR];
-    if p.as_object()?.iter().any(|(k, v)| !v.is_null() && !KEYS.contains(&k.as_str())) || (set && p.get("transparency").is_none()) {
+    const KEYS: &[&str] =
+        &["style", "angle", "reverse", "dither", "align", "scale", "offset", "stops", "transparency", "midpoints", "method", "smoothness", GRADIENT_DESCRIPTOR];
+    if p.as_object()?.iter().any(|(k, v)| !v.is_null() && !KEYS.contains(&k.as_str()))
+        || (set && (p.get("transparency").is_none() || p.get("midpoints").is_none_or(Value::is_null)))
+    {
         return None;
     }
     let location = |v: &Value| {
         let t = v.as_f64()? * 4096.0;
         ((0.0..=4096.0).contains(&t) && t.fract() == 0.0).then(|| long(t))
     };
+    // `Intr` as the import reads it back. 4096 is Classic at Smoothness 100 % on a Linear
+    // gradient (a Set also needs `method` classic: without it the command keeps the layer's own,
+    // which the event, replacing the whole gradient, cannot say) and the stops as they are on
+    // other shapes. A Linear step without Smoothness or a method leaves `Intr` out, which loads
+    // back as its stops as they are (how the reference application reads that is not measured).
+    // Any other Smoothness is not measured, so it is refused. Smoothness 100 is written with
+    // `Type` Linear, which the import needs: a Make without a style is Linear, a Set without one
+    // keeps the layer's. A Set at 100 also needs its midpoints, as the command keeps the layer's
+    // own where it has none and the event would write the default.
+    let linear = p.get("style").filter(|v| !v.is_null()).is_none_or(|s| s == "linear");
+    let method = gradient_method_code(p, set)?;
+    let intr = match p.get("smoothness").filter(|v| !v.is_null()).map(Value::as_f64) {
+        None if linear || method.is_some() => None,
+        None => Some(4096.0),
+        Some(Some(s)) if linear && s == 100.0 && (method.is_some() || !set) => Some(4096.0),
+        _ => return None,
+    };
+    let smoothed = p.get("smoothness").is_some_and(|v| !v.is_null());
+    let styled = p.get("style").is_some_and(|v| !v.is_null());
+    if smoothed && set && (!styled || p.get("midpoints").is_none_or(Value::is_null)) {
+        return None;
+    }
     let stops = p.get("stops")?.as_array().filter(|s| (2..=1024).contains(&s.len()))?;
     let mids: Vec<f64> = match p.get("midpoints") {
         None | Some(Value::Null) => Vec::new(),
@@ -218,8 +295,7 @@ fn gradient_desc(p: &Value, set: bool) -> Option<Descriptor> {
             return None;
         }
         previous = at.as_f64()?;
-        // A foreground or background stop is left out: Photoshop records the colour it had too.
-        let color = color_desc(color.as_str()?)?;
+        let color = color_desc(&crate::adjust_params::hex(opaque_stop_colour(color)?))?;
         let mid = if i == 0 { 50.0 } else { mids.get(i - 1).copied().unwrap_or(0.5) * 100.0 };
         if (mid - mid.round()).abs() > 1e-9 || !(5.0..=95.0).contains(&mid.round()) {
             return None;
@@ -229,28 +305,38 @@ fn gradient_desc(p: &Value, set: bool) -> Option<Descriptor> {
         ));
     }
     let default_trns = vec![json!([0, 100]), json!([1, 100])];
-    let trns: Option<Vec<D>> = p
+    let trns: Option<Vec<(f64, D)>> = p
         .get("transparency")
         .and_then(Value::as_array)
         .unwrap_or(&default_trns)
         .iter()
         .map(|s| {
             let [at, o] = s.as_array()?.as_slice() else { return None };
-            Some(D::Descriptor(desc("TrnS").with("Opct", pct(o.as_f64()?)).with("Lctn", location(at)?).with("Mdpn", long(50.0))))
+            Some((at.as_f64()?, D::Descriptor(desc("TrnS").with("Opct", pct(o.as_f64()?)).with("Lctn", location(at)?).with("Mdpn", long(50.0)))))
         })
         .collect();
-    let grad = desc("Grdn")
-        .with("Nm  ", text("Custom"))
-        .with("GrdF", enm("GrdF", "CstS"))
-        .with("Intr", D::Double(4096.0))
-        .with("Clrs", D::List(clrs))
-        .with("Trns", D::List(trns?));
+    // Playback sorts the transparency stops by location and reading refuses them out of order, so
+    // they are written in order (#24795); a stable sort keeps stops at one location as given.
+    let trns = trns.map(|mut t| {
+        t.sort_by(|a, b| a.0.total_cmp(&b.0));
+        t.into_iter().map(|(_, d)| d).collect::<Vec<_>>()
+    });
+    let mut grad = desc("Grdn").with("Nm  ", text("Custom")).with("GrdF", enm("GrdF", "CstS"));
+    if let Some(i) = intr {
+        grad = grad.with("Intr", D::Double(i));
+    }
+    let grad = grad.with("Clrs", D::List(clrs)).with("Trns", D::List(trns?));
     let mut t = desc("gradientLayer");
     if let Some(a) = jnum(p, "angle") {
         t = t.with("Angl", ang(a));
     }
-    if let Some(s) = jstr(p, "style") {
-        t = t.with("Type", enm("GrdT", lookup_back(GRADIENT_STYLES, s)?));
+    match jstr(p, "style") {
+        Some(s) => t = t.with("Type", enm("GrdT", lookup_back(GRADIENT_STYLES, s)?)),
+        None if smoothed => t = t.with("Type", enm("GrdT", lookup_back(GRADIENT_STYLES, "linear")?)),
+        None => {}
+    }
+    if let Some(m) = method {
+        t = t.with("gradientsInterpolationMethod", enm("gradientInterpolationMethodType", m));
     }
     for (param, key) in [("reverse", "Rvrs"), ("dither", "Dthr"), ("align", "Algn")] {
         if let Some(v) = p.get(param).filter(|v| !v.is_null()) {
@@ -362,10 +448,11 @@ fn blend_if_from(list: &[D]) -> Option<Value> {
                 .collect();
             match v.iter().flatten().count() {
                 0 if keys.iter().all(|k| e.get(k).is_none()) => Some(None),
-                // In order, as the command takes them; an inverted range stays a Photoshop step.
+                // Each pair ordered on its own, as the command takes them; an inverted pair stays a
+                // Photoshop step.
                 4 => {
                     let q: Vec<i32> = v.into_iter().flatten().collect();
-                    q.windows(2).all(|w| w[0] <= w[1]).then(|| Some(json!(q)))
+                    (q[0] <= q[1] && q[2] <= q[3]).then(|| Some(json!(q)))
                 }
                 _ => None,
             }
@@ -414,7 +501,7 @@ fn blend_if_to(v: &Value) -> Option<D> {
                 [a, b, c, w] => [*a, *b, *c, *w],
                 _ => return None,
             };
-            if !q.iter().all(|x| (0.0..=255.0).contains(x) && x.fract() == 0.0) || !q.windows(2).all(|w| w[0] <= w[1]) {
+            if !q.iter().all(|x| (0.0..=255.0).contains(x) && x.fract() == 0.0) || q[0] > q[1] || q[2] > q[3] {
                 return None;
             }
             for (k, x) in keys.iter().zip(q) {
@@ -471,8 +558,9 @@ fn mask_from_descriptor(d: &Descriptor) -> Option<Mapped> {
 fn new_document_from_descriptor(d: &Descriptor) -> Option<Mapped> {
     let nw = get_obj(d, "Nw  ")?;
     if get_enum(d, "Usng").as_deref() == Some("Slct") {
-        let id = if get_bool(d, "Cpy ") == Some(true) { "layer.new.layerViaCopy" } else { "layer.new.layerViaCut" };
-        let mut mapped_steps = vec![(id, json!({}))];
+        // This event names the selected pixels as its source, so a copy lifts them from a shape layer too (#27743).
+        let first = if get_bool(d, "Cpy ") == Some(true) { ("layer.new.layerViaCopy", json!({"pixels": true})) } else { ("layer.new.layerViaCut", json!({})) };
+        let mut mapped_steps = vec![first];
         let mut props = Map::new();
         if let Some(n) = get_text(nw, "Nm  ") {
             props.insert("name".into(), n.into());
@@ -578,6 +666,12 @@ pub(super) fn make_from(d: &Descriptor) -> Mapped {
     if let Some(mapped) = new_document_from_descriptor(d) {
         return mapped;
     }
+    // A Make aimed at a whole document is not a document duplicate (#15185). Measured in the
+    // reference application, `Mk  ` with a `Dcmn` target - the target ordinal with or without
+    // `Nm  ` and `Mrgd`, the document by its recorded title, or the `Dcmn` class with `Usng` =
+    // the target document - answers "The command Make is not currently available" and makes no
+    // copy. Those shapes stay kept steps that stop the action; only the `Dplc` event duplicates
+    // a document (`steps_layer::duplicate_from`).
     let Some(r) = get_ref(d, "null") else { return Mapped::Unsupported { harmless: false } };
     let using = get_obj(d, "Usng");
     let type_desc = using.and_then(|u| get_obj(u, "Type"));
@@ -619,8 +713,7 @@ pub(super) fn make_from(d: &Descriptor) -> Mapped {
                         return Mapped::Unsupported { harmless: false };
                     };
                     let Some((_, Value::Object(params))) = mapped.first_mut() else { return Mapped::Unsupported { harmless: false } };
-                    // Recorded layer opacity uses 0..255 even in a 16-bit document.
-                    params.insert("opacity".into(), ((opacity * 255.0 / 100.0).round() / 255.0).into());
+                    params.insert("opacity".into(), adjustment_opacity_from_percent(opacity).into());
                 }
                 // Name, blend mode and clipping travel on the same command; an unreadable value
                 // keeps the whole step rather than replaying a different layer (#8384).
@@ -712,14 +805,19 @@ pub(super) fn make_from(d: &Descriptor) -> Mapped {
     }
 }
 
-/// The percent to save for an adjustment layer's opacity. Loading quantises a recorded percent
-/// to 8 bits (70 % becomes 179/255); a whole percent that quantises to that same level is the
-/// one that was recorded, so it is saved back (load then save keeps `70`, not `70.196`).
-fn recorded_percent(opacity: f64) -> f64 {
+/// Recorded adjustment layer opacity uses 0..255 even in a 16-bit document.
+fn adjustment_opacity_from_percent(percent: f64) -> f64 {
+    (percent * 255.0 / 100.0).round() / 255.0
+}
+
+/// The percent to save when loading it preserves the layer's stored opacity. Prefer a whole
+/// percent that gives the same level, so loading and saving 70 % keeps its descriptor value.
+fn recorded_percent(opacity: f64) -> Option<f64> {
     let level = opacity * 255.0;
     let percent = opacity * 100.0;
     let whole = percent.round();
-    if (level - level.round()).abs() < 1e-6 && (whole * 255.0 / 100.0).round() == level.round() { whole } else { percent }
+    let recorded = if (level - level.round()).abs() < 1e-6 && (whole * 255.0 / 100.0).round() == level.round() { whole } else { percent };
+    (adjustment_opacity_from_percent(recorded) as f32 == opacity as f32).then_some(recorded)
 }
 
 /// Write a creation step, refusing native options the target descriptor cannot carry; Type to
@@ -782,6 +880,8 @@ pub(super) fn make_to(id: &str, p: &Value) -> Option<Descriptor> {
             // step without one keeps the target-layer form (#7236).
             desc("null").with("null", class_ref("layerSection")).with("From", layer_ref(p)?).with("Usng", D::Descriptor(with_name("layerSection")))
         }
+        // A copy that did not ask for the selected pixels is written as the Layer Via Copy event instead (#27743).
+        "layer.new.layerViaCopy" if p.get("pixels").and_then(Value::as_bool) != Some(true) => return None,
         "layer.new.layerViaCopy" | "layer.new.layerViaCut" => {
             let mut d = desc("null").with("Nw  ", D::Descriptor(desc("Lyr "))).with("Usng", enm("ArSl", "Slct"));
             if id == "layer.new.layerViaCopy" {
@@ -799,7 +899,15 @@ pub(super) fn make_to(id: &str, p: &Value) -> Option<Descriptor> {
             desc("null").with("null", class_ref("contentLayer")).with("Usng", D::Descriptor(desc("contentLayer").with("Type", D::Descriptor(t))))
         }
         "layer.newFillLayer.pattern" => {
-            if p.get("path").is_some() {
+            // The currently supported pattern descriptor carries only pattern placement.
+            // A recorded creation with layer properties must not silently lose them on export. Even a
+            // property at its default is refused: on an empty layer the step reuses, it resets the
+            // layer's own value, while the descriptor leaves it alone. Only an omitted property, or
+            // `clipped: false` (a reused layer's clipping is never assigned), loses nothing.
+            if p.get("path").is_some()
+                || ["name", "labelColor", "mode", "opacity"].iter().any(|key| p.get(key).is_some_and(|v| !v.is_null()))
+                || p.get("clipped").is_some_and(|v| !v.is_null() && *v != Value::Bool(false))
+            {
                 return None;
             }
             let t = pattern_desc(p)?;
@@ -916,7 +1024,7 @@ fn adjustment_layer_to(id: &str, p: &Value) -> Option<Descriptor> {
     };
     let mut using = desc("AdjL").with("Type", D::Descriptor(t));
     if let Some(opacity) = opacity {
-        using = using.with("Opct", pct(recorded_percent(opacity)));
+        using = using.with("Opct", pct(recorded_percent(opacity)?));
     }
     if let Some(name) = name {
         using = using.with("Nm  ", text(name));
@@ -997,7 +1105,7 @@ fn background_from(d: &Descriptor) -> Mapped {
     // On an image that opened as a normal layer there is no Background to convert;
     // Photoshop stops there, but the step's purpose (an editable layer) is met.
     // Photoshop's `set` of another layer doesn't target it: the selected layer stays.
-    let mut v = vec![("layer.new.layerFromBackground", json!({"ifPresent": true, "select": false}))];
+    let mut v = vec![("layer.new.layerFromBackground", json!({"ifPresent": true, "select": false, "show": false}))];
     let mut props = Map::new();
     props.insert("layer".into(), "Layer 0".into());
     if let Some(t) = get_obj(d, "T   ") {
@@ -1180,16 +1288,178 @@ fn layer_set_from(d: &Descriptor, r: &[ReferenceItem]) -> Mapped {
     }
 }
 
+fn fsel_ref() -> D {
+    D::Reference(vec![ReferenceItem::Property { class: class("Chnl"), key: Id::new("fsel") }])
+}
+
+fn is_fsel(r: &[ReferenceItem]) -> bool {
+    r.len() == 1 && ref_class(r).as_deref() == Some("Chnl") && matches!(target(r), Target::Property(p) if p == "fsel")
+}
+
+/// A channel or channel name text that saves back unchanged: valid UTF-16 with at most the one
+/// terminating NUL, and none inside. A name read lossily could stand for a different channel.
+fn strict_name(t: &UnicodeString) -> Option<String> {
+    let content = t.0.strip_suffix(&[0]).unwrap_or(&t.0);
+    if content.contains(&0) {
+        return None;
+    }
+    String::from_utf16(content).ok()
+}
+
+/// The name of a reference to one alpha channel by name: not empty and not lossy to read.
+fn named_channel(r: &[ReferenceItem]) -> Option<String> {
+    let [ReferenceItem::Name { class, name }] = r else { return None };
+    if trimmed(&class.class_id) != "Chnl" {
+        return None;
+    }
+    strict_name(name).filter(|n| !n.is_empty())
+}
+
+/// Whether `d` holds every key of `required` once, the keys of `optional` at most once, and no other:
+/// a step that holds more than its command takes would lose it on the way back.
+fn has_exact_keys(d: &Descriptor, required: &[&str], optional: &[&str]) -> bool {
+    let count = |key: &str| d.items.iter().filter(|(k, _)| k.is(key)).count();
+    required.iter().all(|key| count(key) == 1)
+        && optional.iter().all(|key| count(key) <= 1)
+        && d.items.iter().all(|(k, _)| required.iter().chain(optional).any(|key| k.is(key)))
+}
+
+/// The `channel` param naming the alpha channel `name`: the plain name, or the literal-name selector
+/// where a plain string would select a special or colour channel (`Mask`, `Red`) or make a new one (`new`).
+fn channel_param(name: String) -> Value {
+    if crate::channel_cmds::reserved_channel_name(&name) { json!({"name": name}) } else { json!(name) }
+}
+
+/// `Dplc` with `null = Chnl(fsel)` and no destination `T` creates a new alpha channel.
+pub(super) fn save_selection_new_from(d: &Descriptor, r: &[ReferenceItem]) -> Mapped {
+    if !is_fsel(r) || !has_exact_keys(d, &["null"], &["Nm  "]) {
+        return Mapped::Unsupported { harmless: false };
+    }
+    let mut p = json!({"channel": "new", "operation": "new"});
+    if let Some(name) = d.get("Nm  ") {
+        let D::Text(name) = name else { return Mapped::Unsupported { harmless: false } };
+        let Some(name) = strict_name(name) else { return Mapped::Unsupported { harmless: false } };
+        if !name.trim().is_empty() {
+            p["name"] = json!(name);
+        }
+    }
+    step("select.saveSelection", p)
+}
+
+/// `Add `, `Sbtr`, and `Intr` combine the active selection (`null = fsel`) with a named channel.
+pub(super) fn save_selection_op_from(d: &Descriptor, op: &str, chan_key: &str) -> Mapped {
+    let Some(null_ref) = get_ref(d, "null") else { return Mapped::Unsupported { harmless: false } };
+    let Some(chan) = get_ref(d, chan_key).and_then(named_channel) else { return Mapped::Unsupported { harmless: false } };
+    if !is_fsel(null_ref) || !has_exact_keys(d, &["null", chan_key], &[]) {
+        return Mapped::Unsupported { harmless: false };
+    }
+    step("select.saveSelection", json!({"channel": channel_param(chan), "operation": op}))
+}
+
+/// `setd` of a named alpha channel (`null`) to the active selection (`T   = fsel`).
+fn save_selection_replace_from(d: &Descriptor, r: &[ReferenceItem]) -> Mapped {
+    match named_channel(r) {
+        Some(chan) if get_ref(d, "T   ").is_some_and(is_fsel) && has_exact_keys(d, &["null", "T   "], &[]) => {
+            step("select.saveSelection", json!({"channel": channel_param(chan), "operation": "replace"}))
+        }
+        _ => Mapped::Unsupported { harmless: false },
+    }
+}
+
+/// Whether the new channel's overlay parameter can be omitted. The defaults are red, 50% opacity
+/// and Masked Areas. Replay validates the fourth color component before storing RGB.
+fn is_default_overlay(key: &str, value: &Value) -> bool {
+    match key {
+        "indicates" => matches!(value.as_str(), Some("masked" | "maskedAreas")),
+        "opacity" => value.as_f64() == Some(50.0),
+        "color" => match value {
+            Value::String(hex) => crate::cmd::parse_hex(hex).is_some_and(|c| c[..3] == [1.0, 0.0, 0.0]),
+            Value::Array(components) => {
+                let alpha = components.get(3).and_then(Value::as_f64);
+                components.iter().take(3).map(Value::as_f64).eq([Some(1.0), Some(0.0), Some(0.0)])
+                    && alpha.is_none_or(|alpha| crate::cmd::params::finite_f32("select.saveSelection", key, alpha).is_ok())
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Encode `select.saveSelection` back into `Dplc`, `setd`, `Add `, `Sbtr`, or `Intr`.
+pub(super) fn save_selection_to(p: &Value, expected_op: &str) -> Option<Descriptor> {
+    let obj = p.as_object()?;
+    let op = match obj.get("operation").filter(|v| !v.is_null()) {
+        Some(Value::String(s)) => s.as_str(),
+        Some(_) => return None,
+        None => "new",
+    };
+    if op != expected_op {
+        return None;
+    }
+    // A new channel's overlay settings at their defaults are what the channel has without them.
+    for (k, v) in obj {
+        if !v.is_null() && !matches!(k.as_str(), "channel" | "name" | "operation") && !(op == "new" && is_default_overlay(k, v)) {
+            return None;
+        }
+    }
+    let name = match obj.get("name").filter(|v| !v.is_null()) {
+        Some(Value::String(s)) => Some(s.as_str()).filter(|s| !s.trim().is_empty()),
+        Some(_) => return None,
+        None => None,
+    };
+    // A NUL cannot be written into a name: the file reads it back as the name's end.
+    if name.is_some_and(|n| n.contains('\0')) {
+        return None;
+    }
+    let chan_val = obj.get("channel").filter(|v| !v.is_null());
+    if op == "new" {
+        if chan_val.is_some_and(|v| v.as_str() != Some("new")) {
+            return None;
+        }
+        let mut d = desc("null").with("null", fsel_ref());
+        if let Some(n) = name {
+            d = d.with("Nm  ", text(n));
+        }
+        return Some(d);
+    }
+    // The plain name, or the literal-name selector, which is the only form that can name a channel
+    // called like a special one. A plain special name selects something else than the alpha channel.
+    let ch = match chan_val? {
+        Value::String(s) if !crate::channel_cmds::reserved_channel_name(s) => s.as_str(),
+        Value::Object(selector) if selector.len() == 1 => selector.get("name")?.as_str()?,
+        _ => return None,
+    };
+    if ch.is_empty() || ch.contains('\0') {
+        return None;
+    }
+    // The command keeps no more than its limit of a new name: a rename that is no more than the
+    // channel's own name leaves it as it is.
+    if name.is_some_and(|n| n.chars().take(crate::channel_cmds::MAX_CHANNEL_NAME).ne(ch.chars())) {
+        return None;
+    }
+    let chan_ref = name_ref("Chnl", ch);
+    Some(match op {
+        "replace" => desc("null").with("null", chan_ref).with("T   ", fsel_ref()),
+        "add" => desc("null").with("null", fsel_ref()).with("T   ", chan_ref),
+        "subtract" => desc("null").with("null", fsel_ref()).with("From", chan_ref),
+        "intersect" => desc("null").with("null", fsel_ref()).with("With", chan_ref),
+        _ => return None,
+    })
+}
+
 pub(super) fn set_from(d: &Descriptor) -> Mapped {
     let Some(r) = get_ref(d, "null") else { return Mapped::Unsupported { harmless: false } };
     let unsupported = Mapped::Unsupported { harmless: false };
     match (ref_class(r).as_deref(), target(r)) {
         (Some("Path"), Target::Property(p)) if p == "WrPt" => super::steps_path::from(d),
         (Some("Chnl"), Target::Property(p)) if p == "fsel" => selection_from(d),
+        (Some("Chnl"), Target::Name(_)) if r.len() == 1 && get_ref(d, "T   ").is_some_and(is_fsel) => save_selection_replace_from(d, r),
         // Quick Mask mode on (`set` of the document's quick-mask property); `clearEvent` turns it off.
         (Some("Prpr"), Target::Property(p)) if p == "QucM" => step("select.editInQuickMaskMode", json!({"on": true})),
         // Image › Analysis › Set Measurement Scale › Custom (#10723).
         (Some("Prpr"), Target::Property(p)) if p == "measurementScale" => super::steps_measurement::from(d),
+        // The Layer Style dialog's OK: a Set of the layer's effects (#9805).
+        (Some("Prpr"), Target::Property(p)) if p == "Lefx" => super::steps_layer_style::effects_set_from(d),
         // Layer › New › Layer From Background (Photoshop records the New Layer dialog's values
         // as a `set` of the Background); values other than the defaults then apply to the layer.
         (Some("Lyr"), Target::Property(p)) if p == "Bckg" => background_from(d),
@@ -1228,8 +1498,9 @@ pub(super) fn set_from(d: &Descriptor) -> Mapped {
                 _ => unsupported,
             },
             // Photoshop's Set replaces the whole gradient; one without transparency stops would
-            // keep the layer's own on play, and could not be written back once edited.
-            Some(t) if t.class_id.is("gradientLayer") => match gradient_step(t).filter(|p| p.get("transparency").is_some()) {
+            // keep the layer's own on play, and could not be written back once edited, as one with
+            // the Smooth method could not.
+            Some(t) if t.class_id.is("gradientLayer") => match gradient_step(t).filter(|p| p.get("transparency").is_some() && p["method"] != "smooth") {
                 Some(p) => step("gradient.fill.set", p),
                 None => unsupported,
             },
@@ -1295,9 +1566,11 @@ pub(super) fn set_to(id: &str, p: &Value) -> Option<Descriptor> {
     Some(match id {
         "path.set" => return super::steps_path::to(p),
         super::steps_measurement::SET_SCALE => return super::steps_measurement::to(p),
+        super::steps_layer_style::REPLACE => return super::steps_layer_style::effects_set_to(p),
         "select.all" => sel(enm("Ordn", "Al  ")),
         "select.deselect" => sel(enm("Ordn", "None")),
         "select.reselect" => sel(enm("Ordn", "Prvs")),
+        "select.saveSelection" => return save_selection_to(p, "replace"),
         // The descriptor loads a plain new selection: inverting it or combining it with the current
         // one (add, subtract, intersect) would be lost (#7506).
         "select.loadSelection"
@@ -1390,7 +1663,10 @@ pub(super) fn set_to(id: &str, p: &Value) -> Option<Descriptor> {
         }
         "layer.layerStyle.blendingOptions" => blending_options_to(p)?,
         "layer.smartFilter.blendingOptions" => {
-            if p.get("layer").is_some() {
+            // The event targets the active layer, and an imported step without `activeLayer` plays as one for it
+            // (`playback_params`). A step that opts out of that (`false`) would change its meaning in a saved file, so it
+            // stays a kept step instead (#30609).
+            if p.get("layer").is_some() || p.get("activeLayer").and_then(Value::as_bool) == Some(false) {
                 return None;
             }
             let index = u32::try_from(p.get("index")?.as_u64()?).ok()?.checked_add(1)?;

@@ -54,14 +54,24 @@ pub struct Clip {
     /// from one: Paste into another board of the same document keeps their place on the board
     /// ([`board_shift`](crate::edit_cmds::board_shift), #8788). None outside boards, across several, or for a copied board.
     pub board: Option<(LayerId, Rect)>,
+    /// The canvas the pixels were copied from: Paste in Place into a canvas of another size keeps
+    /// their relative position (#29679). None from another app, a mask, a channel or a document
+    /// with artboards.
+    pub canvas: Option<Rect>,
 }
 
 // ---------------------------------------------------------------------------------------------
 // Smart objects (`smart_cmds`)
 
+/// One entry of [`Session::smart_origins`]: the document, the contents, the file they came from and the bytes it holds
+/// for.
+pub type SmartOrigin = (DocId, SmartContentsId, String, std::sync::Weak<Vec<u8>>);
+
 /// An open Edit Contents document and the shared contents it updates when saved or closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SmartLink {
+    /// Size decoded when the editor opened, for older links with no recorded dimensions.
+    pub opened_size: photocraft_geom::Size,
     pub child: DocId,
     pub parent: DocId,
     pub layer: LayerId,
@@ -99,8 +109,21 @@ pub struct FadeSource {
     /// History id of the state before the command, which Fade blends back towards. Steps that only
     /// showed or hid other layers can sit between that state and the current one.
     pub before: Option<u64>,
+    /// The document before the command, kept when no past row was left to name it (`before` is
+    /// `None`, History States = 1): the step's own record still holds it right after the command.
+    pub before_doc: Option<std::sync::Arc<Document>>,
     pub target: FadeTarget,
     pub label: String,
+    /// History id of the faded step's own state: Fade is available again when an Undo of its Fade
+    /// makes it current (#13804).
+    pub op_state: Option<u64>,
+    /// The Fade applied to this step: its history id and the document revision right after it.
+    /// Fading again right after it replaces it (#13804).
+    pub faded: Option<(u64, u64)>,
+    /// The step changed the whole layer whatever was selected (Lens Correction and Adaptive Wide
+    /// Angle on a pixel layer, with no set of colour channels targeted): Fade then blends without
+    /// the selection's weight, which the step never had.
+    pub ignored_selection: bool,
 }
 
 /// What the faded command changed, and so what Fade blends back.
@@ -127,75 +150,114 @@ pub struct CustomShape {
 /// search query it belongs to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FindCursor {
+    /// The document the match was found in: open documents can share layer ids (#19199).
+    pub doc: DocId,
     pub layer: LayerId,
     pub start: usize,
     pub end: usize,
     pub find: String,
     pub case_sensitive: bool,
     pub whole_word: bool,
+    pub ignore_accents: bool,
     pub forward: bool,
     pub all_layers: bool,
+}
+
+/// Layer selection that a Find Next over several selected layers narrowed to its match layer, the
+/// document it was taken in, and that document's revision after Find's own last change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FindSelection {
+    pub doc: DocId,
+    pub active: Option<LayerId>,
+    pub selected: Vec<LayerId>,
+    pub anchor: Option<LayerId>,
+    pub revision: u64,
 }
 
 /// Edit-menu state kept by the session.
 #[derive(Clone, Debug, Default)]
 pub struct EditState {
     pub fade: Option<FadeSource>,
+    /// Per document, whether its latest Lens Correction or Adaptive Wide Angle run was started with no set of colour
+    /// channels targeted, as it was when it started: a background job commits later, the Channels view may have changed
+    /// meanwhile, and another document can run the same commands in between. Each entry is read once, by Fade's
+    /// bookkeeping of that document ([`FadeSource::ignored_selection`]).
+    pub(crate) whole_layer_hints: Vec<(DocId, bool)>,
+    /// Last Preserve Luminosity edit on a Photo Filter layer, for new layers in this session.
+    pub photo_filter_preserve_luminosity: Option<bool>,
     /// Custom shape library (the vector tools read it).
     pub custom_shapes: Vec<CustomShape>,
     /// Find and Replace Text position and the query it belongs to.
     pub find_cursor: Option<FindCursor>,
-    /// First layer visited in the current Find Next round (so wrapping stops before it).
+    /// First layer visited in the current Find Next round (so wrapping stops before it). It
+    /// belongs to `find_cursor`'s document and is dropped with the cursor.
     pub find_start: Option<LayerId>,
+    /// Multi-selection a Find Next narrowed to its match layer, put back when the search ends.
+    pub find_selection: Option<FindSelection>,
+    /// Color Balance Preserve Luminosity last changed in layer Properties or a confirmed image adjustment.
+    pub color_balance_preserve_luminosity: Option<bool>,
+    /// The matrices `edit.transform` scales given in percent resolved to, for Transform Again
+    /// (#28319): the journal keeps only the percentages, which name no fixed centre. Each with how
+    /// many transforms the journal held before its own.
+    pub(crate) percent_scales: Vec<(usize, [f64; 6])>,
 }
 
 // ---------------------------------------------------------------------------------------------
 // Image › Analysis (`analysis_cmds`)
 
 const COMMON: &[&str] = &["label", "dateTime", "document", "source", "scale", "scaleUnits", "scaleFactor"];
-const SELECTION_ONLY: &[&str] =
+const SELECTION: &[&str] =
     &["count", "area", "perimeter", "circularity", "height", "width", "grayMin", "grayMax", "grayMean", "grayMedian", "integratedDensity", "histogram"];
-const RULER_ONLY: &[&str] = &["length", "angle"];
-const COUNT_ONLY: &[&str] = &["count"];
+const RULER: &[&str] = &["count", "length", "angle"];
+const COUNT: &[&str] = &["count"];
 
-/// Data points a measurement source can record.
+/// The groups and their keys in the Select Data Points dialog. Count appears in all three source groups.
+pub const DATA_POINT_GROUPS: [&[&str]; 4] = [COMMON, SELECTION, RULER, COUNT];
+
+/// Data points a measurement source can offer.
 pub fn available(source: &str) -> Vec<&'static str> {
     let extra = match source {
-        "selection" => SELECTION_ONLY,
-        "ruler" => RULER_ONLY,
-        _ => COUNT_ONLY,
+        "selection" => SELECTION,
+        "ruler" => RULER,
+        _ => COUNT,
     };
     COMMON.iter().chain(extra).copied().collect()
 }
 
-/// Image › Analysis › Select Data Points: what Record Measurements writes per source.
+/// Image › Analysis › Select Data Points: one session-wide set, in Measurement Log column order.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DataPoints {
-    pub selection: Vec<String>,
-    pub ruler: Vec<String>,
-    pub count: Vec<String>,
+    pub(crate) selected: Vec<String>,
 }
 
 impl Default for DataPoints {
     fn default() -> Self {
-        let all = |s| available(s).into_iter().map(String::from).collect();
-        Self { selection: all("selection"), ruler: all("ruler"), count: all("count") }
+        Self { selected: crate::analysis_cmds::COLUMNS.iter().map(|&(key, _)| String::from(key)).collect() }
     }
 }
 
 impl DataPoints {
-    pub(crate) fn of(&self, source: &str) -> &[String] {
-        match source {
-            "selection" => &self.selection,
-            "ruler" => &self.ruler,
-            _ => &self.count,
-        }
+    /// Whether the named point is enabled for recording.
+    pub fn contains(&self, key: &str) -> bool {
+        self.selected.iter().any(|point| point == key)
     }
-    pub(crate) fn of_mut(&mut self, source: &str) -> &mut Vec<String> {
-        match source {
-            "selection" => &mut self.selection,
-            "ruler" => &mut self.ruler,
-            _ => &mut self.count,
+
+    /// Selected keys that are available for the given source.
+    pub fn of(&self, source: &str) -> Vec<&'static str> {
+        available(source).into_iter().filter(|key| self.contains(key)).collect()
+    }
+
+    pub(crate) fn is_shared(key: &str) -> bool {
+        COMMON.contains(&key) || key == "count"
+    }
+
+    pub(crate) fn set(&mut self, key: &str, on: bool) {
+        if on {
+            if !self.contains(key) {
+                self.selected.push(key.into());
+            }
+        } else {
+            self.selected.retain(|point| point != key);
         }
     }
 }
@@ -213,8 +275,10 @@ pub struct LogRow {
 pub struct AnalysisState {
     pub log: Vec<LogRow>,
     pub(crate) next_row: u64,
-    /// Counter for "Measurement N" labels.
+    /// Independent per-source counters for "Measurement N", "Ruler N", and "Count N" labels.
     pub(crate) next_measurement: u64,
+    pub(crate) next_ruler: u64,
+    pub(crate) next_count: u64,
     pub data_points: DataPoints,
 }
 
@@ -224,8 +288,8 @@ pub struct AnalysisState {
 /// Session state of the File-menu commands (not saved, not history).
 #[derive(Clone, Debug, Default)]
 pub struct FileMenuState {
-    /// View › Lock Slices.
-    pub slices_locked: bool,
+    /// Documents with View › Lock Slices on; [`Session::slices_locked`](crate::Session::slices_locked) reads the active one.
+    pub(crate) slices_locked: craft_tracked::Tracked<Vec<DocId>>,
     /// Documents with File › Generate › Image Assets on.
     pub image_assets: craft_tracked::Tracked<Vec<DocId>>,
     /// File › Print settings used last (Print One Copy repeats them).
@@ -320,8 +384,16 @@ impl LiveCommit {
         self.cmd == cmd
             && base == Some(self.base)
             && p.get("seed").and_then(Value::as_u64) == self.seed
-            && self.points == pts
+            && self.points.len() == pts.len()
+            && self.points.iter().zip(pts).all(|(a, b)| Self::rendered_point(a) == Self::rendered_point(b))
             && Self::settings(p) == Self::settings(&self.params)
+    }
+
+    /// A point as the renderer reads it: an unknown rotation reading (`None`) counts as present
+    /// when its angle is nonzero, so a point pushed live and the same point parsed from the
+    /// commit's params match when they paint the same dab.
+    fn rendered_point(p: &StrokePoint) -> StrokePoint {
+        StrokePoint { rotation_present: Some(p.rotation_present.unwrap_or(p.rotation != 0.0)), ..*p }
     }
 }
 
@@ -359,6 +431,29 @@ impl PatternLibrary {
             None => self.items.push(pat),
         }
     }
+
+    /// [`upsert`](Self::upsert) each of `pats`, finding the ids through one index rather than a
+    /// scan of the library per pattern (a `.pat` of many patterns made the import quadratic).
+    pub fn upsert_all(&mut self, pats: impl IntoIterator<Item = Pattern>) {
+        let mut by_id = std::collections::HashMap::with_capacity(self.items.len());
+        for (i, pattern) in self.items.iter().enumerate() {
+            // Sequential upsert replaces the first matching ID, even in a legacy library with duplicates.
+            by_id.entry(pattern.id.clone()).or_insert(i);
+        }
+        for pat in pats {
+            self.stored.remove(&pat.id);
+            match by_id.get(&pat.id) {
+                Some(&i) => {
+                    self.items[i] = pat;
+                    self.pixels_rev += 1;
+                }
+                None => {
+                    by_id.insert(pat.id.clone(), self.items.len());
+                    self.items.push(pat);
+                }
+            }
+        }
+    }
 }
 
 fn hash01(x: u32, y: u32, seed: u32) -> f32 {
@@ -385,6 +480,11 @@ fn procedural(name: &str, w: u32, h: u32, f: impl Fn(u32, u32) -> [f32; 3]) -> P
 
 /// Built-in patterns: generated procedurally here (our own, CC0), so the library is never empty.
 pub fn builtin() -> Vec<Pattern> {
+    static BUILTIN: std::sync::OnceLock<Vec<Pattern>> = std::sync::OnceLock::new();
+    BUILTIN.get_or_init(build_builtin).clone()
+}
+
+fn build_builtin() -> Vec<Pattern> {
     let g = |v: f32| [v, v, v];
     vec![
         procedural("Checkerboard", 16, 16, |x, y| g(if (x / 8 + y / 8) % 2 == 0 { 0.8 } else { 1.0 })),
@@ -434,3 +534,50 @@ pub type Stamp = (u64, u128);
 /// Stamps of a document's linked files taken on a worker thread: (document id, [(stored path,
 /// the file it resolved to, layer ids, stamp)]).
 pub type LinkScan = Arc<Mutex<Option<(u64, Vec<(String, Option<std::path::PathBuf>, Vec<u64>, Option<Stamp>)>)>>>;
+
+#[cfg(test)]
+mod pattern_library_tests {
+    use super::*;
+
+    #[test]
+    fn batch_upsert_replaces_the_same_duplicate_as_sequential_upsert() {
+        let mut first = builtin().remove(0);
+        first.name = "First".into();
+        let mut duplicate = first.clone();
+        duplicate.name = "Duplicate".into();
+        let mut replacement = first.clone();
+        replacement.name = "Replacement".into();
+        let mut actual = PatternLibrary { items: vec![first, duplicate], pixels_rev: 0, stored: Default::default() };
+        let mut expected = actual.clone();
+        expected.upsert(replacement.clone());
+        actual.upsert_all([replacement]);
+        let names = |library: &PatternLibrary| library.items.iter().map(|pattern| pattern.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&actual), names(&expected));
+        assert_eq!(actual.pixels_rev, expected.pixels_rev);
+    }
+
+    #[test]
+    fn batch_upsert_of_a_repeated_id_ends_as_sequential_upserts_do() {
+        let mut stored = builtin().remove(0);
+        stored.name = "Stored preview".into();
+        let versions: Vec<Pattern> = ["Import 1", "Import 2"]
+            .into_iter()
+            .map(|name| {
+                let mut p = stored.clone();
+                p.name = name.into();
+                p
+            })
+            .collect();
+        let library = PatternLibrary { items: vec![stored.clone()], pixels_rev: 0, stored: [(stored.id.clone(), (512, 512))].into() };
+        let mut expected = library.clone();
+        for p in versions.clone() {
+            expected.upsert(p);
+        }
+        let mut actual = library.clone();
+        actual.upsert_all(versions);
+        assert_eq!(actual.items.iter().map(|p| &p.name).collect::<Vec<_>>(), ["Import 2"], "the last import of the id wins, in place");
+        assert!(actual.pixels_rev > library.pixels_rev + 1, "each replacement marks the pixels changed");
+        assert_eq!(actual.pixels_rev, expected.pixels_rev);
+        assert!(!actual.stored.contains_key(&stored.id), "the stored preview is gone: the imported pixels are the pattern");
+    }
+}

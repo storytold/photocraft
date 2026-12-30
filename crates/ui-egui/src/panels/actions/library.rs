@@ -125,6 +125,7 @@ pub(super) fn replace(app: &mut PhotocraftApp) -> Result<Value, String> {
                 let (name, bytes) = files.into_iter().next().ok_or(crate::file_dialog::CANCELLED)?;
                 (name, bytes, None)
             }
+            Picked::Saved { .. } => return Err(crate::file_dialog::UNEXPECTED.into()),
             Picked::Cancelled | Picked::Downloaded(_) => return Err(crate::file_dialog::CANCELLED.into()),
             Picked::Unavailable(why) | Picked::Failed(why) => return Err(why),
         };
@@ -193,12 +194,14 @@ fn confirm(app: &mut PhotocraftApp, held: Held, append: bool) -> Result<Value, S
     result
 }
 
-/// The Edit › Undo label while Undo reaches the last library change: no Pen point, transform or
-/// crop box step and no newer document edit comes first, and nothing holds the library.
+/// The Edit › Undo label while Undo reaches the last library change: no Pen point, transform,
+/// crop or dropped-patch box step and no newer document edit comes first, and nothing holds the library.
 pub(crate) fn edit_undo_label(app: &PhotocraftApp) -> Option<&'static str> {
     if crate::vector_ui::pen_can_undo(app)
         || crate::transform_tool::is_enabled(app, "edit.undo").is_some()
         || crate::crop_ui::is_enabled(app, "edit.undo").is_some()
+        || crate::cam_transform::is_enabled(app, "edit.undo").is_some()
+        || crate::distort_ui::session_history(app).is_some()
         || idle(app, UNDO).is_err()
     {
         return None;

@@ -80,9 +80,10 @@ impl Cfa {
     }
 
     /// `true` for a Bayer pattern: a 2×2 period holding one red, one blue and two
-    /// diagonal greens.
+    /// diagonal greens. The declared period must be even on both axes: a `3×2` `RGR/GBG`
+    /// looks Bayer over its first two columns but wraps to red where a 2×2 period has green.
     pub fn is_bayer(&self) -> bool {
-        if self.width == 0 || self.height == 0 || self.width > 16 || self.height > 16 {
+        if self.width == 0 || self.height == 0 || self.width > 16 || self.height > 16 || !self.width.is_multiple_of(2) || !self.height.is_multiple_of(2) {
             return false;
         }
         let (ox, oy) = (self.origin_x % self.width, self.origin_y % self.height);
@@ -165,6 +166,9 @@ pub struct Sensor {
     pub gain_maps: Vec<crate::opcodes::GainMap>,
     /// DNG MapPolynomial opcodes applied in the develop pipeline.
     pub polynomials: Vec<crate::opcodes::MapPolynomial>,
+    /// DNG OpcodeList3 WarpRectilinear opcodes (lens distortion), applied in list order to the
+    /// developed frame, before orientation.
+    pub warps: Vec<crate::opcodes::WarpRectilinear>,
     /// The camera profile's default tone curve (like DNG ProfileToneCurve): increasing `[input,
     /// output]` pairs in linear ProPhoto, applied per channel after the colour conversion and
     /// exposure. Below the first point the curve is a line through 0; empty: no curve.
