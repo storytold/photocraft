@@ -342,6 +342,7 @@ pub fn open_web(app: &mut PhotocraftApp) -> Option<DialogId> {
             .collect()
     };
     let mut dialog = HostedSaveForWeb::new(doc.name.clone(), PixelSize::new(doc.size.width, doc.size.height), original_texture(&ctx, &doc))
+        .remember_button()
         .options(options_of(&seed))
         .presets(presets)
         .slices(slices)
