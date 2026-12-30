@@ -2166,6 +2166,9 @@ mod wind_step_edge_tests;
 mod wind_stagger_tests;
 
 #[cfg(test)]
+mod filter_gallery_crosshatch_lines_tests;
+
+#[cfg(test)]
 mod fragment_result_tests;
 
 /// The current upstream sampler through the identical source/selection/tile pipeline.
