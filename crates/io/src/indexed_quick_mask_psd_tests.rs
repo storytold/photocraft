@@ -46,6 +46,41 @@ fn indexed_document_in_quick_mask_reopens_indexed_in_quick_mask() {
     assert!(q.spot.is_none());
 }
 
+#[test]
+fn an_indexed_quick_mask_is_not_image_alpha_despite_a_stale_marker() {
+    let mut doc = indexed_in_quick_mask();
+    doc.quick_mask.as_mut().unwrap().surface = Surface::new(PixelFormat::GRAY8);
+    doc.color_table.as_mut().unwrap().transparent = Some(0);
+    doc.layers[0].surface_mut().unwrap().write_pixel(0, 0, &[0.0; 4]);
+    let mut file = crate::psd_export::document_to_psd(&doc).unwrap();
+    // Recreate an earlier save after a mode change, with the old composite marker.
+    file.global_layer_mask = Some(Default::default());
+    file.global_blocks.push(craft_psd::TaggedBlock::new(*b"Mtrn", Vec::new()));
+    let opened = crate::import("old.psd", &file.to_bytes().unwrap()).unwrap().document;
+    let pixels = opened.layers[0].surface().unwrap();
+    assert_eq!(pixels.pixel(0, 0)[3], 0.0, "transparent palette entry");
+    assert_eq!(pixels.pixel(1, 0)[3], 1.0, "an empty mask must not hide the picture");
+    assert_eq!(opened.quick_mask.unwrap().surface.pixel(1, 0), [0.0]);
+
+    // Without a Quick Mask, the same plane really does describe transparency.
+    file.resources.retain(|r| r.id != crate::channel_map::QUICK_MASK_INFO);
+    let alpha = crate::import("alpha.psd", &file.to_bytes().unwrap()).unwrap().document;
+    assert_eq!(alpha.layers[0].surface().unwrap().pixel(1, 0)[3], 0.0);
+}
+
+#[test]
+fn indexed_export_drops_merged_alpha_markers_before_writing_a_quick_mask() {
+    let mut doc = indexed_in_quick_mask();
+    for key in [*b"Mtrn", *b"MTrn", *b"Mt16", *b"Mt32"] {
+        doc.metadata.psd_global_blocks = vec![(*b"8BIM", key, std::sync::Arc::new(Vec::new()))];
+        let saved = crate::export(&doc, "indexed.psd", &crate::ExportOptions::default()).unwrap();
+        let file = PsdFile::from_bytes(&saved.bytes).unwrap();
+        assert!(!file.merged_has_alpha(), "{key:?}");
+        assert_eq!(file.alpha_channel_names(), ["Quick Mask"]);
+        assert!(file.composite_rgba8().unwrap().data.as_chunks::<4>().0.iter().all(|px| px[3] == 255));
+    }
+}
+
 /// Not measured: an Indexed document with an alpha channel besides its Quick Mask is still
 /// written like the others.
 #[test]

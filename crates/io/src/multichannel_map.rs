@@ -227,6 +227,9 @@ pub(crate) fn layerless_file(
         .into_iter()
         .filter(|(_, key, _)| !matches!(key, b"Layr" | b"Lr16" | b"Lr32"))
         .map(|(sig, key, data)| crate::psd_export::global_block(sig, key, &data))
+        // The indexed writer never puts alpha after the palette indices. A marker
+        // inherited from a layered document would turn its Quick Mask into alpha.
+        .filter(|block| header.color_mode != PsdMode::Indexed || !block.is_merged_transparency_marker())
         .collect();
     let mut file = PsdFile {
         header,
