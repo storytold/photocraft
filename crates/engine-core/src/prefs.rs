@@ -318,6 +318,8 @@ choice!(
     /// Whether opening a JPEG or TIFF shows the open-time RAW Develop dialog first: never, only for a file that has saved
     /// develop settings (a sidecar or settings embedded in its XMP), or for every such file (#17779).
     RenderedHandling { Disable = "disable", WithSettings = "withSettings", AllSupported = "allSupported" } default WithSettings
+);
+choice!(
     /// RAW Defaults › Intent: the rendering intent a raw is converted to a CMYK space with (#17772).
     RawIntent { Perceptual = "perceptual", Relative = "relative" } default Relative
 );
