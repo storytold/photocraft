@@ -38,23 +38,23 @@ fn shadows(amount: f32) -> ShadowsHighlights {
 }
 
 /// The issue's document (60/40/30 | 200 gray) with the default clips of 0.01 %: the reference application's results.
-/// Shadows 100 is the one recorded exception to the 3 levels and is allowed 5: without clips it is already 4 below
-/// the reference on this document (124/92/76 against 128/95/78), which the stretch carries along. That lift is
-/// #27846; when it is fixed, this row goes back to 3.
 #[test]
 fn default_clips_stretch_like_the_reference() {
-    for (amount, left, right, levels) in [(1.0, [49, 16, 0], [255; 3], 3), (35.0, [70, 27, 6], [255; 3], 3), (100.0, [100, 47, 20], [255; 3], 5)] {
+    for (amount, left, right) in [(1.0, [49, 16, 0], [255; 3]), (35.0, [70, 27, 6], [255; 3]), (100.0, [100, 47, 20], [255; 3])] {
         let (got_left, got_right) = halves([60, 40, 30], [200; 3], &shadows(amount));
-        assert!(
-            near(got_left, left, levels) && near(got_right, right, levels),
-            "Shadows {amount}: {got_left:?} | {got_right:?}, reference {left:?} | {right:?}"
-        );
+        assert!(near(got_left, left, 3) && near(got_right, right, 3), "Shadows {amount}: {got_left:?} | {got_right:?}, reference {left:?} | {right:?}");
     }
 }
 
+/// The same colour document with no stretch, isolating the lift at the default radius (#27846).
+#[test]
+fn small_colour_document_keeps_the_measured_lift_without_clipping() {
+    let (left, right) = halves([60, 40, 30], [200; 3], &ShadowsHighlights { black_clip: 0.0, white_clip: 0.0, ..shadows(100.0) });
+    assert!(near(left, [128, 95, 78], 3) && near(right, [202; 3], 3), "{left:?} | {right:?}");
+}
+
 /// A gray document (45 | 200), Shadows 100: the default clips take its darkest level to black and its lightest to
-/// about white (the reference's 0 | 254); clips of 0 / 0 stretch nothing (the reference's right half, 202, with the
-/// left half only lifted). It stays gray either way.
+/// about white (the reference's 0 | 254); clips of 0 / 0 stretch nothing (the reference's 116 | 202). It stays gray either way.
 #[test]
 fn a_gray_document_stays_gray_and_clips_of_zero_stretch_nothing() {
     let run = |black_clip, white_clip| {
@@ -65,7 +65,7 @@ fn a_gray_document_stays_gray_and_clips_of_zero_stretch_nothing() {
     let (left, right) = run(0.01, 0.01);
     assert!(near(left, [0; 3], 3) && near(right, [254; 3], 3), "default clips: {left:?} | {right:?}");
     let (left, right) = run(0.0, 0.0);
-    assert!(left[0] > 45 && near(right, [202; 3], 3), "clips 0 / 0: {left:?} | {right:?}");
+    assert!(near(left, [116; 3], 3) && near(right, [202; 3], 3), "clips 0 / 0: {left:?} | {right:?}");
 }
 
 /// The issue's 512 x 256 test document: a ramp (rows 0-63, column x is level x/2), eight flat gray patches (rows

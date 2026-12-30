@@ -36,6 +36,9 @@ const SPATIAL: f32 = 1.1424;
 const GUIDE: f32 = 1.3559;
 /// Brightness difference at which a neighbour's weight reaches zero.
 const RANGE: f32 = 1.0;
+/// With repeated borders the bright side of a step contributes too much to the dark
+/// side (#27846). Fit the range of the wide Gaussian separately from the box passes.
+const WIDE_RANGE: f32 = 0.98;
 /// Brightness levels of the piecewise-linear edge-aware average.
 const LEVELS: usize = 17;
 
@@ -148,7 +151,8 @@ fn blur_with_borders(grid: &mut [[f32; 2]], columns: &[(usize, Vec<f32>)], rows:
 
 /// Accumulate weighted brightness and total weight for one guide level on the reduced grid, whose columns and rows end
 /// before the pixels in `columns` and `rows`.
-fn reduce_level(lum: &[f32], width: usize, columns: &[usize], rows: &[usize], guide: f32, grid: &mut [[f32; 2]]) {
+fn reduce_level(lum: &[f32], width: usize, columns: &[usize], rows: &[usize], guide: f32, range: f32, grid: &mut [[f32; 2]]) {
+    let falloff = range.recip();
     let fill_row = |y: usize, cells: &mut [[f32; 2]]| {
         let first = if y == 0 { 0 } else { rows[y - 1] };
         cells.fill([0.0; 2]);
@@ -157,7 +161,7 @@ fn reduce_level(lum: &[f32], width: usize, columns: &[usize], rows: &[usize], gu
             for ([sum, weight], &end) in cells.iter_mut().zip(columns) {
                 // Each cell still adds its pixels in raster order, independent of worker count.
                 for &brightness in &row[start..end] {
-                    let sample_weight = (1.0 - (brightness - guide).abs() / RANGE).max(0.0);
+                    let sample_weight = (1.0 - (brightness - guide).abs() * falloff).max(0.0);
                     *sum += sample_weight * brightness;
                     *weight += sample_weight;
                 }
@@ -203,6 +207,7 @@ fn edge_aware_average(lum: &[f32], guide: &[f32], w: usize, h: usize, sigma: f32
     // taken on a grid `d` times coarser, with σ ≥ 4 cells there.
     let d = ((sigma / 4.0).floor() as usize).max(1);
     let (columns, rows) = if borders { (Axis::with_borders(w, sigma), Axis::with_borders(h, sigma)) } else { (Axis::even(w, d), Axis::even(h, d)) };
+    let range = if borders { WIDE_RANGE } else { RANGE };
     let kernels = borders.then(|| (columns.kernel(sigma), rows.kernel(sigma)));
     let (rw, rh) = (columns.ends.len(), rows.ends.len());
     let cells = rw * rh;
@@ -211,7 +216,7 @@ fn edge_aware_average(lum: &[f32], guide: &[f32], w: usize, h: usize, sigma: f32
     let mut buf = vec![0.0f32; 2 * cells];
     for (k, out) in avg.chunks_exact_mut(cells).enumerate() {
         let g = k as f32 * step;
-        reduce_level(lum, w, &columns.ends, &rows.ends, g, buf.as_chunks_mut::<2>().0);
+        reduce_level(lum, w, &columns.ends, &rows.ends, g, range, buf.as_chunks_mut::<2>().0);
         match &kernels {
             Some((across, down)) => blur_with_borders(buf.as_chunks_mut::<2>().0, across, down),
             None => gauss_blur_n(&mut buf, rw, rh, 2, sigma / d as f32),
@@ -562,7 +567,7 @@ mod tests {
                         expected[cell][1] += weight;
                     }
                     let mut actual = vec![[1.0_f32; 2]; cells];
-                    reduce_level(&lum, w, &Axis::even(w, scale).ends, &Axis::even(h, scale).ends, guide, &mut actual);
+                    reduce_level(&lum, w, &Axis::even(w, scale).ends, &Axis::even(h, scale).ends, guide, RANGE, &mut actual);
                     for (cell, (a, e)) in actual.iter().zip(&expected).enumerate() {
                         assert_eq!(a.map(f32::to_bits), e.map(f32::to_bits), "{w}x{h}, scale {scale}, guide {guide}, cell {cell}");
                     }
