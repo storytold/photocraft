@@ -327,18 +327,16 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     ui.ctx().data_mut(|data| data.insert_temp(tabs_id, tabs_of));
     let mut tabs_gone = false;
     let panel = ui.max_rect().intersect(ui.clip_rect());
-    if let Some(l) = tabbed {
-        if !has_mask(l) {
-            // No mask, no tabs: the Adjustment page alone. The pages of both kinds are forgotten, as the layer may change
-            // its kind, so with its next mask the layer's settings show the Adjustment page again (#34495).
-            ui.ctx().data_mut(|data| {
-                data.remove::<usize>(invert_page);
-                data.remove::<usize>(posterize_page);
-            });
-            tabs_gone = tabs_before == Some((doc.id, l.id));
-        } else if matches!(l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Invert)) {
-            inspector = inspector.title_room(invert_tabs_room(ui)).title_control(move |ui, _, room| invert_tabs(ui, room, invert_page));
-        }
+    if let Some(l) = layer.filter(|l| !has_mask(l)) {
+        // No mask, no tabs: the Adjustment page alone. The pages of both kinds are forgotten, whatever kind the layer is
+        // now, as it may change its kind: with its next mask the layer's settings show the Adjustment page again (#34495).
+        ui.ctx().data_mut(|data| {
+            data.remove::<usize>(invert_page);
+            data.remove::<usize>(posterize_page);
+        });
+        tabs_gone = tabbed.is_some() && tabs_before == Some((doc.id, l.id));
+    } else if tabbed.is_some_and(|l| matches!(l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Invert))) {
+        inspector = inspector.title_room(invert_tabs_room(ui)).title_control(move |ui, _, room| invert_tabs(ui, room, invert_page));
     }
     inspector.show(ui, |ui, _| {
         if combine && matches!(shown, Body::Document | Body::Layer) {
