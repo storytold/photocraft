@@ -217,7 +217,8 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<ChannelRow<Row>> {
 /// Alpha 1 `Ctrl+4`; Grayscale Gray `Ctrl+1`, Alpha 1 `Ctrl+2`. `None` while the default keys apply.
 pub(crate) fn legacy_shortcut_labels(app: &PhotocraftApp, rows: &[ChannelRow<Row>]) -> Option<Vec<Option<String>>> {
     let layout = crate::shortcut_dispatch::legacy_channel_layout(app)?;
-    let colors = rows.iter().filter(|row| matches!(row.key, Row::Color(_))).count();
+    // Gray, the composite row, also counts as slot 3 (`channel_cmds::numbers_single_row_from_3`).
+    let colors = rows.iter().filter(|row| matches!(row.key, Row::Color(_))).count().max(1);
     let label = |row: &ChannelRow<Row>| {
         let slot = match row.key {
             Row::Composite => 2,
@@ -243,13 +244,15 @@ fn shortcut_labels(app: &PhotocraftApp, rows: &[ChannelRow<Row>]) -> Option<Vec<
 }
 
 /// The channel keys of `rows`: the legacy keys when they apply, else numbers in row order up to the last bound
-/// digit. The composite is 2; Multichannel has no composite row, so its inks start at 3.
+/// digit. The composite is 2; Multichannel has no composite row, so its inks start at 3, and so does the one colour
+/// row of a Grayscale or Indexed document (#27556).
 fn channel_key_labels(app: &PhotocraftApp, rows: &[ChannelRow<Row>]) -> Option<Vec<Option<String>>> {
-    let multichannel = channel_cmds::uses_multichannel_shortcuts(&app.session.active()?.doc);
+    let doc = &app.session.active()?.doc;
+    let multichannel = channel_cmds::uses_multichannel_shortcuts(doc);
     if !multichannel && let Some(labels) = legacy_shortcut_labels(app, rows) {
         return Some(labels);
     }
-    let mut slots = if multichannel { 3..=9 } else { 2..=9 };
+    let mut slots = if multichannel || channel_cmds::numbers_single_row_from_3(doc) { 3..=9 } else { 2..=9 };
     let label = |row: &ChannelRow<Row>| {
         let number = match row.key {
             Row::LayerMask => None,

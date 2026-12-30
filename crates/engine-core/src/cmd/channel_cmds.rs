@@ -248,6 +248,8 @@ mod channel_limit_tests;
 #[cfg(test)]
 mod duotone_name_tests;
 #[cfg(test)]
+mod gray_slot_tests;
+#[cfg(test)]
 mod mode_change_view_tests;
 #[cfg(test)]
 mod split_names_tests;
@@ -279,6 +281,7 @@ pub use targeting::edits_channel;
 pub use targeting::inject_target;
 pub(crate) use targeting::ink_fan_out;
 pub use targeting::is_channel_target;
+pub use targeting::numbers_single_row_from_3;
 pub use targeting::remove_fills_pixels;
 pub use targeting::restrict_to_color;
 pub use targeting::target_composite;
@@ -521,8 +524,10 @@ fn slot_reached(s: &Session, command: &str, slot: usize, keys: &str) -> std::res
 fn load_slot(s: &mut Session, slot: usize) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let channel = match targeting::slot_target(doc, slot) {
-        // From slot 3 on only the Quick Mask row of a Multichannel document has the composite target.
-        Some(ChannelTarget::Composite) => json!("quickMask"),
+        // From slot 3 on the composite target is the Quick Mask row in Multichannel, else the one channel of a
+        // Grayscale or Indexed document.
+        Some(ChannelTarget::Composite) if uses_multichannel_shortcuts(doc) => json!("quickMask"),
+        Some(ChannelTarget::Composite) => json!("composite"),
         Some(ChannelTarget::Color(k)) => json!({ "color": k }),
         Some(ChannelTarget::Alpha(i)) => json!(i),
         _ => return Err(EngineError::Other(format!("no channel {slot}"))),

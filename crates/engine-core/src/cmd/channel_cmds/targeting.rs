@@ -1193,7 +1193,7 @@ pub(super) fn target_cmd(s: &mut Session, p: &Value) -> Result<Value> {
 /// The channel shortcuts' modifier as the platform writes it, for error messages (`⌘4`, `Ctrl+4`).
 pub(super) const SLOT_KEY: &str = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
 
-/// Number of component shortcuts before the alpha shortcuts, matching the channel rows in Indexed mode.
+/// Number of component shortcuts before the alpha shortcuts, 0 for the modes with one colour row.
 pub(super) fn shortcut_color_count(doc: &Document) -> usize {
     let count = color_names(display_mode(doc)).len();
     if count > 1 { count } else { 0 }
@@ -1204,13 +1204,20 @@ pub fn uses_multichannel_shortcuts(doc: &Document) -> bool {
     doc.mode == ColorMode::Multichannel
 }
 
+/// Whether `doc`'s one colour row, Gray or Index, takes ⌘3, as measured (#27556). Duotone and Bitmap, which also show
+/// one row, weren't measured and keep ⌘2 for it.
+pub fn numbers_single_row_from_3(doc: &Document) -> bool {
+    matches!(doc.mode, ColorMode::Grayscale | ColorMode::Indexed)
+}
+
 /// Whether `doc` is a Multichannel document with a single channel, an ink or an alpha channel.
 fn is_lone_channel(doc: &Document) -> bool {
     doc.mode == ColorMode::Multichannel && doc.channels.len() == 1
 }
 
 /// The channel slot `slot` reaches in `doc`: 2 the composite, 3… the colour channels then the alpha channels, as
-/// the default keys ⌘2, ⌘3… number them. `None` past the last channel.
+/// the default keys ⌘2, ⌘3… number them. In Grayscale and Indexed both 2 and 3 are the one channel, which has the
+/// composite target. `None` past the last channel.
 pub(super) fn slot_target(doc: &Document, slot: usize) -> Option<ChannelTarget> {
     if uses_multichannel_shortcuts(doc) {
         if slot == 2 {
@@ -1223,6 +1230,12 @@ pub(super) fn slot_target(doc: &Document, slot: usize) -> Option<ChannelTarget> 
         }
         // The Quick Mask row uses the composite target while the mask is active.
         return (index == doc.channels.len() && doc.quick_mask.is_some()).then_some(ChannelTarget::Composite);
+    }
+    if numbers_single_row_from_3(doc) {
+        return match slot.checked_sub(4) {
+            Some(index) => (index < doc.channels.len()).then_some(ChannelTarget::Alpha(index)),
+            None => (slot >= 2).then_some(ChannelTarget::Composite),
+        };
     }
     let shown_colors = shortcut_color_count(doc);
     match slot.checked_sub(3) {
