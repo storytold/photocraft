@@ -1,6 +1,7 @@
 //! Layer › Video Layers › Interpret Footage changes playback, editing, frame commands and
 //! Render Video to follow the layer's interpreted frame rate (#27130).
 
+use crate::cmd::color_cmds::ColorExt;
 use photocraft_color::PixelFormat;
 use photocraft_doc::{LayerId, VideoData, VideoSource};
 use photocraft_geom::Rect;
@@ -91,8 +92,9 @@ fn interpret_footage_at_10_fps_maps_document_frames_and_keeps_clip_length() {
     assert_eq!(s.active().unwrap().history.entries().last().map(String::as_str), Some("Interpret Footage"));
     assert_eq!(shown_rgb(&s, id), Some(frame_rgb(5)), "doc frame 15 updates immediately to footage frame 5");
 
-    // Measured reference mapping: 0 -> 0, 6 -> 2, 15 -> 5, 29 -> 9, and past the 1 s clip holds frame 9.
-    for (doc_frame, footage_frame) in [(0, 0), (6, 2), (15, 5), (29, 9), (30, 9), (60, 9)] {
+    // Measured reference mapping: 0 -> 0, 6 -> 2, 15 -> 5, 29 -> 9, and past the 1 s clip keeps the
+    // existing past-end fallback to the last footage frame (29).
+    for (doc_frame, footage_frame) in [(0, 0), (6, 2), (15, 5), (29, 9), (30, 29), (60, 29)] {
         go_to(&mut s, doc_frame);
         assert_eq!(shown_rgb(&s, id), Some(frame_rgb(footage_frame)), "10 fps doc frame {doc_frame} -> footage {footage_frame}");
     }
@@ -228,6 +230,14 @@ fn frame_commands_act_on_the_shown_footage_frame_at_interpreted_rate() {
     assert_eq!(stored_rgb(&s, id, 5), Some(frame_rgb(5)));
     assert_eq!(stored_rgb(&s, id, 6), None);
     assert_eq!(stored_rgb(&s, id, 7), Some(frame_rgb(6)));
+
+    // Past the clip end (doc frame 60, showing the last frame), inserting a blank frame appends at
+    // the end and seeks to the first document frame where the past-end fallback shows it (offset n).
+    let len_before = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().len();
+    go_to(&mut s, 60);
+    s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
+    assert_eq!(playhead(&s), len_before + 1, "seeks to first past-end document frame showing the appended frame");
+    assert_eq!(shown_rgb(&s, id), None, "appended last frame is blank");
 }
 
 #[test]
@@ -286,4 +296,135 @@ fn non_zero_clip_start_maps_relative_to_start_at_interpreted_rate() {
     assert_eq!(shown_rgb(&s, id), Some(frame_rgb(5)), "offset 15 -> footage frame 5");
     go_to(&mut s, 39);
     assert_eq!(shown_rgb(&s, id), Some(frame_rgb(9)), "offset 29 -> footage frame 9");
+    go_to(&mut s, 40);
+    assert_eq!(shown_rgb(&s, id), Some(frame_rgb(29)), "past clip end keeps last footage frame");
+}
+
+#[test]
+fn imported_video_layer_plays_one_to_one_until_interpret_footage_is_called() {
+    use photocraft_codecs::web::{GifFrame, encode_gif_animated};
+
+    let path = std::env::temp_dir().join(format!("pc-interpret-rate-import-{}.gif", std::process::id()));
+    let frames: Vec<GifFrame> = (0..FRAMES).map(|i| GifFrame { indices: vec![0; 48], palette: vec![frame_rgb(i)], transparent: None, delay_cs: 10 }).collect();
+    std::fs::write(&path, encode_gif_animated(8, 6, &frames, true).unwrap()).unwrap();
+
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
+    s.execute("timeline.create", json!({"duration": TIMELINE_FRAMES, "fps": 30})).unwrap();
+    let id = LayerId(s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": path})).unwrap()["layer"].as_u64().unwrap());
+
+    // The GIF's 10 fps rate is stored, but playback stays 1:1 until Interpret Footage is called.
+    let v = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
+    assert_eq!(v.fps, 10.0);
+    assert!(!v.rate_interpreted);
+    for doc_frame in [0, 6, 15, 29] {
+        go_to(&mut s, doc_frame);
+        assert_eq!(shown_rgb(&s, id), Some(frame_rgb(doc_frame)), "imported 10 fps GIF plays 1:1 at doc frame {doc_frame}");
+    }
+
+    // Running Interpret Footage activates rate mapping, even when setting the same 10 fps rate.
+    go_to(&mut s, 15);
+    s.execute("layer.videoLayers.interpretFootage", json!({"fps": 10})).unwrap();
+    assert_eq!(shown_rgb(&s, id), Some(frame_rgb(5)));
+
+    // Setting the timeline's rate restores 1:1 playback.
+    s.execute("layer.videoLayers.interpretFootage", json!({"fps": 30})).unwrap();
+    assert_eq!(shown_rgb(&s, id), Some(frame_rgb(15)));
+
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn older_pcraft_file_preserves_one_to_one_mapping_and_interpreted_rate_round_trips() {
+    // Older manifests without `rate_interpreted` default to false (1:1).
+    let older = json!({"frames": [], "source": "Blank", "fps": 10.0});
+    assert!(!serde_json::from_value::<photocraft_format::manifest::VideoDataM>(older).unwrap().rate_interpreted);
+
+    // Simulate an older .pcraft document: 10 fps clip on a 30 fps timeline at doc frame 15,
+    // whose displayed surface holds an edit made to footage frame 15.
+    let (mut s, id) = session_with_clip();
+    let edited = [250, 10, 200];
+    s.edit("Setup legacy doc", |doc, _| {
+        let l = doc.layer_mut(id).unwrap();
+        let v = l.video.as_mut().unwrap();
+        v.fps = 10.0;
+        v.rate_interpreted = false;
+        l.content = LayerContent::Raster(solid_surface(edited));
+        doc.timeline.as_mut().unwrap().current = 15;
+        Ok(())
+    })
+    .unwrap();
+    let bytes = photocraft_format::save_to_bytes(&s.active().unwrap().doc, &Default::default()).unwrap();
+    let reopened = photocraft_format::load_from_bytes(&bytes).unwrap();
+    assert!(!reopened.layer(id).unwrap().video.as_ref().unwrap().rate_interpreted);
+
+    let mut s2 = crate::session();
+    s2.open_document(reopened, None);
+    // First timeline.setFrame stores displayed content before syncing: must write to frame 15, not frame 5.
+    go_to(&mut s2, 0);
+    assert_eq!(stored_rgb(&s2, id, 15), Some(edited), "legacy edit stored back to footage frame 15");
+    assert_eq!(stored_rgb(&s2, id, 5), Some(frame_rgb(5)), "footage frame 5 must not be overwritten");
+
+    // Once interpreted, saving and reloading preserves the interpreted rate.
+    s2.execute("layer.videoLayers.interpretFootage", json!({"fps": 10})).unwrap();
+    let bytes2 = photocraft_format::save_to_bytes(&s2.active().unwrap().doc, &Default::default()).unwrap();
+    let reopened2 = photocraft_format::load_from_bytes(&bytes2).unwrap();
+    assert!(reopened2.layer(id).unwrap().video.as_ref().unwrap().rate_interpreted);
+    let mut s3 = crate::session();
+    s3.open_document(reopened2, None);
+    go_to(&mut s3, 15);
+    assert_eq!(shown_rgb(&s3, id), Some(frame_rgb(5)));
+}
+
+#[test]
+fn rate_above_timeline_fps_stays_one_to_one() {
+    assert_eq!(VideoData::footage_frame(1, 60.0, 30.0), 1);
+    assert_eq!(VideoData::footage_frame(15, 60.0, 30.0), 15);
+    assert_eq!(VideoData::document_offset(1, 60.0, 30.0), 1);
+    assert_eq!(VideoData::document_offset(15, 60.0, 30.0), 15);
+
+    let (mut s, id) = session_with_clip();
+    s.execute("layer.videoLayers.interpretFootage", json!({"fps": 60})).unwrap();
+    for doc_frame in [0, 1, 6, 15, 29] {
+        go_to(&mut s, doc_frame);
+        assert_eq!(shown_rgb(&s, id), Some(frame_rgb(doc_frame)), "60 fps on 30 fps timeline stays 1:1 at doc frame {doc_frame}");
+    }
+}
+
+#[test]
+fn insert_and_duplicate_refuse_when_target_frame_is_unreachable_at_interpreted_rate() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
+    s.execute("timeline.create", json!({"duration": TIMELINE_FRAMES, "fps": 30})).unwrap();
+    let id = s
+        .edit("Add 10-frame blank video layer", |doc, active| {
+            let frames: Vec<Surface> = (0..10).map(|i| solid_surface(frame_rgb(i))).collect();
+            let mut l = Layer::raster("Clip", PixelFormat::RGBA8);
+            if let LayerContent::Raster(surf) = &mut l.content {
+                *surf = frames[0].clone();
+            }
+            l.video = Some(VideoData::new(frames, 30.0));
+            let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::AutoEditable);
+            *active = Some(id);
+            sync(doc);
+            Ok(id)
+        })
+        .unwrap();
+    s.execute("layer.videoLayers.interpretFootage", json!({"fps": 10})).unwrap();
+
+    // At document offset 9 of a 10-frame 10 fps clip on a 30 fps timeline, footage frame 3 is shown.
+    // Inserting or duplicating would create footage frame 4, whose document offset (12) is past the
+    // 11-frame clip and cannot display footage frame 4.
+    go_to(&mut s, 9);
+    assert_eq!(shown_rgb(&s, id), Some(frame_rgb(3)));
+    let history_before = s.active().unwrap().history.past_len();
+
+    for cmd in ["layer.videoLayers.insertBlankFrame", "layer.videoLayers.duplicateFrame"] {
+        let err = s.execute(cmd, json!({})).unwrap_err().to_string();
+        assert!(err.contains("outside the clip's visible range"), "{cmd}: {err}");
+        assert_eq!(s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().len(), 10, "{cmd} must not grow stack");
+        assert_eq!(playhead(&s), 9, "{cmd} must leave playhead unchanged");
+        assert_eq!(shown_rgb(&s, id), Some(frame_rgb(3)), "{cmd} must keep frame 3 displayed");
+        assert_eq!(s.active().unwrap().history.past_len(), history_before, "{cmd} must not record history");
+    }
 }
