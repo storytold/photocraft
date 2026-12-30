@@ -5,6 +5,7 @@
 
 use craft::behavior::{IconId, OwnerClass, PointerButton, SelectionChange};
 use craft::keymap::{Chord, Key};
+use craft::layers::ui::thumbs::{LayerThumb, ThumbContents};
 use craft::settings::Remembered;
 use craft::theme::variant::Tone;
 use craft::timeline::PlaybackClock;
@@ -18,16 +19,20 @@ use craft::ui::display::{Shade, Text};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::{Notice, NoticeLayout};
+use craft::ui::primitives::textures::{Priority, TextureState, ThumbRequest, ThumbnailOptions, Thumbnails, fit_rect};
+use craft::ui::primitives::{IconSpec, paint_icon};
 use craft::ui::runtime::commands::{CommandScope, focus_within};
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::{focused_rec, keyboard_in_menu};
 use craft::ui::runtime::frame::request_repaint_after;
 use craft::ui::runtime::{keys, pointer};
-use craft::ui::style::TypeRole;
+use craft::ui::style::{DataColor, TypeRole};
 use craft::ui::value_drag::Slider;
+use photocraft_doc::{Document, LayerContent, LayerId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::layers_tree::{PhotoThumbs, adjustment_icon};
 use crate::PhotocraftApp;
 
 /// Scope key under which the panel menu's "Enable Timeline Shortcut Keys" option is remembered across launches.
@@ -394,6 +399,7 @@ mod timeline_selection_sync_tests;
 fn track_rows(app: &mut PhotocraftApp, ui: &mut egui::Ui, duration: usize, current: usize) {
     let Some(state) = app.session.active() else { return };
     let tokens = crate::theme::Tokens::get(ui.ctx());
+    let pictures = ClipPictures::new(app, ui, &state.doc);
     let mut picked = None;
     for track in photocraft_doc::layer_tracks(&state.doc) {
         let first = track.clip_start + 1;
@@ -402,7 +408,7 @@ fn track_rows(app: &mut PhotocraftApp, ui: &mut egui::Ui, duration: usize, curre
             crate::i18n::t("{name}: clip from frame {first} to {last}"),
             &[("name", &track.name), ("first", &first.to_string()), ("last", &last.to_string())],
         );
-        let clip = (track.clip_start, track.clip_len, state.is_layer_selected(track.layer));
+        let clip = Clip { frames: (track.clip_start, track.clip_len), layer: track.layer, pictures: &pictures, selected: state.is_layer_selected(track.layer) };
         if track_row(ui, &tokens, &track.name, &described, Some(clip), duration, current) {
             picked = Some(track.layer);
         }
@@ -453,6 +459,95 @@ fn track_rows(app: &mut PhotocraftApp, ui: &mut egui::Ui, duration: usize, curre
     }
 }
 
+/// What a track's clip shows: its first frame and its length, and the picture of its layer.
+struct Clip<'a> {
+    frames: (usize, usize),
+    layer: LayerId,
+    pictures: &'a ClipPictures<'a>,
+    selected: bool,
+}
+
+/// The pictures at the left end of the clips (#32239): the Layers panel's, at the clip's size.
+struct ClipPictures<'a> {
+    doc: &'a Document,
+    source: PhotoThumbs<'a>,
+    store: Thumbnails<LayerThumb<LayerId>>,
+    contents: ThumbContents,
+    env: Env,
+}
+
+impl<'a> ClipPictures<'a> {
+    fn new(app: &'a PhotocraftApp, ui: &egui::Ui, doc: &'a Document) -> Self {
+        Self {
+            doc,
+            source: PhotoThumbs::without_fit_box(app, doc),
+            store: Thumbnails::in_context(ui.ctx(), "photocraft-timeline-clip-thumbs", ThumbnailOptions::new()),
+            contents: super::layers_panel_ui::thumbnail_contents(app),
+            env: Env::of(ui),
+        }
+    }
+
+    /// Paints the picture of `layer` in `rect`. A layer without pixels of its own shows on a tile what its Layers panel row
+    /// shows: the adjustment's icon, or the icon of its kind.
+    fn paint(&self, painter: &egui::Painter, t: &crate::theme::Tokens, layer: LayerId, rect: egui::Rect) {
+        let request = ThumbRequest::for_cell(rect.width(), painter.ctx().pixels_per_point());
+        let key = LayerThumb::pixels(layer, self.contents);
+        let state = self.store.state(painter.ctx(), &self.source, &key, &request, Priority::VISIBLE);
+        if let Some(picture) = state.shown() {
+            let size = egui::vec2(picture.size.width as f32, picture.size.height as f32);
+            painter.image(picture.id, fit_rect(rect, size), picture.uv(), egui::Color32::WHITE);
+            return;
+        }
+        if state != TextureState::Empty {
+            return;
+        }
+        painter.rect_filled(rect, 0.0, t.field);
+        if let Some(icon) = self.doc.layer(layer).and_then(row_icon) {
+            let spec = IconSpec::svg(icon).data_color(DataColor::new(t.text));
+            paint_icon(painter, &self.env.tokens, self.env.direction, rect.shrink(1.0), &spec);
+        }
+    }
+}
+
+/// The icon a layer without a picture has in its Layers panel row: `kind_icon` of craft's Layers panel, by the kinds the panel
+/// gives the layers.
+fn row_icon(layer: &photocraft_doc::Layer) -> Option<IconId> {
+    if layer.frame.is_some() {
+        return Some(IconId::new("frame_placeholder"));
+    }
+    if layer.artboard().is_some() {
+        return Some(IconId::new("artboard"));
+    }
+    let kind = match &layer.content {
+        LayerContent::Raster(_) => return None,
+        LayerContent::Adjustment(adjustment) => return Some(adjustment_icon(adjustment).unwrap_or(IconId::new("adjustment_layer"))),
+        LayerContent::Filter(_) => "adjustment_layer",
+        LayerContent::Group(_) => "folder",
+        LayerContent::Fill(_) => "paint_bucket",
+        LayerContent::Text(_) => "text",
+        LayerContent::Shape(_) => "rectangle",
+        LayerContent::Smart(_) => "image",
+    };
+    Some(IconId::new(kind))
+}
+
+/// The relative luminance of an opaque colour.
+fn luminance(color: egui::Color32) -> f32 {
+    let [r, g, b, _] = egui::Rgba::from(color).to_array();
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+fn contrast(a: egui::Color32, b: egui::Color32) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// The colour of the name on a clip: of the theme's two text colours the one easier to read there.
+fn clip_text(t: &crate::theme::Tokens) -> egui::Color32 {
+    let clip = t.field.blend(t.accent_soft);
+    if contrast(t.accent_text, clip) > contrast(t.text, clip) { t.accent_text } else { t.text }
+}
+
 /// The layers a `layer.select` range click on `id` selects, as the engine takes them: from the anchor (else the active
 /// layer, else `id`) to `id` in the Layers panel's order, whose closed groups hide their children, and the whole visual
 /// order when either end is hidden that way.
@@ -487,19 +582,11 @@ fn selected_name_color(t: &crate::theme::Tokens) -> egui::Color32 {
 }
 
 /// The name and lane share one focus target. A video clip carries its start, length and layer selection.
-fn track_row(
-    ui: &mut egui::Ui,
-    t: &crate::theme::Tokens,
-    name: &str,
-    described: &str,
-    clip: Option<(usize, usize, bool)>,
-    duration: usize,
-    current: usize,
-) -> bool {
+fn track_row(ui: &mut egui::Ui, t: &crate::theme::Tokens, name: &str, described: &str, clip: Option<Clip<'_>>, duration: usize, current: usize) -> bool {
     let sense = if clip.is_some() { egui::Sense::click() } else { egui::Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), TRACK_HEIGHT), sense);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ListItem, true, described));
-    let selected = clip.is_some_and(|(_, _, selected)| selected);
+    let selected = clip.as_ref().is_some_and(|clip| clip.selected);
     if clip.is_some() {
         ui.ctx().accesskit_node_builder(response.id, |node| node.set_selected(selected));
     }
@@ -527,11 +614,25 @@ fn track_row(
     painter.rect_filled(lane, t.radius_sm, t.field);
     let frames = duration.max(1) as f32;
     let x_of = |frame: usize| lane.left() + lane.width() * (frame as f32 / frames).min(1.0);
-    if let Some((start, len, _)) = clip {
+    if let Some(Clip { frames: (start, len), layer, pictures, .. }) = clip {
         let clip_rect = egui::Rect::from_min_max(egui::pos2(x_of(start), lane.top() + 2.0), egui::pos2(x_of(start + len), lane.bottom() - 2.0));
         painter.rect_filled(clip_rect, t.radius_sm, t.accent_soft);
         let stroke = if selected { egui::Stroke::new(2.0, t.accent) } else { egui::Stroke::new(1.0, t.accent_border) };
         painter.rect_stroke(clip_rect, t.radius_sm, stroke, egui::StrokeKind::Inside);
+        let inside = clip_rect.intersect(lane).shrink(2.0);
+        let picture = egui::Rect::from_min_size(inside.min, egui::Vec2::splat(inside.height()));
+        let mut text_left = inside.left() + 2.0;
+        // A clip too narrow for the picture shows none.
+        if inside.contains_rect(picture) {
+            pictures.paint(&painter, t, layer, picture);
+            text_left = picture.right() + 4.0;
+        }
+        let room = egui::Rect::from_min_max(egui::pos2(text_left, clip_rect.top()), egui::pos2(inside.right(), clip_rect.bottom()));
+        if room.is_positive() {
+            let galley = painter.layout_no_wrap(name.to_owned(), egui::TextStyle::Small.resolve(ui.style()), clip_text(t));
+            let at = egui::pos2(room.left(), room.center().y - galley.size().y / 2.0);
+            painter.with_clip_rect(room.intersect(painter.clip_rect())).galley(at, galley, clip_text(t));
+        }
     }
     let x = x_of(current) + lane.width() / frames / 2.0;
     painter.vline(x, lane.y_range(), egui::Stroke::new(1.0, t.accent));
@@ -540,6 +641,10 @@ fn track_row(
     }
     activated
 }
+
+#[cfg(test)]
+#[path = "timeline_clip_bar_tests.rs"]
+mod timeline_clip_bar_tests;
 
 #[cfg(test)]
 mod tests {
