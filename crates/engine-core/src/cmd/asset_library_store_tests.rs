@@ -258,7 +258,11 @@ impl PresetBackend for Troubled {
         self.files.list()
     }
     fn read(&self, name: &str, max: u64) -> Result<Vec<u8>, String> {
-        if self.is(Trouble::Unreadable) && name.matches('.').count() == 1 { Err("the disk does not answer".into()) } else { self.files.read(name, max) }
+        if self.is(Trouble::Unreadable) && name.matches('.').count() == 1 {
+            Err(format!("{name}: Too many open files (os error 24)"))
+        } else {
+            self.files.read(name, max)
+        }
     }
     fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
         if self.is(Trouble::Full) && name.ends_with(".pcraft") {
@@ -301,11 +305,15 @@ fn libraries_that_could_not_move_into_the_store_try_again() {
     for library in [&deleted, &elsewhere] {
         add(&mut s, library, json!({"type": "graphic", "layer": text}));
     }
+    // What needs no document is not held up by those that do.
+    let color = add(&mut s, &kept, json!({"type": "color"}));
     let disk = Troubled::default();
     disk.set(Trouble::Full);
     assert_eq!(s.attach_preset_store(open(Box::new(disk.clone()))).len(), 1);
+    let on_disk = |id: &str| disk.list().unwrap().iter().any(|(name, _)| name.contains(id));
+    assert_eq!((on_disk(&color), on_disk(&item)), (true, false));
     let got = run(&mut s, "library.get", json!({"library": kept}));
-    assert_eq!((got["items"].as_array().unwrap().len(), got["problems"].as_array().unwrap().len()), (1, 1));
+    assert_eq!((got["items"].as_array().unwrap().len(), got["problems"].as_array().unwrap().len()), (2, 1));
     assert_eq!(graphic_document(&s, &kept, &item).unwrap().layers.len(), 1);
     run(&mut s, "library.renameItem", json!({"library": kept, "item": item, "name": "New name"}));
     run(&mut s, "library.delete", json!({"library": deleted}));
@@ -320,7 +328,7 @@ fn libraries_that_could_not_move_into_the_store_try_again() {
     assert!(run(&mut s, "library.get", json!({"library": kept}))["problems"].as_array().unwrap().is_empty());
     let (mut s, warnings) = start(&disk.files);
     assert_eq!((libraries(&mut s), warnings.len()), (vec!["Kept".to_string()], 0));
-    assert_eq!(each(&items(&mut s, &kept), "name"), ["New name"]);
+    assert!(each(&items(&mut s, &kept), "name").contains(&"New name".to_string()));
     assert_eq!(graphic_document(&s, &kept, &item).unwrap().layers.len(), 1);
     assert!(disk.list().unwrap().iter().all(|(name, _)| name.contains(&kept)), "nothing of the deleted ones is left");
 }

@@ -23,7 +23,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::{MemBackend, PresetBackend, PresetStoreExt, missing_file};
+use super::{MemBackend, PresetBackend, PresetStoreExt};
 use crate::presets::styles::StylePreset;
 use crate::presets::swatches::SwatchColor;
 use crate::{Result, Session};
@@ -257,6 +257,12 @@ struct Waiting<'a> {
 
 type Outcome<T> = std::result::Result<T, String>;
 
+/// Whether `error` says that `file` is not there, in the words every backend has for it. Any other error, also `os error 24`,
+/// says nothing about the file.
+fn not_found(file: &FileName, error: &str) -> bool {
+    error == format!("{file}: not found")
+}
+
 impl Libraries<'_> {
     fn names(&self) -> Outcome<BTreeMap<FileName, u64>> {
         let mut files = self.files.list()?;
@@ -269,7 +275,7 @@ impl Libraries<'_> {
     fn read(&self, file: &FileName) -> Outcome<Vec<u8>> {
         let max = if file.extension == DOCUMENT { MAX_LIBRARY_DOCUMENT_BYTES } else { MAX_LIBRARY_RECORD_BYTES };
         match (self.files.read(&file.to_string(), max), &self.waiting) {
-            (Err(e), Some(waiting)) if missing_file(&e) => waiting.files.read(&file.to_string(), max),
+            (Err(e), Some(waiting)) if not_found(file, &e) => waiting.files.read(&file.to_string(), max),
             (read, _) => read,
         }
     }
@@ -293,9 +299,10 @@ impl Libraries<'_> {
 
     /// Whether the library was deleted, or is being deleted; an error when its file cannot tell.
     fn deleted(&self, library: &str) -> Outcome<bool> {
-        match self.read(&FileName::library(library)) {
+        let file = FileName::library(library);
+        match self.read(&file) {
             Ok(bytes) => Record::decode(&bytes, LIBRARY_FORMAT).map(|record| record.deleted),
-            Err(e) if missing_file(&e) => Ok(true),
+            Err(e) if not_found(&file, &e) => Ok(true),
             Err(e) => Err(e),
         }
     }
@@ -307,7 +314,7 @@ impl Libraries<'_> {
             return Err(gone());
         }
         let file = FileName::library(id);
-        let bytes = self.read(&file).map_err(|e| if missing_file(&e) { gone() } else { e })?;
+        let bytes = self.read(&file).map_err(|e| if not_found(&file, &e) { gone() } else { e })?;
         let record = Record::decode(&bytes, LIBRARY_FORMAT).map_err(|e| format!("{file}: {e}"))?;
         if record.deleted { Err(gone()) } else { Ok(record) }
     }
@@ -319,7 +326,7 @@ impl Libraries<'_> {
             return Err(gone());
         }
         let file = FileName::item(library, id, RECORD);
-        let bytes = self.read(&file).map_err(|e| if missing_file(&e) { gone() } else { e })?;
+        let bytes = self.read(&file).map_err(|e| if not_found(&file, &e) { gone() } else { e })?;
         Record::decode(&bytes, ITEM_FORMAT).map_err(|e| format!("{file}: {e}"))
     }
 
@@ -515,21 +522,31 @@ pub(super) fn write_kept_in_memory(s: &Session) -> Option<String> {
 }
 
 /// Moves the files of `kept` into `store`. A file leaves the memory only once it is written, and the next try goes on from
-/// there.
+/// there. One that fails holds up its own item or library alone; the first failure is the error.
 fn move_kept(kept: &MemBackend, store: &dyn PresetBackend) -> Outcome<()> {
     let files: [&dyn PresetBackend; 2] = [kept, store];
     let [kept, store] = files.map(|files| Libraries { files, stored: true, waiting: None });
     let mut names: Vec<FileName> = kept.names()?.into_keys().collect();
     // The library, then the documents, then the items that need them.
     names.sort_by_key(|file| (file.item.is_some(), file.extension == RECORD));
-    names.iter().try_for_each(|file| {
-        // The library is in the store by now, unless another program has deleted it there. While that cannot be told, the
-        // file waits.
-        if file.item.is_none() || !store.deleted(&file.library)? {
-            store.write(file, &kept.read(file)?)?;
+    let mut failed: Vec<(&FileName, String)> = Vec::new();
+    for file in &names {
+        if failed.iter().any(|(needed, _)| needed.library == file.library && (needed.item.is_none() || needed.item == file.item)) {
+            continue;
         }
-        kept.remove(file)
-    })
+        let moved = (|| {
+            // The library is in the store by now, unless another program has deleted it there. While that cannot be told, the
+            // file waits.
+            if file.item.is_none() || !store.deleted(&file.library)? {
+                store.write(file, &kept.read(file)?)?;
+            }
+            kept.remove(file)
+        })();
+        if let Err(e) = moved {
+            failed.push((file, e));
+        }
+    }
+    failed.into_iter().next().map_or(Ok(()), |(_, e)| Err(e))
 }
 
 /// The session's libraries, behind [`PresetStoreExt::libraries`].
