@@ -163,17 +163,18 @@ fn pick_mask(app: &mut PhotocraftApp, ctx: &egui::Context, layer: &Layer, kind: 
     // As a click on the mask's thumbnail in the Layers panel, but a click on the target keeps it. The page follows the mask
     // picked, also where it showed the layer's own settings.
     app.ui.properties_layer = None;
-    let target = if kind == MaskKind::Vector {
-        // The Channels panel can hold the layer mask as its target, which would take the target back.
-        if let Some(st) = app.session.active_mut()
-            && st.channel_view.target == ChannelTarget::LayerMask
-        {
+    // The Channels panel can hold the other mask as its target, and the canvas can show the layer mask: either would take the
+    // target back.
+    let (target, other) =
+        if kind == MaskKind::Vector { ("ui.vectorMaskTarget", ChannelTarget::LayerMask) } else { ("ui.maskTarget", ChannelTarget::VectorMask) };
+    if let Some(st) = app.session.active_mut() {
+        if st.channel_view.target == other {
             st.channel_view.target = ChannelTarget::Composite;
         }
-        "ui.vectorMaskTarget"
-    } else {
-        "ui.maskTarget"
-    };
+        if kind == MaskKind::Vector {
+            st.channel_view.layer_mask = None;
+        }
+    }
     super::layers_events::run_actions(app, ctx, vec![(target.into(), json!(true))]);
 }
 

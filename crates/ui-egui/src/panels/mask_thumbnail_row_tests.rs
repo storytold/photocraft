@@ -154,6 +154,29 @@ fn the_vector_button_takes_the_target_from_the_channels_panel() {
     }
 }
 
+/// So it does from a layer mask shown on the canvas, and the first button takes it from the vector mask.
+#[test]
+fn both_buttons_take_the_target_from_the_other_mask() {
+    use photocraft_engine::channel_cmds::ChannelTarget;
+    let mut h = harness("layer.newAdjustmentLayer.invert");
+    let app = h.state_mut();
+    let ctx = app.ctx().clone();
+    app.run("layer.vectorMask.revealAll", json!({})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.run(photocraft_engine::mask_view_cmds::ID, json!({"layer": id.0, "mode": "gray", "mask": "layer"})).unwrap();
+    let layer = app.session.active().unwrap().doc.layer(id).unwrap().clone();
+    app.sync_mask_targets();
+    assert!(app.ui.mask_target, "the view targets the layer mask");
+    super::pick_mask(app, &ctx, &layer, super::MaskKind::Vector);
+    app.sync_mask_targets();
+    assert_eq!((app.ui.mask_target, app.ui.vector_mask_target), (false, true));
+
+    app.session.active_mut().unwrap().channel_view.target = ChannelTarget::VectorMask;
+    super::pick_mask(app, &ctx, &layer, super::MaskKind::Pixel);
+    app.sync_mask_targets();
+    assert_eq!((app.ui.mask_target, app.ui.vector_mask_target), (true, false));
+}
+
 #[test]
 fn a_right_click_on_the_thumbnail_opens_no_menu() {
     let mut h = harness("layer.new.layer");
