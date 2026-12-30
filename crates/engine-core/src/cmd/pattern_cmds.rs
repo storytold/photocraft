@@ -309,10 +309,16 @@ pub(crate) fn missing_effect_pattern(s: &Session, fx: &photocraft_doc::Effect, c
     Some(format!("no pattern \"{shown}\" (id \"{id}\"; see pattern.list)"))
 }
 
-/// Whether stroke `params` name the pattern to paint with: `"pattern"` with the Pattern Fill Type,
-/// the only one that reads it.
+/// Whether stroke `params` name the pattern to paint with: `"pattern"` (as a string) when the
+/// stroke uses the Pattern Fill Type — either explicitly (`"fillType": "pattern"`) or implicitly
+/// (no `"fillType"`, and no `"from"`/`"stops"` taking precedence as a gradient).
 pub(crate) fn names_stroke_pattern(params: &Value) -> bool {
-    params.get("fillType").and_then(Value::as_str) == Some("pattern") && params.get("pattern").is_some_and(Value::is_string)
+    let pattern_fill = match params.get("fillType").and_then(Value::as_str) {
+        Some("pattern") => true,
+        Some(_) => false,
+        None => params.get("from").is_none() && params.get("stops").is_none(),
+    };
+    pattern_fill && params.get("pattern").is_some_and(Value::is_string)
 }
 
 /// Resolves the pattern of a pattern stroke into a real pattern (#16766) when its `params` name one
