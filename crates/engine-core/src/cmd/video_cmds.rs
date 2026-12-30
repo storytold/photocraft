@@ -1223,7 +1223,9 @@ fn matted_frame(doc: &Document, alpha: RenderAlpha) -> Result<Document> {
     let mut surf = crate::file_cmds::flattened_checked(doc, fmt, "file.export.renderVideo")?;
     let n = fmt.channels();
     let color = fmt.mode.color_channels();
-    let paint = |rgb: [f32; 3]| photocraft_raster::from_rgba(&fmt, [rgb[0], rgb[1], rgb[2], 1.0]);
+    // The inks of a CMYK document are those of its own profile.
+    let space = photocraft_compose::cmyk_space(doc);
+    let paint = |[r, g, b]: [f32; 3]| photocraft_color::convert::with_cmyk_space(space.as_ref(), || photocraft_raster::from_rgba(&fmt, [r, g, b, 1.0]));
     let black = paint([0.0; 3]);
     let clear = paint(if let RenderAlpha::Kept(c) = alpha { c } else { [0.0; 3] });
     let mut band = Vec::new();

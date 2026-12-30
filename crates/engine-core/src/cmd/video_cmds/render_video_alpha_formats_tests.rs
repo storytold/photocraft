@@ -99,3 +99,25 @@ fn a_document_with_its_own_channels_ignores_the_choice() {
         }
     }
 }
+
+/// The matte and the black of a CMYK document are separated with its own profile, not with the built-in one.
+#[test]
+fn a_cmyk_document_paints_transparent_pixels_with_its_own_profile() {
+    use photocraft_color::convert::{CmykSpace, rgb_to_cmyk, with_cmyk_space};
+    let profile = Some(craft_cms::Builtin::CoatedFogra39.profile().to_bytes());
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 4, "height": 2, "mode": "cmyk", "background": "transparent"})).unwrap();
+    std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).icc_profile = profile.clone();
+    for (alpha, painted) in [("none", [0.0, 0.0, 0.0]), ("premultipliedColor", [0.0, 1.0, 0.0])] {
+        let inks = |space: Option<&std::sync::Arc<CmykSpace>>| with_cmyk_space(space, || rgb_to_cmyk(painted)).map(|ink| (ink * 255.0).round() as i32);
+        let wanted = inks(CmykSpace::for_profile(profile.as_ref()).as_ref());
+        assert_ne!(wanted, inks(None), "{alpha}: the profiles must differ");
+        for (name, format) in [("f.psd", "psd"), ("f.tif", "tif")] {
+            let bytes = render(&s, &json!({"format": format, "alpha": alpha, "matte": "#00ff00"}));
+            let doc = photocraft_io::import(name, &bytes).unwrap().document;
+            let LayerContent::Raster(surf) = &doc.layers[0].content else { panic!("one raster layer") };
+            let got: Vec<i32> = surf.pixel(3, 1)[..4].iter().map(|ink| (ink * 255.0).round() as i32).collect();
+            assert!(got.iter().zip(wanted).all(|(got, want)| (got - want).abs() <= 1), "{format}, {alpha}: {got:?}, not {wanted:?}");
+        }
+    }
+}
