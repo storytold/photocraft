@@ -1874,8 +1874,14 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
             }
         }
         "color" => {
-            use photocraft_algo::tone::auto_levels::auto_color;
-            let rows = auto_color(surf, auto_area(&d.doc), &photocraft_raster::Interrupt::NONE).map_err(|e| EngineError::Other(e.to_string()))?;
+            use photocraft_algo::tone::auto_levels::{Kind, analyze, auto_color};
+            let rows = if surf.format().sample == photocraft_color::SampleType::F32 {
+                // 32 bit was not measured (#30432): keep the previous per-channel median-gamma rule.
+                analyze(surf, auto_area(&d.doc), Kind::Color, &photocraft_raster::Interrupt::NONE)
+            } else {
+                auto_color(surf, auto_area(&d.doc), &photocraft_raster::Interrupt::NONE)
+            }
+            .map_err(|e| EngineError::Other(e.to_string()))?;
             for (p, [black, white, gamma]) in per.iter_mut().zip(rows) {
                 (p.in_black, p.in_white, p.gamma) = (black, white, gamma);
             }

@@ -92,3 +92,25 @@ fn auto_color_follows_shifted_image_values() {
         assert_within_two(rgb8(&s, i as i32 * 50 + 25, 50), expected, &format!("shifted band {}", i + 1));
     }
 }
+
+#[test]
+fn auto_color_32_bit_keeps_previous_median_gamma_behaviour() {
+    let bands: [[u8; 3]; 4] = [[60, 50, 40], [100, 85, 70], [140, 120, 100], [180, 160, 140]];
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
+    s.execute("image.mode.bits32", json!({})).unwrap();
+    s.edit("bands 32-bit", |doc, _| {
+        let surf = doc.layers[0].surface_mut().unwrap();
+        for (i, [r, g, b]) in bands.into_iter().enumerate() {
+            let x0 = i as i32 * 50;
+            surf.fill_rect(Rect::new(x0, 0, x0 + 50, 100), &[f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0]);
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.autoColor", json!({})).unwrap();
+    let want = [[0, 0, 0], [53, 81, 115], [143, 162, 182], [255, 255, 255]];
+    for (i, expected) in want.into_iter().enumerate() {
+        assert_within_two(rgb8(&s, i as i32 * 50 + 25, 50), expected, &format!("32-bit band {}", i + 1));
+    }
+}
