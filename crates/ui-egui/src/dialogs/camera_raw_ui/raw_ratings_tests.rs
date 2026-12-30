@@ -21,6 +21,13 @@ fn recording_trash(app: &mut PhotocraftApp) -> Arc<std::sync::Mutex<Vec<String>>
     moved
 }
 
+/// Puts another file, with `bytes`, at `path`.
+fn replace_with(dir: &std::path::Path, path: &str, bytes: &[u8]) {
+    let other = dir.join("other.tmp");
+    std::fs::write(&other, bytes).unwrap();
+    std::fs::rename(&other, path).unwrap();
+}
+
 #[test]
 fn done_writes_the_rating_and_label_and_the_next_open_shows_them() {
     let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("marks", None);
@@ -107,6 +114,133 @@ fn a_file_put_in_place_of_the_marked_one_is_not_moved() {
     assert!(moved.lock().unwrap().is_empty());
     assert_eq!(std::fs::read(&raw_path).unwrap(), bytes);
     assert!(app.ui.notices.iter().any(|n| n.title.contains("not the file that was opened")), "a notice says why it was kept");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The edits of a marked photo are not written beside the other photo that took its place: that sidecar belongs to it.
+#[test]
+fn a_file_put_in_place_of_the_marked_one_keeps_its_own_sidecar() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("replaced-sidecar", None);
+    let ctx = app.ctx().clone();
+    let moved = recording_trash(&mut app);
+    app.open_file(&raw_path, &dng).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 25, "markedForDeletion": true}}})).unwrap().unwrap();
+    replace_with(&dir, &raw_path, &[7; 9]);
+    std::fs::write(sidecar_path(&raw_path), own_sidecar(40.0, 5, None)).unwrap();
+    let result = done(&mut app, &ctx);
+    assert!(moved.lock().unwrap().is_empty() && written.lock().unwrap().is_empty(), "the other photo and its sidecar stay");
+    assert!(result.is_err() && app.ui.status_error, "{result:?}");
+    assert_eq!(shown(&app).contrast, 25.0, "the edits are still in the dialog");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A background open reads the file long before its photo joins the dialog: the file it read is the one that was opened,
+/// not the one at the path when it is done.
+#[test]
+fn a_file_replaced_while_the_photo_opened_is_not_moved() {
+    for replaced in [false, true] {
+        let (mut app, _, dir, raw_path, _) = raw_with_sidecar(&format!("replaced-open-{replaced}"), None);
+        let ctx = app.ctx().clone();
+        let moved = recording_trash(&mut app);
+        app.background_jobs = true;
+        app.open_path(&raw_path).unwrap();
+        let read = |app: &PhotocraftApp| app.session.jobs().iter().all(|job| job.progress >= 0.95);
+        for _ in 0..3000 {
+            if read(&app) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(read(&app));
+        if replaced {
+            replace_with(&dir, &raw_path, &[7; 9]);
+        }
+        for _ in 0..3000 {
+            crate::jobs_ui::tick(&mut app, &ctx);
+            if !app.raw_shelf.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        app.background_jobs = false;
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": true}}})).unwrap().unwrap();
+        done(&mut app, &ctx).unwrap();
+        assert_eq!(moved.lock().unwrap().len(), usize::from(!replaced), "replaced: {replaced}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Where the sidecar can't be looked for, a photo nobody changed has nothing to lose: Done closes.
+#[test]
+fn done_closes_when_the_sidecar_of_an_untouched_raw_cannot_be_looked_for() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("untouched-lookup", None);
+    let ctx = app.ctx().clone();
+    open_dialog_at(&mut app, &ctx, &dng, &format!("{raw_path}\0.cr2"));
+    let r = done(&mut app, &ctx).unwrap();
+    assert_eq!(r["done"], json!(true), "{r}");
+    assert!(written.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// More photos than can develop at once: the ones the queue refused and the ones that were not selected are in the
+/// dialog again, with their settings.
+#[test]
+fn an_open_past_the_job_limit_keeps_what_was_refused_and_what_was_not_selected() {
+    let (mut app, dng, dir, first, _) = raw_with_sidecar("job-limit", None);
+    let ctx = app.ctx().clone();
+    app.open_file(&first, &dng).unwrap();
+    for i in 1..19 {
+        let path = dir.join(format!("IMG_02{i:02}.cr2")).to_string_lossy().into_owned();
+        std::fs::write(&path, &dng).unwrap();
+        app.open_file(&path, &dng).unwrap();
+    }
+    let ids: Vec<_> = app.raw_shelf.iter().map(|held| held.raw.document).collect();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    let ui = |app: &mut PhotocraftApp, ui: serde_json::Value| menu(app, &ctx, "filter.cameraRaw", &json!({"ui": ui})).unwrap();
+    ui(&mut app, json!({"set": {"selectAll": true}})).unwrap();
+    ui(&mut app, json!({"set": {"exposure": 0.5}})).unwrap();
+    ui(&mut app, json!({"set": {"select": (0..18).collect::<Vec<_>>()}})).unwrap();
+    app.background_jobs = true;
+    // No worker's end is collected before the last one is asked for.
+    let r = ui(&mut app, json!({"commit": true})).unwrap();
+    assert_eq!(r["opened"].as_array().map(Vec::len), Some(16), "{r}");
+    let back: Vec<_> = app.raw_shelf.iter().map(|held| held.raw.document).collect();
+    assert_eq!(back, ids[16..], "two refused, one not selected");
+    assert!(app.raw_shelf.iter().all(|held| held.kept.as_ref().is_some_and(|(settings, _)| settings.exposure == 0.5)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A marked photo whose develop failed after another dialog was up joins it without a tile: nobody sees its mark there,
+/// so Done doesn't move its file.
+#[test]
+fn a_marked_photo_the_dialog_does_not_show_is_not_moved() {
+    let (mut app, dng, dir, first, _) = raw_with_sidecar("unseen-mark", None);
+    let ctx = app.ctx().clone();
+    let moved = recording_trash(&mut app);
+    let second = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+    std::fs::write(&second, &dng).unwrap();
+    app.open_file(&first, &dng).unwrap();
+    app.raw_shelf[0].raw.bytes = Some(Arc::new(b"not a raw file".to_vec()));
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    app.background_jobs = true;
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": 1, "markedForDeletion": true}, "commit": true}})).unwrap().unwrap();
+    app.background_jobs = false;
+    app.open_file(&second, &dng).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    for _ in 0..3000 {
+        if app.raw_shelf.len() == 2 {
+            break;
+        }
+        crate::jobs_ui::tick(&mut app, &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.raw_shelf[1].raw.trash, "the first photo is back, still marked");
+    let r = done(&mut app, &ctx).unwrap();
+    assert_eq!((r["done"].clone(), r["trashed"].clone()), (json!(true), json!([])), "{r}");
+    assert!(moved.lock().unwrap().is_empty());
+    assert!(app.ui.notices.iter().any(|n| n.title.contains("RAW Develop did not show it")));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -308,7 +442,7 @@ fn open_without_changes_keeps_a_sidecar_saved_before_a_queued_raw_is_shown() {
     app.open_bytes("IMG_0100.cr2", &dng).unwrap();
     let raw = take_queued(&mut app).unwrap();
     // Queued with the sidecar's rating 2: its filmstrip tile shows that.
-    super::super::open::queue_open_dialog(&mut app, raw.document, &raw.name, Some(&raw_path), raw.bytes.as_ref(), &[]).unwrap();
+    super::super::open::queue_open_dialog(&mut app, raw.document, &raw.name, Some(&raw_path), (raw.bytes.as_ref(), None), &[]).unwrap();
     // Another PhotoCraft saves rating 4 before the raw is shown.
     std::fs::write(sidecar_path(&raw_path), own_sidecar(10.0, 4, None)).unwrap();
     super::super::filmstrip::open_held(&mut app, &ctx, 0).unwrap();

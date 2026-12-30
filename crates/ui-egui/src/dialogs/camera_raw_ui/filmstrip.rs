@@ -158,7 +158,8 @@ pub(super) fn film_item(app: &PhotocraftApp, raw: &RawOpen) -> RawFilmItem {
 
 /// Copies the dialog's ratings, rejections, labels and deletion marks onto the raws they belong to: each
 /// tile is a raw of the shelf, in order, and a shown raw that isn't on the shelf is the tile after
-/// them. Open and Done write what this copied.
+/// them. Open and Done write what this copied. A raw that joined behind the dialog has no tile: a deletion mark it
+/// brought from an earlier dialog is taken off, as nobody sees it here.
 pub(super) fn sync_marks(app: &mut PhotocraftApp) {
     let Some(items) = hosted(app).map(|shown| shown.workspace().items().to_vec()) else { return };
     let mark = |raw: &mut RawOpen, item: &RawFilmItem| {
@@ -179,6 +180,12 @@ pub(super) fn sync_marks(app: &mut PhotocraftApp) {
         if let Some(item) = items.get(index) {
             mark(shown, item);
         }
+    }
+    let current = app.raw.as_ref().and_then(|s| s.raw_open.as_ref()).map(|raw| raw.document);
+    let unseen = app.raw_shelf.iter_mut().skip(items.len()).filter(|held| Some(held.raw.document) != current);
+    let names: Vec<String> = unseen.filter_map(|held| std::mem::take(&mut held.raw.trash).then(|| held.raw.name.clone())).collect();
+    for name in names {
+        crate::notices::error(app, crate::i18n::fmt(tl!("Kept {name}: RAW Develop did not show it"), &[("name", &name)]));
     }
 }
 
@@ -648,6 +655,11 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
     for (raw, p, edited) in raws.iter().filter(|(raw, _, _)| kept.iter().any(|k| k.document == raw.document)) {
         let raw = RawOpen { trash: false, ..raw.clone() };
         let changed = *edited || marks_changed(app, &raw);
+        // Another photo at its path has that sidecar now: it is not given these settings.
+        if raw.path.is_some() && super::open::still_there(&raw).is_err() {
+            unsaved |= changed;
+            continue;
+        }
         match store_sidecar(app, &raw, p, changed) {
             Stored::Written(name) => {
                 saved.push(name);
@@ -715,10 +727,7 @@ fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<
             continue;
         }
         let result = match (raw.path.as_deref(), app.services.trash.as_mut()) {
-            (Some(path), Some(_)) if raw.file.is_none() || raw.file != photocraft_io::FileIdentity::of_path(path.as_ref()).ok() => {
-                Err(tl!("it is not the file that was opened").to_string())
-            }
-            (Some(path), Some(trash)) => trash(path),
+            (Some(path), Some(trash)) => super::open::still_there(raw).and_then(|()| trash(path)),
             (None, _) => Err(tl!("it was not opened from a file").to_string()),
             (_, None) => Err(tl!("this system has no trash").to_string()),
         };

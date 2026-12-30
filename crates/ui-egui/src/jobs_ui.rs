@@ -1440,7 +1440,7 @@ fn finish_open_bytes(
         let source = st.opening_raw_source.clone();
         let doc = Arc::try_unwrap(st.into_document()).unwrap_or_else(|d| (*d).clone());
         let mut waiting = held(doc, read_only, None, true, origins);
-        waiting.bytes = source.or(waiting.bytes);
+        waiting.bytes = source.map(|raw| raw.bytes).or(waiting.bytes);
         crate::open_prompt::arrive(app, waiting);
         return Ok(());
     }
@@ -1482,7 +1482,7 @@ pub(crate) fn after_open(
     }
     app.sync_views();
     let native_raw = app.session.document_mut(document).and_then(|st| st.opening_raw_source.take());
-    let bytes = native_raw.as_ref().or(bytes);
+    let bytes = native_raw.as_ref().map(|raw| &raw.bytes).or(bytes);
     // Fonts the document's type uses that aren't installed join the import warnings (#4559).
     let warnings = crate::file_open::with_missing_fonts(app, warnings.to_vec());
     let warnings = warnings.as_slice();
@@ -1491,7 +1491,8 @@ pub(crate) fn after_open(
     app.ui.status_error = false;
     // A raw opens in Camera Raw first; the dialog says how it was developed.
     if crate::camera_raw_ui::wants_open_dialog(app, warnings) {
-        crate::camera_raw_ui::queue_open_dialog(app, document, name, path, bytes, warnings)?;
+        let file = native_raw.as_ref().and_then(|raw| raw.file.clone());
+        crate::camera_raw_ui::queue_open_dialog(app, document, name, path, (bytes, file), warnings)?;
         notices::io_warnings(app, &opened, &crate::camera_raw_ui::without_develop_note(warnings));
     } else {
         notices::io_warnings(app, &opened, warnings);

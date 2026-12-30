@@ -120,6 +120,10 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
     let sidecar = sidecar_path(path);
     let name = crate::file_open::display_name(&sidecar);
     match existing_sidecar_is_ours(&sidecar) {
+        Err(error) if !changed => {
+            log::info!("{name}: nothing to save, and not looked at: {error}");
+            return Stored::Skipped;
+        }
         Err(error) => {
             crate::notices::error(app, crate::i18n::fmt(tl!("Could not write {name}: {error}"), &[("name", &name), ("error", &error.to_string())]));
             return Stored::Failed;

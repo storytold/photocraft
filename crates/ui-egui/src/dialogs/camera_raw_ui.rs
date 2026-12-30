@@ -895,7 +895,7 @@ pub(crate) fn describe(app: &PhotocraftApp) -> Value {
 
 /// Show Image Processor's sole temporary first raw through the ordinary import workspace.
 pub(crate) fn open_processor_raw(app: &mut PhotocraftApp, document: photocraft_doc::DocId, name: &str, path: &str, warnings: &[String]) -> Result<(), String> {
-    queue_open_dialog(app, document, name, Some(path), None, warnings)?;
+    queue_open_dialog(app, document, name, Some(path), (None, None), warnings)?;
     filmstrip::open_held(app, &app.ctx().clone(), 0)
 }
 

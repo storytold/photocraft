@@ -26,7 +26,7 @@ pub struct RawOpen {
     pub path: Option<String>,
     /// The original RAW buffer, so redevelopment cannot pick up a replacement at the same path.
     pub bytes: Option<std::sync::Arc<Vec<u8>>>,
-    /// The file at `path` when the raw joined the dialog: another one there now is not moved to the trash.
+    /// The file its bytes were read from: another one at `path` now, or one never known, is not moved to the trash.
     pub(super) file: Option<photocraft_io::FileIdentity>,
     /// The demosaic method the open developed it with.
     pub developed_with: photocraft_io::raw::Demosaic,
@@ -73,15 +73,17 @@ pub fn without_develop_note(warnings: &[String]) -> Vec<String> {
 /// Queues the open-time dialog for the document whose import completed, independent of the
 /// active tab: the dialog shows on the next frame, or adds it to its filmstrip when it is already
 /// open. A delayed completion for a closed document must not review another photograph.
+/// `source` holds the bytes the open read and the file behind the handle it read them from.
 /// `warnings` are the import's: its note says which demosaic method the open developed with.
 pub fn queue_open_dialog(
     app: &mut PhotocraftApp,
     document: photocraft_doc::DocId,
     name: &str,
     path: Option<&str>,
-    bytes: Option<&std::sync::Arc<Vec<u8>>>,
+    source: (Option<&std::sync::Arc<Vec<u8>>>, Option<photocraft_io::FileIdentity>),
     warnings: &[String],
 ) -> Result<(), String> {
+    let (bytes, file) = source;
     if document_index(app, document).is_none() {
         return Err("the imported raw document is missing".into());
     }
@@ -107,7 +109,7 @@ pub fn queue_open_dialog(
         crop: report.crop,
         marks: report.marks.clone(),
         read_marks: report.marks,
-        file: path.and_then(|path| photocraft_io::FileIdentity::of_path(path.as_ref()).ok()),
+        file: file.or_else(|| path.zip(bytes).and_then(|(path, bytes)| file_with(path, bytes))),
         trash: false,
         initial_auto: None,
         original_from_sidecar: false,
@@ -115,6 +117,47 @@ pub fn queue_open_dialog(
     let held = super::filmstrip::HeldRaw::new(app, raw);
     app.raw_shelf.push(held);
     Ok(())
+}
+
+/// The file at `path` when it holds `bytes`, for an open that was given the bytes and not the file they came from.
+#[cfg(not(target_arch = "wasm32"))]
+fn file_with(path: &str, bytes: &[u8]) -> Option<photocraft_io::FileIdentity> {
+    let file = photocraft_io::FileIdentity::of_path(path.as_ref()).ok()?;
+    (holds(path, bytes) && photocraft_io::FileIdentity::of_path(path.as_ref()).is_ok_and(|now| now == file)).then_some(file)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn file_with(_: &str, _: &[u8]) -> Option<photocraft_io::FileIdentity> {
+    None
+}
+
+/// Whether the file at `path` holds `bytes`.
+#[cfg(not(target_arch = "wasm32"))]
+fn holds(path: &str, bytes: &[u8]) -> bool {
+    photocraft_format::read_file_limited(path.as_ref(), bytes.len() as u64).is_ok_and(|now| now == bytes)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn holds(_: &str, _: &[u8]) -> bool {
+    false
+}
+
+/// `Ok` when the file `raw` was opened from is still at its path, else why it is not known to be.
+pub(super) fn still_there(raw: &RawOpen) -> Result<(), String> {
+    let path = raw.path.as_deref().ok_or_else(|| tl!("it was not opened from a file").to_string())?;
+    let now = photocraft_io::FileIdentity::of_path(path.as_ref()).map_err(|e| e.to_string())?;
+    let holds = || raw.bytes.as_ref().is_some_and(|bytes| holds(path, bytes));
+    if raw.file.as_ref().is_some_and(|opened| same_file(opened, &now, holds)) { Ok(()) } else { Err(tl!("it is not the file that was opened").to_string()) }
+}
+
+/// Whether `now` is the file `opened`. Where the volume gives no file ids, another one of the same size and date looks
+/// the same, so it must `hold` the same bytes too.
+fn same_file(opened: &photocraft_io::FileIdentity, now: &photocraft_io::FileIdentity, holds: impl FnOnce() -> bool) -> bool {
+    #[cfg(windows)]
+    let has_id = now.windows_file_id.is_some();
+    #[cfg(not(windows))]
+    let has_id = cfg!(unix);
+    opened == now && (has_id || holds())
 }
 
 /// Opens the open-time dialog on a queued raw's (only) layer.
@@ -795,6 +838,17 @@ mod read_tests {
         let e = read_raw_file(path.to_str().unwrap()).unwrap_err();
         std::fs::remove_file(&path).unwrap();
         assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    /// A volume without file ids (a network share, some memory cards): the size and date alone don't tell two photos apart.
+    #[cfg(windows)]
+    #[test]
+    fn without_a_file_id_the_same_size_and_date_are_not_enough() {
+        let id = photocraft_io::FileIdentity { len: 6, modified: std::time::UNIX_EPOCH, windows_file_id: Some((1, 2)) };
+        assert!(same_file(&id, &id, || false));
+        let unknown = photocraft_io::FileIdentity { windows_file_id: None, ..id.clone() };
+        assert!(!same_file(&unknown, &unknown, || false) && !same_file(&id, &unknown, || true));
+        assert!(same_file(&unknown, &unknown, || true));
     }
 
     #[test]
