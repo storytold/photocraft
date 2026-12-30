@@ -39,6 +39,8 @@ use crate::jobs::JobCtx;
 use crate::{EngineError, Result, Session};
 
 pub use crate::state::{SmartLink, SmartOrigin};
+/// What keeps Edit Contents from opening a linked file that is gone (#31387).
+pub use contents::{MissingLinkedFile, edit_contents_missing_file};
 
 /// PSD placed-layer keys that describe the smart object's source; stale once we change it.
 const PLACED_KEYS: [&[u8; 4]; 3] = [b"SoLd", b"PlLd", b"SoLE"];
@@ -702,7 +704,6 @@ pub(crate) use contents::unreadable_warp_note;
 pub use contents::{
     Fit, commit_child, contents_of, detach_psd_in_frame, detach_psd_in_pixels, replace_contents_bytes, replace_contents_fit, replace_contents_from_bytes,
 };
-pub use contents::{MissingLinkedFile, edit_contents_missing_file};
 use contents::{
     convert_to_embedded, convert_to_embedded_layers, edit_contents, export_contents, is_smart_child, path_param, replace_contents, set_source, update_all,
 };
