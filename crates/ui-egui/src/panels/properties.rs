@@ -464,11 +464,14 @@ fn invert_tab_face(page: usize) -> (&'static str, IconId) {
 }
 
 /// An Invert layer's Adjustment and Mask tabs, as icon tabs in `room`, the room the header's title row keeps beside
-/// the title (#25754). The tabs keep their names for assistive technology and as tooltips.
+/// the title (#25754), centred in the row's height. The tabs keep their names for assistive technology and as tooltips.
 fn invert_tabs(ui: &mut egui::Ui, room: egui::Rect, page_id: egui::Id) {
     let mut page = invert_page(ui.ctx(), page_id);
+    // A strip starts at the top of its room and is one control high: a rect of that height, centred in the row.
+    let height = StyleCx::with_scoped(ui, &ThemeScope::new(), |cx| cx.control().height);
+    let rect = egui::Rect::from_center_size(room.center(), egui::vec2(room.width(), height));
     // A child of the row: the strip takes no room in the header's flow.
-    let mut strip_ui = ui.new_child(egui::UiBuilder::new().id_salt(page_id).max_rect(room));
+    let mut strip_ui = ui.new_child(egui::UiBuilder::new().id_salt(page_id).max_rect(rect));
     let strip = TabStrip::new(Label::from(tl!("Invert properties"))).kind(TabKind::Icon).shown(page).show_items(&mut strip_ui, &InvertPages, &mut |key, _| {
         let (label, icon) = invert_tab_face(*key);
         Tab::new(Label::from(label)).icon(icon)
@@ -500,13 +503,12 @@ fn invert_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     super::adjustment_bottom_row::row(app, ui, layer.id, adj);
 }
 
-/// The Adjustment and Mask tabs of an Invert or Posterize layer: the Adjustment page is the kind's editor (Invert has no
-/// controls, only its note), the Mask page the regular mask editor.
+/// The Adjustment and Mask tabs of a Posterize layer: the Adjustment page is the kind's editor, the Mask page the regular
+/// mask editor.
 fn tabbed_adjustment_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, adj: &photocraft_doc::Adjustment) {
-    let tab_id = ui.scope_id().with(("invert-properties-tabs", layer.id.0));
+    let tab_id = ui.scope_id().with(("posterize-properties-tabs", layer.id.0));
     let mut page = ui.ctx().data(|data| data.get_temp::<usize>(tab_id)).unwrap_or(0).min(1);
-    let name = if matches!(adj, photocraft_doc::Adjustment::Posterize { .. }) { tl!("Posterize properties") } else { tl!("Invert properties") };
-    let strip = TabStrip::new(Label::from(name))
+    let strip = TabStrip::new(Label::from(tl!("Posterize properties")))
         .kind(TabKind::Text)
         .shown(page)
         .show_items(ui, &InvertPages, &mut |key, _| Tab::new(Label::from(if *key == 0 { tl!("Adjustment") } else { tl!("Mask") })));

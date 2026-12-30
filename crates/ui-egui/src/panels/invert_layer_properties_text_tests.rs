@@ -102,6 +102,7 @@ fn the_invert_tabs_are_icon_tabs_in_the_header_row_beside_the_title() {
     let (adjustment, mask) = (invert_tab(&h, "Adjustment").rect(), invert_tab(&h, "Mask").rect());
     for (name, tab) in [("Adjustment", adjustment), ("Mask", mask)] {
         assert!(tab.top() < title.bottom() && title.top() < tab.bottom(), "the {name} tab {tab:?} stands in the title's row {title:?}");
+        assert!((tab.center().y - title.center().y).abs() <= 0.5, "the {name} tab {tab:?} is centred in the title's row {title:?}");
         assert!(title.left() < tab.left() && tab.right() <= title.right(), "the {name} tab {tab:?} stands in the title row {title:?}, after its start");
         assert!(text.right() <= tab.left(), "the {name} tab {tab:?} stands after the title's text {text:?}, not over it");
         assert!(tab.bottom() <= note.top(), "the {name} tab {tab:?} stands over the body's note {note:?}");
