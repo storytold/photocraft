@@ -131,27 +131,27 @@ fn set_shared_source(
                 let suffix = doc.layer(instance)?.name.strip_prefix(&old)?;
                 Some(format!("{stem}{suffix}"))
             });
-            // The old contents' resolution against the new one's: what one new source pixel is worth
-            // in old ones under [`Fit::Scale`].
-            let ratio = match (fit, new_ppi) {
-                (Some(Fit::Scale), Some(new_ppi)) => {
-                    let old = match preview_frame_box(doc, sm) {
-                        Some(_) => Some(72.0),
-                        None => *decoded_ppi.get_or_insert_with(|| contents_ppi(doc, sm)),
-                    };
-                    old.map_or(1.0, |old| old / new_ppi)
-                }
-                _ => 1.0,
+            // The old contents' resolution, for [`Fit::Scale`]: in points when they show through a stored preview.
+            let old_ppi = match (fit, new_ppi) {
+                (Some(Fit::Scale), Some(_)) => match preview_frame_box(doc, sm) {
+                    Some(_) => Some(72.0),
+                    None => *decoded_ppi.get_or_insert_with(|| contents_ppi(doc, sm)),
+                },
+                _ => None,
             };
-            let ratio = if ratio.is_finite() && ratio > 0.0 { ratio } else { 1.0 };
             let kept_warp = keep_placement && sm.warp.as_ref().is_some_and(|w| !w.is_identity());
             // A warped or distorted layer was not measured keeping its scale: it fills its frame.
             let fit = match fit {
                 Some(Fit::Scale) if sm.perspective.is_some() || sm.warp.as_ref().is_some_and(|w| !w.is_identity()) => Some(Fit::Contents),
                 fit => fit,
             };
-            // The frame the replaced contents filled, measured while they are still the source.
-            let frame = if fit.is_some() || kept_warp { contents_frame(doc, sm) } else { None };
+            // The frame the replaced contents filled, measured while they are still the source. Keeping the scale
+            // measures a stored preview's exact frame, as Reset Transforms does, not its display canvas's rounded one.
+            let frame = match fit {
+                Some(Fit::Scale) => preview_frame_box(doc, sm).or_else(|| contents_frame(doc, sm)),
+                _ if fit.is_some() || kept_warp => contents_frame(doc, sm),
+                _ => None,
+            };
             warnings.extend(unreadable_warp_note(doc, instance)?);
             let sm = smart_mut(doc, instance)?;
             sm.source = new.clone();
@@ -163,6 +163,14 @@ fn set_shared_source(
                 detach_psd(doc.layer_mut(instance).ok_or(EngineError::NoLayer(instance))?);
             }
             if let Some(fit) = fit {
+                // What one new source pixel is worth in old ones under [`Fit::Scale`]. New contents that still show
+                // through the stored preview (the same file again) count in points too, not at what they decode at.
+                let new_ppi = match preview_frame_box(doc, smart(doc, instance)?) {
+                    Some(_) => Some(72.0),
+                    None => new_ppi,
+                };
+                let ratio = old_ppi.zip(new_ppi).map_or(1.0, |(old, new)| old / new);
+                let ratio = if ratio.is_finite() && ratio > 0.0 { ratio } else { 1.0 };
                 warnings.extend(fit_replaced_contents(doc, instance, frame, fit, ratio)?);
             }
             if kept_warp {
@@ -472,7 +480,10 @@ fn fit_replaced_contents(doc: &mut Document, id: LayerId, frame: Option<[f64; 4]
     let name = doc.layer(id).map(|l| l.name.clone()).unwrap_or_default();
     let kept =
         format!("layer \"{name}\": the frame of the replaced contents could not be measured, so its transform was kept: the new contents may not fit it");
-    let (Some(old), Some(new)) = (frame, contents_frame(doc, smart(doc, id)?)) else { return Ok(vec![kept]) };
+    let sm = smart(doc, id)?;
+    // Keeping the scale measures a stored preview's exact frame, as for the replaced contents.
+    let new = if fit == Fit::Scale { preview_frame_box(doc, sm).or_else(|| contents_frame(doc, sm)) } else { contents_frame(doc, sm) };
+    let (Some(old), Some(new)) = (frame, new) else { return Ok(vec![kept]) };
     let [x0, y0, x1, y1] = old;
     let [u0, v0, u1, v1] = new;
     let m = match fit {

@@ -100,7 +100,8 @@ pub struct ReplaceSmartObjectParams {
     /// The Smart Object layer: an id or a name (default: the active layer).
     #[serde(default)]
     pub layer: Option<Value>,
-    /// How the new contents are placed against the frame they replace: `contents` (the default),
+    /// How the new contents are placed: `scale` (the default: the layer's scale, rotation and centre
+    /// kept, the new file at its own size), or against the frame they replace: `contents` (fills it),
     /// `cover`, `contain` or `none`, as in `layer.smartObjects.replaceContents`.
     #[serde(default)]
     pub fit: Option<String>,

@@ -279,3 +279,37 @@ fn each_copy_keeps_its_scale_in_its_own_units() {
         }
     }
 }
+
+/// The same file over contents shown through their stored preview keeps the preview, so the new contents count in
+/// points as the old did: the size stays, also after a second replacement.
+#[test]
+fn the_same_file_over_its_preview_keeps_the_size() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="72" height="36"><rect width="72" height="36" fill="#336699"/></svg>"##;
+    let mut s = doc_session(1000, 800);
+    let id = placed_layer(&mut s, "Logo.eps", EPS, Affine::translate(100.0, 100.0), (72.0, 36.0), Some(svg));
+    let before = corners(&s, id);
+    for round in 1..=2 {
+        replace_contents_bytes(&mut s, id, "Logo.eps", EPS.to_vec()).unwrap();
+        let got = corners(&s, id);
+        assert!(close(size(&got), size(&before), 1e-6) && close(centre(&got), centre(&before), 1e-6), "replacement {round}: {before:?} then {got:?}");
+    }
+}
+
+/// After Reset Transforms a preview vector whose display canvas rounds its frame (8.3 x 6.2 pt to 8 x 6) keeps the
+/// centre Reset gave it when Replace Contents keeps its scale: both measure the preview's exact frame.
+#[test]
+fn a_replacement_after_a_reset_keeps_the_exact_centre_of_a_preview_vector() {
+    const AI: &[u8] = b"%PDF-1.7\nillustrator artwork";
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="8.49" height="6.49"><rect width="8.49" height="6.49" fill="#336699"/></svg>"##;
+    let mut s = doc_session(200, 200);
+    let id = placed_layer(&mut s, "Logo.ai", AI, Affine { m: [2.0, 0.0, 0.0, 2.0, 10.0, 20.0] }, (8.49, 6.49), Some(svg));
+    s.execute(RESET, json!({"layer": id.0})).unwrap();
+    let sm = smart_of(&s, id);
+    let [x0, y0, x1, y1] = preview_frame_box(&s.active().unwrap().doc, &sm).expect("the preview's frame");
+    let h = placement(&sm);
+    let (a, b) = (h.apply(x0, y0), h.apply(x1, y1));
+    let reset_centre = [(a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0];
+    replace_contents_bytes(&mut s, id, "new.png", png(20, 10, 72.0)).unwrap();
+    let got = centre(&corners(&s, id));
+    assert!(close(got, reset_centre, 1e-3), "the centre Reset gave: {reset_centre:?}, got {got:?}");
+}
