@@ -244,6 +244,8 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     if id == "file.automate.batch" {
         crate::menus::view_cmds::dialogs::batch_recorded_values(&mut values);
     }
+    // A step stored without an amount opens on the 100 it plays with, not on the dialog's 200 (#32026).
+    photocraft_engine::filters::supply_stored_sharpen_amount(id, &mut values);
     // The command takes the library shape of a step that names a built-in one as well (#31907).
     if id == crate::filter_dialog::rows::SHAPE_BLUR
         && let Some(object) = values.as_object_mut().filter(|object| crate::filter_dialog::rows::holds_library_shape(object))

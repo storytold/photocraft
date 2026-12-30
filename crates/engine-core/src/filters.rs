@@ -118,6 +118,11 @@ pub(crate) fn supply_sharpen_amount(id: &str, params: &mut Value, amount: f32) {
     }
 }
 
+/// The params an action step stored without a Smart Sharpen amount plays with, for the editor that opens on the step.
+pub fn supply_stored_sharpen_amount(id: &str, params: &mut Value) {
+    supply_sharpen_amount(id, params, STORED_SHARPEN_AMOUNT);
+}
+
 /// One-step presets (no dialog): the history step they record (their own name, not the generic
 /// algorithm's) and the fixed parameters, tuned to match the reference app's fixed-strength filters.
 fn preset(id: &str) -> Option<(&'static str, FilterParams)> {

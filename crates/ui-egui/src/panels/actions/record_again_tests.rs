@@ -440,3 +440,19 @@ fn record_again_pattern_fill_replaces_the_step_and_keeps_its_layer_properties() 
     );
     assert_eq!(step.params["opacity"].as_f64(), Some(0.5));
 }
+
+/// #32026: a Smart Sharpen step stored without an amount plays with 100, so recording it again keeps 100, not the 200 a
+/// fresh dialog opens on.
+#[test]
+fn record_again_keeps_the_amount_an_old_smart_sharpen_step_plays_with() {
+    for (stored, amount) in [(json!({"radius": 3}), 100.0), (json!({"radius": 3, "amount": 65}), 65.0)] {
+        let mut h = harness("filter.sharpen.smartSharpen", stored.clone());
+        h.state_mut().run("edit.fill", json!({"color": "#808080"})).unwrap();
+        let dialog = open(&mut h);
+        assert_eq!(number(&h, dialog, "amount"), Some(amount), "{stored}");
+        assert_eq!(set_field(&mut h, dialog, "radius", json!(5))["ok"], true);
+        confirm(&mut h, dialog).unwrap();
+        let params = &h.state().session.actions().list.action(0).unwrap().steps[0].params;
+        assert_eq!((params["amount"].as_f64(), params["radius"].as_f64()), (Some(amount), Some(5.0)), "{stored}");
+    }
+}
