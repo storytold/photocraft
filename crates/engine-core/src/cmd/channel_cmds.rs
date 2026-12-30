@@ -279,7 +279,6 @@ pub use targeting::Target;
 pub use targeting::color_restriction;
 pub use targeting::edits_channel;
 pub use targeting::inject_target;
-pub(crate) use targeting::ink_fan_out;
 pub use targeting::is_channel_target;
 pub use targeting::remove_fills_pixels;
 pub use targeting::restrict_to_color;
@@ -302,6 +301,7 @@ pub(crate) use targeting::{
     channel_surface_for_filter, clear_channel, clear_color_channel, cut_color_channel, filter_mask_layer, filters_every_ink, filters_target_a_channel,
     mask_target_enabled, routed, targeted_channel,
 };
+pub(crate) use targeting::{ink_adjustment, ink_fan_out};
 pub use targeting::{ink_tone_filter, is_ink_filter};
 pub use tone_target::{ToneTarget, resolve_tone_target};
 pub use view::{
