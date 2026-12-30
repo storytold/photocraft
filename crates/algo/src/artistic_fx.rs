@@ -546,7 +546,8 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::PaletteKnife => kuwahara_reach((g("strokeSize") / 3.0).max(1.0) as usize) + gs(g("softness") * 0.5),
         F::PlasticWrap => gs(plastic_sigma(e)) + 2,
         F::PosterEdges => gs(0.6 + g("edgeThickness") * 0.6) + 2,
-        F::SmudgeStick => (g("strokeLength") * 1.5) as i32 + 2,
+        // Twice: hidden pixels within one spread take their colour from up to one spread further.
+        F::SmudgeStick => 2 * smudge_stick_spread(e),
         F::Sponge => kuwahara_reach(1 + g("brushSize") as usize),
         F::Underpainting => gs(underpainting_spread(e)),
         F::Watercolor => kuwahara_reach(watercolor_radius(e)) + 2,
@@ -583,6 +584,11 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         // The nearest cell point is at most 0.9 * sqrt(2) of the spacing away.
         F::StainedGlass => (glass_cell(e) * 1.3).ceil() as i32 + 2,
     }
+}
+
+/// How far Smudge Stick reads around a pixel: the full tip and the longest possible extension.
+fn smudge_stick_spread(e: &GalleryEffect) -> i32 {
+    (0.8 * e.get("strokeLength").sqrt()).round() as i32 + 2
 }
 
 /// How far Glowing Edges carries one pixel into another: the blur and the edge window.
@@ -963,7 +969,7 @@ fn glow_cover(effects: &[GalleryEffect], src: &Image, r: Rect, ctx: &Ctx) -> Opt
 /// Applies one gallery effect to the working window in place, whose alpha is `cover` (see [`glow_cover`]). Each category
 /// handles its own filters and reports whether the effect was one of them.
 fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Option<&Image>, cover: Option<&[f32]>) {
-    let handled = apply_artistic(e, win)
+    let handled = apply_artistic(e, win, hidden)
         || apply_brush_strokes(e, win)
         || apply_distort(e, win, cover)
         || apply_sketch(e, win, ctx)
@@ -972,7 +978,7 @@ fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Op
 }
 
 /// Artistic filters: the painterly looks of the gallery.
-fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
+fn apply_artistic(e: &GalleryEffect, win: &mut Win, hidden: &[bool]) -> bool {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
     let (fg, bg) = (rgb(e.foreground), rgb(e.background));
@@ -1123,12 +1129,36 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
             texturize_by(win, e.choice("texture"), g("scaling"), g("relief"), e.choice("light"), e.flag("invert"), |p| 0.15 + 0.85 * (1.0 - clamp01(lum(p))));
         }
         F::SmudgeStick => {
-            line_blur3(&mut win.c, w, h, (1, 1), (g("strokeLength") * 1.5) as usize);
+            let length = g("strokeLength");
             let (area, inten) = (g("highlightArea"), g("intensity"));
-            for p in &mut win.c {
-                // All tones get darker by the same share, white too (#28520).
-                *p = highlights(map(*p, |v| v * 0.8275), brightness(p), area, inten);
-            }
+            // The colour stored under transparency must not darken the visible edge.
+            bleed_into_hidden(&mut win.c, hidden, w, h, smudge_stick_spread(e));
+            let tones: Vec<_> = win.c.iter().map(brightness).collect();
+            let origin = win.r;
+            let extra = 0.8 * length.sqrt();
+            par_rows(&mut win.c, w, 1, |y, row| {
+                for (x, p) in row.iter_mut().enumerate() {
+                    let (px, py) = (origin.x0 + x as i32, origin.y0 + y as i32);
+                    // Far from the origin the noise lattice saturates and leaves its 0–1 range,
+                    // so keep the streak inside it: the tip length stays within the tile margin.
+                    let streak = clamp01(if length == 0.0 { hash01(px, py, 0, 59) } else { strokes(px, py, (1, 1), 1.5 * length, 0.7, 59) });
+                    // Spread the darkest tone under the tip, retaining the hue
+                    // at this pixel so neighbouring colours keep a crisp border.
+                    let at = |x: usize, y: usize| tones[y * w + x];
+                    let mut m = at(x, y).min(at((x + 1).min(w - 1), y)).min(at(x, (y + 1).min(h - 1)));
+                    for d in 1..=2 {
+                        m = m.min(at(x.saturating_sub(d), y)).min(at(x, y.saturating_sub(d)));
+                    }
+                    // Longer strokes pick up more of the dark tone above and
+                    // to the left. Vary their tips along the same fine streaks.
+                    let end = 2 + (extra * (1.0 - streak)).round() as usize;
+                    for d in 1..=end {
+                        m = m.min(at(x.saturating_sub(d), y.saturating_sub(d)));
+                    }
+                    let grain = 0.12 * streak.powi(3) * (1.0 - clamp01(m));
+                    *p = highlights(with_brightness(*p, m * 0.8275 + grain), m, area, inten);
+                }
+            });
         }
         F::Sponge => {
             kuwahara(win, 1 + g("brushSize") as usize);
