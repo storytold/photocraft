@@ -372,6 +372,7 @@ fn history_log_documents(app: &mut PhotocraftApp) {
 /// A History Log session line: `<local time with offset><TAB>File <what>`, at Detailed followed by
 /// the event name and a tab.
 fn session_line(detail: prefs::LogDetail, what: &str, event: &str) -> String {
+    let what = what.replace(['\r', '\n', '\t'], " ");
     let stamp = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%:z");
     if detail == prefs::LogDetail::Detailed { format!("{stamp}\t{what}\n{event}\t\n") } else { format!("{stamp}\t{what}\n") }
 }
@@ -486,14 +487,21 @@ fn history_log_metadata(app: &mut PhotocraftApp, start: usize, detail: prefs::Lo
     for (id, params) in &app.session.journal[start..] {
         if matches!(id.as_str(), "file.new" | "file.open" | "file.openAs")
             || id.starts_with("file.close")
+            || id.starts_with("file.export.")
             || photocraft_engine::actions_cmds::shell_save_command(id)
         {
             continue;
         }
-        let name = photocraft_engine::commands::find(id).map_or(id.as_str(), |c| c.label).trim_end_matches('…');
+        let name = photocraft_engine::commands::find(id)
+            .map(|c| c.label)
+            .or_else(|| crate::menus::UI_COMMANDS.iter().find(|c| c.0 == id.as_str()).map(|c| c.1))
+            .unwrap_or(id.as_str())
+            .trim_end_matches('…')
+            .replace(['\r', '\n', '\t'], " ");
         lines.push_str(&format!("{name}\n"));
         if detail == prefs::LogDetail::Detailed {
-            lines.push_str(&format!("{name}\t{}\n", parameter_lines(id, params).join(", ")));
+            let fields = parameter_lines(id, params).join(", ").replace(['\r', '\n', '\t'], " ");
+            lines.push_str(&format!("{name}\t{fields}\n"));
         }
     }
     if let Some(doc) = app.session.active().map(|st| st.doc.id) {
@@ -526,6 +534,7 @@ fn readable(value: &Value) -> String {
         Value::Null => String::new(),
         Value::Bool(on) => if *on { "On" } else { "Off" }.to_string(),
         Value::String(text) => text.clone(),
+        Value::Number(n) if n.is_i64() || n.is_u64() => n.to_string(),
         // A float's display drops a zero fraction: 1.0 reads "1".
         Value::Number(n) => n.as_f64().map_or_else(|| n.to_string(), |f| format!("{f}")),
         Value::Array(items) => items.iter().map(readable).collect::<Vec<_>>().join(", "),

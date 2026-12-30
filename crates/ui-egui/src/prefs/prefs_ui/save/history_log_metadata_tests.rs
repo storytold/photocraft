@@ -114,6 +114,26 @@ fn detailed_metadata_puts_the_event_and_its_parameters_after_each_step() {
 }
 
 #[test]
+fn history_uses_the_shell_label_for_zoom_in() {
+    for (detail, expected) in [(prefs::LogDetail::Concise, "Zoom In\n"), (prefs::LogDetail::Detailed, "Zoom In\nZoom In\t\n")] {
+        let (mut app, _) = app(prefs::LogDestination::Metadata, detail);
+        app.session.journal.push(("view.zoomIn".into(), json!({})));
+        history_log(&mut app);
+        assert_eq!(history(&app), expected);
+    }
+}
+
+#[test]
+fn detailed_history_keeps_integer_values_and_puts_multiline_text_on_one_line() {
+    let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Detailed);
+    app.session.journal.push(("file.fileInfo".into(), json!({"description": "Spring\nPhoto\tNotes", "count": 9_007_199_254_740_993_u64})));
+    history_log(&mut app);
+    let text = history(&app);
+    assert_eq!(text.lines().count(), 2);
+    assert!(text.contains("Spring Photo Notes") && text.contains("9007199254740993"), "{text:?}");
+}
+
+#[test]
 fn sessions_only_metadata_keeps_only_the_saved_line() {
     let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::SessionsOnly);
     step(&mut app, "edit.fill", json!({"color": "#ff0000"}));
@@ -228,7 +248,7 @@ fn the_history_round_trips_through_psd_and_pcraft() {
 fn unmeasured_saves_a_copy_and_exports_write_nothing() {
     let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Concise);
     let before = app.session.active().unwrap().doc.metadata.xmp.clone();
-    for id in ["file.saveACopy", "file.export.exportAs", "file.new", "file.close"] {
+    for id in ["file.saveACopy", "file.export.exportAs", "file.export.layersToFiles", "file.export.colorLookupTables", "file.new", "file.close"] {
         app.session.journal.push((id.into(), json!({"path": "/work/copy.png"})));
         history_log(&mut app);
     }
