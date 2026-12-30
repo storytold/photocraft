@@ -508,7 +508,8 @@ pub fn drop_floating(s: &mut Session) -> Result<Value> {
     Ok(json!({"dropped": true, "offset": [dx, dy]}))
 }
 
-/// Commands that leave a floating piece floating: its own, and ones that don't touch documents.
+/// Commands that leave a floating piece floating: its own, and ones that don't touch documents, such as the libraries', which
+/// add no History step (#31322).
 fn keeps_floating(id: &str) -> bool {
     matches!(
         id,
@@ -543,7 +544,7 @@ fn keeps_floating(id: &str) -> bool {
             // They read their file once, refuse what they must and then drop the piece themselves (#31490).
             | "type.characterStyle.load"
             | "type.paragraphStyle.load"
-    ) || ["view.", "window.", "help.", "prefs."].iter().any(|p| id.starts_with(p))
+    ) || ["view.", "window.", "help.", "prefs.", "library."].iter().any(|p| id.starts_with(p))
 }
 
 /// Commands that step the history over a floating piece instead of dropping it: Undo, Redo and

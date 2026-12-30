@@ -1,0 +1,336 @@
+//! #31322: libraries of colours, styles and graphics are files, so they survive a restart and two programs can use them.
+
+use serde_json::{Value, json};
+
+use photocraft_doc::LayerContent;
+use photocraft_geom::Rect;
+
+use super::{graphic_document, item_layer_style};
+use crate::Session;
+use crate::preset_store::{LIBRARIES_DIR, MemBackend, PresetBackend, PresetStoreExt, library_file_limit, open};
+
+/// A program started with these files, and what it had to say about them.
+fn start(files: &MemBackend) -> (Session, Vec<String>) {
+    let mut s = crate::session();
+    let warnings = s.attach_preset_store(open(Box::new(files.clone())));
+    (s, warnings)
+}
+
+fn run(s: &mut Session, id: &str, params: Value) -> Value {
+    s.execute(id, params).unwrap_or_else(|e| panic!("{id}: {e}"))
+}
+
+/// A picture with a red 20 x 10 px layer that has a stroke, `Box`, and the type layer `Hello` above it.
+fn picture(s: &mut Session) {
+    run(s, "file.new", json!({"width": 80, "height": 60}));
+    run(s, "layer.new.layer", json!({"name": "Box"}));
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(30, 20, 50, 30), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    run(s, "type.create", json!({"text": "Hello", "x": 5, "y": 40, "size": 20}));
+}
+
+fn layer(s: &Session, name: &str) -> u64 {
+    let doc = &s.active().unwrap().doc;
+    doc.walk().into_iter().find(|(_, _, l)| l.name == name).unwrap_or_else(|| panic!("no layer {name}")).2.id.0
+}
+
+fn create(s: &mut Session, name: &str) -> String {
+    run(s, "library.create", json!({"name": name}))["library"].as_str().unwrap().to_string()
+}
+
+fn add(s: &mut Session, library: &str, params: Value) -> String {
+    let mut p = params;
+    p["library"] = json!(library);
+    run(s, "library.add", p)["item"].as_str().unwrap().to_string()
+}
+
+fn items(s: &mut Session, library: &str) -> Vec<Value> {
+    run(s, "library.get", json!({"library": library}))["items"].as_array().unwrap().clone()
+}
+
+/// `field` of every library or item.
+fn each(list: &[Value], field: &str) -> Vec<String> {
+    list.iter().map(|v| v[field].as_str().unwrap().to_string()).collect()
+}
+
+fn libraries(s: &mut Session) -> Vec<String> {
+    each(run(s, "library.list", json!({}))["libraries"].as_array().unwrap(), "name")
+}
+
+#[test]
+fn every_kind_of_item_is_there_after_a_restart() {
+    let files = MemBackend::default();
+    let (mut s, _) = start(&files);
+    picture(&mut s);
+    let (pixels, text) = (layer(&s, "Box"), layer(&s, "Hello"));
+    run(&mut s, "layer.layerStyle.stroke", json!({"layer": pixels, "size": 3}));
+    run(&mut s, "tools.setColors", json!({"foreground": [1.0, 128.0 / 255.0, 0.0, 1.0]}));
+    let library = create(&mut s, "Mine");
+    let before = (s.active().unwrap().doc.clone(), s.active().unwrap().history.past_len(), s.active().unwrap().is_dirty());
+    add(&mut s, &library, json!({"type": "color"}));
+    add(&mut s, &library, json!({"type": "characterStyle", "layer": text}));
+    add(&mut s, &library, json!({"type": "layerStyle", "layer": pixels}));
+    let graphic = add(&mut s, &library, json!({"type": "graphic", "layer": text}));
+    let boxed = add(&mut s, &library, json!({"type": "graphic", "layers": [pixels, text], "name": "Both"}));
+    let st = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&st.doc, &before.0) && (st.history.past_len(), st.is_dirty()) == (before.1, before.2), "the document is left alone");
+
+    let (mut s, warnings) = start(&files);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(libraries(&mut s), ["Mine"]);
+    let found = items(&mut s, "Mine");
+    assert_eq!(each(&found, "type"), ["color", "characterStyle", "layerStyle", "graphic", "graphic"]);
+    let font = found[1]["attrs"]["font_family"].as_str().unwrap();
+    assert_eq!(each(&found, "name"), ["#FF8000", if font.is_empty() { "Character Style" } else { font }, "Box", "Hello", "Both"]);
+    assert_eq!((&found[0]["hex"], &found[1]["attrs"]["size_pt"], &found[2]["effects"]), (&json!("#ff8000"), &json!(20.0), &json!(["stroke"])));
+
+    let doc = graphic_document(&s, &library, &graphic).unwrap();
+    assert!(matches!(&doc.layers[0].content, LayerContent::Text(t) if t.text == "Hello"), "still type");
+    assert!(doc.size.width < 80 && doc.size.height < 60, "cropped to the text: {:?}", doc.size);
+    let both = graphic_document(&s, &library, &boxed).unwrap();
+    assert_eq!(both.layers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Box", "Hello"]);
+    assert_eq!((json!(both.size.width), json!(both.size.height)), (found[4]["width"].clone(), found[4]["height"].clone()));
+}
+
+/// Dropping a piece that is being moved would be a History step.
+#[test]
+fn a_floating_selection_stays_afloat() {
+    let (mut s, _) = start(&MemBackend::default());
+    picture(&mut s);
+    let pixels = layer(&s, "Box");
+    run(&mut s, "layer.select", json!({"layer": pixels}));
+    run(&mut s, "select.rect", json!({"x": 30, "y": 20, "width": 10, "height": 10}));
+    run(&mut s, "select.float", json!({"dx": 5, "dy": 0}));
+    let steps = s.active().unwrap().history.past_len();
+    let library = create(&mut s, "Mine");
+    let item = add(&mut s, &library, json!({"type": "graphic", "layer": pixels}));
+    run(&mut s, "library.removeItem", json!({"library": library, "item": item}));
+    assert!(items(&mut s, &library).is_empty());
+    let st = s.active().unwrap();
+    assert!(st.floating.is_some() && st.history.past_len() == steps);
+}
+
+/// Names and content do not tell items apart, so each can be changed alone.
+#[test]
+fn equal_items_stay_apart() {
+    let (mut s, _) = start(&MemBackend::default());
+    let library = create(&mut s, "Mine");
+    let [a, b] = [(); 2].map(|()| add(&mut s, &library, json!({"type": "color", "color": "#336699"})));
+    let copy = run(&mut s, "library.duplicateItem", json!({"library": library, "item": a}))["item"].as_str().unwrap().to_string();
+    assert_eq!(each(&items(&mut s, &library), "name"), ["#336699"; 3]);
+    run(&mut s, "library.renameItem", json!({"library": library, "item": copy, "name": "Sea"}));
+    run(&mut s, "library.removeItem", json!({"library": library, "item": a}));
+    let left = items(&mut s, &library);
+    let mut left: Vec<_> = each(&left, "id").into_iter().zip(each(&left, "name")).collect();
+    left.sort_by_key(|(_, name)| name.clone());
+    assert_eq!(left, [(b, "#336699".to_string()), (copy, "Sea".to_string())]);
+    // Two libraries of one name: the name alone picks neither.
+    let other = create(&mut s, "Mine");
+    assert!(s.execute("library.delete", json!({"library": "Mine"})).is_err());
+    run(&mut s, "library.delete", json!({"library": other}));
+    assert_eq!(items(&mut s, "Mine").len(), 2);
+}
+
+/// The ids become file names.
+#[test]
+fn an_id_that_is_a_path_is_refused() {
+    let files = MemBackend::default();
+    let (mut s, _) = start(&files);
+    let library = create(&mut s, "Mine");
+    let item = add(&mut s, &library, json!({"type": "color"}));
+    let before = files.list().unwrap();
+    for id in ["", "..", "../index", &format!("{item}.json"), &item.to_uppercase()] {
+        assert!(s.execute("library.removeItem", json!({"library": library, "item": id})).is_err(), "{id:?}");
+        assert!(s.execute("library.delete", json!({"library": id})).is_err(), "{id:?}");
+        assert!(s.libraries().unwrap().delete(id).is_err(), "{id:?}");
+    }
+    assert_eq!(files.list().unwrap(), before);
+}
+
+#[test]
+fn two_running_programs_keep_each_others_changes() {
+    let files = MemBackend::default();
+    let ((mut a, _), (mut b, _)) = (start(&files), start(&files));
+    let library = create(&mut a, "Ours");
+    add(&mut a, &library, json!({"type": "color", "color": "#111111"}));
+    add(&mut b, &library, json!({"type": "color", "color": "#222222"}));
+    run(&mut b, "library.rename", json!({"library": library, "name": "Both"}));
+    add(&mut a, &library, json!({"type": "color", "color": "#333333"}));
+    for s in [&mut a, &mut b] {
+        assert_eq!(libraries(s), ["Both"]);
+        let mut names = each(&items(s, &library), "name");
+        names.sort();
+        assert_eq!(names, ["#111111", "#222222", "#333333"]);
+    }
+    run(&mut b, "library.delete", json!({"library": library}));
+    assert!(a.execute("library.add", json!({"library": library, "type": "color"})).is_err());
+    assert!(libraries(&mut a).is_empty() && files.list().unwrap().is_empty(), "nothing is left behind");
+}
+
+/// Files where another program deletes every library just before this one writes an item, after `left` more items.
+struct DeletedMeanwhile {
+    files: MemBackend,
+    left: std::sync::Mutex<u32>,
+}
+
+impl PresetBackend for DeletedMeanwhile {
+    fn list(&self) -> Result<Vec<(String, u64)>, String> {
+        self.files.list()
+    }
+    fn read(&self, name: &str, max: u64) -> Result<Vec<u8>, String> {
+        self.files.read(name, max)
+    }
+    fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        let mut left = self.left.lock().unwrap();
+        if name.ends_with(".json") && name.matches('.').count() == 2 {
+            if *left == 0 {
+                self.list()?.into_iter().filter(|(name, _)| library_file_limit(name).is_some()).try_for_each(|(name, _)| self.remove(&name))?;
+            }
+            *left = left.saturating_sub(1);
+        }
+        self.files.write(name, bytes)
+    }
+    fn remove(&self, name: &str) -> Result<(), String> {
+        self.files.remove(name)
+    }
+}
+
+#[test]
+fn an_item_written_into_a_library_that_is_being_deleted_goes_with_it() {
+    for id in ["library.add", "library.renameItem", "library.duplicateItem"] {
+        let files = MemBackend::default();
+        let mut s = crate::session();
+        s.attach_preset_store(open(Box::new(DeletedMeanwhile { files: files.clone(), left: 1.into() })));
+        picture(&mut s);
+        let text = layer(&s, "Hello");
+        let library = create(&mut s, "Mine");
+        let item = add(&mut s, &library, json!({"type": "graphic", "layer": text}));
+        let params = match id {
+            "library.add" => json!({"library": library, "type": "graphic", "layer": text}),
+            "library.renameItem" => json!({"library": library, "item": item, "name": "New"}),
+            _ => json!({"library": library, "item": item}),
+        };
+        assert!(s.execute(id, params).is_err(), "{id}");
+        assert!(files.list().unwrap().iter().all(|(name, _)| library_file_limit(name).is_none()), "{id}: {:?}", files.list());
+    }
+}
+
+#[test]
+fn a_damaged_or_missing_file_is_reported_and_costs_nothing_else() {
+    let files = MemBackend::default();
+    let (mut s, _) = start(&files);
+    picture(&mut s);
+    let [good, damaged, missing] = ["Good", "Damaged", "Missing"].map(|name| create(&mut s, name));
+    let text = layer(&s, "Hello");
+    for library in [&good, &damaged, &missing] {
+        add(&mut s, library, json!({"type": "color", "color": "#445566"}));
+    }
+    let [bare, broken, newer] = [(); 3].map(|()| add(&mut s, &good, json!({"type": "graphic", "layer": text})));
+    let path = |name: String| format!("{LIBRARIES_DIR}/{name}");
+    files.write(&path(format!("{damaged}.json")), b"{\"format\":").unwrap();
+    files.remove(&path(format!("{missing}.json"))).unwrap();
+    files.remove(&path(format!("{good}.{bare}.pcraft"))).unwrap();
+    files.write(&path(format!("{good}.{broken}.json")), b"not json").unwrap();
+    let newer = path(format!("{good}.{newer}.json"));
+    let text = String::from_utf8(files.read(&newer, u64::MAX).unwrap()).unwrap();
+    files.write(&newer, text.replace("\"graphic\"", "\"hologram\"").as_bytes()).unwrap();
+    let before = files.list().unwrap();
+
+    let (mut s, warnings) = start(&files);
+    for library in [&damaged, &missing] {
+        assert_eq!(warnings.iter().filter(|w| w.contains(library.as_str())).count(), 1, "{warnings:?}");
+    }
+    assert_eq!(libraries(&mut s), ["Good"]);
+    let got = run(&mut s, "library.get", json!({"library": good}));
+    assert_eq!(each(got["items"].as_array().unwrap(), "name"), ["#445566"]);
+    assert_eq!(got["problems"].as_array().unwrap().len(), 3, "{got}");
+    assert_eq!(files.list().unwrap(), before, "the files are left for a program that can read them");
+}
+
+/// The program ended between marking the library and removing its files.
+#[test]
+fn a_deletion_that_was_cut_short_is_finished_at_the_next_start() {
+    let files = MemBackend::default();
+    let (mut s, _) = start(&files);
+    let library = create(&mut s, "Gone");
+    add(&mut s, &library, json!({"type": "color"}));
+    let name = format!("{LIBRARIES_DIR}/{library}.json");
+    let mut record: Value = serde_json::from_slice(&files.read(&name, u64::MAX).unwrap()).unwrap();
+    record["deleted"] = json!(true);
+    files.write(&name, record.to_string().as_bytes()).unwrap();
+    assert!(libraries(&mut s).is_empty());
+    let (_, warnings) = start(&files);
+    assert!(warnings.is_empty() && files.list().unwrap().is_empty(), "{warnings:?}");
+}
+
+/// A newer version may keep more in a file than this one knows.
+#[test]
+fn a_rename_keeps_what_a_newer_version_wrote() {
+    let files = MemBackend::default();
+    let (mut s, _) = start(&files);
+    let library = create(&mut s, "Mine");
+    let item = add(&mut s, &library, json!({"type": "color"}));
+    for name in [format!("{LIBRARIES_DIR}/{library}.json"), format!("{LIBRARIES_DIR}/{library}.{item}.json")] {
+        let mut record: Value = serde_json::from_slice(&files.read(&name, u64::MAX).unwrap()).unwrap();
+        record["description"] = json!("for the poster");
+        files.write(&name, record.to_string().as_bytes()).unwrap();
+    }
+    run(&mut s, "library.rename", json!({"library": library, "name": "Poster"}));
+    run(&mut s, "library.renameItem", json!({"library": library, "item": item, "name": "Sky"}));
+    for (name, _) in files.list().unwrap() {
+        let text = String::from_utf8(files.read(&name, u64::MAX).unwrap()).unwrap();
+        assert!(text.contains("for the poster") && (text.contains("Poster") || text.contains("Sky")), "{text}");
+    }
+}
+
+/// The app loads its store in the background, and a headless session has none.
+#[test]
+fn libraries_made_without_a_store_say_so_and_move_into_it() {
+    let mut s = crate::session();
+    picture(&mut s);
+    let made = run(&mut s, "library.create", json!({"name": "Early"}));
+    assert_eq!(made["stored"], json!(false));
+    let library = made["library"].as_str().unwrap().to_string();
+    let text = layer(&s, "Hello");
+    let item = add(&mut s, &library, json!({"type": "graphic", "layer": text}));
+    let files = MemBackend::default();
+    assert!(s.attach_preset_store(open(Box::new(files.clone()))).is_empty());
+    assert_eq!(run(&mut s, "library.list", json!({}))["stored"], json!(true));
+    let (s, _) = start(&files);
+    assert_eq!(graphic_document(&s, &library, &item).unwrap().layers.len(), 1);
+}
+
+#[test]
+fn a_layer_style_brings_the_pattern_it_paints_with() {
+    let files = MemBackend::default();
+    let (mut s, _) = start(&files);
+    picture(&mut s);
+    let pixels = layer(&s, "Box");
+    run(&mut s, "layer.layerStyle.patternOverlay", json!({"layer": pixels}));
+    let used = s.active().unwrap().doc.patterns.clone();
+    let library = create(&mut s, "Mine");
+    let item = add(&mut s, &library, json!({"type": "layerStyle", "layer": pixels}));
+    let (s, _) = start(&files);
+    let (style, patterns) = item_layer_style(&s, &library, &item).unwrap();
+    assert_eq!((style.effects.len(), patterns.len()), (1, 1));
+    assert!(used.iter().any(|p| p.surface == patterns[0].surface), "the same tile");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_folder_on_disk_keeps_them() {
+    let dir = std::env::temp_dir().join(format!("photocraft-libraries-{}", std::process::id()));
+    let mut s = crate::session();
+    s.attach_preset_store(crate::preset_store::open_dir(&dir));
+    let library = create(&mut s, "Mine");
+    add(&mut s, &library, json!({"type": "color"}));
+    let mut again = crate::session();
+    let warnings = again.attach_preset_store(crate::preset_store::open_dir(&dir));
+    let found = (libraries(&mut again), items(&mut again, "Mine").len());
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(found, (vec!["Mine".to_string()], 1));
+}

@@ -1,0 +1,466 @@
+//! Window › Libraries: named libraries of colours, character styles, layer styles and graphics that every document can use
+//! (#31322). Like the default type styles they are not held in the session: every call reads and writes the files as they are
+//! at that moment.
+//!
+//! Each library and each item is a file of its own under [`LIBRARIES_DIR`], named by random ids:
+//!
+//! - `<library>.json`: the library's name and dates;
+//! - `<library>.<item>.json`: an item's name, dates and [`Asset`];
+//! - `<library>.<item>.pcraft`: the document a graphic keeps its layers in, or the patterns a layer style paints with.
+//!
+//! So two running programs that change different things write different files, and neither overwrites the other's change.
+//! An item counts from the moment its `.json` is there, so its document is written first. Deleting a library marks its file
+//! before the items go: an item another program writes meanwhile is taken back, and a deletion that was cut short is finished
+//! at the next start.
+//!
+//! A file that cannot be read is left alone and reported; the other libraries and items still work. Fields and asset types a
+//! newer version wrote are kept when this one rewrites a file.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use super::{MemBackend, PresetBackend, PresetStoreExt, missing_file};
+use crate::presets::styles::StylePreset;
+use crate::presets::swatches::SwatchColor;
+use crate::{Result, Session};
+
+/// The subdirectory with the libraries.
+pub const LIBRARIES_DIR: &str = "libraries";
+/// The largest library or item file read or written.
+pub const MAX_LIBRARY_RECORD_BYTES: u64 = 4 << 20;
+/// The largest document of a graphic, or of a layer style's patterns, read or written.
+pub const MAX_LIBRARY_DOCUMENT_BYTES: u64 = 256 << 20;
+/// Most libraries.
+pub const MAX_LIBRARIES: usize = 1_000;
+/// Most items in a library.
+pub const MAX_LIBRARY_ITEMS: usize = 10_000;
+/// Nothing is added once all libraries together take this much.
+pub const MAX_LIBRARIES_BYTES: u64 = 2 << 30;
+/// The longest name of a library or an item, in characters.
+pub const MAX_LIBRARY_NAME: usize = 255;
+
+const LIBRARY_FORMAT: &str = "photocraft-library";
+const ITEM_FORMAT: &str = "photocraft-library-item";
+const RECORD: &str = "json";
+const DOCUMENT: &str = "pcraft";
+
+/// What an item of a library is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Asset {
+    Color {
+        color: SwatchColor,
+    },
+    /// The attributes of a [`CharStyle`](photocraft_doc::text::CharStyle).
+    CharacterStyle {
+        attrs: photocraft_doc::text_styles::StyleAttrs,
+    },
+    /// The style's own name is empty: the item has it. `patterns`: the item's document has patterns its effects paint with.
+    LayerStyle {
+        style: StylePreset,
+        #[serde(default)]
+        patterns: bool,
+    },
+    /// The size of its document in pixels.
+    Graphic {
+        width: u32,
+        height: u32,
+    },
+}
+
+/// A library or an item: what the file says beside its content.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Record {
+    format: String,
+    version: u32,
+    name: String,
+    /// Milliseconds since 1970.
+    #[serde(default)]
+    created: u64,
+    #[serde(default)]
+    modified: u64,
+    /// The library is being deleted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    deleted: bool,
+    /// An item's [`Asset`].
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    asset: Value,
+    /// Fields this version does not know.
+    #[serde(flatten)]
+    rest: Map<String, Value>,
+}
+
+impl Record {
+    fn new(format: &str, name: &str, asset: Value) -> Self {
+        let now = now();
+        Self { format: format.into(), version: 1, name: name.into(), created: now, modified: now, deleted: false, asset, rest: Map::new() }
+    }
+
+    fn decode(bytes: &[u8], format: &str) -> std::result::Result<Self, String> {
+        let record: Self = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        if record.format != format {
+            return Err(format!("unknown format `{}`", record.format));
+        }
+        if record.version != 1 {
+            return Err(format!("unsupported version {}", record.version));
+        }
+        if record.name.chars().count() > MAX_LIBRARY_NAME {
+            return Err(format!("a name longer than {MAX_LIBRARY_NAME} characters"));
+        }
+        Ok(record)
+    }
+
+    fn encode(&self) -> std::result::Result<Vec<u8>, String> {
+        let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > MAX_LIBRARY_RECORD_BYTES {
+            return Err(format!("the item takes more than {} MB", MAX_LIBRARY_RECORD_BYTES >> 20));
+        }
+        Ok(bytes)
+    }
+}
+
+/// The time in milliseconds, later than at the last call: items made in one go keep their order.
+fn now() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    let later = |last: u64| now.max(last.saturating_add(1));
+    later(LAST.update(Ordering::Relaxed, Ordering::Relaxed, later))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Library {
+    pub id: String,
+    pub name: String,
+    /// Milliseconds since 1970, as [`Self::modified`].
+    pub created: u64,
+    pub modified: u64,
+    /// How many item files it has.
+    pub items: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LibraryItem {
+    pub id: String,
+    pub name: String,
+    /// Milliseconds since 1970, as [`Self::modified`].
+    pub created: u64,
+    pub modified: u64,
+    /// Bytes its files take.
+    pub size: u64,
+    pub asset: Asset,
+}
+
+/// What could be read, and a message for each file that could not.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Listing<T> {
+    pub found: Vec<T>,
+    pub problems: Vec<String>,
+}
+
+/// A file under [`LIBRARIES_DIR`]: its library, its item (none for the library's own file) and its extension.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct FileName {
+    library: String,
+    item: Option<String>,
+    extension: &'static str,
+}
+
+impl FileName {
+    fn library(library: &str) -> Self {
+        Self { library: library.into(), item: None, extension: RECORD }
+    }
+
+    fn item(library: &str, item: &str, extension: &'static str) -> Self {
+        Self { library: library.into(), item: Some(item.into()), extension }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        let leaf = name.strip_prefix(LIBRARIES_DIR)?.strip_prefix('/')?;
+        let (stem, extension) = leaf.rsplit_once('.')?;
+        let extension = [RECORD, DOCUMENT].into_iter().find(|known| *known == extension)?;
+        let (library, item) = stem.split_once('.').map_or((stem, None), |(library, item)| (library, Some(item)));
+        let known = is_id(library) && item.is_none_or(is_id) && (item.is_some() || extension == RECORD);
+        known.then(|| Self { library: library.into(), item: item.map(str::to_string), extension })
+    }
+}
+
+impl std::fmt::Display for FileName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { library, item, extension } = self;
+        match item {
+            Some(item) => write!(f, "{LIBRARIES_DIR}/{library}.{item}.{extension}"),
+            None => write!(f, "{LIBRARIES_DIR}/{library}.{extension}"),
+        }
+    }
+}
+
+fn is_id(id: &str) -> bool {
+    id.len() == 16 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn fresh_id() -> String {
+    format!("{:08x}{:08x}", crate::filters_ext::fresh_seed(), crate::filters_ext::fresh_seed())
+}
+
+/// The largest file of this name, `None` for a name that is no file of a library.
+pub fn library_file_limit(name: &str) -> Option<u64> {
+    FileName::parse(name).map(|file| if file.extension == DOCUMENT { MAX_LIBRARY_DOCUMENT_BYTES } else { MAX_LIBRARY_RECORD_BYTES })
+}
+
+/// The libraries made while the session has no store: in a headless session, and until the store is loaded.
+#[derive(Default)]
+pub struct UnsavedLibraries(MemBackend);
+
+/// The libraries of a session's store ([`PresetStoreExt::libraries`]).
+pub struct Libraries<'a> {
+    files: &'a dyn PresetBackend,
+    /// Whether they are still there after a restart.
+    pub stored: bool,
+}
+
+type Outcome<T> = std::result::Result<T, String>;
+
+impl Libraries<'_> {
+    fn names(&self) -> Outcome<BTreeMap<FileName, u64>> {
+        Ok(self.files.list()?.into_iter().filter_map(|(name, size)| Some((FileName::parse(&name)?, size))).collect())
+    }
+
+    fn read(&self, file: &FileName) -> Outcome<Vec<u8>> {
+        let max = if file.extension == DOCUMENT { MAX_LIBRARY_DOCUMENT_BYTES } else { MAX_LIBRARY_RECORD_BYTES };
+        self.files.read(&file.to_string(), max)
+    }
+
+    fn write(&self, file: &FileName, bytes: &[u8]) -> Outcome<()> {
+        self.files.write(&file.to_string(), bytes)
+    }
+
+    fn remove(&self, file: &FileName) -> Outcome<()> {
+        self.files.remove(&file.to_string())
+    }
+
+    /// The library's record; an error for one that is gone or being deleted.
+    fn library(&self, id: &str) -> Outcome<Record> {
+        let gone = || format!("there is no library `{id}`");
+        if !is_id(id) {
+            return Err(gone());
+        }
+        let file = FileName::library(id);
+        let bytes = self.read(&file).map_err(|e| if missing_file(&e) { gone() } else { e })?;
+        let record = Record::decode(&bytes, LIBRARY_FORMAT).map_err(|e| format!("{file}: {e}"))?;
+        if record.deleted { Err(gone()) } else { Ok(record) }
+    }
+
+    fn item(&self, library: &str, id: &str) -> Outcome<Record> {
+        self.library(library)?;
+        let gone = || format!("there is no item `{id}` in this library");
+        if !is_id(id) {
+            return Err(gone());
+        }
+        let file = FileName::item(library, id, RECORD);
+        let bytes = self.read(&file).map_err(|e| if missing_file(&e) { gone() } else { e })?;
+        Record::decode(&bytes, ITEM_FORMAT).map_err(|e| format!("{file}: {e}"))
+    }
+
+    /// Every library, by name.
+    pub fn list(&self) -> Outcome<Listing<Library>> {
+        let files = self.names()?;
+        let mut items: BTreeMap<&str, usize> = BTreeMap::new();
+        for file in files.keys().filter(|file| file.item.is_some() && file.extension == RECORD) {
+            *items.entry(&file.library).or_default() += 1;
+        }
+        let mut listing = Listing { found: Vec::new(), problems: Vec::new() };
+        for file in files.keys().filter(|file| file.item.is_none()) {
+            let items = items.remove(file.library.as_str()).unwrap_or_default();
+            match self.read(file).and_then(|bytes| Record::decode(&bytes, LIBRARY_FORMAT)) {
+                Ok(Record { deleted: true, .. }) => {}
+                Ok(Record { name, created, modified, .. }) => listing.found.push(Library { id: file.library.clone(), name, created, modified, items }),
+                Err(e) => listing.problems.push(format!("Libraries: {file} skipped: {e}")),
+            }
+        }
+        // Items whose library file is missing: whatever it was called, they are still on the disk.
+        listing
+            .problems
+            .extend(items.iter().map(|(id, n)| format!("Libraries: {} is missing; items of that library left on the disk: {n}", FileName::library(id))));
+        listing.found.sort_by_cached_key(|l| (l.name.to_lowercase(), l.id.clone()));
+        Ok(listing)
+    }
+
+    /// The items of a library, in the order they were added.
+    pub fn items(&self, library: &str) -> Outcome<Listing<LibraryItem>> {
+        self.library(library)?;
+        let files = self.names()?;
+        let mut listing = Listing { found: Vec::new(), problems: Vec::new() };
+        for (file, size) in files.iter().filter(|(file, _)| file.library == library && file.extension == RECORD) {
+            let Some(id) = &file.item else { continue };
+            let document = files.get(&FileName::item(library, id, DOCUMENT));
+            match self.read(file).and_then(|bytes| Record::decode(&bytes, ITEM_FORMAT)).and_then(|r| Ok((asset(&r)?, r))) {
+                Ok((Asset::Graphic { .. } | Asset::LayerStyle { patterns: true, .. }, _)) if document.is_none() => {
+                    listing.problems.push(format!("Libraries: {file} skipped: {} is missing", FileName::item(library, id, DOCUMENT)));
+                }
+                Ok((asset, Record { name, created, modified, .. })) => {
+                    let size = size + document.copied().unwrap_or_default();
+                    listing.found.push(LibraryItem { id: id.clone(), name, created, modified, size, asset });
+                }
+                Err(e) => listing.problems.push(format!("Libraries: {file} skipped: {e}")),
+            }
+        }
+        listing.found.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
+        Ok(listing)
+    }
+
+    /// Makes an empty library and returns its id. Another library may have the same name.
+    pub fn create(&self, name: &str) -> Outcome<String> {
+        if self.names()?.keys().filter(|file| file.item.is_none()).count() >= MAX_LIBRARIES {
+            return Err(format!("there are {MAX_LIBRARIES} libraries already, the most there can be"));
+        }
+        let id = fresh_id();
+        self.write(&FileName::library(&id), &Record::new(LIBRARY_FORMAT, name, Value::Null).encode()?)?;
+        Ok(id)
+    }
+
+    pub fn rename(&self, library: &str, name: &str) -> Outcome<()> {
+        let record = Record { name: name.into(), modified: now(), ..self.library(library)? };
+        self.write(&FileName::library(library), &record.encode()?)
+    }
+
+    /// Deletes a library with all its items.
+    pub fn delete(&self, library: &str) -> Outcome<()> {
+        let record = Record { deleted: true, ..self.library(library)? };
+        self.write(&FileName::library(library), &record.encode()?)?;
+        // It is gone from every list now. What cannot be removed yet goes at the next start.
+        self.finish_deleting(library).ok();
+        Ok(())
+    }
+
+    fn finish_deleting(&self, library: &str) -> Outcome<()> {
+        // Each item's record goes before its document, so none is left without its layers.
+        for file in self.names()?.keys().filter(|file| file.library == library && file.item.is_some()) {
+            self.remove(file)?;
+        }
+        self.remove(&FileName::library(library))
+    }
+
+    /// Adds an item and returns its id. `document` is what a graphic, or a layer style with patterns, keeps beside it.
+    pub fn add(&self, library: &str, name: &str, asset: &Asset, document: Option<&[u8]>) -> Outcome<String> {
+        let asset = serde_json::to_value(asset).map_err(|e| e.to_string())?;
+        self.put(library, &Record::new(ITEM_FORMAT, name, asset), document)
+    }
+
+    fn put(&self, library: &str, record: &Record, document: Option<&[u8]>) -> Outcome<String> {
+        self.library(library)?;
+        let bytes = record.encode()?;
+        // Reading it back would fail, so it is not written.
+        asset(&Record::decode(&bytes, ITEM_FORMAT)?)?;
+        let files = self.names()?;
+        if files.keys().filter(|file| file.library == library && file.item.is_some() && file.extension == RECORD).count() >= MAX_LIBRARY_ITEMS {
+            return Err(format!("the library has {MAX_LIBRARY_ITEMS} items already, the most it can hold"));
+        }
+        let new = bytes.len() as u64 + document.map_or(0, |d| d.len() as u64);
+        if document.is_some_and(|d| d.len() as u64 > MAX_LIBRARY_DOCUMENT_BYTES) {
+            return Err(format!("the item takes more than {} MB", MAX_LIBRARY_DOCUMENT_BYTES >> 20));
+        }
+        if files.values().sum::<u64>().saturating_add(new) > MAX_LIBRARIES_BYTES {
+            return Err(format!("the libraries take {} GB already, the most they can", MAX_LIBRARIES_BYTES >> 30));
+        }
+        let id = fresh_id();
+        let (record, layers) = (FileName::item(library, &id, RECORD), FileName::item(library, &id, DOCUMENT));
+        let written = document.map_or(Ok(()), |d| self.write(&layers, d)).and_then(|()| self.write_item(&record, &bytes));
+        if written.is_err() {
+            self.remove(&layers).ok();
+        }
+        written.map(|()| id)
+    }
+
+    /// Writes an item's record. Another program may have deleted the library since it was read: it removed the items it saw,
+    /// and this one goes too.
+    fn write_item(&self, record: &FileName, bytes: &[u8]) -> Outcome<()> {
+        self.write(record, bytes)?;
+        self.library(&record.library).map(|_| ()).inspect_err(|_| {
+            self.remove(record).ok();
+        })
+    }
+
+    pub fn rename_item(&self, library: &str, item: &str, name: &str) -> Outcome<()> {
+        let record = Record { name: name.into(), modified: now(), ..self.item(library, item)? };
+        self.write_item(&FileName::item(library, item, RECORD), &record.encode()?)
+    }
+
+    /// A copy with the same name, as a new item. Returns its id.
+    pub fn duplicate_item(&self, library: &str, item: &str) -> Outcome<String> {
+        let now = now();
+        let record = Record { created: now, modified: now, ..self.item(library, item)? };
+        let document = self.document(library, item)?;
+        self.put(library, &record, document.as_deref())
+    }
+
+    pub fn remove_item(&self, library: &str, item: &str) -> Outcome<()> {
+        self.library(library)?;
+        let (record, document) = (FileName::item(library, item, RECORD), FileName::item(library, item, DOCUMENT));
+        // One that cannot be read can be removed as well.
+        if !is_id(item) || !self.names()?.contains_key(&record) {
+            return Err(format!("there is no item `{item}` in this library"));
+        }
+        self.remove(&record)?;
+        self.remove(&document)
+    }
+
+    /// What an item is.
+    pub fn asset(&self, library: &str, item: &str) -> Outcome<Asset> {
+        asset(&self.item(library, item)?)
+    }
+
+    /// The document an item keeps beside it, if it has one.
+    pub fn document(&self, library: &str, item: &str) -> Outcome<Option<Vec<u8>>> {
+        self.item(library, item)?;
+        let file = FileName::item(library, item, DOCUMENT);
+        if self.names()?.contains_key(&file) { self.read(&file).map(Some) } else { Ok(None) }
+    }
+}
+
+fn asset(record: &Record) -> Outcome<Asset> {
+    from_value(&record.asset)
+}
+
+fn from_value<T: DeserializeOwned>(value: &Value) -> Outcome<T> {
+    serde_json::from_value(value.clone()).map_err(|e| e.to_string())
+}
+
+/// Finishes what an earlier run began to delete, and returns a message for each library that cannot be read.
+pub(super) fn check(files: &dyn PresetBackend) -> Vec<String> {
+    let libraries = Libraries { files, stored: true };
+    let names = match libraries.names() {
+        Ok(names) => names,
+        // Said of the store as a whole already.
+        Err(_) => return Vec::new(),
+    };
+    for file in names.keys().filter(|file| file.item.is_none()) {
+        if libraries.read(file).and_then(|bytes| Record::decode(&bytes, LIBRARY_FORMAT)).is_ok_and(|record| record.deleted) {
+            libraries.finish_deleting(&file.library).ok();
+        }
+    }
+    libraries.list().map(|listing| listing.problems).unwrap_or_default()
+}
+
+/// Libraries made before the store was loaded move into it. A failed write is the warning returned.
+pub(super) fn write_kept_in_memory(s: &Session) -> Option<String> {
+    let memory = &s.slot::<UnsavedLibraries>().ok()?.0;
+    let store = Libraries { files: s.preset_store()?.backend.as_ref(), stored: true };
+    let kept = Libraries { files: memory, stored: false };
+    let mut names: Vec<FileName> = kept.names().ok()?.into_keys().collect();
+    // The library, then the documents, then the items that need them.
+    names.sort_by_key(|file| (file.item.is_some(), file.extension == RECORD));
+    let moved = names.iter().try_for_each(|file| store.write(file, &kept.read(file)?).and_then(|()| kept.remove(file)));
+    moved.err().map(|e| format!("Couldn't save the libraries made before the preset store was loaded: {e}"))
+}
+
+/// The session's libraries, behind [`PresetStoreExt::libraries`].
+pub(super) fn of(s: &Session) -> Result<Libraries<'_>> {
+    Ok(match s.preset_store() {
+        Some(store) => Libraries { files: store.backend.as_ref(), stored: true },
+        None => Libraries { files: &s.slot::<UnsavedLibraries>()?.0, stored: false },
+    })
+}

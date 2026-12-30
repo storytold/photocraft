@@ -152,6 +152,9 @@ pub fn session(backend: Bridge) -> (Session, Vec<String>) {
 
 /// Check metadata before copying a browser record into Rust memory.
 pub fn record_limit(name: &str) -> Result<u64, String> {
+    if let Some(limit) = preset_store::library_file_limit(name) {
+        return Ok(limit);
+    }
     let leaf = name.strip_prefix("tips/").unwrap_or(name);
     if leaf.is_empty() || leaf.len() > 128 || leaf.starts_with('.') || !leaf.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-' | '.')) {
         return Err("invalid preset record name".into());
@@ -653,6 +656,8 @@ mod tests {
         assert!(record_limit("unknown.bin").is_err());
         assert_eq!(record_limit("index.json").unwrap(), MAX_INDEX_BYTES);
         assert_eq!(record_limit("tips/a.pctip").unwrap(), MAX_TIP_BYTES);
+        assert_eq!(record_limit("libraries/0123456789abcdef.json").unwrap(), preset_store::MAX_LIBRARY_RECORD_BYTES);
+        assert!(record_limit("libraries/mine.json").is_err());
         assert_eq!(record_limit(TYPE_STYLES_FILE).unwrap(), MAX_TYPE_STYLES_BYTES);
         let b = Bridge::default();
         b.load("index.json", b"initial".to_vec()).unwrap();

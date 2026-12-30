@@ -48,7 +48,8 @@
 //! A missing file is an empty list. A corrupt or oversized file is skipped with a warning.
 //! Headless sessions have no store, so their actions stay in memory.
 //!
-//! The saved default type styles are a file there as well ([`TYPE_STYLES_FILE`]).
+//! The saved default type styles are a file there as well ([`TYPE_STYLES_FILE`]), and the libraries of the Libraries panel
+//! have a subdirectory ([`LIBRARIES_DIR`]).
 //!
 //! Patterns use `patterns.json` and lazily loaded per-pattern assets. On first startup a
 //! valid legacy `patterns.pat` is migrated by writing assets before the atomic index commit.
@@ -68,6 +69,11 @@ use crate::Session;
 use crate::actions_cmds::{ActionList, ActionsFile, name_id_shortcuts, relocate_action_indices};
 use craft::automation::actions::ActionsFileError;
 
+mod libraries;
+pub use libraries::{
+    Asset, LIBRARIES_DIR, Libraries, Library, LibraryItem, Listing, MAX_LIBRARY_DOCUMENT_BYTES, MAX_LIBRARY_NAME, MAX_LIBRARY_RECORD_BYTES, UnsavedLibraries,
+    library_file_limit,
+};
 mod patterns;
 pub use patterns::{Loaded as LoadedPattern, MAX_PATTERN_BYTES, PATTERNS_FILE, PREVIEW_SIDE as PATTERN_PREVIEW_SIDE};
 mod type_styles;
@@ -135,7 +141,7 @@ const GROUP_FORMAT: &str = "photocraft-brush-group";
 
 /// Where the store's files live. File names are relative (`name.pcbrushes`, `tips/x.pctip`).
 pub trait PresetBackend: Send {
-    /// Every file in the store with its size in bytes (the top level plus [`TIPS_DIR`]).
+    /// Every file in the store with its size in bytes (the top level plus [`TIPS_DIR`] and [`LIBRARIES_DIR`]).
     /// A missing store is empty, not an error.
     fn list(&self) -> Result<Vec<(String, u64)>, String>;
     /// Read a file, failing when it is larger than `max` bytes.
@@ -146,10 +152,10 @@ pub trait PresetBackend: Send {
     fn remove(&self, name: &str) -> Result<(), String>;
 }
 
-/// Store file names are generated (`[A-Za-z0-9 _.-]`, optionally under `tips/`); anything else
+/// Store file names are generated (`[A-Za-z0-9 _.-]`, optionally under `tips/` or `libraries/`); anything else
 /// (path separators, `..`) is refused so a backend never leaves its directory.
 fn valid_name(name: &str) -> bool {
-    let leaf = name.strip_prefix("tips/").unwrap_or(name);
+    let leaf = name.strip_prefix("tips/").or_else(|| name.strip_prefix("libraries/")).unwrap_or(name);
     !leaf.is_empty() && leaf.len() <= 128 && !leaf.starts_with('.') && leaf.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-' | '.'))
 }
 
@@ -238,6 +244,7 @@ impl PresetBackend for DirBackend {
         let mut out = Vec::new();
         self.list_dir("", &mut out)?;
         self.list_dir(TIPS_DIR, &mut out)?;
+        self.list_dir(LIBRARIES_DIR, &mut out)?;
         Ok(out)
     }
     fn read(&self, name: &str, max: u64) -> Result<Vec<u8>, String> {
@@ -752,6 +759,8 @@ pub trait PresetStoreExt {
     /// remembered by the id of a library pattern ([`Pattern::placeholder`] with `pattern_id`) gets its
     /// tile from the library; one the library does not hold yet is left for the next call.
     fn load_brush_tips(&self, b: &mut BrushSettings) -> Result<(), String>;
+    /// The libraries of the Libraries panel: the store's, or this session's own while it has no store.
+    fn libraries(&self) -> crate::Result<Libraries<'_>>;
 }
 
 /// The persistent brush preset store attached to a session (see the module docs).
@@ -896,6 +905,7 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
     let actions_skipped = loaded_actions.is_none();
     let (actions, action_ids) = loaded_actions.unwrap_or_default();
     let (patterns, pattern_files) = patterns::load(backend.as_ref(), &mut warnings);
+    warnings.extend(libraries::check(backend.as_ref()));
     let mut store = PresetStore {
         backend,
         synced_rev: None,
@@ -1606,6 +1616,9 @@ impl PresetStoreExt for Session {
     fn preset_store_mut(&mut self) -> Option<&mut PresetStore> {
         self.slot_mut::<Option<PresetStore>>().ok()?.as_mut()
     }
+    fn libraries(&self) -> crate::Result<Libraries<'_>> {
+        libraries::of(self)
+    }
     fn brush_presets_changed(&mut self) {
         self.tools.presets_rev += 1;
     }
@@ -1789,6 +1802,7 @@ impl PresetStoreExt for Session {
             }
         }
         warnings.extend(type_styles::write_kept_in_memory(self));
+        warnings.extend(libraries::write_kept_in_memory(self));
         prune_missing_action_set_preferences(self);
         self.brush_presets_changed();
         self.sync_preset_store();

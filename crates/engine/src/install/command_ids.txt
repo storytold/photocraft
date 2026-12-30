@@ -1136,3 +1136,12 @@ curves.presets.delete
 levels.presets.save
 levels.presets.load
 levels.auto
+library.list
+library.get
+library.create
+library.rename
+library.delete
+library.add
+library.renameItem
+library.duplicateItem
+library.removeItem

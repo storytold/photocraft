@@ -415,6 +415,13 @@ Headless CLI/MCP sessions and the web build keep brush presets and the action li
 only, unless a store is attached. Gradient presets (including imported `.grd` groups) persist with
 the preferences.
 
+Libraries keep colors, character styles, layer styles and graphics for use in every document. The
+`library.*` commands list, create, rename and delete libraries and their items without a document
+open, and add nothing to a document's history. The files are in the same folder under `libraries/`,
+one per library and one per item, read and written at each command: two running windows see each
+other's changes and overwrite none of them. A file that can't be read is left alone and named in
+`problems`. A session without a store answers `"stored": false`; its libraries end with it.
+
 `brush.presets.exportAbr` writes brushes to an `.abr` file that `brush.presets.importAbr` reads back:
 `{"presets":["Chalk 2"],"groups":["Ink",["Kit","Wet"]],"path":"kit.abr"}` takes exact brush names, group
 names and folder paths (with the folders below them) and keeps the folders in the file; with neither

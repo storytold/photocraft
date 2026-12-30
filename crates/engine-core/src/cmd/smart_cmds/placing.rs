@@ -590,34 +590,30 @@ pub fn layers_to_smart(doc: &Document, name: &str, layers: Vec<Layer>) -> Result
     build_smart(doc, name, layers, None)
 }
 
+/// The layers `ids` of `doc` as a document of their own, for a graphic of the Libraries panel (#31322): cropped to what they
+/// show, as Convert to Smart Object crops its contents. `None` when they show nothing.
+pub(crate) fn document_of_layers(doc: &Document, name: &str, ids: &[LayerId]) -> Result<Option<Document>> {
+    let layer = |id: &LayerId| doc.layer(*id).ok_or(EngineError::NoLayer(*id));
+    let layers = if let [only] = ids {
+        vec![smart_contents_layer(layer(only)?, doc.is_background(*only), true)]
+    } else {
+        let mut layers = ids.iter().map(|id| layer(id).cloned()).collect::<Result<Vec<_>>>()?;
+        if clipped_to_one_base(&doc.layers, ids) {
+            layers.iter_mut().for_each(|l| l.clipped = false);
+        }
+        layers
+    };
+    Ok(cropped_contents(doc, name, layers, None)?.map(|(contents, ..)| contents))
+}
+
 /// [`layers_to_smart`], with the bounds the contents get when `layers` render nothing (`None`: an error).
 fn build_smart(doc: &Document, name: &str, layers: Vec<Layer>, empty_bounds: Option<Rect>) -> Result<Layer> {
-    let (mut sub, region, buf) = render_smart_contents(doc, name, layers)?;
-    let mut b = alpha_bounds(&buf, region);
-    if b.is_empty() && sub.layers.iter().any(|l| l.opacity <= 0.0) {
-        // A layer at 0 % opacity renders nothing but still has content (#18463 keeps its opacity
-        // inside the contents): find the bounds as if it were opaque.
-        let mut probe = sub.clone();
-        probe.layers.iter_mut().for_each(|l| l.opacity = 1.0);
-        b = alpha_bounds(&photocraft_compose::render(&probe, region), region);
-    }
-    if b.is_empty() {
-        // The compositor refuses an oversized render with an empty-rect buffer: that is not an empty layer.
-        b = empty_bounds.filter(|_| buf.rect == region).ok_or_else(|| other("the layer is empty, so there is nothing to convert"))?;
-    }
-    // A filter layer reads the canvas it is on (Mosaic lays its grid from the canvas origin, a
-    // blur repeats the canvas's edges): the contents keep the whole region uncropped, so they
-    // render what the cache holds.
-    if sub.layers.iter().any(|l| any_layer(l, &|x| matches!(x.content, LayerContent::Filter(_)))) {
-        b = region;
-    }
+    let (sub, b, buf) = cropped_contents(doc, name, layers, empty_bounds)?.ok_or_else(|| other("the layer is empty, so there is nothing to convert"))?;
     let fmt = doc.pixel_format();
     let mut cache = buffer_to_surface(&buf, fmt);
     cache = photocraft_algo::resample::crop_surface(&cache, b);
     cache.prune();
 
-    sub.layers.iter_mut().for_each(|l| shift_layer(l, -b.x0, -b.y0));
-    sub.size = Size::new(b.width(), b.height());
     let bytes = encode_source(&sub)?;
     let mut contents = translate_surface(&cache, -b.x0, -b.y0);
     // A CMYK or Lab document composites its contents natively when the source renders again (a cold cache),
@@ -637,6 +633,39 @@ fn build_smart(doc: &Document, name: &str, layers: Vec<Layer>, empty_bounds: Opt
 
     let source = SmartSource::Embedded { file_name: sub.name.clone(), bytes: Arc::new(bytes) };
     Ok(Layer::new(name, LayerContent::Smart(SmartObject::new(source, Affine::translate(b.x0 as f64, b.y0 as f64), Some(cache)))))
+}
+
+/// The document a smart object keeps `layers` in, cropped to what they show, with those bounds in `doc` and the render they were
+/// found in. `None` when they show nothing and there are no `empty_bounds`.
+fn cropped_contents(
+    doc: &Document,
+    name: &str,
+    layers: Vec<Layer>,
+    empty_bounds: Option<Rect>,
+) -> Result<Option<(Document, Rect, photocraft_compose::Buffer)>> {
+    let (mut sub, region, buf) = render_smart_contents(doc, name, layers)?;
+    let mut b = alpha_bounds(&buf, region);
+    if b.is_empty() && sub.layers.iter().any(|l| l.opacity <= 0.0) {
+        // A layer at 0 % opacity renders nothing but still has content (#18463 keeps its opacity
+        // inside the contents): find the bounds as if it were opaque.
+        let mut probe = sub.clone();
+        probe.layers.iter_mut().for_each(|l| l.opacity = 1.0);
+        b = alpha_bounds(&photocraft_compose::render(&probe, region), region);
+    }
+    if b.is_empty() {
+        // The compositor refuses an oversized render with an empty-rect buffer: that is not an empty layer.
+        let Some(bounds) = empty_bounds.filter(|_| buf.rect == region) else { return Ok(None) };
+        b = bounds;
+    }
+    // A filter layer reads the canvas it is on (Mosaic lays its grid from the canvas origin, a
+    // blur repeats the canvas's edges): the contents keep the whole region uncropped, so they
+    // render what the cache holds.
+    if sub.layers.iter().any(|l| any_layer(l, &|x| matches!(x.content, LayerContent::Filter(_)))) {
+        b = region;
+    }
+    sub.layers.iter_mut().for_each(|l| shift_layer(l, -b.x0, -b.y0));
+    sub.size = Size::new(b.width(), b.height());
+    Ok(Some((sub, b, buf)))
 }
 
 /// The bounds of the pixels in `buf` (covering `region`) with any coverage.
