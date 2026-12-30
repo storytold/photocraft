@@ -1,5 +1,7 @@
 //! The Measurement Log panel body.
 
+use std::collections::HashSet;
+
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, Selection};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{Bind, CollectionEvent, ColumnSpec, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
@@ -104,8 +106,10 @@ enum Action {
 fn buttons(app: &mut PhotocraftApp, ui: &mut egui::Ui, ids: &[u64]) {
     // The Image menu's greying while type is edited is the menu's alone (#30411).
     let can_record = crate::menus::is_enabled_outside_the_menu(app, "image.analysis.recordMeasurements");
-    let selected: Vec<u64> = app.ui.analysis.log_selected.items.iter().copied().filter(|id| ids.contains(id)).collect();
-    let (some, all) = (!selected.is_empty(), ids.iter().all(|id| selected.contains(id)));
+    // Sets, since a log can hold thousands of rows and this runs on every frame.
+    let shown: HashSet<u64> = ids.iter().copied().collect();
+    let selected: Vec<u64> = app.ui.analysis.log_selected.items.iter().copied().filter(|id| shown.contains(id)).collect();
+    let (some, all) = (!selected.is_empty(), selected.iter().copied().collect::<HashSet<u64>>().len() == shown.len());
     let mut asked = None;
     LayoutRow::new().fill_width().wrap(true).align(RowAlign::SpaceBetween).show(ui, |ui, _| {
         let record = Button::new(Label::from(tl!("Record Measurements"))).tooltip(tl!("Record measurements to the Measurement Log")).enabled(can_record);
