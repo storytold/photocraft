@@ -15,6 +15,7 @@ use craft::imaging::ui::transform_preview::{PreviewPixels, PreviewTextures};
 use craft::imaging::ui::warp::perspective::{PerspectiveBar, PerspectiveEdit, PerspectiveSession, PerspectiveWarp, Plane, PlaneMode, Straighten};
 use craft::imaging::ui::{PreviewMap, PreviewQuality, TransformPreview};
 use craft::ui::contract::{Bind, Show as _};
+use craft::ui::runtime::focus::focus_in_run;
 use craft::ui::runtime::keys::{Intent, with_canvas_window_intents};
 use photocraft_algo::perspective::{PerspectiveMap, Plane as AlgoPlane, Straighten as AlgoStraighten};
 use photocraft_doc::{DocId, Document, LayerId};
@@ -66,6 +67,8 @@ pub struct PerspSession {
     opacity: f32,
     /// The layer's content bounds: the preview's source frame.
     bounds: Rect,
+    /// A control of the options bar has the focus.
+    bar_focused: bool,
     /// The planes, the mode and the undo steps.
     pub warp: PerspectiveSession,
     textures: PreviewTextures,
@@ -112,6 +115,7 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Re
         preview_doc,
         opacity,
         bounds,
+        bar_focused: false,
         warp: PerspectiveSession::new(doc_rect(bounds)),
         textures,
     });
@@ -190,14 +194,15 @@ pub fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect) {
 
 /// This pass's Enter and Escape that reach no corner: the planes hear them only while one of their corners has the focus,
 /// which none has right after opening or after a plane was drawn (#31072). A dialog, a menu or a field keeps its keys, a
-/// focused control its Enter, and Escape during a drag ends the drag alone.
+/// focused control its Enter, the options bar both, and Escape during a drag ends the drag alone.
 fn keys_without_a_corner(app: &PhotocraftApp, ctx: &egui::Context) -> (bool, bool) {
     if app.dialog_open() || app.ui.palette.open || app.ui.canvas_tool_menu.is_some() || ctx.input(|i| i.pointer.any_down()) {
         return (false, false);
     }
     // The direction is for arrows only.
     let enter = with_canvas_window_intents(ctx, false, |intents| intents.take(Intent::Submit));
-    (enter, crate::window_keys::take_escape(ctx))
+    let in_bar = app.distort.perspective.as_ref().is_some_and(|session| session.bar_focused);
+    (enter, !in_bar && crate::window_keys::take_escape(ctx))
 }
 
 /// What the options bar shows of the open session: the mode and the plane count. A plane drawn on the canvas changes
@@ -210,7 +215,9 @@ pub(crate) fn bar_key(app: &PhotocraftApp) -> Option<(PlaneMode, usize)> {
 /// cancel.
 pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let Some(s) = app.distort.perspective.as_mut() else { return };
-    let output = PerspectiveBar::new(&s.warp).show(ui);
+    let ctx = ui.ctx().clone();
+    let (output, focused) = focus_in_run(&ctx, || PerspectiveBar::new(&s.warp).show(ui));
+    s.bar_focused = focused.is_some();
     for edit in output.edits {
         s.warp.apply(edit);
     }
