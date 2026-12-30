@@ -11,7 +11,7 @@
 //! So two running programs that change different things write different files, and neither overwrites the other's change.
 //! An item counts from the moment its `.json` is there, so its document is written first. Deleting a library marks its file
 //! before the items go: an item another program writes meanwhile is taken back, and a deletion that was cut short is finished
-//! at the next start.
+//! at the next start. An item with a document is marked the same way, and finished when its library is read next.
 //!
 //! A file that cannot be read is left alone and reported; the other libraries and items still work. Fields and asset types a
 //! newer version wrote are kept when this one rewrites a file.
@@ -90,7 +90,7 @@ struct Record {
     created: u64,
     #[serde(default)]
     modified: u64,
-    /// The library is being deleted.
+    /// The library or the item is being deleted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     deleted: bool,
     /// An item's [`Asset`].
@@ -269,10 +269,9 @@ impl Libraries<'_> {
     }
 
     fn remove(&self, file: &FileName) -> Outcome<()> {
-        if let Some(waiting) = &self.waiting {
-            waiting.files.remove(&file.to_string())?;
-        }
-        self.files.remove(&file.to_string())
+        self.files.remove(&file.to_string())?;
+        // Last, as it may be the only copy.
+        self.waiting.as_ref().map_or(Ok(()), |waiting| waiting.files.remove(&file.to_string()))
     }
 
     /// Whether the library was deleted, or is being deleted; an error when its file cannot tell.
@@ -305,7 +304,8 @@ impl Libraries<'_> {
         }
         let file = FileName::item(library, id, RECORD);
         let bytes = self.read(&file).map_err(|e| if not_found(&file, &e) { gone() } else { e })?;
-        Record::decode(&bytes, ITEM_FORMAT).map_err(|e| format!("{file}: {e}"))
+        let record = Record::decode(&bytes, ITEM_FORMAT).map_err(|e| format!("{file}: {e}"))?;
+        if record.deleted { Err(gone()) } else { Ok(record) }
     }
 
     /// Every library, by name.
@@ -340,7 +340,12 @@ impl Libraries<'_> {
         for (file, size) in files.iter().filter(|(file, _)| file.library == library && file.extension == RECORD) {
             let Some(id) = &file.item else { continue };
             let document = files.get(&FileName::item(library, id, DOCUMENT));
-            match self.read(file).and_then(|bytes| Record::decode(&bytes, ITEM_FORMAT)).and_then(|r| Ok((asset(&r)?, r))) {
+            let record = self.read(file).and_then(|bytes| Record::decode(&bytes, ITEM_FORMAT));
+            if record.as_ref().is_ok_and(|record| record.deleted) {
+                self.finish_removing(library, id).ok();
+                continue;
+            }
+            match record.and_then(|r| Ok((asset(&r)?, r))) {
                 Ok((asset, _)) if asset.needs_document() && document.is_none() => {
                     listing.problems.push(format!("Libraries: {file} skipped: {} is missing", FileName::item(library, id, DOCUMENT)));
                 }
@@ -459,9 +464,18 @@ impl Libraries<'_> {
         if !is_id(item) || !(files.contains_key(&record) || files.contains_key(&document)) {
             return Err(format!("there is no item `{item}` in this library"));
         }
-        // The larger file first: when it cannot be removed, nothing has changed and the item can be removed again.
-        self.remove(&document)?;
-        self.remove(&record)
+        // With two files to remove it is marked first, and then it is gone from the library whatever happens to them. A disk without
+        // room for the mark removes them all the same.
+        let mark = || self.write(&record, &Record { deleted: true, asset: Value::Null, ..self.item(library, item)? }.encode()?);
+        let marked = files.contains_key(&document) && mark().is_ok();
+        let removed = self.finish_removing(library, item);
+        if marked { Ok(()) } else { removed }
+    }
+
+    /// The document first: while it cannot be removed, the item is whole, or marked.
+    fn finish_removing(&self, library: &str, item: &str) -> Outcome<()> {
+        self.remove(&FileName::item(library, item, DOCUMENT))?;
+        self.remove(&FileName::item(library, item, RECORD))
     }
 
     /// What an item is.
