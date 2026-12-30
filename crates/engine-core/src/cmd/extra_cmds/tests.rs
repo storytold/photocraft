@@ -1198,14 +1198,22 @@ fn rasterize_fill_layer_on_a_huge_document_is_refused_not_a_panic() {
 fn rasterize_layer_content_guard_stops_at_the_layer_budget() {
     let rgb8 = photocraft_color::PixelFormat::new(ColorMode::Rgb, SampleType::U8, true);
     let tiles = |w: i32, h: i32| photocraft_raster::tile_storage_bytes(photocraft_geom::Rect::new(0, 0, w, h), &rgb8);
-    // 92672 px a side is 362 x 362 tiles at 8 bits, just under the 32 GiB budget.
-    assert!(tiles(92672, 92672) <= crate::allocation::MAX_LAYER_BYTES);
-    assert!(check_content_area(photocraft_geom::Rect::new(0, 0, 92672, 92672), &rgb8).is_ok());
+    // The largest square of whole tiles within the target's budget: 92672 px a side (362 x 362
+    // tiles at 8 bits, just under 32 GiB) on a 64-bit target, 23040 px (2 GiB) on a 32-bit one.
+    let tile = photocraft_geom::TILE_SIZE;
+    let mut side = tile;
+    while tiles(side + tile, side + tile) <= crate::allocation::MAX_LAYER_BYTES {
+        side += tile;
+    }
+    assert_eq!(side, if cfg!(target_pointer_width = "64") { 92672 } else { 23040 });
+    assert!(check_content_area(photocraft_geom::Rect::new(0, 0, side, side), &rgb8).is_ok());
     // One more row starts a row of tiles more: refused before anything renders, not a later assert.
-    assert!(tiles(92672, 92673) > crate::allocation::MAX_LAYER_BYTES);
-    let err = check_content_area(photocraft_geom::Rect::new(0, 0, 92672, 92673), &rgb8).unwrap_err().to_string();
+    assert!(tiles(side, side + 1) > crate::allocation::MAX_LAYER_BYTES);
+    let err = check_content_area(photocraft_geom::Rect::new(0, 0, side, side + 1), &rgb8).unwrap_err().to_string();
     assert!(err.contains("Rasterize Layer"), "{err}");
     assert!(err.contains("the document was not changed"), "{err}");
-    // The sizes past the compositor's one-render cap keep working (1074 MP and up).
-    assert!(check_content_area(photocraft_geom::Rect::new(0, 0, 32768, 32769), &rgb8).is_ok());
+    // On a 64-bit target the sizes past the compositor's one-render cap keep working (1074 MP and up).
+    if cfg!(target_pointer_width = "64") {
+        assert!(check_content_area(photocraft_geom::Rect::new(0, 0, 32768, 32769), &rgb8).is_ok());
+    }
 }

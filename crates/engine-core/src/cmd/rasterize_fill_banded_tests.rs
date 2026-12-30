@@ -46,6 +46,8 @@ fn one_render(s: &Session) -> photocraft_raster::Surface {
     out
 }
 
+// On a 32-bit target its tiles (over 4 GiB) are past the 2 GiB layer budget: refused by the guard.
+#[cfg(target_pointer_width = "64")]
 #[test]
 fn a_fill_layer_on_a_40000_by_30000_canvas_passes_the_size_guard_and_fails_cleanly() {
     let mut s = doc_with(40000, 30000, json!({}), "layer.newFillLayer.solidColor", json!({"color": "#3366cc"}));
@@ -68,9 +70,14 @@ fn a_fill_layer_on_a_40000_by_30000_canvas_passes_the_size_guard_and_fails_clean
 fn the_guard_counts_the_new_layers_tiles_not_one_dense_canvas() {
     let rgb8 = photocraft_color::PixelFormat::new(ColorMode::Rgb, SampleType::U8, true);
     let rgb32 = photocraft_color::PixelFormat::new(ColorMode::Rgb, SampleType::F32, true);
-    // 1.2 gigapixels: past the compositor's one-render cap, within the layer budget at any depth.
-    assert!(check_content_area(Rect::new(0, 0, 40000, 30000), &rgb8).is_ok());
-    assert!(check_content_area(Rect::new(0, 0, 40000, 30000), &rgb32).is_ok());
+    // 1.2 gigapixels: past the compositor's one-render cap. Allowed exactly when its tiles fit the
+    // layer budget of the target: at any depth on a 64-bit one.
+    let big = Rect::new(0, 0, 40000, 30000);
+    for fmt in [rgb8, rgb32] {
+        let fits = photocraft_raster::tile_storage_bytes(big, &fmt) <= crate::allocation::MAX_LAYER_BYTES;
+        assert_eq!(check_content_area(big, &fmt).is_ok(), fits, "{fmt:?}");
+        assert!(fits || cfg!(target_pointer_width = "32"), "{fmt:?}");
+    }
     // The largest canvas would need hundreds of gigabytes of tiles: refused before any render.
     let err = check_content_area(Rect::new(0, 0, 300000, 300000), &rgb8).unwrap_err().to_string();
     assert!(err.contains("Rasterize Layer") && err.contains("the document was not changed"), "{err}");
@@ -192,4 +199,30 @@ fn pattern_bands_from_the_fill_cache_match_one_render() {
     assert!(banded.same_pixels(&whole));
     assert!(banded.same_pixels(&one_render(&s)));
     assert!(banded.same_pixels(&cached));
+}
+
+#[test]
+fn a_cmyk_cache_without_alpha_keeps_its_opaque_pixels() {
+    // A loaded document may carry a CMYK fill cache without alpha: every pixel of it is opaque,
+    // also where the surface holds no tile and its default pixel stands for it.
+    let mut s = doc_with(300, 600, json!({"mode": "cmyk", "depth": 8}), "layer.newFillLayer.solidColor", json!({"color": "#3366cc"}));
+    let fmt = photocraft_color::PixelFormat::new(ColorMode::Cmyk, SampleType::U8, false);
+    let mut cached = photocraft_raster::Surface::new(fmt);
+    cached.fill_rect(Rect::new(0, 0, 100, 100), &[0.1, 0.2, 0.3, 0.4]);
+    s.edit("setup", move |doc, active| {
+        let l = doc.layer_mut(active.unwrap()).unwrap();
+        let LayerContent::Fill(fill) = &l.content else { panic!("a fill layer") };
+        l.fill_cache = Some(photocraft_doc::FillCache { fill: fill.clone(), surface: cached });
+        Ok(())
+    })
+    .unwrap();
+    let (banded, whole) = banded_and_whole(&s);
+    for surface in [&banded, &whole] {
+        assert_eq!(surface.format().mode, ColorMode::Cmyk);
+        let at = |x, y| surface.read_region(Rect::new(x, y, x + 1, y + 1));
+        let ink = at(10, 10);
+        assert!((ink[0] - 0.1).abs() < 0.01 && (ink[3] - 0.4).abs() < 0.01 && ink[4] == 1.0, "{ink:?}");
+        // Past the cache's one tile: its default, white paper, opaque.
+        assert_eq!(at(299, 599), vec![0.0, 0.0, 0.0, 0.0, 1.0]);
+    }
 }

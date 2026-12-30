@@ -1415,6 +1415,8 @@ fn band_tiles(width: u32) -> i32 {
 /// surface holding that band's pixels). Each band's tiles move into the result as they are made,
 /// tiles of the default pixel dropped and tiles of one other pixel shared, so a solid colour over
 /// the largest canvas takes one tile and the working memory follows the band, not the canvas.
+/// The result keeps the default pixel of the bands in `fmt` (an opaque one for a cache without
+/// alpha), so the tiles each band prunes against it read back the same.
 fn in_bands(
     canvas: Rect,
     fmt: photocraft_color::PixelFormat,
@@ -1422,7 +1424,7 @@ fn in_bands(
     mut band: impl FnMut(Rect) -> Result<photocraft_raster::Surface>,
 ) -> Result<photocraft_raster::Surface> {
     let tile = photocraft_geom::TILE_SIZE;
-    let mut out = photocraft_raster::Surface::new(fmt);
+    let mut out: Option<photocraft_raster::Surface> = None;
     let mut shared = photocraft_raster::TileInterner::default();
     let mut y = canvas.y0;
     while y < canvas.y1 {
@@ -1432,12 +1434,17 @@ fn in_bands(
         if part.format() != fmt {
             part = part.try_convert(fmt)?;
         }
-        part.prune();
+        let default = part.default_pixel();
+        let out = out.get_or_insert_with(|| photocraft_raster::Surface::with_default(fmt, &default));
+        // Pruned only against the result's own default: a band with another one keeps its tiles.
+        if out.default_pixel() == default {
+            part.prune();
+        }
         part.share_uniform_tiles(&mut shared);
         out.put_tiles(part.tiles().map(|(c, t)| (*c, t.clone())));
         y = rect.y1;
     }
-    Ok(out)
+    Ok(out.unwrap_or_else(|| photocraft_raster::Surface::new(fmt)))
 }
 
 /// A solid or gradient fill layer's content in a CMYK document, in the inks the compositor draws:
@@ -1455,14 +1462,28 @@ fn cmyk_fill_content(doc: &Document, l: &Layer, tiles: i32) -> Result<Option<pho
     let frame = photocraft_compose::fill_frame(l, canvas);
     let surface = in_bands(canvas, doc.pixel_format(), tiles, |band| match cache {
         Some(c) => {
-            let mut s = photocraft_raster::Surface::new(c.surface.format());
+            let mut s = photocraft_raster::Surface::with_default(c.surface.format(), &c.surface.default_pixel());
             s.try_write_region(band, &c.surface.try_read_region(band)?)?;
             Ok(s)
         }
-        None => photocraft_color::convert::with_cmyk_space(space.as_ref(), || photocraft_compose::gradient_fill::render_cmyk_fill(f, band, frame, doc.depth))
-            .ok_or_else(|| EngineError::Other(format!("{RASTERIZE}: the fill has no CMYK inks; the document was not changed"))),
+        None => photocraft_color::convert::with_cmyk_space(space.as_ref(), || cmyk_fill_band(f, band, frame, doc.depth)),
     })?;
     Ok(Some(surface))
+}
+
+/// One band of [`cmyk_fill_content`]'s fill without a cache: a gradient's samples are allocated
+/// fallibly, so a band too large for memory fails rather than aborts.
+fn cmyk_fill_band(f: &photocraft_doc::Fill, band: Rect, frame: Rect, depth: photocraft_color::SampleType) -> Result<photocraft_raster::Surface> {
+    let no_inks = || EngineError::Other(format!("{RASTERIZE}: the fill has no CMYK inks; the document was not changed"));
+    let gradient =
+        photocraft_compose::gradient_fill::try_render_cmyk_gradient(f, band, frame, depth).map_err(|e| crate::allocation::error(RASTERIZE, &e.to_string()))?;
+    let Some(px) = gradient else {
+        return photocraft_compose::gradient_fill::render_cmyk_fill(f, band, frame, depth).ok_or_else(no_inks);
+    };
+    let mut s = photocraft_raster::Surface::new(photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Cmyk, depth, true));
+    s.try_write_region(band, px.as_flattened())?;
+    s.prune();
+    Ok(s)
 }
 
 /// Pixels of a fill or smart-object layer's content alone (no mask, effects or opacity).
