@@ -159,11 +159,13 @@ pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
         if p.is_null() {
             p = json!({});
         }
+        // Older saved steps could omit the feather. They meant 0, not the remembered one, also when a hand-written step
+        // asks to remember (#29272). A `remember` that isn't a boolean stays, for the command to refuse.
         if let Some(object) = p.as_object_mut()
             && !object.contains_key("feather")
+            && object.get("remember").is_none_or(Value::is_boolean)
         {
-            // Older saved steps could omit the feather. They meant 0, not the remembered one (#29272).
-            object.entry("remember").or_insert(Value::Bool(false));
+            object.insert("remember".into(), Value::Bool(false));
         }
     }
     if id == crate::filters::COLOR_HALFTONE {

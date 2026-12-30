@@ -1951,6 +1951,12 @@ fn make_selection_steps_replay_with_the_feather_they_were_recorded_with() {
     assert_ne!(hard, soft);
     play_saved(&mut s);
     assert_eq!(bounds(&s), hard);
+    // A hand-written step that asks to remember but names no feather neither uses nor changes the kept values.
+    s.execute("path.toSelection", json!({"antiAlias": false})).unwrap();
+    let params = playback_params(&s, "path.toSelection", &json!({"name": "work", "remember": true, "antiAlias": true})).unwrap();
+    s.execute("path.toSelection", params).unwrap();
+    assert_eq!(bounds(&s), hard);
+    assert_eq!(crate::vector_cmds::make_selection_values(&s), (6.0, false));
 
     s.execute("actions.record", json!({"name": "Soft"})).unwrap();
     s.execute("path.toSelection", json!({})).unwrap();
