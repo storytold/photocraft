@@ -324,16 +324,21 @@ fn finish(app: &mut PhotocraftApp) {
         }
     }
     let saved = saved.to_string();
+    let unconfirmed = app.services.write_unconfirmed;
     if run.unsaved.is_empty() {
-        app.ui.status = crate::i18n::fmt(tl!("Documents saved: {saved}"), &[("saved", &saved)]);
+        let template = if unconfirmed { tl!("Downloads started: {saved}") } else { tl!("Documents saved: {saved}") };
+        app.ui.status = crate::i18n::fmt(template, &[("saved", &saved)]);
         app.ui.status_error = false;
         return;
     }
     let unsaved = run.unsaved.len().to_string();
-    app.ui.status = crate::i18n::fmt(tl!("Documents saved: {saved}. Not saved: {unsaved}"), &[("saved", &saved), ("unsaved", &unsaved)]);
+    let template =
+        if unconfirmed { tl!("Downloads started: {saved}. Not downloaded: {unsaved}") } else { tl!("Documents saved: {saved}. Not saved: {unsaved}") };
+    app.ui.status = crate::i18n::fmt(template, &[("saved", &saved), ("unsaved", &unsaved)]);
     app.ui.status_error = true;
     let lines = run.unsaved.into_iter().map(|(_, line)| line).collect();
-    crate::notices::post(app, tl!("Some documents were not saved"), lines, Tone::Bad, None);
+    let title = if unconfirmed { tl!("Some documents were not downloaded") } else { tl!("Some documents were not saved") };
+    crate::notices::post(app, title, lines, Tone::Bad, None);
 }
 
 #[cfg(test)]

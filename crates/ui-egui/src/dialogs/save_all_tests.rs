@@ -613,3 +613,42 @@ fn a_cancelled_dialog_after_saving_into_the_smart_object_is_reported() {
     let reported = h.state().ui.notices.iter().any(|n| n.tone == Tone::Bad && n.lines.contains(&contents));
     assert!(reported, "a notice names the unsaved contents: {:?}", h.state().ui.notices);
 }
+
+/// #35375: on the web (`write_unconfirmed`), Save All reports started downloads instead of
+/// claiming documents were saved, while desktop keeps "Documents saved: ...".
+#[test]
+fn on_the_web_save_all_status_reports_downloads_instead_of_saved() {
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let mut h = app_with(files.clone(), &[(None, true), (None, true)], &written);
+    h.state_mut().services.write_unconfirmed = true;
+    save_all(&mut h);
+    files.answer(Picked::Paths(vec!["/pics/first.psd".into()]));
+    h.run_steps(6);
+    files.answer(Picked::Paths(vec!["/pics/second.psd".into()]));
+    h.run_steps(6);
+    assert!(h.state().save_all.is_none());
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+    assert_eq!(h.state().ui.status, "Downloads started: 2");
+    assert!(!h.state().ui.status.contains("Documents saved"), "{}", h.state().ui.status);
+
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let mut h = app_with(files.clone(), &[(None, true), (None, true)], &written);
+    h.state_mut().services.write_unconfirmed = true;
+    save_all(&mut h);
+    files.answer(Picked::Cancelled);
+    h.run_steps(6);
+    files.answer(Picked::Paths(vec!["/pics/second.psd".into()]));
+    h.run_steps(6);
+    assert!(h.state().save_all.is_none());
+    assert!(h.state().ui.status_error, "{}", h.state().ui.status);
+    assert_eq!(h.state().ui.status, "Downloads started: 1. Not downloaded: 1");
+    let notice = h.state().ui.notices.iter().find(|n| n.tone == Tone::Bad).expect("failure notice");
+    assert_eq!(notice.title, "Some documents were not downloaded");
+
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let mut h = app_with(files.clone(), &[(Some("/pics/desktop.psd"), true)], &written);
+    save_all(&mut h);
+    assert!(h.state().save_all.is_none());
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+    assert_eq!(h.state().ui.status, "Documents saved: 1");
+}

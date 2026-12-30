@@ -1015,7 +1015,12 @@ impl PhotocraftApp {
                 (false, holds)
             }
         };
-        self.ui.status = crate::i18n::fmt(tl!("Saved {name}"), &[("name", path)]);
+        let unconfirmed = self.services.write_unconfirmed && matches!(kind, SaveKind::User);
+        let save_label = |name: &str| {
+            let template = if unconfirmed { tl!("Download started for {name}") } else { tl!("Saved {name}") };
+            crate::i18n::fmt(template, &[("name", name)])
+        };
+        self.ui.status = save_label(path);
         // Saved, so its earlier file is no question any more.
         if !copy
             && arm
@@ -1075,13 +1080,14 @@ impl PhotocraftApp {
                         .flatten()
                         .map(|e| format!("{}: {}", e["asset"].as_str().unwrap_or("an asset"), e["error"].as_str().unwrap_or("the export failed")))
                         .collect();
-                    let template = if asset_errors.is_empty() {
-                        "Saved {path}; image assets: {n} in {dir}"
-                    } else {
-                        "Saved {path}; image assets: {n} in {dir} ({e} failed)"
+                    let template = match (unconfirmed, asset_errors.is_empty()) {
+                        (true, true) => tl!("Download started for {path}; image assets: {n} in {dir}"),
+                        (true, false) => tl!("Download started for {path}; image assets: {n} in {dir} ({e} failed)"),
+                        (false, true) => tl!("Saved {path}; image assets: {n} in {dir}"),
+                        (false, false) => tl!("Saved {path}; image assets: {n} in {dir} ({e} failed)"),
                     };
                     let e = asset_errors.len().to_string();
-                    app.ui.status = crate::i18n::fmt(tl!(template), &[("path", path), ("n", &n), ("dir", dir), ("e", &e)]);
+                    app.ui.status = crate::i18n::fmt(template, &[("path", path), ("n", &n), ("dir", dir), ("e", &e)]);
                 }
                 // A Save Document script may have picked a preset: it applies to the tool active now.
                 app.apply_picked_preset_captures();
@@ -1097,14 +1103,14 @@ impl PhotocraftApp {
         }
         self.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).invalidate(path);
         self.ui.status_error = false;
-        let what = crate::i18n::fmt(tl!("Saved {name}"), &[("name", file_open::display_name(path).as_str())]);
+        let what = save_label(file_open::display_name(path).as_str());
         notices::io_warnings(self, &what, warnings);
         // #11117: a successful save whose Image Assets partially failed must say which outputs
         // did not land, and of which document: the status keeps the full saved path (same-named
         // documents only differ by their folder) and what did go out, the notice lists every failure.
         if !asset_errors.is_empty() {
             let e = asset_errors.len();
-            let full = crate::i18n::fmt(tl!("Saved {name}"), &[("name", path)]);
+            let full = save_label(path);
             let title = crate::i18n::fmt(
                 &crate::i18n::trn(crate::i18n::current(), e as u64, "{what}: {n} Image Assets output failed", "{what}: {n} Image Assets outputs failed"),
                 &[("what", &full), ("n", &e.to_string())],

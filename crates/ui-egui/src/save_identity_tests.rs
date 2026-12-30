@@ -468,6 +468,34 @@ fn unconfirmed_download_names_the_document_but_keeps_it_unsaved() {
     assert!(!app.has_unsaved_work());
 }
 
+/// #35375: an unconfirmed web download keeps the document unsaved, so the status bar and warning
+/// notice must not claim "Saved ...". Confirmed desktop saves and automation saves keep "Saved ...".
+#[test]
+fn unconfirmed_download_status_and_warning_notice_avoid_saved_wording() {
+    let mut app = app();
+    app.services.write_unconfirmed = true;
+    app.save_as(Some("download.psd".into())).unwrap();
+    assert!(app.session.active().unwrap().is_dirty(), "unconfirmed download stays unsaved");
+    assert_eq!(app.ui.status, "Download started for download.psd");
+    assert!(!app.ui.status.contains("Saved"), "status must not claim Saved: {}", app.ui.status);
+
+    let (doc, revision) = app.session.active().map(|st| (st.doc.id, st.saved_revision)).unwrap();
+    app.ui.notices.clear();
+    app.saved(doc, revision, "/virtual/download.psd", &["metadata dropped".into()], false);
+    assert!(app.ui.status.contains("Download started for download.psd"), "warning status should use download wording: {}", app.ui.status);
+    assert!(!app.ui.status.contains("Saved"), "warning status must not claim Saved: {}", app.ui.status);
+    let notice = app.ui.notices.last().expect("warning notice posted");
+    assert!(notice.title.contains("Download started for download.psd"), "notice title should use download wording: {}", notice.title);
+    assert!(!notice.title.contains("Saved"), "notice title must not claim Saved: {}", notice.title);
+
+    app.saved_automation(doc, revision, "auto.psd", Some("auto.psd"), &[], false);
+    assert_eq!(app.ui.status, "Saved auto.psd", "automation saves keep Saved wording");
+
+    app.services.write_unconfirmed = false;
+    app.save_as(Some("confirmed.psd".into())).unwrap();
+    assert_eq!(app.ui.status, "Saved confirmed.psd", "confirmed desktop saves keep Saved wording");
+}
+
 /// A layered Lab (or Multichannel) document saved as TIFF is written flat, so the TIFF can't hold
 /// its layers: the save would be a copy, so `file.saveAs` with that path is refused (#26060) and
 /// the document keeps its file and its edits stay unsaved, as for any other flat file (#2550). An RGB document's layered TIFF keeps its layers and becomes its file.
