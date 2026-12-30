@@ -607,10 +607,7 @@ fn select_cursor(ui: &egui::Ui, overlay: egui::Id, selected: Option<usize>, prec
     if pointer::held_press_in(ui.ctx(), overlay).and_then(|held| held.part).is_some_and(|part| part.key.name() == "handle") {
         return;
     }
-    let Some(at) = ui
-        .input(|input| input.pointer.hover_pos())
-        .filter(|at| space.view.rect.contains(*at) && ui.ctx().layer_id_at(*at).is_none_or(|layer| layer == ui.layer_id()))
-    else {
+    let Some(at) = ui.input(|input| input.pointer.hover_pos()).filter(|at| crate::canvas::document_display::over_canvas(ui, &space, *at)) else {
         return;
     };
     // The overlay's parts: `slice` (one per shown slice, indexed by its number) and `handle`; the canvas's own surface
