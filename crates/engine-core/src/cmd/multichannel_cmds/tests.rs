@@ -233,7 +233,10 @@ fn session_with_mask_and_spot(mode: &str, depth: u64) -> Session {
     } else {
         s.execute("channel.newSpot", json!({"name":"Separate ink", "color":"#224466", "solidity":62})).unwrap();
     }
-    s.execute("select.deselect", json!({})).unwrap();
+    // New Spot Channel drops the selection that becomes the channel (#32125).
+    if doc(&s).selection.is_some() {
+        s.execute("select.deselect", json!({})).unwrap();
+    }
     if depth == 8 {
         s.execute("channel.target", json!({"channel":0})).unwrap();
     }
