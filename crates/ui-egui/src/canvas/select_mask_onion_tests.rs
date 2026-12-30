@@ -1,5 +1,5 @@
 use super::*;
-use craft::imaging::ui::mask_view::{MaskViewChange, MaskViewState};
+use craft::imaging::ui::mask_view::{MaskViewChange, MaskViewMode, MaskViewState};
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::Size;
 use serde_json::json;
