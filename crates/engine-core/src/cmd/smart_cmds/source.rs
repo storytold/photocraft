@@ -281,6 +281,16 @@ impl RasterConversion {
         composite_in_blocks(src, self.output, Some(self))
     }
 
+    /// Peak tile storage for one conversion block, in addition to the destination surface.
+    /// Conversion holds the input, staging buffer and transformed tiles at the wider precision.
+    pub(crate) fn block_bytes(&self, bounds: Rect) -> usize {
+        let (bw, bh) = block_size(bounds.width());
+        let block = Rect::new(0, 0, bw, bh).intersect(&bounds);
+        let pixels = block.tile_count() as usize * (TILE_SIZE * TILE_SIZE) as usize;
+        let converted = PixelFormat { sample: self.input.sample, ..self.output };
+        pixels * (self.input.bytes_per_pixel() + 2 * converted.bytes_per_pixel())
+    }
+
     pub(crate) fn composite(&self, src: &Document, rect: Rect) -> Surface {
         self.convert(&photocraft_compose::composite_to_surface(src, rect, self.input, None))
     }
