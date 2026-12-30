@@ -122,7 +122,14 @@ pub(crate) fn document_to_psd(
     if doc.channels.len() > 56 {
         warnings.push("only 56 channels fit in PSD; the rest were dropped".into());
     }
+    let pixels = doc.size.area();
+    let bytes = pixels
+        .checked_mul(channels.len().max(1) as u64)
+        .and_then(|n| n.checked_mul(sample.bytes() as u64))
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or_else(|| crate::IoError::OutOfMemory("multichannel planes are too large".into()))?;
     let mut planes = Vec::new();
+    planes.try_reserve_exact(bytes).map_err(|_| crate::IoError::OutOfMemory("not enough memory for multichannel planes".into()))?;
     if channels.is_empty() {
         // A PSD needs at least one channel: an empty (paper) plane.
         for _ in 0..canvas.width() as usize * canvas.height() as usize {
@@ -136,6 +143,7 @@ pub(crate) fn document_to_psd(
             encode_be(if ink { 1.0 - v[0] } else { v[0] }, sample, &mut planes);
         }
     }
+    debug_assert_eq!(planes.len(), bytes);
     let big = doc.size.width > 30_000 || doc.size.height > 30_000;
     let version = crate::psd_export::psd_version(doc, force_psb);
     if big && !force_psb {

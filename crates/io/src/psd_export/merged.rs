@@ -17,7 +17,9 @@ pub(super) fn check_planes_fit(doc: &Document, fmt: &PixelFormat, real_merged: b
 
 fn check_planes_with(doc: &Document, fmt: &PixelFormat, real_merged: bool, available: Option<u64>) -> Result<(), crate::IoError> {
     let extra = doc.channels.len().saturating_add(usize::from(doc.quick_mask.is_some()));
-    let planes = (fmt.mode.color_channels() + usize::from(real_merged)).saturating_add(extra).min(56) as u64;
+    let color = fmt.mode.color_channels();
+    let extra = extra.min(photocraft_doc::MAX_CHANNELS.saturating_sub(color));
+    let planes = (color + extra + usize::from(real_merged)) as u64;
     let needed = doc.size.area().saturating_mul(fmt.sample.bytes() as u64).saturating_mul(planes);
     // A real render holds the output band plus the tiles being composited.
     // CMYK collects every tile before copying it into its five-float band.
@@ -291,6 +293,18 @@ pub(super) fn placeholder_planes(doc: &Document, fmt: &PixelFormat) -> Vec<u8> {
 mod tests {
     use super::*;
     use photocraft_doc::{Layer, LayerContent};
+
+    #[test]
+    fn merged_alpha_is_separate_from_the_document_channels() {
+        let mut doc = Document::new("Channels", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+        let fmt = doc.pixel_format();
+        for _ in fmt.mode.color_channels()..photocraft_doc::MAX_CHANNELS {
+            doc.channels.push(photocraft_doc::AlphaChannel::new("Alpha", Surface::new(PixelFormat::GRAY8)));
+        }
+        let free = 2 * doc.size.area() * photocraft_doc::MAX_CHANNELS as u64;
+        assert!(check_planes_with(&doc, &fmt, false, Some(free)).is_ok());
+        assert!(check_planes_with(&doc, &fmt, true, Some(free)).is_err());
+    }
 
     #[test]
     fn a_canvas_too_large_for_dense_planes_is_refused_before_any_is_allocated() {
