@@ -331,8 +331,9 @@ fn radiance_frames_load_in_filename_order() {
         std::fs::write(format!("{dir}/{name}"), bytes).unwrap();
     }
     std::fs::write(format!("{dir}/notes.txt"), "not a frame").unwrap();
-    let fmt = photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::F32, true);
-    let frames = load_frames(&dir, fmt, &photocraft_io::ImportOptions::default()).unwrap().frames;
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 1, "height": 1, "depth": 32})).unwrap();
+    let frames = load_frames(&s, &dir, &photocraft_io::ImportOptions::default()).unwrap().frames;
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(frames.len(), 2);
     assert!(frames[0].pixel(0, 0)[0] > frames[0].pixel(0, 0)[1]);
