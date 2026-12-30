@@ -431,16 +431,7 @@ impl CameraRawDevelop {
         );
         let index = queue.submit([encoder.finish()]);
         buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-        match health {
-            Some(hl) => {
-                if !hl.wait(device, Some(index)) {
-                    return Err(Unsupported(hl.fault().map_or_else(|| "GPU device lost".into(), |f| f.to_string())));
-                }
-            }
-            None => {
-                device.poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: None }).map_err(|e| Unsupported(format!("GPU wait failed: {e}")))?;
-            }
-        }
+        wait_for_preview(health, Some(index), |wait| device.poll(wait))?;
         let mut out = Vec::with_capacity(source.len());
         {
             let data = buffer.slice(..).get_mapped_range().map_err(|e| Unsupported(format!("GPU readback failed: {e:?}")))?;
@@ -454,6 +445,25 @@ impl CameraRawDevelop {
         buffer.unmap();
         self.readback = Some(buffer);
         Ok(out)
+    }
+}
+
+/// A stalled preview must release the pass lock so the dialog can continue on the CPU (#13478).
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn wait_for_preview(
+    health: Option<&crate::DeviceHealth>,
+    index: Option<wgpu::SubmissionIndex>,
+    poll: impl FnOnce(wgpu::PollType) -> Result<wgpu::PollStatus, wgpu::PollError>,
+) -> Result<(), Unsupported> {
+    let wait = wgpu::PollType::Wait { submission_index: index, timeout: Some(crate::readback::READBACK_WAIT_TIMEOUT) };
+    match health {
+        Some(hl) => {
+            if !hl.wait_poll(|| poll(wait)) {
+                return Err(Unsupported(hl.fault().map_or_else(|| "RAW Develop GPU wait failed or timed out".into(), |f| f.to_string())));
+            }
+            Ok(())
+        }
+        None => poll(wait).map(|_| ()).map_err(|e| Unsupported(format!("GPU wait failed: {e}"))),
     }
 }
 

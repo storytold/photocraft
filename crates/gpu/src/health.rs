@@ -296,10 +296,17 @@ impl DeviceHealth {
     /// itself failed, so the work may still be running.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn wait_idle(&self, device: &wgpu::Device, index: Option<wgpu::SubmissionIndex>) -> bool {
+        self.wait_poll(|| device.poll(wgpu::PollType::Wait { submission_index: index, timeout: None }))
+    }
+
+    /// A failed wait need not mean device loss. In particular, a timed out preview can fall
+    /// back to the CPU without taking down the canvas. A panic during polling still means loss.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn wait_poll(&self, poll: impl FnOnce() -> Result<wgpu::PollStatus, wgpu::PollError>) -> bool {
         if !self.is_ok() {
             return false;
         }
-        let poll = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| device.poll(wgpu::PollType::Wait { submission_index: index, timeout: None })));
+        let poll = std::panic::catch_unwind(std::panic::AssertUnwindSafe(poll));
         match poll {
             Ok(Ok(_)) => self.is_ok(),
             Ok(Err(e)) => {
