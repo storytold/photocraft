@@ -120,7 +120,7 @@ pub(super) fn align(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
         Edge::HCenter => "Align Horizontal Centers",
         Edge::Right => "Align Right Edges",
     };
-    let moved = s.edit(name, |doc, _| {
+    let moved = s.edit_with_mockups(name, |doc, _| {
         let roots = top_level(doc, &sel);
         if roots.len() != sel.len() {
             return Err(EngineError::Other("a group cannot be aligned together with one of its own descendants".into()));
@@ -174,7 +174,7 @@ pub(super) fn align(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
         }
         if matches!(edge, Edge::Left | Edge::Right) && sel.iter().chain(&partners).filter_map(|id| doc.layer(*id)).any(has_position_locked_descendant) {
             // Left and Right Edges still record their History step when a group cannot move.
-            return Ok(0);
+            return Ok((0, Vec::new(), false));
         }
         let t2 = edge.value2(&target);
         // A centre can fall on a half pixel, which rounds towards +x / +y (#18282). A selection that is not a plain
@@ -193,8 +193,9 @@ pub(super) fn align(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
             })
             .collect();
         let moves = dedup_moves(doc, moves);
-        move_layers(doc, &before, &moves)?;
-        Ok(moves.iter().filter(|m| m.1 != 0 || m.2 != 0).count())
+        let moved_ids = move_layers(doc, &before, &moves)?;
+        let count = moved_ids.len();
+        Ok((count, moved_ids, false))
     })?;
     Ok(json!({"moved": moved}))
 }
@@ -257,13 +258,13 @@ pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
         "vertically" => "Distribute Vertically",
         _ => "Distribute",
     };
-    let moved = s.edit(name, |doc, _| {
+    let moved = s.edit_with_mockups(name, |doc, _| {
         let mut items = bounded_layers(doc, top_level(doc, &sel));
         if items.len() < 3 {
             // Two bounded endpoints have nothing to move. A third independent layer
             // still counts for the history step, but a selected descendant does not.
             if items.len() == 2 && top_level(doc, &sel).len() >= 3 {
-                return Ok(0);
+                return Ok((0, Vec::new(), false));
             }
             return Err(EngineError::Other("distributing needs three or more layers with content".into()));
         }
@@ -309,8 +310,9 @@ pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
             .flat_map(|(id, dx, dy)| with_links(doc, &[id]).into_iter().filter(move |l| *l == id || !own_move(*l)).map(move |l| (l, dx, dy)))
             .collect();
         let moves = dedup_moves(doc, moves);
-        move_layers(doc, &before, &moves)?;
-        Ok(moves.iter().filter(|m| m.1 != 0 || m.2 != 0).count())
+        let moved_ids = move_layers(doc, &before, &moves)?;
+        let count = moved_ids.len();
+        Ok((count, moved_ids, false))
     })?;
     Ok(json!({"moved": moved}))
 }

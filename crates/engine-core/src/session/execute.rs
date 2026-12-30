@@ -724,11 +724,32 @@ impl Session {
         self.apply_edit(label, true, true, f)
     }
 
+    /// Like [`Self::edit`], then refreshes moved mockups that calibration did not already redraw.
+    pub(crate) fn edit_with_mockups<R>(
+        &mut self,
+        label: &str,
+        f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<(R, Vec<LayerId>, bool)>,
+    ) -> Result<R> {
+        self.apply_edit_with(label, true, false, f)
+    }
+
     pub(crate) fn prepare_edit_document(
         before: &Document,
         doc: &mut Document,
         restrict: Option<color_channels::Restriction>,
         filter_mask_layer: Option<LayerId>,
+        ctx: &jobs::JobCtx,
+    ) -> Result<()> {
+        Self::prepare_edit_document_with_moved(before, doc, restrict, filter_mask_layer, &[], false, ctx)
+    }
+
+    pub(crate) fn prepare_edit_document_with_moved(
+        before: &Document,
+        doc: &mut Document,
+        restrict: Option<color_channels::Restriction>,
+        filter_mask_layer: Option<LayerId>,
+        moved: &[LayerId],
+        moved_canvas_changed: bool,
         ctx: &jobs::JobCtx,
     ) -> Result<()> {
         ctx.check()?;
@@ -738,11 +759,21 @@ impl Session {
         if let Some(id) = filter_mask_layer {
             smart_cmds::refresh_after_filter_mask_edit_in(doc, id, ctx)?;
         }
-        smart_cmds::mockup::refresh_changed_calibration(before, doc, ctx)?;
+        smart_cmds::mockup::refresh_changed_calibration_and_moved(before, doc, moved, moved_canvas_changed, ctx)?;
         ctx.check()
     }
 
     fn apply_edit<R>(&mut self, label: &str, record: bool, prepared: bool, f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<R>) -> Result<R> {
+        self.apply_edit_with(label, record, prepared, |doc, active| Ok((f(doc, active)?, Vec::new(), false)))
+    }
+
+    fn apply_edit_with<R>(
+        &mut self,
+        label: &str,
+        record: bool,
+        prepared: bool,
+        f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<(R, Vec<LayerId>, bool)>,
+    ) -> Result<R> {
         if record {
             crate::actions_cmds::before_action_edit(self);
         }
@@ -769,14 +800,14 @@ impl Session {
         let previous_active_layer = st.active_layer;
         let mut doc = (*before).clone();
         let mut active = st.active_layer;
-        let r = f(&mut doc, &mut active)?;
+        let (r, moved_ids, canvas_changed) = f(&mut doc, &mut active)?;
         // Without an artboard there is no shown position to keep, so the first one made later counts from the
         // canvas corner: growth with no board (Auto-Align Layers) or deleting the last one leaves no shift (#31362).
         if !doc.has_artboards() {
             doc.artboard_origin = [0, 0];
         }
         if !prepared {
-            Self::prepare_edit_document(&before, &mut doc, restrict, filter_mask_layer, &ctx)?;
+            Self::prepare_edit_document_with_moved(&before, &mut doc, restrict, filter_mask_layer, &moved_ids, canvas_changed, &ctx)?;
         }
         if let Err(error) = photocraft_raster::spill::check_since(scratch_generation).and_then(|()| before.scratch_health()).and_then(|()| doc.scratch_health())
         {

@@ -3243,3 +3243,126 @@ fn convert_to_layers_keeps_a_matching_blend_layer_with_effects_inside_a_group() 
     assert_eq!(convert_to_layers(&mut s)["group"], true, "the styled layer can't fold");
     assert!(max_diff(&flat(&s), &before) <= 1.0 / 255.0 + 1e-6, "the look is kept");
 }
+
+#[test]
+fn moving_a_mockup_base_layer_renders_once_per_preview_and_commit() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": W, "height": H, "mode": "rgb", "depth": 8})).unwrap();
+    let base = s.active().unwrap().active_layer.unwrap();
+    let art = s
+        .edit("Mockup fixture", |doc, _| {
+            let fmt = doc.pixel_format();
+            let base = doc.layer_mut(base).unwrap();
+            base.locks = Default::default();
+            base.surface_mut().unwrap().fill_rect(Rect::new(0, 0, W / 2, H), &[0.2, 0.2, 0.2, 1.0]);
+            let mut art = Layer::raster("Artwork", fmt);
+            art.surface_mut().unwrap().fill_rect(Rect::new(8, 12, 24, 28), &[1., 1., 1., 1.]);
+            let id = art.id;
+            doc.layers.push(art);
+            Ok(id)
+        })
+        .unwrap();
+    s.execute("layer.select", json!({"layers": [base.0, art.0]})).unwrap();
+    let converted = s.execute("layer.convertToMockup", json!({"mode": "fabric"})).unwrap();
+    let mockup = LayerId(converted["layer"].as_u64().unwrap());
+
+    let doc = &s.active().unwrap().doc;
+    let count = super::rendering::source_render_count();
+    let preview = crate::layer_multi_cmds::moved(doc, &[base], 16, 0).unwrap();
+    assert_eq!(super::rendering::source_render_count() - count, 1, "preview frame must render mockup once, not twice");
+
+    let count = super::rendering::source_render_count();
+    s.execute("layer.translate", json!({"layer": base.0, "dx": 16, "dy": 0})).unwrap();
+    assert_eq!(super::rendering::source_render_count() - count, 1, "commit must render mockup once, not twice");
+
+    let committed = &s.active().unwrap().doc;
+    assert_eq!(committed.layer(mockup).unwrap().surface().unwrap().rgba(16, 20), preview.layer(mockup).unwrap().surface().unwrap().rgba(16, 20));
+    assert_eq!(
+        super::filters::smart(committed, mockup).unwrap().smart_filters[0].params,
+        super::filters::smart(&preview, mockup).unwrap().smart_filters[0].params
+    );
+
+    // Moving the mockup layer itself (fixed base) also renders it once.
+    let count = super::rendering::source_render_count();
+    let _ = crate::layer_multi_cmds::moved(committed, &[mockup], 4, 0).unwrap();
+    assert_eq!(super::rendering::source_render_count() - count, 1, "moving mockup itself preview renders once");
+    let count = super::rendering::source_render_count();
+    s.execute("layer.translate", json!({"layer": mockup.0, "dx": 4, "dy": 0})).unwrap();
+    assert_eq!(super::rendering::source_render_count() - count, 1, "moving mockup itself commit renders once");
+}
+
+#[test]
+fn moving_a_chained_mockup_or_its_base_renders_each_once() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": W, "height": H, "mode": "rgb", "depth": 8})).unwrap();
+    let base = s.active().unwrap().active_layer.unwrap();
+    let art1 = s
+        .edit("Chained mockup fixture", |doc, _| {
+            let fmt = doc.pixel_format();
+            let base = doc.layer_mut(base).unwrap();
+            base.locks = Default::default();
+            base.surface_mut().unwrap().fill_rect(Rect::new(0, 0, W / 2, H), &[0.2, 0.2, 0.2, 1.0]);
+            let mut art = Layer::raster("Artwork 1", fmt);
+            art.surface_mut().unwrap().fill_rect(Rect::new(8, 12, 24, 28), &[1., 1., 1., 1.]);
+            let id = art.id;
+            doc.layers.push(art);
+            Ok(id)
+        })
+        .unwrap();
+    s.execute("layer.select", json!({"layers": [base.0, art1.0]})).unwrap();
+    let mockup1 = LayerId(s.execute("layer.convertToMockup", json!({"mode": "fabric"})).unwrap()["layer"].as_u64().unwrap());
+
+    let art2 = s
+        .edit("Chained artwork 2", |doc, _| {
+            let fmt = doc.pixel_format();
+            let mut art = Layer::raster("Artwork 2", fmt);
+            art.surface_mut().unwrap().fill_rect(Rect::new(10, 14, 26, 30), &[0.8, 0.4, 0.2, 1.0]);
+            let id = art.id;
+            doc.layers.push(art);
+            Ok(id)
+        })
+        .unwrap();
+    s.execute("layer.select", json!({"layers": [mockup1.0, art2.0]})).unwrap();
+    let mockup2 = LayerId(s.execute("layer.convertToMockup", json!({"mode": "fabric"})).unwrap()["layer"].as_u64().unwrap());
+
+    // Moving the lower base renders mockup1 and mockup2 once each (2 total, not 4).
+    let doc = &s.active().unwrap().doc;
+    let count = super::rendering::source_render_count();
+    let preview = crate::layer_multi_cmds::moved(doc, &[base], 12, 0).unwrap();
+    assert_eq!(super::rendering::source_render_count() - count, 2, "preview renders chained mockups once each");
+    let count = super::rendering::source_render_count();
+    s.execute("layer.translate", json!({"layer": base.0, "dx": 12, "dy": 0})).unwrap();
+    assert_eq!(super::rendering::source_render_count() - count, 2, "commit renders chained mockups once each");
+    let committed = &s.active().unwrap().doc;
+    assert_eq!(committed.layer(mockup2).unwrap().surface().unwrap().rgba(16, 20), preview.layer(mockup2).unwrap().surface().unwrap().rgba(16, 20));
+    assert_eq!(
+        super::filters::smart(committed, mockup2).unwrap().smart_filters[0].params,
+        super::filters::smart(&preview, mockup2).unwrap().smart_filters[0].params
+    );
+
+    // Moving mockup1 itself refreshes mockup1 before calibrating mockup2, once each (2 total).
+    let count = super::rendering::source_render_count();
+    let preview = crate::layer_multi_cmds::moved(committed, &[mockup1], 16, 0).unwrap();
+    assert_eq!(super::rendering::source_render_count() - count, 2, "moving lower mockup preview renders each once");
+    let count = super::rendering::source_render_count();
+    s.execute("layer.translate", json!({"layer": mockup1.0, "dx": 16, "dy": 0})).unwrap();
+    assert_eq!(super::rendering::source_render_count() - count, 2, "moving lower mockup commit renders each once");
+
+    // Verify mockup2 was calibrated from refreshed mockup1 (recalibrating against committed mockup1 matches).
+    let committed = s.active().unwrap().doc.clone();
+    let mut recal = (*committed).clone();
+    let mut perturbed = (*committed).clone();
+    super::filters::smart_mut(&mut perturbed, mockup1).unwrap().cache.as_mut().unwrap().fill_rect(Rect::new(0, 0, 1, 1), &[0.9, 0.1, 0.1, 1.0]);
+    let count = super::rendering::source_render_count();
+    super::mockup::refresh_changed_calibration(&perturbed, &mut recal, &crate::jobs::JobCtx::new()).unwrap();
+    assert_eq!(super::rendering::source_render_count() - count, 1);
+    assert_eq!(
+        super::filters::smart(&committed, mockup2).unwrap().smart_filters[0].params,
+        super::filters::smart(&recal, mockup2).unwrap().smart_filters[0].params,
+        "chained mockup2 was calibrated from refreshed mockup1"
+    );
+    assert_eq!(
+        super::filters::smart(&committed, mockup2).unwrap().smart_filters[0].params,
+        super::filters::smart(&preview, mockup2).unwrap().smart_filters[0].params
+    );
+}

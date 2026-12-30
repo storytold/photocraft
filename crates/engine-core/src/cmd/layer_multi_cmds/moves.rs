@@ -102,19 +102,18 @@ pub fn move_locks(doc: &Document, id: LayerId) -> Locks {
 /// Move layers by whole pixels the way the Move tool does: pixels, linked masks, type and
 /// vector content (shapes, linked vector masks) all move together. `before` is `doc` as it was
 /// before any of the moves (the edit's starting document), read when type and shapes re-render.
-pub(crate) fn move_layers(doc: &mut Document, before: &Document, moves: &[(LayerId, i32, i32)]) -> Result<()> {
+/// Returns the moved layers so callers outside `prepare_edit_document` can refresh dependent mockups once.
+pub(crate) fn move_layers(doc: &mut Document, before: &Document, moves: &[(LayerId, i32, i32)]) -> Result<Vec<LayerId>> {
     move_layers_wrapped(doc, before, moves, None)?;
-    let ids: Vec<_> = moves.iter().filter(|(_, dx, dy)| (*dx, *dy) != (0, 0)).map(|(id, _, _)| *id).collect();
-    refresh_moved_mockups(doc, &ids, false)
+    Ok(moves.iter().filter(|(_, dx, dy)| (*dx, *dy) != (0, 0)).map(|(id, _, _)| *id).collect())
 }
 
 /// [`move_layers`] of one layer, for an edit that moves it as part of its step: a loose layer moved past the canvas grows
-/// it, as `layer.translate` does. Returns the canvas's shift for [`crate::artboard_cmds::follow_shift`].
-pub(crate) fn move_layer_fitting(doc: &mut Document, before: &Document, id: LayerId, dx: i32, dy: i32) -> Result<(i32, i32)> {
+/// it, as `layer.translate` does. Returns the canvas's shift for [`crate::artboard_cmds::follow_shift`] and whether the canvas changed.
+pub(crate) fn move_layer_fitting(doc: &mut Document, before: &Document, id: LayerId, dx: i32, dy: i32) -> Result<((i32, i32), bool)> {
     move_layers_wrapped(doc, before, &[(id, dx, dy)], None)?;
     let shift = crate::artboard_cmds::fit_canvas_for_moved_layers(doc, &[id]);
-    refresh_moved_mockups(doc, &[id], doc.bounds() != before.bounds() || shift != (0, 0))?;
-    Ok(shift)
+    Ok((shift, doc.bounds() != before.bounds() || shift != (0, 0)))
 }
 
 /// [`move_layers`]. `wrap` is the canvas when View › Pattern Preview is on: raster pixels and
@@ -282,7 +281,7 @@ fn translate_to(s: &mut Session, p: &Value, landing: Option<&Landing>) -> Result
     let sel_wraps = carry && tile.is_some() && carried_selection_wraps(&before, &roots, aim);
     let mut shift = (0, 0);
     let preference = photocraft_geom::Interpolation::parse_all(s.prefs().general.image_interpolation.name());
-    let nested = s.edit(step_name, |doc, _| {
+    let nested = s.edit_with_mockups(step_name, |doc, _| {
         let (alone, mut ids) = split_move(doc, &roots, aim);
         if ids.is_empty() && alone.is_empty() {
             return Err(EngineError::NoLayer(roots[0]));
@@ -327,8 +326,8 @@ fn translate_to(s: &mut Session, p: &Value, landing: Option<&Landing>) -> Result
         // isn't cut off (#23473).
         let (lx, ly) = crate::artboard_cmds::fit_canvas_for_moved_layers(doc, &moved_whole);
         shift = (shift.0.saturating_add(lx), shift.1.saturating_add(ly));
-        refresh_moved_mockups(doc, &ids, doc.bounds() != before.bounds() || shift != (0, 0))?;
-        Ok(nested)
+        let canvas_changed = doc.bounds() != before.bounds() || shift != (0, 0);
+        Ok((nested, ids, canvas_changed))
     })?;
     crate::artboard_cmds::follow_shift(s, shift);
     if nested.is_empty() {
@@ -598,20 +597,9 @@ pub fn moved_wrapping(doc: &Document, ids: &[LayerId], dx: i32, dy: i32, aim: im
             fill_uncovered_white(l, doc.bounds(), dx, dy);
         }
     }
-    refresh_moved_mockups(&mut out, ids, false)?;
-    crate::smart_cmds::mockup::refresh_changed_calibration(doc, &mut out, &crate::jobs::JobCtx::new())?;
+    // Calibrate and refresh affected mockups once in dependency order.
+    crate::smart_cmds::mockup::refresh_changed_calibration_and_moved(doc, &mut out, ids, false, &crate::jobs::JobCtx::new())?;
     Ok(out)
-}
-
-/// Mockup displacement is anchored to the canvas. Re-render at the new placement
-/// for both the live drag and the committed move.
-fn refresh_moved_mockups(doc: &mut Document, ids: &[LayerId], canvas_changed: bool) -> Result<()> {
-    for id in mockup_dependency_order(doc, ids, canvas_changed, false)? {
-        if !crate::smart_cmds::refresh(doc, id)? {
-            return Err(EngineError::Other("A mockup could not be refreshed because its Smart Object contents are unavailable.".into()));
-        }
-    }
-    Ok(())
 }
 
 /// Mockups affected by moving the artwork, one of its inputs, or an enclosing group.
@@ -1149,7 +1137,8 @@ pub fn preview_move(doc: &Document, p: &Value, add_copy: bool) -> Option<Documen
     // The very structural move the drop commits, so the preview shows the same clip groups,
     // Background handling and group-depth refusals; a drop `move_to` would refuse has no preview.
     let mut preview = doc.clone();
-    apply_move(&mut preview, &moved_ids, target, position, copy, add_copy).ok()?;
+    let (_copies, moved_for_mockups) = apply_move(&mut preview, &moved_ids, target, position, copy, add_copy).ok()?;
+    crate::smart_cmds::mockup::refresh_changed_calibration_and_moved(doc, &mut preview, &moved_for_mockups, false, &crate::jobs::JobCtx::new()).ok()?;
     Some(preview)
 }
 
@@ -1208,9 +1197,9 @@ fn board_offsets(doc: &Document, ids: &[LayerId], from: &[Origin]) -> Result<Vec
 /// top-level `moved_ids` to `pos` (`above`, `below` or `into`) `target`, then applies the
 /// group-depth cap, the Background-stays-at-the-bottom rule and the clip-group rules
 /// (`clip_group::settle`). A layer dropped on a different artboard keeps its place on its board
-/// (see [`board_offsets`]). Returns the ids of the new copies (empty for a move). On `Err` `doc`
+/// (see [`board_offsets`]). Returns `(copies, moved_for_mockups)`. On `Err` `doc`
 /// is half edited: run it inside `Session::edit` or on a scratch copy.
-fn apply_move(doc: &mut Document, moved_ids: &[LayerId], target: LayerId, pos: &str, copy: bool, add_copy: bool) -> Result<Vec<LayerId>> {
+fn apply_move(doc: &mut Document, moved_ids: &[LayerId], target: LayerId, pos: &str, copy: bool, add_copy: bool) -> Result<(Vec<LayerId>, Vec<LayerId>)> {
     const CMD: &str = "layer.moveTo";
     let background = crate::background_cmds::background_id(doc);
     let before_move = (!copy).then(|| crate::clip_group::Before::read(doc, moved_ids));
@@ -1255,16 +1244,18 @@ fn apply_move(doc: &mut Document, moved_ids: &[LayerId], target: LayerId, pos: &
     // order of `moved_ids`, so `from` lines up with either list.
     let landed: &[LayerId] = if copy { &copies } else { moved_ids };
     let shifts = board_offsets(doc, landed, &from)?;
-    if !shifts.is_empty() {
+    let moved_for_mockups = if !shifts.is_empty() {
         let snapshot = doc.clone();
-        move_layers(doc, &snapshot, &shifts)?;
-    }
+        move_layers(doc, &snapshot, &shifts)?
+    } else {
+        Vec::new()
+    };
     crate::background_cmds::keep_background_at_bottom(background, doc)?;
     // Copies dropped inside a clip group join it like any added layer, so the group's own layers
     // keep their base; only copies landing outside one keep the groups they were copied with.
     let before = if copy && crate::clip_group::lands_inside_group(doc, &copies) { Default::default() } else { before };
     crate::clip_group::settle(doc, landed, &before, false);
-    Ok(copies)
+    Ok((copies, moved_for_mockups))
 }
 
 /// Selected descendants of a moved group remain inside their parent; only top-level
@@ -1378,8 +1369,8 @@ pub fn move_to(s: &mut Session, p: &Value) -> Result<Value> {
 
     let original_active = st.active_layer;
     let add_copy = crate::commands::layer_panel_option(s, "addCopyToCopiedLayersAndGroups", true);
-    let (count, copies) = s.edit(if copy { "Duplicate Layer" } else { "Layer Order" }, |doc, active| {
-        let copies = apply_move(doc, &moved_ids, target, pos, copy, add_copy)?;
+    let (count, copies) = s.edit_with_mockups(if copy { "Duplicate Layer" } else { "Layer Order" }, |doc, active| {
+        let (copies, moved_for_mockups) = apply_move(doc, &moved_ids, target, pos, copy, add_copy)?;
         *active = if copy {
             copies.last().copied()
         } else if batch.is_some() {
@@ -1387,7 +1378,7 @@ pub fn move_to(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             moved_ids.first().copied()
         };
-        Ok((moved_ids.len(), copies))
+        Ok(((moved_ids.len(), copies), moved_for_mockups, false))
     })?;
     if copy {
         let ids: Vec<u64> = copies.iter().map(|id| id.0).collect();

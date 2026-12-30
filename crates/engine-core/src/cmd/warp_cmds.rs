@@ -1176,7 +1176,7 @@ fn warp_type_layer(s: &mut Session, cmd: &str, id: LayerId, w: &Warp, by: (i32, 
     }
     let mut shift = (0, 0);
     let open_box = s.committing_warp_box;
-    s.edit(label, |doc, _| {
+    s.edit_with_mockups(label, |doc, _| {
         let before = doc.clone();
         let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
         // The move is `layer.translate`'s, so a layer it refuses for being hidden (its own or a group's) is not moved here.
@@ -1193,10 +1193,13 @@ fn warp_type_layer(s: &mut Session, cmd: &str, id: LayerId, w: &Warp, by: (i32, 
             t.warp = tw.clone();
             crate::type_cmds::refresh_at(dpi, format, t);
         }
+        let mut canvas_changed = false;
+        let mut moved = Vec::new();
         if by != (0, 0) {
-            shift = crate::layer_multi_cmds::move_layer_fitting(doc, &before, id, by.0, by.1)?;
+            (shift, canvas_changed) = crate::layer_multi_cmds::move_layer_fitting(doc, &before, id, by.0, by.1)?;
+            moved.push(id);
         }
-        Ok(())
+        Ok(((), moved, canvas_changed))
     })?;
     crate::artboard_cmds::follow_shift(s, shift);
     Ok(json!({"layer": id.0, "changed": true, "warp": tw}))

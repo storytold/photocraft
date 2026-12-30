@@ -238,64 +238,85 @@ fn uses_global_light(layer: &super::Layer, angle_changed: bool) -> bool {
 }
 
 /// Keep the mockup map aligned with its source layer.
+#[cfg(test)]
 pub(crate) fn refresh_changed_calibration(before: &super::Document, doc: &mut super::Document, ctx: &super::JobCtx) -> Result<()> {
+    refresh_changed_calibration_and_moved(before, doc, &[], false, ctx)
+}
+
+/// Keep mockup maps aligned with changed sources and refresh moved mockups once in dependency order.
+pub(crate) fn refresh_changed_calibration_and_moved(
+    before: &super::Document,
+    doc: &mut super::Document,
+    moved: &[LayerId],
+    moved_canvas_changed: bool,
+    ctx: &super::JobCtx,
+) -> Result<()> {
     use std::collections::BTreeSet;
 
     ctx.check()?;
     let canvas = doc.bounds();
-    if u64::from(canvas.width()) * u64::from(canvas.height()) > MAX_SURFACE_PIXELS {
-        return Ok(());
-    }
-    let canvas_changed = before.bounds() != canvas;
+    let allow_calibration = u64::from(canvas.width()) * u64::from(canvas.height()) <= MAX_SURFACE_PIXELS;
+    let canvas_changed = allow_calibration && before.bounds() != canvas;
     let light_changed = before.global_light != doc.global_light;
     let light_angle_changed = before.global_light.angle != doc.global_light.angle;
-    let inputs: BTreeSet<_> = doc
-        .walk()
-        .into_iter()
-        .filter_map(|(_, _, layer)| match &layer.content {
-            LayerContent::Smart(sm) if before.layer(layer.id).is_some() => Some(sm),
-            _ => None,
-        })
-        .flat_map(|sm| sm.smart_filters.iter())
-        .filter(|filter| refreshes_map(&filter.params))
-        .flat_map(|filter| calibration_inputs(&filter.params))
-        .collect();
-    if inputs.is_empty() {
-        return Ok(());
-    }
-    let mut dirty: BTreeSet<_> = inputs
-        .into_iter()
-        .filter(|&id| {
-            doc.layer(id).is_some_and(|layer| {
-                (light_changed && uses_global_light(layer, light_angle_changed))
-                    || before.layer(id).is_none_or(|old| !crate::damage::layer_pixels_equal(old, layer))
+    let mut dirty = BTreeSet::new();
+    if allow_calibration {
+        let inputs: BTreeSet<_> = doc
+            .walk()
+            .into_iter()
+            .filter_map(|(_, _, layer)| match &layer.content {
+                LayerContent::Smart(sm) if before.layer(layer.id).is_some() => Some(sm),
+                _ => None,
             })
-        })
-        .collect();
-    if dirty.is_empty() && !canvas_changed {
+            .flat_map(|sm| sm.smart_filters.iter())
+            .filter(|filter| refreshes_map(&filter.params))
+            .flat_map(|filter| calibration_inputs(&filter.params))
+            .collect();
+        dirty = inputs
+            .into_iter()
+            .filter(|&id| {
+                doc.layer(id).is_some_and(|layer| {
+                    (light_changed && uses_global_light(layer, light_angle_changed))
+                        || before.layer(id).is_none_or(|old| !crate::damage::layer_pixels_equal(old, layer))
+                })
+            })
+            .collect();
+    }
+    if dirty.is_empty() && !canvas_changed && moved.is_empty() && !moved_canvas_changed {
         return Ok(());
     }
+    let moved_targets: BTreeSet<_> = if !moved.is_empty() || moved_canvas_changed {
+        crate::layer_multi_cmds::mockup_dependency_order(doc, moved, moved_canvas_changed, false)?.into_iter().collect()
+    } else {
+        BTreeSet::new()
+    };
     let mut redrawn = BTreeSet::new();
-    let roots: Vec<_> = dirty.iter().copied().collect();
-    for id in crate::layer_multi_cmds::mockup_dependency_order(doc, &roots, canvas_changed, true)? {
+    let roots: Vec<_> = dirty.iter().chain(moved.iter()).copied().collect();
+    for id in crate::layer_multi_cmds::mockup_dependency_order(doc, &roots, canvas_changed || moved_canvas_changed, true)? {
         ctx.check()?;
-        if before.layer(id).is_none() {
+        let is_moved = moved_targets.contains(&id);
+        let existed = before.layer(id).is_some();
+        if !existed && !is_moved {
             continue;
         }
         let sm = super::filters::smart(doc, id)?;
         let mut updates = Vec::new();
-        let mut redraw = sm.filters_enabled
-            && sm
-                .smart_filters
-                .iter()
-                .any(|f| f.visible && f.params["__mockupSurface"] == true && calibration_inputs(&f.params).any(|source| redrawn.contains(&source)));
-        for (index, filter) in sm.smart_filters.iter().enumerate() {
-            if refreshes_map(&filter.params)
-                && (canvas_changed || calibration_inputs(&filter.params).any(|source| dirty.contains(&source)))
-                && let Some(params) = calibrate_image(doc, sm.cache.as_ref().map(super::Surface::content_bounds).unwrap_or(canvas), &filter.params, ctx)?
-            {
-                updates.push((index, params));
-                redraw |= sm.filters_enabled && filter.visible;
+        let mut redraw = is_moved
+            || (existed
+                && sm.filters_enabled
+                && sm
+                    .smart_filters
+                    .iter()
+                    .any(|f| f.visible && f.params["__mockupSurface"] == true && calibration_inputs(&f.params).any(|source| redrawn.contains(&source))));
+        if allow_calibration && existed {
+            for (index, filter) in sm.smart_filters.iter().enumerate() {
+                if refreshes_map(&filter.params)
+                    && (canvas_changed || calibration_inputs(&filter.params).any(|source| dirty.contains(&source)))
+                    && let Some(params) = calibrate_image(doc, sm.cache.as_ref().map(super::Surface::content_bounds).unwrap_or(canvas), &filter.params, ctx)?
+                {
+                    updates.push((index, params));
+                    redraw |= sm.filters_enabled && filter.visible;
+                }
             }
         }
         if updates.is_empty() && !redraw {
@@ -306,25 +327,33 @@ pub(crate) fn refresh_changed_calibration(before: &super::Document, doc: &mut su
             std::mem::swap(&mut sm.smart_filters[*index].params, params);
         }
         if redraw {
-            match super::rendering::refresh_or_fail_in(doc, id, ctx) {
-                Ok(()) => {
-                    dirty.insert(id);
-                    redrawn.insert(id);
+            if is_moved {
+                if !super::rendering::refresh_in(doc, id, ctx)? {
+                    return Err(other("A mockup could not be refreshed because its Smart Object contents are unavailable."));
                 }
-                Err(error) => {
-                    // A failed refresh leaves the rendered cache intact. Restore its
-                    // matching map as well and keep the edit that changed the input.
-                    let sm = super::filters::smart_mut(doc, id)?;
-                    for (index, mut previous) in updates {
-                        if !matches!(error, EngineError::Cancelled) {
-                            previous["__mockupPendingCalibration"] = json!(true);
+                dirty.insert(id);
+                redrawn.insert(id);
+            } else {
+                match super::rendering::refresh_or_fail_in(doc, id, ctx) {
+                    Ok(()) => {
+                        dirty.insert(id);
+                        redrawn.insert(id);
+                    }
+                    Err(error) => {
+                        // A failed refresh leaves the rendered cache intact. Restore its
+                        // matching map as well and keep the edit that changed the input.
+                        let sm = super::filters::smart_mut(doc, id)?;
+                        for (index, mut previous) in updates {
+                            if !matches!(error, EngineError::Cancelled) {
+                                previous["__mockupPendingCalibration"] = json!(true);
+                            }
+                            sm.smart_filters[index].params = previous;
                         }
-                        sm.smart_filters[index].params = previous;
+                        if matches!(error, EngineError::Cancelled) {
+                            return Err(error);
+                        }
+                        eprintln!("Could not refresh mockup {} after editing its input: {error}", id.0);
                     }
-                    if matches!(error, EngineError::Cancelled) {
-                        return Err(error);
-                    }
-                    eprintln!("Could not refresh mockup {} after editing its input: {error}", id.0);
                 }
             }
         }
