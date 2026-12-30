@@ -492,6 +492,8 @@ mod clone_source_closed_document_tests;
 #[cfg(test)]
 mod compare_before_image_tests;
 #[cfg(test)]
+mod deinterlace_empty_layer_tests;
+#[cfg(test)]
 mod deinterlace_modes_tests;
 #[cfg(test)]
 mod difference_clouds_lab_tests;
@@ -565,6 +567,8 @@ mod reduce_noise_empty_layer_tests;
 mod save_selection_name_text_tests;
 #[cfg(test)]
 mod save_selection_soft_edge_tests;
+#[cfg(test)]
+mod smart_object_bicubic_variants_tests;
 #[cfg(test)]
 mod smart_object_interpolation_preference_tests;
 #[cfg(test)]
