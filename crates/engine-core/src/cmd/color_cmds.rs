@@ -690,7 +690,7 @@ impl ColorState {
         if exif_srgb {
             doc.icc_profile = Some(Builtin::Srgb.profile().to_bytes());
         }
-        let report = self.apply_open_policy(doc, space, self.working(doc.mode));
+        let report = self.apply_open_policy(doc, space, self.working(doc.mode), false);
         if exif_srgb { merge(report, json!({"exif": true})) } else { report }
     }
 
@@ -727,13 +727,22 @@ impl ColorState {
     /// The working space of `mode` that a profile file holds, from the bytes `file` a caller with limited file access
     /// read of it; `None` when it can't be one, or no document could be converted to it. The file itself is not read here.
     pub fn working_from_file(&self, mode: ColorMode, file: &[u8]) -> Option<Arc<Profile>> {
-        Profile::parse(file).ok().map(Arc::new).filter(|p| self.works_as_working(p, mode_space(mode)) && p.pcs_to_device(self.settings.intent()).is_ok())
+        let profile = Profile::parse(file).ok()?;
+        let options = craft_cms::TransformOptions { intent: self.settings.intent(), bpc: self.settings.bpc, ..Default::default() };
+        // Destination stages alone don't establish that the profile can be linked for this intent.
+        (self.works_as_working(&profile, mode_space(mode)) && Transform::exact_with_options(Builtin::Srgb.profile(), &profile, options).is_ok())
+            .then(|| Arc::new(profile))
     }
 
-    /// [`ColorState::open_policy`] for a document with a usable embedded profile and the working space `working`, or the
-    /// built-in default when that is `None`.
+    /// [`ColorState::open_policy`] for an automation open with a usable embedded profile and an already resolved
+    /// working space, or the built-in default when `working` is `None`. Reports `conversionSkipped` when conversion
+    /// would change the document's mode, and `failed` when a conversion cannot be completed.
     pub fn open_policy_with(&self, doc: &mut Document, working: Option<Arc<Profile>>) -> Value {
-        self.apply_open_policy(doc, mode_space(doc.mode), working.unwrap_or_else(|| working_profile(doc.mode)))
+        let space = mode_space(doc.mode);
+        if !matches!(space, ColorSpace::Rgb | ColorSpace::Cmyk | ColorSpace::Gray) {
+            return json!({"action": "kept"});
+        }
+        self.apply_open_policy(doc, space, working.unwrap_or_else(|| working_profile(doc.mode)), true)
     }
 
     /// Whether a profile can be the working space of `space`; an RGB one must convert both ways.
@@ -743,7 +752,7 @@ impl ColorState {
     }
 
     /// [`ColorState::open_policy`] once the document's profile and the working space are known.
-    fn apply_open_policy(&self, doc: &mut Document, space: ColorSpace, working: Arc<Profile>) -> Value {
+    fn apply_open_policy(&self, doc: &mut Document, space: ColorSpace, working: Arc<Profile>, automation: bool) -> Value {
         let policy = self.settings.policy(doc.mode);
         let embedded = doc.icc_profile.as_ref().and_then(|b| profile_from_bytes(b).ok()).filter(|p| p.color_space == space);
         match embedded {
@@ -761,18 +770,21 @@ impl ColorState {
                 // An input-only profile can't be the document's space: nothing could be
                 // composited into it (#3876). Preserve converts it to the working space instead.
                 let input_only = !emb.can_be_destination();
-                let action = match policy {
-                    Policy::Preserve if !input_only => "kept",
+                let report = match policy {
+                    Policy::Preserve if !input_only => json!({"action": "kept"}),
                     Policy::Off => {
                         doc.icc_profile = None;
-                        "discarded"
+                        json!({"action": "discarded"})
+                    }
+                    // A mode change can lose document data, such as an Indexed palette or Duotone inks.
+                    Policy::Preserve | Policy::Convert if automation && space_mode(working.color_space) != Some(doc.mode) => {
+                        json!({"action": "kept", "conversionSkipped": true})
                     }
                     Policy::Preserve | Policy::Convert => match convert_document(doc, &working, self.settings.intent(), self.settings.bpc) {
-                        Ok(()) => "converted",
-                        Err(_) => "failed",
+                        Ok(()) => json!({"action": "converted"}),
+                        Err(_) => json!({"action": "kept", "failed": true}),
                     },
                 };
-                let report = if action == "failed" { json!({"action": "kept", "failed": true}) } else { json!({"action": action}) };
                 let report = merge(base, merge(report, json!({"ask": self.settings.ask_on_mismatch})));
                 if input_only { merge(report, json!({"inputOnly": true})) } else { report }
             }

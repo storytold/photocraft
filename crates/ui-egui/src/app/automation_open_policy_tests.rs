@@ -21,6 +21,13 @@ fn import(name: &str, _bytes: &[u8], _options: &photocraft_io::ImportOptions) ->
             s.execute("edit.assignProfile", json!({"profile": "gray-gamma-2.2"}))?;
             s.execute("image.mode.duotone", json!({"type": "monotone"}))?;
         }
+        "bitmap.psd" => {
+            s.execute("image.mode.grayscale", json!({}))?;
+            s.execute("image.mode.bitmap", json!({"method": "threshold"}))?;
+        }
+        "multichannel.psd" => {
+            s.execute("image.mode.multichannel", json!({}))?;
+        }
         _ => {
             s.execute("edit.assignProfile", json!({"profile": name.trim_end_matches(".psd")}))?;
         }
@@ -174,17 +181,62 @@ fn warning(reply: &Value) -> &str {
     warning.as_str().unwrap()
 }
 
-/// Converting an Indexed or Duotone document would drop its color table or its inks: it stays as it is.
+/// Converting a specialized document could change its mode and drop its color table or its inks.
 #[test]
 fn a_document_with_a_color_table_or_inks_is_not_converted() {
     use photocraft_doc::ColorMode;
-    for (file, mode) in [("indexed.psd", ColorMode::Indexed), ("duotone.psd", ColorMode::Duotone)] {
-        let mut app = app("convert", std::path::Path::new("/automation-root"));
-        app.run("edit.colorSettings", json!({"policyGray": "convert", "workingGray": "dot-gain-20-compat"})).unwrap();
-        let reply = open(&mut app, file);
-        assert_eq!(app.session.active().unwrap().doc.mode, mode, "{reply}");
-        assert_eq!(reply["profile"]["action"], json!("kept"), "{reply}");
-        assert!(warning(&reply).contains("lose"), "{reply}");
+
+    let root = tempfile::tempdir().unwrap();
+    let mut app = app("convert", root.path());
+    app.run("edit.colorSettings", json!({"policyGray": "convert", "workingGray": "dot-gain-20-compat"})).unwrap();
+    app.services.automation_open_pcraft = Some(Box::new(|path| {
+        let path = std::path::Path::new(path);
+        if path.is_file() {
+            return Ok(None);
+        }
+        let doc = photocraft_format::load_path(path).map_err(|error| photocraft_engine::EngineError::Other(error.to_string()))?;
+        Ok(Some((doc.name.clone(), doc)))
+    }));
+    app.services.automation_import = Some(|_, bytes, _| {
+        let doc = photocraft_format::load_from_bytes(bytes).map_err(|error| photocraft_engine::EngineError::Other(error.to_string()))?;
+        Ok((doc, Vec::new()))
+    });
+    for (file, mode) in [
+        ("indexed.psd", ColorMode::Indexed),
+        ("duotone.psd", ColorMode::Duotone),
+        ("bitmap.psd", ColorMode::Bitmap),
+        ("multichannel.psd", ColorMode::Multichannel),
+    ] {
+        let (mut original, _) = import(file, &[], &Default::default()).unwrap();
+        // Assign Profile is disabled for these modes, but a native file can already carry a tag.
+        match mode {
+            ColorMode::Bitmap => original.icc_profile = Some(Builtin::GrayGamma22.profile().to_bytes()),
+            ColorMode::Multichannel => original.icc_profile = Some(Builtin::AdobeRgbCompat.profile().to_bytes()),
+            _ => {}
+        }
+        if let Some(duotone) = &mut original.duotone {
+            duotone.inks[0].color = [0.2, 0.4, 0.7];
+        }
+        let directory = root.path().join(format!("{file}-dir.pcraft"));
+        let zip = root.path().join(format!("{file}-zip.pcraft"));
+        photocraft_format::PcraftWriter::new().save_dir(&original, &directory, &Default::default()).unwrap();
+        std::fs::write(&zip, photocraft_format::save_to_bytes(&original, &Default::default()).unwrap()).unwrap();
+        for path in [directory, zip] {
+            let reply = open(&mut app, path.to_str().unwrap());
+            assert_eq!(reply["profile"]["action"], json!("kept"), "{reply}");
+            assert_eq!(reply["profile"]["mismatch"], json!(true), "{reply}");
+            assert!(warning(&reply).contains("change the document's color mode"), "{reply}");
+            let doc = &app.session.active().unwrap().doc;
+            assert_eq!(doc.mode, mode, "{reply}");
+            assert_eq!(doc.icc_profile, original.icc_profile);
+            assert_eq!(doc.color_table, original.color_table);
+            assert_eq!(doc.duotone, original.duotone);
+            assert_eq!(
+                doc.layers.first().and_then(|layer| layer.surface()).map(|surface| surface.pixel(1, 1)),
+                original.layers.first().and_then(|layer| layer.surface()).map(|surface| surface.pixel(1, 1))
+            );
+            assert_eq!(doc.channels.len(), original.channels.len());
+        }
     }
 }
 
@@ -203,7 +255,8 @@ fn a_missing_file_and_a_relative_path_are_told_apart_from_a_refused_one() {
     assert!(warning(&missing).contains("can't be read"), "{missing}");
     std::fs::write(folder.path().join("working.icc"), Builtin::DisplayP3.profile().to_bytes().as_slice()).unwrap();
     let refused = opened(&relative, std::path::Path::new("/automation-root"));
-    assert!(warning(&refused).contains("outside"), "{refused}");
+    assert!(warning(&refused).contains("denied"), "{refused}");
+    assert!(!warning(&refused).contains("working.icc"), "{refused}");
     let read = opened(&relative, folder.path());
     assert_eq!((&read["profile"]["action"], &read["warnings"]), (&json!("converted"), &json!([])), "{read}");
 }
@@ -216,4 +269,33 @@ fn preserve_does_not_read_the_working_space_file() {
     app.session.color_mut().settings.working_rgb = root.path().join("none.icc").to_string_lossy().into_owned();
     let reply = open(&mut app, "adobe-rgb-compat.psd");
     assert_eq!((&reply["profile"]["action"], &reply["warnings"]), (&json!("kept"), &json!([])), "{reply}");
+}
+
+#[test]
+fn a_failed_transform_warns_and_keeps_the_embedded_profile() {
+    let mut profile = Builtin::GrayGamma22.profile().to_bytes().to_vec();
+    let curve_tag = profile.windows(4).position(|bytes| bytes == b"kTRC").unwrap();
+    profile[curve_tag..curve_tag + 4].copy_from_slice(b"xTRC");
+    assert!(craft::cms::Profile::parse(&profile).is_ok(), "the embedded profile is still recognized");
+
+    let mut app = app("convert", std::path::Path::new("/automation-root"));
+    app.run("edit.colorSettings", json!({"policyGray": "convert"})).unwrap();
+    let (mut doc, _) = import("duotone.psd", &[], &Default::default()).unwrap();
+    doc.mode = photocraft_doc::ColorMode::Grayscale;
+    doc.duotone = None;
+    doc.icc_profile = Some(std::sync::Arc::new(profile));
+    let tag = doc.icc_profile.clone();
+    let original = doc.layers[0].surface().unwrap().pixel(1, 1);
+    let report = app.session.color().open_policy(&mut doc.clone(), true);
+    assert_eq!(report["action"], "kept", "{report}");
+    assert_eq!(report["failed"], true, "{report}");
+
+    let mut warnings = Vec::new();
+    let report = app.automation_open_policy(&mut doc, &mut warnings);
+    assert_eq!(report["action"], "kept", "{report}");
+    assert!(report.get("failed").is_none(), "{report}");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("could not be converted"), "{warnings:?}");
+    assert_eq!(doc.icc_profile, tag);
+    assert_eq!(doc.layers[0].surface().unwrap().pixel(1, 1), original);
 }

@@ -55,3 +55,14 @@ fn a_profile_no_document_converts_to_is_no_working_space() {
     assert!(Profile::parse(&broken).is_ok_and(|p| p.color_space == ColorSpace::Cmyk), "still a CMYK profile");
     assert!(s.color().working_from_file(ColorMode::Cmyk, &broken).is_none());
 }
+
+#[test]
+fn a_working_file_requires_a_linkable_destination() {
+    let mut profile = Builtin::GrayGamma22.profile().clone();
+    profile.class = craft_cms::ProfileClass::Abstract;
+    let bytes = profile.with_encoded_bytes().to_bytes();
+    let parsed = Profile::parse(&bytes).unwrap();
+    let s = crate::session();
+    assert!(parsed.pcs_to_device(s.color().settings.intent()).is_ok(), "the file contains destination stages");
+    assert!(s.color().working_from_file(ColorMode::Grayscale, &bytes).is_none());
+}
