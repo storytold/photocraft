@@ -130,8 +130,8 @@ fn map_pixels_in(s: &mut Session, label: &str, p: &Value, whole: bool, f: impl F
     // An ink is a document channel. Legacy Multichannel documents may have
     // no Background row from which to resolve an active layer.
     let id = if matches!(target, crate::channel_cmds::Target::Alpha(_))
-        && p.get("layer").is_none()
-        && s.active().is_some_and(|d| d.doc.layers.is_empty() && d.doc.is_multichannel_inks_only())
+        && p.get("layer").is_none_or(Value::is_null)
+        && s.active().is_some_and(|d| d.doc.layers.is_empty() && d.doc.is_multichannel_inks_only() && d.doc.depth == photocraft_color::SampleType::U8)
     {
         None
     } else {

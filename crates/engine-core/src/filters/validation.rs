@@ -115,6 +115,9 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
             (None, "layer") => (
                 value.as_u64().is_some()
                     || value.is_string()
+                    // Equalize can target a document channel with no layer. As in
+                    // explicit_layer, a null selector means no layer was named.
+                    || (id == "image.adjustments.equalize" && value.is_null())
                     || value.as_object().is_some_and(|o| {
                         (o.len() == 1 && (o.get("name").and_then(Value::as_str).is_some() || o.get("background") == Some(&Value::Bool(true))))
                             || o.contains_key("index")
