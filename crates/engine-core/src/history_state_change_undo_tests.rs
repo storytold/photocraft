@@ -201,3 +201,57 @@ fn consecutive_clicks_keep_normal_step_back_undo_behaviour() {
     assert_eq!(s.execute("edit.undo", json!({})).unwrap(), json!(true));
     assert_eq!(past(&s), 1);
 }
+
+#[test]
+fn failed_compound_command_rollback_preserves_pending_state_change_undo() {
+    // Non-linear history: row 5 -> click row 2 -> compound command records a step and rolls back.
+    // Rollback must restore the pending "State Change" Undo so the next Undo returns to row 5.
+    let mut s = session_with_states(5);
+    s.active_mut().unwrap().history.non_linear = true;
+    let rows_before = listed(&s);
+    s.execute("history.selectState", json!({"state": 2})).unwrap();
+    assert_eq!(past(&s), 2);
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("State Change"));
+
+    s.edit("failed step", |doc, _| {
+        doc.name.push('x');
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("failed step"));
+
+    assert!(s.rollback());
+    assert_eq!(past(&s), 2);
+    assert_eq!(listed(&s), rows_before);
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("State Change"));
+
+    assert_eq!(s.execute("edit.undo", json!({})).unwrap(), json!(true));
+    assert_eq!(past(&s), 5);
+    assert_eq!(layers(&s), 6);
+
+    // Linear history after a forward click (row 1 -> click row 4): row 1 stays on the undo side,
+    // so rolling back a failed step on row 4 also restores the pending "State Change" Undo.
+    let mut s = session_with_states(5);
+    for _ in 0..4 {
+        assert_eq!(s.execute("edit.undo", json!({})).unwrap(), json!(true));
+    }
+    assert_eq!(past(&s), 1);
+    s.execute("history.selectState", json!({"state": 4})).unwrap();
+    assert_eq!(past(&s), 4);
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("State Change"));
+
+    s.edit("failed step", |doc, _| {
+        doc.name.push('x');
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("failed step"));
+
+    assert!(s.rollback());
+    assert_eq!(past(&s), 4);
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("State Change"));
+
+    assert_eq!(s.execute("edit.undo", json!({})).unwrap(), json!(true));
+    assert_eq!(past(&s), 1);
+    assert_eq!(layers(&s), 2);
+}

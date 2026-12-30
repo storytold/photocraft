@@ -269,6 +269,8 @@ struct LastRecord {
     kept_source_before: Option<u64>,
     /// [`History::undo_or_redo_last`] before it.
     undo_or_redo_before: bool,
+    /// [`History::selected_from`] before it.
+    selected_from_before: SelectedFrom,
     /// [`History::stand_in_for_current`] added a state after it, which a rollback takes off again.
     stand_in: bool,
     /// The name of the state it replaced, which [`History::stand_in_for_current`] gives the state it adds.
@@ -403,6 +405,7 @@ impl History {
     ) {
         self.changed();
         let undo_or_redo_before = self.undo_or_redo_last;
+        let selected_from_before = self.selected_from;
         self.end_legacy();
         self.note_color_sampler_change(color_samplers.is_some());
         if self.max_bytes == 0 {
@@ -466,6 +469,7 @@ impl History {
             visibility_capture_before: self.visibility_capture.clone(),
             kept_source_before,
             undo_or_redo_before,
+            selected_from_before,
             stand_in: false,
             before_label,
             replaced: Vec::new(),
@@ -1286,6 +1290,7 @@ impl History {
             kept_source_before,
             color_samplers,
             undo_or_redo_before,
+            selected_from_before,
             stand_in,
             replaced,
             before_label: _,
@@ -1301,6 +1306,7 @@ impl History {
         }
         self.end_legacy();
         self.undo_or_redo_last = undo_or_redo_before;
+        self.selected_from = selected_from_before;
         self.visibility_capture = visibility_capture_before;
         self.note_color_sampler_change(color_samplers.is_some());
         // The state a linear record kept as the source follows the state before the record again.
