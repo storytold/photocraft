@@ -1254,6 +1254,10 @@ fn any_covered_pixel(s: &Surface, selection: Option<&Surface>, canvas: Rect, mut
     // A selection that is selected by default stores only its holes, so its tiles don't bound it.
     let bounded = selection.filter(|m| m.default_pixel().first().is_none_or(|k| *k <= 0.0));
     let area = bounded.map_or(canvas, |m| m.content_bounds().intersect(&canvas));
+    // A selection tile that can't be read from scratch storage counts as unselected above: report it instead.
+    if let Some(m) = bounded {
+        m.scratch_health().map_err(photocraft_raster::AllocationError::ScratchRead)?;
+    }
     let clear = s.default_is_clear();
     let (mut pixels, mut coverage) = (Vec::new(), Vec::new());
     for tc in area.tiles() {
@@ -1265,10 +1269,12 @@ fn any_covered_pixel(s: &Surface, selection: Option<&Surface>, canvas: Rect, mut
         }
         let part = tc.rect().intersect(&area);
         s.read_region_into(part, &mut pixels);
-        let step = selection.map_or(1, |m| {
+        let mut step = 1;
+        if let Some(m) = selection {
             m.read_region_into(part, &mut coverage);
-            m.format().channels()
-        });
+            m.region_health(part).map_err(photocraft_raster::AllocationError::ScratchRead)?;
+            step = m.format().channels();
+        }
         for (i, px) in pixels.chunks_exact(n).enumerate() {
             let covered = selection.is_none() || coverage.get(i * step).is_some_and(|k| *k > 0.0);
             if covered && (!fmt.alpha || px.last().is_some_and(|a| *a > 0.0)) && f(px) {

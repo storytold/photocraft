@@ -10,6 +10,7 @@ mod content_aware_scale_selection_scratch;
 mod define_brush_scratch;
 mod haze_release;
 mod image_assets_scratch;
+mod invert_selection_scratch;
 mod lut_row_cache_purge;
 mod mask_cache_purge;
 mod memory_gate;
