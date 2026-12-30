@@ -99,6 +99,35 @@ fn bare_trees_stay_bare_and_palms_and_bamboo_keep_their_form() {
 }
 
 #[test]
+fn a_higher_leaves_amount_only_adds_leaves_and_moves_nothing() {
+    let area = Rect::new(0, 0, 400, 300);
+    for seed in [0, 7] {
+        let oak = |leaves_amount| tree(&TreeSpec { base_tree_type: 1, leaves_amount, seed, ..Default::default() }, area);
+        let branches = |p: &[Prim]| p.iter().copied().filter(|p| matches!(p.shape, Shape::Capsule { .. })).collect::<Vec<_>>();
+        let mut prev = oak(0.0);
+        let bare = branches(&prev);
+        for amount in [10.0, 30.0, 50.0, 70.0, 100.0] {
+            let next = oak(amount);
+            assert_eq!(branches(&next), bare, "seed {seed}: branches moved at {amount}");
+            let mut rest = next.iter();
+            assert!(prev.iter().all(|leaf| rest.any(|p| p == leaf)), "seed {seed}: a leaf moved or vanished at {amount}");
+            assert!(next.len() > prev.len(), "seed {seed}: no new leaves at {amount}");
+            prev = next;
+        }
+    }
+}
+
+#[test]
+fn other_trees_keep_their_foliage() {
+    // Counted before the Oak got its own crown: a Young Sapling (29, branching) and a Pine (3, conifer). Any change to
+    // where their leaves go, or to the order of their random draws, changes these.
+    for (kind, amount, prims) in [(29, 0.0, 82), (29, 50.0, 124), (29, 100.0, 162), (3, 0.0, 274), (3, 50.0, 2591), (3, 100.0, 4656)] {
+        let spec = TreeSpec { base_tree_type: kind, leaves_amount: amount, ..Default::default() };
+        assert_eq!(tree(&spec, Rect::new(0, 0, 400, 300)).len(), prims, "tree {kind} at {amount}");
+    }
+}
+
+#[test]
 #[ignore]
 fn measure_oak_and_24mp() {
     for amt in [0.0, 50.0, 70.0, 100.0] {
