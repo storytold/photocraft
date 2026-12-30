@@ -37,16 +37,23 @@ impl Defaults {
 /// command, so it has no row in [`command_defs`]; its default is known here so that a removed key is saved.
 pub const LOCK_LAYERS_DIALOG: (&str, &str) = ("layers.lock_layers_dialog", "Cmd+Shift+/");
 
+/// Keyboard Shortcuts › Tools › Toggle Preview Mode and its default key (#18431). Another command of the app without a row
+/// in [`command_defs`], known here so that a removed key is saved (#27199).
+pub const PREVIEW_MODE: (&str, &str) = ("tools.togglePreviewMode", "N");
+
+/// The app's own commands with a default key.
+const APP_COMMANDS: [(&str, &str); 2] = [LOCK_LAYERS_DIALOG, PREVIEW_MODE];
+
 /// Commands that are gone. Keys saved for them stay in the settings and hold no chord (#32326).
 pub const REMOVED_COMMANDS: &[&str] = &["type.languageOptions.middleEasternAndSouthAsianComposer"];
 
-/// The default keys of every bindable id, and of the app's own [`LOCK_LAYERS_DIALOG`].
+/// The default keys of every bindable id, and of the app's own [`APP_COMMANDS`].
 fn defaults() -> HashMap<&'static str, Defaults> {
     let workspaces = TASKSPACE_KEYS.iter().map(|k| (k.id, k.defaults.first().copied()));
     bindable_items()
         .map(|(id, _, _, default, _)| (id, default))
         .chain(workspaces)
-        .chain(std::iter::once((LOCK_LAYERS_DIALOG.0, Some(LOCK_LAYERS_DIALOG.1))))
+        .chain(APP_COMMANDS.map(|(id, default)| (id, Some(default))))
         .map(|(id, default)| {
             let main = default.and_then(normalize_shortcut);
             let alternates = alternates_without(&main, default_alternates(id).filter_map(normalize_shortcut));
@@ -157,9 +164,9 @@ fn overrides_of(shortcuts: &BTreeMap<String, String>, alternates: &BTreeMap<Stri
     let ids: BTreeSet<&String> = shortcuts.keys().chain(alternates.keys()).collect();
     for id in ids {
         let mut default = defaults.get(id.as_str()).cloned().unwrap_or_default();
-        // The app gives the Lock Layers dialog its key only while no other command has it. A saved main key, or its
-        // removal, stands either way.
-        if id == LOCK_LAYERS_DIALOG.0 && !shortcuts.contains_key(id) {
+        // The app gives the Lock Layers dialog its key only while no other command has it, and older settings can lack the
+        // removal of Toggle Preview Mode's (#27199). A saved main key, or its removal, stands either way.
+        if APP_COMMANDS.iter().any(|(app, _)| id == app) && !shortcuts.contains_key(id) {
             let other = |other: &str| other != id && !REMOVED_COMMANDS.contains(&other);
             let others = shortcuts.iter().filter(|(id, _)| other(id)).map(|(_, key)| key);
             let further = alternates.iter().filter(|(id, _)| other(id)).flat_map(|(_, keys)| keys);
@@ -259,6 +266,21 @@ mod tests {
         prefs.alternate_shortcuts.clear();
         prefs.shortcuts.insert(id.into(), String::new());
         assert_eq!(keys(&prefs), Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_key_removed_from_toggle_preview_mode_is_kept() {
+        crate::install().unwrap();
+        let mut overrides = Overrides::new();
+        overrides.insert(PREVIEW_MODE.0.to_owned(), Vec::new());
+        let (set, alternates) = overrides_to_prefs(&overrides);
+        assert_eq!(set.get(PREVIEW_MODE.0).map(String::as_str), Some(""));
+        let prefs = Preferences { shortcuts: set, alternate_shortcuts: alternates, ..Default::default() };
+        assert_eq!(prefs_overrides(&prefs).get(PREVIEW_MODE.0), Some(&[][..]));
+
+        // Its default key is no change.
+        overrides.insert(PREVIEW_MODE.0.to_owned(), vec![PREVIEW_MODE.1.to_owned()]);
+        assert_eq!(overrides_to_prefs(&overrides), Default::default());
     }
 
     #[test]
