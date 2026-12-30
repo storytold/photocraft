@@ -276,3 +276,141 @@ fn live_preview_matches_replay_on_curved_symmetry_path() {
     replay_s.execute("paint.smudge", params).unwrap();
     assert_eq!(layer_pixels(&live_s), layer_pixels(&replay_s), "curved path incremental live preview must match replay bit-for-bit");
 }
+
+fn white_square_session() -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Paint"})).unwrap();
+    s.edit("white", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 200, 200), &[1.0, 1.0, 1.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.tools.foreground = [0.0, 0.0, 1.0, 1.0];
+    s
+}
+
+#[test]
+fn dual_symmetry_axis_click_deduplicates_coincident_reflected_passes() {
+    let mut live_s = white_square_session();
+    let mut replay_s = white_square_session();
+    for s in [&mut live_s, &mut replay_s] {
+        s.execute("paint.setSymmetry", json!({"mode": "dual", "center": [100, 100]})).unwrap();
+    }
+    let params = json!({
+        "points": [[100, 30]],
+        "size": 16,
+        "hardness": 100,
+        "flow": 50,
+        "strength": 50,
+        "fingerPainting": true,
+    });
+    let live = LiveDab::begin(&live_s, "paint.smudge", &params).unwrap();
+    live_s.offer_live_dab(live).unwrap();
+    let res = live_s.execute("paint.smudge", params.clone()).unwrap();
+    assert_eq!(res["fromLive"], true, "dual axis click should commit from live preview");
+
+    replay_s.execute("paint.smudge", params).unwrap();
+    assert_eq!(layer_pixels(&live_s), layer_pixels(&replay_s), "dual axis click live preview must match replay bit-for-bit");
+
+    let primary = pixel_at(&replay_s, 100, 30);
+    let mirrored = pixel_at(&replay_s, 100, 170);
+    assert!(primary[0] < 0.9 && primary[2] > 0.9, "primary click should paint blue: {primary:?}");
+    assert_eq!(primary, mirrored, "coincident dual reflected passes must not paint [100, 170] stronger than [100, 30]");
+}
+
+#[test]
+fn mandala_axis_click_deduplicates_coincident_reflected_passes() {
+    let mut live_s = white_square_session();
+    let mut replay_s = white_square_session();
+    for s in [&mut live_s, &mut replay_s] {
+        s.execute("paint.setSymmetry", json!({"mode": "mandala", "center": [100, 100], "axes": 3})).unwrap();
+    }
+    let params = json!({
+        "points": [[100, 30]],
+        "size": 16,
+        "hardness": 100,
+        "flow": 50,
+        "strength": 50,
+        "fingerPainting": true,
+    });
+    let live = LiveDab::begin(&live_s, "paint.smudge", &params).unwrap();
+    live_s.offer_live_dab(live).unwrap();
+    let res = live_s.execute("paint.smudge", params.clone()).unwrap();
+    assert_eq!(res["fromLive"], true, "mandala axis click should commit from live preview");
+
+    replay_s.execute("paint.smudge", params).unwrap();
+    assert_eq!(layer_pixels(&live_s), layer_pixels(&replay_s), "mandala axis click live preview must match replay bit-for-bit");
+
+    let sym = replay_s.active().unwrap().symmetry.clone().unwrap();
+    let click = [StrokePoint::new(100.0, 30.0, 1.0)];
+    let distinct = distinct_reflected_passes(&click, sym.reflected_passes(&click));
+    assert_eq!(distinct.len(), 2, "3-axis mandala click on an axis has 2 distinct mirrored locations");
+
+    let primary = pixel_at(&replay_s, 100, 30);
+    assert!(primary[0] < 0.9 && primary[2] > 0.9, "primary click should paint blue: {primary:?}");
+    for pass in &distinct {
+        let p = pass[0];
+        let mirrored = pixel_at(&replay_s, p.x.round() as i32, p.y.round() as i32);
+        assert!(
+            (primary[0] - mirrored[0]).abs() < 0.02 && (primary[1] - mirrored[1]).abs() < 0.02,
+            "mandala mirrored location ({:.1}, {:.1}) should match primary strength without double-painting: primary={primary:?} mirrored={mirrored:?}",
+            p.x,
+            p.y,
+        );
+    }
+}
+
+#[test]
+fn initially_coincident_arms_diverge_in_live_and_replay() {
+    let cases: &[(&str, Value, Vec<[f64; 2]>)] = &[
+        ("dual axis start then drag off-axis", json!({"mode": "dual", "center": [100, 100]}), vec![[100.0, 30.0], [115.0, 30.0], [130.0, 30.0]]),
+        ("dual vertical axis then horizontal axis", json!({"mode": "dual", "center": [100, 100]}), vec![[100.0, 30.0], [30.0, 100.0]]),
+        (
+            "mandala axis start then drag off-axis",
+            json!({"mode": "mandala", "center": [100, 100], "axes": 3}),
+            vec![[100.0, 30.0], [115.0, 30.0], [130.0, 35.0]],
+        ),
+    ];
+
+    for (name, sym_params, pts) in cases {
+        let mut live_s = white_square_session();
+        let mut replay_s = white_square_session();
+        for s in [&mut live_s, &mut replay_s] {
+            s.execute("tools.setBrush", json!({"brush": {"smoothing": {"enabled": false}}})).unwrap();
+            s.execute("paint.setSymmetry", sym_params.clone()).unwrap();
+        }
+        let params = json!({
+            "points": pts,
+            "size": 14,
+            "hardness": 100,
+            "spacing": 25,
+            "flow": 50,
+            "strength": 80,
+            "fingerPainting": true,
+        });
+        let mut start = params.clone();
+        start["points"] = json!([pts[0]]);
+        let mut live = LiveDab::begin(&live_s, "paint.smudge", &start).unwrap();
+        for p in &pts[1..] {
+            live.push(&[StrokePoint::new(p[0], p[1], 1.0)]).unwrap();
+        }
+        live_s.offer_live_dab(live).unwrap();
+        let res = live_s.execute("paint.smudge", params.clone()).unwrap();
+        assert_eq!(res["fromLive"], true, "{name}: commit should take live pixels");
+
+        replay_s.execute("paint.smudge", params).unwrap();
+        assert_eq!(layer_pixels(&live_s), layer_pixels(&replay_s), "{name}: live preview must match replay bit-for-bit");
+
+        // Every distinct diverging arm's endpoint must be painted (non-white blue tint).
+        let sym = replay_s.active().unwrap().symmetry.clone().unwrap();
+        let stroke_pts: Vec<StrokePoint> = pts.iter().map(|p| StrokePoint::new(p[0], p[1], 1.0)).collect();
+        let reflected = distinct_reflected_passes(&stroke_pts, sym.reflected_passes(&stroke_pts));
+        assert_eq!(reflected.len(), sym.mirror_count(), "{name}: all arms should diverge and be retained");
+        for pass in std::iter::once(stroke_pts).chain(reflected) {
+            let end = pass.last().unwrap();
+            let px = pixel_at(&replay_s, end.x.round() as i32, end.y.round() as i32);
+            assert!(px[0] < 0.98 && px[2] > 0.95, "{name}: diverging arm endpoint ({:.1}, {:.1}) should be painted: {px:?}", end.x, end.y);
+        }
+    }
+}

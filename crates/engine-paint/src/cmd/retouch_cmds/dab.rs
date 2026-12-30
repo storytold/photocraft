@@ -1278,15 +1278,8 @@ pub(super) fn dab_cmd(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let halo = tool.neighborhood().halo();
     super::reject_huge_extent(cmd, &stroke, halo, super::MAX_STROKE_PIXELS)?;
     let symmetry = (cmd == "paint.smudge").then(|| s.active().and_then(|st| st.symmetry.clone())).flatten();
-    let reflected_passes: Vec<Vec<StrokePoint>> = symmetry
-        .as_ref()
-        .map(|axis| {
-            axis.reflected_passes(&stroke.points)
-                .into_iter()
-                .filter(|pts| crate::symmetry_cmds::SymmetryAxis::has_distinct_mirror(&stroke.points, pts))
-                .collect()
-        })
-        .unwrap_or_default();
+    let reflected_passes: Vec<Vec<StrokePoint>> =
+        symmetry.as_ref().map(|axis| distinct_reflected_passes(&stroke.points, axis.reflected_passes(&stroke.points))).unwrap_or_default();
     for pts in &reflected_passes {
         crate::brush_cmds::check_coords(pts, cmd)?;
         let mirrored = Stroke { brush: stroke.brush.clone(), points: pts.clone() };
@@ -1323,6 +1316,21 @@ pub(super) fn dab_cmd(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         r["fromLive"] = json!(true);
     }
     Ok(r)
+}
+
+/// Filters reflected passes to those distinct from both `primary` and every earlier retained
+/// reflected pass so coincident arms on a symmetry axis (e.g. Dual or Mandala) are not painted
+/// more than once.
+fn distinct_reflected_passes(primary: &[StrokePoint], reflected: Vec<Vec<StrokePoint>>) -> Vec<Vec<StrokePoint>> {
+    let mut kept: Vec<Vec<StrokePoint>> = Vec::with_capacity(reflected.len());
+    for pts in reflected {
+        let distinct = crate::symmetry_cmds::SymmetryAxis::has_distinct_mirror(primary, &pts)
+            && kept.iter().all(|prev| crate::symmetry_cmds::SymmetryAxis::has_distinct_mirror(prev, &pts));
+        if distinct {
+            kept.push(pts);
+        }
+    }
+    kept
 }
 
 struct SymmetricSmudge<'a> {
@@ -1552,6 +1560,8 @@ struct DabMirror {
     effect: DabEffect,
     previous_smudge: Option<(photocraft_geom::Point, Rect)>,
     distinct: bool,
+    distinct_from_primary: bool,
+    distinct_from_earlier: Vec<bool>,
     point_bounds: PointBounds,
     extent: Option<(photocraft_paint::dynamics::DabGenerator, Rect)>,
 }
@@ -1795,7 +1805,7 @@ impl LiveDab {
         let admits_extent = commit_admits_extent(cmd);
         let mirrors: Vec<DabMirror> = match (&symmetry, &effect_factory) {
             (Some(sym), Some(factory)) => (0..sym.mirror_count())
-                .map(|_| DabMirror {
+                .map(|idx| DabMirror {
                     generator: base_generator.clone(),
                     pending: Vec::new(),
                     dual_pending: Vec::new(),
@@ -1803,6 +1813,8 @@ impl LiveDab {
                     effect: factory(&pre_surf),
                     previous_smudge: None,
                     distinct: false,
+                    distinct_from_primary: false,
+                    distinct_from_earlier: vec![false; idx],
                     point_bounds: PointBounds::EMPTY,
                     extent: admits_extent.then_some((measured.clone(), Rect::EMPTY)),
                 })
@@ -2137,16 +2149,31 @@ impl LiveDab {
         }
         self.points.extend_from_slice(&pts);
         self.generator.push(&pts, &mut self.pending, &mut self.dual_pending);
-        for ((mirror, rpts), next_m_extent) in self.mirrors.iter_mut().zip(reflected).zip(next_mirror_extents) {
+        let mut distinct_dropped = false;
+        let mut kept_indices: Vec<usize> = Vec::with_capacity(self.mirrors.len());
+        for (idx, ((mirror, rpts), next_m_extent)) in self.mirrors.iter_mut().zip(&reflected).zip(next_mirror_extents).enumerate() {
             if let Some(ext) = next_m_extent {
                 mirror.extent = ext;
             }
-            mirror.point_bounds.add(&rpts);
-            mirror.distinct |= crate::symmetry_cmds::SymmetryAxis::has_distinct_mirror(&pts, &rpts);
-            mirror.generator.push(&rpts, &mut mirror.pending, &mut mirror.dual_pending);
+            mirror.point_bounds.add(rpts);
+            mirror.distinct_from_primary |= crate::symmetry_cmds::SymmetryAxis::has_distinct_mirror(&pts, rpts);
+            for (prev_idx, distinct_from_prev) in mirror.distinct_from_earlier.iter_mut().enumerate() {
+                if let Some(prev_pts) = reflected.get(prev_idx) {
+                    *distinct_from_prev |= crate::symmetry_cmds::SymmetryAxis::has_distinct_mirror(prev_pts, rpts);
+                }
+            }
+            let was_distinct = mirror.distinct;
+            let distinct = mirror.distinct_from_primary && kept_indices.iter().all(|&prev| mirror.distinct_from_earlier.get(prev).copied().unwrap_or(true));
+            mirror.distinct = distinct;
+            if distinct {
+                kept_indices.push(idx);
+            } else if was_distinct {
+                distinct_dropped = true;
+            }
+            mirror.generator.push(rpts, &mut mirror.pending, &mut mirror.dual_pending);
             mirror.dual_pending.clear();
         }
-        let dmg_rects = self.run_new_dabs(false);
+        let dmg_rects = if distinct_dropped { self.replay_symmetric_interleaved(false) } else { self.run_new_dabs(false) };
         let ctx = &self.ctx;
         // The finishing dabs, run on a scratch copy of the working pixels.
         let mut tail = None;
