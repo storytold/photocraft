@@ -932,6 +932,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 (true, "style") => p.access_key('S'),
                 _ => p,
             };
+            // Surface Blur's Radius and Threshold are whole numbers, as shown in their fields.
+            if command == "filter.blur.surfaceBlur" && matches!(p.key.as_str(), "radius" | "threshold") {
+                p = p.decimals(0);
+            }
             if command == "filter.stylize.tiles" && TILES_SLIDERS.contains(&p.key.as_str()) {
                 p = p.decimals(0);
             }
@@ -2643,6 +2647,14 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     }
     apply_whole_crystallize_size(command, fields, &mut map);
     apply_whole_tiles_values(command, fields, &mut map);
+    // A Surface Blur value remembered with a fraction runs as the whole number its field shows.
+    if command == "filter.blur.surfaceBlur" {
+        for key in ["radius", "threshold"] {
+            if let Some(value) = fields.number(key) {
+                map.insert(key.into(), json!(value.round_ties_even()));
+            }
+        }
+    }
     if command == rows::RADIAL_BLUR
         && let Some([x, y]) = fields.point("center")
     {
@@ -4239,6 +4251,10 @@ mod match_color_use_selection_state_tests;
 #[cfg(test)]
 #[path = "trace_contour_edge_tests.rs"]
 mod trace_contour_edge_tests;
+
+#[cfg(test)]
+#[path = "../surface_blur_slider_whole_numbers_tests.rs"]
+mod surface_blur_slider_whole_numbers_tests;
 
 #[cfg(test)]
 #[test]
