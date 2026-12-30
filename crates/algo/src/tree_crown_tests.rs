@@ -117,13 +117,50 @@ fn a_higher_leaves_amount_only_adds_leaves_and_moves_nothing() {
     }
 }
 
+/// Where a tree's primitives lie, in px, over all of them: the mean middle (x, y), its root mean square (x, y), the mean
+/// reach of the long axis (x, y) and the mean width.
+fn layout(prims: &[Prim]) -> [f64; 7] {
+    let mut sum = [0.0f64; 7];
+    for prim in prims {
+        let (mid, axis, width) = match prim.shape {
+            Shape::Capsule { a, b, ra, rb } => (((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0), (b.0 - a.0, b.1 - a.1), ra + rb),
+            Shape::Ellipse { c, rx, ry, angle } => (c, (2.0 * rx * angle.cos(), 2.0 * rx * angle.sin()), 2.0 * ry),
+        };
+        let (x, y) = (f64::from(mid.0), f64::from(mid.1));
+        let v = [x, y, x * x, y * y, f64::from(axis.0.abs()), f64::from(axis.1.abs()), f64::from(width)];
+        sum.iter_mut().zip(v).for_each(|(s, v)| *s += v);
+    }
+    let mut mean = sum.map(|s| s / prims.len().max(1) as f64);
+    mean[2] = mean[2].sqrt();
+    mean[3] = mean[3].sqrt();
+    mean
+}
+
 #[test]
 fn other_trees_keep_their_foliage() {
-    // Counted before the Oak got its own crown: a Young Sapling (29, branching) and a Pine (3, conifer). Any change to
-    // where their leaves go, or to the order of their random draws, changes these.
-    for (kind, amount, prims) in [(29, 0.0, 82), (29, 50.0, 124), (29, 100.0, 162), (3, 0.0, 274), (3, 50.0, 2591), (3, 100.0, 4656)] {
+    // Taken from the code before the Oak got its own crown, one tree of each other habit: Young Sapling (29, branching),
+    // Pine (3, conifer), Palm (4) and Bamboo (8). Each row is the type, `leavesAmount`, the primitive count and `layout`.
+    let before = [
+        (29, 0.0, 82, [196.239, 100.225, 199.313, 115.194, 3.191, 6.670, 3.085]),
+        (29, 50.0, 124, [204.143, 87.205, 208.502, 100.846, 3.916, 6.018, 3.206]),
+        (29, 100.0, 162, [204.303, 80.152, 210.942, 92.887, 4.032, 5.746, 3.314]),
+        (3, 0.0, 274, [198.895, 159.951, 203.612, 170.837, 7.195, 2.411, 2.312]),
+        (3, 50.0, 2591, [201.361, 149.792, 209.629, 163.356, 3.180, 2.588, 0.968]),
+        (3, 100.0, 4656, [199.968, 160.859, 207.340, 171.846, 2.682, 2.340, 0.821]),
+        (4, 0.0, 102, [199.801, 83.786, 204.108, 96.512, 6.717, 6.249, 2.283]),
+        (4, 50.0, 462, [198.958, 79.960, 203.595, 87.134, 7.501, 9.470, 1.607]),
+        (4, 100.0, 642, [198.873, 79.639, 203.644, 86.433, 7.568, 9.728, 1.556]),
+        (8, 0.0, 80, [199.700, 158.214, 200.821, 172.264, 3.908, 14.529, 4.115]),
+        (8, 50.0, 140, [199.547, 141.257, 200.716, 155.478, 5.200, 10.360, 2.972]),
+        (8, 100.0, 200, [202.571, 137.658, 203.789, 150.452, 5.652, 9.061, 2.610]),
+    ];
+    for (kind, amount, count, expected) in before {
         let spec = TreeSpec { base_tree_type: kind, leaves_amount: amount, ..Default::default() };
-        assert_eq!(tree(&spec, Rect::new(0, 0, 400, 300)).len(), prims, "tree {kind} at {amount}");
+        let prims = tree(&spec, Rect::new(0, 0, 400, 300));
+        assert_eq!(prims.len(), count, "tree {kind} at {amount}");
+        let got = layout(&prims);
+        // The tolerance covers rounding and platform differences in the trigonometry.
+        assert!(got.iter().zip(expected).all(|(g, e)| (g - e).abs() < 0.01), "tree {kind} at {amount} moved: {got:?}, was {expected:?}");
     }
 }
 
