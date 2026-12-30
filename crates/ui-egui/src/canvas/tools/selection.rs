@@ -699,6 +699,21 @@ impl CanvasTool for SelectionPass<'_> {
     /// A press that does not drag the piece's pixels drops a floating piece where it is first; the probe is then
     /// taken again, so the tool sees the document without the piece. A Magic Wand click the document refuses keeps it.
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        // A lone adjustment layer has no pixels to cut. Hand this press to the temporary Move
+        // tool so preview, locks, release and cancellation all follow an ordinary layer drag (#29255).
+        if pointer.button == PointerButton::Primary
+            && pointer.mods == Mods::CMD
+            && !self.probe.floating()
+            && !self.state.borrow().outline_open()
+            && cx.space().is_some_and(|space| self.probe.inside_selection(space.view.to_doc(pointer.pos)))
+            && self.scope.with_app(|app| {
+                app.session.active().is_some_and(|st| {
+                    st.selected_layers().len() == 1 && crate::app::adjustment_layer_active(st) && crate::move_ui::layer_itself_targeted(app, st)
+                })
+            })
+        {
+            return ToolAction::Ignored;
+        }
         let kind = self.state.borrow().marquee.marquee_kind();
         self.state.borrow_mut().line_click_deselect = self.which == Which::Marquee
             && self.bar == SelectionOperation::New

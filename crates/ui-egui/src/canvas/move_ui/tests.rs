@@ -2216,3 +2216,31 @@ fn masked_layer_without_pixels(kind: &str) -> (Box<PhotocraftApp>, photocraft_do
     app.ui.view.show.smart_guides = false;
     (app, id)
 }
+
+/// #29255: the linked mask and the outline move together even though the layer has no pixels to float.
+#[test]
+fn dragging_an_adjustment_or_fill_carries_the_selection_from_preview_through_undo() {
+    let ctrl = egui::Modifiers { command: true, mac_cmd: true, ..Default::default() };
+    for (kind, tool, mods) in
+        [("adjustment", Tool::Move, egui::Modifiers::NONE), ("fill", Tool::Move, egui::Modifiers::NONE), ("adjustment", Tool::RectMarquee, ctrl)]
+    {
+        let (mut app, id) = masked_layer_without_pixels(kind);
+        app.ui.mask_target = false;
+        app.sync_mask_targets();
+        app.ui.tool = tool;
+        let selection = |app: &PhotocraftApp| app.session.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+        let lower_patch = |app: &PhotocraftApp, x| app.session.active().unwrap().doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(x, 55, 0);
+        let before = selection(&app);
+        let steps = app.session.active().unwrap().history.past_len();
+        crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, mods);
+        crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 50.0, y: 20.0, pressure: 1.0 }, mods);
+        assert_eq!(crate::canvas::tools::selection::shown_offset(&app), Some((30, 0)), "{kind}, {tool:?} preview");
+        crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 50.0, y: 20.0 }, mods);
+        assert_eq!(selection(&app), Rect::new(40, 10, 60, 30), "{kind}, {tool:?} release");
+        assert_eq!((lower_patch(&app, 15), lower_patch(&app, 45)), (1.0, 0.0));
+        assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1);
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(selection(&app), before);
+        assert_eq!((lower_patch(&app, 15), lower_patch(&app, 45)), (0.0, 1.0));
+    }
+}
