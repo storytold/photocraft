@@ -88,7 +88,8 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let tl = app.session.active().and_then(|d| d.doc.timeline.clone());
     let mut act: Option<(&'static str, Value)> = None;
     let created = tl.is_some();
-    // Reserve the same places for transport and scrubber as the initial timeline. No command sees this placeholder.
+    // Reserve the same places for transport and scrubber as the initial timeline. No command sees this placeholder, and
+    // its numbers are not shown: its readouts only take their space, and the scrubber has no frames to span.
     let mut tl = tl.unwrap_or_else(|| photocraft_doc::Timeline::new(150, 30.0));
 
     let doc = app.session.active().and_then(|d| app.session.document_serial(d.doc.id));
@@ -157,6 +158,10 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 }
                 _ => {}
             }
+            if !created {
+                // Neither painted nor in the accessibility tree; the space stays.
+                ui.set_invisible();
+            }
             let shown =
                 crate::i18n::fmt(crate::i18n::t("Frame {current} / {total}"), &[("current", &(current + 1).to_string()), ("total", &tl.duration.to_string())]);
             Text::new(shown).role(TypeRole::Mono).show(ui);
@@ -167,13 +172,17 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 stop = true;
                 act = Some(("timeline.delete", json!({})));
             }
+            if !created {
+                ui.set_invisible();
+            }
             Text::new(format!("{:.0} fps", tl.fps)).shade(Shade::Muted).show(ui);
         });
     });
 
     // Scrubber: the playhead across the duration.
     if duration > 1 {
-        let slid = Slider::new(Bind::given(current as f64), 0.0..=(duration - 1) as f64).enabled(created).step(1.0).label(tl!("Playhead")).show(ui);
+        let last = if created { (duration - 1) as f64 } else { 1.0 };
+        let slid = Slider::new(Bind::given(current as f64), 0.0..=last).enabled(created).step(1.0).label(tl!("Playhead")).show(ui);
         if slid.events.began() {
             stop = true;
         }

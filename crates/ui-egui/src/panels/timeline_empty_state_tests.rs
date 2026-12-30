@@ -55,9 +55,20 @@ fn transport_stays_put_when_creating_a_timeline() {
         assert!(node.accesskit_node().is_disabled(), "{name}");
         node.rect().center()
     });
+    // The numbers of a timeline that does not exist are not read out.
+    let readouts = ["Frame 1 / 150", "0.00s", "30 fps"];
+    for readout in readouts {
+        assert!(h.query_by_label(readout).is_none(), "{readout}");
+    }
+    let span = |h: &Harness<'static, Box<PhotocraftApp>>| h.get_by_label("Playhead").accesskit_node().max_numeric_value();
+    let empty_span = span(&h);
     h.get_by_label("Create Video Timeline").click();
     h.run_steps(4);
     assert!(h.state().session.active().unwrap().doc.timeline.is_some());
+    for readout in readouts {
+        assert!(h.query_by_label(readout).is_some(), "{readout}");
+    }
+    assert!(empty_span < span(&h), "the empty scrubber spans no frames: {empty_span:?}");
     for (name, at) in labels.into_iter().zip(positions) {
         let node = h.get_by_label(name);
         assert!(!node.accesskit_node().is_disabled(), "{name}");
