@@ -352,6 +352,59 @@ fn shift_click_after_reopening_extends_the_remembered_colours_in_order() {
 }
 
 #[test]
+fn confirming_another_mode_keeps_confirmed_sample_colours() {
+    let mut app = app_with_doc();
+    confirm_red(&mut app);
+    open(&mut app).unwrap();
+    set_field(&mut app, "select", json!("yellows"));
+    let value = hosted(&app).value().clone();
+    confirm(&app, &value);
+    let remembered = remembered_of(&app).expect("Yellows confirmation remembered");
+    assert_eq!(remembered.value.select, ColorRangeSelect::Yellows);
+    assert_eq!(remembered.added.len(), 1, "the Sampled colour survives a Yellows confirmation");
+    assert!(remembered.subtracted.is_empty());
+    assert_eq!(remembered.order, vec![true]);
+    open(&mut app).unwrap();
+    let p = open_params(&app);
+    assert!(p.get("addedLab").is_none() && p.get("points").is_none(), "Yellows params carry no Sampled colours");
+    assert_eq!(hosted(&app).value().samples.recorded_color_count(), 1);
+    set_field(&mut app, "select", json!("sampledColors"));
+    let p = open_params(&app);
+    let added = p["addedLab"].as_array().expect("original colour back in Sampled");
+    assert_eq!(added.len(), 1);
+    assert!(added[0].as_array().unwrap()[2].as_f64().unwrap() > 0.0, "the original red, not a Sampled parameter from Yellows");
+    assert_eq!(p["order"], json!(["+"]));
+    let doc = app.session.active().unwrap().doc.clone();
+    let mask = proxy_mask(&app, &doc, 1, &p).unwrap();
+    assert_eq!((mask[5 * 40 + 5], mask[5 * 40 + 25]), (1.0, 0.0), "returning to Sampled selects the original red only");
+}
+
+#[test]
+fn carried_add_then_subtract_and_shift_add_keep_order_on_reopening() {
+    let mut app = app_with_doc();
+    confirm_red(&mut app);
+    open(&mut app).unwrap();
+    sample(&mut app, [5.0, 20.0], Mods { alt: true, ..Mods::default() });
+    sample(&mut app, [25.0, 5.0], Mods { shift: true, ..Mods::default() });
+    let value = hosted(&app).value().clone();
+    confirm(&app, &value);
+    open(&mut app).unwrap();
+    assert!(hosted(&app).value().samples.order().is_some_and(|order| order.is_empty()), "reopening starts with no stale point order");
+    let p = open_params(&app);
+    let added = p["addedLab"].as_array().expect("added Lab colours");
+    let subtracted = p["subtractedLab"].as_array().expect("subtracted Lab colours");
+    assert_eq!(added.len(), 2);
+    assert_eq!(subtracted.len(), 1);
+    assert!(added[0].as_array().unwrap()[2].as_f64().unwrap() > 0.0, "carried red comes first");
+    assert!(added[1].as_array().unwrap()[2].as_f64().unwrap() < 0.0, "Shift-Add blue comes last");
+    assert!(subtracted[0].as_array().unwrap()[0].as_f64().unwrap() < 10.0, "Subtract black comes between");
+    assert_eq!(p["order"], json!(["+", "-", "+"]));
+    let doc = app.session.active().unwrap().doc.clone();
+    let mask = proxy_mask(&app, &doc, 1, &p).unwrap();
+    assert_eq!((mask[5 * 40 + 5], mask[5 * 40 + 25], mask[20 * 40 + 5]), (1.0, 1.0, 0.0), "carried Add, Subtract and Shift-Add reach the preview in order");
+}
+
+#[test]
 fn alt_reset_restores_the_opening_state() {
     let mut h = harness(app_with_doc());
     open(h.state_mut()).unwrap();

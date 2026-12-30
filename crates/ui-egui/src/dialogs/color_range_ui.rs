@@ -191,22 +191,20 @@ fn pixel_lab(profile: &Arc<craft::cms::Profile>, doc: &Document, point: [f64; 2]
 /// still carried. No sample at all keeps the foreground fallback: nothing is remembered.
 fn capture(app: &PhotocraftApp, value: &ColorRangeValue, opening: Option<&Remembered>) -> Remembered {
     let mut stored = value.clone();
-    stored.samples.add.clear();
-    stored.samples.subtract.clear();
-    stored.samples.set_recorded_color_count(0);
+    stored.samples.clear();
     stored.localized = false;
     stored.range = 100.0;
     let mut added = Vec::new();
     let mut subtracted = Vec::new();
     let mut order = Vec::new();
+    if value.samples.recorded_color_count() > 0 && let Some(opening) = opening {
+        added = opening.added.clone();
+        subtracted = opening.subtracted.clone();
+        order = opening.order.clone();
+    }
     if matches!(value.select, ColorRangeSelect::Sampled) {
         let mut iter_add = value.samples.add.iter();
         let mut iter_sub = value.samples.subtract.iter();
-        if value.samples.recorded_color_count() > 0 && let Some(opening) = opening {
-            added = opening.added.clone();
-            subtracted = opening.subtracted.clone();
-            order = opening.order.clone();
-        }
         if let Some(doc) = app.session.active().map(|st| st.doc.clone()) {
             let profile = app.session.color().composite_profile(&doc);
             for add in sample_order(value) {
@@ -241,8 +239,7 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     if !select_offered(&value.select, mode) {
         value.select = ColorRangeSelect::Sampled;
     }
-    value.samples.add.clear();
-    value.samples.subtract.clear();
+    value.samples.clear();
     value.localized = false;
     value.range = 100.0;
     value.samples.set_recorded_color_count(initial.as_ref().map_or(0, |r| r.added.len() + r.subtracted.len()));
