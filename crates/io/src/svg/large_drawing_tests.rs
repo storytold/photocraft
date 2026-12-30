@@ -84,6 +84,48 @@ fn a_masked_element_over_large_shapes_is_drawn_too() {
     assert_eq!(colour_at(&opened, 46.0, 30.0), RED);
 }
 
+/// The green masked square over [`drawing`]'s shapes needs 1 MiB, the shapes 2.5 MiB.
+fn drawing_with_masked_square() -> String {
+    let masked = r##"<mask id="m"><rect width="100" height="60" fill="#fff"/></mask><g mask="url(#m)"><rect x="2" y="2" width="40" height="40" fill="#00ff00"/></g></svg>"##;
+    drawing(1_000, 600).replace("</svg>", masked)
+}
+
+/// The page fits one pixel layer and every shape has its pixels, but they leave no room for the masked square.
+#[test]
+fn a_masked_element_that_shapes_leave_no_room_for_is_drawn_too() {
+    let green = |opened: &ImportResult| {
+        assert_eq!(colour_at(opened, 12.0, 12.0), [0, 255, 0, 255], "{:?}", opened.warnings);
+        assert_eq!(colour_at(opened, 46.0, 30.0), RED);
+        assert_eq!(colour_at(opened, 75.0, 30.0), BLUE);
+    };
+    let roomy = open(&drawing_with_masked_square(), 4 << 20);
+    assert_eq!(shapes(&roomy), 2, "{:?}", roomy.warnings);
+    green(&roomy);
+    let tight = open(&drawing_with_masked_square(), 3 << 20);
+    assert_eq!(tight.document.size, Size::new(1_000, 600));
+    assert_eq!((tight.document.layers.len(), shapes(&tight)), (1, 0), "{:?}", tight.warnings);
+    green(&tight);
+    assert!(tight.warnings.iter().any(|w| w.contains("opened as one pixel layer")), "{:?}", tight.warnings);
+    assert!(!tight.warnings.iter().any(|w| w.contains("omitted")), "{:?}", tight.warnings);
+    // Smart object contents refuse a drawing with something missing, and nothing is missing here.
+    let parsed = parse(drawing_with_masked_square().as_bytes()).unwrap();
+    green(&import_parsed_with_limits("large.svg", parsed, MAX_GROUP_DEPTH, None, false, 3 << 20, Policy::REJECT).unwrap());
+}
+
+/// Without the shapes the masked square has no room either, so they stay shapes, as before.
+#[test]
+fn shapes_stay_when_a_masked_element_is_too_large_by_itself() {
+    let masked =
+        r##"<mask id="m"><rect width="100" height="60" fill="#fff"/></mask><g mask="url(#m)"><rect width="100" height="60" fill="#00ff00"/></g></svg>"##;
+    // The masked square needs 3 MiB, the small shape 256 KiB.
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="600" viewBox="0 0 100 60"><rect width="10" height="10" fill="rgb(200,30,30)"/>{masked}"##
+    );
+    let opened = open(&svg, 2 << 20);
+    assert_eq!((opened.document.layers.len(), shapes(&opened)), (1, 1), "{:?}", opened.warnings);
+    assert!(opened.warnings.iter().any(|w| w.contains("omitted")), "{:?}", opened.warnings);
+}
+
 /// Callers that need the layers, such as Edit Contents, get an error and not one pixel layer.
 #[test]
 fn a_caller_that_needs_the_layers_is_refused() {
@@ -110,6 +152,7 @@ fn shapes_that_look_at_many_pixels_count_for_them() {
             counts: [0; 4],
             pixel_budget: MAX_PIXEL_BYTES,
             retained_pixel_bytes: 0,
+            shape_pixel_bytes: 0,
             editable_gradients: false,
             shapes_required: true,
             scanned_shape_pixels: scanned,

@@ -61,6 +61,8 @@ const MAX_SHAPE_SCAN_PIXELS: u64 = 1 << 37;
 const SHAPE_LEFT_OUT: &str = "shape-pixels";
 const OVER_PIXEL_BUDGET: &str = "pixel-budget";
 const OVER_PIXEL_PEAK: &str = "pixel-peak";
+/// The mark of a rasterised element left out only because the shapes hold the memory it needs.
+const NO_ROOM_BESIDE_SHAPES: &str = "no-room-beside-shapes";
 /// Past this many drawable elements the whole drawing opens as one pixel layer.
 const MAX_NODES: usize = 2_000;
 /// Nesting past which a subtree is rasterised instead of walked (bounded recursion).
@@ -926,6 +928,12 @@ impl Canvas {
     fn fits_one_layer(&self) -> bool {
         self.size.area() <= MAX_RASTER_PIXELS
     }
+
+    /// Whether the whole drawing can be rendered at this size within the peak memory budget.
+    fn renders_as_one_layer(&self, tree: &usvg::Tree) -> bool {
+        let global = tiny_skia::Transform::from_scale(self.scale, self.scale);
+        self.fits_one_layer() && draw::check(tree.root().children(), global, self.size.width, self.size.height, 0, MAX_PEAK_PIXEL_BYTES).is_ok()
+    }
 }
 
 fn canvas(tree: &usvg::Tree, warnings: &mut Vec<String>) -> Canvas {
@@ -1234,6 +1242,7 @@ fn import_parsed_with_limits(
             counts: [0; 4],
             pixel_budget,
             retained_pixel_bytes: 0,
+            shape_pixel_bytes: 0,
             editable_gradients: policy.editable_gradients,
             shapes_required: !policy.editable_gradients && (policy.resizable || cv.fits_one_layer()),
             scanned_shape_pixels: 0,
@@ -1249,7 +1258,7 @@ fn import_parsed_with_limits(
     let asked = cv.size;
     while one_layer.is_none() {
         doc.layers = conv.convert_children(tree.root().children(), 0, 0, tree.root().abs_transform()).into();
-        if !conv.needs_smaller_page(&cv) || policy.editable_gradients {
+        if !conv.needs_smaller_page(&cv, &tree) || policy.editable_gradients {
             break;
         }
         if reject_cache_overflow {
@@ -1591,6 +1600,8 @@ struct Conv {
     pixel_budget: u64,
     /// Successfully retained raster surface memory; rejected nodes are never counted.
     retained_pixel_bytes: u64,
+    /// The part of `retained_pixel_bytes` that belongs to shapes.
+    shape_pixel_bytes: u64,
     /// A shape whose linear gradient the shape model can't lay out keeps an approximated fill,
     /// where otherwise it would be rasterised.
     editable_gradients: bool,
@@ -1633,28 +1644,48 @@ impl Conv {
 
     /// Whether elements were left out that a smaller page, or one pixel layer, has room for. A shape draws only the
     /// pixels it keeps, so one without them is missing from the picture (#31735).
-    fn needs_smaller_page(&self, page: &Canvas) -> bool {
+    fn needs_smaller_page(&self, page: &Canvas, tree: &usvg::Tree) -> bool {
         let left_out = |key| self.noted.contains(&key);
-        left_out(SHAPE_LEFT_OUT) || (!page.fits_one_layer() && (left_out(OVER_PIXEL_BUDGET) || left_out(OVER_PIXEL_PEAK)))
+        if left_out(SHAPE_LEFT_OUT) {
+            return true;
+        }
+        if page.fits_one_layer() {
+            // One pixel layer frees what the shapes hold, but must not lose a drawing it can't render.
+            left_out(NO_ROOM_BESIDE_SHAPES) && page.renders_as_one_layer(tree)
+        } else {
+            left_out(NO_ROOM_BESIDE_SHAPES) || left_out(OVER_PIXEL_BUDGET) || left_out(OVER_PIXEL_PEAK)
+        }
     }
 
     /// Check both retained and transient memory before rendering; charge only retained output.
     /// `pixels` are the output's whole-tile pixels; `scratch_pixels` are those of the temporary
     /// pixmap and f32 buffers, which cover only the logical box.
     fn can_retain_pixels(&mut self, pixels: u64, scratch_pixels: u64) -> bool {
+        let Some((what, msg)) = self.pixel_refusal(pixels, scratch_pixels, 0) else { return true };
+        self.note(what, msg.to_string());
+        false
+    }
+
+    /// Why an element's pixels can't be kept once `freed` bytes of the retained ones are given back, as a warning key and
+    /// its text. `None` when they fit.
+    fn pixel_refusal(&self, pixels: u64, scratch_pixels: u64, freed: u64) -> Option<(&'static str, &'static str)> {
         let bytes = pixels.saturating_mul(self.fmt.bytes_per_pixel() as u64);
-        if bytes > self.pixel_budget {
-            self.note(OVER_PIXEL_BUDGET, "SVG: some rasterised elements were omitted because they exceeded the remaining pixel memory budget".into());
-            return false;
+        if bytes > self.pixel_budget.saturating_add(freed) {
+            return Some((OVER_PIXEL_BUDGET, "SVG: some rasterised elements were omitted because they exceeded the remaining pixel memory budget"));
         }
         // surface() converts the RGBA8 pixmap into f32 scratch space before writing
         // sample-format tiles. All three buffers briefly coexist with retained layers.
-        let temporary = scratch_pixels.saturating_mul(4 + self.fmt.channels() as u64 * 4) + pixels.saturating_mul(self.fmt.bytes_per_pixel() as u64);
-        if self.retained_pixel_bytes.saturating_add(temporary) > MAX_PEAK_PIXEL_BYTES {
-            self.note(OVER_PIXEL_PEAK, "SVG: some rasterised elements were omitted to bound temporary conversion memory".into());
-            return false;
+        let temporary = scratch_pixels.saturating_mul(4 + self.fmt.channels() as u64 * 4).saturating_add(bytes);
+        let retained = self.retained_pixel_bytes.saturating_sub(freed);
+        (retained.saturating_add(temporary) > MAX_PEAK_PIXEL_BYTES)
+            .then_some((OVER_PIXEL_PEAK, "SVG: some rasterised elements were omitted to bound temporary conversion memory"))
+    }
+
+    /// Marks a left-out element that has room when the shapes keep no pixels.
+    fn mark_no_room_beside_shapes(&mut self) {
+        if !self.noted.contains(&NO_ROOM_BESIDE_SHAPES) {
+            self.noted.push(NO_ROOM_BESIDE_SHAPES);
         }
-        true
     }
 
     /// The element's `id`, or a numbered name by kind (0 shape, 1 group, 2 image, 3 text).
@@ -1875,6 +1906,7 @@ impl Conv {
             sh.cache = Some(cache);
             self.pixel_budget = self.pixel_budget.saturating_sub(bytes);
             self.retained_pixel_bytes += bytes;
+            self.shape_pixel_bytes += bytes;
         }
         let name = name.unwrap_or_else(|| self.name(p.id(), 0));
         Some(Layer::new(name, LayerContent::Shape(sh)))
@@ -2006,6 +2038,9 @@ impl Conv {
         }
         if !self.can_retain_pixels(pixels, logical) {
             self.content_omitted = true;
+            if self.pixel_refusal(pixels, logical, self.shape_pixel_bytes).is_none() {
+                self.mark_no_room_beside_shapes();
+            }
             return None;
         }
         let Some(mut pixmap) = pixmap(w, h) else {
@@ -2037,6 +2072,10 @@ impl Conv {
                 } else {
                     "raster-scratch-limit"
                 };
+                let without_shapes = self.retained_pixel_bytes.saturating_sub(self.shape_pixel_bytes);
+                if refusal.memory && draw::check(std::slice::from_ref(node), ts, w, h, without_shapes, MAX_PEAK_PIXEL_BYTES).is_ok() {
+                    self.mark_no_room_beside_shapes();
+                }
                 self.note_omission(key, format!("SVG: an element was dropped because it {why}: {}", refusal.message));
                 return None;
             }
