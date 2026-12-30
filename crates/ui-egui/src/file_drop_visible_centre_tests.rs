@@ -71,8 +71,12 @@ fn every_page_of_a_pdf_lands_there_while_a_frame_is_selected() {
     app.run("layer.new.frame", json!({"x": 700, "y": 500, "width": 50, "height": 50})).unwrap();
     let (ctx, doc) = (app.ctx().clone(), app.session.active().unwrap().doc.id);
     app.drop_places.push_back((doc, DropPlace::Bytes("two.pdf".into(), painted_pdf(&[(80, 60), (60, 80)]))));
-    for page in ["the first page", "the second page"] {
+    let layers = |app: &PhotocraftApp| app.session.active().unwrap().doc.layers.len();
+    let before = layers(&app);
+    for (added, page) in [(1, "the first page"), (2, "the second page")] {
         app.place_next_dropped(&ctx);
+        assert!(app.ui.transform.is_some(), "{page} opens in Free Transform: {}", app.ui.status);
+        assert_eq!(layers(&app), before + added, "{page} is a layer of its own");
         assert_near(placed_centre(&app), middle, page);
         crate::transform_tool::commit(&mut app);
     }
