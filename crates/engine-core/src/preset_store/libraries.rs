@@ -220,20 +220,33 @@ pub struct Libraries<'a> {
     files: &'a dyn PresetBackend,
     /// Whether they are still there after a restart.
     pub stored: bool,
-    /// Why libraries made before the store was loaded are not all in it yet. Every use tries again.
-    waiting: Option<String>,
+    waiting: Option<Waiting<'a>>,
+}
+
+/// Files made before the store was loaded that it could not take yet. They count as if they were there, and every use of the
+/// libraries tries to move them again.
+struct Waiting<'a> {
+    files: &'a MemBackend,
+    why: String,
 }
 
 type Outcome<T> = std::result::Result<T, String>;
 
 impl Libraries<'_> {
     fn names(&self) -> Outcome<BTreeMap<FileName, u64>> {
-        Ok(self.files.list()?.into_iter().filter_map(|(name, size)| Some((FileName::parse(&name)?, size))).collect())
+        let mut files = self.files.list()?;
+        if let Some(waiting) = &self.waiting {
+            files.extend(waiting.files.list()?);
+        }
+        Ok(files.into_iter().filter_map(|(name, size)| Some((FileName::parse(&name)?, size))).collect())
     }
 
     fn read(&self, file: &FileName) -> Outcome<Vec<u8>> {
         let max = if file.extension == DOCUMENT { MAX_LIBRARY_DOCUMENT_BYTES } else { MAX_LIBRARY_RECORD_BYTES };
-        self.files.read(&file.to_string(), max)
+        match (self.files.read(&file.to_string(), max), &self.waiting) {
+            (Err(e), Some(waiting)) if missing_file(&e) => waiting.files.read(&file.to_string(), max),
+            (read, _) => read,
+        }
     }
 
     fn write(&self, file: &FileName, bytes: &[u8]) -> Outcome<()> {
@@ -241,6 +254,9 @@ impl Libraries<'_> {
     }
 
     fn remove(&self, file: &FileName) -> Outcome<()> {
+        if let Some(waiting) = &self.waiting {
+            waiting.files.remove(&file.to_string())?;
+        }
         self.files.remove(&file.to_string())
     }
 
@@ -282,7 +298,7 @@ impl Libraries<'_> {
         for file in files.keys().filter(|file| file.item.is_some() && file.extension == RECORD) {
             *items.entry(&file.library).or_default() += 1;
         }
-        let mut listing = Listing { found: Vec::new(), problems: self.waiting.iter().cloned().collect() };
+        let mut listing = Listing { found: Vec::new(), problems: self.waiting.iter().map(|waiting| waiting.why.clone()).collect() };
         for file in files.keys().filter(|file| file.item.is_none()) {
             let items = items.remove(file.library.as_str()).unwrap_or_default();
             match self.read(file).and_then(|bytes| Record::decode(&bytes, LIBRARY_FORMAT)) {
@@ -303,7 +319,7 @@ impl Libraries<'_> {
     pub fn items(&self, library: &str) -> Outcome<Listing<LibraryItem>> {
         self.library(library)?;
         let files = self.names()?;
-        let mut listing = Listing { found: Vec::new(), problems: self.waiting.iter().cloned().collect() };
+        let mut listing = Listing { found: Vec::new(), problems: self.waiting.iter().map(|waiting| waiting.why.clone()).collect() };
         for (file, size) in files.iter().filter(|(file, _)| file.library == library && file.extension == RECORD) {
             let Some(id) = &file.item else { continue };
             let document = files.get(&FileName::item(library, id, DOCUMENT));
@@ -459,24 +475,33 @@ pub(super) fn check(files: &dyn PresetBackend) -> Vec<String> {
 
 /// Libraries made before the store was loaded move into it. The warning returned says why some did not yet.
 pub(super) fn write_kept_in_memory(s: &Session) -> Option<String> {
-    of(s).ok()?.waiting
+    of(s).ok()?.waiting.map(|waiting| waiting.why)
 }
 
 /// Moves the files of `kept` into `store`. A file leaves the memory only once it is written, and the next try goes on from
 /// there.
 fn move_kept(kept: &MemBackend, store: &dyn PresetBackend) -> Outcome<()> {
-    let kept = Libraries { files: kept, stored: false, waiting: None };
+    let files: [&dyn PresetBackend; 2] = [kept, store];
+    let [kept, store] = files.map(|files| Libraries { files, stored: true, waiting: None });
     let mut names: Vec<FileName> = kept.names()?.into_keys().collect();
     // The library, then the documents, then the items that need them.
     names.sort_by_key(|file| (file.item.is_some(), file.extension == RECORD));
-    names.iter().try_for_each(|file| store.write(&file.to_string(), &kept.read(file)?).and_then(|()| kept.remove(file)))
+    names.iter().try_for_each(|file| {
+        // The library is in the store by now, unless another program has deleted it there.
+        if file.item.is_none() || !store.deleted(&file.library) {
+            store.write(file, &kept.read(file)?)?;
+        }
+        kept.remove(file)
+    })
 }
 
 /// The session's libraries, behind [`PresetStoreExt::libraries`].
 pub(super) fn of(s: &Session) -> Result<Libraries<'_>> {
     let kept = &s.slot::<UnsavedLibraries>()?.0;
     let Some(store) = s.preset_store() else { return Ok(Libraries { files: kept, stored: false, waiting: None }) };
-    let files = store.backend.as_ref();
-    let waiting = move_kept(kept, files).err().map(|e| format!("Libraries made before the preset store was loaded are not all saved yet: {e}"));
-    Ok(Libraries { files, stored: true, waiting })
+    let store = store.backend.as_ref();
+    let waiting = move_kept(kept, store)
+        .err()
+        .map(|e| Waiting { files: kept, why: format!("Libraries made before the preset store was loaded are not all saved yet: {e}") });
+    Ok(Libraries { files: store, stored: true, waiting })
 }

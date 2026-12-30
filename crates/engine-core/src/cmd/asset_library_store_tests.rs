@@ -283,29 +283,40 @@ fn an_item_stays_when_its_library_cannot_be_read_for_a_moment() {
     let library = create(&mut s, "Mine");
     let item = add(&mut s, &library, json!({"type": "color"}));
     disk.set(Trouble::AfterItem);
-    s.execute("library.renameItem", json!({"library": library, "item": item, "name": "Sea"})).ok();
+    // The new name is written, so the command says so.
+    run(&mut s, "library.renameItem", json!({"library": library, "item": item, "name": "Sea"}));
     assert!(disk.is(Trouble::Unreadable));
     disk.set(Trouble::None);
     assert_eq!(each(&items(&mut s, &library), "name"), ["Sea"]);
 }
 
-/// The disk was full when the store was loaded: what waits is named, and saved as soon as there is room.
+/// The disk was full when the store was loaded: what waits is named and stays in use, and is saved as soon as there is room.
 #[test]
 fn libraries_that_could_not_move_into_the_store_try_again() {
     let mut s = crate::session();
     picture(&mut s);
-    let library = create(&mut s, "Early");
     let text = layer(&s, "Hello");
-    let item = add(&mut s, &library, json!({"type": "graphic", "layer": text}));
+    let [kept, deleted, elsewhere] = ["Kept", "Deleted", "Deleted elsewhere"].map(|name| create(&mut s, name));
+    let item = add(&mut s, &kept, json!({"type": "graphic", "layer": text}));
+    for library in [&deleted, &elsewhere] {
+        add(&mut s, library, json!({"type": "graphic", "layer": text}));
+    }
     let disk = Troubled::default();
     disk.set(Trouble::Full);
     assert_eq!(s.attach_preset_store(open(Box::new(disk.clone()))).len(), 1);
-    let problems = |s: &mut Session| run(s, "library.get", json!({"library": library}))["problems"].as_array().unwrap().len();
-    assert_eq!(problems(&mut s), 1);
+    let got = run(&mut s, "library.get", json!({"library": kept}));
+    assert_eq!((got["items"].as_array().unwrap().len(), got["problems"].as_array().unwrap().len()), (1, 1));
+    assert_eq!(graphic_document(&s, &kept, &item).unwrap().layers.len(), 1);
+    run(&mut s, "library.delete", json!({"library": deleted}));
+    let (mut other, _) = start(&disk.files);
+    run(&mut other, "library.delete", json!({"library": elsewhere}));
+
     disk.set(Trouble::None);
-    assert_eq!(problems(&mut s), 0);
-    let (s, _) = start(&disk.files);
-    assert_eq!(graphic_document(&s, &library, &item).unwrap().layers.len(), 1);
+    assert!(run(&mut s, "library.get", json!({"library": kept}))["problems"].as_array().unwrap().is_empty());
+    let (mut s, warnings) = start(&disk.files);
+    assert_eq!((libraries(&mut s), warnings.len()), (vec!["Kept".to_string()], 0));
+    assert_eq!(graphic_document(&s, &kept, &item).unwrap().layers.len(), 1);
+    assert!(disk.list().unwrap().iter().all(|(name, _)| name.contains(&kept)), "nothing of the deleted ones is left");
 }
 
 #[test]
