@@ -539,7 +539,9 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::Cutout => 0,
         F::DryBrush | F::Fresco => kuwahara_reach(1 + g("brushSize") as usize) + gs(1.0) + 2,
         F::FilmGrain | F::ChalkCharcoal | F::Reticulation | F::Grain | F::MosaicTiles | F::Texturizer => 0,
-        F::RoughPastels => gs(0.6 + 1.2) + ((2.0 + g("strokeLength")) / 2.0) as i32 + 3,
+        F::RoughPastels if g("relief") == 0.0 => 0,
+        // Half a diagonal stroke, its stagger and the bilinear tap.
+        F::RoughPastels => (g("strokeLength") * 0.5).round() as i32 + (1.0 + g("strokeDetail") * 0.5).ceil() as i32 + 1,
         F::NeonGlow => gs(g("glowSize").abs() * 0.6 + 0.5),
         F::DiffuseGlow => gs(GLOW_SOFTNESS) + gs(glow_spread(g("glowAmount"))),
         F::PaintDaubs => kuwahara_reach(daubs_radius(e)) + gs(1.5) + 1,
@@ -860,21 +862,29 @@ pub(crate) fn reach(effects: &[GalleryEffect]) -> i32 {
     effects.iter().map(effect_reach).fold(0, i32::saturating_add)
 }
 
+/// Whether the effect leaves every pixel as it is (Rough Pastels without Relief).
+fn changes_nothing(e: &GalleryEffect) -> bool {
+    e.filter == F::RoughPastels && e.get("relief") == 0.0
+}
+
 /// Runs a stack of effects over `out` (the source covers `out` grown by [`reach`]).
 pub(crate) fn run(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     let n = src.ch;
     let r = src.rect;
     let (w, h) = (r.width() as usize, r.height() as usize);
+    // The reach that sized `src` comes from the clamped values, so the pixels must use them too.
+    // An effect that changes nothing is left out, so a stack of them returns the source as it is
+    // (`finish` would clamp the colour of a float document).
+    let effects: Vec<GalleryEffect> = effects.iter().map(GalleryEffect::clamped).filter(|e| !changes_nothing(e)).collect();
     if effects.is_empty() || w == 0 || h == 0 {
         return src.crop(out);
     }
     let mut win = Win { r, w, h, c: src.data.chunks_exact(n).map(|px| rgb(rgba(ctx, px))).collect() };
     let alpha = ctx.alpha.then_some(src);
     let hidden = hidden_mask(src, r, ctx);
-    // The reach that sized `src` comes from the clamped values, so the pixels must use them too.
-    let cover = glow_cover(effects, src, r, ctx);
-    for e in effects.iter().map(GalleryEffect::clamped) {
-        apply(&e, &mut win, &hidden, ctx, alpha, cover.as_deref());
+    let cover = glow_cover(&effects, src, r, ctx);
+    for e in &effects {
+        apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref());
     }
     finish(&win, src, out, ctx)
 }
@@ -1093,23 +1103,48 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
             }
         }
         F::RoughPastels => {
-            // Chalk strokes up to the right; Stroke Detail keeps more of the image inside them.
-            let len = g("strokeLength");
-            let det = (g("strokeDetail") - 1.0) / 19.0;
-            if len >= 1.0 {
-                let mut soft = win.c.clone();
-                blur3(&mut soft, w, h, 0.6 + (1.0 - det) * 1.2);
-                let src = Win { r: win.r, w, h, c: soft };
-                for i in 0..win.c.len() {
-                    let (x, y) = win.xy(i);
-                    let (c, t) = paint_stroke(&src, x, y, (1, -1), 2.0 + len, 1.5, 51);
-                    // A chalk stroke is a little lighter in its middle, grainy along its length.
-                    let n = (strokes(x, y, (1, -1), 2.0 + len * 0.5, 0.8, 52) - 0.5) * 0.12 + (0.5 - (t - 0.5).abs()) * 0.06;
-                    win.c[i] = map(mix(c, win.c[i], det * 0.6), |v| v + n);
-                }
+            let relief = g("relief");
+            if relief == 0.0 {
+                return true;
             }
-            // Bright areas are thick chalk; in dark ones it's scraped off to show the texture.
-            texturize_by(win, e.choice("texture"), g("scaling"), g("relief"), e.choice("light"), e.flag("invert"), |p| 0.15 + 0.85 * (1.0 - clamp01(lum(p))));
+            let len = g("strokeLength");
+            let detail = g("strokeDetail");
+            let kind = e.choice("texture");
+            let scale = g("scaling") / 100.0;
+            let (lx, ly) = light_dir(e.choice("light"));
+            let gain = relief * 8.0 / (50.0 - relief).max(0.001);
+            let sign = if e.flag("invert") { -1.0 } else { 1.0 };
+            let mut src = Win { r: win.r, w, h, c: win.c.clone() };
+            line_blur3(&mut src.c, w, h, (1, -1), (len * 0.5).round() as usize);
+            let gradients = grad_mag(&win.lum(), w, h);
+            for (i, &gradient) in gradients.iter().enumerate() {
+                let (x, y) = win.xy(i);
+                // Only the side of a thread facing the light catches chalk. Relief
+                // fills in the partly covered pixels without changing the pigment.
+                let at = |d: f32| {
+                    let sample = |side: f32| texture(kind, x as f32 + d * lx - side * ly, y as f32 + d * ly + side * lx, scale);
+                    if kind == "canvas" {
+                        // Average over the two alternating strands of the weave.
+                        let half = 1.75 * scale;
+                        (sample(-half) + sample(half)) * 0.5
+                    } else {
+                        sample(0.0)
+                    }
+                };
+                let slope = sign * (at(-1.0) - at(1.0));
+                if slope <= 0.0 {
+                    continue;
+                }
+                let mask = clamp01(slope * gain);
+                // Stagger the strokes across the border even at zero length.
+                let offset = (strokes(x, y, (1, -1), len + 1.0, 1.0, 51) - 0.5) * (2.0 + detail);
+                let paint = src.sample(x as f32 + 0.5 + offset, y as f32 + 0.5 - offset);
+                let colour = mix(win.c[i], paint, 0.44);
+                // Detail deepens gradual transitions, leaving flat colours and hard steps alone.
+                let shade = 0.021 * detail * gradient / (gradient + 0.001) * (1.0 - smoothstep(0.005, 0.12, gradient));
+                let chalk = map(colour, |v| clamp01(v * 1.44 - 0.2 - shade));
+                win.c[i] = mix(win.c[i], chalk, mask);
+            }
         }
         F::SmudgeStick => {
             line_blur3(&mut win.c, w, h, (1, 1), (g("strokeLength") * 1.5) as usize);
