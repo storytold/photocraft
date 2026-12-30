@@ -23,6 +23,16 @@ pub(super) fn draws(command: &str) -> bool {
     matches!(command, COMMAND | OIL_PAINT)
 }
 
+/// A smart filter or filter layer made before Oil Paint's Angle was whole can hold a fraction. `command`'s editor opens on
+/// the nearest whole degree, so its field, preview and OK agree. Cancel leaves the filter as it was.
+pub(super) fn open_whole(command: &str, opening: &mut DialogFields) {
+    if command == OIL_PAINT
+        && let Some(angle) = opening.number(KEY)
+    {
+        opening.set(KEY, angle.round());
+    }
+}
+
 /// The Angle row of `command` labelled `label`, over the schema's `min` to `max`.
 pub(super) fn param(command: &str, label: Label, min: f64, max: f64, default: f64) -> Param {
     let emboss = command == COMMAND;

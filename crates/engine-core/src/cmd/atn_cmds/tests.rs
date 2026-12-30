@@ -5880,7 +5880,7 @@ fn newer_feature_selection_steps_play() {
 }
 
 /// `filter.stylize.oilPaint` takes a stylization and scale of 0.1..10, a cleanliness, bristle
-/// detail and shine of 0..10 and a light direction of -180..180. Photoshop clamps a recorded
+/// detail and shine of 0..10 and a light direction in whole degrees of -360..360. Photoshop clamps a recorded
 /// value outside them when the step plays, so the import clamps it too; a step outside them is
 /// not written (#10610).
 #[test]

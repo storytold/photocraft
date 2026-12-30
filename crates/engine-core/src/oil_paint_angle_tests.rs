@@ -81,3 +81,63 @@ fn legacy_native_actions_and_droplets_with_fractional_angles_still_play() {
     assert_eq!(params["angle"].as_f64(), Some(13.0));
     s.execute(id, params.clone()).unwrap();
 }
+
+#[test]
+fn a_saved_script_event_with_a_fractional_angle_runs_all_its_steps() {
+    let mut s = crate::session();
+    let steps = json!([[OIL_PAINT, {"angle": 12.5}], ["image.adjustments.invert", {}]]);
+    s.execute("file.scripts.scriptEventsManager", json!({"add": {"event": "newDocument", "steps": steps}})).unwrap();
+    s.execute("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    let log = s.file_menu.event_log.last().expect("the event ran");
+    let results = log["results"].as_array().expect("results");
+    assert!(results.len() == 2 && results.iter().all(|r| r.get("error").is_none()), "{log}");
+}
+
+#[test]
+fn a_saved_action_is_read_alike_in_each_wrapper() {
+    let angle = |v: &Value| crate::automate_cmds::parse_action(v, "batch --actions").unwrap()[0].1["angle"].as_f64();
+    let steps = json!([[OIL_PAINT, {"angle": 12.5}]]);
+    let named = json!({"name": "Paint", "steps": steps});
+    for saved in [named.clone(), json!({"action": named}), json!({"name": "Paint", "action": {"steps": steps}}), json!({"name": "Paint", "action": steps})] {
+        assert_eq!(angle(&saved), Some(13.0), "{saved}");
+    }
+    // Steps that no recorded action or droplet holds are taken as given.
+    for given in [steps.clone(), json!({"steps": steps}), json!({"action": {"steps": steps}}), json!({"action": steps})] {
+        assert_eq!(angle(&given), Some(12.5), "{given}");
+    }
+}
+
+#[test]
+fn a_saved_inline_batch_step_is_read_at_whole_degrees() {
+    let mut s = crate::session();
+    let inline = json!([[OIL_PAINT, {"angle": 12.5}], {"command": OIL_PAINT, "params": {"angle": -12.5}}]);
+    let batches = [json!({"steps": inline}), json!({"action": inline}), json!({"steps": inline, "calledActions": []})];
+    let steps = batches.iter().map(|p| ActionStep::new("file.automate.batch", p.clone())).collect();
+    s.actions_mut().list.push(Action::new("Run", steps)).unwrap();
+    let (_, action, _) = crate::actions_cmds::playback_plan(&s, &json!({"action": "Run"})).unwrap();
+    for step in &action.steps {
+        let inline = step.params.get("steps").or_else(|| step.params.get("action")).unwrap();
+        assert_eq!(inline[0][1]["angle"].as_f64(), Some(13.0), "{inline}");
+        assert_eq!(inline[1]["params"]["angle"].as_f64(), Some(-13.0), "{inline}");
+    }
+}
+
+#[test]
+fn a_newly_supplied_fraction_is_refused_by_record_again_and_inline_batch() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    let stored = json!({"angle": 12.5});
+    s.actions_mut().list.push(Action::new("Paint", vec![ActionStep::new(OIL_PAINT, stored.clone())])).unwrap();
+    // The editor of the old step opens on what it plays.
+    let target = crate::actions_edit_cmds::record_again_target(&s, &json!({"action": 0, "step": 0})).unwrap();
+    assert_eq!(target.params["angle"].as_f64(), Some(13.0));
+
+    let history = s.active().unwrap().history.entries().len();
+    let revision = s.active().unwrap().revision;
+    let error = s.execute("actions.recordAgain", json!({"action": 0, "step": 0, "params": {"angle": 20.5}})).unwrap_err();
+    assert!(error.to_string().contains("whole number"), "{error}");
+    let batch = s.execute("file.automate.batch", json!({"source": "open", "steps": [[OIL_PAINT, {"angle": 20.5}]]})).unwrap();
+    assert!(batch["errors"][0]["error"].as_str().is_some_and(|e| e.contains("whole number")), "{batch}");
+    assert_eq!((s.active().unwrap().history.entries().len(), s.active().unwrap().revision), (history, revision));
+    assert_eq!(s.actions().list.action(0).unwrap().steps[0].params, stored);
+}

@@ -2340,6 +2340,7 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
         opening.set("quality", FieldValue::Text("high".into()));
     }
     overlay(&params, recorded, &mut opening);
+    emboss_angle::open_whole(command, &mut opening);
     if command == COLOR_HALFTONE {
         // Preserve recorded screen angles that fit the command's wider range when confirming untouched (#27322).
         for (key, field) in color_halftone_raw_angles(recorded.iter().filter(|(k, _)| !opening.contains(k)).map(|(k, v)| (k.as_str(), v))) {

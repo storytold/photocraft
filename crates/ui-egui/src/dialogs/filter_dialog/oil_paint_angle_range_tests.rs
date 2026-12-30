@@ -1,5 +1,6 @@
 //! #31306: the Oil Paint dialog's Angle takes whole degrees from -360 to 360 and keeps what was typed, while a click on
-//! its dial gives an angle within half a turn.
+//! its dial gives an angle within half a turn. Also the fractions kept from before it took whole degrees: in a smart
+//! filter's editor and in an action the app plays.
 
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
@@ -7,7 +8,8 @@ use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use serde_json::json;
+use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
+use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::control::{ControlRequest, Reply, handle};
@@ -117,4 +119,53 @@ fn a_script_must_set_a_whole_angle() {
         assert_eq!(reply["ok"], ok, "{reply}");
         assert_eq!(angle(&h, id), if ok { value } else { before });
     }
+}
+
+#[test]
+fn a_smart_filter_with_a_fractional_angle_is_edited_at_whole_degrees() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
+    app.run("filter.convertForSmartFilters", json!({})).unwrap();
+    app.run(CMD, json!({})).unwrap();
+    // A stored fraction, as a filter made before the Angle was whole holds.
+    app.run("layer.smartFilter.setParams", json!({"index": 0, "params": {"angle": 12.5}})).unwrap();
+    let stored = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+        let photocraft_engine::doc::LayerContent::Smart(smart) = &layer.content else { panic!("a smart object") };
+        smart.smart_filters[0].params.clone()
+    };
+    let ctx = app.ctx().clone();
+    let edit = |app: &mut PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        let layer = st.active_layer.unwrap();
+        let photocraft_engine::doc::LayerContent::Smart(smart) = &st.doc.layer(layer).unwrap().content else { panic!("a smart object") };
+        let smart = smart.clone();
+        crate::smart_ui::open_editor(app, &ctx, layer.0, &smart, 0);
+        app.framework.dialogs.stack().top().expect("the filter's editor")
+    };
+
+    let id = edit(&mut app);
+    crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
+    assert_eq!(stored(&app)["angle"].as_f64(), Some(12.5));
+
+    let id = edit(&mut app);
+    let (request, _reply) = ControlRequest::new("ui.dialog.set", json!({"dialog": id, "field": "shine", "value": 4}));
+    let Reply::Done(reply) = handle(&mut app, &ctx, &request) else { panic!("ui.dialog.set answers at once") };
+    assert_eq!(reply["ok"], true, "{reply}");
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    let params = stored(&app);
+    assert_eq!((params["angle"].as_f64(), params["shine"].as_f64()), (Some(13.0), Some(4.0)), "{params}");
+}
+
+#[test]
+fn the_app_plays_a_saved_action_with_a_fractional_angle() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    let params: Value = json!({"angle": 12.5});
+    let steps = vec![ActionStep::new(CMD, params.clone()), ActionStep::new("image.adjustments.invert", json!({}))];
+    app.session.actions_mut().list.push(Action::new("Paint", steps)).unwrap();
+    let played = app.run("actions.play", json!({"action": "Paint"})).unwrap();
+    assert!(played["ran"] == 2 && played.get("failed").is_none(), "{played}");
+    assert_eq!(app.session.actions().list.action(0).unwrap().steps[0].params, params);
 }

@@ -71,17 +71,24 @@ pub fn parse_script(text: &str) -> Result<Vec<(String, Value)>> {
 }
 
 /// The steps of a JSON action: an array of steps (`[id, params]`, `{"command", "params"}` or a
-/// bare id), `{"steps"|"action": …}` (a recorded action) or a droplet. `cmd` names the caller in
-/// errors.
+/// bare id), `{"steps"|"action": …}` (a recorded action) or a droplet. A named action (also one
+/// under `action`) or a droplet is saved data, read as [`parse_stored_steps`] reads it; other steps
+/// are taken as given. `cmd` names the caller in errors.
 pub fn parse_action(v: &Value, cmd: &str) -> Result<Vec<(String, Value)>> {
-    let steps = match v {
-        Value::Array(_) => v,
-        Value::Object(o) => {
-            o.get("steps").or_else(|| o.get("action").and_then(|a| a.get("steps").or(Some(a)))).ok_or_else(|| bad(cmd, "an action object needs \"steps\""))?
-        }
+    // `holder` is the object the steps come from: `v`, or what its `action` holds.
+    let (holder, steps) = match v {
+        Value::Array(_) => (v, v),
+        Value::Object(o) => match o.get("steps") {
+            Some(steps) => (v, steps),
+            None => {
+                let action = o.get("action").ok_or_else(|| bad(cmd, "an action object needs \"steps\""))?;
+                (action, action.get("steps").unwrap_or(action))
+            }
+        },
         _ => return Err(bad(cmd, "an action must be an array of steps or an object")),
     };
-    if v.get("photocraftDroplet").is_some() || v.get("name").is_some_and(Value::is_string) { parse_stored_steps(steps, cmd) } else { parse_steps(steps, cmd) }
+    let saved = |v: &Value| v.get("photocraftDroplet").is_some() || v.get("name").is_some_and(Value::is_string);
+    if saved(v) || saved(holder) { parse_stored_steps(steps, cmd) } else { parse_steps(steps, cmd) }
 }
 
 /// Read a droplet's optional action dependencies in their stored order. An empty array is an
@@ -311,7 +318,7 @@ pub fn fire_event(s: &mut Session, event: &str) -> usize {
     s.file_menu.firing = true;
     for b in &jobs {
         let steps = match (&b.steps, &b.script) {
-            (Some(st), _) => parse_steps(st, "scriptEvent"),
+            (Some(st), _) => parse_stored_steps(st, "scriptEvent"),
             (None, Some(path)) => read_file(path).and_then(|bytes| parse_script(&String::from_utf8_lossy(&bytes))),
             _ => Ok(Vec::new()),
         };

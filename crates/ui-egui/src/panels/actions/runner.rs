@@ -602,7 +602,10 @@ impl ActionRunner for ShellRunner<'_> {
 
     /// The gate judges the step before its dialog opens: a denied step neither runs nor pauses.
     fn authorize(&mut self, step: &ActionStep) -> Result<(), String> {
-        let resolved = match actions_cmds::playback_params(&self.app.session, &step.command, &step.params) {
+        // The player reads the stored list, so older values are read here.
+        let mut stored = step.params.clone();
+        actions_cmds::round_legacy_oil_paint_angle(&step.command, &mut stored);
+        let resolved = match actions_cmds::playback_params(&self.app.session, &step.command, &stored) {
             Ok(resolved) => resolved,
             Err(error) => {
                 self.failure_code = (step.command == "actions.play").then(|| error.automation_code());
