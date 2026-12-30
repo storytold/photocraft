@@ -25,6 +25,7 @@ use craft::ui::text::NumberField;
 use craft::ui::value_drag::SliderScale;
 use photocraft_doc::Document;
 use photocraft_engine::color_cmds::ColorSettings;
+use photocraft_engine::installed_profiles::InstalledProfile;
 
 use serde_json::{Map, Value, json};
 
@@ -1048,6 +1049,13 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         .map(|p| if command == "filter.distort.pinch" && p.key == "amount" { p.access_key('A') } else { p })
         .map(|p| if command == "filter.pixelate.pointillize" && p.key == "cellSize" { p.access_key('C') } else { p })
         .collect();
+    // Proof Setup's profile menu names what each entry stands for, in groups (#27936).
+    if command == "view.proofSetup"
+        && let Some(p) = list.iter_mut().find(|p| p.key == "profile")
+    {
+        let kept = proof_setup_kept(app).and_then(|(id, label)| rows::proof_kept_entry(&id, &label, &installed));
+        *p = rows::proof_profile_row(p.clone(), proof_leading(app, &installed), kept, &installed);
+    }
     if command == crate::bitmap_dialog::COMMAND {
         list = crate::bitmap_dialog::params(app);
     }
@@ -1810,6 +1818,7 @@ fn builder(
     // The rows with the installed profiles listed at open, and the Profiles folder change they list. This runs every
     // frame, so the folder is scanned again only after Load… (or another import) changed it.
     let listed = Mutex::new((photocraft_engine::installed_profiles::changes(), params));
+    let proof_kept = if command == "view.proofSetup" { proof_setup_kept(app) } else { None };
     let fade_opened = (command == super::fade_modes::COMMAND).then(|| fade_opening(app, command, &reset));
     let fade_state = Arc::new(Mutex::new(FadeResetState::default()));
     // Displace's Reset goes back to the values it opened with alone, so no defaults are laid over them (#29516).
@@ -1828,7 +1837,7 @@ fn builder(
             // restore installed profiles from other colour spaces; reopen it to refresh its list.
             if listed.0 != changes && key != "edit.assignProfile" {
                 listed.0 = changes;
-                rows::refresh_installed(&key, &mut listed.1);
+                rows::refresh_installed(&key, &mut listed.1, proof_kept.as_ref().map(|(id, label)| (id.as_str(), label)));
             }
             listed.1.clone()
         };
@@ -3253,10 +3262,70 @@ fn global_light_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
 fn proof_setup_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
     let Some(st) = app.session.active() else { return };
     let pv = app.session.color().proof(st.doc.id);
-    fields.insert("profile".into(), json!(pv.setup.name));
+    fields.insert("profile".into(), json!(proof_setup_profile(app)));
     fields.insert("intent".into(), json!(pv.setup.intent.id()));
     fields.insert("bpc".into(), json!(pv.setup.bpc));
     fields.insert("simulatePaper".into(), json!(pv.setup.simulate_paper));
+}
+
+/// The profile of the active document's proof setup as Proof Setup's menu lists it: a built-in by
+/// its own id and the working spaces by their menu ids, whichever spelling the command was given.
+fn proof_setup_profile(app: &PhotocraftApp) -> Option<String> {
+    let st = app.session.active()?;
+    let name = app.session.color().proof(st.doc.id).setup.name;
+    Some(match name.as_str() {
+        // `working` and `default` are Working CMYK here: the command resolves them for a CMYK proof.
+        "workingCmyk" | "working" | "default" => "working-cmyk".to_owned(),
+        "workingGray" => "working-gray".to_owned(),
+        other => craft::cms::Builtin::from_id(other).map_or(name.clone(), |b| b.id().to_owned()),
+    })
+}
+
+/// The active document's proof setup profile as [`proof_setup_profile`] lists it, labelled with the description of
+/// the profile the setup proofs to, which it holds in memory: no file is read for it. A working RGB space reads
+/// "Working RGB - <profile>" like the leading entries.
+fn proof_setup_kept(app: &PhotocraftApp) -> Option<(String, Label)> {
+    let st = app.session.active()?;
+    let setup = app.session.color().proof(st.doc.id).setup;
+    let id = proof_setup_profile(app)?;
+    let description = if setup.profile.description.is_empty() { id.clone() } else { setup.profile.description.clone() };
+    let label = match setup.name.as_str() {
+        "working-rgb" | "workingRgb" => Label::from(crate::i18n::fmt(tl!("Working RGB - {profile}"), &[("profile", &description)])),
+        _ => Label::from(description),
+    };
+    Some((id, label))
+}
+
+/// Proof Setup's first entries, Working CMYK, Working Gray and Document Profile, each followed by
+/// the name of the profile it stands for now: the one the command resolves it to (#27936).
+fn proof_leading(app: &PhotocraftApp, installed: &[InstalledProfile]) -> Vec<(String, Label)> {
+    let doc = app.session.active().map(|st| &*st.doc);
+    let captions = [tl!("Working CMYK - {profile}"), tl!("Working Gray - {profile}"), tl!("Document Profile - {profile}")];
+    rows::PROOF_LEADING
+        .into_iter()
+        .zip(captions)
+        .map(|(id, caption)| (id.to_owned(), Label::from(crate::i18n::fmt(caption, &[("profile", &proof_leading_name(app, id, doc, installed))]))))
+        .collect()
+}
+
+/// The name of the profile Proof Setup's leading entry `id` stands for. A working space set to a file is named by its
+/// installed entry, or else by its file name, without reading the file: opening the dialog reads no profile, and the
+/// command reads it at OK under the caller's file access.
+fn proof_leading_name(app: &PhotocraftApp, id: &str, doc: Option<&Document>, installed: &[InstalledProfile]) -> String {
+    let color = app.session.color();
+    if color.working_reads_file(Some(id), photocraft_color::ColorMode::Cmyk) {
+        let mode = if id == "working-gray" { photocraft_color::ColorMode::Grayscale } else { photocraft_color::ColorMode::Cmyk };
+        let spec = color.working_space_spec(mode).unwrap_or_default();
+        // A file that is gone resolves to the built-in default, so the entry is named after that.
+        if !std::path::Path::new(spec).is_file() {
+            return photocraft_engine::color_cmds::working_profile(mode).description.clone();
+        }
+        return installed.iter().find(|i| i.path == spec).map_or_else(
+            || std::path::Path::new(spec).file_stem().map_or_else(|| spec.to_owned(), |s| s.to_string_lossy().into_owned()),
+            |i| i.description.clone(),
+        );
+    }
+    color.resolve(id, doc, Some(photocraft_color::ColorMode::Cmyk)).map(|p| p.description.clone()).unwrap_or_default()
 }
 
 /// Light and blur directions and the Lens Correction rotation use the shared angle dial.
