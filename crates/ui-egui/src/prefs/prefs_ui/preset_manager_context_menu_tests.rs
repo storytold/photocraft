@@ -91,9 +91,11 @@ fn a_right_click_selects_only_its_row_and_opens_the_tools_menu() {
     let mut h = harness("tools");
     let list = names(&h);
     assert!(list.len() >= 2, "Tools lists presets: {list:?}");
-    click(&mut h, row(&h, &list[0]).center(), PointerButton::Primary);
+    let at = row(&h, &list[0]).center();
+    click(&mut h, at, PointerButton::Primary);
     assert_eq!(selected(&h), [0], "a click selects its row");
-    click(&mut h, row(&h, &list[1]).center(), PointerButton::Secondary);
+    let at = row(&h, &list[1]).center();
+    click(&mut h, at, PointerButton::Secondary);
     assert_eq!(selected(&h), [1], "a right-click selects only the row it lands on");
     let rows = menu_rows(&h);
     let labels: Vec<&str> = rows.iter().map(|(label, ..)| label.as_str()).collect();
@@ -106,7 +108,8 @@ fn a_right_click_selects_only_its_row_and_opens_the_tools_menu() {
 fn the_contours_menu_has_new_rename_and_delete_contour() {
     let mut h = harness("contours");
     let list = names(&h);
-    click(&mut h, row(&h, &list[1]).center(), PointerButton::Secondary);
+    let at = row(&h, &list[1]).center();
+    click(&mut h, at, PointerButton::Secondary);
     let rows = menu_rows(&h);
     let labels: Vec<&str> = rows.iter().map(|(label, ..)| label.as_str()).collect();
     assert_eq!(labels, ["New Contour…", "Rename Contour…", "Delete Contour"], "{rows:?}");
@@ -118,7 +121,8 @@ fn the_contours_menu_has_new_rename_and_delete_contour() {
 fn rename_opens_the_types_name_dialog_and_ok_renames_while_cancel_keeps_the_name() {
     let mut h = harness("tools");
     let list = names(&h);
-    click(&mut h, row(&h, &list[0]).center(), PointerButton::Secondary);
+    let at = row(&h, &list[0]).center();
+    click(&mut h, at, PointerButton::Secondary);
     let rename = menu_item(&h, "Rename Tool Preset…");
     click(&mut h, rename.center(), PointerButton::Primary);
     assert!(dialog_open(&h, "Tool Preset Name"), "Rename opens the Tool Preset Name dialog");
@@ -128,7 +132,8 @@ fn rename_opens_the_types_name_dialog_and_ok_renames_while_cancel_keeps_the_name
     h.run_steps(4);
     assert_eq!(names(&h), list, "Cancel leaves the name");
 
-    click(&mut h, row(&h, &list[0]).center(), PointerButton::Secondary);
+    let at = row(&h, &list[0]).center();
+    click(&mut h, at, PointerButton::Secondary);
     let rename = menu_item(&h, "Rename Tool Preset…");
     click(&mut h, rename.center(), PointerButton::Primary);
     let id = name_dialog(&h).expect("the name dialog is open again");
@@ -146,7 +151,8 @@ fn rename_opens_the_types_name_dialog_and_ok_renames_while_cancel_keeps_the_name
 fn rename_contour_opens_the_contour_name_dialog() {
     let mut h = harness("contours");
     let list = names(&h);
-    click(&mut h, row(&h, &list[0]).center(), PointerButton::Secondary);
+    let at = row(&h, &list[0]).center();
+    click(&mut h, at, PointerButton::Secondary);
     let rename = menu_item(&h, "Rename Contour…");
     click(&mut h, rename.center(), PointerButton::Primary);
     assert!(dialog_open(&h, "Contour Name"), "Rename opens the Contour Name dialog");
@@ -157,7 +163,8 @@ fn delete_from_the_menu_deletes_at_once_and_leaves_nothing_selected() {
     let mut h = harness("tools");
     let list = names(&h);
     let dialogs = h.state().framework.dialogs.open_dialogs().len();
-    click(&mut h, row(&h, &list[1]).center(), PointerButton::Secondary);
+    let at = row(&h, &list[1]).center();
+    click(&mut h, at, PointerButton::Secondary);
     let delete = menu_item(&h, "Delete Tool Preset");
     click(&mut h, delete.center(), PointerButton::Primary);
     assert_eq!(h.state().framework.dialogs.open_dialogs().len(), dialogs, "no prompt opens");
