@@ -1070,13 +1070,17 @@ fn begin_playback_frame(s: &mut Session, frame: crate::actions_record::PlaybackF
 
 /// Unwind the playback stack and finish grouping only at the outer boundary, then restore suspended recording.
 pub fn finish_playback(s: &mut Session, recording: Option<(usize, usize)>, action: &Action, from: usize) {
+    finish_playback_journaling(s, recording, action, from, true)
+}
+
+pub(crate) fn finish_playback_journaling(s: &mut Session, recording: Option<(usize, usize)>, action: &Action, from: usize, journal: bool) {
     s.recording.playback_stack.pop();
     s.recording.playing = s.recording.playing.saturating_sub(1);
     if s.recording.playing == 0 {
         crate::action_history::finish_playback(s);
     }
     if let Some((_, idx)) = recording {
-        restore_recording(s, idx, action, from);
+        restore_recording_journaling(s, idx, action, from, journal);
     }
 }
 
@@ -1084,7 +1088,14 @@ pub fn finish_playback(s: &mut Session, recording: Option<(usize, usize)>, actio
 /// and its set when it has one, as a recorded Play step names both, so the step keeps playing that
 /// set's action where another set has one of the same name (#26172).
 pub fn restore_recording(s: &mut Session, idx: usize, action: &Action, from: usize) {
+    restore_recording_journaling(s, idx, action, from, true)
+}
+
+pub(crate) fn restore_recording_journaling(s: &mut Session, idx: usize, action: &Action, from: usize, journal: bool) {
     s.recording.target = Some((s.journal.len(), idx));
+    if !journal {
+        return;
+    }
     let mut params = json!({"action": action.name});
     if let Some(set) = &action.set {
         params["set"] = json!(set);
@@ -1093,6 +1104,30 @@ pub fn restore_recording(s: &mut Session, idx: usize, action: &Action, from: usi
         params["from"] = json!(from);
     }
     s.journal.push(("actions.play".into(), params));
+}
+
+/// Whether a Play or Conditional report is a Bitmap refusal before any step ran at any level.
+/// Every report on the `failed.result` chain must state `ran: 0` explicitly, no level may carry
+/// a `limit` flag (which may merely name Bitmap), and the leaf failure must be Bitmap with the
+/// unstructured `internal_error` code the memory gate's refusal carries. Typed Bitmap failures
+/// (`invalid_parameters` for bad arguments, `command_disabled` for a wrong document mode) keep
+/// their existing journaling and checkpoint behaviour. A Conditional flattens its branch's
+/// failure, so its leaf is checked directly.
+pub(crate) fn zero_step_bitmap_refusal(report: &Value) -> bool {
+    if report.get("ran").and_then(Value::as_u64) != Some(0) {
+        return false;
+    }
+    let Some(failed) = report.get("failed") else { return false };
+    if failed.get("limit") == Some(&Value::Bool(true)) {
+        return false;
+    }
+    if failed.get("id").and_then(Value::as_str) == Some("image.mode.bitmap")
+        && failed.get("errorCode").and_then(Value::as_str) == Some("internal_error")
+    {
+        return true;
+    }
+    matches!(failed.get("id").and_then(Value::as_str), Some("actions.play" | "actions.conditional"))
+        && failed.get("result").is_some_and(zero_step_bitmap_refusal)
 }
 
 /// The message of a nesting or playback-limit stop reported by `value`, the result of a step: an
@@ -1177,14 +1212,17 @@ fn play(s: &mut Session, p: &Value) -> Result<Value> {
     if kept.is_some() {
         s.authorize = None;
     }
-    finish_playback(s, recording, &action, from);
+    let report = match failed {
+        Some(f) => json!({"action": action.name, "ran": ran, "failed": f}),
+        None => json!({"action": action.name, "ran": ran}),
+    };
+    // A zero-effect Bitmap refusal is not a recorded step: omit only this call, keeping the
+    // recording target and mark so a retry records once.
+    finish_playback_journaling(s, recording, &action, from, !zero_step_bitmap_refusal(&report));
     // The call journaled into a recording is automation's step when its caller runs under a gate
     // (the kept gate is already removed, so the user's own play of a marked action is not).
     note_automation_step(s, "actions.play", p);
-    Ok(match failed {
-        Some(f) => json!({"action": action.name, "ran": ran, "failed": f}),
-        None => json!({"action": action.name, "ran": ran}),
-    })
+    Ok(report)
 }
 
 pub(crate) fn not_playing(s: &Session, cmd: &str) -> Result<()> {
@@ -1878,6 +1916,26 @@ mod security_tests {
         let played = json!({"action": "A", "failed": {"step": 2, "id": "x", "error": "over", "limit": true}});
         assert_eq!(limit_stop(&played).as_deref(), Some("over"));
         assert_eq!(limit_stop(&json!({"errors": [{"file": "a", "error": "x"}], "failed": {"step": 0, "error": "y"}})), None);
+    }
+
+    #[test]
+    fn zero_step_bitmap_refusal_requires_zero_ran_and_no_limit_at_every_level() {
+        let leaf = json!({"action": "B", "ran": 0, "failed": {"step": 0, "id": "image.mode.bitmap", "error": "refused", "errorCode": "internal_error"}});
+        assert!(zero_step_bitmap_refusal(&leaf));
+        let nested = json!({"action": "A", "ran": 0, "failed": {"step": 0, "id": "actions.play", "error": "x", "result": leaf}});
+        assert!(zero_step_bitmap_refusal(&nested));
+        let inner_ran = json!({"action": "A", "ran": 0, "failed": {"step": 0, "id": "actions.play", "error": "x", "result": {"action": "B", "ran": 1, "failed": {"step": 1, "id": "image.mode.bitmap", "error": "refused", "errorCode": "internal_error"}}}});
+        assert!(!zero_step_bitmap_refusal(&inner_ran));
+        let limited = json!({"action": "A", "ran": 0, "failed": {"step": 0, "id": "actions.play", "error": "x", "limit": true, "result": leaf}});
+        assert!(!zero_step_bitmap_refusal(&limited));
+        let missing_ran = json!({"action": "A", "failed": {"step": 0, "id": "image.mode.bitmap", "error": "refused", "errorCode": "internal_error"}});
+        assert!(!zero_step_bitmap_refusal(&missing_ran));
+        // Typed Bitmap failures are not headroom refusals: bad arguments and a wrong mode
+        // keep their existing recording and checkpoint behaviour.
+        for code in ["invalid_parameters", "command_disabled", "no_document"] {
+            let typed = json!({"action": "B", "ran": 0, "failed": {"step": 0, "id": "image.mode.bitmap", "error": "refused", "errorCode": code}});
+            assert!(!zero_step_bitmap_refusal(&typed), "{code}");
+        }
     }
 
     #[test]
