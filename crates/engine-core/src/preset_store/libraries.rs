@@ -16,7 +16,7 @@
 //! A file that cannot be read is left alone and reported; the other libraries and items still work. Fields and asset types a
 //! newer version wrote are kept when this one rewrites a file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::de::DeserializeOwned;
@@ -536,9 +536,10 @@ fn move_kept(kept: &MemBackend, store: &dyn PresetBackend) -> Outcome<()> {
     let mut names: Vec<FileName> = kept.names()?.into_keys().collect();
     // The library, then the documents, then the items that need them.
     names.sort_by_key(|file| (file.item.is_some(), file.extension == RECORD));
-    let mut failed: Vec<(&FileName, String)> = Vec::new();
+    let (mut failed, mut first_error) = (BTreeSet::new(), None);
     for file in &names {
-        if failed.iter().any(|(needed, _)| needed.library == file.library && (needed.item.is_none() || needed.item == file.item)) {
+        let (library, item) = (file.library.as_str(), file.item.as_deref());
+        if failed.contains(&(library, None)) || failed.contains(&(library, item)) {
             continue;
         }
         let moved = (|| {
@@ -552,10 +553,11 @@ fn move_kept(kept: &MemBackend, store: &dyn PresetBackend) -> Outcome<()> {
             kept.remove(file)
         })();
         if let Err(e) = moved {
-            failed.push((file, e));
+            failed.insert((library, item));
+            first_error.get_or_insert(e);
         }
     }
-    failed.into_iter().next().map_or(Ok(()), |(_, e)| Err(e))
+    first_error.map_or(Ok(()), Err)
 }
 
 /// The session's libraries, behind [`PresetStoreExt::libraries`].
