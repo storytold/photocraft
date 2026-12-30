@@ -108,4 +108,9 @@ fn the_preview_shows_the_blur_on_a_smart_object_with_the_box_ticked() {
     let result = h.state().filter_preview.as_ref().and_then(|preview| preview.result.clone());
     let result = result.expect("the filter ran in the preview");
     assert!(result.channels.iter().all(|c| c.name != photocraft_engine::filters::BLUR_MASK), "the preview adds no channel");
+    // The blur ran: the pixel at a stripe's edge (red up to x = 3, white from x = 4) is no longer the source's.
+    let source = photocraft_compose::flatten(&h.state().session.active().unwrap().doc);
+    let shown = photocraft_compose::flatten(&result);
+    let at = 30 * 80 + 4;
+    assert_ne!(shown.px[at], source.px[at], "the preview blurs the stripes");
 }

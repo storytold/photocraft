@@ -190,9 +190,10 @@ fn a_smart_object_or_a_targeted_channel_is_refused_clearly() {
 /// The parameter is listed, off by default, and takes only a boolean.
 #[test]
 fn the_parameter_is_listed_and_checked() {
+    // The session installs the commands, so the test also runs alone.
+    let mut s = session(8);
     let spec = crate::registry::find(FIELD).unwrap();
     assert!(spec.params.contains("\"saveMask\":bool"), "{}", spec.params);
-    let mut s = session(8);
     assert!(s.execute(FIELD, json!({"saveMask": "yes"})).is_err());
     assert!(mask_channel(&s).is_none());
 }
@@ -208,4 +209,67 @@ fn a_full_document_refuses_the_mask() {
     let err = s.execute(FIELD, json!({"pins": pins(&[(200.0, 150.0, 10.0)]), "saveMask": true})).unwrap_err().to_string();
     assert!(err.contains("maximum"), "{err}");
     assert_eq!((layer_pixels(&s), s.active().unwrap().doc.channels.len()), (pixels, channels));
+}
+
+/// A refused Save Mask leaves a floating selection floating: the refusal comes before the piece drops, so nothing moves
+/// and no Move step is added.
+#[test]
+fn a_refused_mask_leaves_a_floating_selection_floating() {
+    let mut s = session(8);
+    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 40, "height": 40})).unwrap();
+    s.execute("select.float", json!({"dx": 3})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let err = s.execute(FIELD, json!({"saveMask": true, "target": {"color": 0}})).unwrap_err().to_string();
+    assert!(err.contains("Save Mask to Channels"), "{err}");
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the piece still floats");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "no step is added");
+}
+
+/// The stripes of [`session`] on white, so the layer is opaque.
+fn opaque_session() -> Session {
+    let mut s = session(8);
+    s.edit("white under the stripes", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        for x in (4..W).step_by(8) {
+            surface.fill_rect(Rect::from_xywh(x, 0, 4, H as u32), &[1.0, 1.0, 1.0, 1.0]);
+        }
+        Ok(())
+    })
+    .unwrap();
+    s
+}
+
+/// A target that names every colour channel saves the mask too: on an opaque layer the pixels and the mask are those of
+/// the call without a target. Two of the three colour channels are still refused.
+#[test]
+fn a_target_of_every_colour_channel_saves_the_mask() {
+    let p = json!({"pins": pins(&[(100.0, 150.0, 0.0), (300.0, 150.0, 20.0)]), "saveMask": true});
+    let mut plain = opaque_session();
+    plain.execute(FIELD, p.clone()).unwrap();
+    let mut all = opaque_session();
+    let mut with_target = p.clone();
+    with_target["target"] = json!({"colors": [0, 1, 2]});
+    all.execute(FIELD, with_target).unwrap();
+    assert_eq!(layer_pixels(&all), layer_pixels(&plain), "the pixels of the composite call");
+    assert_eq!(row(&all, 150), row(&plain, 150), "and its mask");
+    let mut two = opaque_session();
+    let mut partial = p.clone();
+    partial["target"] = json!({"colors": [0, 1]});
+    let err = two.execute(FIELD, partial).unwrap_err().to_string();
+    assert!(err.contains("Save Mask to Channels"), "{err}");
+    assert!(mask_channel(&two).is_none());
+}
+
+/// A Smart Object's stored Field Blur refuses Save Mask when its settings are edited too, with the same message, and a
+/// value that is not a boolean; off still edits.
+#[test]
+fn a_smart_filter_edit_refuses_the_mask() {
+    let mut s = session(8);
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute(FIELD, json!({"pins": pins(&[(200.0, 150.0, 10.0)])})).unwrap();
+    let err = s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"saveMask": true}})).unwrap_err().to_string();
+    assert!(err.contains("Save Mask to Channels"), "{err}");
+    assert!(s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"saveMask": "yes"}})).is_err());
+    assert!(mask_channel(&s).is_none());
+    s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"saveMask": false}})).unwrap();
 }
