@@ -84,11 +84,14 @@ pub(super) fn import_source_at_raw_ppi(raw_ppi: f64, name: &str, bytes: &[u8]) -
     Ok((doc, r.source_read_only))
 }
 
-/// [`import_source_at_raw_ppi`], also applying embedded DNG Camera Raw settings when present and
-/// not ignored, returning any unsupported-setting notice.
-pub(super) fn import_source_at_raw_ppi_with_dng(
+/// [`import_source_at_raw_ppi`], also applying stored Camera Raw settings (adjacent `.xmp`
+/// sidecar in a trusted session, otherwise embedded DNG settings) when present and not ignored,
+/// returning any unsupported-setting notice.
+pub(super) fn import_source_at_raw_ppi_with_stored_settings(
     raw_ppi: f64,
     name: &str,
+    path: Option<&str>,
+    trusted: bool,
     bytes: &[u8],
     defaults: &crate::prefs::RawDefaults,
 ) -> Result<(Document, bool, Option<String>)> {
@@ -96,7 +99,7 @@ pub(super) fn import_source_at_raw_ppi_with_dng(
     let mut doc = r.document;
     let mut warnings = r.warnings;
     raw_resolution(raw_ppi, &warnings, &mut doc);
-    let notice = super::raw_open::apply_dng_stored_settings(name, bytes, defaults, &mut doc, &mut warnings)?;
+    let notice = super::raw_open::apply_stored_raw_settings(name, path, trusted, bytes, defaults, &mut doc, &mut warnings)?;
     Ok((doc, r.source_read_only, notice))
 }
 
@@ -318,7 +321,8 @@ pub fn open_bytes_as_with_options(
     raw_defaults(s, &warnings, &mut doc);
     if raw_settings.is_none() && !s.defer_raw_opening_adjustments {
         if batch_factory_raw {
-            super::raw_open::apply_dng_stored_settings(&decode_name, bytes, &s.prefs().raw_defaults, &mut doc, &mut warnings)?;
+            let trusted = s.authorize.is_none() && !crate::jobs::authorization_installed();
+            super::raw_open::apply_stored_raw_settings(&decode_name, path.as_deref(), trusted, bytes, &s.prefs().raw_defaults, &mut doc, &mut warnings)?;
         } else {
             super::raw_open::apply_raw_opening_preset(s, &decode_name, bytes, &mut doc, &mut warnings)?;
         }

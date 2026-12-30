@@ -1969,7 +1969,7 @@ fn dng_stored_settings_respect_rejected_sidecars_pathless_opens_and_report_unsup
     let dng = spec.build();
 
     // 1. Pathless DNG still reads embedded settings and reports unsupported keys.
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let (mut app, _) = raw_app();
     app.open_bytes("pathless.dng", &dng).unwrap();
     let doc_id = app.session.active().expect("opened DNG").doc.id;
     let (params, report, file) = super::sidecar::read_configured_sidecar(&app, doc_id, None, "pathless.dng").expect("pathless DNG settings");
@@ -1989,7 +1989,7 @@ fn dng_stored_settings_respect_rejected_sidecars_pathless_opens_and_report_unsup
     );
 
     // 3. No-dialog open posts a notice naming unsupported embedded settings.
-    let mut no_dialog_app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let (mut no_dialog_app, _) = raw_app();
     no_dialog_app.session.prefs.edit(|p| p.raw_defaults.open_in_camera_raw = false);
     no_dialog_app.open_bytes("nodialog.dng", &dng).unwrap();
     assert!(
@@ -2020,6 +2020,47 @@ fn dng_stored_settings_respect_rejected_sidecars_pathless_opens_and_report_unsup
         "never-shown filmstrip open should post a notice naming VignetteAmount: {:?}",
         film_app.ui.notices.iter().map(|n| &n.title).collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn rejected_sidecar_clears_queued_dng_embedded_crop_on_first_open_and_filmstrip() {
+    use photocraft_io::camera_raw_xmp::Crop;
+    use photocraft_raw::testgen::{DngSpec, Val, mosaic, scene};
+
+    let (w, h) = (32, 24);
+    let mut stored = CameraRaw::default();
+    stored.exposure = 1.0;
+    let crop = Crop { top: 0.25, left: 0.25, bottom: 0.75, right: 0.75 };
+    let xmp = photocraft_io::camera_raw_xmp::save_with_crop(&stored, Some(crop));
+    let mut spec = DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535));
+    spec.ifd0_extra.push((700, Val::Byte(xmp.into_bytes())));
+    let dng = spec.build();
+
+    let dir = tempfile::tempdir().unwrap();
+    let dng_path = dir.path().join("cropped.dng");
+    let xmp_path = dir.path().join("cropped.xmp");
+    std::fs::write(&dng_path, &dng).unwrap();
+    let dng_path_str = dng_path.to_str().unwrap();
+
+    // Queue without a sidecar: the queued RawOpen captures the DNG's embedded crop.
+    let (mut app, _) = raw_app();
+    let ctx = app.ctx().clone();
+    app.open_bytes_from("cropped.dng", &dng, Some(dng_path_str)).unwrap();
+    let mut raw_for_filmstrip = app.raw_shelf[0].raw.clone();
+    assert!(raw_for_filmstrip.crop.is_some(), "queued DNG should capture its embedded crop");
+
+    // A malformed sidecar appears before first display / filmstrip resolution.
+    std::fs::write(&xmp_path, b"not valid xmp").unwrap();
+
+    // 1. Filmstrip first_settings_with_notice clears the stale embedded crop.
+    let _ = super::filmstrip::first_settings_with_notice(&app, &mut raw_for_filmstrip);
+    assert!(raw_for_filmstrip.crop.is_none(), "rejected sidecar must clear stale queued embedded crop in filmstrip");
+
+    // 2. First display (open_raw) clears the stale embedded crop before opening the dialog.
+    let raw = take_queued(&mut app).expect("queued raw");
+    assert!(raw.crop.is_some());
+    open_raw(&mut app, &ctx, raw).unwrap();
+    assert!(session(&app).raw_open.as_ref().expect("open raw").crop.is_none(), "rejected sidecar must clear stale queued embedded crop on first display");
 }
 
 #[path = "sidecar_choice_tests.rs"]

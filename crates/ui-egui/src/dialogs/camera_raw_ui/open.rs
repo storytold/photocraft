@@ -157,6 +157,7 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
         app.ui.status_error = false;
         (loaded, false)
     } else {
+        raw.crop = None;
         default_adjustments(app, raw.document, &raw.name)
     };
     open_raw_pixels(app, ctx, layer, surf, params, RawStart { raw, original: None, auto_tone })

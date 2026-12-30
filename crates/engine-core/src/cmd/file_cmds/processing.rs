@@ -288,12 +288,13 @@ fn process_image_processor_folder(
         let prepare = |scratch: &mut Session, path: &str| first_raw::prepare(scratch, source.session, selected, path);
         super::batch_run::process_tree_prepared(source.session, inputs, output, (format, save, TreeNaming::Unique), Some(&prepare), &process)
     } else {
-        let raw_ppi = f64::from(source.session.prefs().raw_defaults.resolution);
+        let raw_ppi = super::open::raw_open_resolution(source.session);
         let defaults = source.session.prefs().raw_defaults.clone();
+        let trusted = source.session.authorize.is_none() && !crate::jobs::authorization_installed();
         let prepare = |scratch: &mut Session, path: &str| {
             let bytes = read_file(path)?;
             let name = super::paths::file_name(path);
-            let (doc, _, notice) = super::open::import_source_at_raw_ppi_with_dng(raw_ppi, &name, &bytes, &defaults)?;
+            let (doc, _, notice) = super::open::import_source_at_raw_ppi_with_stored_settings(raw_ppi, &name, Some(path), trusted, &bytes, &defaults)?;
             if let Some(notice) = notice {
                 scratch.batch_open_notices.get_or_insert_with(Vec::new).push(json!({"file": path, "warnings": [notice]}));
             }

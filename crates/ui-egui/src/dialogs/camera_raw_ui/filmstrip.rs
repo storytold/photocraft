@@ -394,6 +394,7 @@ pub(super) fn first_settings_with_notice(app: &PhotocraftApp, raw: &mut RawOpen)
         let notice = super::sidecar::unsupported_settings_notice(&file, &report.ignored);
         return (loaded.clone(), Some(loaded), notice);
     }
+    raw.crop = None;
     let (settings, auto_tone) = super::open::opening_adjustments(app, raw.document);
     if auto_tone {
         let auto = auto_settings(app, raw);

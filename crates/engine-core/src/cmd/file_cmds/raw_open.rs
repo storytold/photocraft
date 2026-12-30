@@ -206,16 +206,56 @@ fn develop_settings(
 }
 
 struct PendingRawSettings {
+    source_name: String,
     settings: CameraRaw,
     crop: Option<photocraft_io::camera_raw_xmp::Crop>,
     unsupported: Vec<String>,
 }
 
-/// Apply stored Camera Raw settings embedded inside a DNG's own XMP metadata, if any and not
-/// disabled by `ignore_xmp_sidecars`. Does not read ambient sidecars or apply opening presets.
-/// Returns the unsupported-setting notice when any embedded keys were ignored.
-pub(super) fn apply_dng_stored_settings(
+/// Read an adjacent `.xmp` sidecar for a default folder run if present.
+/// Returns `Ok(None)` when no sidecar exists beside `path`, or `Err` when a present sidecar
+/// cannot be read or parsed (so it never silently falls back to embedded DNG settings).
+#[cfg(not(target_arch = "wasm32"))]
+fn read_adjacent_sidecar(path: &str) -> Result<Option<PendingRawSettings>> {
+    use std::io::Read;
+    let sidecar = match path.rsplit_once('.') {
+        Some((stem, ext)) if !ext.contains(['/', '\\']) => format!("{stem}.xmp"),
+        _ => format!("{path}.xmp"),
+    };
+    let meta = match std::fs::metadata(&sidecar) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(EngineError::Other(format!("{sidecar}: {error}"))),
+    };
+    let cap = photocraft_io::camera_raw_xmp::MAX_XMP_BYTES;
+    if !meta.is_file() || meta.len() > cap as u64 {
+        return Err(EngineError::Other(format!("{sidecar}: RAW settings must be a regular file of at most {cap} bytes")));
+    }
+    let file = std::fs::File::open(&sidecar).map_err(|error| EngineError::Other(format!("{sidecar}: {error}")))?;
+    let mut bytes = Vec::new();
+    file.take(cap as u64 + 1).read_to_end(&mut bytes).map_err(|error| EngineError::Other(format!("{sidecar}: {error}")))?;
+    if bytes.len() > cap {
+        return Err(EngineError::Other(format!("{sidecar}: RAW settings must be a regular file of at most {cap} bytes")));
+    }
+    let mut settings = CameraRaw::default();
+    let report = photocraft_io::camera_raw_xmp::load(&mut settings, &bytes).map_err(|error| EngineError::Other(format!("{sidecar}: {error}")))?;
+    let source_name = super::paths::file_name(&sidecar);
+    Ok(Some(PendingRawSettings { source_name, settings, crop: report.crop, unsupported: report.ignored }))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_adjacent_sidecar(_path: &str) -> Result<Option<PendingRawSettings>> {
+    Ok(None)
+}
+
+/// Apply stored Camera Raw settings for default Batch and Image Processor folder runs unless
+/// disabled by `ignore_xmp_sidecars`: in a trusted session, an adjacent `.xmp` sidecar wins when
+/// present; otherwise settings embedded inside a DNG's own XMP metadata apply. Does not apply
+/// opening presets. Returns the unsupported-setting notice when any stored keys were ignored.
+pub(super) fn apply_stored_raw_settings(
     name: &str,
+    path: Option<&str>,
+    trusted: bool,
     bytes: &[u8],
     defaults: &RawDefaults,
     document: &mut Document,
@@ -224,10 +264,17 @@ pub(super) fn apply_dng_stored_settings(
     if defaults.ignore_xmp_sidecars || !warnings.iter().any(|warning| warning.contains(photocraft_io::raw::DEVELOPED_NOTE)) {
         return Ok(None);
     }
-    let Some((settings, report)) = photocraft_io::raw::dng_stored_settings(bytes) else {
+    let pending = if trusted
+        && let Some(path) = path
+        && let Some(sidecar) = read_adjacent_sidecar(path)?
+    {
+        sidecar
+    } else if let Some((settings, report)) = photocraft_io::raw::dng_stored_settings(bytes) {
+        PendingRawSettings { source_name: name.to_string(), settings, crop: report.crop, unsupported: report.ignored }
+    } else {
         return Ok(None);
     };
-    apply_raw_settings_to_document(name, bytes, defaults, document, warnings, PendingRawSettings { settings, crop: report.crop, unsupported: report.ignored })
+    apply_raw_settings_to_document(name, bytes, defaults, document, warnings, pending)
 }
 
 /// Apply stored DNG develop settings (unless `ignore_xmp_sidecars` is on) or the session's
@@ -244,7 +291,7 @@ pub fn apply_raw_opening_preset(s: &Session, name: &str, bytes: &[u8], document:
     let defaults = &s.prefs().raw_defaults;
     let stored = if defaults.ignore_xmp_sidecars { None } else { photocraft_io::raw::dng_stored_settings(bytes) };
     let pending = match stored {
-        Some((settings, report)) => PendingRawSettings { settings, crop: report.crop, unsupported: report.ignored },
+        Some((settings, report)) => PendingRawSettings { source_name: name.to_string(), settings, crop: report.crop, unsupported: report.ignored },
         None => {
             let exif = document.metadata.exif.as_deref().map(Vec::as_slice);
             let Some(settings) = defaults.opening_preset(exif).cloned() else {
@@ -253,7 +300,7 @@ pub fn apply_raw_opening_preset(s: &Session, name: &str, bytes: &[u8], document:
                 }
                 return Ok(());
             };
-            PendingRawSettings { settings, crop: None, unsupported: Vec::new() }
+            PendingRawSettings { source_name: name.to_string(), settings, crop: None, unsupported: Vec::new() }
         }
     };
     let _ = apply_raw_settings_to_document(name, bytes, defaults, document, warnings, pending)?;
@@ -271,12 +318,12 @@ fn apply_raw_settings_to_document(
     if !photocraft_io::raw::is_raw(bytes) {
         return Ok(None);
     }
-    let PendingRawSettings { mut settings, crop, unsupported } = pending;
+    let PendingRawSettings { source_name, mut settings, crop, unsupported } = pending;
     let demosaic = photocraft_io::raw::developed_demosaic(warnings).unwrap_or_else(|| defaults.demosaic.method());
     let tuning = sensor_tuning(&settings, demosaic, crop, warnings);
     develop_settings(name, bytes, document, warnings, &mut settings, &tuning).map_err(|error| crate::error::io_open_error(name, error))?;
     let unsupported_notice = if !unsupported.is_empty() {
-        let notice = format!("Settings from {name}; {} not supported: {}", unsupported.len(), unsupported.join(", "));
+        let notice = format!("Settings from {source_name}; {} not supported: {}", unsupported.len(), unsupported.join(", "));
         warnings.push(notice.clone());
         Some(notice)
     } else {

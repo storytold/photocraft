@@ -334,3 +334,99 @@ fn batch_and_image_processor_folder_paths_apply_dng_stored_settings() {
     assert_eq!(exp_size, (W as u32, H as u32), "explicit rawSettings with no crop overrides embedded DNG crop");
     assert!(exp_red < plain_red, "explicit rawSettings (-1 EV) overrides embedded DNG exposure (+1 EV)");
 }
+
+/// Default Batch (both suppress flags off, or `suppressWarnings` only) and default Image Processor
+/// folder runs honor sidecar precedence in trusted sessions: a conflicting adjacent `.xmp` sidecar
+/// wins over embedded DNG settings, `ignoreXmpSidecars` skips both, and gated sessions do not read
+/// ambient sidecars.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn default_batch_and_image_processor_honor_adjacent_xmp_sidecar_precedence() {
+    let temp = tempfile::tempdir().unwrap();
+    let src_plain = temp.path().join("src-plain");
+    let src_conflict = temp.path().join("src-conflict");
+    std::fs::create_dir_all(&src_plain).unwrap();
+    std::fs::create_dir_all(&src_conflict).unwrap();
+
+    let plain = dng_with_xmp(None);
+    let mut embedded = CameraRaw::default();
+    embedded.exposure = 1.0;
+    let crop = Crop { top: 0.25, left: 0.25, bottom: 0.75, right: 0.75 };
+    let with_settings = dng_with_xmp(Some(&photocraft_io::camera_raw_xmp::save_with_crop(&embedded, Some(crop))));
+
+    let mut sidecar_cr = CameraRaw::default();
+    sidecar_cr.exposure = -1.0;
+    let sidecar_xmp = photocraft_io::camera_raw_xmp::save(&sidecar_cr);
+
+    std::fs::write(src_plain.join("photo.dng"), &plain).unwrap();
+    std::fs::write(src_conflict.join("photo.dng"), &with_settings).unwrap();
+    std::fs::write(src_conflict.join("photo.xmp"), &sidecar_xmp).unwrap();
+
+    let open_output = |path: &std::path::Path| {
+        let bytes = std::fs::read(path).unwrap();
+        let mut s = crate::session();
+        file_cmds::open_bytes_as(&mut s, path.file_name().unwrap().to_str().unwrap(), &bytes, None, None).unwrap();
+        let doc = &s.active().unwrap().doc;
+        ((doc.size.width, doc.size.height), mean_red(&s))
+    };
+
+    let mut s = crate::session();
+    let out_plain = temp.path().join("out-plain");
+    s.execute("file.automate.batch", json!({"input": src_plain.to_string_lossy(), "output": out_plain.to_string_lossy(), "format": "png", "steps": []}))
+        .unwrap();
+    let (_, plain_red) = open_output(&out_plain.join("photo.png"));
+
+    // 1. Batch default (both suppress flags off): sidecar (-1 EV, no crop) beats embedded (+1 EV, crop).
+    let out_batch_default = temp.path().join("out-batch-default");
+    s.execute(
+        "file.automate.batch",
+        json!({"input": src_conflict.to_string_lossy(), "output": out_batch_default.to_string_lossy(), "format": "png", "steps": []}),
+    )
+    .unwrap();
+    let (bd_size, bd_red) = open_output(&out_batch_default.join("photo.png"));
+    assert_eq!(bd_size, (W as u32, H as u32), "Batch default keeps full size from adjacent .xmp sidecar");
+    assert!(bd_red < plain_red, "Batch default applies -1 EV from adjacent .xmp sidecar");
+
+    // 2. Batch with suppressWarnings only: sidecar wins over embedded DNG settings.
+    let out_batch_quiet = temp.path().join("out-batch-quiet");
+    s.execute(
+        "file.automate.batch",
+        json!({"input": src_conflict.to_string_lossy(), "output": out_batch_quiet.to_string_lossy(), "format": "png", "suppressWarnings": true, "steps": []}),
+    )
+    .unwrap();
+    let (bq_size, bq_red) = open_output(&out_batch_quiet.join("photo.png"));
+    assert_eq!(bq_size, (W as u32, H as u32), "Batch suppressWarnings-only keeps full size from adjacent .xmp sidecar");
+    assert!(bq_red < plain_red, "Batch suppressWarnings-only applies -1 EV from adjacent .xmp sidecar");
+
+    // 3. Image Processor default folder path: sidecar wins over embedded DNG settings.
+    let out_ip = temp.path().join("out-ip");
+    let ip_res = s
+        .execute("file.scripts.imageProcessor", json!({"input": src_conflict.to_string_lossy(), "output": out_ip.to_string_lossy(), "format": "png"}))
+        .unwrap();
+    let ip_file = ip_res["files"][0].as_str().expect("Image Processor output file");
+    let (ip_size, ip_red) = open_output(std::path::Path::new(ip_file));
+    assert_eq!(ip_size, (W as u32, H as u32), "Image Processor default keeps full size from adjacent .xmp sidecar");
+    assert!(ip_red < plain_red, "Image Processor default applies -1 EV from adjacent .xmp sidecar");
+
+    // 4. With ignoreXmpSidecars = true, neither sidecar nor embedded DNG settings apply.
+    let out_ignored = temp.path().join("out-ignored");
+    s.execute("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
+    s.execute("file.automate.batch", json!({"input": src_conflict.to_string_lossy(), "output": out_ignored.to_string_lossy(), "format": "png", "steps": []}))
+        .unwrap();
+    let (ig_size, ig_red) = open_output(&out_ignored.join("photo.png"));
+    assert_eq!(ig_size, (W as u32, H as u32), "ignoreXmpSidecars keeps full size");
+    assert!((ig_red - plain_red).abs() < 1e-3, "ignoreXmpSidecars skips both sidecar and embedded DNG exposure");
+
+    // 5. In a gated session, ambient sidecars are not read (only the opened DNG's own embedded settings apply).
+    fn allow(_: &str, _: &serde_json::Value) -> crate::Result<()> {
+        Ok(())
+    }
+    s.execute("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": false})).unwrap();
+    s.authorize = Some(allow);
+    let out_gated = temp.path().join("out-gated");
+    s.execute("file.automate.batch", json!({"input": src_conflict.to_string_lossy(), "output": out_gated.to_string_lossy(), "format": "png", "steps": []}))
+        .unwrap();
+    let (gated_size, gated_red) = open_output(&out_gated.join("photo.png"));
+    assert_eq!(gated_size, ((W / 2) as u32, (H / 2) as u32), "gated session does not read ambient sidecar and uses embedded DNG crop");
+    assert!(gated_red > plain_red, "gated session does not read ambient sidecar and uses embedded DNG exposure");
+}
