@@ -2149,11 +2149,14 @@ impl Session {
         // the canvas, which Trim then refuses (#26687).
         // Merge Channels too: it refuses its sources in the command, and closes nothing when it does (#32099).
         let requires_pixels = crate::filters::requires_pixels(id);
+        // Minimum too: a piece cut away can leave its layer empty only once placed, which it then refuses (#30898).
+        let minimum = id == crate::filters::MINIMUM_ID;
         // Posterize, Selective Color and Threshold: a piece dropped beside the canvas can leave its layer empty (#25893, #34355).
         let adjustment = matches!(id, crate::adjust_cmds::POSTERIZE_ID | crate::adjust_cmds::SELECTIVE_COLOR_ID | crate::adjust_cmds::THRESHOLD_ID);
         // Displace too, for its refusal of a map file that is not 8 bits per channel (#29512), which
         // leaves the document as it was. And the video frame commands that check pixels: the dropped piece can put the
         // frame back to its footage, which Duplicate and Restore then refuse, and Reload Frame refuses a file it can't read.
+        // New Video Layer from File too: it refuses an unnumbered still after the drop (#30185).
         let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
             || matches!(id, "edit.fill" | "path.fill")
             || crate::channel_cmds::FILL_KEY_IDS.contains(&id)
@@ -2161,13 +2164,17 @@ impl Session {
             || id == "edit.contentAwareScale"
             // Make Selection refuses a mask that does not fit in memory (#29268).
             || crate::cmd::vector_cmds::MAKE_SELECTION_IDS.contains(&id)
+            // Checked Contract can also refuse an enlarged mask after the piece drops.
+            || (id == "select.modify.contract" && params.get("applyAtCanvasBounds").and_then(Value::as_bool) == Some(true))
             || id == crate::adjust_cmds::REPLACE_COLOR_ID
             || id == "image.trim"
             || id == "channel.merge"
             || requires_pixels
+            || minimum
             || adjustment
             || id == "filter.distort.displace"
             || crate::video_cmds::PIXEL_CHECKED_IDS.contains(&id)
+            || id == "layer.videoLayers.newVideoLayerFromFile"
             // A Levels preset load or Levels Auto refuses a damaged preset file, an unknown algorithm or a canvas
             // too large to analyse.
             || id == "levels.presets.load"
@@ -2204,7 +2211,9 @@ impl Session {
                 Err(EngineError::Other(format!("`{id}` failed with an internal error (logged)")))
             });
         if let Err(error) = &result
-            && (!requires_pixels || matches!(error, EngineError::Other(why) if why == crate::filters::SELECTED_AREA_EMPTY))
+            && (!(requires_pixels || minimum)
+                || matches!(error, EngineError::Other(why) if (requires_pixels && why == crate::filters::SELECTED_AREA_EMPTY)
+                    || (minimum && why == crate::filters::MINIMUM_EMPTY)))
             && let Some((index, state, action_history)) = checkpoint
             && self.docs.get(index).is_some_and(|current| current.doc.id == state.doc.id)
         {

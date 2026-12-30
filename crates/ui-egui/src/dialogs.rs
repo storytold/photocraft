@@ -591,6 +591,24 @@ pub(crate) mod params {
                     let env = craft::ui::runtime::env::Env::of_root(ctx);
                     range = filter_dialog::range_alert(&env, command, dialog.fields(), &edited).or(range);
                 }
+            } else if matches!(key.as_deref(), Some("filter.blur.surfaceBlur" | "layer.newFilterLayer.blur.surfaceBlur"))
+                && let Some(alert) = range.take()
+            {
+                // Only Threshold's bounds lose their unit. Radius can be at its limit at the same time (#32142).
+                use craft::ui::dialog::{Alert, HostedAlert, StackDialog};
+                let env = craft::ui::runtime::env::Env::of_root(ctx);
+                let message = |alert| HostedAlert::new(alert).json_fields().and_then(|v| v.get("message")?.as_str().map(str::to_owned));
+                let mut bounds = craft::ui::text::RangeAlert::new(0.0, 2.0, 2.0..=255.0);
+                bounds.whole = true;
+                bounds.unit = Some(tl!("levels").into());
+                if let Some(text) = message(alert) {
+                    range = Some(if Some(&text) == message(Alert::range(tl!("PhotoCraft"), &bounds, &env)).as_ref() {
+                        bounds.unit = None;
+                        Alert::range(tl!("PhotoCraft"), &bounds, &env)
+                    } else {
+                        Alert::new(tl!("PhotoCraft"), text)
+                    });
+                }
             }
             if let Some(alert) = range {
                 let alert = filter_dialog::reworded_range_alert(ctx, key.as_deref().unwrap_or_default(), alert);
@@ -767,6 +785,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     convert_layers_filters_prompt::answer,
     convert_smart_filters_info::answer,
     flatten_hidden_alert::answer,
+    merge_spot_prompt::answer,
     purge_prompt::answer,
     mode_change_vibrance::answer,
     grayscale_mode_prompt::answer,
@@ -1072,6 +1091,8 @@ pub fn open_command_dialog(app: &mut PhotocraftApp, command: &str, label: &str) 
 /// moved, it would replace what the dialog itself remembers.
 /// Conditional Mode Change keeps only the last converting dialog run here (#13680).
 /// Data Sets as Files keeps only completed exports here (#13765).
+/// Make Selection keeps its last Feather Radius and Anti-aliased here for its dialog, the Paths panel's load button and
+/// scripts (#29272).
 const ENGINE_READ: &[&str] = &[
     "ui.layersPanelOptions",
     "file.print",
@@ -1081,6 +1102,7 @@ const ENGINE_READ: &[&str] = &[
     photocraft_engine::fill_cmds::REMEMBERED_COLOR,
     crate::view_cmds::dialogs::LAYER_COMPS_TO_FILES,
     crate::view_cmds::dialogs::DATA_SETS,
+    photocraft_engine::vector_cmds::MAKE_SELECTION,
 ];
 
 /// Preference entries a panel saves and restores itself, by key: the Brushes panel's view (#23603).
@@ -1503,6 +1525,7 @@ mod convert_smart_filters_info_tests;
 pub(crate) mod flatten_hidden_alert;
 #[cfg(test)]
 mod flatten_hidden_alert_tests;
+pub(crate) mod merge_spot_prompt;
 #[cfg(test)]
 mod mezzotint_last_type_tests;
 #[cfg(test)]
