@@ -644,10 +644,15 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
             }
         }
         "file.import.videoFramesToLayers" if params.get("path").and_then(Value::as_str).is_none() => {
-            app.ask_folder(|app, path| {
-                let r = app.run("file.import.videoFramesToLayers", json!({"path": &path}));
+            // #26744: the menu item asks for one file (an animated GIF or WebP, a multi-page TIFF,
+            // footage), as the reference application does. A folder of stills stays on `path`.
+            // The frames go to the document the item was chosen in, also when another one became
+            // active while the dialog was open.
+            let document = app.active_doc_id()?;
+            app.ask_footage_file(move |app, path| {
+                let r = app.with_unvisited_document(document, |app| app.run("file.import.videoFramesToLayers", json!({"path": &path})));
                 if let Ok(v) = &r {
-                    // #11113: a truncated GIF or WebP in the folder salvages its early frames;
+                    // #11113: a truncated GIF or WebP salvages its early frames;
                     // the command's warning says the animation arrived shortened.
                     let what = crate::i18n::fmt(crate::i18n::t("Imported {name}"), &[("name", &crate::file_open::display_name(&path))]);
                     crate::notices::footage_warnings(app, v, &what);
