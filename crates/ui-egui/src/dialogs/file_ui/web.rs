@@ -8,7 +8,7 @@ use craft::behavior::PixelSize;
 use craft::ui::dialog::{DialogId, DialogResult, StackDialog};
 use craft::ui::patterns::form_dialogs::{
     Animation, ColorTable, ColorTableEdit, Dither, HostedSaveForWeb, Resample, SaveForWebOptions, SaveForWebResult, TableMarks, WantedVariant, WebFormat,
-    WebMetadata, WebPane, WebPreset, WebSlice, WebSlices, WebVariant,
+    WebMetadata, WebPane, WebPreset, WebSlice, WebSlices, WebVariant, WebView,
 };
 use craft::ui::runtime::env::Label;
 use egui::load::SizedTexture;
@@ -290,16 +290,28 @@ fn encoded_key(doc_id: u64, index: usize) -> egui::Id {
     egui::Id::unique(("web-texture", doc_id, index))
 }
 
-/// The colour under the point `at` of `pane`'s picture (in the picture's pixels, as the dialog reports an Eyedropper
-/// click), read from the pixels the pane shows: the flattened document for Original, the encode with its colour table
-/// edits for the others. `None` while the pane has no picture.
-pub(super) fn sampled(ctx: &egui::Context, doc_id: u64, pane: WebPane, at: egui::Pos2) -> Option<[u8; 3]> {
+fn pixel_key(doc_id: u64, pane: WebPane) -> Option<egui::Id> {
     let key = match pane {
         WebPane::Original => original_key(doc_id),
         WebPane::Encoded(index) => encoded_key(doc_id, index),
         _ => return None,
-    }
-    .with("pixels");
+    };
+    Some(key.with("pixels"))
+}
+
+fn forget_pixels(ctx: &egui::Context, source: DocId) {
+    ctx.data_mut(|data| {
+        for key in WebView::FourUp.panes().iter().filter_map(|&pane| pixel_key(source.0, pane)) {
+            data.remove::<(Arc<egui::ColorImage>, egui::Vec2)>(key);
+        }
+    });
+}
+
+/// The colour under the point `at` of `pane`'s picture (in the picture's pixels, as the dialog reports an Eyedropper
+/// click), read from the pixels the pane shows: the flattened document for Original, the encode with its colour table
+/// edits for the others. `None` while the pane has no picture.
+pub(super) fn sampled(ctx: &egui::Context, doc_id: u64, pane: WebPane, at: egui::Pos2) -> Option<[u8; 3]> {
+    let key = pixel_key(doc_id, pane)?;
     let (image, shown) = ctx.data(|d| d.get_temp::<(Arc<egui::ColorImage>, egui::Vec2)>(key))?;
     let [w, h] = image.size;
     // The picture may be a reduced proxy of the size it is shown at.
@@ -344,6 +356,9 @@ pub fn open_web(app: &mut PhotocraftApp) -> Option<DialogId> {
     }
     let ctx = app.ctx().clone();
     let doc = app.session.active()?.doc.clone();
+    if let Some(previous) = app.ui.web_table.source {
+        forget_pixels(&ctx, previous);
+    }
     let mut seed = app.session.prefs().dialogs.get(WEB_COMMAND).cloned().unwrap_or_else(|| json!({}));
     if let Some(m) = seed.as_object_mut() {
         for key in ["path", "dir", "folder", "width", "height", "percent", "colorTable", "colorTableEdits", "numbers"] {
@@ -458,13 +473,18 @@ fn engine_ext(options: &SaveForWebOptions) -> String {
 pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let WebTable { dialog: Some(id), source: Some(source), .. } = app.ui.web_table else { return };
     if let Some(result) = app.framework.dialogs.take_by_id::<HostedSaveForWeb>(id) {
+        forget_pixels(ctx, source);
         let shifted = std::mem::take(&mut app.ui.web_table).shifted;
         if let DialogResult::Ok(result) = result {
             finish(app, ctx, source, result, &shifted);
         }
         return;
     }
-    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id) else { return };
+    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id) else {
+        forget_pixels(ctx, source);
+        app.ui.web_table = WebTable::default();
+        return;
+    };
     let events = dialog.take_table_events();
     if app.ui.web_table.apply(id, events.into_iter().map(|event| (event.edit, event.colors))) {
         let marks = app.ui.web_table.marks();

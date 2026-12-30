@@ -54,3 +54,24 @@ fn a_pane_without_a_picture_answers_nothing() {
     let (app, doc) = split_document();
     assert!(web::sampled(app.ctx(), doc, WebPane::Encoded(2), egui::pos2(10.0, 40.0)).is_none(), "2-Up encodes no third pane");
 }
+
+#[test]
+fn closing_or_replacing_the_dialog_releases_its_sample_pixels() {
+    for replace in [false, true] {
+        let (mut app, doc) = split_document();
+        let ctx = app.ctx().clone();
+        let id = open_web(&mut app).unwrap();
+        let sample = |pane| web::sampled(&ctx, doc, pane, egui::pos2(1.0, 1.0));
+        assert!(sample(WebPane::Original).is_some() && sample(WebPane::Encoded(0)).is_some());
+        if replace {
+            app.run("file.new", json!({"width": 4, "height": 4})).unwrap();
+            open_web(&mut app).unwrap();
+            let next = app.session.active().unwrap().doc.id.0;
+            assert!(web::sampled(&ctx, next, WebPane::Original, egui::pos2(1.0, 1.0)).is_some());
+        } else {
+            assert!(app.framework.dialogs.cancel_by_id(&ctx, id));
+            take(&mut app, &ctx);
+        }
+        assert!(sample(WebPane::Original).is_none() && sample(WebPane::Encoded(0)).is_none());
+    }
+}
