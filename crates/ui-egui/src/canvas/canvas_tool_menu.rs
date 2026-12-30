@@ -3821,6 +3821,9 @@ mod make_selection_labels_tests;
 mod make_selection_history_tests;
 
 #[cfg(test)]
+mod work_path_tolerance_tests;
+
+#[cfg(test)]
 mod fill_path_preserve_tests;
 
 #[cfg(test)]
