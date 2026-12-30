@@ -40,6 +40,9 @@ const GAP: i32 = 100;
 /// Toggles the labels above artboards on the canvas.
 pub const SHOW_NAMES_COMMAND: &str = "view.show.artboardNames";
 
+/// Switches the active document's Auto-size Canvas (and linked Shrinkwrap Canvas on Save) option (#30865).
+pub const AUTO_SIZE_CANVAS_COMMAND: &str = "layer.artboard.autoSizeCanvas";
+
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
 }
@@ -56,6 +59,51 @@ fn show_names(s: &mut Session, p: &Value) -> Result<Value> {
     };
     s.prefs.edit(|prefs| prefs.artboard_names_hidden = !on);
     Ok(json!(on))
+}
+
+/// Switches the active document's Auto-size Canvas and Shrinkwrap Canvas on Save options (#30865):
+/// turning Auto-size Canvas off also unticks Shrinkwrap; turning it back on leaves Shrinkwrap as is;
+/// ticking Shrinkwrap while Auto-size Canvas is off ticks Auto-size Canvas too. Adds no history step.
+fn set_auto_size_canvas(s: &mut Session, p: &Value) -> Result<Value> {
+    let on = match p.get("on") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_bool().ok_or_else(|| bad(AUTO_SIZE_CANVAS_COMMAND, "`on` must be a boolean"))?),
+    };
+    let shrinkwrap = match p.get("shrinkwrapOnSave") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_bool().ok_or_else(|| bad(AUTO_SIZE_CANVAS_COMMAND, "`shrinkwrapOnSave` must be a boolean"))?),
+    };
+    if on == Some(false) && shrinkwrap == Some(true) {
+        return Err(bad(AUTO_SIZE_CANVAS_COMMAND, "`shrinkwrapOnSave` cannot be true when `on` is false"));
+    }
+    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+    let doc = std::sync::Arc::make_mut(st.doc_mut());
+    match (on, shrinkwrap) {
+        (Some(on), sw) => {
+            doc.artboard_auto_size_canvas = on;
+            if !on {
+                doc.artboard_shrinkwrap_on_save = false;
+            } else if let Some(sw) = sw {
+                doc.artboard_shrinkwrap_on_save = sw;
+            }
+        }
+        (None, Some(sw)) => {
+            doc.artboard_shrinkwrap_on_save = sw;
+            if sw {
+                doc.artboard_auto_size_canvas = true;
+            }
+        }
+        (None, None) => {
+            doc.artboard_auto_size_canvas = !doc.artboard_auto_size_canvas;
+            if !doc.artboard_auto_size_canvas {
+                doc.artboard_shrinkwrap_on_save = false;
+            }
+        }
+    }
+    Ok(json!({
+        "autoSizeCanvas": doc.artboard_auto_size_canvas,
+        "shrinkwrapOnSave": doc.artboard_shrinkwrap_on_save,
+    }))
 }
 
 fn export_artboards(s: &Session) -> std::result::Result<(), String> {
@@ -214,9 +262,11 @@ pub(crate) fn place_copy(doc: &mut Document, id: LayerId) -> Result<(i32, i32)> 
     let dx = i32::try_from(x - i64::from(r.x0)).ok().filter(|_| fits).ok_or_else(|| {
         EngineError::Other(format!("no room for a copy of artboard \"{name}\" right of it; duplicate it in place (\"inPlace\": true) and move it"))
     })?;
-    // Grow the canvas first, so shapes on the board re-render uncut where they land.
-    let x1 = i64::from(doc.size.width).max(x + w);
-    doc.size = Size::new(x1.clamp(1, 300_000) as u32, doc.size.height);
+    if doc.artboard_auto_size_canvas {
+        // Grow the canvas first, so shapes on the board re-render uncut where they land.
+        let x1 = i64::from(doc.size.width).max(x + w);
+        doc.size = Size::new(x1.clamp(1, 300_000) as u32, doc.size.height);
+    }
     let snapshot = doc.clone();
     let copy = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
     crate::commands::translate_layer(&snapshot, copy, dx, 0);
@@ -327,6 +377,9 @@ pub(crate) fn fit_canvas_for_moved_layers(doc: &mut Document, ids: &[LayerId]) -
 /// [`fit_canvas_for_new_board`]'s growth over every board and the `extra` rects; with `whole_steps`,
 /// [`fit_canvas_for_duplicated_boards`]'s.
 fn grow_canvas_by_steps(doc: &mut Document, extra: &[Rect], whole_steps: bool) -> (i32, i32) {
+    if !doc.artboard_auto_size_canvas {
+        return (0, 0);
+    }
     let max = i64::from(crate::document_preset_cmds::MAX_DIMENSION);
     let boards: Vec<Rect> = doc.artboards().iter().map(|b| b.2.rect).chain(extra.iter().copied()).collect();
     // How far the canvas grows before and after its `len` on one axis, or `None` past the limit.
@@ -380,6 +433,9 @@ pub(crate) fn fit_canvas(doc: &mut Document) -> (i32, i32) {
 /// [`fit_canvas`]'s exact growth over every board and the `extra` rects (moved loose layers,
 /// when growing by whole canvas steps would pass the largest canvas).
 fn fit_canvas_over(doc: &mut Document, extra: &[Rect]) -> (i32, i32) {
+    if !doc.artboard_auto_size_canvas {
+        return (0, 0);
+    }
     let max = i64::from(crate::document_preset_cmds::MAX_DIMENSION);
     let boards: Vec<Rect> = doc.artboards().iter().map(|b| b.2.rect).chain(extra.iter().copied()).collect();
     // The canvas and every board, per axis (`lo` ≤ 0 is the canvas origin or a board past it).
@@ -1030,10 +1086,14 @@ fn add_beside(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let rect = board_rect(cmd, [x, y, w, h])?;
-    // The canvas starts at (0, 0): a board past it moves everything right/down instead.
-    let (sx, sy) = (rect.x0.min(0).checked_neg(), rect.y0.min(0).checked_neg());
-    let (Some(sx), Some(sy)) = (sx, sy) else {
-        return Err(bad(cmd, format!("no room for an artboard {side} of \"{}\"", d.doc.layer(id).map_or("", |l| l.name.as_str()))));
+    // The canvas starts at (0, 0): a board past it moves everything right/down instead when Auto-size Canvas is on.
+    let (sx, sy) = if d.doc.artboard_auto_size_canvas {
+        let (Some(sx), Some(sy)) = (rect.x0.min(0).checked_neg(), rect.y0.min(0).checked_neg()) else {
+            return Err(bad(cmd, format!("no room for an artboard {side} of \"{}\"", d.doc.layer(id).map_or("", |l| l.name.as_str()))));
+        };
+        (sx, sy)
+    } else {
+        (0, 0)
     };
     let grown = |len: u32, by: i32| (i64::from(len) + i64::from(by)).clamp(1, 300_000) as u32;
     let label = if duplicate { "Duplicate Artboard" } else { "New Artboard" };
@@ -1055,9 +1115,11 @@ fn add_beside(s: &mut Session, p: &Value) -> Result<Value> {
             let (dx, dy) = (rect.x0.saturating_sub(src_rect.x0), rect.y0.saturating_sub(src_rect.y0));
             let copy = crate::commands::layer_copy(doc, id, add_copy)?;
             let nid = doc.insert_above(Some(id), copy);
-            // Grow the canvas first, so shapes on the board re-render uncut where they land.
-            let fit = |len: u32, edge: i32| i64::from(len).max(i64::from(edge)).clamp(1, 300_000) as u32;
-            doc.size = Size::new(fit(doc.size.width, rect.x1), fit(doc.size.height, rect.y1));
+            if doc.artboard_auto_size_canvas {
+                // Grow the canvas first, so shapes on the board re-render uncut where they land.
+                let fit = |len: u32, edge: i32| i64::from(len).max(i64::from(edge)).clamp(1, 300_000) as u32;
+                doc.size = Size::new(fit(doc.size.width, rect.x1), fit(doc.size.height, rect.y1));
+            }
             let snapshot = doc.clone();
             let l = doc.layer_mut(nid).ok_or(EngineError::NoLayer(nid))?;
             crate::commands::translate_layer(&snapshot, l, dx, dy);
@@ -2363,6 +2425,16 @@ pub fn specs() -> Vec<CommandSpec> {
             has_active_artboard,
             add_beside
         ),
+        CommandSpec {
+            id: AUTO_SIZE_CANVAS_COMMAND,
+            label: "Auto-size Canvas",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"on":bool? (omitted: toggle when shrinkwrapOnSave is also omitted),"shrinkwrapOnSave":bool? (setting true also turns Auto-size Canvas on; turning Auto-size Canvas off also turns Shrinkwrap off)} → {autoSizeCanvas, shrinkwrapOnSave}"##,
+            enabled: crate::commands::has_doc,
+            journal: false,
+            run: set_auto_size_canvas,
+        },
         spec!(
             "file.export.artboardsToFiles",
             "Artboards to Files…",
@@ -2491,3 +2563,7 @@ mod tests;
 #[cfg(test)]
 #[path = "artboard_cmds/new_artboard_defaults_tests.rs"]
 mod new_artboard_defaults_tests;
+
+#[cfg(test)]
+#[path = "artboard_cmds/auto_size_option_tests.rs"]
+mod auto_size_option_tests;

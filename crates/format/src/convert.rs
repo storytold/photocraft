@@ -878,6 +878,8 @@ impl Loader<'_> {
             guides: m.guides.clone(),
             ruler_origin: m.ruler_origin,
             artboard_origin: [0, 0],
+            artboard_auto_size_canvas: true,
+            artboard_shrinkwrap_on_save: true,
             selection: self.opt_surface(&m.selection)?,
             metadata: md,
             global_light: m.global_light,

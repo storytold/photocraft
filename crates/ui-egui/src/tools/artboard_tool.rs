@@ -53,11 +53,9 @@ pub struct ArtboardToolUi {
     pub background: String,
     /// `#rrggbb` of the `custom` background.
     pub background_color: String,
-    /// The gear menu's four entries.
+    /// Tool-wide entries of the gear menu (Auto-size Canvas and Shrinkwrap Canvas on Save live on the document).
     pub auto_nest: bool,
-    pub auto_size_canvas: bool,
     pub keep_relative_position: bool,
-    pub shrinkwrap_on_save: bool,
 }
 
 impl Default for ArtboardToolUi {
@@ -70,9 +68,7 @@ impl Default for ArtboardToolUi {
             background: "white".to_string(),
             background_color: "#ffffff".to_string(),
             auto_nest: true,
-            auto_size_canvas: true,
             keep_relative_position: true,
-            shrinkwrap_on_save: true,
         }
     }
 }
