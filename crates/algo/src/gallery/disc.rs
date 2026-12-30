@@ -112,12 +112,14 @@ pub(super) fn blur(source: &[f32], window: Rect, n: usize, out: Rect, radius: f3
     // An eighth of the sum of the pixels in each cell, and of how many they are, both divided by the cell's size.
     let part = 0.125 / (disc.cell * disc.cell) as f32;
     let (columns, stride) = (read.width() as usize, n + 1);
+    // Where a cell starts, within `from..=to`. The cells read can lie past the last pixel number there is.
+    let start = |cell: i32, from: i32, to: i32| (i64::from(cell) * i64::from(disc.cell)).clamp(from.into(), to.into()) as i32;
     let mut cells = vec![0.0f32; columns * read.height() as usize * stride];
     par_rows(&mut cells, columns, stride, |row, cells| {
-        let top = (read.y0 + row as i32) * disc.cell;
-        for y in top.max(window.y0)..(top + disc.cell).min(window.y1) {
+        let cell = read.y0 + row as i32;
+        for y in start(cell, window.y0, window.y1)..start(cell + 1, window.y0, window.y1) {
             let line = &source[(y - window.y0) as usize * source_row..][..source_row];
-            let (x0, x1) = (window.x0.max(read.x0 * disc.cell), window.x1.min(read.x1 * disc.cell));
+            let (x0, x1) = (start(read.x0, window.x0, window.x1), start(read.x1, window.x0, window.x1));
             for x in x0..x1 {
                 let from = &line[(x - window.x0) as usize * n..][..n];
                 let to = &mut cells[(x.div_euclid(disc.cell) - read.x0) as usize * stride..][..stride];
