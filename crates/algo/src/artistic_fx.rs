@@ -240,6 +240,51 @@ fn kuwahara(win: &mut Win, r: usize) {
     });
 }
 
+/// Watercolor's own Kuwahara wash: the same flattest-quadrant mean as [`kuwahara`], but fully
+/// transparent pixels (`hidden`) contribute zero weight to the means and variances, so their
+/// hidden colour never leaks into visible pixels. A pixel with no visible quadrant keeps its colour.
+fn watercolor_wash(win: &mut Win, r: usize, hidden: &[bool]) {
+    let h2 = r.div_ceil(2).max(1);
+    let (w, h) = (win.w, win.h);
+    let mut m: Vec<f32> = Vec::with_capacity(w * h * 6);
+    for (i, p) in win.c.iter().enumerate() {
+        if hidden.get(i) == Some(&true) {
+            m.extend_from_slice(&[0.0; 6]);
+        } else {
+            let l = lum(p);
+            m.extend_from_slice(&[p[0], p[1], p[2], l, l * l, 1.0]);
+        }
+    }
+    box_blur_n(&mut m, w, h, 6, h2);
+    let o = h2 as isize;
+    let get = |x: isize, y: isize| {
+        let i = ((y.clamp(0, h as isize - 1) as usize) * w + x.clamp(0, w as isize - 1) as usize) * 6;
+        &m[i..i + 6]
+    };
+    par_rows(&mut win.c, w, 1, |y, row| {
+        let y = y as isize;
+        for (x, p) in row.iter_mut().enumerate() {
+            let x = x as isize;
+            let mut best = f32::MAX;
+            let mut col = *p;
+            for (dx, dy) in [(-o, -o), (o, -o), (-o, o), (o, o)] {
+                let q = get(x + dx, y + dy);
+                if q[5] == 0.0 {
+                    continue;
+                }
+                let scale = q[5].recip();
+                let l = q[3] * scale;
+                let var = q[4] * scale - l * l;
+                if var < best {
+                    best = var;
+                    col = [q[0] * scale, q[1] * scale, q[2] * scale];
+                }
+            }
+            *p = col;
+        }
+    });
+}
+
 fn kuwahara_reach(r: usize) -> i32 {
     2 * r.div_ceil(2).max(1) as i32 + 1
 }
@@ -739,7 +784,9 @@ fn plastic_spread(e: &GalleryEffect) -> f32 {
 }
 
 fn watercolor_radius(e: &GalleryEffect) -> usize {
-    1 + ((15.0 - e.get("brushDetail")) / 2.5) as usize
+    // Half-width of the pigment rim, from one pixel at Detail 14 to five at 1.
+    let radius = 2.0 + (9.0 - e.get("brushDetail")) * 0.375;
+    (radius.max(1.0) + (e.get("texture") - 1.0) * 0.5).round() as usize
 }
 /// Water Paper's fiber length within its parameter range (3..=50): raw gallery values bypass the
 /// setter's clamp, and the reach estimate and the blur radius must agree on one bounded value.
@@ -970,8 +1017,13 @@ fn glow_cover(effects: &[GalleryEffect], src: &Image, r: Rect, ctx: &Ctx) -> Opt
 }
 
 /// Applies one gallery effect to the working window in place, whose alpha is `cover` (see [`glow_cover`]). Each category
-/// handles its own filters and reports whether the effect was one of them.
+/// handles its own filters and reports whether the effect was one of them. Watercolor alone
+/// needs `hidden` (fully transparent pixels), so it is applied here.
 fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Option<&Image>, cover: Option<&[f32]>) {
+    if e.filter == F::Watercolor {
+        apply_watercolor(e, win, hidden);
+        return;
+    }
     let handled = apply_artistic(e, win)
         || apply_brush_strokes(e, win)
         || apply_distort(e, win, cover)
@@ -1215,21 +1267,63 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
                 win.c[i] = paint;
             }
         }
-        F::Watercolor => {
-            kuwahara(win, watercolor_radius(e));
-            let sh = g("shadowIntensity") / 10.0;
-            let edge = grad_mag(&win.lum(), w, h);
-            let amp = (g("texture") - 1.0) * 0.04;
-            for i in 0..win.c.len() {
-                let (x, y) = win.xy(i);
-                let n = (fbm(x as f32 / 3.0, y as f32 / 3.0, 71) - 0.5) * amp;
-                let k = 1.0 - clamp01(edge[i] * (3.0 + sh * 8.0)) * 0.6;
-                win.c[i] = map(saturate(win.c[i], 1.2), |v| clamp01(v * k + n).powf(1.1 + sh * 0.6));
-            }
-        }
         _ => return false,
     }
     true
+}
+
+/// Watercolor: a narrow wash plus darker pigment pooled at the borders between colours.
+fn apply_watercolor(e: &GalleryEffect, win: &mut Win, hidden: &[bool]) {
+    let g = |k: &str| e.get(k);
+    let (w, h) = (win.w, win.h);
+    // Keep the wash narrow enough to retain fine detail. Brush Detail and
+    // Texture control how far the surrounding pigment can spread into it.
+    let r = watercolor_radius(e);
+    watercolor_wash(win, r.min(2), hidden);
+    let wash = win.c.clone();
+    let black = (g("shadowIntensity") - 1.0).max(0.0) / 9.0 * 0.99;
+    par_rows(&mut win.c, w, 1, |y, row| {
+        for (x, p) in row.iter_mut().enumerate() {
+            let mut across = *p;
+            let mut down = *p;
+            let mut paint = *p;
+            let centre = *p;
+            let at = |i| {
+                if hidden.get(i) == Some(&true) {
+                    return centre;
+                }
+                let sample = wash[i];
+                // At radius one, put the rim on the lighter side. Compare RGB
+                // when luminance ties so either orientation makes the same choice.
+                if r == 1 && (lum(&sample), sample) >= (lum(&centre), centre) { centre } else { sample }
+            };
+            for d in 1..=r {
+                let left = at(y * w + x.saturating_sub(d));
+                let right = at(y * w + (x + d).min(w - 1));
+                let top = at(y.saturating_sub(d) * w + x);
+                let bottom = at((y + d).min(h - 1) * w + x);
+                for k in 0..3 {
+                    across[k] = across[k].min(left[k]).min(right[k]);
+                    down[k] = down[k].min(top[k]).min(bottom[k]);
+                    // Cut back light corners where pigment comes from both axes.
+                    if d == r.min(2) {
+                        paint[k] = across[k].max(down[k]);
+                    }
+                }
+            }
+            // Overlapping dyes take the darker channel. Keep a plain black
+            // and white boundary crisp instead of shrinking every highlight.
+            let ink = [0, 1, 2].map(|k| across[k].min(down[k]));
+            let loss = [0, 1, 2].map(|k| paint[k] - ink[k]);
+            let colour = loss[0].max(loss[1]).max(loss[2]) - loss[0].min(loss[1]).min(loss[2]);
+            let rim = smoothstep(0.0, 0.2, colour);
+            paint = mix(paint, saturate(ink, 0.8), rim);
+            // Set the black point by the brightest channel to preserve hue.
+            let peak = paint[0].max(paint[1]).max(paint[2]);
+            let gain = if peak > black { (peak - black) / ((1.0 - black) * peak) } else { 0.0 };
+            *p = map(paint, |v| v * gain);
+        }
+    });
 }
 
 /// Brush Strokes filters.
