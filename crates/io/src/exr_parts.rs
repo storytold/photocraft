@@ -276,10 +276,25 @@ pub fn import(name: &str, bytes: &[u8], sel: &Selection) -> Result<ImportResult,
 }
 
 /// One beauty layer represents one view. Keep untagged channels shared between views.
-/// When both are requested, use the first named view contributing a required AOV.
+/// For both views, prefer a view with all required AOVs.
 fn select_precomp_view<'a>(groups: &mut Vec<Group>, requested: &str, view: impl Fn(usize) -> Option<&'a str>) -> usize {
     let chosen = if requested.eq_ignore_ascii_case("both") {
-        groups.iter().filter(|g| PRECOMP_REQUIRED.contains(&normalize(&g.prefix).as_str())).find_map(|g| view(g.part))
+        let mut views = std::collections::HashMap::new();
+        let mut shared = 0u8;
+        for (i, group) in groups.iter().enumerate() {
+            let name = normalize(&group.prefix);
+            let bit = PRECOMP_REQUIRED.iter().position(|r| *r == name).map_or(0, |n| 1u8 << n);
+            if bit == 0 && !PRECOMP_OPTIONAL.contains(&name.as_str()) {
+                continue;
+            }
+            if let Some(v) = view(group.part) {
+                views.entry(v.to_ascii_lowercase()).or_insert((i, v, 0u8)).2 |= bit;
+            } else {
+                shared |= bit;
+            }
+        }
+        let all = (1u8 << PRECOMP_REQUIRED.len()) - 1;
+        views.into_values().min_by_key(|(i, _, mask)| ((*mask | shared) != all, *mask == 0, *i)).map(|(_, v, _)| v)
     } else {
         Some(requested)
     };
@@ -393,6 +408,15 @@ mod precomp_tests {
             assert_eq!(aliases, expected);
             assert_eq!(omitted, 2 - expected);
         }
+    }
+
+    #[test]
+    fn both_uses_the_first_complete_view_with_shared_channels() {
+        let mut groups = vec![group("emission")];
+        groups.extend(PRECOMP_REQUIRED.into_iter().map(|name| Group { part: if name == "emission" { 2 } else { 1 }, ..group(name) }));
+        assert_eq!(select_precomp_view(&mut groups, "both", |i| [Some("left"), Some("right"), None][i]), 1);
+        assert_eq!(groups.len(), PRECOMP_REQUIRED.len());
+        assert!(groups.iter().all(|g| g.part != 0));
     }
 
     #[test]
