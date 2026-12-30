@@ -587,6 +587,16 @@ fn free_transform_targets_one_artboard(app: &crate::PhotocraftApp) -> bool {
 /// control call (`{"ui": …}`) for a Puppet Warp or Perspective Warp already open is not refused: it
 /// commits, cancels or edits that session, opened on one layer, whatever is selected since.
 pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value) -> Option<String> {
+    // A direct menu invocation must respect the same target as the Flame row before opening its dialog.
+    if id == "filter.render.flame"
+        && let Some(why) = app.session.disabled_reason_with(id, &app.with_mask_target(id, params.clone()))
+    {
+        // Spelled out as a literal, like Tree's below, so the i18n coverage tool lists it for translators.
+        if why == "Flame isn't available on a Smart Object." {
+            return Some(tl!("Flame isn't available on a Smart Object.").into());
+        }
+        return Some(tl!(&why).to_owned());
+    }
     if id == "edit.freeTransform" && free_transform_targets_one_artboard(app) {
         return Some(tl!("Free Transform is unavailable for an artboard. Select a layer inside it to transform its contents.").into());
     }
@@ -1445,3 +1455,7 @@ mod rename_background_tests;
 #[cfg(test)]
 #[path = "layer_delete_enabled_tests.rs"]
 mod layer_delete_enabled_tests;
+
+#[cfg(test)]
+#[path = "flame_enable_tests.rs"]
+mod flame_enable_tests;
