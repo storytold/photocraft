@@ -179,6 +179,7 @@ fn a_stroked_gradient_is_not_rasterised_where_its_cache_would_be_left_out() {
         counts: [0; 4],
         pixel_budget,
         retained_pixel_bytes: 0,
+        shape_pixel_bytes: 0,
         editable_gradients: false,
         shapes_required: false,
         scanned_shape_pixels: 0,
