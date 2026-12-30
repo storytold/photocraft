@@ -9,6 +9,7 @@ use crate::image::Image;
 
 pub(crate) mod exact;
 pub(crate) mod preview;
+pub(crate) mod weak_edges;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod fft;
@@ -44,22 +45,19 @@ pub(crate) fn unsharp(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f3
 }
 
 pub(crate) fn smart(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, reduce_noise: f32) -> Vec<f32> {
-    smart_with(src, out, ctx, amount, radius, reduce_noise, &Interrupt::NONE).unwrap_or_default()
+    let mut data = smart_with(src, out, ctx, amount, radius, &Interrupt::NONE).unwrap_or_default();
+    weak_edges::hold_back(&mut data, src, out, ctx, amount, radius, reduce_noise);
+    data
 }
 
-pub(crate) fn smart_with(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, reduce_noise: f32, ctl: &Interrupt) -> Option<Vec<f32>> {
-    exact::run_with(src, out, ctx, radius, ctl, smart_combine(amount, reduce_noise))
+/// Smart Sharpen before its Reduce Noise ([`weak_edges::hold_back`]).
+pub(crate) fn smart_with(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, ctl: &Interrupt) -> Option<Vec<f32>> {
+    exact::run_with(src, out, ctx, radius, ctl, smart_combine(amount))
 }
 
-pub(crate) fn smart_combine(amount: f32, reduce_noise: f32) -> impl Fn(f32, f32) -> f32 {
+pub(crate) fn smart_combine(amount: f32) -> impl Fn(f32, f32) -> f32 {
     let k = amount / 100.0;
-    let nr = (reduce_noise / 100.0).clamp(0.0, 1.0);
-    move |o, b| {
-        let d = o - b;
-        // Suppress small (noise-level) differences.
-        let keep = 1.0 - nr * (-(d.abs() * 40.0)).exp();
-        o + k * d * keep
-    }
+    move |o, b| o + k * (o - b)
 }
 
 std::thread_local! {

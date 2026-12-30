@@ -678,6 +678,9 @@ impl FilterParams {
             FilterParams::GaussianBlur { radius } | FilterParams::HighPass { radius } if (0.05..1.0).contains(radius) => Halo::Radius(3),
             FilterParams::GaussianBlur { radius } | FilterParams::HighPass { radius } => g(*radius),
             FilterParams::UnsharpMask { radius, .. } => Halo::Radius(sharpen::exact::halo(*radius)),
+            FilterParams::SmartSharpen { radius, reduce_noise, .. } if sharpen::weak_edges::acts(*reduce_noise) => {
+                Halo::Radius(sharpen::weak_edges::reach(*radius))
+            }
             FilterParams::SmartSharpen { radius, .. } => g(*radius),
             FilterParams::BoxBlur { radius }
             | FilterParams::SurfaceBlur { radius, .. }
@@ -1506,7 +1509,12 @@ fn gallery_cutout_bytes(params: &FilterParams, area: Rect, bounds: Rect, tile: u
 /// holds one, its output tile (its other scratch is f64, counted by [`shape_blur_bytes`]); the
 /// other kernels are allowed three (output plus intermediate passes).
 fn tile_buffers(params: &FilterParams) -> u64 {
-    if matches!(params, FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) { 1 } else { 3 }
+    match params {
+        FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. } => 1,
+        // Reduce Noise reads the tile once more and keeps sums of it.
+        FilterParams::SmartSharpen { reduce_noise, .. } if sharpen::weak_edges::acts(*reduce_noise) => 6,
+        _ => 3,
+    }
 }
 
 /// What Shape Blur holds beyond the float windows: each worker's f64 prefix sums over its
@@ -1739,10 +1747,10 @@ fn apply_tiled_with_impl(
     let (step_x, step_y) = (tile, tile);
     #[cfg(not(target_arch = "wasm32"))]
     let sharpen = match (params, extent) {
-        (FilterParams::SmartSharpen { amount, radius, reduce_noise }, Some(extent)) => {
+        (FilterParams::SmartSharpen { amount, radius, .. }, Some(extent)) => {
             let exact_auto_tiles = quality == ApplyQuality::Exact && tile == auto_tile(params, bounds);
             sharpen::prepared::Prepared::new(surface, area, extent, *radius, preview_scale, exact_auto_tiles, ctl)
-                .map(|plan| (plan, sharpen::smart_combine(*amount, *reduce_noise)))
+                .map(|plan| (plan, sharpen::smart_combine(*amount)))
         }
         _ => None,
     };
@@ -1792,7 +1800,19 @@ fn apply_tiled_with_impl(
             FilterParams::Pointillize { cell_size, seed, background } => pixelate::cells::tile(surface, *t, &ctx, cell_size, seed, Some(background), extent),
             _ => None,
         };
+        // Smart Sharpen's Reduce Noise looks at the picture around the tile, whichever way the tile was sharpened.
+        let hold_back = |data: &mut [f32]| {
+            if let FilterParams::SmartSharpen { amount, radius, reduce_noise } = *params
+                && sharpen::weak_edges::acts(reduce_noise)
+                && !data.is_empty()
+            {
+                let around = t.inflate(sharpen::weak_edges::reach(radius));
+                let src = extent.map_or_else(|| Image::read(surface, around), |extent| Image::read_clamped(surface, around, extent));
+                sharpen::weak_edges::hold_back(data, &src, *t, &ctx, amount, radius, reduce_noise);
+            }
+        };
         if let Some((src, mut data)) = prepared {
+            hold_back(&mut data);
             if let Some(sel) = selection {
                 mix_selection(&mut data, *t, sel, &src, fmt.alpha);
             }
@@ -1834,10 +1854,9 @@ fn apply_tiled_with_impl(
                 FilterParams::Custom { kernel: ref weights, scale, offset } if rgb_document && fmt.sample == photocraft_color::SampleType::U8 => {
                     Some(other2::custom_8bit(src, *t, &ctx, weights, scale, offset))
                 }
-                FilterParams::SmartSharpen { amount, radius, reduce_noise } => {
-                    let fast = preview_scale
-                        .and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, radius, scale, ctl, sharpen::smart_combine(amount, reduce_noise)));
-                    fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
+                FilterParams::SmartSharpen { amount, radius, .. } => {
+                    let fast = preview_scale.and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, radius, scale, ctl, sharpen::smart_combine(amount)));
+                    fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, ctl))
                 }
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
                 FilterParams::TraceContour { level, upper } => Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample)),
@@ -1846,6 +1865,7 @@ fn apply_tiled_with_impl(
         }) else {
             return (*t, TileData::Samples(Vec::new()));
         };
+        hold_back(&mut data);
         if let Some(sel) = selection {
             if matches!(params, FilterParams::DustAndScratches { .. }) {
                 restore_unselected(&mut data, *t, sel, src);
@@ -2267,6 +2287,8 @@ mod ripple_pattern_tests;
 mod shear_curve_interpolation_tests;
 #[cfg(test)]
 mod shear_height_scale_tests;
+#[cfg(test)]
+mod smart_sharpen_reduce_noise_tests;
 #[cfg(test)]
 mod spherize_edge_tests;
 #[cfg(test)]
