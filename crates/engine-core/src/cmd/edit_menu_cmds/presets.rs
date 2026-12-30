@@ -540,20 +540,19 @@ fn preset_names(s: &Session, kind: &str) -> Option<Vec<String>> {
     })
 }
 
-fn preset_index(s: &Session, kind: &str, p: &Value) -> Result<usize> {
-    let names = preset_names(s, kind).ok_or_else(|| bad("edit.presets.presetManager", format!("unknown preset kind `{kind}` ({})", PRESET_KINDS.join("|"))))?;
+fn preset_index(names: &[String], p: &Value) -> Result<usize> {
     if let Some(i) = p.get("index").and_then(Value::as_u64) {
-        return if (i as usize) < names.len() { Ok(i as usize) } else { Err(bad("edit.presets.presetManager", format!("no preset {i}"))) };
+        return usize::try_from(i).ok().filter(|&i| i < names.len()).ok_or_else(|| bad("edit.presets.presetManager", format!("no preset {i}")));
     }
     let name = p.get("name").and_then(Value::as_str).ok_or_else(|| bad("edit.presets.presetManager", "give `index` or `name`"))?;
     names.iter().position(|n| n == name).ok_or_else(|| bad("edit.presets.presetManager", format!("no preset named `{name}`")))
 }
 
-/// The presets a delete takes: `index` or `name` as one value, or as a list of them, each in `kind`'s list. Ascending,
+/// The presets a delete takes: `index` or `name` as one value, or as a list of them, each in the same list. Ascending,
 /// each once.
-fn preset_indices(s: &Session, kind: &str, p: &Value) -> Result<Vec<usize>> {
+fn preset_indices(names: &[String], p: &Value) -> Result<Vec<usize>> {
     let key = if p.get("index").is_some() { "index" } else { "name" };
-    let Some(list) = p.get(key).and_then(Value::as_array) else { return Ok(vec![preset_index(s, kind, p)?]) };
+    let Some(list) = p.get(key).and_then(Value::as_array) else { return Ok(vec![preset_index(names, p)?]) };
     if list.is_empty() {
         return Err(bad("edit.presets.presetManager", format!("`{key}` lists no preset")));
     }
@@ -562,7 +561,7 @@ fn preset_indices(s: &Session, kind: &str, p: &Value) -> Result<Vec<usize>> {
         .map(|item| {
             let mut one = serde_json::Map::new();
             one.insert(key.to_string(), item.clone());
-            preset_index(s, kind, &Value::Object(one))
+            preset_index(names, &Value::Object(one))
         })
         .collect::<Result<Vec<usize>>>()?;
     indices.sort_unstable();
@@ -585,9 +584,10 @@ pub(super) fn preset_manager(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(Value::Object(out));
     }
     let kind = p.get("kind").and_then(Value::as_str).ok_or_else(|| bad(cmd, "missing `kind`"))?.to_string();
+    let names = || preset_names(s, &kind).ok_or_else(|| bad(cmd, format!("unknown preset kind `{kind}` ({})", PRESET_KINDS.join("|"))));
     match action {
         "rename" => {
-            let i = preset_index(s, &kind, p)?;
+            let i = preset_index(&names()?, p)?;
             let new =
                 p.get("newName").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "missing `newName`"))?.to_string();
             match kind.as_str() {
@@ -601,7 +601,7 @@ pub(super) fn preset_manager(s: &mut Session, p: &Value) -> Result<Value> {
         // `index` or `name` may list several presets: one call deletes them all, from the last, so each removal leaves the
         // indices before it in place (#26026).
         "delete" => {
-            let indices = preset_indices(s, &kind, p)?;
+            let indices = preset_indices(&names()?, p)?;
             match kind.as_str() {
                 "brushes" => crate::brush_preset_cmds::preserve_selection(s, |s| {
                     let presets = std::sync::Arc::make_mut(&mut *s.tools.presets);
@@ -623,7 +623,7 @@ pub(super) fn preset_manager(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         "move" => {
-            let i = preset_index(s, &kind, p)?;
+            let i = preset_index(&names()?, p)?;
             let to = p.get("to").and_then(Value::as_u64).ok_or_else(|| bad(cmd, "missing `to`"))? as usize;
             match kind.as_str() {
                 "brushes" => crate::brush_preset_cmds::preserve_selection(s, |s| crate::move_item(std::sync::Arc::make_mut(&mut *s.tools.presets), i, to)),

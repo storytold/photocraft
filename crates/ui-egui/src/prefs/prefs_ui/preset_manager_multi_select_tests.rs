@@ -84,7 +84,9 @@ fn the_command_deletes_a_list_of_indices_or_names_in_one_call() {
     assert!(doomed.iter().all(|name| !left.contains(name)), "{left:?}");
 
     let before = load_names(&mut app, "brushes");
-    let refused = app.run("edit.presets.presetManager", json!({"action": "delete", "kind": "brushes", "index": [0, 100_000]}));
-    assert!(refused.is_err(), "a list with a preset that doesn't exist is refused");
-    assert_eq!(load_names(&mut app, "brushes"), before, "a refused list deletes nothing");
+    for missing in [100_000, u64::from(u32::MAX) + 1] {
+        let refused = app.run("edit.presets.presetManager", json!({"action": "delete", "kind": "brushes", "index": [0, missing]}));
+        assert!(refused.is_err(), "no preset at index {missing}");
+        assert_eq!(load_names(&mut app, "brushes"), before, "a refused list deletes nothing");
+    }
 }
