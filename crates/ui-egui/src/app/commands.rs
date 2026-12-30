@@ -1366,6 +1366,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
     use photocraft_engine::filters::BOX_BLUR_EMPTY;
     use photocraft_engine::filters::DIFFUSE_EMPTY;
+    use photocraft_engine::filters::MINIMUM_EMPTY;
     use photocraft_engine::filters::SELECTED_AREA_EMPTY;
     use photocraft_engine::hidden_target::HIDDEN;
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
@@ -1388,6 +1389,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         BRIGHTNESS_CONTRAST_EMPTY,
         DIFFUSE_EMPTY,
         BOX_BLUR_EMPTY,
+        MINIMUM_EMPTY,
         GLOBAL_LIGHT_BACKGROUND_ONLY,
         LAYER_LOCKED,
         CAF_LOCKED_OUTPUT,
@@ -1408,6 +1410,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         let before = error.strip_suffix(reason).filter(|before| before.is_empty() || before.ends_with(": "))?;
         let text = match reason {
             BOX_BLUR_EMPTY => tl!("Could not complete the Box Blur command because the selected area is empty."),
+            MINIMUM_EMPTY => tl!("Could not complete the Minimum command because the selected area is empty."),
             GLOBAL_LIGHT_BACKGROUND_ONLY => tl!("the document has only the Background layer"),
             LAYER_LOCKED => tl!("the layer is locked"),
             CAF_LOCKED_OUTPUT => tl!("the layer is locked, so Content-Aware Fill cannot fill it"),

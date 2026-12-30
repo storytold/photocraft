@@ -542,6 +542,8 @@ mod image_assets_question_mark_tests;
 #[cfg(test)]
 mod locked_group_child_message_tests;
 #[cfg(test)]
+mod minimum_empty_layer_tests;
+#[cfg(test)]
 mod minimum_lock_transparency_tests;
 #[cfg(test)]
 mod minimum_radius_limits_tests;

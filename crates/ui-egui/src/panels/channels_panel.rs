@@ -603,7 +603,8 @@ fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command: ChannelsCo
         ChannelsCommands::ChannelOptions => open_options(app, key),
         ChannelsCommands::MergeSpot => {
             if let Row::Alpha(i) = key {
-                let _ = app.run("channel.mergeSpot", json!({ "channel": i }));
+                // Asks "Flatten layers?" first when there are layers to flatten (#27563).
+                crate::dialogs::merge_spot_prompt::merge_or_ask(app, i);
             }
         }
         ChannelsCommands::ConvertToAlpha => {
@@ -716,6 +717,10 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "merge_spot_confirm_tests.rs"]
+mod merge_spot_confirm_tests;
 
 #[cfg(test)]
 #[path = "channels_legacy_keys_tests.rs"]
