@@ -1,7 +1,7 @@
 //! The latest export of a document. The question about unsaved changes names it, so work that is kept as exported
 //! files is not asked about as if nothing had been written.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
 use photocraft_doc::Document;
@@ -16,19 +16,13 @@ pub(crate) struct Exported {
     /// share that went offline since (#32920).
     file: Option<PathBuf>,
     /// The document as it was exported. Weak, so that an export keeps no pixels in memory: it follows the document over
-    /// steps that are no edit ([`DocState::keeps_clean`], [`DocState::without_edit`]), and the history holds it for as
+    /// steps that are no edit ([`DocState::follow_export`], [`DocState::without_edit`]), and the history holds it for as
     /// long as Undo can reach it.
     doc: Weak<Document>,
 }
 
 // Only `DocState::last_export` reads it, when a question opens or is listed. No view caches the answer.
 impl craft_tracked::PlainData for Exported {}
-
-impl Exported {
-    pub(crate) fn is_of(&self, doc: &Document) -> bool {
-        std::ptr::eq(self.doc.as_ptr(), doc)
-    }
-}
 
 impl DocState {
     /// The file the latest export of the whole picture since the document's last save wrote, and whether the document is
@@ -37,17 +31,24 @@ impl DocState {
     pub fn last_export(&self) -> Option<(&str, bool)> {
         let exported = self.exported.as_ref()?;
         let unmoved = crate::float_cmds::floating(self).is_none_or(|piece| piece.offset == (0, 0));
+        Some((&exported.path, unmoved && self.as_exported()))
+    }
+
+    /// Whether at most the selection differs from what was exported.
+    fn as_exported(&self) -> bool {
         let same = |doc: Arc<Document>| Arc::ptr_eq(&doc, self.doc()) || crate::damage::selection_only_change(&doc, self.doc());
-        Some((&exported.path, unmoved && exported.doc.upgrade().is_some_and(same)))
+        self.exported.as_ref().and_then(|exported| exported.doc.upgrade()).is_some_and(same)
     }
 
-    /// Whether the document is, to the allocation, the one that was exported.
-    pub(crate) fn is_exported(&self, doc: &Document) -> bool {
-        self.exported.as_ref().is_some_and(|exported| exported.is_of(doc))
-    }
-
-    /// The current document counts as the exported one: only a step that is no edit lies between them.
+    /// After a step or a move in the history: an export the document is still the same as follows it, so that it
+    /// stays current when the history drops the state that was exported.
     pub(crate) fn follow_export(&mut self) {
+        if self.as_exported() {
+            self.anchor_export();
+        }
+    }
+
+    fn anchor_export(&mut self) {
         let doc = Arc::downgrade(self.doc());
         if let Some(exported) = &mut self.exported {
             exported.doc = doc;
@@ -57,10 +58,10 @@ impl DocState {
     /// Runs `change` on the document in place, for something that is no edit and takes no history step (a group closed
     /// in the Layers panel), so that an export stays current over it.
     pub(crate) fn without_edit<R>(&mut self, change: impl FnOnce(&mut Arc<Document>) -> R) -> R {
-        let exported = self.is_exported(self.doc());
+        let exported = self.as_exported();
         let result = change(self.doc_mut());
         if exported {
-            self.follow_export();
+            self.anchor_export();
         }
         result
     }
@@ -71,29 +72,39 @@ impl Session {
     /// unsaved as it was. Callers finish the write first, and don't call this for a part of the picture (layers, an
     /// artboard, slices, a crop) or for a file the user didn't ask to keep.
     pub fn exported_to(&mut self, written: &Arc<Document>, path: &str) {
-        self.file_replaced(path);
+        let file = resolved(path);
+        self.drop_exports_to(path, file.as_deref());
         if let Some(st) = self.document_mut(written.id) {
-            st.exported = Some(Exported { path: path.to_owned(), file: resolved(path), doc: Arc::downgrade(written) });
+            st.exported = Some(Exported { path: path.to_owned(), file, doc: Arc::downgrade(written) });
         }
     }
 
     /// Something else was written to `path`: the file no longer holds what any open document was exported to it as.
     pub fn file_replaced(&mut self, path: &str) {
-        if self.docs.iter().all(|st| st.exported.is_none()) {
-            return;
+        if self.docs.iter().any(|st| st.exported.is_some()) {
+            self.drop_exports_to(path, resolved(path).as_deref());
         }
-        let file = resolved(path);
+    }
+
+    fn drop_exports_to(&mut self, path: &str, file: Option<&Path>) {
         for st in &mut self.docs {
-            if st.exported.as_ref().is_some_and(|exported| exported.path == path || (file.is_some() && exported.file == file)) {
+            let to_it = |exported: &Exported| exported.path == path || exported.file.as_deref().zip(file).is_some_and(|(a, b)| may_be_one_file(a, b));
+            if st.exported.as_ref().is_some_and(to_it) {
                 st.exported = None;
             }
         }
     }
 }
 
+/// Whether two resolved paths can name one file. Names that differ only in case do where volumes commonly ignore it;
+/// on one that doesn't, the question loses a file it could have named.
+fn may_be_one_file(a: &Path, b: &Path) -> bool {
+    a == b || (cfg!(any(target_os = "macos", windows)) && a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn resolved(path: &str) -> Option<PathBuf> {
-    crate::file_cmds::destination_identity(std::path::Path::new(path))
+    crate::file_cmds::destination_identity(Path::new(path))
 }
 
 #[cfg(target_arch = "wasm32")]

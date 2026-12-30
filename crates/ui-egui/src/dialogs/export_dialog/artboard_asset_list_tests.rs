@@ -141,11 +141,14 @@ fn only_the_whole_picture_counts_as_an_export_of_the_document() {
     assert_eq!(h.state().session.active().unwrap().last_export(), Some((path.as_str(), true)));
 
     let app = h.state_mut();
-    let cut = json!({"path": path_in(&dir, "cut.png"), "format": "png", "canvasWidth": 20, "canvasHeight": 30});
-    replay(app, &cut).unwrap();
-    assert_eq!(app.session.active().unwrap().last_export(), Some((path.as_str(), true)), "a cut picture doesn't take its place");
+    let on_canvas = |name: &str, width: u32| json!({"path": path_in(&dir, name), "format": "png", "canvasWidth": width, "canvasHeight": 30});
+    let framed = path_in(&dir, "framed.png");
+    replay(app, &on_canvas("framed.png", 60)).unwrap();
+    assert_eq!(app.session.active().unwrap().last_export(), Some((framed.as_str(), true)));
+    replay(app, &on_canvas("cut.png", 20)).unwrap();
+    assert_eq!(app.session.active().unwrap().last_export(), Some((framed.as_str(), true)), "a cut picture doesn't take its place");
     add_board(app, [0, 0, 20, 30], "Half");
-    replay(app, &json!({"path": path, "format": "png"})).unwrap();
+    replay(app, &json!({"path": framed, "format": "png"})).unwrap();
     assert_eq!(app.session.active().unwrap().last_export(), None, "the file now holds only the board");
 }
 

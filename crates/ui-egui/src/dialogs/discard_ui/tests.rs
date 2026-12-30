@@ -335,7 +335,8 @@ fn the_question_names_the_file_the_document_was_exported_to() {
     app.session.exported_to(&written, "/pics/mushroom.jpg");
     make_dirty(&mut app, 1);
     let h = prompt_for(app, "file.close", craft::host::target::Os::Linux);
-    assert!(h.query_by_label_contains("to “pics/mushroom.jpg”").is_some(), "the file is not the document's own of that name");
+    let shown = std::path::Path::new("pics").join("mushroom.jpg");
+    assert!(h.query_by_label_contains(&format!("to “{}”", shown.display())).is_some(), "the file is not the document's own of that name");
 }
 
 /// Four corners placed with Perspective Crop, not applied yet.
@@ -348,19 +349,25 @@ fn place_perspective_quad(app: &mut PhotocraftApp) {
 /// lacks it. A box nobody moved is no edit.
 #[test]
 fn an_open_edit_is_a_change_since_the_export() {
-    let unchanged = |begin: fn(&mut PhotocraftApp), command: &str| {
-        let mut app = app_with_docs(1);
-        make_dirty(&mut app, 0);
+    let exported = |begin: fn(&mut PhotocraftApp), docs: usize, command: &str| {
+        let mut app = app_with_docs(docs);
+        for i in (0..docs).rev() {
+            make_dirty(&mut app, i);
+        }
         begin(&mut app);
-        let written = app.session.active().unwrap().doc.clone();
-        app.session.exported_to(&written, "/pics/mushroom.jpg");
+        for i in 0..docs {
+            let written = app.session.documents()[i].doc.clone();
+            app.session.exported_to(&written, &format!("/pics/{i}.jpg"));
+        }
         let mut h = prompt_for(app, command, craft::host::target::Os::Linux);
-        control(&mut h, "ui.inspect", json!({}))["result"]["dialogs"][0]["fields"]["exported"]["unchanged"].clone()
+        control(&mut h, "ui.inspect", json!({}))["result"]["dialogs"][0]["fields"].as_object().unwrap()["exported"].clone()
     };
-    assert_eq!(unchanged(open_untouched_transform, "file.close"), json!(true));
-    assert_eq!(unchanged(open_transform, "file.close"), json!(false));
-    assert_eq!(unchanged(place_perspective_quad, EXIT), json!(false));
-    assert_eq!(unchanged(open_transform, "file.revert"), Value::Null, "no export bears on a revert");
+    assert_eq!(exported(open_untouched_transform, 1, "file.close"), json!({"path": "/pics/0.jpg", "unchanged": true}));
+    assert_eq!(exported(open_transform, 1, "file.close"), json!({"path": "/pics/0.jpg", "unchanged": false}));
+    assert_eq!(exported(open_transform, 1, "file.revert"), Value::Null, "no export bears on a revert");
+    assert_eq!(exported(place_perspective_quad, 1, EXIT), json!({"path": "/pics/0.jpg", "unchanged": false}));
+    let other = json!({"path": "/pics/1.jpg", "unchanged": true});
+    assert_eq!(exported(place_perspective_quad, 2, EXIT), other, "the document asked about first is not the cropped one");
 }
 
 /// "Apply to All" (a checkbox, as in Photoshop) gives the answer to every document still to ask about.

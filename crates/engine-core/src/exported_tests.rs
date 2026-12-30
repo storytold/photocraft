@@ -51,11 +51,20 @@ fn an_export_stays_current_over_what_is_no_edit() {
     let group = s.active().unwrap().active_layer.unwrap();
     s.execute("layer.setExpanded", json!({"layer": group.0})).unwrap();
     assert_eq!(last_export(&s), Some((path.clone(), true)), "the Layers panel shows a group open or closed");
+    s.execute("image.analysis.rulerTool", json!({"start": [0, 0], "end": [4, 4]})).unwrap();
+    assert_eq!(last_export(&s), Some((path.clone(), true)), "a line was measured");
     s.execute("select.all", json!({})).unwrap();
     s.execute("edit.purge.histories", json!({})).unwrap();
     assert_eq!(last_export(&s), Some((path.clone(), true)), "the history that held the exported state is gone");
+
+    // Back over an edit and a selection in one move, then the states after it go.
+    let selected = s.active().unwrap().history.past_len();
+    s.execute("select.deselect", json!({})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
-    assert_eq!(last_export(&s), Some((path, false)));
+    assert_eq!(last_export(&s), Some((path.clone(), false)));
+    s.execute("history.selectState", json!({"state": selected})).unwrap();
+    s.execute("edit.purge.histories", json!({})).unwrap();
+    assert_eq!(last_export(&s), Some((path, true)));
 }
 
 /// Moved pixels are in no document until they are dropped, so an export just before lacks the move.
@@ -97,8 +106,9 @@ fn a_file_exported_over_counts_only_for_the_later_document() {
     let mut s = edited();
     s.execute("file.export.quickExport", json!({"path": path})).unwrap();
     s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
-    s.execute("file.export.quickExport", json!({"path": path})).unwrap();
-    assert_eq!(last_export(&s), Some((path.clone(), true)));
+    let same_file = path_in(&dir, "./photo.png");
+    s.execute("file.export.quickExport", json!({"path": same_file})).unwrap();
+    assert_eq!(last_export(&s), Some((same_file, true)));
     s.set_active(0);
     assert_eq!(last_export(&s), None, "the file no longer holds the first document");
 

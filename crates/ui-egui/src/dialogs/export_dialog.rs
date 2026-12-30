@@ -625,6 +625,7 @@ fn write_quick_pngs(app: &mut PhotocraftApp, docs: &[Document], paths: impl Into
             app.services.write.as_mut().ok_or("no writer configured")?
         };
         write(&path, &bytes)?;
+        app.session.file_replaced(&path);
         crate::notices::io_warnings(app, &format!("Exported {}", crate::file_open::display_name(&path)), &warnings);
         exported.push(json!({"path": path, "bytes": bytes.len(), "warnings": warnings}));
     }
@@ -1794,9 +1795,7 @@ fn export_sizes(app: &mut PhotocraftApp, f: &Map<String, Value>, rows: &[ScaleRo
             if cfg!(target_arch = "wasm32") { Publish::Replace } else { Publish::NewOnly },
         )?);
     }
-    // The question names one file: the largest.
-    let largest = rows.iter().zip(&names).max_by(|(a, _), (b, _)| a.size.factor().total_cmp(&b.size.factor()));
-    if let Some((_, name)) = largest {
+    if let Some(name) = names.first() {
         note_whole_export(app, &whole, f, &std::path::Path::new(dir).join(name).to_string_lossy());
     }
     let template = "Exported {n} files";
@@ -1968,6 +1967,7 @@ fn write_layer_file(
     let (bytes, warnings) = export(&out, path, settings)?;
     let write = app.services.write.as_mut().ok_or("no writer configured")?;
     write(path, &bytes)?;
+    app.session.file_replaced(path);
     let template = "Exported {path}";
     let what = crate::i18n::fmt(tl!(template), &[("path", &crate::file_open::display_name(path))]);
     crate::notices::io_warnings(app, &what, &warnings);

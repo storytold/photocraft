@@ -506,14 +506,10 @@ impl DocState {
     /// it changed nothing but the selection (#6865). Making, changing or dropping a selection
     /// (marquee, lasso, Magic Wand, Quick / Object Selection, Select › …) is a history step but
     /// not an edit, so it neither marks the file modified nor makes closing ask to save.
-    /// An export of `before` stays current over such a step too, also once the history has dropped `before`.
+    /// An export stays current over such a step too ([`Self::follow_export`]).
     pub(crate) fn keeps_clean(&mut self, before: &Document) -> bool {
-        let exported = self.is_exported(before);
-        let no_edit = (exported || self.at_saved_revision()) && crate::damage::selection_only_change(before, &self.doc);
-        if exported && no_edit {
-            self.follow_export();
-        }
-        no_edit && self.at_saved_revision()
+        self.follow_export();
+        self.at_saved_revision() && crate::damage::selection_only_change(before, &self.doc)
     }
     /// Damage since `revision`, or `None` when a revision is missing or has unknown damage.
     pub fn damage_since(&self, revision: u64) -> Option<photocraft_geom::Rect> {
