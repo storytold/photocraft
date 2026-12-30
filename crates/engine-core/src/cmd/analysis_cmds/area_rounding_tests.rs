@@ -60,3 +60,10 @@ fn rounding_keeps_small_and_large_values() {
     assert_eq!(round_area(f64::INFINITY), f64::INFINITY);
     assert!(round_area(f64::MIN_POSITIVE / 4.0) > 0.0, "a subnormal value is not rounded to zero");
 }
+
+/// A length can be too large to round: it stays what it is instead of becoming infinite, which JSON writes as null.
+#[test]
+fn rounding_keeps_a_huge_value() {
+    assert_eq!(round6(1e303), 1e303);
+    assert_eq!(round6(1.23456789), 1.234568);
+}

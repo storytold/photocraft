@@ -336,7 +336,9 @@ fn round4(v: f64) -> f64 {
 
 /// A value as the Measurement Log records it (#30795).
 fn round6(v: f64) -> f64 {
-    (v * 1_000_000.0).round() / 1_000_000.0
+    let scaled = v * 1_000_000.0;
+    // A value too large to scale has no decimals to round.
+    if scaled.is_finite() { scaled.round() / 1_000_000.0 } else { v }
 }
 
 /// An area to six significant digits, and to no fewer than `round6`'s six decimals: `area × factor²`

@@ -104,8 +104,9 @@ fn local_time(i18n: &I18n, iso: &str) -> Option<String> {
     Some(format!("{} {:02}:{:02}:{:02}", short_date(&i18n.dates(), at), at.hour, at.minute, at.second))
 }
 
+/// The system's short date, with all four digits of the year where it writes two.
 fn short_date(dates: &DateFormat, at: DateTime) -> String {
-    let write = |at: DateTime| dates.format(at, DateStyle { date: Some(DateLength::Short), time: None });
+    let write = |at: DateTime, length| dates.format(at, DateStyle { date: Some(length), time: None });
     let numbers = |text: &str| -> Vec<Range<usize>> {
         let mut runs: Vec<Range<usize>> = Vec::new();
         for (i, _) in text.char_indices().filter(|(_, c)| c.is_ascii_digit()) {
@@ -116,12 +117,23 @@ fn short_date(dates: &DateFormat, at: DateTime) -> String {
         }
         runs
     };
-    // A short date can write two digits of the year. A date with no other 33 in it tells where.
-    let probe = CalendarDate::new(2033, 11, 22).map(|date| write(DateTime { date, ..at }));
-    let year = probe.and_then(|probe| numbers(&probe).into_iter().position(|run| probe.get(run) == Some("33")));
-    let mut text = write(at);
-    if let Some(run) = year.and_then(|year| numbers(&text).into_iter().nth(year)) {
-        text.replace_range(run, &format!("{:04}", at.date.year));
+    // The long date has the whole year, of the calendar the system uses.
+    let year = |at: DateTime| {
+        let long = write(at, DateLength::Long);
+        numbers(&long).into_iter().filter_map(|run| long.get(run)).find(|number| number.len() == 4).map(str::to_owned)
+    };
+    // Where the short date writes two digits of it: in a date that has these two nowhere else.
+    let place = CalendarDate::new(2033, 11, 22).and_then(|date| {
+        let probe = DateTime { date, ..at };
+        let (short, year) = (write(probe, DateLength::Short), year(probe)?);
+        numbers(&short).into_iter().position(|run| short.get(run) == year.get(2..))
+    });
+    let mut text = write(at, DateLength::Short);
+    if let (Some(place), Some(year)) = (place, year(at))
+        && let Some(run) = numbers(&text).into_iter().nth(place)
+        && text.get(run.clone()) == year.get(2..)
+    {
+        text.replace_range(run, &year);
     }
     text
 }

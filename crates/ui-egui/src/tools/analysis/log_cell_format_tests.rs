@@ -71,6 +71,14 @@ fn the_date_is_the_systems_short_date_with_a_local_time() {
     }
 }
 
+/// A region with another calendar keeps its year, in four digits.
+#[test]
+fn a_year_of_another_calendar_is_not_replaced() {
+    let local = chrono::DateTime::parse_from_rfc3339(RECORDED).unwrap().with_timezone(&chrono::Local);
+    let expected = local.format("%-d/%-m/2569 %H:%M:%S").to_string();
+    assert!(shows(&panel(app("th-TH", pixels())), &expected), "{expected}");
+}
+
 #[test]
 fn the_log_keeps_numbers_and_iso_dates() {
     let mut app = app("de-DE", pixels());
