@@ -2215,6 +2215,46 @@ fn style_only_edit_restyles_the_kept_txt2_object() {
         }
         assert!(object.get("21").is_none(), "{what}: pen positions of the old style are dropped");
     }
+    // Tsume reaches the object too, though the file's run has none (#32330).
+    let t = styled("AV", CharStyle { tsume: 0.5, ..style });
+    let out = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &t)], Some(&prev))).unwrap();
+    let runs = out.path(&["1", "1"]).and_then(E::as_array).unwrap()[0].path(&["0", "6", "0"]).and_then(E::as_array).unwrap();
+    assert!(runs.iter().all(|run| run.path(&["0", "0", "6", "36"]).and_then(E::as_f64) == Some(0.5)), "{runs:?}");
+}
+
+/// The tsume in a `Txt2` object's style runs is read over EngineData's, so a block that is kept (a
+/// restyle refused) or restyled holds the layer's, not the file's old one, down to a share the
+/// other numbers' tolerance would have let pass (#32330).
+#[test]
+fn the_txt2_tsume_follows_the_layer_in_a_kept_block_too() {
+    use crate::engine_data::Value as E;
+    let utf16 = |s: &str| format!("(\u{fe}\u{ff}{})", s.chars().map(|c| format!("\0{c}")).collect::<String>());
+    let block = |tsume: &str| {
+        let text = format!(
+            "\n\n/98 << /0 14 >> /0 << /1 << /0 [ << /0 << /99 /CoolTypeFont /0 << /0 {} /2 1 >> >> >> ] >> >> /1 << /1 [ << /0 << /0 {} /6 << /0 [ << /0 << /0 << /0 (\u{fe}\u{ff}) /6 << /0 0 /1 12.0 /2 false /3 false /11 1 /36 {tsume} >> >> >> /1 3 >> ] >> >> /1 << /0 [ << /0 0 >> ] >> >> ] >>",
+            utf16("ArialMT"),
+            utf16("AV\r"),
+        );
+        text.chars().map(|c| c as u32 as u8).collect::<Vec<u8>>()
+    };
+    let style = CharStyle { postscript_name: Some("ArialMT".into()), size_pt: 12.0, ..Default::default() };
+    let tsume_of = |bytes: &[u8]| {
+        let out = crate::psd::parse_txt2(bytes).unwrap();
+        let runs = out.path(&["1", "1"]).and_then(E::as_array).unwrap()[0].path(&["0", "6", "0"]).and_then(E::as_array).unwrap();
+        runs.iter().map(|run| run.path(&["0", "0", "6", "36"]).and_then(E::as_f64)).collect::<Vec<_>>()
+    };
+
+    let file = block(".8");
+    let same = styled("AV", CharStyle { tsume: 0.8, ..style.clone() });
+    assert_eq!(crate::psd::keep_txt2(&[(0, &same)], Some(&file)), file, "an unedited tsume keeps the block's bytes");
+    let edited = styled("AV", CharStyle { tsume: 0.3, ..style.clone() });
+    assert_eq!(tsume_of(&crate::psd::keep_txt2(&[(0, &edited)], Some(&file))), [Some(0.3)], "a kept block holds the edited tsume");
+
+    // A share the 1e-6 tolerance of the other numbers would take for 0 is still not 0.
+    let file = block(".0000001");
+    let reset = styled("AV", CharStyle { tsume: 0.0, ..style });
+    assert_eq!(tsume_of(&crate::psd::keep_txt2(&[(0, &reset)], Some(&file))), [Some(0.0)]);
+    assert_eq!(tsume_of(&crate::psd::build_txt2(&[(0, &reset)], Some(&file))), [Some(0.0)]);
 }
 
 /// A type layer the file's `Txt2` has no object for (one added before the save, #7698) gets an
@@ -4443,6 +4483,23 @@ fn era_runs(block: &crate::engine_data::Value) -> Vec<(i64, crate::engine_data::
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Tsume (#32330) that a file holds only in its older named-key objects is read from there.
+#[test]
+fn tsume_is_read_from_the_older_objects() {
+    use crate::engine_data::Value as E;
+    let mut block = crate::psd::parse_txt2(&styled_era_txt2("Line 1", "ArialMT", 13.0, 1)).unwrap();
+    let runs = ["DocumentObjects", "TextObjects"].into_iter().try_fold(&mut block, |v, key| v.get_mut(key));
+    let Some(E::Array(objects)) = runs else { panic!("the objects") };
+    let runs = ["Model", "StyleRun", "RunArray"].into_iter().try_fold(&mut objects[0], |v, key| v.get_mut(key));
+    let Some(E::Array(runs)) = runs else { panic!("the style runs") };
+    let features = ["RunData", "StyleSheet", "Features"].into_iter().try_fold(&mut runs[0], |v, key| v.get_mut(key));
+    features.expect("the style").set("Tsume", E::Real(0.5));
+    let tysh = with_text_index(&crate::psd::build_tysh(&styled("Line 1", CharStyle::default()), 72.0, None).unwrap(), 0);
+    let mut back = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+    crate::psd::apply_txt2(&mut back, &tysh, &block);
+    assert!(back.char_runs().iter().all(|r| r.style.tsume == 0.5), "{:?}", back.char_runs());
 }
 
 /// Review of #8888 (CodeRabbit, psd.rs): a style-only edit (no text change) restyles the older

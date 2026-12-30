@@ -322,7 +322,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         "taskBar": task_bar,
         "dockTabs": legacy.get("dockTabs").cloned().unwrap_or(Value::Null),
         "docking": app.ui.docking,
-        "statusInfo": app.ui.chrome.status_info,
+        "statusInfo": crate::chrome_ui::status_key(&app.ui.chrome, app.session.active().map(|st| st.doc.id)),
         "view": view,
         "views": app.ui.views,
         // Read-only transient view state: the document itself and its history are unchanged.

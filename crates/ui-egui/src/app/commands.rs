@@ -1139,6 +1139,9 @@ impl PhotocraftApp {
         self.sync_document_snap();
         // The Layers panel filter belongs to the active document (#10877).
         crate::layer_filter_ui::per_document::follow_document(self);
+        // So does the status bar item (#27867).
+        let open: Vec<_> = self.session.documents().iter().map(|st| (st.doc.id, self.session.document_serial(st.doc.id))).collect();
+        crate::chrome_ui::follow_status_items(&mut self.ui.chrome, &open);
         self.sync_document_show();
         // The Paths panel selection and canvas context menu belong to the active document.
         // Ordinary edits replace the snapshot and advance its revision; a replaced snapshot
@@ -1362,7 +1365,8 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::edit_cmds::{EMPTY_AREA_COPY, EMPTY_AREA_CUT};
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
     use photocraft_engine::filters::{
-        ADD_NOISE_EMPTY, BLUR_EMPTY, BLUR_MORE_EMPTY, BOX_BLUR_EMPTY, DIFFUSE_EMPTY, MAXIMUM_EMPTY, MOSAIC_EMPTY, OIL_PAINT_EMPTY, SELECTED_AREA_EMPTY,
+        ADD_NOISE_EMPTY, BLUR_EMPTY, BLUR_MORE_EMPTY, BOX_BLUR_EMPTY, DIFFUSE_EMPTY, MAXIMUM_EMPTY, MINIMUM_EMPTY, MOSAIC_EMPTY, OIL_PAINT_EMPTY,
+        SELECTED_AREA_EMPTY,
     };
     use photocraft_engine::hidden_target::HIDDEN;
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
@@ -1389,6 +1393,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         BLUR_EMPTY,
         BLUR_MORE_EMPTY,
         MAXIMUM_EMPTY,
+        MINIMUM_EMPTY,
         MOSAIC_EMPTY,
         OIL_PAINT_EMPTY,
         GLOBAL_LIGHT_BACKGROUND_ONLY,
@@ -1417,6 +1422,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
             MAXIMUM_EMPTY => tl!("Could not complete the Maximum command because the selected area is empty."),
             MOSAIC_EMPTY => tl!("Could not complete the Mosaic command because the selected area is empty."),
             OIL_PAINT_EMPTY => tl!("Could not complete the Oil Paint command because the selected area is empty."),
+            MINIMUM_EMPTY => tl!("Could not complete the Minimum command because the selected area is empty."),
             GLOBAL_LIGHT_BACKGROUND_ONLY => tl!("the document has only the Background layer"),
             LAYER_LOCKED => tl!("the layer is locked"),
             CAF_LOCKED_OUTPUT => tl!("the layer is locked, so Content-Aware Fill cannot fill it"),
