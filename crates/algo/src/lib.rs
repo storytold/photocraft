@@ -2178,6 +2178,9 @@ mod artistic_plastic_wrap_tests;
 mod wave_sine_shape_tests;
 
 #[cfg(test)]
+mod artistic_paint_daubs_tests;
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
