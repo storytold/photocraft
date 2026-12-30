@@ -137,6 +137,8 @@ enum SaveKind {
     Unnamed,
     Export,
     DeferredLegacyExport,
+    /// Convert to Linked, which has a folder of its own.
+    Linked,
 }
 
 /// A save picker's title: a command label shown on every desktop OS (Save As, Save a Copy), or a picker's own
@@ -395,6 +397,12 @@ impl PhotocraftApp {
         self.pick_save_in(suggested, SaveKind::DeferredLegacyExport, None, Listed::All, None, then)
     }
 
+    /// [`Self::pick_save`] for Convert to Linked (#26922, measured): it starts in the folder last chosen here, the first time
+    /// in Documents, wherever the document is, and leaves where the document's Save As starts alone.
+    pub(crate) fn pick_linked(&mut self, suggested: &str, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
+        self.pick_save_in(suggested, SaveKind::Linked, None, Listed::All, None, then)
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn pick_export_folder(&mut self, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
         let doc = self.session.active();
@@ -449,6 +457,7 @@ impl PhotocraftApp {
             let (remembered, fallback) = match kind {
                 SaveKind::Export | SaveKind::DeferredLegacyExport => (Some(self.session.prefs().export.last_folder.clone()), document_dir),
                 SaveKind::SaveAs if self.session.active().is_some_and(|d| d.path.is_none()) => (last_used_dir(&self.ui.recent_files), None),
+                SaveKind::Linked => (Some(self.session.prefs().file_handling.linked_folder.clone()), photocraft_engine::web_cmds::documents_dir()),
                 _ => (None, document_dir),
             };
             if let Some(dir) = export_start_dir(remembered.as_deref(), fallback, folder_exists) {
@@ -481,7 +490,9 @@ impl PhotocraftApp {
             let dir = doc.zip(Path::new(&path).parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf));
             // An export's folder only once it has exported: a failed one doesn't move where
             // the next export starts.
-            if !export && let Some((doc, dir)) = dir.clone() {
+            if matches!(kind, SaveKind::Linked) {
+                app.remember_linked_folder(&path);
+            } else if !export && let Some((doc, dir)) = dir.clone() {
                 app.save_dirs.insert(doc, dir);
             }
             let exported = then(app, path.clone())?;
@@ -631,6 +642,15 @@ impl PhotocraftApp {
             let (name, bytes) = read_picked(answer)?;
             then(app, name, bytes)
         })
+    }
+
+    /// Remember the folder a Convert to Linked was given, kept in the preferences.
+    fn remember_linked_folder(&mut self, path: &str) {
+        let Some(dir) = Path::new(path).parent().filter(|dir| !dir.as_os_str().is_empty()) else { return };
+        let dir = dir.to_string_lossy().into_owned();
+        if self.session.prefs().file_handling.linked_folder != dir {
+            self.session.prefs.edit(|prefs| prefs.file_handling.linked_folder = dir);
+        }
     }
 
     /// Where File › Scripts › Browse… starts (#13848): the folder of the script picked last, while
@@ -1217,3 +1237,7 @@ mod scripts_browse_title_tests;
 #[cfg(test)]
 #[path = "file_dialog/scripts_browse_folder_tests.rs"]
 mod scripts_browse_folder_tests;
+
+#[cfg(test)]
+#[path = "file_dialog/convert_to_linked_folder_tests.rs"]
+mod convert_to_linked_folder_tests;

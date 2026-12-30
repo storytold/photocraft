@@ -2946,7 +2946,7 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             };
             let layer_name = st.doc.layer(layer).map(|l| l.name.clone()).unwrap_or_default();
             let suggested = convert_to_linked_name(&layer_name, &name, &bytes);
-            Some(app.pick_save(&suggested, move |app, path| {
+            Some(app.pick_linked(&suggested, move |app, path| {
                 app.with_document(doc, |app| {
                     let value = app.run("layer.smartObjects.convertToLinked", json!({"layer": layer.0, "path": path}))?;
                     crate::notices::io_result_warnings(app, &value, tl!("Converted to a linked Smart Object"));
