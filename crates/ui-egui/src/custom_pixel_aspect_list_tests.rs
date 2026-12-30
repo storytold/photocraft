@@ -196,14 +196,15 @@ fn a_name_that_looks_like_a_key_still_names_its_entry() {
 #[test]
 fn renamed_entries_with_ids_of_their_own_survive_a_restart() {
     let mut app = app();
-    let section = json!({"saved": [{"name": "A", "ratio": 3.0}, {"name": "B", "ratio": 3.0004}]});
+    // The factors saved below have three decimals, so the command keeps them: 3 reaches only A, and 3.001 only B.
+    let section = json!({"saved": [{"name": "A", "ratio": 3.0004}, {"name": "B", "ratio": 3.0008}]});
     app.session.prefs.edit(|p| {
         p.sections.insert(photocraft_engine::prefs::PIXEL_ASPECT_RATIOS_SECTION.into(), section);
     });
     let mut app = restart(&app);
     let factory = list(&app).len() - 2;
-    save(&mut app, "C", 2.9998);
-    save(&mut app, "C", 3.0008);
+    save(&mut app, "C", 3.0);
+    save(&mut app, "C", 3.001);
     assert_eq!(list(&app).len(), factory + 2);
     let before = list(&app);
     assert_eq!(list(&restart(&app)), before);
@@ -364,13 +365,14 @@ fn a_renamed_entry_before_one_of_its_name_keeps_both_after_a_restart() {
 fn entries_with_factors_closer_than_four_decimals_read_differently() {
     let mut app = app();
     let factory = list(&app).len();
-    let section = json!({"saved": [{"name": "A", "ratio": 3.0}, {"name": "B", "ratio": 3.00001}]});
+    // The command keeps three decimals, so no save makes two entries this close: the list holds them as renames leave
+    // them, with ids of their own.
+    let saved = json!([{"name": "C", "ratio": 3.0, "id": "A"}, {"name": "C", "ratio": 3.00001, "id": "B"}]);
+    let section = json!({"deleted": [], "renamed": {}, "saved": saved});
     app.session.prefs.edit(|p| {
         p.sections.insert(photocraft_engine::prefs::PIXEL_ASPECT_RATIOS_SECTION.into(), section);
     });
-    let mut app = restart(&app);
-    save(&mut app, "C", 2.9996);
-    save(&mut app, "C", 3.000505);
+    let app = restart(&app);
     assert_eq!(labels(&app)[factory..], ["C (3)", "C (3.00001)"]);
 }
 
