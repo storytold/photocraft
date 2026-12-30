@@ -92,6 +92,27 @@ fn undo_and_redo_follow_the_moved_slice_and_delete_targets_it_after_undo() {
 }
 
 #[test]
+fn undo_restores_a_stored_selection_after_complete_coverage() {
+    let mut app = app();
+    let rect = json!({"rect": [0, 0, 40, 30]});
+    app.run("slice.new", rect.clone()).unwrap();
+    let id = app.session.active().unwrap().doc.slices.list[0].id;
+    select_at(&mut app, [5.0, 5.0]);
+    assert_eq!(selected_target(&app), Some(SliceTarget::Stored(id)));
+
+    app.run("slice.new", rect).unwrap();
+    assert_eq!(selected_target(&app), None, "the covering slice must not inherit the selection");
+    for command in ["edit.undo", "edit.redo", "edit.undo"] {
+        app.sync_views();
+        app.run(command, json!({})).unwrap();
+        let expected = (command == "edit.undo").then_some(SliceTarget::Stored(id));
+        assert_eq!(selected_target(&app), expected, "{command}");
+    }
+    apply(&mut app, SliceEvent::Command(SliceCommand::Delete));
+    assert!(app.session.active().unwrap().doc.slices.get(id).is_none());
+}
+
+#[test]
 fn switching_documents_clears_selection_even_when_slice_numbers_and_ids_match() {
     let mut app = app();
     let rect = DocRect::new(0.0, 0.0, 40.0, 30.0);

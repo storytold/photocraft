@@ -757,13 +757,13 @@ fn select_number(app: &mut PhotocraftApp, number: Option<usize>) {
 }
 
 /// A tab can activate another document before the next view sync.
+fn selection_is_current(app: &PhotocraftApp, selection: &Selection) -> bool {
+    selection.activation == app.session.active_generation() && app.session.active_tracked().is_some_and(|st| st.source() == selection.source)
+}
+
 fn selected_number(app: &PhotocraftApp) -> Option<usize> {
     let ui = &app.ui.slices;
-    ui.selected.filter(|_| {
-        ui.selection
-            .as_ref()
-            .is_none_or(|s| s.activation == app.session.active_generation() && app.session.active_tracked().is_some_and(|st| st.source() == s.source))
-    })
+    ui.selected.filter(|_| ui.selection.as_ref().is_none_or(|selection| selection_is_current(app, selection)))
 }
 
 /// Follow the same stored slice through edits, including Undo and Redo. An auto slice
@@ -776,11 +776,11 @@ pub(crate) fn sync_selection(app: &mut PhotocraftApp, same_document: bool) {
         }
         return;
     };
-    let Some(number) = selected_number(app) else {
+    if !selection_is_current(app, selection) {
         app.ui.slices.preview = None;
         set_selection(app, None, None);
         return;
-    };
+    }
     let Some(st) = app.session.active() else { return };
     let previous = app.path_document.as_ref().and_then(|(_, _, source, _)| source.upgrade());
     if previous.as_ref().is_some_and(|old| std::sync::Arc::ptr_eq(old, &st.doc)) {
@@ -810,9 +810,12 @@ pub(crate) fn sync_selection(app: &mut PhotocraftApp, same_document: bool) {
             let pieces = slices::resolve(&st.doc);
             let mut matches = pieces.iter().filter(|r| r.id == Some(id));
             // Several visible pieces can belong to the same stored slice.
-            let next = matches.next().map(|first| matches.find(|r| r.number == number).unwrap_or(first).number);
+            let number = app.ui.slices.selected;
+            let next = matches.next().map(|first| matches.find(|r| Some(r.number) == number).unwrap_or(first).number);
             app.ui.slices.preview = None;
-            set_selection(app, next, Some(id));
+            // A covered slice has no display number. Keep its identity so Undo can reveal it again.
+            app.ui.slices.selected = next;
+            app.canvas_tools.slice.selected(next);
         }
     }
 }
