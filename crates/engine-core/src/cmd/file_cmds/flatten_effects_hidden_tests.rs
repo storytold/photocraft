@@ -64,6 +64,22 @@ fn flatten_removes_hidden_effects_without_changing_pixels_and_undo_restores_them
 }
 
 #[test]
+fn a_style_added_after_flattening_visible_effects_shows() {
+    let (mut s, id) = painted(false);
+    s.edit("show stroke", |doc, _| {
+        doc.layer_mut(id).unwrap().effects.items[0].set_enabled(true);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(s.execute(FLATTEN, json!({})).unwrap()["flattened"], 1);
+    let st = s.active().unwrap();
+    let flat = photocraft_compose::render(&st.doc, st.doc.bounds());
+    s.execute("layer.layerStyle.stroke", json!({"size": 3, "position": "outside", "color": "#00ff00"})).unwrap();
+    let st = s.active().unwrap();
+    assert!(photocraft_compose::render(&st.doc, st.doc.bounds()).px != flat.px);
+}
+
+#[test]
 fn flatten_removes_hidden_effects_from_every_layer_of_a_clipped_run() {
     let (mut s, base) = painted(true);
     let mut run = Vec::new();
