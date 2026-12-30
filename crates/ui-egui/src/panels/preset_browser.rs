@@ -365,6 +365,7 @@ fn show(
     if let Some(leading) = look.leading {
         footer = footer.leading(leading);
     }
+    note_press(ui.ctx());
     let mut browser = PresetBrowser::new(tl!(panel.label), Bind::bound(&mut state), source);
     if panel.id == GRADIENTS.id {
         let exportable: Vec<_> = source.rows(ui.ctx(), &Env::of(ui)).iter().filter(|row| row.count != Some(0)).map(|row| row.key.clone()).collect();
@@ -949,8 +950,8 @@ fn style_thumb(inputs: &PanelInputs<Arc<Tracked<StyleLibrary>>>, cx: &ContentPai
     }
 }
 
-/// Window › Styles: a click applies the style to the selected layers (Shift adds its effects), a drop on the canvas
-/// applies it to the active layer.
+/// Window › Styles: a click or canvas drop applies the style to the selected layers. Shift adds effects on a click
+/// or when held or latched at both ends of a drag. A canvas drop is refused when only the Background is selected.
 pub fn styles_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let folders = style_folders(app);
     let names = names_of(&folders);
@@ -2431,7 +2432,7 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
     }
     let (key, add, at) = match event {
         PresetEvent::Select { key: PresetKey::Item(key), mods, .. } | PresetEvent::Activate { key: PresetKey::Item(key), mods, .. } => (key, mods.shift, None),
-        PresetEvent::DropAt { key: PresetKey::Item(key), at, .. } => (key, false, Some(*at)),
+        PresetEvent::DropAt { key: PresetKey::Item(key), at, mods, .. } => (key, mods.shift && shift_at_press(app.ctx()), Some(*at)),
         _ => return None,
     };
     let select = matches!(event, PresetEvent::Select { .. });
@@ -2472,9 +2473,19 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
         }
         "toolPresets" if at.is_some() => return None,
         "toolPresets" => Act::ToolPreset(key.clone()),
-        // A drop styles the active layer; a click the selected layers, Shift adding the effects.
+        // Both paths style the selected layers. Use a plain apply for a drop onto the Background alone so the command
+        // refuses it (#32106).
+        _ if at.is_some() && add && !only_background(app) => Act::Run("style.presets.apply".into(), json!({"preset": key, "add": true})),
         _ if at.is_some() => Act::Run("style.presets.apply".into(), json!({"preset": key})),
         _ => Act::Run("style.presets.apply".into(), json!({"preset": key, "add": add})),
+    })
+}
+
+/// Whether the Background is the only layer selected.
+fn only_background(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| {
+        let selected = st.selected_layers();
+        !selected.is_empty() && selected.iter().all(|id| st.doc.is_background(*id))
     })
 }
 
@@ -2584,6 +2595,24 @@ fn activated_by_pointer(ctx: &egui::Context) -> bool {
     }
     let state = craft::ui::runtime::pointer::press_state(ctx);
     state.press.is_some() || state.release.is_some() || !state.buttons.is_empty()
+}
+
+fn press_shift_id() -> egui::Id {
+    egui::Id::unique("photocraft.preset_browser.press_shift")
+}
+
+/// Keeps whether Shift is held as the primary button goes down, or latched in the Modifier Keys panel. The press itself
+/// tells: Shift can follow it in the same frame.
+fn note_press(ctx: &egui::Context) {
+    let frame = craft::ui::runtime::pointer::frame(ctx);
+    if frame.press.is_some_and(|press| press.button == craft::behavior::PointerButton::Primary) {
+        ctx.data_mut(|data| data.insert_temp(press_shift_id(), frame.press_mods.unwrap_or(frame.mods).shift));
+    }
+}
+
+/// Whether Shift was held as the drag that just ended began: Shift pressed only during the drag does not add (#32114).
+fn shift_at_press(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp(press_shift_id())).unwrap_or(false)
 }
 
 /// Whether the secondary pointer button went down or up in this pass.
@@ -3446,6 +3475,9 @@ mod shapes_drop_outside_tests;
 #[cfg(test)]
 #[path = "styles_panel_right_click_tests.rs"]
 mod styles_panel_right_click_tests;
+#[cfg(test)]
+#[path = "styles_panel_shift_drag_tests.rs"]
+mod styles_panel_shift_drag_tests;
 
 #[cfg(test)]
 mod tests;
