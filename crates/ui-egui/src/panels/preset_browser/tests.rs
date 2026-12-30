@@ -253,6 +253,29 @@ fn a_pattern_panel_pick_sets_the_pattern_stamps_choice_with_any_tool() {
     assert_eq!(crate::retouch_ui::pattern_stamp_pattern_id(&app).as_deref(), Some(other.as_str()));
 }
 
+/// #31571: a click the session refuses picks nothing: the panel's row and the Pattern Stamp stay on the pattern the engine
+/// keeps, whether or not a row was selected before.
+#[test]
+fn a_refused_pattern_click_leaves_the_pick_alone() {
+    let mut app = app();
+    let other = app.session.patterns.items.iter().find(|p| p.name == "Bricks").unwrap().id.clone();
+    let held = app.session.patterns.items.iter().find(|p| p.name == "Checkerboard").unwrap().id.clone();
+    app.run("pattern.presets.select", json!({"pattern": held, "applyToLayer": false})).unwrap();
+    app.ui.tool_options.pattern_stamp_pattern = Some(held.clone());
+    app.session.authorize = Some(|_, _| Err(photocraft_engine::EngineError::Other("refused".into())));
+    let ctx = app.ctx().clone();
+    for row in [None, Some(held.clone())] {
+        app.ui.presets_ui.selected.remove(PATTERNS.id);
+        if let Some(row) = &row {
+            app.ui.presets_ui.selected.insert(PATTERNS.id.into(), row.clone());
+        }
+        apply(&mut app, &ctx, PATTERNS, &[], &[], vec![PresetEvent::select(item(&other), Mods::default())]);
+        assert_eq!(app.ui.presets_ui.selected.get(PATTERNS.id).cloned(), row);
+        assert_eq!(app.ui.tool_options.pattern_stamp_pattern.as_deref(), Some(held.as_str()));
+        assert_eq!(photocraft_engine::presets::patterns::current(&app.session).map(|p| p.id.as_str()), Some(held.as_str()));
+    }
+}
+
 /// Regression: preset drops mapped the pointer through the raw widget rect, ignoring the rulers' inset — a dropped
 /// shape landed off the pointer, and a drop on the ruler strip counted as a canvas drop. Drops map through, and
 /// target, the same content rect the canvas draws with.
