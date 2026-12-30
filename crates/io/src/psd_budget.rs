@@ -322,10 +322,13 @@ fn estimate_with_storage(file: &PsdFile, assume_stored: bool) -> Result<PsdMemor
         let pixels = mul(u64::from(h.width), u64::from(h.height))?;
         let channels = u64::from(h.channels);
         let canvas = Rect::from_xywh(0, 0, h.width, h.height);
-        // Multichannel and extra channels become individual grayscale surfaces. Reserving
-        // their tiles separately matters for images smaller than a tile.
-        budget.surface(canvas, channels.max(cc + 1), sample.max(1))?;
-        // A fallback surface can coexist with the layers when none produced usable pixels.
+        // In a layered mode, import_layered uses the colour planes and merged transparency
+        // only for the fallback below. Only the planes after them get their own grayscale
+        // surfaces in import_extra_channels. Other modes have separate conversion paths.
+        let separate =
+            if super::psd_import::import_format(file).1 { channels.saturating_sub(cc + u64::from(file.merged_has_alpha())) } else { channels.max(cc + 1) };
+        budget.surface(canvas, separate, sample.max(1))?;
+        // Keep room for a fallback even alongside all layer tiles.
         budget.surface(canvas, cc + 1, sample.max(1))?;
         // The merged planes stay alive while layers are built.
         let merged = mul(mul(h.row_bytes() as u64, u64::from(h.height))?, channels)?;

@@ -237,6 +237,40 @@ fn merged_bitmap_and_multichannel_expansion_are_budgeted() {
 }
 
 #[test]
+fn a_saved_alpha_channel_does_not_charge_a_second_merged_colour_surface() {
+    use photocraft_color::{ColorMode as Mode, PixelFormat, SampleType};
+    use photocraft_doc::{AlphaChannel, Document, Layer};
+    use photocraft_raster::Surface;
+
+    for opaque in [false, true] {
+        let mut doc = Document::new("extra", photocraft_geom::Size::new(4, 1), Mode::Rgb, SampleType::U8);
+        let mut layer = Layer::raster("paint", doc.pixel_format());
+        if opaque {
+            layer.surface_mut().unwrap().fill_rect(doc.bounds(), &[1.0, 0.0, 0.0, 1.0]);
+        }
+        doc.layers.push(layer);
+        let mut mask = Surface::new(PixelFormat::new(Mode::Grayscale, SampleType::U8, false));
+        mask.write_region(doc.bounds(), &[1.0, 0.0, 1.0, 0.0]);
+        doc.channels.push(AlphaChannel::new("Saved selection", mask));
+        let saved = crate::psd_export::document_to_psd(&doc).unwrap();
+        assert_eq!(saved.merged_has_alpha(), !opaque);
+        let bytes = saved.to_bytes().unwrap();
+        let file = PsdFile::from_source(craft_psd::Source::new(bytes.clone())).unwrap();
+        let est = super::estimate(&file).unwrap();
+        assert_eq!(estimate_reopen(&saved).unwrap(), est);
+        // The layer if painted, one possible RGBA fallback, and one grayscale channel.
+        let tile = (TILE_SIZE as u64).pow(2);
+        let expected = (4 * u64::from(opaque) + 4 + 1) * tile;
+        assert_eq!(est.tile_bytes, expected);
+        let opts = crate::ImportOptions { psd_max_pixel_bytes: est.total_bytes, ..Default::default() };
+        let opened = crate::import_with_options("saved.psd", &bytes, &opts).unwrap().document;
+        assert_eq!(opened.channels.len(), 1);
+        assert_eq!(opened.channels[0].surface.read_region(doc.bounds()), [1.0, 0.0, 1.0, 0.0]);
+        assert!(matches!(check(&file, est.total_bytes - 1), Err(IoError::PsdImportBudget { .. })));
+    }
+}
+
+#[test]
 fn a_custom_limit_is_fatal_for_interactive_and_headless_imports() {
     let file = testgen::small(Version::Psd, Compression::Zip);
     let bytes = file.to_bytes().unwrap();
