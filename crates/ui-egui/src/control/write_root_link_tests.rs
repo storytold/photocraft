@@ -344,3 +344,67 @@ fn a_refused_second_save_leaves_the_running_saves_pin() {
     let refused = app.save_automation(None);
     assert!(refused.as_ref().is_err_and(|e| e.contains("now leads somewhere else")), "the folder the first save pinned moved: {refused:?}");
 }
+
+/// The format prompt's dialog that waits for a parked save.
+fn prompt(app: &PhotocraftApp) -> craft::ui::dialog::DialogId {
+    app.framework.dialogs.open_dialogs().last().map(|d| d.id).expect("a format prompt is open")
+}
+
+/// Review of #35000: a Save As to the recorded file after the link moved, cancelled in TIFF Options, keeps the pin:
+/// File › Save is still refused, and nothing goes into Y.
+#[test]
+fn a_save_as_cancelled_in_its_format_prompt_keeps_the_pin() {
+    let roots = Roots::new();
+    let writes = Writes::default();
+    let mut app = app_for(&roots, &writes);
+    let ctx = app.ctx().clone();
+    app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.save_automation(Some("t.tif".into())).unwrap();
+    assert_eq!(app.session.active().unwrap().path.as_deref(), Some(roots.at("t.tif").as_str()));
+    roots.retarget();
+    app.save_as_with(Some(roots.at("t.tif")), crate::FormatChoices::default()).unwrap();
+    assert!(app.save_options_open(), "TIFF Options wait");
+    let id = prompt(&app);
+    crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
+    assert!(!app.save_options_open(), "the Save As is cancelled");
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    let menu = crate::menus::invoke(&mut app, &ctx, "file.save", json!({}));
+    assert!(menu.as_ref().is_err_and(|e| e.contains("now leads somewhere else")), "File › Save: {menu:?}");
+    assert!(!roots.y.join("t.tif").exists(), "nothing went into Y");
+}
+
+/// Review of #35000: a Save As to the recorded file answered in TIFF Options after the link moved while the prompt
+/// was open writes there and ends the pin: File › Save to that file is no longer refused.
+#[test]
+fn a_save_as_answered_after_the_link_moves_ends_the_pin() {
+    let roots = Roots::new();
+    let writes = Writes::default();
+    let mut app = app_for(&roots, &writes);
+    let ctx = app.ctx().clone();
+    app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.save_automation(Some("t.tif".into())).unwrap();
+    app.save_as_with(Some(roots.at("t.tif")), crate::FormatChoices::default()).unwrap();
+    roots.retarget();
+    let id = prompt(&app);
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    assert!(roots.y.join("t.tif").exists(), "the Save As wrote into Y: {}", app.ui.status);
+    assert_eq!(app.check_write_pin(&roots.at("t.tif")), Ok(()), "File › Save is not refused");
+}
+
+/// Review of #35000: a recorded `file.saveAs` replayed to the recorded file after the link moved writes there and
+/// ends the pin, as the menu's Save As does: File › Save then writes that file again.
+#[test]
+fn a_replayed_save_as_after_the_link_moves_ends_the_pin() {
+    let roots = Roots::new();
+    let writes = Writes::default();
+    let mut app = app_for(&roots, &writes);
+    let ctx = app.ctx().clone();
+    app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.save_automation(Some("t.psd".into())).unwrap();
+    roots.retarget();
+    app.replay_save("file.saveAs", &json!({"path": roots.at("t.psd")})).unwrap();
+    assert!(roots.y.join("t.psd").exists(), "the replayed Save As wrote into Y");
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+    assert_eq!(*writes.user.lock().unwrap(), [roots.at("t.psd"), roots.at("t.psd")]);
+}

@@ -955,6 +955,9 @@ pub struct PhotocraftApp {
     pub(crate) write_pins: HashMap<photocraft_doc::DocId, app::write_pin::WritePin>,
     /// Pins taken as automation saves started, each for the file its save records once it is written.
     pub(crate) pending_write_pins: Vec<(photocraft_doc::DocId, app::write_pin::WritePin)>,
+    /// Save As writes under way, each for the file it makes the document's once written: one to a pinned file whose
+    /// folder moved ends the pin then, not before ([`app::write_pin`], #26102).
+    pub(crate) save_as_writes: Vec<(photocraft_doc::DocId, String)>,
     /// The open documents a save has still to hear about: are they bound to the file it wrote?
     pub(crate) other_files: app::other_files::OtherFiles,
     /// Open documents whose own file another app changes ([`doc_watch`]).
