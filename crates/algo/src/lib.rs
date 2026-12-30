@@ -40,6 +40,8 @@ mod denoise;
 pub mod dff;
 pub mod direct;
 #[cfg(test)]
+mod displace_stretch_alignment_tests;
+#[cfg(test)]
 mod displace_wrap_seam_tests;
 mod distort;
 mod distort2;
