@@ -415,3 +415,142 @@ fn open_document_script_closing_raw_tab_removes_reply_document() {
     assert_eq!(app.session.documents()[0].doc.id, control_id, "only the control document remains");
     assert!(reply.get("document").is_none(), "reply omits document index when RAW was closed by callback: {reply}");
 }
+
+fn small_png_bytes() -> Vec<u8> {
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 8, "height": 8, "name": "Other"})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    photocraft_io::export(&doc, "other.png", &Default::default()).unwrap().bytes
+}
+
+#[test]
+fn same_poll_non_raw_open_script_edit_on_raw_filter_stays_undoable() {
+    let (mut app, dng) = default_raw_app();
+    let ctx = app.ctx().clone();
+    app.run(
+        "prefs.set",
+        json!({"values": {
+            "rawDefaults.colorSpace": "srgb",
+            "rawDefaults.bitDepth": "8",
+            "rawDefaults.resolution": 300.0,
+        }}),
+    )
+    .unwrap();
+    app.open_bytes("IMG_0060.dng", &dng).unwrap();
+    let raw_id = app.session.documents()[0].doc.id;
+    let raw = take_queued(&mut app).expect("raw open queues dialog");
+    open_raw(&mut app, &ctx, raw).unwrap();
+
+    // Register an openDocument script that selects the RAW tab (index 0) and rotates it 90° CW.
+    app.session
+        .execute(
+            "file.scripts.scriptEventsManager",
+            json!({"enabled": true, "add": {"event": "openDocument", "steps": [["document.activate", {"document": 0}], ["image.imageRotation.90cw", {}]]}}),
+        )
+        .unwrap();
+
+    app.background_jobs = true;
+    // Start a non-RAW background open BEFORE the RAW filter job so its JobEvent arrives first in the same poll.
+    let png = std::sync::Arc::new(small_png_bytes());
+    crate::jobs_ui::start_open(&mut app, "other.png", None, photocraft_engine::jobs::OpenSource::Bytes(png), None, None).unwrap();
+    let non_raw_job = app.jobs.opens.last().expect("tracked non-RAW open tab").job;
+
+    // Commit the RAW dialog with a filter-only edit (no sensor redevelop).
+    let reply = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 30}, "commit": true}})).unwrap().unwrap();
+    let filter_job = photocraft_engine::jobs::JobId(reply["filter"]["job"].as_u64().expect("background filter job"));
+
+    // Finish both jobs in the engine so both JobEvents land in one poll_jobs -> on_events batch,
+    // with the non-RAW open event before the RAW filter event.
+    app.session.wait_job(non_raw_job).unwrap();
+    app.session.wait_job(filter_job).unwrap();
+    crate::jobs_ui::tick(&mut app, &ctx);
+
+    assert!(app.raw_redevelop.is_empty(), "RAW filter job finished");
+    let raw_idx = app.session.documents().iter().position(|st| st.doc.id == raw_id).expect("RAW remains open");
+    app.session.set_active(raw_idx);
+    {
+        let st = app.session.active().unwrap();
+        assert_eq!(st.doc.depth, SampleType::U8);
+        assert_eq!(st.doc.resolution_dpi, 300.0);
+        assert!(profile_name(&app).to_lowercase().contains("srgb"));
+        // Both openDocument invocations (non-RAW open and RAW open) rotated the RAW; neither Undo entry was wiped.
+        assert_eq!(st.history.entries().len(), 3, "Open plus both script rotations must remain in history: {:?}", st.history.entries());
+        assert_eq!(st.history.entries()[0], "Open");
+        assert!(st.history.can_undo());
+        assert!(st.is_dirty());
+    }
+
+    // Undoing twice returns cleanly to the unrotated 48x32 developed sRGB 8-bit opening state.
+    assert_eq!(app.session.execute("history.undo", json!({})).unwrap(), json!(true));
+    assert_eq!(app.session.active().unwrap().doc.bounds().width(), 32);
+    assert_eq!(app.session.execute("history.undo", json!({})).unwrap(), json!(true));
+    let st = app.session.active().unwrap();
+    let bounds = st.doc.bounds();
+    assert_eq!((bounds.width(), bounds.height()), (48, 32));
+    assert_eq!(st.history.entries(), ["Open"]);
+    assert!(!st.history.can_undo());
+    assert!(!app.session.is_enabled("history.undo"));
+}
+
+#[test]
+fn same_poll_non_raw_open_script_edit_on_raw_redevelop_stays_undoable() {
+    let (mut app, dng) = default_raw_app();
+    let ctx = app.ctx().clone();
+    app.run(
+        "prefs.set",
+        json!({"values": {
+            "rawDefaults.colorSpace": "srgb",
+            "rawDefaults.bitDepth": "8",
+            "rawDefaults.resolution": 300.0,
+        }}),
+    )
+    .unwrap();
+    app.open_bytes("IMG_0061.dng", &dng).unwrap();
+    let original_id = app.session.documents()[0].doc.id;
+    let raw = take_queued(&mut app).expect("raw open queues dialog");
+    open_raw(&mut app, &ctx, raw).unwrap();
+
+    app.session
+        .execute(
+            "file.scripts.scriptEventsManager",
+            json!({"enabled": true, "add": {"event": "openDocument", "steps": [["document.activate", {"document": 0}], ["image.imageRotation.90cw", {}]]}}),
+        )
+        .unwrap();
+
+    app.background_jobs = true;
+    let png = std::sync::Arc::new(small_png_bytes());
+    crate::jobs_ui::start_open(&mut app, "other.png", None, photocraft_engine::jobs::OpenSource::Bytes(png), None, None).unwrap();
+    let non_raw_job = app.jobs.opens.last().expect("tracked non-RAW open tab").job;
+
+    // Exposure-only edit: runs REDEVELOP_JOB with no follow-up filter.cameraRaw step.
+    let reply = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": 0.6}, "commit": true}})).unwrap().unwrap();
+    let redevelop_job = photocraft_engine::jobs::JobId(reply["job"].as_u64().expect("background redevelop job"));
+
+    app.session.wait_job(non_raw_job).unwrap();
+    app.session.wait_job(redevelop_job).unwrap();
+    crate::jobs_ui::tick(&mut app, &ctx);
+
+    assert!(app.raw_redevelop.is_empty(), "RAW redevelop finished");
+    app.session.set_active(0);
+    {
+        let st = app.session.active().unwrap();
+        assert_ne!(st.doc.id, original_id, "sensor edit replaced the document");
+        assert_eq!(st.doc.depth, SampleType::U8);
+        assert_eq!(st.doc.resolution_dpi, 300.0);
+        assert!(profile_name(&app).to_lowercase().contains("srgb"));
+        assert_eq!(st.history.entries().len(), 3, "Open plus both script rotations must remain in history: {:?}", st.history.entries());
+        assert_eq!(st.history.entries()[0], "Open");
+        assert!(st.history.can_undo());
+        assert!(st.is_dirty());
+    }
+
+    assert_eq!(app.session.execute("history.undo", json!({})).unwrap(), json!(true));
+    assert_eq!(app.session.active().unwrap().doc.bounds().width(), 32);
+    assert_eq!(app.session.execute("history.undo", json!({})).unwrap(), json!(true));
+    let st = app.session.active().unwrap();
+    let bounds = st.doc.bounds();
+    assert_eq!((bounds.width(), bounds.height()), (48, 32));
+    assert_eq!(st.history.entries(), ["Open"]);
+    assert!(!st.history.can_undo());
+    assert!(!app.session.is_enabled("history.undo"));
+}

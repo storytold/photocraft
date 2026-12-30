@@ -58,12 +58,12 @@ mod sidecar;
 
 pub use filmstrip::HeldRaw;
 pub use menu::menu;
-pub(crate) use open::document_ready;
 pub use open::{
     REDEVELOP_JOB, RawOpen, Redevelop, on_redevelop_event, open, open_smart_filter, opened_without_dialog, queue_open_dialog, wants_open_dialog,
     without_develop_note,
 };
 use open::{Target, non_defaults};
+pub(crate) use open::{document_ready, prepare_open_events};
 use proxy::{ProxyBase, ProxyJob, Retoned, Toned};
 pub(crate) use save_images::RawSave;
 pub use save_images::on_save_event;

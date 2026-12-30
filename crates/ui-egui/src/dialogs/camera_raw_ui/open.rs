@@ -264,6 +264,12 @@ pub struct Redevelop {
     remember: bool,
     /// Fire Open Document only after the last worker has released its edit lock.
     notify_open: bool,
+    /// Highest document revision expected when `filter_step` finishes untouched by any
+    /// intervening edit (e.g. a script fired during `poll_jobs`). `None` when the document was
+    /// already touched before `filter_step` started.
+    expected_revision: Option<u64>,
+    /// Already finalized by [`prepare_open_events`] before other events in the same poll ran.
+    prepared: Option<Result<(), String>>,
 }
 
 /// The sliders a raw open applies while developing, before the tone curve (as Camera Raw does).
@@ -358,6 +364,8 @@ pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: 
                 back_to_filmstrip: None,
                 remember: false,
                 notify_open: raw.notify_open,
+                expected_revision: None,
+                prepared: None,
             });
             app.ui.status = label;
             app.ui.status_error = false;
@@ -474,6 +482,10 @@ fn finish_open_raw(
 ) -> Result<Value, String> {
     app.session.set_active(index);
     app.sync_views();
+    let pre_revision = app.session.documents().get(index).map_or(0, |st| st.revision);
+    // A freshly replaced RAW starts unmodified with no past history states; any recorded edit
+    // (e.g. a script fired during `poll_jobs`) must keep its Undo history and dirty flag.
+    let untouched = redeveloped != Some(true) || app.session.documents().get(index).is_some_and(|st| !st.is_dirty() && st.history.past_len() == 0);
     let mut result = json!({"document": index, "redeveloped": redeveloped.unwrap_or(false)});
     let mut applied = output_sharpening(d, &mut rest);
     applied.extend(raw_conversions(d));
@@ -501,9 +513,13 @@ fn finish_open_raw(
                 back_to_filmstrip: None,
                 remember: false,
                 notify_open: raw.notify_open,
+                expected_revision: untouched.then(|| pre_revision.saturating_add(1)),
+                prepared: None,
             });
             result["filter"] = r;
-            mark_unmodified(app, index);
+            if untouched {
+                mark_unmodified(app, index);
+            }
             return Ok(result);
         }
         result["filter"] = r;
@@ -513,10 +529,12 @@ fn finish_open_raw(
     if let Err(e) = apply_raw_conversions(app, index, d) {
         crate::notices::error(app, format!("{}: {e}", raw.name));
     }
-    if raw.consolidate_history {
-        finish_open_history(app, index);
-    } else {
-        mark_unmodified(app, index);
+    if untouched {
+        if raw.consolidate_history {
+            finish_open_history(app, index);
+        } else {
+            mark_unmodified(app, index);
+        }
     }
     if raw.notify_open {
         fire_document_opened(app, raw.document);
@@ -694,6 +712,64 @@ fn fire_document_opened(app: &mut PhotocraftApp, document: photocraft_doc::DocId
     }
 }
 
+/// Apply workflow conversions and finalize open history for a finished background `filter.cameraRaw`
+/// step without firing `openDocument` yet. Preserves Undo history and dirty state if an intervening
+/// edit already advanced the document past the filter step itself.
+fn finalize_filter_step(app: &mut PhotocraftApp, pending: &Redevelop, e: &photocraft_engine::jobs::JobEvent) {
+    // The Camera Raw Defaults' conversions follow the Camera Raw step, whatever its outcome:
+    // the document still opens in the workflow's colour space and depth.
+    if let Some(index) = e.document.and_then(|id| document_index(app, id)) {
+        let active = app.session.active_index();
+        let used = app.session.use_order();
+        let untouched = pending.expected_revision.is_some_and(|max| app.session.documents().get(index).is_some_and(|st| st.revision <= max));
+        if let Err(err) = apply_raw_conversions(app, index, &pending.defaults) {
+            crate::notices::error(app, format!("{}: {err}", pending.raw.name));
+        }
+        if let Some(i) = active {
+            app.session.set_active(i);
+            app.session.restore_use_order(used);
+        }
+        if matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_)) && untouched {
+            if pending.raw.consolidate_history {
+                finish_open_history(app, index);
+            } else {
+                mark_unmodified(app, index);
+            }
+        }
+        app.sync_views();
+    }
+}
+
+/// Finalize finished RAW open-pipeline jobs before other events in the same `poll_jobs` batch
+/// dispatch `openDocument` or `saveDocument` scripts. Without this pre-pass, an earlier event's
+/// script in the same poll can activate the unlocked RAW and edit it before `finish_open_history`
+/// runs, causing `finish_open_history` to clear the script's Undo entry.
+pub(crate) fn prepare_open_events(app: &mut PhotocraftApp, events: &[photocraft_engine::jobs::JobEvent]) {
+    for e in events {
+        let Some(at) = app.raw_redevelop.iter().position(|r| r.job == e.id && r.prepared.is_none()) else {
+            continue;
+        };
+        let pending = app.raw_redevelop[at].clone();
+        if pending.filter_step {
+            finalize_filter_step(app, &pending, e);
+            if let Some(slot) = app.raw_redevelop.iter_mut().find(|r| r.job == e.id) {
+                slot.prepared = Some(Ok(()));
+            }
+        } else if let photocraft_engine::jobs::JobOutcome::Done(v) = &e.outcome {
+            let active = app.session.active_index();
+            let used = app.session.use_order();
+            let res = finish_redevelop(app, &pending.params, &pending.raw, v, &pending.defaults).map(|_| ());
+            if let Some(i) = active {
+                app.session.set_active(i);
+                app.session.restore_use_order(used);
+            }
+            if let Some(slot) = app.raw_redevelop.iter_mut().find(|r| r.job == e.id) {
+                slot.prepared = Some(res);
+            }
+        }
+    }
+}
+
 /// A finished background re-develop ([`REDEVELOP_JOB`]) or open-time Camera Raw step. `true`
 /// when the event was one of those (handled here).
 pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::JobEvent) -> bool {
@@ -706,26 +782,8 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
         _ => pending.raw.document,
     });
     if pending.filter_step {
-        // The Camera Raw Defaults' conversions follow the Camera Raw step, whatever its outcome:
-        // the document still opens in the workflow's colour space and depth.
-        if let Some(index) = e.document.and_then(|id| document_index(app, id)) {
-            let active = app.session.active_index();
-            let used = app.session.use_order();
-            if let Err(err) = apply_raw_conversions(app, index, &pending.defaults) {
-                crate::notices::error(app, format!("{}: {err}", pending.raw.name));
-            }
-            if let Some(i) = active {
-                app.session.set_active(i);
-                app.session.restore_use_order(used);
-            }
-            if matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_)) {
-                if pending.raw.consolidate_history {
-                    finish_open_history(app, index);
-                } else {
-                    mark_unmodified(app, index);
-                }
-            }
-            app.sync_views();
+        if pending.prepared.is_none() {
+            finalize_filter_step(app, &pending, e);
         }
         if let Some(document) = notify {
             document_ready(app, document);
@@ -734,16 +792,22 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
         return false;
     }
     match &e.outcome {
-        photocraft_engine::jobs::JobOutcome::Done(v) => match finish_redevelop(app, &pending.params, &pending.raw, v, &pending.defaults) {
-            Ok(_) => {
-                if pending.remember {
-                    craft::imaging::ui::raw_develop::RawDevelopWorkspace::remember_previous(app.ctx(), &pending.params);
+        photocraft_engine::jobs::JobOutcome::Done(v) => {
+            let result = match pending.prepared {
+                Some(res) => res,
+                None => finish_redevelop(app, &pending.params, &pending.raw, v, &pending.defaults).map(|_| ()),
+            };
+            match result {
+                Ok(()) => {
+                    if pending.remember {
+                        craft::imaging::ui::raw_develop::RawDevelopWorkspace::remember_previous(app.ctx(), &pending.params);
+                    }
+                    app.ui.status = crate::i18n::fmt(tl!("Opened {name}"), &[("name", &pending.raw.name)]);
+                    app.ui.status_error = false;
                 }
-                app.ui.status = crate::i18n::fmt(tl!("Opened {name}"), &[("name", &pending.raw.name)]);
-                app.ui.status_error = false;
+                Err(err) => crate::notices::error(app, format!("{}: {err}", e.label)),
             }
-            Err(err) => crate::notices::error(app, format!("{}: {err}", e.label)),
-        },
+        }
         photocraft_engine::jobs::JobOutcome::Failed(err) => {
             // The document stays open, developed with the defaults; from the dialog, it goes back
             // to the filmstrip with its settings, which may have no sidecar to keep them.
