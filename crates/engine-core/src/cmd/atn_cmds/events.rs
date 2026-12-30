@@ -104,6 +104,10 @@ enum Lost {
     /// Replay leaves out this percentage of an Auto item's samples. The command rounds a clip to two
     /// decimals and refuses one outside its range, so a step survives when it rounds to this one.
     ClipReplaysAs(f64),
+    /// Replay takes the setting saved with the dialog's Save as defaults, and an imported step
+    /// leaves it out too, so only a step that leaves it out survives: one that names it, even at
+    /// the delivered value, would come back without it and play with whatever is saved then.
+    PlaysSaved,
 }
 
 const UNHOLDABLE: &[(&str, &[(&str, Lost)])] = &[
@@ -115,14 +119,18 @@ const UNHOLDABLE: &[(&str, &[(&str, Lost)])] = &[
     ("filter.other.maximum", &[("preserve", Lost::DiffersAt("roundness"))]),
     // Eqlz is exported with no fields; replay equalizes the selected area only.
     ("image.adjustments.equalize", &[("selectedAreaOnly", Lost::ReplaysAsBool(true))]),
-    // Levels' `Auto` and `AuCo` flags and `autoColor` carry no clip; replay leaves out 0.1 % at each end (#28045).
-    ("image.autoTone", AUTO_CLIPS),
-    ("image.autoContrast", AUTO_CLIPS),
+    // Levels' `Auto` and `AuCo` flags and `autoColor` carry no clip (#28045). Auto Tone and Auto Contrast replay with
+    // the clips saved with Auto Color Correction Options (#28047), Auto Color with 0.1 % at each end.
+    ("image.autoTone", SAVED_CLIPS),
+    ("image.autoContrast", SAVED_CLIPS),
     ("image.autoColor", AUTO_CLIPS),
 ];
 
 /// The clip an Auto step plays with when its event holds none.
 const AUTO_CLIPS: &[(&str, Lost)] = &[("clipShadows", Lost::ClipReplaysAs(0.1)), ("clipHighlights", Lost::ClipReplaysAs(0.1))];
+
+/// The clip of an Auto step that plays with the saved defaults when its event holds none.
+const SAVED_CLIPS: &[(&str, Lost)] = &[("clipShadows", Lost::PlaysSaved), ("clipHighlights", Lost::PlaysSaved)];
 
 /// Whether every setting of `p` that its event cannot hold would play the same without it
 /// (see [`UNHOLDABLE`]).
@@ -133,6 +141,7 @@ fn holds_its_settings(id: &str, p: &Value) -> bool {
         // The command refuses null here too, so a null step is refused like any other non-boolean.
         (Some(v), Lost::ReplaysAsBool(played)) => v.as_bool() == Some(*played),
         (Some(Value::Null), _) => true,
+        (Some(_), Lost::PlaysSaved) => false,
         (Some(v), Lost::ReplaysAs(played)) => {
             v.as_str() == Some(played)
                 || v.as_f64().is_some_and(|n| played.parse::<f64>().is_ok_and(|d| n == d))
@@ -186,7 +195,7 @@ fn levels_event_to(id: &str, p: &Value) -> Option<Descriptor> {
         "image.autoTone" if p.get("algorithm").is_some_and(|a| !a.is_null() && a != "perChannel") => return None,
         // The flags have no field for a mask or channel: played back, such a step would edit the layer (#30420).
         "image.autoTone" | "image.autoContrast" if !pixel_target(p) => return None,
-        // Nor for a clip: replay would leave out 0.1 % at each end (#28045).
+        // Nor for a clip: replay would take the saved one (#28045, #28047).
         "image.autoTone" | "image.autoContrast" if !holds_its_settings(id, p) => return None,
         "image.autoTone" => desc("null").with("Auto", D::Boolean(true)),
         "image.autoContrast" => desc("null").with("AuCo", D::Boolean(true)),

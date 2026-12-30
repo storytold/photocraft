@@ -194,3 +194,25 @@ fn a_settings_file_without_the_entry_or_with_a_bad_one_loads_the_delivered_defau
     next.load_prefs_json(&saved).unwrap();
     assert_eq!(next.prefs().auto_color_options, AutoColorOptions { algorithm: AutoAlgorithm::PerChannel, clip_shadows: 4.0, clip_highlights: 0.1 });
 }
+
+/// An action file's Auto Tone and Auto Contrast steps carry no clip, and a file's step plays with the saved defaults
+/// when it is loaded again. A step that names a clip, even 0.10 %, would come back without it, so it is refused on
+/// export; a step without a clip still saves. Auto Color plays 0.10 % either way, so its step with 0.10 % saves.
+#[test]
+fn an_action_file_refuses_auto_tone_and_auto_contrast_steps_that_name_a_clip() {
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+    for (id, p, saves) in [
+        (TONE, json!({}), true),
+        (CONTRAST, json!({"clipShadows": null}), true),
+        (TONE, json!({"clipShadows": 0.1, "clipHighlights": 0.1}), false),
+        (CONTRAST, json!({"clipHighlights": 0.1}), false),
+        (TONE, json!({"clipShadows": 4.0}), false),
+        ("image.autoColor", json!({"clipShadows": 0.1, "clipHighlights": 0.1}), true),
+    ] {
+        let mut s = crate::session();
+        save_issue_defaults(&mut s);
+        s.actions_mut().list.push(Action::new("Auto", vec![ActionStep::new(id, p.clone())])).unwrap();
+        let saved = s.execute("actions.save", json!({"action": "Auto"}));
+        assert_eq!(saved.is_ok(), saves, "{id} {p}: {saved:?}");
+    }
+}

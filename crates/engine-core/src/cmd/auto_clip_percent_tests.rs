@@ -250,7 +250,9 @@ fn a_clip_of_a_whole_number_of_samples_leaves_all_of_them_out() {
 }
 
 /// An action file's Auto steps carry no clip: a step with another clip is refused instead of being saved as one that
-/// plays with 0.10 %. The default clip, spelled out, left out or rounding to it, still saves.
+/// plays with 0.10 %. The default clip, spelled out, left out or rounding to it, still saves for Auto Color. Auto Tone
+/// and Auto Contrast replay with the saved defaults (#28047), so there a step that names any clip is refused
+/// (`auto_defaults_tests`).
 #[test]
 fn an_action_file_refuses_an_auto_step_with_another_clip() {
     use crate::actions_cmds::{Action, ActionStep, ActionsExt};
@@ -268,6 +270,8 @@ fn an_action_file_refuses_an_auto_step_with_another_clip() {
             let mut s = crate::session();
             s.actions_mut().list.push(Action::new("Auto", vec![ActionStep::new(id, p.clone())])).unwrap();
             let saved = s.execute("actions.save", json!({"action": "Auto"}));
+            let names_a_clip = ["clipShadows", "clipHighlights"].iter().any(|k| p.get(k).is_some_and(|v| !v.is_null()));
+            let saves = saves && (id == "image.autoColor" || !names_a_clip);
             assert_eq!(saved.is_ok(), saves, "{id} {p}: {saved:?}");
         }
     }
