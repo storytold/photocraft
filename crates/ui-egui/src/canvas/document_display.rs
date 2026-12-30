@@ -322,10 +322,20 @@ pub(crate) fn checkerboard(app: &PhotocraftApp) -> Option<Checker> {
 }
 
 /// The [`checkerboard`]'s cell side in screen pixels, and its light and dark colours.
-fn checker_cells(app: &PhotocraftApp) -> Option<(f32, [[u8; 3]; 2])> {
+pub(crate) fn checker_cells(app: &PhotocraftApp) -> Option<(f32, [[u8; 3]; 2])> {
     let preview = crate::prefs_ui::transparency_grid_preview(app);
     let grid = preview.as_ref().unwrap_or(&app.session.prefs().transparency_and_gamut);
     grid.square().map(|square| (square, grid.colors()))
+}
+
+/// Mixes the [`checkerboard`]'s cells (`cells`, as [`checker_cells`] returns them) under `image`, a picture drawn one
+/// texel to a device pixel: every pixel comes out opaque. With the checkerboard off, transparency shows white, as on
+/// the canvas. The canvas mixes in linear light only with the cells baked in, which a 32-bit document (`float`) does not
+/// have and the checkerboard off has no cells for; those mix the display-encoded values.
+pub(crate) fn mix_cells_under(cells: Option<(f32, [[u8; 3]; 2])>, float: bool, image: &mut egui::ColorImage) {
+    let linear = cells.is_some() && !float;
+    let (cell, colors) = cells.unwrap_or((1.0, [[255; 3]; 2]));
+    BakedChecker::flat(cell, colors).mix(image, [0, 0], linear);
 }
 
 /// The checkerboard mixed under the opened image of a comparison, as the picture of `doc` mixes its own.
