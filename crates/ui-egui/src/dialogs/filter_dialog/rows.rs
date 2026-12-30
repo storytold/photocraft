@@ -41,6 +41,7 @@ pub(crate) const SHAPE_BLUR: &str = "filter.blur.shapeBlur";
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
 const COLOR_LOOKUP: &str = "image.adjustments.colorLookup";
 pub(crate) const REPLACE_COLOR: &str = "image.adjustments.replaceColor";
+pub(crate) const PATH_BLUR: &str = "filter.blurGallery.pathBlur";
 pub(crate) const RADIAL_BLUR: &str = "filter.blur.radialBlur";
 const MEZZOTINT: &str = "filter.pixelate.mezzotint";
 const HDR_TONING: &str = "image.adjustments.hdrToning";
@@ -79,6 +80,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         DIFFUSE => diffuse(params),
         EXTRUDE => extrude(params),
         DE_INTERLACE => de_interlace(params),
+        PATH_BLUR => path_blur(params),
         "filter.stylize.tiles" => tiles(params),
         super::COLOR_HALFTONE => color_halftone(params),
         _ if crate::blur_pins::handles(command) => {
@@ -95,6 +97,27 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
     // the user sets.
     if photocraft_engine::smart_cmds::is_blur_gallery(command) {
         params.retain(|p| p.key != photocraft_engine::smart_cmds::PIN_SPACE);
+    }
+}
+
+/// Path Blur's Speed is a whole percentage (#31516). The speed in pixels has no row, see [`path_blur_in_pixels`].
+fn path_blur(params: &mut Vec<Param>) {
+    params.retain(|p| p.key != "speed");
+    if let Some(speed) = params.iter_mut().find(|p| p.key == "speedPercent") {
+        speed.label = Label::from(tl!("Speed"));
+        *speed = speed.clone().unit(super::UnitKind::Percent).decimals(0).typed_decimals(0);
+    }
+}
+
+/// A Path Blur `recorded` before Speed was a percentage edits its speed in pixels: most values are no whole percentage, and
+/// some lie past 500 %.
+pub(crate) fn path_blur_in_pixels(params: &mut [Param], recorded: &serde_json::Map<String, Value>) {
+    if recorded.get("speedPercent").is_some_and(Value::is_number) {
+        return;
+    }
+    let pixels = Param::parse_list(r#"{"speed":0..500=50}"#).pop();
+    if let (Some(speed), Some(pixels)) = (params.iter_mut().find(|p| p.key == "speedPercent"), pixels) {
+        *speed = pixels.unit(super::UnitKind::Pixels);
     }
 }
 
