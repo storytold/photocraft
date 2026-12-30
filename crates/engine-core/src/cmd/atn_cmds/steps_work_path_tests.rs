@@ -130,6 +130,9 @@ fn a_string_event_and_a_localised_name_survive_an_unchanged_round_trip() {
 
 #[test]
 fn native_steps_the_make_mapping_cannot_express_are_still_saved() {
+    // Saving PhotoCraft's own event checks the command against the installed registry, so this
+    // test installs it rather than rely on another test in the process having done so.
+    let _installed = crate::session();
     let cases = [
         (json!({"tolerance": null}), true),
         (json!({"tolerance": 9007199254740992_u64}), true),
