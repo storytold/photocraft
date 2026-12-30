@@ -2728,3 +2728,187 @@ fn reload_presets_from_backend_preserves_refused_group_removal_builtin_delta_and
         "reloaded pending pattern replacement must retain its original CAS base and not overwrite remote pixels"
     );
 }
+
+#[test]
+fn reload_presets_from_backend_preserves_refused_group_and_library_reorder() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    {
+        let list = std::sync::Arc::make_mut(&mut *seed.tools.presets);
+        list.push(sampled("BrushA", "GrpA", tip8(8, 8, 1)));
+        list.push(sampled("BrushB", "GrpB", tip8(8, 8, 2)));
+    }
+    seed.brush_presets_changed();
+    seed.sync_preset_store();
+    drop(seed);
+
+    let (mut s, warnings) = mem_session(&mem);
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    // 1. Pure group-order change: swap [GrpA, GrpB] -> [GrpB, GrpA] (IndexFile::order stays empty).
+    {
+        let list = std::sync::Arc::make_mut(&mut *s.tools.presets);
+        let pos_a = list.iter().position(|p| p.name == "BrushA").unwrap();
+        let pos_b = list.iter().position(|p| p.name == "BrushB").unwrap();
+        assert!(pos_a < pos_b);
+        list.swap(pos_a, pos_b);
+    }
+    s.brush_presets_changed();
+    // Simulate a refused index write: do not commit to backend, then reload from backend.
+    let opened = open(Box::new(mem.clone()));
+    let _ = s.reload_presets_from_backend(opened);
+
+    let pos_a = s.tools.presets.iter().position(|p| p.name == "BrushA").unwrap();
+    let pos_b = s.tools.presets.iter().position(|p| p.name == "BrushB").unwrap();
+    assert!(pos_b < pos_a, "refused group reorder [GrpB, GrpA] must survive reload");
+    assert_ne!(s.preset_store().unwrap().synced_rev, Some(s.tools.presets_rev), "reloaded pending reorder must leave synced_rev unset");
+
+    // Subsequent sync must persist the reordered groups to index.json.
+    s.sync_preset_store();
+    let (reopened, _) = mem_session(&mem);
+    let r_pos_a = reopened.tools.presets.iter().position(|p| p.name == "BrushA").unwrap();
+    let r_pos_b = reopened.tools.presets.iter().position(|p| p.name == "BrushB").unwrap();
+    assert!(r_pos_b < r_pos_a, "subsequent sync must persist the preserved group reorder");
+
+    // 2. Custom library-order change: move BrushA before all built-ins (non-empty IndexFile::order).
+    {
+        let list = std::sync::Arc::make_mut(&mut *s.tools.presets);
+        let idx = list.iter().position(|p| p.name == "BrushA").unwrap();
+        let brush_a = list.remove(idx);
+        list.insert(0, brush_a);
+    }
+    s.brush_presets_changed();
+    let opened = open(Box::new(mem.clone()));
+    let _ = s.reload_presets_from_backend(opened);
+
+    assert_eq!(s.tools.presets[0].name, "BrushA", "refused library reorder must survive reload");
+    assert_ne!(s.preset_store().unwrap().synced_rev, Some(s.tools.presets_rev), "reloaded library reorder must leave synced_rev unset");
+
+    s.sync_preset_store();
+    let (reopened2, _) = mem_session(&mem);
+    assert_eq!(reopened2.tools.presets[0].name, "BrushA", "subsequent sync must persist the preserved library reorder");
+}
+
+#[test]
+fn reload_presets_from_backend_preserves_pending_pattern_without_reverting_remote_rename() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    define_pattern(&mut seed, "OriginalP", "#112233", 8);
+    define_pattern(&mut seed, "PatQ", "#445566", 8);
+    let id_p = seed.patterns.items.iter().find(|p| p.name == "OriginalP").unwrap().id.clone();
+    let id_q = seed.patterns.items.iter().find(|p| p.name == "PatQ").unwrap().id.clone();
+    drop(seed);
+
+    let (mut tab_a, _) = mem_session(&mem);
+    let (mut tab_b, _) = mem_session(&mem);
+
+    // Tab A renames P -> "RemoteRename" and replaces Q's pixels.
+    tab_a.patterns.items.iter_mut().find(|p| p.id == id_p).unwrap().name = "RemoteRename".into();
+    tab_a.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
+    crate::tests::fill_active(&mut tab_a, None, "#ff0000");
+    tab_a.execute("edit.definePattern", json!({"name": "tmp"})).unwrap();
+    let mut qa = tab_a.patterns.items.pop().unwrap();
+    qa.id = id_q.clone();
+    qa.name = "PatQ".into();
+    tab_a.patterns.upsert(qa);
+    tab_a.sync_preset_store();
+    let q_file = patterns::file_name_for_test(&id_q);
+    let tab_a_q_bytes = mem.read(&q_file, MAX_PATTERN_BYTES).unwrap();
+
+    // Tab B leaves P unchanged and replaces Q's pixels (which fails CAS against Tab A).
+    tab_b.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
+    crate::tests::fill_active(&mut tab_b, None, "#00ff00");
+    tab_b.execute("edit.definePattern", json!({"name": "tmp"})).unwrap();
+    let mut qb = tab_b.patterns.items.pop().unwrap();
+    qb.id = id_q.clone();
+    qb.name = "PatQ".into();
+    let qb_gen = qb.surface.generation();
+    tab_b.patterns.upsert(qb);
+    tab_b.sync_preset_store();
+    let _ = tab_b.preset_store_mut().unwrap().take_warnings();
+
+    // Reload Tab B from backend.
+    let opened = open(Box::new(mem.clone()));
+    let _ = tab_b.reload_presets_from_backend(opened);
+
+    // P was unchanged locally, so Tab A's remote rename must survive reload.
+    let p_after = tab_b.patterns.items.iter().find(|p| p.id == id_p).unwrap();
+    assert_eq!(p_after.name, "RemoteRename", "unchanged small pattern must keep its remote rename across reload");
+
+    // Q was modified locally, so its pending surface and original CAS expectation must survive.
+    let q_after = tab_b.patterns.items.iter().find(|p| p.id == id_q).unwrap();
+    assert_eq!(q_after.surface.generation(), qb_gen, "pending pattern Q must keep its local pixels across reload");
+
+    // A later sync on Tab B must NOT overwrite Tab A's Q pixels and must NOT revert P's rename.
+    tab_b.sync_preset_store();
+    assert_eq!(mem.read(&q_file, MAX_PATTERN_BYTES).unwrap(), tab_a_q_bytes, "reloaded pending Q must retain original CAS base");
+    let raw_index = mem.read(PATTERNS_FILE, patterns::MAX_PATTERN_INDEX_BYTES).unwrap();
+    let parsed = patterns::parse_index(&raw_index).unwrap();
+    assert_eq!(parsed.iter().find(|e| e.id == id_p).unwrap().name, "RemoteRename", "later sync must not roll back unrelated remote rename of P");
+}
+
+#[test]
+fn large_pattern_paired_cas_rejects_atomically_without_mixed_assets() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    seed.execute("file.new", json!({"width": 256, "height": 256})).unwrap();
+    crate::tests::fill_active(&mut seed, None, "#101010");
+    seed.execute("edit.definePattern", json!({"name": "BigPair"})).unwrap();
+    let pat_id = seed.patterns.items.iter().find(|p| p.name == "BigPair").unwrap().id.clone();
+    drop(seed);
+
+    let full_key = patterns::file_name_for_test(&pat_id);
+    let preview_key = patterns::preview_name(&pat_id);
+    let p0_hash = mem.hash(&preview_key, MAX_PATTERN_BYTES).unwrap();
+
+    // Tab A commits replacement (F1, P1).
+    let (mut tab_a, _) = mem_session(&mem);
+    tab_a.execute("file.new", json!({"width": 256, "height": 256})).unwrap();
+    crate::tests::fill_active(&mut tab_a, None, "#ff0000");
+    tab_a.execute("edit.definePattern", json!({"name": "tmp"})).unwrap();
+    let mut pat_a = tab_a.patterns.items.pop().unwrap();
+    pat_a.id = pat_id.clone();
+    pat_a.name = "BigPair".into();
+    tab_a.patterns.upsert(pat_a);
+    tab_a.sync_preset_store();
+    let f1_bytes = mem.read(&full_key, MAX_PATTERN_BYTES).unwrap();
+    let p1_bytes = mem.read(&preview_key, MAX_PATTERN_BYTES).unwrap();
+    let f1_hash = record_hash(&f1_bytes);
+
+    // Tab B opens, then simulate mixed expectations (current full hash F1 + stale preview hash P0).
+    let (mut tab_b, _) = mem_session(&mem);
+    {
+        let st = tab_b.preset_store_mut().unwrap();
+        st.patterns.asset_hashes.insert(full_key.clone(), f1_hash);
+        st.patterns.asset_hashes.insert(preview_key.clone(), p0_hash);
+    }
+    tab_b.execute("file.new", json!({"width": 256, "height": 256})).unwrap();
+    crate::tests::fill_active(&mut tab_b, None, "#0000ff");
+    tab_b.execute("edit.definePattern", json!({"name": "tmp"})).unwrap();
+    let mut pat_b = tab_b.patterns.items.pop().unwrap();
+    pat_b.id = pat_id.clone();
+    pat_b.name = "BigPair".into();
+    tab_b.patterns.upsert(pat_b);
+    tab_b.sync_preset_store();
+
+    let warnings = tab_b.preset_store_mut().unwrap().take_warnings();
+    assert!(
+        warnings.iter().any(|w| w.contains("changed concurrently")),
+        "paired CAS with stale preview expectation must fail with conflict warning: {warnings:?}"
+    );
+    assert_eq!(mem.read(&full_key, MAX_PATTERN_BYTES).unwrap(), f1_bytes, "failed paired CAS must NOT overwrite full file F1");
+    assert_eq!(mem.read(&preview_key, MAX_PATTERN_BYTES).unwrap(), p1_bytes, "failed paired CAS must NOT modify preview file P1");
+
+    // Also verify DirBackend::compare_and_swap_batch rejects atomically under its file lock.
+    let dir = TempDir::new("paired-cas");
+    let backend = DirBackend::new(&dir.0);
+    backend.write(&full_key, &f1_bytes).unwrap();
+    backend.write(&preview_key, &p1_bytes).unwrap();
+    let writes = [
+        CasWrite { name: &full_key, expected: Some(f1_hash), max_read: MAX_PATTERN_BYTES, bytes: b"f2-new" },
+        CasWrite { name: &preview_key, expected: Some(p0_hash), max_read: MAX_PATTERN_BYTES, bytes: b"p2-new" },
+    ];
+    assert_eq!(backend.compare_and_swap_batch(&writes), Err(CasError::Stale(None)));
+    assert_eq!(backend.read(&full_key, MAX_PATTERN_BYTES).unwrap(), f1_bytes, "DirBackend must leave full file untouched on batch CAS conflict");
+    assert_eq!(backend.read(&preview_key, MAX_PATTERN_BYTES).unwrap(), p1_bytes, "DirBackend must leave preview file untouched on batch CAS conflict");
+}

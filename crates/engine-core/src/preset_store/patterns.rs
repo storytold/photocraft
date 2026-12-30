@@ -24,7 +24,7 @@ use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde::{Deserialize, Serialize};
 
-use super::{CasError, MAX_CAS_ATTEMPTS, PresetBackend, RecordHash, missing_file, record_hash};
+use super::{CasError, CasWrite, MAX_CAS_ATTEMPTS, PresetBackend, RecordHash, missing_file, record_hash};
 use crate::pattern_cmds::PatternLibrary;
 
 /// Library order and names.
@@ -135,6 +135,9 @@ pub(super) struct PatternFiles {
     /// Content hashes of pattern asset files as last loaded or written, so replacing an existing
     /// pattern's pixels uses CAS instead of silently overwriting another session's replacement.
     pub asset_hashes: HashMap<String, RecordHash>,
+    /// `Surface::generation()` of each persisted pattern's accepted in-memory surface, so reload
+    /// and sync identify pending pixel replacements per pattern ID rather than library-wide.
+    pub accepted_generations: HashMap<String, u64>,
     /// `patterns.json` exists but failed to load: never written.
     pub index_skipped: bool,
     /// Pattern files that failed to load: never written or deleted.
@@ -202,60 +205,68 @@ fn preview(p: &Pattern) -> Pattern {
     Pattern { id: p.id.clone(), name: p.name.clone(), width: pw, height: ph, source_mode: p.source_mode, source_table: p.source_table.clone(), surface }
 }
 
+fn decode_one_pat(bytes: &[u8]) -> Result<Pattern, String> {
+    let mut v = photocraft_io::pattern_map::read_pat(bytes)?;
+    if v.is_empty() { Err("no pattern in the file".to_string()) } else { Ok(v.swap_remove(0)) }
+}
+
 fn read_one_with_hash(backend: &dyn PresetBackend, file: &str) -> Result<(Pattern, RecordHash), String> {
     let bytes = backend.read(file, MAX_PATTERN_BYTES)?;
     let hash = record_hash(&bytes);
-    let mut v = photocraft_io::pattern_map::read_pat(&bytes)?;
-    if v.is_empty() { Err("no pattern in the file".to_string()) } else { Ok((v.swap_remove(0), hash)) }
+    Ok((decode_one_pat(&bytes)?, hash))
 }
 
-/// A stored pattern's full pixels (named and identified as in `entry`).
-pub(super) fn load_full(backend: &dyn PresetBackend, entry: &Entry) -> Result<Pattern, String> {
-    load_full_with_hash(backend, entry).map(|(p, _)| p)
+fn read_one_with_companion_hash(backend: &dyn PresetBackend, primary: &str, companion: &str) -> Result<(Pattern, RecordHash, Option<RecordHash>), String> {
+    let (bytes, primary_hash, companion_hash) = backend.read_with_companion_hash(primary, MAX_PATTERN_BYTES, companion, MAX_PATTERN_BYTES)?;
+    Ok((decode_one_pat(&bytes)?, primary_hash, companion_hash))
 }
 
-fn load_full_with_hash(backend: &dyn PresetBackend, entry: &Entry) -> Result<(Pattern, RecordHash), String> {
-    let (mut p, hash) = read_one_with_hash(backend, &entry.file)?;
+fn apply_entry_metadata(p: &mut Pattern, entry: &Entry) {
     p.id = entry.id.clone();
     p.name = entry.name.clone();
     p.source_mode = entry.source_mode;
     p.source_table = entry.source_table.clone();
-    Ok((p, hash))
+}
+
+/// A stored pattern's full pixels (named and identified as in `entry`).
+pub(super) fn load_full(backend: &dyn PresetBackend, entry: &Entry) -> Result<Pattern, String> {
+    let (mut p, _) = read_one_with_hash(backend, &entry.file)?;
+    apply_entry_metadata(&mut p, entry);
+    Ok(p)
 }
 
 fn load_entry_with_hashes(backend: &dyn PresetBackend, e: &Entry) -> Result<(Loaded, Vec<(String, RecordHash)>), String> {
     let preview_key = preview_name(&e.id);
     if is_large(e.width, e.height) {
         // The preview; without one (a failed write), the full file once to make it.
-        match read_one_with_hash(backend, &preview_key) {
-            Ok((mut p, preview_hash)) => {
-                p.id = e.id.clone();
-                p.name = e.name.clone();
-                p.source_mode = e.source_mode;
-                p.source_table = e.source_table.clone();
+        // Read primary and hash companion together under the backend lock so a concurrent paired
+        // replacement cannot be straddled between the two reads.
+        match read_one_with_companion_hash(backend, &preview_key, &e.file) {
+            Ok((mut p, preview_hash, full_hash)) => {
+                apply_entry_metadata(&mut p, e);
                 let mut hashes = vec![(preview_key, preview_hash)];
-                // Track the full asset hash as well so replacing a large pattern always runs
-                // CAS on the full file even when two replacements share an identical preview.
-                if let Ok(full_hash) = backend.hash(&e.file, MAX_PATTERN_BYTES) {
+                if let Some(full_hash) = full_hash {
                     hashes.push((e.file.clone(), full_hash));
                 }
                 Ok((Loaded { pattern: p, full: Some((e.width, e.height)) }, hashes))
             }
             Err(_) => {
-                let (p, full_hash) = load_full_with_hash(backend, e)?;
+                let (mut p, full_hash, preview_hash) = read_one_with_companion_hash(backend, &e.file, &preview_key)?;
+                apply_entry_metadata(&mut p, e);
                 let mut hashes = vec![(e.file.clone(), full_hash)];
-                if let Ok(preview_hash) = backend.hash(&preview_key, MAX_PATTERN_BYTES) {
+                if let Some(preview_hash) = preview_hash {
                     hashes.push((preview_key, preview_hash));
                 }
                 Ok((Loaded { pattern: preview(&p), full: Some((p.width, p.height)) }, hashes))
             }
         }
     } else {
-        let (p, full_hash) = load_full_with_hash(backend, e)?;
+        let (mut p, full_hash, preview_hash) = read_one_with_companion_hash(backend, &e.file, &preview_key)?;
+        apply_entry_metadata(&mut p, e);
         let mut hashes = vec![(e.file.clone(), full_hash)];
         // If an obsolete `.preview.pat` exists alongside a small pattern, record its hash so a
         // subsequent large replacement's CAS expects the current preview instead of failing Stale.
-        if let Ok(preview_hash) = backend.hash(&preview_key, MAX_PATTERN_BYTES) {
+        if let Some(preview_hash) = preview_hash {
             hashes.push((preview_key, preview_hash));
         }
         Ok((Loaded { pattern: p, full: None }, hashes))
@@ -307,6 +318,7 @@ pub(super) fn load(backend: &dyn PresetBackend, warnings: &mut Vec<String>) -> (
         }
         match load_entry_with_hashes(backend, &e) {
             Ok((l, hashes)) => {
+                files.accepted_generations.insert(l.pattern.id.clone(), l.pattern.surface.generation());
                 patterns.push(l);
                 files.asset_hashes.extend(hashes);
                 files.index.push(e);
@@ -387,8 +399,15 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
             continue;
         }
         let Some(p) = library.items.iter().find(|p| p.id == e.id) else { continue };
+        if have.contains(e.id.as_str()) && !files.failed.contains(&e.id) && files.accepted_generations.get(&e.id).copied() == Some(p.surface.generation()) {
+            written.push(e);
+            continue;
+        }
         match write_pattern(backend, p, &e, have.contains(e.id.as_str()), &mut files.asset_hashes) {
-            Ok(()) => written.push(e),
+            Ok(()) => {
+                files.failed.remove(&e.id);
+                written.push(e);
+            }
             Err(err) => {
                 warnings.push(err);
                 files.failed.insert(e.id);
@@ -455,6 +474,13 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
     }
     if merged_from_remote {
         reconcile_library_with_index(backend, library, &files.index, &candidate, &mut files.skipped, &mut files.asset_hashes, warnings);
+    }
+    let committed_ids: HashSet<&str> = candidate.iter().map(|e| e.id.as_str()).collect();
+    files.accepted_generations.retain(|id, _| committed_ids.contains(id.as_str()));
+    for p in &library.items {
+        if committed_ids.contains(p.id.as_str()) && !files.skipped.contains(&file_name(&p.id)) {
+            files.accepted_generations.insert(p.id.clone(), p.surface.generation());
+        }
     }
     files.index = candidate;
     files.index_hash = Some(new_hash);
@@ -543,21 +569,27 @@ fn write_pattern(backend: &dyn PresetBackend, p: &Pattern, e: &Entry, owned: boo
         if owned && asset_hashes.get(&e.file) == Some(&full_hash) && asset_hashes.get(&preview_key) == Some(&preview_hash) {
             return Ok(());
         }
-        // Perform full-file CAS first so a conflicting replacement never publishes a mismatched
-        // preview before failing on the full asset.
-        write_asset(backend, &e.file, &bytes, owned, asset_hashes).map_err(|err| format!("Couldn't save pattern \"{}\": {err}", p.name))?;
-        if let Err(err) = write_asset(backend, &preview_key, &small, owned, asset_hashes) {
-            // If publishing the new preview failed after the full file was accepted, conditionally
-            // remove the stale preview against its tracked hash so loading rebuilds it from the
-            // accepted full file without clobbering another session's newer preview.
-            if let Some(old_preview_hash) = asset_hashes.get(&preview_key).copied()
-                && backend.compare_and_remove(&preview_key, Some(old_preview_hash), MAX_PATTERN_BYTES).is_ok()
-            {
-                asset_hashes.remove(&preview_key);
+        // Validate both the full asset and preview expectations atomically before committing
+        // either file so a conflicting replacement never leaves mixed full/preview assets on disk.
+        let expected_full = if owned { asset_hashes.get(&e.file).copied() } else { None };
+        let expected_preview = if owned { asset_hashes.get(&preview_key).copied() } else { None };
+        let writes = [
+            CasWrite { name: &e.file, expected: expected_full, max_read: MAX_PATTERN_BYTES, bytes: &bytes },
+            CasWrite { name: &preview_key, expected: expected_preview, max_read: MAX_PATTERN_BYTES, bytes: &small },
+        ];
+        match backend.compare_and_swap_batch(&writes) {
+            Ok(()) => {
+                asset_hashes.insert(e.file.clone(), full_hash);
+                asset_hashes.insert(preview_key, preview_hash);
+                Ok(())
             }
-            return Err(format!("Couldn't save pattern \"{}\": {err}", p.name));
+            Err(CasError::Stale(_)) => {
+                let msg =
+                    if owned { "changed concurrently in another session".to_string() } else { format!("unrecognized existing asset {} preserved", e.file) };
+                Err(format!("Couldn't save pattern \"{}\": {msg}", p.name))
+            }
+            Err(CasError::Failed(err)) => Err(format!("Couldn't save pattern \"{}\": {err}", p.name)),
         }
-        Ok(())
     } else {
         if owned && asset_hashes.get(&e.file) == Some(&full_hash) {
             return Ok(());

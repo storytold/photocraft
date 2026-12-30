@@ -153,6 +153,14 @@ pub enum CasError {
     Failed(String),
 }
 
+/// One conditional write inside [`PresetBackend::compare_and_swap_batch`].
+pub struct CasWrite<'a> {
+    pub name: &'a str,
+    pub expected: Option<RecordHash>,
+    pub max_read: u64,
+    pub bytes: &'a [u8],
+}
+
 /// Bounded retry budget for compare-and-swap merges under concurrent contention.
 pub(super) const MAX_CAS_ATTEMPTS: usize = 4;
 
@@ -172,6 +180,20 @@ pub trait PresetBackend: Send {
     fn hash(&self, name: &str, max: u64) -> Result<RecordHash, String> {
         self.read(name, max).map(|b| record_hash(&b))
     }
+    /// Read `primary` and optionally hash `companion` together under the backend's lock so a
+    /// concurrent paired replacement cannot be straddled between the two reads.
+    fn read_with_companion_hash(
+        &self,
+        primary: &str,
+        max_primary: u64,
+        companion: &str,
+        max_companion: u64,
+    ) -> Result<(Vec<u8>, RecordHash, Option<RecordHash>), String> {
+        let bytes = self.read(primary, max_primary)?;
+        let primary_hash = record_hash(&bytes);
+        let companion_hash = self.hash(companion, max_companion).ok();
+        Ok((bytes, primary_hash, companion_hash))
+    }
     /// Replace `name` with `bytes` only if its current stored content has `expected` hash
     /// (`None` means the record must not exist). Returns [`CasError::Stale`] with the current
     /// bytes when another session modified or deleted the record.
@@ -185,6 +207,37 @@ pub trait PresetBackend: Send {
             return Err(CasError::Stale(current));
         }
         self.write(name, bytes).map_err(CasError::Failed)
+    }
+    /// Atomically validate every entry in `writes` before committing any of them.
+    /// Succeeds without writing if every file already matches its target `bytes`; otherwise
+    /// requires every file's current hash to match its `expected` hash, returning
+    /// [`CasError::Stale`] and leaving all files untouched on any mismatch.
+    fn compare_and_swap_batch(&self, writes: &[CasWrite<'_>]) -> Result<(), CasError> {
+        let mut all_identical = !writes.is_empty();
+        let mut stale = false;
+        for w in writes {
+            let current_hash = match self.hash(w.name, w.max_read) {
+                Ok(h) => Some(h),
+                Err(e) if missing_file(&e) => None,
+                Err(e) => return Err(CasError::Failed(e)),
+            };
+            if current_hash != Some(record_hash(w.bytes)) {
+                all_identical = false;
+            }
+            if current_hash != w.expected {
+                stale = true;
+            }
+        }
+        if all_identical {
+            return Ok(());
+        }
+        if stale {
+            return Err(CasError::Stale(None));
+        }
+        for w in writes {
+            self.write(w.name, w.bytes).map_err(CasError::Failed)?;
+        }
+        Ok(())
     }
     /// Delete `name` only if its current stored content still has `expected` hash.
     /// Succeeds if the file is already absent; returns [`CasError::Stale`] if modified.
@@ -251,6 +304,22 @@ impl PresetBackend for MemBackend {
         }
         Ok(record_hash(b))
     }
+    fn read_with_companion_hash(
+        &self,
+        primary: &str,
+        max_primary: u64,
+        companion: &str,
+        max_companion: u64,
+    ) -> Result<(Vec<u8>, RecordHash, Option<RecordHash>), String> {
+        let files = self.lock()?;
+        let b = files.get(primary).ok_or_else(|| format!("{primary}: not found"))?;
+        if b.len() as u64 > max_primary {
+            return Err(format!("{primary}: too large ({} bytes)", b.len()));
+        }
+        let primary_hash = record_hash(b);
+        let companion_hash = files.get(companion).filter(|c| c.len() as u64 <= max_companion).map(|c| record_hash(c));
+        Ok((b.clone(), primary_hash, companion_hash))
+    }
     fn compare_and_swap(&self, name: &str, expected: Option<RecordHash>, max_read: u64, bytes: &[u8]) -> Result<(), CasError> {
         if !valid_name(name) {
             return Err(CasError::Failed(format!("invalid store file name `{name}`")));
@@ -266,6 +335,41 @@ impl PresetBackend for MemBackend {
             return Err(CasError::Stale(current.cloned()));
         }
         files.insert(name.to_string(), bytes.to_vec());
+        Ok(())
+    }
+    fn compare_and_swap_batch(&self, writes: &[CasWrite<'_>]) -> Result<(), CasError> {
+        for w in writes {
+            if !valid_name(w.name) {
+                return Err(CasError::Failed(format!("invalid store file name `{}`", w.name)));
+            }
+        }
+        let mut files = self.lock().map_err(CasError::Failed)?;
+        let mut all_identical = !writes.is_empty();
+        let mut stale = false;
+        for w in writes {
+            let current = files.get(w.name);
+            if let Some(b) = current
+                && b.len() as u64 > w.max_read
+            {
+                return Err(CasError::Failed(format!("{}: too large ({} bytes)", w.name, b.len())));
+            }
+            let current_hash = current.map(|b| record_hash(b));
+            if current_hash != Some(record_hash(w.bytes)) {
+                all_identical = false;
+            }
+            if current_hash != w.expected {
+                stale = true;
+            }
+        }
+        if all_identical {
+            return Ok(());
+        }
+        if stale {
+            return Err(CasError::Stale(None));
+        }
+        for w in writes {
+            files.insert(w.name.to_string(), w.bytes.to_vec());
+        }
         Ok(())
     }
     fn compare_and_remove(&self, name: &str, expected: Option<RecordHash>, max_read: u64) -> Result<(), CasError> {
@@ -425,6 +529,24 @@ impl PresetBackend for DirBackend {
         }
         Ok(*hasher.finalize().as_bytes())
     }
+    fn read_with_companion_hash(
+        &self,
+        primary: &str,
+        max_primary: u64,
+        companion: &str,
+        max_companion: u64,
+    ) -> Result<(Vec<u8>, RecordHash, Option<RecordHash>), String> {
+        let _ = self.path(primary)?;
+        let _ = self.path(companion)?;
+        if !self.root.exists() {
+            return Err(format!("{primary}: not found"));
+        }
+        let _lock = self.lock_store()?;
+        let bytes = self.read(primary, max_primary)?;
+        let primary_hash = record_hash(&bytes);
+        let companion_hash = self.hash(companion, max_companion).ok();
+        Ok((bytes, primary_hash, companion_hash))
+    }
     fn compare_and_swap(&self, name: &str, expected: Option<RecordHash>, max_read: u64, bytes: &[u8]) -> Result<(), CasError> {
         let _ = self.path(name).map_err(CasError::Failed)?;
         let _lock = self.lock_store().map_err(CasError::Failed)?;
@@ -437,6 +559,40 @@ impl PresetBackend for DirBackend {
             return Err(CasError::Stale(current));
         }
         self.write_unlocked(name, bytes).map_err(CasError::Failed)
+    }
+    fn compare_and_swap_batch(&self, writes: &[CasWrite<'_>]) -> Result<(), CasError> {
+        for w in writes {
+            let path = self.path(w.name).map_err(CasError::Failed)?;
+            if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(CasError::Failed(format!("{}: a symbolic link is not a preset file", w.name)));
+            }
+        }
+        let _lock = self.lock_store().map_err(CasError::Failed)?;
+        let mut all_identical = !writes.is_empty();
+        let mut stale = false;
+        for w in writes {
+            let current_hash = match self.hash(w.name, w.max_read) {
+                Ok(h) => Some(h),
+                Err(e) if missing_file(&e) => None,
+                Err(e) => return Err(CasError::Failed(e)),
+            };
+            if current_hash != Some(record_hash(w.bytes)) {
+                all_identical = false;
+            }
+            if current_hash != w.expected {
+                stale = true;
+            }
+        }
+        if all_identical {
+            return Ok(());
+        }
+        if stale {
+            return Err(CasError::Stale(None));
+        }
+        for w in writes {
+            self.write_unlocked(w.name, w.bytes).map_err(CasError::Failed)?;
+        }
+        Ok(())
     }
     fn compare_and_remove(&self, name: &str, expected: Option<RecordHash>, max_read: u64) -> Result<(), CasError> {
         let _ = self.path(name).map_err(CasError::Failed)?;
@@ -2509,15 +2665,7 @@ impl PresetStoreExt for Session {
             }
         }
         let mut rebuilt_arc = Arc::new(rebuilt);
-        if !entry_order.is_empty() {
-            restore_entry_order(&mut rebuilt_arc, &order, entry_order);
-        } else if !order.is_empty() {
-            let pos: HashMap<String, usize> = order.iter().enumerate().map(|(i, n)| (n.to_lowercase(), i)).collect();
-            let key = |p: &BrushPreset| pos.get(&p.name.to_lowercase()).copied().unwrap_or(usize::MAX);
-            if !rebuilt_arc.iter().map(key).is_sorted() {
-                Arc::make_mut(&mut rebuilt_arc).sort_by_key(key);
-            }
-        }
+        apply_preset_order(&mut rebuilt_arc, &order, entry_order);
         let has_unaccepted_brushes = !pending.unaccepted_groups.is_empty();
         if has_unaccepted_brushes {
             let merged_unaccepted: Vec<(String, Vec<BrushPreset>)> = pending
@@ -2531,10 +2679,14 @@ impl PresetStoreExt for Session {
                 .collect();
             apply_merged_groups(&mut rebuilt_arc, merged_unaccepted);
         }
+        let has_unaccepted_order = pending.unaccepted_order.is_some();
+        if let Some(pending_order) = pending.unaccepted_order {
+            apply_preset_order(&mut rebuilt_arc, &pending_order.order, &pending_order.entry_order);
+        }
         *self.tools.presets = rebuilt_arc;
         self.tools.presets_rev = self.tools.presets_rev.wrapping_add(1);
         self.tools.forget_missing_presets();
-        if has_unaccepted_brushes || has_pending_builtin_delta || pending.prev_brushes_unsynced {
+        if has_unaccepted_brushes || has_unaccepted_order || has_pending_builtin_delta || pending.prev_brushes_unsynced {
             store.synced_rev = None;
             if pending.prev_brushes_stuck && !pending.has_pending_group_removals {
                 store.stuck_rev = Some(self.tools.presets_rev);
@@ -2549,6 +2701,23 @@ impl PresetStoreExt for Session {
     }
 }
 
+fn apply_preset_order(presets: &mut Arc<Vec<BrushPreset>>, order: &[String], entry_order: &[(String, Option<String>)]) {
+    if !entry_order.is_empty() {
+        restore_entry_order(presets, order, entry_order);
+    } else if !order.is_empty() {
+        let pos: HashMap<String, usize> = order.iter().enumerate().map(|(i, n)| (n.to_lowercase(), i)).collect();
+        let key = |p: &BrushPreset| pos.get(&p.name.to_lowercase()).copied().unwrap_or(usize::MAX);
+        if !presets.iter().map(key).is_sorted() {
+            Arc::make_mut(presets).sort_by_key(key);
+        }
+    }
+}
+
+struct PendingOrder {
+    order: Vec<String>,
+    entry_order: Vec<(String, Option<String>)>,
+}
+
 struct PendingPattern {
     pattern: photocraft_doc::Pattern,
     stored_size: Option<(u32, u32)>,
@@ -2560,6 +2729,8 @@ struct PendingPattern {
 #[derive(Default)]
 struct PendingReload {
     unaccepted_groups: Vec<(String, Vec<BrushPreset>, Vec<BrushPreset>)>,
+    /// Live library order when it differs from the last accepted index.
+    unaccepted_order: Option<PendingOrder>,
     unaccepted_patterns: Vec<PendingPattern>,
     locally_hidden_builtins: HashSet<String>,
     locally_restored_builtins: HashSet<String>,
@@ -2607,6 +2778,17 @@ fn collect_pending_reload(session: &Session, prev: &PresetStore, builtins: &[pho
             None => live_by_group.push((p.group.clone(), vec![p.clone()])),
         }
     }
+    let live_files: Vec<String> = live_by_group.iter().map(|(g, _)| group_file_name(g)).collect();
+    let live_index = IndexFile::for_library(&session.tools.presets, live_files);
+    let order_differs = match prev.index.as_ref() {
+        Some(accepted) => accepted.groups != live_index.groups || accepted.order != live_index.order || accepted.entry_order != live_index.entry_order,
+        None => !live_index.order.is_empty() || !live_index.entry_order.is_empty() || live_index.groups.len() > 1,
+    };
+    if order_differs {
+        let order = session.tools.presets.iter().map(|p| p.name.clone()).collect();
+        out.unaccepted_order = Some(PendingOrder { order, entry_order: live_index.entry_order });
+    }
+
     let live_groups: HashSet<&str> = live_by_group.iter().map(|(g, _)| g.as_str()).collect();
     for (group, live_items) in &live_by_group {
         let file = group_file_name(group);
@@ -2631,13 +2813,27 @@ fn collect_pending_reload(session: &Session, prev: &PresetStore, builtins: &[pho
         }
     }
 
-    let persisted_pattern_ids: HashSet<&str> = prev.patterns.index.iter().map(|e| e.id.as_str()).collect();
+    let persisted_patterns: HashMap<&str, &patterns::Entry> = prev.patterns.index.iter().map(|e| (e.id.as_str(), e)).collect();
     for p in &session.patterns.items {
-        if !crate::pattern_cmds::is_pristine_builtin(p, builtins)
-            && (!persisted_pattern_ids.contains(p.id.as_str())
-                || prev.patterns.failed.contains(&p.id)
-                || (out.prev_patterns_pixels_unsynced && !session.patterns.stored.contains_key(&p.id)))
-        {
+        if crate::pattern_cmds::is_pristine_builtin(p, builtins) {
+            continue;
+        }
+        let is_pending = match persisted_patterns.get(p.id.as_str()) {
+            None => true,
+            Some(&accepted) => {
+                let (cur_w, cur_h) = session.patterns.stored.get(&p.id).copied().unwrap_or((p.width, p.height));
+                let metadata_changed = accepted.name != p.name
+                    || accepted.width != cur_w
+                    || accepted.height != cur_h
+                    || accepted.source_mode != p.source_mode
+                    || accepted.source_table != p.source_table;
+                let pixels_changed = out.prev_patterns_pixels_unsynced
+                    && !session.patterns.stored.contains_key(&p.id)
+                    && prev.patterns.accepted_generations.get(&p.id).copied() != Some(p.surface.generation());
+                prev.patterns.failed.contains(&p.id) || metadata_changed || pixels_changed
+            }
+        };
+        if is_pending {
             let full_key = patterns::file_name(&p.id);
             let preview_key = patterns::preview_name(&p.id);
             out.unaccepted_patterns.push(PendingPattern {
