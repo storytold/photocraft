@@ -3670,10 +3670,13 @@ pub(crate) fn preview_document_for_target(
     }
     let mut s = photocraft_engine::Session::new();
     s.color_mut().settings = color.clone();
-    if let Some((foreground, background)) = tool_colors {
-        s.tools.foreground = foreground;
-        s.tools.background = background;
-    }
+    let take_colors = |tools: &mut photocraft_engine::ToolState| {
+        if let Some((foreground, background)) = tool_colors {
+            tools.foreground = foreground;
+            tools.background = background;
+        }
+    };
+    take_colors(&mut s.tools);
     s.set_inline_job_ctx(cancel.cloned());
     let doc_id = proxy.id;
     // A locked position was asked about when the dialog opened, and OK asks again. This copy doesn't know which text is
@@ -3703,6 +3706,8 @@ pub(crate) fn preview_document_for_target(
         && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Multichannel && st.doc.quick_mask.is_none())
     {
         s.execute("channel.target", json!({"channel": "composite"})).ok()?;
+        // Every ink together has a pair of colours of its own (#28469), which this session only has the default of.
+        take_colors(&mut s.tools);
     }
     if let Some(ids) = round_corner_layers {
         // The session above selects the active layer alone: select the layers OK sees, so the one run below
