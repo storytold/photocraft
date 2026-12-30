@@ -2255,6 +2255,11 @@ pub fn open_previewing(app: &mut PhotocraftApp, command: &str) -> Result<DialogI
     open_as(app, command, true, None, None, &Map::new())
 }
 
+/// Whether the filter draws a new pattern on every run and its dialog previews it.
+fn draws_new_pattern(command: &str) -> bool {
+    matches!(command, "filter.pixelate.crystallize" | "filter.pixelate.mezzotint")
+}
+
 /// Opens Color Table for a recorded step: its menu lists Web when the step names that table (#14363).
 pub(crate) fn open_recorded_color_table(app: &mut PhotocraftApp, params: &Value) -> Result<DialogId, String> {
     open_as(app, rows::COLOR_TABLE, previews(rows::COLOR_TABLE), None, Some(params), &Map::new())
@@ -2279,9 +2284,9 @@ fn open_as(
     }
     let mut fields = fields(app, command, &params);
     overlay(&params, fixed, &mut fields);
-    // Crystallize draws new cells on every run: the preview and OK share a seed drawn here, and the Seed field keeps
-    // its 0 (#27685).
-    if command == "filter.pixelate.crystallize" {
+    // Crystallize and Mezzotint draw a new pattern on every run: the preview and OK share a seed drawn here, and the
+    // Seed field keeps its 0 (#27685, #30872).
+    if draws_new_pattern(command) {
         fields.set(photocraft_engine::filters_ext::DRAWN_SEED, FieldValue::Json(json!(photocraft_engine::filters_ext::fresh_seed())));
     }
     if let Some(recorded) = recorded {

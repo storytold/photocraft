@@ -390,6 +390,13 @@ fn imported_group_d_playback_matches_direct_commands_across_modes_and_depths() {
                 imported.actions_mut().list.set_step(0, solarize, false).unwrap();
             }
             imported.actions_mut().list.set_dialog(0, 0, true).unwrap();
+            // Mezzotint draws a new pattern on every run (#30872): with a seed both sides get the same one.
+            let list = &mut imported.actions_mut().list;
+            let mezzotint = list.actions()[0].steps.iter().position(|step| step.command == "filter.pixelate.mezzotint").unwrap();
+            let unseeded = list.actions()[0].steps[mezzotint].clone();
+            let mut step = unseeded.clone();
+            step.params["seed"] = json!(7);
+            list.replace_step(0, mezzotint, step).unwrap();
             let steps = imported.actions().list.actions()[0].steps.clone();
             // Extrude is refused in these documents (#29824), Tiles in RGB 16 and 32 bit (#32177).
             let refused: Vec<usize> = steps
@@ -442,6 +449,8 @@ fn imported_group_d_playback_matches_direct_commands_across_modes_and_depths() {
                 imported.execute("edit.redo", json!({})).unwrap();
             }
             assert_eq!(imported.active().unwrap().doc.as_ref(), after_doc.as_ref(), "{depth}/{mode} redo");
+            // An actions file has no place for the seed.
+            imported.actions_mut().list.replace_step(0, mezzotint, unseeded).unwrap();
             let saved = saved_items(&mut imported);
             assert!(!saved[10].enabled);
             assert!(saved[0].with_dialog);
