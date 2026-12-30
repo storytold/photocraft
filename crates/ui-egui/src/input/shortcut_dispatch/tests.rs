@@ -1585,6 +1585,21 @@ fn the_file_new_alternate_gives_way_to_a_chord_the_user_assigned_to_file_open() 
     let cleared_main = fired(&[("file.new", ""), ("file.open", "Cmd+Alt+N")], &[], &["Cmd+Alt+N", "Cmd+N"]);
     assert_eq!(cleared_main[0], ["file.open"], "the remaining default alternate gives way");
     assert!(cleared_main[1].is_empty(), "the cleared primary key stays cleared");
+    // A spaced spelling binds nothing to File Open, so New has nothing to give way to.
+    let unbound_main = fired(&[("file.open", "Ctrl + Alt + N")], &[], &["Cmd+Alt+N"]);
+    assert_eq!(unbound_main[0], ["file.new"], "an unbound main key takes nothing from New");
+    let unbound_further = fired(&[], &[("file.open", "Cmd + Alt + N")], &["Cmd+Alt+N"]);
+    assert_eq!(unbound_further[0], ["file.new"], "an unbound further key takes nothing from New");
+    // The runtime's own commands get their main key as saved, so the same spelling binds there.
+    let mut session = realistic();
+    session.prefs.edit(|prefs| {
+        prefs.shortcuts.insert("view.zoomIn".into(), "Cmd + Alt + N".into());
+    });
+    let mut h = app_harness(PhotocraftApp::new(session, services()));
+    put_focus(&mut h, Place::Canvas);
+    set_dry_run(&h.ctx, true);
+    press(&mut h, "Cmd+Alt+N");
+    assert_eq!(logged(&h), ["view.zoomIn"], "a runtime command's key is bound as saved");
 }
 
 #[test]
