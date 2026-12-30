@@ -74,15 +74,19 @@ fn index_param(m: &mut Map<String, Value>, k: &str, names: &[&str]) {
     }
 }
 
-/// Flattened polylines of the path Flame follows: `path` (a saved path name, `"work"`), else the
-/// work path, else the first saved path. `None` when the document has no path.
-fn flame_paths(s: &Session, p: &Value) -> Option<Vec<Vec<(f32, f32)>>> {
-    let d = s.active()?;
-    let doc = &d.doc;
-    let path = match p.get("path").and_then(Value::as_str) {
-        Some(n) if !n.is_empty() && !n.eq_ignore_ascii_case("work") => doc.paths.iter().find(|sp| sp.name == n).map(|sp| &sp.path),
-        _ => doc.work_path.as_ref().filter(|path| !path.is_empty()).or_else(|| doc.paths.first().map(|sp| &sp.path)),
-    }?;
+/// A named Flame path must exist, including on playback (#30270). Only an omitted or blank
+/// choice falls back to the work path, then the first saved path, then the built-in curve.
+pub(crate) fn flame_path<'a>(s: &'a Session, p: &Value) -> Result<Option<&'a photocraft_doc::Path>> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let Some(name) = p.get("path").and_then(Value::as_str).filter(|name| !name.is_empty()) else {
+        return Ok(doc.work_path.as_ref().filter(|path| !path.is_empty()).or_else(|| doc.paths.first().map(|sp| &sp.path)));
+    };
+    let path = if name.eq_ignore_ascii_case("work") { doc.work_path.as_ref() } else { doc.paths.iter().find(|sp| sp.name == name).map(|sp| &sp.path) };
+    path.map(Some).ok_or_else(|| EngineError::Other(format!("no path named \"{name}\"")))
+}
+
+/// Flatten the selected path into the polylines Flame follows.
+fn flame_paths(path: &photocraft_doc::Path) -> Option<Vec<Vec<(f32, f32)>>> {
     let polys: Vec<Vec<(f32, f32)>> = photocraft_vector::flatten_path(path, 0.5)
         .into_iter()
         .map(|pl| {
@@ -162,7 +166,7 @@ fn run_flame(s: &mut Session, p: &Value) -> Result<Value> {
     }
     whole_numbers(&mut m, &["seed"]);
     let spec: FlameSpec = spec_from(m)?;
-    let found = flame_paths(s, p);
+    let found = flame_path(s, p)?.and_then(flame_paths);
     let used_path = found.is_some();
     let paths = found.unwrap_or_else(|| {
         let c = canvas(s).unwrap_or(Rect::new(0, 0, 1, 1));

@@ -1193,6 +1193,14 @@ fn command_defaults(app: &PhotocraftApp, command: &str, params: &[Param]) -> Map
         map.insert("width".into(), json!(if fits { w } else { 0 }));
         map.insert("height".into(), json!(if fits { h } else { 0 }));
     }
+    // Capture the Paths selection for preview, OK and action recording (#30270). A layer's own
+    // path is distinct from a saved path called "layer".
+    if command == "filter.render.flame"
+        && let Some(path) = crate::vector_ui::selected_document_path(app)
+        && (path != "layer" || app.ui.selected_path_saved)
+    {
+        map.insert("path".into(), json!(path));
+    }
     // Define Custom Shape defines the path targeted in the Paths panel; the dialog has no row for it.
     if command == "edit.defineCustomShape"
         && let Some(path) = crate::menus::targeted_custom_shape_path(app)
@@ -4022,6 +4030,9 @@ mod fade_layout_tests;
 #[cfg(test)]
 #[path = "feather_selection_labels_tests.rs"]
 mod feather_selection_labels_tests;
+#[cfg(test)]
+#[path = "flame_selected_path_tests.rs"]
+mod flame_selected_path_tests;
 #[cfg(test)]
 mod global_light_angle_range_tests;
 #[cfg(test)]
