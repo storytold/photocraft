@@ -478,3 +478,65 @@ fn curved_path_repeated_live_updates_stay_linear_and_match_replay() {
     replay_s.execute("paint.smudge", params).unwrap();
     assert_eq!(layer_pixels(&live_s), layer_pixels(&replay_s), "128-point curved-path live preview must match replay bit-for-bit");
 }
+
+#[test]
+fn live_preview_shows_faster_arm_when_mirror_collapses_and_matches_replay() {
+    let make_session = || {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 400, "height": 400})).unwrap();
+        s.execute("layer.new.layer", json!({"name": "Paint"})).unwrap();
+        s.edit("white", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 400, 400), &[1.0, 1.0, 1.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.tools.foreground = [0.0, 0.0, 1.0, 1.0];
+        s.execute("tools.setBrush", json!({"brush": {"smoothing": {"enabled": false}, "airbrush": false}})).unwrap();
+        s.execute("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[150, 150], [250, 150], [250, 250], [150, 250]]}]}}))
+            .unwrap();
+        s.execute("paint.symmetryFromPath", json!({"name": "work"})).unwrap();
+        s
+    };
+
+    let mut live_s = make_session();
+    let mut replay_s = make_session();
+    // Every input point reflects to [200, 200] across the closed square path, so the mirror only
+    // generates its initial dab while the primary arm keeps moving.
+    let pts = [[200.0, 100.0], [300.0, 200.0], [200.0, 300.0], [100.0, 200.0]];
+    let params = json!({
+        "points": pts,
+        "size": 16,
+        "hardness": 100,
+        "spacing": 25,
+        "strength": 95,
+        "fingerPainting": true,
+    });
+    let mut start = params.clone();
+    start["points"] = json!([pts[0]]);
+    let mut live = LiveDab::begin(&live_s, "paint.smudge", &start).unwrap();
+    let layer_id = live_s.active().unwrap().active_layer.unwrap();
+    let live_pixel = |live: &LiveDab, x: i32, y: i32| {
+        let buf = live.doc.layer(layer_id).unwrap().surface().unwrap().read_region(Rect::new(x, y, x + 1, y + 1));
+        [buf[0], buf[1], buf[2], buf[3]]
+    };
+
+    for p in &pts[1..] {
+        live.push(&[StrokePoint::new(p[0], p[1], 1.0)]).unwrap();
+    }
+
+    // Before offer_live_dab, the faster primary arm must already be visible on `live.doc` well
+    // past its first dab at [200, 100], while the collapsed mirror dab at [200, 200] is also shown.
+    let along_first_seg = live_pixel(&live, 220, 120);
+    let at_second_corner = live_pixel(&live, 300, 200);
+    let at_mirror = live_pixel(&live, 200, 200);
+    assert!(along_first_seg[0] < 0.9 && along_first_seg[2] > 0.95, "primary arm must stay visible during live preview past dab 0: {along_first_seg:?}");
+    assert!(at_second_corner[0] < 0.98 && at_second_corner[2] > 0.95, "primary arm corner [300, 200] must be visible before commit: {at_second_corner:?}");
+    assert!(at_mirror[0] < 0.9 && at_mirror[2] > 0.95, "collapsed mirror dab at [200, 200] must be visible before commit: {at_mirror:?}");
+    assert_eq!(live.symmetric_replay_count(), 0, "collapsing mirror must not trigger full-stroke replays");
+
+    live_s.offer_live_dab(live).unwrap();
+    let res = live_s.execute("paint.smudge", params.clone()).unwrap();
+    assert_eq!(res["fromLive"], true, "closed-square symmetry stroke should commit from live preview");
+    replay_s.execute("paint.smudge", params).unwrap();
+    assert_eq!(layer_pixels(&live_s), layer_pixels(&replay_s), "committed pixels must match replay bit-for-bit");
+}
