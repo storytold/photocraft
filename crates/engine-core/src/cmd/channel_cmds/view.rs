@@ -452,8 +452,8 @@ pub(crate) fn keep_view_for_undo(s: &mut Session, before: Option<(u64, ChannelVi
     keep_view(s, before, None);
 }
 
-/// The change a step made to the channel view, which redo makes again to the view the user has
-/// then, so a target or eye set after the undo stays (#20748).
+/// The change a step replays on redo. Index changes can keep a target or eye set after undo on
+/// the same channel (#20748). Steps that set the whole view restore their saved view.
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub(crate) enum RedoView {
     /// Delete Channel: [`ChannelView::remove_alpha`], then the eye of a lone ink comes on again
@@ -477,8 +477,8 @@ pub(crate) enum RedoView {
     /// Another colour mode, from one with `before` colour channels to one with `after`:
     /// [`ChannelView::change_mode`].
     ChangeMode { before: usize, after: usize },
-    /// A step that sets the whole view after its edit (Image › Mode › Multichannel): redo brings
-    /// that view back.
+    /// Redo restores the whole view set after an edit, such as a conversion into or out of
+    /// Multichannel.
     Whole(Box<ChannelView>),
 }
 
@@ -613,8 +613,8 @@ pub(crate) fn keep_inactive_row_for_undo(s: &mut Session, before: Option<(u64, C
     }
 }
 
-/// The change can give channels other indices. A step that set the whole view counts: Image › Mode ›
-/// Multichannel puts the inks before the other channels.
+/// The change can give channels other indices. A step that set the whole view counts, for
+/// example when converting into or out of Multichannel shifts the alpha channels.
 fn moves_channels(change: &RedoView) -> bool {
     matches!(change, RedoView::DeleteAlpha(_) | RedoView::FirstPlateToGray | RedoView::MoveAlpha { .. } | RedoView::Whole(_))
 }
@@ -624,10 +624,9 @@ fn moves_channels(change: &RedoView) -> bool {
 /// only, as the document follows later. `session_changed`: the step turned Quick Mask on or off, which ends the Quick Mask
 /// session the inactive row belonged to (a jump installs only its last document, so `fix_view` never sees the states in
 /// between); the step's own saved view, if any, then applies on top. A step that moved channels to other
-/// indices (Delete Channel, Channel Order, Multichannel to Grayscale) or set the whole view (Image › Mode ›
-/// Multichannel among them) keeps the channels' identity, so a target or eye does not land on the channel
-/// that took the index: going back brings the saved view back, going forward makes the step's changes to
-/// the view, as Undo and Redo do. `doc` is the document the step reached.
+/// indices or set the whole view, such as a conversion into or out of Multichannel, keeps the target
+/// and eyes on the intended channels. Going back restores the saved view and going forward replays
+/// the step's view changes, as Undo and Redo do. `doc` is the document the step reached.
 pub(crate) fn pass_quick_mask_row(st: &mut DocState, doc: &Document, left: Option<u64>, undoing: bool, session_changed: bool) {
     if session_changed {
         st.channel_view.activate_quick_mask();
@@ -668,10 +667,9 @@ pub(crate) fn pass_quick_mask_row(st: &mut DocState, doc: &Document, left: Optio
     }
 }
 
-/// Redo just left the state `left` for the current one: when that redid a step that kept its change
-/// to the view, make that change again to the current view, so its channel indices match the
-/// redone channels and the rest of the view stays. Call before the view is checked against the
-/// redone document, which would drop a shifted channel's index.
+/// After redo leaves `left` for the current state, apply the step's saved view change so the
+/// channel indices match the redone channels. Call before checking the view against the redone
+/// document, which would drop a shifted channel's index.
 pub(crate) fn restore_view_after_redo(st: &mut DocState, left: Option<u64>) {
     let Some(left) = left else { return };
     let Some(id) = st.history.row_id(st.history.past_len()) else { return };

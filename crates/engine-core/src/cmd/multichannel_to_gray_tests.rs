@@ -151,6 +151,37 @@ fn a_history_jump_across_multichannel_matches_undo_and_redo() {
 }
 
 #[test]
+fn leaving_multichannel_restores_the_composite_and_hidden_alpha_on_redo() {
+    for (command, conversion) in [("image.mode.rgb", "channels"), ("image.mode.grayscale", "appearance")] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 16, "height": 8, "mode": "rgb", "depth": 8})).unwrap();
+        s.execute("channel.new", json!({"name": "Alpha 1", "fill": "black"})).unwrap();
+        s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+        s.execute("channel.setVisible", json!({"channel": "Alpha 1", "visible": false})).unwrap();
+        let first = s.active().unwrap().history.past_len();
+        let expected = (ChannelTarget::Composite, false, vec![false]);
+        assert_eq!(target_and_eyes(&s), expected);
+
+        s.execute("image.mode.multichannel", json!({})).unwrap();
+        let inks = target_and_eyes(&s);
+        let out = s.execute(command, json!({})).unwrap();
+        assert_eq!(out["converted"], conversion);
+        let last = s.active().unwrap().history.past_len();
+        assert_eq!(target_and_eyes(&s), expected);
+
+        s.execute("history.selectState", json!({"state": first})).unwrap();
+        assert_eq!(target_and_eyes(&s), expected);
+        s.execute("history.selectState", json!({"state": last})).unwrap();
+        assert_eq!(target_and_eyes(&s), expected, "{command} after a history jump");
+
+        assert!(s.undo());
+        assert_eq!(target_and_eyes(&s), inks);
+        assert!(s.redo());
+        assert_eq!(target_and_eyes(&s), expected, "{command} after redo");
+    }
+}
+
+#[test]
 fn every_ink_targeted_is_the_picture_wherever_the_target_index_sits() {
     let mut s = triplet();
     s.execute("channel.move", json!({"channel": "Cyan", "to": 1})).unwrap();

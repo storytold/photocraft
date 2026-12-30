@@ -257,7 +257,7 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, _p: &Value) -> Resu
     } else {
         spots.iter().enumerate().map(|(i, &spot)| (!spot).then(|| spots.iter().take(i).filter(|&&sp| !sp).count())).collect()
     };
-    let view_before = first_as_gray.then(|| crate::channel_cmds::view_before_step(s)).flatten();
+    let view_before = crate::channel_cmds::view_before_step(s);
     if first_as_gray {
         view.target_picture_plate();
     }
@@ -317,10 +317,15 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, _p: &Value) -> Resu
         Ok(if reinterpret { "channels" } else { "appearance" })
     })?;
     remap_view(s, &view, &map);
-    if first_as_gray {
-        // The first plate leaves the channels as Delete Channel does: redo makes that change to the
-        // view the user has then, so an eye set after the undo stays on a plate that survives.
-        crate::channel_cmds::keep_view_for_undo_and_redo(s, view_before, crate::channel_cmds::RedoView::FirstPlateToGray);
+    if let Some(st) = s.active() {
+        let redo = if first_as_gray {
+            // Replay the removal on the current view so an eye set after undo stays on a surviving plate.
+            crate::channel_cmds::RedoView::FirstPlateToGray
+        } else {
+            // Restore the remapped target and eyes after the inks leave their old indices.
+            crate::channel_cmds::RedoView::Whole(Box::new(st.channel_view.clone()))
+        };
+        crate::channel_cmds::keep_view_for_undo_and_redo(s, view_before, redo);
     }
     Ok(json!({ "mode": format!("{mode:?}").to_lowercase(), "from": "multichannel", "converted": how }))
 }
