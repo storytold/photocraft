@@ -80,20 +80,46 @@ fn several_pixel_layers_grey_both_buttons_and_one_layer_enables_them_again() {
     }
 }
 
-#[test]
-fn a_click_or_a_key_on_a_greyed_button_does_nothing() {
-    let (mut h, [a, b]) = harness();
-    select(&mut h, &[a, b]);
-    let before = document(&h);
-    for label in ACTIONS {
-        buttons(&h, label)[0].click();
-        h.run_steps(4);
-        for key in [Key::Enter, Key::Space] {
-            h.key_press(key);
-            h.run_steps(4);
+/// Runs frames until the command a button started, if any, has ended.
+fn finish_jobs(h: &mut H) {
+    for _ in 0..1000 {
+        if !h.state().session.has_jobs() {
+            break;
         }
-        assert_eq!(document(&h), before, "{label}");
-        assert!(h.state().session.active_job().is_none(), "{label} started nothing");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.run_steps(1);
+    }
+    assert!(!h.state().session.has_jobs(), "the command ended");
+    h.run_steps(2);
+}
+
+/// Whether `press` on the `label` button changes the document. The button gets the focus while B alone is selected, then
+/// `selected` is selected.
+fn acts(label: &str, selected: fn([u64; 2]) -> Vec<u64>, press: impl Fn(&mut H)) -> bool {
+    let (mut h, ids) = harness();
+    select(&mut h, &ids[1..]);
+    buttons(&h, label)[0].focus();
+    h.run_steps(4);
+    assert!(buttons(&h, label)[0].is_focused(), "{label} has the focus");
+    select(&mut h, &selected(ids));
+    let before = document(&h);
+    press(&mut h);
+    h.run_steps(4);
+    finish_jobs(&mut h);
+    document(&h) != before
+}
+
+#[test]
+fn a_click_or_a_key_acts_for_one_layer_and_does_nothing_on_a_greyed_button() {
+    for label in ACTIONS {
+        let click = |h: &mut H| buttons(h, label)[0].click();
+        assert!(acts(label, |[_, b]| vec![b], click), "a click on {label}, one layer");
+        assert!(!acts(label, |[a, b]| vec![a, b], click), "a click on {label}, two layers");
+        for key in [Key::Enter, Key::Space] {
+            let press = |h: &mut H| h.key_press(key);
+            assert!(acts(label, |[_, b]| vec![b], press), "{key:?} on {label}, one layer");
+            assert!(!acts(label, |[a, b]| vec![a, b], press), "{key:?} on {label}, two layers");
+        }
     }
 }
 
