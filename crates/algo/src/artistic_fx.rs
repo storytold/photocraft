@@ -765,6 +765,11 @@ pub(crate) fn reach(effects: &[GalleryEffect]) -> i32 {
 
 /// Runs a stack of effects over `out` (the source covers `out` grown by [`reach`]).
 pub(crate) fn run(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
+    run_in(effects, src, out, ctx, ctx.bounds)
+}
+
+/// Plaster uses the canvas size even when the gallery is positioned at a selection.
+pub(crate) fn run_in(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx, canvas: Rect) -> Vec<f32> {
     let n = src.ch;
     let r = src.rect;
     let (w, h) = (r.width() as usize, r.height() as usize);
@@ -777,7 +782,7 @@ pub(crate) fn run(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx) 
     // The reach that sized `src` comes from the clamped values, so the pixels must use them too.
     let cover = glow_cover(effects, src, r, ctx);
     for e in effects.iter().map(GalleryEffect::clamped) {
-        apply(&e, &mut win, &hidden, ctx, alpha, cover.as_deref());
+        apply(&e, &mut win, &hidden, ctx, alpha, cover.as_deref(), canvas);
     }
     finish(&win, src, out, ctx)
 }
@@ -791,13 +796,14 @@ pub(crate) fn is_global(effects: &[GalleryEffect]) -> bool {
 /// over the whole image and it is traced; each tile then only fills in the traced shapes and
 /// runs the effects after it.
 pub(crate) struct Prepared {
+    canvas: Rect,
     traced: cutout::Traced,
     rest: Vec<GalleryEffect>,
 }
 
 impl Prepared {
     /// `None` for a stack that has no Cutout (it runs tile by tile as usual).
-    pub(crate) fn new(effects: &[GalleryEffect], src: &Image, ctx: &Ctx) -> Option<Prepared> {
+    pub(crate) fn new(effects: &[GalleryEffect], src: &Image, ctx: &Ctx, canvas: Rect) -> Option<Prepared> {
         // Held to the declared ranges once here (see `run`), so the traced shapes and the tiles agree.
         let effects = &effects.iter().map(GalleryEffect::clamped).collect::<Vec<_>>();
         let last = effects.iter().rposition(|e| e.filter == F::Cutout)?;
@@ -810,10 +816,10 @@ impl Prepared {
         let hidden = hidden_mask(src, r, ctx);
         let cover = glow_cover(before, src, r, ctx);
         for e in before {
-            apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref());
+            apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref(), canvas);
         }
         let traced = cutout::trace(&win.c, cutout_rect(r), &cutout_settings(effects.get(last)?));
-        Some(Prepared { traced, rest: effects.get(last + 1..).unwrap_or_default().to_vec() })
+        Some(Prepared { canvas, traced, rest: effects.get(last + 1..).unwrap_or_default().to_vec() })
     }
 
     /// The stack's result over `out` (`src` is the image it was prepared from).
@@ -828,7 +834,7 @@ impl Prepared {
         let hidden = hidden_mask(src, r, ctx);
         let cover = glow_cover(&self.rest, src, r, ctx);
         for e in &self.rest {
-            apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref());
+            apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref(), self.canvas);
         }
         finish(&win, src, out, ctx)
     }
@@ -865,11 +871,11 @@ fn glow_cover(effects: &[GalleryEffect], src: &Image, r: Rect, ctx: &Ctx) -> Opt
 
 /// Applies one gallery effect to the working window in place, whose alpha is `cover` (see [`glow_cover`]). Each category
 /// handles its own filters and reports whether the effect was one of them.
-fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Option<&Image>, cover: Option<&[f32]>) {
+fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Option<&Image>, cover: Option<&[f32]>, canvas: Rect) {
     let handled = apply_artistic(e, win)
         || apply_brush_strokes(e, win)
         || apply_distort(e, win, cover)
-        || apply_sketch(e, win, ctx)
+        || apply_sketch(e, win, ctx, canvas)
         || apply_stylize_texture(e, win, hidden, ctx, alpha);
     debug_assert!(handled, "every gallery filter belongs to a category");
 }
@@ -1381,7 +1387,7 @@ fn photocopy_tone(p: &Px) -> f32 {
 }
 
 /// Sketch filters (foreground is ink, background is paper).
-fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
+fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx, canvas: Rect) -> bool {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
     let (fg, bg) = (rgb(e.foreground), rgb(e.background));
@@ -1543,16 +1549,32 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             }
         }
         F::Plaster => {
-            let bal = g("imageBalance") / 50.0;
+            let bal = (g("imageBalance") / 50.0).min(0.99);
             let mut l = win.c.iter().map(channel_mean).collect::<Vec<f32>>();
             blur1(&mut l, w, h, 0.5 + g("smoothness") * 0.8);
-            let mut m: Vec<f32> = l.iter().map(|&v| smoothstep(bal + 0.1, bal - 0.1, v)).collect();
-            blur1(&mut m, w, h, 1.5);
-            let (gx, gy) = sobel(&m, w, h);
-            let lt = light_dir(e.choice("light"));
+            for v in &mut l {
+                *v = if bal == 0.0 { 1.0 } else { smoothstep(bal - 0.008, bal + 0.008, *v) };
+            }
+            // Soften the relief separately to keep the boundary of the lit area sharp.
+            let mut relief = l.clone();
+            blur1(&mut relief, w, h, 1.5);
+            // Sample opposite slopes two pixels along the light direction.
+            let light = e.choice("light");
+            let (lx, ly) = light_dir(light);
+            let (dx, dy) = ((2.0 * lx).round() as isize, (2.0 * ly).round() as isize);
+            let height = |x: isize, y: isize| relief[y.clamp(0, h as isize - 1) as usize * w + x.clamp(0, w as isize - 1) as usize];
+            let position = |v: i32, start: i32, length: u32| clamp01((i64::from(v) - i64::from(start)) as f32 / length.saturating_sub(1).max(1) as f32);
             for i in 0..win.c.len() {
-                let f = shade(gx[i], gy[i], lt, 6.0).clamp(0.0, 2.0);
-                win.c[i] = map(mix(bg, fg, m[i] * 0.6), |v| v * f);
+                let (x, y) = win.xy(i);
+                let ramp = match light {
+                    "top" => 1.0 - position(y, ctx.bounds.y0, canvas.height()),
+                    "bottom" => position(y, ctx.bounds.y0, canvas.height()),
+                    "left" => 1.0 - position(x, ctx.bounds.x0, canvas.width()),
+                    _ => 1.0,
+                };
+                let (u, v) = ((i % w) as isize, (i / w) as isize);
+                let rim = (height(u + dx, v + dy) - height(u - dx, v - dy)) * 0.8;
+                win.c[i] = mix(fg, bg, l[i] * clamp01(ramp + rim));
             }
         }
         F::Reticulation => {

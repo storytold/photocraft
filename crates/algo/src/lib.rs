@@ -770,11 +770,14 @@ impl FilterParams {
     }
 
     /// Whether the filter places and sizes its pattern by the canvas even with a selection
-    /// (Clouds, Fibers), moves the whole canvas under it (Offset, #31289), limits its working
+    /// (Clouds, Fibers, the Plaster light ramp), moves the whole canvas under it (Offset, #31289), limits its working
     /// area to the canvas (Average), or compares a pixel with neighbours past the selection's edge
     /// (Trace Contour, #32265). The output area is still clipped to the selection; Average also
     /// weights its mean by that coverage.
     pub fn sizes_by_canvas(&self) -> bool {
+        if let FilterParams::FilterGallery { effects } = self {
+            return effects.iter().any(|e| e.filter == GalleryFilter::Plaster);
+        }
         matches!(
             self,
             FilterParams::Clouds { .. }
@@ -793,6 +796,17 @@ impl FilterParams {
                 | FilterParams::Offset { .. }
                 | FilterParams::TraceContour { .. }
         )
+    }
+
+    /// Plaster needs the canvas for the slope of its light ramp. The selection still
+    /// positions every effect in the stack, including effects on either side of Cutout.
+    fn gallery_bounds(&self, area: Rect, bounds: Rect, selection: Option<&Surface>) -> Rect {
+        if matches!(self, FilterParams::FilterGallery { .. }) && self.sizes_by_canvas() {
+            // Keep a mask extending off canvas inside the admitted whole-image read.
+            selection.map(|s| s.content_bounds().intersect(&bounds.union(&area))).filter(|b| !b.is_empty()).unwrap_or(bounds)
+        } else {
+            bounds
+        }
     }
 
     /// Human-readable name.
@@ -1695,6 +1709,8 @@ fn apply_tiled_with_impl(
     let tile =
         if checked_sharpen || matches!(params, FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) { tile.clamp(1, 2048) } else { tile };
     let fmt = surface.format();
+    let canvas = bounds;
+    let bounds = params.gallery_bounds(area, canvas, selection);
     let ctx = Ctx { bounds, mode: fmt.mode, alpha: fmt.alpha };
     let ab_mid = sharpen::lab_ab_mid(fmt.mode, fmt.sample);
     // Read here, on the calling thread: the tiles below may run on other threads.
@@ -1736,7 +1752,7 @@ fn apply_tiled_with_impl(
     let shared = (halo == Halo::Bounds).then(|| global_source(surface, params, area, bounds));
     // A Filter Gallery stack with a Cutout traces the whole image once; tiles only fill it in.
     let gallery = match (params, &shared) {
-        (FilterParams::FilterGallery { effects }, Some(src)) => artistic_fx::Prepared::new(effects, src, &ctx),
+        (FilterParams::FilterGallery { effects }, Some(src)) => artistic_fx::Prepared::new(effects, src, &ctx, canvas),
         _ => None,
     };
     if ctl.cancelled() {
@@ -1874,6 +1890,7 @@ fn apply_tiled_with_impl(
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
                 FilterParams::HsbHsl { input, output } if rgb_document => Some(other2::hsb_hsl(src, *t, &ctx, input, output, fmt.sample)),
                 FilterParams::TraceContour { level, upper } => Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample)),
+                FilterParams::FilterGallery { ref effects } => Some(artistic_fx::run_in(effects, src, *t, &ctx, canvas)),
                 _ => Some(kernel(params, src, *t, &ctx)),
             },
         }) else {
@@ -2316,6 +2333,10 @@ mod tiles_grid_tests;
 
 #[cfg(test)]
 mod clouds_cmyk_tests;
+
+#[cfg(test)]
+mod filter_gallery_plaster_tests;
+
 #[cfg(test)]
 mod twirl_mapping_tests;
 
