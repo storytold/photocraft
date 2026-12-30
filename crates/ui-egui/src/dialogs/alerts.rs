@@ -79,6 +79,7 @@ fn alert_once_under(app: &mut PhotocraftApp, title: &str, message: impl Into<Str
     let prompt = StandardPrompt::custom(message.into())
         .title(title.to_owned())
         .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .escape(PromptChoice::Proceed)
         .dont_show_again()
         .tag(AlertOnce { pref });
     open_prompt_under(app, prompt, parent).ok().or_else(|| prompt_tagged::<AlertOnce>(app))
@@ -310,6 +311,10 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     let Some(AlertOnce { pref }) = answer.take_tag::<AlertOnce>() else { return false };
     if answer.skip {
         remember_skip(app, pref);
+    }
+    // The one of these alerts that something waits for: the box over a new symmetry path (#31596).
+    if pref == crate::symmetry_ui::UNSUPPORTED_PATH_PREF {
+        crate::symmetry_ui::open_panel_box(app);
     }
     true
 }
