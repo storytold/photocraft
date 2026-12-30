@@ -34,6 +34,8 @@ fn harness() -> H {
     PhotocraftApp::setup_context(&h.ctx, Default::default());
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, cmds::CREATE, json!({})).unwrap();
+    let id = h.state().framework.dialogs.open_dialogs()[0].id;
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
     h.run_steps(4);
     h
 }
