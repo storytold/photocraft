@@ -180,29 +180,29 @@ fn the_invert_page_starts_on_adjustment_under_another_inspector_target() {
     assert_eq!(h.query_all_by_label("No options for Invert").count(), 1, "and shows the Adjustment page");
 }
 
-/// #34495: a mask deleted while its page is open takes the tabs away, and the next mask opens on Adjustment.
+/// #34495: a mask deleted while its page is open takes the tabs away and leaves the keyboard focus on the page that
+/// stays; the layer's settings open on Adjustment with its next mask.
 #[test]
-fn an_invert_layer_given_a_mask_again_opens_on_the_adjustment_page() {
+fn an_invert_layer_whose_mask_is_deleted_on_its_page_goes_back_to_adjustment() {
     let mut h = app_harness("invert", "rgb", 8);
     let id = layer(&h).0;
-    // A new Invert layer made with a vector mask alone, its mask targeted and Properties on the layer's settings.
-    h.state_mut().run("layer.layerMask.delete", json!({"layer": id.0})).unwrap();
-    let add_vector_mask = |h: &mut egui_kittest::Harness<'_, Box<crate::PhotocraftApp>>| {
-        h.state_mut().run("layer.vectorMask.revealAll", json!({"layer": id.0})).unwrap();
-        h.state_mut().ui.properties_layer = Some(id.0);
-        h.state_mut().ui.vector_mask_target = true;
-        h.run_steps(3);
-    };
-    add_vector_mask(&mut h);
     invert_tab(&h, "Mask").click();
     h.run_steps(2);
     assert!(h.query_all_by_label("Density").next().is_some(), "the Mask page is open");
+    invert_tab(&h, "Mask").focus();
+    h.run_steps(2);
+    assert!(invert_tab(&h, "Mask").accesskit_node().is_focused(), "the Mask tab holds the keyboard focus");
 
-    h.state_mut().run("layer.vectorMask.delete", json!({"layer": id.0})).unwrap();
+    h.state_mut().run("layer.layerMask.delete", json!({"layer": id.0})).unwrap();
     h.run_steps(3);
     assert_eq!(h.query_all_by_role(egui::accesskit::Role::Tab).count(), 0, "no tabs without a mask");
     assert_eq!(h.query_all_by_label("No options for Invert").count(), 1, "the Adjustment page shows instead of an empty one");
+    assert!(h.query_all_by_role(egui::accesskit::Role::Button).any(|b| b.accesskit_node().is_focused()), "a button of the page has the focus");
 
-    add_vector_mask(&mut h);
-    assert!(invert_tab(&h, "Adjustment").accesskit_node().is_selected() == Some(true), "the new mask opens on Adjustment");
+    // The new mask is targeted; the layer's own thumbnail brings its settings back.
+    h.state_mut().run("layer.layerMask.revealAll", json!({"layer": id.0})).unwrap();
+    h.state_mut().run("channel.target.composite", json!({})).unwrap();
+    h.state_mut().ui.mask_target = false;
+    h.run_steps(3);
+    assert!(invert_tab(&h, "Adjustment").accesskit_node().is_selected() == Some(true), "the new mask leaves the settings on Adjustment");
 }

@@ -169,8 +169,9 @@ impl DisplayOrder<usize> for InvertPages {
 
 impl ItemSource<usize> for InvertPages {}
 
-/// The Properties title of an adjustment layer shown with Adjustment and Mask tabs, as in the reference application:
-/// the kind's name, never the layer's (Invert #25677, Posterize #25888). `None` for every other layer.
+/// The Properties title of the adjustment kinds that have Adjustment and Mask tabs while the layer has a mask
+/// ([`has_mask`]), as in the reference application: the kind's name, never the layer's (Invert #25677, Posterize
+/// #25888). `None` for every other layer.
 fn tabbed_title(content: &LayerContent) -> Option<&'static str> {
     match content {
         LayerContent::Adjustment(photocraft_doc::Adjustment::Invert) => Some(tl!("Invert")),
@@ -317,18 +318,27 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     };
     // An Invert layer's two pages: their tabs stand in the header row, beside the title (#25754). The page is kept
     // by the inspector's target, as the body's own state is: another target of the same layer opens on Adjustment.
-    // Deleting a mask changes the target, so the pages kept under every target of the layer are forgotten together: the
-    // count of runs without a mask is part of their key, and the layer's next mask opens on Adjustment (#34495).
-    let maskless_id = egui::Id::unique(("invert-properties-maskless", doc.id, layer.map(|l| l.id)));
-    let mut maskless = ui.ctx().data(|data| data.get_temp::<u64>(maskless_id)).unwrap_or(0);
-    let invert = layer.filter(|l| matches!(l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Invert)));
-    if invert.is_some_and(|l| !has_mask(l)) {
-        maskless = maskless.wrapping_add(1);
-        ui.ctx().data_mut(|data| data.insert_temp(maskless_id, maskless));
-    }
-    let page_id = egui::Id::unique(("invert-properties-tabs", target, maskless));
-    if shown == Body::Layer && invert.is_some_and(has_mask) {
-        inspector = inspector.title_room(invert_tabs_room(ui)).title_control(move |ui, _, room| invert_tabs(ui, room, page_id));
+    // A Posterize layer's page is kept the same way; its tabs stand in the body.
+    let (invert_page, posterize_page) = (egui::Id::unique(("invert-properties-tabs", target)), egui::Id::unique(("posterize-properties-tabs", target)));
+    let tabbed = layer.filter(|l| shown == Body::Layer && tabbed_title(&l.content).is_some());
+    let tabs_of = tabbed.filter(|l| has_mask(l)).map(|l| (doc.id, l.id));
+    let tabs_id = egui::Id::unique("properties-tabs-shown-for");
+    let tabs_before = ui.ctx().data(|data| data.get_temp(tabs_id)).unwrap_or(None);
+    ui.ctx().data_mut(|data| data.insert_temp(tabs_id, tabs_of));
+    let mut tabs_gone = false;
+    let panel = ui.max_rect().intersect(ui.clip_rect());
+    if let Some(l) = tabbed {
+        if !has_mask(l) {
+            // No mask, no tabs: the Adjustment page alone. The pages of both kinds are forgotten, as the layer may change
+            // its kind, so with its next mask the layer's settings show the Adjustment page again (#34495).
+            ui.ctx().data_mut(|data| {
+                data.remove::<usize>(invert_page);
+                data.remove::<usize>(posterize_page);
+            });
+            tabs_gone = tabs_before == Some((doc.id, l.id));
+        } else if matches!(l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Invert)) {
+            inspector = inspector.title_room(invert_tabs_room(ui)).title_control(move |ui, _, room| invert_tabs(ui, room, invert_page));
+        }
     }
     inspector.show(ui, |ui, _| {
         if combine && matches!(shown, Body::Document | Body::Layer) {
@@ -350,7 +360,12 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
             Body::Document => document_body(app, ui, selected),
             Body::Layer => {
                 let several = if page == MixedPage::Active { several_layers_box(app) } else { None };
-                layer_body(app, ui, layer, components, several, page_id);
+                let pages = (invert_page, posterize_page);
+                if tabs_gone {
+                    adjustments::keep_focus_in(ui, panel, |ui| layer_body(app, ui, layer, components, several, pages));
+                } else {
+                    layer_body(app, ui, layer, components, several, pages);
+                }
             }
         }
     });
@@ -453,18 +468,13 @@ fn several_layers_box(app: &mut PhotocraftApp) -> Option<[f64; 4]> {
 
 /// The controls of the active layer by kind. A frame comes before the kind sections. `components`: the Transform
 /// of selected path components is already shown, in place of the layer's. `several`: [`several_layers_box`].
-/// `invert_page`: where the header's tabs keep an Invert layer's page.
-fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool, several: Option<[f64; 4]>, invert_page: egui::Id) {
+/// `pages`: where the tabs keep an Invert and a Posterize layer's page.
+fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool, several: Option<[f64; 4]>, pages: (egui::Id, egui::Id)) {
     if let LayerContent::Adjustment(adj) = &layer.content {
         if matches!(adj, photocraft_doc::Adjustment::Invert) {
-            invert_properties(app, ui, layer, adj, invert_page);
+            invert_properties(app, ui, layer, adj, pages.0);
         } else if tabbed_title(&layer.content).is_some() && has_mask(layer) {
-            tabbed_adjustment_properties(app, ui, layer, adj);
-        } else if tabbed_title(&layer.content).is_some() {
-            // No mask, no Mask tab: the Adjustment page alone, and the layer's next mask opens on it again (#34495).
-            let tab_id = posterize_page_id(ui, layer.id);
-            ui.ctx().data_mut(|data| data.remove::<usize>(tab_id));
-            adjustment_controls(app, ui, layer.id, adj);
+            tabbed_adjustment_properties(app, ui, layer, adj, pages.1);
         } else {
             adjustment_controls(app, ui, layer.id, adj);
         }
@@ -534,15 +544,9 @@ fn invert_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     super::adjustment_bottom_row::row(app, ui, layer.id, adj);
 }
 
-/// Where a Posterize layer's tabs keep its page.
-fn posterize_page_id(ui: &egui::Ui, layer: LayerId) -> egui::Id {
-    ui.scope_id().with(("posterize-properties-tabs", layer.0))
-}
-
 /// The Adjustment and Mask tabs of a Posterize layer: the Adjustment page is the kind's editor, the Mask page the regular
-/// mask editor.
-fn tabbed_adjustment_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, adj: &photocraft_doc::Adjustment) {
-    let tab_id = posterize_page_id(ui, layer.id);
+/// mask editor. The page is kept at `tab_id`.
+fn tabbed_adjustment_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, adj: &photocraft_doc::Adjustment, tab_id: egui::Id) {
     let mut page = ui.ctx().data(|data| data.get_temp::<usize>(tab_id)).unwrap_or(0).min(1);
     let strip = TabStrip::new(Label::from(tl!("Posterize properties")))
         .kind(TabKind::Text)

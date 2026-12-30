@@ -116,6 +116,8 @@ fn a_layer_without_a_mask_has_no_tabs_and_comes_back_on_the_adjustment_page() {
     assert_eq!(tab_count(&h, "Mask"), 1, "a new layer has its mask and the Mask tab");
     click_tab(&mut h, "Mask");
     assert!(levels_field(&h).is_none(), "the Mask page is open");
+    h.query_all_by_role(Role::Tab).find(|tab| tab.accesskit_node().label().as_deref() == Some("Mask")).unwrap().focus();
+    h.run_steps(2);
 
     h.state_mut().run("layer.layerMask.delete", json!({"layer": id.0})).unwrap();
     h.state_mut().run("channel.target.composite", json!({})).unwrap();
@@ -127,6 +129,8 @@ fn a_layer_without_a_mask_has_no_tabs_and_comes_back_on_the_adjustment_page() {
     assert_eq!(tab_count(&h, "Mask"), 0, "no Mask tab without a mask");
     assert_eq!(tab_count(&h, "Adjustment"), 0, "no tabs at all without a mask");
     assert!(levels_field(&h).is_some(), "the Adjustment page shows instead of an empty one");
+    let focused = h.query_all_by_role(Role::SpinButton).any(|n| n.accesskit_node().is_focused());
+    assert!(focused, "the keyboard focus goes from the tab that is gone to the Levels field");
 
     h.state_mut().run("layer.layerMask.revealAll", json!({"layer": id.0})).unwrap();
     h.state_mut().ui.mask_target = false;

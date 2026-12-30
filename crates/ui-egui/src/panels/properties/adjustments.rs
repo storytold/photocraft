@@ -277,6 +277,23 @@ pub(crate) fn widget_mark(ui: &egui::Ui) -> usize {
     ui.ctx().viewport(|vp| vp.this_pass.widgets.get_layer(layer).count())
 }
 
+/// Runs the page that stays when the Adjustment and Mask tabs went away with the layer's mask. When the keyboard focus
+/// was on a widget in `panel`, the panel's area, that is no longer drawn, the page's first keyboard stop takes it, so the
+/// focus is not lost (#34495).
+pub(crate) fn keep_focus_in(ui: &mut egui::Ui, panel: egui::Rect, page: impl FnOnce(&mut egui::Ui)) {
+    let ctx = ui.ctx().clone();
+    let ((), stops) = focus::stops_in(&ctx, || page(ui));
+    let (Some(first), Some(focused)) = (stops.first, ctx.memory(|memory| memory.focused())) else { return };
+    let layer = ui.layer_id();
+    let lost = ctx.viewport(|vp| {
+        let was_here = vp.prev_pass.widgets.get(focused).is_some_and(|w| w.layer_id == layer && panel.contains(w.rect.center()));
+        was_here && !vp.this_pass.widgets.contains(focused)
+    });
+    if lost {
+        focus::request(&ctx, first);
+    }
+}
+
 /// The temp-memory slot of whether the dock asked for the Properties panel in this frame's passes.
 fn shown_id() -> egui::Id {
     egui::Id::unique("photocraft.properties.autoSelectParameter.shown")
