@@ -74,6 +74,8 @@ pub mod inpaint;
 pub mod lcp;
 pub mod lens;
 #[cfg(test)]
+mod lens_blur_iris_tests;
+#[cfg(test)]
 mod lens_blur_noise_tests;
 mod lens_flare;
 #[cfg(test)]
