@@ -136,6 +136,9 @@ impl ActionsExt for Session {
 /// entry (Last Filter), a smart filter and the step's dialog never see it. A stored Smart Filter Blending Options
 /// step that names no layer and sets no `activeLayer` is played as one for the active layer, as steps stored before
 /// that param existed always were.
+///
+/// `p` may be newly supplied (Record Again, an inline Batch), so values are not read as older ones here: what reads a stored
+/// step does that ([`round_legacy_oil_paint_angle`]).
 pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
     let mut p = p.clone();
     if id == "actions.play" {
@@ -296,7 +299,7 @@ pub fn playback_plan(s: &Session, p: &Value) -> Result<(usize, Action, usize)> {
         // A limit, not a bad parameter: an enclosing batch must fail the input instead of saving it.
         return Err(EngineError::BatchLimit(format!("invalid parameters for `actions.play`: action playback exceeded the {MAX_PLAYBACK_STEPS}-step limit")));
     }
-    let action = list.action(idx).cloned().ok_or_else(|| bad("actions.play", "no such action"))?;
+    let mut action = list.action(idx).cloned().ok_or_else(|| bad("actions.play", "no such action"))?;
     // The recording's index is into the user's list, which a Batch's called actions stand in for.
     let records_it = s.actions().called.is_none() && s.recording.target.is_some_and(|(_, i)| i == idx);
     let frame = crate::actions_record::PlaybackFrame::of(idx, &action);
@@ -307,7 +310,26 @@ pub fn playback_plan(s: &Session, p: &Value) -> Result<(usize, Action, usize)> {
         return Err(bad("actions.play", "action nesting exceeds 16 levels"));
     }
     let from = from_step(p, action.steps.len())?;
+    // Batch and Image Processor also use this plan and can execute its steps directly.
+    for (id, params) in step_calls(&mut action.steps) {
+        round_legacy_oil_paint_angle(id, params);
+    }
     Ok((idx, action, from))
+}
+
+/// Native Oil Paint steps saved before the whole-degree contract can have fractional angles
+/// within the former half-turn range. Read them at the nearest whole degree, also those an inline
+/// Batch or Create Droplet step carries. Only for stored steps: a value supplied now stays subject
+/// to the command's whole-degree check.
+pub fn round_legacy_oil_paint_angle(id: &str, p: &mut Value) {
+    visit_calls_with_droplets(std::iter::once((id, p)), true, true, &mut |id, p, _| {
+        if id == crate::filters_ext::OIL_PAINT
+            && let Some(angle) = p.get_mut("angle")
+            && let Some(n) = angle.as_f64().filter(|n| (-180.0..=180.0).contains(n) && n.fract() != 0.0)
+        {
+            *angle = json!(n.round());
+        }
+    });
 }
 
 /// The (command, params) of each step of an action, as [`visit_calls`] takes them.
@@ -322,10 +344,17 @@ pub(crate) fn pair_calls(steps: &mut [(String, Value)]) -> impl Iterator<Item = 
 
 /// Visit calls in the current namespace, leaving embedded inline Batch scopes untouched.
 fn visit_calls<'a>(steps: impl IntoIterator<Item = (&'a str, &'a mut Value)>, f: &mut impl FnMut(&str, &mut Value, bool)) {
-    visit_calls_with_droplets(steps, false, f);
+    visit_calls_with_droplets(steps, false, false, f);
 }
 
-fn visit_calls_with_droplets<'a>(steps: impl IntoIterator<Item = (&'a str, &'a mut Value)>, inline_droplets: bool, f: &mut impl FnMut(&str, &mut Value, bool)) {
+/// [`visit_calls`], also into the inline steps of Create Droplet calls (`inline_droplets`) and of a Batch that brings its own
+/// actions (`inline_scoped`).
+fn visit_calls_with_droplets<'a>(
+    steps: impl IntoIterator<Item = (&'a str, &'a mut Value)>,
+    inline_droplets: bool,
+    inline_scoped: bool,
+    f: &mut impl FnMut(&str, &mut Value, bool),
+) {
     let mut pending: Vec<_> = steps.into_iter().map(|(id, params)| (id.to_owned(), params)).collect();
     pending.reverse();
     while let Some((id, params)) = pending.pop() {
@@ -333,7 +362,7 @@ fn visit_calls_with_droplets<'a>(steps: impl IntoIterator<Item = (&'a str, &'a m
         if id == "file.automate.batch" || (inline_droplets && id == "file.automate.createDroplet") {
             let inline = if params.get("steps").is_some() { Some("steps") } else { params.get("action").is_some_and(Value::is_array).then_some("action") };
             if let Some(key) = inline {
-                if scoped {
+                if scoped && !inline_scoped {
                     continue;
                 }
                 // A present invalid `steps` still wins over `action`, just as at runtime.
@@ -366,7 +395,7 @@ fn visit_calls_with_droplets<'a>(steps: impl IntoIterator<Item = (&'a str, &'a m
 /// inserted at `at`, including inline Batch and Create Droplet calls in the caller's list. It is the `shift` hook of
 /// [`ActionList::duplicate_action`] and [`ActionList::duplicate_set`].
 pub(crate) fn shift_action_calls(step: &mut ActionStep, at: usize, count: usize) {
-    visit_calls_with_droplets(step_calls(std::slice::from_mut(step)), true, &mut |id, params, _| {
+    visit_calls_with_droplets(step_calls(std::slice::from_mut(step)), true, false, &mut |id, params, _| {
         if !matches!(id, "actions.play" | "file.automate.batch" | "file.automate.createDroplet") {
             return;
         }
@@ -1283,7 +1312,7 @@ fn update_calls_after_delete(list: &mut ActionList, deleted_index: usize, delete
                 params[EMBEDDED_INDEX] = json!([repaired, authored]);
             });
             let mut changed = false;
-            visit_calls_with_droplets(step_calls(std::slice::from_mut(&mut edited)), true, &mut |id, params, _| {
+            visit_calls_with_droplets(step_calls(std::slice::from_mut(&mut edited)), true, false, &mut |id, params, _| {
                 let keys: &[&str] = match id {
                     "actions.play" | "file.automate.batch" | "file.automate.createDroplet" => &["action"],
                     "actions.conditional" => &["then", "else"],

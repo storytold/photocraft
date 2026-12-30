@@ -312,6 +312,20 @@ fn extrude(p: &Value) -> FilterParams {
     }
 }
 
+pub(crate) const OIL_PAINT: &str = "filter.stylize.oilPaint";
+
+/// Oil Paint's Angle runs over a turn either way (#31306): one beyond half a turn is the light direction one full turn away,
+/// turned back here so that it gives the very same pixels.
+fn within_half_a_turn(angle: f32) -> f32 {
+    if angle > 180.0 {
+        angle - 360.0
+    } else if angle < -180.0 {
+        angle + 360.0
+    } else {
+        angle
+    }
+}
+
 /// Filter › Stylize › Oil Paint parameters.
 fn oil_paint(p: &Value) -> FilterParams {
     FilterParams::OilPaint {
@@ -320,7 +334,7 @@ fn oil_paint(p: &Value) -> FilterParams {
         scale: f(p, "scale", 1.0).clamp(0.1, 10.0),
         bristle_detail: f(p, "bristleDetail", 5.0).clamp(0.0, 10.0),
         lighting: b(p, "lighting", true),
-        angle: f(p, "angle", -60.0),
+        angle: within_half_a_turn(f(p, "angle", -60.0)),
         shine: f(p, "shine", 1.0).clamp(0.0, 10.0),
     }
 }
@@ -1100,7 +1114,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "filter.stylize.oilPaint",
             "Oil Paint…",
             ["Filter", "Stylize"],
-            r##"{"stylization":0.1..10=4,"cleanliness":0..10=5,"scale":0.1..10=1,"bristleDetail":0..10=5,"lighting":bool=true,"angle":-180..180=-60,"shine":0..10=1}"##
+            r##"{"stylization":0.1..10=4,"cleanliness":0..10=5,"scale":0.1..10=1,"bristleDetail":0..10=5,"lighting":bool=true,"angle":-360..360=-60,"shine":0..10=1} (angle takes whole degrees)"##
         ),
         cmd!(
             "filter.stylize.tiles",
