@@ -1372,16 +1372,6 @@ fn fold_line_angle(command: &str, fields: &DialogFields, params: &mut Map<String
     }
 }
 
-/// Keeps Motion Blur's Angle for the next opening as OK ran it, not as it was typed (#31150).
-fn remember_line_angle(ctx: &egui::Context, command: &str) {
-    use craft::ui::runtime::memory::{saved_value, set_saved_value};
-    let key = SaveKey::named(super::params::memory_scope(command));
-    let Some(mut saved) = saved_value::<Option<DialogFields>>(ctx, &key) else { return };
-    let Some(angle) = saved.number("angle") else { return };
-    saved.set("angle", line_angle(angle));
-    set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
-}
-
 const CUSTOM_FILTER: &str = "filter.other.custom";
 const CUSTOM_KERNEL: &str = "kernel";
 
@@ -1414,14 +1404,15 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     if command == super::fade_modes::COMMAND {
         remember_fade_opacity(ctx, &result.fields);
     }
-    if filter_of(command) == emboss_angle::COMMAND {
-        emboss_angle::remember(ctx, command, &result.fields);
+    // The form leaves out custom rows. Keep Motion Blur's Angle as OK ran it (#31150).
+    let filter = filter_of(command);
+    if wide_angle_field(&filter)
+        && let Some(angle) = result.fields.number("angle")
+    {
+        emboss_angle::remember(ctx, command, if filter == MOTION_BLUR { line_angle(angle) } else { angle });
     }
     if command == MATCH_COLOR {
         super::match_color_amounts::remember(ctx, &result.fields);
-    }
-    if filter_of(command) == MOTION_BLUR {
-        remember_line_angle(ctx, command);
     }
     if command == CUSTOM_FILTER {
         remember_custom_kernel(ctx, &result.fields);
@@ -1576,7 +1567,8 @@ enum Asks {
 fn range_rows(command: &str) -> &'static [(&'static str, [f64; 2], Option<Asks>)] {
     match command {
         "filter.blur.boxBlur" => &[("radius", [1.0, 2000.0], Some(Asks::Integer))],
-        "filter.blur.motionBlur" => &[("angle", [-180.0, 180.0], Some(Asks::Integer)), ("distance", [1.0, 2000.0], Some(Asks::Integer))],
+        // The custom Angle row reports its own range.
+        MOTION_BLUR => &[("distance", [1.0, 2000.0], Some(Asks::Integer))],
         "filter.blur.shapeBlur" => &[("radius", [5.0, 1000.0], Some(Asks::Integer))],
         "filter.distort.pinch" => &[("amount", [-100.0, 100.0], Some(Asks::Value))],
         "filter.distort.ripple" => &[("amount", [-999.0, 999.0], Some(Asks::Value))],
@@ -2217,8 +2209,8 @@ fn open_as(
     {
         fields.set("opacity", opacity);
     }
-    // Emboss opens with the last confirmed Angle; Reset gives the default, as for its other rows.
-    if filter_of(command) == emboss_angle::COMMAND
+    // Restore the custom Angle row on open, leaving Reset at its default.
+    if wide_angle_field(&filter_of(command))
         && let Some(angle) = emboss_angle::remembered(app.ctx(), command)
     {
         fields.set("angle", angle);
@@ -3059,18 +3051,23 @@ fn proof_setup_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
 /// o'clock): a light or a blur direction, edited on a dial as in Photoshop's Motion Blur, Emboss
 /// and Global Light (#3152). Rotation amounts (Twirl, Rotate Arbitrary, Crop, Lens Correction,
 /// the Blur Gallery shapes) and angles with another zero (Flame's points up) keep the slider.
-/// Emboss draws its own dial and field ([`emboss_angle`]).
-const ANGLE_DIAL: &[&str] = &[MOTION_BLUR, "filter.stylize.oilPaint", "filter.render.lightingEffects", "filter.render.relight", "layer.layerStyle.globalLight"];
+/// Emboss and Motion Blur share a one-turn dial beside a wider field ([`emboss_angle`]).
+const ANGLE_DIAL: &[&str] = &["filter.stylize.oilPaint", "filter.render.lightingEffects", "filter.render.relight", "layer.layerStyle.globalLight"];
 
 fn uses_angle_dial(command: &str, key: &str) -> bool {
     key == "angle" && ANGLE_DIAL.contains(&command)
 }
 
+/// A one-turn dial with a field that accepts a full turn either way.
+fn wide_angle_field(filter: &str) -> bool {
+    matches!(filter, emboss_angle::COMMAND | MOTION_BLUR)
+}
+
 /// `p` with its dial when it is a direction angle.
 fn angle_row(command: &str, p: Param) -> Param {
     let ParamKind::Range { min, max, default, .. } = p.kind else { return p };
-    if command == emboss_angle::COMMAND && p.key == "angle" {
-        return emboss_angle::param(p.label, min, max, default);
+    if wide_angle_field(command) && p.key == "angle" {
+        return emboss_angle::param(p.label, min, max, default, command == MOTION_BLUR);
     }
     if !uses_angle_dial(command, &p.key) {
         return p;
