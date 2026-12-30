@@ -81,7 +81,10 @@ fn make_selection_params(app: &PhotocraftApp) -> Vec<Param> {
     let (feather, anti_alias) = photocraft_engine::vector_cmds::make_selection_values(&app.session);
     vec![
         Param::section(tl!("Rendering").to_string()),
-        number("feather", "Feather Radius:", (0.0, 250.0), feather, 1).unit_label(tl!("pixels")).alert_without_unit(),
+        plain("feather", "Feather Radius:", ParamKind::number(Some(0.0), Some(250.0), feather, 0.1, 1))
+            .step_keeps_decimals()
+            .unit_label(tl!("pixels"))
+            .alert_without_unit(),
         plain("antiAlias", "Anti-aliased", ParamKind::bool(anti_alias)),
         Param::section(tl!("Operation").to_string()),
         mode,

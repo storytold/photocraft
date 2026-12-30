@@ -4013,6 +4013,9 @@ mod type_edit_menu_paste_attributes_tests {
 }
 
 #[cfg(test)]
+mod make_selection_arrow_step_tests;
+
+#[cfg(test)]
 mod combine_single_layer_tests;
 
 #[cfg(test)]
