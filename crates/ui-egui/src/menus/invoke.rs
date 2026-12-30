@@ -1230,6 +1230,11 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             let alert = craft::ui::dialog::Alert::new(tl!("PhotoCraft"), message).tone(craft::theme::variant::Tone::Bad, tl!("Error"));
             crate::dialogs::alerts::show(app, alert);
         }),
+        "layer.newLayerBasedSlice" => app.run_typed(id, params).inspect_err(|error| {
+            if matches!(error, EngineError::Disabled(_, why) if why == photocraft_engine::slice_cmds::SLICES_LOCKED) {
+                crate::slice_ui::locked_alert(app);
+            }
+        }),
         "layer.videoLayers.reloadFrame" => {
             let r = app.run_typed(id, params)?;
             // #11113: reloading a clip salvaged from a truncated GIF or WebP discloses the loss,

@@ -49,9 +49,12 @@ impl Session {
     }
 }
 
+/// The refusal the slice tools and New Layer Based Slice explain with the same alert.
+pub const SLICES_LOCKED: &str = "slices are locked (View › Lock Slices)";
+
 fn unlocked(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
-    if s.slices_locked() { Err("slices are locked (View › Lock Slices)".into()) } else { Ok(()) }
+    if s.slices_locked() { Err(SLICES_LOCKED.into()) } else { Ok(()) }
 }
 
 fn has_slices(s: &Session) -> std::result::Result<(), String> {
@@ -59,8 +62,16 @@ fn has_slices(s: &Session) -> std::result::Result<(), String> {
     if s.active().is_some_and(|d| !d.doc.slices.is_empty()) { Ok(()) } else { Err("the document has no user or layer-based slices".into()) }
 }
 
+/// New Layer Based Slice stays available to explain the lock. Refuse execution before a floating
+/// selection could drop and add a History step (#30831).
+pub(crate) fn check_layer_slice_lock(s: &Session, id: &str) -> Result<()> {
+    if id == "layer.newLayerBasedSlice" {
+        unlocked(s).map_err(|why| EngineError::Disabled(id.into(), why))?;
+    }
+    Ok(())
+}
+
 fn has_layer_for_slice(s: &Session) -> std::result::Result<(), String> {
-    unlocked(s)?;
     let d = s.active().ok_or("no document open")?;
     let id = d.active_layer.ok_or("no active layer")?;
     let l = d.doc.layer(id).ok_or("no active layer")?;

@@ -154,6 +154,7 @@ impl Session {
         if let Some(why) = crate::video_cmds::paint_refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
         }
+        crate::slice_cmds::check_layer_slice_lock(self, id)?;
         // Tree on a smart object likewise, so a refused call leaves a floating selection floating (#32299).
         if id == "filter.render.tree" {
             crate::render_cmds::smart_object_refusal(self, &run_params)?;
