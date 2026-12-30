@@ -1373,7 +1373,7 @@ pub(crate) fn adjust_as_filter(
         })?;
     } else if kind == "shadowsHighlights" {
         let sh = shadows_highlights_params(p);
-        process_surface(&mut out, None, &mut |px, r| tone::shadows_highlights(px, r.width() as usize, r.height() as usize, &sh))?;
+        process_shadows_highlights_surface(&mut out, None, &sh, None)?;
     } else {
         let mode = surf.format().mode;
         let Ok(adj) = crate::adjust_params::from_params(kind, p, None, mode).map(crate::adjust_params::image_adjustment) else { return Ok(None) };
@@ -1454,13 +1454,181 @@ pub(crate) fn shadows_highlights_refusal(s: &Session, p: &Value) -> Result<()> {
     Ok(())
 }
 
+/// Target working-memory budget per horizontal band of Shadows/Highlights (256 MiB).
+const SHADOWS_HIGHLIGHTS_BAND_BYTES: u64 = 256 << 20;
+
+fn choose_shadows_highlights_band_height(w: usize, h: usize, engine_bpp: u64, sh: &ShadowsHighlights, target_bytes: u64) -> usize {
+    let total = |bh: usize| -> u64 {
+        let engine = (w as u64).saturating_mul(bh as u64).saturating_mul(engine_bpp);
+        tone::shadows_highlights_working_bytes(w, h, bh, sh).saturating_add(engine)
+    };
+    if total(h) <= target_bytes {
+        return h;
+    }
+    let (mut lo, mut hi) = (1usize, h);
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        if total(mid) <= target_bytes {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let tile = photocraft_geom::TILE_SIZE as usize;
+    if lo >= tile { lo - lo % tile } else { lo }
+}
+
+fn process_shadows_highlights_surface(
+    surf: &mut Surface,
+    selection: Option<&Surface>,
+    sh: &ShadowsHighlights,
+    ctx: Option<&crate::jobs::JobCtx>,
+) -> Result<()> {
+    process_shadows_highlights_surface_with(surf, selection, sh, ctx, SHADOWS_HIGHLIGHTS_BAND_BYTES, crate::allocation::MAX_DENSE_BYTES)
+}
+
+fn process_shadows_highlights_surface_with(
+    surf: &mut Surface,
+    selection: Option<&Surface>,
+    sh: &ShadowsHighlights,
+    ctx: Option<&crate::jobs::JobCtx>,
+    target_band_bytes: u64,
+    dense_limit: u64,
+) -> Result<()> {
+    let area = surf.content_bounds();
+    if area.is_empty() || (sh.shadow_amount <= 0.0 && sh.highlight_amount <= 0.0 && sh.midtone == 0.0) {
+        return Ok(());
+    }
+    let fmt = surf.format();
+    let n = fmt.channels();
+    let (w, h) = (area.width() as usize, area.height() as usize);
+    // Native read + encoded write (`n * 8`), plus `sel_raw_buf` (`n * 4`) and `orig` RGBA (`16`) when blending through a selection.
+    let engine_bpp = if selection.is_some() { (n as u64).saturating_mul(12).saturating_add(16) } else { (n as u64).saturating_mul(8) };
+    let band_h = choose_shadows_highlights_band_height(w, h, engine_bpp, sh, target_band_bytes);
+    let band_rect = Rect::from_xywh(area.x0, area.y0, area.width(), band_h as u32);
+    let algo_bytes = tone::shadows_highlights_working_bytes(w, h, band_h, sh);
+    if dense_limit == crate::allocation::MAX_DENSE_BYTES {
+        crate::allocation::check_dense_with(band_rect, engine_bpp, algo_bytes, "this adjustment")?;
+    } else {
+        let bytes = (w as u64).saturating_mul(band_h as u64).saturating_mul(engine_bpp).saturating_add(algo_bytes);
+        if bytes > dense_limit {
+            return Err(EngineError::Other(format!(
+                "this adjustment would need {} MB of working memory for a {} x {} px area (limit {} MB); the document was not changed",
+                bytes >> 20,
+                band_rect.width(),
+                band_rect.height(),
+                dense_limit >> 20
+            )));
+        }
+    }
+    crate::allocation::check_layer_tiles(area, &fmt, "this adjustment")?;
+
+    // CoW Arc snapshot of the original surface so halo reads for later bands never see pixels
+    // already written by earlier bands.
+    let src = surf.clone();
+    let mut raw_buf = Vec::new();
+    let mut sel_raw_buf = Vec::new();
+    let mut orig_buf = Vec::new();
+    let mut out_buf = Vec::new();
+
+    tone::shadows_highlights_banded(
+        w,
+        h,
+        band_h,
+        sh,
+        |y0, y1, dst| {
+            if let Some(c) = ctx {
+                c.check()?;
+            }
+            let r = Rect::from_xywh(area.x0, area.y0.saturating_add(y0 as i32), area.width(), (y1 - y0) as u32);
+            let samples = (r.width() as usize)
+                .checked_mul(r.height() as usize)
+                .and_then(|p| p.checked_mul(n))
+                .ok_or_else(|| crate::allocation::error("this adjustment", "requested size overflowed"))?;
+            if raw_buf.capacity() < samples {
+                raw_buf = crate::allocation::filled(samples, 0.0, "this adjustment")?;
+            } else {
+                raw_buf.resize(samples, 0.0);
+            }
+            src.read_region_into(r, &mut raw_buf);
+            dst.clear();
+            dst.extend(raw_buf.chunks_exact(n).map(|q| to_rgba(&fmt, q)));
+            Ok(())
+        },
+        |y0, y1, edited| {
+            if let Some(c) = ctx {
+                c.check()?;
+            }
+            let r = Rect::from_xywh(area.x0, area.y0.saturating_add(y0 as i32), area.width(), (y1 - y0) as u32);
+            let written = if let Some(sel) = selection {
+                let samples = (r.width() as usize)
+                    .checked_mul(r.height() as usize)
+                    .and_then(|p| p.checked_mul(n))
+                    .ok_or_else(|| crate::allocation::error("this adjustment", "requested size overflowed"))?;
+                if sel_raw_buf.capacity() < samples {
+                    sel_raw_buf = crate::allocation::filled(samples, 0.0, "this adjustment")?;
+                } else {
+                    sel_raw_buf.resize(samples, 0.0);
+                }
+                src.read_region_into(r, &mut sel_raw_buf);
+                if orig_buf.capacity() < edited.len() {
+                    orig_buf = crate::allocation::capacity(edited.len(), "this adjustment")?;
+                } else {
+                    orig_buf.clear();
+                }
+                orig_buf.extend(sel_raw_buf.chunks_exact(n).map(|q| to_rgba(&fmt, q)));
+                let mixed = crate::pixels::mix_through_selection(&fmt, r, &orig_buf, edited, Some(sel));
+                surf.try_write_region(r, &mixed)
+            } else {
+                let samples = edited.len().checked_mul(n).ok_or_else(|| crate::allocation::error("this adjustment", "requested size overflowed"))?;
+                if out_buf.capacity() < samples {
+                    out_buf = crate::allocation::capacity(samples, "this adjustment")?;
+                } else {
+                    out_buf.clear();
+                }
+                let mut enc = [0.0f32; 8];
+                for &q in edited {
+                    let m = photocraft_raster::from_rgba_into(&fmt, q, &mut enc);
+                    out_buf.extend_from_slice(&enc[..m]);
+                }
+                surf.try_write_region(r, &out_buf)
+            };
+            written.map_err(|e| crate::allocation::error("this adjustment", &e.to_string()))?;
+            if let Some(c) = ctx {
+                c.progress(y1 as f32 / h as f32, "Shadows/Highlights");
+            }
+            Ok(())
+        },
+        |bytes| crate::allocation::error("this adjustment", &format!("not enough memory for {bytes} bytes")),
+    )
+}
+
 fn shadows_highlights(s: &mut Session, p: &Value) -> Result<Value> {
     shadows_highlights_refusal(s, p)?;
     if adjust_as_smart_filter(s, "shadowsHighlights", "Shadows/Highlights", p)? {
         return Ok(Value::Null);
     }
     let sh = shadows_highlights_params(p);
-    rgba_edit(s, "Shadows/Highlights", p, move |px, r| tone::shadows_highlights(px, r.width() as usize, r.height() as usize, &sh))
+    let id = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { crate::commands::layer_param(s, p).ok() };
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        let p = p.clone();
+        let edit = move |doc: &mut Document, _: &mut Option<photocraft_doc::LayerId>, ctx: &crate::jobs::JobCtx| {
+            let sel = doc.selection.clone();
+            if let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, id, &p)? {
+                process_shadows_highlights_surface(surf, sel.as_ref(), &sh, Some(ctx))?;
+                surf.prune();
+            }
+            Ok(())
+        };
+        return crate::jobs::edit_job(s, "Shadows/Highlights", edit, |()| Value::Null);
+    }
+    let id = id.ok_or_else(|| EngineError::Other("no active layer".into()))?;
+    let edit = move |doc: &mut Document, _: &mut Option<photocraft_doc::LayerId>, ctx: &crate::jobs::JobCtx| {
+        let sel = doc.selection.clone();
+        let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
+        process_shadows_highlights_surface(surf, sel.as_ref(), &sh, Some(ctx))
+    };
+    crate::jobs::edit_job(s, "Shadows/Highlights", edit, |()| Value::Null)
 }
 
 fn shadows_highlights_params(p: &Value) -> ShadowsHighlights {
@@ -2032,6 +2200,9 @@ mod selective_color_rounding_tests;
 
 #[cfg(test)]
 mod shadows_highlights_availability_tests;
+
+#[cfg(test)]
+mod shadows_highlights_banded_tests;
 
 #[cfg(test)]
 mod shadows_highlights_shh_tests;
