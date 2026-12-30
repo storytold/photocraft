@@ -255,7 +255,7 @@ pub struct VariablesDialog {
     opening: Option<VariablesState>,
     /// The page the open page list proposes and has not picked yet. It is shown, and is not the state's page.
     proposed: Option<Page>,
-    /// The picker starts fresh when automation changes the page or replaces a pending proposal.
+    /// Start a new picker when an explicit page change replaces its proposal.
     page_picker_revision: u64,
 }
 
@@ -746,6 +746,10 @@ impl StackDialog for VariablesDialog {
             _ => keyed,
         };
         if let Some(page) = turn {
+            if proposed.take().is_some() {
+                *page_picker_revision = page_picker_revision.wrapping_add(1);
+                ui.ctx().request_repaint();
+            }
             let from = state.page;
             go_to_page(ui.ctx(), state, page);
             table.page_changed(from, state.page);

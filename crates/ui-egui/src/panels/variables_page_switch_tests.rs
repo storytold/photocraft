@@ -335,3 +335,30 @@ fn setting_the_automation_page_discards_an_open_preview() {
     tap(&mut h, egui::Key::Enter, egui::Modifiers::NONE);
     assert_eq!(page(&h), Page::Define, "a new list can still commit a page");
 }
+
+#[test]
+fn a_page_key_cancels_a_wheel_proposal_on_the_closed_list() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = opened();
+    let at = h.get_by_role_and_label(Role::ComboBox, "Page").rect().center();
+    h.hover_at(at);
+    h.run_steps(1);
+    let wheel = |phase, lines| egui::Event::MouseWheel {
+        source: egui::MouseWheelSource::Unknown,
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, lines),
+        phase,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(wheel(egui::TouchPhase::Start, -1.0));
+    h.run_steps(1);
+    assert_eq!(dialog(&mut h).proposed, Some(Page::DataSets));
+    assert_eq!(page(&h), Page::Define);
+    key(&mut h, "Cmd+1");
+    assert!(dialog(&mut h).proposed.is_none());
+    h.event(wheel(egui::TouchPhase::End, 0.0));
+    h.run_steps(4);
+    assert_eq!(page(&h), Page::Define);
+    assert!(!data_sets_body(&h));
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Page").accesskit_node().value().as_deref(), Some("Define"));
+}
