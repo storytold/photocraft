@@ -170,7 +170,7 @@ pub(crate) const PRESETS_FAMILY: ParamFamily = ParamFamily { check: Some(check_n
 const NAME: &str = "edit.presets.presetManager.name";
 
 fn run_family(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
-    if result.key == NAME { run_name(app, &result) } else { run_io(app, ctx, result) }
+    if result.key == NAME { refresh_rows(app) } else { run_io(app, ctx, result) }
 }
 
 fn take_manager(app: &mut PhotocraftApp) {
@@ -209,26 +209,29 @@ fn take_manager(app: &mut PhotocraftApp) {
 /// panel's selection and the Custom Shape tool's shape stay on their shapes, as after the panel's own rename or delete
 /// (#14291).
 pub(crate) fn run_event(app: &mut PhotocraftApp, kind: &str, event: PresetEvent<usize>) {
+    if let Err(error) = edit_row(app, kind, event) {
+        app.ui.status = error;
+    }
+}
+
+fn edit_row(app: &mut PhotocraftApp, kind: &str, event: PresetEvent<usize>) -> Result<(), String> {
     let (request, deleted) = match event {
         PresetEvent::Rename { key, text, .. } => (json!({"action": "rename", "kind": kind, "index": key, "newName": text}), None),
         PresetEvent::Delete(key) => (json!({"action": "delete", "kind": kind, "index": key}), Some(key)),
-        _ => return,
+        _ => return Ok(()),
     };
     let chosen = (kind == "customShapes").then(|| preset_browser::shapes_before_manager_edit(app, deleted));
     // A tool preset's names before the edit, and the row the Tool Presets panel has selected: the selection follows that row.
     let tools_before = (kind == "tools").then(|| (tool_preset_names(app), selected_tool_row(app)));
     let at = request["index"].as_u64().and_then(|at| usize::try_from(at).ok());
-    match app.run("edit.presets.presetManager", request) {
-        Ok(_) => {
-            if let Some(chosen) = chosen {
-                preset_browser::keep_chosen_shapes(app, chosen);
-            }
-            if let (Some((before, selected)), Some(at)) = (tools_before, at) {
-                follow_tool_preset_selection(app, &before, selected, at, deleted.is_some());
-            }
-        }
-        Err(error) => app.ui.status = error,
+    app.run("edit.presets.presetManager", request)?;
+    if let Some(chosen) = chosen {
+        preset_browser::keep_chosen_shapes(app, chosen);
     }
+    if let (Some((before, selected)), Some(at)) = (tools_before, at) {
+        follow_tool_preset_selection(app, &before, selected, at, deleted.is_some());
+    }
+    Ok(())
 }
 
 /// The names of the tool presets, in the Tool Presets panel's order.
@@ -294,37 +297,36 @@ fn open_name(app: &mut PhotocraftApp, kind: &str, index: usize) {
     let Some(current) = load_names(app, kind).get(index).cloned() else { return };
     let title = if kind == "tools" { tl!("Tool Preset Name") } else { tl!("Contour Name") };
     let start = current.clone();
-    let captured = json!({"kind": kind, "index": index, "name": current});
+    let mut captured = json!({"kind": kind, "index": index, "name": current});
+    if kind == "tools" {
+        captured["toolPreset"] = json!(app.session.presets().tool_presets.get(index));
+    }
     crate::dialogs::params::open_param_unsaved(app, NAME, DialogFields::new(), captured, move |fields: &mut DialogFields| {
         let rows = vec![Param::new("name", tl!("Name:"), ParamKind::text(start.clone())).select_on_focus()];
         ParamDialog::command(NAME, title, rows).values(Bind::bound(fields))
     });
 }
 
-/// Keeps the name dialog open on an empty or blank name.
-fn check_name(_: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
-    if result.key != NAME || result.fields.text("name").is_some_and(|name| !name.trim().is_empty()) {
+/// Check the selected row and rename it before the dialog closes.
+fn check_name(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    if result.key != NAME {
         return Ok(());
     }
-    Err(Label::from(tl!("Enter a name.").to_owned()))
+    let text = result.fields.text("name").filter(|name| !name.trim().is_empty()).ok_or_else(|| Label::from(tl!("Enter a name.").to_owned()))?;
+    let captured = crate::dialogs::params::captured(app, NAME);
+    let changed = || Label::from(tl!("The preset changed. Select it again to rename it.").to_owned());
+    let kind = captured["kind"].as_str().ok_or_else(changed)?;
+    let index = captured["index"].as_u64().and_then(|i| usize::try_from(i).ok()).ok_or_else(changed)?;
+    let name = captured["name"].as_str().ok_or_else(changed)?;
+    if load_names(app, kind).get(index).map(String::as_str) != Some(name)
+        || (kind == "tools" && json!(app.session.presets().tool_presets.get(index)) != captured["toolPreset"])
+    {
+        return Err(changed());
+    }
+    edit_row(app, kind, PresetEvent::rename(index, text.to_owned())).map_err(Label::from)
 }
 
-/// OK in the name dialog: renames the preset it opened on, unless that place now holds another preset, and the open
-/// manager lists the new name.
-fn run_name(app: &mut PhotocraftApp, result: &ParamResult) {
-    let captured = crate::dialogs::params::captured(app, NAME);
-    let (Some(kind), Some(index), Some(name)) = (
-        captured["kind"].as_str().map(str::to_owned),
-        captured["index"].as_u64().and_then(|index| usize::try_from(index).ok()),
-        captured["name"].as_str().map(str::to_owned),
-    ) else {
-        return;
-    };
-    if load_names(app, &kind).get(index) != Some(&name) {
-        return;
-    }
-    let text = result.fields.text("name").unwrap_or_default().to_owned();
-    run_event(app, &kind, PresetEvent::rename(index, text));
+fn refresh_rows(app: &mut PhotocraftApp) {
     let Some(shown) = app.framework.dialogs.get::<Manager>().map(|manager| manager.kind().clone()) else { return };
     let rows = load_rows(app, &shown);
     if let Some(manager) = app.framework.dialogs.get_mut::<Manager>() {
@@ -357,6 +359,42 @@ fn confirm_io(app: &mut PhotocraftApp, f: &DialogFields) -> Result<Value, String
             Ok(json!({"path": path}))
         })
     }
+}
+
+#[test]
+fn a_refused_tool_rename_keeps_the_name_dialog_open() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let names = load_names(&mut app, "tools");
+    let taken = names.iter().find(|name| *name != &names[0]).unwrap();
+    open_name(&mut app, "tools", 0);
+    crate::dialogs::testing::show(&mut app);
+    let ctx = app.ctx().clone();
+    let id = app.framework.dialogs.open_dialogs().last().unwrap().id;
+    app.framework.dialogs.set_json_field(&ctx, id, "name", json!(taken)).unwrap();
+    assert!(crate::dialogs::testing::confirm(&mut app, id).is_err());
+    assert!(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_some());
+    assert_eq!(load_names(&mut app, "tools"), names);
+
+    app.session.presets_mut().tool_presets[0].options = json!({"changedForTest": true});
+    app.framework.dialogs.set_json_field(&ctx, id, "name", json!("Replacement")).unwrap();
+    let error = crate::dialogs::testing::confirm(&mut app, id).unwrap_err();
+    assert!(error.contains("preset changed"), "{error}");
+    assert!(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_some());
+    assert_eq!(load_names(&mut app, "tools"), names);
+}
+
+#[test]
+fn a_standard_contour_refuses_rename_without_closing_the_dialog() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let names = load_names(&mut app, "contours");
+    open_name(&mut app, "contours", 0);
+    crate::dialogs::testing::show(&mut app);
+    let ctx = app.ctx().clone();
+    let id = app.framework.dialogs.open_dialogs().last().unwrap().id;
+    app.framework.dialogs.set_json_field(&ctx, id, "name", json!("New contour name")).unwrap();
+    assert!(crate::dialogs::testing::confirm(&mut app, id).is_err());
+    assert!(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_some());
+    assert_eq!(load_names(&mut app, "contours"), names);
 }
 
 #[cfg(test)]
