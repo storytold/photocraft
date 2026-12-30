@@ -148,8 +148,7 @@ pub(crate) fn confirm_new(app: &mut PhotocraftApp, document: DocId, domain: Pick
     }
     // CMYK typed into the picker stays those inks in a CMYK document (#8568).
     let mut params = json!({"color": domain.color_value(picked.color), "cmyk": inks_of(picked)});
-    // The values of the New Layer step, when the picker came after one (#26628). They stay until the next picker
-    // opens, so an OK the engine refused can be tried again with them.
+    // The next new-fill picker for this document replaces or clears these values.
     if let (Some(params), Some(Value::Object(layer))) = (params.as_object_mut(), app.framework.captured.get(&step_values_key(document))) {
         params.extend(layer.clone());
     }
