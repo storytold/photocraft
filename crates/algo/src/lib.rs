@@ -2356,6 +2356,8 @@ mod extrude_side_shade_tests;
 #[cfg(test)]
 mod extrude_transparency_tests;
 #[cfg(test)]
+mod filter_gallery_accented_edges_rims_tests;
+#[cfg(test)]
 mod filter_gallery_glowing_edges_transparency_tests;
 #[cfg(test)]
 mod filter_gallery_grain_contrast_tests;
