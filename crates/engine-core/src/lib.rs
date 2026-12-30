@@ -530,6 +530,8 @@ mod fill_quick_mask_opacity_rounding_tests;
 #[cfg(test)]
 mod filter_document_modes_tests;
 #[cfg(test)]
+mod filter_gallery_layer_state_tests;
+#[cfg(test)]
 mod filters_adjustment_mask_tests;
 #[cfg(test)]
 mod filters_empty_layer_tests;
