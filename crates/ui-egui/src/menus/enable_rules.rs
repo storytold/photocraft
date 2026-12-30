@@ -192,7 +192,6 @@ fn background_blocks(doc: &Document, background: &Layer, id: &str) -> bool {
             // The Background can't go into a group (#12866, measured on the canvas menu).
             | "layer.new.groupFromLayers"
             | "layer.lockLayers"
-            | "layer.maskAllObjects"
             | "edit.perspectiveWarp"
     )
 }
@@ -1394,3 +1393,7 @@ mod layer_mask_locked_multi_tests;
 #[cfg(test)]
 #[path = "rename_background_tests.rs"]
 mod rename_background_tests;
+
+#[cfg(test)]
+#[path = "mask_all_objects_state_tests.rs"]
+mod mask_all_objects_state_tests;
