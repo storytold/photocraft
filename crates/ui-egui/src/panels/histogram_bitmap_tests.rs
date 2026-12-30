@@ -34,6 +34,30 @@ fn run(h: &mut Panel, id: &str, params: Value) {
     h.run_steps(4);
 }
 
+/// Waits, bounded, for the histogram counted for the active document's exact mode and
+/// revision, and returns its `ui.inspect` report. A cached entry from an earlier mode or
+/// revision reports `current == false` and a different `revision`, so it cannot satisfy
+/// this: the caller must see the recount land before asserting any statistics.
+fn current_report(h: &mut Panel, mode: ColorMode) -> Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        h.run_steps(2);
+        let app = h.state();
+        let active = app.session.active().unwrap();
+        assert_eq!(active.doc.mode, mode, "the document mode changed under the wait");
+        let reported = inspect(app);
+        if app.hist_job.is_none()
+            && reported["current"] == true
+            && reported["revision"] == json!(active.revision)
+            && reported["stats"].is_object()
+        {
+            return reported;
+        }
+        assert!(std::time::Instant::now() < deadline, "no current histogram for {mode:?} at revision {}: {reported}", active.revision);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
 /// A 200x100 Bitmap document, half black and half white.
 fn bitmap_document(h: &mut Panel) {
     run(h, "file.new", json!({"width": 200, "height": 100, "mode": "grayscale", "background": "white"}));
@@ -70,8 +94,7 @@ fn converting_to_grayscale_restores_the_histogram() {
     h.state_mut().ui.histogram.settings.view = craft::imaging::ui::scopes::ScopeView::Expanded;
     bitmap_document(&mut h);
     run(&mut h, "image.mode.grayscale", json!({}));
-    h.run_steps(16);
-    let reported = inspect(h.state());
+    let reported = current_report(&mut h, ColorMode::Grayscale);
     assert_eq!(reported["channels"], json!(["composite"]));
     assert_eq!(reported["stats"]["pixels"], 20000);
     assert!(reported["stats"]["mean"].as_f64().unwrap() > 120.0);
@@ -82,8 +105,7 @@ fn duotone_keeps_its_histogram() {
     let mut h = panel();
     run(&mut h, "file.new", json!({"width": 20, "height": 10, "mode": "grayscale", "background": "white"}));
     run(&mut h, "image.mode.duotone", json!({}));
-    h.run_steps(16);
-    let reported = inspect(h.state());
+    let reported = current_report(&mut h, ColorMode::Duotone);
     assert_eq!(reported["channels"], json!(["composite"]));
     assert!(reported["stats"].is_object());
 }
