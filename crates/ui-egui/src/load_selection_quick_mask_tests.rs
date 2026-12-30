@@ -125,7 +125,7 @@ fn an_alpha_channel_named_quick_mask_with_a_space_gives_one_row() {
     }
 }
 
-/// With the mode off, an alpha channel named `quickMask` keeps its own name in Load Selection and Save Selection.
+/// With the mode off, both dialogs show the literal `quickMask` label. Save Selection uses an explicit alpha id.
 #[test]
 fn with_the_mode_off_an_alpha_channel_named_quick_mask_keeps_its_name() {
     let mut app = with_an_alpha_named_quick_mask(false);
@@ -135,7 +135,7 @@ fn with_the_mode_off_an_alpha_channel_named_quick_mask_keeps_its_name() {
     let row = rows.into_iter().find(|p| p.key == "channel").expect("a Channel row");
     let ParamKind::Choice { options, .. } = row.kind else { panic!("Channel is a menu") };
     let saved: Vec<(String, String)> = options.into_iter().map(|(id, label)| (id, label.as_str().to_owned())).collect();
-    assert!(saved.contains(&("quickMask".to_owned(), "quickMask".to_owned())), "{saved:?}");
+    assert!(saved.contains(&("alpha#1".to_owned(), "quickMask".to_owned())), "{saved:?}");
 }
 
 /// `app(true)`, but with a layer of the given kind added and active before Quick Mask mode is entered.
