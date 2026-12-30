@@ -2592,9 +2592,13 @@ fn press_shift_id() -> egui::Id {
     egui::Id::unique("photocraft.preset_browser.press_shift")
 }
 
-/// Keeps whether Shift is held as the primary button goes down.
+/// Keeps whether Shift is held as the primary button goes down. The press itself tells: Shift can follow it in the same frame.
 fn note_press(ctx: &egui::Context) {
-    if let Some(shift) = ctx.input(|i| i.pointer.primary_pressed().then_some(i.modifiers.shift)) {
+    let press = |event: &egui::Event| match event {
+        egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, modifiers, .. } => Some(modifiers.shift),
+        _ => None,
+    };
+    if let Some(shift) = ctx.input(|i| i.events.iter().rev().find_map(press)) {
         ctx.data_mut(|data| data.insert_temp(press_shift_id(), shift));
     }
 }

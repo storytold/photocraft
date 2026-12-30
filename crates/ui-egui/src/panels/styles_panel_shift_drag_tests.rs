@@ -35,6 +35,8 @@ fn drag(app: &mut PhotocraftApp, press: bool, release: bool) {
     let pos = egui::pos2(5.0, 5.0);
     input.events.push(egui::Event::PointerMoved(pos));
     input.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: shift(press) });
+    // Shift pressed right after the button, in the same frame.
+    input.events.push(egui::Event::ModifiersChanged(shift(press || release)));
     crate::testing::run_ui(&ctx, input, |ui| note_press(ui.ctx()));
     let mods = if release { Mods::SHIFT } else { Mods::NONE };
     let at = canvas_drop_rect(app).center();
