@@ -403,3 +403,64 @@ fn the_stroke_width_and_type_stay_as_they_are_today() {
     assert_eq!(h.state().ui.tool_options.stroke_width, 5.0, "the width field still edits the tool option");
     assert!(h.query_by_role_and_label(Role::Button, "Stroke style").is_some(), "the stroke type button stays");
 }
+
+/// #35685: in Pen tool Shape mode, clicking the Fill popover's Eyedropper button starts a screen
+/// pick, invalidates the memoized options bar version when it starts and completes, and applies the
+/// sampled colour to the next Pen shape (and to a selected shape layer).
+#[test]
+fn pen_shape_mode_fill_eyedropper_samples_and_moves_options_bar_version() {
+    use craft::theme::Srgba;
+
+    let mut h = shape_bar();
+    h.state_mut().services.screen_capture =
+        Some(std::sync::Arc::new(|| Box::new(craft::color_ui::ui::StillCapture::color(Srgba::rgb(1.0, 136.0 / 255.0, 0.0)))));
+    let version_before = crate::panels::region_versions::options_bar(h.state());
+    chip(&h, "Fill:").click();
+    h.run_steps(3);
+    h.get_by_label("Sample color from the screen").click();
+    h.run_steps(1);
+    let version_during = crate::panels::region_versions::options_bar(h.state());
+    assert_ne!(version_during, version_before, "starting a screen pick moves the options bar version");
+    h.run_steps(6);
+    let [r, g, b, _] = h.state().ui.tool_options.shape_fill_color;
+    assert!((r - 1.0).abs() < 0.01 && (g - 136.0 / 255.0).abs() < 0.01 && b < 0.01, "sampled orange becomes the Pen fill default, got {r} {g} {b}");
+    square(&mut h);
+    let [sr, sg, sb, _] = color_of(the_shape(&h).fill.as_ref().expect("the Pen shape has a fill"));
+    assert!((sr - 1.0).abs() < 0.01 && (sg - 136.0 / 255.0).abs() < 0.01 && sb < 0.01, "the next Pen shape uses the sampled orange, got {sr} {sg} {sb}");
+}
+
+/// #35685: when a screen pick finishes in `screen_picker::tick`, the options bar and Properties
+/// panel versions both advance so `AppShell` re-runs them to consume the sampled colour.
+#[test]
+fn screen_picker_completion_advances_options_bar_and_properties_versions() {
+    use craft::color_ui::ui::ScreenPickGesture;
+    use craft::theme::Srgba;
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 150})).unwrap();
+    app.ui.tool = Tool::Pen;
+    app.ui.tool_options.vector_mode = craft::draw::ui::shape::VectorMode::Shape;
+    app.services.screen_capture = Some(std::sync::Arc::new(|| Box::new(craft::color_ui::ui::StillCapture::color(Srgba::rgb(0.25, 0.5, 0.75)))));
+    let ctx = app.ctx().clone();
+    let bar_before = crate::panels::region_versions::options_bar(&app);
+    let props_before = crate::panels::region_versions::panel(&app, "properties");
+
+    crate::screen_picker::hold(&mut app, &ctx, ("pen-bar", craft::draw::ui::shape::ShapePaint::Fill), ScreenPickGesture::Clicked);
+    assert!(crate::screen_picker::busy(&app));
+    let bar_armed = crate::panels::region_versions::options_bar(&app);
+    let props_armed = crate::panels::region_versions::panel(&app, "properties");
+    assert_ne!(bar_armed, bar_before, "starting a pick moves options_bar version");
+    assert_ne!(props_armed, props_before, "starting a pick moves properties version");
+
+    // Tick starts the StillCapture and settles its colour in the same pass.
+    let still_busy = crate::screen_picker::tick(&mut app, &ctx);
+    assert!(!still_busy, "StillCapture settles immediately");
+    let bar_done = crate::panels::region_versions::options_bar(&app);
+    let props_done = crate::panels::region_versions::panel(&app, "properties");
+    assert_ne!(bar_done, bar_armed, "completing a pick moves options_bar version");
+    assert_ne!(props_done, props_armed, "completing a pick moves properties version");
+    assert_ne!(bar_done, bar_before, "completed options_bar version differs from before the pick");
+    assert_ne!(props_done, props_before, "completed properties version differs from before the pick");
+    let taken = crate::screen_picker::take(&mut app, ("pen-bar", craft::draw::ui::shape::ShapePaint::Fill));
+    assert!(taken.is_some(), "the completed sample waits for its owner");
+}

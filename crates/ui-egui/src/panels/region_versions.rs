@@ -137,7 +137,7 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     // one, or the Satin one. A page change runs no command, so each hint is in the version.
     let compare = crate::canvas::compare_split::view(app);
     let hint = (crate::layer_style::canvas_drag_hint(app), crate::dialogs::canvas_input::drag_hint(app), compare);
-    let view = (bar_view(app), new_type_size(app));
+    let view = (bar_view(app), new_type_size(app), crate::screen_picker::version(app));
     version(app, (view, sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar(), hint))
 }
 
@@ -343,6 +343,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                     crate::type_panels_ui::color_picker::pending_key(app),
                     // Its Align To drop-down shows the Move tool's option, which the options bar's Align To also sets.
                     app.ui.tool_options.move_align_to_canvas,
+                    // A completed screen pick from Fill/Stroke or Gradient popovers must re-run the panel to take the colour.
+                    crate::screen_picker::version(app),
                 ),
             ),
         ),
