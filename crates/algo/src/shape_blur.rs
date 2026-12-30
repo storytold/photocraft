@@ -93,11 +93,12 @@ impl Steps {
         let mut row: Vec<(i32, f64)> = Vec::new();
         let mut runs = spans.rows.iter().zip(weights).peekable();
         while let Some((&(dy, a, b), &weight)) = runs.next() {
+            row.try_reserve(2).ok()?;
             row.extend([(a, -weight), (b + 1, weight)]);
             if runs.peek().is_some_and(|((next, ..), _)| *next == dy) {
                 continue;
             }
-            row.sort_by_key(|(dx, _)| *dx);
+            row.sort_unstable_by_key(|(dx, _)| *dx);
             let start = steps.terms.len();
             steps.terms.try_reserve(row.len()).ok()?;
             for (dx, factor) in row.drain(..) {
