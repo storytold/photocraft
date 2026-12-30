@@ -1392,10 +1392,34 @@ fn layer_via(s: &mut Session, cut: bool, pixels: bool) -> Result<Value> {
     Ok(json!({"layer": nid.0}))
 }
 
+/// A hidden base hides every layer clipped to it, including those with their own eye on (#5913).
+/// Resolve the chain in the original stack, before taking the selection or measuring its bounds.
+pub(crate) fn merge_visibility(doc: &Document) -> impl FnMut(&Layer) -> bool + '_ {
+    let mut clips = std::collections::HashMap::new();
+    move |layer| {
+        if !layer.visible || !layer.clipped {
+            return layer.visible;
+        }
+        if let Some(&visible) = clips.get(&layer.id) {
+            return visible;
+        }
+        let Some(base) = crate::clip_group::base_of(doc, layer.id).and_then(|id| doc.layer(id)) else { return true };
+        // A long clipping chain is resolved once, not once per layer.
+        clips.extend(crate::clip_group::clipped_to(doc, base.id).into_iter().map(|id| (id, base.visible)));
+        base.visible
+    }
+}
+
 fn merge_visible(s: &mut Session) -> Result<Value> {
     let selected = crate::layer_multi_cmds::selected(s);
     s.edit("Merge Visible", |doc, active| {
         let visible: Vec<usize> = doc.layers.iter().enumerate().filter(|(_, l)| l.visible).map(|(i, _)| i).collect();
+        // Only a hidden sibling can suppress an otherwise visible clipping group.
+        let mut visible = visible;
+        if visible.len() != doc.layers.len() {
+            let mut shown = merge_visibility(doc);
+            visible.retain(|&i| shown(&doc.layers[i]));
+        }
         // With hidden siblings and a single visible non-group layer, record the step
         // without flattening the remaining layer or replacing its identity (#30583).
         if let [only] = visible.as_slice()
@@ -1414,7 +1438,8 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         let mut name = base.name.clone();
         if !is_background {
             let top = *visible.last().ok_or_else(|| EngineError::Other("no visible layers".into()))?;
-            let shown = active.and_then(|id| doc.path_of(id)).filter(|path| doc.shown_at(path));
+            let shown =
+                active.and_then(|id| doc.path_of(id)).filter(|path| path.first().is_some_and(|i| visible.binary_search(i).is_ok()) && doc.shown_at(path));
             if active.is_none() || (shown.is_some() && selected.len() > 1 && selected.contains(&doc.layers[top].id)) {
                 position = top;
                 name = doc.layers[top].name.clone();
@@ -1427,9 +1452,8 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
                 name = layer.name.clone();
             }
         }
-        // Composite of visible layers only (hidden ones stay where they are).
         let mut solo = doc.clone();
-        solo.layers.retain(|l| l.visible);
+        solo.layers = visible.iter().map(|&i| doc.layers[i].clone()).collect();
         let fmt = doc.pixel_format();
         let fmt = if is_background { fmt } else { PixelFormat::new(fmt.mode, fmt.sample, true) };
         let mut merged = Layer::raster(name, fmt);
@@ -1441,11 +1465,12 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         *crate::pixels_mut(&mut merged)? = crate::pixels::composite_layers(&solo, fmt, is_background.then_some([1.0, 1.0, 1.0]))?;
         let mid = merged.id;
         let mut out = Vec::with_capacity(doc.layers.len());
+        let mut merging = visible.into_iter().peekable();
         for (i, l) in doc.layers.drain(..).enumerate() {
-            if i == position {
-                out.push(merged.clone());
-            } else if !l.visible {
+            if merging.next_if_eq(&i).is_none() {
                 out.push(l);
+            } else if i == position {
+                out.push(merged.clone());
             }
         }
         doc.layers = out.into();
