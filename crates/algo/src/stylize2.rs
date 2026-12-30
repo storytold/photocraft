@@ -322,10 +322,11 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
                         let off = reach * h / half_diag;
                         let (ox, oy) = ((mx - bcx) * off, (my - bcy) * off);
                         let half = cs as f32 / 2.0;
-                        let grow = extrude::growth(spec, half, off);
+                        let front = extrude::front_edges(spec, (mx, my), half, (bcx, bcy), off);
                         // Sweep t ∈ [0, 1] from base to front: inside if some t puts the pixel in the square.
-                        let interval = |p: f32, m: f32, o: f32| extrude::interval(p, m, o, half, grow);
-                        let (Some(ix), Some(iy)) = (interval(fx, mx, ox), interval(fy, my, oy)) else { continue };
+                        let ix = extrude::interval(fx, mx, ox, half, front.map(|front| front[0]));
+                        let iy = extrude::interval(fy, my, oy, half, front.map(|front| front[1]));
+                        let (Some(ix), Some(iy)) = (ix, iy) else { continue };
                         let (lo, hi) = (ix.0.max(iy.0), ix.1.min(iy.1));
                         if lo > hi {
                             continue;

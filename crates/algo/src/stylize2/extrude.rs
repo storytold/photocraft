@@ -94,8 +94,8 @@ struct Block {
     m: (f32, f32),
     o: (f32, f32),
     off: f32,
-    /// How much farther than the base the front face reaches to each side.
-    grow: f32,
+    /// The edges of a solid front face along x and y ([`front_edges`]).
+    front: Option<[(f32, f32); 2]>,
     h: f32,
     col: [f32; MAXC],
 }
@@ -152,7 +152,8 @@ impl BlockPass<'_> {
             (my.max(my + o.1 + grow) + half).ceil() as i32 + 2,
         )
         .intersect(&self.area);
-        let block = Block { r, cx, m: (mx, my), o, off, grow, h, col };
+        let front = front_edges(self.spec, (mx, my), half, self.centre, off);
+        let block = Block { r, cx, m: (mx, my), o, off, front, h, col };
         for y in sweep.y0..sweep.y1 {
             let gy = (y - y0).div_euclid(cs);
             if (cy - gy).abs() > self.k {
@@ -179,8 +180,8 @@ impl BlockPass<'_> {
         if hides(*height, (block.h, self.spec.solid_front)) {
             return Some(());
         }
-        let Some(iy) = interval(fy, my, oy, half, block.grow) else { return Some(()) };
-        let Some(ix) = interval(fx, mx, ox, half, block.grow) else { return Some(()) };
+        let Some(iy) = interval(fy, my, oy, half, block.front.map(|front| front[1])) else { return Some(()) };
+        let Some(ix) = interval(fx, mx, ox, half, block.front.map(|front| front[0])) else { return Some(()) };
         let (lo, hi) = (ix.0.max(iy.0), ix.1.min(iy.1));
         if lo > hi {
             return Some(());
@@ -247,6 +248,14 @@ pub(super) fn growth(spec: &ExtrudeSpec, half: f32, off: f32) -> f32 {
     if spec.solid_front { half * off } else { 0.0 }
 }
 
+/// The left and right, and the top and bottom edge of the solid front face over the cell around `m`. Each is worked out from the
+/// grid line it starts at alone, so that two blocks of one height share the edge between them to the last bit.
+pub(super) fn front_edges(spec: &ExtrudeSpec, m: (f32, f32), half: f32, centre: (f32, f32), off: f32) -> Option<[(f32, f32); 2]> {
+    let scaled = |edge: f32, centre: f32| edge + (edge - centre) * off;
+    let edges = |m: f32, centre: f32| (scaled(m - half, centre), scaled(m + half, centre));
+    spec.solid_front.then(|| [edges(m.0, centre.0), edges(m.1, centre.1)])
+}
+
 /// How many cells away a block can still reach a pixel.
 pub(super) fn search_range(spec: &ExtrudeSpec, reach: f32, half_diag: f32, cs: f32) -> i32 {
     ((reach + growth(spec, cs / 2.0, reach / half_diag)) / cs).ceil() as i32 + 1
@@ -260,12 +269,12 @@ pub(super) fn hides(shown: (f32, bool), other: (f32, bool)) -> bool {
 }
 
 /// The part of the way from the base (0) to the front face (1) on which the block's square holds `p`, along one axis. The
-/// square starts `half` to each side of `m`, moves by `o` and grows by `grow` to each side.
-pub(super) fn interval(p: f32, m: f32, o: f32, half: f32, grow: f32) -> Option<(f32, f32)> {
-    if grow != 0.0 {
+/// square starts `half` to each side of `m` and moves by `o`, or its edges move to those of a solid `front`.
+pub(super) fn interval(p: f32, m: f32, o: f32, half: f32, front: Option<(f32, f32)>) -> Option<(f32, f32)> {
+    if let Some((left, right)) = front {
         let (mut lo, mut hi) = (0.0f32, 1.0f32);
         // Right of the left edge and left of the right one: `rate * t <= room` for each.
-        for (rate, room) in [(o - grow, p - m + half), (-o - grow, m - p + half)] {
+        for (rate, room) in [(left - (m - half), p - (m - half)), ((m + half) - right, (m + half) - p)] {
             if rate.abs() < 1e-6 {
                 if room < 0.0 {
                     return None;
@@ -275,6 +284,10 @@ pub(super) fn interval(p: f32, m: f32, o: f32, half: f32, grow: f32) -> Option<(
             } else {
                 lo = lo.max(room / rate);
             }
+        }
+        // The front's own edges decide what it covers: rounding along the way opens no seam beside it.
+        if (left..=right).contains(&p) {
+            return Some((lo.min(1.0), 1.0));
         }
         return (lo <= hi).then_some((lo, hi));
     }

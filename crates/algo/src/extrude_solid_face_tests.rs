@@ -42,6 +42,17 @@ fn a_flat_picture_stays_as_it_is() {
     assert_ne!(extruded(&s, 64, &params(16.0, 30.0, false)), s.read_region(area), "the sides show without solid faces");
 }
 
+/// Pixel centres that lie on the edge between two faces belong to one of them, whichever way the sums round.
+#[test]
+fn equally_high_blocks_leave_no_seam() {
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, false));
+    let (area, band) = (Rect::new(0, 0, 1200, 900), Rect::new(0, 440, 1200, 460));
+    s.write_region(area, &vec![1.0; 1200 * 900 * 3]);
+    let out = crate::apply_in(&s, &params(100.0, 155.0, true), band, area, None, area).read_region(band);
+    let seams: Vec<usize> = out.iter().enumerate().filter(|(_, value)| **value != 1.0).map(|(i, _)| i / 3 % 1200).collect();
+    assert!(seams.is_empty(), "columns {seams:?}");
+}
+
 #[test]
 fn the_face_is_the_cell_scaled_from_the_centre() {
     let ([left, right], [low_left, low_right]) = (face(255.0, true), face(128.0, true));
