@@ -20,7 +20,6 @@ fn app_with_spot(layered: bool) -> Box<PhotocraftApp> {
     app.run("channel.new", json!({"name": "Alpha 1"})).unwrap();
     app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 24})).unwrap();
     app.run("channel.newSpot", json!({"name": "Ink", "color": "#0000ff", "solidity": 100})).unwrap();
-    app.run("select.deselect", json!({})).unwrap();
     app.run("channel.target", json!({"channel": 0})).unwrap();
     app
 }
@@ -185,7 +184,6 @@ fn a_refused_merge_does_not_ask() {
     app.run("edit.fill", json!({"contents": "black"})).unwrap();
     app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 24})).unwrap();
     app.run("channel.newSpot", json!({"name": "Ink", "color": "#0000ff", "solidity": 100})).unwrap();
-    app.run("select.deselect", json!({})).unwrap();
     app.run("channel.target", json!({"channel": 0})).unwrap();
     assert_eq!(layers(&app), ["Background", "Top"], "a layered Grayscale document");
     assert!(app.session.disabled_reason_with("channel.mergeSpot", &json!({"channel": 0})).is_some());
