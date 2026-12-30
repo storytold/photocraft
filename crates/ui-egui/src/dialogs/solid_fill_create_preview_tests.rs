@@ -8,7 +8,7 @@ use craft::color_ui::ui::ColorPickerDialog;
 use egui::vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use photocraft_doc::{Document, Fill, LayerContent, LayerId};
+use photocraft_doc::{Color, Document, Fill, LayerContent, LayerId};
 use serde_json::json;
 
 use super::*;
@@ -316,19 +316,28 @@ fn the_new_layer_is_listed_while_layers_are_isolated() {
     assert_eq!(h.state().session.active().unwrap().isolated_layers, isolated, "the session's isolation is not edited");
 }
 
+/// Whether this is the child process that runs `test` of this module alone, for one that changes process-wide state.
+/// Otherwise runs that process, checks that it passed and returns `false`.
+fn in_own_process(test: &str) -> bool {
+    const CHILD: &str = "PHOTOCRAFT_SOLID_FILL_PREVIEW_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return true;
+    }
+    let module = module_path!().split_once("::").expect("a module of the crate").1;
+    let name = format!("{module}::{test}");
+    let result = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", &name]).env(CHILD, "1").output().unwrap();
+    assert!(result.status.success(), "{}\n{}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+    assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"), "the child must select this test");
+    false
+}
+
 /// Building the copy leaves the process-wide settings as the user's preferences set them: with saved Layers panel
 /// options (which the copy's session takes over), compositing stays single-threaded as the user chose.
 #[test]
 fn building_the_copy_keeps_the_process_wide_settings() {
     // Every other test's harness applies its preferences to the process as it starts, compositing threads included, so
     // this runs in a process of its own.
-    const CHILD: &str = "PHOTOCRAFT_SOLID_FILL_PREVIEW_PREFS_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let name = concat!(module_path!(), "::building_the_copy_keeps_the_process_wide_settings");
-        let name = name.split_once("::").expect("a module of the crate").1;
-        let result = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", name]).env(CHILD, "1").output().unwrap();
-        assert!(result.status.success(), "{}\n{}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
-        assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"), "the child must select this test");
+    if !in_own_process("building_the_copy_keeps_the_process_wide_settings") {
         return;
     }
     let mut h = harness();
@@ -454,4 +463,161 @@ fn the_listed_layer_follows_the_snapped_opening_colour() {
     prepare_creation(app);
     let listed = listed(app).unwrap();
     assert_eq!(fill_rgb(&listed.doc, added(&listed.doc, &doc).unwrap()), snapped, "the row shows the colour OK adds");
+}
+
+/// An unchanged colour has no shortcut for a new fill: here the picked hex is the one the opening fill shows, typed
+/// without inks, and OK gives it the inks it was picked as before (the background's), not the opening ones.
+#[test]
+fn a_hex_matching_the_opening_fill_previews_with_the_inks_ok_stores() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("file.new", json!({"width": 16, "height": 16, "mode": "cmyk", "depth": 8, "background": "white"})).unwrap();
+    let (opening, remembered) = ([0.1, 0.7, 0.2, 0.0], [0.9, 0.1, 0.8, 0.05]);
+    let [r, g, b, _] = Color { mode: photocraft_color::ColorMode::Cmyk, c: opening, alpha: 1.0 }.to_rgba8();
+    let hex = format!("#{r:02x}{g:02x}{b:02x}");
+    app.run("tools.setColors", json!({"foreground": "#336699", "foregroundCmyk": opening, "background": hex, "backgroundCmyk": remembered})).unwrap();
+    let doc = app.session.active().unwrap().doc.clone();
+    let (shown, made) = previewed_and_made(app, Some(&hex));
+    let layer = added(&made, &doc).unwrap();
+    let LayerContent::Fill(Fill::Solid(stored)) = made.layer(layer).unwrap().content else { panic!("a solid fill") };
+    assert_eq!(stored.c, remembered, "OK stores the background's inks");
+    assert_same_layers(&shown, &made);
+}
+
+/// An alpha channel or a layer mask has a swatch pair of its own: the copy is built from that pair, as OK is, though
+/// its session starts on the pixels, whose white background was picked as other inks.
+#[test]
+fn the_copy_reads_the_swatches_of_the_targeted_alpha_channel_or_mask() {
+    for target in ["alpha channel", "layer mask"] {
+        let mut h = harness();
+        let app = h.state_mut();
+        app.run("file.new", json!({"width": 16, "height": 16, "mode": "cmyk", "depth": 8, "background": "white"})).unwrap();
+        app.run("tools.setColors", json!({"background": "#ffffff", "backgroundCmyk": [0.9, 0.1, 0.8, 0.5]})).unwrap();
+        if target == "layer mask" {
+            app.run("layer.new.layer", json!({})).unwrap();
+            app.run("layer.layerMask.revealAll", json!({})).unwrap();
+            app.run("channel.target", json!({"channel": "mask"})).unwrap();
+        } else {
+            app.run("channel.new", json!({"name": "Alpha"})).unwrap();
+            app.run("channel.target", json!({"channel": "Alpha"})).unwrap();
+        }
+        assert!(app.session.tools.mask_swatches_active(), "{target}: its own pair");
+        assert_eq!(app.session.tools.foreground, [1.0; 4], "{target}: white, picked without inks");
+        let doc = app.session.active().unwrap().doc.clone();
+        let dialog = open_new(app).unwrap();
+        prepare_creation(app);
+        let listed = listed(app).unwrap().doc.clone();
+        crate::dialogs::testing::confirm(app, dialog).unwrap();
+        let made = app.session.active().unwrap().doc.clone();
+        let content = |d: &Document| d.layer(added(d, &doc).unwrap()).unwrap().content.clone();
+        assert_eq!(content(&listed), content(&made), "{target}: the listed row shows the fill OK adds");
+    }
+}
+
+/// `shown` with the new layer, the one `base` hasn't, hidden.
+fn under_the_fill(shown: &Document, base: &Document) -> Document {
+    let mut pixels = shown.clone();
+    pixels.layer_mut(added(shown, base).unwrap()).unwrap().visible = false;
+    pixels
+}
+
+/// A moved piece that can't be placed leaves no copy, rather than one with the pixels unmoved under a moved mask; the
+/// next move of the piece tries again.
+#[test]
+fn a_floating_piece_that_cannot_be_placed_previews_nothing() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 16})).unwrap();
+    app.run("edit.fillForeground", json!({})).unwrap();
+    app.run("select.float", json!({"dx": 30, "dy": 20})).unwrap();
+    // Placing it fails: its layer is not in the document.
+    let set_layer = |app: &mut PhotocraftApp, layer: LayerId| {
+        let piece = app.session.active_mut().unwrap().floating.as_mut().unwrap();
+        Arc::make_mut(&mut piece.parts).layer = layer;
+        piece.layer
+    };
+    let layer = set_layer(app, LayerId::fresh());
+    open_new(app).unwrap();
+    assert!(display_doc(app, 0).is_none(), "no copy of the unmoved pixels");
+    assert!(creation(app).is_none());
+
+    set_layer(app, layer);
+    app.run("select.float", json!({"dx": 1, "dy": 0})).unwrap();
+    let (shown, _) = display_doc(app, 0).expect("the moved piece is placed again");
+    let pixels = under_the_fill(&shown, &app.session.active().unwrap().doc);
+    assert_eq!(rgb_at(&pixels, 46, 24), [255, 0, 0], "one pixel further");
+}
+
+/// A floating piece whose pixels can't be read back from the scratch disk would be placed as zeros, which the
+/// command's own checks don't see. No copy is built from it, and one is built once the pixels read again, with the
+/// document's revision unchanged.
+#[test]
+fn unreadable_floating_pixels_preview_nothing_until_they_read_again() {
+    use std::io::{Read, Seek, SeekFrom, Write};
+
+    use photocraft_raster::spill;
+
+    // It damages the scratch file, which the whole process shares.
+    if !in_own_process("unreadable_floating_pixels_preview_nothing_until_they_read_again") {
+        return;
+    }
+    spill::use_test_volume_space();
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness();
+    let app = h.state_mut();
+    // A Background alone, so every tile of the copy is one the placement writes. A duplicate floats, which leaves the
+    // cut-out layer sharing the document's readable tiles: only the piece is damaged below.
+    app.run("file.new", json!({"width": 64, "height": 48, "background": "white"})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 16})).unwrap();
+    app.run("edit.fillForeground", json!({})).unwrap();
+    app.run("select.float", json!({"dx": 30, "dy": 20, "copy": true})).unwrap();
+    let dialog = open_new(app).unwrap();
+    testing::set_color(app, dialog, "#00ff00");
+
+    for _ in 0..20 {
+        spill::configure(Some(dir.path()), 1).unwrap();
+        spill::settle();
+        if spill::stats().resident_bytes == 0 {
+            break;
+        }
+    }
+    assert_eq!(spill::stats().resident_bytes, 0, "the piece is out in the scratch file");
+    spill::configure(Some(dir.path()), 1 << 30).unwrap();
+    // The document's own pixels read back into memory; the piece stays on disk.
+    let doc = app.session.active().unwrap().doc.clone();
+    let _ = photocraft_compose::flatten(&doc);
+    let selection = doc.selection.as_ref().unwrap();
+    let _ = selection.to_interleaved(selection.content_bounds());
+    let mut file = spill::scratch_handle_for_tests().unwrap();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    let mut good = Vec::new();
+    file.read_to_end(&mut good).unwrap();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&vec![0; good.len()]).unwrap();
+    file.sync_all().unwrap();
+
+    // The first try sees the read fail; the second reads a tile that had already failed, which moves nothing.
+    for attempt in ["first", "second"] {
+        prepare_creation(app);
+        assert!(creation(app).is_none(), "the {attempt} try built a copy from unreadable pixels");
+    }
+    assert!(doc.scratch_health().is_ok(), "the document itself is readable");
+
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&good).unwrap();
+    file.sync_all().unwrap();
+    let st = app.session.active().unwrap();
+    let revision = st.revision;
+    // What reads the piece and its outline next, as the canvas does, recovers them and moves the generation.
+    let dropped = photocraft_engine::float_cmds::dropped(st, (0, 0)).unwrap();
+    let _ = photocraft_compose::flatten(&dropped);
+    let selection = dropped.selection.as_ref().unwrap();
+    let _ = selection.to_interleaved(selection.content_bounds());
+    prepare_creation(app);
+    assert!(creation(app).is_some(), "built again once the pixels read");
+    assert_eq!(app.session.active().unwrap().revision, revision);
+    let idx = app.session.active_index().unwrap();
+    let (shown, _) = display_doc(app, idx).unwrap();
+    assert_eq!(rgb_at(&shown, 34, 24), [0, 255, 0], "the fill, masked by the moved selection");
+    assert_eq!(rgb_at(&under_the_fill(&shown, &doc), 34, 24), [255, 0, 0], "over the moved duplicate");
 }

@@ -26,9 +26,17 @@ pub(crate) struct Preview {
     failed: Option<CreationKey>,
 }
 
-/// What a creation copy is built from: the active document and its revision, the picker's open, and the scratch
-/// read-error generation (`crate::scratch_reads`).
-type CreationKey = (DocId, u64, DialogId, u64, u64);
+/// What a creation copy is built from: the active document and its revision, the picker's open, the scratch
+/// read-error generation (`crate::scratch_reads`) and the [`Placement`].
+type CreationKey = (DocId, u64, DialogId, u64, u64, Placement);
+
+/// The active layer, which the new one goes above, and a floating piece's offset and whether it has moved, which the
+/// copy drops it with. Either can change without moving the document's revision.
+type Placement = (Option<LayerId>, Option<((i32, i32), bool)>);
+
+fn placement(st: &DocState) -> Placement {
+    (st.active_layer, float_cmds::floating(st).map(|f| (f.offset, f.moved)))
+}
 
 /// The canvas copy of one picked colour.
 struct Shown {
@@ -57,6 +65,7 @@ struct Creation {
     opening: PickedColor,
     /// The path selected in the Paths panel, which the new layer takes as its vector mask.
     path: Option<String>,
+    placement: Placement,
     /// The new layer, in the copy.
     layer: LayerId,
     /// Its fill in the picker's opening colour: the thumbnail keeps it until OK.
@@ -161,10 +170,11 @@ pub(crate) fn thumbnail_color(app: &PhotocraftApp, document: DocId, layer: Layer
 
 /// The colour the picker would commit to a fill of `original` in a `mode` document, built as the
 /// engine builds it, including the original alpha and the picked inks in CMYK documents (#8568).
-/// `None` while the picker still shows the fill as it is ([`is_edit`]). A new fill's command gives a colour picked
-/// without inks the ones it was picked as before (`ToolState::matching_cmyk`); `remembered` holds them for its preview.
+/// `None` while the picker still shows an existing fill as it is ([`is_edit`]): its unchanged OK keeps the fill. A new
+/// fill, for which `remembered` is given, has no such case: its OK converts whatever is picked, and gives a colour
+/// picked without inks the ones it was picked as before (`ToolState::matching_cmyk`), so its preview does too.
 fn picked_color(picked: &PickedColor, original: Color, doc: &Document, domain: PickerDomain, remembered: Option<&ToolState>) -> Option<Color> {
-    if !is_edit(picked, original, doc.mode, domain) {
+    if remembered.is_none() && !is_edit(picked, original, doc.mode, domain) {
         return None;
     }
     let value = domain.color_value(picked.color);
@@ -269,7 +279,7 @@ pub(crate) fn prepare_creation(app: &mut PhotocraftApp) {
         .session
         .active()
         .zip(app.framework.dialogs.open_serial(dialog))
-        .map(|(st, open)| (st.doc.id, st.revision, dialog, open, crate::scratch_reads::generation()));
+        .map(|(st, open)| (st.doc.id, st.revision, dialog, open, crate::scratch_reads::generation(), placement(st)));
     // A copy that could not be built (the command refuses the document as it is now) is not built again on every
     // canvas and Layers pass: each try clones the document. Unreadable scratch pixels refuse it too, and reading
     // again moves no revision, so the key holds the read-error generation.
@@ -291,7 +301,7 @@ fn creation(app: &PhotocraftApp) -> Option<&Creation> {
     let st = app.session.active()?;
     let open = app.framework.dialogs.open_serial(dialog)?;
     let c = app.solid_fill_preview.as_ref()?.creation.as_ref()?;
-    let same_document = c.document == document && st.doc.id == document && c.revision == st.revision;
+    let same_document = c.document == document && st.doc.id == document && c.revision == st.revision && c.placement == placement(st);
     let same_picker = c.dialog == dialog && c.open == open && Some(c.opening) == opening_of(app, dialog);
     (same_document && same_picker && c.path == crate::vector_ui::selected_document_path(app)).then_some(c)
 }
@@ -305,7 +315,8 @@ pub(crate) fn listed(app: &PhotocraftApp) -> Option<&Tracked<DocState>> {
 /// The new layer as OK would add it with the picker's opening colour: the real command, run on a copy of the active
 /// document in a throwaway session, with what it reads besides: the panel options (the default mask on fill layers),
 /// the inks colours were picked as, and the path selected in the Paths panel. A floating selection drops before OK's
-/// command runs, so the copy is the document with the piece dropped.
+/// command runs, so the copy is the document with the piece dropped; `None` when it can't be placed or its pixels
+/// can't be read, as when the command refuses the copy.
 fn build_creation(app: &PhotocraftApp, dialog: DialogId, document: DocId, domain: PickerDomain) -> Option<Creation> {
     let st = app.session.active_tracked()?;
     if st.doc.id != document {
@@ -314,7 +325,6 @@ fn build_creation(app: &PhotocraftApp, dialog: DialogId, document: DocId, domain
     let open = app.framework.dialogs.open_serial(dialog)?;
     let opening = opening_of(app, dialog)?;
     let mut s = photocraft_engine::Session::new();
-    s.tools = app.session.tools.clone();
     if let Some(options) = app.session.prefs().dialogs.get(LAYERS_PANEL_OPTIONS).cloned() {
         // `prefs.edit`, not `edit_prefs`: that applies the session's preferences to the whole process (scratch disk,
         // memory limit, compositing threads), and this session holds the defaults, not the user's.
@@ -322,14 +332,24 @@ fn build_creation(app: &PhotocraftApp, dialog: DialogId, document: DocId, domain
     }
     // The copy is admitted without its linked-file stamps: with them, admission looks each linked file up on disk
     // (`link_watch::note_opened`), and this runs in a canvas or Layers pass. The listed copy gets them back.
-    let floats = float_cmds::floating(st).is_some();
-    let mut copy = float_cmds::displayed(st, (0, 0)).unwrap_or_else(|| (*st.doc).clone());
-    if floats {
-        copy.selection = float_cmds::selection_after_drop(st).map(std::borrow::Cow::into_owned);
-    }
+    let mut copy = match float_cmds::floating(st) {
+        Some(piece) => {
+            // Placing the piece reads pixels that the command's own checks on the copy can't see: an unreadable tile
+            // reads as zeros. The generation catches one failing or reading again meanwhile, and the health of the
+            // sources one that had already failed.
+            let generation = photocraft_raster::spill::read_error_generation();
+            let dropped = float_cmds::dropped(st, (0, 0))?;
+            photocraft_raster::spill::check_since(generation).and_then(|()| st.doc.scratch_health()).and_then(|()| piece.parts.scratch_health()).ok()?;
+            dropped
+        }
+        None => (*st.doc).clone(),
+    };
     let stamps = std::mem::take(&mut copy.metadata.linked_stamps);
     s.add_document(copy, None);
     s.set_active_layer(st.active_layer);
+    // Set after admission, which fits the swatch pair to the copy's default channel target: the command reads the pair
+    // of the session's target (an alpha channel or a layer mask has its own), as OK's does.
+    s.tools = app.session.tools.clone();
     // The params `confirm_new` runs with the picker unchanged, the selected path included (`PhotocraftApp::run`).
     let params = json!({"color": domain.color_value(opening.color), "cmyk": inks_of(&opening)});
     let params = crate::vector_ui::with_active_path(app, NEW, params);
@@ -349,7 +369,7 @@ fn build_creation(app: &PhotocraftApp, dialog: DialogId, document: DocId, domain
     }
     listed.set_active_layer(made.active_layer);
     *listed.selection_mut() = made.selection().to_vec();
-    Some(Creation { document, revision: st.revision, dialog, open, opening, path, layer, start, listed: Tracked::new(listed) })
+    Some(Creation { document, revision: st.revision, dialog, open, opening, path, placement: placement(st), layer, start, listed: Tracked::new(listed) })
 }
 
 /// The command a creation picker's OK runs.
@@ -389,8 +409,8 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     let current = app.framework.dialogs.get_by_id::<ColorPickerDialog>(dialog)?.current()?;
     let open = app.framework.dialogs.open_serial(dialog)?;
     let creating = !Arc::ptr_eq(&base, &st.doc);
-    // A new fill shows its layer in the opening colour too; an edited one shows the document itself until the colour
-    // changes.
+    // A new fill always shows the colour OK would give it (the opening one if that can't be converted); an edited one
+    // shows the document itself until the colour changes.
     let color = match picked_color(&current, original, &base, domain, creating.then_some(&app.session.tools)) {
         Some(color) => color,
         None if creating => original,
