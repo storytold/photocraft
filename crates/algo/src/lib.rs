@@ -772,7 +772,7 @@ impl FilterParams {
     }
 
     /// Whether the filter places and sizes its pattern by the canvas even with a selection
-    /// (Clouds, Fibers), moves the whole canvas under it (Offset, #31289), limits its working
+    /// (Clouds, Fibers, Extrude, #29803), moves the whole canvas under it (Offset, #31289), limits its working
     /// area to the canvas (Average), or compares a pixel with neighbours past the selection's edge
     /// (Trace Contour, #32265). The output area is still clipped to the selection; Average also
     /// weights its mean by that coverage.
@@ -781,6 +781,7 @@ impl FilterParams {
             self,
             FilterParams::Clouds { .. }
                 | FilterParams::Fibers { .. }
+                | FilterParams::Extrude { .. }
                 | FilterParams::SetAlpha { .. }
                 | FilterParams::AlphaCurve { .. }
                 | FilterParams::AlphaToColor
@@ -1052,20 +1053,9 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::Mezzotint { kind, seed } => pixelate::mezzotint(src, out, ctx, *kind, *seed),
         FilterParams::Pointillize { cell_size, seed, background } => pixelate::pointillize(src, out, ctx, *cell_size, *seed, *background),
         FilterParams::Diffuse { mode, seed } => stylize2::diffuse(src, out, ctx, *mode, *seed),
-        FilterParams::Extrude { kind, size, depth, level_based, solid_front, mask_incomplete, seed } => stylize2::extrude(
-            src,
-            out,
-            ctx,
-            &stylize2::ExtrudeSpec {
-                kind: *kind,
-                size: *size,
-                depth: *depth,
-                level_based: *level_based,
-                solid_front: *solid_front,
-                mask_incomplete: *mask_incomplete,
-                seed: *seed,
-            },
-        ),
+        FilterParams::Extrude { kind, size, depth, level_based, solid_front, mask_incomplete, seed } => {
+            stylize2::extrude(src, out, ctx, &stylize2::ExtrudeSpec::new(*kind, *size, *depth, *level_based, *solid_front, *mask_incomplete, ctx.bounds, *seed))
+        }
         FilterParams::OilPaint { stylization, cleanliness, scale, bristle_detail, lighting, angle, shine } => oil::oil_paint(
             src,
             out,
@@ -1636,6 +1626,15 @@ fn gallery_working_samples(params: &FilterParams) -> usize {
     }
 }
 
+/// Edge used by Extrude to drop incomplete cells; only scans `selection` when masking is on.
+fn extrude_edge_bounds(params: &FilterParams, selection: Option<&Surface>, bounds: Rect) -> Rect {
+    if matches!(params, FilterParams::Extrude { mask_incomplete: true, .. }) {
+        selection.map(Surface::content_bounds).filter(|b| !b.is_empty()).map_or(bounds, |sb| sb.intersect(&bounds))
+    } else {
+        bounds
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 /// Dispatch checked whole-domain filters or bounded native tiles, publishing a result only after successful processing
 /// and cancellation checks.
@@ -1698,6 +1697,7 @@ fn apply_tiled_with_impl(
         if checked_sharpen || matches!(params, FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) { tile.clamp(1, 2048) } else { tile };
     let fmt = surface.format();
     let ctx = Ctx { bounds, mode: fmt.mode, alpha: fmt.alpha };
+    let extrude_edge = extrude_edge_bounds(params, selection, bounds);
     let ab_mid = sharpen::lab_ab_mid(fmt.mode, fmt.sample);
     // Read here, on the calling thread: the tiles below may run on other threads.
     let rgb_document = paint::in_rgb_document();
@@ -1876,6 +1876,12 @@ fn apply_tiled_with_impl(
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
                 FilterParams::HsbHsl { input, output } if rgb_document => Some(other2::hsb_hsl(src, *t, &ctx, input, output, fmt.sample)),
                 FilterParams::TraceContour { level, upper } => Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample)),
+                FilterParams::Extrude { kind, size, depth, level_based, solid_front, mask_incomplete, seed } => Some(stylize2::extrude(
+                    src,
+                    *t,
+                    &ctx,
+                    &stylize2::ExtrudeSpec::new(kind, size, depth, level_based, solid_front, mask_incomplete, extrude_edge, seed),
+                )),
                 _ => Some(kernel(params, src, *t, &ctx)),
             },
         }) else {

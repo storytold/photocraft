@@ -641,6 +641,8 @@ mod dust_and_scratches_script_values_tests;
 #[cfg(test)]
 mod extrude_last_values_tests;
 #[cfg(test)]
+mod extrude_mask_incomplete_tests;
+#[cfg(test)]
 mod guide_color_at_creation_tests;
 #[cfg(test)]
 mod maximum_radius_clamp_tests;

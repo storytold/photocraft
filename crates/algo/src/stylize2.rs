@@ -110,6 +110,9 @@ pub(crate) struct ExtrudeSpec {
     pub level_based: bool,
     pub solid_front: bool,
     pub mask_incomplete: bool,
+    /// Edge against which `mask_incomplete` tests cells (`r` must end strictly before right/bottom):
+    /// the selection's bounds inside the image when there is one, else `ctx.bounds` (#29803).
+    pub incomplete_bounds: Rect,
     pub seed: u32,
 }
 
@@ -172,6 +175,28 @@ fn pyramid_face_factor(r: Rect, (tx, ty): (f32, f32), (fx, fy): (f32, f32), heig
     best.1
 }
 
+impl ExtrudeSpec {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        kind: ExtrudeType,
+        size: f32,
+        depth: f32,
+        level_based: bool,
+        solid_front: bool,
+        mask_incomplete: bool,
+        incomplete_bounds: Rect,
+        seed: u32,
+    ) -> Self {
+        Self { kind, size, depth, level_based, solid_front, mask_incomplete, incomplete_bounds, seed }
+    }
+
+    /// Whether cell `r` is cut off by or ends on the right/bottom edge of `incomplete_bounds` (#29803).
+    pub(super) fn incomplete(&self, r: &Rect) -> bool {
+        let e = self.incomplete_bounds;
+        r.x0 < e.x0 || r.y0 < e.y0 || r.x1 >= e.x1 || r.y1 >= e.y1
+    }
+}
+
 /// Max on-screen displacement of an extruded block's front face, px.
 pub(crate) fn extrude_reach(depth: f32) -> f32 {
     depth.clamp(0.0, 255.0) * 0.25
@@ -216,7 +241,6 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
     let mut res = src.crop(out);
     let (x0, y0) = extrude_grid_origin(b, cs);
     let cell_rect = |gx: i32, gy: i32| Rect::new(x0 + gx * cs, y0 + gy * cs, x0 + (gx + 1) * cs, y0 + (gy + 1) * cs);
-    let incomplete = |r: &Rect| r.intersect(&b) != *r;
     // Average colour and height of a cell (cached for the last cell queried per pixel row).
     let cell_info = |gx: i32, gy: i32| -> ([f32; MAXC], f32) {
         let r = cell_rect(gx, gy).intersect(&b);
@@ -284,7 +308,7 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
         match spec.kind {
             ExtrudeType::Pyramids => {
                 let r = cell_rect(gx, gy);
-                if spec.mask_incomplete && incomplete(&r) {
+                if spec.mask_incomplete && spec.incomplete(&r) {
                     continue;
                 }
                 let (col, h) = info(gx, gy);
@@ -299,6 +323,9 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
                 shade(px, &col, factor);
             }
             ExtrudeType::Blocks => {
+                if spec.mask_incomplete && spec.incomplete(&cell_rect(gx, gy)) {
+                    continue;
+                }
                 // Candidate blocks: own cell and the neighbours whose front faces can reach here.
                 let k = (reach / cs as f32).ceil() as i32 + 1;
                 let mut best: Option<(f32, i32, i32, u8)> = None; // (height, gx, gy, face: 0 front, 1..4 sides)
@@ -309,7 +336,7 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
                         if r.x1 <= b.x0 || r.y1 <= b.y0 || r.x0 >= b.x1 || r.y0 >= b.y1 {
                             continue;
                         }
-                        if spec.mask_incomplete && incomplete(&r) {
+                        if spec.mask_incomplete && spec.incomplete(&r) {
                             continue;
                         }
                         let h = info(cx, cy).1;

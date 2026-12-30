@@ -36,8 +36,9 @@ fn changed_by_whole_cells(image: Rect, size: f32) -> (Vec<i32>, Vec<i32>) {
 
 #[test]
 fn whole_cells_sit_in_the_middle_of_each_side() {
-    // Side at Size 30, and the measured first and last grid line.
-    let sides = [(200, 10, 190), (250, 5, 245), (241, 0, 240), (120, 0, 120)];
+    // Side at Size 30, and the first and last changed column/row under Mask Incomplete Blocks
+    // (cells ending exactly at the right/bottom edge are treated as incomplete, #29803).
+    let sides = [(200, 10, 190), (250, 5, 245), (241, 0, 240), (120, 0, 90)];
     for (i, &(w, x0, x1)) in sides.iter().enumerate() {
         // Another side for the height, so neither axis can borrow the other's start.
         let (h, y0, y1) = sides[(i + 1) % sides.len()];
