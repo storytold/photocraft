@@ -43,6 +43,15 @@ fn state(h: &mut H) -> &mut VariablesState {
     &mut h.state_mut().framework.dialogs.get_mut::<VariablesDialog>().expect("the Variables dialog is open").state
 }
 
+/// Adds a variable the way `ui.dialog.set` does: the Data Sets page fills missing values only when its inputs change.
+fn add_def(h: &mut H, def: VarDef) {
+    let ctx = h.ctx.clone();
+    let dialog = h.state_mut().framework.dialogs.get_mut::<VariablesDialog>().expect("the Variables dialog is open");
+    let mut defs = dialog.state.defs.clone();
+    defs.push(def);
+    dialog.set_json_field(&ctx, "defs", json!(defs)).unwrap();
+}
+
 fn click_new(h: &mut H) {
     h.get_by_role_and_label(egui::accesskit::Role::Button, "New").click();
     h.run_steps(4);
@@ -118,7 +127,7 @@ fn a_variable_added_while_sets_exist_gets_the_documents_value_in_every_set() {
     let mut h = open(app);
     click_new(&mut h);
     click_new(&mut h);
-    state(&mut h).defs.push(VarDef { name: "Title".into(), layer: title, ty: "textReplacement".into(), method: fit(), align: center(), clip: false });
+    add_def(&mut h, VarDef { name: "Title".into(), layer: title, ty: "textReplacement".into(), method: fit(), align: center(), clip: false });
     h.run_steps(3);
     for i in 0..2 {
         let got = values(&mut h, i);
@@ -227,7 +236,7 @@ fn a_variable_added_after_apply_starts_from_the_applied_document() {
     take(h.state_mut(), &ctx);
     h.run_steps(2);
     assert!(!layer_states(&h.state().session.active().unwrap().doc)[&badge].visible, "Apply hid the layer");
-    state(&mut h).defs.push(VarDef { name: "Shown".into(), layer: badge, ty: "visibility".into(), method: fit(), align: center(), clip: false });
+    add_def(&mut h, VarDef { name: "Shown".into(), layer: badge, ty: "visibility".into(), method: fit(), align: center(), clip: false });
     h.run_steps(3);
     let got = values(&mut h, 0);
     assert_eq!(got.iter().find(|(n, _)| n == "Shown").map(|(_, v)| v.clone()), Some(flag(false)));
