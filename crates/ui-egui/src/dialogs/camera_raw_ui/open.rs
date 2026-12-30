@@ -268,6 +268,13 @@ pub(crate) fn reviewed_exif(app: &PhotocraftApp) -> impl Iterator<Item = &[u8]> 
     app.raw_shelf.iter().map(|held| &held.raw).chain(shown).filter_map(|raw| raw_exif(app, raw))
 }
 
+/// The folder of the raw file the dialog shows while that is no document: its settings files are looked for there.
+pub(crate) fn shown_folder(app: &PhotocraftApp) -> Option<std::path::PathBuf> {
+    let raw = app.raw.as_ref()?.raw_open.as_ref().filter(|raw| raw.developed.is_some())?;
+    let folder = std::path::Path::new(raw.path.as_deref()?).parent()?;
+    (!folder.as_os_str().is_empty()).then(|| folder.to_path_buf())
+}
+
 /// The developed document of `raw`: the one the dialog holds, else the open one.
 pub(super) fn raw_document<'a>(app: &'a PhotocraftApp, raw: &'a RawOpen) -> Option<&'a photocraft_doc::Document> {
     raw.developed.as_deref().or_else(|| app.session.documents().get(document_index(app, raw.document)?).map(|st| &*st.doc))

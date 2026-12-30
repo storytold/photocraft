@@ -155,11 +155,31 @@ fn existing_sidecar_is_ours(_: &str) -> Option<bool> {
     None
 }
 
+const DEFAULT_SETTINGS_FILE: &str = "RAW Develop Settings.xmp";
+
+/// The suggested `.xmp` file name for Save Settings…: the shown raw photo's name with `.xmp`, or
+/// [`DEFAULT_SETTINGS_FILE`] in the filter (which has no photo file) or when the photo has no
+/// usable name.
+fn settings_file_name(app: &PhotocraftApp) -> String {
+    let raw = app.raw.as_ref().and_then(|s| s.raw_open.as_ref());
+    let stem = raw.and_then(|raw| file_stem(&raw.name).or_else(|| raw.path.as_deref().and_then(file_stem)));
+    match stem {
+        Some(stem) => format!("{stem}.xmp"),
+        None => DEFAULT_SETTINGS_FILE.to_string(),
+    }
+}
+
+fn file_stem(name: &str) -> Option<String> {
+    let stem = std::path::Path::new(name).file_stem()?.to_string_lossy();
+    (!stem.trim().is_empty()).then(|| stem.into_owned())
+}
+
 /// Save Settings…: the dialog's settings as a Camera Raw `.xmp` settings file.
 pub(super) fn save_settings(app: &mut PhotocraftApp) -> Result<Value, String> {
     let current = settings(app).ok_or(tl!("RAW Develop isn't open"))?;
     let bytes = photocraft_io::camera_raw_xmp::save(current).into_bytes();
-    app.pick_save("RAW Develop Settings.xmp", move |app, path| {
+    let suggested = settings_file_name(app);
+    app.pick_save(&suggested, move |app, path| {
         let write = app.services.write.as_mut().ok_or("no writer configured")?;
         write(&path, &bytes)?;
         Ok(json!({"path": path}))
@@ -204,3 +224,7 @@ pub(super) fn report_file_error(app: &mut PhotocraftApp, r: Result<Value, String
         app.ui.status = e;
     }
 }
+
+#[cfg(test)]
+#[path = "save_settings_name_tests.rs"]
+mod save_settings_name_tests;

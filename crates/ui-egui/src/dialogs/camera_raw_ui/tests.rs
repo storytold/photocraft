@@ -1038,6 +1038,28 @@ fn raws_over_the_job_limit_stay_in_the_filmstrip() {
     assert_eq!(names, (0..18).map(|i| format!("img{i:02}.dng")).collect::<Vec<_>>());
 }
 
+/// The photo the dialog shows is no document and no recent file yet: the settings pickers start in its folder all the
+/// same, and an open document keeps the folder its own Save starts in.
+#[test]
+fn the_settings_pickers_start_in_the_folder_of_the_raw() {
+    let files = Arc::new(ScriptedFiles::answering([Picked::Cancelled, Picked::Saved { path: "/looks/Look.xmp".into(), file_type: None }]));
+    let (mut app, dng) = raw_app_with_files(Some(files.clone()));
+    app.services.write = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+    let ctx = app.ctx().clone();
+    let dir = tempfile::tempdir().unwrap();
+    app.run("file.new", json!({"width": 10, "height": 10})).unwrap();
+    app.push_recent("/elsewhere/old.png");
+    app.open_file(&dir.path().join("IMG_0001.cr2").to_string_lossy(), &dng).unwrap();
+    take(&mut app, &ctx);
+    for request in ["loadSettings", "saveSettings"] {
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {(request): true}})).unwrap().unwrap();
+        frame(&mut app);
+        app.poll_file_dialog();
+        assert_eq!(files.requests().last().and_then(|asked| asked.directory.clone()).as_deref(), Some(dir.path()), "{request}");
+    }
+    assert!(app.save_dirs.is_empty(), "the other document");
+}
+
 /// Raws dropped between two tabs open there, in the order they were dropped in.
 #[test]
 fn raws_dropped_between_tabs_open_there() {

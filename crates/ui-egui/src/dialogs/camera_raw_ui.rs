@@ -64,7 +64,7 @@ pub use open::{
     without_develop_note,
 };
 use open::{Target, non_defaults};
-pub(crate) use open::{document_ready, holds_file, holds_open_raw, holds_set, keep_place, reviewed_exif};
+pub(crate) use open::{document_ready, holds_file, holds_open_raw, holds_set, keep_place, reviewed_exif, shown_folder};
 use proxy::{ProxyBase, ProxyJob, Retoned, Toned};
 pub(crate) use save_images::RawSave;
 pub use save_images::on_save_event;

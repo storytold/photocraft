@@ -434,13 +434,15 @@ impl PhotocraftApp {
     ) -> Result<Value, String> {
         let export = matches!(kind, SaveKind::Export | SaveKind::DeferredLegacyExport);
         let mut suggested = PathBuf::from(suggested);
-        let doc = self.session.active().map(|d| d.doc.id);
+        // RAW Develop saves settings of the raw it shows, not something of the document behind it.
+        let raw_dir = crate::camera_raw_ui::shown_folder(self);
+        let doc = self.session.active().map(|d| d.doc.id).filter(|_| raw_dir.is_none());
         // Closed documents' folders are no longer needed.
         let open: Vec<_> = self.session.documents().iter().map(|d| d.doc.id).collect();
         self.save_dirs.retain(|id, _| open.contains(id));
         if suggested.parent().is_some_and(|p| p.as_os_str().is_empty()) {
-            let document_dir = doc
-                .and_then(|d| self.save_dirs.get(&d).cloned())
+            let document_dir = raw_dir
+                .or_else(|| doc.and_then(|d| self.save_dirs.get(&d).cloned()))
                 // An export doesn't start in a folder that is gone.
                 .filter(|dir| !export || folder_exists(dir))
                 .or_else(|| self.session.active().and_then(|d| d.path.as_deref()).and_then(|p| Path::new(p).parent()).map(Path::to_path_buf));
@@ -518,13 +520,19 @@ impl PhotocraftApp {
         self.pick_file_bytes_filtered(&[], then)
     }
 
+    /// Where a picker of a file a command reads starts: the folder of the raw RAW Develop shows, else of the file used last.
+    fn open_start_dir(&self) -> Option<String> {
+        let raw = crate::camera_raw_ui::shown_folder(self).map(|dir| dir.to_string_lossy().into_owned());
+        raw.or_else(|| last_used_dir(&self.ui.recent_files))
+    }
+
     /// Same asynchronous picker, with a platform-native extension filter (desktop and web).
     pub(crate) fn pick_file_bytes_filtered(
         &mut self,
         extensions: &[&str],
         then: impl FnOnce(&mut Self, String, Vec<u8>) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
-        let initial_dir = last_used_dir(&self.ui.recent_files);
+        let initial_dir = self.open_start_dir();
         self.pick_file_bytes_titled(extensions, initial_dir, None, None, None, then)
     }
 
@@ -552,7 +560,7 @@ impl PhotocraftApp {
         then: impl FnOnce(&mut Self, Result<(String, Vec<u8>), String>) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
         let mut request = open_filters(PickRequest::new(PickKind::Open, "file"), extensions);
-        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
+        if let Some(dir) = self.open_start_dir() {
             request = request.directory(dir);
         }
         self.ask_file_limited(request, max, then)
