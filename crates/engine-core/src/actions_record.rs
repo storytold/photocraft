@@ -482,6 +482,23 @@ pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
             "gamma": h.gamma,
         });
     }
+    // Eyedropper clicks are places on this image. The step keeps the colours they picked, as a Lab box, so that it selects by
+    // them on another one (#26964). A localized selection needs the places.
+    if s.recording.target.is_some()
+        && id == "select.colorRange"
+        && ["points", "subtractPoints"].iter().any(|key| p.get(*key).and_then(Value::as_array).is_some_and(|points| !points.is_empty()))
+        && p.get("select").is_none_or(|select| select == "sampledColors")
+        && p.get("localized").is_none_or(|localized| *localized == Value::Bool(false))
+        && let Ok(samples) = crate::selection_cmds::ColorRangeSamples::new(s, &p)
+        && let Some(object) = p.as_object_mut()
+    {
+        for key in ["color", "colors", "points", "subtractPoints", "order"] {
+            object.remove(key);
+        }
+        let [lo, hi] = samples.recorded_box();
+        object.insert("labMinimum".into(), json!(lo));
+        object.insert("labMaximum".into(), json!(hi));
+    }
     // A vector paste's view centre belongs to the canvas where it was confirmed. Replay uses the
     // destination's selection or canvas centre, as when the action is saved and loaded again.
     if s.recording.target.is_some()

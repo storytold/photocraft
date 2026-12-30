@@ -4,6 +4,7 @@ use super::descriptors::{
 };
 use super::events::pixel_target;
 use super::fields::{F, Kind, Mapped, fields_from, fields_to, step};
+use super::steps_direct_adjustments::{lab_bound, lab_from, lab_to, only_params, ordered};
 use super::tables::{CHANNELS, INTERPOLATION, RADIAL_METHOD, RADIAL_QUALITY, channel_of, lookup, lookup_back};
 use super::{D, Descriptor, Map, ReferenceItem, UnicodeString, Value, json};
 
@@ -546,7 +547,7 @@ const COLOR_RANGE: &[(&str, &str)] = &[
     ("skinTone", "skinTones"),
 ];
 
-/// The Color Range keys the converter reads (or that don't change a preset's result:
+/// The Color Range keys the converter reads for a ready-made range (or that don't change a preset's result:
 /// `colorModel` is the model of sampled colours).
 const COLOR_RANGE_KEYS: &[&str] = &[
     "Clrs",
@@ -562,12 +563,53 @@ const COLOR_RANGE_KEYS: &[&str] = &[
     "highlightsLowerLimit",
 ];
 
-/// Color Range (`ClrR`) with a preset. Sampled Colors records Lab minimum and maximum colours,
-/// which `select.colorRange` (eyedropper points on the image) can't reproduce, and an unknown
-/// key (Detect Faces, Localized Color Clusters…) could change the result: both stay
-/// unsupported.
+/// Sampled Colors keeps the Lab box around its samples (#26964): the measured keys in the measured order, `Invr` only when on.
+/// `colorModel` 1 is Localized Color Clusters.
+fn sampled_colors_from(d: &Descriptor) -> Option<Value> {
+    let inverted = d.get("Invr").is_some();
+    let keys: &[&str] = if inverted { &["Fzns", "Mnm ", "Mxm ", "Invr", "colorModel"] } else { &["Fzns", "Mnm ", "Mxm ", "colorModel"] };
+    let (Some(D::Integer(fuzziness)), Some(D::Integer(0)), true) = (d.get("Fzns"), d.get("colorModel"), ordered(d, keys)) else { return None };
+    let (lo, hi) = (lab_from(d.get("Mnm ")?)?, lab_from(d.get("Mxm ")?)?);
+    if lo.iter().zip(hi).any(|(lo, hi)| *lo > hi) {
+        return None;
+    }
+    let mut p = json!({"labMinimum": lo, "labMaximum": hi, "fuzziness": (*fuzziness).clamp(0, 200)});
+    if inverted && get_bool(d, "Invr")? {
+        p["invert"] = json!(true);
+    }
+    Some(p)
+}
+
+/// The way back: `None` for what the step has no place for.
+fn sampled_colors_to(p: &Value) -> Option<Descriptor> {
+    let as_default = |key: &str, default: Value| p.get(key).is_none_or(|v| *v == default);
+    let known = ["select", "labMinimum", "labMaximum", "fuzziness", "invert", "mode", "sampleAllLayers", "localized", "range"];
+    let defaults = as_default("select", json!("sampledColors"))
+        && as_default("mode", json!("replace"))
+        && as_default("sampleAllLayers", json!(true))
+        && as_default("localized", json!(false));
+    if !only_params(p, &known) || !defaults {
+        return None;
+    }
+    let (lo, hi) = (lab_bound(p.get("labMinimum")?)?, lab_bound(p.get("labMaximum")?)?);
+    let fuzziness = p.get("fuzziness").map_or(Some(40.0), Value::as_f64)?.clamp(0.0, 200.0);
+    if lo.iter().zip(hi).any(|(lo, hi)| *lo > hi) || fuzziness.fract() != 0.0 {
+        return None;
+    }
+    let mut d = desc("null").with("Fzns", long(fuzziness)).with("Mnm ", lab_to(lo)).with("Mxm ", lab_to(hi));
+    if jbool(p, "invert") == Some(true) {
+        d = d.with("Invr", D::Boolean(true));
+    }
+    Some(d.with("colorModel", D::Integer(0)))
+}
+
+/// Color Range (`ClrR`) with a ready-made range or Sampled Colors. An unknown key (Detect Faces, Localized Color
+/// Clusters…) could change the result, so such a step stays unsupported.
 pub(super) fn color_range_from(d: &Descriptor) -> Mapped {
     let unsupported = Mapped::Unsupported { harmless: false };
+    if d.get("Clrs").is_none() {
+        return sampled_colors_from(d).map_or(unsupported, |p| step("select.colorRange", p));
+    }
     if d.items.iter().any(|(k, _)| !COLOR_RANGE_KEYS.contains(&trimmed(k).as_str())) {
         return unsupported;
     }
@@ -605,6 +647,9 @@ pub(super) fn color_range_from(d: &Descriptor) -> Mapped {
 }
 
 pub(super) fn color_range_to(_: &str, p: &Value) -> Option<Descriptor> {
+    if p.get("labMinimum").is_some() {
+        return sampled_colors_to(p);
+    }
     let preset = jstr(p, "select")?;
     if p.as_object()?.keys().any(|k| !matches!(k.as_str(), "select" | "fuzziness" | "tonalRange" | "invert")) {
         return None;

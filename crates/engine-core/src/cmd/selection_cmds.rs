@@ -524,6 +524,39 @@ impl ColorRangeSamples {
         Self::with_samples(s, p, area, &sample("points")?, &sample("subtractPoints")?)
     }
 
+    /// The samples' box as an action keeps it (#26964): Lab colours with two decimals. In an 8-bit document they name the same
+    /// colours of its Lab grid, elsewhere the box is rounded outwards, so that it still holds every sample.
+    pub(crate) fn recorded_box(&self) -> [[f64; 3]; 2] {
+        let round = |v: f32, outwards: fn(f64) -> f64| {
+            let hundredths = f64::from(v) * 100.0;
+            (if self.grid { hundredths.round() } else { outwards(hundredths) }) / 100.0
+        };
+        [self.range.lo.map(|v| round(v, f64::floor)), self.range.hi.map(|v| round(v, f64::ceil))]
+    }
+
+    /// The box `labMinimum` and `labMaximum` give, named as for Replace Color (#26964).
+    fn lab_box(p: &Value) -> Result<Option<sel::LabRange>> {
+        let bad = |msg: &str| EngineError::BadParams { cmd: "select.colorRange".into(), msg: msg.into() };
+        if p.get("labMinimum").is_none() && p.get("labMaximum").is_none() {
+            return Ok(None);
+        }
+        let samples = ["color", "colors", "points", "subtractPoints", "order"].iter().any(|key| p.get(*key).is_some());
+        if samples || p.get("localized").is_some_and(|v| *v != Value::Bool(false)) {
+            return Err(bad("a Lab box takes no `color`, `colors`, `points`, `subtractPoints`, `order` or `localized`"));
+        }
+        let bound = |key: &str| {
+            let lab: Option<Vec<f32>> = p.get(key)?.as_array()?.iter().map(|v| v.as_f64().map(|v| v as f32).filter(|v| v.is_finite())).collect();
+            <[f32; 3]>::try_from(lab?).ok()
+        };
+        let (Some(lo), Some(hi)) = (bound("labMinimum"), bound("labMaximum")) else {
+            return Err(bad("a Lab box needs both `labMinimum` and `labMaximum`, each [L, a, b]"));
+        };
+        if lo.iter().zip(hi).any(|(lo, hi)| *lo > hi) {
+            return Err(bad("`labMinimum` must not exceed `labMaximum`"));
+        }
+        Ok(Some(sel::LabRange { lo, hi }))
+    }
+
     fn with_samples(s: &Session, p: &Value, area: Rect, plus: &[sel::RangeSample], minus: &[sel::RangeSample]) -> Result<Self> {
         let bad = |msg: String| EngineError::BadParams { cmd: "select.colorRange".into(), msg };
         // The dialog's range (#26966).
@@ -596,7 +629,12 @@ impl ColorRangeSamples {
                 range = Some(range.unwrap_or_else(foreground).subtract(&colour_to_lab(&to_lab, x.color), fuzz(40.0)));
             }
         }
-        let range = range.unwrap_or_else(foreground);
+        let range = match Self::lab_box(p)? {
+            // A lower edge halfway between two steps of the 8-bit grid, such as L 30, takes the lower one (measured).
+            Some(given) if grid => sel::LabRange { lo: sel::quantize_lab8(given.lo.map(|v| v - 1e-3)), hi: sel::quantize_lab8(given.hi) },
+            Some(given) => given,
+            None => range.unwrap_or_else(foreground),
+        };
         Ok(Self { to_lab, range, grid, fuzziness: fuzz(40.0), localized, plus_at })
     }
 
@@ -1168,7 +1206,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.colorRange",
             "Color Range…",
             ["Select"],
-            r##"{"select":"sampledColors|reds|yellows|greens|cyans|blues|magentas|highlights|midtones|shadows|skinTones|outOfGamut"="sampledColors","color":"#rrggbb"=foreground,"colors":["#rrggbb",…]?,"points":[[x,y],…]? (eyedropper samples),"subtractPoints":[[x,y],…]? (minus eyedropper),"order":["+"|"-",…]? (click order of points and subtractPoints; default all points first),"fuzziness":0..200=40 (tones: 0..100 %=20),"detectFaces":bool=false (not available yet: refused),"localized":bool=false,"range":0..100=100 (% of the longer side),"tonalRange":level|[lo,hi] (shadows 65, highlights 190, midtones [105,150]),"invert":bool=false,"sampleAllLayers":bool=true,"mode":"replace|add|subtract|intersect"="replace"}"##,
+            r##"{"select":"sampledColors|reds|yellows|greens|cyans|blues|magentas|highlights|midtones|shadows|skinTones|outOfGamut"="sampledColors","color":"#rrggbb"=foreground,"colors":["#rrggbb",…]?,"points":[[x,y],…]? (eyedropper samples),"subtractPoints":[[x,y],…]? (minus eyedropper),"order":["+"|"-",…]? (click order of points and subtractPoints; default all points first),"labMinimum":[L,a,b]?,"labMaximum":[L,a,b]? (both, in place of colours and points: the box around the sampled colours, as an action keeps it),"fuzziness":0..200=40 (tones: 0..100 %=20),"detectFaces":bool=false (not available yet: refused),"localized":bool=false,"range":0..100=100 (% of the longer side),"tonalRange":level|[lo,hi] (shadows 65, highlights 190, midtones [105,150]),"invert":bool=false,"sampleAllLayers":bool=true,"mode":"replace|add|subtract|intersect"="replace"}"##,
             has_color_range_mode,
             color_range
         ),
