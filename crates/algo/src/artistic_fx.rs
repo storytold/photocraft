@@ -575,9 +575,9 @@ fn cutout_settings(e: &GalleryEffect) -> cutout::Settings {
 fn cutout_rect(r: Rect) -> cutout::Rect {
     cutout::Rect::new(r.x0, r.y0, r.x1, r.y1)
 }
-/// Halftone Pattern's screen spacing in pixels (about 3.5 at Size 1, 25.5 at 12).
+/// Halftone Pattern's screen spacing in pixels (6.0 at Size 1, 55.5 at Size 12).
 fn halftone_cell(e: &GalleryEffect) -> f32 {
-    1.5 + 2.0 * e.get("size").clamp(1.0, 12.0)
+    1.5 + 4.5 * e.get("size").clamp(1.0, 12.0)
 }
 /// The round-dot spot function `(cos 2πu + cos 2πv) / 2` sampled over a cell and sorted: a
 /// value's rank among them is the share of the cell below it, which makes the thresholds even.
@@ -595,34 +595,19 @@ fn halftone_dot_ranks() -> &'static [f32] {
         v
     })
 }
-/// For each tone (0 = paper … 1 = solid ink, 256 steps), the level `τ` at which the soft
-/// threshold `clamp(0.5 + (τ − s) · gain)` over evenly spread thresholds `s` inks exactly that
-/// share of a cell on average.
-fn halftone_offsets(gain: f32) -> Vec<f32> {
-    let half = 0.5 / gain.max(1e-3);
-    // Average ink over s in [0, 1] for level τ: 1 below τ − half, a ramp to 0 at τ + half.
-    let cover = |tau: f32| {
-        let (a, z) = (tau - half, tau + half);
-        let solid = a.clamp(0.0, 1.0);
-        let (r0, r1) = (a.clamp(0.0, 1.0), z.clamp(0.0, 1.0));
-        let ramp = if r1 > r0 { (0.5 + tau * gain) * (r1 - r0) - 0.5 * gain * (r1 * r1 - r0 * r0) } else { 0.0 };
-        solid + ramp
+/// Maps pixel luminance `l` and normalized screen position `spot` (`0..1`, `0` = line/dot
+/// centre, `1` = screen trough) through Contrast (`0..50`) into paper weight (`0` = foreground,
+/// `1` = background).
+fn halftone_tone(l: f32, spot: f32, contrast: f32) -> f32 {
+    let base = l * (0.735 + 0.185 * spot);
+    let con = contrast.clamp(0.0, 50.0);
+    let (gain, pivot) = if con <= 5.0 {
+        (1.0 + 0.16 * (con / 5.0), 0.0)
+    } else {
+        let t = (con - 5.0) / 45.0;
+        (1.16 + 70.0 * t.powf(2.2), 0.354 * t.powf(0.35))
     };
-    (0..256)
-        .map(|i| {
-            let target = i as f32 / 255.0;
-            let (mut lo, mut hi) = (-half - 1.0, 1.0 + half + 1.0);
-            for _ in 0..40 {
-                let mid = (lo + hi) / 2.0;
-                if cover(mid) < target { lo = mid } else { hi = mid }
-            }
-            match i {
-                0 => -half - 1.0,
-                255 => 1.0 + half + 1.0,
-                _ => (lo + hi) / 2.0,
-            }
-        })
-        .collect()
+    clamp01(pivot + (base - pivot) * gain)
 }
 fn daubs_radius(e: &GalleryEffect) -> usize {
     let wide = matches!(e.choice("brushType"), "wideSharp" | "wideBlurry");
@@ -1471,15 +1456,12 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             }
         }
         F::HalftonePattern => {
-            // A halftone screen that keeps a continuous range of tones: each pixel compares its
-            // ink (the darkness of the image) with the screen's threshold there, and Contrast is
-            // how steeply: at 0 the image keeps its tones with the screen faintly through it, at
-            // 50 it is crisp dots, lines or rings. The thresholds are spread evenly over each cell,
-            // and each tone is offset so a cell's average ink is exactly that tone: black stays
-            // solid and white stays paper at any Contrast.
+            // Soft screen tone modulation: Contrast 0 keeps image tones with a faint screen across
+            // paper and midtones, Contrast 5 (default) adds moderate screen modulation, and Contrast
+            // 50 drives midtones to crisp foreground/background dots, lines, or rings while keeping
+            // black solid and white clean paper.
             let cell = halftone_cell(e);
-            let gain = 0.5 + g("contrast") * 0.6;
-            let offsets = halftone_offsets(gain);
+            let con = g("contrast").clamp(0.0, 50.0);
             let mut l = win.c.iter().map(channel_mean).collect::<Vec<f32>>();
             blur1(&mut l, w, h, cell * 0.15);
             let b = ctx.bounds;
@@ -1489,29 +1471,23 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                let (ox, oy) = (fx - b.x0 as f32, fy - b.y0 as f32);
                 let band = |t: f32| ((t / cell).rem_euclid(1.0) - 0.5).abs() * 2.0;
                 let spot = match ty {
-                    // Rings round the middle of the image, inked from the middle of each ring.
+                    // Rings round the middle of the image/selection, repeating every `cell` px.
                     "circle" => band(((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt()),
-                    // Horizontal lines, inked from the middle of each.
-                    "line" => band(fy),
-                    // Round dots on a screen at 45° (as a black halftone screen is), that grow
-                    // from each cell's centre, meet at 50% as a checkerboard of squares square to
-                    // the image, and fill the cell at 100%.
+                    // Horizontal lines anchored to the bounds origin.
+                    "line" => band(oy),
+                    // Round dots on a 45° rotated lattice anchored to the bounds origin, repeating
+                    // every `cell` px along x and y.
                     _ => {
-                        let (rx, ry) = ((fx + fy) * std::f32::consts::FRAC_1_SQRT_2, (fy - fx) * std::f32::consts::FRAC_1_SQRT_2);
-                        let (u, v) = ((rx / cell).rem_euclid(1.0), (ry / cell).rem_euclid(1.0));
+                        let (u, v) = (((ox + oy) / cell).rem_euclid(1.0), ((oy - ox) / cell).rem_euclid(1.0));
                         let f = ((2.0 * PI * u).cos() + (2.0 * PI * v).cos()) / 2.0;
                         let k = dots.partition_point(|&r| r < f);
                         k as f32 / dots.len().max(1) as f32
                     }
                 };
-                let tone = clamp01(1.0 - l[i]) * (offsets.len() - 1) as f32;
-                let (k, f) = (tone.floor() as usize, tone.fract());
-                let at = |j: usize| offsets.get(j.min(offsets.len() - 1)).copied().unwrap_or(0.5);
-                let level = at(k) + (at(k + 1) - at(k)) * f;
-                let ink = clamp01(0.5 + (level - spot) * gain);
-                win.c[i] = mix(bg, fg, ink);
+                win.c[i] = mix(fg, bg, halftone_tone(l[i], spot, con));
             }
         }
         F::NotePaper => {
@@ -2090,12 +2066,10 @@ mod tests {
         }
     }
 
-    /// Flat greys keep their tone through every pattern and Contrast, black and white stay
-    /// solid, and Contrast makes the screen crisper.
+    /// Black stays solid through every pattern and Contrast, low Contrast modulates tones gently,
+    /// and Contrast 50 makes the screen much crisper than Contrast 0.
     #[test]
     fn halftone_keeps_tones_and_contrast_sets_how_hard() {
-        // It used to be all ink or paper at any Contrast, with white crosses in the shadows
-        // (dots could never fill their cell) and mid-greys that came out the wrong darkness.
         use crate::GalleryFilter as G;
         let b = Rect::new(0, 0, 60, 60);
         let run = |grey: f32, pattern: &str, contrast: f32| {
@@ -2111,16 +2085,18 @@ mod tests {
         };
         for pattern in ["dot", "circle", "line"] {
             for contrast in [0.0, 5.0, 50.0] {
-                for grey in [0.2, 0.5, 0.8] {
-                    let ink = run(grey, pattern, contrast);
-                    let mean = ink.iter().sum::<f32>() / ink.len() as f32;
-                    assert!((mean - (1.0 - grey)).abs() < 0.06, "{pattern} contrast {contrast}: grey {grey} inks {mean}");
-                }
                 let solid = run(0.0, pattern, contrast);
                 assert!(solid.iter().all(|&v| v > 0.99), "{pattern} contrast {contrast}: black isn't solid");
-                let paper = run(1.0, pattern, contrast);
-                assert!(paper.iter().all(|&v| v < 0.01), "{pattern} contrast {contrast}: white isn't paper");
             }
+            // At default Contrast 5, mid-grey varies gently and white carries a faint screen.
+            let mid = run(0.5, pattern, 5.0);
+            let mid_mean = mid.iter().sum::<f32>() / mid.len() as f32;
+            assert!((0.40..0.60).contains(&mid_mean), "{pattern} contrast 5: mid-grey inks {mid_mean}");
+            let white5 = run(1.0, pattern, 5.0);
+            assert!(white5.iter().any(|&v| v > 0.02) && white5.iter().all(|&v| v < 0.25), "{pattern} contrast 5: expected faint screen on white");
+            // At Contrast 50, white clears to clean paper and mid-grey hardens relative to Contrast 0.
+            let white50 = run(1.0, pattern, 50.0);
+            assert!(white50.iter().all(|&v| v < 0.01), "{pattern} contrast 50: white isn't clean paper");
             let soft = run(0.5, pattern, 0.0).iter().filter(|&&v| v > 0.05 && v < 0.95).count();
             let hard = run(0.5, pattern, 50.0).iter().filter(|&&v| v > 0.05 && v < 0.95).count();
             assert!(hard * 4 < soft, "{pattern}: contrast 50 should be much crisper ({hard} vs {soft} grey pixels)");
