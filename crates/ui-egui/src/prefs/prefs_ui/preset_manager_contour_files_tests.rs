@@ -22,14 +22,6 @@ const STANDARD: usize = 12;
 const LOAD: &str = "Load…";
 const SAVE_SET: &str = "Save Set…";
 
-/// A temp folder one test owns, named after the test and this process.
-fn dir(name: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("photocraft-contour-set-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).expect("temp folder");
-    d
-}
-
 /// The Preset Manager open on Contours, over three user contours, a scripted file service and a writer that writes.
 fn manager(files: Arc<ScriptedFiles>) -> (H, DialogId) {
     let services = Services {
@@ -95,7 +87,8 @@ fn save_set_is_greyed_without_a_selection_and_writes_only_the_selected_contours(
     let request = last_request(&files);
     assert_eq!(request.kind, PickKind::Save);
     assert!(request.file_name.as_deref().is_some_and(|name| name.ends_with("Untitled Contours.shc")), "{:?}", request.file_name);
-    let path = dir("save-set").join("Mine.shc");
+    let dir = tempfile::tempdir().expect("temp folder");
+    let path = dir.path().join("Mine.shc");
     answer(&mut h, &files, Picked::Saved { path: path.clone(), file_type: None });
     assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
 
