@@ -3055,18 +3055,24 @@ fn proof_setup_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
     fields.insert("simulatePaper".into(), json!(pv.setup.simulate_paper));
 }
 
-/// Commands whose `angle` is a direction in document angles (counter-clockwise from three
-/// o'clock): a light or a blur direction, edited on a dial as in Photoshop's Motion Blur, Emboss
-/// and Global Light (#3152). Rotation amounts (Twirl, Rotate Arbitrary, Crop, Lens Correction,
-/// the Blur Gallery shapes) and angles with another zero (Flame's points up) keep the slider.
+/// Light and blur directions and the Lens Correction rotation use the shared angle dial.
+/// Other rotations (Twirl, Rotate Arbitrary, Crop, the Blur Gallery shapes) and angles with
+/// another zero (Flame's points up) keep the slider.
 /// Emboss draws its own dial and field ([`emboss_angle`]).
-const ANGLE_DIAL: &[&str] = &[MOTION_BLUR, "filter.stylize.oilPaint", "filter.render.lightingEffects", "filter.render.relight", "layer.layerStyle.globalLight"];
+const ANGLE_DIAL: &[&str] = &[
+    MOTION_BLUR,
+    "filter.stylize.oilPaint",
+    "filter.render.lightingEffects",
+    "filter.render.relight",
+    "layer.layerStyle.globalLight",
+    "filter.lensCorrection",
+];
 
 fn uses_angle_dial(command: &str, key: &str) -> bool {
     key == "angle" && ANGLE_DIAL.contains(&command)
 }
 
-/// `p` with its dial when it is a direction angle.
+/// Give the angle row its dial when the command has one.
 fn angle_row(command: &str, p: Param) -> Param {
     let ParamKind::Range { min, max, default, .. } = p.kind else { return p };
     if command == emboss_angle::COMMAND && p.key == "angle" {
@@ -3075,8 +3081,11 @@ fn angle_row(command: &str, p: Param) -> Param {
     if !uses_angle_dial(command, &p.key) {
         return p;
     }
-    // Global Light's angle runs -360 to 360 in whole degrees; every other dial is one turn.
-    let kind = if command == "layer.layerStyle.globalLight" { ParamKind::angle_in(min, max, default, 0) } else { ParamKind::angle(default) };
+    let kind = match command {
+        "layer.layerStyle.globalLight" => ParamKind::angle_in(min, max, default, 0),
+        "filter.lensCorrection" => ParamKind::angle_in(min, max, default, 2),
+        _ => ParamKind::angle(default),
+    };
     Param::new(p.key, p.label, kind)
 }
 
