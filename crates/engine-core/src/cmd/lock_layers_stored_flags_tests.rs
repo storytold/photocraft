@@ -56,6 +56,24 @@ fn a_saved_psd_has_the_measured_locks() {
     }
 }
 
+/// The bottom layer with the transparency and position locks is the Background, so an ordinary one does not get both unless both
+/// are ticked, and Ctrl+/ unlocks it.
+#[test]
+fn an_ordinary_bottom_layer_does_not_become_the_background() {
+    for (ticked, stored) in [(&["all"][..], &["all"][..]), (&["pixels", "position"], &["pixels", "position"]), (&["pixels"], &["transparency", "pixels"])] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 8, "background": "transparent"})).unwrap();
+        ok(&mut s, ticked);
+        let layer = s.active().unwrap().doc.layers[0].clone();
+        assert_eq!(names(layer.locks), stored, "{ticked:?}");
+        assert!(s.active().unwrap().doc.background().is_none(), "{ticked:?}");
+        if ticked == ["all"] {
+            s.execute("layer.lockLayers", json!({})).unwrap();
+            assert!(names(s.active().unwrap().doc.layers[0].locks).is_empty());
+        }
+    }
+}
+
 #[test]
 fn the_shortcut_still_stores_only_all() {
     let (mut s, _) = session();

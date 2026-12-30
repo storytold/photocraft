@@ -104,6 +104,8 @@ pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
         // The Background is known by its Transparency and Position locks: Ctrl+/ switches only its
         // All lock, so its other locks are put back after the loop.
         let background = toggle.and(crate::background_cmds::background_id(doc)).and_then(|id| Some((id, doc.layer(id)?.locks)));
+        // An ordinary bottom layer, which these two locks would turn into the Background.
+        let bottom = doc.layers.first().filter(|l| dialog && sel.contains(&l.id) && !l.has_background_traits()).map(|l| (l.id, l.locks));
         // The locks taken off go first: an Image lock still on would refuse Transparency (#30766).
         given.sort_by_key(|(_, on)| *on);
         // With a group and a layer selected, Position goes to the layer only (#30764); taking it
@@ -119,6 +121,17 @@ pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
                 if !(skip_position && *k == "position" && *v) {
                     let _ = if dialog { l.locks.store(k, *v) } else { l.locks.set(k, *v) };
                 }
+            }
+        }
+        // It stays an ordinary layer: only the locks that were ticked are stored.
+        if let Some((id, mut locks)) = bottom.filter(|(id, _)| doc.is_background(*id)) {
+            let mut ticked: Vec<(&str, bool)> = keys.iter().filter_map(|k| Some((*k, asked(k)?))).collect();
+            ticked.sort_by_key(|(_, on)| *on);
+            for (k, v) in ticked {
+                locks.set(k, v);
+            }
+            if let Some(l) = doc.layer_mut(id) {
+                l.locks = locks;
             }
         }
         if let Some((id, before)) = background
