@@ -116,7 +116,14 @@ struct Decoded {
 /// becomes [`Outcome::NeedsApproval`]; any other caller keeps the typed refusal. An SVG with a size
 /// asked for (`svg`) is drawn at that size instead of flattened at its own; another file ignores `svg`, a refusal
 /// included.
-fn decode(ctx: &JobCtx, name: &str, bytes: Arc<Vec<u8>>, opts: &photocraft_io::ImportOptions, interactive: bool, svg: Result<Option<SvgSize>>) -> Result<Outcome> {
+fn decode(
+    ctx: &JobCtx,
+    name: &str,
+    bytes: Arc<Vec<u8>>,
+    opts: &photocraft_io::ImportOptions,
+    interactive: bool,
+    svg: Result<Option<SvgSize>>,
+) -> Result<Outcome> {
     ctx.progress(0.05, "Decoding");
     let (mut r, damaged) = match import_result_for_open(name, &bytes, opts) {
         Ok(imported) => imported,
