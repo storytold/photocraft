@@ -129,8 +129,7 @@ fn a_renamed_preset_keeps_240_characters() {
     crate::dialogs::confirm(h.state_mut(), &ctx, name).unwrap();
     h.run_steps(4);
     let renamed = load_names(h.state_mut(), "patterns")[0].clone();
-    assert!(renamed.starts_with("NNN") && renamed.chars().count() <= 240, "the name is cut to 240 characters: {} long", renamed.chars().count());
-    assert!(renamed.chars().count() < long.chars().count());
+    assert_eq!(renamed, "N".repeat(240));
 }
 
 #[test]
