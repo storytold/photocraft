@@ -2206,6 +2206,9 @@ mod filter_gallery_craquelure_tests;
 mod wave_triangle_square_tests;
 
 #[cfg(test)]
+mod artistic_rough_pastels_tests;
+
+#[cfg(test)]
 mod wind_blast_tests;
 
 #[cfg(test)]
