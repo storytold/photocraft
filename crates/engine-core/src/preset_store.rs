@@ -72,7 +72,7 @@ use craft::automation::actions::ActionsFileError;
 mod libraries;
 pub use libraries::{
     Asset, LIBRARIES_DIR, Libraries, Library, LibraryItem, Listing, MAX_LIBRARY_DOCUMENT_BYTES, MAX_LIBRARY_NAME, MAX_LIBRARY_RECORD_BYTES, UnsavedLibraries,
-    library_file_limit,
+    libraries_revision, library_file_limit,
 };
 mod patterns;
 pub use patterns::{Loaded as LoadedPattern, MAX_PATTERN_BYTES, PATTERNS_FILE, PREVIEW_SIDE as PATTERN_PREVIEW_SIDE};

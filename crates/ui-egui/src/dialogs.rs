@@ -761,6 +761,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     delete_layer_prompt::answer_menu,
     delete_layer_comp_prompt::answer,
     delete_text_styles_prompt::answer,
+    crate::panels::libraries_panel::answer,
     mask_trash_prompt::answer,
     disk_change_prompt::answer,
     #[cfg(not(target_arch = "wasm32"))]

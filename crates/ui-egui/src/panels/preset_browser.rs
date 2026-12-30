@@ -426,7 +426,7 @@ pub(crate) fn browser_id(panel: PresetPanel) -> egui::Id {
 }
 
 /// Paints `image` (cached under `key` in the framework's texture store) into `rect`.
-fn picture(cx: &ContentPainterCx, rect: Rect, key: impl std::hash::Hash + 'static, image: impl FnOnce() -> ColorImage) {
+pub(super) fn picture(cx: &ContentPainterCx, rect: Rect, key: impl std::hash::Hash + 'static, image: impl FnOnce() -> ColorImage) {
     let texture = TextureCache::texture(cx.painter.ctx(), key, image);
     cx.picture(texture, rect, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), 0.0);
 }

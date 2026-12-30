@@ -65,11 +65,27 @@ pub enum Asset {
         #[serde(default)]
         patterns: bool,
     },
-    /// The size of its document in pixels.
+    /// The size of its document in pixels, and a small picture of it (a PNG in base64), so that showing the library opens
+    /// no document. Empty without one.
     Graphic {
         width: u32,
         height: u32,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        preview: String,
     },
+}
+
+/// Counts the changes to library files in this process, and the stores attached.
+static CHANGES: AtomicU64 = AtomicU64::new(0);
+
+fn changed() {
+    CHANGES.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Moves whenever this program changes a library, in any session, or a session gets its store: what was read before may be
+/// old. Another program's changes do not move it.
+pub fn libraries_revision() -> u64 {
+    CHANGES.load(Ordering::Relaxed)
 }
 
 /// A library or an item: what the file says beside its content.
@@ -237,11 +253,16 @@ impl Libraries<'_> {
     }
 
     fn write(&self, file: &FileName, bytes: &[u8]) -> Outcome<()> {
-        self.files.write(&file.to_string(), bytes)
+        // A failed write or removal may have changed something too.
+        let written = self.files.write(&file.to_string(), bytes);
+        changed();
+        written
     }
 
     fn remove(&self, file: &FileName) -> Outcome<()> {
-        self.files.remove(&file.to_string())
+        let removed = self.files.remove(&file.to_string());
+        changed();
+        removed
     }
 
     /// Whether the library was deleted, or is being deleted. One that cannot be read is still there.
@@ -459,6 +480,7 @@ pub(super) fn check(files: &dyn PresetBackend) -> Vec<String> {
 
 /// Libraries made before the store was loaded move into it. The warning returned says why some did not yet.
 pub(super) fn write_kept_in_memory(s: &Session) -> Option<String> {
+    changed();
     of(s).ok()?.waiting
 }
 

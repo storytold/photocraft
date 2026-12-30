@@ -1,0 +1,763 @@
+//! Window › Libraries (#31323): the libraries on this computer, and what is in each one. The first level lists them; a click
+//! opens one, and the link with its name goes back to the list. Creating and renaming a library take a form in the panel.
+//!
+//! The panel reads the store ([`PresetStoreExt::libraries`]) and changes it only with the `library.*` commands. What it read
+//! stands until this program changes a library, or its window comes to the front again: another program may have.
+
+use std::borrow::Cow;
+use std::collections::HashSet;
+
+use craft::behavior::{DisplayOrder, IconId, ItemSource, Selection, SelectionChange};
+use craft::theme::Variant;
+use craft::theme::variant::Tone;
+use craft::ui::buttons::Button;
+use craft::ui::contract::{
+    ActivateOn, Bind, CollectionEvent, CommandSet, MemoProps, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked,
+};
+use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
+use craft::ui::layout_components::Row;
+use craft::ui::list::{List, ListRow, ThumbAspect, ThumbPoints, ThumbSize};
+use craft::ui::menu::PanelRow;
+use craft::ui::notices::{Notice, NoticeIcon, NoticeLayout};
+use craft::ui::primitives::IconSpec;
+use craft::ui::runtime::access::{Politeness, announce};
+use craft::ui::runtime::commands::{CommandRef, CommandState};
+use craft::ui::runtime::env::Label;
+use craft::ui::runtime::focus::FocusRequest;
+use craft::ui::sections::{FooterAction, FooterBar, Panel, Section};
+use craft::ui::text::TextField;
+use craft::ui::tile_grid::{CaptionPlace, ColumnRule, GridZoom, Tile, TileGrid};
+use egui::{Color32, ColorImage, Shape, Ui};
+use photocraft_doc::text::{CharStyle, TextRun};
+use photocraft_engine::Session;
+use photocraft_engine::asset_library_cmds::item_layer_style;
+use photocraft_engine::pattern_cmds::PatternLibrary;
+use photocraft_engine::preset_store::{Asset, Library, LibraryItem, MAX_LIBRARY_NAME, PresetStoreExt, libraries_revision};
+use photocraft_engine::presets::swatches::{SwatchConv, hex};
+use serde_json::json;
+
+use super::preset_browser::{picture, preview_style_image};
+use crate::PhotocraftApp;
+use crate::dialogs::alerts;
+use crate::type_tool;
+
+/// The panel's id in the dock.
+pub(crate) const PANEL: &str = "libraries";
+
+/// The panel's icon.
+pub(crate) const ICON: &str = "bookmark";
+
+/// How many times as wide as high the picture of a character style is.
+const SAMPLE_ASPECT: u16 = 5;
+
+/// The most characters of a font's name that show.
+const MAX_FAMILY: usize = 64;
+
+/// The sections of a library, in the order they show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Kind {
+    Color,
+    CharacterStyle,
+    LayerStyle,
+    Graphic,
+}
+
+impl Kind {
+    const ALL: [Self; 4] = [Self::Color, Self::CharacterStyle, Self::LayerStyle, Self::Graphic];
+
+    fn of(asset: &Asset) -> Self {
+        match asset {
+            Asset::Color { .. } => Self::Color,
+            Asset::CharacterStyle { .. } => Self::CharacterStyle,
+            Asset::LayerStyle { .. } => Self::LayerStyle,
+            Asset::Graphic { .. } => Self::Graphic,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Color => tl!("Colors"),
+            Self::CharacterStyle => tl!("Character styles"),
+            Self::LayerStyle => tl!("Layer styles"),
+            Self::Graphic => tl!("Graphics"),
+        }
+    }
+}
+
+/// The form that names a library.
+#[derive(Clone, Debug, PartialEq)]
+struct NameForm {
+    /// The library to rename; `None` creates one.
+    library: Option<String>,
+    name: String,
+}
+
+/// What takes the keyboard focus when the panel shows another level, as what held it is gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Focus {
+    /// The form's name field.
+    Name,
+    /// The link back to the list.
+    Back,
+    /// The list, or Create new library when there is none.
+    List,
+}
+
+/// The passes a control asks for the focus in at most, until it holds it: a pass can be thrown away, with its request.
+const FOCUS_PASSES: u8 = 6;
+
+/// What the files said, and when they were read.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Contents {
+    at: Option<(u64, Option<String>)>,
+    libraries: Vec<Library>,
+    /// The open library's.
+    items: Vec<LibraryItem>,
+    problems: Vec<String>,
+    /// They last only until the program ends.
+    unsaved: bool,
+}
+
+/// The panel's state, for the session.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LibrariesUi {
+    /// The library shown; `None` shows the list.
+    open: Option<String>,
+    /// The row of the list the keys are on: the library shown last, until they move.
+    row: Option<String>,
+    form: Option<NameForm>,
+    /// The item selected in the open library.
+    selected: Option<String>,
+    closed: HashSet<Kind>,
+    /// The control that asks for the focus, and the passes it still may.
+    focus: Option<(Focus, u8)>,
+    contents: Contents,
+    /// The window had the focus when the panel was last drawn.
+    in_front: bool,
+}
+
+/// What a pass of the panel asks the app for.
+enum Act {
+    /// The form's button.
+    Submit(NameForm),
+    Delete(DeleteAsk),
+}
+
+/// What the open question deletes: the library, or one item of it.
+pub(crate) struct DeleteAsk {
+    library: String,
+    item: Option<String>,
+}
+
+impl LibrariesUi {
+    fn library(&self) -> Option<&Library> {
+        let id = self.open.as_deref()?;
+        self.contents.libraries.iter().find(|library| library.id == id)
+    }
+
+    /// Shows a library, or the list.
+    fn go(&mut self, library: Option<String>) {
+        self.ask_focus(if library.is_some() { Focus::Back } else { Focus::List });
+        self.row = library.clone().or_else(|| self.open.take()).or_else(|| self.row.take());
+        (self.open, self.form, self.selected) = (library, None, None);
+    }
+
+    fn ask_name(&mut self, rename: Option<&Library>) {
+        self.form = Some(NameForm { library: rename.map(|l| l.id.clone()), name: rename.map(|l| l.name.clone()).unwrap_or_default() });
+        self.ask_focus(Focus::Name);
+    }
+
+    fn ask_focus(&mut self, focus: Focus) {
+        self.focus = Some((focus, FOCUS_PASSES));
+    }
+
+    /// Whether `control` asks for the focus in this pass. A measuring run draws the panel too but moves no focus.
+    fn asks(&self, ui: &Ui, control: Focus) -> bool {
+        self.focus.is_some_and(|(focus, _)| focus == control) && !craft::ui::runtime::measure::active(ui.ctx())
+    }
+
+    /// Reads the files again when they may have changed.
+    fn refresh(&mut self, session: &Session, in_front: bool) {
+        let returned = in_front && !self.in_front;
+        self.in_front = in_front;
+        let at = Some((libraries_revision(), self.open.clone()));
+        if self.contents.at == at && !returned {
+            return;
+        }
+        self.contents = Contents::read(session, self.open.as_deref());
+        if self.open.is_some() && self.library().is_none() {
+            // Deleted meanwhile, not by the user here: the keyboard focus stays where it is.
+            self.go(None);
+            self.focus = None;
+        }
+        // The files read were those of the library that is open now.
+        self.contents.at = Some((libraries_revision(), self.open.clone()));
+        let (libraries, items) = (&self.contents.libraries, &self.contents.items);
+        self.row = self.row.take().filter(|id| libraries.iter().any(|library| library.id == *id));
+        self.selected = self.selected.take().filter(|id| items.iter().any(|item| item.id == *id));
+    }
+}
+
+impl Contents {
+    fn read(session: &Session, open: Option<&str>) -> Self {
+        let mut contents = Self::default();
+        let libraries = match session.libraries() {
+            Ok(libraries) => libraries,
+            Err(e) => return Self { problems: vec![e.to_string()], ..contents },
+        };
+        contents.unsaved = !libraries.stored;
+        match libraries.list() {
+            Ok(listing) => (contents.libraries, contents.problems) = (listing.found, listing.problems),
+            Err(e) => contents.problems = vec![e],
+        }
+        // The list's problems are of every library; an open one shows its own.
+        if let Some(id) = open.filter(|id| contents.libraries.iter().any(|library| library.id == *id)) {
+            match libraries.items(id) {
+                Ok(listing) => (contents.items, contents.problems) = (listing.found, listing.problems),
+                Err(e) => contents.problems = vec![e],
+            }
+        }
+        contents
+    }
+}
+
+/// What the panel shows besides the document and what commands change, for its dock region.
+pub(crate) fn panel_key(app: &PhotocraftApp) -> impl std::hash::Hash + use<> {
+    let state = &app.ui.libraries;
+    let form = state.form.as_ref().map(|form| (form.library.clone(), form.name.clone()));
+    let in_front = app.ctx().input(|i| i.focused);
+    (libraries_revision(), state.open.clone(), form, state.selected.clone(), state.focus, in_front, type_tool::families_key())
+}
+
+/// The panel body.
+pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut Ui) {
+    let mut state = std::mem::take(&mut app.ui.libraries);
+    state.refresh(&app.session, ui.input(|i| i.focused));
+    let act = state.show(app, ui);
+    app.ui.libraries = state;
+    match act {
+        Some(Act::Submit(form)) => submit(app, form),
+        Some(Act::Delete(ask)) => ask_delete(app, ask),
+        None => {}
+    }
+}
+
+impl LibrariesUi {
+    fn show(&mut self, app: &PhotocraftApp, ui: &mut Ui) -> Option<Act> {
+        let asked = self.focus;
+        let mut focusable = None;
+        let act = if self.form.is_some() {
+            self.show_form(ui, &mut focusable)
+        } else if self.library().is_some() {
+            self.show_library(app, ui, &mut focusable)
+        } else {
+            self.show_list(ui, &mut focusable)
+        };
+        // Unless the pass asked for another one.
+        if let Some((focus, left)) = asked.filter(|asked| self.focus == Some(*asked)).filter(|_| !craft::ui::runtime::measure::active(ui.ctx())) {
+            let held = focusable.is_some_and(|id| craft::ui::runtime::focus::is_focused(ui.ctx(), id)) && !ui.ctx().will_discard();
+            self.focus = left.checked_sub(1).filter(|_| !held).map(|left| (focus, left));
+            ui.ctx().request_repaint();
+        }
+        act
+    }
+
+    fn show_form(&mut self, ui: &mut Ui, focusable: &mut Option<egui::Id>) -> Option<Act> {
+        let asks = self.asks(ui, Focus::Name);
+        let form = self.form.as_mut()?;
+        let (mut done, mut cancelled) = (false, false);
+        let verb = if form.library.is_some() { tl!("Rename") } else { tl!("Create") };
+        let _ = Panel::new(tl!("Libraries")).show(ui, |ui, _| {
+            let mut field = TextField::new(tl!("Library name"), Bind::bound(&mut form.name))
+                .placeholder(tl!("Library name"))
+                .limit(MAX_LIBRARY_NAME)
+                .submits()
+                .keeps_on_escape()
+                .select_all(asks)
+                .sizing(Sizing::FillWidth);
+            if asks {
+                field = field.request_focus(FocusRequest::Take);
+            }
+            let shown = field.show(ui);
+            *focusable = Some(shown.response.id);
+            done = shown.submitted;
+            // The field takes the Escape that ends its edit, so what is left of it is the key itself.
+            cancelled = shown.escaped || (shown.text_lost_focus && ui.input(|i| i.raw.events.iter().any(is_escape)));
+            let named = !form.name.trim().is_empty();
+            let _ = Row::new().show(ui, |ui, _| {
+                done |= clicked(&Button::new(verb).variant(Variant::PRIMARY).enabled(named).show(ui));
+                cancelled |= clicked(&Button::new(tl!("Cancel")).variant(Variant::GHOST).show(ui));
+            });
+            done &= named;
+        });
+        if !cancelled && !done && crate::window_keys::take_escape(ui.ctx()) {
+            cancelled = true;
+        }
+        if cancelled {
+            let open = self.open.take();
+            let selected = self.selected.take();
+            self.go(open);
+            self.selected = selected;
+            return None;
+        }
+        done.then(|| self.form.clone()).flatten().map(Act::Submit)
+    }
+
+    fn show_list(&mut self, ui: &mut Ui, focusable: &mut Option<egui::Id>) -> Option<Act> {
+        let asks = self.asks(ui, Focus::List);
+        let (mut opened, mut create, mut row, mut delete) = (None, false, None, None);
+        let libraries = &self.contents.libraries;
+        let _ = Panel::new(tl!("Libraries")).show(ui, |ui, _| {
+            self.notices(ui);
+            if libraries.is_empty() {
+                let _ = Notice::new(Tone::Neutral, tl!("Libraries keep colors, character styles, layer styles and graphics for use in every document."))
+                    .icon(NoticeIcon::Custom(IconSpec::svg(IconId::new(ICON))))
+                    .layout(NoticeLayout::Centred)
+                    .show(ui);
+            } else {
+                let mut list = List::<String>::new(tl!("Libraries"))
+                    .select(SelectMode::Single)
+                    .selection(Bind::given(self.row.clone().map(Selection::single).unwrap_or_default()))
+                    .activate(ActivateOn::Click)
+                    .deletable(true)
+                    .natural_height(true)
+                    .sizing(Sizing::FillWidth);
+                if asks {
+                    list = list.request_focus(FocusRequest::Take);
+                }
+                let rows = Keyed(libraries.iter().map(|library| (library.id.as_str(), library.name.as_str())).collect());
+                let shown = list.show_items(ui, &rows, &mut |id, _| ListRow::new(Label::from(rows.name(id).to_owned())));
+                *focusable = Some(shown.response.id);
+                for event in shown.events {
+                    match event {
+                        CollectionEvent::Activate(id) => opened = Some(id),
+                        CollectionEvent::Delete(ids) => delete = ids.into_iter().next(),
+                        CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => row = keys.into_iter().next_back(),
+                        _ => {}
+                    }
+                }
+            }
+            let mut button = Button::new(tl!("Create new library")).icon(IconSpec::svg(IconId::new("plus"))).sizing(Sizing::FillWidth);
+            if asks && libraries.is_empty() {
+                button = button.request_focus(FocusRequest::Take);
+            }
+            let button = button.show(ui);
+            focusable.get_or_insert(button.response.id);
+            create = clicked(&button);
+        });
+        if row.is_some() {
+            self.row = row;
+        }
+        if create {
+            self.ask_name(None);
+        } else if opened.is_some() {
+            self.go(opened);
+        }
+        delete.map(|library| Act::Delete(DeleteAsk { library, item: None }))
+    }
+
+    /// What the user must know of the files: which cannot be read, and that they are not kept.
+    fn notices(&self, ui: &mut Ui) {
+        if self.contents.unsaved {
+            let _ = Notice::new(Tone::Warn, tl!("Libraries can't be saved now. They last until PhotoCraft closes.")).layout(NoticeLayout::Inline).show(ui);
+        }
+        if !self.contents.problems.is_empty() {
+            let _ = Notice::new(Tone::Warn, tl!("Some library files can't be read. They are left as they are."))
+                .lines(self.contents.problems.iter().map(|problem| Label::from(problem.clone())).collect::<Vec<_>>())
+                .layout(NoticeLayout::Inline)
+                .show(ui);
+        }
+    }
+
+    fn show_library(&mut self, app: &PhotocraftApp, ui: &mut Ui, focusable: &mut Option<egui::Id>) -> Option<Act> {
+        let asks = self.asks(ui, Focus::Back);
+        let library = self.library()?.clone();
+        let (mut back, mut trash, mut picked, mut delete) = (false, false, None, None);
+        let has_selected = self.selected.is_some();
+        let mut closed = std::mem::take(&mut self.closed);
+        let _ = Panel::new(tl!("Libraries"))
+            .pickable()
+            .footer(|ui, _| {
+                let delete = FooterAction::new(IconId::new(crate::icons::FOOTER_DELETE), tl!("Delete")).enabled(has_selected);
+                trash = FooterBar::actions([delete]).show_footer(ui).picked == Some(0);
+            })
+            .show(ui, |ui, cx| {
+                if cx.surface_pressed() {
+                    picked = Some(None);
+                }
+                let mut link = Button::new(Label::from(library.name.clone()))
+                    .icon(IconSpec::svg(IconId::new("chevron_left")))
+                    .variant(Variant::GHOST)
+                    .description(tl!("Back to the list of libraries"));
+                if asks {
+                    link = link.request_focus(FocusRequest::Take);
+                }
+                let link = link.show(ui);
+                *focusable = Some(link.response.id);
+                back = clicked(&link);
+                self.notices(ui);
+                if self.contents.items.is_empty() {
+                    // The panel has no button that adds yet (#31324), so the hint names what does.
+                    let _ = Notice::new(
+                        Tone::Neutral,
+                        tl!("Scripts and agents can add colors, character styles, layer styles and graphics with the command library.add."),
+                    )
+                    .title(tl!("Start building a library"))
+                    .layout(NoticeLayout::Centred)
+                    .show(ui);
+                }
+                for kind in Kind::ALL {
+                    let items: Vec<&LibraryItem> = self.contents.items.iter().filter(|item| Kind::of(&item.asset) == kind).collect();
+                    if items.is_empty() {
+                        continue;
+                    }
+                    let mut open = !closed.contains(&kind);
+                    let _ = Section::new(kind.title()).open(Bind::bound(&mut open)).show(ui, |ui, _| {
+                        if let Some(change) = self.tiles(app, ui, &library.id, kind, &items, &mut delete) {
+                            picked = Some(change);
+                        }
+                    });
+                    if open {
+                        closed.remove(&kind);
+                    } else {
+                        closed.insert(kind);
+                    }
+                }
+            });
+        self.closed = closed;
+        if let Some(selected) = picked {
+            self.selected = selected;
+        }
+        if back {
+            self.go(None);
+            return None;
+        }
+        let item = delete.or_else(|| self.selected.clone().filter(|_| trash))?;
+        Some(Act::Delete(DeleteAsk { library: library.id, item: Some(item) }))
+    }
+
+    /// The items of one section. → the item selected now, when that changed. The Delete key is the panel's while the focus is
+    /// on an item, or it would reach the document's layer: `delete` gets the item.
+    fn tiles(
+        &self,
+        app: &PhotocraftApp,
+        ui: &mut Ui,
+        library: &str,
+        kind: Kind,
+        items: &[&LibraryItem],
+        delete: &mut Option<String>,
+    ) -> Option<Option<String>> {
+        let source = Keyed(items.iter().map(|item| (item.id.as_str(), item.name.as_str())).collect());
+        let selected = self.selected.clone().filter(|id| items.iter().any(|item| item.id == *id));
+        let conv = SwatchConv::new(&app.session);
+        let grid = TileGrid::<String>::new(kind.title())
+            .id_salt(("libraries", kind))
+            .select(SelectMode::Single)
+            .selection(Bind::given(selected.map(Selection::single).unwrap_or_default()))
+            .deletable(true)
+            .natural_height(true);
+        let side = |points| ThumbSize::Custom(ThumbPoints::new(points));
+        let grid = match kind {
+            Kind::Color => grid.thumb_size(side(32)).caption(CaptionPlace::None),
+            Kind::LayerStyle => grid.thumb_size(side(56)).caption(CaptionPlace::None),
+            Kind::Graphic => grid.thumb_size(side(80)).caption(CaptionPlace::None),
+            // One card fills the usual width of the panel, a wider one has more in a row.
+            Kind::CharacterStyle => grid
+                .thumb_size(side(100))
+                .zoom(GridZoom::Fixed(2.2))
+                .column_rule(ColumnRule::FillRow)
+                .aspect(f32::from(SAMPLE_ASPECT))
+                .caption(CaptionPlace::Below),
+        };
+        let out = grid.show_items(ui, &source, &mut |id, _| match items.iter().find(|item| item.id == *id) {
+            Some(item) => tile(app, &conv, library, item),
+            None => Tile::new(Label::default()),
+        });
+        let mut picked = None;
+        for event in out.response.events {
+            match event {
+                CollectionEvent::Selection { change, .. } => {
+                    picked = Some(match change {
+                        SelectionChange::Set(keys) => keys.into_iter().next_back(),
+                        SelectionChange::Toggle(key) => Some(key).filter(|key| self.selected.as_ref() != Some(key)),
+                        _ => None,
+                    });
+                }
+                CollectionEvent::Delete(keys) => *delete = keys.into_iter().next(),
+                _ => {}
+            }
+        }
+        picked
+    }
+}
+
+/// Rows and tiles by id, with the names typing finds them by.
+struct Keyed<'a>(Vec<(&'a str, &'a str)>);
+
+impl Keyed<'_> {
+    fn name(&self, id: &str) -> &str {
+        self.0.iter().find(|(key, _)| *key == id).map_or("", |(_, name)| name)
+    }
+}
+
+impl DisplayOrder<String> for Keyed<'_> {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn key(&self, at: usize) -> String {
+        self.0.get(at).map(|(id, _)| (*id).to_owned()).unwrap_or_default()
+    }
+
+    fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+        self.0.get(at).map(|(_, name)| Cow::Borrowed(*name))
+    }
+}
+
+impl ItemSource<String> for Keyed<'_> {}
+
+fn tile<'a>(app: &'a PhotocraftApp, conv: &SwatchConv, library: &'a str, item: &'a LibraryItem) -> Tile<'a> {
+    let name = item.name.as_str();
+    // Renaming keeps the id and moves `modified`, as every other change to an item will.
+    let key = move |what: &'static str| (what, item.id.clone(), item.modified);
+    match &item.asset {
+        Asset::Color { color } => {
+            let rgb = conv.rgb(color);
+            let value = hex(rgb).to_uppercase();
+            let named = if value.eq_ignore_ascii_case(name) { value } else { format!("{name}, {value}") };
+            let [r, g, b] = rgb.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+            Tile::new(Label::from(named.clone())).tooltip(Label::from(named)).thumb(ThumbAspect::SQUARE, move |cx, rect| {
+                cx.data_shapes([Shape::rect_filled(rect, 0.0, Color32::from_rgb(r, g, b))]);
+            })
+        }
+        Asset::CharacterStyle { attrs } => {
+            let style = photocraft_doc::text_styles::apply_attrs(&CharStyle::default(), attrs).unwrap_or_default();
+            // A file can hold a name of any length.
+            let family = if style.font_family.is_empty() { photocraft_text::fonts::DEFAULT_FAMILY } else { &style.font_family };
+            let family: String = family.chars().take(MAX_FAMILY).collect();
+            let line = font_line(app, &family, &style);
+            let spoken = if name == family { line.clone() } else { format!("{line}, {name}") };
+            let fonts = type_tool::families_key();
+            Tile::new(Label::from(line)).accessible_name(spoken).tooltip(Label::from(name.to_owned())).thumb(
+                ThumbAspect::new(SAMPLE_ASPECT, 1),
+                move |cx, rect| {
+                    let high = (rect.height() * cx.painter.ctx().pixels_per_point()).round().clamp(1.0, 512.0) as u32;
+                    let ink = cx.ink();
+                    // While the fonts are read or a job holds them, the line under it stands alone.
+                    if fonts_free() {
+                        picture(cx, rect, (key("library-font"), high, ink, fonts), || sample(&family, &style, high, ink));
+                    }
+                },
+            )
+        }
+        Asset::LayerStyle { .. } => {
+            Tile::new(Label::from(name.to_owned())).tooltip(Label::from(name.to_owned())).thumb(ThumbAspect::SQUARE, move |cx, rect| {
+                picture(cx, rect, key("library-style"), || style_picture(&app.session, library, &item.id));
+            })
+        }
+        Asset::Graphic { preview, .. } => {
+            Tile::new(Label::from(name.to_owned())).tooltip(Label::from(name.to_owned())).thumb(ThumbAspect::SQUARE, move |cx, rect| {
+                // A graphic can have any color, and see-through parts.
+                cx.checker(rect);
+                picture(cx, rect, key("library-graphic"), || decode(preview).unwrap_or_else(clear));
+            })
+        }
+    }
+}
+
+/// One clear pixel, for a picture that cannot be drawn.
+fn clear() -> ColorImage {
+    ColorImage::filled([1, 1], Color32::TRANSPARENT)
+}
+
+/// The font and size of a character style, as `Myriad Pro Bold — 48 px`.
+fn font_line(app: &PhotocraftApp, family: &str, style: &CharStyle) -> String {
+    let (factor, unit) = type_tool::type_unit(app);
+    let size = (f64::from(style.size_pt) * factor * 100.0).round() / 100.0;
+    format!("{family} {} — {size} {unit}", type_tool::style_label(&type_tool::selected_style(style)))
+}
+
+/// Whether the fonts can be asked now, without waiting for their scan or for a job that lays out type.
+fn fonts_free() -> bool {
+    photocraft_text::try_shared().is_some_and(|engine| !matches!(engine.try_lock(), Err(std::sync::TryLockError::WouldBlock)))
+}
+
+/// The name of `family` drawn in `style`'s font, `high` pixels high.
+pub(super) fn sample(family: &str, style: &CharStyle, high: u32, ink: Color32) -> ColorImage {
+    let mut engine = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // The face alone: the size, the colour and the lines of the style do not tell the font.
+    let face = CharStyle {
+        font_family: style.font_family.clone(),
+        font_style: style.font_style.clone(),
+        postscript_name: style.postscript_name.clone(),
+        weight: style.weight,
+        italic: style.italic,
+        ..Default::default()
+    };
+    let wide = high * u32::from(SAMPLE_ASPECT);
+    let mut size = high as f32 * 0.6;
+    loop {
+        let run = TextRun { len: family.len(), style: CharStyle { size_pt: size, ..face.clone() } };
+        let mut text = photocraft_doc::TextLayer { text: family.to_owned(), runs: vec![run], ..Default::default() };
+        text.sync_summary();
+        let (_, drawn) = engine.render(&text, 72.0, photocraft_doc::PixelFormat::RGBA8);
+        let area = drawn.rect;
+        // A long name is drawn smaller, down to a third, then cut at its end.
+        if area.width() as f32 > wide as f32 && size > high as f32 * 0.2 {
+            size = (size * wide as f32 / area.width() as f32 * 0.98).max(high as f32 * 0.2);
+            continue;
+        }
+        let mut image = ColorImage::filled([wide as usize, high as usize], Color32::TRANSPARENT);
+        let (w, h) = (area.width().min(wide), area.height().min(high));
+        let (left, top) = ((wide - w) / 2, (high - h) / 2);
+        for y in 0..h {
+            for x in 0..w {
+                let [.., alpha] = drawn.surface.rgba(area.x0 + x as i32, area.y0 + y as i32);
+                image[((left + x) as usize, (top + y) as usize)] = ink.gamma_multiply(alpha.clamp(0.0, 1.0));
+            }
+        }
+        return image;
+    }
+}
+
+/// The square that shows a layer style, with the patterns the library keeps for it.
+fn style_picture(session: &Session, library: &str, item: &str) -> ColorImage {
+    match item_layer_style(session, library, item) {
+        Ok((style, patterns)) => {
+            let patterns = PatternLibrary { items: patterns, ..Default::default() };
+            preview_style_image(&patterns, &style)
+        }
+        Err(_) => clear(),
+    }
+}
+
+/// The picture a graphic's record holds, in the middle of a clear square.
+pub(super) fn decode(preview: &str) -> Option<ColorImage> {
+    // The store writes far smaller ones; a file can claim any size.
+    const SIDE: u32 = 1024;
+    let limits = photocraft_codecs::Limits { max_width: SIDE, max_height: SIDE, max_pixels: u64::from(SIDE * SIDE), max_alloc: u64::from(SIDE * SIDE * 4) };
+    let options = photocraft_codecs::DecodeOptions { limits, ..Default::default() };
+    let png = photocraft_engine::paint::tile::b64_decode(preview)?;
+    let image = photocraft_codecs::decode_with(&png, &options).ok()?.convert(photocraft_codecs::ChannelLayout::Rgba, photocraft_codecs::SampleType::U8);
+    let (w, h) = (image.width() as usize, image.height() as usize);
+    let side = w.max(h);
+    let mut square = ColorImage::filled([side, side], Color32::TRANSPARENT);
+    for (y, row) in image.data().chunks_exact((w * 4).max(1)).enumerate() {
+        for (x, px) in row.as_chunks::<4>().0.iter().enumerate() {
+            square[((side - w) / 2 + x, (side - h) / 2 + y)] = Color32::from_rgba_unmultiplied(px[0], px[1], px[2], px[3]);
+        }
+    }
+    (side > 0).then_some(square)
+}
+
+fn is_escape(event: &egui::Event) -> bool {
+    matches!(event, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. })
+}
+
+/// Creates or renames the library, and shows it. A refusal leaves the form open.
+fn submit(app: &mut PhotocraftApp, form: NameForm) {
+    let ran = match &form.library {
+        None => app.run("library.create", json!({"name": form.name})),
+        Some(id) => app.run("library.rename", json!({"library": id, "name": form.name})),
+    };
+    match ran {
+        Ok(reply) => {
+            let id = form.library.or_else(|| reply["library"].as_str().map(str::to_owned));
+            app.ui.libraries.go(id);
+        }
+        Err(e) => {
+            app.ui.libraries.ask_focus(Focus::Name);
+            alerts::report_error(app, e);
+        }
+    }
+}
+
+/// Asks before a library, or the selected item, is deleted: neither can be brought back.
+fn ask_delete(app: &mut PhotocraftApp, ask: DeleteAsk) {
+    let contents = &app.ui.libraries.contents;
+    let name = match &ask.item {
+        Some(id) => contents.items.iter().find(|item| item.id == *id).map(|item| item.name.clone()),
+        None => contents.libraries.iter().find(|library| library.id == ask.library).map(|library| library.name.clone()),
+    };
+    let Some(name) = name else { return };
+    let prompt = StandardPrompt::custom(crate::i18n::fmt(tl!("Are you sure you want to delete \"{name}\"?"), &[("name", &name)]))
+        .title(tl!("Libraries").to_owned())
+        .button(PromptChoice::Proceed, tl!("Delete").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .tag(ask);
+    // Refused only while another question is open: a new click asks again.
+    let _ = alerts::open_prompt(app, prompt);
+}
+
+/// The `PROMPTS` entry: Delete deletes what the question named. `false` for another family's answer.
+pub(crate) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(ask) = answer.take_tag::<DeleteAsk>() else { return false };
+    if answer.choice != PromptChoice::Proceed {
+        return true;
+    }
+    let ran = match &ask.item {
+        Some(item) => app.run("library.removeItem", json!({"library": ask.library, "item": item})),
+        None => app.run("library.delete", json!({"library": ask.library})),
+    };
+    if let Err(e) = ran {
+        alerts::report_error(app, e);
+        return true;
+    }
+    announce(ctx, tl!("Deleted").to_owned(), Politeness::Polite);
+    if ask.item.is_none() {
+        app.ui.libraries.go(None);
+    } else {
+        app.ui.libraries.ask_focus(Focus::Back);
+    }
+    true
+}
+
+// ------------------------------------------------------------------ The panel menu
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, CommandSet)]
+#[command(prefix = "libraries")]
+enum LibrariesCommand {
+    #[command(label = "Create new library")]
+    Create,
+    #[command(label = "Rename library")]
+    Rename,
+    #[command(label = "Delete library")]
+    Delete,
+}
+
+/// The menu's own rows. Rename and Delete are of the open library.
+pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    let mut rows = vec![LibrariesCommand::Create];
+    if app.ui.libraries.library().is_some() {
+        rows.extend([LibrariesCommand::Rename, LibrariesCommand::Delete]);
+    }
+    rows.into_iter().map(|command| PanelRow::Command(CommandRef::from(command))).collect()
+}
+
+#[derive(MemoProps)]
+struct MenuFacts {
+    open: bool,
+}
+
+pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::sync::Arc<crate::app::framework::SourceStates> {
+    let facts = MenuFacts { open: app.ui.libraries.library().is_some() };
+    crate::app::framework::derived_states(app, name, &facts, || {
+        [(LibrariesCommand::Create, true), (LibrariesCommand::Rename, facts.open), (LibrariesCommand::Delete, facts.open)]
+            .into_iter()
+            .map(|(command, enabled)| (CommandRef::from(command), CommandState::new().enabled(enabled)))
+            .collect()
+    })
+}
+
+pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    let Some(command) = LibrariesCommand::from_ref(command) else { return false };
+    let library = app.ui.libraries.library().cloned();
+    match (command, library) {
+        (LibrariesCommand::Create, _) => app.ui.libraries.ask_name(None),
+        (LibrariesCommand::Rename, Some(library)) => app.ui.libraries.ask_name(Some(&library)),
+        (LibrariesCommand::Delete, Some(library)) => ask_delete(app, DeleteAsk { library: library.id, item: None }),
+        _ => {}
+    }
+    ctx.request_repaint();
+    true
+}

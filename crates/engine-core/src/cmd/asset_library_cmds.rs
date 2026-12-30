@@ -91,7 +91,7 @@ fn item_json(conv: &SwatchConv, item: &LibraryItem) -> Value {
         Asset::LayerStyle { style, .. } => {
             json!({"type": "layerStyle", "effects": style.effects.iter().map(crate::layer_style::kind_of).collect::<Vec<_>>()})
         }
-        Asset::Graphic { width, height } => json!({"type": "graphic", "width": width, "height": height}),
+        Asset::Graphic { width, height, .. } => json!({"type": "graphic", "width": width, "height": height}),
     };
     v["id"] = json!(item.id);
     v["name"] = json!(item.name);
@@ -219,8 +219,20 @@ fn graphic(s: &Session, p: &Value, cmd: &str) -> Result<NewAsset> {
     crate::layer_copy_cmds::adopt_text_styles(&mut graphic, &Default::default())?;
     // So does the document's own Basic Paragraph, or type that inherits from it would gain overrides.
     graphic.text_styles.basic.clone_from(&doc.text_styles.basic);
-    let asset = Asset::Graphic { width: graphic.size.width, height: graphic.size.height };
+    let asset = Asset::Graphic { width: graphic.size.width, height: graphic.size.height, preview: preview(&graphic)? };
     Ok((name, asset, Some(graphic)))
+}
+
+/// The longest side of a graphic's preview in pixels.
+const PREVIEW_SIDE: u32 = 160;
+
+fn preview(graphic: &Document) -> Result<String> {
+    use photocraft_codecs::{ChannelLayout, Format, Image, SampleType};
+    let small = photocraft_compose::thumbnail(graphic, PREVIEW_SIDE);
+    let png = Image::from_raw(small.width, small.height, ChannelLayout::Rgba, SampleType::U8, small.pixels)
+        .and_then(|image| photocraft_codecs::encode(&image, Format::Png, &Default::default()))
+        .map_err(|e| EngineError::Other(format!("can't draw the preview: {e}")))?;
+    Ok(crate::paint::tile::b64_encode(&png))
 }
 
 fn rename_item(s: &mut Session, p: &Value) -> Result<Value> {
