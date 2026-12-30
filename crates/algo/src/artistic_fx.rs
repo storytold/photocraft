@@ -452,6 +452,7 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         // Traced over the whole image before tiling (see [`Prepared`]).
         F::Cutout => 0,
         F::DryBrush | F::Fresco => kuwahara_reach(1 + g("brushSize") as usize) + gs(1.0) + 2,
+        F::Grain if e.choice("grainType") == "enlarged" => 2,
         F::FilmGrain | F::ChalkCharcoal | F::Reticulation | F::Grain | F::MosaicTiles | F::Texturizer => 0,
         F::RoughPastels => gs(0.6 + 1.2) + ((2.0 + g("strokeLength")) / 2.0) as i32 + 3,
         F::NeonGlow => gs(g("glowSize").abs() * 0.6 + 0.5),
@@ -1689,6 +1690,54 @@ fn grain_contrast(p: Px, co: f32) -> Px {
     if m <= 0.0 { grey(target) } else { map(p, |v| v / m * target) }
 }
 
+fn grain_clump_noise(x: i32, y: i32, c: u32) -> f32 {
+    0.85 * (vnoise(x as f32 / 3.6, y as f32 / 3.6, 212 + c) - 0.5) + 0.15 * (hash01(x, y, c, 212) - 0.5)
+}
+
+fn grain_enlarged_noise(x: i32, y: i32, c: u32) -> f32 {
+    0.72 * (vnoise(x as f32 / 2.2, y as f32 / 2.2, 213 + c) - 0.5) + 0.28 * (hash01(x, y, c, 213) - 0.5)
+}
+
+/// Contrasty's tone stretch (`~2x - 125/255` from Clumped, leveling off below white).
+fn grain_contrasty_boost(v: f32) -> f32 {
+    let x = (2.0 * v - 125.0 / 255.0).max(0.0);
+    let knee = 220.0 / 255.0;
+    if x > knee {
+        let over = x - knee;
+        clamp01(knee + over / (1.0 + over * 2.4))
+    } else {
+        x
+    }
+}
+
+/// Enlarged's tone curve (crushes shadows below ~46/255 to black and softens highlights near 245/255).
+fn grain_enlarged_tone(v: f32) -> f32 {
+    if v <= 0.18 {
+        0.0
+    } else if v <= 0.63 {
+        (v - 0.18) / (0.63 - 0.18) * 0.74
+    } else {
+        0.74 + ((v - 0.63) / (1.0 - 0.63)).powf(0.6) * (0.96 - 0.74)
+    }
+}
+
+/// Uses the 4 axial neighbors (second-smallest blended with mean) so flat areas stay unchanged,
+/// checkerboard side edges soften slightly (~221), and corners where two dark sides meet turn black.
+/// Fully transparent neighbors (`hidden`) are replaced by the center pixel so hidden RGB never leaks.
+fn grain_enlarged_sample(src: &[Px], hidden: &[bool], w: usize, h: usize, i: usize) -> Px {
+    let (xi, yi) = (i % w, i / w);
+    let coords = [(xi.saturating_sub(1), yi), ((xi + 1).min(w - 1), yi), (xi, yi.saturating_sub(1)), (xi, (yi + 1).min(h - 1))];
+    std::array::from_fn(|c| {
+        let mut vals = coords.map(|(nx, ny)| {
+            let ni = ny * w + nx;
+            if hidden.get(ni) == Some(&true) { src[i][c] } else { src[ni][c] }
+        });
+        vals.sort_by(f32::total_cmp);
+        let mean = vals.iter().sum::<f32>() * 0.25;
+        0.65 * vals[1] + 0.35 * mean
+    })
+}
+
 /// Stylize and Texture filters.
 fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Option<&Image>) -> bool {
     let g = |k: &str| e.get(k);
@@ -1728,6 +1777,7 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
         F::Grain => {
             let (it, co) = (g("intensity") / 100.0, g("contrast") / 100.0);
             let ty = e.choice("grainType");
+            let enlarged_src = (ty == "enlarged").then(|| win.c.clone());
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let hc = |c: u32| hash01(x, y, c, 211) - 0.5;
@@ -1749,11 +1799,41 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
                             p
                         }
                     }
-                    "clumped" => map(p, |v| v + (vnoise(x as f32 / 2.0, y as f32 / 2.0, 212) - 0.5) * it * 1.2),
-                    "contrasty" => map(p, |v| (v - 0.5) * (1.0 + it * 2.0) + 0.5 + hc(4) * it * 0.5),
+                    "clumped" => {
+                        let s = it / 0.4;
+                        std::array::from_fn(|c| p[c] - 0.039 * s + grain_clump_noise(x, y, c as u32) * (0.165 * s))
+                    }
+                    "contrasty" => {
+                        let s = it / 0.4;
+                        if p[0].max(p[1]).max(p[2]) <= 0.0 {
+                            [0.0; 3]
+                        } else {
+                            let clumped: Px = std::array::from_fn(|c| clamp01(p[c] - 0.039 * s + grain_clump_noise(x, y, c as u32) * (0.165 * s)));
+                            let m = clumped[0].max(clumped[1]).max(clumped[2]);
+                            if m <= 0.0 {
+                                [0.0; 3]
+                            } else {
+                                let target = m + (grain_contrasty_boost(m) - m) * s.min(1.0);
+                                map(clumped, |v| v / m * target)
+                            }
+                        }
+                    }
                     "enlarged" => {
-                        let (fx, fy) = (x as f32 / 3.0, y as f32 / 3.0);
-                        [p[0] + (vnoise(fx, fy, 213) - 0.5) * it, p[1] + (vnoise(fx, fy, 214) - 0.5) * it, p[2] + (vnoise(fx, fy, 215) - 0.5) * it]
+                        let s = it / 0.4;
+                        if s <= 0.0 {
+                            p
+                        } else {
+                            let nb = grain_enlarged_sample(enlarged_src.as_deref().unwrap_or(&[]), hidden, w, h, i);
+                            let m = nb[0].max(nb[1]).max(nb[2]);
+                            let target = grain_enlarged_tone(m);
+                            let toned = if m <= 0.0 || target <= 0.0 {
+                                [0.0; 3]
+                            } else {
+                                let scale = target / m;
+                                std::array::from_fn(|c| clamp01(nb[c] * scale + grain_enlarged_noise(x, y, c as u32) * (0.41 * s)))
+                            };
+                            mix(p, toned, s.min(1.0))
+                        }
                     }
                     "stippled" => {
                         // Two colours only. The share of background dots follows the middle of the

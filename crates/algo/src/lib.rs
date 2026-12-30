@@ -56,6 +56,8 @@ mod filter_gallery_diffuse_glow_tests;
 #[cfg(test)]
 mod filter_gallery_glass_tests;
 #[cfg(test)]
+mod filter_gallery_grain_clumped_tests;
+#[cfg(test)]
 mod filter_gallery_ocean_ripple_magnitude_tests;
 #[cfg(test)]
 mod filter_gallery_sketch_tone_tests;
