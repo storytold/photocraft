@@ -3132,30 +3132,28 @@ pub(crate) fn write_copy_with(app: &mut PhotocraftApp, doc: &photocraft_doc::Doc
     Ok(json!({"path": path, "warnings": warnings}))
 }
 
-/// Layer › Smart Objects › Export Contents: saves the contents file under its own name by default. Contents PhotoCraft
-/// stored itself (converted layers) are suggested as `<name>.psb` and written in the format of the chosen name, a PSB
-/// unless another is typed (#26913); what that format cannot keep is reported, as Save a Copy does. It asks the
+/// Layer › Smart Objects › Export Contents: saves the contents file under its own name by default. Contents made from
+/// layers are suggested as `<name>.psb` and written in the format of the chosen name, a PSB unless another is typed
+/// (#26913); what that format cannot keep is reported, as Save a Copy does. It asks the
 /// engine's rule first, as the greyed item does (one embedded smart object, or the one `params` name), so a call that
 /// doesn't come from the menu opens no picker for a linked or a second smart object (#27007).
 fn export_contents(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
     if let Some(why) = app.session.disabled_reason_with("layer.smartObjects.exportContents", params) {
         return Err(why);
     }
-    let st = app.session.active().ok_or("no document")?;
     let layer = photocraft_engine::commands::layer_param(&app.session, params).map_err(|e| e.to_string())?;
-    // The contents as they were when asked, like Save a Copy.
-    let (name, bytes) = photocraft_engine::smart_cmds::contents_of(&st.doc, layer).map_err(|e| e.to_string())?;
-    let suggested = photocraft_engine::smart_cmds::export_contents_name(&name, &bytes);
-    // A placed file is written as it is, under whatever name is chosen.
-    let convert = suggested != name;
-    app.pick_save(&suggested, move |app, path| {
-        let (bytes, warnings) = match convert {
+    // The contents, and where their links resolve, as they were when asked, like Save a Copy.
+    let contents = photocraft_engine::smart_cmds::contents_for_export(&app.session, layer).map_err(|e| e.to_string())?;
+    app.pick_save(&contents.suggested_name(), move |app, path| {
+        // A placed file is written as it is, under whatever name is chosen.
+        let (bytes, warnings) = match contents.from_layers {
             true => {
-                let exported = photocraft_engine::smart_cmds::contents_for_path(&app.session, &name, &bytes, &path).map_err(|e| e.to_string())?;
+                let exported = photocraft_engine::smart_cmds::contents_for_path(&app.session, &contents, &path).map_err(|e| e.to_string())?;
                 (exported.bytes, exported.warnings)
             }
-            false => (bytes, None),
+            false => (contents.bytes, None),
         };
+        let name = contents.file_name;
         let write = app.services.write.as_mut().ok_or("no writer configured")?;
         write(&path, &bytes)?;
         let template = "Exported contents to {path}";

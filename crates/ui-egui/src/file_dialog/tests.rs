@@ -1186,6 +1186,29 @@ fn export_contents_suggests_the_contents_file_name() {
     assert!(!app.ui.status_error, "{}", app.ui.status);
 }
 
+/// Contents written to a `.pcraft` file carry no preview; placed, they are still a file, so the menu gives that file back.
+#[test]
+fn export_contents_of_a_placed_pcraft_file_without_a_preview_writes_that_file() {
+    let (mut app, files, _, _) = smart_app();
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("placed.pcraft").to_str().unwrap().to_string();
+    app.run("layer.smartObjects.exportContents", json!({"path": path})).unwrap();
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.run("file.placeEmbedded", json!({"path": path, "smartObject": true})).unwrap();
+    let written = Rc::new(RefCell::new(Vec::new()));
+    let capture = written.clone();
+    app.services.write = Some(Box::new(move |_, bytes| {
+        *capture.borrow_mut() = bytes.to_vec();
+        Ok(())
+    }));
+    menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", json!({})).unwrap();
+    assert_eq!(asked_save(&files), "placed.pcraft");
+    answer(&files, chose("/out/placed.pcraft"));
+    app.poll_file_dialog();
+    assert_eq!(*written.borrow(), std::fs::read(&path).unwrap());
+}
+
 #[test]
 fn export_contents_of_a_linked_or_unknown_layer_opens_no_picker() {
     let (mut app, files, written, [a, _]) = smart_app();

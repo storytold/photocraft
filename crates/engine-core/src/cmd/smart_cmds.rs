@@ -434,6 +434,7 @@ fn embed_all_linked(s: &mut Session, _p: &Value) -> Result<Value> {
             warnings.extend(contents::unreadable_warp_note(doc, *id)?);
             let sm = smart_mut(doc, *id)?;
             sm.source = src;
+            sm.from_layers = false;
             sm.source_size = None;
             warnings.extend(rendering::unapplied_filters(smart(doc, *id)?).iter().map(|name| rendering::unapplied_filter_warning(name)));
             refresh_or_fail(doc, *id)?;
@@ -700,7 +701,7 @@ pub(crate) use contents::on_close;
 pub(crate) use contents::replace_placed_contents;
 pub(crate) use contents::unreadable_warp_note;
 pub use contents::{
-    ExportedContents, Fit, commit_child, contents_for_path, contents_of, detach_psd_in_frame, detach_psd_in_pixels, export_contents_name,
+    ContentsExport, ExportedContents, Fit, commit_child, contents_for_export, contents_for_path, contents_of, detach_psd_in_frame, detach_psd_in_pixels,
     replace_contents_bytes, replace_contents_fit, replace_contents_from_bytes,
 };
 use contents::{

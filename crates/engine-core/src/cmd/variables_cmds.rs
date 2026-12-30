@@ -384,6 +384,10 @@ fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelM
                     let bytes = crate::smart_cmds::encode_source(&contents)?;
                     let source = SmartSource::Embedded { file_name: contents.name, bytes: Arc::new(bytes) };
                     crate::smart_cmds::replace_placed_contents(doc, layer, source, Affine::translate(f64::from(bounds.x0), f64::from(bounds.y0)), ctx)?;
+                    // These contents are no supplied file but a layer PhotoCraft made.
+                    if let Some(LayerContent::Smart(sm)) = doc.layer_mut(layer).map(|l| &mut l.content) {
+                        sm.from_layers = true;
+                    }
                 }
             }
         }

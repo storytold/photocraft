@@ -756,7 +756,9 @@ impl Ex<'_> {
         // payload it does not know stays with the unchanged Smart Object.
         let smart = matches!(l.content, LayerContent::Smart(_));
         raw.retain(|(key, data)| {
-            key != &crate::vector_preview::PSD_KEY && (key != &crate::svg::PSD_VECTOR_SVGZ || (smart && data.as_slice() != crate::svg::PSD_VECTOR_SVGZ_V1))
+            key != &crate::vector_preview::PSD_KEY
+                && (key != &crate::svg::PSD_VECTOR_SVGZ || (smart && data.as_slice() != crate::svg::PSD_VECTOR_SVGZ_V1))
+                && (key != &crate::smart_map::PSD_FROM_LAYERS || (smart && data.as_slice() != crate::smart_map::PSD_FROM_LAYERS_V1))
         });
         let mut regenerated: Vec<([u8; 4], Vec<u8>)> = Vec::new();
         // `keys` is in the importer's priority order (`psd_raw` came from the first key present),
@@ -828,6 +830,9 @@ impl Ex<'_> {
             LayerContent::Smart(sm) => {
                 if sm.svgz_as_vector {
                     raw.push((crate::svg::PSD_VECTOR_SVGZ, crate::svg::PSD_VECTOR_SVGZ_V1.to_vec()));
+                }
+                if sm.from_layers {
+                    raw.push((crate::smart_map::PSD_FROM_LAYERS, crate::smart_map::PSD_FROM_LAYERS_V1.to_vec()));
                 }
                 if let Some(preview) = self.smart.vector_preview(sm) {
                     raw.push((crate::vector_preview::PSD_KEY, preview.block.clone()));

@@ -345,3 +345,26 @@ fn the_save_wording_leads_with_freeing_memory_and_keeps_the_document() {
     assert!(err.contains("still open"), "{err}");
     drop(room);
 }
+
+/// Export Contents converts converted layers to another format in memory (#26913), so it asks first; writing the
+/// contents as they are stored needs no room.
+#[test]
+fn exporting_contents_to_another_format_asks_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |file: &str| dir.path().join(file).to_string_lossy().into_owned();
+    let room = Room::new(None);
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 2048, "height": 2048})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#336699"})).unwrap();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let before = state(&s);
+    room.set(Some(SMALL));
+    let err = s.execute("layer.smartObjects.exportContents", json!({"path": path("out.psb")})).unwrap_err().to_string();
+    assert!(err.contains("Not enough memory to export \u{201c}out.psb\u{201d}"), "{err}");
+    assert!(!dir.path().join("out.psb").exists());
+    s.execute("layer.smartObjects.exportContents", json!({"path": path("out.pcraft")})).unwrap();
+    assert_eq!(state(&s), before);
+    room.set(None);
+    s.execute("layer.smartObjects.exportContents", json!({"path": path("out.psb")})).unwrap();
+}

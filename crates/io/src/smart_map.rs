@@ -79,6 +79,10 @@ pub use placed::{PlacedSpec, plld_bytes, rebase_sold_size, sold_bytes, stored_si
 #[cfg(test)]
 use placed::{quad_moved, warp_desc};
 
+/// Private PSD layer block: the smart object's contents were made from layers (`SmartObject::from_layers`).
+pub(crate) const PSD_FROM_LAYERS: [u8; 4] = *b"pcLy";
+pub(crate) const PSD_FROM_LAYERS_V1: [u8; 4] = 1_u32.to_be_bytes();
+
 /// Command id of a Photoshop smart filter PhotoCraft does not implement. Its params hold the
 /// filter's name, Photoshop filter id and descriptor (`psd`, hex); it renders as a pass-through.
 pub const UNSUPPORTED_FILTER: &str = "psd.unsupportedFilter";

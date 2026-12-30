@@ -664,6 +664,10 @@ pub struct SmartObject {
     pub vector_preview: Option<VectorPreview>,
     /// Newly placed compressed SVGs re-render as vectors. Legacy objects keep native-size raster placement.
     pub svgz_as_vector: bool,
+    /// The embedded contents were made from layers (Convert to Smart Object and the commands that build a smart object
+    /// the same way), not supplied as a file: Export Contents then suggests a PSB (#26913). Editing the contents keeps
+    /// it; a file that takes their place clears it. `false` for data saved before it was recorded.
+    pub from_layers: bool,
     pub transform: Affine,
     pub smart_filters: Vec<SmartFilter>,
     /// Rendered appearance.
@@ -709,6 +713,7 @@ impl SmartObject {
             source_size: None,
             vector_preview: None,
             svgz_as_vector: false,
+            from_layers: false,
             transform,
             smart_filters: Vec::new(),
             cache,

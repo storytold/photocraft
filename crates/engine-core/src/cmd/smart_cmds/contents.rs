@@ -117,6 +117,7 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
             warnings.extend(unreadable_warp_note(doc, instance)?);
             let sm = smart_mut(doc, instance)?;
             sm.source = new.clone();
+            sm.from_layers = false;
             sm.source_size = None;
             if alone {
                 sm.contents_id = SmartContentsId::fresh();
@@ -237,6 +238,7 @@ pub(super) fn convert_to_embedded_layers(s: &mut Session, ids: &[LayerId]) -> Re
             warnings.extend(unreadable_warp_note(doc, instance)?);
             let sm = smart_mut(doc, instance)?;
             sm.source = new.clone();
+            sm.from_layers = false;
             sm.source_size = None;
             warnings.extend(unapplied_filters(smart(doc, instance)?).iter().map(|name| unapplied_filter_warning(name)));
             refresh_or_fail(doc, instance)?;
@@ -687,6 +689,7 @@ pub(crate) fn replace_placed_contents(
     let sm = smart_mut(doc, id)?;
     sm.contents_id = SmartContentsId::fresh();
     sm.source = source;
+    sm.from_layers = false;
     sm.vector_preview = None;
     sm.transform = transform;
     sm.perspective = None;
@@ -701,22 +704,40 @@ pub fn contents_of(doc: &Document, id: LayerId) -> Result<(String, Arc<Vec<u8>>)
     source_bytes(&doc.metadata, &smart(doc, id)?.source).ok_or_else(|| other("the smart object's contents are unavailable"))
 }
 
-/// Whether the contents are a document PhotoCraft stored itself (converted layers, or contents saved from Edit
-/// Contents) instead of a file that was placed. Both are held under a `.pcraft` name; a `.pcraft` file saved by
-/// File › Save carries a preview, and stored contents never do ([`encode_source`]).
-fn stored_by_photocraft(file_name: &str, bytes: &[u8]) -> bool {
-    let native = std::path::Path::new(file_name).extension().is_some_and(|e| e.eq_ignore_ascii_case(photocraft_format::EXTENSION));
-    native && photocraft_format::is_pcraft(bytes) && matches!(photocraft_format::read_thumbnail(bytes), Ok(None))
+/// A smart object's contents as Export Contents takes them when it is asked ([`contents_for_export`]).
+pub struct ContentsExport {
+    pub file_name: String,
+    pub bytes: Arc<Vec<u8>>,
+    /// They were made from layers (`SmartObject::from_layers`), so they are suggested as a PSB and written in the
+    /// format of the chosen name; else they are a file that was placed.
+    pub from_layers: bool,
+    /// The file their relative links resolve against.
+    origin: Option<String>,
 }
 
-/// The file name Export Contents suggests for the contents `file_name` (#26913): a placed file's own name, and
-/// `<name>.psb` for contents PhotoCraft stored itself ([`stored_by_photocraft`]), which [`contents_for_path`] then
-/// writes as a PSB that other applications open.
-pub fn export_contents_name(file_name: &str, bytes: &[u8]) -> String {
-    match file_name.rsplit_once('.') {
-        Some((stem, _)) if stored_by_photocraft(file_name, bytes) => format!("{stem}.psb"),
-        _ => file_name.to_string(),
+impl ContentsExport {
+    /// The file name Export Contents suggests (#26913): a placed file's own name, and `<name>.psb` for contents made
+    /// from layers, which [`contents_for_path`] then writes as a PSB that other applications open. A layer without a
+    /// usable name gives `layer.psb`, as a bare `.psb` would be a hidden file.
+    pub fn suggested_name(&self) -> String {
+        if !self.from_layers {
+            return self.file_name.clone();
+        }
+        let stem = self.file_name.rsplit_once('.').map_or(self.file_name.as_str(), |(stem, _)| stem);
+        let blank = base_name(stem).chars().all(|c| c.is_whitespace() || c == '.');
+        format!("{}.psb", if blank { "layer" } else { stem })
     }
+}
+
+/// The contents of smart object `id` in the active document, with where their relative links resolve: the file they
+/// were embedded from, as Edit Contents takes it (#12239). Contents made from layers that have no such file resolve
+/// them where the layers did, against the document's own.
+pub fn contents_for_export(s: &Session, id: LayerId) -> Result<ContentsExport> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let (file_name, bytes) = contents_of(&st.doc, id)?;
+    let sm = smart(&st.doc, id)?;
+    let origin = s.smart_origin(st.doc.id, sm.contents_id, &bytes).or_else(|| st.link_path().filter(|_| sm.from_layers).map(str::to_owned));
+    Ok(ContentsExport { file_name, bytes, from_layers: sm.from_layers, origin })
 }
 
 /// What Export Contents writes to a path ([`contents_for_path`]).
@@ -726,24 +747,32 @@ pub struct ExportedContents {
     pub warnings: Option<Vec<String>>,
 }
 
-/// The bytes Export Contents writes to `path` for the contents `file_name`: the file as it is when `path` has its
-/// extension or none. To a path with another extension (a `.png` or `.psb` for `.pcraft` contents) the contents are
-/// opened and exported in that format instead.
-pub fn contents_for_path(s: &Session, file_name: &str, bytes: &Arc<Vec<u8>>, path: &str) -> Result<ExportedContents> {
+/// The bytes Export Contents writes to `path` for `contents`: the file as it is when `path` has its extension or none.
+/// To a path with another extension (a `.png` or `.psb` for `.pcraft` contents) the contents are opened and exported
+/// in that format instead, unless the export would not fit in memory.
+pub fn contents_for_path(s: &Session, contents: &ContentsExport, path: &str) -> Result<ExportedContents> {
+    let ContentsExport { file_name, bytes, origin, .. } = contents;
     let ext = |f: &str| {
-        let e = std::path::Path::new(f).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-        e.map(|e| match e.as_str() {
+        // Not `Path::extension`, to which `.pcraft` (a converted layer with an empty name) is a dotfile without one.
+        base_name(f).rsplit_once('.').map(|(_, e)| match e.to_ascii_lowercase().as_str() {
             "jpeg" => "jpg".to_string(),
             "tiff" => "tif".to_string(),
-            _ => e,
+            e => e.to_string(),
         })
     };
     if ext(path).is_none() || ext(path) == ext(file_name) {
         return Ok(ExportedContents { bytes: bytes.clone(), warnings: None });
     }
-    let (contents, mut warnings) = decode_source_with_warnings(file_name, bytes)?;
-    let r = photocraft_io::export(&contents, path, &photocraft_io::ExportOptions { read_linked_files: s.authorize.is_none(), ..Default::default() })
-        .map_err(|e| other(format!("can't export the contents as {}: {e}", base_name(path))))?;
+    let (document, mut warnings) = decode_source_with_warnings(file_name, bytes)?;
+    let options = photocraft_io::ExportOptions {
+        document_path: origin.as_deref().map(std::path::PathBuf::from),
+        read_linked_files: s.authorize.is_none(),
+        ..Default::default()
+    };
+    // The web build aborts on a failed allocation: ask before encoding, as a save does.
+    let need = photocraft_io::estimate_export_bytes_with(&document, path, options.tiff_layers);
+    crate::memory_gate::ensure_for_save(&format!("export \u{201c}{}\u{201d}", base_name(path)), need)?;
+    let r = photocraft_io::export(&document, path, &options).map_err(|e| other(format!("can't export the contents as {}: {e}", base_name(path))))?;
     warnings.extend(r.warnings);
     Ok(ExportedContents { bytes: Arc::new(r.bytes), warnings: Some(warnings) })
 }
@@ -752,9 +781,10 @@ pub fn contents_for_path(s: &Session, file_name: &str, bytes: &Arc<Vec<u8>>, pat
 pub(super) fn export_contents(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_param("layer.smartObjects.exportContents", p)?;
     let id = layer_param(s, p)?;
-    let (name, bytes) = contents_of(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
-    let ExportedContents { bytes: written, warnings } = contents_for_path(s, &name, &bytes, path)?;
+    let contents = contents_for_export(s, id)?;
+    let ExportedContents { bytes: written, warnings } = contents_for_path(s, &contents, path)?;
     crate::file_cmds::write_file(path, &written)?;
+    let name = contents.file_name;
     Ok(match warnings {
         None => json!({"path": path, "fileName": name, "bytes": written.len(), "converted": false}),
         Some(warnings) => json!({"path": path, "fileName": name, "bytes": written.len(), "converted": true, "warnings": warnings}),
