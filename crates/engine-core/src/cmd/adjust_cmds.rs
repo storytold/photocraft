@@ -1297,7 +1297,8 @@ fn has_one_brightness(s: &Surface, selection: Option<&Surface>, canvas: Rect) ->
 /// Invert, Desaturate and Equalize with `p` (its target filled in) stop before they edit anything when a pixel layer has
 /// nothing for them to change (#30385): an empty layer (Desaturate there is not measured and still runs), a selection
 /// that covers no pixel of the layer, and for Equalize a single brightness value. Masks, channels and smart objects are
-/// not checked. Also run before a floating selection is dropped (`Session::admit`), so a refusal leaves it floating.
+/// not checked. Also run before a floating selection is dropped (`Session::admit`), on the layer and the selection as the
+/// drop leaves them, so a refusal leaves it floating.
 pub(crate) fn nothing_to_adjust_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
     let name = match id {
         "image.adjustments.invert" => "Invert",
@@ -1309,10 +1310,12 @@ pub(crate) fn nothing_to_adjust_refusal(s: &Session, id: &str, p: &Value) -> Res
         return Ok(());
     }
     let layer_id = crate::commands::layer_param(s, p)?;
-    let d = s.active().ok_or(EngineError::NoDocument)?;
-    let layer = d.doc.layer(layer_id).ok_or(EngineError::NoLayer(layer_id))?;
+    let state = s.active().ok_or(EngineError::NoDocument)?;
+    let dropped = crate::float_cmds::dropped(state, (0, 0));
+    let doc = dropped.as_ref().unwrap_or(&state.doc);
+    let layer = doc.layer(layer_id).ok_or(EngineError::NoLayer(layer_id))?;
     let LayerContent::Raster(surface) = &layer.content else { return Ok(()) };
-    let (canvas, selection) = (d.doc.bounds(), d.doc.selection.as_ref());
+    let (canvas, selection) = (doc.bounds(), doc.selection.as_ref());
     let why = if name != "Desaturate" && surface.format().alpha && !has_visible_pixels(surface, canvas)? {
         "the active layer is empty"
     } else if selection.is_some() && !any_covered_pixel(surface, selection, canvas, |_| true)? {
@@ -1323,7 +1326,7 @@ pub(crate) fn nothing_to_adjust_refusal(s: &Session, id: &str, p: &Value) -> Res
         return Ok(());
     };
     // A locked layer keeps its lock message.
-    crate::commands::check_pixels_unlocked(&d.doc, layer_id)?;
+    crate::commands::check_pixels_unlocked(doc, layer_id)?;
     Err(EngineError::Other(format!("{name} has nothing to change: {why}.")))
 }
 

@@ -149,3 +149,35 @@ fn a_layer_mask_is_not_checked() {
     s.execute("channel.target.layerMask", json!({})).unwrap();
     assert_runs(&mut s, INVERT);
 }
+
+fn floats(s: &Session) -> bool {
+    crate::float_cmds::floating(s.active().unwrap()).is_some()
+}
+
+/// A floating mask takes the selection with it, here from an empty area onto the squares. The commands then name the
+/// pixels, since the mask is the target.
+#[test]
+fn a_selection_that_drops_on_the_pixels_is_not_refused() {
+    for id in ALL {
+        let mut s = painted(8);
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+        select(&mut s, 20, 20, 8);
+        s.execute("select.float", json!({"dx": -12, "dy": -12, "target": "mask"})).unwrap();
+        assert!(floats(&s));
+        let before = layer_pixels(&s);
+        s.execute(id, json!({"target": "pixels"})).unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert_ne!(layer_pixels(&s), before, "{id}");
+    }
+}
+
+/// Only one of the two brightness values is left on the canvas once the piece drops.
+#[test]
+fn a_piece_that_drops_with_one_brightness_value_stays_floating() {
+    let mut s = empty_layer(8);
+    crate::tests::fill_active(&mut s, Some(Rect::new(0, 4, 8, 12)), "#404040");
+    crate::tests::fill_active(&mut s, Some(Rect::new(8, 4, 16, 12)), "#a0a0a0");
+    s.execute("select.rect", json!({"x": 0, "y": 4, "width": 16, "height": 8})).unwrap();
+    s.execute("select.float", json!({"dx": -8})).unwrap();
+    assert_refused(&mut s, EQUALIZE, json!({}), "one brightness value");
+    assert!(floats(&s), "the piece still floats");
+}

@@ -28,6 +28,11 @@ fn red(s: &Session, id: u64) -> bool {
     st.doc.layer(photocraft_doc::LayerId(id)).unwrap().surface().unwrap().pixel(1, 1)[0] > 0.5
 }
 
+fn empty(s: &Session, id: u64) -> bool {
+    let st = s.active().unwrap();
+    st.doc.layer(photocraft_doc::LayerId(id)).unwrap().surface().unwrap().pixel(1, 1)[3] == 0.0
+}
+
 /// Off, showing or hiding a layer is not a state, so stepping through history (Undo, Redo, a
 /// History row) leaves the visibility as the user set it, as Photoshop does; history states
 /// hold whole documents and would otherwise bring the old visibility back.
@@ -400,7 +405,7 @@ fn rollback_keeps_unrecorded_visibility() {
     s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
     s.execute("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
     assert!(s.rollback());
-    assert!(!red(&s, id) && !visible(&s, id), "back before the blue fill, still hidden");
+    assert!(empty(&s, id) && !visible(&s, id), "back before the blue fill, still hidden");
     assert!(s.active().unwrap().history.can_redo(), "the fill is redoable again");
 
     // On (the default) the eye records a state of its own, which a rollback takes back.
