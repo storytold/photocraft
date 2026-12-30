@@ -437,7 +437,7 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
                     (Value::Object(old), Value::Object(n)) => {
                         // Path Blur takes a stored percentage before a speed in pixels: one named alone takes its place. Listed
                         // paths have speeds of their own, and the percentage stays for one without.
-                        let listed = old.get("paths").is_some_and(Value::is_array);
+                        let listed = n.get("paths").or(old.get("paths")).is_some_and(Value::is_array);
                         if f.command == "filter.blurGallery.pathBlur" && !listed && n.contains_key("speed") && !n.contains_key("speedPercent") {
                             old.remove("speedPercent");
                         }

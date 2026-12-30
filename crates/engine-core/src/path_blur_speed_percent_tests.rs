@@ -89,6 +89,11 @@ fn an_old_record_without_a_speed_looks_as_it_did() {
     // An edit that names a speed in pixels alone replaces it.
     s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"speed": 50}})).unwrap();
     assert_eq!((recorded(&s).get("speedPercent"), shown(&s)), (None, pixels));
+    // Paths named in the same edit have speeds of their own: the percentage stays for one without.
+    s.execute("edit.undo", json!({})).unwrap();
+    let paths = json!([{"points": [[0.2, 0.5], [0.8, 0.5]]}]);
+    s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"speed": 50, "paths": paths}})).unwrap();
+    assert_eq!(recorded(&s)["speedPercent"], json!(50));
 
     // An action raises `playing`, a batch or a droplet `batch_depth`.
     for (playing, batch_depth) in [(1, 0), (0, 1)] {
