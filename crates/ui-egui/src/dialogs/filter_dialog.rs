@@ -2092,7 +2092,13 @@ pub fn open_previewing(app: &mut PhotocraftApp, command: &str) -> Result<DialogI
     open_as(app, command, true, None, None)
 }
 
-/// `recorded` are the params of a recorded Warp Text step, whose targets replace the ones a menu entry would change.
+/// Opens Color Table for a recorded step: its menu lists Web when the step names that table (#14363).
+pub(crate) fn open_recorded_color_table(app: &mut PhotocraftApp, params: &Value) -> Result<DialogId, String> {
+    open_as(app, rows::COLOR_TABLE, previews(rows::COLOR_TABLE), None, Some(params))
+}
+
+/// `recorded` are the params of a recorded step: the targets of a Warp Text step replace the ones a menu entry would
+/// change, and the `web` table of a Color Table step joins the menu.
 fn open_as(
     app: &mut PhotocraftApp,
     command: &str,
@@ -2102,6 +2108,7 @@ fn open_as(
 ) -> Result<DialogId, String> {
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
     let mut params = params(app, command, spec.params);
+    rows::offer_web_table(command, &mut params, recorded);
     if command == "layer.frame.convert" && layer.is_some() {
         params = params.into_iter().map(|p| crate::menus::frame_convert_row(app, layer, &p.key).unwrap_or(p)).collect();
     }
