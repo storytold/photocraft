@@ -1043,6 +1043,13 @@ pub fn with_one_channel<R>(f: impl FnOnce() -> R) -> R {
     sharpen::with_one_channel(f)
 }
 
+/// Runs `f`, a filter whose opacity the caller puts back afterwards (locked transparency, or an edit of colour channels
+/// alone). Smart Sharpen then mixes a soft selection with its old opacity, so that the colours mix by the coverage alone
+/// and an overshoot is not clipped before the mix (#32082). Other filters are not affected.
+pub fn with_alpha_kept<R>(f: impl FnOnce() -> R) -> R {
+    sharpen::with_alpha_kept(f)
+}
+
 /// Runs the filter kernel for `out` from `src` (which covers `out` grown by
 /// the halo, or the bounds for global filters). Returns interleaved samples.
 /// `ctx` has no sample depth, so High Pass adds 0.5 to a and b here also in 16-bit Lab, which the
@@ -1772,6 +1779,8 @@ fn apply_tiled_with_impl(
     let ab_mid = sharpen::lab_ab_mid(fmt.mode, fmt.sample);
     // Read here, on the calling thread: the tiles below may run on other threads.
     let rgb_document = paint::in_rgb_document();
+    // Smart Sharpen's opacity is put back by the caller: the selection mixes the colours with the old opacity (see `with_alpha_kept`).
+    let alpha_kept = alpha_kept_for(params, fmt.alpha);
     let dither_noise = rgb_document && fmt.mode == ColorMode::Rgb && fmt.sample == photocraft_color::SampleType::U8 && !sharpen::one_channel();
     // Prepare the immutable sample transforms once for all output tiles. If the
     // optional table allocation fails, use the existing sampler; only a real
@@ -1891,6 +1900,7 @@ fn apply_tiled_with_impl(
         };
         if let Some((src, mut data)) = prepared {
             if let Some(sel) = selection {
+                restore_alpha(alpha_kept, &mut data, *t, &src);
                 mix_selection(&mut data, *t, sel, &src, fmt.alpha);
             }
             tick();
@@ -1970,6 +1980,7 @@ fn apply_tiled_with_impl(
                 if matches!(params, FilterParams::ReduceNoise { .. }) {
                     denoise::fade_colour_change(&mut data, *t, sel, src, &ctx);
                 }
+                restore_alpha(alpha_kept, &mut data, *t, src);
                 mix_selection(&mut data, *t, sel, src, fmt.alpha);
             }
         }
@@ -2116,6 +2127,26 @@ fn apply_box_blur(
     }
     ctl.progress(1.0);
     Some(out)
+}
+
+/// Whether the caller puts the opacity back after `params` ([`with_alpha_kept`]) on a surface that has one. Read on the calling thread.
+fn alpha_kept_for(params: &FilterParams, alpha: bool) -> bool {
+    alpha && matches!(params, FilterParams::SmartSharpen { .. }) && sharpen::alpha_kept()
+}
+
+/// When `kept`, puts the opacity of `orig` back in filtered `data` for `t`, so that a selection mixes the colours by its
+/// coverage alone.
+fn restore_alpha(kept: bool, data: &mut [f32], t: Rect, orig: &Image) {
+    if !kept {
+        return;
+    }
+    let w = t.width() as usize;
+    let n = orig.ch.max(1);
+    for (i, px) in data.chunks_exact_mut(n).enumerate() {
+        if let Some(last) = px.last_mut() {
+            *last = orig.get(t.x0 + (i % w) as i32, t.y0 + (i / w) as i32, n - 1);
+        }
+    }
 }
 
 /// Mixes filtered `data` for `t` back toward the original pixels in `orig` by the selection's
@@ -2439,6 +2470,8 @@ mod ripple_pattern_tests;
 mod shear_curve_interpolation_tests;
 #[cfg(test)]
 mod shear_height_scale_tests;
+#[cfg(test)]
+mod smart_sharpen_alpha_tests;
 #[cfg(test)]
 mod spherize_edge_tests;
 #[cfg(test)]
