@@ -1922,6 +1922,31 @@ const COLOR_INDEX_BYTES: usize = 64;
 const COLOR_INDEX_BUDGET: usize = if cfg!(target_pointer_width = "64") { 4 << 30 } else { 1 << 30 };
 
 impl ColorMatcher {
+    /// Grow and Similar use the wand's one-pixel fringe outside their completed selection.
+    /// A single seed colour is the wand reference. For a multicolour selection use the
+    /// strongest match along the local edge, without searching the entire palette per pixel.
+    pub fn wand_fringe(&self, pixel: [f32; 4], neighbours: impl Iterator<Item = [f32; 4]>, distance: ColorDistance, any_opacity: bool) -> f32 {
+        let levels = |p: [f32; 4]| p.map(|v| (v * 255.0).round() as i32);
+        let p = levels(pixel);
+        let tolerance = (self.tol * 255.0 + 1e-3).floor();
+        let mut coverage = 0;
+        for neighbour in neighbours {
+            if neighbour[3] <= 0.0 {
+                continue;
+            }
+            let target = match self.tree.points.as_slice() {
+                [seed] => levels(*seed),
+                _ => levels(neighbour),
+            };
+            let over = distance.rgb_levels(p, target) as f32 - tolerance;
+            coverage = coverage.max(fringe_coverage(over, fringe_alpha(p[3], target[3], any_opacity)));
+            if self.tree.points.len() == 1 || coverage == 255 {
+                break;
+            }
+        }
+        f32::from(coverage) / 255.0
+    }
+
     /// Creates a color matcher from selected RGBA colors and an $L_\\infty$ tolerance in $[0, 1]$.
     pub fn new(selected_colors: impl IntoIterator<Item = [f32; 4]>, tol: f32) -> Result<Self, &'static str> {
         Self::with_budget(selected_colors, tol, COLOR_INDEX_BUDGET)

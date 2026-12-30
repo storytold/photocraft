@@ -879,7 +879,7 @@ fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
     }
     let tol = f(p, "tolerance", 32.0) / 255.0;
     let (area, px) = sample_pixels(s, b(p, "sampleAllLayers", false), None)?;
-    let (_, m) = current_mask(&s.active().ok_or(EngineError::NoDocument)?.doc);
+    let (_, mut m) = current_mask(&s.active().ok_or(EngineError::NoDocument)?.doc);
     let matcher =
         sel::ColorMatcher::new(px.iter().zip(&m).filter_map(|(q, v)| (*v >= 0.5).then_some(*q)), tol).map_err(|message| EngineError::Other(message.into()))?;
     // Similar at the highest tolerance was not measured.
@@ -935,6 +935,26 @@ fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
                 *o = 1.0;
             }
         }
+    }
+    if b(p, "antiAlias", false) {
+        let distance = wand_distance(s);
+        let any_opacity =
+            !b(p, "sampleAllLayers", false) && s.active().is_some_and(|d| d.active_layer.and_then(|id| d.doc.layer(id)).and_then(|l| l.surface()).is_some());
+        // Read only the hard mask so a fringe can never grow another fringe. Reuse the
+        // original selection buffer instead of allocating another canvas-sized mask.
+        for (i, value) in m.iter_mut().enumerate() {
+            *value = out[i];
+            if out[i] != 0.0 || px[i][3] <= 0.0 {
+                continue;
+            }
+            let (x, y) = (i % w, i / w);
+            let neighbours = (y.saturating_sub(1)..=(y + 1).min(h - 1))
+                .flat_map(|row| (x.saturating_sub(1)..=(x + 1).min(w - 1)).map(move |col| row * w + col))
+                .filter(|&j| out[j] != 0.0)
+                .map(|j| px[j]);
+            *value = matcher.wand_fringe(px[i], neighbours, distance, any_opacity);
+        }
+        out = m;
     }
     set_selection(s, if contiguous { "Grow" } else { "Similar" }, area, out, SelectionMode::Replace)
 }
@@ -1195,12 +1215,22 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             |s, p| modify(s, p, "feather")
         ),
-        spec!("select.grow", "Grow", ["Select"], r##"{"tolerance":0..255=32,"sampleAllLayers":bool=false}"##, grow_similar_enabled, |s, p| grow_similar(
-            s, p, true
-        )),
-        spec!("select.similar", "Similar", ["Select"], r##"{"tolerance":0..255=32,"sampleAllLayers":bool=false}"##, grow_similar_enabled, |s, p| grow_similar(
-            s, p, false
-        )),
+        spec!(
+            "select.grow",
+            "Grow",
+            ["Select"],
+            r##"{"tolerance":0..255=32,"sampleAllLayers":bool=false,"antiAlias":bool=false}"##,
+            grow_similar_enabled,
+            |s, p| grow_similar(s, p, true)
+        ),
+        spec!(
+            "select.similar",
+            "Similar",
+            ["Select"],
+            r##"{"tolerance":0..255=32,"sampleAllLayers":bool=false,"antiAlias":bool=false}"##,
+            grow_similar_enabled,
+            |s, p| grow_similar(s, p, false)
+        ),
         spec!(
             "select.lasso",
             "Lasso",
@@ -1236,3 +1266,7 @@ mod feather_history_name_tests;
 #[cfg(test)]
 #[path = "select_modes_tests.rs"]
 mod select_modes_tests;
+
+#[cfg(test)]
+#[path = "grow_similar_anti_alias_tests.rs"]
+mod grow_similar_anti_alias_tests;
