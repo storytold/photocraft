@@ -122,10 +122,16 @@ fn glyphs_selected(app: &PhotocraftApp) -> bool {
 
 #[test]
 fn choosing_another_layer_still_ends_the_mask() {
-    // The vertical mask starts empty: ending it undoes its session, and Background still stands.
-    for (tool, text) in [(MASK, "MASK"), (Tool::VerticalTypeMask, "")] {
+    // Switching to Background commits a populated mask as a glyph selection and rolls back an
+    // empty mask. Background stays active in both cases. The vertical mask starts with placeholder
+    // text (#29459), so the empty case deletes the placeholder first.
+    for (tool, text, clear) in [(MASK, "MASK", false), (Tool::VerticalTypeMask, "", true)] {
         let (mut app, _) = pix(tool);
         click(&mut app, 100.0, 200.0, Modifiers::NONE);
+        if clear {
+            crate::canvas::testing::frame(&mut app);
+            crate::canvas::testing::key(&mut app, egui::Key::Backspace, Modifiers::NONE);
+        }
         if !text.is_empty() {
             super::host::type_text(&mut app, text);
         }
@@ -199,9 +205,11 @@ fn cancel_after_typing_past_an_edit_of_the_kept_layer_keeps_the_edit() {
 
 #[test]
 fn committing_an_empty_mask_after_editing_the_kept_layer_removes_the_working_layer() {
-    // The vertical mask starts without a placeholder.
+    // The vertical mask starts with placeholder text (#29459); deleting it leaves the mask empty.
     let (mut app, id) = pix(Tool::VerticalTypeMask);
     click(&mut app, 100.0, 200.0, Modifiers::NONE);
+    crate::canvas::testing::frame(&mut app);
+    crate::canvas::testing::key(&mut app, egui::Key::Backspace, Modifiers::NONE);
     super::end_if_left(&mut app);
     assert!(app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask), "an empty mask is being edited");
     // Properties edits the layer that stayed active, which ends the mask's history run.
