@@ -44,10 +44,12 @@ fn a_plate_preview_follows_edits_and_ends_with_proof_colors() {
 
     app.run("edit.fill", json!({"contents": "white"})).unwrap();
     assert_eq!(plate(&mut app).unwrap().0, Color32::WHITE, "after an edit");
+    app.run("select.all", json!({})).unwrap();
     app.run("edit.clear", json!({})).unwrap();
     assert_eq!(plate(&mut app).unwrap().0, Color32::TRANSPARENT, "the transparency grid shows through");
-    app.run("edit.undo", json!({})).unwrap();
-    app.run("edit.undo", json!({})).unwrap();
+    for _ in 0..3 {
+        app.run("edit.undo", json!({})).unwrap();
+    }
     assert_eq!(plate(&mut app).unwrap().0, black, "after Undo");
 
     app.run("view.proofColors", json!({})).unwrap();
