@@ -1494,7 +1494,7 @@ fn legacy_channel_keys_follow_cmyk_lab_and_grayscale() {
             &[("Cmd+1", "channel.target.slot3"), ("Cmd+4", "channel.target.slot6"), ("Cmd+5", "channel.target.slot7"), ("Cmd+`", "channel.target.composite")],
         ),
         ("lab", &[("Cmd+1", "channel.target.slot3"), ("Cmd+4", "channel.target.slot6"), ("Cmd+`", "channel.target.composite")]),
-        ("grayscale", &[("Cmd+1", "channel.target.composite"), ("Cmd+2", "channel.target.slot3"), ("Cmd+`", "channel.target.composite")]),
+        ("grayscale", &[("Cmd+1", "channel.target.composite"), ("Cmd+2", "channel.target.slot4"), ("Cmd+`", "channel.target.composite")]),
     ];
     for (mode, keys) in cases {
         let pressed: Vec<&str> = keys.iter().map(|(key, _)| *key).collect();

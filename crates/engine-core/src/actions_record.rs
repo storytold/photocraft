@@ -505,6 +505,9 @@ pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
     {
         object.remove("viewportCenter");
     }
+    if s.recording.target.is_some() {
+        crate::channel_cmds::note_slot_numbering(id, &mut p);
+    }
     if s.recording.target.is_none() || id != "layer.setProps" || p.get("visible").is_none() {
         return p;
     }
