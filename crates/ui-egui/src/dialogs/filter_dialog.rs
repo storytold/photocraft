@@ -4185,6 +4185,14 @@ pub(super) fn finish(
     {
         crate::dialogs::alerts::show(app, craft::ui::dialog::Alert::new(tl!("Create Droplet"), warning.to_owned()));
     }
+    // Warn after OK in Feather when no pixel stays more than half selected, leaving the outline invisible (#29830).
+    if let Ok(r) = &outcome
+        && cmd == "select.modify.feather"
+        && token.is_none()
+        && r.get("noPixelsAbove50Percent").and_then(Value::as_bool) == Some(true)
+    {
+        crate::dialogs::alerts::alert(app, tl!("No pixels are more than 50% selected. The selection edges will not be visible."));
+    }
     if outcome.is_ok() && cmd == "view.newGuideLayout" {
         app.ui.view.guide_layout = params;
     }
