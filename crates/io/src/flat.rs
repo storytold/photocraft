@@ -3306,6 +3306,7 @@ fn export_tiff_bilevel(doc: &Document, opts: &ExportOptions, ctl: &photocraft_ra
     };
     let mut row_buf = if need_packed { vec![0u8; row_bytes] } else { Vec::new() };
     let mut fallback_to_general = false;
+    let mut had_transparency = false;
 
     let render_result = photocraft_compose::render_bands(doc, doc.bounds(), 0, |band| -> Result<(), IoError> {
         ctl.check().map_err(|_| IoError::Cancelled)?;
@@ -3329,6 +3330,7 @@ fn export_tiff_bilevel(doc: &Document, opts: &ExportOptions, ctl: &photocraft_ra
                             .into(),
                     ));
                 }
+                had_transparency = true;
             }
             if let Some((encoder, w_u16)) = stream_enc.as_mut() {
                 let pels = row_pixels.iter().map(|p| {
@@ -3430,6 +3432,9 @@ fn export_tiff_bilevel(doc: &Document, opts: &ExportOptions, ctl: &photocraft_ra
     let total_channels = doc.channels.len().saturating_add(usize::from(doc.quick_mask.is_some()));
     if total_channels > 0 {
         warnings.push("extra channels were not written: 1-bit bilevel TIFF does not support alpha or spot channels".into());
+    }
+    if had_transparency {
+        warnings.push("transparency was flattened over white: 1-bit bilevel TIFF does not support transparency".into());
     }
     if opts.encode.embed_metadata {
         if doc.icc_profile.is_some() && opts.encode.embed_icc {
@@ -4465,6 +4470,7 @@ mod bilevel_tiff_tests {
 
         let opts = ExportOptions { tiff_transparency: Some(false), ..Default::default() };
         let res = export_flat(&doc, Format::Tiff, &opts).unwrap();
+        assert!(res.warnings.iter().any(|w| w.contains("transparency was flattened over white")), "expected transparency warning: {:?}", res.warnings);
         let parsed = craft_tiff::Tiff::parse(&res.bytes).unwrap();
         assert_eq!(parsed.ifds[0].u16(craft_tiff::tags::BITS_PER_SAMPLE), Some(1));
 
@@ -4904,6 +4910,7 @@ mod bilevel_tiff_tests {
 
         let opts = ExportOptions { tiff_ccitt_g4: true, ..Default::default() };
         let res = export_flat(&doc, Format::Tiff, &opts).unwrap();
+        assert!(res.warnings.iter().any(|w| w.contains("transparency was flattened over white")), "expected transparency warning: {:?}", res.warnings);
         let reopened = import_flat("composited.tif", &res.bytes).unwrap().document;
         let px = reopened.layers[0].surface().unwrap();
         assert_eq!(px.pixel(0, 0)[0], 1.0); // White

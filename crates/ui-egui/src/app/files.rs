@@ -807,11 +807,7 @@ impl PhotocraftApp {
     /// (`None`: 32 with an alpha channel or transparency, else 24), the DDS options and the JPEG
     /// Options.
     fn write_save(&mut self, path: String, tiff_layers: Option<bool>, choices: &FormatChoices) -> Result<Value, String> {
-        let g4_drops_data = choices.tiff.is_some_and(|t| t.ccitt_g4)
-            && self
-                .session
-                .active()
-                .is_some_and(|st| photocraft_engine::file_cmds::tiff_would_write_layers(&st.doc) || !st.doc.channels.is_empty() || st.doc.quick_mask.is_some());
+        let g4_drops_data = self.session.active().is_some_and(|st| g4_loses_document_data(&st.doc, choices));
         let copy = self.saves_copy(&path, tiff_layers)? || g4_drops_data;
         let settings = choices.apply(ExportSettings { tiff_layers: tiff_layers.unwrap_or(ExportSettings::default().tiff_layers), ..self.save_settings() });
         let settings = self.with_pdf_choice(choices, &self.session.active().ok_or("no document")?.doc, &path, settings, false)?;
@@ -1308,7 +1304,9 @@ impl PhotocraftApp {
         let state = self.session.active().ok_or_else(no_document)?;
         self.check_mockup_export(&state.doc, &target, true)
             .map_err(|message| EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message })?;
-        let copy = mockup_export_loses_editability(&state.doc, &target) || loses_content_credentials(&state.doc, &target);
+        let copy = mockup_export_loses_editability(&state.doc, &target)
+            || loses_content_credentials(&state.doc, &target)
+            || g4_loses_document_data(&state.doc, &choices);
         let reply = |path: &str, warnings: &[String]| json!({"path": path, "warnings": warnings});
         // The document's file is where the write lands, not the request path: File › Save writes the
         // recorded path itself, and a root-relative one names a file in the working directory (#21863).
@@ -1359,6 +1357,13 @@ impl PhotocraftApp {
         self.saved_automation(doc, revision, &target, location.as_deref(), &warnings, copy);
         Ok(reply(&target, &warnings))
     }
+}
+
+/// Whether saving `doc` with CCITT Group 4 TIFF compression discards layers or extra channels
+/// (1-bit bilevel TIFF cannot store layers, named alpha/spot channels, or a Quick Mask).
+fn g4_loses_document_data(doc: &photocraft_doc::Document, choices: &FormatChoices) -> bool {
+    choices.tiff.is_some_and(|t| t.ccitt_g4)
+        && (photocraft_engine::file_cmds::tiff_would_write_layers(doc) || !doc.channels.is_empty() || doc.quick_mask.is_some())
 }
 
 /// The document's own file, when it holds the whole document: what a save without a path writes back to (#416).
@@ -2283,6 +2288,7 @@ mod tests {
             let services = crate::Services {
                 export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &ExportSettings| Ok((b"saved".to_vec(), Vec::new())))),
                 write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+                automation_write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
                 ..Default::default()
             };
             let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
@@ -2348,5 +2354,16 @@ mod tests {
         let st = app.session.active().unwrap();
         assert_eq!(st.path, None, "Background + quick mask G4 save must be a copy");
         assert_ne!(st.saved_revision, st.revision, "Background + quick mask G4 save must leave revision unsaved");
+
+        // Automation save of Bitmap Background + alpha channel with G4 must also be a copy.
+        let mut app = make_app();
+        let mut doc_auto = make_bitmap_bg();
+        doc_auto.channels.push(photocraft_doc::AlphaChannel::new("Alpha 1", photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8)));
+        app.session.open_document(doc_auto, None);
+        app.session.active_mut().unwrap().revision += 1;
+        app.save_automation_typed(Some("auto.tif".into()), g4_choices, None, true).unwrap();
+        let st = app.session.active().unwrap();
+        assert_eq!(st.path, None, "automation G4 save with alpha channel must be a copy");
+        assert_ne!(st.saved_revision, st.revision, "automation G4 save with alpha channel must leave revision unsaved");
     }
 }
