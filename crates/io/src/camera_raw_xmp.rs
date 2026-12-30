@@ -8,6 +8,9 @@
 //! raw file's sidecar (`IMG_0001.xmp` beside `IMG_0001.CR2`), and the writer keeps it. Saving writes every supported
 //! control, so loading the file in Photoshop reproduces the dialog.
 //!
+//! Blending is the exception (#28951): a file that holds split toning or Color Grading but no
+//! `ColorGradeBlending` sets it too, to 100 for split toning alone and to 50 otherwise.
+//!
 //! White balance: a Camera Raw Filter on a rendered image uses the relative
 //! `IncrementalTemperature` / `IncrementalTint` (−100..=100), which are PhotoCraft's Temperature
 //! and Tint. The absolute `Temperature` (kelvin) / `Tint` of raw-file settings have no
@@ -20,6 +23,7 @@
 //! Filter has none). Without `HasCrop`, or with `HasCrop="False"`, the crop keys are stale and
 //! mean nothing. A straightened crop (`CropAngle` other than 0) isn't applied.
 
+use craft::imaging::raw::VignetteStyle;
 pub use craft_crs::{CROP_KEYS, CRS_NS, Crop, MAX_XMP_BYTES};
 use craft_crs::{CropState, Settings, Value, number, points, signed, toolkit};
 use photocraft_algo::camera_raw::{CameraRaw, validate_curve};
@@ -122,7 +126,7 @@ const CURVES: &[(&str, Curve)] = &[
     ("ToneCurvePV2012Blue", |p| &mut p.point_curve_blue),
 ];
 
-const STYLES: &[(&str, &str)] = &[("1", "highlightPriority"), ("2", "colorPriority"), ("3", "paintOverlay")];
+const STYLES: &[(&str, VignetteStyle)] = &[("1", VignetteStyle::HighlightPriority), ("2", VignetteStyle::ColorPriority), ("3", VignetteStyle::PaintOverlay)];
 
 /// Bookkeeping fields Camera Raw writes that carry no setting.
 const METADATA: &[&str] = &[
@@ -165,6 +169,25 @@ pub struct LoadReport {
     /// The file's crop, when it has one that isn't the whole frame. The settings hold no crop,
     /// so the caller applies it (a raw open crops the document) or reports it.
     pub crop: Option<Crop>,
+    /// The photo's rating and colour label a sidecar carries beside the settings.
+    pub marks: Marks,
+}
+
+/// A photo's star rating (`xmp:Rating`) and colour label (`xmp:Label`), which a raw file's
+/// sidecar carries beside its settings (RAW Develop's Done writes them).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Marks {
+    /// The stars, 0 to 5 (a reject rating other applications write reads as none).
+    pub rating: u8,
+    /// The label's name as written (`Select`, `Second`, …).
+    pub label: Option<String>,
+}
+
+impl Marks {
+    /// No rating and no label.
+    pub fn is_empty(&self) -> bool {
+        self.rating == 0 && self.label.is_none()
+    }
 }
 
 /// `"0, 0"` items of an `rdf:Seq` → curve points.
@@ -182,6 +205,12 @@ fn curve(items: &[String]) -> Option<Vec<[f32; 2]>> {
 /// `False`, and the few neutral values that aren't zero.
 fn neutral(name: &str, value: &str) -> bool {
     let v = value.trim();
+    // Neutral at this value alone: 0 changes the picture here (#28641, #28623).
+    match name {
+        "ColorNoiseReductionSmoothness" => return number(v) == Some(50.0),
+        "CurveRefineSaturation" => return number(v) == Some(100.0),
+        _ => {}
+    }
     if v.eq_ignore_ascii_case("false") || number(v) == Some(0.0) {
         return true;
     }
@@ -191,6 +220,27 @@ fn neutral(name: &str, value: &str) -> bool {
         "PerspectiveScale" => number(v) == Some(100.0),
         _ => name.starts_with("Defringe") && name.contains("Hue"),
     }
+}
+
+/// The parts of Glow, which do nothing while Glow itself is off (#28641).
+const GLOW_PARTS: [&str; 6] = ["GlowRange", "GlowSpread", "GlowWarmth", "GlowStyle", "GlowDirection", "GlowSoftness"];
+
+/// Leaves out of `report` the unsupported parts of a setting that is off, which change nothing
+/// whatever their number: Glow's while Glow is 0 or absent, and the Color noise reduction's
+/// Smoothness while that is 0 (#28641). A part whose value isn't a number stays named, as the
+/// file is damaged there.
+fn drop_idle_parts(report: &mut LoadReport, settings: &Settings, params: &CameraRaw) {
+    let glow = settings.entries.iter().find(|(name, _)| name.as_str() == "Glow");
+    let glow_off = glow.is_none_or(|(_, value)| matches!(value, Value::Text(t) if number(t) == Some(0.0)));
+    let color_noise_off = params.noise_color == 0.0;
+    let unreadable = |name: &str| settings.entries.iter().any(|(n, value)| n.as_str() == name && !matches!(value, Value::Text(t) if number(t).is_some()));
+    report.ignored.retain(|name| {
+        let idle = match name.as_str() {
+            "ColorNoiseReductionSmoothness" => color_noise_off,
+            part => glow_off && GLOW_PARTS.contains(&part),
+        };
+        !idle || unreadable(name)
+    });
 }
 
 fn apply_text(params: &mut CameraRaw, report: &mut LoadReport, name: &str, value: &str) {
@@ -208,7 +258,7 @@ fn apply_text(params: &mut CameraRaw, report: &mut LoadReport, name: &str, value
     } else if name == "PostCropVignetteStyle" {
         match STYLES.iter().find(|(n, _)| *n == value.trim()) {
             Some((_, style)) => {
-                params.vignette_style = (*style).into();
+                params.vignette_style = *style;
                 report.applied += 1;
             }
             None => report.ignored.push(name.to_string()),
@@ -247,6 +297,18 @@ pub fn load(params: &mut CameraRaw, bytes: &[u8]) -> Result<LoadReport, String> 
             }
         }
     }
+    // A file with no Blending of its own: split toning from before Color Grading had both wheels blend fully (100);
+    // one that holds any Color Grading field means the default 50.
+    let holds = |prefix: &str| settings.entries.iter().any(|(name, _)| name.starts_with(prefix));
+    if !holds("ColorGradeBlending") {
+        if holds("ColorGrade") {
+            next.grade_blending = 50.0;
+        } else if holds("SplitToning") {
+            next.grade_blending = 100.0;
+        }
+    }
+    drop_idle_parts(&mut report, &settings, &next);
+    report.marks = Marks { rating: settings.rating.and_then(|r| u8::try_from(r).ok()).unwrap_or(0), label: settings.label.clone() };
     match settings.crop() {
         CropState::None => {}
         CropState::Crop(c) => {
@@ -278,9 +340,19 @@ pub fn save(params: &CameraRaw) -> String {
 
 /// [`save`] with a raw file's crop, so rewriting a sidecar keeps the crop it was opened with.
 pub fn save_with_crop(params: &CameraRaw, crop: Option<Crop>) -> String {
+    save_sidecar(params, crop, &Marks::default())
+}
+
+/// [`save_with_crop`] with the photo's rating and label: a raw file's sidecar as RAW Develop's
+/// Done writes it. A rating of 0 and no label write neither.
+pub fn save_sidecar(params: &CameraRaw, crop: Option<Crop>, marks: &Marks) -> String {
     let mut p = params.clone();
     let wb = if p.temperature != 0.0 || p.tint != 0.0 { "Custom" } else { "As Shot" };
-    let mut settings = Settings::default();
+    let mut settings = Settings {
+        rating: (marks.rating > 0).then(|| marks.rating.min(5) as i8),
+        label: marks.label.clone().filter(|label| !label.trim().is_empty()),
+        ..Settings::default()
+    };
     settings.set("Version", "18.4");
     settings.set("ProcessVersion", "15.4");
     settings.set("WhiteBalance", wb);
@@ -311,9 +383,31 @@ pub fn save_with_crop(params: &CameraRaw, crop: Option<Crop>) -> String {
 }
 
 #[cfg(test)]
+#[path = "camera_raw_xmp_neutral_tests.rs"]
+mod camera_raw_xmp_neutral_tests;
+
+#[cfg(test)]
+#[path = "camera_raw_refine_saturation_tests.rs"]
+mod camera_raw_refine_saturation_tests;
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// `CameraRaw` with the named fields set (the type is `#[non_exhaustive]`, so no struct expression), or a copy of a base with them set.
+    macro_rules! cr {
+        ($($f:ident : $v:expr),* $(,)?) => {{
+            let mut s = CameraRaw::default();
+            $(s.$f = $v;)*
+            s
+        }};
+        ($base:expr => $($f:ident : $v:expr),* $(,)?) => {{
+            let mut s: CameraRaw = $base;
+            $(s.$f = $v;)*
+            s
+        }};
+    }
 
     /// A hand-written settings file laid out as Photoshop 26's Camera Raw Filter saves one (the
     /// field set and order follow Camera Raw 18; the values are synthetic), plus element-form
@@ -382,17 +476,15 @@ mod tests {
 
     #[test]
     fn save_then_load_round_trips() {
-        let mut p = CameraRaw {
-            temperature: -12.0,
-            exposure: 1.25,
-            contrast: 30.0,
-            sharpen_radius: 1.4,
-            vignette_amount: -40.0,
-            vignette_style: "paintOverlay".into(),
-            curve_splits: [20.0, 45.0, 80.0],
-            point_curve: vec![[0.0, 10.0], [128.0, 150.0], [255.0, 240.0]],
-            ..CameraRaw::default()
-        };
+        let mut p = cr! {
+        temperature: -12.0,
+        exposure: 1.25,
+        contrast: 30.0,
+        sharpen_radius: 1.4,
+        vignette_amount: -40.0,
+        vignette_style: VignetteStyle::PaintOverlay,
+        curve_splits: [20.0, 45.0, 80.0],
+        point_curve: vec![[0.0, 10.0], [128.0, 150.0], [255.0, 240.0]]};
         p.hsl_lum[5] = -33.0;
         p.grade_shadows.hue = 210.0;
         p.grade_shadows.sat = 40.0;
@@ -408,18 +500,18 @@ mod tests {
 
     #[test]
     fn load_applies_only_the_settings_in_the_file() {
-        let mut p = CameraRaw { contrast: 40.0, ..CameraRaw::default() };
+        let mut p = cr! { contrast: 40.0};
         let xmp = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
             <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"><crs:Exposure2012>-9</crs:Exposure2012>
             <crs:Clarity2012>abc</crs:Clarity2012></rdf:Description></rdf:RDF></x:xmpmeta>"#;
         let r = load(&mut p, xmp).unwrap();
         assert_eq!((p.exposure, p.contrast, p.clarity), (-5.0, 40.0, 0.0));
-        assert_eq!(r, LoadReport { applied: 1, ignored: vec!["Clarity2012".into()], crop: None });
+        assert_eq!(r, LoadReport { applied: 1, ignored: vec!["Clarity2012".into()], crop: None, marks: Marks::default() });
     }
 
     #[test]
     fn malformed_input_is_an_error_and_leaves_settings_alone() {
-        let before = CameraRaw { exposure: 0.5, ..CameraRaw::default() };
+        let before = cr! { exposure: 0.5};
         for bad in [
             &b""[..],
             b"\xff\xfe\x00garbage",
@@ -443,7 +535,7 @@ mod tests {
 
     #[test]
     fn is_photocraft_xmp_reads_the_toolkit_marker() {
-        let own = save(&CameraRaw { contrast: 15.0, ..CameraRaw::default() });
+        let own = save(&cr! { contrast: 15.0});
         assert!(is_photocraft_xmp(own.as_bytes()));
         let wrapped = format!("\u{feff}<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n{own}<?xpacket end=\"w\"?>");
         assert!(is_photocraft_xmp(wrapped.as_bytes()), "an xpacket wrapper and a byte order mark");
@@ -557,7 +649,7 @@ mod tests {
 
     #[test]
     fn save_with_crop_round_trips() {
-        let p = CameraRaw { contrast: 20.0, ..CameraRaw::default() };
+        let p = cr! { contrast: 20.0};
         let crop = Crop { top: 0.125, left: 0.25, bottom: 0.875, right: 0.5 };
         let text = save_with_crop(&p, Some(crop));
         assert!(is_photocraft_xmp(text.as_bytes()));
@@ -568,3 +660,7 @@ mod tests {
         assert_eq!(load(&mut CameraRaw::default(), save(&p).as_bytes()).unwrap().crop, None);
     }
 }
+
+#[cfg(test)]
+#[path = "camera_raw_split_toning_tests.rs"]
+mod split_toning_tests;

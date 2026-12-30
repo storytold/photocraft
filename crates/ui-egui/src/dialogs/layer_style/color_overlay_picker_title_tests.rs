@@ -1,50 +1,70 @@
-//! #14871: the Color Overlay's swatch opens a picker titled "Color Picker (Overlay Color)"; Cancel
-//! keeps the colour, OK applies it to the page and the preview; other effects keep their title.
-use serde_json::{Map, Value, json};
+//! #14871: the Color Overlay's swatch opens a picker titled "Color Picker (Overlay Color)"; Cancel keeps the colour, OK
+//! applies it to the page and the preview follows the picker; an effect not measured yet keeps the shared title.
+use craft::imaging::layer_style::EffectKind;
+use craft::theme::Srgba;
+use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable;
 
-use super::color_picker::{open, preview_fields};
-use crate::{PhotocraftApp, dialogs, layer_style};
+use super::open;
+use super::tests::{DialogId, LayerStyle, LayerStylePage, StyleValue, app_with_layer, cancel, draft, harness, ok, param};
+use crate::{PhotocraftApp, color_picker_ui};
 
-fn app() -> PhotocraftApp {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.run("prefs.set", json!({"path": "interface.language", "value": "en"})).unwrap();
-    app.run("file.new", json!({"width": 32, "height": 24, "background": "#406080"})).unwrap();
-    app
+const OVERLAY: &str = "Color Picker (Overlay Color)";
+
+/// The Layer Style dialog on a new effect of `kind`.
+fn dialog(kind: EffectKind) -> (Box<PhotocraftApp>, DialogId) {
+    let mut app = app_with_layer(64);
+    let id = open(&mut app, Some(kind.key())).unwrap();
+    (app, id)
 }
 
-fn fields(app: &PhotocraftApp, id: u64) -> Map<String, Value> {
-    app.ui.dialogs.iter().find(|d| d.id == id).unwrap().fields.clone()
+/// The shown effect's colour in `style`.
+fn color(app: &PhotocraftApp, id: DialogId, style: &LayerStyle) -> Srgba {
+    let LayerStylePage::Effect(effect) = draft(app, id).page else { panic!("an effect page is shown") };
+    let Some(StyleValue::Color(c)) = param(style, effect, "color") else { panic!("the effect has a colour") };
+    c
 }
 
-fn overlay_color(f: &Map<String, Value>, effect: &str) -> Value {
-    super::entry(f, effect).unwrap()["params"]["color"].clone()
+/// Opens the picker of the shown effect's colour and picks `hex` in it.
+fn pick(app: &mut PhotocraftApp, id: DialogId, hex: &str) -> DialogId {
+    let LayerStylePage::Effect(effect) = draft(app, id).page else { panic!("an effect page is shown") };
+    let picker = super::color_picker::open(app, id.value(), &effect.key(), "color", None).unwrap();
+    color_picker_ui::testing::set_color(app, picker, hex);
+    picker
 }
 
 #[test]
-fn color_overlay_picker_is_titled_overlay_color_and_cancel_keeps_ok_applies() {
-    let mut app = app();
-    let parent = layer_style::open(&mut app, Some("colorOverlay")).unwrap();
-    let effect = fields(&app, parent)["selected"].as_str().unwrap().to_string();
-    let original = fields(&app, parent);
-
-    let picker = open(&mut app, parent, &effect, "color", None).unwrap();
-    assert_eq!(fields(&app, picker)["__label"], "Color Picker (Overlay Color)");
-    app.ui.dialog_mut(picker).unwrap().fields.insert("color".into(), json!("#23a567"));
-    assert_eq!(overlay_color(&preview_fields(&app, parent, &original), &effect), "#23a567", "the preview follows the picker");
-    dialogs::cancel(&mut app, picker).unwrap();
-    assert_eq!(fields(&app, parent), original, "Cancel keeps the overlay colour");
-
-    let picker = open(&mut app, parent, &effect, "color", None).unwrap();
-    app.ui.dialog_mut(picker).unwrap().fields.insert("color".into(), json!("#23a567"));
-    dialogs::confirm(&mut app, picker).unwrap();
-    assert_eq!(overlay_color(&fields(&app, parent), &effect), "#23a567", "OK applies it to the page");
+fn the_color_overlay_swatch_opens_the_overlay_color_picker() {
+    let (app, _) = dialog(EffectKind::ColorOverlay);
+    let mut h = harness(app);
+    h.get_by_role_and_label(Role::ColorWell, "Color").click();
+    h.run_steps(4);
+    assert!(h.query_all_by_label(OVERLAY).next().is_some(), "the Color Overlay's picker names the overlay");
 }
 
 #[test]
 fn other_effects_keep_the_shared_picker_title() {
-    let mut app = app();
-    let parent = layer_style::open(&mut app, Some("stroke")).unwrap();
-    let effect = fields(&app, parent)["selected"].as_str().unwrap().to_string();
-    let picker = open(&mut app, parent, &effect, "color", None).unwrap();
-    assert_eq!(fields(&app, picker)["__label"], "Color Picker (Layer Style Color)");
+    let (app, _) = dialog(EffectKind::Stroke);
+    let mut h = harness(app);
+    h.get_by_role_and_label(Role::ColorWell, "Color").click();
+    h.run_steps(4);
+    assert!(h.query_all_by_label("Color Picker (Layer Style Color)").next().is_some());
+    assert!(h.query_all_by_label(OVERLAY).next().is_none());
+}
+
+#[test]
+fn cancel_keeps_the_overlay_colour_and_ok_applies_it() {
+    let (mut app, id) = dialog(EffectKind::ColorOverlay);
+    let original = draft(&app, id).style.clone();
+    let wanted = Srgba::from_hex("#23a567").unwrap();
+
+    let picker = pick(&mut app, id, "#23a567");
+    let shown = super::color_picker::preview_style(&app).unwrap();
+    assert!(color(&app, id, &shown).same_rgb8(wanted), "the preview follows the picker");
+    cancel(&mut app, picker);
+    assert_eq!(draft(&app, id).style, original, "Cancel keeps the overlay colour");
+
+    let picker = pick(&mut app, id, "#23a567");
+    ok(&mut app, picker);
+    assert!(color(&app, id, &draft(&app, id).style).same_rgb8(wanted), "OK applies it to the page");
 }

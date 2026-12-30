@@ -68,6 +68,12 @@ pub fn mix(base: &Surface, filtered: &Surface, mask: &LayerMask) -> Surface {
                 continue;
             }
             let a = n - 1;
+            // At full coverage, take the filtered pixel: over an opaque base, the F32 differences below
+            // cancel and shift a nearly transparent 16-bit colour.
+            if m == 1.0 && fp[a] > 0.0 {
+                op.copy_from_slice(fp);
+                continue;
+            }
             let oa = bp[a] + (fp[a] - bp[a]) * m;
             op[a] = oa;
             for c in 0..a {
@@ -107,7 +113,7 @@ pub fn unmix(base: &Surface, mixed: &Surface, mask: &LayerMask) -> Surface {
         !area.is_empty() && !(bare && (fmt.alpha || same_default))
     });
     #[cfg(not(target_arch = "wasm32"))]
-    if whole.tile_count() >= 8 && rayon::current_num_threads() > 1 {
+    if whole.tile_count() >= 8 && crate::multithreaded() && rayon::current_num_threads() > 1 {
         use rayon::prelude::*;
         // Eight reusable slots bound both scratch and in-flight results, even for a
         // huge sparse union. Surface publication stays ordered and single-threaded.
@@ -204,6 +210,11 @@ fn unmix_tile(base: &Surface, mixed: &Surface, mask: &LayerMask, area: photocraf
                 // Arbitrary stored mixed pixels need not admit a representable inverse.
                 op[c] = color.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32;
             }
+            continue;
+        }
+        // As in `mix`: full coverage gives the stored pixel back without the cancelling differences.
+        if m == 1.0 && xp[a] > 0.0 {
+            op.copy_from_slice(xp);
             continue;
         }
         let fa = (bp[a] + (xp[a] - bp[a]) / m).clamp(0.0, 1.0);
@@ -728,6 +739,23 @@ mod tests {
         assert_eq!(unmix(&base, &mixed, &LayerMask::reveal_all()).pixel(0, 0), vec![4., -6., 8., 1.]);
         mixed.write_pixel(0, 0, &[2., -3., 4., 0.]);
         assert_eq!(unmix(&base, &mixed, &mask).pixel(0, 0), vec![0.; 4]);
+    }
+
+    #[test]
+    /// A white mask changes no 16-bit sample, not even the colour of a nearly transparent pixel over an opaque one.
+    fn full_coverage_keeps_nearly_transparent_16_bit_pixels_exact() {
+        let fmt = PixelFormat::new(ColorMode::Rgb, SampleType::U16, true);
+        let (mut base, mut filtered) = (Surface::new(fmt), Surface::new(fmt));
+        for x in 0..256 {
+            base.write_pixel(x, 0, &[1.0, 0.9, 0.7, 1.0]);
+            filtered.write_pixel(x, 0, &[0.5, 0.25, 0.8, (x + 1) as f32 / 65535.0]);
+        }
+        let mixed = mix(&base, &filtered, &LayerMask::reveal_all());
+        let back = unmix(&base, &filtered, &LayerMask::reveal_all());
+        for x in 0..256 {
+            assert_eq!(mixed.pixel(x, 0), filtered.pixel(x, 0), "mix at {x}");
+            assert_eq!(back.pixel(x, 0), filtered.pixel(x, 0), "unmix at {x}");
+        }
     }
 
     #[test]
