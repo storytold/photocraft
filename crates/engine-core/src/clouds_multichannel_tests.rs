@@ -153,7 +153,11 @@ fn layerless_multichannel_keeps_clouds_and_last_filter_disabled() {
         let before = channels(&s);
         assert!(!s.is_enabled(id), "{id} needs a layer to start from");
         assert!(!s.is_enabled("filter.lastFilter"), "Last Filter repeating {id} needs a layer too");
-        assert!(s.execute(id, json!({})).is_err());
+        // A layer id that names nothing is no layer either, with the inks or one channel as the target.
+        for params in [json!({}), json!({"layer": 999}), json!({"layer": 999, "target": {"channel": 0}})] {
+            assert!(s.execute(id, params.clone()).is_err(), "{id} {params}");
+        }
+        assert!(s.execute("filter.lastFilter", json!({"layer": 999})).is_err());
         assert_eq!(channels(&s), before, "{id}: a refused run leaves every plate as it was");
     }
 }
