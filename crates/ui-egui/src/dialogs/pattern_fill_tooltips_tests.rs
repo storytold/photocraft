@@ -19,6 +19,8 @@ fn dialog() -> H {
     app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
     let ctx = app.ctx().clone();
     crate::menus::invoke(&mut app, &ctx, cmds::CREATE, json!({})).unwrap();
+    let new_layer = crate::new_layer_ui::testing::top(&app);
+    crate::dialogs::confirm(&mut app, &ctx, new_layer).unwrap();
     let mut h = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
         .with_step_dt(1.0 / 60.0)
