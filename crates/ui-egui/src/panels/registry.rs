@@ -22,6 +22,9 @@ use super::plugins_panel::PANEL as PLUGINS;
 use crate::app::framework::{SourceStates, StatesOf, derived_states, no_states};
 use crate::tools::analysis::NOTES;
 
+#[path = "properties_hue_saturation_flyout.rs"]
+mod hue_saturation_flyout;
+
 /// One registered panel.
 pub(crate) struct PanelEntry {
     /// The stable id: the dock's panel key, the `window.panel.<id>` command suffix and the saved layouts' name.
@@ -152,9 +155,9 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     panel("patterns", || tl!("Patterns").to_string(), "grid", LEAST, super::preset_panels::patterns_panel),
     PanelEntry {
         heights: Some(PROPERTIES_HEIGHTS),
-        rows: super::properties::flyout_rows,
-        states: super::properties::flyout_states,
-        run: super::properties::run_flyout,
+        rows: hue_saturation_flyout::flyout_rows,
+        states: hue_saturation_flyout::flyout_states,
+        run: hue_saturation_flyout::run_flyout,
         closing_rows_only: true,
         menu_button: true,
         close_held: super::properties::masks_flyout::close_held,
