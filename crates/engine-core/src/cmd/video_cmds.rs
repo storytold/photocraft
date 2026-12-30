@@ -406,10 +406,10 @@ fn edit_video_and_seek(s: &mut Session, label: &str, f: impl FnOnce(&mut VideoDa
         let at = v.frame_at(timeline.as_ref());
         let was_end = v.start.saturating_add(v.frames.len());
         let seek = f(v, at)?;
-        let (start, n) = (v.start, v.frames.len());
+        let (start, n, fps) = (v.start, v.frames.len(), v.fps);
         if let Some(t) = &mut doc.timeline {
             if let Some(frame) = seek {
-                t.current = start.saturating_add(frame);
+                t.current = start.saturating_add(VideoData::document_offset(frame, fps, t.fps));
             }
             make_room_for_clip(t, start, n, was_end)?;
         }
@@ -1379,3 +1379,7 @@ mod replace_footage_enabled_tests;
 #[cfg(test)]
 #[path = "video_cmds/render_video_flat_psd_tests.rs"]
 mod render_video_flat_psd_tests;
+
+#[cfg(test)]
+#[path = "video_cmds/interpret_rate_tests.rs"]
+mod interpret_rate_tests;

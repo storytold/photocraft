@@ -11,7 +11,8 @@ const LEVELS: [u8; 3] = [51, 102, 204];
 fn session(duration: usize, playhead: usize) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
-    s.execute("timeline.create", json!({"duration": duration, "fps": 30})).unwrap();
+    // Matches the 10 cs (10 fps) GIF fixture so clip-start tests play 1:1.
+    s.execute("timeline.create", json!({"duration": duration, "fps": 10})).unwrap();
     s.execute("timeline.setFrame", json!({"frame": playhead})).unwrap();
     s
 }
