@@ -74,6 +74,8 @@ mod filter_gallery_glass_tests;
 #[cfg(test)]
 mod filter_gallery_glass_textures_tests;
 #[cfg(test)]
+mod filter_gallery_note_paper_tests;
+#[cfg(test)]
 mod filter_gallery_ocean_ripple_magnitude_tests;
 #[cfg(test)]
 mod filter_gallery_reticulation_tests;

@@ -659,7 +659,7 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::ConteCrayon => 0,
         F::GraphicPen => (g("strokeLength") / 2.0) as i32 + 2,
         F::HalftonePattern => gs(halftone_cell(e) * 0.15),
-        F::NotePaper => gs(1.0) + gs(1.2) + 2,
+        F::NotePaper => 3,
         F::Photocopy => gs(photocopy_sigma(g("detail"))),
         F::Plaster => gs(0.5 + g("smoothness") * 0.8) + gs(1.5) + 2,
         F::Stamp => gs(0.3 + g("smoothness") * 0.3),
@@ -1892,6 +1892,81 @@ fn photocopy_tone(p: &Px) -> f32 {
     channel_mean(p)
 }
 
+/// Emboss grain, lift dark paper tone, and shade edges below light regions for Note Paper.
+fn sketch_note_paper(e: &GalleryEffect, win: &mut Win, hidden: &[bool], fg: Px, bg: Px) {
+    let g = |k: &str| e.get(k);
+    let w = win.w;
+    let (bal, gr, rel) = (g("imageBalance"), g("graininess") / 20.0, g("relief") / 25.0);
+    let thr = if bal <= 0.0 {
+        // Earlier effects can leave negative channel values in the working window.
+        f32::NEG_INFINITY
+    } else if bal <= 25.0 {
+        (126.0 / 255.0) * (bal / 25.0)
+    } else {
+        (126.0 + (253.0 - 126.0) * ((bal - 25.0) / 25.0)) / 255.0
+    };
+    let dark_mask: Vec<bool> = win.c.iter().map(|p| channel_mean(p) < thr).collect();
+    let is_visible_light = |i: usize| !dark_mask[i] && hidden.get(i) != Some(&true);
+    let fg_darker = match lum(&fg).total_cmp(&lum(&bg)) {
+        std::cmp::Ordering::Less => true,
+        std::cmp::Ordering::Greater => false,
+        std::cmp::Ordering::Equal => fg
+            .iter()
+            .zip(bg)
+            .find_map(|(a, b)| match a.total_cmp(&b) {
+                std::cmp::Ordering::Equal => None,
+                ord => Some(ord.is_lt()),
+            })
+            .unwrap_or(true),
+    };
+    let (darker, lighter) = if fg_darker { (fg, bg) } else { (bg, fg) };
+    let lift = (179.0 / 255.0) * lum(&lighter).clamp(0.0, 1.0);
+    let dark_max = darker[0].max(darker[1]).max(darker[2]);
+    let dark_paper = if dark_max < 1e-4 {
+        [lift, lift, lift]
+    } else if dark_max < lift {
+        // Blend the neutral lift (gray) into the hue-keeping scaled
+        // colour `v * lift / dark_max` by how close the dark colour
+        // already is to the lift target (`t`), so near-black colours
+        // stay gray and the lift is continuous. The blend reduces to
+        // `v + lift * (1 - t)`; its brightest channel is exactly `lift`.
+        let t = dark_max / lift;
+        map(darker, |v| v + lift * (1.0 - t))
+    } else {
+        darker
+    };
+    for i in 0..win.c.len() {
+        let is_dark = dark_mask[i];
+        let yi = i / w;
+        let edge_shade = if is_dark && rel > 0.0 {
+            if yi >= 1 && is_visible_light(i - w) {
+                1.0 - 0.85 * rel
+            } else if yi >= 2 && is_visible_light(i - 2 * w) {
+                1.0 - 0.50 * rel
+            } else {
+                1.0
+            }
+        } else {
+            1.0
+        };
+        let (x, y) = win.xy(i);
+        // Keep the lattice coordinates distinct even far from the document origin.
+        let fx = f64::from(x) / 3.5;
+        let ix = fx.floor() as i32;
+        let sx = smoothstep(0.0, 1.0, (fx - f64::from(ix)) as f32);
+        let row_noise = |row| {
+            let left = hash01(ix, row, 0, 162);
+            let right = hash01(ix + 1, row, 0, 162);
+            left + (right - left) * sx
+        };
+        let fine = (hash01(x, y, 0, 161) - 0.5) * 3.464;
+        let emboss = (row_noise(y) - row_noise(y.wrapping_sub(1))) * 3.0;
+        let delta = gr * (-0.035 + 0.060 * fine + 1.15 * rel * rel * emboss);
+        let base = if is_dark { dark_paper } else { lighter };
+        win.c[i] = map(base, |v| ((v + delta) * edge_shade).clamp(0.0, 1.0));
+    }
+}
+
 /// Sketch filters (foreground is ink, background is paper).
 fn apply_sketch(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) -> bool {
     let g = |k: &str| e.get(k);
@@ -2037,20 +2112,7 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) ->
                 win.c[i] = mix(bg, fg, ink);
             }
         }
-        F::NotePaper => {
-            let (bal, gr, rel) = (g("imageBalance") / 50.0, g("graininess") / 20.0, g("relief") / 25.0);
-            let mut l = win.c.iter().map(channel_mean).collect::<Vec<f32>>();
-            blur1(&mut l, w, h, 1.0);
-            let mut m: Vec<f32> = l.iter().map(|&v| smoothstep(bal - 0.05, bal + 0.05, v)).collect();
-            blur1(&mut m, w, h, 1.2);
-            let (gx, gy) = sobel(&m, w, h);
-            for i in 0..win.c.len() {
-                let (x, y) = win.xy(i);
-                let n = (hash01(x, y, 0, 161) - 0.5) * gr * 0.3;
-                let f = shade(gx[i], gy[i], light_dir("topLeft"), rel * 6.0).clamp(0.0, 2.0);
-                win.c[i] = map(mix(fg, bg, m[i]), |v| (v + n) * f);
-            }
-        }
+        F::NotePaper => sketch_note_paper(e, win, hidden, fg, bg),
         F::Photocopy => {
             // Ink only along edges, on their darker side: how far a pixel lies below its blurred
             // surroundings. Flat areas stay paper whatever their tone.
