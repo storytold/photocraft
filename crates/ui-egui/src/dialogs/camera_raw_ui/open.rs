@@ -86,6 +86,11 @@ pub(crate) fn holds_open_raw(app: &PhotocraftApp, document: photocraft_doc::DocI
         || app.raw_redevelop.iter().any(|job| job.raw.document == document)
 }
 
+/// Whether the open document `document` is a raw that is still being developed with the settings it was opened with.
+pub(crate) fn is_developing(app: &PhotocraftApp, document: photocraft_doc::DocId) -> bool {
+    app.raw_redevelop.iter().any(|job| job.raw.document == document)
+}
+
 /// `warnings` without the "developed with default settings" note: the open-time dialog shows
 /// how the raw is developed.
 pub fn without_develop_note(warnings: &[String]) -> Vec<String> {
@@ -268,10 +273,19 @@ pub(crate) fn reviewed_exif(app: &PhotocraftApp) -> impl Iterator<Item = &[u8]> 
     app.raw_shelf.iter().map(|held| &held.raw).chain(shown).filter_map(|raw| raw_exif(app, raw))
 }
 
-/// The folder of the raw file the dialog shows while that is no document: its settings files are looked for there.
+/// The raw the dialog shows while that is no document: what the dialog reads and saves is not the open document's.
+fn shown_held(app: &PhotocraftApp) -> Option<&RawOpen> {
+    app.raw.as_ref()?.raw_open.as_ref().filter(|raw| raw.developed.is_some())
+}
+
+/// Whether the dialog shows a raw that is no document, one without a file included.
+pub(crate) fn shows_held(app: &PhotocraftApp) -> bool {
+    shown_held(app).is_some()
+}
+
+/// The folder of the file of [`shown_held`]: its settings files are looked for there.
 pub(crate) fn shown_folder(app: &PhotocraftApp) -> Option<std::path::PathBuf> {
-    let raw = app.raw.as_ref()?.raw_open.as_ref().filter(|raw| raw.developed.is_some())?;
-    let folder = std::path::Path::new(raw.path.as_deref()?).parent()?;
+    let folder = std::path::Path::new(shown_held(app)?.path.as_deref()?).parent()?;
     (!folder.as_os_str().is_empty()).then(|| folder.to_path_buf())
 }
 
@@ -312,12 +326,7 @@ pub(crate) fn keep_place(app: &mut PhotocraftApp, document: photocraft_doc::DocI
     let Some(at) = app.raw_shelf.iter().position(|held| held.raw.document == document) else { return };
     let key = |order: crate::jobs_ui::OpenOrder| (order.batch, order.seq);
     let tiles = app.raw.as_ref().filter(|session| session.target == Target::OpenRaw).map_or(0, |session| session.tiles);
-    let later = |held: &super::filmstrip::HeldRaw| match (held.raw.order, order) {
-        (Some(held), Some(new)) => key(held) > key(new),
-        // Files dropped on the tabs together have the places of their tabs instead.
-        (None, None) => held.raw.slot.zip(slot).is_some_and(|(held, new)| held > new),
-        _ => false,
-    };
+    let later = |held: &super::filmstrip::HeldRaw| held.raw.order.zip(order).is_some_and(|(held, new)| key(held) > key(new));
     let place = app.raw_shelf.iter().take(at).skip(tiles).position(later).map(|place| place + tiles);
     let mut held = app.raw_shelf.remove(at);
     held.raw.slot = slot;
@@ -347,13 +356,16 @@ fn open_held_document(app: &mut PhotocraftApp, raw: &mut RawOpen) -> Result<bool
     let Some(developed) = raw.developed.take() else {
         return document_index(app, raw.document).map(|_| false).ok_or_else(|| "the raw document was closed".into());
     };
-    let index = app.session.add_document((*developed).clone(), None);
+    let mut developed = (*developed).clone();
+    let smart = developed.layers.first().is_some_and(|layer| matches!(layer.content, photocraft_doc::LayerContent::Smart(_)));
+    if smart {
+        photocraft_engine::file_cmds::number_smart_object(&app.session, &mut developed);
+    }
+    let index = app.session.add_document(developed, None);
     // Another document may have taken its id meanwhile.
     raw.document = app.session.documents().get(index).ok_or("the raw document was closed")?.doc.id;
     app.session.give_smart_origins(raw.document, std::mem::take(&mut raw.origins));
-    if let Some(st) = app.session.document_mut(raw.document)
-        && st.doc.layers.first().is_some_and(|layer| matches!(layer.content, photocraft_doc::LayerContent::Smart(_)))
-    {
+    if smart && let Some(st) = app.session.document_mut(raw.document) {
         photocraft_engine::file_cmds::name_smart_object_opening(st);
     }
     // Open Recent lists it once it has opened (`list_recent`).
@@ -866,6 +878,8 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
                 held.kept = Some((pending.params, original));
                 app.raw_shelf.push(held);
                 keep_place(app, document, slot, order);
+                // A quit already answered, and waiting for a save, did not ask about it.
+                crate::discard_ui::ask_again_to_quit(app);
             }
             app.sync_views();
             crate::notices::error(app, format!("{}: {err}", e.label));

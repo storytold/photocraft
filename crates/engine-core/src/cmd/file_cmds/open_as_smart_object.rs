@@ -238,6 +238,15 @@ fn numbered_name(s: &Session, base: &str, also_taken: impl Fn(&str) -> bool) -> 
     name_after_highest(base, untitled, |n| s.documents().iter().any(|d| d.doc.name == n) || also_taken(n))
 }
 
+/// Numbers a document Open as Smart Object built, as it is admitted. The number was free when the file was read, but
+/// documents held for their prompts, or for RAW Develop, did not count then, and one of them may have been cancelled
+/// since.
+pub fn number_smart_object(s: &Session, doc: &mut Document) {
+    if let Some(base) = doc.layers.first().map(|l| l.name.clone()) {
+        doc.name = numbered_name(s, &base, |_| false);
+    }
+}
+
 /// Names the opening snapshot and the first history state of a document Open as Smart Object built, as it is admitted.
 pub fn name_smart_object_opening(st: &mut crate::DocState) {
     let layer_name = st.doc.layers.first().map(|l| l.name.clone());
@@ -251,13 +260,7 @@ pub fn name_smart_object_opening(st: &mut crate::DocState) {
 /// document: the opening snapshot already shows the placed layer, is named after it, and the
 /// history is the single state "Open As Smart Object", as File › Open's is one state.
 pub fn admit_as_smart_object(s: &mut Session, mut doc: Document) -> usize {
-    let base = doc.layers.first().map(|l| l.name.clone());
-    // The number was free when the file was read, but documents held for their prompts did not count
-    // then, and one of them may have been cancelled since: number it again now, as each document is
-    // admitted.
-    if let Some(base) = &base {
-        doc.name = numbered_name(s, base, |_| false);
-    }
+    number_smart_object(s, &mut doc);
     // Untitled: no path, so Save asks where to save.
     let index = s.add_document(doc, None);
     if let Some(st) = s.active_mut() {

@@ -1060,6 +1060,25 @@ fn the_settings_pickers_start_in_the_folder_of_the_raw() {
     assert!(app.save_dirs.is_empty(), "the other document");
 }
 
+/// The settings of a raw without a file are not the open document's either: its folder stays its own, and the picker does
+/// not start there.
+#[test]
+fn saving_the_settings_of_a_pathless_raw_leaves_the_open_document_alone() {
+    let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: "/looks/Look.xmp".into(), file_type: None }]));
+    let (mut app, dng) = raw_app_with_files(Some(files.clone()));
+    app.services.write = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 10, "height": 10})).unwrap();
+    app.session.active_mut().unwrap().path = Some("/art/poster.psd".into());
+    app.open_bytes("IMG_0001.dng", &dng).unwrap();
+    take(&mut app, &ctx);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"saveSettings": true}})).unwrap().unwrap();
+    frame(&mut app);
+    app.poll_file_dialog();
+    assert_eq!(files.requests().last().map(|asked| asked.directory.clone()), Some(None));
+    assert!(app.save_dirs.is_empty(), "{:?}", app.save_dirs);
+}
+
 /// Raws dropped between two tabs open there, in the order they were dropped in.
 #[test]
 fn raws_dropped_between_tabs_open_there() {
@@ -1081,6 +1100,103 @@ fn raws_dropped_between_tabs_open_there() {
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().unwrap();
     let names: Vec<_> = app.session.documents().iter().map(|st| st.doc.name.clone()).collect();
     assert_eq!(names, ["left", "IMG_0100.cr2", "IMG_0101.cr2", "right"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Only the raws that open take a place between the tabs, however the tabs around them changed while the dialog had them.
+#[test]
+fn raws_dropped_between_tabs_open_beside_their_neighbours() {
+    let (mut app, dng, dir, first, _) = raw_with_sidecar("drop-neighbours", None);
+    let ctx = app.ctx().clone();
+    let png = {
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        photocraft_io::export(&s.active().unwrap().doc, "p.png", &Default::default()).unwrap().bytes
+    };
+    let file = |name: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, if name.ends_with(".png") { &png } else { &dng }).unwrap();
+        let mut file = craft::ui::runtime::drag::OsFile::default();
+        file.path = Some(path);
+        file
+    };
+    let names = |app: &PhotocraftApp| app.session.documents().iter().map(|st| st.doc.name.clone()).collect::<Vec<_>>();
+    for name in ["left", "right", "last"] {
+        app.run("file.new", json!({"width": 10, "height": 10, "name": name})).unwrap();
+    }
+    // The last of three.
+    app.open_dropped(&ctx, ["r1.cr2", "r2.cr2", "r3.cr2"].map(file).into(), crate::file_open::DropTo::Slot(1));
+    take(&mut app, &ctx);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"show": 2}}})).unwrap().unwrap();
+    frame(&mut app);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"select": [2]}, "commit": true}})).unwrap().unwrap();
+    frame(&mut app);
+    assert_eq!(names(&app), ["left", "r3.cr2", "right", "last"]);
+
+    // One before a file that opens at once.
+    app.open_dropped(&ctx, ["s1.cr2", "s2.png"].map(file).into(), crate::file_open::DropTo::Slot(3));
+    assert_eq!(names(&app), ["left", "r3.cr2", "right", "s2.png", "last"]);
+    take(&mut app, &ctx);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    frame(&mut app);
+    assert_eq!(names(&app), ["left", "r3.cr2", "right", "s1.cr2", "s2.png", "last"]);
+
+    // Tabs before it closed meanwhile.
+    app.open_dropped(&ctx, vec![file("t1.cr2")], crate::file_open::DropTo::Slot(5));
+    app.session.close(1).unwrap();
+    app.session.close(0).unwrap();
+    app.sync_views();
+    take(&mut app, &ctx);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    frame(&mut app);
+    assert_eq!(names(&app), ["right", "s1.cr2", "s2.png", "t1.cr2", "last"]);
+    assert!(app.jobs.batches.is_empty());
+    let _ = (std::fs::remove_dir_all(&dir), first);
+}
+
+/// Cancelling the files that wait behind a prompt leaves the raws RAW Develop already has where they were dropped.
+#[test]
+fn raws_dropped_between_tabs_keep_their_place_when_a_prompt_is_cancelled() {
+    let (mut app, dng, dir, _, _) = raw_with_sidecar("drop-cancel", None);
+    let ctx = app.ctx().clone();
+    for name in ["left", "right", "last"] {
+        app.run("file.new", json!({"width": 10, "height": 10, "name": name})).unwrap();
+    }
+    let files = ["r1.cr2", "r2.cr2", "r3.cr2"].map(|name| {
+        let path = dir.join(name);
+        std::fs::write(&path, &dng).unwrap();
+        let mut file = craft::ui::runtime::drag::OsFile::default();
+        file.path = Some(path);
+        file
+    });
+    app.open_dropped(&ctx, files.into(), crate::file_open::DropTo::Slot(1));
+    crate::open_prompt::arrive(
+        &mut app,
+        crate::open_prompt::Held {
+            doc: photocraft_doc::Document::new("other", photocraft_geom::Size::new(4, 4), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8),
+            read_only: false,
+            damage_pending: false,
+            name: "other.psd".into(),
+            path: None,
+            warnings: vec![],
+            bytes: None,
+            slot: None,
+            order: None,
+            question: Some(json!({"missing": false, "working": "sRGB", "embedded": "Adobe RGB"})),
+            policy_applied: false,
+            smart_object: false,
+            smart_origins: Vec::new(),
+        },
+    );
+    crate::open_prompt::answer(&mut app, None).unwrap();
+    take(&mut app, &ctx);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"show": 2}}})).unwrap().unwrap();
+    frame(&mut app);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"select": [2]}, "commit": true}})).unwrap().unwrap();
+    frame(&mut app);
+    let names: Vec<_> = app.session.documents().iter().map(|st| st.doc.name.clone()).collect();
+    assert_eq!(names, ["left", "r3.cr2", "right", "last"]);
+    assert!(app.jobs.batches.is_empty(), "no set is left behind");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

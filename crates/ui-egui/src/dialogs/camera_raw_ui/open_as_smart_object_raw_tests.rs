@@ -63,3 +63,21 @@ fn a_cancelled_dialog_leaves_the_last_pick_active_too() {
     assert_eq!(app.session.documents().len(), 2, "the cancelled raw is closed");
     assert_eq!(app.session.active().map(|st| st.doc.id), Some(png), "the last pick is active");
 }
+
+/// Two raws of one name have both left the open documents before either is opened there: Open numbers them as it opens them.
+#[test]
+fn raws_of_one_name_get_a_number_each() {
+    let (mut app, dng) = raw_app();
+    let ctx = app.ctx().clone();
+    let dir = tempfile::Builder::new().prefix("photocraft-open-as-so-raw-names-").tempdir().unwrap();
+    for folder in ["a", "b"] {
+        let path = dir.path().join(folder).join("photo.dng");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &dng).unwrap();
+        crate::jobs_ui::start_open_as_smart_object(&mut app, &path.to_string_lossy(), None).unwrap();
+    }
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().unwrap();
+    let names: Vec<_> = app.session.documents().iter().map(|st| st.doc.name.clone()).collect();
+    assert_eq!(names, ["photo-1", "photo-2"]);
+}

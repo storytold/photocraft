@@ -1679,7 +1679,7 @@ fn dropped_files_open_in_name_order() {
     let mut app = app_with_canvas();
     app.open_dropped(&ctx, pages(), DropTo::Slot(0));
     assert_eq!(doc_names(&app), ["Page_01.png", "page_2.png", "page_03.png", "page_10.png", "canvas.psd"]);
-    assert!(app.jobs.batches.is_empty(), "a slot needs no set");
+    assert!(app.jobs.batches.is_empty(), "nothing left opening there either");
 }
 
 /// #12806: dropped files opening in the background are a set, like File › Open's: their tabs

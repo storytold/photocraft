@@ -64,15 +64,16 @@ fn a_raw_that_loads_while_the_dialog_shows_goes_to_the_end() {
     assert_eq!(names, ["one.dng", "two.dng", "late.dng"]);
 }
 
-/// Files dropped on the tab strip carry the places of their tabs instead of an order: the filmstrip follows those.
+/// Files dropped on the tab strip are a set too: the filmstrip follows its order.
 #[test]
 fn raws_dropped_on_the_tabs_stand_in_the_order_of_their_places() {
     let (mut app, dng) = super::tests::raw_app();
-    for (job, name, slot) in [(700, "two.dng", 1), (701, "three.dng", 2), (702, "one.dng", 0)] {
+    let batch = jobs_ui::begin_batch_at(&mut app, 0);
+    for (job, name, seq) in [(700, "two.dng", 1), (701, "three.dng", 2), (702, "one.dng", 0)] {
         let raw = photocraft_io::import_with_options(name, &dng, &Default::default()).unwrap();
         let index = app.session.add_document(raw.document, None);
         let id = app.session.documents()[index].doc.id;
-        let tab = OpenTab { job: JobId(job), name: name.into(), path: None, error_source: None, slot: Some(slot), order: None };
+        let tab = OpenTab { job: JobId(job), name: name.into(), path: None, error_source: None, slot: Some(seq), order: Some(OpenOrder { batch, seq }) };
         jobs_ui::finish_open_tab(&mut app, &tab, &json!({"document": index, "docId": id.0, "warnings": raw.warnings})).unwrap();
     }
     let names: Vec<&str> = app.raw_shelf.iter().map(|held| held.raw.name.as_str()).collect();

@@ -436,7 +436,8 @@ impl PhotocraftApp {
         let mut suggested = PathBuf::from(suggested);
         // RAW Develop saves settings of the raw it shows, not something of the document behind it.
         let raw_dir = crate::camera_raw_ui::shown_folder(self);
-        let doc = self.session.active().map(|d| d.doc.id).filter(|_| raw_dir.is_none());
+        let behind = crate::camera_raw_ui::shows_held(self);
+        let doc = self.session.active().map(|d| d.doc.id).filter(|_| !behind);
         // Closed documents' folders are no longer needed.
         let open: Vec<_> = self.session.documents().iter().map(|d| d.doc.id).collect();
         self.save_dirs.retain(|id, _| open.contains(id));
@@ -445,7 +446,9 @@ impl PhotocraftApp {
                 .or_else(|| doc.and_then(|d| self.save_dirs.get(&d).cloned()))
                 // An export doesn't start in a folder that is gone.
                 .filter(|dir| !export || folder_exists(dir))
-                .or_else(|| self.session.active().and_then(|d| d.path.as_deref()).and_then(|p| Path::new(p).parent()).map(Path::to_path_buf));
+                .or_else(|| {
+                    self.session.active().filter(|_| !behind).and_then(|d| d.path.as_deref()).and_then(|p| Path::new(p).parent()).map(Path::to_path_buf)
+                });
             // Successful opens and saves share the recent list across sessions. An untitled
             // document's export folder is independent of where Save As starts.
             let (remembered, fallback) = match kind {

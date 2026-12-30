@@ -673,10 +673,12 @@ impl PhotocraftApp {
         {
             crate::transform_tool::commit(self);
         }
-        // Away from the tab strip the files are a set opened together, like File › Open's: a
-        // file that opens sooner than one before it still gets its tab after it. On the strip
-        // each file carries its own slot instead.
-        let batch = slot.is_none().then(|| crate::jobs_ui::begin_batch(self));
+        // The files are a set opened together, like File › Open's: a file that opens sooner than one before it still
+        // gets its tab after it. On the tab strip the set goes where it was dropped.
+        let batch = match slot {
+            Some(slot) => crate::jobs_ui::begin_batch_at(self, slot),
+            None => crate::jobs_ui::begin_batch(self),
+        };
         for (seq, (name, f)) in files.into_iter().enumerate() {
             let source = f.path.as_deref().filter(|path| path.is_absolute()).map(|path| path.to_string_lossy().into_owned()).unwrap_or_else(|| name.clone());
             let route = to.route(&name);
@@ -697,16 +699,14 @@ impl PhotocraftApp {
                 }
                 continue;
             }
-            let order = batch.map(|batch| crate::jobs_ui::OpenOrder { batch, seq });
+            let order = Some(crate::jobs_ui::OpenOrder { batch, seq });
             match self.open_dropped_file(&f, &name, slot, order) {
                 Ok(true) => slot = slot.map(|s| s + 1),
                 Ok(false) => {}
                 Err(e) => self.open_failed(&source, &e),
             }
         }
-        if batch.is_some() {
-            crate::jobs_ui::end_batch(self);
-        }
+        crate::jobs_ui::end_batch(self);
     }
 
     /// The pointer position (where a web or window-wide drop lands), from the OS cursor service when available, falling back to egui's
@@ -809,9 +809,8 @@ impl PhotocraftApp {
         }
     }
 
-    /// Open one dropped file; with `slot`, its tab goes there (at once, or when a held prompt is
-    /// answered), otherwise to its place (`order`) among the files dropped with it. True when it
-    /// took the slot.
+    /// Open one dropped file: its tab goes to its place (`order`) among the files dropped with it, at once or when a held
+    /// prompt or RAW Develop is answered. `slot` is the tab it was dropped at. True when it took the slot.
     fn open_dropped_file(&mut self, f: &OsFile, name: &str, slot: Option<usize>, order: Option<crate::jobs_ui::OpenOrder>) -> Result<bool, String> {
         // A raw RAW Develop shows first waits there with its slot.
         let (docs, opens, raws) = (self.session.documents().len(), self.jobs.opens.len(), self.raw_shelf.len());

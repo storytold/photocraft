@@ -103,6 +103,25 @@ impl OpenFocus {
     }
 }
 
+/// A document in a tab: once it is closed, the same id opened again is another.
+type Tab = (DocId, Opening);
+
+/// Where files were dropped on the tab strip: the tabs that stood before and after that place.
+#[derive(Clone, Debug)]
+struct TabGap {
+    before: Vec<Tab>,
+    after: Vec<Tab>,
+}
+
+impl TabGap {
+    /// The place among the tabs `now`: after the nearest tab before it that is still open, else before the nearest one
+    /// after it.
+    fn slot(&self, now: &[Tab]) -> Option<usize> {
+        let place = |tab: &Tab| now.iter().position(|open| open == tab);
+        self.before.iter().rev().find_map(place).map(|at| at + 1).or_else(|| self.after.iter().find_map(place))
+    }
+}
+
 /// A set of files opened together: where its tabs start and which members have opened.
 #[derive(Clone, Debug)]
 pub(crate) struct OpenBatch {
@@ -111,6 +130,8 @@ pub(crate) struct OpenBatch {
     /// started. Used only while no member is open ([`batch_slot`]); later members go next to the
     /// nearest one still open.
     base: usize,
+    /// The tabs a set dropped on the tab strip was dropped between; `base` counts only when all of them are closed.
+    dropped: Option<TabGap>,
     /// Every member whose document is in place. The one with the highest `seq` still open is the one the
     /// set leaves active ([`keep_last_active`]), whichever order the opens finish in (#28779).
     opened: Vec<OpenMember>,
@@ -572,8 +593,29 @@ pub(crate) fn begin_batch(app: &mut PhotocraftApp) -> u64 {
     let id = app.jobs.next_batch;
     app.jobs.next_batch = app.jobs.next_batch.wrapping_add(1);
     let base = app.session.documents().len() + app.jobs.opens.len();
-    app.jobs.batches.push(OpenBatch { id, base, opened: Vec::new(), raw_held: false, failures: Vec::new() });
+    app.jobs.batches.push(OpenBatch { id, base, dropped: None, opened: Vec::new(), raw_held: false, failures: Vec::new() });
     id
+}
+
+/// [`begin_batch`] for files dropped on the tab strip at `slot`.
+pub(crate) fn begin_batch_at(app: &mut PhotocraftApp, slot: usize) -> u64 {
+    let id = begin_batch(app);
+    let mut before = tabs_without(app, None);
+    // Past the documents there are only tabs of files still opening, whose documents come later.
+    let dropped = (slot <= before.len()).then(|| {
+        let after = before.split_off(slot);
+        TabGap { before, after }
+    });
+    if let Some(batch) = app.jobs.batches.last_mut() {
+        batch.base = slot;
+        batch.dropped = dropped;
+    }
+    id
+}
+
+/// The tabs, in order, without the one of `document`.
+fn tabs_without(app: &PhotocraftApp, document: Option<DocId>) -> Vec<Tab> {
+    app.session.documents().iter().filter(|st| Some(st.doc.id) != document).map(|st| (st.doc.id, st.opening)).collect()
 }
 
 /// Record one member's failure message on its set, for the grouped alert at [`end_batch`].
@@ -625,6 +667,18 @@ pub(crate) fn end_batch(app: &mut PhotocraftApp) {
     for batch in done {
         app.show_open_failure_alerts(batch.failures);
     }
+}
+
+/// The files still opening were cancelled: only the sets with raws that Camera Raw's open-time dialog has go on, for the
+/// places of those raws.
+pub(crate) fn cancel_batches(app: &mut PhotocraftApp) {
+    let mut batches = std::mem::take(&mut app.jobs.batches);
+    batches.retain_mut(|batch| {
+        batch.failures.clear();
+        batch.raw_held |= batch_in_camera_raw(app, batch);
+        batch.raw_held
+    });
+    app.jobs.batches = batches;
 }
 
 /// Camera Raw's open-time dialog is done with the raws of a set (opened, developed or cancelled): the set's last
@@ -712,11 +766,11 @@ pub(crate) fn note_open_focus(app: &mut PhotocraftApp) {
 /// whichever tabs were closed meanwhile; the set's first tab position when no member is open. The session's
 /// opening order gets the set's order too: Ctrl+Tab and the Window menu's numbers follow it (#27775).
 fn batch_slot(app: &mut PhotocraftApp, document: DocId, order: OpenOrder) -> Option<usize> {
+    let tabs = tabs_without(app, Some(document));
     let batch = app.jobs.batches.iter_mut().find(|b| b.id == order.batch)?;
     // The tabs as they are now, without the arriving document: closing or moving a tab since the set started has
     // moved the members with it, so the slot is read next to the nearest member still open, after one before it,
-    // else before one after it. The set's first tab position holds only while no member is open.
-    let tabs: Vec<(DocId, Opening)> = app.session.documents().iter().filter(|st| st.doc.id != document).map(|st| (st.doc.id, st.opening)).collect();
+    // else before one after it. The set's own place holds only while no member is open.
     let tab = |m: &OpenMember| tabs.iter().position(|(id, opening)| *id == m.document && Some(*opening) == m.opening);
     let alive = || batch.opened.iter().filter_map(|m| Some((m.seq, tab(m)?)));
     let slot = alive()
@@ -724,6 +778,7 @@ fn batch_slot(app: &mut PhotocraftApp, document: DocId, order: OpenOrder) -> Opt
         .max_by_key(|(seq, _)| *seq)
         .map(|(_, at)| at + 1)
         .or_else(|| alive().filter(|(seq, _)| *seq > order.seq).min_by_key(|(seq, _)| *seq).map(|(_, at)| at))
+        .or_else(|| batch.dropped.as_ref()?.slot(&tabs))
         .unwrap_or_else(|| batch.base.min(tabs.len()));
     // Next to the nearest member still open: after one before it, else before one after it.
     let openings: std::collections::HashMap<DocId, Opening> = app.session.documents().iter().map(|st| (st.doc.id, st.opening)).collect();
@@ -740,7 +795,8 @@ fn batch_slot(app: &mut PhotocraftApp, document: DocId, order: OpenOrder) -> Opt
 }
 
 /// A set's member `previous` was replaced by `document` (a re-developed raw): the members still
-/// opening find their place next to the new one, and it still counts for the set's active document.
+/// opening find their place next to the new one, and it still counts for the set's active document. So do files dropped
+/// beside it.
 pub(crate) fn replaced_in_batch(app: &mut PhotocraftApp, previous: DocId, document: DocId) {
     let opening = app.session.tracked(document).map(|st| st.opening);
     for member in app.jobs.batches.iter_mut().flat_map(|b| &mut b.opened) {
@@ -749,13 +805,19 @@ pub(crate) fn replaced_in_batch(app: &mut PhotocraftApp, previous: DocId, docume
             member.opening = opening;
         }
     }
+    let Some(opening) = opening else { return };
+    for tab in app.jobs.batches.iter_mut().filter_map(|b| b.dropped.as_mut()).flat_map(|d| d.before.iter_mut().chain(&mut d.after)) {
+        if tab.0 == previous {
+            *tab = (document, opening);
+        }
+    }
 }
 
-/// Where a finished open puts the tab of its `document`: an explicit slot (a file dropped on the tabs) wins;
-/// otherwise its place in a set opened together, if that set is still tracked.
+/// Where a finished open puts the tab of its `document`: its place in a set opened or dropped together, if that set is
+/// still tracked, else `slot`.
 pub(crate) fn tab_slot(app: &mut PhotocraftApp, document: DocId, slot: Option<usize>, order: Option<OpenOrder>) -> Option<usize> {
     let in_set = order.and_then(|o| batch_slot(app, document, o));
-    slot.or(in_set)
+    in_set.or(slot)
 }
 
 /// A background open's result (`{document, warnings, color}`) for `tab`, already taken out of
