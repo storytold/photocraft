@@ -164,10 +164,8 @@ impl Session {
         if id == "filter.render.tree" {
             crate::render_cmds::smart_object_refusal(self, &run_params)?;
         }
-        // An empty Box Blur target is refused before dispatch drops a floating selection (#27243).
-        if id == crate::filters::BOX_BLUR_ID && crate::float_cmds::drops_for(self, id) {
-            crate::filters::box_blur_empty_refusal(self, &run_params)?;
-        }
+        // An empty Box Blur / Minimum target is refused before dispatch drops a floating selection (#27243, #30898).
+        crate::filters::pre_drop_empty_refusal(self, id, &run_params)?;
         // An empty Black & White target stays enabled, but must refuse before dispatch drops a
         // floating selection: dropping it would move the selection and add a History step.
         // Shadows/Highlights likewise (#26564).

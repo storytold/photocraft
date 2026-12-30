@@ -895,7 +895,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 p = rows::separate_installed(command, p);
             }
             p = trim_based_on(app, command, p);
-            p = warp_text_row(command, p);
+            p = warp_text_row(app, command, p);
             // Find What / Change To stop at 255 characters (#18269).
             if command == "edit.findAndReplaceText" && matches!(p.key.as_str(), "find" | "replace") {
                 p = p.max_chars(255);
@@ -948,6 +948,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         })
         // Match Color's Luminance, Color Intensity and Fade take whole numbers and alert past their range (#25778).
         .map(|p| super::match_color_amounts::row(command, &p).unwrap_or(p))
+        .map(|p| if command == "filter.distort.pinch" && p.key == "amount" { p.access_key('A') } else { p })
         .collect();
     if command == crate::bitmap_dialog::COMMAND {
         list = crate::bitmap_dialog::params(app);
@@ -993,9 +994,6 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     // Shadows/Highlights: the reference dialog's compact and expanded forms, labels and units (#26567).
     if command == super::shadows_highlights_dialog::COMMAND {
         list = super::shadows_highlights_dialog::rows(list);
-    }
-    if command == warp_text_styles::COMMAND {
-        list = greyed_without_warp_style(list);
     }
     if command == CONVERT_PROFILE && convert_profile_option_state(app).is_some() {
         for param in &mut list {
@@ -1713,7 +1711,12 @@ fn builder(
             }
             listed.1.clone()
         };
-        let mut params = if key == "edit.colorSettings" { color_settings_greying(&params, fields) } else { params };
+        let mut params = match key.as_str() {
+            "edit.colorSettings" => color_settings_greying(&params, fields),
+            warp_text_styles::COMMAND if fields.text(warp_text_styles::KEY) != Some("cylinder") => greyed_without_warp_style(params),
+            warp_text_styles::COMMAND => warp_text_styles::cylinder_greying(params, fields),
+            _ => params,
+        };
         if key == MATCH_COLOR {
             rows::refresh_source_layer(&mut params, fields);
         }
@@ -2448,12 +2451,12 @@ pub fn open_smart_edit_with_spec(app: &mut PhotocraftApp, command: &str, label: 
 /// Warp Text's rows: the Style menu has an icon beside each style, in the reference's groups (#3656) and None resets
 /// the other values (#32426), and OK over an emptied number shows the invalid-entry alert and leaves the dialog open
 /// (#32429).
-fn warp_text_row(command: &str, p: Param) -> Param {
+fn warp_text_row(app: &PhotocraftApp, command: &str, p: Param) -> Param {
     if command != warp_text_styles::COMMAND {
         return p;
     }
     match p.key.as_str() {
-        warp_text_styles::KEY => warp_text_styles::style_row(p),
+        warp_text_styles::KEY => warp_text_styles::style_row(app, p),
         "bend" | "horizontalDistortion" | "verticalDistortion" => p.alert_when_empty(),
         _ => p,
     }
@@ -2979,9 +2982,12 @@ fn warp_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
         horizontal_distortion: 0.0,
         vertical_distortion: 0.0,
         horizontal: true,
+        ..Default::default()
     });
     // A style without a short id (from a PSD) shows as None. The layer's values show once a style is picked.
-    fields.insert("style".into(), json!(photocraft_text::warp::short_style(&w.style).unwrap_or("none")));
+    // A Cylinder shows as itself, so OK without a change keeps it (#28577).
+    let style = if photocraft_text::warp::is_cylinder(&w) { "cylinder" } else { photocraft_text::warp::short_style(&w.style).unwrap_or("none") };
+    fields.insert("style".into(), json!(style));
     fields.insert("bend".into(), json!(w.value));
     fields.insert("horizontalDistortion".into(), json!(w.horizontal_distortion));
     fields.insert("verticalDistortion".into(), json!(w.vertical_distortion));
