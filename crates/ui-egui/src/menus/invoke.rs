@@ -1554,6 +1554,10 @@ fn paste_from_menu(app: &mut PhotocraftApp) -> EngineResult<Value> {
         return crate::path_components::paste(app);
     }
     read.map_err(EngineError::Other)?;
+    // Vector art copied in another app: the Paste dialog asks what to make of it (#11158).
+    if crate::paste_vector_ui::asks(app) {
+        return Ok(dialog_reply(crate::paste_vector_ui::open(app)));
+    }
     // The engine centres on an active selection first. Without one, a copy from this document
     // goes to the middle of the canvas while the whole canvas shows (#29661). In a view of a
     // part of it, such a copy keeps its origin while that is visible. What is not visible, or
