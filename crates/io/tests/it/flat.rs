@@ -214,7 +214,7 @@ fn dpx_header_fields_and_encoding_notes_round_trip_through_the_document() {
 #[test]
 fn exr_rgba32() {
     let mut d = single(ColorMode::Rgb, SampleType::F32, true);
-    d.icc_profile = Some(photocraft_cms::Builtin::LinearSrgb.profile().to_bytes());
+    d.icc_profile = Some(craft_cms::Builtin::LinearSrgb.profile().to_bytes());
     let r = export(&d, "exr", &ExportOptions::default()).expect("export");
     let back = import("x.exr", &r.bytes).expect("import").document;
     assert_eq!((back.size, back.mode, back.depth), (d.size, d.mode, d.depth));
@@ -264,7 +264,7 @@ fn gray_exr_and_hdr_store_linear_light() {
 /// profile, in which its samples are the colours saved.
 #[test]
 fn gray_exr_round_trips() {
-    use photocraft_cms::{Builtin, ColorSpace, Intent, Profile, Transform};
+    use craft_cms::{Builtin, ColorSpace, Intent, Profile, Transform};
     for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
         let r = export(&mid_gray(ColorMode::Grayscale, depth), "exr", &ExportOptions::default()).expect("export");
         let back = import("x.exr", &r.bytes).expect("import").document;
@@ -273,7 +273,7 @@ fn gray_exr_round_trips() {
         assert_eq!(profile.color_space, ColorSpace::Gray, "{depth:?}");
         let t = Transform::new(&profile, Builtin::SGray.profile(), Intent::RelativeColorimetric, false).expect("transform");
         let mut v = [back.layers[0].surface().expect("raster").pixel(1, 1)[0]];
-        t.apply(&mut v, 1);
+        t.apply(&mut v, 1).unwrap();
         assert!((v[0] - 128.0 / 255.0).abs() < 1e-4, "{depth:?}: reopened as {} in sGray", v[0]);
     }
 }
@@ -559,7 +559,7 @@ fn transparency_is_composited_over_white_for_formats_without_alpha() {
 /// through the colour engine, instead of values that only mean something under the dropped profile.
 #[test]
 fn non_srgb_rgb_is_converted_to_srgb_for_formats_without_a_profile() {
-    use photocraft_cms::{Builtin, Intent, Transform};
+    use craft_cms::{Builtin, Intent, Transform};
     let cols: [&[f32]; 3] = [&[0.0, 0.05, 0.0, 1.0], &[0.2, 0.5, 0.8, 1.0], &[1.0, 0.25, 0.0, 1.0]];
     for (profile, depth) in [(Builtin::LinearSrgb, SampleType::F32), (Builtin::LinearSrgb, SampleType::U16), (Builtin::DisplayP3, SampleType::U8)] {
         let mut d = columns(ColorMode::Rgb, depth, &cols);
@@ -570,7 +570,7 @@ fn non_srgb_rgb_is_converted_to_srgb_for_formats_without_a_profile() {
             .iter()
             .map(|p| {
                 let mut v = p.clone();
-                t.apply(&mut v, 4);
+                t.apply(&mut v, 4).unwrap();
                 // The formats hold 8-bit sRGB: out-of-gamut colours clip.
                 v.iter().map(|c| c.clamp(0.0, 1.0)).collect()
             })
@@ -607,7 +607,7 @@ fn non_srgb_rgb_is_converted_to_srgb_for_formats_without_a_profile() {
 fn linear_gray_exports_without_profiles_use_display_encoding() {
     for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
         let mut d = columns(ColorMode::Grayscale, depth, &[&[0.25, 1.0], &[0.5, 1.0]]);
-        d.icc_profile = Some(photocraft_cms::builtin::linear_gray().to_bytes());
+        d.icc_profile = Some(craft_cms::builtin::linear_gray().to_bytes());
         let stored = column_pixels(&d, 2);
         for ext in ["tga", "bmp", "gif", "qoi"] {
             let r = export(&d, ext, &ExportOptions::default()).unwrap();
@@ -630,7 +630,7 @@ fn linear_gray_exports_without_profiles_use_display_encoding() {
 #[test]
 fn default_gray_exports_without_profiles_keep_samples() {
     for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
-        for icc in [None, Some(photocraft_cms::Builtin::SGray.profile().to_bytes())] {
+        for icc in [None, Some(craft_cms::Builtin::SGray.profile().to_bytes())] {
             let mut d = columns(ColorMode::Grayscale, depth, &[&[0.25, 1.0], &[0.5, 1.0]]);
             d.icc_profile = icc;
             let stored = column_pixels(&d, 2);
@@ -652,7 +652,7 @@ fn default_gray_exports_without_profiles_keep_samples() {
 fn linear_gray_export_preserves_alpha_and_embeddable_profiles() {
     for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
         let mut d = columns(ColorMode::Grayscale, depth, &[&[0.25, 0.5]]);
-        d.icc_profile = Some(photocraft_cms::builtin::linear_gray().to_bytes());
+        d.icc_profile = Some(craft_cms::builtin::linear_gray().to_bytes());
         let stored = column_pixels(&d, 1);
         let r = export(&d, "tga", &ExportOptions::default()).unwrap();
         let img = photocraft_codecs::decode(&r.bytes).unwrap();
@@ -676,7 +676,7 @@ fn linear_gray_webp_exports_use_display_encoding() {
     for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
         for alpha in [1.0, 0.5] {
             let mut d = columns(ColorMode::Grayscale, depth, &[&[0.25, alpha], &[0.5, alpha]]);
-            d.icc_profile = Some(photocraft_cms::builtin::linear_gray().to_bytes());
+            d.icc_profile = Some(craft_cms::builtin::linear_gray().to_bytes());
             let stored = column_pixels(&d, 2);
             for lossless in [true, false] {
                 let opts = ExportOptions { encode: EncodeOptions { webp_lossless: lossless, webp_quality: 100, ..Default::default() }, ..Default::default() };
@@ -707,7 +707,7 @@ fn linear_gray_webp_exports_use_display_encoding() {
 #[test]
 fn default_gray_webp_exports_keep_samples() {
     for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
-        for icc in [None, Some(photocraft_cms::Builtin::SGray.profile().to_bytes())] {
+        for icc in [None, Some(craft_cms::Builtin::SGray.profile().to_bytes())] {
             let mut d = columns(ColorMode::Grayscale, depth, &[&[0.25, 0.5], &[0.5, 1.0]]);
             d.icc_profile = icc;
             let stored = column_pixels(&d, 2);
@@ -726,7 +726,7 @@ fn default_gray_webp_exports_keep_samples() {
 fn rgb_webp_exports_keep_embeddable_profiles() {
     for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
         let mut d = columns(ColorMode::Rgb, depth, &[&[0.25, 0.5, 0.75, 0.5]]);
-        d.icc_profile = Some(photocraft_cms::Builtin::LinearSrgb.profile().to_bytes());
+        d.icc_profile = Some(craft_cms::Builtin::LinearSrgb.profile().to_bytes());
         let r = export(&d, "webp", &ExportOptions::default()).unwrap();
         let back = import("rgb.webp", &r.bytes).unwrap().document;
         assert_eq!(back.icc_profile, d.icc_profile, "{depth:?}: WebP keeps RGB ICC");
@@ -1199,7 +1199,8 @@ fn a_stereo_png_keeps_its_stereo_mark_on_save() {
 fn dds_writes_the_alpha_channel_as_the_texture_alpha() {
     use photocraft_codecs::DdsCompression;
     let d = with_alpha_channel(single(ColorMode::Rgb, SampleType::U8, false), "Alpha 1");
-    for compression in DdsCompression::ALL {
+    // BC4 and BC5 store one and two colour channels and no alpha.
+    for compression in DdsCompression::ALL.into_iter().filter(|c| !matches!(c, DdsCompression::Bc4 | DdsCompression::Bc5)) {
         let mut opts = ExportOptions::default();
         opts.encode.dds.compression = compression;
         let r = export(&d, "a.dds", &opts).unwrap();
@@ -1226,4 +1227,72 @@ fn dds_writes_the_alpha_channel_as_the_texture_alpha() {
     assert!(r.warnings.iter().any(|w| w.contains("several")), "{:?}", r.warnings);
     let img = photocraft_codecs::decode(&r.bytes).expect("decode dds");
     assert!(!img.layout().has_alpha() || img.data().as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+}
+
+/// Opt-in, release: `cargo test --release -p photocraft-io --test it -- flat::opens_a_jpeg_over_a_gigapixel
+/// --ignored --nocapture`. A 33,000 × 33,000 px grey baseline JPEG (1.09 GP) opens, a few lines
+/// of MCUs at a time into the layer: past the default 2^30 px it failed with "1089000000 pixels
+/// exceed max 1073741824". No JPEG past that cap fits an ordinary test run; [`photocraft_io`]'s
+/// `jpeg_stream_tests` and `jpeg_limits_tests` cover the admission. Needs Linux: the cap is raised
+/// only where free memory is known, and elsewhere the frame is still refused for its pixel count.
+#[test]
+#[ignore = "needs about 5 GB of RAM; run in release"]
+fn opens_a_jpeg_over_a_gigapixel() {
+    use photocraft_codecs::{ChannelLayout, EncodeOptions, Format, Image, SampleType as S};
+    let (w, h) = (33_000u32, 33_000u32);
+    let px: Vec<u8> = (0..h).flat_map(|y| (0..w).map(move |x| ((x / 512 + y / 512) % 2 * 120 + 60) as u8)).collect();
+    let bytes = photocraft_codecs::encode(&Image::from_raw(w, h, ChannelLayout::Gray, S::U8, px).unwrap(), Format::Jpeg, &EncodeOptions::default()).unwrap();
+    let r = photocraft_io::import("big.jpg", &bytes).unwrap();
+    assert_eq!((r.document.size.width, r.document.size.height), (w, h));
+    assert_eq!((r.document.mode, r.document.depth), (ColorMode::Grayscale, SampleType::U8));
+}
+
+/// A 2 × 2 24-bit top-down BMP with `planes` in its header and a non-zero `bfReserved`, as the
+/// file in #26850: red, green over blue, white.
+fn bmp_24_top_down(planes: u16) -> Vec<u8> {
+    const ROWS: [[[u8; 3]; 2]; 2] = [[[255, 0, 0], [0, 255, 0]], [[0, 0, 255], [255, 255, 255]]];
+    let row_bytes = 8; // 2 × 3 bytes, padded to 4
+    let (offset, size) = (54u32, 54 + 2 * row_bytes as u32);
+    let mut b = b"BM".to_vec();
+    b.extend(size.to_le_bytes());
+    b.extend([0xCD, 0x04, 0x50, 0x3D]);
+    b.extend(offset.to_le_bytes());
+    b.extend(40u32.to_le_bytes());
+    b.extend(2i32.to_le_bytes());
+    b.extend((-2i32).to_le_bytes());
+    b.extend(planes.to_le_bytes());
+    b.extend(24u16.to_le_bytes());
+    b.extend(0u32.to_le_bytes());
+    b.extend((2 * row_bytes as u32).to_le_bytes());
+    b.extend([0u8; 16]);
+    for row in ROWS {
+        for [r, g, bl] in row {
+            b.extend([bl, g, r]);
+        }
+        b.extend([0u8; 2]);
+    }
+    b
+}
+
+/// #26850: a BMP whose header says 0 planes (non-standard, but other readers take it as one)
+/// opens as the 24-bit image it is, as one with 1 plane does.
+#[test]
+fn a_bmp_with_zero_planes_opens() {
+    let doc = import("zero planes.bmp", &bmp_24_top_down(0)).expect("opens").document;
+    let one = import("one plane.bmp", &bmp_24_top_down(1)).expect("opens").document;
+    let px = |d: &photocraft_doc::Document, x, y| d.layers[0].surface().unwrap().rgba(x, y);
+    for (x, y, want) in [(0, 0, [1.0, 0.0, 0.0]), (1, 0, [0.0, 1.0, 0.0]), (0, 1, [0.0, 0.0, 1.0]), (1, 1, [1.0, 1.0, 1.0])] {
+        let got = px(&doc, x, y);
+        assert!(got[..3].iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-6), "({x}, {y}): {got:?}");
+        assert_eq!(got, px(&one, x, y));
+    }
+    assert_eq!((doc.bounds().width(), doc.bounds().height(), doc.mode), (2, 2, ColorMode::Rgb));
+}
+
+/// The plane count is only read past: a BMP that is malformed otherwise is still refused.
+#[test]
+fn a_bmp_with_zero_planes_and_a_bad_bit_count_is_still_refused() {
+    let mut bytes = bmp_24_top_down(0);
+    bytes[28] = 7; // 7 bits per pixel
+    assert!(import("bad.bmp", &bytes).is_err());
 }

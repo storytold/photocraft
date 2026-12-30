@@ -24,3 +24,8 @@
 /app/parts.txt
   ! Cache-Control
   Cache-Control: no-cache
+
+# wasm-bindgen snippets: their directory name hashes the crate and version, not the contents.
+/app/snippets/*
+  ! Cache-Control
+  Cache-Control: no-cache
