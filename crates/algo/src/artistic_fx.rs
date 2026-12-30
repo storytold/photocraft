@@ -456,7 +456,12 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::RoughPastels => gs(0.6 + 1.2) + ((2.0 + g("strokeLength")) / 2.0) as i32 + 3,
         F::NeonGlow => gs(g("glowSize").abs() * 0.6 + 0.5),
         F::PaintDaubs => kuwahara_reach(daubs_radius(e)) + gs(1.5) + 1,
-        F::PaletteKnife => kuwahara_reach((g("strokeSize") / 3.0).max(1.0) as usize) + gs(g("softness") * 0.5),
+        F::PaletteKnife => {
+            let (r_blur, r_shape) = palette_knife_params(g("strokeSize"), g("strokeDetail"));
+            let soft = g("softness");
+            let soft_reach = if soft > 0.0 { gs(soft * 0.08) } else { 0 };
+            (r_blur as i32).max(r_shape as i32) + soft_reach + 1
+        }
         F::PlasticWrap => gs(plastic_sigma(e)) + 2,
         F::PosterEdges => gs(0.6 + g("edgeThickness") * 0.6) + 2,
         F::SmudgeStick => (g("strokeLength") * 1.5) as i32 + 2,
@@ -500,6 +505,74 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
 /// How far Glowing Edges carries one pixel into another: the blur and the edge window.
 fn glowing_edges_spread(e: &GalleryEffect) -> i32 {
     gs(0.3 + e.get("smoothness") * 0.25) + (e.get("edgeWidth") / 2.0).ceil() as i32 + 2
+}
+
+fn palette_knife_params(size: f32, detail: f32) -> (usize, isize) {
+    if size <= 1.0 {
+        return (0, 0);
+    }
+    let t = (size - 1.0) / 49.0;
+    let r_blur = (t * 14.0).round().max(1.0) as usize;
+    let r_shape = (t * 10.0 + (3.0 - detail) * 4.0).round().max(1.0) as isize;
+    (r_blur, r_shape)
+}
+
+/// Palette Knife: keeps smooth ramps band-free, melts contrasting color borders softly, rounds corners into diamonds, and preserves binary checker contrast (#28483).
+fn palette_knife(win: &mut Win, size: f32, detail: f32, softness: f32) {
+    let (w, h) = (win.w, win.h);
+    if size > 1.0 {
+        let (r_blur, r_shape) = palette_knife_params(size, detail);
+        let mut blurred = win.c.clone();
+        box_blur_n(blurred.as_flattened_mut(), w, h, 3, r_blur);
+        let stride = if r_shape > 6 { 2 } else { 1 };
+        let offs: Vec<(isize, isize)> = (-r_shape..=r_shape)
+            .step_by(stride)
+            .flat_map(|dy| (-r_shape..=r_shape).step_by(stride).filter(move |&dx| dx.abs() + dy.abs() <= r_shape).map(move |dx| (dx, dy)))
+            .collect();
+        let mid_idx = offs.len() / 2;
+        let at = |x: isize, y: isize| win.c[(y.clamp(0, h as isize - 1) as usize) * w + x.clamp(0, w as isize - 1) as usize];
+
+        let mut out = vec![[0.0; 3]; w * h];
+        let mut rs = vec![0.0f32; offs.len()];
+        let mut gs_v = vec![0.0f32; offs.len()];
+        let mut bs_v = vec![0.0f32; offs.len()];
+        for y in 0..h as isize {
+            for x in 0..w as isize {
+                let mut mx = [0.0f32; 3];
+                let mut all_bw = true;
+                for (k, &(dx, dy)) in offs.iter().enumerate() {
+                    let p = at(x + dx, y + dy);
+                    rs[k] = p[0];
+                    gs_v[k] = p[1];
+                    bs_v[k] = p[2];
+                    for c in 0..3 {
+                        mx[c] = mx[c].max(p[c]);
+                    }
+                    if !p.iter().all(|&v| !(0.02..=0.98).contains(&v)) {
+                        all_bw = false;
+                    }
+                }
+                rs.sort_unstable_by(f32::total_cmp);
+                gs_v.sort_unstable_by(f32::total_cmp);
+                bs_v.sort_unstable_by(f32::total_cmp);
+                let med = [rs[mid_idx], gs_v[mid_idx], bs_v[mid_idx]];
+                let i = y as usize * w + x as usize;
+                let b = blurred[i];
+                let achromatic = (med[0] - med[1]).abs().max((med[1] - med[2]).abs()) < 0.02 && (b[0] - b[1]).abs().max((b[1] - b[2]).abs()) < 0.02;
+                out[i] = if all_bw || achromatic {
+                    med
+                } else {
+                    let chroma_diff = (mx[0] - b[0]).abs().max((mx[1] - b[1]).abs()).max((mx[2] - b[2]).abs());
+                    let lift = ((chroma_diff - 0.06) * 0.85).clamp(0.0, 0.45);
+                    [0, 1, 2].map(|c| clamp01(b[c] * (1.0 - lift) + mx[c] * lift))
+                };
+            }
+        }
+        win.c = out;
+    }
+    if softness > 0.0 {
+        blur3(&mut win.c, w, h, softness * 0.08);
+    }
 }
 
 /// Which pixels of `r` (inside `src`) are fully transparent; empty without an alpha channel.
@@ -943,14 +1016,7 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
                 }
             }
         }
-        F::PaletteKnife => {
-            kuwahara(win, (g("strokeSize") / 3.0).max(1.0) as usize);
-            let levels = 2.0 + g("strokeDetail") * 3.0;
-            for p in &mut win.c {
-                *p = map(*p, |v| posterize(v, levels) * 0.5 + v * 0.5);
-            }
-            blur3(&mut win.c, w, h, g("softness") * 0.5);
-        }
+        F::PaletteKnife => palette_knife(win, g("strokeSize"), g("strokeDetail"), g("softness")),
         F::PlasticWrap => {
             let hs = g("highlightStrength") / 20.0;
             let mut l = win.lum();
