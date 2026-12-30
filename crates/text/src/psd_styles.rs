@@ -22,7 +22,9 @@ use photocraft_doc::text_styles::{ParagraphStyleDef, StyleAttrs, apply_attrs, ch
 use photocraft_doc::{TextLayer, TextStyles};
 
 use crate::engine_data::Value as E;
-use crate::psd::{char_style, engine_data, para_style, paragraph_properties, parse_tysh, postscript_for, style_sheet_data, write_tysh};
+use crate::psd::{
+    char_style, engine_data, para_style, paragraph_properties, parse_tysh, postscript_for, style_sheet_data, synthetic_postscript_for, write_tysh,
+};
 
 /// Style sheets read from one type layer.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -222,7 +224,7 @@ fn named_char_sheet(name: &str, attrs: &StyleAttrs, mut style: CharStyle, fonts:
         if !names_a_face(attrs) {
             style.postscript_name = None;
         }
-        let ps = postscript_for(&style);
+        let ps = synthetic_postscript_for(&style);
         font = fonts.iter().position(|f| *f == ps).unwrap_or_else(|| {
             fonts.push(ps);
             fonts.len() - 1

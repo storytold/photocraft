@@ -119,3 +119,41 @@ fn image_size_keeps_the_file_pixels_of_type_in_a_missing_face() {
         assert_eq!(t.cache_from_file == Some(true), kept, "{ps}: the file's pixels are kept only for the missing face");
     }
 }
+
+/// #35372: creating type in an installed Regular-only family with an unavailable weight and slant
+/// (leaving `postscript_name: None` in memory) must export the real installed face's PostScript
+/// name and reopen from PSD with no missing-font warning.
+#[test]
+fn psd_round_trip_of_installed_family_with_unavailable_style_has_no_missing_font() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 300, "height": 120})).unwrap();
+    let created = s
+        .execute(
+            "type.create",
+            json!({
+                "x": 20,
+                "y": 70,
+                "text": "Hello",
+                "size": 36,
+                "font": photocraft_text::fonts::MONO_FAMILY,
+                "weight": 700,
+                "italic": true,
+                "fauxBold": true,
+                "fauxItalic": true
+            }),
+        )
+        .unwrap();
+    assert!(created["warnings"].is_null(), "in-memory creation has no warning: {created}");
+    let doc = &s.active().unwrap().doc;
+    let LayerContent::Text(in_mem) = &doc.layers.last().unwrap().content else { panic!("type layer") };
+    assert_eq!(in_mem.char_runs()[0].style.postscript_name, None, "no exact BoldItalic face is installed");
+    assert!(super::missing_fonts(doc).is_empty());
+
+    let saved = photocraft_io::export(doc, "roundtrip.psd", &photocraft_io::ExportOptions::default()).unwrap();
+    let reopened = photocraft_io::import("roundtrip.psd", &saved.bytes).unwrap().document;
+    let LayerContent::Text(after) = &reopened.layers.last().unwrap().content else { panic!("type layer") };
+    let run = &after.char_runs()[0].style;
+    assert_eq!(run.postscript_name.as_deref(), Some("JetBrainsMono-Regular"));
+    assert!(run.faux_bold && run.faux_italic, "faux flags survive PSD round-trip");
+    assert_eq!(super::missing_fonts(&reopened), Vec::<String>::new(), "reopened PSD must not report a missing font");
+}

@@ -596,3 +596,68 @@ fn match_font_lists_every_instance_whose_name_derives_no_postscript_name() {
     let styles: Vec<&str> = rows.iter().map(|c| c.style.as_str()).collect();
     assert!(styles.contains(&"細字") && styles.contains(&"極太"), "every instance is listed: {styles:?}");
 }
+
+/// #35372: when a style asks for a weight or slant that an installed family lacks (leaving
+/// `postscript_name` as `None`), PSD export must write the real PostScript name of the installed
+/// face layout draws rather than synthesizing `<Family>-BoldItalic`, while still falling back
+/// cleanly for uninstalled families and preserving explicit `postscript_name` values.
+#[test]
+fn psd_export_writes_installed_face_postscript_name_when_requested_style_is_absent() {
+    use photocraft_doc::{TextLayer, text::TextRun};
+
+    // Bundled JetBrains Mono is Regular-only: weight 700 + italic must write JetBrainsMono-Regular
+    // alongside faux flags, both when faux flags are set and when they are not.
+    for (faux_bold, faux_italic) in [(true, true), (false, false)] {
+        let style = CharStyle {
+            font_family: crate::fonts::MONO_FAMILY.into(),
+            weight: 700,
+            italic: true,
+            faux_bold,
+            faux_italic,
+            size_pt: 24.0,
+            postscript_name: None,
+            ..Default::default()
+        };
+        let layer = TextLayer { text: "Hello".into(), runs: vec![TextRun { len: 5, style }], ..Default::default() };
+        let tysh = crate::psd::build_tysh(&layer, 72.0, None).unwrap();
+        let reopened = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+        let run = &reopened.char_runs()[0].style;
+        assert_eq!(run.postscript_name.as_deref(), Some("JetBrainsMono-Regular"), "faux=({faux_bold},{faux_italic})");
+        assert_eq!((run.faux_bold, run.faux_italic), (faux_bold, faux_italic));
+
+        let mut db = FontDb::new();
+        assert!(db.family_draws_face(crate::fonts::MONO_FAMILY, "JetBrainsMono-Regular", run.weight, run.italic));
+    }
+
+    // Uninstalled family still synthesizes the fallback PostScript name.
+    let missing_layer = TextLayer {
+        text: "Hello".into(),
+        runs: vec![TextRun {
+            len: 5,
+            style: CharStyle { font_family: "Uninstalled Test Family".into(), weight: 700, italic: true, postscript_name: None, ..Default::default() },
+        }],
+        ..Default::default()
+    };
+    let missing_tysh = crate::psd::build_tysh(&missing_layer, 72.0, None).unwrap();
+    let missing_reopened = crate::psd::text_layer_from_tysh(&missing_tysh, 72.0).unwrap();
+    assert_eq!(missing_reopened.char_runs()[0].style.postscript_name.as_deref(), Some("UninstalledTestFamily-BoldItalic"));
+
+    // Explicit `postscript_name` is preserved unchanged even if that face is not installed.
+    let explicit_layer = TextLayer {
+        text: "Hello".into(),
+        runs: vec![TextRun {
+            len: 5,
+            style: CharStyle {
+                font_family: crate::fonts::MONO_FAMILY.into(),
+                weight: 700,
+                italic: true,
+                postscript_name: Some("JetBrainsMono-BoldItalic".into()),
+                ..Default::default()
+            },
+        }],
+        ..Default::default()
+    };
+    let explicit_tysh = crate::psd::build_tysh(&explicit_layer, 72.0, None).unwrap();
+    let explicit_reopened = crate::psd::text_layer_from_tysh(&explicit_tysh, 72.0).unwrap();
+    assert_eq!(explicit_reopened.char_runs()[0].style.postscript_name.as_deref(), Some("JetBrainsMono-BoldItalic"));
+}

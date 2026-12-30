@@ -42,7 +42,7 @@ pub use import::{
     OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, apply_txt2, apply_txt2_frame, apply_txt2_path, parse_txt2, refine_legacy_point_origin,
     restore_dynamic_text, text_layer_from_tysh,
 };
-pub(crate) use import::{arr_f, char_style, para_style, postscript_for, utf16_to_byte_lengths};
+pub(crate) use import::{arr_f, char_style, para_style, postscript_for, synthetic_postscript_for, utf16_to_byte_lengths};
 
 /// Parsed `TySh` contents.
 #[derive(Clone, Debug, PartialEq)]

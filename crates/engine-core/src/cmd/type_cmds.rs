@@ -1149,8 +1149,10 @@ pub fn refresh(doc: &Document, t: &mut TextLayer) {
 /// pixel format. A caller holding the layer mutably reads them first instead of cloning the whole
 /// document to pass it, once per keystroke and pointer move while typing (#7092).
 pub fn refresh_at(dpi: f32, format: PixelFormat, t: &mut TextLayer) {
-    let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
-    let (layout, rendered) = eng.render(t, dpi, format);
+    let (layout, rendered) = {
+        let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+        eng.render(t, dpi, format)
+    };
     store_render(t, dpi, layout, rendered);
 }
 
@@ -1161,8 +1163,10 @@ pub(crate) fn refresh_checked(doc: &Document, t: &mut TextLayer) -> std::result:
 
 /// [`refresh_at`] without replacing the cache on a rendering error, which is the refused ink rectangle.
 pub(crate) fn refresh_checked_at(dpi: f32, format: PixelFormat, t: &mut TextLayer) -> std::result::Result<(), Rect> {
-    let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
-    let (layout, rendered) = eng.render_checked(t, dpi, format)?;
+    let (layout, rendered) = {
+        let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+        eng.render_checked(t, dpi, format)?
+    };
     store_render(t, dpi, layout, rendered);
     Ok(())
 }
@@ -1198,8 +1202,10 @@ pub(crate) fn refresh_record(doc: &Document, t: &mut TextLayer) {
         return;
     }
     let dpi = doc.resolution_dpi;
-    let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
-    let bounds = eng.layout(t, dpi).bounds();
+    let bounds = {
+        let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+        eng.layout(t, dpi).bounds()
+    };
     t.psd_raw = photocraft_text::psd::build_tysh(t, dpi, bounds).map(Arc::new);
 }
 

@@ -1047,6 +1047,39 @@ impl FontDb {
         if face.as_ref().is_some_and(named) || !self.ask_font_service() { face } else { pick(self.known_faces(family)) }
     }
 
+    /// The PostScript name of the installed face that layout draws for `style` (the exact named or
+    /// style-matched face, a variable face that supplies its weight/width, or CSS matching's
+    /// nearest face). `None` when the family is not installed or the drawn face has no PostScript
+    /// name.
+    pub fn drawn_postscript(&mut self, style: &photocraft_doc::text::CharStyle) -> Option<String> {
+        let family = if style.font_family.is_empty() { DEFAULT_FAMILY } else { &style.font_family };
+        let mut faces = self.known_faces(family);
+        let complete = family == DEFAULT_FAMILY && style.postscript_name.is_none();
+        if !complete && !holds_face(&faces, style) && self.ask_font_service() {
+            faces = self.known_faces(family);
+        }
+        if faces.is_empty() {
+            return None;
+        }
+        let exact = style.postscript_name.as_ref().and_then(|ps| faces.iter().position(|f| f.postscript_name.as_ref() == Some(ps)));
+        let instance = match (exact, &style.postscript_name) {
+            (None, Some(ps)) => self.named_instance(family, &faces, ps, NameMatch::LooseBySubfamily).map(|(i, _)| i),
+            _ => None,
+        };
+        let index = exact.or(instance).or_else(|| {
+            faces.iter().position(|f| {
+                !style.font_style.is_empty()
+                    && f.style.eq_ignore_ascii_case(&style.font_style)
+                    && f.weight.round() as u16 == style.weight
+                    && f.italic == style.italic
+            })
+        });
+        let italic = index.and_then(|i| faces.get(i)).map_or(style.italic, |f| f.italic);
+        let variable = self.weight_axis_face(family, style, italic, index);
+        let drawn = variable.or(index).or_else(|| self.css_match(family, style.weight, italic));
+        drawn.and_then(|i| faces.get(i)).and_then(|f| f.postscript_name.clone())
+    }
+
     /// Resolve a menu style to its actual metadata instead of guessing from its spelling.
     pub fn named_face(&mut self, family: &str, style: &str) -> Option<FaceInfo> {
         let find = |faces: Vec<FaceInfo>| faces.into_iter().find(|f| f.style.eq_ignore_ascii_case(style));
