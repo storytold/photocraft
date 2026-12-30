@@ -2001,6 +2001,10 @@ mod delete_workspace_confirm_tests;
 mod restore_default_workspaces_tests;
 
 #[cfg(test)]
+#[path = "workspace_command_replies_tests.rs"]
+mod workspace_command_replies_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

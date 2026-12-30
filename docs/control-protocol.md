@@ -1022,7 +1022,7 @@ by ID or label, and `onto` is accepted for `anchor`.
   Without `name`, `newWorkspace` and `deleteWorkspace` open their dialogs (`deleteWorkspace` a message when there
   is no workspace to delete); a `name` that is not a string (`null` included) is an error. `newWorkspace`,
   `deleteWorkspace`, `resetWorkspace` and `lockWorkspace` also run as `workspace.new`, `workspace.delete`,
-  `workspace.reset` and `workspace.lock`. When those ids run they reply `null` and show a refusal only as the status message, so use the ids above to read the result. While a modal
+  `workspace.reset` and `workspace.lock`, with the same replies and errors. While a modal
   dialog is open or a Perspective Crop has all four corners they do not run, and the reply is a
   `command_disabled` error.
 

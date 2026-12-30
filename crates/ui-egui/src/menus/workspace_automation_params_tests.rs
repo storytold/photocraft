@@ -53,14 +53,18 @@ fn params_that_are_not_an_object_are_refused_and_open_no_dialog() {
     }
 }
 
-/// The menu id replies `null` whatever the command did; its refusal is the status message.
+/// The menu id answers with the refusal; fired from its menu row or shortcut, it is the status message.
 #[test]
 fn the_menu_id_shows_the_refusal_in_the_status_and_saves_nothing() {
     let mut app = app();
+    let ctx = app.ctx().clone();
     for (field, value) in wrong_fields() {
         app.ui.status.clear();
         app.ui.status_error = false;
-        invoke(&mut app, "workspace.new", with_field(field, value)).unwrap();
+        let error = invoke(&mut app, "workspace.new", with_field(field, value.clone())).unwrap_err();
+        assert!(error.contains(field), "{error}");
+        let command = craft::keymap::CommandRef::with_params("workspace.new", with_field(field, value));
+        assert!(crate::app::framework::run_command(&mut app, &ctx, &command), "{field}");
         assert!(app.ui.status_error, "{field}");
         assert!(app.ui.status.contains(field), "{}", app.ui.status);
         assert!(app.workspaces.set.saved.is_empty(), "{field}");
