@@ -129,13 +129,12 @@ impl List {
         }
     }
 
-    /// Whether the list differs from when it was last loaded or saved, as its list command says.
-    fn changed(self, app: &mut PhotocraftApp) -> bool {
-        let id = match self {
-            List::Tools => "tool.presets.list",
-            List::Contours => "layer.layerStyle.contours.list",
-        };
-        app.session.execute(id, json!({})).ok().and_then(|v| v["changed"].as_bool()).unwrap_or(true)
+    /// Returns true if the list has unsaved changes.
+    fn changed(self, app: &PhotocraftApp) -> bool {
+        match self {
+            List::Tools => photocraft_engine::presets::tools::tool_presets_changed(&app.session),
+            List::Contours => photocraft_engine::contour_lib_cmds::contours_changed(&app.session),
+        }
     }
 
     /// The questions' title.

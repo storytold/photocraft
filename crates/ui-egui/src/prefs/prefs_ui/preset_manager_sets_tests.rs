@@ -93,8 +93,9 @@ fn the_gear_menu_lists_its_groups_in_order_and_the_saved_sets_only_when_there_ar
     let (mut app, _) = app(&files);
     assert_eq!(labels(&app, "contours"), ["Reset Contours…", "Replace Contours…", "-", "Contours"].map(String::from));
     assert_eq!(labels(&app, "tools"), ["Reset Tool Presets…", "Replace Tool Presets…", "-", "Crop and Marquee", "Text"].map(String::from), "no saved sets yet");
-    for path in ["/sets/b set.pcpresets", "/sets/A set.pcpresets"] {
-        app.run("tool.presets.save", json!({"path": path, "listOnly": true})).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["b set.pcpresets", "A set.pcpresets"] {
+        app.run("tool.presets.save", json!({"path": dir.path().join(name)})).unwrap();
     }
     let rows = labels(&app, "tools");
     assert_eq!(rows[rows.len() - 4..], ["Text", "-", "A set", "b set"].map(String::from), "each saved set by its file name, by name, after a separator");
