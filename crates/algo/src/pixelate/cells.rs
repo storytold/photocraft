@@ -177,10 +177,213 @@ fn certified_span<const DOTS: bool>(grid: &Grid, ids: &[usize; 9], x0: i32, y: i
     certified_span::<DOTS>(grid, ids, x0 + half as i32, y, right, rd)
 }
 
+/// Perpendicular distance from a pixel (with squared distances `d1 <= d2` to `p1` and `p2`)
+/// to the perpendicular bisector between `p1` and `p2`. Returns `f32::INFINITY` when the
+/// sites coincide or coordinates overflow so no blend happens.
+pub(super) fn bisector_distance(p1: (f32, f32), p2: (f32, f32), d1: f32, d2: f32) -> f32 {
+    let span = ((p2.0 - p1.0).powi(2) + (p2.1 - p1.1).powi(2)).sqrt();
+    if span > 0.0 && span.is_finite() { (d2 - d1) / (2.0 * span) } else { f32::INFINITY }
+}
+
+/// Blend a pixel near a Voronoi border between its owning cell `c1` and neighbouring cell `c2`,
+/// where `weight` is `c2`'s share in `(0.0, 0.5]`. Flat regions (`c1 == c2` bitwise) copy `c1`
+/// verbatim so rounding never alters flat colours. With alpha, mixing is premultiplied so
+/// transparent cells never bleed their RGB into opaque neighbours (#27663).
+pub(super) fn mix_cells(dst: &mut [f32], c1: &[f32], c2: &[f32], weight: f32, alpha: bool) {
+    let n = dst.len();
+    if c1.len() < n || c2.len() < n {
+        return;
+    }
+    if c1[..n].iter().zip(&c2[..n]).all(|(a, b)| a.to_bits() == b.to_bits()) {
+        dst.copy_from_slice(&c1[..n]);
+        return;
+    }
+    let w1 = 1.0 - weight;
+    let w2 = weight;
+    if alpha && n > 1 {
+        let a1 = c1[n - 1];
+        let a2 = c2[n - 1];
+        let wa1 = a1 * w1;
+        let wa2 = a2 * w2;
+        let a = wa1 + wa2;
+        dst[n - 1] = a;
+        if a > 1e-7 {
+            if wa2 == 0.0 {
+                dst[..n - 1].copy_from_slice(&c1[..n - 1]);
+            } else if wa1 == 0.0 {
+                dst[..n - 1].copy_from_slice(&c2[..n - 1]);
+            } else {
+                for ((d, &s1), &s2) in dst[..n - 1].iter_mut().zip(&c1[..n - 1]).zip(&c2[..n - 1]) {
+                    *d = (s1 * wa1 + s2 * wa2) / a;
+                }
+            }
+        } else {
+            dst[..n - 1].fill(0.0);
+        }
+    } else {
+        for ((d, &s1), &s2) in dst.iter_mut().zip(&c1[..n]).zip(&c2[..n]) {
+            *d = s1 * w1 + s2 * w2;
+        }
+    }
+}
+
+/// Certify a whole run for Crystallize when one candidate strictly owns every pixel
+/// in `[x0, x1)` and lies at least half a pixel from every other candidate's bisector.
+/// Runs near a border split down to single pixels, where the exact scalar nearest-site
+/// and bisector-distance checks run.
+fn crystallize_span(grid: &Grid, ids: &[usize; 9], x0: i32, y: i32, owners: &mut [u32], others: &mut [u32], weights: &mut [f32]) -> Option<()> {
+    let len = owners.len();
+    if len == 0 {
+        return Some(());
+    }
+    let x1 = x0.checked_add(i32::try_from(len).ok()?)?;
+    if len == 1 {
+        let fx = x0 as f32 + 0.5;
+        let fy = y as f32 + 0.5;
+        let mut dists = [f32::MAX; 9];
+        let mut best_d = f32::MAX;
+        let mut best_k = 4usize;
+        for (k, &id) in ids.iter().enumerate() {
+            let site = grid.sites.get(id)?;
+            let d = (site.point.0 - fx).powi(2) + (site.point.1 - fy).powi(2);
+            dists[k] = d;
+            if d < best_d {
+                best_d = d;
+                best_k = k;
+            }
+        }
+        let owner_id = *ids.get(best_k)?;
+        let p1 = grid.sites.get(owner_id)?.point;
+        let d1 = dists[best_k];
+        let mut best_h = 0.5f32;
+        let mut other_id = u32::MAX;
+        for (k, &id) in ids.iter().enumerate() {
+            if k == best_k {
+                continue;
+            }
+            let p2 = grid.sites.get(id)?.point;
+            let h = bisector_distance(p1, p2, d1, dists[k]);
+            if h < best_h {
+                best_h = h;
+                other_id = id as u32;
+            }
+        }
+        *owners.first_mut()? = owner_id as u32;
+        *others.first_mut()? = other_id;
+        *weights.first_mut()? = if other_id != u32::MAX { (0.5 - best_h).clamp(0.0, 0.5) } else { 0.0 };
+        return Some(());
+    }
+    let middle = x0 + (len / 2) as i32;
+    let mut best = (-f32::MAX, None);
+    for &i in ids {
+        let value = score::<false>(grid.sites.get(i)?, middle, y);
+        if value > best.0 {
+            best = (value, Some(i));
+        }
+    }
+    if let Some(i) = best.1 {
+        let site = grid.sites.get(i)?;
+        let far_i = -score_range::<false>(site, x0, x1, y).0;
+        let certified = ids.iter().filter(|&&j| j != i).all(|&j| {
+            grid.sites.get(j).is_some_and(|other| {
+                let near_j = -score_range::<false>(other, x0, x1, y).1;
+                near_j > far_i && bisector_distance(site.point, other.point, far_i, near_j) >= 0.5
+            })
+        });
+        if certified {
+            owners.fill(i as u32);
+            others.fill(u32::MAX);
+            weights.fill(0.0);
+            return Some(());
+        }
+    }
+    let half = len / 2;
+    let (lo, ro) = owners.split_at_mut(half);
+    let (ln, rn) = others.split_at_mut(half);
+    let (lw, rw) = weights.split_at_mut(half);
+    crystallize_span(grid, ids, x0, y, lo, ln, lw)?;
+    crystallize_span(grid, ids, x0 + half as i32, y, ro, rn, rw)
+}
+
 pub(super) fn crystallize(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u32) -> Option<Vec<f32>> {
     let cell = crystallize_spacing(cell_size);
     let grid = Grid::new(src, out, ctx, cell, seed, false)?;
     crystallize_grid(src, out, ctx, cell, &grid)
+}
+
+/// Per-row scratch buffers for Crystallize owner and border-blend resolution.
+struct CrystallizeRow {
+    distances: Vec<f32>,
+    best_hs: Vec<f32>,
+    owners: Vec<u32>,
+    others: Vec<u32>,
+    weights: Vec<f32>,
+}
+
+impl CrystallizeRow {
+    fn new(width: usize) -> Self {
+        Self {
+            distances: vec![f32::MAX; width],
+            best_hs: vec![0.5f32; width],
+            owners: vec![0u32; width],
+            others: vec![u32::MAX; width],
+            weights: vec![0.0f32; width],
+        }
+    }
+
+    fn reset(&mut self) {
+        self.distances.fill(f32::MAX);
+        self.best_hs.fill(0.5);
+        self.others.fill(u32::MAX);
+        self.weights.fill(0.0);
+    }
+
+    /// Resolve owners and border-blend weights for a non-certified run `[x0, x1)` on row `y`.
+    fn scan_run(&mut self, grid: &Grid, neighbours: &[usize; 9], x0: i32, fy: f32, range: std::ops::Range<usize>) -> Option<()> {
+        let distances = self.distances.get_mut(range.clone())?;
+        let best_hs = self.best_hs.get_mut(range.clone())?;
+        let owners = self.owners.get_mut(range.clone())?;
+        let others = self.others.get_mut(range.clone())?;
+        let weights = self.weights.get_mut(range)?;
+        owners.fill(*neighbours.get(4)? as u32);
+        for &i in neighbours {
+            let site = grid.sites.get(i)?;
+            let dy2 = (site.point.1 - fy).powi(2);
+            for (offset, (distance, owner)) in distances.iter_mut().zip(owners.iter_mut()).enumerate() {
+                let fx = (x0 + offset as i32) as f32 + 0.5;
+                let d = (site.point.0 - fx).powi(2) + dy2;
+                if d < *distance {
+                    *distance = d;
+                    *owner = i as u32;
+                }
+            }
+        }
+        for &j in neighbours {
+            let other = grid.sites.get(j)?;
+            let dy2 = (other.point.1 - fy).powi(2);
+            for (offset, (((&d1, &owner), best_h), other_slot)) in
+                distances.iter().zip(owners.iter()).zip(best_hs.iter_mut()).zip(others.iter_mut()).enumerate()
+            {
+                if owner as usize == j {
+                    continue;
+                }
+                let fx = (x0 + offset as i32) as f32 + 0.5;
+                let d2 = (other.point.0 - fx).powi(2) + dy2;
+                let p1 = grid.sites.get(owner as usize)?.point;
+                let h = bisector_distance(p1, other.point, d1, d2);
+                if h < *best_h {
+                    *best_h = h;
+                    *other_slot = j as u32;
+                }
+            }
+        }
+        for (weight, (&best_h, &other_slot)) in weights.iter_mut().zip(best_hs.iter().zip(others.iter())) {
+            if other_slot != u32::MAX {
+                *weight = (0.5 - best_h).clamp(0.0, 0.5);
+            }
+        }
+        Some(())
+    }
 }
 
 fn crystallize_grid(src: &Image, out: Rect, ctx: &Ctx, cell: f32, grid: &Grid) -> Option<Vec<f32>> {
@@ -191,41 +394,46 @@ fn crystallize_grid(src: &Image, out: Rect, ctx: &Ctx, cell: f32, grid: &Grid) -
     let width = out.width() as usize;
     let stride = width.checked_mul(n)?;
     let columns = runs(out, origin.0, cell);
-    let mut distances = vec![f32::MAX; width];
-    let mut owners = vec![0u32; width];
+    let mut scratch = CrystallizeRow::new(width);
     for (row, pixels) in result.chunks_exact_mut(stride).enumerate() {
         let y = out.y0.checked_add(i32::try_from(row).ok()?)?;
         let fy = y as f32 + 0.5;
         let cy = key(y, origin.1, cell);
-        distances.fill(f32::MAX);
+        scratch.reset();
         for &(cx, x0, x1) in &columns {
             let neighbours = grid.neighbours(cx, cy)?;
             let start = usize::try_from(x0.checked_sub(out.x0)?).ok()?;
             let end = usize::try_from(x1.checked_sub(out.x0)?).ok()?;
             if cell >= 32.0 && out.width() <= 2048 {
-                certified_span::<false>(grid, &neighbours, x0, y, owners.get_mut(start..end)?, distances.get_mut(start..end)?)?;
-                continue;
-            }
-            owners.get_mut(start..end)?.fill(*neighbours.get(4)? as u32);
-            for &i in &neighbours {
-                let site = grid.sites.get(i)?;
-                let dy2 = (site.point.1 - fy).powi(2);
-                for (offset, (distance, owner)) in distances.get_mut(start..end)?.iter_mut().zip(owners.get_mut(start..end)?).enumerate() {
-                    let fx = (x0 + offset as i32) as f32 + 0.5;
-                    let d = (site.point.0 - fx).powi(2) + dy2;
-                    if d < *distance {
-                        *distance = d;
-                        *owner = i as u32;
-                    }
-                }
+                crystallize_span(
+                    grid,
+                    &neighbours,
+                    x0,
+                    y,
+                    scratch.owners.get_mut(start..end)?,
+                    scratch.others.get_mut(start..end)?,
+                    scratch.weights.get_mut(start..end)?,
+                )?;
+            } else {
+                scratch.scan_run(grid, &neighbours, x0, fy, start..end)?;
             }
         }
-        for (x, (pixel, &owner)) in pixels.chunks_exact_mut(n).zip(&owners).enumerate() {
+        for (x, ((pixel, &owner), (&other, &weight))) in
+            pixels.chunks_exact_mut(n).zip(&scratch.owners).zip(scratch.others.iter().zip(&scratch.weights)).enumerate()
+        {
             if !b.contains(out.x0 + x as i32, y) {
                 continue;
             }
             let site = grid.sites.get(owner as usize)?;
-            if site.sampled {
+            if !site.sampled {
+                continue;
+            }
+            if weight > 0.0
+                && let Some(neighbour) = grid.sites.get(other as usize)
+                && neighbour.sampled
+            {
+                mix_cells(pixel, site.color.get(..n)?, neighbour.color.get(..n)?, weight, ctx.alpha);
+            } else {
                 pixel.copy_from_slice(site.color.get(..n)?);
             }
         }
