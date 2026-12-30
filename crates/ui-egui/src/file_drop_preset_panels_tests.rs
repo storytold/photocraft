@@ -172,11 +172,13 @@ fn answer_group_question(app: &mut PhotocraftApp, choice: PromptChoice) {
 }
 
 /// A library that already holds user brushes in the group "Kit", then `Kit.abr` dropped on it.
+/// The library is seeded by a drop too, so Brushes is not in front and showing it is noticed.
 fn kit_dropped(background: bool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.open_file("Kit.abr", &abr_bytes()).unwrap();
-    app.background_jobs = background;
     let ctx = app.ctx().clone();
+    app.open_dropped(&ctx, vec![dropped_bytes("Kit.abr", abr_bytes())], DropTo::Window);
+    assert!(!is_front(&app, "brushes"));
+    app.background_jobs = background;
     app.open_dropped(&ctx, vec![dropped_bytes("Kit.abr", abr_bytes())], DropTo::Window);
     assert!(crate::dialogs::alerts::prompt_tagged::<crate::preset_group_prompt::PresetClash>(&app).is_some(), "the group question opens");
     app
@@ -192,6 +194,7 @@ fn answering_the_group_question_of_a_dropped_brush_file_keeps_the_panels() {
         let initial = panel_snapshot(&app);
         answer_group_question(&mut app, choice);
         if background {
+            assert_eq!(app.jobs.dropped_brush_imports.len(), 1, "the answered import is marked as a drop ({choice:?})");
             tick_until_done(&mut app, |app| app.session.active_job().is_none() && app.jobs.dropped_brush_imports.is_empty());
         }
         assert!(!app.ui.status_error, "{}", app.ui.status);
