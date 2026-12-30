@@ -1287,12 +1287,13 @@ fn import_parsed_with_limits(
         if reject_cache_overflow {
             return Err(IoError::Svg("the source's editable layer caches exceed the SVG cache budget".into()));
         }
+        let smaller = policy.resizable.then(|| cv.halved()).filter(|half| half.size != cv.size);
         if cv.above_max_side() {
             cv = page(&tree, page_scale, MAX_SIDE, &mut Vec::new());
-        } else if cv.fits_one_layer() {
+        } else if cv.renders_as_one_layer(&tree) {
             one_layer = Some("SVG: the shapes need more memory than allowed; opened as one pixel layer instead of shapes".to_string());
-        } else if policy.resizable {
-            cv = cv.halved();
+        } else if let Some(smaller) = smaller {
+            cv = smaller;
         } else {
             conv.content_omitted = true;
             break;

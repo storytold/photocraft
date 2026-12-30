@@ -112,6 +112,34 @@ fn a_masked_element_that_shapes_leave_no_room_for_is_drawn_too() {
     green(&import_parsed_with_limits("large.svg", parsed, MAX_GROUP_DEPTH, None, false, 3 << 20, Policy::REJECT).unwrap());
 }
 
+/// Nested groups that each need a picture of the page: at the full size the whole drawing can't be rendered at once.
+fn drawing_in_groups(depth: usize) -> String {
+    let start = drawing(4_000, 2_400);
+    let (head, shapes) = start.split_once('>').unwrap();
+    let shapes = shapes.trim_end_matches("</svg>");
+    format!("{head}>{}{shapes}{}</svg>", r#"<g style="isolation:isolate">"#.repeat(depth), "</g>".repeat(depth))
+}
+
+/// Neither the shapes nor one pixel layer fit at the full size, so the drawing opens smaller and not empty.
+#[test]
+fn a_drawing_that_can_not_be_one_pixel_layer_opens_smaller() {
+    let svg = drawing_in_groups(60);
+    let tree = parse(svg.as_bytes()).unwrap().tree;
+    assert!(!canvas(&tree, &mut Vec::new()).renders_as_one_layer(&tree));
+    let opened = open(&svg, 16 << 20);
+    assert_eq!(opened.document.size, Size::new(2_000, 1_200), "{:?}", opened.warnings);
+    shows_both_shapes(&opened);
+    // A page of a fixed size keeps what fits and says that something is missing.
+    let import = |omission| {
+        let policy = Policy { resizable: false, omission, ..Policy::WARN };
+        import_parsed_with_limits("large.svg", parse(svg.as_bytes()).unwrap(), MAX_GROUP_DEPTH, None, false, 24 << 20, policy)
+    };
+    let fixed = import(OmissionPolicy::Warn).unwrap();
+    assert_eq!(fixed.document.size, Size::new(4_000, 2_400));
+    assert!(!fixed.document.layers.is_empty(), "{:?}", fixed.warnings);
+    assert!(import(OmissionPolicy::Reject).is_err());
+}
+
 /// Without the shapes the masked square has no room either, so they stay shapes, as before.
 #[test]
 fn shapes_stay_when_a_masked_element_is_too_large_by_itself() {
