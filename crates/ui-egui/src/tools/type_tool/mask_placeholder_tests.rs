@@ -1,7 +1,6 @@
 //! #12072: the Type Mask tools start new text with the Type tool's placeholder, selected, so
 //! typing replaces it. Committing the untouched placeholder selects its outline. The Vertical Type
-//! Mask's placeholder is not measured yet, so it still starts empty. Clicks and drags go through
-//! the canvas's tool events.
+//! Mask follows the same rule (#29459). Clicks and drags go through the canvas's tool events.
 
 use egui::Modifiers;
 use photocraft_doc::LayerId;
@@ -63,10 +62,14 @@ fn a_click_with_the_type_mask_tool_starts_with_the_placeholder_selected() {
 }
 
 #[test]
-fn a_click_with_the_vertical_type_mask_tool_still_starts_empty() {
+fn a_click_with_the_vertical_type_mask_tool_starts_with_the_placeholder_selected() {
+    // #29459: the Vertical Type Mask follows the other type tools and starts with "Lorem Ipsum".
     let mut app = app_with(Tool::VerticalTypeMask);
     click(&mut app, AT.0, AT.1, Modifiers::NONE);
-    assert_eq!(started(&app), (String::new(), (0, 0)));
+    assert!(app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask), "typing a mask");
+    assert_eq!(started(&app), (PLACEHOLDER.to_owned(), (0, PLACEHOLDER.chars().count())));
+    type_text(&mut app, "W");
+    assert_eq!(started(&app), ("W".to_owned(), (1, 1)), "typing replaces the placeholder");
 }
 
 #[test]
