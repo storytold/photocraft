@@ -278,8 +278,9 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         rgb = min(rgb, vec3(1.0));
     }
     if (offset.z != 0) {
-        // Linear composite: store its sRGB encoding (8-bit precision where it matters).
-        rgb = srgb_encode(rgb);
+        // Linear composite: store its sRGB encoding (8-bit precision where it matters), capped first at the largest
+        // half float as the CPU upload caps it (`CanvasDisplay::texture_buffer`).
+        rgb = srgb_encode(min(rgb, vec3(65504.0)));
     }
     return vec4(rgb * a, a);
 }

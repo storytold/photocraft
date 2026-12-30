@@ -583,7 +583,7 @@ impl ShaderLook {
     fn pixel(&self, px: &mut [f32; 4]) {
         use photocraft_color::convert::{linear_to_srgb, srgb_to_linear};
         if self.encode_srgb {
-            // Capped as the canvas caps a value before encoding it (`CanvasDisplay::texture_buffer`).
+            // Capped as the canvas caps a value before encoding it (`CanvasDisplay::texture_buffer`, `ENCODE_WGSL`).
             for v in &mut px[..3] {
                 *v = linear_to_srgb(v.clamp(0.0, 65504.0));
             }

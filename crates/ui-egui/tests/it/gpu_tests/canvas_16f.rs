@@ -8,9 +8,10 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use craft::cms::Builtin;
 use eframe::egui_wgpu::RenderState;
 use eframe::wgpu::TextureFormat;
-use photocraft_color::{ColorMode, PixelFormat, SampleType};
+use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Layer, LayerContent, Size};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
@@ -160,6 +161,31 @@ fn thirty_two_bit_values_above_one_are_kept() {
     g.upload_composite(doc2.id.0, &doc2, None);
     let (_, _, texels) = g.read_texels(doc2.id.0).expect("read back");
     assert!((texels[255][0] - 4.0).abs() < 0.01, "CPU path {}", texels[255][0]);
+}
+
+/// A linear composite past the largest half float (two 32-bit layers summed by Linear Dodge) is stored the same by both
+/// refresh paths, so the canvas and the comparison view beside it (#27360) show one level.
+#[test]
+fn thirty_two_bit_sums_past_the_half_float_range_are_stored_as_the_cpu_stores_them() {
+    let _gpu = gpu_lock();
+    let Some((g, _rs)) = canvas() else { return };
+    let summed = || {
+        let mut d = gradient(SampleType::F32, 4, 4, 65504.0, 65504.0);
+        let mut top = gradient(SampleType::F32, 4, 4, 65504.0, 65504.0).layers.remove(0);
+        top.blend = BlendMode::LinearDodge;
+        d.layers.push(top);
+        d.icc_profile = Some(Builtin::LinearSrgb.profile().to_bytes());
+        d
+    };
+    let doc = summed();
+    let display = photocraft_engine::Session::new().color().canvas_display_for(&doc, None).expect("canvas display");
+    assert!(display.encode_srgb, "a 32-bit composite is linear");
+    g.refresh(doc.id.0, &doc, None, Some(&display));
+    let (_, _, gpu) = g.read_texels(doc.id.0).expect("read back");
+    let doc2 = summed();
+    g.upload_composite(doc2.id.0, &doc2, Some(&display));
+    let (_, _, cpu) = g.read_texels(doc2.id.0).expect("read back");
+    assert!((gpu[0][0] - cpu[0][0]).abs() < 0.5, "GPU path {}, CPU path {}", gpu[0][0], cpu[0][0]);
 }
 
 /// A rendered screen: width and RGBA8 rows.
