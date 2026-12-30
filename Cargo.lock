@@ -1708,6 +1708,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-design-lint"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+dependencies = [
+ "dunce",
+ "proc-macro2",
+ "quote",
+ "serde",
+ "serde_json",
+ "syn 2.0.119",
+ "toml",
+ "toml_edit",
+]
+
+[[package]]
 name = "craft-develop"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
@@ -11428,6 +11443,7 @@ version = "0.26.0"
 dependencies = [
  "chrono",
  "craft",
+ "craft-design-lint",
  "craft-i18n",
  "serde",
  "serde_json",

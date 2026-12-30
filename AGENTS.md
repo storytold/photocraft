@@ -78,6 +78,7 @@ cargo test -p <crate>
 cargo clippy -p <crate> --all-targets -- -D warnings
 cargo xtask layers
 cargo xtask panel-commands   # ui-egui
+cargo xtask design-lint      # ui-egui
 cargo xtask wasm             # L0-L6
 cargo xtask parity           # new commands; commit docs/parity-checklist.md
 cargo test -p photocraft-engine --test panic_hunt -- --ignored   # command sweep
