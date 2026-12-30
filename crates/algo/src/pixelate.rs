@@ -25,7 +25,9 @@ use crate::{Ctx, MezzotintType};
 /// Colour Halftone: each channel is screened at its own angle into dots
 /// whose area follows the channel's ink (1 − value in additive models, and in Lab, whose L, a and
 /// b are screened as they are: #27350).
-/// The fallback searches real source pixels within `extent`, including off-canvas pixels.
+/// A dot that can cover a canvas pixel takes its five samples from the canvas; one wholly off it
+/// takes them where it is. With alpha, the samples and the fallback read only real source pixels
+/// within `extent`, including off-canvas pixels.
 pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, extent: Rect, max_radius: f32, angles: [f32; 4]) -> Vec<f32> {
     let n = src.ch;
     let cc = ncol(ctx, n);
@@ -37,22 +39,33 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, extent: Rect, ma
     let b = ctx.bounds;
     let (ox, oy) = (b.x0 as f32, b.y0 as f32);
     let rot: Vec<(f32, f32)> = (0..cc.max(3)).map(|c| angles[c.min(3)].to_radians().sin_cos()).collect();
-    let clip = b.intersect(&src.rect);
-    if clip.is_empty() {
+    if b.is_empty() {
         return res;
     }
+    // Empty when the source tile misses the canvas: it can still hold off-canvas layer pixels.
+    let clip = b.intersect(&src.rect);
     // The source tile can include repeated edge pixels beyond the layer extent.
-    let search_area = src.rect.intersect(&extent);
+    let layer = src.rect.intersect(&extent);
     // Channel value at a point averaged over five taps.
     // `rel` is the dot centre relative to the screen origin, as the coverage test sees it.
     let value = |x: f32, y: f32, rel: (f32, f32), c: usize| -> f32 {
         let d = cell * 0.25;
         let mut taps = [0.0; 5];
         let mut count = 0;
+        let (cx, cy) = (f64::from(rel.0), f64::from(rel.1));
+        // How far a dot's coverage goes, with a pixel of slack for the antialiased edge.
+        let reach = f64::from(rmax) + 1.0;
+        let gap = |v: f64, len: u32| (-v).max(v - f64::from(len)).max(0.0);
+        // Every tile with a pixel under such a dot also holds the canvas pixels its samples
+        // clamp to. A dot farther off must not clamp: only some tiles reach the canvas.
+        let on_canvas = !clip.is_empty() && gap(cx, b.width()).hypot(gap(cy, b.height())) <= reach;
         for (dx, dy) in [(0.0, 0.0), (-d, -d), (d, -d), (-d, d), (d, d)] {
-            // Clamp to the bounds so cells straddling the edge read real pixels.
-            let (ix, iy) = (((x + dx).floor() as i32).clamp(clip.x0, clip.x1 - 1), ((y + dy).floor() as i32).clamp(clip.y0, clip.y1 - 1));
-            if !ctx.alpha || src.get(ix, iy, cc) > 0.0 {
+            let (mut ix, mut iy) = ((x + dx).floor() as i32, (y + dy).floor() as i32);
+            if on_canvas {
+                // Clamp to the bounds so cells straddling the edge read real pixels.
+                (ix, iy) = (ix.clamp(clip.x0, clip.x1 - 1), iy.clamp(clip.y0, clip.y1 - 1));
+            }
+            if !ctx.alpha || (layer.contains(ix, iy) && src.get(ix, iy, cc) > 0.0) {
                 taps[count] = src.get(ix, iy, c);
                 count += 1;
             }
@@ -62,15 +75,12 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, extent: Rect, ma
             // visible pixel in its footprint, independently of which tile asked first.
             let mut best = f32::INFINITY;
             let mut nearest = 0.0;
-            // The footprint is built from the screen-relative centre in f64, with a pixel of
-            // slack at every side for the antialiased edge, so adding a large origin in f32
-            // cannot drop a covered pixel.
-            let (cx, cy) = (f64::from(rel.0), f64::from(rel.1));
-            let reach = f64::from(rmax) + 1.0;
+            // The footprint is built from the screen-relative centre in f64, so adding a large
+            // origin in f32 cannot drop a covered pixel.
             let (bx, by) = (f64::from(b.x0), f64::from(b.y0));
             let footprint =
                 Rect::new((bx + cx - reach).floor() as i32, (by + cy - reach).floor() as i32, (bx + cx + reach).ceil() as i32, (by + cy + reach).ceil() as i32)
-                    .intersect(&search_area);
+                    .intersect(&layer);
             for iy in footprint.y0..footprint.y1 {
                 for ix in footprint.x0..footprint.x1 {
                     if src.get(ix, iy, cc) > 0.0 {

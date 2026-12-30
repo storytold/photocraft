@@ -946,7 +946,7 @@ pub fn with_one_channel<R>(f: impl FnOnce() -> R) -> R {
 /// the halo, or the bounds for global filters). Returns interleaved samples.
 /// `ctx` has no sample depth, so High Pass adds 0.5 to a and b here also in 16-bit Lab, which the
 /// `apply` functions correct except inside [`with_one_channel`]. Color Halftone
-/// uses `src.rect` as the available area for its nearest-visible-pixel search.
+/// takes all of `src.rect` as layer pixels for its samples and nearest-visible-pixel search.
 pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     match params {
         FilterParams::Average => average::kernel(src, out, ctx),
@@ -1230,7 +1230,7 @@ pub fn apply(surface: &Surface, params: &FilterParams, area: Rect, bounds: Rect,
 /// [`apply`] for a layer in a document: neighbourhood filters repeat the edge pixels of `extent`
 /// (the canvas plus any off-canvas pixels the layer has) instead of reading transparency beyond
 /// it, and the output is clipped to `extent`, as Photoshop does at the canvas edge.
-/// Color Halftone limits its nearest-visible-pixel search to `extent`.
+/// Color Halftone, on a layer with alpha, reads only pixels within `extent` to size its dots.
 pub fn apply_in(surface: &Surface, params: &FilterParams, area: Rect, bounds: Rect, selection: Option<&Surface>, extent: Rect) -> Surface {
     apply_tiled(surface, params, area.intersect(&extent), bounds, selection, auto_tile(params, bounds), Some(extent))
 }

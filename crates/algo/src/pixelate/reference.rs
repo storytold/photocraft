@@ -11,26 +11,35 @@ pub(crate) fn halftone(src: &Image, out: Rect, ctx: &Ctx, extent: Rect, max_radi
     let b = ctx.bounds;
     let (ox, oy) = (b.x0 as f32, b.y0 as f32);
     let rot: Vec<(f32, f32)> = (0..cc.max(3)).map(|c| angles[c.min(3)].to_radians().sin_cos()).collect();
-    let clip = b.intersect(&src.rect);
-    if clip.is_empty() {
+    if b.is_empty() {
         return res;
     }
+    let clip = b.intersect(&src.rect);
     // Channel value at a point averaged over five taps.
     let value = |x: f32, y: f32, rel: (f32, f32), c: usize| -> f32 {
         let d = cell * 0.25;
+        // Screen-relative centre in f64 and a pixel of slack: the coverage test is relative
+        // to the origin.
+        let (cx, cy) = (f64::from(rel.0), f64::from(rel.1));
+        let reach = f64::from(rmax) + 1.0;
+        // Only a dot that can cover a canvas pixel moves its taps onto the canvas.
+        let gap_x = (-cx).max(cx - f64::from(b.width())).max(0.0);
+        let gap_y = (-cy).max(cy - f64::from(b.height())).max(0.0);
+        let on_canvas = !clip.is_empty() && gap_x.hypot(gap_y) <= reach;
         let mut visible = Vec::with_capacity(5);
         for (dx, dy) in [(0.0, 0.0), (-d, -d), (d, -d), (-d, d), (d, d)] {
-            let ix = ((x + dx).floor() as i32).clamp(clip.x0, clip.x1 - 1);
-            let iy = ((y + dy).floor() as i32).clamp(clip.y0, clip.y1 - 1);
-            if !ctx.alpha || src.get(ix, iy, cc) > 0.0 {
+            let mut ix = (x + dx).floor() as i32;
+            let mut iy = (y + dy).floor() as i32;
+            if on_canvas {
+                ix = ix.clamp(clip.x0, clip.x1 - 1);
+                iy = iy.clamp(clip.y0, clip.y1 - 1);
+            }
+            if !ctx.alpha || (extent.contains(ix, iy) && src.get(ix, iy, cc) > 0.0) {
                 visible.push(src.get(ix, iy, c));
             }
         }
         if visible.is_empty() {
-            // Screen-relative centre in f64 and a pixel of slack: the coverage test is relative
-            // to the origin. Candidates come from the layer extent, which can extend past the screen bounds.
-            let (cx, cy) = (f64::from(rel.0), f64::from(rel.1));
-            let reach = f64::from(rmax) + 1.0;
+            // Candidates come from the layer extent, which can extend past the screen bounds.
             let (bx, by) = (f64::from(b.x0), f64::from(b.y0));
             let dots =
                 Rect::new((bx + cx - reach).floor() as i32, (by + cy - reach).floor() as i32, (bx + cx + reach).ceil() as i32, (by + cy + reach).ceil() as i32)

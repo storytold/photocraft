@@ -114,6 +114,60 @@ fn fallback_prefers_the_nearest_real_pixel_at_an_off_canvas_layer_edge() {
     }
 }
 
+/// Filters a transparent black layer holding `pixels` the way the engine runs a layer: the extent and
+/// the output area follow the pixels that differ from the default, hidden colours included.
+/// Returns the results at the visible pixels.
+fn screen_layer(canvas: Rect, pixels: &[(i32, i32, [u8; 4])], tile: i32) -> Vec<Vec<f32>> {
+    let params = FilterParams::ColorHalftone { max_radius: 8.0, angles: [0.0; 4] };
+    let mut layer = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+    for &(x, y, value) in pixels {
+        layer.write_interleaved(Rect::new(x, y, x + 1, y + 1), &value);
+    }
+    let content = layer.content_bounds();
+    let extent = canvas.union(&content);
+    let area = output_area(&params, content, canvas, None).intersect(&extent);
+    let out = apply_tiled(&layer, &params, area, canvas, None, tile, Some(extent));
+    pixels.iter().filter(|p| p.2[3] != 0).map(|&(x, y, _)| out.read_region(Rect::new(x, y, x + 1, y + 1))).collect()
+}
+
+#[test]
+fn off_canvas_dots_ignore_tile_size_and_hidden_colours() {
+    let canvas = Rect::new(0, 0, 200, 100);
+    let grey = [128, 128, 128, 255];
+    let visible = [(170, 5, grey), (265, 5, grey)];
+    let mut solid = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+    let extent = Rect::new(0, 0, 300, 100);
+    solid.write_interleaved(extent, &grey.repeat(extent.size().area() as usize));
+    let params = FilterParams::ColorHalftone { max_radius: 8.0, angles: [0.0; 4] };
+    let filled = apply_in(&solid, &params, extent, canvas, None, extent);
+    let expected: Vec<_> = visible.iter().map(|&(x, y, _)| filled.read_region(Rect::new(x, y, x + 1, y + 1))).collect();
+    // A hidden colour at (0, 5) moves the tile grid so that the tile holding (265, 5) has its
+    // whole halo off the canvas; one at (400, 90) widens the extent.
+    for hidden in [None, Some((0, 5)), Some((400, 90))] {
+        let mut pixels = visible.to_vec();
+        pixels.extend(hidden.map(|(x, y)| (x, y, [255, 255, 255, 0])));
+        for tile in [13, 37, 256] {
+            assert_eq!(screen_layer(canvas, &pixels, tile), expected, "hidden {hidden:?}, tile {tile}");
+        }
+    }
+
+    // A dot off the left edge: a small tile misses the canvas and a large one reaches it.
+    let canvas = Rect::new(0, 0, 40, 30);
+    let pixels = [(-51, 5, [255; 4]), (-49, 5, [0, 0, 0, 255]), (20, 5, [255; 4])];
+    assert_eq!(screen_layer(canvas, &pixels, 1), screen_layer(canvas, &pixels, 256));
+}
+
+#[test]
+fn off_canvas_samples_skip_the_repeated_edge_of_the_layer_extent() {
+    let canvas = Rect::new(0, 0, 200, 100);
+    // One sample of the dot near (265.87, 5.66) falls past the black pixel, where the source
+    // repeats it unless a hidden colour further out widens the extent.
+    let mut pixels = vec![(263, 2, [255; 4]), (265, 8, [0, 0, 0, 255])];
+    let narrow = screen_layer(canvas, &pixels, 256);
+    pixels.push((400, 90, [255, 255, 255, 0]));
+    assert_eq!(screen_layer(canvas, &pixels, 256), narrow);
+}
+
 #[test]
 fn dots_at_an_offset_screen_origin_still_reach_a_pixel_inside_their_coverage() {
     // The first dot's centre is about (70.00357, 70.00357) from the origin, which an f32 sum with
