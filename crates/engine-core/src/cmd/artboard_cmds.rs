@@ -214,14 +214,11 @@ pub(crate) fn place_copy(doc: &mut Document, id: LayerId) -> Result<(i32, i32)> 
     let dx = i32::try_from(x - i64::from(r.x0)).ok().filter(|_| fits).ok_or_else(|| {
         EngineError::Other(format!("no room for a copy of artboard \"{name}\" right of it; duplicate it in place (\"inPlace\": true) and move it"))
     })?;
-    // Grow the canvas first, so shapes on the board re-render uncut where they land.
-    let x1 = i64::from(doc.size.width).max(x + w);
-    doc.size = Size::new(x1.clamp(1, 300_000) as u32, doc.size.height);
     let snapshot = doc.clone();
     let copy = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
     crate::commands::translate_layer(&snapshot, copy, dx, 0);
     crate::vector_cmds::translate_vectors(&snapshot, copy, f64::from(dx), 0.0);
-    Ok(fit_canvas(doc))
+    Ok(fit_canvas_by_steps(doc))
 }
 
 /// What `l` shows, for [`duplicate_shifts`]: a group's hidden layers don't count, as a hidden layer beside it doesn't.
@@ -277,18 +274,20 @@ pub(crate) fn recorded_duplicate(s: &Session, mut p: Value) -> Value {
     p
 }
 
-/// [`fit_canvas`] for New Artboard and Artboard from Group, as the reference application grows
-/// the canvas for them (#14565): a board past an
-/// edge grows the canvas on that side by the whole old canvas width or height, and one past the
-/// left or top edge shifts the document by that growth (800 x 600 with a board at -100,-50 gives
-/// 1600 x 1200, everything shifted +800,+600). A board more than one canvas past an edge (not
-/// measured) grows it as far as the board reaches, so the board still fits. Falls back to
-/// [`fit_canvas`] when that growth would pass the largest canvas. Artboard from Layers, and moving
-/// or resizing a board, keep [`fit_canvas`]'s exact growth (not measured), and so do boards the
-/// Artboard tool draws or places (`layer.new.artboard` with `exactFit`).
+/// Pixel count at or below which artboard canvas growth steps by the pre-growth canvas width and
+/// height; above it, both axes step by [`LARGE_CANVAS_GROWTH_STEP`] (#30863).
+const LARGE_CANVAS_PIXELS: u64 = 1024 * 1024;
+const LARGE_CANVAS_GROWTH_STEP: i64 = 1024;
+
+/// [`fit_canvas`] for artboard commands, as the reference application grows the canvas (#14565,
+/// #30863): on each side where a board sticks out by `over > 0` px, the canvas grows by
+/// `S * (over / S + 1)`, with `S` chosen once per change from the pre-growth canvas (canvas width
+/// and height while the canvas has at most 1,048,576 px, and 1024 px on both axes above that).
+/// Growth on the left or top shifts the document by that amount. Falls back to [`fit_canvas`] when
+/// that growth would pass the largest canvas.
 #[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
-pub(crate) fn fit_canvas_for_new_board(doc: &mut Document) -> (i32, i32) {
-    grow_canvas_by_steps(doc, &[], false)
+pub(crate) fn fit_canvas_by_steps(doc: &mut Document) -> (i32, i32) {
+    grow_canvas_by_steps(doc, &[], true)
 }
 
 /// [`fit_canvas`] for artboards duplicated from another document (#28103): past an edge the canvas grows by whole old
@@ -296,13 +295,13 @@ pub(crate) fn fit_canvas_for_new_board(doc: &mut Document) -> (i32, i32) {
 /// a board ending at 710 gives 800, at 800 gives 1200, at 1500 gives 1600).
 #[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
 pub(crate) fn fit_canvas_for_duplicated_boards(doc: &mut Document) -> (i32, i32) {
-    grow_canvas_by_steps(doc, &[], true)
+    grow_canvas_by_steps(doc, &[], false)
 }
 
 /// After a move in a document with artboards, grow the canvas over the moved top-level pixel
 /// layers (pixel layers and smart objects outside every board), as the reference application's
 /// Auto-size Canvas does (#23473): a layer moved past an edge grows the canvas the way
-/// [`fit_canvas_for_new_board`] does for a board (800 x 600, a layer moved to 1100-1300 gives
+/// [`fit_canvas_by_steps`] does for a board (800 x 600, a layer moved to 1100-1300 gives
 /// 1600 x 600), so it is not cut off at the old edge. Moving it back keeps the larger canvas.
 /// Layers inside a board are clipped by it and never grow the canvas; a document without
 /// artboards keeps its canvas.
@@ -321,26 +320,25 @@ pub(crate) fn fit_canvas_for_moved_layers(doc: &mut Document, ids: &[LayerId]) -
     if loose.iter().all(|r| canvas.contains_rect(r)) {
         return (0, 0);
     }
-    grow_canvas_by_steps(doc, &loose, false)
+    grow_canvas_by_steps(doc, &loose, true)
 }
 
-/// [`fit_canvas_for_new_board`]'s growth over every board and the `extra` rects; with `whole_steps`,
-/// [`fit_canvas_for_duplicated_boards`]'s.
-fn grow_canvas_by_steps(doc: &mut Document, extra: &[Rect], whole_steps: bool) -> (i32, i32) {
+/// [`fit_canvas_by_steps`]'s growth over every board and the `extra` rects; without `cap_step`,
+/// [`fit_canvas_for_duplicated_boards`]'s uncapped step.
+fn grow_canvas_by_steps(doc: &mut Document, extra: &[Rect], cap_step: bool) -> (i32, i32) {
     let max = i64::from(crate::document_preset_cmds::MAX_DIMENSION);
     let boards: Vec<Rect> = doc.artboards().iter().map(|b| b.2.rect).chain(extra.iter().copied()).collect();
+    let large = cap_step && u64::from(doc.size.width).saturating_mul(u64::from(doc.size.height)) > LARGE_CANVAS_PIXELS;
     // How far the canvas grows before and after its `len` on one axis, or `None` past the limit.
     let grow = |edges: &dyn Fn(&Rect) -> (i32, i32), len: u32| {
         let len = i64::from(len);
+        let step = if large { LARGE_CANVAS_GROWTH_STEP } else { len.max(1) };
         let (lo, hi) = boards.iter().map(edges).fold((0, len), |(lo, hi), (a, b)| (lo.min(i64::from(a)), hi.max(i64::from(b))));
         // The growth on a side a board passes by `over`.
-        let growth = |over: i64| match over {
-            ..=0 => 0,
-            _ if whole_steps => (over / len.max(1) + 1) * len,
-            _ => len.max(over),
-        };
-        let (before, after) = (growth(-lo), growth(hi - len));
-        let total = u32::try_from(before + len + after).ok().filter(|t| i64::from(*t) <= max)?;
+        let growth = |over: i64| -> Option<i64> { if over <= 0 { Some(0) } else { (over / step).checked_add(1)?.checked_mul(step) } };
+        let (before, after) = (growth(-lo)?, growth(hi - len)?);
+        let total = before.checked_add(len)?.checked_add(after)?;
+        let total = u32::try_from(total).ok().filter(|t| i64::from(*t) <= max)?;
         Some((i32::try_from(before).ok()?, total))
     };
     let (Some((sx, w)), Some((sy, h))) = (grow(&|r| (r.x0, r.x1), doc.size.width), grow(&|r| (r.y0, r.y1), doc.size.height)) else {
@@ -519,7 +517,7 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
         None => false,
         Some(v) => v.as_bool().ok_or_else(|| bad(cmd, "`takeBackground` must be true or false"))?,
     };
-    // The Artboard tool's boards keep the exact growth (#14565: not measured).
+    // `exactFit` keeps exact growth for callers that explicitly ask for it.
     let exact_fit = match p.get("exactFit") {
         None => false,
         Some(v) => v.as_bool().ok_or_else(|| bad(cmd, "`exactFit` must be true or false"))?,
@@ -537,7 +535,7 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
         if take {
             move_background_into(doc, id, rect);
         }
-        let shift = if exact_fit { fit_canvas(doc) } else { fit_canvas_for_new_board(doc) };
+        let shift = if exact_fit { fit_canvas(doc) } else { fit_canvas_by_steps(doc) };
         *active = Some(id);
         Ok((id, shift))
     })?;
@@ -657,7 +655,7 @@ fn artboard_from_group(s: &mut Session, p: &Value) -> Result<Value> {
         if !others.is_empty() {
             crate::clip_group::settle(doc, &others, &clips, false);
         }
-        let shift = fit_canvas_for_new_board(doc);
+        let shift = fit_canvas_by_steps(doc);
         *active = Some(id);
         Ok((rect, shift))
     })?;
@@ -820,7 +818,7 @@ fn artboard_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
         // The moved layers now sit in the board: one clipped to a base that stayed behind is released (clip groups).
         crate::clip_group::settle(doc, &ids, &clips, false);
         crate::layer_multi_cmds::check_group_depth(doc, "Artboard from Layers")?;
-        let shift = fit_canvas(doc);
+        let shift = fit_canvas_by_steps(doc);
         *active = Some(gid);
         Ok((gid, rect, shift))
     })?;
@@ -897,7 +895,7 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(pr) = preset {
             a.preset = pr;
         }
-        Ok(fit_canvas(doc))
+        Ok(fit_canvas_by_steps(doc))
     })?;
     follow_shift(s, shift);
     Ok(json!({"layer": id.0, "rect": [rect.x0, rect.y0, rect.width(), rect.height()]}))
@@ -979,7 +977,7 @@ fn set_several(s: &mut Session, p: &Value) -> Result<Value> {
                 a.background = b;
             }
         }
-        Ok(if resize { fit_canvas(doc) } else { (0, 0) })
+        Ok(if resize { fit_canvas_by_steps(doc) } else { (0, 0) })
     })?;
     follow_shift(s, shift);
     Ok(json!({"layers": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
@@ -1030,34 +1028,21 @@ fn add_beside(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let rect = board_rect(cmd, [x, y, w, h])?;
-    // The canvas starts at (0, 0): a board past it moves everything right/down instead.
-    let (sx, sy) = (rect.x0.min(0).checked_neg(), rect.y0.min(0).checked_neg());
-    let (Some(sx), Some(sy)) = (sx, sy) else {
-        return Err(bad(cmd, format!("no room for an artboard {side} of \"{}\"", d.doc.layer(id).map_or("", |l| l.name.as_str()))));
+    let (dx, dy) = (i64::from(rect.x0) - i64::from(src.rect.x0), i64::from(rect.y0) - i64::from(src.rect.y0));
+    let (dx, dy) = if duplicate {
+        let (Ok(dx), Ok(dy)) = (i32::try_from(dx), i32::try_from(dy)) else {
+            return Err(bad(cmd, format!("no room for an artboard {side} of \"{}\"", d.doc.layer(id).map_or("", |l| l.name.as_str()))));
+        };
+        (dx, dy)
+    } else {
+        (0, 0)
     };
-    let grown = |len: u32, by: i32| (i64::from(len) + i64::from(by)).clamp(1, 300_000) as u32;
     let label = if duplicate { "Duplicate Artboard" } else { "New Artboard" };
     let add_copy = crate::commands::layer_panel_option(s, "addCopyToCopiedLayersAndGroups", true);
-    let (nid, rect, (fx, fy)) = s.edit(label, |doc, active| {
-        if (sx, sy) != (0, 0) {
-            crate::image_cmds::translate_doc(doc, cmd, sx, sy)?;
-            move_origin(doc, (sx, sy));
-            doc.size = Size::new(grown(doc.size.width, sx), grown(doc.size.height, sy));
-            crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
-        }
-        let (Some(x0), Some(y0), Some(x1), Some(y1)) = (rect.x0.checked_add(sx), rect.y0.checked_add(sy), rect.x1.checked_add(sx), rect.y1.checked_add(sy))
-        else {
-            return Err(bad(cmd, "the new artboard is outside the 32-bit coordinate range"));
-        };
-        let rect = Rect::new(x0, y0, x1, y1);
+    let (nid, rect, shift) = s.edit(label, |doc, active| {
         let nid = if duplicate {
-            let src_rect = doc.layer(id).and_then(Layer::artboard).map(|a| a.rect).ok_or(EngineError::NoLayer(id))?;
-            let (dx, dy) = (rect.x0.saturating_sub(src_rect.x0), rect.y0.saturating_sub(src_rect.y0));
             let copy = crate::commands::layer_copy(doc, id, add_copy)?;
             let nid = doc.insert_above(Some(id), copy);
-            // Grow the canvas first, so shapes on the board re-render uncut where they land.
-            let fit = |len: u32, edge: i32| i64::from(len).max(i64::from(edge)).clamp(1, 300_000) as u32;
-            doc.size = Size::new(fit(doc.size.width, rect.x1), fit(doc.size.height, rect.y1));
             let snapshot = doc.clone();
             let l = doc.layer_mut(nid).ok_or(EngineError::NoLayer(nid))?;
             crate::commands::translate_layer(&snapshot, l, dx, dy);
@@ -1068,11 +1053,12 @@ fn add_beside(s: &mut Session, p: &Value) -> Result<Value> {
             set_artboard(&mut g, Artboard { rect, background: src.background, preset: src.preset.clone() });
             doc.insert_above(Some(id), g)
         };
-        let fitted = fit_canvas(doc);
+        let shift = fit_canvas_by_steps(doc);
+        let rect = doc.layer(nid).and_then(Layer::artboard).map_or(rect, |a| a.rect);
         *active = Some(nid);
-        Ok((nid, rect, fitted))
+        Ok((nid, rect, shift))
     })?;
-    follow_shift(s, (sx.saturating_add(fx), sy.saturating_add(fy)));
+    follow_shift(s, shift);
     crate::layer_multi_cmds::set_selection(s, vec![nid], Some(nid), Some(nid))?;
     Ok(json!({"layer": nid.0, "rect": [rect.x0, rect.y0, rect.width(), rect.height()]}))
 }
@@ -2319,7 +2305,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.new.artboard",
             "Artboard…",
             &["Layer", "New"],
-            r##"{"rect":[x,y,w,h]? | "x","y","width","height"? (default: canvas size, right of the last board),"preset":"iPhone 14|Web 1920|A4|…"?,"name":str?,"background":"white|black|transparent|custom"="white","color":[r,g,b]|"#rrggbb"? (custom),"takeBackground":bool=false (the first board in the document also takes in the Background as a normal layer "Layer 0"; the Artboard tool's drag sets it),"exactFit":bool=false (grow the canvas just far enough for the board instead of by whole canvas widths and heights; the Artboard tool sets it)} → {layer, rect}"##,
+            r##"{"rect":[x,y,w,h]? | "x","y","width","height"? (default: canvas size, right of the last board),"preset":"iPhone 14|Web 1920|A4|…"?,"name":str?,"background":"white|black|transparent|custom"="white","color":[r,g,b]|"#rrggbb"? (custom),"takeBackground":bool=false (the first board in the document also takes in the Background as a normal layer "Layer 0"; the Artboard tool's drag sets it),"exactFit":bool=false (grow the canvas just far enough for the board instead of by whole canvas steps)} → {layer, rect}"##,
             crate::edit_cmds::layer_new_mode_enabled,
             new_artboard
         ),
@@ -2491,3 +2477,7 @@ mod tests;
 #[cfg(test)]
 #[path = "artboard_cmds/new_artboard_defaults_tests.rs"]
 mod new_artboard_defaults_tests;
+
+#[cfg(test)]
+#[path = "artboard_cmds/canvas_growth_step_tests.rs"]
+mod canvas_growth_step_tests;

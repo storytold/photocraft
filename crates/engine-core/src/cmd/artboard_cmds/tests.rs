@@ -32,7 +32,7 @@ fn new_artboards_place_and_grow_canvas() {
     // Default: canvas-sized, right of the last board with a gap; the canvas grows.
     let r = s.execute("layer.new.artboard", json!({"background": "black"})).unwrap();
     assert_eq!(r["rect"], json!([200, 0, 100, 80]));
-    assert_eq!(doc(&s).size.width, 300);
+    assert_eq!(doc(&s).size.width, 400);
     let r = s.execute("layer.new.artboard", json!({"preset": "iPhone 14", "x": 0, "y": 100})).unwrap();
     assert_eq!(r["rect"], json!([0, 100, 390, 844]));
     assert_eq!(doc(&s).artboards().len(), 3);
@@ -576,7 +576,7 @@ fn moving_an_artboard_past_the_canvas_grows_it() {
     let gid = board_with_square(&mut s);
     s.execute("layer.translate", json!({"dx": 200, "dy": 60})).unwrap();
     assert_eq!(board_rect(&s, gid.0), Rect::new(210, 70, 250, 110));
-    assert_eq!((doc(&s).size.width, doc(&s).size.height), (250, 110));
+    assert_eq!((doc(&s).size.width, doc(&s).size.height), (300, 160));
     assert!(red_at(&s, 215, 75));
     s.undo();
     assert_eq!((doc(&s).size.width, doc(&s).size.height), (100, 80));
@@ -672,11 +672,11 @@ fn moving_an_artboard_past_the_canvas_keeps_its_shapes_whole() {
         sh
     };
     for (cmd, p, size, red, not_red) in [
-        ("layer.artboard.set", json!({"x": 120}), (150, 100), [(121, 21), (130, 30), (149, 49)], None),
-        ("layer.translate", json!({"dx": 110, "dy": 0}), (150, 100), [(121, 21), (130, 30), (149, 49)], None),
-        ("layer.artboard.set", json!({"y": 120}), (100, 150), [(11, 121), (20, 130), (39, 149)], None),
+        ("layer.artboard.set", json!({"x": 120}), (200, 100), [(121, 21), (130, 30), (149, 49)], None),
+        ("layer.translate", json!({"dx": 110, "dy": 0}), (200, 100), [(121, 21), (130, 30), (149, 49)], None),
+        ("layer.artboard.set", json!({"y": 120}), (100, 200), [(11, 121), (20, 130), (39, 149)], None),
         // Partly past the edge: the whole shape, not just the part inside the old canvas.
-        ("layer.artboard.set", json!({"x": 90}), (120, 100), [(91, 21), (95, 30), (110, 30)], Some((15, 30))),
+        ("layer.artboard.set", json!({"x": 90}), (200, 100), [(91, 21), (95, 30), (110, 30)], Some((15, 30))),
     ] {
         let mut s = crate::session();
         let sh = shape_board(&mut s);
@@ -794,11 +794,11 @@ fn moving_an_artboard_left_of_or_above_the_origin_grows_the_canvas_there() {
         .unwrap();
         s.execute("layer.select", json!({"layer": gid.0})).unwrap();
         s.execute(cmd, p.clone()).unwrap();
-        assert_eq!(board_rect(&s, gid.0), Rect::new(0, 0, 40, 40), "{cmd}");
-        assert_eq!(board_rect(&s, other), Rect::new(110, 30, 140, 60), "{cmd}: the other board shifts too");
-        assert_eq!((doc(&s).size.width, doc(&s).size.height), (150, 100), "{cmd}");
-        assert_eq!(doc(&s).guides.vertical, vec![120.0], "{cmd}");
-        assert!(red_at(&s, 0, 0) && red_at(&s, 19, 19) && !red_at(&s, 20, 20), "{cmd}: the contents moved with the board");
+        assert_eq!(board_rect(&s, gid.0), Rect::new(50, 60, 90, 100), "{cmd}");
+        assert_eq!(board_rect(&s, other), Rect::new(160, 90, 190, 120), "{cmd}: the other board shifts too");
+        assert_eq!((doc(&s).size.width, doc(&s).size.height), (200, 160), "{cmd}");
+        assert_eq!(doc(&s).guides.vertical, vec![170.0], "{cmd}");
+        assert!(red_at(&s, 50, 60) && red_at(&s, 69, 79) && !red_at(&s, 70, 80), "{cmd}: the contents moved with the board");
         // One undo step back.
         s.undo();
         assert_eq!(board_rect(&s, gid.0), Rect::new(10, 10, 50, 50), "{cmd}");
@@ -822,13 +822,13 @@ fn add_beside_places_a_board_on_each_side_and_alt_duplicates_contents() {
     // Again on the right: that spot is taken, so the next free one.
     let r = s.execute("layer.artboard.addBeside", json!({"layer": gid.0})).unwrap();
     assert_eq!(r["rect"], json!([290, 10, 40, 40]));
-    // Left of x = 10 is past the canvas origin: everything shifts right by 130 to make room.
+    // Left of x = 10 is past the canvas origin: everything shifts right by one canvas width (400) to make room (#30863).
     let before = doc(&s).size;
     let r = s.execute("layer.artboard.addBeside", json!({"layer": gid.0, "side": "left"})).unwrap();
-    assert_eq!(r["rect"], json!([0, 10, 40, 40]));
-    assert_eq!(board_rect(&s, gid.0), Rect::new(140, 10, 180, 50));
-    assert!(red_at(&s, 145, 15), "the original's contents moved with the shift");
-    assert_eq!(doc(&s).size.width, before.width + 130);
+    assert_eq!(r["rect"], json!([270, 10, 40, 40]));
+    assert_eq!(board_rect(&s, gid.0), Rect::new(410, 10, 450, 50));
+    assert!(red_at(&s, 415, 15), "the original's contents moved with the shift");
+    assert_eq!(doc(&s).size.width, before.width + 400);
     // One undo step.
     s.undo();
     assert_eq!(board_rect(&s, gid.0), Rect::new(10, 10, 50, 50));

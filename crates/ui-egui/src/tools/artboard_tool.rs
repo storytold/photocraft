@@ -403,8 +403,6 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
                 let Some(rect) = finished(&edit).map(pixel_edges).filter(|r| r[2] > r[0] && r[3] > r[1]) else { continue };
                 let mut params = bar::with_background(app, json!({"rect": xywh(rect)}));
                 params["takeBackground"] = json!(true);
-                // The tool's boards keep the canvas's exact growth (#14565: not measured for the tool).
-                params["exactFit"] = json!(true);
                 app.run("layer.new.artboard", params)
             }
             ArtboardEvent::Place { rect, .. } => {
@@ -414,7 +412,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
                 }
                 let Some(st) = app.session.active() else { continue };
                 let r = xywh(pixel_edges(rect));
-                let mut params = json!({"rect": r, "exactFit": true});
+                let mut params = json!({"rect": r});
                 // The first board takes the Background in, as a drawn one does (#33188). Only then: a recorded step with
                 // the param does not export as an action, and would convert the Background of the document it plays in.
                 if st.doc.artboards().is_empty() && st.doc.background().is_some() {
