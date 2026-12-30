@@ -1,0 +1,92 @@
+//! #30767: the Lock Layers dialog stores Image with the transparency lock and All with every lock, as a saved PSD shows.
+
+use photocraft_doc::{LayerId, Locks};
+use serde_json::{Value, json};
+
+use crate::Session;
+
+const NAMES: [&str; 5] = ["transparency", "pixels", "position", "artboard", "all"];
+
+/// A document with a pixel layer, which is active.
+fn session() -> (Session, LayerId) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    let id = LayerId(s.execute("layer.new.layer", json!({"name": "Locked"})).unwrap()["layer"].as_u64().unwrap());
+    (s, id)
+}
+
+/// OK in the dialog with the boxes `ticked`: it sends all five.
+fn ok(s: &mut Session, ticked: &[&str]) {
+    let boxes: serde_json::Map<String, Value> = NAMES.iter().map(|name| (name.to_string(), json!(ticked.contains(name)))).collect();
+    s.execute("layer.lockLayers", Value::Object(boxes)).unwrap();
+}
+
+fn names(locks: Locks) -> Vec<&'static str> {
+    let on = [locks.transparency, locks.pixels, locks.position, locks.artboard, locks.all];
+    NAMES.into_iter().zip(on).filter(|(_, on)| *on).map(|(name, _)| name).collect()
+}
+
+/// The locks of the layer in the PSD saved from the document.
+fn saved(s: &Session) -> Vec<&'static str> {
+    let bytes = photocraft_io::export(&s.active().unwrap().doc, "locks.psd", &Default::default()).unwrap().bytes;
+    let doc = photocraft_io::import("locks.psd", &bytes).unwrap().document;
+    names(doc.layers.iter().find(|l| l.name == "Locked").unwrap().locks)
+}
+
+#[test]
+fn a_saved_psd_has_the_measured_locks() {
+    for (ticked, stored) in [
+        (&["transparency"][..], &["transparency"][..]),
+        (&["pixels"], &["transparency", "pixels"]),
+        (&["position"], &["position"]),
+        (&["transparency", "position"], &["transparency", "position"]),
+        (&["pixels", "position", "artboard"], &["transparency", "pixels", "position", "artboard"]),
+        (&["all"], &NAMES),
+        (&[], &[]),
+    ] {
+        let (mut s, _) = session();
+        ok(&mut s, ticked);
+        assert_eq!(saved(&s), stored, "{ticked:?}");
+        // The same after another choice: nothing of that one is left.
+        for before in [&NAMES[..], &["pixels"], &["position"]] {
+            ok(&mut s, before);
+            ok(&mut s, ticked);
+            assert_eq!(saved(&s), stored, "{ticked:?} after {before:?}");
+        }
+    }
+}
+
+#[test]
+fn the_shortcut_still_stores_only_all() {
+    let (mut s, _) = session();
+    s.execute("layer.lockLayers", json!({})).unwrap();
+    assert_eq!(saved(&s), ["all"]);
+    ok(&mut s, &["all"]);
+    s.execute("layer.lockLayers", json!({})).unwrap();
+    assert!(saved(&s).is_empty(), "and unlocks a layer with every lock");
+}
+
+/// A call that names some of the locks only, as scripts do, sets these alone: the pixel lock holds the transparency lock off.
+#[test]
+fn a_call_with_some_of_the_locks_sets_only_these() {
+    for (given, stored) in
+        [(json!({"pixels": true}), &["pixels"][..]), (json!({"all": true}), &["all"]), (json!({"transparency": true, "pixels": true}), &["pixels"])]
+    {
+        let (mut s, _) = session();
+        s.execute("layer.lockLayers", given.clone()).unwrap();
+        assert_eq!(saved(&s), stored, "{given}");
+    }
+}
+
+/// Image in the dialog still lets Apply Layer Mask through, as the panel's pixel lock does.
+#[test]
+fn a_mask_can_be_applied_with_the_dialogs_image_lock() {
+    let (mut s, id) = session();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 8})).unwrap();
+    s.execute("layer.layerMask.revealSelection", json!({})).unwrap();
+    ok(&mut s, &["pixels"]);
+    s.execute("layer.layerMask.apply", json!({})).unwrap();
+    let layer = s.active().unwrap().doc.layer(id).unwrap().clone();
+    assert!(layer.mask.is_none());
+    assert_eq!(names(layer.locks), ["transparency", "pixels"]);
+}

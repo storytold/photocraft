@@ -259,11 +259,13 @@ fn apply_mask(s: &mut Session, p: &Value) -> Result<Value> {
         };
         let layer = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         let mask = layer.mask.take().ok_or_else(|| other("the layer has no layer mask"))?;
-        // Apply accepts the layer's own image-pixel lock alone. Let paint_surface enforce
+        // Apply accepts the layer's own image-pixel lock alone, with the transparency lock the Lock Layers dialog stores
+        // beside it (#30767). Let paint_surface enforce
         // inherited locks and the usual editing restrictions on the edit's working copy.
-        let pixel_lock_only = layer.locks == (photocraft_doc::Locks { pixels: true, ..Default::default() });
+        let locks = layer.locks;
+        let pixel_lock_only = locks == (photocraft_doc::Locks { pixels: true, transparency: locks.transparency, ..Default::default() });
         if pixel_lock_only {
-            layer.locks.pixels = false;
+            layer.locks = Default::default();
         }
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
         let r = bake_bounds(surf, &mask);
@@ -282,7 +284,7 @@ fn apply_mask(s: &mut Session, p: &Value) -> Result<Value> {
             surf.prune();
         }
         if pixel_lock_only {
-            doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.locks.pixels = true;
+            doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.locks = locks;
         }
         Ok(Value::Null)
     })

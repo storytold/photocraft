@@ -129,6 +129,16 @@ impl Locks {
         true
     }
 
+    /// Sets one lock whatever the others are, as the Lock Layers dialog stores it (#30767); false for an unknown name.
+    pub fn store(&mut self, key: &str, on: bool) -> bool {
+        match key {
+            "transparency" => self.transparency = on,
+            "pixels" => self.pixels = on,
+            _ => return self.set(key, on),
+        }
+        true
+    }
+
     /// Whether any lock is set: Photoshop then shows the lock icon on the layer's row.
     pub fn any(self) -> bool {
         self.transparency || self.pixels || self.position || self.artboard || self.all

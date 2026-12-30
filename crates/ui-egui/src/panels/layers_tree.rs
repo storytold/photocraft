@@ -589,7 +589,8 @@ impl LayerTree for PhotoLayers {
         info.label = ui_label(l.label)
             .or_else(|| std::iter::successors(index.parent(*id), |p| index.parent(*p)).find_map(|p| self.layer(&p).and_then(|g| ui_label(g.label))));
         let mut locks = LayerLocks::default();
-        locks.transparency = l.locks.transparency;
+        // Lock Image Pixels includes it, also where both are stored (#4892, #30767).
+        locks.transparency = l.locks.transparency && !l.locks.pixels;
         locks.pixels = l.locks.pixels;
         locks.position = l.locks.position;
         locks.artboard = l.locks.artboard;
