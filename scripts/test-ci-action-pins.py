@@ -51,7 +51,11 @@ class ActionPins(unittest.TestCase):
     def test_every_way_to_write_the_key_is_checked_or_refused(self):
         for line in ("      - 'uses': actions/checkout@v7.0.1", '      - "uses" : actions/checkout@v7.0.1',
                      '      - { uses: actions/checkout@v7.0.1 }', '      - {name: x, "uses": actions/checkout@v7.0.1}',
-                     '      - uses: >-', '        uses:', '      - uses: *checkout', '      - ? uses'):
+                     '      - uses: >-', '        uses:', '      - uses: *checkout', '      - ? uses',
+                     '    steps: [uses: actions/checkout@v7.0.1]', '      - &a uses: actions/checkout@v7.0.1',
+                     '      - !!str uses: actions/checkout@v7.0.1', '      - { ? uses: actions/checkout@v7.0.1 }',
+                     '      - { &a uses: actions/checkout@v7.0.1 }', '      - name: &key uses',
+                     r'      - "\x75ses": actions/checkout@v7.0.1'):
             with self.subTest(line=line):
                 self.assertEqual(len(problems(line)), 1)
 

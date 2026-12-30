@@ -22,8 +22,17 @@ SHARED = 'storytold/craft-common-actions/'
 SHARED_WORKFLOWS = SHARED + '.github/workflows/'
 
 # The standard library only: the main runner's Python has no PyYAML (#25297).
-KEY = re.compile(r'''^\s*(?:-\s+)*(?:uses|'uses'|"uses")\s*:(?:\s+(.*))?$''')
-ELSEWHERE = re.compile(r'''[{,]\s*(?:uses|'uses'|"uses")\s*:|^\s*(?:-\s+)*\?\s*(?:uses|'uses'|"uses")\s*$''')
+NAME = r'''(?:uses|'uses'|"uses")'''
+KEY = re.compile(r'^\s*(?:-\s+)*' + NAME + r'\s*:(?:\s+(.*))?$')
+# A double-quoted key with a hex or Unicode escape may spell `uses` too.
+ANY_NAME = r'(?:' + NAME + r'''|"[^"]*\\[xuU][0-9a-fA-F]{2}[^"]*")'''
+# What may stand before a key: block indicators or a flow opening, then `?`, anchors and tags.
+BEFORE = r'(?:^\s*(?:[-?:]\s+)*|[\[{,]\s*)(?:(?:\?|[&!]\S*)\s+)*'
+ELSEWHERE = re.compile('|'.join((
+    BEFORE + ANY_NAME + r'\s*:',
+    r'^\s*(?:[-?:]\s+)*(?:[&!]\S*\s+)*' + ANY_NAME + r'\s*$',  # its `:` is on a later line
+    r'&[^\s,\[\]{}]+\s+' + NAME + r'(?![\w-])',  # an alias of this anchor can be a key
+)))
 PLAIN = re.compile(r'''[^\s'"#&*!|>{}\[\],%@`][^\s#]*''')
 COMMIT = re.compile(r'[\w.-]+/[\w.-]+(?:/[^@\s]+)?@[0-9a-f]{40}')
 IMAGE = re.compile(r'docker://\S+@sha256:[0-9a-f]{64}')
