@@ -111,7 +111,7 @@ pub(crate) fn high_pass(src: &Image, out: Rect, ctx: &Ctx, radius: f32) -> Vec<f
 /// [`high_pass`] adding `ab_mid` ([`lab_ab_mid`]) to channels 1 and 2 instead of 0.5.
 pub(crate) fn high_pass_with(src: &Image, out: Rect, ctx: &Ctx, radius: f32, ab_mid: Option<f32>) -> Vec<f32> {
     if let Some(boxes) = crate::blur::box_widths(&crate::FilterParams::HighPass { radius }) {
-        let mut blurred = crate::blur::box_passes(src, out, ctx.alpha, &boxes);
+        let mut blurred = crate::blur::box_passes(src, out, ctx.alpha, &boxes, false);
         high_pass_residual(&mut blurred, &src.crop(out), src.ch, ctx.alpha, ab_mid);
         return blurred;
     }
