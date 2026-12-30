@@ -29,7 +29,8 @@ fn ui(app: &mut PhotocraftApp, v: Value) -> Result<Value, String> {
 
 /// The open gallery's stack as the workspace holds it.
 fn effects_of(app: &PhotocraftApp) -> Vec<EffectLayer> {
-    serde_json::from_value(describe(app).unwrap()["effects"].clone()).unwrap()
+    let id = app.gallery.as_ref().expect("the gallery is open").id;
+    app.framework.dialogs.get_by_id::<Hosted>(id).expect("the gallery dialog").workspace().session().effects.clone()
 }
 
 fn source_of(app: &PhotocraftApp) -> Arc<PcGallerySource> {
@@ -670,4 +671,149 @@ fn the_gallery_edits_an_alpha_channel_over_an_adjustment_layer() {
     take(&mut app, &ctx);
     assert_ne!(plane(&app), before);
     assert!(app.session.active().unwrap().doc.layers == layers, "the layers are untouched");
+}
+
+/// The active layer's pixels, a smart object's as rendered.
+fn layer_pixels(app: &PhotocraftApp) -> Vec<f32> {
+    let st = app.session.active().unwrap();
+    st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().read_region(st.doc.bounds())
+}
+
+/// What the open gallery previews at full size.
+fn previewed(app: &PhotocraftApp) -> Vec<f32> {
+    let source = source_of(app);
+    let params = source.command_params(&effects_of(app));
+    preview_pixels(&source.src, source.canvas, &params, source.canvas, 1, &Interrupt::NONE).unwrap().read_region(source.canvas)
+}
+
+fn close(app: &mut PhotocraftApp, how: &str) {
+    let ctx = app.ctx().clone();
+    ui(app, json!({how: true})).unwrap();
+    take(app, &ctx);
+    assert!(app.gallery.is_none() && !app.ui.status_error, "{}", app.ui.status);
+}
+
+/// #28820, #28862: OK applies the random patterns the preview shows, and the window draws others the next time.
+#[test]
+fn random_patterns_are_applied_as_previewed_and_drawn_anew_the_next_time() {
+    let mut app = app();
+    open(&mut app).unwrap();
+    ui(&mut app, json!({"filter": "graphicPen"})).unwrap();
+    ui(&mut app, json!({"add": true})).unwrap();
+    ui(&mut app, json!({"filter": "grain"})).unwrap();
+    assert!(!describe(&app).unwrap().to_string().to_lowercase().contains("seed"), "the window shows no seed");
+    let shown = previewed(&app);
+    close(&mut app, "commit");
+    assert_eq!(layer_pixels(&app), shown);
+    let (_, step) = app.session.journal.last().cloned().unwrap();
+    assert!(!step.to_string().to_lowercase().contains("seed"), "a recorded step stays random: {step}");
+    app.run("edit.undo", json!({})).unwrap();
+    app.run("filter.lastFilter", json!({})).unwrap();
+    assert_ne!(layer_pixels(&app), shown, "Last Filter draws new patterns");
+    app.run("edit.undo", json!({})).unwrap();
+    open(&mut app).unwrap();
+    assert_ne!(previewed(&app), shown, "the next opening draws new patterns");
+    close(&mut app, "cancel");
+}
+
+/// A smart filter opened again keeps its patterns, also one from before they had a seed. An effect added to it gets its own.
+#[test]
+fn a_smart_filter_opened_again_keeps_its_random_patterns() {
+    let mut app = app();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run(KEY, json!({"effects": [{"filter": "graphicPen", "params": {}}]})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let stored = |app: &PhotocraftApp| match &app.session.active().unwrap().doc.layer(layer).unwrap().content {
+        photocraft_doc::LayerContent::Smart(sm) => sm.smart_filters[0].params["effects"].clone(),
+        _ => panic!("not a smart object"),
+    };
+    for older in [false, true] {
+        if older {
+            let params = json!({"effects": [{"filter": "graphicPen", "params": {}}]});
+            app.run("layer.smartFilter.setParams", json!({"index": 0, "params": params, "replace": true})).unwrap();
+        }
+        let before = layer_pixels(&app);
+        open_smart_filter(&mut app, layer, 0).unwrap();
+        assert_eq!(previewed(&app), before, "older: {older}");
+        close(&mut app, "commit");
+        assert_eq!(layer_pixels(&app), before, "older: {older}");
+        open_smart_filter(&mut app, layer, 0).unwrap();
+        let seed = |app: &PhotocraftApp, at: usize| source_of(app).command_params(&effects_of(app))["effects"][at]["params"]["seed"].clone();
+        let own = seed(&app, 0);
+        ui(&mut app, json!({"add": true})).unwrap();
+        assert!(seed(&app, 0) == own && seed(&app, 1) != own, "older: {older}: the added copy has its own pattern, {own} stays below");
+        // Which it keeps without the one it was copied from.
+        let copy = seed(&app, 1);
+        ui(&mut app, json!({"select": 0})).unwrap();
+        ui(&mut app, json!({"delete": true})).unwrap();
+        assert_eq!((effects_of(&app).len(), seed(&app, 0)), (1, copy), "older: {older}");
+        close(&mut app, "cancel");
+        // Also when nothing is drawn between the two, and when the deleted one is back (Undo).
+        open_smart_filter(&mut app, layer, 0).unwrap();
+        let original = effects_of(&app)[0].clone();
+        ui(&mut app, json!({"add": true, "select": 0, "set": {"delete": true}})).unwrap();
+        let copy = effects_of(&app).remove(0);
+        let drawn = |stack: &[EffectLayer]| {
+            source_of(&app).command_params(stack)["effects"].as_array().unwrap().iter().map(|e| e["params"]["seed"].clone()).collect::<Vec<_>>()
+        };
+        let alone = drawn(std::slice::from_ref(&copy));
+        assert!(alone[0] != own && drawn(&[original, copy]) == [own, alone[0].clone()], "older: {older}");
+        close(&mut app, "cancel");
+        open_smart_filter(&mut app, layer, 0).unwrap();
+        ui(&mut app, json!({"add": true})).unwrap();
+        ui(&mut app, json!({"filter": "notePaper"})).unwrap();
+        let shown = previewed(&app);
+        close(&mut app, "commit");
+        assert_eq!(layer_pixels(&app), shown, "older: {older}");
+        let effects = stored(&app);
+        let seeds: Vec<f64> = ["graphicPen", "notePaper"]
+            .map(|key| effects.as_array().unwrap().iter().find(|e| e["filter"] == key).unwrap()["params"]["seed"].as_f64().unwrap())
+            .to_vec();
+        assert_eq!((seeds[0] == 0.0, seeds[1] == 0.0), (older, false), "{effects}");
+    }
+}
+
+/// A script can only send the whole stack to change it at once, and the window shows it no seeds to send along.
+#[test]
+fn a_script_that_sends_the_whole_stack_keeps_the_patterns_of_a_smart_filter() {
+    let mut app = app();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let pen = |seed: u32| json!({"filter": "graphicPen", "params": {"seed": seed}});
+    app.run(KEY, json!({"effects": [pen(5), {"filter": "grain", "params": {"seed": 6}}, pen(7)]})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    open_smart_filter(&mut app, layer, 0).unwrap();
+    let seeds = |app: &PhotocraftApp| -> Vec<Option<f64>> {
+        let params = source_of(app).command_params(&effects_of(app));
+        params["effects"].as_array().unwrap().iter().map(|effect| effect["params"]["seed"].as_f64()).collect()
+    };
+    let mut stack = serde_json::to_value(effects_of(&app)).unwrap();
+    stack[1]["params"]["contrast"] = json!(80);
+    ui(&mut app, json!({"effects": stack})).unwrap();
+    assert_eq!(seeds(&app), [Some(5.0), Some(6.0), Some(7.0)], "one value changed");
+    stack.as_array_mut().unwrap().insert(0, json!({"filter": "chrome", "params": {}, "visible": true}));
+    ui(&mut app, json!({"effects": stack})).unwrap();
+    assert_eq!(seeds(&app), [None, Some(5.0), Some(6.0), Some(7.0)], "an effect put on top");
+    // And those of the window: a copy whose original was deleted does not get the pattern of that one.
+    ui(&mut app, json!({"select": 1})).unwrap();
+    ui(&mut app, json!({"add": true, "select": 1, "set": {"delete": true}})).unwrap();
+    let shown = seeds(&app);
+    assert!(shown[1] != Some(5.0) && shown[2..] == [Some(6.0), Some(7.0)], "{shown:?}");
+    let mut stack = serde_json::to_value(effects_of(&app)).unwrap();
+    stack[2]["params"]["contrast"] = json!(30);
+    ui(&mut app, json!({"effects": stack})).unwrap();
+    assert_eq!(seeds(&app), shown, "sent again with one value changed");
+    close(&mut app, "cancel");
+}
+
+/// The window has no control for a seed, so it does not take one over from a script's run either.
+#[test]
+fn the_seed_of_a_script_is_not_carried_over_into_the_window() {
+    let mut app = app();
+    app.run(KEY, json!({"effects": [{"filter": "graphicPen", "params": {"seed": 7}}]})).unwrap();
+    let scripted = layer_pixels(&app);
+    app.run("edit.undo", json!({})).unwrap();
+    open(&mut app).unwrap();
+    assert_eq!(effects_of(&app)[0].filter, "graphicPen", "it starts from the last stack");
+    assert_ne!(previewed(&app), scripted);
+    close(&mut app, "cancel");
 }

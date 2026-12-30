@@ -6,6 +6,7 @@
 //! [`crate::filters::run_filter`]: selection, smart objects (recorded as a smart filter),
 //! history, channels and `filter.lastFilter` all work. The foreground/background colours the
 //! Sketch filters read are recorded as explicit params, so smart filters re-render identically.
+//! So is the seed of a filter that draws a new random pattern on every run ([`seeded_params`]).
 
 use photocraft_algo::{FilterParams, GalleryEffect, GalleryFilter, GalleryParamKind};
 use serde_json::{Map, Value, json};
@@ -55,7 +56,27 @@ pub fn effect_from_json(filter: GalleryFilter, p: &Value, fallback: &Value) -> G
     if let Some(c) = pick("glowColor") {
         e.color = c;
     }
+    if filter.draws_new_pattern() {
+        e.seed = crate::filters_ext::pattern_seed(p).unwrap_or(0);
+    }
     e
+}
+
+/// Whether filter `id` has effects that draw a new random pattern on every run: the params objects of `p` that hold their
+/// seeds, the command's own for one effect and each effect's in a `filter.filterGallery` stack (#28820, #28862).
+pub(crate) fn seeded_params<'a>(id: &str, p: &'a mut Value) -> Vec<&'a mut Value> {
+    if draws_new_pattern(id) {
+        return vec![p];
+    }
+    let effects = if id == "filter.filterGallery" { p.get_mut("effects").and_then(Value::as_array_mut) } else { None };
+    let random = |effect: &Value| effect.get("filter").and_then(Value::as_str).is_some_and(draws_new_pattern);
+    let params = |effect: &'a mut Value| if effect.get("params").is_some_and(Value::is_object) { &mut effect["params"] } else { effect };
+    effects.into_iter().flatten().filter(|effect| random(effect)).map(params).collect()
+}
+
+/// Whether the gallery filter of this key or command id draws a new random pattern on every run.
+pub fn draws_new_pattern(filter: &str) -> bool {
+    GalleryFilter::from_key(filter).is_some_and(GalleryFilter::draws_new_pattern)
 }
 
 /// The effect stack of a `filter.filterGallery` params object. Entries are
@@ -88,7 +109,7 @@ pub fn params_for(id: &str, p: &Value) -> Option<FilterParams> {
     Some(FilterParams::FilterGallery { effects: vec![effect_from_json(f, p, &Value::Null)] })
 }
 
-/// An unknown choice name or a wrong-typed choice is a bad-params error, for one gallery filter
+/// An unknown choice name, a wrong-typed choice or a seed that is none is a bad-params error, for one gallery filter
 /// or each effect of a `filter.filterGallery` stack. Checked only for new invocations (via
 /// `filters::validate_params`); stored smart filters keep decoding tolerantly.
 pub(crate) fn validate_params(id: &str, p: &Value) -> Result<()> {
@@ -97,17 +118,22 @@ pub(crate) fn validate_params(id: &str, p: &Value) -> Result<()> {
         for (k, item) in p.get("effects").and_then(Value::as_array).into_iter().flatten().enumerate() {
             let Some(f) = item.get("filter").and_then(Value::as_str).and_then(GalleryFilter::from_key) else { continue };
             let params = item.get("params").filter(|v| v.is_object()).unwrap_or(item);
-            check_choices(f, params).map_err(|m| bad(format!("effect {k}: {m}")))?;
+            check_values(f, params).map_err(|m| bad(format!("effect {k}: {m}")))?;
         }
         return Ok(());
     }
     match id.strip_prefix("filter.gallery.").and_then(GalleryFilter::from_key) {
-        Some(f) => check_choices(f, p).map_err(bad),
+        Some(f) => check_values(f, p).map_err(bad),
         None => Ok(()),
     }
 }
 
-fn check_choices(f: GalleryFilter, p: &Value) -> std::result::Result<(), String> {
+fn check_values(f: GalleryFilter, p: &Value) -> std::result::Result<(), String> {
+    // As the parameter schema checks the seeds of the other filters; null is no seed.
+    let is_seed = |v: &Value| v.is_null() || v.as_f64().is_some_and(|n| n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&n));
+    if f.draws_new_pattern() && p.get("seed").is_some_and(|v| !is_seed(v)) {
+        return Err(format!("`seed` must be an integer in 0..{}", u32::MAX));
+    }
     for prm in f.params() {
         let (Some(v), GalleryParamKind::Choice(names)) = (p.get(prm.key), &prm.kind) else { continue };
         let ok = match v {
@@ -263,4 +289,8 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+mod sketch_random_pattern_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod texture_random_pattern_tests;
