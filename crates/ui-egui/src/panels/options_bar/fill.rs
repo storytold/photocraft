@@ -180,14 +180,19 @@ fn bucket_mode_entries_with(app: &PhotocraftApp, behind: bool) -> Vec<Entry<Pain
 
 /// The swatch's tooltip: the pattern's name, size and, when known, the mode of the document it was defined from.
 pub(crate) fn pattern_tip(p: &photocraft_doc::Pattern) -> String {
-    let (w, h) = (p.width.to_string(), p.height.to_string());
+    pattern_tip_at(p, (p.width, p.height), p.display_name())
+}
+
+/// A library preview may be much smaller than the tile it represents.
+pub(crate) fn pattern_tip_at(p: &photocraft_doc::Pattern, (width, height): (u32, u32), name: &str) -> String {
+    let (w, h) = (width.to_string(), height.to_string());
     match p.source_mode {
         Some(mode) => {
             let mode = tl!(crate::canvas::mode_name(mode));
             // The name goes last: a placeholder written in it must not be filled in as one.
-            crate::i18n::fmt(tl!("{name} ({w} by {h} pixels, {mode} mode)"), &[("w", &w), ("h", &h), ("mode", mode), ("name", p.display_name())])
+            crate::i18n::fmt(tl!("{name} ({w} by {h} pixels, {mode} mode)"), &[("w", &w), ("h", &h), ("mode", mode), ("name", name)])
         }
-        None => crate::i18n::fmt(tl!("{name} ({w} by {h} pixels)"), &[("w", &w), ("h", &h), ("name", p.display_name())]),
+        None => crate::i18n::fmt(tl!("{name} ({w} by {h} pixels)"), &[("w", &w), ("h", &h), ("name", name)]),
     }
 }
 

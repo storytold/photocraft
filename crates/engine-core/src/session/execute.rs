@@ -588,6 +588,10 @@ impl Session {
         {
             return crate::layer_multi_cmds::can_group_named_layer(self, target);
         }
+        // A named layer replaces the whole selection, even if it is itself selected (#30852).
+        if spec.id == "view.newGuidesFromShape" && params.get("layer").is_some_and(|l| !l.is_null()) {
+            return crate::file_cmds::has_shape(self, commands::explicit_layer(self, params).map_err(|e| e.to_string())?);
+        }
         // Copy Shape Attributes naming its layer likewise copies that shape layer whatever is active
         // or selected.
         if spec.id == "layer.copyShapeAttributes" && params.get("layer").is_some_and(|l| !l.is_null()) {
@@ -636,7 +640,8 @@ impl Session {
     /// when `params` name an existing layer of the active document: checked on that layer rather
     /// than on the active one, which stays active (#466). A script, action or agent can then
     /// Replace Contents, Rasterize or Merge Down a layer without selecting it first. `None` for
-    /// other commands, or without such a layer.
+    /// other commands, or without such a layer; layer styles and New Guides From Shape refuse a
+    /// missing one here with [`EngineError::UnknownLayer`].
     pub(crate) fn explicit_layer_enabled(&mut self, spec: &commands::CommandSpec, params: &Value) -> Result<Option<std::result::Result<(), String>>> {
         if !spec.params.contains("\"layer\":id") {
             return Ok(None);
@@ -660,7 +665,8 @@ impl Session {
         };
         let Some(d) = self.active_mut() else { return Ok(None) };
         if d.doc.layer(target).is_none() {
-            if commands::layer_style_rejects_background(spec.id) {
+            // New Guides From Shape likewise names the layers there are (#30852).
+            if commands::layer_style_rejects_background(spec.id) || spec.id == "view.newGuidesFromShape" {
                 return Err(EngineError::UnknownLayer { id: target, known: commands::layer_listing(&d.doc) });
             }
             return Ok(None);
