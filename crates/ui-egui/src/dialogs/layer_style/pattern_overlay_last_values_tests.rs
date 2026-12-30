@@ -146,7 +146,7 @@ fn a_deleted_pattern_falls_back_to_the_first_library_pattern() {
 #[test]
 fn a_remembered_pattern_id_does_not_find_a_pattern_of_that_name() {
     let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
-    let (pattern, mut expected) = commit_custom_overlay(&mut app);
+    let (pattern, expected) = commit_custom_overlay(&mut app);
     let [first, other] = [0, 1].map(|index| app.session.patterns.items[index].id.clone());
     app.run("pattern.rename", json!({"pattern": other, "name": pattern})).unwrap();
     // The document holds the renamed pattern as well as the library.
@@ -155,12 +155,35 @@ fn a_remembered_pattern_id_does_not_find_a_pattern_of_that_name() {
     app.run("layer.new.layer", json!({})).unwrap();
     let dialog = open_pattern_overlay(&mut app);
     assert_eq!(params(&app, dialog), expected);
+    let (preview, _) = preview_document(&app).unwrap();
+    let (_, _, layer) = app.layer_style_target.unwrap();
+    let [Effect::PatternOverlay { id, .. }] = preview.layer(layer).unwrap().effects.items.as_slice() else { panic!("previewed Pattern Overlay") };
+    assert_eq!(id, &pattern);
+    ok(&mut app, dialog);
+    let applied = layer_effects(&app.session);
+    let [Effect::PatternOverlay { id, .. }] = applied.as_slice() else { panic!("committed Pattern Overlay") };
+    assert_eq!(id, &pattern);
+
+    new_document(&mut app);
+    app.run("layer.layerStyle.patternOverlay", json!({"pattern": other})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let saved_pattern = app.session.patterns.items.iter().find(|item| item.id == pattern).unwrap().clone();
+    app.run("pattern.delete", json!({"pattern": pattern})).unwrap();
+    let dialog = open_pattern_overlay(&mut app);
+    let mut fallback = expected.clone();
+    fallback["pattern"] = json!(first);
+    assert_eq!(params(&app, dialog), fallback);
     cancel(&mut app, dialog);
 
-    app.run("pattern.delete", json!({"pattern": pattern})).unwrap();
-    expected["pattern"] = json!(first);
+    // Losing the pattern while the dialog is open must use the same fallback as opening without it.
+    app.session.patterns.upsert(saved_pattern);
     let dialog = open_pattern_overlay(&mut app);
     assert_eq!(params(&app, dialog), expected);
+    app.run("pattern.delete", json!({"pattern": pattern})).unwrap();
+    ok(&mut app, dialog);
+    let applied = layer_effects(&app.session);
+    let [Effect::PatternOverlay { id, .. }] = applied.as_slice() else { panic!("committed Pattern Overlay") };
+    assert_eq!(id, &first);
 }
 
 /// A file can hold a pattern without an id, which only its name finds.
@@ -542,6 +565,7 @@ fn an_overlay_brought_back_by_reset_is_the_layers_own() {
         (json!({"opacity": 80}), edit_to_80, 80.0),
         (json!({"opacity": 80}), reset_then_relink, 40.0),
         (json!({"link": false}), nothing, 40.0),
+        (json!({"link": false}), reset_then_relink, 40.0),
     ];
     for (change, then, remembered) in cases {
         let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());

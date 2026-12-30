@@ -10,7 +10,9 @@ use craft::ui::contract::Entry;
 use craft::ui::dialog::DialogId;
 use serde_json::{Map, Value};
 
-use super::{BLENDING, blend_modes, blending_options_modes, contour, dialog_specs, gradient_field, point, style_params};
+use super::{
+    BLENDING, PATTERN_OVERLAY_AT_LOAD, RECALLED_PATTERN, blend_modes, blending_options_modes, contour, dialog_specs, gradient_field, point, style_params,
+};
 use crate::{PhotocraftApp, color_picker_ui};
 
 /// The prefix of a page's parameter field: `p:blendingOptions`, `p:fx1`.
@@ -86,6 +88,7 @@ fn set_effect(app: &mut PhotocraftApp, id: DialogId, page: &str, value: &Value) 
         match key.as_str() {
             "on" => turn = Some(flag(key, v)?),
             "fx" => return Err("`fx` is the effect the dialog loaded; it is read only".into()),
+            PATTERN_OVERLAY_AT_LOAD | RECALLED_PATTERN => return Err(format!("`{field}` has no value `{key}`")),
             "enabled" => return Err(format!("`{field}` sets the effect's check box as `on`, not `enabled`")),
             _ => {
                 let checked = check(&spec, &modes, &held, key, v).map_err(|refused| refused.unwrap_or_else(|| format!("`{field}` has no value `{key}`")))?;

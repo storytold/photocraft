@@ -654,7 +654,7 @@ pub struct PhotocraftApp {
     /// keyed by the dialog.
     pub(crate) opened_on_satin: bool,
     pub(crate) layer_style_target: Option<(craft::ui::dialog::DialogId, DocId, photocraft_doc::LayerId)>,
-    /// The open Layer Style dialog's loaded instances, each with the snapshot it was loaded with.
+    /// The open Layer Style dialog's loaded instance snapshots for effects other than Pattern Overlay.
     pub(crate) layer_style_loaded: Vec<(craft::imaging::layer_style::EffectId, String)>,
     pub(crate) layer_style_pattern_edits: dialogs::layer_style::PatternOverlayEdits,
     /// The layer's name the open Layer Style dialog's Name field started with: OK renames only when the field differs.
