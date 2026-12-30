@@ -3073,7 +3073,7 @@ fn uses_angle_dial(command: &str, key: &str) -> bool {
 }
 
 /// Give the angle row its dial when the command has one.
-fn angle_row(command: &str, p: Param) -> Param {
+fn angle_row(command: &str, mut p: Param) -> Param {
     let ParamKind::Range { min, max, default, .. } = p.kind else { return p };
     if command == emboss_angle::COMMAND && p.key == "angle" {
         return emboss_angle::param(p.label, min, max, default);
@@ -3083,7 +3083,11 @@ fn angle_row(command: &str, p: Param) -> Param {
     }
     let kind = match command {
         "layer.layerStyle.globalLight" => ParamKind::angle_in(min, max, default, 0),
-        "filter.lensCorrection" => ParamKind::angle_in(min, max, default, 2),
+        "filter.lensCorrection" => {
+            // The later range-row unit pass does not visit dials.
+            p.kind = ParamKind::angle_in(min, max, default, 2);
+            return p.unit(UnitKind::Degrees);
+        }
         _ => ParamKind::angle(default),
     };
     Param::new(p.key, p.label, kind)
