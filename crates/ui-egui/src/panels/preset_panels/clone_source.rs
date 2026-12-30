@@ -150,16 +150,31 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let out = LinkedFields::new(tl!("Size"), Bind::bound(&mut size), Bind::bound(&mut linked)).captions(["W", "H"]).range(1.0..=400.0).decimals(1).show(ui);
         if let Some(new) = out.edit.events.landed() {
             let gesture = out.edit.events.last().and_then(EditEvent::id);
-            if let Some(w) = new[0].same().copied().flatten().filter(|w| (w - slot.scale[0]).abs() > 1e-9) {
-                set = Some((json!({"width": w}), gesture));
-            } else if let Some(h) = new[1].same().copied().flatten().filter(|h| (h - slot.scale[1]).abs() > 1e-9) {
-                set = Some((json!({"height": h}), gesture));
-            }
-            if slot.linked
-                && !keepable
-                && let Some((params, _)) = &mut set
-            {
-                params["linked"] = json!(false);
+            let new_w = new[0].same().copied().flatten();
+            let new_h = new[1].same().copied().flatten();
+            let w_changed = new_w.is_some_and(|v| (v - w).abs() > 1e-9);
+            let h_changed = new_h.is_some_and(|v| (v - h).abs() > 1e-9);
+            if w_changed || h_changed {
+                let mut params = serde_json::Map::new();
+                // While linked, send both values so `cloneSource.set` keeps the pair `LinkedFields` produced
+                // (including restoring unequal W and H on Escape rather than copying one to both, #35533).
+                if let (Some(w), Some(h)) = (new_w, new_h)
+                    && shown_linked
+                {
+                    params.insert("width".into(), json!(w));
+                    params.insert("height".into(), json!(h));
+                } else {
+                    if w_changed && let Some(w) = new_w {
+                        params.insert("width".into(), json!(w));
+                    }
+                    if h_changed && let Some(h) = new_h {
+                        params.insert("height".into(), json!(h));
+                    }
+                }
+                if slot.linked && !keepable {
+                    params.insert("linked".into(), json!(false));
+                }
+                set = Some((Value::Object(params), gesture));
             }
         }
         if let Some(&now) = out.link.landed().filter(|&&now| now != shown_linked) {
