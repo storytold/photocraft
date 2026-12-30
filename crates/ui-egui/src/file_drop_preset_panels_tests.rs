@@ -179,8 +179,10 @@ fn kit_dropped(background: bool) -> Box<PhotocraftApp> {
     app.open_dropped(&ctx, vec![dropped_bytes("Kit.abr", abr_bytes())], DropTo::Window);
     assert!(!is_front(&app, "brushes"));
     app.background_jobs = background;
+    let initial = panel_snapshot(&app);
     app.open_dropped(&ctx, vec![dropped_bytes("Kit.abr", abr_bytes())], DropTo::Window);
     assert!(crate::dialogs::alerts::prompt_tagged::<crate::preset_group_prompt::PresetClash>(&app).is_some(), "the group question opens");
+    assert_eq!(panel_snapshot(&app), initial, "opening the group question for a dropped .abr must keep panels (background: {background})");
     app
 }
 
