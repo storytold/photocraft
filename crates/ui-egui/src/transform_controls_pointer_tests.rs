@@ -475,6 +475,7 @@ fn move_pointer_still_reaches_the_liquify_workspace() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 120, "height": 80, "depth": 8})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"contents": "black"})).unwrap();
     app.sync_views();
     let ctx = crate::canvas::testing::ctx(&app);
     accepted(&mut app, "ui.set", json!({"tool": "Move", "moveShowTransform": true}));

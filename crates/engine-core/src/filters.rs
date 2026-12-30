@@ -635,6 +635,14 @@ fn no_visible_pixels_refusal(s: &Session, p: &Value, message: &str, count_beside
     Ok(())
 }
 
+/// The workspace and the command explain the same refusal (#30786).
+pub const LIQUIFY_EMPTY: &str = "Liquify needs pixels to warp. The layer is empty.";
+
+/// Check the whole layer, including paint outside the canvas. A mask or channel is its own target.
+pub fn check_liquify_target(s: &Session, p: &Value) -> Result<()> {
+    no_visible_pixels_refusal(s, p, LIQUIFY_EMPTY, true)
+}
+
 /// The alert for a filter that cannot run on an empty pixel layer.
 pub const SELECTED_AREA_EMPTY: &str = "Could not complete the command because the selected area is empty.";
 
@@ -763,7 +771,7 @@ pub(crate) const MINIMUM_ID: &str = "filter.other.minimum";
 
 /// Refuses empty-layer targets before dispatch drops a floating selection (#27243, #30898).
 pub(crate) fn pre_drop_empty_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
-    if matches!(id, BOX_BLUR_ID | MINIMUM_ID) && crate::float_cmds::drops_for(s, id) {
+    if matches!(id, BOX_BLUR_ID | MINIMUM_ID | crate::distort_cmds::LIQUIFY) && crate::float_cmds::drops_for(s, id) {
         empty_filter_refusal_for(s, id, p)?;
     }
     Ok(())
@@ -771,6 +779,7 @@ pub(crate) fn pre_drop_empty_refusal(s: &Session, id: &str, p: &Value) -> Result
 
 pub(crate) fn empty_filter_refusal_for(s: &Session, id: &str, p: &Value) -> Result<()> {
     match id {
+        crate::distort_cmds::LIQUIFY => check_liquify_target(s, p),
         BOX_BLUR_ID => empty_raster_refusal(s, p, BOX_BLUR_EMPTY),
         // Paint beside the canvas runs as before, also when the layer is opaque by default (#30898).
         MINIMUM_ID => no_visible_pixels_refusal(s, p, MINIMUM_EMPTY, true),
