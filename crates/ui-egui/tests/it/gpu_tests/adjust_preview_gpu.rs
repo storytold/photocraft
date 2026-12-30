@@ -218,6 +218,8 @@ fn preview_layer_composites_on_the_gpu_like_the_command() {
                     let params = sample(kind);
                     let preview = match preview_document(&doc, target, kind, &params) {
                         Ok(p) => p,
+                        // Gradient Map is unavailable in 32-bit documents (#14696).
+                        Err(_) if kind == "gradientMap" && depth == SampleType::F32 => continue,
                         Err(e) => {
                             // Only grayscale kinds that make colour keep the CPU proxy preview.
                             assert_eq!(mode, ColorMode::Grayscale, "{kind}: {e}");
