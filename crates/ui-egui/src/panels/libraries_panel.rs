@@ -107,10 +107,10 @@ enum Focus {
 /// The passes a control asks for the focus in at most, until it holds it: a pass can be thrown away, with its request.
 const FOCUS_PASSES: u8 = 6;
 
-/// What the files said, and when they were read.
+/// What the files said, and when they were read ([`LibrariesUi::now`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Contents {
-    at: Option<(u64, Option<String>)>,
+    at: Option<(u64, u64, Option<String>)>,
     libraries: Vec<Library>,
     /// The open library's.
     items: Vec<LibraryItem>,
@@ -135,6 +135,9 @@ pub struct LibrariesUi {
     contents: Contents,
     /// The main window has the focus.
     in_front: bool,
+    /// How often the user came back to one of the program's windows. Counted, as a pass that only measures the panel reads the files
+    /// too, and the one that draws it must still see that they are new.
+    returns: u64,
 }
 
 /// What a pass of the panel asks the app for.
@@ -177,10 +180,14 @@ impl LibrariesUi {
         self.focus.is_some_and(|(focus, _)| focus == control) && !craft::ui::runtime::measure::active(ui.ctx())
     }
 
+    /// All that tells whether the files may have changed, with the library that is open.
+    fn now(&self) -> (u64, u64, Option<String>) {
+        (libraries_revision(), self.returns, self.open.clone())
+    }
+
     /// Reads the files again when they may have changed.
     fn refresh(&mut self, session: &Session) {
-        let at = Some((libraries_revision(), self.open.clone()));
-        if self.contents.at == at {
+        if self.contents.at.as_ref() == Some(&self.now()) {
             return;
         }
         self.contents = Contents::read(session, self.open.as_deref());
@@ -190,7 +197,7 @@ impl LibrariesUi {
             self.focus = None;
         }
         // The files read were those of the library that is open now.
-        self.contents.at = Some((libraries_revision(), self.open.clone()));
+        self.contents.at = Some(self.now());
         let (libraries, items) = (&self.contents.libraries, &self.contents.items);
         self.row = self.row.take().filter(|id| libraries.iter().any(|library| library.id == *id));
         self.selected = self.selected.take().filter(|id| items.iter().any(|item| item.id == *id));
@@ -224,8 +231,7 @@ impl Contents {
 pub(crate) fn panel_key(app: &PhotocraftApp) -> impl std::hash::Hash + use<> {
     let state = &app.ui.libraries;
     let form = state.form.as_ref().map(|form| (form.library.clone(), form.name.clone()));
-    let stale = state.contents.at.is_none();
-    (libraries_revision(), state.open.clone(), form, state.selected.clone(), state.focus, stale, type_tool::families_key())
+    (state.now(), form, state.selected.clone(), state.focus, type_tool::families_key())
 }
 
 /// Runs in every frame, also while the panel is hidden: another program may change the files while the user is in its
@@ -235,7 +241,7 @@ pub(crate) fn tick(app: &mut PhotocraftApp) {
     if in_front != app.ui.libraries.in_front {
         app.ui.libraries.in_front = in_front;
         if in_front {
-            app.ui.libraries.contents.at = None;
+            app.ui.libraries.returns += 1;
         }
     }
 }
@@ -243,7 +249,7 @@ pub(crate) fn tick(app: &mut PhotocraftApp) {
 /// A document window's part of [`tick`] (`ctx` draws it): the user can come back to that window too.
 pub(crate) fn check_window(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if ctx.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::WindowFocused(true)))) {
-        app.ui.libraries.contents.at = None;
+        app.ui.libraries.returns += 1;
         ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
 }
