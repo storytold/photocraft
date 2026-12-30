@@ -142,7 +142,7 @@ fn growth_for_something_else_leaves_the_value() {
     }
 }
 
-/// Scaling, turning, cropping and resizing the canvas were not measured: a board counts from the canvas corner then, as before.
+/// Scaling, turning, warping, cropping and resizing the canvas were not measured: a board counts from the canvas corner then, as before.
 #[test]
 fn a_resized_turned_or_cropped_document_counts_from_the_canvas_corner() {
     for (command, params) in [
@@ -151,6 +151,8 @@ fn a_resized_turned_or_cropped_document_counts_from_the_canvas_corner() {
         ("image.crop", json!({"x": 0, "y": 20, "width": 1600, "height": 900})),
         ("image.canvasSize", json!({"width": 1600, "height": 1200, "anchor": "bottom"})),
         ("image.perspectiveCrop", json!({"corners": [[0, 20], [1600, 20], [1600, 920], [0, 920]], "width": 1600, "height": 900})),
+        // A projective warp whose affine fit is the identity.
+        ("image.perspectiveCrop", json!({"corners": [[10, 10], [1590, -10], [1610, 910], [-10, 890]], "width": 1600, "height": 900})),
     ] {
         let (mut h, [first, ..]) = page();
         type_into(&mut h, "Y", "-50");
