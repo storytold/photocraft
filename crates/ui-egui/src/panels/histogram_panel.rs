@@ -617,7 +617,7 @@ fn show_bitmap_empty(app: &PhotocraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let expanded = app.ui.histogram.settings.view != ScopeView::Compact;
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(tl!("Channel")).color(t.text_faint));
-        ui.add_enabled(false, egui::TextEdit::singleline(&mut String::new()).desired_width(120.0));
+        ui.add_enabled(false, egui::TextEdit::singleline(&mut String::new()).id_salt("histogram-bitmap-channel").desired_width(120.0));
     });
     ui.allocate_ui(egui::vec2(ui.available_width(), 120.0), |ui| {
         ui.centered_and_justified(|ui| {
@@ -627,7 +627,7 @@ fn show_bitmap_empty(app: &PhotocraftApp, ui: &mut egui::Ui, t: &Tokens) {
     if expanded {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(tl!("Source")).color(t.text_faint));
-            ui.add_enabled(false, egui::TextEdit::singleline(&mut String::new()).desired_width(120.0));
+            ui.add_enabled(false, egui::TextEdit::singleline(&mut String::new()).id_salt("histogram-bitmap-source").desired_width(120.0));
         });
     }
 }

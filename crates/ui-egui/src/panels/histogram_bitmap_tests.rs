@@ -81,11 +81,28 @@ fn bitmap_shows_an_empty_histogram_and_no_statistics() {
     assert_eq!(reported["stats"], Value::Null, "ui.inspect reports no statistics for a Bitmap document");
     let fields: Vec<_> = h.get_all_by_role(Role::TextInput).collect();
     assert_eq!(fields.len(), 2, "Channel and Source fields, and nothing else editable");
+    let field_ids: Vec<_> = fields.iter().map(|field| field.accesskit_node().id()).collect();
+    assert_ne!(field_ids[0], field_ids[1], "Channel and Source placeholders must not share a widget id");
     for field in &fields {
         assert!(field.accesskit_node().is_disabled(), "the field is disabled");
         assert_eq!(field.accesskit_node().value().as_deref(), Some(""), "the field is blank");
     }
     assert!(h.query_all_by_label("∅").next().is_some(), "the empty plot shows the empty-set symbol");
+}
+
+#[test]
+fn bitmap_compact_view_omits_the_source_field() {
+    let mut h = panel();
+    h.state_mut().ui.histogram.settings.view = craft::imaging::ui::scopes::ScopeView::Compact;
+    bitmap_document(&mut h);
+    h.run_steps(8);
+    let app = h.state();
+    assert_eq!(app.session.active().unwrap().doc.mode, ColorMode::Bitmap);
+    assert_eq!(inspect(app)["sourceShown"], json!(false), "Compact view shows no Source field for a Bitmap document");
+    let fields: Vec<_> = h.get_all_by_role(Role::TextInput).collect();
+    assert_eq!(fields.len(), 1, "only the disabled Channel field in Compact view");
+    assert!(fields[0].accesskit_node().is_disabled(), "the Channel field is disabled");
+    assert_eq!(fields[0].accesskit_node().value().as_deref(), Some(""), "the Channel field is blank");
 }
 
 #[test]
