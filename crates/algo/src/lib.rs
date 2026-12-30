@@ -40,6 +40,8 @@ mod denoise;
 pub mod dff;
 pub mod direct;
 #[cfg(test)]
+mod displace_stretch_alignment_tests;
+#[cfg(test)]
 mod displace_wrap_seam_tests;
 mod distort;
 mod distort2;
@@ -56,11 +58,15 @@ mod filter_gallery_glass_tests;
 #[cfg(test)]
 mod filter_gallery_ocean_ripple_magnitude_tests;
 #[cfg(test)]
+mod filter_gallery_sketch_tone_tests;
+#[cfg(test)]
 mod filter_gallery_stained_glass_cells_tests;
 mod fxutil;
 mod gallery;
 pub mod hdr;
 pub mod histogram;
+#[cfg(test)]
+mod hsb_hsl_hue_scale_tests;
 mod image;
 pub mod inpaint;
 pub mod lcp;
@@ -1123,7 +1129,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::PathBlur { paths } => gallery::path(src, out, ctx, paths),
         FilterParams::Blur { transparency_locked } => other2::blur_kernel(src, out, ctx, *transparency_locked),
         FilterParams::Custom { kernel, scale, offset } => other2::custom(src, out, ctx, kernel, *scale, *offset),
-        FilterParams::HsbHsl { input, output } => other2::hsb_hsl(src, out, ctx, *input, *output),
+        FilterParams::HsbHsl { input, output } => other2::hsb_hsl(src, out, ctx, *input, *output, photocraft_color::SampleType::F32),
         FilterParams::HdrToning(options) => tone::checked_hdr::run_image(src, out, ctx, options),
         FilterParams::Percentile(options) => rank::run_image(src, out, ctx, options),
         FilterParams::ChannelNoise(options) => channel_noise::run_image(src, out, ctx, options),
@@ -1840,6 +1846,7 @@ fn apply_tiled_with_impl(
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
                 }
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
+                FilterParams::HsbHsl { input, output } if rgb_document => Some(other2::hsb_hsl(src, *t, &ctx, input, output, fmt.sample)),
                 FilterParams::TraceContour { level, upper } => Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample)),
                 _ => Some(kernel(params, src, *t, &ctx)),
             },
@@ -1950,7 +1957,7 @@ fn apply_box_blur(
     let band = i32::try_from(RESULT_BUDGET / column_bytes.max(1)).unwrap_or(i32::MAX).max(blur::STRIP) / blur::STRIP * blur::STRIP;
     let bands: Vec<Rect> = (area.x0..area.x1).step_by(band as usize).map(|x| Rect::new(x, area.y0, x.saturating_add(band).min(area.x1), area.y1)).collect();
     for (i, b) in bands.iter().enumerate() {
-        let strips = blur::box_blur(src, &read, *b, n, fmt.alpha, boxes, ctl)?;
+        let strips = blur::box_blur(src, &read, *b, (n, fmt.alpha), boxes, matches!(params, FilterParams::GaussianBlur { .. }), ctl)?;
         // Each strip lies in one tile column: the columns' tiles are written in parallel.
         let mut columns: Vec<(Surface, Vec<blur::Strip>)> = Vec::new();
         for (t, data) in strips {
@@ -2228,6 +2235,8 @@ mod filter_gallery_grain_strength_tests;
 #[cfg(test)]
 mod filter_gallery_graphic_pen_tests;
 #[cfg(test)]
+mod filter_gallery_patchwork_relief_tests;
+#[cfg(test)]
 mod filter_gallery_patchwork_squares_tests;
 #[cfg(test)]
 mod filter_gallery_photocopy_tests;
@@ -2255,6 +2264,8 @@ mod paint_bucket_transparent_seed_tests;
 mod pinch_profile_tests;
 #[cfg(test)]
 mod polar_non_square_tests;
+#[cfg(test)]
+mod radial_blur_zoom_extent_tests;
 #[cfg(test)]
 mod reduce_noise_feather_tests;
 #[cfg(test)]

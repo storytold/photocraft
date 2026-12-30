@@ -990,12 +990,16 @@ fn quick_actions_section(app: &PhotocraftApp, ui: &mut egui::Ui, content: &Layer
         return;
     }
     let enabled = !several_pixel_layers(app);
-    // The inspector's widget ids change with the layer. Smart objects share this choice for the session.
-    let key = egui::Id::unique("properties.smart_object.quick_actions.open");
-    let smart = matches!(content, LayerContent::Smart(_));
+    // The inspector's widget ids change with the layer. Smart objects share this choice for the session, and so do type
+    // layers among themselves (#31507).
+    let key = match content {
+        LayerContent::Smart(_) => Some(egui::Id::unique("properties.smart_object.quick_actions.open")),
+        LayerContent::Text(_) => Some(egui::Id::unique("properties.type_layer.quick_actions.open")),
+        _ => None,
+    };
     let mut open = true;
     let mut section = Section::new(tl!("Quick Actions"));
-    if smart {
+    if let Some(key) = key {
         open = ui.ctx().data(|data| data.get_temp(key)).unwrap_or(true);
         section = section.open(Bind::bound(&mut open));
     }
@@ -1007,10 +1011,14 @@ fn quick_actions_section(app: &PhotocraftApp, ui: &mut egui::Ui, content: &Layer
             }
         });
     });
-    if smart {
+    if let Some(key) = key {
         ui.ctx().data_mut(|data| data.insert_temp(key, open));
     }
 }
+
+#[cfg(test)]
+#[path = "section_open_state_tests.rs"]
+mod section_open_state_tests;
 
 #[cfg(test)]
 #[path = "quick_actions_collapsed_tests.rs"]

@@ -236,6 +236,7 @@ impl PhotocraftApp {
             os_clip_ours: None,
             os_clip_purged: None,
             os_clip_svg: None,
+            os_clip_svg_unknown: false,
             clip_unmirrored: true,
             os_clip_export: None,
             os_clip_export_source: None,
