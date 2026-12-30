@@ -849,6 +849,8 @@ fn independent_of_document(id: &str) -> bool {
         "file.close",
         "file.closeAll",
         "file.setContentCredentials",
+        // Opens its frames as a new document and never reads or edits the open one (#26742).
+        "file.import.videoFramesToLayers",
         "edit.preferences",
         "edit.colorSettings",
         "edit.keyboardShortcuts",
