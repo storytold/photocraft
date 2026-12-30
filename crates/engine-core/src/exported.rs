@@ -90,7 +90,8 @@ impl Session {
         }
     }
 
-    fn drop_exports_to(&mut self, path: &str, file: Option<&Path>) {
+    /// [`Self::file_replaced`] for a file resolved earlier, such as a save's when it started: the disk is not asked.
+    pub fn drop_exports_to(&mut self, path: &str, file: Option<&Path>) {
         for st in &mut self.docs {
             let to_it = |exported: &Exported| exported.path == path || exported.file.as_deref().zip(file).is_some_and(|(a, b)| may_be_one_file(a, b));
             if st.exported.as_ref().is_some_and(to_it) {

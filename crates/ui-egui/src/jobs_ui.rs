@@ -827,8 +827,10 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, labe
         JobOutcome::Failed(err) => {
             // Don't close the window over the error.
             app.jobs.close_after_saves = false;
+            // It may have replaced the file, which an automation save names by its location. A share that went offline
+            // is not asked again.
             if let Some(file) = if save.automation { save.location.as_deref() } else { Some(save.path.as_str()) } {
-                app.session.file_replaced(file);
+                app.session.drop_exports_to(file, save.written.as_deref());
             }
             crate::dialogs::save_all::failed(app, save.doc, &err);
             notices::error(app, crate::i18n::fmt(tl!("Save failed: {error}"), &[("error", &err)]));

@@ -398,10 +398,17 @@ fn edit_open(app: &PhotocraftApp) -> bool {
         || ui.text_edit.is_some()
         || ui.pen.is_some()
         || ui.cam_transform.is_some()
-        // Puppet Warp and Perspective Warp.
-        || app.distort.active()
-        // A Lasso outline, the selection tools' or Outline Fill's.
+        // A selection tool's Lasso outline.
         || app.canvas_tools.selection.outline_open()
+        || tool_work_open(app)
+}
+
+/// Whether a tool holds work that is not in the document yet and that ends when another document becomes active. Not
+/// here: what [`edit_open`] and [`work_open`] each see in their own way (a transform, a path, text, a selection).
+fn tool_work_open(app: &PhotocraftApp) -> bool {
+    // Puppet Warp and Perspective Warp.
+    app.distort.active()
+        // Outline Fill's Lasso outline.
         || app.canvas_tools.outline_fill.outline_open()
         // Remove strokes waiting for an answer: they are bound to their document and dropped when another one is shown.
         || crate::retouch_ui::bar::strokes_wait(app)
@@ -819,14 +826,7 @@ fn last_export(app: &PhotocraftApp, doc: DocId) -> Option<(&str, bool)> {
 /// Whether a tool or a full-window workspace holds work that is not in the document yet, a Free Transform aside. A warp
 /// or a workspace counts from when it opens. Text goes into the document as it is typed.
 fn work_open(app: &PhotocraftApp) -> bool {
-    crate::vector_ui::draft_unsaved(app)
-        || app.canvas_tools.outline_fill.outline_open()
-        || app.distort.active()
-        || crate::distort_ui::modal_workspace(app).is_some()
-        || crate::cam_transform::active(app)
-        || crate::retouch_ui::bar::strokes_wait(app)
-        || crate::crop_ui::pending(app)
-        || crate::perspective_crop_ui::pending(app)
+    crate::vector_ui::draft_unsaved(app) || crate::distort_ui::modal_workspace(app).is_some() || crate::cam_transform::active(app) || tool_work_open(app)
 }
 
 /// Whether the prompt's command is Close All or Close Others over several documents, unchanged ones included: each of
