@@ -75,7 +75,11 @@ fn holds_several(doc: &Document, group: u64) -> bool {
 pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let sel = selected(s);
     let keys = ["transparency", "pixels", "position", "artboard", "all"];
-    let given: Vec<(&str, bool)> = keys.iter().filter_map(|k| Some((*k, p.get(*k)?.as_bool()?))).collect();
+    let asked = |k: &str| p.get(k).and_then(Value::as_bool);
+    // The dialog gives all five. It stores every lock with All, and the transparency lock with Image (#30767, measured).
+    let dialog = keys.iter().all(|k| asked(k).is_some());
+    let implied = |k: &str| dialog && (asked("all") == Some(true) || k == "transparency" && asked("pixels") == Some(true));
+    let given: Vec<(&str, bool)> = keys.iter().filter_map(|k| Some((*k, implied(k) || asked(k)?))).collect();
     let toggle = if given.is_empty() { Some(lock_toggle(&s.active().ok_or(EngineError::NoDocument)?.doc, &sel)) } else { None };
     let label = match toggle {
         Some(Toggle::Replace { lock, several }) => match (lock, several) {
@@ -113,7 +117,7 @@ pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
             let l = doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?;
             for (k, v) in &given {
                 if !(skip_position && *k == "position" && *v) {
-                    l.locks.set(k, *v);
+                    let _ = if dialog { l.locks.store(k, *v) } else { l.locks.set(k, *v) };
                 }
             }
         }

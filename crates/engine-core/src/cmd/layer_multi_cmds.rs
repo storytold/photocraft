@@ -302,3 +302,7 @@ mod distribute_background_enabled_tests;
 
 #[cfg(test)]
 mod reverse_parents_tests;
+
+#[cfg(test)]
+#[path = "lock_layers_stored_flags_tests.rs"]
+mod lock_layers_stored_flags_tests;
