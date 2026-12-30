@@ -271,6 +271,34 @@ fn exact_palette_and_failure() {
 }
 
 #[test]
+fn exact_palette_counts_forced_colours_without_dropping_image_colours() {
+    let pixels = |count: u16| (0..count).map(|r| [f32::from(r) / 255.0, 42.0 / 255.0, 7.0 / 255.0, 1.0]).collect::<Vec<_>>();
+    let px = pixels(256);
+    let error = build_palette(&px, PaletteKind::Exact, 256, Forced::BlackWhite).unwrap_err();
+    assert!(error.contains("258") && error.contains("forced"), "{error}");
+
+    let boundary = pixels(254);
+    let palette = build_palette(&boundary, PaletteKind::Exact, 256, Forced::BlackWhite).unwrap();
+    assert_eq!(palette.len(), 256);
+    assert_eq!(&palette[..2], &[[0, 0, 0], [255, 255, 255]], "forced colours retain their order");
+    for r in 0..254u8 {
+        assert!(palette.contains(&[r, 42, 7]), "the source colour {r} was dropped");
+    }
+
+    let mut overlap = boundary;
+    overlap.extend([[0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]]);
+    let palette = build_palette(&overlap, PaletteKind::Exact, 256, Forced::BlackWhite).unwrap();
+    assert_eq!(palette.len(), 256, "forced colours already in the image count only once");
+    for colors in [2, 256] {
+        let palette = build_palette(&px, PaletteKind::Exact, colors, Forced::None).unwrap();
+        assert_eq!(palette.len(), 256, "Exact still retains every image colour regardless of the requested count");
+        for r in 0..=255u8 {
+            assert!(palette.contains(&[r, 42, 7]), "the source colour {r} was dropped");
+        }
+    }
+}
+
+#[test]
 fn adaptive_and_perceptual_respect_count_and_forced() {
     let px = gradient(40, 40);
     for kind in [PaletteKind::Adaptive, PaletteKind::Perceptual, PaletteKind::Selective] {
@@ -402,6 +430,23 @@ fn bitmap_methods_are_binary_and_track_tone() {
             assert_eq!(mean, 0.0);
         }
     }
+}
+
+#[test]
+fn halftone_preserves_solid_white_and_black() {
+    // Image > Mode > Bitmap on a 72 ppi document, with the default Halftone Screen settings.
+    let method = BitmapMethod::Halftone { cell: (72.0_f32 / 53.0).max(2.0), angle: 45.0, shape: HalftoneShape::Round };
+    let width = 256;
+    for level in [0.0, 1.0] {
+        let mut gray = vec![level; width * width];
+        to_bitmap(&mut gray, width, method);
+        let changed = gray.iter().filter(|&&pixel| pixel != level).count();
+        assert_eq!(changed, 0, "a solid {level} image must stay unchanged");
+    }
+
+    let mut gray = vec![254.0 / 255.0; width * width];
+    to_bitmap(&mut gray, width, method);
+    assert!(gray.contains(&0.0) && gray.contains(&1.0), "near-white still carries a halftone pattern");
 }
 
 /// The first 8-bit gray level (of a 0..=255 ramp) that `t` turns white.

@@ -1,6 +1,6 @@
-//! #13271: a Path Selection click on a shape layer locked with Lock All is a click on empty
-//! canvas, as in the reference application: the active layer stays and no History step is added.
-//! Unlocked shapes and shapes with only Lock Position are still picked.
+//! #13271: with Select: All Layers a Path Selection click on a shape layer locked with Lock All is a click on empty
+//! canvas, as in the reference application: every layer is deselected and no History step is added. Unlocked shapes and
+//! shapes with only Lock Position are still picked, and Select: Active Layers keeps picking a locked selected shape.
 
 use egui::Modifiers;
 use photocraft_doc::LayerId;
@@ -42,17 +42,33 @@ fn steps(app: &PhotocraftApp) -> usize {
     app.session.active().unwrap().history.past_len()
 }
 
+fn selected(app: &PhotocraftApp) -> Vec<LayerId> {
+    app.session.active().unwrap().selected_layers().to_vec()
+}
+
 #[test]
-fn a_click_on_a_lock_all_shape_keeps_the_active_layer() {
+fn a_click_on_a_lock_all_shape_deselects_the_layers_like_empty_canvas() {
+    // Inside the shape, then on its outline.
+    for x in [200.0, 100.0] {
+        let (mut app, locked, _, red) = setup(json!({"all": true}), json!(null));
+        for active in [red, locked] {
+            app.run("layer.select", json!({"layer": active.0})).unwrap();
+            let before = steps(&app);
+            click(&mut app, x, 150.0);
+            assert!(selected(&app).is_empty(), "x {x}, {active:?} active: the click deselects every layer: {:?}", selected(&app));
+            assert_eq!(steps(&app), before, "x {x}: no History step");
+        }
+    }
+}
+
+#[test]
+fn active_layers_still_picks_a_selected_lock_all_shape() {
     let (mut app, locked, _, red) = setup(json!({"all": true}), json!(null));
-    let before = steps(&app);
+    app.ui.tool_options.path_select_all_layers = false;
+    app.run("layer.select", json!({"layers": [locked.0, red.0]})).unwrap();
     click(&mut app, 200.0, 150.0);
-    assert_eq!(active(&app), red, "the locked shape is not picked");
-    assert_ne!(active(&app), locked);
-    assert_eq!(steps(&app), before, "no History step");
-    // Its outline is passed over too.
-    click(&mut app, 100.0, 150.0);
-    assert_eq!(active(&app), red);
+    assert_eq!(active(&app), locked);
+    assert_eq!(selected(&app).len(), 2);
 }
 
 #[test]
