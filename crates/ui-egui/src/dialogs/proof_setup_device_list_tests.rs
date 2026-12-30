@@ -88,6 +88,21 @@ fn a_working_space_set_to_a_file_is_named_without_reading_it() {
 }
 
 #[test]
+fn a_working_space_file_that_is_gone_is_named_after_the_profile_used_instead() {
+    let mut app = app("rgb");
+    let dir = std::env::temp_dir().join(format!("photocraft-proof-working-gone-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Studio Press.icc");
+    std::fs::write(&file, Builtin::CoatedFogra39.profile().to_bytes().as_slice()).unwrap();
+    app.run("edit.colorSettings", json!({"workingCmyk": file.to_str().unwrap()})).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let first = leading(&mut app).remove(0);
+    let used = app.session.color().working(photocraft_color::ColorMode::Cmyk).description.clone();
+    assert!(!first.contains("Studio Press"), "{first}");
+    assert!(first.ends_with(&used), "{first} names {used}");
+}
+
+#[test]
 fn the_other_entries_are_descriptions_in_rgb_cmyk_and_gray_groups_built_in_then_installed() {
     let installed =
         |path: &str, description: &str, class, color_space| InstalledProfile { path: path.into(), description: description.into(), class, color_space };

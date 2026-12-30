@@ -1951,6 +1951,10 @@ fn proof_leading_name(app: &PhotocraftApp, id: &str, doc: Option<&Document>, ins
     if color.working_reads_file(Some(id), photocraft_color::ColorMode::Cmyk) {
         let mode = if id == "working-gray" { photocraft_color::ColorMode::Grayscale } else { photocraft_color::ColorMode::Cmyk };
         let spec = color.working_space_spec(mode).unwrap_or_default();
+        // A file that is gone resolves to the built-in default, so the entry is named after that.
+        if !std::path::Path::new(spec).is_file() {
+            return photocraft_engine::color_cmds::working_profile(mode).description.clone();
+        }
         return installed.iter().find(|i| i.path == spec).map_or_else(
             || std::path::Path::new(spec).file_stem().map_or_else(|| spec.to_owned(), |s| s.to_string_lossy().into_owned()),
             |i| i.description.clone(),
