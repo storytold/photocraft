@@ -110,7 +110,7 @@ fn can_merge_spot(s: &Session) -> std::result::Result<(), String> {
 }
 /// The process channel that a call of Delete Channel names with `{"color": index}`, or the refusal of an index that the
 /// document has no such channel for. `None` when the call names none: it is about an alpha channel then.
-pub(crate) fn process_channel_to_delete(doc: &Document, params: &Value) -> Option<Result<usize>> {
+pub fn process_channel_to_delete(doc: &Document, params: &Value) -> Option<Result<usize>> {
     let color = params.get("channel")?.as_object().filter(|selector| selector.len() == 1)?.get("color")?;
     let deletable = |index: &usize| crate::multichannel_cmds::supports_process_channel_deletion(doc.mode) && *index < doc.mode.color_channels();
     let index = color.as_u64().and_then(|index| usize::try_from(index).ok()).filter(deletable);

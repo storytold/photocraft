@@ -1,7 +1,7 @@
 //! #15675: Delete Channel acts on one colour row of the Channels panel: in the row's menu, in the panel menu, with the
 //! trash button and by dropping the row on it. The channel goes, the document becomes Multichannel with the other plates
 //! and the saved channels, and one undo brings all of it back. Where the document cannot lose a colour channel, the rows
-//! do not offer it.
+//! do not offer it. A Free Transform box has to close first.
 
 use egui::accesskit::Role;
 use egui::{Event, Modifiers, PointerButton, Pos2};
@@ -134,4 +134,43 @@ fn only_a_document_that_can_lose_a_colour_channel_offers_it() {
         let offered: Vec<Row> = rows.iter().filter(|row| row.allow_color_deletion).map(|row| row.key).collect();
         assert_eq!(offered, (0..offers).map(Row::Color).collect::<Vec<_>>(), "{what}");
     }
+}
+
+/// The box stands on a layer, and a Multichannel document has none for it: its pending change would be lost.
+#[test]
+fn a_pending_transform_keeps_the_channel_and_its_box() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    for way in [Way::RowMenu, Way::PanelMenu, Way::TrashClick, Way::TrashDrop] {
+        let mut app = app("rgb", &[("layer.new.layer", json!({})), ("edit.fill", json!({"color": "#336699"}))]);
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+        app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.moved(craft::behavior::kurbo::Vec2::new(8.0, 4.0)));
+        let mut h = app_harness(app);
+        let before = (document(h.state()), serde_json::to_value(&h.state().ui.transform).unwrap());
+        delete(&mut h, "Green", way);
+        assert_eq!((document(h.state()), serde_json::to_value(&h.state().ui.transform).unwrap()), before, "{way:?} under the box");
+        assert_eq!(h.state().ui.status, "Commit or cancel the transform first", "{way:?}");
+
+        crate::transform_tool::cancel(h.state_mut());
+        h.run_steps(4);
+        delete(&mut h, "Green", way);
+        assert_eq!(document(h.state()).0, ColorMode::Multichannel, "{way:?} once the box is closed");
+    }
+}
+
+/// Only the colours of the box's own document wait for it: a saved channel, and another document, have no part in it.
+#[test]
+fn a_pending_transform_keeps_no_other_channel() {
+    let mut app = app("rgb", &[("layer.new.layer", json!({})), ("edit.fill", json!({"color": "#336699"}))]);
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    let refusal = app.run("channel.delete", json!({"channel": {"color": 3}})).unwrap_err();
+    assert!(refusal.contains("channel.color"), "RGB has no such channel: {refusal}");
+    app.run("channel.delete", json!({"channel": "Saved"})).unwrap();
+    assert!(document(&app).1.is_empty());
+    assert!(app.ui.transform.is_some(), "the box stays open");
+
+    app.session.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("channel.delete", json!({"channel": {"color": 1}})).unwrap();
+    assert_eq!(document(&app).0, ColorMode::Multichannel);
 }

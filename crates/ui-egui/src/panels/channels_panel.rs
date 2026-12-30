@@ -568,7 +568,13 @@ fn run_drop(app: &mut PhotocraftApp, key: Row, button: ChannelsFooterButton) {
             return run_load(app, params);
         }
         // Leaving Quick Mask goes where the Quick Mask button goes, so an empty mask warns "No pixels are selected.".
-        let _ = if cmd == super::QUICK_MASK { super::run_quick_mask(app, params) } else { app.run(&cmd, params) };
+        if cmd == super::QUICK_MASK {
+            let _ = super::run_quick_mask(app, params);
+            return;
+        }
+        // An open Free Transform box refuses the command without a word: the reason is only in the reply.
+        let ran = app.run(&cmd, params).map_err(|error| crate::app::refusal_status(&error));
+        report(app, ran);
     }
 }
 
