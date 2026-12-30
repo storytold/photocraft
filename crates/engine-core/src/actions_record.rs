@@ -457,8 +457,14 @@ pub(crate) fn tool_stroke(id: &str) -> bool {
 
 /// Visibility gestures name a layer for replay, since document-local ids change on another image.
 /// 32-bit Preview Options keeps a document's value for each one left out, so its step takes all
-/// three as the document has them now, after the command (#27409).
+/// three as the document has them now, after the command (#27409). The Variables dialog's `coalesce`
+/// key is left out: it names one open dialog ([`crate::variables_cmds::DIALOG_KEY`]).
 pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
+    if p.get("coalesce").and_then(Value::as_str).is_some_and(|key| key.starts_with(crate::variables_cmds::DIALOG_KEY))
+        && let Some(object) = p.as_object_mut()
+    {
+        object.remove("coalesce");
+    }
     if s.recording.target.is_some()
         && id == "view.thirtyTwoBitPreviewOptions"
         && let Some(h) = s.active().and_then(|st| s.color().hdr.get(&st.doc.id))

@@ -55,6 +55,9 @@ pub struct DocState {
     /// revision the session holds the state in, which also moves with view state.
     pub revision: u64,
     pub saved_revision: u64,
+    /// How many saves and copies have written the document's own file. Who compares it across a span learns whether
+    /// the file was rewritten meanwhile, also by a copy, which leaves [`Self::saved_revision`] alone.
+    pub own_file_writes: u64,
     /// Whether another document's save may have written over this one's file, which is not known yet. Until it is, the
     /// document reads as unsaved and [`Self::file_to_save`] is `None`; `path` and `saved_revision` stay as they are.
     pub file_in_question: bool,
@@ -363,6 +366,7 @@ impl DocState {
             source_read_only: false,
             revision: 1,
             saved_revision: 1,
+            own_file_writes: 0,
             file_in_question: false,
             view_revision: 0,
             last_damage: None,

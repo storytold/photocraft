@@ -738,7 +738,9 @@ fn new_workspace(app: &PhotocraftApp) -> Option<DialogId> {
 
 fn cancel(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Reply {
     let declines_replace = is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id);
-    let cancelled = crate::dialogs::cancel(app, ctx, id);
+    // A refusal an earlier Escape left is not this reply's.
+    crate::variables_ui::take_control_refusal(app);
+    let cancelled = crate::dialogs::cancel(app, ctx, id).and_then(|()| crate::variables_ui::take_control_refusal(app).map_or(Ok(()), Err));
     let opened = declines_replace.then(|| new_workspace(app)).flatten();
     Reply::from_result(cancelled.map(|()| opened.map_or(Value::Null, |opened| json!({"dialog": opened.value().to_string()}))))
 }

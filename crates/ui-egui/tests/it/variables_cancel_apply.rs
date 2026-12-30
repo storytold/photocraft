@@ -293,9 +293,150 @@ fn cancel_after_an_edit_between_two_applies_keeps_them_and_says_so() {
     assert_eq!(pixel(&mut f.h), json!(RED));
     let kept = history(&f.h);
     f.h.state_mut().ui.status.clear();
-    control(&mut f.h, "ui.dialog.cancel", json!({"dialog": id}));
-    assert!(!f.h.state().dialog_open());
+    cancel_is_refused(&mut f.h, &id);
     assert_eq!(history(&f.h), kept, "no part of the dialog is taken back");
     assert_eq!(pixel(&mut f.h), json!(RED));
-    assert!(!f.h.state().ui.status.is_empty(), "the status bar says the applied set stayed");
+}
+
+/// `ui.dialog.cancel` of a Cancel that takes nothing back: the dialog closes, and the reply and the status bar both
+/// report an error.
+fn cancel_is_refused(h: &mut H, id: &str) {
+    let (request, _) = ControlRequest::new("ui.dialog.cancel", json!({"dialog": id}));
+    let ctx = h.ctx.clone();
+    let Reply::Done(reply) = photocraft_ui_egui::control::handle(h.state_mut(), &ctx, &request) else {
+        panic!("ui.dialog.cancel did not answer at once");
+    };
+    h.run_steps(3);
+    assert_eq!(reply["ok"], json!(false), "the reply reports the refusal: {reply}");
+    assert!(!h.state().dialog_open(), "the dialog closes");
+    assert!(h.state().ui.status_error && !h.state().ui.status.is_empty(), "the status bar reports it as an error");
+}
+
+fn mark_saved(h: &mut H) {
+    let st = h.state_mut().session.active_mut().unwrap();
+    st.saved_revision = st.revision;
+}
+
+fn dirty(h: &H) -> bool {
+    h.state().session.active().unwrap().is_dirty()
+}
+
+/// A change that makes no history state still is one Cancel must not throw away, nor mark as saved.
+#[test]
+fn cancel_after_a_change_without_a_history_state_keeps_it_unsaved() {
+    for (command, params) in [("timeline.create", json!({})), ("file.setContentCredentials", json!({"enabled": true}))] {
+        let mut f = fixture();
+        mark_saved(&mut f.h);
+        let id = applied(&mut f);
+        f.h.state_mut().run(command, params).unwrap();
+        let kept = document(&f.h);
+        cancel_is_refused(&mut f.h, &id);
+        assert_eq!(document(&f.h), kept, "{command}: the document is as it was");
+        assert!(dirty(&f.h), "{command}: the change is unsaved");
+    }
+}
+
+/// OK after such a change adds a state of its own: undoing it keeps the change.
+#[test]
+fn ok_after_a_change_without_a_history_state_does_not_undo_it() {
+    let mut f = fixture();
+    let id = applied(&mut f);
+    f.h.state_mut().run("timeline.create", json!({})).unwrap();
+    control(&mut f.h, "ui.dialog.confirm", json!({"dialog": id}));
+    f.h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert!(document(&f.h).timeline.is_some(), "the new timeline stays");
+    assert_eq!(pixel(&mut f.h), json!(BLUE), "OK's own state is the one undone");
+}
+
+/// Save a Copy over the document's own file leaves the saved revision alone, but the file then holds the applied set.
+#[test]
+fn cancel_after_a_copy_over_the_own_file_leaves_the_document_unsaved() {
+    let mut f = fixture();
+    let own = f._dir.path().join("own.pcraft").to_string_lossy().into_owned();
+    f.h.state_mut().session.execute("file.saveACopy", json!({"path": own})).unwrap();
+    f.h.state_mut().session.saved_to(own.clone());
+    let id = applied(&mut f);
+    f.h.state_mut().session.execute("file.saveACopy", json!({"path": own, "overwrite": true})).unwrap();
+    control(&mut f.h, "ui.dialog.cancel", json!({"dialog": id}));
+    assert_eq!(pixel(&mut f.h), json!(WHITE), "the pixels are back");
+    assert!(dirty(&f.h), "the file holds the applied set");
+}
+
+/// A write of the own file that no save or copy command counts (an export over it, another program) shows in how the
+/// file looks.
+#[test]
+fn cancel_after_the_own_file_changed_on_disk_leaves_the_document_unsaved() {
+    let mut f = fixture();
+    f.h.state_mut().services.file_stamp = Some(Box::new(|path| {
+        let meta = std::fs::metadata(path).ok()?;
+        Some(photocraft_ui_egui::FileStamp { len: meta.len(), modified: meta.modified().ok() })
+    }));
+    let own = f._dir.path().join("own.pcraft");
+    std::fs::write(&own, b"as saved").unwrap();
+    f.h.state_mut().session.saved_to(own.to_string_lossy().into_owned());
+    let id = applied(&mut f);
+    std::fs::write(&own, b"written over since").unwrap();
+    control(&mut f.h, "ui.dialog.cancel", json!({"dialog": id}));
+    assert_eq!(pixel(&mut f.h), json!(WHITE), "the pixels are back");
+    assert!(dirty(&f.h), "the file changed");
+}
+
+/// A rollback refused because a job runs on the document is reported as well.
+#[test]
+fn cancel_while_a_job_runs_reports_the_refusal() {
+    let mut f = fixture();
+    let id = applied(&mut f);
+    let kept = history(&f.h);
+    f.h.state_mut().session.start("image.imageSize", json!({"width": 16, "height": 16})).unwrap();
+    assert!(f.h.state().session.active_job().is_some(), "the job runs");
+    cancel_is_refused(&mut f.h, &id);
+    assert_eq!(history(&f.h), kept, "nothing is taken back");
+}
+
+/// Records Apply of the first set, then OK, as the action "Recorded". `edit` changes the sets in the dialog first.
+fn record_apply_and_ok(f: &mut Fixture, edit: bool) {
+    f.h.state_mut().run("actions.record", json!({"name": "Recorded"})).unwrap();
+    let id = open(&mut f.h);
+    if edit {
+        set(&mut f.h, &id, "dataSets", f.edited.clone());
+    }
+    apply(&mut f.h, &id, 0);
+    control(&mut f.h, "ui.dialog.confirm", json!({"dialog": id}));
+    f.h.state_mut().run("actions.stop", json!({})).unwrap();
+}
+
+/// An Apply of a stored set the user did not edit records no definitions before it, so playback applies what the
+/// document holds then, not what it held when recorded.
+#[test]
+fn a_recorded_unedited_apply_plays_the_documents_current_set() {
+    let mut f = fixture();
+    let shown = |visible: bool| json!([{"name": "Stored", "values": [{"variable": "badge", "kind": "visibility", "value": visible}]}]);
+    let define = |h: &mut H, visible: bool, defs: &Value| {
+        h.state_mut().run("image.variables.define", json!({"defs": [defs[1].clone()], "dataSets": shown(visible)})).unwrap();
+    };
+    define(&mut f.h, true, &f.defs);
+    record_apply_and_ok(&mut f, false);
+    define(&mut f.h, false, &f.defs);
+    assert!(badge_visible(&f.h));
+    // OK's own recorded step stores the recorded sets afterwards; the Apply before it reads the current one.
+    f.h.state_mut().run("actions.play", json!({"action": "Recorded"})).unwrap();
+    assert!(!badge_visible(&f.h), "playback applies the stored value");
+}
+
+/// The dialog's grouping key is not recorded: two playbacks in a row stay apart, so Undo reaches the first one's
+/// result, also without Create Single History State.
+#[test]
+fn two_playbacks_of_a_recorded_dialog_stay_separate() {
+    let mut f = fixture();
+    f.h.state_mut().session.prefs.edit(|p| p.actions.create_single_history_state = false);
+    record_apply_and_ok(&mut f, true);
+    f.h.state_mut().run("actions.play", json!({"action": "Recorded"})).unwrap();
+    let states = history(&f.h).len();
+    std::fs::copy(f._dir.path().join("red.png"), f._dir.path().join("blue.png")).unwrap();
+    f.h.state_mut().run("actions.play", json!({"action": "Recorded"})).unwrap();
+    assert_eq!(pixel(&mut f.h), json!(RED), "the second playback reads the new image");
+    while history(&f.h).len() > states {
+        f.h.state_mut().run("edit.undo", json!({})).unwrap();
+    }
+    assert_eq!(pixel(&mut f.h), json!(BLUE), "Undo restores the first playback's result");
 }

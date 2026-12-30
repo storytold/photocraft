@@ -194,6 +194,7 @@ impl crate::DocState {
         self.path = Some(path);
         self.source_filename = None;
         self.saved_revision = self.revision;
+        self.own_file_writes += 1;
         self.file_in_question = false;
         self.before.saved = self.doc.canvas_state;
         renamed
@@ -211,6 +212,7 @@ impl crate::DocState {
     /// [`Self::copied_to`] for a caller that knows the copy went over the document's own file, as one does whose paths
     /// are not the file system's.
     pub fn own_file_rewritten(&mut self, written: photocraft_doc::CanvasState) {
+        self.own_file_writes += 1;
         self.before.saved = written;
     }
 

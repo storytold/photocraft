@@ -118,6 +118,10 @@ fn parse_value(v: &Value) -> Option<VarValue> {
     }
 }
 
+/// The start of the `coalesce` key of one open Variables dialog, which joins its Apply clicks and OK into one history
+/// state. It belongs to that dialog, so a recorded step does not keep it: each playback would join the one before.
+pub const DIALOG_KEY: &str = "variables-dialog:";
+
 /// Mutate the document's variables without a history step: which data set is active is a note on the
 /// step that applied it, not an edit of its own.
 fn set_vars(s: &mut Session, f: impl FnOnce(&mut Variables)) -> Result<()> {
