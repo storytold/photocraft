@@ -2529,7 +2529,7 @@ impl Session {
                 if let Some(st) = self.docs.get_mut(index).filter(|d| d.doc.id == checkpoint.doc.id) {
                     st.channel_view.all_inks = true;
                 }
-                if ink_filter {
+                if ink_filter || crate::channel_cmds::ink_adjustment(id) {
                     let own_key = params.get("coalesce").and_then(Value::as_str).is_none();
                     self.journal_inks_as_one_step(journal_mark, own_key);
                     // Fade holds the last ink alone: fading it would shift the colours (#27246).
@@ -3095,6 +3095,10 @@ mod dust_and_scratches_multichannel_tests;
 #[cfg(test)]
 #[path = "wind_multichannel_tests.rs"]
 mod wind_multichannel_tests;
+
+#[cfg(test)]
+#[path = "cmd/invert_equalize_multichannel_tests.rs"]
+mod invert_equalize_multichannel_tests;
 
 #[cfg(test)]
 #[path = "../../io/tests/support/recovery_psd.rs"]
