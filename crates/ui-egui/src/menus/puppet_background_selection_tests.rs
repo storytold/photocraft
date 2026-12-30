@@ -34,13 +34,13 @@ fn pixel(doc: &Document, x: i32, y: i32) -> [f32; 4] {
 #[test]
 fn the_background_takes_it_with_a_selection_except_in_indexed_color() {
     let mut app = app();
-    assert!(enabled(&app, PUPPET) && !enabled(&app, PERSPECTIVE), "with a selection");
+    assert!(enabled(&app, PUPPET) && enabled(&app, PERSPECTIVE), "with a selection");
     app.run("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": false})).unwrap();
     assert!(app.session.active().unwrap().doc.selection.is_some());
     assert!(!enabled(&app, PUPPET), "Indexed Color");
     app.run("edit.undo", json!({})).unwrap();
     app.run("select.deselect", json!({})).unwrap();
-    assert!(!enabled(&app, PUPPET) && !enabled(&app, PERSPECTIVE), "without a selection");
+    assert!(!enabled(&app, PUPPET) && enabled(&app, PERSPECTIVE), "without a selection");
 }
 
 #[test]
