@@ -112,9 +112,18 @@ pub struct SetValue {
     /// The value.
     pub value: Cell,
     /// Whether the dialog gave this value as a start and the user has not changed it since. Only such a value starts
-    /// again when its variable moves to another layer; one the user chose stays, whatever it equals.
+    /// again when its variable moves to another layer; one the user chose stays, whatever it equals. The fixed
+    /// default shown for a sparse saved set is not marked, so it stays too, unless it is an empty path.
     #[serde(skip)]
     pub untouched: bool,
+}
+
+impl SetValue {
+    /// An empty path the dialog filled in and the user never chose. Neither OK nor Apply saves it: no value
+    /// replaces nothing, where Apply refuses a set that holds an empty path.
+    fn is_unchosen_path(&self) -> bool {
+        self.untouched && self.kind == "pixels" && matches!(&self.value, Cell::Text(path) if path.is_empty())
+    }
 }
 
 /// One data set.
@@ -126,6 +135,36 @@ pub struct DataSetRow {
     /// One value per variable, in the order the user first showed them.
     #[serde(default)]
     pub values: Vec<SetValue>,
+    /// Whether New made this set in this opening of the dialog. A value it lacks (its name was shared) is then read
+    /// from the document, not taken for one a sparse saved set lacks.
+    #[serde(skip)]
+    pub made: bool,
+}
+
+/// Carries the dialog's marks over to data sets a client wrote back: a value written back as the dialog lists it is
+/// still the start the dialog gave, not a chosen one, and a set New made stays one. A set pairs with the old set of
+/// its name; sets that share a name pair in order while as many share it as before. A set without a pair keeps its
+/// values as chosen ones.
+fn keep_marks(old: &[DataSetRow], new: &mut [DataSetRow]) {
+    let mut named: HashMap<&str, Vec<&DataSetRow>> = HashMap::new();
+    for set in old {
+        named.entry(&set.name).or_default().push(set);
+    }
+    let mut incoming: HashMap<String, usize> = HashMap::new();
+    for set in new.iter() {
+        *incoming.entry(set.name.clone()).or_default() += 1;
+    }
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for set in new {
+        let nth = seen.entry(set.name.clone()).or_default();
+        let pair = named.get(set.name.as_str()).filter(|old| incoming.get(&set.name) == Some(&old.len())).and_then(|old| old.get(*nth));
+        *nth += 1;
+        let Some(pair) = pair else { continue };
+        set.made = pair.made;
+        for v in &mut set.values {
+            v.untouched = pair.values.iter().any(|o| o.untouched && o.variable == v.variable && o.kind == v.kind && o.value == v.value);
+        }
+    }
 }
 
 /// What the dialog edits. Its JSON is what `ui.inspect` lists and `ui.dialog.set` takes.
@@ -205,6 +244,7 @@ impl VariablesState {
                         SetValue { variable: dv.variable.clone(), kind: kind.into(), value, untouched: false }
                     })
                     .collect(),
+                made: false,
             })
             .collect();
         let mut state = VariablesState { defs, data_sets, page, cur: v.active.unwrap_or(0) };
@@ -225,7 +265,8 @@ impl VariablesState {
     /// What OK saves, so OK without a visit to the Data Sets page keeps the document's values: a variable added in
     /// the dialog (not in `saved`) gets the document's value in every set, and so does a value left from before its
     /// variable's type changed. A saved set that lacks a value stays without it, and a Pixel Replacement gets none:
-    /// no value replaces nothing, where Apply refuses a set that holds an empty path.
+    /// no value replaces nothing, where Apply refuses a set that holds an empty path. An empty path the Data Sets
+    /// page filled in earlier is left out by [`save`].
     fn fill_new(&mut self, now: &HashMap<u64, LayerNow>, saved: &HashSet<String>) {
         self.fill(now, saved, true);
     }
@@ -234,8 +275,8 @@ impl VariablesState {
     /// left from before the type changed, starts from the bound layer's current state in `now` (see
     /// [`layer_states`]): its visibility, or its text for a Text Replacement on a text layer. Anything else, a layer
     /// `now` doesn't list, and a value missing for a variable named in `saved` (one the document already had when
-    /// the dialog opened, so a sparse set keeps showing the fixed default) gets the fixed default: Visible, empty
-    /// text, no file.
+    /// the dialog opened, so a sparse set keeps showing the fixed default) in a set New did not make gets the fixed
+    /// default: Visible, empty text, no file.
     fn fill_values(&mut self, now: &HashMap<u64, LayerNow>, saved: &HashSet<String>) {
         self.fill(now, saved, false);
     }
@@ -253,12 +294,14 @@ impl VariablesState {
                 // The value Apply uses stays. Every entry of another kind (Apply skips it) goes, so it is neither
                 // shown in its place nor turned into a second value that would override it.
                 set.values.retain(|v| v.variable != def.name || v.kind == kind);
-                let sparse = stale.is_none() && saved.contains(&def.name);
+                let sparse = !set.made && stale.is_none() && saved.contains(&def.name);
                 if found || (ok_only && (sparse || kind == "pixels")) {
                     continue;
                 }
                 let layer = if sparse { None } else { now.get(&def.layer) };
-                let value = SetValue { variable: def.name.clone(), kind: kind.into(), value: start_value(&def.ty, layer), untouched: true };
+                // An empty path is marked in a sparse set too, so that no save writes it.
+                let untouched = !sparse || kind == "pixels";
+                let value = SetValue { variable: def.name.clone(), kind: kind.into(), value: start_value(&def.ty, layer), untouched };
                 // In the place of the first entry it replaces, so the set keeps its order.
                 match stale.filter(|i| *i <= set.values.len()) {
                     Some(i) => set.values.insert(i, value),
@@ -432,9 +475,24 @@ fn description(ui: &mut egui::Ui, text: &'static str, picture: Option<Vec2>) {
     }
 }
 
+/// What a Layer change of the variable `name` does to its values: the starting values the user left untouched go, and
+/// the name leaves `saved`, so the next fill reads the new layer, also for a variable the document already had. An
+/// empty path is the same on every layer, so it stays.
+fn restart_values(sets: &mut [DataSetRow], name: &str, saved: &mut HashSet<String>) {
+    let mut dropped = false;
+    for set in sets {
+        let held = set.values.len();
+        set.values.retain(|v| v.variable != name || !v.untouched || v.is_unchosen_path());
+        dropped |= set.values.len() != held;
+    }
+    if dropped {
+        saved.remove(name);
+    }
+}
+
 /// Edits the definitions. A variable removed here takes its values out of every data set and its name out of `saved`,
-/// and a variable added in the dialog that moves to another layer drops the starting values the user left untouched,
-/// so both start from the document again.
+/// and a variable that moves to another layer drops the starting values the user left untouched (its name then leaves
+/// `saved` too), so both start from the document again.
 fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut VariablesState, saved: &mut HashSet<String>) {
     let mut help = tl!("Variables let each data set control a layer's visibility, text or replacement pixels.");
     let mut picture = None;
@@ -457,9 +515,7 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
                     if let Some(id) = layer.value()
                         && *id != def.layer
                     {
-                        if !saved.contains(&def.name) {
-                            rebound = Some(def.name.clone());
-                        }
+                        rebound = Some(def.name.clone());
                         def.layer = *id;
                     }
                     if layer.response.container_hovered() {
@@ -495,9 +551,7 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
         );
     }
     if let Some(name) = rebound {
-        for set in &mut state.data_sets {
-            set.values.retain(|v| v.variable != name || !v.untouched);
-        }
+        restart_values(&mut state.data_sets, &name, saved);
     }
     if let Some(i) = remove.filter(|i| *i < state.defs.len()) {
         let gone = state.defs.remove(i).name;
@@ -742,9 +796,9 @@ fn data_sets_page(
                 .get(state.cur)
                 .map(|set| set.values.iter().filter(|v| state.defs.iter().any(|d| d.name == v.variable && value_kind(&d.ty) == v.kind)).cloned().collect())
                 .unwrap_or_default();
-            state.data_sets.push(DataSetRow { name, values });
+            state.data_sets.push(DataSetRow { name, values, made: true });
             state.cur = state.data_sets.len() - 1;
-            state.fill_values(now, &HashSet::new());
+            state.fill_values(now, saved);
         }
         if total > 0 && Button::new(label(tl!("Delete"))).show(ui).clicked() {
             state.data_sets.remove(state.cur);
@@ -839,15 +893,29 @@ impl StackDialog for VariablesDialog {
     fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
         let bad = |e: serde_json::Error| format!("`{field}` is not valid: {e}");
         match field {
-            "defs" => self.state.defs = serde_json::from_value(value).map_err(bad)?,
-            "dataSets" => {
-                let mut sets: Vec<DataSetRow> = serde_json::from_value(value).map_err(bad)?;
-                // A value written back as the dialog lists it is still the start the dialog gave, not a chosen one.
-                for (set, old) in sets.iter_mut().zip(&self.state.data_sets) {
-                    for v in &mut set.values {
-                        v.untouched = old.values.iter().any(|o| o.untouched && o.variable == v.variable && o.kind == v.kind && o.value == v.value);
+            "defs" => {
+                let mut defs: Vec<VarDef> = serde_json::from_value(value).map_err(bad)?;
+                // The define command also takes short type names; the dialog compares with the long ones.
+                for def in &mut defs {
+                    match def.ty.as_str() {
+                        "text" => def.ty = "textReplacement".into(),
+                        "pixel" => def.ty = "pixelReplacement".into(),
+                        _ => {}
                     }
                 }
+                // A variable written back on another layer moved, as through the Layer control. A second definition
+                // of a name is not a move.
+                for def in &defs {
+                    let mut old = self.state.defs.iter().filter(|o| o.name == def.name).peekable();
+                    if old.peek().is_some() && old.all(|o| o.layer != def.layer) && defs.iter().filter(|d| d.name == def.name).count() == 1 {
+                        restart_values(&mut self.state.data_sets, &def.name, &mut self.saved);
+                    }
+                }
+                self.state.defs = defs;
+            }
+            "dataSets" => {
+                let mut sets: Vec<DataSetRow> = serde_json::from_value(value).map_err(bad)?;
+                keep_marks(&self.state.data_sets, &mut sets);
                 self.state.data_sets = sets;
             }
             "page" => {
@@ -893,8 +961,12 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
 
 /// Saves the edited definitions and data sets as one "Edit Variables" history state, then applies
 /// `index` when given. OK adds its state even when nothing changed; an Apply that follows no edit
-/// adds only its own.
+/// adds only its own. An empty path the user never chose is not written.
 fn save(app: &mut PhotocraftApp, state: &VariablesState, index: Option<usize>) -> Result<(), String> {
+    let mut state = state.clone();
+    for set in &mut state.data_sets {
+        set.values.retain(|v| !v.is_unchosen_path());
+    }
     let saved = app.session.active().map(|st| VariablesState::from_doc(&st.doc, state.page));
     let edited = saved.is_none_or(|saved| saved.defs != state.defs || saved.data_sets != state.data_sets);
     if index.is_none() || edited {
@@ -944,7 +1016,11 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
                 let held = app.session.active().map(|st| VariablesState::from_doc(&st.doc, state.page).defs).filter(|defs| same_variables(defs, &state.defs));
                 if let (Some(held), Some(dialog)) = (held, app.framework.dialogs.get_mut::<VariablesDialog>()) {
                     dialog.saved = held.into_iter().map(|d| d.name).collect();
-                    dialog.state.data_sets.iter_mut().flat_map(|set| &mut set.values).for_each(|v| v.untouched = false);
+                    for set in &mut dialog.state.data_sets {
+                        set.made = false;
+                        // The save left an unchosen path out, so it stays unchosen.
+                        set.values.iter_mut().filter(|v| !v.is_unchosen_path()).for_each(|v| v.untouched = false);
+                    }
                 }
                 app.ui.status = error;
             }

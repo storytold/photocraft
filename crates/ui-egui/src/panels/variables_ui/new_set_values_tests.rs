@@ -451,9 +451,11 @@ fn a_value_saved_by_a_refused_apply_is_kept_when_its_variable_moves() {
     h.run_steps(3);
     let added = state(&mut h).defs[1].name.clone();
     assert_ne!(state(&mut h).defs[1].layer, badge);
-    // A Pixel Replacement shown on the Data Sets page has an empty path, which Apply refuses.
+    // Apply refuses a set whose replacement file is missing. The other Pixel Replacement gets no path from the user.
     state(&mut h).defs.push(new_def("Photo", photo, "pixelReplacement"));
+    state(&mut h).defs.push(new_def("Unchosen", photo, "pixelReplacement"));
     show_page(&mut h, Page::DataSets);
+    choose_missing_file(&mut h);
     h.get_by_role_and_label(Role::Button, "Apply").click();
     h.run_steps(4);
     let ctx = h.ctx.clone();
@@ -468,7 +470,14 @@ fn a_value_saved_by_a_refused_apply_is_kept_when_its_variable_moves() {
     h.run_steps(3);
     assert_eq!(state(&mut h).defs[1].layer, badge);
     // The badge is hidden, so a value started again from it would be hidden.
-    assert_eq!(ok(&mut h).into_iter().find(|(n, _)| *n == added), Some((added, V::Visibility(true))));
+    let saved = ok(&mut h);
+    assert!(!saved.iter().any(|(n, _)| n == "Unchosen"), "a path nobody chose stays unsaved after the refusal: {saved:?}");
+    assert_eq!(saved.into_iter().find(|(n, _)| *n == added), Some((added, V::Visibility(true))));
+}
+
+/// Gives the variable `Photo` of the first set a file that does not exist.
+fn choose_missing_file(h: &mut H) {
+    state(h).data_sets[0].values.iter_mut().find(|v| v.variable == "Photo").expect("the Photo value").value = text("missing.png");
 }
 
 /// A set that holds a value of the variable's kind and, beside it, one of another kind (Apply skips that one) keeps
@@ -536,10 +545,8 @@ fn a_starting_value_written_back_unchanged_still_starts_again_on_a_layer_change(
     let added = state(&mut h).defs[1].name.clone();
     show_page(&mut h, Page::DataSets);
     assert_eq!(values(&mut h, 0).last(), Some(&(added.clone(), flag(true))));
-    let ctx = h.ctx.clone();
-    let dialog = h.state_mut().framework.dialogs.get_mut::<VariablesDialog>().expect("the Variables dialog is open");
-    let listed = dialog.json_fields().expect("the dialog lists its fields")["dataSets"].clone();
-    dialog.set_json_field(&ctx, "dataSets", listed).unwrap();
+    let listed = listed_sets(&mut h);
+    write_field(&mut h, "dataSets", listed);
     show_page(&mut h, Page::Define);
     pick_layer(&mut h, 1, &badge_name);
     // The badge is hidden, and the value was never chosen.
@@ -574,7 +581,9 @@ fn a_chosen_value_is_kept_when_it_equals_a_passed_layers_start() {
     // The first layer shows, so the value starts Visible; the user unticks it.
     show_page(&mut h, Page::DataSets);
     assert_eq!(values(&mut h, 0).last(), Some(&(added.clone(), flag(true))));
-    h.query_all_by_role(Role::CheckBox).last().expect("the added variable's Visible").click();
+    h.get_by_role_and_label(Role::ListItem, &format!("{added}, Visibility")).click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::CheckBox, "Visible").click();
     h.run_steps(3);
     assert_eq!(values(&mut h, 0).last(), Some(&(added.clone(), flag(false))));
     // The badge is hidden, as the chosen value is; the title shows.
@@ -604,6 +613,7 @@ fn a_refused_apply_notes_a_variable_with_a_leftover_method_as_saved() {
     state(&mut h).defs[1].method = other.into();
     state(&mut h).defs.push(new_def("Photo", photo, "pixelReplacement"));
     show_page(&mut h, Page::DataSets);
+    choose_missing_file(&mut h);
     h.get_by_role_and_label(Role::Button, "Apply").click();
     h.run_steps(4);
     let ctx = h.ctx.clone();
@@ -616,4 +626,150 @@ fn a_refused_apply_notes_a_variable_with_a_leftover_method_as_saved() {
     assert_eq!(state(&mut h).defs[1].layer, badge);
     // The badge is hidden, so a value started again from it would be hidden.
     assert_eq!(ok(&mut h).into_iter().find(|(n, _)| *n == added), Some((added, V::Visibility(true))));
+}
+
+/// The data sets as a client reads them from the open dialog.
+fn listed_sets(h: &mut H) -> Value {
+    let dialog = h.state_mut().framework.dialogs.get_mut::<VariablesDialog>().expect("the Variables dialog is open");
+    dialog.json_fields().expect("the dialog lists its fields")["dataSets"].clone()
+}
+
+/// Writes a field of the open dialog as a client does.
+fn write_field(h: &mut H, field: &str, value: Value) {
+    let ctx = h.ctx.clone();
+    let dialog = h.state_mut().framework.dialogs.get_mut::<VariablesDialog>().expect("the Variables dialog is open");
+    dialog.set_json_field(&ctx, field, value).unwrap();
+}
+
+/// The Data Sets page shows an empty path for a Pixel Replacement that has no value: after a Type change, and again
+/// once a save left it out. Neither OK nor Apply saves that path, so the saved set still applies.
+#[test]
+fn a_pixel_path_nobody_chose_is_not_saved() {
+    use egui::accesskit::Role;
+    use photocraft_doc::variables::Value as V;
+    for apply_first in [false, true] {
+        let (mut app, [photo, badge, _]) = app("Hello", true);
+        define(&mut app, vec![def("Badge", badge, "visibility"), def("Photo", photo, "visibility")]);
+        one_set(&mut app, json!([{"variable": "Badge", "kind": "visibility", "value": false}, {"variable": "Photo", "kind": "visibility", "value": true}]));
+        let mut h = open(app);
+        show_page(&mut h, Page::Define);
+        state(&mut h).defs[1].ty = "pixelReplacement".into();
+        h.run_steps(2);
+        show_page(&mut h, Page::DataSets);
+        assert_eq!(values(&mut h, 0), [("Badge".into(), flag(false)), ("Photo".into(), text(""))]);
+        if apply_first {
+            h.get_by_role_and_label(Role::Button, "Apply").click();
+            h.run_steps(4);
+            let ctx = h.ctx.clone();
+            take(h.state_mut(), &ctx);
+            h.run_steps(2);
+            assert!(!h.state().session.active().unwrap().doc.layer(photocraft_doc::LayerId(badge)).unwrap().visible, "Apply applied the set");
+            assert_eq!(values(&mut h, 0), [("Badge".into(), flag(false)), ("Photo".into(), text(""))], "the field still shows");
+        }
+        assert_eq!(ok(&mut h), [("Badge".to_string(), V::Visibility(false))], "apply first: {apply_first}");
+        h.state_mut().session.execute("image.applyDataSet", json!({"index": 0})).expect("the saved set still applies");
+    }
+}
+
+/// `ui.dialog.set` takes the short type names the define command takes: the saved values of those types stay.
+#[test]
+fn a_client_writing_the_short_type_names_keeps_the_saved_values() {
+    use photocraft_doc::variables::Value as V;
+    let (mut app, [photo, _, title]) = app("Hello", true);
+    define(&mut app, vec![def("Photo", photo, "pixelReplacement"), def("Title", title, "textReplacement")]);
+    one_set(&mut app, json!([{"variable": "Photo", "kind": "pixels", "value": "a.png"}, {"variable": "Title", "kind": "text", "value": "Saved"}]));
+    let mut h = open_on(app, "image.variables.define");
+    write_field(&mut h, "defs", json!([def("Photo", photo, "pixel"), def("Title", title, "text")]));
+    h.run_steps(2);
+    assert_eq!(ok(&mut h), [("Photo".to_string(), V::Pixels("a.png".into())), ("Title".to_string(), V::Text("Saved".into()))]);
+}
+
+/// A saved variable's value read from its layer after a Type change starts again from the new layer, moved through
+/// the Layer control or by a client writing the definitions.
+#[test]
+fn a_saved_variable_whose_type_and_layer_change_starts_from_the_new_layer() {
+    use photocraft_doc::variables::Value as V;
+    for client in [false, true] {
+        let (mut app, [_, _, title]) = app("Hello", true);
+        let world = app.session.execute("type.create", json!({"x": 10, "y": 150, "text": "World"})).unwrap()["layer"].as_u64().unwrap();
+        let world_name = app.session.active().unwrap().doc.layer(photocraft_doc::LayerId(world)).unwrap().name.clone();
+        define(&mut app, vec![def("T", title, "visibility")]);
+        one_set(&mut app, json!([{"variable": "T", "kind": "visibility", "value": true}]));
+        let mut h = open(app);
+        show_page(&mut h, Page::Define);
+        state(&mut h).defs[0].ty = "textReplacement".into();
+        h.run_steps(2);
+        show_page(&mut h, Page::DataSets);
+        assert_eq!(values(&mut h, 0), [("T".into(), text("Hello"))]);
+        show_page(&mut h, Page::Define);
+        if client {
+            write_field(&mut h, "defs", json!([def("T", world, "textReplacement")]));
+            h.run_steps(2);
+        } else {
+            pick_layer(&mut h, 0, &world_name);
+        }
+        assert_eq!(ok(&mut h), [("T".to_string(), V::Text("World".into()))], "client: {client}");
+    }
+}
+
+/// The fixed default a sparse saved set shows was not read from a layer, so a Layer change leaves it.
+#[test]
+fn a_sparse_sets_default_stays_when_its_variable_moves() {
+    use photocraft_doc::variables::Value as V;
+    let (mut app, [photo, badge, _]) = app("Hello", false);
+    let badge_name = app.session.active().unwrap().doc.layer(photocraft_doc::LayerId(badge)).unwrap().name.clone();
+    define(&mut app, vec![def("Keep", photo, "visibility")]);
+    one_set(&mut app, json!([]));
+    let mut h = open(app);
+    show_page(&mut h, Page::Define);
+    pick_layer(&mut h, 0, &badge_name);
+    assert_eq!(ok(&mut h), [("Keep".to_string(), V::Visibility(true))]);
+}
+
+/// A client that removes a set does not turn another set's chosen value into a starting one.
+#[test]
+fn a_chosen_value_stays_chosen_when_a_client_removes_an_earlier_set() {
+    use photocraft_doc::variables::Value as V;
+    let (mut app, [photo, badge, _]) = app("Hello", false);
+    define(&mut app, vec![def("Keep", photo, "visibility")]);
+    app.session.execute("image.variables.dataSets", json!({"dataSets": [{"name": "One"}, {"name": "Two"}]})).unwrap();
+    let badge_name = app.session.active().unwrap().doc.layer(photocraft_doc::LayerId(badge)).unwrap().name.clone();
+    let mut h = open(app);
+    show_page(&mut h, Page::Define);
+    h.get_by_label("Add Variable").click();
+    h.run_steps(3);
+    let added = state(&mut h).defs[1].name.clone();
+    show_page(&mut h, Page::DataSets);
+    // The second set's value is the user's own; it equals the start the first set holds.
+    state(&mut h).data_sets[1].values.iter_mut().find(|v| v.variable == added).expect("the added variable's value").untouched = false;
+    let mut listed = listed_sets(&mut h);
+    listed.as_array_mut().expect("a list of sets").remove(0);
+    write_field(&mut h, "dataSets", listed);
+    show_page(&mut h, Page::Define);
+    pick_layer(&mut h, 1, &badge_name);
+    assert_eq!(ok(&mut h).into_iter().find(|(n, _)| *n == added), Some((added, V::Visibility(true))));
+}
+
+/// New skips a name two variables share. Once one is removed, the set New made reads the document for it, where a
+/// sparse saved set would get the fixed default.
+#[test]
+fn a_set_made_while_a_name_was_shared_starts_from_the_document() {
+    use photocraft_doc::variables::Value as V;
+    for visit in [true, false] {
+        let (mut app, [_, badge, _]) = app("Hello", false);
+        define(&mut app, vec![def("var2", badge, "visibility")]);
+        let mut h = open_on(app, "image.variables.define");
+        h.get_by_label("Add Variable").click();
+        h.run_steps(3);
+        assert_eq!(state(&mut h).defs[1].name, "var2");
+        show_page(&mut h, Page::DataSets);
+        click_new(&mut h);
+        show_page(&mut h, Page::Define);
+        h.query_all_by_label("Remove Variable").nth(1).expect("the added variable's Remove").click();
+        h.run_steps(3);
+        if visit {
+            show_page(&mut h, Page::DataSets);
+        }
+        assert_eq!(ok(&mut h), [("var2".to_string(), V::Visibility(false))], "visit: {visit}");
+    }
 }
