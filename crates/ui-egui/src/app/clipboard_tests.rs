@@ -551,6 +551,34 @@ fn copy_with_the_mask_targeted_copies_the_mask_not_the_pixels() {
     assert!(clip.surface.rgba(20, 20)[0] < 0.01, "the hidden area copies as black");
 }
 
+/// #22344: a mask that is the picture only because every colour channel is off is shown, not targeted: without a
+/// selection Copy still takes its values, while the same layer with a colour on is copied whole.
+#[test]
+fn copy_with_every_color_off_still_copies_the_shown_mask() {
+    let mut app = app_with_os_clipboard(&OsClip::default(), &Arc::default());
+    app.run("layer.new.layer", serde_json::json!({})).unwrap();
+    app.run("edit.fill", serde_json::json!({"color": "#808080"})).unwrap();
+    app.run("layer.layerMask.revealAll", serde_json::json!({})).unwrap();
+    app.run("select.rect", serde_json::json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    app.run("edit.fill", serde_json::json!({"color": "#000000", "target": "mask"})).unwrap();
+    app.run("select.deselect", serde_json::json!({})).unwrap();
+    app.ui.mask_target = false;
+    let ctx = app.ctx().clone();
+    for colors_off in [true, false] {
+        let st = app.session.active_mut().unwrap();
+        for k in 0..photocraft_engine::channel_cmds::color_count(&st.doc) {
+            st.channel_view.set_color_visible(k, !colors_off);
+        }
+        *app.session.clipboard = None;
+        crate::menus::invoke(&mut app, &ctx, "edit.copy", serde_json::json!({})).unwrap();
+        let clip = app.session.clipboard.as_ref().cloned().expect("something was copied");
+        assert_eq!(clip.layers.is_some(), !colors_off, "colours off {colors_off}: the layer is copied whole only with a colour on");
+        if colors_off {
+            assert!(clip.surface.rgba(6, 6)[0] < 0.01 && clip.surface.rgba(20, 20)[0] > 0.99, "the mask's values");
+        }
+    }
+}
+
 /// #22344: without a selection, Copy takes the whole layer although its mask is targeted, as it is on a new
 /// adjustment layer, and Paste adds that layer with its mask: no white pixel layer, nothing written into a mask.
 #[test]

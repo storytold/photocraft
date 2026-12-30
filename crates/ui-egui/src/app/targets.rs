@@ -131,8 +131,9 @@ impl PhotocraftApp {
         } else if id == "paint.remove" && photocraft_engine::channel_cmds::remove_fills_pixels(&self.session, &params) {
             // The Remove tool leaves a pixel layer's selected mask alone (#32972).
             return params;
-        } else if photocraft_engine::channel_cmds::whole_layers_pass_mask(&self.session, id) {
-            // Copy and Paste of whole layers leave the targeted mask alone (#22344).
+        } else if photocraft_engine::channel_cmds::whole_layers_pass_mask(&self.session, id) && self.layer_mask_targeted_with_fallbacks(true, false) {
+            // Copy and Paste of whole layers leave the targeted mask alone (#22344). A mask that is only the picture
+            // because every colour channel is off is shown, not targeted: it keeps taking the copy and the paste.
             return params;
         } else if self.layer_mask_targeted_with_fallbacks(!layer_itself && !mixer_content, !mixer_content) {
             "mask"

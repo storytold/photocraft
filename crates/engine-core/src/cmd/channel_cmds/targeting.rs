@@ -696,7 +696,8 @@ pub fn remove_fills_pixels(s: &Session, params: &Value) -> bool {
 /// Whether Copy or Paste acts on whole layers although the active layer's mask is targeted (#22344): Copy without a
 /// selection takes the layer with its mask, and Paste and Paste in Place add a clip of whole layers as layers.
 /// A new adjustment layer targets its mask, so Copy and Paste there made a white pixel layer. A mask in the mask view
-/// (⌥-click, or as an overlay) stays the target, and so does any mask in a document without ordinary layers.
+/// (⌥-click, or as an overlay) stays the target, and so does any mask in a document without ordinary layers. The UI
+/// also keeps a mask that is the picture only because every colour channel is off as the target (`with_mask_target`).
 pub fn whole_layers_pass_mask(s: &Session, id: &str) -> bool {
     let whole_layers = |st: &&crate::DocState| crate::layer_copy_cmds::layered(st.doc.mode) && crate::mask_view_cmds::current(st).is_none();
     let Some(st) = s.active().filter(whole_layers) else { return false };
