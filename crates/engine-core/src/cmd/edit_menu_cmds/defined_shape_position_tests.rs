@@ -227,6 +227,19 @@ fn a_group_is_looked_up_with_its_spaces() {
     }
 }
 
+/// Only the group really called "Custom Shapes" starts with the shapes outside the groups, not one with spaces around that name.
+#[test]
+fn a_position_in_a_group_named_almost_like_the_custom_shapes_is_kept() {
+    for (name, moved) in [(format!(" {CUSTOM_GROUP} "), 1), (CUSTOM_GROUP.to_string(), 0)] {
+        let mut s = session();
+        define(&mut s, "Tri", json!({}));
+        s.presets_mut().shapes[0].name = name.clone();
+        let wanted = s.presets().shapes[0].items[moved].name.clone();
+        s.execute("shape.presets.edit", json!({"action": "move", "group": name, "position": 1, "to": "Nature"})).unwrap();
+        assert!(s.presets().shapes[0].items.iter().all(|shape| shape.name != wanted), "{name:?}: {wanted} did not move");
+    }
+}
+
 /// The app saves the presets when the revision of the preferences moves, so an import of shapes alone moves it.
 #[test]
 fn an_import_of_shapes_alone_is_saved() {

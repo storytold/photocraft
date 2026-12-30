@@ -615,7 +615,7 @@ fn cut_name(name: &str) -> Option<&str> {
 /// shapes first in [`CUSTOM_GROUP`], and a move does not take those. `None` when `p` is right as it is.
 fn move_source(s: &Session, p: &Value, cmd: &str) -> Result<Option<Value>> {
     let position = p.get("position").and_then(Value::as_u64);
-    let Some(position) = position.filter(|_| str_param(p, "group") == Some(CUSTOM_GROUP)) else { return Ok(None) };
+    let Some(position) = position.filter(|_| group_param(&s.presets().shapes, p) == Some(CUSTOM_GROUP)) else { return Ok(None) };
     let defined = s.edit_state.custom_shapes.len() as u64;
     let position = position.checked_sub(defined).ok_or_else(|| bad(cmd, "a shape outside the groups can't be moved into one"))?;
     let mut source = p.clone();
