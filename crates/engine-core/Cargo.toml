@@ -19,7 +19,7 @@ photocraft-geom = { workspace = true }
 photocraft-color = { workspace = true }
 craft-cms = { workspace = true }
 # PCTIP codec from craft-libs#1564; kept at the same shared revision as the workspace.
-craft-pcraft-tip = { package = "craft-pcraft-format", git = "https://github.com/storytold/craft-libs", rev = "49a8278fe134fba1d09f5a4a7507b4b693d526a4" }
+craft-pcraft-tip = { package = "craft-pcraft-format", git = "https://github.com/storytold/craft-libs", rev = "85407fa6e7196f6c7801171c27ee1480f381585f" }
 photocraft-raster = { workspace = true }
 photocraft-doc = { workspace = true }
 photocraft-ops = { workspace = true }
@@ -40,6 +40,7 @@ craft-font-manager = { workspace = true }
 photocraft-vector = { workspace = true }
 photocraft-io = { workspace = true }
 craft-xml = { workspace = true }
+roxmltree = "0.21"
 craft-psd = { workspace = true }
 photocraft-format = { workspace = true }
 photocraft-plugins = { workspace = true }
@@ -53,9 +54,9 @@ flate2 = { workspace = true }
 craft-print = { workspace = true }
 # The framework through its facade: the actions model (`craft::automation`), the `.kys` model
 # (`craft::keymap`), the palette (`craft::color_ui`), preferences storage and autosave
-# (`craft::settings`, `craft::platform`), and `craft::theme::ThemeId`, the theme ids the
-# appearance preferences hold.
-craft = { workspace = true, features = ["automation", "color-ui", "imaging", "keymap", "palette", "platform", "settings", "webp"] }
+# (`craft::settings`, `craft::platform`), `craft::theme::ThemeId`, the theme ids the appearance
+# preferences hold, and the offsets of artwork on a mockup's surface (`craft::texture`).
+craft = { workspace = true, features = ["automation", "color-ui", "imaging", "keymap", "palette", "platform", "settings", "texture", "webp"] }
 
 # Release tags use the same semantic versions as Cargo.
 semver = "1"
@@ -73,6 +74,10 @@ tempfile = "3"
 # Windows known folder moved off the profile, the XDG documents directory). Already in the lock file.
 dirs = "7"
 
+# Document fonts open without following a link or waiting on a FIFO (the rustix already in the tree).
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
+
 # `file_cmds::same_file` on Windows: the volume serial number and file index, so a hard link to a
 # file is that file (std's `MetadataExt::file_index` is unstable).
 [target.'cfg(windows)'.dependencies]
@@ -80,10 +85,6 @@ same-file = "1"
 # `file.print` loads Windows.Data.Pdf.dll before calling into it (#5884): the safe binding
 # ui-egui and craft-print already use, pinned to the same version.
 winsafe = { version = "=0.0.29", default-features = false, features = ["kernel"] }
-
-# Printing on Unix: an IPP client for CUPS (pure Rust); the web build cannot print.
-[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))'.dependencies]
-photocraft-ipp = { workspace = true }
 
 [dev-dependencies]
 craft-affinity = { workspace = true, features = ["synth"] }

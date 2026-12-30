@@ -42,7 +42,9 @@ pub fn open(app: &mut PhotocraftApp, command: &str) -> DialogId {
             Param::new("name", tl!("Name:"), ParamKind::text(name.clone())).beside_next(),
             super::new_layer_ui::color_param(),
             mode_param(&greyed).beside_next(),
-            super::new_layer_ui::opacity_param(),
+            // New Layer's Opacity row, with the arrow that opens a 0-100 % slider; its range reads as the reference's
+            // New Group dialog words it (#25807).
+            super::new_layer_ui::layer_opacity_param().tooltip(tl!("Minimum: 0, Maximum: 100")),
         ];
         ParamDialog::command(command, title, rows).values(Bind::bound(fields)).shaped(|dialog| dialog.button_place(ButtonPlace::Side))
     })
@@ -94,3 +96,7 @@ mod new_group_layout_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "new_group_opacity_slider_tests.rs"]
+mod new_group_opacity_slider_tests;

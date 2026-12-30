@@ -280,13 +280,13 @@ fn web_drops_onto_the_canvas_are_placed_from_their_bytes() {
     let ctx = app.ctx().clone();
     let names = vec!["photo.png".to_string(), "brushes.abr".to_string()];
     // No pointer known: nothing is placed.
-    assert_eq!(app.dropped_on_canvas(&ctx, &names), [false, false]);
+    assert_eq!(app.dropped_on_canvas(&ctx, &names).0, [false, false]);
     let at = Rc::new(std::cell::Cell::new(egui::pos2(400.0, 300.0)));
     let reported = at.clone();
     app.services.cursor_pos = Some(Box::new(move |_: &egui::Context| Some(reported.get())));
-    assert_eq!(app.dropped_on_canvas(&ctx, &names), [true, false]);
+    assert_eq!(app.dropped_on_canvas(&ctx, &names).0, [true, false]);
     at.set(egui::pos2(20.0, 20.0));
-    assert_eq!(app.dropped_on_canvas(&ctx, &names), [false, false], "off the canvas: opened");
+    assert_eq!(app.dropped_on_canvas(&ctx, &names).0, [false, false], "off the canvas: opened");
     let layers = layer_count(&app);
     let doc = app.session.active().unwrap().doc.id;
     app.drop_places.push_back((doc, crate::file_open::DropPlace::Bytes("photo.png".into(), png_bytes(4, 3))));
@@ -473,12 +473,29 @@ fn import_warnings_reach_status_notice_and_control_response() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An inline open shows the fonts it left out, not only returns them.
+#[test]
+fn skipped_document_fonts_reach_the_notice_of_an_inline_open() {
+    let (dir, paths) = files("skipped-fonts", &["flat.png"], b"x");
+    let folder = dir.join(photocraft_engine::document_fonts::FOLDER);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("broken.ttf"), b"not a font").unwrap();
+    let (mut app, _) = app_with(Vec::new());
+    app.background_jobs = false;
+    let warnings = app.open_path(&paths[0]).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let skipped = |w: &String| w.contains(photocraft_engine::document_fonts::FOLDER);
+    assert!(warnings.iter().any(skipped), "{warnings:?}");
+    assert!(app.ui.notices.iter().any(|n| n.lines.iter().any(skipped)), "{:?}", app.ui.notices);
+}
+
 #[test]
 fn export_warnings_reach_status_notice_and_control_response() {
     let (mut app, _) = app_with(Vec::new());
     let ctx = egui::Context::default();
     app.open_file("/pics/cat.psd", b"x").unwrap();
-    let r = menus::invoke(&mut app, &ctx, "file.saveAs", json!({ "path": "/pics/cat.png" })).unwrap();
+    // File › Save with a path: Save As refuses a PNG that can't keep the document (#26060).
+    let r = menus::invoke(&mut app, &ctx, "file.save", json!({ "path": "/pics/cat.png" })).unwrap();
     assert_eq!(r["path"], "/pics/cat.png");
     assert_eq!(r["warnings"][0], "Layers were flattened");
     assert!(app.ui.status.contains("Saved cat.png"), "{}", app.ui.status);
@@ -711,7 +728,7 @@ fn files_dropped_onto_the_canvas_are_placed_in_free_transform_one_by_one() {
     // ↩ without changes: the place stays as it is.
     crate::transform_tool::commit(&mut app);
     assert_eq!((layer_count(&app), history_steps(&app)), (layers + 1, steps + 1));
-    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Place Embedded"));
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Place Embedded Smart Object"));
     // Next frame: the undecodable file is reported, the next one placed and transformed.
     app.place_next_dropped(&ctx);
     assert_eq!(app.ui.notices.iter().filter(|n| n.tone == craft::theme::variant::Tone::Bad).count(), 1);
@@ -1011,8 +1028,8 @@ fn skip_transform_when_placing_places_background_drops_without_free_transform() 
     assert!(app.ui.transform.is_none() && app.drop_places.is_empty());
     let st = app.session.active().unwrap();
     assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "second");
-    assert_eq!((layer_count(&app), history_steps(&app)), (layers + 2, steps + 2), "one Place Embedded step each");
-    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Place Embedded"));
+    assert_eq!((layer_count(&app), history_steps(&app)), (layers + 2, steps + 2), "one Place Embedded Smart Object step each");
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Place Embedded Smart Object"));
 }
 
 /// #8492: inline (background jobs off, as on the web) the preference places every queued drop
@@ -1263,11 +1280,11 @@ fn web_drops_go_to_the_document_they_were_dropped_on() {
     let inbox: crate::PlaceInbox = Default::default();
     app.services.place_inbox = Some(inbox.clone());
     app.services.cursor_pos = Some(Box::new(|_: &egui::Context| Some(egui::pos2(400.0, 300.0))));
-    assert_eq!(app.dropped_on_canvas(&ctx, &["photo.png".to_string()]), [true]);
+    assert_eq!(app.dropped_on_canvas(&ctx, &["photo.png".to_string()]).0, [true]);
     let target = app.session.active().map(|st| st.doc.id).unwrap();
     app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
     let (b_layers, b_steps) = (layer_count(&app), history_steps(&app));
-    inbox.lock().unwrap().push((target, "photo.png".into(), png_bytes(4, 3)));
+    inbox.lock().unwrap().push((target, "photo.png".into(), png_bytes(4, 3), None));
     app.queue_web_places();
     app.place_next_dropped(&ctx);
     assert_eq!((layer_count(&app), history_steps(&app)), (b_layers, b_steps), "nothing placed in B");
@@ -1290,7 +1307,7 @@ fn overlapping_web_drop_deliveries_keep_each_target() {
     let inbox: crate::PlaceInbox = Default::default();
     app.services.place_inbox = Some(inbox.clone());
     // B's read finishes before A's, although A was dropped first.
-    inbox.lock().unwrap().extend([(b, "b.png".into(), png_bytes(3, 2)), (a, "a.png".into(), png_bytes(4, 3))]);
+    inbox.lock().unwrap().extend([(b, "b.png".into(), png_bytes(3, 2), None), (a, "a.png".into(), png_bytes(4, 3), None)]);
     app.queue_web_places();
     app.place_next_dropped(&ctx);
     assert_eq!(layer_count(&app), b_layers + 1);
@@ -1358,7 +1375,7 @@ fn switching_documents_after_a_canvas_drop_undoes_only_the_place() {
     assert!(!origin.history.can_redo());
 }
 
-/// Moving a placed file in its Free Transform and committing makes one Place Embedded step.
+/// Moving a placed file in its Free Transform and committing makes one Place Embedded Smart Object step.
 #[test]
 fn a_transformed_place_is_one_history_step() {
     let mut app = app_with_canvas();
@@ -1373,7 +1390,7 @@ fn a_transformed_place_is_one_history_step() {
     t.session.apply(craft::draw::ui::transform::TransformEdit::Box(event), 0.0);
     crate::transform_tool::commit(&mut app);
     assert_eq!((layer_count(&app), history_steps(&app)), (layers + 1, steps + 1));
-    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Place Embedded"));
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Place Embedded Smart Object"));
     app.session.undo();
     assert_eq!(layer_count(&app), layers, "one undo removes the place and the move");
 }
@@ -1619,7 +1636,8 @@ fn a_set_of_background_opens_keeps_its_order_however_they_finish() {
     app.jobs.opens.remove(1);
     let index = app.session.add_document(Document::new("f1.psd", Size::new(4, 4), ColorMode::Rgb, SampleType::U8), None);
     assert_eq!(index, 1);
-    jobs_ui::opened_in_order(&mut app.jobs, OpenOrder { batch, seq: 1 });
+    let id = app.session.documents()[index].doc.id;
+    jobs_ui::opened_in_order(&mut app, OpenOrder { batch, seq: 1 }, id);
     jobs_ui::end_batch(&mut app);
     assert_eq!(app.jobs.batches.len(), 1, "kept while members are opening");
     // The rest finish out of order: last, first, third.
@@ -1631,7 +1649,7 @@ fn a_set_of_background_opens_keeps_its_order_however_they_finish() {
         jobs_ui::finish_open_tab(&mut app, &tab, &json!({"document": index, "docId": id.0})).unwrap();
     }
     assert_eq!(doc_names(&app), ["existing.psd", "f0.psd", "f1.psd", "f2.psd", "f3.psd"]);
-    assert_eq!(app.session.active().map(|d| d.doc.name.as_str()), Some("f2.psd"), "the one that just opened is active");
+    assert_eq!(app.session.active().map(|d| d.doc.name.as_str()), Some("f3.psd"), "the last of the set is active, though f2 opened after it");
     assert_eq!(app.ui.views.len(), 5, "views follow their documents");
     assert!(app.jobs.batches.is_empty(), "forgotten once every member opened");
     // A tab with a slot (dropped on the tabs) keeps it; one from a forgotten set goes to the end.
@@ -2164,9 +2182,9 @@ fn open_as_smart_object_dialog_opens_one_document_per_selected_file() {
 }
 
 /// File > Open as Smart Object... runs each file as a tracked background job like File > Open
-/// does: a tab per file, the documents landing in name order, untitled, failures reported.
+/// does: a tab per file, the documents landing in the order picked (#28779), untitled, failures reported.
 #[test]
-fn open_as_smart_object_opens_in_the_background_in_name_order() {
+fn open_as_smart_object_opens_in_the_background_in_the_order_picked() {
     let ctx = egui::Context::default();
     let (dir, paths) = files("open-as-so-bg", &["two.png", "one.png", "bad.png"], &png_bytes(8, 6));
     std::fs::write(&paths[2], b"not an image").unwrap();
@@ -2179,7 +2197,7 @@ fn open_as_smart_object_opens_in_the_background_in_name_order() {
     assert!(app.session.documents().is_empty(), "nothing is on the UI thread's critical path");
 
     tick_until(&mut app, &ctx, |app| app.jobs.opens.is_empty());
-    assert_eq!(app.session.documents().iter().map(|d| d.doc.name.as_str()).collect::<Vec<_>>(), ["one-1", "two-1"]);
+    assert_eq!(app.session.documents().iter().map(|d| d.doc.name.as_str()).collect::<Vec<_>>(), ["two-1", "one-1"]);
     assert!(app.session.documents().iter().all(|d| d.path.is_none() && d.doc.layers.len() == 1));
     assert_eq!(
         open_error_messages(&app),
@@ -2297,6 +2315,31 @@ fn a_multi_page_pdf_dropped_on_the_canvas_is_placed_page_by_page() {
     assert!(contents.len() == 3 && contents.iter().all(|a| *a < 2.0), "each layer holds its own page, not all three side by side: {contents:?}");
 }
 
+#[test]
+fn every_page_of_a_dropped_pdf_is_centred_on_the_artboard() {
+    let (mut app, _) = app_with(Vec::new());
+    app.run("file.new", json!({"width": 1000, "height": 900, "depth": 8})).unwrap();
+    let ctx = app.ctx().clone();
+    let doc = app.session.active().unwrap().doc.id;
+    let result = app.run("layer.new.artboard", json!({"rect":[20,20,800,800],"name":"Target"})).unwrap();
+    let id = photocraft_doc::LayerId(result["layer"].as_u64().unwrap());
+    let target = CanvasDropTarget::Artboard(id);
+    let source = Box::new(DropPlace::Bytes("two.pdf".into(), painted_pdf(&[(80, 60), (60, 80)])));
+    app.drop_places.push_back((doc, DropPlace::At { source, target }));
+    for _ in 0..2 {
+        app.place_next_dropped(&ctx);
+        assert!(app.ui.transform.is_some(), "{}", app.ui.status);
+        let st = app.session.active().unwrap();
+        let layer = st.active_layer.unwrap();
+        assert_eq!(st.doc.artboard_of(layer), Some(id));
+        let b = photocraft_compose::layer_bounds(st.doc.layer(layer).unwrap(), st.doc.bounds());
+        let board = st.doc.layer(id).unwrap().artboard().unwrap().rect;
+        assert!((b.x0 + b.x1 - board.x0 - board.x1).abs() <= 2 && (b.y0 + b.y1 - board.y0 - board.y1).abs() <= 2, "{b:?} on {board:?}");
+        crate::transform_tool::commit(&mut app);
+    }
+    assert!(app.drop_places.is_empty());
+}
+
 /// A PDF of one page is placed as one layer, as before.
 #[test]
 fn a_one_page_pdf_dropped_on_the_canvas_is_placed_as_before() {
@@ -2358,7 +2401,7 @@ fn a_multi_page_pdf_picked_in_place_embedded_is_one_layer() {
     let doc = app.session.active().unwrap().doc.id;
     let layers = layer_count(&app);
     let pick = crate::file_open::DropPlace::Bytes("pres.pdf".into(), painted_pdf(&[(100, 60), (80, 80), (60, 100)]));
-    app.drop_places.push_back((doc, crate::file_open::DropPlace::At { source: Box::new(pick), frame: None }));
+    app.drop_places.push_back((doc, crate::file_open::DropPlace::At { source: Box::new(pick), target: CanvasDropTarget::Canvas }));
     app.place_next_dropped(&ctx);
     assert_eq!(layer_count(&app), layers + 1, "{}", app.ui.status);
     crate::transform_tool::commit(&mut app);
