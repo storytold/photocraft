@@ -631,6 +631,7 @@ pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>)
 /// Mezzotint (#30880). A dialog run remembers its values itself on OK.
 const STICKY_RUNS: &[&str] = &[
     "edit.autoBlendLayers",
+    rows::INDEXED_COLOR,
     "filter.video.deInterlace",
     "filter.distort.displace",
     "filter.distort.pinch",
@@ -698,8 +699,19 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
         }
         return;
     }
-    // Extrude draws with a size of 2 to 255 and a depth of 1 to 255 whatever a script passed: the dialog remembers what ran.
     let mut passed = passed.clone();
+    if command == rows::INDEXED_COLOR {
+        // A script's Exact palette has no effect on the next opening. Undo command_params' folding
+        // of a custom matte into one colour string, leaving named mattes as menu choices.
+        if passed.get("palette").is_some_and(|v| v == "exact") {
+            passed.remove("palette");
+        }
+        if let Some(rgb) = passed.get("matte").and_then(Value::as_str).and_then(crate::color_picker_ui::parse_hex) {
+            fields.set(rows::MATTE_COLOR, FieldValue::Color(rgb));
+            passed.insert("matte".into(), json!("custom"));
+        }
+    }
+    // Extrude draws with a size of 2 to 255 and a depth of 1 to 255 whatever a script passed: the dialog remembers what ran.
     if command == "filter.stylize.extrude"
         && let Some(photocraft_algo::FilterParams::Extrude { size, depth, .. }) =
             photocraft_engine::filters::params_for(command, &Value::Object(passed.clone()))
@@ -1396,7 +1408,21 @@ fn remember_custom_kernel(ctx: &egui::Context, fields: &DialogFields) {
 }
 
 /// Remembers successful dialog choices in the same order as the generic form and Fade-specific memories.
-fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result: &ParamResult) {
+fn remember_successful_dialog_options(
+    app: &mut PhotocraftApp,
+    ctx: &egui::Context,
+    command: &str,
+    result: &ParamResult,
+    job: Option<photocraft_engine::jobs::JobId>,
+) {
+    if command == rows::INDEXED_COLOR {
+        let preview = ctx.data_mut(|data| data.remove_temp::<bool>(result.id.with("indexed closing preview")));
+        match job {
+            Some(job) => app.jobs.indexed_choices.push((job, result.clone(), preview)),
+            None => store_indexed(ctx, result, preview),
+        }
+        return;
+    }
     if command == "image.applyImage" {
         // A disabled Preserve Transparency row sends false, while its preference belongs to the next enabled open.
         crate::dialogs::blend_options::remember_blending(ctx, result);
@@ -1444,6 +1470,36 @@ fn remember_recorded_shape_blur(app: &mut PhotocraftApp, ctx: &egui::Context, re
 }
 
 pub(crate) const DIFFUSE: &str = "filter.stylize.diffuse";
+
+const INDEXED_PREVIEW: SaveKey = SaveKey::new("photocraft.indexedColor.preview");
+
+/// The host observes Cancel too. Only the matching confirmed result takes this temporary value.
+pub(crate) fn indexed_host(ctx: &egui::Context, mut dialog: HostedParamDialog) -> HostedParamDialog {
+    let key = dialog.id().with("indexed closing preview");
+    ctx.data_mut(|data| data.remove_temp::<bool>(key));
+    if craft::ui::runtime::memory::saved_value::<Option<bool>>(ctx, &INDEXED_PREVIEW) == Some(false) {
+        dialog = dialog.preview_off();
+    }
+    dialog.on_close_values(move |ctx, _, on| {
+        ctx.data_mut(|data| data.insert_temp(key, on));
+    })
+}
+
+fn store_indexed(ctx: &egui::Context, result: &ParamResult, preview: Option<bool>) {
+    result.remember(ctx);
+    if preview.is_some() {
+        craft::ui::runtime::memory::set_saved_value(ctx, &INDEXED_PREVIEW, preview);
+    }
+}
+
+/// A queued conversion can still fail or be cancelled. Keep its values with the job until it lands.
+pub(crate) fn on_indexed_job_event(app: &mut PhotocraftApp, event: &photocraft_engine::jobs::JobEvent) {
+    let Some(i) = app.jobs.indexed_choices.iter().position(|(id, ..)| *id == event.id) else { return };
+    let (_, result, preview) = app.jobs.indexed_choices.remove(i);
+    if matches!(event.outcome, photocraft_engine::jobs::JobOutcome::Done(_)) {
+        store_indexed(app.ctx(), &result, preview);
+    }
+}
 
 /// Where Diffuse's Preview box is remembered.
 const DIFFUSE_PREVIEW: &str = "photocraft.diffuse_preview";
@@ -3404,7 +3460,8 @@ pub(super) fn finish(
             // Block ignores the sampled tip. Brush mode uses it and starts a fresh stroke sequence.
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
-        remember_successful_dialog_options(ctx, &cmd, result);
+        let job = outcome.as_ref().ok().and_then(crate::jobs_ui::pending_job);
+        remember_successful_dialog_options(app, ctx, &cmd, result, job);
         // A step dialog of a playing action holds no smart-filter target; a smart filter's own edit stays unsaved.
         if token.is_some() && command == rows::SHAPE_BLUR && captured.is_null() {
             remember_recorded_shape_blur(app, ctx, result);

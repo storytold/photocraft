@@ -35,7 +35,7 @@ use crate::PhotocraftApp;
 
 const DE_INTERLACE: &str = "filter.video.deInterlace";
 const POLAR_COORDINATES: &str = "filter.distort.polarCoordinates";
-const INDEXED_COLOR: &str = "image.mode.indexedColor";
+pub(crate) const INDEXED_COLOR: &str = "image.mode.indexedColor";
 pub(crate) const LENS_BLUR: &str = "filter.blur.lensBlur";
 pub(crate) const SHAPE_BLUR: &str = "filter.blur.shapeBlur";
 const MATCH_COLOR: &str = "image.adjustments.matchColor";

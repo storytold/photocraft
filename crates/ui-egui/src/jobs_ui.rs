@@ -278,6 +278,8 @@ pub struct JobsUi {
     /// The Paste dialog's answers waiting for their background smart object paste: remembered when it lands
     /// (`paste_vector_ui::on_job_event`, #11158).
     pub(crate) paste_choices: Vec<(JobId, craft::ui::patterns::form_dialogs::ParamResult)>,
+    /// Indexed Color's confirmed fields and Preview choice, pending successful conversion (#29043).
+    pub(crate) indexed_choices: Vec<(JobId, craft::ui::patterns::form_dialogs::ParamResult, Option<bool>)>,
     /// The Preview box of a confirmed Diffuse dialog waiting for its background run: stored when the run is applied (#29475).
     /// Each carries the number of its confirmation (see `diffuse_confirmed`).
     pub(crate) diffuse_previews: Vec<(JobId, bool, u64)>,
@@ -1325,6 +1327,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     crate::caf_ui::on_job_event(app, &e);
     crate::paste_vector_ui::on_job_event(app, ctx, &e);
     crate::filter_dialog::on_diffuse_job_event(app, &e);
+    crate::filter_dialog::on_indexed_job_event(app, &e);
     crate::liquify_ui::on_job_event(app, &e);
     healing_ended(app, &e);
     if ended_elsewhere(app, &e) {
