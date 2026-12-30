@@ -2,7 +2,7 @@ use super::content::RENDER_TILE;
 use super::ctx::Ctx;
 use super::render::{band_rows_for, render, render_bands, render_tiled_with};
 use super::{Buffer, Document, Rect, Rgba8Image, pattern, proxy, uniform};
-use photocraft_raster::Interrupt;
+use photocraft_raster::{Interrupt, Surface};
 
 /// Documents above this many pixels get thumbnails from a proxy (see [`proxy`]) when that is
 /// faithful; smaller ones are reduced from the exact composite.
@@ -148,6 +148,7 @@ struct SampledTile {
 /// values there (`areas`): a one-colour tile is composited once per colour, any other only over its sampled pixels, a
 /// tile holding none is skipped. Tiles lie on the document's tile grid, in bands of tile rows.
 fn sampled_tiles(doc: &Document, rect: Rect, k: u32, cx: &Ctx<'_>, areas: &uniform::UniformAreas<'_>, stats: &mut ReducedStats) -> Vec<[f32; 4]> {
+    let photo = plain_background(doc);
     let (w, h) = (rect.width().div_ceil(k) as usize, rect.height().div_ceil(k) as usize);
     let (k, t) = (i64::from(k), i64::from(RENDER_TILE));
     // The texels sampled from document coordinates [a, b) of an axis whose area starts at `o`.
@@ -185,7 +186,7 @@ fn sampled_tiles(doc: &Document, rect: Rect, k: u32, cx: &Ctx<'_>, areas: &unifo
             let render = |r: Rect| render_tiled_with(doc, r, RENDER_TILE, cx);
             match areas.color(tile.whole, |r| render(r).px.first().copied()) {
                 Some(p) => Part::Solid(p),
-                None => Part::Px(render(tile.part)),
+                None => Part::read(photo, tile.part, render),
             }
         };
         let parts = super::par::map(&tiles, one);
@@ -193,11 +194,15 @@ fn sampled_tiles(doc: &Document, rect: Rect, k: u32, cx: &Ctx<'_>, areas: &unifo
             let (c0, c1) = tile.cols;
             for ty in tile.rows.0..tile.rows.1 {
                 let row = &mut px[ty * w + c0..ty * w + c1];
+                let at = (ty - tile.rows.0) * k as usize * tile.part.width() as usize;
                 match part {
                     Part::Solid(p) => row.fill(*p),
+                    Part::Opaque8(bytes) => {
+                        for (texel, p) in row.iter_mut().zip(bytes[at..].iter().step_by(k as usize)) {
+                            *texel = rgb8(p);
+                        }
+                    }
                     Part::Px(buf) => {
-                        let pw = tile.part.width() as usize;
-                        let at = (ty - tile.rows.0) * k as usize * pw;
                         // A part too large to render comes back empty: its texels stay transparent.
                         for (i, texel) in row.iter_mut().enumerate() {
                             *texel = buf.px.get(at + i * k as usize).copied().unwrap_or([0.0; 4]);
@@ -226,10 +231,53 @@ pub(crate) struct ReducedStats {
     pub(crate) composited: u64,
 }
 
-/// A tile of a reduced render: one colour (premultiplied; straight in a sampled read), or its composited pixels.
+/// A flat photo opens as one locked Background. Only a plain Normal layer can contribute its
+/// encoded RGB directly. A lock alone doesn't guarantee opacity, so check each tile too.
+fn plain_background(doc: &Document) -> Option<&Surface> {
+    let layer = doc.background()?;
+    let surface = layer.surface()?;
+    (doc.layers.len() == 1
+        && super::render::eight_bit_rgb(doc)
+        && surface.format() == photocraft_color::PixelFormat::RGBA8
+        && layer.visible
+        && layer.blend == photocraft_color::BlendMode::Normal
+        && layer.opacity == 1.0
+        && layer.fill_opacity == 1.0
+        && layer.mask.is_none()
+        && layer.vector_mask.is_none()
+        && layer.frame.is_none()
+        && layer.video.is_none()
+        && !super::effects::has_effects(layer)
+        && layer.excluded_channels == 0
+        && layer.blend_if.is_default()
+        && layer.advanced.is_default())
+    .then_some(surface)
+}
+
+/// Match the RGBA8 surface reader, including its rounding before the row sums.
+fn rgb8(p: &[u8; 4]) -> [f32; 4] {
+    [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0, 1.0]
+}
+
+/// One colour (premultiplied for area averaging), a tile of a flat photo or composited pixels.
 enum Part {
     Solid([f32; 4]),
+    Opaque8(Vec<[u8; 4]>),
     Px(Buffer),
+}
+
+impl Part {
+    fn read(photo: Option<&Surface>, rect: Rect, render: impl FnOnce(Rect) -> Buffer) -> Self {
+        if let Some(s) = photo {
+            // Keep four bytes per source pixel in this band instead of a float composite (#12780).
+            let mut bytes = vec![[0; 4]; rect.width() as usize * rect.height() as usize];
+            s.read_rgba8_into(rect, &mut bytes);
+            if bytes.iter().all(|p| p[3] == 255) {
+                return Self::Opaque8(bytes);
+            }
+        }
+        Self::Px(render(rect))
+    }
 }
 
 /// A column of document tiles in a reduced render (`b`-relative source columns).
@@ -362,6 +410,7 @@ pub(crate) fn render_reduced_cells(
     };
     if let Some(uniform) = uniform.then(|| uniform::UniformAreas::new(doc)).flatten() {
         stats.uniform = true;
+        let photo = plain_background(doc);
         // One-colour tiles (a new document's background, the empty parts of a sparse one) are
         // composited once per colour and summed per run of source columns, not per pixel
         // (#4017). Tiles lie on the document's tile grid whatever `damage` is, so a damage
@@ -405,7 +454,7 @@ pub(crate) fn render_reduced_cells(
                 let render = |r: Rect| render_tiled_with(doc, r, RENDER_TILE, &cx);
                 match uniform.color(*whole, |r| render(r).px.first().copied()) {
                     Some(p) => Part::Solid([p[0] * p[3], p[1] * p[3], p[2] * p[3], p[3]]),
-                    None => Part::Px(render(*part)),
+                    None => Part::read(photo, *part, render),
                 }
             };
             let parts = super::par::map(&tiles, one);
@@ -425,6 +474,12 @@ pub(crate) fn render_reduced_cells(
                                 for i in 0..4 {
                                     o[i] += pa[i] * k;
                                 }
+                            }
+                        }
+                        Part::Opaque8(bytes) => {
+                            let tw = x1 - x0;
+                            for (p, &c) in bytes[ty * tw..(ty + 1) * tw].iter().zip(&cols[x0 - sx0..x1 - sx0]) {
+                                add(&mut out[c as usize - ox0], &rgb8(p));
                             }
                         }
                         Part::Px(buf) => {
