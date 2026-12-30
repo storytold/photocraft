@@ -69,3 +69,11 @@ fn deeper_samples_keep_the_exact_fractions() {
         assert!((p[2] - 0.5).abs() <= tolerance, "{depth:?}: {p:?}");
     }
 }
+
+/// Of the colours whose smallest and largest channel add up to 257, only the two nearly gray ones round down.
+#[test]
+fn hsl_lightness_just_above_the_middle() {
+    let colours = [[130, 128, 127], [255, 128, 2], [129, 128, 128], [129, 129, 128]];
+    let lightness: Vec<i32> = levels(&colours, HsbModel::Hsl).iter().map(|(_, l)| *l).collect();
+    assert_eq!(lightness, [129, 129, 128, 128]);
+}
