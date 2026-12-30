@@ -67,3 +67,18 @@ fn one_targeted_channel_changes_alone() {
     assert_ne!(after[1], before[1]);
     assert!([0, 2, 3].iter().all(|&i| after[i] == before[i]));
 }
+
+/// A run that fails on a later ink leaves no values behind: the next run without a cell size uses the last one that worked.
+#[test]
+fn a_run_that_fails_on_a_later_ink_keeps_the_remembered_cell_size() {
+    let mut s = same_inks(8);
+    // The document has no channel 99.
+    assert!(s.dispatch_on_each_ink(CRYSTALLIZE, json!({"cellSize": 30}), &[0, 99]).is_err());
+    assert_eq!(s.take_filter_run(CRYSTALLIZE), None, "nothing ran yet");
+    s.execute(CRYSTALLIZE, json!({"cellSize": 6})).unwrap();
+    s.take_filter_run(CRYSTALLIZE);
+    assert!(s.dispatch_on_each_ink(CRYSTALLIZE, json!({"cellSize": 30}), &[0, 99]).is_err());
+    assert_eq!(s.take_filter_run(CRYSTALLIZE), None, "the dialog is not told of it");
+    s.execute(CRYSTALLIZE, json!({"seed": 7})).unwrap();
+    assert_eq!(s.journal.last().unwrap().1["cellSize"], 6);
+}

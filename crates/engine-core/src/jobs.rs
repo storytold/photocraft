@@ -2448,6 +2448,7 @@ impl Session {
         let action_history = self.action_history.clone();
         let journal_mark = self.journal.len();
         let fade = self.edit_state.fade.clone();
+        let last_run = self.last_runs.get(id).cloned();
         // A plate's step can mark a recording automation's (`note_step_origin`); a rollback drops that step.
         let provenance =
             self.recording.target.and_then(|(_, idx)| crate::actions_cmds::ActionsExt::actions(self).list.action(idx).map(|a| (idx, a.automation)));
@@ -2480,6 +2481,11 @@ impl Session {
                     // The inks that ran left a Fade of their own; the one from before fits the document again.
                     self.edit_state.fade = fade;
                 }
+                // The next run and the dialog go on from the values of the last run that worked.
+                match last_run {
+                    Some(run) => self.last_runs.insert(id.to_owned(), run),
+                    None => self.last_runs.remove(id),
+                };
                 // A plate that was kept before another failed is not a step of the recording.
                 self.journal.truncate(journal_mark);
                 if let Some((idx, automation)) = provenance {
