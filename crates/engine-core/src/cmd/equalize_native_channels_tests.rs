@@ -35,26 +35,37 @@ fn run(s: &mut Session, params: Value) {
     s.execute(EQUALIZE, params).unwrap();
 }
 
-/// Every ink value covers as much as every other, so they spread evenly, black ink like the rest. Counted in RGB, the bands
-/// would have four other tones and a black ink made anew.
+/// Black ink counts like the others, and all four share one table: each ink has a different mix of the values here, so tables
+/// of their own, or one without black, would give other numbers. Counted in RGB, the black ink would be made anew.
 #[test]
 fn the_four_inks_share_one_table_and_white_stays_white() {
-    const INKS: [[f32; 4]; 4] = [[0.0, 0.0, 0.0, 0.0], [0.2, 0.4, 0.8, 0.2], [0.4, 0.8, 0.2, 0.4], [0.8, 0.2, 0.4, 0.8]];
-    // 0 four times, then 0.2, 0.4 and 0.8 four times each.
-    let spread = |ink: f32| if ink == 0.0 { 0.0 } else { (ink * 5.0).log2().mul_add(1.0, 1.0) / 3.0 };
-    let mut s = bands("cmyk", 8, &INKS);
-    run(&mut s, json!({}));
-    let after = stored::<4>(&s);
-    for (after, before) in after.iter().zip(&INKS) {
-        for (after, before) in after.iter().zip(before) {
-            assert!((after - spread(*before)).abs() < 0.01, "{before}: {after}, not {}", spread(*before));
+    const INKS: [[f32; 4]; 4] = [[0.0, 0.0, 0.0, 0.0], [0.2, 0.2, 0.4, 0.2], [0.2, 0.4, 0.8, 0.2], [0.4, 0.2, 0.2, 0.8]];
+    // Of 16 values, 0.8 comes twice, 0.4 three times, 0.2 seven times and 0 four times. 8 bits go by the middle of each step
+    // from the first to the last, deeper samples by its end.
+    let tables = [(8, [0.0, 1.0 - 7.5 / 13.0, 1.0 - 2.5 / 13.0, 1.0]), (16, [0.0, 1.0 - 10.0 / 14.0, 1.0 - 3.0 / 14.0, 1.0])];
+    for (depth, table) in tables {
+        let mut s = bands("cmyk", depth, &INKS);
+        run(&mut s, json!({}));
+        for (after, before) in stored::<4>(&s).iter().zip(&INKS) {
+            for (after, before) in after.iter().zip(before) {
+                let want = table[[0.0, 0.2, 0.4, 0.8].iter().position(|ink| ink == before).unwrap()];
+                assert!((after - want).abs() < 0.003, "{depth}-bit, ink {before}: {after}, not {want}");
+            }
         }
+        assert_eq!(stored::<4>(&s)[0], [0.0; 4], "{depth}-bit: white");
     }
-    let mut s = bands("cmyk", 16, &INKS);
-    run(&mut s, json!({}));
-    let after = stored::<4>(&s);
-    assert_eq!(after[0], [0.0; 4], "16-bit");
-    assert!(after[1][0] == after[3][1] && after[1][0] == after[1][3], "one table in 16-bit too: {after:?}");
+}
+
+/// Not measured, so a and b, targeted alone, still change through RGB.
+#[test]
+fn a_targeted_channel_keeps_the_result_it_had() {
+    const LAB: [[f32; 3]; 3] = [[0.3, 0.7, 0.3], [0.5, 0.4, 0.6], [0.8, 0.55, 0.2]];
+    let mut s = bands("lab", 8, &LAB);
+    let before = stored::<3>(&s);
+    run(&mut s, json!({"target": {"color": 1}}));
+    let after = stored::<3>(&s);
+    assert!(after.iter().zip(&before).any(|(after, before)| after[1] != before[1]), "a changes: {after:?}");
+    assert!(after.iter().zip(&before).all(|(after, before)| (after[0], after[2]) == (before[0], before[2])), "nothing else does: {after:?}");
 }
 
 #[test]

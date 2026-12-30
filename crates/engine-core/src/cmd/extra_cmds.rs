@@ -372,7 +372,10 @@ fn equalize(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(Value::Null);
     }
     let depth = s.active().ok_or(EngineError::NoDocument)?.doc.depth;
-    map_pixels_in(s, "Equalize", p, whole, equalize_stored, |_, px, cover| equalize_pixels(px, cover, depth))
+    // One targeted ink or Lab channel was not measured: it keeps its share of the RGB result.
+    let composite = crate::color_channels::target(s, p)?.is_none();
+    let stored = |surf: &mut Surface, area: Rect, cover: &[f32], mix: Option<&Surface>| composite && equalize_stored(surf, area, cover, mix);
+    map_pixels_in(s, "Equalize", p, whole, stored, |_, px, cover| equalize_pixels(px, cover, depth))
 }
 
 /// [`equalize`] on the stored channels of `area` in a CMYK or Lab surface, with no trip through RGB (#30383): the four inks
