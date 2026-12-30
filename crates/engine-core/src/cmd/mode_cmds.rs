@@ -704,16 +704,11 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
             // It holds the matte colour, which shows wherever transparency is ignored.
             pal.push(matte.map_or([255; 3], |m| m.map(|v| (v * 255.0).round() as u8)));
         }
-        let index_background = transparent.is_some() && kind == PaletteKind::Exact;
-        single_layer(
-            doc,
-            active,
-            ColorMode::Indexed,
-            &px,
-            if transparent.is_some() { "Index" } else { "Background" },
-            transparent.is_none() || index_background,
-        );
-        if index_background && let Some(layer) = doc.layers.first_mut() {
+        // With or without a transparent entry, the one layer has the Background traits.
+        single_layer(doc, active, ColorMode::Indexed, &px, if transparent.is_some() { "Index" } else { "Background" }, true);
+        if transparent.is_some()
+            && let Some(layer) = doc.layers.first_mut()
+        {
             layer.locks.artboard = true;
         }
         doc.color_table = Some(ColorTable { colors: pal.clone(), transparent: transparent.map(|t| t as u8) });
@@ -1317,3 +1312,7 @@ mod duotone_ink_count_tests;
 #[cfg(test)]
 #[path = "gray_to_indexed_brightness_tests.rs"]
 mod gray_to_indexed_brightness_tests;
+
+#[cfg(test)]
+#[path = "mode_indexed_index_layer_palettes_tests.rs"]
+mod mode_indexed_index_layer_palettes_tests;

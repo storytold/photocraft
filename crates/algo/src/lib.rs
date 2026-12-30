@@ -50,6 +50,8 @@ mod dust_and_scratches_window_tests;
 pub mod erase;
 pub mod exif;
 pub mod faces;
+#[cfg(test)]
+mod facet_result_tests;
 pub mod features;
 #[cfg(test)]
 mod filter_gallery_diffuse_glow_tests;
@@ -2280,6 +2282,8 @@ mod high_pass_lab16_neutral_tests;
 #[cfg(test)]
 mod high_pass_small_radius_tests;
 #[cfg(test)]
+mod mezzotint_strokes_tests;
+#[cfg(test)]
 mod minimum_maximum_transparency_tests;
 #[cfg(test)]
 mod oil_edges_tests;
@@ -2318,6 +2322,8 @@ mod tiles_grid_tests;
 mod clouds_cmyk_tests;
 #[cfg(test)]
 mod twirl_mapping_tests;
+#[cfg(test)]
+mod wind_streak_length_tests;
 
 #[cfg(test)]
 mod find_edges_transparency_tests;
