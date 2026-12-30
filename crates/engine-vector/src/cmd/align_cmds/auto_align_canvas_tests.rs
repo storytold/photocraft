@@ -498,3 +498,17 @@ fn an_artboard_keeps_its_shown_position_when_the_canvas_grows() {
     assert!(moved[0] > at[0] && moved[1] > at[1], "the canvas grew left and up: {at:?} {moved:?}");
     assert_eq!(still_shown, shown);
 }
+
+/// Without an artboard there is no position to keep: the first board made after the growth counts from the canvas corner
+/// (#31362).
+#[test]
+fn growth_without_an_artboard_leaves_no_shift_for_the_first_one() {
+    let (mut s, bg, shift, _) = wide_shift_doc(8);
+    select(&mut s, &[bg, shift]);
+    let canvas = s.active().unwrap().doc.size;
+    s.execute("edit.autoAlignLayers", json!({"projection": "reposition"})).unwrap();
+    assert_ne!(s.active().unwrap().doc.size, canvas, "the canvas grew");
+    assert_eq!(s.active().unwrap().doc.artboard_origin, [0, 0]);
+    s.execute("layer.new.artboard", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc.artboard_origin, [0, 0]);
+}

@@ -2419,6 +2419,8 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
         merged.locks.transparency = has_background;
         merged.locks.position = has_background;
         doc.layers = vec![merged].into();
+        // The copy has no artboards, so none of their shift either (#31362).
+        doc.artboard_origin = [0, 0];
         // A merged-only copy has no original layers for saved comps to restore.
         // Don't carry dangling comp state into a single-layer flattened document.
         doc.layer_comps.clear();

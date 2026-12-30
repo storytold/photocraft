@@ -142,6 +142,24 @@ fn growth_for_something_else_leaves_the_value() {
     }
 }
 
+/// With no board left there is no position to keep, so the next one counts from the canvas corner; Undo brings the shift back.
+#[test]
+fn a_document_left_without_boards_forgets_the_shift() {
+    let (mut h, [first, other, _]) = page();
+    type_into(&mut h, "Y", "-50");
+    let kept = doc(&h).artboard_origin;
+    assert_ne!(kept, [0, 0]);
+    h.state_mut().run("image.duplicate", json!({"mergedOnly": true})).unwrap();
+    assert_eq!(doc(&h).artboard_origin, [0, 0], "a merged copy");
+    h.state_mut().session.set_active(0);
+    h.state_mut().run("layer.delete", json!({"layer": first.0})).unwrap();
+    assert_eq!(doc(&h).artboard_origin, kept, "a board is left");
+    h.state_mut().run("layer.delete", json!({"layer": other.0})).unwrap();
+    assert_eq!(doc(&h).artboard_origin, [0, 0], "the last board deleted");
+    assert!(h.state_mut().session.undo());
+    assert_eq!(doc(&h).artboard_origin, kept);
+}
+
 /// Scaling, turning, warping, cropping and resizing the canvas were not measured: a board counts from the canvas corner then, as before.
 #[test]
 fn a_resized_turned_or_cropped_document_counts_from_the_canvas_corner() {

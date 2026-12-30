@@ -1172,7 +1172,8 @@ pub struct Document {
     /// Where the artboards' zero point lies on the canvas, in document pixels (#31362): growing the canvas to show a board
     /// or a layer past its left or top edge pushes the document right or down, and this moves along, so Properties keeps
     /// showing the position that was typed. Scaling, turning or warping the document, or moving the canvas corner with a
-    /// crop or Canvas Size, sets it back to the corner. Not saved: a reopened document counts from the canvas corner.
+    /// crop or Canvas Size, sets it back to the corner, as does leaving the document without artboards. Not saved: a reopened
+    /// document counts from the canvas corner.
     pub artboard_origin: [i32; 2],
     /// Active selection as a grayscale coverage surface (None = no selection).
     pub selection: Option<Surface>,
