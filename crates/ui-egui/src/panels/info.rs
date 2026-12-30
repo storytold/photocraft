@@ -286,11 +286,22 @@ pub(crate) enum FirstColorReadout {
     K32(f32),
 }
 
+/// The pixel [`readings`] samples for its colour cells: a live Gradient drag's start, the pointer
+/// otherwise, and none while a Classic drag or a sampling Eyedropper blanks the colour cells.
+fn sampled_pixel(app: &PhotocraftApp) -> Option<(i32, i32)> {
+    let pointer = match gradient_readout(app, app.session.prefs().units_and_rulers.rulers) {
+        Some(GradientReadout::Classic { .. }) => None,
+        Some(GradientReadout::Live { start }) => Some(start),
+        None => hover_pixel(app),
+    };
+    pointer.filter(|_| !eyedropper_samples(app))
+}
+
 /// The first colour readout [`readings`] carries for the active document.
 pub(crate) fn first_color_readout(app: &PhotocraftApp, color: Option<InfoColor>) -> Option<FirstColorReadout> {
     let color = color?;
     if app.session.active().is_some_and(|st| st.doc.quick_mask.is_some()) {
-        if let Some(value) = hover_pixel(app).and_then(|point| quick_mask_float(app, point)) {
+        if let Some(value) = sampled_pixel(app).and_then(|point| quick_mask_float(app, point)) {
             return Some(FirstColorReadout::K32(value));
         }
         Some(FirstColorReadout::K(color.rgb[0]))

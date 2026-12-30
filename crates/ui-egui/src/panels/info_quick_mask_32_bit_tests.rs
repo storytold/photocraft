@@ -94,3 +94,35 @@ fn out_of_quick_mask_the_first_readout_stays_rgb() {
     app.run("select.editInQuickMaskMode", json!({"on": false})).unwrap();
     assert!(matches!(first(&mut app), Some(FirstColorReadout::Rgb(_))));
 }
+
+#[test]
+fn rgb32_quick_mask_first_cell_uses_the_live_gradient_start_not_the_pointer() {
+    let mut app = app(32, "rgb", "en-US");
+    // Start patch (0.250) where the live Gradient drag began; pointer patch (0.750) under the pointer.
+    app.session
+        .edit("paint quick mask patches", |doc, _| {
+            let mask = doc.quick_mask.as_mut().expect("Quick Mask");
+            mask.surface.fill_rect(photocraft_geom::Rect::new(8, 8, 20, 20), &[0.25]);
+            mask.surface.fill_rect(photocraft_geom::Rect::new(20, 20, 32, 32), &[0.75]);
+            Ok(())
+        })
+        .unwrap();
+    // Quick Mask present, but its row is inactive, so the paint target is pixels and a live Gradient drag reports its start.
+    app.session.active_mut().unwrap().channel_view.quick_mask_inactive = true;
+    app.ui.tool = crate::state::Tool::Gradient;
+    app.ui.tool_options.gradient_classic = false;
+    app.canvas_tools.gradient.from = Some([12.5, 12.5]);
+    app.canvas_tools.gradient.to = [24.5, 24.5];
+    app.canvas_tools.gradient.started = true;
+    app.hover_doc = Some([24.5, 24.5]);
+    let result = readings(&mut app, &[]);
+    // The other readouts already follow the start: X/Y at the start and the second cell's K from the start mask.
+    assert_eq!(result.position.as_ref().map(|p| [p[0].as_str(), p[1].as_str()]), Some(["12", "12"]));
+    let color = result.color;
+    assert_eq!(color.unwrap().cmyk, [0, 0, 0, 75]);
+    let color = readings(&mut app, &[]).color;
+    match first_color_readout(&app, color) {
+        Some(FirstColorReadout::K32(value)) => assert!((value - 0.25).abs() < 0.001, "first cell must use the gradient start, got {value}"),
+        other => panic!("expected K32 from the gradient start, got {other:?}"),
+    }
+}
