@@ -176,6 +176,7 @@ pub fn register(install: &mut Install) {
     hooks.admit.push(crate::smart_cmds::admit_transfer);
     hooks.admit.push(crate::extra_cmds::admit_hiding_index_layer);
     hooks.admit.push(crate::vector_cmds::admit_stroke_tool);
+    hooks.admit.push(crate::edit_cmds::admit_type_via_copy);
     hooks.recorded_steps.push(("layer.newFillLayer.gradient", |s, id, p, pre_selected| {
         Some(crate::gradient_fill_cmds::recorded_new_layer(s, crate::layer_multi_cmds::recorded_step(s, id, p.clone(), pre_selected)))
     }));

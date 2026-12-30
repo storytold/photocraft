@@ -38,6 +38,39 @@ fn a_selection_on_a_type_layer_is_refused_and_changes_nothing() {
     assert!(!s.is_enabled("layer.new.layerViaCut"), "the cut stays greyed");
 }
 
+/// A floating mask is dropped by a copy that runs, and stays floating when the copy is refused.
+#[test]
+fn a_refusal_leaves_a_floating_mask() {
+    let floating_mask = || {
+        let (mut s, _) = with_type();
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+        s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+        s.execute("select.float", json!({"target": "mask", "dx": 5})).unwrap();
+        s
+    };
+    let floats = |s: &Session| crate::float_cmds::floating(s.active().unwrap()).is_some();
+    let mut s = floating_mask();
+    let (before, doc) = (state(&s), s.active().unwrap().doc.clone());
+    let error = s.execute(COPY, json!({})).unwrap_err().to_string();
+    assert!(error.contains("rasterize the layer first"), "{error}");
+    assert!(floats(&s) && state(&s) == before && *s.active().unwrap().doc == *doc);
+
+    let mut s = floating_mask();
+    assert!(floats(&s));
+    s.execute(COPY, json!({"pixels": true})).unwrap();
+    assert!(!floats(&s));
+}
+
+/// The lock is named first, as for the other layers.
+#[test]
+fn a_locked_type_layer_is_refused_for_its_lock() {
+    let (mut s, _) = with_type();
+    select_all(&mut s);
+    s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+    let error = s.execute(COPY, json!({})).unwrap_err().to_string();
+    assert!(error.contains("locked"), "{error}");
+}
+
 #[test]
 fn without_a_selection_the_layer_is_copied_as_type() {
     let (mut s, id) = with_type();

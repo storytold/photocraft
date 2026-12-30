@@ -9,7 +9,7 @@ use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
-use crate::{EngineError, Result, Session};
+use crate::{DocState, EngineError, Result, Session};
 
 /// The paste commands' `"target"` param (for `concat!` into their params docs).
 macro_rules! paste_target {
@@ -1358,6 +1358,31 @@ fn new_from_clipboard(s: &mut Session) -> Result<Value> {
 /// Layer Via Copy with a selection on a type layer (#30554).
 const TYPE_PIXELS_NOT_COPIED: &str = "Layer Via Copy can't copy part of a type layer: rasterize the layer first, or deselect to copy the whole layer as type";
 
+/// Refuses to copy the selected pixels of a layer with Lock All of its own (a parent group's lock doesn't count), and of a
+/// type layer unless `type_too`.
+fn check_pixel_copy(d: &DocState, id: LayerId, type_too: bool) -> Result<()> {
+    let Some(layer) = d.doc.layer(id) else { return Ok(()) };
+    if layer.locks.all {
+        crate::commands::check_all_unlocked(&d.doc, id)?;
+    }
+    if !type_too && matches!(layer.content, LayerContent::Text(_)) {
+        return Err(EngineError::Other(TYPE_PIXELS_NOT_COPIED.into()));
+    }
+    Ok(())
+}
+
+/// `admit` hook: Layer Via Copy of a selection on a type layer is refused before a floating mask drops (#30554).
+pub(crate) fn admit_type_via_copy(s: &Session, id: &str, p: &Value) -> Result<()> {
+    let Some(d) = s.active().filter(|d| id == "layer.new.layerViaCopy" && d.doc.selection.is_some()) else { return Ok(()) };
+    match d.active_layer {
+        Some(layer) if d.doc.layer(layer).is_some_and(|l| matches!(l.content, LayerContent::Text(_))) => {
+            let pixels = p.get("pixels").and_then(Value::as_bool).unwrap_or(false);
+            check_pixel_copy(d, layer, pixels || crate::layer_multi_cmds::multi(s, &Value::Null))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// `pixels` asks a copy with a selection to lift the selected pixels from a shape or type layer too.
 fn layer_via(s: &mut Session, cut: bool, pixels: bool) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -1392,12 +1417,8 @@ fn layer_via(s: &mut Session, cut: bool, pixels: bool) -> Result<Value> {
         })?;
         return Ok(json!({"layer": nid.0}));
     }
-    // Copying a selection checks only the layer's own Lock All, not a parent group's lock.
-    if !cut && d.doc.layer(id).is_some_and(|layer| layer.locks.all) {
-        crate::commands::check_all_unlocked(&d.doc, id)?;
-    }
-    if !cut && !several && !pixels && d.doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Text(_))) {
-        return Err(EngineError::Other(TYPE_PIXELS_NOT_COPIED.into()));
+    if !cut {
+        check_pixel_copy(d, id, several || pixels)?;
     }
     let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::Other("the active layer has no pixels".into()))?;
     let clip = lift(surf, d.doc.selection.as_ref(), d.doc.bounds())?;
