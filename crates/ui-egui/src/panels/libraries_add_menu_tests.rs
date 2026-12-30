@@ -107,9 +107,7 @@ fn the_stroke_color_is_that_of_a_visible_stroke() {
         run(&mut h, "library.add", json!({"library": "Mine", "type": "strokeColor"}));
         run(&mut h, "layer.setEffectsVisible", json!({"index": hidden, "visible": true}));
     }
-    let mut colors = names(&mut h);
-    colors.sort();
-    assert_eq!(colors, ["#0000FF", "#00FF00"]);
+    assert_eq!(names(&mut h), ["#0000FF", "#00FF00"]);
 }
 
 /// An empty layer has no picture: Add all says so and adds none of the others.
