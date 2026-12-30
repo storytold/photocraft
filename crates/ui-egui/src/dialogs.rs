@@ -874,6 +874,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     full_screen_notice::answer,
     video_transform_prompt::answer,
     warp_grid_prompt::answer,
+    liquify_ui::answer_transparency_warning,
     warp_text_faux_bold_prompt::answer,
     crate::tools::type_tool::missing_font_alert::answer,
     crate::menus::invoke::answer_point_overflow,
