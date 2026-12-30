@@ -363,9 +363,15 @@ pub(crate) fn previews_layer(app: &PhotocraftApp) -> bool {
 /// release, for the panel to hold its menu back. Classic Mode keeps the panel as it was (not measured there).
 pub(crate) fn commit_on_panel_press(app: &mut PhotocraftApp, ui: &egui::Ui) -> bool {
     let hold = egui::Id::unique("crop-commit-holds-menu");
-    let (pressed, secondary_held) = ui.input(|i| {
-        let pressed = (i.pointer.primary_pressed() || i.pointer.secondary_pressed()).then(|| i.pointer.press_origin()).flatten();
-        (pressed.map(|at| (at, i.pointer.secondary_pressed())), i.pointer.secondary_down() || i.pointer.secondary_released())
+    let frame = craft::ui::runtime::pointer::frame(ui.ctx());
+    let sec_down = frame.buttons.contains(craft::behavior::Buttons::SECONDARY);
+    let sec_was_down = ui.ctx().data(|d| d.get_temp::<bool>(hold.with("sec")).unwrap_or(false));
+    ui.ctx().data_mut(|d| d.insert_temp(hold.with("sec"), sec_down));
+    let sec_pressed = sec_down && !sec_was_down;
+    let secondary_held = sec_down || frame.release == Some(craft::behavior::PointerButton::Secondary);
+    let pressed = ui.input(|i| {
+        let at = (i.pointer.primary_pressed() || i.pointer.secondary_pressed() || sec_pressed).then(|| i.pointer.press_origin().or(frame.pos)).flatten();
+        at.map(|at| (at, i.pointer.secondary_pressed() || sec_pressed))
     });
     let mut holds = secondary_held && ui.ctx().data(|d| d.get_temp::<bool>(hold)).unwrap_or(false);
     let on_panel = |at: egui::Pos2| ui.clip_rect().intersect(ui.max_rect()).contains(at) && ui.ctx().layer_id_at(at) == Some(ui.layer_id());

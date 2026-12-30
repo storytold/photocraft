@@ -2,11 +2,11 @@
 //! turns the pen into touch input and drops its buttons (#5364, #5905): a tap with the side button
 //! held arrives as a left click, and the driver's emulated right-click (side switch set to Right
 //! Click, pen hovering) as nothing at all. The desktop app reads the button beside winit
-//! (craft-tablet's `windows_ink::take_barrel`, [`crate::Services::pen_barrel`]) and
-//! [`BarrelRightClick::apply`] rewrites the frame's raw input before egui sees it, so every
-//! right-click works with the pen: context menus (Layers panel, document tabs, text fields), the
-//! Brush Preset picker, ⌘/Ctrl+right-click layer picking, Alt+right-drag brush resize and
-//! Right-click Erases.
+//! (craft-tablet's `windows_ink::take_barrel`, [`crate::Services::pen_barrel`]) and feeds it to the
+//! runtime (`PenSource::set_barrel`) while [`BarrelRightClick::apply`] keeps presses on the pen's
+//! primary contact (gating tap jitter and in-air moves) and emits hover clicks, so every right
+//! click and drag works with the pen: context menus, the Brush Preset picker, ⌘/Ctrl+right-click
+//! layer picking, Alt+right-drag brush resize and Right-click Erases.
 
 use egui::{Event, Modifiers, PointerButton, Pos2};
 
@@ -94,10 +94,11 @@ impl BarrelRightClick {
                     }
                     out.push(e);
                 }
-                // Alt+right is a drag (brush resize, the colour HUD): the press stays egui's primary one, the pen's own
-                // contact, and the runtime's barrel path (`PenSource::set_barrel`, app.rs) hands it to the tools as
-                // the secondary press. A right press made of it would end at once on Windows, whose missed-release
-                // check finds no right button held for a pen (#25086).
+                // Every pen press made with the barrel button down stays egui's primary contact, and the runtime's
+                // barrel path (`PenSource::set_barrel`, app.rs) hands it to `PointerRead` as the secondary press.
+                // Rewriting it into an egui secondary press would let Windows' missed-release check cancel it on
+                // the first frame without a button event, since Windows reports no mouse button held for a pen
+                // (#25086, #35021).
                 Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers }
                     if active && self.press.is_none() && (alt || modifiers.alt) =>
                 {
@@ -109,21 +110,21 @@ impl BarrelRightClick {
                     self.press = Some(RightPress { origin: pos, dragging: false, tipless: input.tipless && !lifts });
                     self.used = true;
                     self.last_pos = Some(pos);
-                    out.push(Event::PointerButton { pos, button: PointerButton::Secondary, pressed: true, modifiers });
+                    out.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers });
                 }
                 Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers } if let Some(r) = self.press => {
                     self.press = None;
                     // A tap lifts where it went down, however the pen wobbled.
                     let pos = if r.dragging { pos } else { r.origin };
-                    out.push(Event::PointerButton { pos, button: PointerButton::Secondary, pressed: false, modifiers });
+                    out.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers });
                 }
                 // The pointer left or the window lost focus with the press still down: it is over,
-                // so a later, unrelated left release stays a left release. egui keeps its buttons
-                // down through either event, so the right press is released here.
+                // so a later, unrelated primary release stays its own. egui keeps its buttons down
+                // through either event, so the held press is released here.
                 Event::PointerGone | Event::WindowFocused(false) => {
                     if let Some(r) = self.press.take() {
                         let pos = if r.dragging { self.last_pos.unwrap_or(r.origin) } else { r.origin };
-                        out.push(Event::PointerButton { pos, button: PointerButton::Secondary, pressed: false, modifiers });
+                        out.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers });
                     }
                     out.push(e);
                 }
@@ -174,10 +175,10 @@ mod tests {
     fn a_tap_with_the_button_held_is_a_right_click() {
         let mut b = BarrelRightClick::default();
         let got = run(&mut b, HELD, vec![moved(50.0), button(50.0, PointerButton::Primary, true)]);
-        assert_eq!(got, vec![moved(50.0), button(50.0, PointerButton::Secondary, true)]);
+        assert_eq!(got, vec![moved(50.0), button(50.0, PointerButton::Primary, true)]);
         // The wobble of the tap is held back and the release lands where the press did.
         let got = run(&mut b, STILL_HELD, vec![moved(55.0), button(55.0, PointerButton::Primary, false), Event::PointerGone]);
-        assert_eq!(got, vec![button(50.0, PointerButton::Secondary, false), Event::PointerGone]);
+        assert_eq!(got, vec![button(50.0, PointerButton::Primary, false), Event::PointerGone]);
         // Letting go of the button quickly afterwards is no second right-click.
         assert_eq!(run(&mut b, BarrelInput { held: false, pressed: false, clicked: true, tipless: false }, vec![]), vec![]);
         // The next click of the button alone is one.
@@ -189,7 +190,7 @@ mod tests {
         let mut b = BarrelRightClick::default();
         run(&mut b, HELD, vec![button(50.0, PointerButton::Primary, true)]);
         let got = run(&mut b, STILL_HELD, vec![moved(55.0), moved(80.0), moved(90.0), button(90.0, PointerButton::Primary, false)]);
-        assert_eq!(got, vec![moved(80.0), moved(90.0), button(90.0, PointerButton::Secondary, false)]);
+        assert_eq!(got, vec![moved(80.0), moved(90.0), button(90.0, PointerButton::Primary, false)]);
     }
 
     #[test]
@@ -197,9 +198,9 @@ mod tests {
         let in_air = BarrelInput { tipless: true, ..HELD };
         let mut b = BarrelRightClick::default();
         let got = run(&mut b, in_air, vec![button(50.0, PointerButton::Primary, true), moved(70.0)]);
-        assert_eq!(got, vec![button(50.0, PointerButton::Secondary, true)]);
+        assert_eq!(got, vec![button(50.0, PointerButton::Primary, true)]);
         let got = run(&mut b, BarrelInput { pressed: false, ..in_air }, vec![moved(120.0), moved(200.0), button(200.0, PointerButton::Primary, false)]);
-        assert_eq!(got, vec![button(50.0, PointerButton::Secondary, false)], "no move passes; it lifts where it went down");
+        assert_eq!(got, vec![button(50.0, PointerButton::Primary, false)], "no move passes; it lifts where it went down");
         assert_eq!(run(&mut b, NONE, vec![moved(210.0)]), vec![moved(210.0)], "later moves pass again");
     }
 
@@ -210,7 +211,7 @@ mod tests {
         let mut b = BarrelRightClick::default();
         let in_air = BarrelInput { tipless: true, ..HELD };
         let got = run(&mut b, in_air, vec![button(50.0, PointerButton::Primary, true), moved(80.0), button(80.0, PointerButton::Primary, false)]);
-        assert_eq!(got, vec![button(50.0, PointerButton::Secondary, true), moved(80.0), button(80.0, PointerButton::Secondary, false)]);
+        assert_eq!(got, vec![button(50.0, PointerButton::Primary, true), moved(80.0), button(80.0, PointerButton::Primary, false)]);
     }
 
     #[test]
@@ -218,7 +219,7 @@ mod tests {
         let mut b = BarrelRightClick::default();
         run(&mut b, BarrelInput { tipless: true, ..HELD }, vec![button(50.0, PointerButton::Primary, true)]);
         let got = run(&mut b, STILL_HELD, vec![moved(55.0), moved(80.0), button(80.0, PointerButton::Primary, false)]);
-        assert_eq!(got, vec![moved(80.0), button(80.0, PointerButton::Secondary, false)]);
+        assert_eq!(got, vec![moved(80.0), button(80.0, PointerButton::Primary, false)]);
     }
 
     /// With Alt the press stays the pen's primary contact, which the runtime's barrel path hands the tools as the
@@ -274,10 +275,10 @@ mod tests {
             run(&mut b, HELD, vec![button(50.0, PointerButton::Primary, true)]);
             assert_eq!(
                 run(&mut b, NONE, vec![end.clone()]),
-                vec![button(50.0, PointerButton::Secondary, false), end.clone()],
-                "the right press is released, and {end:?} passed on"
+                vec![button(50.0, PointerButton::Primary, false), end.clone()],
+                "the barrel press is released, and {end:?} passed on"
             );
-            // A later left release (the mouse, a new press) is not turned into a right one.
+            // A later left release (the mouse, a new press) is not altered either.
             assert_eq!(
                 run(&mut b, NONE, vec![button(60.0, PointerButton::Primary, false)]),
                 vec![button(60.0, PointerButton::Primary, false)],
@@ -286,8 +287,8 @@ mod tests {
         }
     }
 
-    /// A right-drag cut short by the pointer leaving or the window losing focus lets go of the
-    /// right button where the pen last was, so egui ends the drag instead of keeping it down.
+    /// A barrel drag cut short by the pointer leaving or the window losing focus lets go of the
+    /// primary button where the pen last was, so egui ends the drag instead of keeping it down.
     #[test]
     fn a_right_drag_that_ends_without_a_release_lets_go_of_the_right_button() {
         for end in [Event::PointerGone, Event::WindowFocused(false)] {
@@ -302,10 +303,10 @@ mod tests {
             for (i, (input, mut events)) in frames.into_iter().enumerate() {
                 b.apply(input, &mut events, Modifiers::NONE);
                 if i == 2 {
-                    assert_eq!(events, vec![button(120.0, PointerButton::Secondary, false), end.clone()]);
+                    assert_eq!(events, vec![button(120.0, PointerButton::Primary, false), end.clone()]);
                 }
                 let raw = egui::RawInput { time: Some(i as f64 * 0.1), events, ..Default::default() };
-                let mut out = ctx.run_ui(raw, |ui| down.push(ui.input(|i| i.pointer.secondary_down())));
+                let mut out = ctx.run_ui(raw, |ui| down.push(ui.input(|i| i.pointer.primary_down())));
                 out.textures_delta.clear();
             }
             assert_eq!(down, vec![true, true, false], "after {end:?}");
@@ -319,7 +320,8 @@ mod tests {
         assert_eq!(run(&mut b, NONE, events.clone()), events);
     }
 
-    /// End to end through egui: the pen's taps and clicks reach `secondary_clicked`.
+    /// End to end through egui: the driver's hover click emits a secondary click while held barrel
+    /// taps stay primary clicks in raw egui (translated to secondary by `PointerRead` in the canvas/panels).
     #[test]
     fn egui_sees_a_secondary_click() {
         let ctx = egui::Context::default();
@@ -333,7 +335,7 @@ mod tests {
             (NONE, vec![]),
             (CLICK, vec![]),
             (NONE, vec![]),
-            // The driver's Right Click in the air while the pen sweeps across.
+            // The driver's Right Click in the air while the pen sweeps across stays a click at origin.
             (BarrelInput { tipless: true, ..HELD }, vec![moved(60.0), button(60.0, PointerButton::Primary, true)]),
             (BarrelInput { tipless: true, ..STILL_HELD }, vec![moved(100.0), moved(150.0), button(150.0, PointerButton::Primary, false)]),
             (NONE, vec![]),
@@ -353,6 +355,6 @@ mod tests {
             });
             out.textures_delta.clear();
         }
-        assert_eq!((right, left), (3, 0), "the tap with the button held, the driver's click and the one in the air");
+        assert_eq!((right, left), (1, 2), "the driver's click is secondary; held taps remain primary clicks at origin");
     }
 }
