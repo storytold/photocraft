@@ -494,6 +494,24 @@ pub(crate) mod params {
         answer_requests(app, ctx);
     }
 
+    /// Place Scale Marker's Length follows the active document's width and scale while it is open (#25870). It runs
+    /// before the host shows the rows, so the pass that takes a typed Length checks it against the document as it is.
+    pub(crate) fn feed_scale_marker_length(app: &PhotocraftApp) {
+        if hosted(app).into_iter().any(|id| is_scale_marker(app, id)) {
+            crate::analysis::dialogs::publish_length_top(app);
+        }
+    }
+
+    /// Whether dialog `id` is Place Scale Marker.
+    pub(super) fn is_scale_marker(app: &PhotocraftApp, id: DialogId) -> bool {
+        key_of(app, id).as_deref() == Some("image.analysis.placeScaleMarker")
+    }
+
+    /// The Length Place Scale Marker `id` holds in its form now.
+    pub(super) fn scale_marker_length(app: &PhotocraftApp, id: DialogId) -> Option<f64> {
+        app.framework.dialogs.open_dialogs().into_iter().find(|d| d.id == id)?.fields?.get("length")?.as_f64()
+    }
+
     /// The ids of the open hosted parameter dialogs.
     fn hosted(app: &PhotocraftApp) -> Vec<DialogId> {
         let dialogs = &app.framework.dialogs;
@@ -603,6 +621,12 @@ pub(crate) mod params {
                 if let Some(message) = contact_sheet_ui::take_font_size_alert(ctx) {
                     range = Some(craft::ui::dialog::Alert::new(tl!("Contact Sheet II"), message));
                 }
+            }
+            // Place Scale Marker's Length row words its own alerts (#25870).
+            if key.as_deref() == Some("image.analysis.placeScaleMarker")
+                && let Some(message) = crate::analysis::dialogs::take_length_alert(ctx)
+            {
+                range = Some(craft::ui::dialog::Alert::new(tl!("PhotoCraft"), message));
             }
             // Paragraph Text Size words its fields' alerts itself, invalid entries included (#29450).
             if key.as_deref().is_some_and(paragraph_text_size::owns)
@@ -1060,6 +1084,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     find_replace_ui::show(app, ui.ctx());
     match_font_ui::show(app, ui.ctx());
     image_processor_ui::feed_source_availability(app, ui.ctx());
+    params::feed_scale_marker_length(app);
     new_doc_ui::with_unit_names(app, ui, history_copy::run_host);
     take_results(app, &ui.ctx().clone());
 }
@@ -1072,6 +1097,12 @@ pub fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Re
         return Err(format!("no dialog {}", id.value()));
     }
     params::check_frame_dialog(app, id).map_err(|error| error.as_str().to_owned())?;
+    // Place Scale Marker's Length is outside its range, typed and not yet committed by the field or set from outside (#25870).
+    if params::is_scale_marker(app, id)
+        && let Some(refusal) = crate::analysis::dialogs::length_refusal(app, params::scale_marker_length(app, id))
+    {
+        return Err(refusal);
+    }
     // Automation confirming a dialog that stands for a command is judged as that command, whichever way the answer
     // arrives (a control request or synthetic input).
     #[cfg(not(target_arch = "wasm32"))]
