@@ -1972,40 +1972,60 @@ fn older_process_version_warns_for_never_shown_filmstrip_raw_without_duplicates(
     );
 
     // Case 1: second tile has ProcessVersion="6.7" and is never displayed before opening both.
-    let (mut app, dng, dir, first_path, _) = raw_with_sidecar("filmstrip-old-pv-unshown", None);
-    let ctx = app.ctx().clone();
-    let second_path = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
-    std::fs::write(&second_path, &dng).unwrap();
-    std::fs::write(sidecar_path(&second_path), old_xmp).unwrap();
-    app.open_file(&first_path, &dng).unwrap();
-    app.open_file(&second_path, &dng).unwrap();
-    assert_eq!(app.raw_shelf.len(), 2);
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, dng) = raw_app();
+        app.services.write = Some(Box::new(|_, _| Ok(())));
+        let ctx = app.ctx().clone();
+        let first_path = dir.path().join("IMG_0100.cr2").to_string_lossy().into_owned();
+        let second_path = dir.path().join("IMG_0101.cr2").to_string_lossy().into_owned();
+        std::fs::write(&first_path, &dng).unwrap();
+        std::fs::write(&second_path, &dng).unwrap();
+        std::fs::write(sidecar_path(&second_path), old_xmp).unwrap();
+        app.open_file(&first_path, &dng).unwrap();
+        app.open_file(&second_path, &dng).unwrap();
+        assert_eq!(app.raw_shelf.len(), 2);
 
-    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
-    let opened = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().unwrap();
-    assert_eq!(opened["opened"].as_array().map(Vec::len), Some(2));
-    let warnings: Vec<_> =
-        app.ui.notices.iter().filter(|n| n.tone == craft::theme::variant::Tone::Warn && n.title.contains("IMG_0101.xmp") && n.title.contains("6.7")).collect();
-    assert_eq!(warnings.len(), 1, "expected one older ProcessVersion warning for never-shown tile: {:?}", app.ui.notices);
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        let opened = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().unwrap();
+        assert_eq!(opened["opened"].as_array().map(Vec::len), Some(2));
+        let warnings: Vec<_> = app
+            .ui
+            .notices
+            .iter()
+            .filter(|n| n.tone == craft::theme::variant::Tone::Warn && n.title.contains("IMG_0101.xmp") && n.title.contains("6.7"))
+            .collect();
+        assert_eq!(warnings.len(), 1, "expected one older ProcessVersion warning for never-shown tile: {:?}", app.ui.notices);
+    }
 
     // Case 2: displaying the tile warns once; switching away, back, and opening does not duplicate it.
-    let (mut app, dng, dir, first_path, _) = raw_with_sidecar("filmstrip-old-pv-shown", None);
-    let ctx = app.ctx().clone();
-    let second_path = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
-    std::fs::write(&second_path, &dng).unwrap();
-    std::fs::write(sidecar_path(&second_path), old_xmp).unwrap();
-    app.open_file(&first_path, &dng).unwrap();
-    app.open_file(&second_path, &dng).unwrap();
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, dng) = raw_app();
+        app.services.write = Some(Box::new(|_, _| Ok(())));
+        let ctx = app.ctx().clone();
+        let first_path = dir.path().join("IMG_0100.cr2").to_string_lossy().into_owned();
+        let second_path = dir.path().join("IMG_0101.cr2").to_string_lossy().into_owned();
+        std::fs::write(&first_path, &dng).unwrap();
+        std::fs::write(&second_path, &dng).unwrap();
+        std::fs::write(sidecar_path(&second_path), old_xmp).unwrap();
+        app.open_file(&first_path, &dng).unwrap();
+        app.open_file(&second_path, &dng).unwrap();
 
-    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
-    filmstrip::show_raw(&mut app, &ctx, 1).unwrap();
-    filmstrip::show_raw(&mut app, &ctx, 0).unwrap();
-    filmstrip::show_raw(&mut app, &ctx, 1).unwrap();
-    let opened = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().unwrap();
-    assert_eq!(opened["opened"].as_array().map(Vec::len), Some(2));
-    let warnings: Vec<_> =
-        app.ui.notices.iter().filter(|n| n.tone == craft::theme::variant::Tone::Warn && n.title.contains("IMG_0101.xmp") && n.title.contains("6.7")).collect();
-    assert_eq!(warnings.len(), 1, "displaying and committing must not duplicate the warning: {:?}", app.ui.notices);
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        filmstrip::show_raw(&mut app, &ctx, 1).unwrap();
+        filmstrip::show_raw(&mut app, &ctx, 0).unwrap();
+        filmstrip::show_raw(&mut app, &ctx, 1).unwrap();
+        let opened = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().unwrap();
+        assert_eq!(opened["opened"].as_array().map(Vec::len), Some(2));
+        let warnings: Vec<_> = app
+            .ui
+            .notices
+            .iter()
+            .filter(|n| n.tone == craft::theme::variant::Tone::Warn && n.title.contains("IMG_0101.xmp") && n.title.contains("6.7"))
+            .collect();
+        assert_eq!(warnings.len(), 1, "displaying and committing must not duplicate the warning: {:?}", app.ui.notices);
+    }
 }
 
 #[path = "sidecar_choice_tests.rs"]
