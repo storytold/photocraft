@@ -242,6 +242,12 @@ fn save_selection_new_channel_keeps_its_default_overlay_and_refuses_a_custom_one
     let default = json!({"indicates": "masked", "color": "#ff0000", "opacity": 50});
     assert!(saved_event_is_photoshop(&default));
     assert!(saved_event_is_photoshop(&json!({"channel": "new", "name": "Mask A", "indicates": "maskedAreas", "color": [1, 0, 0], "opacity": 50.0})));
+    assert!(saved_event_is_photoshop(&json!({"color": [1, 0, 0, 1]})));
+    assert!(saved_event_is_photoshop(&json!({"color": [1, 0, 0, f32::MAX]})));
+    // Preserve the overflowing component so replay still rejects the step after import.
+    for alpha in [1e100, -1e100] {
+        assert!(!saved_event_is_photoshop(&json!({"color": [1, 0, 0, alpha]})));
+    }
     let action = Action::new("Save", vec![ActionStep::new("select.saveSelection", default)]);
     let (bytes, _) = export("Set", &[&action], &[], false).unwrap();
     assert_eq!(import(&bytes).unwrap().actions[0].steps, vec![ActionStep::new("select.saveSelection", json!({"channel": "new", "operation": "new"}))]);

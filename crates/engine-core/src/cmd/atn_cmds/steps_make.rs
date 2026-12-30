@@ -1358,15 +1358,19 @@ fn save_selection_replace_from(d: &Descriptor, r: &[ReferenceItem]) -> Mapped {
     }
 }
 
-/// Whether `value` of the `color`, `opacity` or `indicates` param of a new channel is what the
-/// channel has when it is left out: red, 50% and Masked Areas.
+/// Whether the new channel's overlay parameter can be omitted. The defaults are red, 50% opacity
+/// and Masked Areas. Replay validates the fourth color component before storing RGB.
 fn is_default_overlay(key: &str, value: &Value) -> bool {
     match key {
         "indicates" => matches!(value.as_str(), Some("masked" | "maskedAreas")),
         "opacity" => value.as_f64() == Some(50.0),
         "color" => match value {
             Value::String(hex) => crate::cmd::parse_hex(hex).is_some_and(|c| c[..3] == [1.0, 0.0, 0.0]),
-            Value::Array(components) => components.len() >= 3 && components.iter().take(3).map(Value::as_f64).eq([Some(1.0), Some(0.0), Some(0.0)]),
+            Value::Array(components) => {
+                let alpha = components.get(3).and_then(Value::as_f64);
+                components.iter().take(3).map(Value::as_f64).eq([Some(1.0), Some(0.0), Some(0.0)])
+                    && alpha.is_none_or(|alpha| crate::cmd::params::finite_f32("select.saveSelection", key, alpha).is_ok())
+            }
             _ => false,
         },
         _ => false,
