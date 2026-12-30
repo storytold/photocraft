@@ -946,16 +946,16 @@ fn units_rulers_page(rules: &mut BTreeMap<String, SettingRule>) {
     };
     const RESOLUTIONS: &str = "New Document Preset Resolutions";
     tweak(rules, "unitsAndRulers.rulers", |r| r.label("Rulers:").group("Units"));
-    tweak(rules, "unitsAndRulers.typeUnits", |r| r.label("Type:").help("Units to use for type").group("Units"));
-    tweak(rules, COLUMN_WIDTH, |r| r.label("Width:").group("Column Size").custom());
-    tweak(rules, GUTTER, |r| r.label("Gutter:").group("Column Size").custom());
+    tweak(rules, "unitsAndRulers.typeUnits", |r| r.label("Type:").help("Units to use for type").group("Units").search_words([Word::plain("Type units")]));
+    tweak(rules, COLUMN_WIDTH, |r| r.label("Width:").group("Column Size").custom().search_words([Word::plain("Column width"), Word::plain("Column Size")]));
+    tweak(rules, GUTTER, |r| r.label("Gutter:").group("Column Size").custom().search_words([Word::plain("Column Size")]));
     // Each number's row draws its unit beside it (#26005, #26007).
     for unit in [COLUMN_WIDTH_UNIT, GUTTER_UNIT, PRINT_RESOLUTION_UNIT, SCREEN_RESOLUTION_UNIT] {
         tweak(rules, unit, |r| r.hidden());
     }
-    tweak(rules, PRINT_RESOLUTION, |r| r.label("Print Resolution:").group(RESOLUTIONS).custom());
-    tweak(rules, SCREEN_RESOLUTION, |r| r.label("Screen Resolution:").group(RESOLUTIONS).custom());
-    tweak(rules, POINT_SIZE, |r| r.label("Point/Pica Size").group("Point/Pica Size").custom_rows());
+    tweak(rules, PRINT_RESOLUTION, |r| r.label("Print Resolution:").group(RESOLUTIONS).custom().search_words([Word::plain(RESOLUTIONS)]));
+    tweak(rules, SCREEN_RESOLUTION, |r| r.label("Screen Resolution:").group(RESOLUTIONS).custom().search_words([Word::plain(RESOLUTIONS)]));
+    tweak(rules, POINT_SIZE, |r| r.label("Point/Pica Size").group("Point/Pica Size").custom_rows().search_words([Word::plain("Point size"), Word::plain("Point/Pica Size")]));
 }
 
 fn tools_page(rules: &mut BTreeMap<String, SettingRule>) {

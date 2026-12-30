@@ -65,19 +65,74 @@ fn control<'a>(h: &'a H, role: Role, label: &str) -> egui_kittest::Node<'a> {
         .unwrap_or_else(|| panic!("no {role:?} {label}"))
 }
 
-/// The search shows only the rows a label matches; a name a row had before the page got its groups brings up the page.
+/// Sets the Preferences search field and lets the page settle.
+fn search(h: &mut H, query: &str) {
+    let ctx = h.ctx.clone();
+    let id = craft::ui::dialog::dialog_id("photocraft.preferences");
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "search", json!(query)).unwrap();
+    h.run_steps(5);
+}
+
+fn has_control(h: &H, role: Role, label: &str) -> bool {
+    h.query_all_by_role(role).any(|node| node.accesskit_node().label().is_some_and(|name| name.trim_end_matches(':') == label))
+}
+
+fn assert_only(h: &H, query: &str, role: Role, found: &str, hidden: &[(Role, &str)]) {
+    assert!(has_control(h, role, found), "{query}: {found} should be shown");
+    for (hidden_role, hidden_label) in hidden {
+        assert!(!has_control(h, *hidden_role, hidden_label), "{query}: {hidden_label} should be hidden");
+    }
+}
+
+fn assert_rows(h: &H, query: &str, shown: &[(Role, &str)], hidden: &[(Role, &str)]) {
+    for (role, label) in shown {
+        assert!(has_control(h, *role, label), "{query}: {label} should be shown");
+    }
+    for (role, label) in hidden {
+        assert!(!has_control(h, *role, label), "{query}: {label} should be hidden");
+    }
+}
+
+/// Old row names are row-level aliases: a word finds its own row only, while group titles and the page title
+/// still bring up the page.
 #[test]
 fn the_search_finds_the_rows_and_the_page() {
     let mut h = page();
-    let id = craft::ui::dialog::dialog_id("photocraft.preferences");
-    for (query, found, hidden) in [("gutter", "Gutter", Some("Print Resolution")), ("column width", "Width", None)] {
-        let ctx = h.ctx.clone();
-        h.state_mut().framework.dialogs.set_json_field(&ctx, id, "search", json!(query)).unwrap();
-        h.run_steps(5);
-        control(&h, Role::SpinButton, found);
-        if let Some(hidden) = hidden {
-            let all = h.query_all_by_role(Role::SpinButton).filter_map(|node| node.accesskit_node().label()).collect::<Vec<_>>();
-            assert!(!all.iter().any(|name| name.trim_end_matches(':') == hidden), "{query}: {hidden} does not match, {all:?}");
-        }
+    // Empty search shows every row.
+    search(&mut h, "");
+    for (role, label) in [(Role::ComboBox, "Rulers"), (Role::ComboBox, "Type"), (Role::SpinButton, "Width"), (Role::SpinButton, "Gutter"), (Role::SpinButton, "Print Resolution"), (Role::SpinButton, "Screen Resolution"), (Role::RadioButton, POSTSCRIPT)] {
+        assert!(has_control(&h, role, label), "empty search: {label} should be shown");
+    }
+    // Row-level aliases and labels find only their own row.
+    search(&mut h, "width");
+    assert_only(&h, "width", Role::SpinButton, "Width", &[(Role::ComboBox, "Rulers"), (Role::ComboBox, "Type"), (Role::SpinButton, "Gutter"), (Role::SpinButton, "Print Resolution"), (Role::SpinButton, "Screen Resolution"), (Role::RadioButton, POSTSCRIPT)]);
+    search(&mut h, "type units");
+    assert_only(&h, "type units", Role::ComboBox, "Type", &[(Role::ComboBox, "Rulers"), (Role::SpinButton, "Width"), (Role::SpinButton, "Print Resolution"), (Role::RadioButton, POSTSCRIPT)]);
+    search(&mut h, "point size");
+    assert_only(&h, "point size", Role::RadioButton, POSTSCRIPT, &[(Role::ComboBox, "Rulers"), (Role::ComboBox, "Type"), (Role::SpinButton, "Width"), (Role::SpinButton, "Print Resolution")]);
+    search(&mut h, "gutter");
+    assert_only(&h, "gutter", Role::SpinButton, "Gutter", &[(Role::SpinButton, "Print Resolution")]);
+    // Group titles find only their own group's rows.
+    search(&mut h, "Column Size");
+    assert_rows(&h, "Column Size", &[(Role::SpinButton, "Width"), (Role::SpinButton, "Gutter")], &[(Role::ComboBox, "Rulers"), (Role::ComboBox, "Type"), (Role::SpinButton, "Print Resolution"), (Role::SpinButton, "Screen Resolution"), (Role::RadioButton, POSTSCRIPT)]);
+    search(&mut h, "New Document Preset Resolutions");
+    assert_rows(&h, "New Document Preset Resolutions", &[(Role::SpinButton, "Print Resolution"), (Role::SpinButton, "Screen Resolution")], &[(Role::ComboBox, "Rulers"), (Role::ComboBox, "Type"), (Role::SpinButton, "Width"), (Role::SpinButton, "Gutter"), (Role::RadioButton, POSTSCRIPT)]);
+    search(&mut h, "Point/Pica Size");
+    assert_rows(&h, "Point/Pica Size", &[(Role::RadioButton, POSTSCRIPT)], &[(Role::ComboBox, "Rulers"), (Role::ComboBox, "Type"), (Role::SpinButton, "Width"), (Role::SpinButton, "Gutter"), (Role::SpinButton, "Print Resolution"), (Role::SpinButton, "Screen Resolution")]);
+    // Shorter inputs sharing a group's words find only the relevant rows.
+    search(&mut h, "column");
+    assert_rows(&h, "column", &[(Role::SpinButton, "Width"), (Role::SpinButton, "Gutter")], &[(Role::ComboBox, "Rulers"), (Role::ComboBox, "Type"), (Role::SpinButton, "Print Resolution"), (Role::RadioButton, POSTSCRIPT)]);
+    search(&mut h, "point");
+    assert_rows(&h, "point", &[(Role::RadioButton, POSTSCRIPT)], &[(Role::ComboBox, "Rulers"), (Role::ComboBox, "Type"), (Role::SpinButton, "Width"), (Role::SpinButton, "Print Resolution")]);
+    search(&mut h, "resolution");
+    assert_rows(&h, "resolution", &[(Role::SpinButton, "Print Resolution"), (Role::SpinButton, "Screen Resolution")], &[(Role::ComboBox, "Rulers"), (Role::ComboBox, "Type"), (Role::SpinButton, "Width"), (Role::RadioButton, POSTSCRIPT)]);
+    search(&mut h, "preset");
+    assert_rows(&h, "preset", &[(Role::SpinButton, "Print Resolution"), (Role::SpinButton, "Screen Resolution")], &[(Role::ComboBox, "Rulers"), (Role::ComboBox, "Type"), (Role::SpinButton, "Width"), (Role::RadioButton, POSTSCRIPT)]);
+    search(&mut h, "size");
+    assert_rows(&h, "size", &[(Role::SpinButton, "Width"), (Role::SpinButton, "Gutter"), (Role::RadioButton, POSTSCRIPT)], &[(Role::ComboBox, "Rulers"), (Role::ComboBox, "Type"), (Role::SpinButton, "Print Resolution"), (Role::SpinButton, "Screen Resolution")]);
+    // The genuine page title still brings up every row.
+    search(&mut h, "Units & Rulers");
+    for (role, label) in [(Role::ComboBox, "Rulers"), (Role::ComboBox, "Type"), (Role::SpinButton, "Width"), (Role::SpinButton, "Gutter"), (Role::SpinButton, "Print Resolution"), (Role::SpinButton, "Screen Resolution"), (Role::RadioButton, POSTSCRIPT)] {
+        assert!(has_control(&h, role, label), "page title: {label} should be shown");
     }
 }
