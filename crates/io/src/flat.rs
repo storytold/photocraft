@@ -1243,12 +1243,21 @@ fn flat_document(
         doc.resolution_dpi = x;
         warnings.extend(crate::unequal_resolution_warning(f64::from(x), f64::from(y)));
     }
-    // Guides in the Photoshop resources a JPEG (APP13) or TIFF carries: resource 1032.
-    let guides = meta.photoshop_resources.as_deref().and_then(|r| craft_psd::tiff::resources_from_bytes(r).ok());
-    if let Some(g) = guides.as_ref().and_then(|(res, _)| res.iter().find(|r| r.id == 1032)) {
-        crate::psd_import::parse_guides(&g.data, &mut doc);
-    }
+    apply_photoshop_resources(&mut doc, meta.photoshop_resources.as_deref());
     Ok(ImportResult { document: doc, warnings, source_read_only: false, preview_only: false })
+}
+
+/// Guides (1032) and paths (2000–2997, 1025, 2999) from the Photoshop image resources a JPEG
+/// (APP13) or flat TIFF (tag 34377) carries. Damaged or cut-off resource blocks are ignored so
+/// the image still opens.
+fn apply_photoshop_resources(doc: &mut Document, raw: Option<&[u8]>) {
+    let Some((res, _)) = raw.filter(|r| !r.is_empty()).and_then(|r| craft_psd::tiff::resources_from_bytes(r).ok()) else {
+        return;
+    };
+    if let Some(g) = res.iter().find(|r| r.id == 1032) {
+        crate::psd_import::parse_guides(&g.data, doc);
+    }
+    crate::psd_import::import_path_resources(&res, doc.size.width, doc.size.height, doc);
 }
 
 /// A PNG opened straight into the tiles of its layer, a group of rows at a time, so the whole
@@ -1549,11 +1558,7 @@ fn single_layer_document(
         doc.resolution_dpi = x;
         warnings.extend(crate::unequal_resolution_warning(f64::from(x), f64::from(y)));
     }
-    // Guides in the Photoshop resources a JPEG (APP13) or TIFF carries: resource 1032.
-    let guides = meta.photoshop_resources.as_deref().and_then(|r| craft_psd::tiff::resources_from_bytes(r).ok());
-    if let Some(g) = guides.as_ref().and_then(|(res, _)| res.iter().find(|r| r.id == 1032)) {
-        crate::psd_import::parse_guides(&g.data, &mut doc);
-    }
+    apply_photoshop_resources(&mut doc, meta.photoshop_resources.as_deref());
     ImportResult { document: doc, warnings, source_read_only: false, preview_only: false }
 }
 
@@ -2203,7 +2208,15 @@ pub fn export_flat_with_renderer(
                     img = dds_image(doc, img, &mut warnings)?;
                 }
                 if format == Format::Tiff {
-                    warnings.extend(crate::tiff_layers::flat_transparency_and_channels(doc, &mut img, opts.tiff_transparency, opts.preserve_alpha)?);
+                    warnings.extend(crate::tiff_layers::flat_transparency_and_channels(
+                        doc,
+                        &mut img,
+                        opts.tiff_transparency,
+                        opts.preserve_alpha,
+                        opts.encode.embed_metadata,
+                    )?);
+                } else if format == Format::Jpeg && opts.encode.embed_metadata {
+                    crate::tiff_layers::write_flat_paths(doc, &mut img.meta.photoshop_resources, &mut warnings)?;
                 }
                 strip_exif(&mut img, format, opts, &mut warnings);
                 // Drain only once encoding succeeded: if it fails, the queued diagnostics stay
@@ -2257,7 +2270,15 @@ pub fn export_flat_with_renderer(
         img = dds_image(doc, img, &mut warnings)?;
     }
     if format == Format::Tiff {
-        warnings.extend(crate::tiff_layers::flat_transparency_and_channels(doc, &mut img, opts.tiff_transparency, opts.preserve_alpha)?);
+        warnings.extend(crate::tiff_layers::flat_transparency_and_channels(
+            doc,
+            &mut img,
+            opts.tiff_transparency,
+            opts.preserve_alpha,
+            opts.encode.embed_metadata,
+        )?);
+    } else if format == Format::Jpeg && opts.encode.embed_metadata {
+        crate::tiff_layers::write_flat_paths(doc, &mut img.meta.photoshop_resources, &mut warnings)?;
     }
     strip_exif(&mut img, format, opts, &mut warnings);
     encode_image(&img, format, opts, warnings)
@@ -3904,6 +3925,10 @@ mod pbm_bitmap_tests;
 #[cfg(test)]
 #[path = "pfm_linear_values_tests.rs"]
 mod pfm_linear_values_tests;
+
+#[cfg(test)]
+#[path = "flat_saved_paths_tests.rs"]
+mod flat_saved_paths_tests;
 #[cfg(test)]
 mod bilevel_tiff_tests {
     use super::*;

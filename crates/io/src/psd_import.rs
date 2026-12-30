@@ -1577,6 +1577,62 @@ fn may_spell(name: &str, raw: &[u8]) -> bool {
     ends.contains(&raw.len())
 }
 
+/// Outcome of trying to import one Photoshop image resource as a saved path, work path or
+/// clipping path.
+enum PathResource {
+    /// Resource id was not a path resource.
+    NotPath,
+    /// Saved path resource (2000–2997): `true` if decoded into `doc.paths`, `false` if kept raw.
+    Saved(bool),
+    /// Work path (1025) or clipping path (2999).
+    Other,
+}
+
+/// Imports one saved-path (2000–2997), work-path (1025) or clipping-path (2999) resource into
+/// `doc`. Damaged path payloads are skipped without failing the import.
+fn import_path_resource(resource: &craft_psd::ImageResource, w: u32, h: u32, doc: &mut Document) -> PathResource {
+    match resource.id {
+        id if crate::vector_map::SAVED_PATHS.contains(&id) => match crate::vector_map::path_from_resource(&resource.data, w, h) {
+            Some(path) => {
+                doc.paths.push(photocraft_doc::NamedPath {
+                    name: String::from_utf8_lossy(&resource.name).into_owned(),
+                    path,
+                    psd_raw: Some(Arc::new(resource.data.clone())),
+                    symmetry: None,
+                });
+                PathResource::Saved(true)
+            }
+            None => {
+                doc.metadata.psd_resources.push((id, decode_resource_name(&resource.name), Arc::new(resource.data.clone())));
+                PathResource::Saved(false)
+            }
+        },
+        crate::vector_map::WORK_PATH => {
+            if let Some(path) = crate::vector_map::path_from_resource(&resource.data, w, h) {
+                doc.work_path = Some(path);
+            }
+            PathResource::Other
+        }
+        crate::vector_map::CLIPPING_PATH => {
+            if let Some(raw_name) = craft_psd::path::clipping_path_name(&resource.data) {
+                let name = String::from_utf8_lossy(raw_name).into_owned();
+                doc.clipping_path = Some(photocraft_doc::ClippingPath { name, flatness: crate::vector_map::clipping_flatness(&resource.data) });
+            }
+            doc.metadata.psd_resources.push((resource.id, decode_resource_name(&resource.name), Arc::new(resource.data.clone())));
+            PathResource::Other
+        }
+        _ => PathResource::NotPath,
+    }
+}
+
+/// Imports saved paths (2000–2997), the work path (1025) and the clipping path (2999) from
+/// Photoshop image resources carried by a flat TIFF (tag 34377) or JPEG (APP13).
+pub(crate) fn import_path_resources(resources: &[craft_psd::ImageResource], w: u32, h: u32, doc: &mut Document) {
+    for resource in resources {
+        import_path_resource(resource, w, h, doc);
+    }
+}
+
 /// Reads the document-level metadata; the second value is the allocation failure that stopped a
 /// pattern from being read, which fails the open.
 fn read_initial_metadata(
@@ -1624,26 +1680,13 @@ fn read_initial_metadata(
                     }
                 }
             }
-            id if crate::vector_map::SAVED_PATHS.contains(&id) => {
-                match crate::vector_map::path_from_resource(&resource.data, header.width, header.height) {
-                    Some(path) => {
+            id if crate::vector_map::SAVED_PATHS.contains(&id) || id == crate::vector_map::WORK_PATH || id == crate::vector_map::CLIPPING_PATH => {
+                if let PathResource::Saved(decoded) = import_path_resource(resource, header.width, header.height, doc) {
+                    if decoded {
                         path_ordinals.push(saved_paths);
-                        doc.paths.push(photocraft_doc::NamedPath {
-                            name: String::from_utf8_lossy(&resource.name).into_owned(),
-                            path,
-                            psd_raw: Some(Arc::new(resource.data.clone())),
-                            symmetry: None,
-                        });
                     }
-                    None => doc.metadata.psd_resources.push((id, decode_resource_name(&resource.name), Arc::new(resource.data.clone()))),
+                    saved_paths += 1;
                 }
-                saved_paths += 1;
-            }
-            crate::vector_map::WORK_PATH => doc.work_path = crate::vector_map::path_from_resource(&resource.data, header.width, header.height),
-            crate::vector_map::CLIPPING_PATH => {
-                let name = String::from_utf8_lossy(craft_psd::path::clipping_path_name(&resource.data).unwrap_or_default()).into_owned();
-                doc.clipping_path = Some(photocraft_doc::ClippingPath { name, flatness: crate::vector_map::clipping_flatness(&resource.data) });
-                doc.metadata.psd_resources.push((resource.id, decode_resource_name(&resource.name), Arc::new(resource.data.clone())));
             }
             crate::channel_map::ALPHA_IDENTIFIERS if !multichannel => {}
             id if MAPPED_RESOURCES.contains(&id) => {}
