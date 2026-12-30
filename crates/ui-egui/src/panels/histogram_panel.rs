@@ -185,6 +185,7 @@ pub(crate) fn range_levels(range: Option<LevelRange>) -> Option<[u8; 2]> {
 pub fn channel_options(mode: ColorMode) -> Vec<(HistChannel, &'static str)> {
     use HistChannel::*;
     match tone_space(mode) {
+        _ if matches!(mode, ColorMode::Bitmap) => vec![],
         _ if gray(mode) => vec![(Composite, "Gray")],
         ToneSpace::Cmyk => vec![
             (Composite, "CMYK"),
@@ -610,10 +611,35 @@ fn sampler_markers(app: &mut PhotocraftApp, mode: ColorMode, channel: HistChanne
 /// Histogram panel (Window › Histogram). A second pass in the same frame draws the same counts and reports only its
 /// own input: `update` lands a finished count once (the job is gone on the second pass) and the output flags come from
 /// the scope panel's pass.
+/// Bitmap documents have no histogram: an empty plot, with the Channel (and, outside Compact View,
+/// the Source) field disabled and blank, and no statistics.
+fn show_bitmap_empty(app: &PhotocraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let expanded = app.ui.histogram.settings.view != ScopeView::Compact;
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(tl!("Channel")).color(t.text_faint));
+        ui.add_enabled(false, egui::TextEdit::singleline(&mut String::new()).desired_width(120.0));
+    });
+    ui.allocate_ui(egui::vec2(ui.available_width(), 120.0), |ui| {
+        ui.centered_and_justified(|ui| {
+            ui.label(egui::RichText::new("∅").size(48.0).color(t.text_faint));
+        });
+    });
+    if expanded {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(tl!("Source")).color(t.text_faint));
+            ui.add_enabled(false, egui::TextEdit::singleline(&mut String::new()).desired_width(120.0));
+        });
+    }
+}
+
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     if app.session.active().is_none() {
         ui.label(egui::RichText::new(tl!("No document")).color(t.text_faint));
+        return;
+    }
+    if app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Bitmap) {
+        show_bitmap_empty(app, ui, &t);
         return;
     }
     update(app, ui.ctx());
@@ -741,6 +767,23 @@ pub fn inspect(app: &PhotocraftApp) -> Value {
     let opts = &app.ui.histogram.settings;
     let Some(st) = app.session.active() else { return json!({"options": opts}) };
     let mode = st.doc.mode;
+    if mode == ColorMode::Bitmap {
+        let (source, _) = resolve_source(st, source_choice(opts));
+        return json!({
+            "options": opts,
+            "channel": "",
+            "channels": Vec::<&str>::new(),
+            "source": source.key(),
+            "sourceShown": opts.view != ScopeView::Compact,
+            "range": range_levels(app.ui.histogram.range),
+            "preview": false,
+            "revision": Value::Null,
+            "current": false,
+            "cacheLevel": Value::Null,
+            "maxCacheLevel": max_cache_level(app),
+            "stats": Value::Null,
+        });
+    }
     let channel = resolve_channel(mode, HistChannel::from_key(&opts.channel));
     let (source, _) = resolve_source(st, source_choice(opts));
     let preview = app.doc_hist_preview.as_ref().filter(|e| e.key.doc == st.doc.id);
@@ -763,6 +806,10 @@ pub fn inspect(app: &PhotocraftApp) -> Value {
         "stats": entry.and_then(|e| statistics_json(bins(&e.hist, mode, ch), range, e.hist.pixel_count)),
     })
 }
+
+#[cfg(test)]
+#[path = "histogram_bitmap_tests.rs"]
+mod histogram_bitmap_tests;
 
 #[cfg(test)]
 mod tests;
