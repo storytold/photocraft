@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build and package PhotoCraft for Linux (<arch> is x86_64, aarch64 or riscv64):
+# Build and package Photo Solver for Linux (<arch> is x86_64, aarch64 or riscv64):
 #
 #   $DIST/photocraft-<version>-linux-<arch>.AppImage  any distro with glibc >= the build host's
 #   $DIST/photocraft-<version>-linux-<arch>.AppImage.zsync  delta updates (needs zsyncmake)
@@ -49,7 +49,7 @@ case "$ARCH" in
   aarch64 | arm64) ARCH=aarch64; DEB_ARCH=arm64 ;;
   *) echo "unsupported architecture $ARCH" >&2; exit 2 ;;
 esac
-export PHOTOCRAFT_MAINTAINER="${PHOTOCRAFT_MAINTAINER:-PhotoCraft maintainers <photocraft@storyteller.ai>}"
+export PHOTOCRAFT_MAINTAINER="${PHOTOCRAFT_MAINTAINER:-Photo Solver maintainers <photocraft@storyteller.ai>}"
 IS_NIGHTLY=0
 if [[ "${PHOTOCRAFT_BUILD_CHANNEL:-}" == nightly-v1 || "$VERSION" == *-nightly* ]]; then
   IS_NIGHTLY=1
@@ -64,7 +64,7 @@ if [[ -n "$ARCH_TAR_DIR" && "$IS_NIGHTLY" != 1 ]]; then
   exit 2
 fi
 
-echo "==> PhotoCraft $VERSION for Linux $ARCH ($FORMATS, channel=${PHOTOCRAFT_BUILD_CHANNEL:-stable})"
+echo "==> Photo Solver $VERSION for Linux $ARCH ($FORMATS, channel=${PHOTOCRAFT_BUILD_CHANNEL:-stable})"
 
 # The man-and-completions example writes photocraft-cli's man pages and shell completions below. It
 # is built in its own cargo run: built with the binaries, its dev-dependencies' features would be
@@ -206,12 +206,12 @@ CLI_WRAPPER
     sed -e "s#^Exec=photocraft\([[:space:]]\|$\)#Exec=$NFPM_BIN\1#" \
         -e "s|^TryExec=photocraft$|TryExec=$NFPM_BIN|" \
         -e "s|^Icon=$APP_ID$|Icon=$NIGHTLY_DESK_ID|" \
-        -e "s|^Name=PhotoCraft$|Name=PhotoCraft Nightly|" \
+        -e "s|^Name=Photo Solver$|Name=Photo Solver Nightly|" \
         -e '/^MimeType=/d' \
         "$NFPM_STAGE/usr/share/applications/$APP_ID.desktop" >"$NFPM_STAGE/usr/share/applications/$NIGHTLY_DESK_ID.desktop"
     rm -f "$NFPM_STAGE/usr/share/applications/$APP_ID.desktop"
     sed -e "s|<id>$APP_ID</id>|<id>$NIGHTLY_DESK_ID</id>|g" \
-        -e "s|<name>PhotoCraft</name>|<name>PhotoCraft Nightly</name>|g" \
+        -e "s|<name>Photo Solver</name>|<name>Photo Solver Nightly</name>|g" \
         -e "s|<launchable type=\"desktop-id\">$APP_ID.desktop</launchable>|<launchable type=\"desktop-id\">$NIGHTLY_DESK_ID.desktop</launchable>|g" \
         -e "s|<icon type=\"stock\">$APP_ID</icon>|<icon type=\"stock\">$NIGHTLY_DESK_ID</icon>|g" \
         -e "s|<binary>photocraft</binary>|<binary>$NFPM_BIN</binary>|g" \
@@ -266,7 +266,7 @@ fi
 
 # ---- AppImage -----------------------------------------------------------------------------------
 if has appimage; then
-  APPDIR="$WORK/PhotoCraft.AppDir"
+  APPDIR="$WORK/Photo Solver.AppDir"
   cp -R "$STAGE" "$APPDIR"
   # Preserve the sctk-adwaita MIT notice in the packaged AppImage.
   install -Dm644 "$ROOT/NOTICE" "$APPDIR/usr/share/doc/photocraft/NOTICE"
@@ -277,13 +277,13 @@ if has appimage; then
     mv "$APPDIR/usr/bin/photocraft" "$APPDIR/usr/bin/photocraft-nightly-bin"
     ln -s ../../AppRun "$APPDIR/usr/bin/photocraft"
     sed -e "s|^Icon=$APP_ID$|Icon=$APPIMAGE_ID|" \
-        -e "s|^Name=PhotoCraft$|Name=PhotoCraft Nightly|" \
+        -e "s|^Name=Photo Solver$|Name=Photo Solver Nightly|" \
         -e '/^MimeType=/d' \
         "$APPDIR/usr/share/applications/$APP_ID.desktop" >"$APPDIR/usr/share/applications/$APPIMAGE_ID.desktop"
     rm -f "$APPDIR/usr/share/applications/$APP_ID.desktop"
     cp "$APPDIR/usr/share/applications/$APPIMAGE_ID.desktop" "$APPDIR/$APPIMAGE_ID.desktop"
     sed -e "s|<id>$APP_ID</id>|<id>$APPIMAGE_ID</id>|g" \
-        -e "s|<name>PhotoCraft</name>|<name>PhotoCraft Nightly</name>|g" \
+        -e "s|<name>Photo Solver</name>|<name>Photo Solver Nightly</name>|g" \
         -e "s|<launchable type=\"desktop-id\">$APP_ID.desktop</launchable>|<launchable type=\"desktop-id\">$APPIMAGE_ID.desktop</launchable>|g" \
         -e "s|<icon type=\"stock\">$APP_ID</icon>|<icon type=\"stock\">$APPIMAGE_ID</icon>|g" \
         "$APPDIR/usr/share/metainfo/$APP_ID.metainfo.xml" >"$APPDIR/usr/share/metainfo/$APPIMAGE_ID.metainfo.xml"

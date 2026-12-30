@@ -63,7 +63,7 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in RFC 2119
 ## This repository
 <!-- craft-agents:end -->
 
-PhotoCraft is a native image editor in Rust (egui/eframe on wgpu; the web build is the same code compiled to WebAssembly). Product name: PhotoCraft; crates, binaries and ids stay lowercase (`photocraft-*`). Shared components are pinned from storytold/craft-libs by git revision.
+Photo Solver is a native image editor in Rust (egui/eframe on wgpu; the web build is the same code compiled to WebAssembly). Product name: Photo Solver; crates, binaries and ids stay lowercase (`photocraft-*`). Shared components are pinned from storytold/craft-libs by git revision.
 
 Layout, by layer (`cargo xtask layers` checks it; register new crates in `xtask/src/layers.rs`):
 

@@ -1,4 +1,4 @@
-# Where PhotoCraft falls short of Photoshop
+# Where Photo Solver falls short of Photoshop
 
 > **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-12 · **Change:** minor (G6: 0 of 68 tools missing, the Art History Brush partial, #15348; estimate 60–100 h → 2–9 h; breadth ~76% → ~79%; previously: point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment (#9945). G10: JPEG Options shows the size the file will have; FILE-215-19 stays partial (Matte, Scans)) · **Target:** Adobe Photoshop 2026
 
@@ -55,7 +55,7 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
   within the corpus. Smart-filter re-render matches 5/30. User reports: a PSD with text layers
   re-saved unmodified would not reopen (#2374, closed 2026-10-10), Photoshop 26.6 cannot reopen our files (#1281, closed 2026-11-10), "PSD not
   opening in Photoshop" (#2469, duplicate of #7698, fixed by #7773 merged 2026-10-21), and still open: Photoshop
-  refuses re-saved files with text (#9091) and a PhotoCraft-saved PSD (#11602), a CS2-era smart object unavailable (#2465, fixed 2026-10-12), PSB smart object
+  refuses re-saved files with text (#9091) and a Photo Solver-saved PSD (#11602), a CS2-era smart object unavailable (#2465, fixed 2026-10-12), PSB smart object
   blank (#1764), perspective placed layers flattened (#579, fixed by #426), PSB > 4 GB fails on Windows (#375; a generated 4.38 GB PSB opens, saves and re-opens
   through io on Windows, io tests/it/large_files.rs, 2026-10-13), a 117,504 × 22,464 px print TIFF
   refused at 2^30 px (#8456, #8169; opens since 2026-10-22, decoded a group of rows at a time into
@@ -112,7 +112,7 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
   (TYPE-218-3), greying out features the font lacks (TYPE-218-5; Character panel buttons 2026-10-11, #3752;
   Stylistic Sets submenu, Set 1–20, 2026-11-05, #10285; Numerals submenu 2026-11-03 —
   `.pcraft` keeps all figure tags; PSD EngineData only `OldStyle`/`onum` until a Photoshop-authored
-  oracle lands; PhotoCraft-native PSDs keep stylistic sets and other Txt2-only flags through
+  oracle lands; Photo Solver-native PSDs keep stylistic sets and other Txt2-only flags through
   save/reopen since 2026-11-04, #10308), text free transform
   (#2630), area type in PSD (TYPE-218-10), Dynamic Text in the Circle, Arch and Bow layouts (TYPE-218-11, #6653;
   Block landed 2026-12-22). Done since the re-measure: manual and optical kerning with PSD round trip
@@ -254,7 +254,7 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 - **Estimate:** 300–600 h. **Human:** owner decision #41 (model licences, local vs remote).
 
 ### G16. Plug-in compatibility
-- **Missing:** hosting Photoshop .8BF filters (#2647), UXP panels, CEP. PhotoCraft has its own
+- **Missing:** hosting Photoshop .8BF filters (#2647), UXP panels, CEP. Photo Solver has its own
   sandboxed WebAssembly plug-in ABI v1 (`docs/plugins.md`), but ABI v2 (panels, progress, other
   layers) is missing (AUTO-219-6).
 - **Estimate:** 250–450 h. **Human:** .8BF needs native code under the isolated-`unsafe` rule.
@@ -449,7 +449,7 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
   its plates alone, so a RIP or Ghostscript's `tiffsep` separates them as named plates (FILE-215-17's
   PDF Separation part; `pdfSpotPlates: false` on scripted saves leaves them out).
 - **Progress (2026-10-23, #7415 split):** PSD stores and reads spot channels as Photoshop does (ink
-  0 = solid) and writes their identifiers (1053); PSDs from PhotoCraft 0.1.0–0.16.0, which stored
+  0 = solid) and writes their identifiers (1053); PSDs from Photo Solver 0.1.0–0.16.0, which stored
   spot ink the other way round, keep their ink.
 - **Progress (2026-10-23, #7415):** TIFF writes and reads alpha and spot channels as extra samples
   with Photoshop's names, ink colours and solidity (FILE-215-7 done; FILE-215-17's TIFF part).
@@ -504,7 +504,7 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
   Size, a smart-object re-render and Save first ask the allocator whether their estimated need
   fits (`photocraft_raster::headroom`, `photocraft_engine::memory_gate`) and refuse with an error
   that says what to do; a standing warning shows below 512 MiB; and a trap that still happens
-  shows a "PhotoCraft stopped" message with a Reload link. Still open: the decoded originals that
+  shows a "Photo Solver stopped" message with a Reload link. Still open: the decoded originals that
   accumulate (#10030), Place decoding on the UI thread (#10031), Image Size re-rendering every
   smart object at once (#10032), and recovering the document after a crash (#6615). Not every
   allocation is gated, so a trap is still possible.
@@ -537,7 +537,7 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 | 2026-10-31 | minor | G11: four Render ATN events mapped; current counts 120 supported/97 unmapped. Other Actions gaps, readiness percentages and estimates unchanged. |
 | 2026-10-31 | minor | G11: Group F action steps map to existing commands; 127 supported event IDs; action-file support remains partial; estimates unchanged |
 | 2026-10-31 | minor | G11: twelve Stylize/Pixelate ATN events mapped; current counts 128 supported/89 unmapped. Other Actions gaps, readiness percentages and estimates unchanged. |
-| 2026-11-05 | minor | G8: Type > OpenType > Stylistic Sets submenu (Set 1–20) landed (TYPE-218-5, #10285); font-capability greying still missing; PhotoCraft-native PSDs already keep the sets since #10308 |
+| 2026-11-05 | minor | G8: Type > OpenType > Stylistic Sets submenu (Set 1–20) landed (TYPE-218-5, #10285); font-capability greying still missing; Photo Solver-native PSDs already keep the sets since #10308 |
 | 2026-10-30 | minor | Art History Brush Opacity on the options bar, #10263; no estimate changed |
 | 2026-10-28 | minor | G2: prepare the GPU compositor in the background; startup performance baseline pending (#9157) |
 | 2026-10-28 | minor | G10: JPEG Options shows the size the file will have ("152.3K"), worked out as Quality and Format Options change (on a worker thread on desktop, in the frame on the web); FILE-215-19 stays partial (Matte, progressive Scans); no readiness percentage or estimate changed |
@@ -558,7 +558,7 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 | 2026-10-25 | minor | G6: Art History Brush landed as partial (TOOL-213-20, #1610), so no toolbar tool is missing; no percentage or estimate changed |
 | 2026-10-24 | minor | Stale entries corrected against main: G4 image brush tips (TOOL-213-12, #3279) and per-control pressure curves (TOOL-213-11, #3294) are done; G5 tool flyouts on press-and-hold or click-drag (#2324) are done, and Direct Selection nudge of anchors (#4486) is done while segment nudge stays listed; estimates unchanged |
 | 2026-10-23 | minor | G4: hard-round built-in presets use 5% spacing (#8842), guarded by large-stroke outline and pressure-opacity pixel regressions at 8/16/32-bit; percentages and estimates unchanged |
-| 2026-10-23 | minor | G10: PSD stores and reads spot channels as Photoshop does (ink 0 = solid) with their identifiers (1053); PSDs from PhotoCraft 0.1.0–0.16.0 keep their ink (#7415 split, part 4); FILE-215-17 stays partial; estimate unchanged |
+| 2026-10-23 | minor | G10: PSD stores and reads spot channels as Photoshop does (ink 0 = solid) with their identifiers (1053); PSDs from Photo Solver 0.1.0–0.16.0 keep their ink (#7415 split, part 4); FILE-215-17 stays partial; estimate unchanged |
 | 2026-10-23 | minor | G10: TIFF alpha and spot channels written and read as extra samples with Photoshop's channel resources, PSD output unchanged (#7415); FILE-215-7 leaves the list, FILE-215-17 narrows to RGB/CMYK spot preview and PDF Separation |
 | 2026-10-23 | minor | G10: Amiga IFF write landed (24-plane ILBM, Save As `.iff`) and 24-plane ILBMs open |
 | 2026-10-23 | minor | #8940: Filter Gallery Halftone Pattern maps size, contrast and dot/circle/line both ways with the reference application's descriptor keys (`HlSz`, `Cntr`, `ScrT`); PSD/PSB round trips at 8/16/32 bits, malformed descriptors preserved verbatim. Other gallery effects remain partial; no floor or estimate changed. |
@@ -650,7 +650,7 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 | 2026-10-11 | minor | G4: Pattern Stamp and Background Eraser draw live, Spot Healing shows a dark overlay while dragging (#3754); only the Mixer Brush is left of TOOL-213-7 |
 | 2026-11-05 | minor | G11: Playback Options dialog: Step by Step and Pause For play the whole action, in one history state when Create a single history state is on (one per step when off), saved in preferences (#5212) |
 | 2026-11-05 | minor | G11: Stop step messages with Continue/Stop, silent stop with the dialog toggle off, called actions resume into their callers (#8386); adjustment-layer Make keeps name, blend mode and clipping (#8384) |
-| 2026-11-04 | minor | G8: PhotoCraft-native PSDs keep stylistic sets and other Txt2-only OpenType flags through save/reopen (#10308); Stylistic Sets menu still #10285 |
+| 2026-11-04 | minor | G8: Photo Solver-native PSDs keep stylistic sets and other Txt2-only OpenType flags through save/reopen (#10308); Stylistic Sets menu still #10285 |
 | 2026-11-03 | minor | G8: Type › OpenType › Numerals submenu landed (TYPE-218-5); `.pcraft` keeps figure tags, PSD only `OldStyle`/`onum` for now; Stylistic Sets and font-feature greying still missing |
 | 2026-10-11 | minor | G8: Character panel OpenType buttons landed (TYPE-218-5, #3752); Numerals and Stylistic Sets submenus still missing |
 | 2026-10-11 | minor | G10: one-page flattened PDF write shipped (io::pdf, #3401); FILE-215-10 now partial |

@@ -2,7 +2,7 @@
 
 > **Last reviewed:** 2026-11-08 · **Last updated:** 2026-12-24 · **Change:** minor (Hindi re-measured at 99.7%; Gujarati, Kannada, Malayalam and Odia added, 39 registered languages; the other languages keep their 2026-11-08 numbers; previously minor: the catalogs moved to storytold/craft-i18n and are measured with `cargo xtask i18n-report`; Serbian is `sr-latn`; coverage re-measured on the merged tree, 2,449 keys; Arabic 92.1%; 35 registered languages; Hindi partial; Georgian, Azerbaijani, Hebrew, Romanian, Tamil, Thai and Urdu measured; previously minor: Swedish, Finnish, Danish and Norwegian Bokmål UI catalogs) · **Target:** Adobe Photoshop 2026
 
-Per-language status of PhotoCraft's UI. How catalogs work and how to add one:
+Per-language status of Photo Solver's UI. How catalogs work and how to add one:
 [`localization.md`](localization.md). Language notes: [Korean](localization-ko.md), [Spanish](localization-es.md),
 [Simplified Chinese](localization-zh-hans.md), [Italian](localization-it.md), [Russian](localization-ru.md), [Georgian](localization-ka.md).
 

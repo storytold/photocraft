@@ -27,7 +27,7 @@ for one agent working sequentially (calibration in
 
 The core workflows a typical Photoshop professional runs every day, checked end to end on the main
 platform (macOS, 0.6.0), including saving and reopening the work. Any **no**, or a **partial**
-that blocks the workflow, would make PhotoCraft pre-alpha.
+that blocks the workflow, would make Photo Solver pre-alpha.
 
 The **Hours to pass** column uses the [2026-10-10 calibration](target-app-parity.md#remaining-effort-and-calibration).
 
@@ -41,7 +41,7 @@ The **Hours to pass** column uses the [2026-10-10 calibration](target-app-parity
 | Exchange PSDs with Photoshop users: open a client PSD, edit, send a PSD back | partial (not blocking for alpha; blocking for beta) | Photoshop-authored oracle 133/256 render as Photoshop does; most exports open in Photoshop (smart objects verified), but some don't (#9091, #11602 open; #1281 closed 2026-11-10; #2469 duplicate of #7698, fixed by #7773 merged 2026-10-21); Photoshop re-open of our exports is not test-covered | 0 for alpha; 150–250 h for beta (G1) |
 
 **Result: passes.** Every core workflow completes end to end and the work saves and reopens in
-PhotoCraft; the partial rows are depth and fidelity gaps with workarounds, not blockers. Ready for
+Photo Solver; the partial rows are depth and fidelity gaps with workarounds, not blockers. Ready for
 real work is ~45%, inside the alpha band (~40–75%), but close to its floor.
 
 ## Milestones

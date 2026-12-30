@@ -1652,7 +1652,7 @@ fn needs_txt2_for_optical_and_txt2_only_opentype() {
 }
 
 /// #10308: the fresh objects, minimal style runs, seeded font list and frame list are only for a
-/// PhotoCraft-native block. A file's own block — here the older Photoshop's, with an empty
+/// Photo Solver-native block. A file's own block — here the older Photoshop's, with an empty
 /// numbered `/0` or none at all — gets no `/0` key, frame list or font list it didn't have, and
 /// a layer without a template object gets the stub it always got.
 #[test]
@@ -2458,7 +2458,7 @@ fn psd_text_fill_is_enabled_in_runs_and_new_default_styles() {
 #[test]
 fn psd_text_fill_is_enabled_after_editing_a_legacy_export() {
     use crate::engine_data::Value as E;
-    // A legacy PhotoCraft export has a normal style and character runs without FillFlag.
+    // A legacy Photo Solver export has a normal style and character runs without FillFlag.
     let mut t = point("Before", 40.0);
     let mut legacy = crate::psd::parse_tysh(&crate::psd::build_tysh(&t, 72.0, None).unwrap()).unwrap();
     fn remove_fill_flags(value: &mut E) {
@@ -2715,7 +2715,7 @@ fn legacy_origin_uses_the_rendering_engines_registered_face() {
     let mut style = CharStyle { font_family: "JetBrains Mono".into(), font_style: "Regular".into(), size_pt: 100.0, ..Default::default() };
     // This exact-face alias exists only in this engine, like a user-registered font.
     engine.fonts.select_named_face(&mut style);
-    assert!(style.font_family.starts_with(".PhotoCraft-face-"));
+    assert!(style.font_family.starts_with(".Photo Solver-face-"));
     let source = with_para(styled("Name", style), ParagraphStyle { align: TextAlign::Right, ..Default::default() });
     let raw = legacy_tysh(&source, Affine::translate(-8000.0, -8000.0), [8100.0, 8200.0], &mut engine);
     let mut imported = crate::psd::text_layer_from_tysh(&raw, 72.0).unwrap();
@@ -3553,7 +3553,7 @@ fn txt2_frame_moves_box_text_onto_its_bounds() {
     let TextShape::Box { x, y, .. } = l.shape else { panic!("not a box") };
     let o = l.transform.apply(photocraft_geom::Point::new(f64::from(x), f64::from(y)));
     assert!((o.x - 260.0).abs() < 1e-3 && (o.y - 0.0).abs() < 1e-3, "box top left at {o:?}");
-    // PhotoCraft's own `TySh` (bounds = the box, frame already folded in): unchanged.
+    // Photo Solver's own `TySh` (bounds = the box, frame already folded in): unchanged.
     let mut l = crate::psd::text_layer_from_tysh(&built, 72.0).unwrap();
     let before = l.transform;
     crate::psd::apply_txt2_frame(&mut l, &built, &txt2);

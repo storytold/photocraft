@@ -40,7 +40,7 @@ pub static INTER_MEDIUM: LazyLock<Vec<u8>> = LazyLock::new(|| inflate_font(bundl
 pub static INTER_SEMIBOLD: LazyLock<Vec<u8>> = LazyLock::new(|| inflate_font(bundled_font!("Inter-SemiBold.ttf")));
 pub static JETBRAINS_MONO_REGULAR: LazyLock<Vec<u8>> = LazyLock::new(|| inflate_font(bundled_font!("JetBrainsMono-Regular.ttf")));
 
-/// Fonts shipped with PhotoCraft (OFL; licences in `assets/fonts`).
+/// Fonts shipped with Photo Solver (OFL; licences in `assets/fonts`).
 pub static BUNDLED: [(&str, &LazyLock<Vec<u8>>); 4] = [
     ("Inter-Regular.ttf", &INTER_REGULAR),
     ("Inter-Medium.ttf", &INTER_MEDIUM),
@@ -1176,7 +1176,7 @@ impl FontDb {
         let font = info.fonts().get(index)?;
         let blob = isolated_face(font.load(Some(&mut self.fcx.source_cache))?, font.index())?;
         let class = if serif { "-serif" } else { "" };
-        let alias = format!(".PhotoCraft-face-{}-{index}{class}", info.id().to_u64());
+        let alias = format!(".Photo Solver-face-{}-{index}{class}", info.id().to_u64());
         self.fcx.collection.register_fonts(blob, Some(FontInfoOverride { family_name: Some(&alias), ..Default::default() }));
         self.face_aliases.insert(key, alias.clone());
         Some(alias)

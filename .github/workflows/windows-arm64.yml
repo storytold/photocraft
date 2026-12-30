@@ -34,6 +34,6 @@ jobs:
     uses: storytold/craft-common-actions/.github/workflows/windows-arm64.yml@main
     with:
       app-name: photocraft
-      app-dir: PhotoCraft
-      install-relative-path: Programs/ArtCraft/PhotoCraft
+      app-dir: Photo Solver
+      install-relative-path: Programs/ArtCraft/Photo Solver
       install-scope: perUser

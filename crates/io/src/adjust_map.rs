@@ -34,7 +34,7 @@ fn bef32(d: &[u8], at: usize) -> Option<f32> {
     d.get(at..at.checked_add(4)?).map(|b| f32::from_be_bytes([b[0], b[1], b[2], b[3]]))
 }
 
-/// An adjustment PhotoCraft has no model for, kept verbatim so a save writes it back unchanged.
+/// An adjustment Photo Solver has no model for, kept verbatim so a save writes it back unchanged.
 fn unsupported(key: &[u8; 4], data: &[u8]) -> Adjustment {
     Adjustment::Unsupported { psd_key: String::from_utf8_lossy(key).into_owned(), raw: data.into() }
 }
@@ -236,7 +236,7 @@ pub fn parse(key: &[u8; 4], data: &[u8], cged: Option<&[u8]>, channels: Channels
         (_, Channels::Rgb | Channels::Cmyk | Channels::Lab) => {}
         (Adjustment::Levels { master, per_channel, .. }, Channels::Gray) => {
             // Photoshop stores Grayscale Levels in record 1 with a neutral record 0, while
-            // PhotoCraft keeps Grayscale tone settings in `master` so the Properties panel,
+            // Photo Solver keeps Grayscale tone settings in `master` so the Properties panel,
             // eyedroppers and commands read and edit the same record (#21294).
             if *master == LevelsChannel::default() {
                 *master = per_channel[0].clone();
@@ -422,7 +422,7 @@ pub(crate) fn retarget_gradient_map(data: &mut [u8], target: &Adjustment, channe
     }
 }
 
-/// `true` for a `grdm` block exactly as older PhotoCraft builds wrote it: [`write_gradient_map`]'s
+/// `true` for a `grdm` block exactly as older Photo Solver builds wrote it: [`write_gradient_map`]'s
 /// output without the two padding bytes, which makes Photoshop refuse the file (#8070). Blocks
 /// from other writers, whatever their length, are not matched.
 pub(crate) fn is_unpadded_photocraft_gradient_map(data: &[u8]) -> bool {
@@ -783,7 +783,7 @@ fn parse_channel_mixer(d: &[u8]) -> Option<Adjustment> {
 /// image has no black ink). A monochrome block may carry only its first record (the mix the
 /// black ink gets); no Photoshop sample of one exists yet, and an unedited one is saved back as
 /// it was read.
-/// A Channel Mixer block PhotoCraft wrote in its RGB layout before CMYK mixers were read
+/// A Channel Mixer block Photo Solver wrote in its RGB layout before CMYK mixers were read
 /// ([`encode::channel_mixer`]): its fourth record repeats the first and no record uses the black
 /// source. Read as CMYK rows, that fourth record would set the black ink to the cyan mix
 /// (`K' = C`), so such a block in a CMYK document keeps the RGB reading it had. A CMYK block
