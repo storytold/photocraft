@@ -69,6 +69,20 @@ fn each_raw_is_developed_with_its_own_settings_and_named_by_the_parts_with_one_c
 }
 
 #[test]
+fn save_images_applies_the_crop_and_transform_to_each_raw_before_resize() {
+    let dir = tempfile::tempdir().unwrap();
+    let [a, b] = raws(dir.path(), &["a.dng", "b.dng"]).try_into().unwrap();
+    let files = json!([{"path":a, "crop":{"top":0.0,"left":0.25,"bottom":1.0,"right":0.75},
+                        "geometry":{"turns":1,"flipHorizontal":true,"angle":3}}, {"path":b}]);
+    let report = save(files, json!({"format":"png","resize":true,"fit":"longSide","side":12})).unwrap();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let (_, w, h) = picture(&dir.path().join("a.png"));
+    assert_eq!((w, h), (12, 9));
+    let (_, w, h) = picture(&dir.path().join("b.png"));
+    assert_eq!((w, h), (12, 8));
+}
+
+#[test]
 fn a_taken_name_is_never_replaced_and_the_other_raws_are_still_written() {
     let dir = tempfile::tempdir().unwrap();
     let [a, b] = raws(dir.path(), &["a.dng", "b.dng"]).try_into().unwrap();
@@ -117,6 +131,9 @@ fn what_photocraft_cant_honour_is_refused_before_anything_is_written() {
         (file.clone(), json!({"qualty": 3}), "an unknown option"),
         (file.clone(), json!({"destination": "newLocation"}), "a new location without a folder"),
         (json!([{"path": a, "demosaic": "fast"}]), json!({}), "an unknown demosaic"),
+        (json!([{"path": a}, {"path": a, "geometry": {"turns": 4}}]), json!({}), "too many turns"),
+        (json!([{"path": a, "geometry": {"angle": -46}}]), json!({}), "invalid angle"),
+        (json!([{"path": a, "crop":{"top":0.9,"left":0,"bottom":0.8,"right":1}}]), json!({}), "empty crop"),
         (json!([]), json!({}), "no raws"),
     ] {
         assert!(save(files, options).is_err(), "{why} is refused");

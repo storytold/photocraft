@@ -1,13 +1,35 @@
 //! Noninteractive RAW opening for Batch, using the same developer and workflow as Camera Raw.
 
 use photocraft_algo::camera_raw::CameraRaw;
-use photocraft_io::{ImportResult, raw::RawTuning};
+use photocraft_io::ImportResult;
+use photocraft_io::camera_raw_xmp::Crop;
+use photocraft_io::raw::{RawGeometry, RawTuning};
 
 use super::{Document, EngineError, Result, Session, Value, json};
 use crate::prefs::{RawColorSpace, RawDefaults, RawIntent};
 
-/// The prior settings of a sidecar, and its crop (in the raw's stored orientation).
-type Prior = (CameraRaw, Option<photocraft_io::camera_raw_xmp::Crop>);
+/// The settings, crop in stored coordinates and transform for one RAW.
+type Prior = (CameraRaw, Option<Crop>, RawGeometry);
+
+/// Normalized crop for Image Processor and Save Images.
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RunCrop {
+    top: f32,
+    left: f32,
+    bottom: f32,
+    right: f32,
+}
+
+impl RunCrop {
+    pub(super) fn value(&self) -> Crop {
+        Crop { top: self.top, left: self.left, bottom: self.bottom, right: self.right }
+    }
+
+    pub(super) fn valid(&self) -> bool {
+        0.0 <= self.top && self.top < self.bottom && self.bottom <= 1.0 && 0.0 <= self.left && self.left < self.right && self.right <= 1.0
+    }
+}
 
 /// Read only a bounded regular XMP file. No ambient sidecar reads are granted to gated sessions.
 #[cfg(not(target_arch = "wasm32"))]
@@ -35,7 +57,7 @@ fn prior_settings(path: Option<&str>) -> Result<Option<Prior>> {
     if !report.ignored.is_empty() {
         return Err(EngineError::Other(format!("{sidecar}: unsupported prior RAW settings: {}", report.ignored.join(", "))));
     }
-    Ok(Some((settings, report.crop)))
+    Ok(Some((settings, report.crop, report.geometry)))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -81,7 +103,7 @@ pub(super) fn prepare_with_settings(
     as_ext: Option<&str>,
     path: Option<&str>,
     bytes: &[u8],
-    explicit: Option<(&CameraRaw, Option<photocraft_io::camera_raw_xmp::Crop>)>,
+    explicit: Option<(&CameraRaw, Option<Crop>, RawGeometry)>,
 ) -> Result<Option<(ImportResult, CameraRaw)>> {
     // An error names the file as chosen and, for Open As, the format asked for, like the other Open As path.
     let fail = |error: photocraft_io::IoError| match as_ext {
@@ -95,15 +117,15 @@ pub(super) fn prepare_with_settings(
     if explicit.is_none() && (s.authorize.is_some() || crate::jobs::authorization_installed()) {
         return Err(EngineError::Other("RAW sidecar opening requires a trusted session; no implicit read capability is available".into()));
     }
-    let prior = if let Some((settings, crop)) = explicit {
-        Some((settings.clone(), crop))
+    let prior = if let Some((settings, crop, geometry)) = explicit {
+        Some((settings.clone(), crop, geometry))
     } else if defaults.ignore_xmp_sidecars {
         None
     } else {
         prior_settings(path)?
     };
-    let crop = prior.as_ref().and_then(|(_, crop)| *crop);
-    let prior = prior.map(|(settings, _)| settings);
+    let (crop, geometry) = prior.as_ref().map(|(_, crop, geometry)| (*crop, *geometry)).unwrap_or_default();
+    let prior = prior.map(|(settings, ..)| settings);
     let mut opts = crate::jobs::import_options(s.prefs());
     opts.camera_matching = defaults.camera_matching();
     let mut imported = photocraft_io::import_with_options(name, bytes, &opts).map_err(fail)?;
@@ -121,7 +143,7 @@ pub(super) fn prepare_with_settings(
         photocraft_algo::camera_raw::auto_tone(&auto_sample(surface), &mut settings);
     }
     super::open::raw_defaults(s, &imported.warnings, &mut imported.document);
-    let tuning = sensor_tuning(&settings, defaults.demosaic.method(), crop, &imported.warnings);
+    let tuning = sensor_tuning(&settings, defaults.demosaic.method(), crop, geometry, &imported.warnings);
     develop_settings(name, bytes, &mut imported.document, &mut imported.warnings, &mut settings, &tuning).map_err(fail)?;
     if let Some(warning) = warning {
         imported.warnings.push(warning.into());
@@ -130,12 +152,7 @@ pub(super) fn prepare_with_settings(
     Ok(Some((imported, settings)))
 }
 
-fn sensor_tuning(
-    settings: &CameraRaw,
-    demosaic: photocraft_io::raw::Demosaic,
-    crop: Option<photocraft_io::camera_raw_xmp::Crop>,
-    warnings: &[String],
-) -> RawTuning {
+fn sensor_tuning(settings: &CameraRaw, demosaic: photocraft_io::raw::Demosaic, crop: Option<Crop>, geometry: RawGeometry, warnings: &[String]) -> RawTuning {
     RawTuning {
         temperature: settings.temperature,
         tint: settings.tint,
@@ -146,8 +163,9 @@ fn sensor_tuning(
         clarity: settings.clarity,
         texture: settings.texture,
         dehaze: settings.dehaze,
-        // The sidecar's crop, as the interactive open applies it: before the Camera Raw step.
+        // Transform the frame before the RGB adjustments, as in Open.
         crop,
+        geometry,
         camera_matching: photocraft_io::raw::developed_camera_matching(warnings),
     }
 }
@@ -201,7 +219,7 @@ pub fn apply_raw_opening_preset(s: &Session, name: &str, bytes: &[u8], document:
         return Ok(());
     }
     let demosaic = photocraft_io::raw::developed_demosaic(warnings).unwrap_or_else(|| defaults.demosaic.method());
-    let tuning = sensor_tuning(&settings, demosaic, None, warnings);
+    let tuning = sensor_tuning(&settings, demosaic, None, RawGeometry::default(), warnings);
     develop_settings(name, bytes, document, warnings, &mut settings, &tuning).map_err(|error| crate::error::io_open_error(name, error))?;
     if !settings.is_identity() {
         // Finish the RGB controls on the working-space import, before the caller's document

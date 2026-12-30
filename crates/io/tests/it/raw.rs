@@ -654,6 +654,61 @@ fn camera_raw_tuning_crops_in_the_stored_orientation() {
 }
 
 #[test]
+fn raw_geometry_straightening_interpolates_the_transformed_image() {
+    use photocraft_io::raw::{RawGeometry, RawTuning, import_raw_tuned};
+    let data = (0..18 * 18).map(|i| (2000 + i * 130) as u16).collect();
+    let bytes = DngSpec::monochrome(18, 18, data).build();
+    let image = |angle| {
+        let geometry = RawGeometry { angle, ..Default::default() };
+        let (r, _) = import_raw_tuned("shot.dng", &bytes, &RawTuning { geometry, ..Default::default() }).unwrap();
+        photocraft_io::document_to_image(&r.document, &mut Vec::new()).unwrap()
+    };
+    let full = image(0.0);
+    let rotated = image(45.0);
+    assert_eq!(rotated.dimensions(), full.dimensions());
+    let red = |img: &Image, x: usize, y: usize| {
+        let i = (y * 18 + x) * 6;
+        u16::from_ne_bytes([img.data()[i], img.data()[i + 1]])
+    };
+    // At 45 degrees, the top left sample falls halfway down the left column.
+    let (a, b) = (red(&full, 0, 8), red(&full, 0, 9));
+    let got = red(&rotated, 0, 0);
+    assert!(a < got && got < b);
+    assert!(got.abs_diff(a.midpoint(b)) <= 1);
+}
+
+#[test]
+fn raw_geometry_transforms_the_upright_crop_without_changing_its_samples() {
+    use photocraft_io::camera_raw_xmp::Crop;
+    use photocraft_io::raw::{RawDecode, RawGeometry, RawTuning, import_raw_tuned_from, orientation};
+    let (w, h) = (40, 24);
+    let mut spec = DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535));
+    spec.orientation = 6;
+    let bytes = spec.build();
+    let decode = RawDecode::new(&bytes).unwrap();
+    assert_eq!((orientation(&bytes), decode.orientation()), (Some(6), 6));
+    let image = |tuning: RawTuning| {
+        let (r, _) = import_raw_tuned_from("shot.dng", &bytes, &tuning, &decode).unwrap();
+        photocraft_io::document_to_image(&r.document, &mut Vec::new()).unwrap()
+    };
+    let full = image(RawTuning::default());
+    // Stored x 4..24 and y 3..15 become upright x 9..21 and y 4..24.
+    // One clockwise turn and a horizontal flip transpose that upright selection.
+    let crop = Some(Crop { top: 0.125, left: 0.1, bottom: 0.625, right: 0.6 });
+    let geometry = RawGeometry { turns: 1, flip_horizontal: true, ..Default::default() };
+    let cut = image(RawTuning { geometry, crop, ..Default::default() });
+    assert_eq!(full.dimensions(), (24, 40));
+    assert_eq!(cut.dimensions(), (20, 12));
+    for y in 0..12 {
+        for x in 0..20 {
+            let src = ((4 + x) * 24 + (9 + y)) * 6;
+            let dst = (y * 20 + x) * 6;
+            assert_eq!(&cut.data()[dst..dst + 6], &full.data()[src..src + 6]);
+        }
+    }
+}
+
+#[test]
 fn camera_raw_tuning_keeps_the_default_look_and_applies_user_gains_after_fitting() {
     use photocraft_io::raw::{RawTuning, fit_preview_look, import_raw_tuned};
     use photocraft_raw::{DevelopOptions, WhiteBalance, decode, develop_sensor};

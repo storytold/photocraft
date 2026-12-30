@@ -279,6 +279,16 @@ fn captured_crop_reaches_each_raw_instead_of_reading_each_sidecar() {
     }
     assert_eq!(pixels(result["files"][0].as_str().unwrap()).unwrap(), pixels(result["files"][1].as_str().unwrap()).unwrap());
     assert_eq!(fs::read_to_string(second.with_extension("xmp")).unwrap(), sidecar);
+    p["output"] = json!(root.path().join("rotated"));
+    p["rawSettings"]["geometry"] = json!({"turns": 3, "flipVertical": true});
+    let rotated = s.execute(IMAGE_PROCESSOR, p.clone()).unwrap();
+    assert_eq!(rotated["files"].as_array().unwrap().len(), 2);
+    for path in rotated["files"].as_array().unwrap() {
+        let path = path.as_str().unwrap();
+        let doc = photocraft_io::import(path, &fs::read(path).unwrap()).unwrap().document;
+        assert_eq!((doc.size.width, doc.size.height), (8, 12));
+    }
+    p["rawSettings"]["geometry"] = json!({});
     p["rawSettings"]["crop"] = Value::Null;
     p["output"] = json!(root.path().join("uncropped"));
     let uncropped = s.execute(IMAGE_PROCESSOR, p).unwrap();

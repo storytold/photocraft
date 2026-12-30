@@ -647,6 +647,9 @@ fn pixels(app: &PhotocraftApp) -> Vec<f32> {
     (0..32).flat_map(|y| (0..48).map(move |x| (x, y))).flat_map(|(x, y)| s.rgba(x, y)).collect()
 }
 
+#[path = "framing_tests.rs"]
+mod framing_tests;
+
 /// #9432: a raw open decodes the file once. The dialog's preview curve and Open's re-develop
 /// reuse the open's sensor data and look, give the pixels of decoding again, and let go of
 /// the sensor data when the dialog closes.
@@ -1057,10 +1060,14 @@ fn auto_tone_of_a_never_shown_raw_matches_the_dialogs() {
         bytes: None,
         decoded: None,
         curve: None,
+        orientation: 1,
         developed_with: method,
         demosaic: method,
         camera_matching: false,
         crop: None,
+        geometry: Default::default(),
+        read_crop: None,
+        read_geometry: Default::default(),
         initial_auto: None,
         marks: Default::default(),
         read_marks: Default::default(),
@@ -1111,7 +1118,11 @@ fn cancel_closes_the_raw_and_the_preference_skips_the_dialog() {
                 camera_matching: false,
                 decoded: None,
                 curve: None,
+                orientation: 1,
                 crop: None,
+                geometry: Default::default(),
+                read_crop: None,
+                read_geometry: Default::default(),
                 initial_auto: None,
                 marks: Default::default(),
                 read_marks: Default::default(),
@@ -1376,7 +1387,8 @@ fn a_sidecar_crop_crops_the_opened_raw() {
     let size = |app: &PhotocraftApp| app.session.active().map(|st| (st.doc.size.width, st.doc.size.height));
     open_dialog_at(&mut app, &ctx, &dng, &raw_path);
     assert!(app.ui.status.contains("IMG_0100.xmp") && !app.ui.status.contains("not supported"), "{}", app.ui.status);
-    assert_eq!(size(&app), Some((48, 32)), "the dialog previews the whole frame");
+    assert_eq!(size(&app), Some((48, 32)), "the original stays intact while editing");
+    assert_eq!(describe(&app)["sourceSize"], json!([24, 16]), "preview the crop before Open");
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
     assert_eq!(size(&app), Some((24, 16)), "Open crops the 48x32 frame to x 6..30, y 8..24");
     let st = app.session.active().unwrap();

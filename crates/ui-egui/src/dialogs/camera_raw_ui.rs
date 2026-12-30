@@ -49,7 +49,10 @@ use crate::dialogs::camera_raw_scope_ui as scope_ui;
 use crate::dialogs::shared_picture::SharedPicture;
 
 mod convert;
+mod crop_editor;
 mod filmstrip;
+mod framed_surface;
+mod geometry;
 mod menu;
 mod open;
 pub(crate) mod proxy;
@@ -219,6 +222,8 @@ type BeforePreviewPublish = Arc<dyn Fn(u64, &CameraRaw) + Send + Sync>;
 /// PhotoCraft's develop for the RAW Develop workspace: the proxy, the selection coverage, the GPU handle and the
 /// result slot the develop jobs fill. Nothing in it is kept across passes beyond those results.
 pub(crate) struct PcRawSource {
+    /// Only RAW files have a recoverable uncropped source.
+    framing: Option<Arc<geometry::Framing>>,
     /// Proxy pixels (straight RGBA) and size.
     pub(crate) proxy: Arc<Vec<[f32; 4]>>,
     pub(crate) selection: Option<Arc<Vec<f32>>>,
@@ -323,6 +328,7 @@ impl PcRawSource {
         let picture = SharedPicture::new(size);
         let after = AfterRaster { picture, detail: detail.clone(), display: display.clone() };
         PcRawSource {
+            framing: None,
             before_histogram: RgbHistogram::from_rgba(&proxy),
             proxy: Arc::new(proxy),
             selection: selection.map(Arc::new),
@@ -703,6 +709,10 @@ impl PcRawSource {
 }
 
 impl RawDevelopSource for PcRawSource {
+    fn framing(&self) -> Option<&dyn craft::imaging::ui::raw_develop::RawFraming> {
+        self.framing.as_deref().map(|tool| tool as &dyn craft::imaging::ui::raw_develop::RawFraming)
+    }
+
     fn after(&self) -> &dyn RasterSource {
         &self.after
     }
@@ -923,6 +933,14 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
         app.raw_shelf.remove(0);
         app.ui.status = e;
         app.ui.status_error = true;
+    }
+    if let Err(error) = geometry::take(app) {
+        if let Some(hosted) = hosted_mut(app) {
+            hosted.answer_ok(Err(Label::from(error.clone())));
+        }
+        app.ui.status_error = true;
+        app.ui.status = error.clone();
+        return Some(Err(error));
     }
     let events = hosted_mut(app).map(Hosted::take_events).unwrap_or_default();
     for event in events {

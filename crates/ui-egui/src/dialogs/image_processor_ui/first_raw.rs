@@ -174,13 +174,9 @@ pub(crate) fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Opti
         cleanup(app, &held);
         return Some(Ok(json!({"failed":true,"error":tl!("The captured Image Processor parameters are missing.")})));
     };
-    let crop = app
-        .raw
-        .as_ref()
-        .and_then(|raw| raw.raw_open.as_ref())
-        .and_then(|raw| raw.crop)
-        .map(|crop| json!({"top":crop.top,"left":crop.left,"bottom":crop.bottom,"right":crop.right}));
-    fields.insert("rawSettings".into(), json!({"firstPath":held.path,"settings":result.settings,"defaults":defaults,"crop":crop}));
+    let (crop, geometry) = app.raw.as_ref().and_then(|raw| raw.raw_open.as_ref()).map(|raw| raw.framing(defaults.ignore_xmp_sidecars)).unwrap_or_default();
+    let crop = crop.map(|crop| json!({"top":crop.top,"left":crop.left,"bottom":crop.bottom,"right":crop.right}));
+    fields.insert("rawSettings".into(), json!({"firstPath":held.path,"settings":result.settings,"defaults":defaults,"crop":crop,"geometry":geometry}));
     cleanup(app, &held);
     if !matches!(result.finish, RawFinish::Open | RawFinish::Done) {
         app.ui.status_error = false;

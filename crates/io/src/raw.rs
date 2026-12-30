@@ -16,10 +16,13 @@ use craft_cms::{Builtin, Intent, Profile, Transform};
 use photocraft_codecs::{self as codecs, ChannelLayout, Format, Image, SampleType};
 pub use photocraft_raw::Demosaic;
 use photocraft_raw::{CameraLook, DevelopOptions, Limits, PreviewColorSpace, RawError, RawFormat, Reference, Sensor, WhiteBalance};
-pub use photocraft_raw::{EXTENSIONS, Tone, retone};
+pub use photocraft_raw::{EXTENSIONS, Tone, orientation, retone};
 
 use crate::flat::image_to_document;
 use crate::{ImportResult, IoError};
+
+mod geometry;
+pub use geometry::{RawGeometry, RawMapping};
 
 /// `true` if `bytes` are a camera raw file `photocraft-raw` recognises.
 pub fn is_raw(bytes: &[u8]) -> bool {
@@ -89,7 +92,7 @@ fn upright_preview(raw: &[u8], jpeg: &[u8], limits: &photocraft_raw::Limits) -> 
 
 /// Camera Raw's Temperature, Tint, Exposure, Shadows, Highlights, Clarity, Texture and Dehaze,
 /// applied while developing the sensor data (the open-time Camera Raw dialog) instead of to the
-/// developed RGB pixels, the demosaic method, and the crop.
+/// developed RGB pixels, the demosaic method, the transform and the crop.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RawTuning {
     /// −100…100, as `photocraft_algo::camera_raw::CameraRaw::temperature`.
@@ -113,6 +116,8 @@ pub struct RawTuning {
     /// The crop of the raw's sidecar ([`crate::camera_raw_xmp::Crop`], in the stored
     /// orientation): the developed frame is cropped to it once it is upright.
     pub crop: Option<crate::camera_raw_xmp::Crop>,
+    /// Rotate, flip and straighten the upright image before cropping it.
+    pub geometry: RawGeometry,
     /// Keep the open's camera matching request when the raw is developed again.
     pub camera_matching: bool,
 }
@@ -139,6 +144,9 @@ fn import_raw_tuned_inner(name: &str, bytes: &[u8], tuning: &RawTuning, decode: 
     let exposure = f64::from(tuning.exposure);
     if !exposure.is_finite() || !(-10.0..=10.0).contains(&exposure) {
         return Err(IoError::Raw(RawError::Malformed(format!("exposure {} EV is out of range", tuning.exposure))));
+    }
+    if !tuning.geometry.is_valid() {
+        return Err(IoError::Raw(RawError::Malformed("RAW geometry requires 0 to 3 quarter turns and an angle from -45 to 45 degrees".into())));
     }
     let fresh;
     let decode = match decode.filter(|d| d.is_of(bytes) && d.camera_matching == tuning.camera_matching) {
@@ -170,13 +178,15 @@ fn import_raw_tuned_inner(name: &str, bytes: &[u8], tuning: &RawTuning, decode: 
         None => false,
     };
     let mut dev = photocraft_raw::develop_sensor(sensor, &opts).map_err(IoError::Raw)?;
-    let cropped = match tuning.crop {
-        Some(crop) => {
-            let o = if opts.orient { dev.info.orientation } else { 1 };
-            crop_developed(&mut dev, crop.oriented(o))?;
-            format!(", cropped to {}×{}", dev.width, dev.height)
-        }
-        None => String::new(),
+    let o = if opts.orient { dev.info.orientation } else { 1 };
+    let crop = tuning.crop.map(|c| c.oriented(o).oriented(tuning.geometry.orientation()));
+    geometry::apply(&mut dev, tuning.geometry, crop)?;
+    let cropped = if crop.is_some() {
+        format!(", cropped to {}×{}", dev.width, dev.height)
+    } else if !tuning.geometry.is_identity() {
+        format!(", transformed to {}×{}", dev.width, dev.height)
+    } else {
+        String::new()
     };
     let wb = if wb_applied {
         format!("as-shot white balance, temperature {:+.0}, tint {:+.0}", tuning.temperature, tuning.tint)
@@ -191,22 +201,6 @@ fn import_raw_tuned_inner(name: &str, bytes: &[u8], tuning: &RawTuning, decode: 
     let matching = if tuning.camera_matching { format!(", {CAMERA_MATCH_REQUESTED}") } else { String::new() };
     let summary = format!("{TUNED_DEVELOPED_NOTE} (exposure {:+.2} EV{tone}, {wb}, {} demosaic{cropped}{matching})", tuning.exposure, tuning.demosaic.id());
     Ok((developed_document(name, bytes, format, dev, &summary)?, wb_applied))
-}
-
-/// Crops the upright developed frame to `crop` (fractions of it), as Camera Raw crops a raw.
-fn crop_developed(dev: &mut photocraft_raw::Developed, crop: crate::camera_raw_xmp::Crop) -> Result<(), IoError> {
-    let (w, h) = (dev.width as usize, dev.height as usize);
-    let bad = || IoError::Raw(RawError::Malformed(format!("the developed {w}x{h} frame holds fewer samples than its size")));
-    let Some((x0, y0, x1, y1)) = crop.pixels(w, h) else { return Ok(()) };
-    let mut rgb = Vec::with_capacity((x1 - x0) * (y1 - y0) * 3);
-    for y in y0..y1 {
-        let row = y.checked_mul(w).ok_or_else(bad)?;
-        rgb.extend_from_slice(dev.rgb.get((row + x0) * 3..(row + x1) * 3).ok_or_else(bad)?);
-    }
-    dev.rgb = rgb;
-    dev.width = u32::try_from(x1 - x0).map_err(|_| bad())?;
-    dev.height = u32::try_from(y1 - y0).map_err(|_| bad())?;
-    Ok(())
 }
 
 /// The tone curve `bytes` develop with by default: the fitted look's for a file without colour
@@ -265,6 +259,11 @@ impl RawDecode {
 
     pub fn camera_matching(&self) -> bool {
         self.camera_matching
+    }
+
+    /// The original EXIF orientation. The developed image is already upright.
+    pub fn orientation(&self) -> u16 {
+        self.sensor.orientation
     }
 
     /// The tone curve a default develop uses, as [`tone_curve`] returns it.

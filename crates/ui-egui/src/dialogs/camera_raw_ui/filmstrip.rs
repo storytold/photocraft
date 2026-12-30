@@ -43,16 +43,30 @@ struct ThumbPixels {
 impl HeldRaw {
     pub(super) fn new(app: &PhotocraftApp, raw: RawOpen) -> Self {
         let px = super::open::document_index(app, raw.document).and_then(|i| thumbnail_pixels(app, i));
-        let thumb = px.as_ref().and_then(|t| thumb_image(app, raw.document, &t.px, t.w, t.h));
+        let thumb = px.as_ref().and_then(|t| thumb_image(app, &raw, &t.px, t.w, t.h));
         HeldRaw { raw, kept: None, thumb, thumb_px: px.map(std::sync::Arc::new), tex: None }
     }
 }
 
-/// `px` (`w`×`h`) as document `document` shows it.
-fn thumb_image(app: &PhotocraftApp, document: photocraft_doc::DocId, px: &[[f32; 4]], w: usize, h: usize) -> Option<egui::ColorImage> {
-    let doc = &app.session.documents().get(super::open::document_index(app, document)?)?.doc;
+/// Transform thumbnails made from the unedited document. The active preview already has this transform.
+fn thumb_image(app: &PhotocraftApp, raw: &RawOpen, px: &[[f32; 4]], w: usize, h: usize) -> Option<egui::ColorImage> {
+    let doc = &app.session.documents().get(super::open::document_index(app, raw.document)?)?.doc;
     let display = app.session.color().canvas_display(doc).ok()?;
-    Some(image(px, w, h, &display))
+    let (crop, geometry) = raw.framing(app.session.prefs().raw_defaults.ignore_xmp_sidecars);
+    if crop.is_none() && geometry.is_identity() {
+        return Some(image(px, w, h, &display));
+    }
+    let (ow, oh) = geometry.size(w, h);
+    let (x0, y0, x1, y1) = crop.and_then(|c| c.oriented(raw.orientation).oriented(geometry.orientation()).pixels(ow, oh)).unwrap_or((0, 0, ow, oh));
+    let map = geometry.mapping(w, h);
+    let mut pixels = Vec::with_capacity((x1 - x0) * (y1 - y0));
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let [sx, sy] = map.source(x as f32, y as f32);
+            pixels.push(*px.get((sy.round() as usize).min(h - 1) * w + (sx.round() as usize).min(w - 1))?);
+        }
+    }
+    Some(image(&pixels, x1 - x0, y1 - y0, &display))
 }
 
 /// The pixels of a filmstrip thumbnail of document `index` (a just-developed raw: its first pixel
@@ -181,7 +195,8 @@ pub(super) fn sync_marks(app: &mut PhotocraftApp) {
 pub(super) fn sync_pictures(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let current = app.raw.as_ref().and_then(|s| s.raw_open.as_ref()).map(|r| r.document);
     let Some(shown) = hosted(app) else { return };
-    let current_edited = !shown.workspace().session().is_identity();
+    let framed = |raw: &RawOpen| raw.crop.is_some() || raw.geometry != Default::default();
+    let current_edited = !shown.workspace().session().is_identity() || app.raw.as_ref().and_then(|s| s.raw_open.as_ref()).is_some_and(framed);
     // The shelf is a field beside the dialog host, so both are borrowed at once.
     let shelf = &mut app.raw_shelf;
     let Some(workspace) = app.framework.dialogs.get_mut::<super::Hosted>() else { return };
@@ -190,7 +205,8 @@ pub(super) fn sync_pictures(app: &mut PhotocraftApp, ctx: &egui::Context) {
             held.tex = Some(ctx.load_texture(format!("camera-raw-thumb-{}", held.raw.document.0), img, egui::TextureOptions::LINEAR));
         }
         let Some(tex) = &held.tex else { continue };
-        let edited = if Some(held.raw.document) == current { current_edited } else { held.kept.as_ref().is_some_and(|(p, _)| !p.is_identity()) };
+        let edited =
+            if Some(held.raw.document) == current { current_edited } else { framed(&held.raw) || held.kept.as_ref().is_some_and(|(p, _)| !p.is_identity()) };
         workspace.workspace_mut().set_item_picture(i, egui::load::SizedTexture::from_handle(tex), edited);
     }
 }
@@ -247,6 +263,9 @@ pub(super) fn keep(app: &mut PhotocraftApp, settings: &CameraRaw, demosaic: phot
     held.raw.demosaic = demosaic;
     held.raw.initial_auto = raw.initial_auto.clone();
     held.raw.crop = raw.crop;
+    held.raw.geometry = raw.geometry;
+    held.raw.read_crop = raw.read_crop;
+    held.raw.read_geometry = raw.read_geometry;
     held.raw.original_from_sidecar = raw.original_from_sidecar;
     if !thumbnail {
         return;
@@ -267,26 +286,20 @@ pub(super) fn take_item(app: &mut PhotocraftApp, index: usize, settings: CameraR
     let Some(held) = app.raw_shelf.get(index) else { return };
     // A raw no edit reached yet starts from its sidecar: the crop that comes with it stays the raw's, as Open and
     // Done read the raw's kept settings from now on and no longer load the sidecar.
-    let (original, crop, initial_auto, from_sidecar) = match &held.kept {
-        Some((_, original)) => (original.clone(), held.raw.crop, held.raw.initial_auto.clone(), held.raw.original_from_sidecar),
-        None => {
-            let mut raw = held.raw.clone();
-            // Under Ignore a new read finds no sidecar: the start is the one the tile was loaded with.
-            if let Some(came) = tile_sidecar_start(app, index) {
-                (came, raw.crop, raw.initial_auto, true)
-            } else {
-                let original = first_settings(app, &mut raw).1.unwrap_or_default();
-                (original, raw.crop, raw.initial_auto, raw.original_from_sidecar)
-            }
-        }
+    let mut raw = held.raw.clone();
+    let original = if let Some((_, original)) = &held.kept {
+        original.clone()
+    } else if let Some(came) = tile_sidecar_start(app, index) {
+        // Ignore prevents new reads. Use the settings that the tile holds.
+        raw.original_from_sidecar = true;
+        came
+    } else {
+        first_settings(app, &mut raw).1.unwrap_or_default()
     };
-    let document = held.raw.document;
-    let thumb = held.thumb_px.clone().filter(|_| thumbnail).and_then(|base| synced_thumb(app, document, &base, &settings));
+    let thumb = held.thumb_px.as_ref().filter(|_| thumbnail).and_then(|base| synced_thumb(app, &raw, base, &settings));
     let Some(held) = app.raw_shelf.get_mut(index) else { return };
     held.kept = Some((settings, original));
-    held.raw.crop = crop;
-    held.raw.initial_auto = initial_auto;
-    held.raw.original_from_sidecar = from_sidecar;
+    held.raw = raw;
     if let Some(demosaic) = demosaic {
         held.raw.demosaic = from_framework(demosaic);
     }
@@ -336,8 +349,8 @@ pub(super) fn take_workspace_items(app: &mut PhotocraftApp) {
 
 /// The thumbnail of `document` developed with `settings` from its default develop at thumbnail
 /// size: the RGB develop, as the filter's preview runs it.
-fn synced_thumb(app: &PhotocraftApp, document: photocraft_doc::DocId, base: &ThumbPixels, settings: &CameraRaw) -> Option<egui::ColorImage> {
-    let doc = &app.session.documents().get(super::open::document_index(app, document)?)?.doc;
+fn synced_thumb(app: &PhotocraftApp, raw: &RawOpen, base: &ThumbPixels, settings: &CameraRaw) -> Option<egui::ColorImage> {
+    let doc = &app.session.documents().get(super::open::document_index(app, raw.document)?)?.doc;
     let encoding_gamma = photocraft_engine::lens_cmds::encoding_gamma(doc);
     let full_w = (doc.bounds().width().max(1)) as usize;
     let float = doc.layers.iter().find_map(|l| l.surface()).is_some_and(|s| s.format().sample == photocraft_color::SampleType::F32);
@@ -362,7 +375,7 @@ fn synced_thumb(app: &PhotocraftApp, document: photocraft_doc::DocId, base: &Thu
     if developed.is_empty() {
         return None;
     }
-    thumb_image(app, document, &developed, *w, *h)
+    thumb_image(app, raw, &developed, *w, *h)
 }
 
 /// `item`, the filmstrip tile of `held`, with the settings and demosaic it opens with, so an edit
@@ -383,10 +396,11 @@ pub(super) fn with_settings(app: &PhotocraftApp, held: &HeldRaw, item: RawFilmIt
 /// its sidecar's or the selected opening default.
 pub(super) fn first_settings(app: &PhotocraftApp, raw: &mut RawOpen) -> (CameraRaw, Option<CameraRaw>) {
     if let Some((loaded, report, _)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, raw.document, path)) {
-        raw.crop = report.crop;
+        raw.read_framing(&report);
         raw.original_from_sidecar = true;
         return (loaded.clone(), Some(loaded));
     }
+    raw.forget_sidecar_framing();
     let (settings, auto_tone) = super::open::opening_adjustments(app, raw.document);
     if auto_tone {
         let auto = auto_settings(app, raw);
@@ -506,7 +520,7 @@ pub(super) fn resume_settings(app: &PhotocraftApp, raw: &mut RawOpen, kept: (Cam
     carry_edits(&mut settings, &value(&kept.1)?, &value(&kept.0)?);
     let settings = serde_json::from_value(settings).map_err(|e| e.to_string())?;
     raw.original_from_sidecar = false;
-    raw.crop = None;
+    raw.forget_sidecar_framing();
     Ok((settings, baseline))
 }
 
@@ -671,7 +685,9 @@ fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<
 }
 
 fn has_done_edits(raw: &RawOpen, settings: Option<(&CameraRaw, &CameraRaw)>) -> bool {
-    settings.is_some_and(|(current, original)| current != raw.initial_auto.as_deref().unwrap_or(original)) || raw.demosaic != raw.developed_with
+    raw.geometry_edited()
+        || settings.is_some_and(|(current, original)| current != raw.initial_auto.as_deref().unwrap_or(original))
+        || raw.demosaic != raw.developed_with
 }
 
 #[cfg(test)]

@@ -3,10 +3,10 @@
 //! `x:xmpmeta/rdf:RDF/rdf:Description`, as attributes or as child elements.
 //!
 //! Loading applies only the settings the file holds, over the current ones, as Camera Raw's
-//! Load Settings does; settings PhotoCraft has no control for (lens corrections, geometry,
+//! Load Settings does; settings PhotoCraft has no control for (lens corrections, perspective,
 //! defringe, …) are ignored and named in the report. The same reader fills the dialog from a
 //! raw file's sidecar (`IMG_0001.xmp` beside `IMG_0001.CR2`), and the writer keeps it. Saving writes every supported
-//! control, so loading the file in Photoshop reproduces the dialog.
+//! control. The PhotoCraft namespace keeps RAW Develop's rotation, flips and straightening.
 //!
 //! Blending is the exception (#28951): a file that holds split toning or Color Grading but no
 //! `ColorGradeBlending` sets it too, to 100 for split toning alone and to 50 otherwise.
@@ -21,12 +21,14 @@
 //! Orientation tag turns it upright), is read into [`LoadReport::crop`]; the raw open crops the
 //! document with it ([`crate::raw::RawTuning::crop`]). The settings have no crop (Camera Raw
 //! Filter has none). Without `HasCrop`, or with `HasCrop="False"`, the crop keys are stale and
-//! mean nothing. A straightened crop (`CropAngle` other than 0) isn't applied.
+//! mean nothing. A foreign `CropAngle` uses a different frame and is still reported as unsupported.
 
 use craft::imaging::raw::VignetteStyle;
 pub use craft_crs::{CROP_KEYS, CRS_NS, Crop, MAX_XMP_BYTES};
 use craft_crs::{CropState, Settings, Value, number, points, signed, toolkit};
 use photocraft_algo::camera_raw::{CameraRaw, validate_curve};
+
+use crate::raw::RawGeometry;
 
 type Field = fn(&mut CameraRaw) -> &mut f32;
 
@@ -169,6 +171,10 @@ pub struct LoadReport {
     /// The file's crop, when it has one that isn't the whole frame. The settings hold no crop,
     /// so the caller applies it (a raw open crops the document) or reports it.
     pub crop: Option<Crop>,
+    /// The transform for the upright image. Apply this before cropping.
+    pub geometry: RawGeometry,
+    /// An explicit identity transform clears previous edits on Load Settings.
+    pub has_geometry: bool,
     /// The photo's rating and colour label a sidecar carries beside the settings.
     pub marks: Marks,
 }
@@ -309,6 +315,7 @@ pub fn load(params: &mut CameraRaw, bytes: &[u8]) -> Result<LoadReport, String> 
     }
     drop_idle_parts(&mut report, &settings, &next);
     report.marks = Marks { rating: settings.rating.and_then(|r| u8::try_from(r).ok()).unwrap_or(0), label: settings.label.clone() };
+    load_geometry(&mut report, bytes);
     match settings.crop() {
         CropState::None => {}
         CropState::Crop(c) => {
@@ -321,6 +328,32 @@ pub fn load(params: &mut CameraRaw, bytes: &[u8]) -> Result<LoadReport, String> 
     }
     *params = next;
     Ok(report)
+}
+
+const GEOMETRY_NS: &str = "http://ns.getartcraft.com/photocraft/raw-geometry/1.0/";
+
+/// Read the fields together so an incomplete transform cannot move the crop.
+fn load_geometry(report: &mut LoadReport, bytes: &[u8]) {
+    let canonical = craft_xml::Canonical::new(&[("rdf", craft_crs::RDF_NS), ("pcraw", GEOMETRY_NS)]);
+    let Some(desc) = craft_xml::Options::canonical(&canonical).first_start(bytes, "rdf:Description") else { return };
+    let Some(turns) = desc.attr("pcraw:Turns") else { return };
+    let read = || {
+        let geometry = RawGeometry {
+            turns: turns.parse().ok()?,
+            flip_horizontal: desc.attr("pcraw:FlipHorizontal")?.parse().ok()?,
+            flip_vertical: desc.attr("pcraw:FlipVertical")?.parse().ok()?,
+            angle: number(desc.attr("pcraw:Angle")?)?,
+        };
+        geometry.is_valid().then_some(geometry)
+    };
+    match read() {
+        Some(geometry) => {
+            report.has_geometry = true;
+            report.geometry = geometry;
+            report.applied += usize::from(geometry != RawGeometry::default());
+        }
+        None => report.ignored.push("pcraw:Geometry".into()),
+    }
 }
 
 /// The XMP toolkit [`save`] names on `x:xmpmeta`.
@@ -346,6 +379,15 @@ pub fn save_with_crop(params: &CameraRaw, crop: Option<Crop>) -> String {
 /// [`save_with_crop`] with the photo's rating and label: a raw file's sidecar as RAW Develop's
 /// Done writes it. A rating of 0 and no label write neither.
 pub fn save_sidecar(params: &CameraRaw, crop: Option<Crop>, marks: &Marks) -> String {
+    write_sidecar(params, crop, marks, None)
+}
+
+/// Save the complete RAW Develop framing. The crop keeps its original CRS coordinates.
+pub fn save_sidecar_with_geometry(params: &CameraRaw, crop: Option<Crop>, marks: &Marks, geometry: RawGeometry) -> String {
+    write_sidecar(params, crop, marks, Some(geometry))
+}
+
+fn write_sidecar(params: &CameraRaw, crop: Option<Crop>, marks: &Marks, geometry: Option<RawGeometry>) -> String {
     let mut p = params.clone();
     let wb = if p.temperature != 0.0 || p.tint != 0.0 { "Custom" } else { "As Shot" };
     let mut settings = Settings {
@@ -379,7 +421,20 @@ pub fn save_sidecar(params: &CameraRaw, crop: Option<Crop>, marks: &Marks) -> St
         let items = pts.into_iter().map(|[x, y]| format!("{}, {}", x.round(), y.round())).collect();
         settings.set_seq(name, items);
     }
-    settings.to_xmp(TOOLKIT)
+    let mut packet = settings.to_xmp(TOOLKIT);
+    // craft-crs writes the standard properties. Add the private numeric and boolean
+    // attributes to the same description, outside Adobe's namespace.
+    const DESCRIPTION: &str = "<rdf:Description";
+    if let Some(g) = geometry
+        && let Some(at) = packet.find(DESCRIPTION)
+    {
+        let fields = format!(
+            "\n    xmlns:pcraw=\"{GEOMETRY_NS}\" pcraw:Turns=\"{}\" pcraw:FlipHorizontal=\"{}\" pcraw:FlipVertical=\"{}\" pcraw:Angle=\"{}\"",
+            g.turns, g.flip_horizontal, g.flip_vertical, g.angle
+        );
+        packet.insert_str(at + DESCRIPTION.len(), &fields);
+    }
+    packet
 }
 
 #[cfg(test)]
@@ -506,7 +561,7 @@ mod tests {
             <crs:Clarity2012>abc</crs:Clarity2012></rdf:Description></rdf:RDF></x:xmpmeta>"#;
         let r = load(&mut p, xmp).unwrap();
         assert_eq!((p.exposure, p.contrast, p.clarity), (-5.0, 40.0, 0.0));
-        assert_eq!(r, LoadReport { applied: 1, ignored: vec!["Clarity2012".into()], crop: None, marks: Marks::default() });
+        assert_eq!(r, LoadReport { applied: 1, ignored: vec!["Clarity2012".into()], ..Default::default() });
     }
 
     #[test]
@@ -658,6 +713,41 @@ mod tests {
         assert_eq!((back, r.crop), (p.clone(), Some(crop)));
         assert!(r.ignored.is_empty(), "{:?}", r.ignored);
         assert_eq!(load(&mut CameraRaw::default(), save(&p).as_bytes()).unwrap().crop, None);
+    }
+
+    #[test]
+    fn raw_geometry_round_trips_with_a_crop_and_marks() {
+        let params = cr! { exposure: 1.25 };
+        let crop = Some(Crop { top: 0.25, left: 0.125, bottom: 0.875, right: 0.625 });
+        let marks = Marks { rating: 4, label: Some("Blue & green".into()) };
+        let geometry = RawGeometry { turns: 3, flip_horizontal: true, flip_vertical: false, angle: -1.25 };
+        let packet = save_sidecar_with_geometry(&params, crop, &marks, geometry);
+        assert!(is_photocraft_xmp(packet.as_bytes()));
+        let mut back = CameraRaw::default();
+        let report = load(&mut back, packet.replace("pcraw", "custom").as_bytes()).unwrap();
+        assert!(report.has_geometry && report.ignored.is_empty());
+        assert_eq!((back, report.crop, report.geometry, report.marks), (params.clone(), crop, geometry, marks.clone()));
+        let plain = load(&mut CameraRaw::default(), save_sidecar(&params, crop, &marks).as_bytes()).unwrap();
+        assert!(!plain.has_geometry);
+        assert_eq!(report.applied, plain.applied + 1);
+        let reset = save_sidecar_with_geometry(&params, None, &marks, RawGeometry::default());
+        let report = load(&mut CameraRaw::default(), reset.as_bytes()).unwrap();
+        assert!(report.has_geometry && report.geometry.is_identity() && report.crop.is_none());
+    }
+
+    #[test]
+    fn damaged_or_unrelated_transform_fields_do_not_rotate_the_image() {
+        let geometry = RawGeometry { turns: 1, angle: 1.5, ..Default::default() };
+        let text = save_sidecar_with_geometry(&CameraRaw::default(), None, &Marks::default(), geometry);
+        for bad in ["NaN", "90", "-inf"] {
+            let packet = text.replace("pcraw:Angle=\"1.5\"", &format!("pcraw:Angle=\"{bad}\""));
+            let report = load(&mut CameraRaw::default(), packet.as_bytes()).unwrap();
+            assert!(!report.has_geometry && report.geometry.is_identity());
+            assert_eq!(report.ignored, ["pcraw:Geometry"]);
+        }
+        let foreign = text.replace(GEOMETRY_NS, "urn:other");
+        let report = load(&mut CameraRaw::default(), foreign.as_bytes()).unwrap();
+        assert!(!report.has_geometry && report.geometry.is_identity() && report.ignored.is_empty());
     }
 }
 

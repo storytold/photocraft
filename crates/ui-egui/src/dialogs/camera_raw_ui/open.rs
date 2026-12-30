@@ -2,6 +2,8 @@ use super::convert::{RawStart, apply_raw_conversions, open_pixels, open_raw_pixe
 use super::sidecar::{read_configured_sidecar, write_sidecar};
 use super::{CameraRaw, LayerId, PhotocraftApp, Rect, Value, json};
 use photocraft_engine::color_cmds::ColorExt;
+use photocraft_io::camera_raw_xmp::Crop;
+use photocraft_io::raw::RawGeometry;
 
 /// Where OK writes. A new filter keeps the channel target of its preview.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,7 +18,7 @@ pub(crate) enum Target {
 /// A raw file opened interactively, shown in Camera Raw before it is kept (as Photoshop opens
 /// raws in Adobe Camera Raw first). The document is already developed with the defaults; Open
 /// re-develops it when Temperature, Tint, Exposure, Shadows, Highlights, Clarity, Texture,
-/// Dehaze or the demosaic method changed, or the sidecar has a crop (those act on the sensor
+/// Dehaze or the demosaic method changed, or the frame has a crop or transform (those act on the sensor
 /// data, see [`photocraft_io::raw::import_raw_tuned`]) and applies the other settings as one
 /// Camera Raw step, then marks the document unmodified. Cancel closes it.
 #[derive(Clone, Debug)]
@@ -39,9 +41,15 @@ pub struct RawOpen {
     /// The camera tone curve the dialog's preview develops with. The filmstrip keeps it, so a raw
     /// shown again is not read again.
     pub(super) curve: Option<std::sync::Arc<Vec<[f32; 2]>>>,
-    /// The crop of the file's sidecar (in the raw's stored orientation): Open re-develops and
-    /// crops to it. The settings have no crop, so the dialog previews the whole frame.
-    pub crop: Option<photocraft_io::camera_raw_xmp::Crop>,
+    /// Original EXIF orientation. Keep it when the filmstrip releases the sensor data.
+    pub(super) orientation: u16,
+    /// Crop coordinates use the stored orientation, as in XMP.
+    pub crop: Option<Crop>,
+    /// The transform acts on the upright image.
+    pub geometry: RawGeometry,
+    /// Original values for Reset to Open and sidecar change detection.
+    pub(super) read_crop: Option<Crop>,
+    pub(super) read_geometry: RawGeometry,
     /// The settings initially shown when RAW Defaults applies Auto. Reset still uses the original settings.
     pub(super) initial_auto: Option<std::sync::Arc<CameraRaw>>,
     /// The rating and label: its sidecar's, then the dialog's when it finishes. A sidecar written
@@ -54,6 +62,36 @@ pub struct RawOpen {
     pub trash: bool,
     /// Whether the starting settings came from an automatically loaded sidecar.
     pub(super) original_from_sidecar: bool,
+}
+
+impl RawOpen {
+    pub(super) fn geometry_edited(&self) -> bool {
+        self.crop != self.read_crop || self.geometry != self.read_geometry
+    }
+
+    pub(super) fn reset_geometry(&mut self) {
+        self.crop = self.read_crop;
+        self.geometry = self.read_geometry;
+    }
+
+    pub(super) fn read_framing(&mut self, report: &photocraft_io::camera_raw_xmp::LoadReport) {
+        self.read_crop = report.crop;
+        self.read_geometry = report.geometry;
+        self.reset_geometry();
+    }
+
+    /// Ignore cached sidecar values but retain changes made in the dialog.
+    pub(crate) fn framing(&self, ignore: bool) -> (Option<Crop>, RawGeometry) {
+        let crop = if ignore && self.crop == self.read_crop { None } else { self.crop };
+        let geometry = if ignore && self.geometry == self.read_geometry { RawGeometry::default() } else { self.geometry };
+        (crop, geometry)
+    }
+
+    pub(super) fn forget_sidecar_framing(&mut self) {
+        (self.crop, self.geometry) = self.framing(true);
+        self.read_crop = None;
+        self.read_geometry = RawGeometry::default();
+    }
 }
 
 /// Should an interactive open of `name` show the open-time Camera Raw dialog? `warnings` are
@@ -111,7 +149,11 @@ pub fn queue_open_dialog(
         camera_matching: photocraft_io::raw::developed_camera_matching(warnings),
         decoded: None,
         curve: None,
+        orientation: bytes.and_then(|b| photocraft_io::raw::orientation(b)).unwrap_or(1),
         crop: report.crop,
+        geometry: report.geometry,
+        read_crop: report.crop,
+        read_geometry: report.geometry,
         marks: report.marks.clone(),
         read_marks: report.marks,
         trash: false,
@@ -135,7 +177,7 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
     // A filmstrip entry may have captured its crop before the user changed this preference.
     // Recheck at display time so an ignored sidecar cannot affect the eventual open.
     if app.session.prefs().raw_defaults.ignore_xmp_sidecars {
-        raw.crop = None;
+        raw.forget_sidecar_framing();
         raw.marks = Default::default();
         raw.read_marks = Default::default();
     }
@@ -146,6 +188,7 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
     attach_decode(&mut raw);
     if let Some(held) = app.raw_shelf.iter_mut().find(|h| h.raw.document == raw.document) {
         held.raw.curve = raw.curve.clone();
+        held.raw.orientation = raw.orientation;
     }
     if let Some((params, original)) = kept {
         return open_raw_pixels(app, ctx, layer, surf, params, RawStart { raw, original: Some(original), auto_tone: false });
@@ -153,7 +196,7 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
     // The file's sidecar (`IMG_0001.xmp` beside it) fills the dialog, as Camera Raw's does; the
     // status bar names what it could not apply.
     let (params, auto_tone) = if let Some((loaded, report, file)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, raw.document, path)) {
-        raw.crop = report.crop;
+        raw.read_framing(&report);
         // A filmstrip raw keeps the marks its queueing read (`queue_open_dialog`): its tile shows
         // them, and Open compares the tile's with those, so a sidecar saved elsewhere since is kept.
         if !app.raw_shelf.iter().any(|h| h.raw.document == raw.document) {
@@ -172,6 +215,8 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
         app.ui.status_error = false;
         (loaded, false)
     } else {
+        // The sidecar may have disappeared since the filmstrip queued this file.
+        raw.forget_sidecar_framing();
         default_adjustments(app, raw.document, &raw.name)
     };
     open_raw_pixels(app, ctx, layer, surf, params, RawStart { raw, original: None, auto_tone })
@@ -207,6 +252,7 @@ fn attach_decode(raw: &mut RawOpen) {
             }
             None => raw.curve = Some(std::sync::Arc::new(found.tone_curve)),
         }
+        raw.orientation = raw.decoded.as_ref().map(|d| d.orientation()).or_else(|| photocraft_io::raw::orientation(&b)).unwrap_or(raw.orientation);
     }
 }
 
@@ -280,10 +326,9 @@ pub(super) fn raw_stage(p: &CameraRaw) -> photocraft_io::raw::Tone {
 /// (tests, the web) it runs inline.
 pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpen, loaded: Option<&CameraRaw>) -> Result<Value, String> {
     let index = document_index(app, raw.document).ok_or("the raw document was closed")?;
-    write_sidecar(app, raw, params, loaded);
     // `open_all` can commit never-shown filmstrip raws whose crop was captured before Ignore
     // was selected. Recheck at commit so the preference covers those cached entries too.
-    let crop = if app.session.prefs().raw_defaults.ignore_xmp_sidecars { None } else { raw.crop };
+    let (crop, geometry) = raw.framing(app.session.prefs().raw_defaults.ignore_xmp_sidecars);
     let tuning = photocraft_io::raw::RawTuning {
         temperature: params.temperature,
         tint: params.tint,
@@ -294,9 +339,9 @@ pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: 
         clarity: params.clarity,
         texture: params.texture,
         dehaze: params.dehaze,
-        // The sidecar's crop: re-developing crops the document, before the Camera Raw step, so
-        // the post-crop vignette centres on the crop as in Camera Raw.
+        // Apply the transform before the RGB step so the vignette uses the new frame.
         crop,
+        geometry,
         camera_matching: raw.camera_matching,
     };
     // The open itself: the default settings, developed with the method it was opened with.
@@ -308,6 +353,10 @@ pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: 
         (None, Some(p)) => Some(photocraft_engine::jobs::OpenSource::Path(p.clone())),
         _ => None,
     };
+    if source.is_none() && (crop.is_some() || geometry != RawGeometry::default()) {
+        return Err(tl!("Open the original RAW file to apply the crop or rotation.").to_owned());
+    }
+    write_sidecar(app, raw, params, loaded);
     let Some(source) = source.filter(|_| tuning != as_opened) else {
         let defaults = app.session.prefs().raw_defaults.clone();
         return finish_open_raw(app, index, params.clone(), None, raw, &defaults);
@@ -396,6 +445,7 @@ pub(super) fn replace_raw_document(
     let index =
         s.documents().iter().position(|st| st.doc.id == doc_id).ok_or_else(|| photocraft_engine::EngineError::Other("the raw document was closed".into()))?;
     let path = s.documents().get(index).and_then(|st| st.path.clone());
+    let source_filename = s.documents().get(index).and_then(|st| st.source_filename.clone());
     // The resolution it opened with (Preferences › Raw Defaults), which re-developing keeps.
     if let Some(st) = s.documents().get(index) {
         r.document.resolution_dpi = st.doc.resolution_dpi;
@@ -405,6 +455,9 @@ pub(super) fn replace_raw_document(
     s.close(index);
     let (opened, _) = s.open_document(r.document, path);
     let replacement = s.documents().get(opened).ok_or(photocraft_engine::EngineError::NoDocument)?.doc.id;
+    if let Some(st) = s.document_mut(replacement) {
+        st.source_filename = source_filename;
+    }
     // An order of use taken before, by a re-develop job that visited the raw, gives the replacement the old one's place.
     if let Some(old) = old_instance {
         s.note_replaced(old, replacement);
@@ -537,10 +590,14 @@ pub fn opened_without_dialog(
         bytes: None,
         decoded: None,
         curve: None,
+        orientation: bytes.and_then(|b| photocraft_io::raw::orientation(b)).unwrap_or(1),
         developed_with: method,
         demosaic: method,
         camera_matching: photocraft_io::raw::developed_camera_matching(warnings),
         crop: None,
+        geometry: RawGeometry::default(),
+        read_crop: None,
+        read_geometry: RawGeometry::default(),
         initial_auto: None,
         marks: Default::default(),
         read_marks: Default::default(),
@@ -548,7 +605,7 @@ pub fn opened_without_dialog(
         original_from_sidecar: false,
     };
     let sidecar = path.and_then(|path| read_configured_sidecar(app, document, path)).map(|(loaded, report, _)| {
-        raw.crop = report.crop;
+        raw.read_framing(&report);
         raw.read_marks = report.marks.clone();
         raw.marks = report.marks;
         raw.original_from_sidecar = true;
@@ -560,7 +617,7 @@ pub fn opened_without_dialog(
     if auto_tone && let Some(px) = app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).and_then(|l| l.surface()).map(|s| sample_pixels(s, 512)) {
         photocraft_algo::camera_raw::auto_tone(&px, &mut params);
     }
-    let r = if params.is_identity() && raw.crop.is_none() {
+    let r = if params.is_identity() && raw.crop.is_none() && raw.geometry == RawGeometry::default() {
         let defaults = app.session.prefs().raw_defaults.clone();
         finish_open_raw(app, index, params, None, &raw, &defaults)
     } else {

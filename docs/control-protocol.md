@@ -804,10 +804,41 @@ Open also applies the other Camera Raw Defaults (Sharpen For as part of the Came
 colour space, bit depth and Open as Smart Object, so the step works on the pixels the dialog
 previewed; Apply auto tone fills the dialog), reported as `defaults` in the commit's reply; the
 resolution is set when the file opens. With "Open in Camera Raw" off the sidecar and the defaults
-apply without the dialog. A sidecar's crop (`crs:HasCrop="True"` with `CropTop` / `CropLeft` /
-`CropBottom` / `CropRight`, fractions of the raw as stored, before its Orientation) crops the
-document as Open re-develops it, before the Camera Raw step; the dialog previews the whole frame.
-A straightened crop (`CropAngle` not 0) is named as not supported and not applied.
+apply without the dialog.
+
+**Crop and rotate.** In RAW Develop, press **C** to edit the whole photo or **A** to draw
+a level line. Press **X** to swap the aspect ratio and **Alt+A** to change the aspect lock.
+**Apply** updates the preview. **Cancel** discards the current crop edit. The filter on
+an existing layer cannot change the layer dimensions.
+
+Use `ui.menu.invoke` on the open RAW file to change the frame. For example, this request
+keeps the central half of each dimension, turns the image clockwise and straightens it.
+
+```json
+{
+  "id": "filter.cameraRaw",
+  "params": {
+    "ui": {
+      "set": {
+        "crop": {"left": 0.25, "top": 0.25, "right": 0.75, "bottom": 0.75},
+        "geometry": {"turns": 1, "flipHorizontal": false, "flipVertical": false, "angle": -2.5}
+      }
+    }
+  }
+}
+```
+
+- `crop` uses fractions of the stored RAW frame before EXIF orientation, as in XMP.
+  All four edges must be in 0 to 1 and enclose a nonempty rectangle. Use `null` to clear the crop.
+- `geometry` replaces the manual transform. Missing values default to zero or false.
+  After EXIF orientation, apply 0 to 3 clockwise quarter turns, then the flips along
+  the displayed axes, then a clockwise correction from −45° to 45°. Straightening zooms
+  in to keep all corners inside the photo. Use `{}` to clear the transform.
+- Each photo keeps its own frame. The preview, Open and Save Images use the same crop
+  after the transform. Each file in `file.rawSaveImages` also accepts these two fields.
+- XMP stores the rectangular crop in the standard `crs` fields. PhotoCraft stores manual
+  turns, flips and angle in its own `pcraw` fields. A nonzero `crs:CropAngle` from another
+  application still gives an unsupported crop warning.
 
 **Opening a raw file.** An interactive open (File › Open, Open Recent, drag and drop, the
 command line) of a camera raw developed from its sensor data shows this dialog first, titled
