@@ -605,8 +605,11 @@ fn match_font_lists_every_instance_whose_name_derives_no_postscript_name() {
 fn psd_export_writes_installed_face_postscript_name_when_requested_style_is_absent() {
     use photocraft_doc::{TextLayer, text::TextRun};
 
-    // Bundled JetBrains Mono is Regular-only: weight 700 + italic must write JetBrainsMono-Regular
-    // alongside faux flags, both when faux flags are set and when they are not.
+    // Bundled JetBrains Mono is Regular-only: weight 700 + italic must write JetBrainsMono-Regular.
+    // Because layout synthesizes bold for weight 700 on a Regular-only face, PSD export sets
+    // `FauxBold = true` even when in-memory `faux_bold` was false (without mutating the in-memory
+    // style), so reopened text still renders bold with matching advances.
+    let mut engine = crate::TextEngine::new();
     for (faux_bold, faux_italic) in [(true, true), (false, false)] {
         let style = CharStyle {
             font_family: crate::fonts::MONO_FAMILY.into(),
@@ -619,11 +622,20 @@ fn psd_export_writes_installed_face_postscript_name_when_requested_style_is_abse
             ..Default::default()
         };
         let layer = TextLayer { text: "Hello".into(), runs: vec![TextRun { len: 5, style }], ..Default::default() };
+        let before_layout = engine.layout(&layer, 72.0);
+        assert_eq!(before_layout.styles[0].faux_bold, faux_bold, "automatic embolden must not force faux_bold onto fallback faces");
         let tysh = crate::psd::build_tysh(&layer, 72.0, None).unwrap();
+        assert_eq!(layer.runs[0].style.faux_bold, faux_bold, "in-memory faux_bold must not be mutated");
         let reopened = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
         let run = &reopened.char_runs()[0].style;
         assert_eq!(run.postscript_name.as_deref(), Some("JetBrainsMono-Regular"), "faux=({faux_bold},{faux_italic})");
-        assert_eq!((run.faux_bold, run.faux_italic), (faux_bold, faux_italic));
+        assert_eq!((run.faux_bold, run.faux_italic), (true, faux_italic), "faux=({faux_bold},{faux_italic})");
+
+        let after_layout = engine.layout(&reopened, 72.0);
+        let before_w = before_layout.lines[0].x1 - before_layout.lines[0].x0;
+        let after_w = after_layout.lines[0].x1 - after_layout.lines[0].x0;
+        assert!((before_w - after_w).abs() < 0.01, "faux=({faux_bold},{faux_italic}): pre-save width {before_w} vs reopened {after_w}");
+        assert!(after_layout.styles[0].faux_bold || after_layout.faces.iter().any(|f| f.embolden), "reopened text must still render bold");
 
         let mut db = FontDb::new();
         assert!(db.family_draws_face(crate::fonts::MONO_FAMILY, "JetBrainsMono-Regular", run.weight, run.italic));
@@ -641,6 +653,7 @@ fn psd_export_writes_installed_face_postscript_name_when_requested_style_is_abse
     let missing_tysh = crate::psd::build_tysh(&missing_layer, 72.0, None).unwrap();
     let missing_reopened = crate::psd::text_layer_from_tysh(&missing_tysh, 72.0).unwrap();
     assert_eq!(missing_reopened.char_runs()[0].style.postscript_name.as_deref(), Some("UninstalledTestFamily-BoldItalic"));
+    assert!(!missing_reopened.char_runs()[0].style.faux_bold);
 
     // Explicit `postscript_name` is preserved unchanged even if that face is not installed.
     let explicit_layer = TextLayer {
@@ -664,10 +677,14 @@ fn psd_export_writes_installed_face_postscript_name_when_requested_style_is_abse
 
 /// #35372: for an installed variable font, PSD export preserves named instances and spanned
 /// non-default weights (without resetting them to the base Regular face), while still writing the
-/// real base face PostScript name when the requested slant is genuinely unavailable.
+/// real base face PostScript name when the requested slant is genuinely unavailable at the default
+/// weight.
 #[test]
 fn variable_font_psd_export_preserves_spanned_weight_and_instances_without_missing_face() {
-    use photocraft_doc::{TextLayer, text::TextRun};
+    use photocraft_doc::{
+        TextLayer,
+        text::{FontVariation, TextRun},
+    };
 
     const FAMILY: &str = "Var Export Probe";
     {
@@ -689,10 +706,23 @@ fn variable_font_psd_export_preserves_spanned_weight_and_instances_without_missi
     assert_eq!(heavy.postscript_name.as_deref(), Some("InstanceTest-Black"));
     assert_eq!(heavy.weight, 900);
 
-    // 2. Named instance with derived PostScript name ("Light Condensed" -> "VarExportProbe-LightCondensed").
-    let light = round_trip(CharStyle { font_family: FAMILY.into(), font_style: "Light Condensed".into(), weight: 300, ..Default::default() });
-    assert_eq!(light.postscript_name.as_deref(), Some("VarExportProbe-LightCondensed"));
-    assert_eq!(light.weight, 300);
+    // 2. Named instance with derived PostScript name ("Light Condensed" -> "VarExportProbe-LightCondensed")
+    //    when `wdth` matches the condensed instance's width (75).
+    let light_condensed = round_trip(CharStyle {
+        font_family: FAMILY.into(),
+        font_style: "Light Condensed".into(),
+        weight: 300,
+        variations: vec![FontVariation { axis: "wdth".into(), value: 75.0 }],
+        ..Default::default()
+    });
+    assert_eq!(light_condensed.postscript_name.as_deref(), Some("VarExportProbe-LightCondensed"));
+    assert_eq!(light_condensed.weight, 300);
+
+    // 2b. Default width (no explicit `wdth` variation) at weight 300 must not pick the condensed
+    //     instance; it preserves weight 300 at default width without narrowing on reopen.
+    let light_default = round_trip(CharStyle { font_family: FAMILY.into(), weight: 300, ..Default::default() });
+    assert_eq!(light_default.postscript_name.as_deref(), Some("VarExportProbe-Light"));
+    assert_eq!(light_default.weight, 300);
 
     // 3. Spanned non-default weight with no named instance (700): keeps Bold weight instead of
     //    resetting to Regular (400), and still counts as drawn by the variable face.
@@ -700,14 +730,30 @@ fn variable_font_psd_export_preserves_spanned_weight_and_instances_without_missi
     assert_eq!(bold.postscript_name.as_deref(), Some("VarExportProbe-Bold"));
     assert_eq!(bold.weight, 700);
 
-    // 4. Unavailable slant (italic on an upright-only variable font): writes the real installed
-    //    base face PostScript name instead of fabricating "VarExportProbe-BoldItalic".
-    let faux_italic = round_trip(CharStyle { font_family: FAMILY.into(), weight: 700, italic: true, faux_italic: true, ..Default::default() });
-    assert_eq!(faux_italic.postscript_name.as_deref(), Some("InstanceTest-Regular"));
-    assert!(faux_italic.faux_italic);
+    // 4. Unavailable slant at non-default spanned weight (700 + italic + faux_italic on an
+    //    upright-only variable font): preserves weight 700 using the drawn upright slant instead
+    //    of dropping to Regular (400) or fabricating "VarExportProbe-BoldItalic".
+    let faux_italic_bold = round_trip(CharStyle { font_family: FAMILY.into(), weight: 700, italic: true, faux_italic: true, ..Default::default() });
+    assert_eq!(faux_italic_bold.postscript_name.as_deref(), Some("VarExportProbe-Bold"));
+    assert_eq!(faux_italic_bold.weight, 700);
+    assert!(faux_italic_bold.faux_italic);
+
+    // 5. Unavailable slant at default weight (400 + italic + faux_italic on an upright-only
+    //    variable font): writes the real installed base face PostScript name.
+    let faux_italic_regular = round_trip(CharStyle { font_family: FAMILY.into(), weight: 400, italic: true, faux_italic: true, ..Default::default() });
+    assert_eq!(faux_italic_regular.postscript_name.as_deref(), Some("InstanceTest-Regular"));
+    assert_eq!(faux_italic_regular.weight, 400);
+    assert!(faux_italic_regular.faux_italic);
 
     let mut engine = crate::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    for (label, run) in [("heavy", &heavy), ("light", &light), ("bold", &bold), ("faux_italic", &faux_italic)] {
+    for (label, run) in [
+        ("heavy", &heavy),
+        ("light_condensed", &light_condensed),
+        ("light_default", &light_default),
+        ("bold", &bold),
+        ("faux_italic_bold", &faux_italic_bold),
+        ("faux_italic_regular", &faux_italic_regular),
+    ] {
         let ps = run.postscript_name.as_deref().unwrap();
         assert!(engine.fonts.family_draws_face(FAMILY, ps, run.weight, run.italic), "{label}: {ps} must be drawn by {FAMILY}");
     }

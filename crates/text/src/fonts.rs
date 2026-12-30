@@ -1047,14 +1047,9 @@ impl FontDb {
         if face.as_ref().is_some_and(named) || !self.ask_font_service() { face } else { pick(self.known_faces(family)) }
     }
 
-    /// The PostScript name of the installed face that layout draws for `style` (the exact named or
-    /// style-matched face, a variable face that supplies its weight/width, or CSS matching's
-    /// nearest face). For a variable face that spans the requested weight and slant, returns a
-    /// matching named instance's PostScript name if available, or `None` for a spanned non-default
-    /// weight so PSD export can preserve the weight without triggering a missing-font warning.
-    /// Also returns `None` when the family is not installed or the drawn face has no PostScript
-    /// name.
-    pub fn drawn_postscript(&mut self, style: &photocraft_doc::text::CharStyle) -> Option<String> {
+    /// Resolves the installed face that layout draws for `style` and whether layout synthesizes
+    /// bold (`embolden`) for it. Returns `None` when the family is not installed.
+    fn resolve_drawn_face(&mut self, style: &photocraft_doc::text::CharStyle) -> Option<(FaceInfo, bool)> {
         let family = if style.font_family.is_empty() { DEFAULT_FAMILY } else { &style.font_family };
         let mut faces = self.known_faces(family);
         let complete = family == DEFAULT_FAMILY && style.postscript_name.is_none();
@@ -1080,16 +1075,59 @@ impl FontDb {
         let italic = index.and_then(|i| faces.get(i)).map_or(style.italic, |f| f.italic);
         let variable = self.weight_axis_face(family, style, italic, index);
         let drawn = variable.or(index).or_else(|| self.css_match(family, style.weight, italic));
-        let face = drawn.and_then(|i| faces.get(i))?;
-        if !face.axes.is_empty() && face.spans(style.weight, style.italic) {
-            if let Some(ps) = matching_instance_postscript(face, style) {
-                return Some(ps);
+        let face = drawn.and_then(|i| faces.get(i))?.clone();
+        // When `index` matched a static face, `select_named_face` overwrites `style.weight` with
+        // `face.weight`, so layout never synthesizes bold. Only CSS matching on a face whose
+        // `wght` axis does not span `style.weight` triggers `synthetic_bold`.
+        let spans_weight = face.axes.iter().any(|(tag, min, _, max)| tag == "wght" && (*min..=*max).contains(&f32::from(style.weight)));
+        let synthesizes_bold = index.is_none()
+            && variable.is_none()
+            && !spans_weight
+            && crate::layout::synthetic_bold(f32::from(style.weight) > face.weight, style.weight, face.weight);
+        Some((face, synthesizes_bold))
+    }
+
+    /// The PostScript name of the installed face that layout draws for `style` (the exact named or
+    /// style-matched face, a variable face that supplies its weight/width, or CSS matching's
+    /// nearest face), together with whether layout synthesizes bold (`embolden`) for that face.
+    ///
+    /// For a variable face whose weight axis spans `style.weight`:
+    /// - returns a matching named instance's PostScript name if one matches `style`'s weight,
+    ///   slant (falling back to the drawn face's slant when the requested slant is unavailable),
+    ///   and width (comparing against the face's default `wdth` when `style` sets none);
+    /// - otherwise, for a non-default spanned weight, returns a synthetic name using the drawn
+    ///   face's slant (or `None` when the slant matches so the caller falls back to
+    ///   `synthetic_postscript_for`) so reopen preserves the weight without a missing-font warning;
+    /// - for the default weight, returns the base face's PostScript name.
+    ///
+    /// Returns `None` when the family is not installed or the drawn face has no PostScript name.
+    pub fn drawn_postscript_and_embolden(&mut self, style: &photocraft_doc::text::CharStyle) -> Option<(String, bool)> {
+        let (face, synthesizes_bold) = self.resolve_drawn_face(style)?;
+        if !face.axes.is_empty() && face.spans(style.weight, face.italic) {
+            if let Some(ps) = matching_instance_postscript(&face, style, style.italic)
+                .or_else(|| (face.italic != style.italic).then(|| matching_instance_postscript(&face, style, face.italic)).flatten())
+            {
+                return Some((ps, false));
             }
             if face.weight.round() as u16 != style.weight {
-                return None;
+                if face.italic == style.italic {
+                    return None;
+                }
+                let ps = crate::psd::synthetic_postscript_for(&photocraft_doc::text::CharStyle { italic: face.italic, postscript_name: None, ..style.clone() });
+                return Some((ps, false));
             }
         }
-        face.postscript_name.clone()
+        Some((face.postscript_name?, synthesizes_bold))
+    }
+
+    /// The PostScript name of the installed face that layout draws for `style`.
+    pub fn drawn_postscript(&mut self, style: &photocraft_doc::text::CharStyle) -> Option<String> {
+        self.drawn_postscript_and_embolden(style).map(|(ps, _)| ps)
+    }
+
+    /// Whether layout synthesizes bold (`embolden`) for `style`'s drawn face.
+    pub(crate) fn synthesizes_bold(&mut self, style: &photocraft_doc::text::CharStyle) -> bool {
+        self.resolve_drawn_face(style).is_some_and(|(_, bold)| bold)
     }
 
     /// Resolve a menu style to its actual metadata instead of guessing from its spelling.
@@ -1727,9 +1765,15 @@ fn holds_face(faces: &[FaceInfo], style: &photocraft_doc::text::CharStyle) -> bo
 }
 
 /// The PostScript name of a named instance on variable `face` that matches `style`'s weight,
-/// slant and requested `wdth` axis, preferring an instance whose name matches `style.font_style`.
-fn matching_instance_postscript(face: &FaceInfo, style: &photocraft_doc::text::CharStyle) -> Option<String> {
-    let want_width = style.variations.iter().find(|v| v.axis == "wdth").map(|v| v.value);
+/// `want_italic` slant and `wdth` axis (falling back to the face's default `wdth` when `style`
+/// sets none), preferring an instance whose name matches `style.font_style`.
+fn matching_instance_postscript(face: &FaceInfo, style: &photocraft_doc::text::CharStyle, want_italic: bool) -> Option<String> {
+    let want_width = style
+        .variations
+        .iter()
+        .find(|v| v.axis == "wdth")
+        .map(|v| v.value)
+        .or_else(|| face.axes.iter().find(|(tag, ..)| tag == "wdth").map(|(_, _, default, _)| *default));
     face.instances
         .iter()
         .zip(&face.instance_postscript_names)
@@ -1738,7 +1782,7 @@ fn matching_instance_postscript(face: &FaceInfo, style: &photocraft_doc::text::C
             let axis = |tag: &[u8; 4]| inst.coordinates.iter().find(|(t, _)| t == tag).map(|(_, v)| *v);
             let weight = axis(b"wght").unwrap_or(face.weight).clamp(1.0, 1000.0).round() as u16;
             let italic = face.italic || axis(b"ital").is_some_and(|v| v >= 0.5) || axis(b"slnt").is_some_and(|v| v != 0.0);
-            if weight != style.weight || italic != style.italic {
+            if weight != style.weight || italic != want_italic {
                 return None;
             }
             if let Some(w) = want_width

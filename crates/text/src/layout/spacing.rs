@@ -68,7 +68,7 @@ impl Layouter {
     /// The width the shaper gives a space in `st`, without the style's own spacing.
     fn space_width(&mut self, fonts: &mut FontDb, st: &CharStyle, k: f32, fallback: &[String]) -> f32 {
         let mut b = self.lcx.ranged_builder(&mut fonts.fcx, " ", 1.0, false);
-        for p in style_props(st, k, fallback, 0, SmallCapsMode::None, false) {
+        for p in style_props(st, false, k, fallback, 0, SmallCapsMode::None, false) {
             b.push_default(p);
         }
         b.push_default(StyleProperty::LetterSpacing(0.0));

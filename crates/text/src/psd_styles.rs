@@ -23,7 +23,8 @@ use photocraft_doc::{TextLayer, TextStyles};
 
 use crate::engine_data::Value as E;
 use crate::psd::{
-    char_style, engine_data, para_style, paragraph_properties, parse_tysh, postscript_for, style_sheet_data, synthetic_postscript_for, write_tysh,
+    char_style, engine_data, export_font_and_faux_bold, para_style, paragraph_properties, parse_tysh, style_sheet_data, style_sheet_data_with_faux_bold,
+    synthetic_postscript_for, write_tysh,
 };
 
 /// Style sheets read from one type layer.
@@ -437,8 +438,9 @@ pub fn write_style_sheets(tysh: &[u8], layer: &TextLayer, styles: &TextStyles, d
                 // The run's reference may be dropped or renumbered: write what it inherited
                 // too, so it keeps its look whatever sheet it now points to (#3795).
                 if let Some(run) = run {
-                    let fi = char_fonts.iter().position(|f| *f == postscript_for(&run.style)).unwrap_or(0);
-                    fill_missing(sheet, "StyleSheetData", style_sheet_data(&run.style, fi, k));
+                    let (ps, faux_bold) = export_font_and_faux_bold(&run.style);
+                    let fi = char_fonts.iter().position(|f| *f == ps).unwrap_or(0);
+                    fill_missing(sheet, "StyleSheetData", style_sheet_data_with_faux_bold(&run.style, fi, faux_bold, k));
                     // That data has only the features that are on: the others would come from the sheets.
                     // A run without Contextual Alternates has them on (the model's default), so
                     // it writes that, not off; only an explicit off turns them off.

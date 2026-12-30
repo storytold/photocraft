@@ -1021,20 +1021,21 @@ fn same_but_kerning(a: &CharStyle, b: &CharStyle) -> bool {
     CharStyle { kerning: b.kerning, kern: b.kern, ..a.clone() } == *b
 }
 
-/// PostScript name for a style (the PSD `FontSet` stores these). When `postscript_name` is
-/// unset, prefers the real PostScript name of the installed face that layout actually draws
+/// PostScript name and effective `FauxBold` flag for a style on PSD export. When `postscript_name`
+/// is unset, prefers the real PostScript name of the installed face that layout actually draws
 /// (rather than fabricating a nonexistent `<Family>-BoldItalic` that triggers a missing-font
-/// warning on reopen, #35372); falls back to synthesizing one only when the family is not
-/// installed or the drawn face has no PostScript name.
-pub(crate) fn postscript_for(s: &CharStyle) -> String {
+/// warning on reopen, #35372), and sets `FauxBold` when layout synthesizes bold on that drawn face
+/// so reopening preserves bold without mutating the in-memory style. Falls back to synthesizing a
+/// PostScript name only when the family is not installed or the drawn face has no PostScript name.
+pub(crate) fn export_font_and_faux_bold(s: &CharStyle) -> (String, bool) {
     if let Some(ps) = &s.postscript_name {
-        return ps.clone();
+        return (ps.clone(), s.faux_bold);
     }
     let mut engine = crate::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(ps) = engine.fonts.drawn_postscript(s) {
-        return ps;
+    if let Some((ps, synth_bold)) = engine.fonts.drawn_postscript_and_embolden(s) {
+        return (ps, s.faux_bold || synth_bold);
     }
-    synthetic_postscript_for(s)
+    (synthetic_postscript_for(s), s.faux_bold)
 }
 
 /// PostScript name synthesized from a style's family, weight and slant (or its explicit
