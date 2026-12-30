@@ -136,6 +136,10 @@ fn filter_slider_scale(command: &str, p: &mut Param) {
         ("filter.blur.gaussianBlur", "radius") => GAUSSIAN_BLUR_RADIUS,
         ("filter.noise.dustAndScratches", "radius") => SliderScale::Table(DUST_RADIUS_TRACK),
         ("filter.noise.dustAndScratches", "threshold") => SliderScale::Table(DUST_THRESHOLD_TRACK),
+        ("filter.blurGallery.pathBlur", "taper") => {
+            const TAPER: SliderScale = SliderScale::Table(&[(0.0, 0.0), (20.0, 0.5), (100.0, 1.0)]);
+            SliderScale::custom(|value, min, max| TAPER.position(&(min..=max), value), |position, min, max| TAPER.value_at(&(min..=max), position).round())
+        }
         ("filter.distort.wave", "generators" | "wavelengthMin" | "wavelengthMax" | "amplitudeMin" | "amplitudeMax") => SliderScale::Linear,
         ("filter.noise.median", "radius") => SliderScale::Table(MEDIAN_RADIUS_TRACK),
         ("filter.other.highPass" | "filter.sharpen.unsharpMask", "radius") => SliderScale::Table(RADIUS_TRACK),
@@ -213,6 +217,8 @@ fn range_unit(command: &str, p: Param) -> Param {
     } else if command == SHADOWS_HIGHLIGHTS && matches!(p.key.as_str(), "blackClip" | "whiteClip") {
         // Black Clip and White Clip keep thousandths of a percent; Up and Down step 0.001, Shift ten times that (#26556).
         p.decimals(SHADOWS_HIGHLIGHTS_CLIP_DECIMALS).arrow_step(SHADOWS_HIGHLIGHTS_CLIP_STEP).unit(UnitKind::Percent)
+    } else if command == "filter.blur.surfaceBlur" && p.key == "threshold" {
+        p.unit_label(Label::from(tl!("levels")))
     } else if command == "filter.distort.displace" && matches!(p.key.as_str(), "horizontal" | "vertical") {
         // Percentages of the map's shift, shown bare and whole. They stay in the pixel list: the shift is a fixed number of
         // document pixels, so a proxy preview still divides them.
@@ -741,6 +747,14 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
 /// The rows of `command`'s dialog for the parameter notation `spec`: the framework's parse of it,
 /// then the app's rows (documents, angle dials, units, the rows only the open document can fill).
 pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<Param> {
+    fn distort_access_key(command: &str, p: Param) -> Param {
+        match (command, p.key.as_str()) {
+            ("filter.distort.ripple", "amount") | ("filter.distort.twirl", "angle") => p.access_key('A'),
+            ("filter.distort.ripple", "size") => p.access_key('S'),
+            _ => p,
+        }
+    }
+
     fn oil_paint_lighting_row(command: &str, p: Param) -> Param {
         if command == "filter.stylize.oilPaint" && matches!(p.key.as_str(), "angle" | "shine") { p.enabled_when("lighting", true) } else { p }
     }
@@ -881,7 +895,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 p = rows::separate_installed(command, p);
             }
             p = trim_based_on(app, command, p);
-            p = warp_text_row(command, p);
+            p = warp_text_row(app, command, p);
             // Find What / Change To stop at 255 characters (#18269).
             if command == "edit.findAndReplaceText" && matches!(p.key.as_str(), "find" | "replace") {
                 p = p.max_chars(255);
@@ -921,6 +935,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 };
             }
             p = defringe_width_tooltip(command, p);
+            p = distort_access_key(command, p);
             name_feather_row(command, &mut p);
             if p.key == "seed" && matches!(p.kind, ParamKind::Int { .. }) {
                 p = p.randomize();
@@ -933,6 +948,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         })
         // Match Color's Luminance, Color Intensity and Fade take whole numbers and alert past their range (#25778).
         .map(|p| super::match_color_amounts::row(command, &p).unwrap_or(p))
+        .map(|p| if command == "filter.distort.pinch" && p.key == "amount" { p.access_key('A') } else { p })
         .collect();
     if command == crate::bitmap_dialog::COMMAND {
         list = crate::bitmap_dialog::params(app);
@@ -978,9 +994,6 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     // Shadows/Highlights: the reference dialog's compact and expanded forms, labels and units (#26567).
     if command == super::shadows_highlights_dialog::COMMAND {
         list = super::shadows_highlights_dialog::rows(list);
-    }
-    if command == warp_text_styles::COMMAND {
-        list = greyed_without_warp_style(list);
     }
     if command == CONVERT_PROFILE && convert_profile_option_state(app).is_some() {
         for param in &mut list {
@@ -1698,7 +1711,12 @@ fn builder(
             }
             listed.1.clone()
         };
-        let mut params = if key == "edit.colorSettings" { color_settings_greying(&params, fields) } else { params };
+        let mut params = match key.as_str() {
+            "edit.colorSettings" => color_settings_greying(&params, fields),
+            warp_text_styles::COMMAND if fields.text(warp_text_styles::KEY) != Some("cylinder") => greyed_without_warp_style(params),
+            warp_text_styles::COMMAND => warp_text_styles::cylinder_greying(params, fields),
+            _ => params,
+        };
         if key == MATCH_COLOR {
             rows::refresh_source_layer(&mut params, fields);
         }
@@ -2078,6 +2096,11 @@ fn open_as(
         params = params.into_iter().map(|p| crate::menus::frame_convert_row(app, layer, &p.key).unwrap_or(p)).collect();
     }
     let mut fields = fields(app, command, &params);
+    // Auto Options… keeps the Levels layer whose menu opened it, whichever layer is active at OK (#25709).
+    let levels_layer = layer.filter(|_| command == photocraft_engine::presets::levels::AUTO);
+    if let Some(layer) = levels_layer {
+        fields.set("layer", FieldValue::Json(json!(layer.0)));
+    }
     // Crystallize draws new cells on every run: the preview and OK share a seed drawn here, and the Seed field keeps
     // its 0 (#27685).
     if command == "filter.pixelate.crystallize" {
@@ -2096,13 +2119,15 @@ fn open_as(
     }
     let params = if command == "edit.definePattern" { super::define_pattern_dialog::rows(app, &fields, params)? } else { params };
     let params = if command == super::define_brush_dialog::COMMAND { brush_name_row(app, &fields, params) } else { params };
-    let captured = if command == MATCH_COLOR {
-        json!(app.session.active().map(|st| (st.doc.id, st.active_layer)))
-    } else if command == rows::LENS_BLUR {
+    let captured = match command {
+        MATCH_COLOR => json!(app.session.active().map(|st| (st.doc.id, st.active_layer))),
         // The Depth Map Source lists this document's alpha channels by index.
-        json!({ LENS_BLUR_DOCUMENT: app.session.active().map(|st| st.doc.id) })
-    } else {
-        Value::Null
+        rows::LENS_BLUR => json!({ LENS_BLUR_DOCUMENT: app.session.active().map(|st| st.doc.id) }),
+        _ if levels_layer.is_some() => {
+            // OK under another active document is refused, as a frame dialog's is.
+            json!({ "frameDocument": app.session.active().map(|st| st.doc.id) })
+        }
+        _ => Value::Null,
     };
     // Replace Color resets Fuzziness to the last confirmed value it opens with.
     // Localized Color Clusters also reopens as saved, but Reset turns it off.
@@ -2429,12 +2454,12 @@ pub fn open_smart_edit_with_spec(app: &mut PhotocraftApp, command: &str, label: 
 /// Warp Text's rows: the Style menu has an icon beside each style, in the reference's groups (#3656) and None resets
 /// the other values (#32426), and OK over an emptied number shows the invalid-entry alert and leaves the dialog open
 /// (#32429).
-fn warp_text_row(command: &str, p: Param) -> Param {
+fn warp_text_row(app: &PhotocraftApp, command: &str, p: Param) -> Param {
     if command != warp_text_styles::COMMAND {
         return p;
     }
     match p.key.as_str() {
-        warp_text_styles::KEY => warp_text_styles::style_row(p),
+        warp_text_styles::KEY => warp_text_styles::style_row(app, p),
         "bend" | "horizontalDistortion" | "verticalDistortion" => p.alert_when_empty(),
         _ => p,
     }
@@ -2960,9 +2985,12 @@ fn warp_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
         horizontal_distortion: 0.0,
         vertical_distortion: 0.0,
         horizontal: true,
+        ..Default::default()
     });
     // A style without a short id (from a PSD) shows as None. The layer's values show once a style is picked.
-    fields.insert("style".into(), json!(photocraft_text::warp::short_style(&w.style).unwrap_or("none")));
+    // A Cylinder shows as itself, so OK without a change keeps it (#28577).
+    let style = if photocraft_text::warp::is_cylinder(&w) { "cylinder" } else { photocraft_text::warp::short_style(&w.style).unwrap_or("none") };
+    fields.insert("style".into(), json!(style));
     fields.insert("bend".into(), json!(w.value));
     fields.insert("horizontalDistortion".into(), json!(w.horizontal_distortion));
     fields.insert("verticalDistortion".into(), json!(w.vertical_distortion));
@@ -4193,6 +4221,10 @@ mod feather_selection_decimals_tests;
 #[cfg(test)]
 #[path = "match_color_use_selection_state_tests.rs"]
 mod match_color_use_selection_state_tests;
+
+#[cfg(test)]
+#[path = "trace_contour_edge_tests.rs"]
+mod trace_contour_edge_tests;
 
 #[cfg(test)]
 #[test]
