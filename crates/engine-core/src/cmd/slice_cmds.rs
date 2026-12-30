@@ -49,9 +49,12 @@ impl Session {
     }
 }
 
+/// The refusal the slice tools and New Layer Based Slice explain with the same alert.
+pub const SLICES_LOCKED: &str = "slices are locked (View › Lock Slices)";
+
 fn unlocked(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
-    if s.slices_locked() { Err("slices are locked (View › Lock Slices)".into()) } else { Ok(()) }
+    if s.slices_locked() { Err(SLICES_LOCKED.into()) } else { Ok(()) }
 }
 
 fn has_slices(s: &Session) -> std::result::Result<(), String> {
@@ -59,8 +62,13 @@ fn has_slices(s: &Session) -> std::result::Result<(), String> {
     if s.active().is_some_and(|d| !d.doc.slices.is_empty()) { Ok(()) } else { Err("the document has no user or layer-based slices".into()) }
 }
 
+/// The lock refusal for New Layer Based Slice in automation listings and command execution.
+/// The menu stays available on eligible layers so it can explain how to unlock slices (#30831).
+pub(crate) fn layer_slice_lock_reason(s: &Session, id: &str) -> Option<&'static str> {
+    (id == "layer.newLayerBasedSlice" && s.slices_locked()).then_some(SLICES_LOCKED)
+}
+
 fn has_layer_for_slice(s: &Session) -> std::result::Result<(), String> {
-    unlocked(s)?;
     let d = s.active().ok_or("no document open")?;
     let id = d.active_layer.ok_or("no active layer")?;
     let l = d.doc.layer(id).ok_or("no active layer")?;
