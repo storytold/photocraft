@@ -62,7 +62,7 @@ fn session() -> photocraft_engine::Session {
     s.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 20], "fill": "#ff0000"})).unwrap();
     rename_active(&mut s, "shape");
 
-    let doc = std::sync::Arc::make_mut(&mut s.active_mut().unwrap().doc);
+    let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
     let full = photocraft_geom::Rect::new(0, 0, 64, 48);
     for name in pixel_layers.into_iter().filter(|n| *n != "empty") {
         let l = layer(doc, name);
@@ -92,7 +92,7 @@ fn session() -> photocraft_engine::Session {
     }
     doc.layers.push(Layer::new("group", LayerContent::Group(Group { children: vec![inside], expanded: true, artboard: None, frame_stroke: None })));
     doc.layers.push(Layer::new("empty group", LayerContent::Group(Group { children: Vec::new(), expanded: true, artboard: None, frame_stroke: None })));
-    // A hidden group whose child is visible: Visible goes by the layer's own flag.
+    // A hidden group whose child's own eye is on: the child is not visible either (#27784).
     let mut child = Layer::new("in hidden group", LayerContent::Raster(photocraft_raster::Surface::new(photocraft_doc::PixelFormat::RGBA8)));
     if let LayerContent::Raster(surface) = &mut child.content {
         surface.fill_rect(full, &RED);
@@ -111,7 +111,7 @@ fn layer<'a>(doc: &'a mut Document, name: &str) -> &'a mut Layer {
 fn rename_active(s: &mut photocraft_engine::Session, name: &str) {
     let d = s.active_mut().unwrap();
     let id = d.active_layer.unwrap();
-    std::sync::Arc::make_mut(&mut d.doc).layer_mut(id).unwrap().name = name.into();
+    std::sync::Arc::make_mut(d.doc_mut()).layer_mut(id).unwrap().name = name.into();
 }
 
 /// The names `attribute` lists.
@@ -136,6 +136,35 @@ fn each_attribute_lists_the_measured_layers() {
     assert_eq!(listed(doc, LayerAttribute::Empty), names(&["empty"]));
     // Every other layer and group, the empty group too.
     assert_eq!(listed(doc, LayerAttribute::NotEmpty), everything.difference(&names(&["empty"])).cloned().collect::<BTreeSet<_>>());
+}
+
+/// #27784: a layer in a hidden group is not visible though its own eye is on, two groups deep too.
+#[test]
+fn a_layer_in_a_hidden_group_is_not_visible() {
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    for name in ["shown", "deep"] {
+        s.execute("layer.new.layer", json!({"name": name})).unwrap();
+    }
+    for name in ["inner", "outer"] {
+        s.execute("layer.groupLayers", json!({"name": name})).unwrap();
+    }
+    let hide = |s: &mut photocraft_engine::Session, name: &str, hidden: bool| {
+        s.execute("layer.select", json!({"name": name})).unwrap();
+        s.execute("layer.setProps", json!({"visible": !hidden})).unwrap();
+    };
+    let check = |s: &photocraft_engine::Session, hidden: &[&str]| {
+        let doc = &s.active().unwrap().doc;
+        let hidden = names(hidden);
+        assert_eq!(listed(doc, LayerAttribute::NotVisible), hidden);
+        assert_eq!(listed(doc, LayerAttribute::Visible), all(doc).difference(&hidden).cloned().collect::<BTreeSet<_>>());
+    };
+    check(&s, &[]);
+    hide(&mut s, "inner", true);
+    check(&s, &["inner", "deep"]);
+    hide(&mut s, "inner", false);
+    hide(&mut s, "outer", true);
+    check(&s, &["outer", "inner", "deep"]);
 }
 
 #[test]

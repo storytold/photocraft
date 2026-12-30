@@ -1,17 +1,19 @@
 //! #15586: with several shape layers selected, the options bar's Fill and Stroke edit all of them, not just the
 //! active one, as one History step. A locked one is left alone.
 
+use craft::behavior::{CancelReason, EditEvent, GestureId, Mixed};
 use egui::{Event, Key, Modifiers, PointerButton, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use photocraft_doc::{Fill, LayerContent, LayerId};
 use serde_json::json;
 
+use super::{edit_selected, selected_shape, take_back_gesture};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
 /// Three stroked rectangles, the lowest locked, all selected.
-fn three_selected_shapes() -> (PhotocraftApp, [LayerId; 3]) {
+fn three_selected_shapes() -> (Box<PhotocraftApp>, [LayerId; 3]) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
     let ids = [10, 70, 130].map(|x| {
@@ -27,7 +29,7 @@ fn three_selected_shapes() -> (PhotocraftApp, [LayerId; 3]) {
     (app, ids)
 }
 
-fn bar_with_three_selected() -> (Harness<'static, PhotocraftApp>, [LayerId; 3]) {
+fn bar_with_three_selected() -> (Harness<'static, Box<PhotocraftApp>>, [LayerId; 3]) {
     let (mut app, ids) = three_selected_shapes();
     app.ui.tool = Tool::PathSelection;
     let mut h =
@@ -36,7 +38,7 @@ fn bar_with_three_selected() -> (Harness<'static, PhotocraftApp>, [LayerId; 3]) 
     (h, ids)
 }
 
-fn stroke_widths(h: &Harness<'static, PhotocraftApp>, ids: &[LayerId]) -> Vec<f32> {
+fn stroke_widths(h: &Harness<'static, Box<PhotocraftApp>>, ids: &[LayerId]) -> Vec<f32> {
     let st = h.state().session.active().unwrap();
     ids.iter()
         .map(|id| match &st.doc.layer(*id).unwrap().content {
@@ -68,7 +70,7 @@ fn widening_a_zero_width_stroke_keeps_its_paint() {
     let (mut h, ids) = bar_with_three_selected();
     let app = h.state_mut();
     app.run("shape.edit", json!({"layer": ids[1].0, "stroke": {"width": 0}})).unwrap();
-    app.session.tools.background = [0.0, 0.0, 1.0, 1.0];
+    app.ui.tool_options.shape_stroke_color = [0.0, 0.0, 1.0, 1.0];
     h.run_steps(2);
 
     h.get_by_label("Stroke width").click();
@@ -141,7 +143,7 @@ fn a_stroke_color_change_preserves_each_selected_shapes_width() {
 fn properties_uses_the_next_stroke_paint_for_shapes_without_a_stroke() {
     let (mut app, ids) = three_selected_shapes();
     app.run("shape.edit", json!({"layer": ids[1].0, "stroke": null})).unwrap();
-    app.session.tools.background = [0.0, 0.0, 1.0, 1.0];
+    app.ui.tool_options.shape_stroke_color = [0.0, 0.0, 1.0, 1.0];
     let active = ids[2];
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(640.0, 800.0)).build_ui_state(
         move |ui, app| {
@@ -182,4 +184,42 @@ fn confirming_the_active_shapes_color_applies_it_to_the_other_selected_shapes() 
     let Fill::Solid(color) = &stroke.paint else { panic!("a solid stroke") };
     assert_eq!(color.to_rgb(), [0.0, 1.0, 0.0]);
     assert_eq!(stroke.width, 7.0);
+}
+
+#[test]
+fn cancelling_a_paint_or_style_gesture_restores_each_shapes_own_look() {
+    let (mut app, ids) = three_selected_shapes();
+    let fill = json!({"gradient": {"stops": [[0, "#ff0000"], [1, "#0000ff"]]}});
+    app.run("shape.edit", json!({"layer": ids[1].0, "fill": fill, "stroke": {"width": 7, "color": "#0000ff", "dashes": [4, 2]}})).unwrap();
+    let looks = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        ids.map(|id| match &st.doc.layer(id).unwrap().content {
+            LayerContent::Shape(shape) => (shape.fill.clone(), shape.stroke.clone()),
+            _ => panic!("a shape layer"),
+        })
+    };
+    let (own, steps) = (looks(&app), app.session.active().unwrap().history.past_len());
+    assert_ne!(own[1], own[2]);
+
+    let edits = [
+        ("fill", json!({"fill": [0, 1, 0, 1]})),
+        ("stroke", json!({"stroke": {"color": [1, 1, 0, 1], "width": 2}})),
+        ("stroke-style", json!({"stroke": {"dashes": [1, 1]}})),
+    ];
+    for (n, (field, patch)) in edits.into_iter().enumerate() {
+        let gesture = GestureId::new(900 + n as u64);
+        let shape = selected_shape(&app.session).unwrap();
+        for _ in 0..2 {
+            assert!(edit_selected(&mut app, &shape, patch.clone(), field, &EditEvent::update(gesture, ())), "{}", app.ui.status);
+        }
+        assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1, "{field}: the gesture is one History step");
+        let shown = looks(&app);
+        assert!(shown[0] == own[0] && shown[1] != own[1] && shown[2] != own[2], "{field}: the gesture previews on both unlocked shapes");
+
+        let cancel = EditEvent::cancel(gesture, CancelReason::Escape, Some(Mixed::Same(())));
+        take_back_gesture(&mut app, &cancel);
+        assert!(edit_selected(&mut app, &shape, patch, field, &cancel));
+        assert_eq!(looks(&app), own, "{field}: each shape has its own look again");
+        assert_eq!(app.session.active().unwrap().history.past_len(), steps, "{field}: the cancelled gesture left no History step");
+    }
 }

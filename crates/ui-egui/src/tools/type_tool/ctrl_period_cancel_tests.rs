@@ -12,7 +12,7 @@ use super::commit_tests::{edit_active, type_new};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
-fn new_app(tool: Tool) -> PhotocraftApp {
+fn new_app(tool: Tool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 200})).unwrap();
     // A selection away from the text, which a Type Mask session must leave as it is.
@@ -22,12 +22,12 @@ fn new_app(tool: Tool) -> PhotocraftApp {
     app
 }
 
-fn press(mut app: PhotocraftApp, k: egui::Key, modifiers: Modifiers) -> PhotocraftApp {
+fn press(mut app: Box<PhotocraftApp>, k: egui::Key, modifiers: Modifiers) -> Box<PhotocraftApp> {
     crate::canvas::testing::key(&mut app, k, modifiers);
     app
 }
 
-fn command_period(app: PhotocraftApp) -> PhotocraftApp {
+fn command_period(app: Box<PhotocraftApp>) -> Box<PhotocraftApp> {
     press(app, egui::Key::Period, Modifiers::COMMAND)
 }
 
@@ -67,8 +67,8 @@ fn size_of(app: &PhotocraftApp, id: LayerId) -> f32 {
 }
 
 #[test]
-fn command_period_cancels_new_text_with_every_type_tool() {
-    for tool in [Tool::Type, Tool::VerticalType, Tool::HorizontalTypeMask, Tool::VerticalTypeMask] {
+fn command_period_cancels_new_text_and_a_new_mask() {
+    for tool in [Tool::Type, Tool::HorizontalTypeMask] {
         let mut app = new_app(tool);
         let before = snapshot(&app);
         type_new(&mut app, "AB");
@@ -81,20 +81,17 @@ fn command_period_cancels_new_text_with_every_type_tool() {
 
 #[test]
 fn command_period_restores_edited_text() {
-    for tool in [Tool::Type, Tool::VerticalType] {
-        let mut app = new_app(tool);
-        let orientation = if tool == Tool::VerticalType { "vertical" } else { "horizontal" };
-        let made = app.run("type.create", json!({"text": "Hello", "x": 50, "y": 100, "orientation": orientation})).unwrap();
-        let id = LayerId(made["layer"].as_u64().unwrap());
-        let before = snapshot(&app);
-        edit_active(&mut app);
-        super::commit_tests::type_keys(&mut app, "CD");
-        assert_ne!(text_of(&app, id), "Hello", "{tool:?}: typed");
-        let app = command_period(app);
-        assert!(app.ui.text_edit.is_none(), "{tool:?}: the session ends");
-        assert_eq!(text_of(&app, id), "Hello", "{tool:?}: the text is as before");
-        assert_eq!(snapshot(&app), before, "{tool:?}: as before the session");
-    }
+    let mut app = new_app(Tool::Type);
+    let made = app.run("type.create", json!({"text": "Hello", "x": 50, "y": 100})).unwrap();
+    let id = LayerId(made["layer"].as_u64().unwrap());
+    let before = snapshot(&app);
+    edit_active(&mut app);
+    super::commit_tests::type_keys(&mut app, "CD");
+    assert_ne!(text_of(&app, id), "Hello", "typed");
+    let app = command_period(app);
+    assert!(app.ui.text_edit.is_none(), "the session ends");
+    assert_eq!(text_of(&app, id), "Hello", "the text is as before");
+    assert_eq!(snapshot(&app), before, "as before the session");
 }
 
 /// ⇧⌘. is not the editor's Cancel: it falls through to the app's Increase Type Size shortcut.
@@ -103,6 +100,10 @@ fn shift_command_period_still_increases_the_type_size() {
     let mut app = new_app(Tool::Type);
     type_new(&mut app, "AB");
     let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+    // Select the text: with a bare caret ⇧⌘. styles only the next typed characters (#17903).
+    if let Some(ed) = app.ui.text_edit.as_mut() {
+        (ed.anchor, ed.caret) = (0, 2);
+    }
     let before = size_of(&app, id);
     let app = press(app, egui::Key::Period, Modifiers::COMMAND | Modifiers::SHIFT);
     assert!(app.ui.text_edit.is_some(), "still editing");

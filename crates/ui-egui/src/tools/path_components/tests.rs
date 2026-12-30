@@ -2,6 +2,7 @@
 //! Path Operations menu and `+` / `-` change their operation, and the Pen carries on an open
 //! shape path from its endpoint.
 
+use craft::draw::ui::pen::{AnchorsShown, KnotRef};
 use craft::draw::ui::shape::VectorMode;
 use egui::Key;
 use photocraft_doc::vector::PathOp;
@@ -14,9 +15,11 @@ use crate::direct_select::PathRef;
 use crate::state::Tool;
 use crate::vector_ui::pen_commit;
 
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
+    // The shape's contextual task bar (#29033) would take presses meant for the canvas.
+    app.ui.panels.context_task_bar = false;
     app.ui.tool = Tool::Pen;
     app.ui.tool_options.vector_mode = VectorMode::Shape;
     app
@@ -225,7 +228,7 @@ fn the_pen_carries_on_an_open_shape_path() {
     }
     assert!(pen_commit(&mut app, false));
     let (id, sh) = shape(&app);
-    assert!(sh.fill.is_none() && sh.stroke.is_some(), "an open path is stroked");
+    assert!(sh.fill.is_some() && sh.stroke.is_some(), "an open path is stroked, and filled from the first click (#12909)");
     let count = app.session.active().unwrap().doc.layers.len();
     let steps = history(&app);
     click(&mut app, 120.0, 120.0); // its last anchor: carry on
@@ -301,7 +304,7 @@ fn a_pressed_component_selection_survives_the_frame_tick() {
     assert!(super::selected(&app).is_some(), "the selection survives the frame tick");
 }
 
-/// ⇧-click adds components, and the accumulated selection survives the tick too.
+/// ⇧-click adds components, and the accumulated selection survives the tick too (#10919).
 #[test]
 fn shift_add_accumulates_and_survives_the_frame_tick() {
     let mut app = app();
@@ -337,7 +340,8 @@ fn the_selection_survives_unrelated_edits_and_dies_on_restructure() {
 }
 
 /// The real click is press + release, and the release activates the shape's layer — an engine
-/// edit. The component selection must survive that (it is structural, not revision-bound).
+/// edit. The component selection must survive that (it is structural, not revision-bound), and
+/// the overlay draws its anchors filled with no drag running (#10918).
 #[test]
 fn the_selection_survives_the_layer_activation_of_the_click() {
     let mut app = app();
@@ -349,6 +353,16 @@ fn the_selection_survives_the_layer_activation_of_the_click() {
     crate::path_components::press(&mut app, [80.0, 80.0], false);
     app.run("layer.select", json!({"layer": id.0})).unwrap();
     assert!(super::selected(&app).is_some(), "activating the shape's layer keeps the selection");
+    let doc = app.session.active().unwrap().doc.id;
+    let key = PathRef::Layer(id.0).key();
+    let plan = crate::vector_ui::overlay::overlay_paths(&app, doc);
+    let planned = plan.iter().find(|(_, path, _)| path.key == key);
+    assert!(planned.is_some_and(|(_, _, anchors)| *anchors == AnchorsShown::All), "the clicked shape's path is planned with its anchors shown");
+    let selection = crate::vector_ui::overlay::overlay_selection_shown(&app, doc);
+    assert_eq!(selection.path, Some(key), "the overlay's selection is that of the clicked shape's path");
+    let drawn = selection.anchors;
+    let square: Vec<KnotRef> = (0..4).map(|knot| KnotRef::new(1, knot)).collect();
+    assert!(drawn.len() == 4 && square.iter().all(|knot| drawn.contains(knot)), "the pressed square's four distinct anchors reach the overlay: {drawn:?}");
 }
 
 /// A same-count reorder, or a same-count edit that merges components (op "join"), still clears

@@ -6,10 +6,18 @@ snapshots keep their copy-on-write tiles, including disk-backed tiles, until His
 retires them. Web builds retain their explicit memory limit (capped like Memory Usage) and do not use a
 filesystem.
 
-New preferences use **70% of physical RAM** as the process ceiling. This is configurable from
-1–95%; older preferences without `performance.memoryUsagePercent` retain their absolute
-`performance.memoryUsageMb` limit. Other applications, non-tile process memory and bounded
-working buffers reduce the live tile allowance. The separate `performance.gpuMemoryMb`
+New preferences use **70% of the memory the process can reach** as the process ceiling: the installed
+RAM, or the limit of its memory cgroup (a container, a systemd slice) where that is lower. Everything
+the setting limits, and the Preferences page, take their share of this one total
+(`photocraft_raster::memory::reachable_memory`). The percent is configurable from
+1–100%; from 95% up, the process, History, transforms and the automatic GPU budget all stop at
+95%, so the system keeps some memory. A limit in MB from older preferences
+(`performance.memoryUsageMb`) becomes the nearest whole percent, at least 1%, when it is loaded or
+set, so a limit below 1% of the memory grows to 1%; 8192, its default, counts as no limit. Resetting
+that key restores 70%. It stays the limit in MB where the installed
+RAM is unknown. The settings file keeps a loaded limit in MB until Memory Usage is changed or reset,
+so an older PhotoCraft, also one still running on the same file, does not lose it. Other
+applications, non-tile process memory and bounded working buffers reduce the live tile allowance. The separate `performance.gpuMemoryMb`
 setting limits graphics resources. Memory virtual address-space usage is diagnostic data,
 not a measurement of committed memory or a substitute for scratch storage.
 
@@ -85,9 +93,22 @@ separate change built on these guards and memory reservations.
 
 Available RAM is measured in one place, `photocraft_raster::memory::system` (cgroup v1/v2
 limits on Linux, reclaimable pages on macOS, the commit limit on Windows; swap never counts as
-RAM, and an unreadable container limit fails closed). The residency budget and the PSD/PSB and
+RAM, and an unreadable container limit leaves the host figure). The residency budget and the PSD/PSB and
 layered-TIFF import admission (`photocraft_io::memory`) both read it. While spilling is on and
 not paused, import admission counts the tile pixels of a file against RAM plus the scratch room
 (`spill::scratch_capacity`: the free space above the reserve, within the Scratch Size Limit);
 decode buffers, conversion copies and merged planes still need RAM. With spilling off or
 paused, and on the web, the RAM-only limits apply unchanged.
+
+## Headless commands
+
+`photocraft-cli info`, `convert`, local `run`, `batch`, `serve`, and `mcp --headless`
+accept `--scratch-dir DIR`. Pass an existing local directory with room for
+scratch files. PhotoCraft configures it before opening files and keeps it for
+the lifetime of the invocation. If the directory cannot be used at startup,
+the command reports the error. An omitted flag preserves the usual CLI startup.
+
+The argument is supplied by the local operator. It gives remote clients no
+additional read or write roots. Scratch storage can take eligible tile bytes
+from a PSD import. Decode buffers and other non-spillable memory still have
+to fit in RAM, and the existing high-memory approval still applies.

@@ -5,6 +5,11 @@
 //! settings folder, and `photocraft-cli mcp` ([`crate::live`]) reads that file on every tool call,
 //! so MCP client configurations never hold a port or a token. Adding PhotoCraft to MCP clients is
 //! the ArtCraft Launcher's job (one entry for every Craft app).
+//!
+//! PhotoCraft's bridge uses challenge authentication: the listener proves it holds the token
+//! before the client sends its own proof, and the token itself is never sent. The connection's
+//! process id identifies the publisher and distinguishes restarts; it does not authenticate the
+//! listener. See [`crate::bridge::BridgeClient`] and `docs/control-protocol.md`.
 
 use std::path::Path;
 
@@ -25,7 +30,7 @@ pub fn read_integrations(dir: &Path) -> Integrations {
 pub const LAUNCHER_APP_ID: &str = "photocraft";
 
 /// Whether agents may use the open window now ([`agents::agents_allowed`]): with the suite's
-/// `AI-MCP` flag the launcher's switch, without it a Control Port saved in the preferences
+/// `AI-MCP` flag the launcher's switch, without it Let Agents Connect in the preferences
 /// (`connect_agents`).
 pub fn agents_allowed_now(integrations: &Integrations) -> bool {
     agents::agents_allowed(agents::mcp_flag(), agents::launcher_allows(LAUNCHER_APP_ID), integrations.connect_agents)

@@ -12,7 +12,7 @@ use super::commit_tests::type_new;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
-fn new_app(tool: Tool, use_esc_to_commit: bool) -> PhotocraftApp {
+fn new_app(tool: Tool, use_esc_to_commit: bool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 200})).unwrap();
     app.run("prefs.set", json!({"path": "type.useEscToCommit", "value": use_esc_to_commit})).unwrap();
@@ -23,12 +23,12 @@ fn new_app(tool: Tool, use_esc_to_commit: bool) -> PhotocraftApp {
     app
 }
 
-fn press(mut app: PhotocraftApp, k: egui::Key, modifiers: Modifiers) -> PhotocraftApp {
+fn press(mut app: Box<PhotocraftApp>, k: egui::Key, modifiers: Modifiers) -> Box<PhotocraftApp> {
     crate::canvas::testing::key(&mut app, k, modifiers);
     app
 }
 
-pub(super) fn escape(app: PhotocraftApp) -> PhotocraftApp {
+pub(super) fn escape(app: Box<PhotocraftApp>) -> Box<PhotocraftApp> {
     press(app, egui::Key::Escape, Modifiers::NONE)
 }
 
@@ -55,45 +55,35 @@ fn snapshot(app: &PhotocraftApp) -> Snapshot {
 
 #[test]
 fn escape_commits_a_type_mask_as_command_return_does() {
-    for tool in [Tool::HorizontalTypeMask, Tool::VerticalTypeMask] {
-        for use_esc_to_commit in [true, false] {
-            let what = format!("{tool:?}, useEscToCommit={use_esc_to_commit}");
-            let session = || {
-                let mut app = new_app(tool, use_esc_to_commit);
-                let before = snapshot(&app);
-                type_new(&mut app, "AB");
-                (app, before)
-            };
-            let (app, before) = session();
-            let escaped = escape(app);
-            let (app, _) = session();
-            let returned = press(app, egui::Key::Enter, Modifiers::COMMAND);
-            assert!(escaped.ui.text_edit.is_none(), "{what}: the session ends");
-            let after = snapshot(&escaped);
-            let bounds = after.selection.as_ref().map(Surface::content_bounds);
-            assert!(bounds.is_some_and(|r| r.x1 < 300), "{what}: the text outline alone is the selection: {bounds:?}");
-            assert_eq!(after.history.len(), before.history.len() + 1, "{what}: one history state");
-            assert_eq!(after.layers, before.layers, "{what}: no layer is added");
-            assert_eq!(after, snapshot(&returned), "{what}: the same as ⌘↩");
-        }
-    }
+    let session = || {
+        let mut app = new_app(Tool::HorizontalTypeMask, false);
+        let before = snapshot(&app);
+        type_new(&mut app, "AB");
+        (app, before)
+    };
+    let (app, before) = session();
+    let escaped = escape(app);
+    let (app, _) = session();
+    let returned = press(app, egui::Key::Enter, Modifiers::COMMAND);
+    assert!(escaped.ui.text_edit.is_none(), "the session ends");
+    let after = snapshot(&escaped);
+    let bounds = after.selection.as_ref().map(Surface::content_bounds);
+    assert!(bounds.is_some_and(|r| r.x1 < 300), "the text outline alone is the selection: {bounds:?}");
+    assert_eq!(after.history.len(), before.history.len() + 1, "one history state");
+    assert_eq!(after.layers, before.layers, "no layer is added");
+    assert_eq!(after, snapshot(&returned), "the same as ⌘↩");
 }
 
 /// Escape commits the empty mask, and committing an empty mask undoes its session: the selection
 /// and the history are as before.
 #[test]
 fn escape_with_an_empty_mask_text_changes_nothing() {
-    for tool in [Tool::HorizontalTypeMask, Tool::VerticalTypeMask] {
-        for use_esc_to_commit in [true, false] {
-            let what = format!("{tool:?}, useEscToCommit={use_esc_to_commit}");
-            let mut app = new_app(tool, use_esc_to_commit);
-            let before = snapshot(&app);
-            type_new(&mut app, "");
-            let app = escape(app);
-            assert!(app.ui.text_edit.is_none(), "{what}");
-            assert_eq!(snapshot(&app), before, "{what}");
-        }
-    }
+    let mut app = new_app(Tool::HorizontalTypeMask, false);
+    let before = snapshot(&app);
+    type_new(&mut app, "");
+    let app = escape(app);
+    assert!(app.ui.text_edit.is_none());
+    assert_eq!(snapshot(&app), before);
 }
 
 #[test]

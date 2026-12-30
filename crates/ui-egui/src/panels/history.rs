@@ -16,10 +16,14 @@ pub(super) fn history(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let events = {
         let shown: &PhotocraftApp = app;
         let st = shown.session.active();
-        let rows = st.map(rows).unwrap_or_default();
+        let rows = shown_rows(shown);
         let thumbs = st.map(|st| SnapshotThumbs::new(shown, st.doc.id));
-        let mut panel =
-            HistoryPanel::new(&rows, current_key(shown)).source(st.and_then(source_key)).can_delete(|key| can_delete(shown, key)).footer(footer(shown));
+        // With no document open the panel takes no input, so its buttons stay in place, greyed (#30375).
+        let mut panel = HistoryPanel::new(&rows, current_key(shown))
+            .source(st.and_then(source_key))
+            .can_delete(|key| can_delete(shown, key))
+            .footer(footer(shown))
+            .enabled(st.is_some());
         if let Some(key) = reveal {
             panel = panel.reveal(key);
         }
@@ -34,32 +38,63 @@ pub(super) fn history(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
+/// The rows the panel lists for the active document, from the cache while nothing they show changed.
+pub(crate) fn shown_rows(app: &PhotocraftApp) -> std::sync::Arc<[HistoryRow]> {
+    let Some(st) = app.session.active() else { return Vec::new().into() };
+    let held = crate::type_tool::typing_mask_rows(app, st);
+    app.doc_queries.history_rows(&app.session, st, held, || rows(st, held))
+}
+
 /// The panel's rows: the snapshots first (the first is the document as opened), then the states
 /// oldest to newest ending with the current one, then the redo states, next redo first. A state's key is
-/// its row id, which stays when the states before it go.
-pub(crate) fn rows(st: &photocraft_engine::DocState) -> Vec<HistoryRow> {
-    let mut rows: Vec<HistoryRow> = st.snapshots.iter().map(|snap| HistoryRow::snapshot(snap.id, snap.name.clone())).collect();
+/// its row id, which stays when the states before it go. The `held` newest states, up to the current
+/// one, are left out: a Type Mask being typed holds them until its commit (#13097).
+pub(crate) fn rows(st: &photocraft_engine::DocState, held: usize) -> Vec<HistoryRow> {
+    let mut rows: Vec<HistoryRow> = st.snapshots().iter().map(|snap| HistoryRow::snapshot(snap.id, snap.name.clone())).collect();
     let past = st.history.past_len();
     let labels = st.history.entries().into_iter().chain(st.history.redo_labels().map(str::to_string));
     for (i, label) in labels.enumerate() {
+        if i <= past && i + held > past {
+            continue;
+        }
         let Some(id) = st.history.row_id(i) else { continue };
+        // The icon follows the engine's stable English name; only the text the panel shows is translated.
         let icon = step_icon(&label);
-        rows.push(HistoryRow::state(id, label).icon(icon).redo(i > past));
+        // The source state a step kept (#12844) is listed last, dimmed and with its name in italics.
+        rows.push(HistoryRow::state(id, step_text(&label)).icon(icon).redo(i > past).italic(st.history.is_kept_source(id)));
     }
     rows
 }
 
-/// The row shown selected: the selected snapshot, else the current state (Photoshop highlights one row).
-fn current_key(app: &PhotocraftApp) -> Option<HistoryKey> {
+/// The text a state row shows for the engine's step name `label`: the application-owned names of the Content-Aware Move
+/// tool are translated (each spelled out so `cargo xtask i18n-coverage` lists it); every other name is shown as the
+/// engine wrote it. Snapshot names are the user's own and never pass through here. It matches on the label text, so a
+/// script that passes the same `historyName` gets the translated text too.
+pub(crate) fn step_text(label: &str) -> String {
+    match label {
+        "Content-Aware Move Tool" => tl!("Content-Aware Move Tool").to_string(),
+        "Content-Aware Move Selection" => tl!("Content-Aware Move Selection").to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// The row shown selected: the selected snapshot, else the current state (Photoshop highlights one row). While a Type
+/// Mask is typed, the state before it: the mask's own states are not listed until it commits (#13097).
+pub(crate) fn current_key(app: &PhotocraftApp) -> Option<HistoryKey> {
     if let Some(id) = selected_snapshot(app) {
         return Some(HistoryKey::Snapshot(id));
     }
-    let st = app.session.active()?;
-    st.history.row_id(st.history.past_len()).map(HistoryKey::State)
+    state_key(app, app.session.active()?)
 }
 
-/// The row that is the History Brush's source.
-fn source_key(st: &photocraft_engine::DocState) -> Option<HistoryKey> {
+/// The row of `st`'s current state (a Type Mask being typed holds the rows after it).
+fn state_key(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> Option<HistoryKey> {
+    let row = st.history.past_len().checked_sub(crate::type_tool::typing_mask_rows(app, st))?;
+    st.history.row_id(row).map(HistoryKey::State)
+}
+
+/// The row that is the History Brush's source: the open snapshot by default (#12845).
+pub(crate) fn source_key(st: &photocraft_engine::DocState) -> Option<HistoryKey> {
     match photocraft_engine::history_source_cmds::source(st)? {
         HistorySource::State(row) => st.history.row_id(row).map(HistoryKey::State),
         HistorySource::Snapshot(id) => Some(HistoryKey::Snapshot(id)),
@@ -71,23 +106,26 @@ fn source_key(st: &photocraft_engine::DocState) -> Option<HistoryKey> {
 pub(crate) fn can_delete(app: &PhotocraftApp, key: &HistoryKey) -> bool {
     let Some(st) = app.session.active() else { return false };
     match *key {
-        HistoryKey::Snapshot(id) => st.snapshots.iter().any(|snap| snap.id == id),
+        HistoryKey::Snapshot(id) => st.snapshots().iter().any(|snap| snap.id == id),
         HistoryKey::State(id) => match st.history.row_of(id) {
             None | Some(0) => false,
             Some(row) if row > st.history.past_len() => st.history.non_linear && app.session.is_enabled("history.deleteState"),
-            Some(_) => true,
+            // The shown current row is the state before a Type Mask being typed: deleting it would drop the mask's base.
+            Some(_) => crate::type_tool::typing_mask_rows(app, st) == 0,
         },
         _ => false,
     }
 }
 
-/// The footer buttons: with a snapshot selected the trash deletes it; otherwise it needs a past state.
+/// The footer buttons. They stay in place, as in the reference (#30375): with no document open all three show, greyed
+/// by the disabled panel, and the trash always shows, greyed while the current row is one it cannot delete ([`can_delete`]:
+/// only the first state, or a Type Mask being typed). With a snapshot selected it deletes that.
 fn footer(app: &PhotocraftApp) -> HistoryFooter {
-    let Some(st) = app.session.active() else { return HistoryFooter::default() };
-    HistoryFooter::default()
-        .delete(selected_snapshot(app).is_some() || st.history.past_len() > 0)
-        .new_snapshot(app.session.is_enabled("history.newSnapshot"))
-        .new_document(app.session.is_enabled("history.newDocument"))
+    let all = HistoryFooter::default().delete(true);
+    if app.session.active().is_none() {
+        return all.new_snapshot(true).new_document(true);
+    }
+    all.new_snapshot(app.session.is_enabled("history.newSnapshot")).new_document(app.session.is_enabled("history.newDocument"))
 }
 
 /// The active document and where its history stands at one moment: what [`file`] compares across a
@@ -108,11 +146,32 @@ pub(crate) fn mark(app: &PhotocraftApp) -> HistoryMark {
 /// Undo, a state row) or another document came up, files the current state's row for the panel's next
 /// draw, which scrolls it into view only if it is hidden (#5909). Other changes (a layer click, a
 /// channel eye) and a selected snapshot leave the list where the user put it. The command dispatch
-/// calls this beside `layer_reveal::file`.
+/// and the frame's job poll (`jobs_ui::tick`) call this beside `layer_reveal::file`.
 pub(crate) fn file(app: &mut PhotocraftApp, before: HistoryMark) {
     if before != mark(app) && selected_snapshot(app).is_none() {
         app.ui.history_reveal = current_key(app);
     }
+}
+
+/// Where the history of every open document stands, by id: what [`moved_unseen`] compares across a
+/// job that can end in a document that is not in view.
+pub(crate) fn marks_all(app: &PhotocraftApp) -> Vec<(photocraft_doc::DocId, HistorySpot)> {
+    app.session.documents().iter().map(|st| (st.doc.id, history_spot(st))).collect()
+}
+
+/// The documents other than the active one whose history moved since `before` (taken with
+/// [`marks_all`]), with the row of their current state. A document that was not open then is left out.
+pub(crate) fn moved_unseen(app: &PhotocraftApp, before: &[(photocraft_doc::DocId, HistorySpot)]) -> Vec<(photocraft_doc::DocId, HistoryKey)> {
+    let shown = app.session.active().map(|st| st.doc.id);
+    app.session
+        .documents()
+        .iter()
+        .filter(|st| Some(st.doc.id) != shown)
+        .filter_map(|st| {
+            let (_, was) = before.iter().find(|(id, _)| *id == st.doc.id)?;
+            if *was == history_spot(st) { None } else { state_key(app, st).map(|key| (st.doc.id, key)) }
+        })
+        .collect()
 }
 
 /// The pending reveal, for the panel's draw. The first pass of a frame takes it, so a second pass in
@@ -129,11 +188,13 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
     let waits = app.ui.transform.is_some();
     let selected = selected_snapshot(app);
     let past = st.history.past_len();
+    // The states a Type Mask being typed holds are part of the current state (#13097).
+    let held = crate::type_tool::typing_mask_rows(app, st);
     let mut snapshot_picked = None;
     let (cmd, params) = match event {
         HistoryEvent::Select(HistoryKey::State(id)) => {
             let Some(row) = st.history.row_of(id) else { return };
-            if row == past {
+            if row == past || (held > 0 && row + held >= past && row <= past) {
                 // The current state is already the document: clicking it only selects it.
                 if selected.is_some() {
                     app.ui.history_snapshot = None;
@@ -166,7 +227,8 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
             }
             match selected {
                 Some(id) => ("history.deleteSnapshot", json!({"snapshot": id})),
-                None if past > 0 => ("history.deleteState", json!({})),
+                // While a Type Mask is typed the current state is the mask's: the trash waits for its commit or cancel.
+                None if past > 0 && held == 0 => ("history.deleteState", json!({})),
                 None => return,
             }
         }
@@ -196,13 +258,27 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
             ("history.newSnapshot", json!({}))
         }
         HistoryEvent::NewDocument => {
-            if waits {
+            // Held before its picker opens, not only when the picked state runs.
+            if waits || crate::retouch_ui::wait::blocks(app, "history.newDocument") {
+                return;
+            }
+            // Keep the existing recordable command while Actions is recording. A picker
+            // choice refers to this document's retained history and requires local confirmation.
+            if app.session.recording.target.is_none() {
+                if let Err(reason) = crate::dialogs::history_copy::open(app) {
+                    app.ui.status = reason.as_str().to_owned();
+                    app.ui.status_error = true;
+                }
                 return;
             }
             ("history.newDocument", json!({}))
         }
         _ => return,
     };
+    // Waiting Remove strokes hold what would change the image under them; the status bar keeps their hint (#33029).
+    if crate::retouch_ui::wait::blocks(app, cmd) {
+        return;
+    }
     match app.run(cmd, params) {
         Err(e) => {
             app.ui.status = e;
@@ -220,15 +296,21 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
 /// The icon of a History step, from its name.
 pub(crate) fn step_icon(step: &str) -> IconId {
     IconId::new(match step {
+        // A smart-filter edit carries the filter's own name ("Selective Color", "Fill Light"…), which must not pick the icon.
+        s if s.starts_with("Edit Filter Effect") => "adjustments",
         s if s.contains("Brush") || s.contains("Eraser") => "brush",
-        // Applying a patch edits pixels; only the Patch tool's lasso is a selection step.
-        "Patch Selection" => "adjustments",
+        // Applying a patch or a content-aware move edits pixels; only these tools' lassos are selection steps.
+        "Patch Selection" | "Content-Aware Move Selection" => "adjustments",
         // The Layers panel's controls (layer.setProps).
-        "Opacity Change" | "Fill Opacity Change" | "Blending Change" => "layers",
+        "Master Opacity Change" | "Fill Opacity Change" | "Blending Change" => "layers",
+        // The Layers panel's fx drag (layer.layerStyle.transferEffects).
+        "Move all layer effects" | "Duplicate all layer effects" => "layers",
         s if s.contains("Layer") => "layers",
         s if s.contains("Select") || s.contains("Marquee") || s.contains("Deselect") || s.contains("Lasso") => "rect_dashed",
-        // The selections the Patch tool draws (select.lasso's historyName).
-        "Patch Tool" => "rect_dashed",
+        // Select > Modify > Border's and Feather's steps are named without "Select" in them (#26943, #29826).
+        "Border" | "Feather" => "rect_dashed",
+        // The selections the Patch and Content-Aware Move tools draw (select.lasso's historyName).
+        "Patch Tool" | "Content-Aware Move Tool" => "rect_dashed",
         s if s.contains("Fill") => "paint_bucket",
         // The opening state: "Open" for a file, "New" for a document from File › New (#14029).
         "Open" | "New" => "image",
@@ -237,13 +319,13 @@ pub(crate) fn step_icon(step: &str) -> IconId {
 }
 
 /// Where the history stood after a snapshot click: the number of past states, the current state's
-/// name, the number of redo states and the newest past state. That last one is a new document on
-/// every step, also at the state limit, where the counts and a repeated name stay the same.
-pub(crate) type HistorySpot = (usize, Option<String>, usize, Option<usize>);
+/// id and name, the number of redo states and the newest past state. Including `current_id`
+/// distinguishes repeated same-named steps even at History States = 1 where no past state stays.
+pub(crate) type HistorySpot = (usize, u64, Option<String>, usize, Option<usize>);
 
 fn history_spot(st: &photocraft_engine::DocState) -> HistorySpot {
     let newest = st.history.past_len().checked_sub(1).and_then(|i| st.history.state(i)).map(|d| std::sync::Arc::as_ptr(&d) as usize);
-    (st.history.past_len(), st.history.entries().pop(), st.history.redo_labels().count(), newest)
+    (st.history.past_len(), st.history.current_id(), st.history.entries().pop(), st.history.redo_labels().count(), newest)
 }
 
 /// Select snapshot `id` at the history's current state, as a click on its row does (#5324).
@@ -260,7 +342,7 @@ pub(crate) fn select_snapshot(app: &mut PhotocraftApp, id: u64) {
 pub(crate) fn selected_snapshot(app: &PhotocraftApp) -> Option<u64> {
     let st = app.session.active()?;
     let (doc, id, spot) = app.ui.history_snapshot.as_ref()?;
-    (*doc == st.doc.id && *spot == history_spot(st) && st.snapshots.iter().any(|snap| snap.id == *id)).then_some(*id)
+    (*doc == st.doc.id && *spot == history_spot(st) && st.snapshots().iter().any(|snap| snap.id == *id)).then_some(*id)
 }
 
 /// Drops a selection that no longer holds, so the history returning to the same spot later does not
@@ -270,3 +352,7 @@ fn forget_stale_selection(app: &mut PhotocraftApp) {
         app.ui.history_snapshot = None;
     }
 }
+
+#[cfg(test)]
+#[path = "layers_opacity_history_name_tests.rs"]
+mod layers_opacity_history_name_tests;

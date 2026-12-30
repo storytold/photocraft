@@ -1,6 +1,7 @@
 //! Layers panel Smart Filters rows (#4271) and the Delete key with a filter row selected (#4751).
 //! The click, drop and double-click rows are `panels/layers_events/tests.rs`'s.
 
+use craft::layers::ui::filter::FilterBy;
 use egui::Pos2;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -11,7 +12,7 @@ use crate::PhotocraftApp;
 
 /// Smart objects "Smart A" (Gaussian Blur and Offset) and "Smart B" (no filters), and a pixel
 /// layer "Pixels" on top: (harness, A, B, pixels).
-fn panel() -> (egui_kittest::Harness<'static, PhotocraftApp>, u64, u64, u64) {
+fn panel() -> (egui_kittest::Harness<'static, Box<PhotocraftApp>>, u64, u64, u64) {
     let mut s = photocraft_engine::Session::new();
     s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
     let smart = |s: &mut photocraft_engine::Session, name: &str| {
@@ -36,7 +37,7 @@ fn panel() -> (egui_kittest::Harness<'static, PhotocraftApp>, u64, u64, u64) {
     (h, a, b, c)
 }
 
-fn filters(h: &egui_kittest::Harness<'static, PhotocraftApp>, id: u64) -> Vec<String> {
+fn filters(h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>, id: u64) -> Vec<String> {
     match &h.state().session.active().unwrap().doc.layer(LayerId(id)).unwrap().content {
         LayerContent::Smart(sm) => sm.smart_filters.iter().map(|f| f.command.clone()).collect(),
         _ => Vec::new(),
@@ -44,15 +45,15 @@ fn filters(h: &egui_kittest::Harness<'static, PhotocraftApp>, id: u64) -> Vec<St
 }
 
 /// The centre of the Layers panel row named `label`, or of the footer button.
-fn at(h: &egui_kittest::Harness<'static, PhotocraftApp>, label: &str) -> Pos2 {
+fn at(h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>, label: &str) -> Pos2 {
     if crate::layers_panel_nodes::row_drawn(h, label) { crate::layers_panel_nodes::row(h, label).center() } else { h.get_by_label(label).rect().center() }
 }
 
-fn selected(h: &egui_kittest::Harness<'static, PhotocraftApp>, label: &str) -> bool {
+fn selected(h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>, label: &str) -> bool {
     h.get_by_role_and_label(Role::TreeItem, label).accesskit_node().is_selected() == Some(true)
 }
 
-fn click_at(h: &mut egui_kittest::Harness<'static, PhotocraftApp>, p: Pos2) {
+fn click_at(h: &mut egui_kittest::Harness<'static, Box<PhotocraftApp>>, p: Pos2) {
     h.hover_at(p);
     h.run_steps(1);
     h.drag_at(p);
@@ -67,8 +68,8 @@ fn click_at(h: &mut egui_kittest::Harness<'static, PhotocraftApp>, p: Pos2) {
 /// Delete deletes the active layer as usual.
 #[test]
 fn the_delete_key_and_a_selected_filter() {
-    type Case = (&'static str, &'static str, fn(&mut egui_kittest::Harness<'static, PhotocraftApp>, u64), egui::Key, usize, bool);
-    let none: fn(&mut egui_kittest::Harness<'static, PhotocraftApp>, u64) = |_, _| {};
+    type Case = (&'static str, &'static str, fn(&mut egui_kittest::Harness<'static, Box<PhotocraftApp>>, u64), egui::Key, usize, bool);
+    let none: fn(&mut egui_kittest::Harness<'static, Box<PhotocraftApp>>, u64) = |_, _| {};
     let cases: [Case; 5] = [
         ("Delete removes the selected filter", "Gaussian Blur", none, egui::Key::Delete, 1, false),
         ("Backspace on the Smart Filters row clears them", "Smart Filters", none, egui::Key::Backspace, 0, false),
@@ -129,6 +130,43 @@ fn the_delete_key_and_a_selected_filter() {
         if !gone {
             assert_eq!(filters(&h, a).len(), left, "{case}: filters left");
         }
+    }
+}
+
+/// A panel filter lists what a closed group holds, so a Smart Filter row selected there is what Delete removes, not
+/// its smart object (#27796).
+#[test]
+fn delete_removes_a_filter_row_listed_from_a_closed_group() {
+    for (filter, by) in [(json!({"by": "selected"}), FilterBy::Selected), (json!({"by": "name", "name": "Smart A"}), FilterBy::Name)] {
+        let (mut h, a, _, _) = panel();
+        let app = h.state_mut();
+        app.run("layer.select", json!({"layer": a})).unwrap();
+        app.run("layer.groupLayers", json!({"name": "Closed"})).unwrap();
+        let group = crate::layers_panel_nodes::layer_id(app, "Closed");
+        app.session
+            .edit("close", |doc, _| {
+                if let Some(LayerContent::Group(g)) = doc.layer_mut(group).map(|l| &mut l.content) {
+                    g.expanded = false;
+                }
+                Ok(())
+            })
+            .unwrap();
+        app.run("layer.select", json!({"layer": group.0})).unwrap();
+        let ctx = h.ctx.clone();
+        let (r, _) = crate::control::ControlRequest::new("ui.set", json!({"layerFilter": filter}));
+        crate::control::handle(h.state_mut(), &ctx, &r);
+        h.run_steps(4);
+        assert_eq!(h.state().ui.layer_filter.by, by, "{filter}: the filter mode is active");
+
+        let p = at(&h, "Gaussian Blur");
+        click_at(&mut h, p);
+        let doc = &h.state().session.active().unwrap().doc;
+        assert!(matches!(&doc.layer(group).unwrap().content, LayerContent::Group(g) if !g.expanded), "{filter}: the group is still closed");
+        assert!(selected(&h, "Gaussian Blur"), "{filter}: the click selects the row");
+        h.key_press(egui::Key::Delete);
+        h.run_steps(4);
+        assert!(h.state().session.active().unwrap().doc.layer(LayerId(a)).is_some(), "{filter}: the smart object stays");
+        assert_eq!(filters(&h, a), ["filter.other.offset"], "{filter}: the selected Gaussian Blur is gone and Offset remains");
     }
 }
 

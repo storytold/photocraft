@@ -13,7 +13,7 @@ use crate::state::Tool;
 
 /// A 64 × 48 RGB document with its one Background layer red, after a cleared selection (so
 /// Reselect has one to restore). The Red Eye tool is the tool.
-fn app() -> (PhotocraftApp, egui::Context) {
+fn app() -> (Box<PhotocraftApp>, egui::Context) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 64, "height": 48, "background": "white"})).unwrap();
     app.run("edit.fill", json!({"contents": "color", "color": "#d01818"})).unwrap();
@@ -55,8 +55,16 @@ fn state(app: &PhotocraftApp) -> (u64, usize, usize) {
 
 /// Group from Layers… and Load Selection… follow their menu-bar twins, which grey them for the Background
 /// (#12866) and for a lone Background with no saved selection (#13293), as the reference does.
-const NO_SELECTION_GREY: [&str; 7] =
-    ["Blending Options…", "Group from Layers…", "Convert to Layers", "Rasterize Layer", "Rasterize Layer Style", "Free Transform", "Load Selection…"];
+const NO_SELECTION_GREY: [&str; 8] = [
+    "Blending Options…",
+    "Delete Layer",
+    "Group from Layers…",
+    "Convert to Layers",
+    "Rasterize Layer",
+    "Rasterize Layer Style",
+    "Free Transform",
+    "Load Selection…",
+];
 
 fn select(app: &mut PhotocraftApp) {
     app.run("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
@@ -74,7 +82,8 @@ fn inside_a_selection_the_selection_menu_greys_the_reference_rows() {
     let (mut app, ctx) = app();
     select(&mut app);
     right_click(&mut app, 20.0, 20.0);
-    assert_eq!(greyed(&mut app, &ctx), sorted(&["Last Filter", "Fade…"]));
+    // AI Fill… has no command yet (#41); the other two wait for a filter.
+    assert_eq!(greyed(&mut app, &ctx), sorted(&["AI Fill…", "Last Filter", "Fade…"]));
 }
 
 #[test]

@@ -3,7 +3,7 @@ use crate::canvas::{ToolEvent, tool_event, tool_event_response};
 use craft::behavior::geometry::SnapLine;
 use serde_json::json;
 
-fn app_with_box() -> PhotocraftApp {
+fn app_with_box() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
     app.sync_views();
@@ -49,13 +49,14 @@ fn moving_selected_pixels_snaps_their_bounds_not_the_marquee() {
         let mut app = app_with_box();
         app.ui.tool = Tool::Move;
         app.run("select.rect", json!({"x": 20, "y": 20, "width": 100, "height": 90})).unwrap();
+        app.run("view.newGuide", json!({"orientation": "vertical", "position": 300})).unwrap();
         let m = egui::Modifiers { alt, ..Default::default() };
-        // 263 px right puts the piece's left edge 3 px from the target's (the marquee's 20 px off).
+        // 263 px right puts the piece's left edge 3 px from the guide (the marquee's 20 px off).
         let lines = move_drag(&mut app, [323.0, 100.0], m);
-        assert!(has_line(&lines, 300.0), "alt {alt}: a line at the target's edge: {lines:?}");
+        assert!(has_line(&lines, 300.0), "alt {alt}: a line at the guide: {lines:?}");
         app.run("select.drop", json!({})).unwrap();
         let sel = app.session.active().unwrap().doc.selection.as_ref().map(|s| s.content_bounds().x0);
-        assert_eq!(sel, Some(300), "alt {alt}: snapped to the target's edge");
+        assert_eq!(sel, Some(300), "alt {alt}: snapped to the guide");
     }
 }
 
@@ -72,6 +73,81 @@ fn move_tool_snaps_to_other_layer_edges_with_smart_guides() {
     let lines = move_drag(&mut app, [323.0, 100.0], egui::Modifiers::NONE);
     assert!(lines.iter().any(|l| l.position == 300.0 && l.kind.is_smart()), "{lines:?}");
     assert_eq!(mover_bounds(&app).x0, 300);
+}
+
+#[test]
+fn rotate_view_move_excludes_its_own_layer_after_releasing_command() {
+    let mut app = app_with_box();
+    app.ui.tool = Tool::RotateView;
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = true;
+    app.ui.view.show.smart_guides = true;
+    tool_event(&mut app, ToolEvent::Down { x: 60.0, y: 60.0, pressure: 1.0 }, egui::Modifiers::COMMAND);
+    tool_event(&mut app, ToolEvent::Move { x: 85.0, y: 100.0, pressure: 1.0 }, egui::Modifiers::COMMAND);
+
+    tool_event(&mut app, ToolEvent::Move { x: 63.0, y: 100.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    assert_eq!(app.canvas_tools.mover.offset().unwrap().0, 3, "the layer does not snap back to its own edge");
+
+    let lines = tool_event_response(&mut app, ToolEvent::Move { x: 323.0, y: 100.0, pressure: 1.0 }, egui::Modifiers::NONE).snapped;
+    assert!(has_line(&lines, 300.0), "an unrelated layer remains a target");
+    tool_event(&mut app, ToolEvent::Up { x: 323.0, y: 100.0 }, egui::Modifiers::NONE);
+    assert_eq!(mover_bounds(&app).x0, 300);
+    assert_eq!(app.ui.tool, Tool::RotateView);
+}
+
+#[test]
+fn rotate_view_uses_the_point_picked_layer_for_the_first_snap_sample() {
+    for (first_x, expected_dx) in [(63.0, 3), (323.0, 260)] {
+        let mut app = app_with_box();
+        let st = app.session.active().unwrap();
+        let mover = st.active_layer.unwrap();
+        let target = st.doc.walk().into_iter().find(|(_, _, layer)| layer.name == "target").unwrap().2.id;
+        app.run("layer.select", json!({"layer": target.0})).unwrap();
+        app.ui.tool = Tool::RotateView;
+        app.ui.tool_options.move_auto_select = true; // ⌘ takes Auto-Select as set (#9619): on, the press picks
+        app.ui.extras.snap = true;
+        app.ui.view.show.smart_guides = true;
+
+        tool_event(&mut app, ToolEvent::Down { x: 60.0, y: 60.0, pressure: 1.0 }, egui::Modifiers::COMMAND);
+        assert_eq!(app.session.active().unwrap().active_layer, Some(target), "the point pick waits for the drag");
+        let first = tool_event_response(&mut app, ToolEvent::Move { x: first_x, y: 100.0, pressure: 1.0 }, egui::Modifiers::NONE);
+        assert_eq!(app.session.active().unwrap().active_layer, Some(mover), "the drag uses the press modifiers for the pick");
+        assert_eq!(app.canvas_tools.mover.offset().unwrap().0, expected_dx, "the first sample uses the picked layer's exclusions");
+        assert_eq!(has_line(&first.snapped, 300.0), expected_dx == 260, "the previously selected layer remains a snap target");
+
+        let next = tool_event_response(&mut app, ToolEvent::Move { x: 322.0, y: 101.0, pressure: 1.0 }, egui::Modifiers::NONE);
+        assert!(has_line(&next.snapped, 300.0), "the following sample still snaps to the unrelated layer");
+        tool_event(&mut app, ToolEvent::Up { x: 322.0, y: 101.0 }, egui::Modifiers::NONE);
+        assert_eq!(mover_bounds(&app).x0, 300);
+    }
+}
+
+#[test]
+fn rotate_view_move_does_not_draw_a_guide_to_its_own_edge() {
+    let mut app = app_with_box();
+    app.ui.tool = Tool::RotateView;
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = true;
+    tool_event(&mut app, ToolEvent::Down { x: 60.0, y: 60.0, pressure: 1.0 }, egui::Modifiers::COMMAND);
+    let own = tool_event_response(&mut app, ToolEvent::Move { x: 60.0, y: 100.0, pressure: 1.0 }, egui::Modifiers::NONE).snapped;
+    assert_eq!(app.canvas_tools.mover.offset().unwrap().0, 0);
+    assert!(!has_line(&own, 40.0), "the moving layer is not its own Smart Guide target");
+    let other = tool_event_response(&mut app, ToolEvent::Move { x: 320.0, y: 100.0, pressure: 1.0 }, egui::Modifiers::NONE).snapped;
+    assert!(has_line(&other, 300.0), "an unrelated layer still supplies a guide");
+    tool_event(&mut app, ToolEvent::Up { x: 320.0, y: 100.0 }, egui::Modifiers::NONE);
+}
+
+#[test]
+fn rotate_view_move_excludes_the_selection_while_dragging_its_pixels() {
+    let mut app = app_with_box();
+    app.ui.tool = Tool::RotateView;
+    app.run("select.rect", json!({"x": 40, "y": 40, "width": 40, "height": 40})).unwrap();
+    tool_event(&mut app, ToolEvent::Down { x: 60.0, y: 60.0, pressure: 1.0 }, egui::Modifiers::COMMAND);
+    tool_event(&mut app, ToolEvent::Move { x: 70.0, y: 90.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    assert!(app.canvas_tools.mover.layer_drag().unwrap().moves_selection);
+    assert!(!snap(&app, 0).options().selection, "the selection moves together with its pixels");
+    tool_event(&mut app, ToolEvent::Up { x: 70.0, y: 90.0 }, egui::Modifiers::NONE);
 }
 
 /// The auto-selected layer is the moving set; an empty layer gives no box and no snap.
@@ -163,7 +239,7 @@ fn snap_targets_follow_the_document() {
     app.ui.view.snap_to.guides = false;
     assert!(near(&app, &[], Axis::Y, 321.0).is_none());
     // The selection's edges: not a target while the Move tool would carry its pixels (#6290).
-    app.ui.tool = Tool::RectMarquee;
+    app.ui.tool = Tool::Rectangle;
     app.run("select.rect", json!({"x": 120, "y": 100, "width": 60, "height": 50})).unwrap();
     assert_eq!(near(&app, &[], Axis::Y, 120.0), Some((SnapKind::Selection, 120.0)));
     app.run("select.deselect", json!({})).unwrap();
@@ -200,7 +276,7 @@ fn snap_targets_follow_the_document() {
 }
 
 /// A group of two layers (40..90 x 40..80 and 100..140 x 100..130) selected, as one layer.
-fn app_with_group() -> PhotocraftApp {
+fn app_with_group() -> Box<PhotocraftApp> {
     let mut app = app_with_box();
     app.run("layer.new.layer", json!({"name": "second"})).unwrap();
     app.run("select.rect", json!({"x": 100, "y": 100, "width": 40, "height": 30})).unwrap();
@@ -249,27 +325,27 @@ fn a_group_is_framed_by_the_layers_inside_it() {
 fn a_dragged_group_snaps_to_other_layers() {
     let mut app = app_with_group();
     // 72 px down puts the group's bottom edge (130 -> 202) 2 px past the target's top (200); no
-    // other edge or centre is within reach.
-    group_drag(&mut app, [60.0, 60.0], [80.0, 132.0]);
+    // other edge or centre is as near, and 38 px right is out of reach of everything.
+    group_drag(&mut app, [60.0, 60.0], [98.0, 132.0]);
     let (m, s) = (child_bounds(&app, "mover"), child_bounds(&app, "second"));
-    assert_eq!((m.x0, m.y0, s.y0), (60, 110, 170), "snapped 2 px up, the layers kept their spacing");
+    assert_eq!((m.x0, m.y0, s.y0), (78, 110, 170), "snapped 2 px up, the layers kept their spacing");
 }
 
-/// #13418: a moving group's layers are not snap targets, or it would snap to where it started.
+/// #28346: a moving group snaps to where its layers started, not to where the group itself did.
 #[test]
-fn a_dragged_group_does_not_snap_to_its_own_layers() {
+fn a_dragged_group_snaps_to_where_its_own_layers_started() {
     let mut app = app_with_group();
     // +46, +3: the group's left edge (86) is 4 px from where the mover's right edge was (90) and
-    // its top (43) 3 px from where the mover's top was (40); nothing else is in reach.
+    // its top (43) 3 px from where the mover's top was (40).
     group_drag(&mut app, [60.0, 60.0], [106.0, 63.0]);
     let b = child_bounds(&app, "mover");
-    assert_eq!((b.x0, b.y0), (86, 43), "moved by the raw offset");
+    assert_eq!((b.x0, b.y0), (90, 40), "pulled to the mover's start box");
 }
 
-/// Selected pixels float off the active layer alone: a layer linked to it stays put, so the
-/// pixels still snap to it.
+/// Selected pixels float off the active layer alone: a layer linked to it stays put, and is no snap
+/// target either, as no other layer is (#28927).
 #[test]
-fn moving_selected_pixels_snaps_to_a_linked_layer() {
+fn moving_selected_pixels_leaves_a_linked_layer_and_does_not_snap_to_it() {
     let mut app = app_with_box();
     app.run("layer.new.layer", json!({"name": "linked"})).unwrap();
     app.run("select.rect", json!({"x": 150, "y": 120, "width": 40, "height": 20})).unwrap();
@@ -287,6 +363,6 @@ fn moving_selected_pixels_snaps_to_a_linked_layer() {
     group_drag(&mut app, [60.0, 60.0], [60.0, 97.0]);
     app.run("select.drop", json!({})).unwrap();
     let sel = app.session.active().unwrap().doc.selection.as_ref().map(|s| s.content_bounds().y0);
-    assert_eq!(sel, Some(80), "snapped to the linked layer's top");
+    assert_eq!(sel, Some(77), "stays 3 px above the linked layer's top");
     assert_eq!(child_bounds(&app, "linked").y0, 120, "the linked layer stayed put");
 }

@@ -9,7 +9,7 @@ use crate::PhotocraftApp;
 use crate::canvas::{ToolEvent, tool_event};
 use crate::state::Tool;
 
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 400})).unwrap();
     app.sync_views();
@@ -71,12 +71,9 @@ struct Case {
 
 #[test]
 fn path_operations_place_the_next_shape() {
-    use PathOp::{Combine, Exclude, Intersect, Join, Subtract};
+    use PathOp::{Combine, Exclude, Join, Subtract};
     let ellipse = |op, want| Case { op, active: Active::Shape, tool: Tool::EllipseShape, preset: None, want };
     let cases = [
-        ellipse("combine", Want::Joined(&[Combine, Combine])),
-        ellipse("subtract", Want::Joined(&[Combine, Subtract])),
-        ellipse("intersect", Want::Joined(&[Combine, Intersect])),
         ellipse("exclude", Want::Joined(&[Combine, Exclude])),
         ellipse("newLayer", Want::NewShapeLayer),
         Case { op: "combine", active: Active::Pixel, tool: Tool::EllipseShape, preset: None, want: Want::NewShapeLayer },

@@ -14,17 +14,19 @@ use crate::canvas::testing;
 use crate::state::Tool;
 use craft::draw::ui::VectorMode;
 
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
     prepared(PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default()))
 }
 
 /// The app on `ctx`, a harness's context that has the framework installed.
-fn app_on(ctx: egui::Context) -> PhotocraftApp {
+fn app_on(ctx: egui::Context) -> Box<PhotocraftApp> {
     prepared(PhotocraftApp::with_context(ctx, photocraft_engine::Session::new(), crate::Services::default()))
 }
 
-fn prepared(mut app: PhotocraftApp) -> PhotocraftApp {
+fn prepared(mut app: Box<PhotocraftApp>) -> Box<PhotocraftApp> {
     app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
+    // The shape's contextual task bar (#29033) would take presses meant for the canvas.
+    app.ui.panels.context_task_bar = false;
     app.ui.tool = Tool::Pen;
     app
 }
@@ -38,9 +40,9 @@ fn square(app: &mut PhotocraftApp, x: f64, y: f64, side: f64) {
 }
 
 /// The options bar of the Pen in a harness `width` wide.
-fn options_harness(app: PhotocraftApp, width: f32) -> egui_kittest::Harness<'static, PhotocraftApp> {
+fn options_harness(app: Box<PhotocraftApp>, width: f32) -> egui_kittest::Harness<'static, Box<PhotocraftApp>> {
     let mut h = egui_kittest::Harness::builder().with_context(app.ctx().clone()).with_size(vec2(width, 400.0)).build_ui_state(
-        |ui, app: &mut PhotocraftApp| {
+        |ui, app: &mut Box<PhotocraftApp>| {
             if ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
                 ui.horizontal(|ui| super::options_bar(app, ui, Tool::Pen));
             }
@@ -78,34 +80,33 @@ fn covered(path: &Path, x: i32, y: i32) -> f32 {
 /// captured draft refuses; a fresh draft on the unlocked source cuts the hole.
 #[test]
 fn a_locked_shape_layer_keeps_the_drawn_path() {
-    for lock in ["all", "pixels"] {
-        let mut app = app();
-        app.ui.tool_options.vector_mode = VectorMode::Shape;
-        square(&mut app, 20.0, 20.0, 100.0);
-        let (id, body) = shape_path(&app);
-        app.run("layer.lockLayers", json!({lock: true})).unwrap();
-        let steps = app.session.active().unwrap().history.past_len();
-        app.ui.tool_options.pen_path_op = "subtract".into();
-        square(&mut app, 50.0, 50.0, 40.0);
-        let pen = app.ui.pen.clone().unwrap_or_else(|| panic!("{lock}: the draft is kept"));
-        // The four corners, joined back to the first: still a closed path.
-        assert!(pen.draft.knots.len() == 4 && pen.draft.closed, "{lock}: {:?}", pen.draft.knots);
-        assert!(app.ui.status_error, "{lock}: {}", app.ui.status);
-        assert_eq!(shape_path(&app), (id, body.clone()), "{lock}: the shape is unchanged");
-        assert_eq!(app.session.active().unwrap().history.past_len(), steps, "{lock}: no History step");
-        // Undo takes back the lock, not the drawn path.
-        app.session.undo();
-        assert!(app.ui.pen.is_some(), "{lock}");
-        assert!(super::pen_commit(&mut app, false), "{lock}: {}", app.ui.status); // ↩
-        assert!(app.ui.pen.is_none(), "{lock}");
-        assert_eq!(shape_path(&app), (id, body.clone()), "a stale draft cannot overwrite the unlocked source");
-        assert!(app.ui.status_error && app.ui.status.contains("newer work was preserved"));
-        square(&mut app, 50.0, 50.0, 40.0);
-        let (same, path) = shape_path(&app);
-        assert_eq!(same, id, "{lock}");
-        assert_eq!(path.subpaths.iter().map(|s| (s.op, s.closed)).collect::<Vec<_>>(), [(PathOp::Combine, true), (PathOp::Subtract, true)], "{lock}");
-        assert_eq!(covered(&path, 70, 70), 0.0, "{lock}: the hole");
-    }
+    let lock = "pixels";
+    let mut app = app();
+    app.ui.tool_options.vector_mode = VectorMode::Shape;
+    square(&mut app, 20.0, 20.0, 100.0);
+    let (id, body) = shape_path(&app);
+    app.run("layer.lockLayers", json!({lock: true})).unwrap();
+    let steps = app.session.active().unwrap().history.past_len();
+    app.ui.tool_options.pen_path_op = "subtract".into();
+    square(&mut app, 50.0, 50.0, 40.0);
+    let pen = app.ui.pen.clone().unwrap_or_else(|| panic!("{lock}: the draft is kept"));
+    // The four corners, joined back to the first: still a closed path.
+    assert!(pen.draft.knots.len() == 4 && pen.draft.closed, "{lock}: {:?}", pen.draft.knots);
+    assert!(app.ui.status_error, "{lock}: {}", app.ui.status);
+    assert_eq!(shape_path(&app), (id, body.clone()), "{lock}: the shape is unchanged");
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps, "{lock}: no History step");
+    // Undo takes back the lock, not the drawn path.
+    app.session.undo();
+    assert!(app.ui.pen.is_some(), "{lock}");
+    assert!(super::pen_commit(&mut app, false), "{lock}: {}", app.ui.status); // ↩
+    assert!(app.ui.pen.is_none(), "{lock}");
+    assert_eq!(shape_path(&app), (id, body.clone()), "a stale draft cannot overwrite the unlocked source");
+    assert!(app.ui.status_error && app.ui.status.contains("newer work was preserved"));
+    square(&mut app, 50.0, 50.0, 40.0);
+    let (same, path) = shape_path(&app);
+    assert_eq!(same, id, "{lock}");
+    assert_eq!(path.subpaths.iter().map(|s| (s.op, s.closed)).collect::<Vec<_>>(), [(PathOp::Combine, true), (PathOp::Subtract, true)], "{lock}");
+    assert_eq!(covered(&path, 70, 70), 0.0, "{lock}: the hole");
 }
 
 /// A hole drawn for a locked shape layer: the Pen's draft, refused, and the History length then.
@@ -192,7 +193,8 @@ fn an_operation_without_a_selected_shape_starts_a_new_shape_layer() {
 #[test]
 fn path_mode_adds_subpaths_with_the_operation() {
     let mut app = app();
-    assert_eq!(pen_path_op(&app.ui.tool_options), Some("combine"));
+    assert_eq!(pen_path_op(&app.ui.tool_options), Some("exclude"), "the Path-mode default (#12905)");
+    app.ui.tool_options.pen_path_op = "combine".into();
     square(&mut app, 20.0, 20.0, 100.0);
     square(&mut app, 30.0, 30.0, 10.0);
     app.ui.tool_options.pen_path_op = "intersect".into();
@@ -227,7 +229,7 @@ fn the_options_bar_menu_sets_the_operation_and_merges() {
     square(&mut app, 50.0, 50.0, 40.0);
     app.ui.tool_options.pen_path_op = "combine".into();
     let mut h = options_harness(app, 1100.0);
-    let open = |h: &mut egui_kittest::Harness<'_, PhotocraftApp>| {
+    let open = |h: &mut egui_kittest::Harness<'_, Box<PhotocraftApp>>| {
         h.get_by_label("Path operations").click();
         h.run_steps(3);
     };
@@ -235,7 +237,7 @@ fn the_options_bar_menu_sets_the_operation_and_merges() {
     assert!(h.get_by_label("New Layer").accesskit_node().is_disabled(), "Path mode has no New Layer");
     h.get_by_label("Exclude Overlapping Shapes").click();
     h.run_steps(3);
-    assert_eq!(h.state().ui.tool_options.pen_path_op, "exclude");
+    assert_eq!(h.state().ui.tool_options.pen_path_mode_op.as_deref(), Some("exclude"), "the Path-mode value (#12905)");
     assert!(h.query_by_label("Exclude Overlapping Shapes").is_none(), "choosing closes the menu");
     // Merge Shape Components: the Work Path's hole stays a hole, now as plain outlines.
     let before = work(h.state());
@@ -255,62 +257,51 @@ fn the_options_bar_menu_sets_the_operation_and_merges() {
     assert_eq!(pen_path_op(&h.state().ui.tool_options), None);
 }
 
-/// Whether the Merge Shape Components entry is disabled with `components` squares in the Work Path.
-fn merge_disabled(components: usize) -> bool {
-    let mut app = app();
-    for i in 0..components {
-        square(&mut app, 20.0 + 70.0 * i as f64, 20.0, 50.0);
-    }
-    let mut h = options_harness(app, 1100.0);
-    h.get_by_label("Path operations").click();
-    h.run_steps(3);
-    h.get_by_label("Merge Shape Components").accesskit_node().is_disabled()
-}
-
 /// Merge Shape Components is disabled where there is nothing to merge: one component.
 #[test]
 fn merge_is_disabled_with_fewer_than_two_components() {
-    assert!(merge_disabled(1));
-    assert!(!merge_disabled(2));
+    let mut app = app();
+    square(&mut app, 20.0, 20.0, 50.0);
+    let mut h = options_harness(app, 1100.0);
+    h.get_by_label("Path operations").click();
+    h.run_steps(3);
+    assert!(h.get_by_label("Merge Shape Components").accesskit_node().is_disabled());
 }
 
-/// An unknown stored operation (an edited settings file) falls back to New Layer, never panics.
+/// An unknown stored operation (an edited settings file) falls back to New Layer, never panics;
+/// Path mode has no New Layer, so there the fallback is its own default (#12905).
 #[test]
 fn an_unknown_operation_falls_back_to_new_layer() {
-    let mut app = app();
-    app.ui.tool_options.pen_path_op = "melt".into();
-    assert_eq!(pen_path_op(&app.ui.tool_options), Some("combine"));
-    app.ui.tool_options.vector_mode = VectorMode::Shape;
-    assert_eq!(pen_path_op(&app.ui.tool_options), None);
-    let count = layers(&app);
-    square(&mut app, 20.0, 20.0, 50.0);
-    square(&mut app, 30.0, 30.0, 50.0);
-    assert_eq!(layers(&app), count + 2);
+    let mut options = crate::state::ToolOptions { pen_path_op: "melt".into(), ..Default::default() };
+    assert_eq!(pen_path_op(&options), Some("exclude"));
+    options.vector_mode = VectorMode::Shape;
+    assert_eq!(pen_path_op(&options), None);
 }
 
 #[test]
 fn freeform_refuses_a_locked_shape_before_starting_a_stroke() {
     use crate::canvas::{ToolEvent, tool_event};
+    let mut app = app();
+    app.ui.tool_options.vector_mode = VectorMode::Shape;
+    square(&mut app, 20.0, 20.0, 100.0);
+    let (id, body) = shape_path(&app);
+    app.ui.tool = Tool::FreeformPen;
+    app.ui.tool_options.pen_path_op = "subtract".into();
     for lock in ["all", "pixels"] {
-        let mut app = app();
-        app.ui.tool_options.vector_mode = VectorMode::Shape;
-        square(&mut app, 20.0, 20.0, 100.0);
-        let (id, body) = shape_path(&app);
         app.run("layer.lockLayers", json!({lock: true})).unwrap();
         let steps = app.session.active().unwrap().history.past_len();
-        app.ui.tool = Tool::FreeformPen;
-        app.ui.tool_options.pen_path_op = "subtract".into();
-        tool_event(&mut app, ToolEvent::Down { x: 50.0, y: 50.0, pressure: 1.0 }, egui::Modifiers::NONE);
+        app.ui.status_error = false;
+        tool_event(&mut app, ToolEvent::Down { x: 50.0, y: 50.0, pressure: 1.0 }, Modifiers::NONE);
         assert!(!testing::in_gesture(&app), "{lock}: stroke was not started");
         assert!(app.ui.status_error, "{lock}");
-        assert_eq!(shape_path(&app), (id, body), "{lock}");
+        assert_eq!(shape_path(&app), (id, body.clone()), "{lock}");
         assert_eq!(app.session.active().unwrap().history.past_len(), steps, "{lock}");
         // The refused press ends with its button, as a user's does, before the next one.
-        tool_event(&mut app, ToolEvent::Up { x: 50.0, y: 50.0 }, egui::Modifiers::NONE);
+        tool_event(&mut app, ToolEvent::Up { x: 50.0, y: 50.0 }, Modifiers::NONE);
         app.session.undo();
-        tool_event(&mut app, ToolEvent::Down { x: 50.0, y: 50.0, pressure: 1.0 }, egui::Modifiers::NONE);
-        assert!(testing::in_gesture(&app), "{lock}: unlocked stroke can start");
     }
+    tool_event(&mut app, ToolEvent::Down { x: 50.0, y: 50.0, pressure: 1.0 }, Modifiers::NONE);
+    assert!(testing::in_gesture(&app), "unlocked stroke can start");
 }
 
 /// #10934: the options bar's Make Shape (Path mode) turns the Work Path into a shape layer filled

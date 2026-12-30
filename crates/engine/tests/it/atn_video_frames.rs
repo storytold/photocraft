@@ -19,7 +19,7 @@ const EVENTS: [(&str, &str); 3] = [
 ];
 
 /// Build typed source fixtures without asking the mapper to generate its own oracle.
-fn file(item: AtnItem) -> Vec<u8> {
+pub(super) fn file(item: AtnItem) -> Vec<u8> {
     atn::write(&AtnFile {
         name: UnicodeString::new_nul("Video"),
         actions: vec![AtnAction { name: UnicodeString::new_nul("Frame edit"), items: vec![item], ..Default::default() }],
@@ -28,40 +28,40 @@ fn file(item: AtnItem) -> Vec<u8> {
     .unwrap()
 }
 
-fn item(event: &str, descriptor: Option<Descriptor>) -> AtnItem {
+pub(super) fn item(event: &str, descriptor: Option<Descriptor>) -> AtnItem {
     AtnItem { event: AtnEvent::name(event), descriptor, ..Default::default() }
 }
 
 /// Exercise strict public export: skipping an unrepresentable step cannot pass this check.
-fn saved(action: &Action) -> AtnItem {
+pub(super) fn saved(action: &Action) -> AtnItem {
     let (bytes, skipped) = atn_cmds::export("Video", &[action], &[], false).unwrap();
     assert!(skipped.is_empty());
     atn::parse(&bytes).unwrap().actions[0].items[0].clone()
 }
 
 /// Playback tests require a native mapping, rather than a successfully loaded kept step.
-fn load(s: &mut Session, source: AtnItem) {
+pub(super) fn load(s: &mut Session, source: AtnItem) {
     let bytes = file(source);
     let report = s.execute("actions.load", json!({"data":photocraft_engine::paint::tile::b64_encode(&bytes)})).unwrap();
     assert_eq!(report["unsupported"], json!([]));
 }
 
 /// Compare actual pixel markers; VideoData equality checks only stack shape.
-fn pixels(s: &Session, id: LayerId, original: bool) -> Vec<Vec<f32>> {
+pub(super) fn pixels(s: &Session, id: LayerId, original: bool) -> Vec<Vec<f32>> {
     let video = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
     let frames = if original { video.original_frames.as_ref().unwrap() } else { &video.frames };
     frames.iter().map(|frame| frame.pixel(0, 0)).collect()
 }
 
 /// Distinguish both frame order and original footage from the altered display cache.
-fn fixture(depth: u32) -> (Session, LayerId) {
+pub(super) fn fixture(depth: u32) -> (Session, LayerId) {
     let mut s = Session::new();
     s.execute("file.new", json!({"width":2,"height":2,"depth":depth,"background":"transparent"})).unwrap();
     s.execute("timeline.create", json!({"duration":3,"fps":24})).unwrap();
     let result = s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
     let id = LayerId(result["layer"].as_u64().unwrap());
     let state = s.active_mut().unwrap();
-    let doc = Arc::make_mut(&mut state.doc);
+    let doc = Arc::make_mut(state.doc_mut());
     let mut frames = Vec::new();
     for red in [0.25, 0.5, 0.75] {
         let mut frame = photocraft_raster::Surface::new(doc.pixel_format());
@@ -138,10 +138,11 @@ fn playback_edits_the_current_frame_and_original_stack_with_undo_redo_at_each_de
             assert_eq!(pixels(&s, id, false), expected(&before), "{depth}/{event}");
             assert_eq!(pixels(&s, id, true), expected(&originals), "original {depth}/{event}");
             let t = s.active().unwrap().doc.timeline.as_ref().unwrap();
-            assert_eq!((t.current, t.work_start, t.work_end), (1, 1, 2));
+            let current = if event == "deleteFrame" { 1 } else { 2 };
+            assert_eq!((t.current, t.work_start, t.work_end), (current, 1, 2));
             assert_eq!(t.duration, if event == "deleteFrame" { 3 } else { 4 });
             let LayerContent::Raster(display) = &s.active().unwrap().doc.layer(id).unwrap().content else { panic!("video display") };
-            assert_eq!(display.pixel(0, 0), expected(&before)[1]);
+            assert_eq!(display.pixel(0, 0), expected(&before)[current]);
             s.execute("history.undo", json!({})).unwrap();
             assert_eq!(pixels(&s, id, false), before);
             assert_eq!(pixels(&s, id, true), originals);
@@ -158,7 +159,7 @@ fn playback_edits_the_current_frame_and_original_stack_with_undo_redo_at_each_de
 fn deleting_the_last_frame_keeps_its_pixels() {
     let (mut s, id) = fixture(8);
     let state = s.active_mut().unwrap();
-    let doc = Arc::make_mut(&mut state.doc);
+    let doc = Arc::make_mut(state.doc_mut());
     let layer = doc.layer_mut(id).unwrap();
     let video = layer.video.as_mut().unwrap();
     video.frames.truncate(1);

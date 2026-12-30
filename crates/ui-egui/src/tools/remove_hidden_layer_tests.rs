@@ -1,6 +1,6 @@
 //! #12554: a Remove stroke on a hidden active layer does nothing, as in the reference
 //! application: no message, no alert, no stroke overlay, no job, no History state. The other
-//! painting tools keep their alert or status-bar error, and the unmeasured cases keep today's.
+//! painting tools keep their alert, and the unmeasured cases keep today's.
 
 use egui::Modifiers;
 use serde_json::json;
@@ -13,7 +13,7 @@ use crate::canvas::{ToolEvent, tool_event};
 const ERROR: &str = photocraft_engine::hidden_target::HIDDEN;
 
 /// [`app`] with its active layer hidden.
-fn hidden(tool: Tool) -> PhotocraftApp {
+fn hidden(tool: Tool) -> Box<PhotocraftApp> {
     let mut app = app(tool);
     let id = active(&app);
     app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
@@ -49,14 +49,11 @@ fn a_hidden_active_layer_is_quiet() {
 fn the_other_tools_keep_their_message() {
     refused(&mut hidden(Tool::Brush), "Could not use the brush tool because the target layer is hidden.");
     refused(&mut hidden(Tool::Smudge), "Could not use the smudge tool because the target layer is hidden.");
-    for tool in [Tool::Pencil, Tool::Eraser, Tool::SpotHealing, Tool::Healing, Tool::CloneStamp] {
-        let mut app = hidden(tool);
-        let before = steps(&app);
-        stroke(&mut app);
-        assert_eq!((app.ui.status.as_str(), app.ui.status_error), (ERROR, true), "{tool:?}");
-        assert!(alerts(&app).is_empty(), "{tool:?}: {:?}", alerts(&app));
-        assert_eq!(steps(&app), before, "{tool:?}");
-    }
+    refused(&mut hidden(Tool::Healing), "Could not use the healing brush because the target layer is hidden.");
+    refused(&mut hidden(Tool::CloneStamp), "Could not use the clone stamp tool because the target layer is hidden.");
+    // The Spot Healing Brush has its own alert since #12581.
+    refused(&mut hidden(Tool::Eraser), "Could not use the eraser because the target layer is hidden.");
+    refused(&mut hidden(Tool::Pencil), "Could not use the pencil because the target layer is hidden.");
 }
 
 /// Not measured: a hidden layer inside a hidden group, a hidden layer with its mask targeted,

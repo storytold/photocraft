@@ -47,7 +47,8 @@ fn fields_of(app: &PhotocraftApp, id: DialogId) -> DialogFields {
 }
 
 /// A document with one Smart Object holding Box Blur and Smart Sharpen, wrapped in an app that renders on the calling thread.
-pub(crate) fn app(depth: u32, mode: &str) -> (PhotocraftApp, LayerId) {
+/// The notice about the filters above the edited one has its "Don't show again" ticked: `stacked_preview_tests` covers it.
+pub(crate) fn app(depth: u32, mode: &str) -> (Box<PhotocraftApp>, LayerId) {
     let mut s = photocraft_engine::Session::new();
     s.execute("file.new", json!({"width": 64, "height": 48, "depth": depth, "mode": mode})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Smart Object"})).unwrap();
@@ -61,6 +62,7 @@ pub(crate) fn app(depth: u32, mode: &str) -> (PhotocraftApp, LayerId) {
     s.execute("filter.sharpen.smartSharpen", json!({"amount": 125, "radius": 2})).unwrap();
     let mut app = PhotocraftApp::new(s, Default::default());
     app.background_jobs = false;
+    crate::dialogs::alerts::remember_skip(&mut app, FILTERS_ABOVE_PREF);
     (app, layer)
 }
 
@@ -108,12 +110,29 @@ fn blending_edits_one_filter_with_percent_opacity_and_undo_redo() {
         let target = target(&app, layer, 0).unwrap();
         let (cmd, params) = blend_command(&app, &target, &fields_of(&app, id)).unwrap();
         let before = app.session.active().unwrap().doc.clone();
-        let expected = crate::filter_dialog::preview_document(&before, Some(layer), &cmd, &params, 1).unwrap();
+        // The command on a copy of the document: the preview no longer renders the filter above the edited one (#26617).
+        let mut copy = photocraft_engine::Session::new();
+        copy.add_document(before.as_ref().clone(), None);
+        copy.execute(&cmd, params.clone()).unwrap();
+        let expected = copy.active().unwrap().doc.clone();
+        // The preview is the same command with the filter above switched off.
+        let mut reduced = before.as_ref().clone();
+        let LayerContent::Smart(sm) = &mut reduced.layer_mut(layer).unwrap().content else { panic!("smart") };
+        sm.smart_filters[1].visible = false;
+        let mut copy = photocraft_engine::Session::new();
+        copy.add_document(reduced, None);
+        copy.execute(&cmd, params.clone()).unwrap();
+        let preview = crate::filter_dialog::preview_document(&before, Some(layer), &cmd, &params, 1).unwrap();
+        assert_eq!(
+            preview.layer(layer).unwrap().surface().unwrap().read_region(before.bounds()),
+            copy.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().read_region(before.bounds()),
+            "the preview shows what OK commits for the stack up to the edited filter"
+        );
         assert_eq!(app.session.active().unwrap().history.past_len(), steps);
         confirm(&mut app, id);
         let changed = filters(&app, layer);
         assert!((changed[0].opacity - 0.01).abs() < 1e-6);
-        assert_eq!(blend_key(changed[0].blend), blend);
+        assert_eq!((changed[0].blend).key().to_string(), blend);
         assert_eq!(serde_json::to_value(&changed[1]).unwrap(), serde_json::to_value(&original[1]).unwrap());
         assert_eq!(photocraft_engine::smart_cmds::contents_of(&app.session.active().unwrap().doc, layer).unwrap(), source);
         assert_eq!(app.session.active().unwrap().doc.layer(layer).unwrap().blend, BlendMode::Normal);
@@ -161,6 +180,7 @@ fn stale_filter_dialogs_cannot_edit_a_switched_or_changed_target() {
         let id = open(&mut app, layer, 0).unwrap();
         let params = match command {
             "file.new" => json!({"width": 16,"height":16}),
+            "edit.undo" => json!({}),
             "layer.smartFilter.move" => json!({"layer":layer.0,"index":0,"to":1}),
             _ => json!({"layer":layer.0,"index":0}),
         };
@@ -178,7 +198,7 @@ fn reduced_preview_scales_placement_stack_and_mask_without_adding_filters() {
     let (mut app, layer) = app(16, "rgb");
     // A half-visible shared mask, different from the layer mask.
     let st = app.session.active_mut().unwrap();
-    let doc = Arc::make_mut(&mut st.doc);
+    let doc = Arc::make_mut(st.doc_mut());
     let LayerContent::Smart(sm) = &mut doc.layer_mut(layer).unwrap().content else { panic!() };
     let mut mask = photocraft_doc::LayerMask::reveal_all();
     mask.surface.fill_rect(photocraft_geom::Rect::new(32, 0, 64, 48), &[0.0]);
@@ -234,10 +254,7 @@ fn blending_does_not_follow_layer_selection_or_the_layer_mask_target() {
     confirm(&mut app, id);
     assert_eq!(smart(&app, layer).smart_filters[0].opacity, 0.25);
     assert_eq!(app.session.active().unwrap().active_layer, Some(selected));
-    assert_eq!(
-        crate::surface_fingerprint(&app.session.active().unwrap().doc.layer(selected).unwrap().mask.as_ref().unwrap().surface),
-        crate::surface_fingerprint(&mask)
-    );
+    assert_eq!(app.session.active().unwrap().doc.layer(selected).unwrap().mask.as_ref().unwrap().surface.generation(), mask.generation());
 }
 
 /// Blending an Invert smart filter keeps the translucent pixels' alpha at 8, 16 and 32 bits.

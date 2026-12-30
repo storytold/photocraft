@@ -8,11 +8,12 @@ use photocraft_ui_egui::PhotocraftApp;
 use photocraft_ui_egui::control::{ControlRequest, Reply, handle};
 use serde_json::{Value, json};
 
-type Harness = egui_kittest::Harness<'static, PhotocraftApp>;
+type Harness = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
 
 fn harness() -> Harness {
     let mut h = Harness::builder().with_size(egui::vec2(1100.0, 720.0)).with_pixels_per_point(1.0).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        crate::longer_scratch_wait();
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
         app.session.prefs.edit(|p| p.interface.language = "en".into());
         app
@@ -52,9 +53,9 @@ fn setup(h: &mut Harness, all_layers: bool) -> LayerId {
         app.run("tools.setColors", json!({"foreground": [1.0, 0.0, 0.0, 1.0]})).expect("red foreground");
         app.ui.extras.rulers = false;
         let o = &mut app.ui.tool_options;
-        o.tolerance = 0.0;
-        o.anti_alias = false;
-        o.contiguous = true;
+        o.bucket_tolerance = 0.0;
+        o.bucket_anti_alias = false;
+        o.bucket_contiguous = true;
         o.sample_all.paint_bucket = all_layers;
         o.bucket_fill_pattern = false;
         o.fill_opacity = 100.0;

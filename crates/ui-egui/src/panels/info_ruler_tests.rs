@@ -11,7 +11,7 @@ use crate::PhotocraftApp;
 use crate::state::Tool;
 
 /// An 800 × 600 document at 72 ppi with the Ruler tool active and rulers in pixels.
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 800, "height": 600, "resolution": 72})).unwrap();
     app.run("prefs.set", json!({"path": "unitsAndRulers.rulers", "value": "pixels"})).unwrap();
@@ -57,6 +57,20 @@ fn the_measurement_scale_never_changes_them() {
     let r = ruler_rows(&app).expect("the ruler cells");
     assert_eq!(measure(&r), ["-36.9°", "250.00"]);
     assert_eq!(r.size, Some([200.0, 150.0]));
+}
+
+#[test]
+fn ruler_angles_show_positive_zero_after_rounding_and_keep_meaningful_signs() {
+    assert_eq!(super::ruler_angle_readout(-0.0), "0.0°", "true negative zero");
+    assert_eq!(super::ruler_angle_readout(-0.04), "0.0°", "a small negative angle that rounds to zero");
+    assert_eq!(super::ruler_angle_readout(-1.25), "-1.2°", "the existing one-decimal half-tie formatting");
+
+    let mut app = app();
+    for (end, expected) in [([300.0, 100.0], "0.0°"), ([300.0, 100.1], "0.0°"), ([300.0, 150.0], "-14.0°")] {
+        app.run("image.analysis.rulerTool", json!({"start": [100, 100], "end": end})).unwrap();
+        let rows = ruler_rows(&app).expect("the ruler cells");
+        assert_eq!(measure(&rows)[0], expected, "the Info ruler angle for end point {end:?}");
+    }
 }
 
 #[test]

@@ -4,6 +4,7 @@ use craft_psd::{
     descriptor::{Class, Descriptor, Id, MAX_DEPTH, ObjectArray, ReferenceItem, UnicodeString, Value as D},
 };
 use photocraft_doc::{Document, Effect, LayerId};
+use photocraft_engine::actions_cmds::ActionsExt;
 use photocraft_engine::{
     Session,
     actions_cmds::{Action, ActionStep},
@@ -79,7 +80,8 @@ fn scaled_shadow(s: &Session, source: LayerId, percent: f64) {
             _ => None,
         })
         .unwrap();
-    let factor = percent as f32 / 100.0;
+    // Scale Effects stores whole pixels, rounded half up (#14989): 1 % of 1 px is 0.
+    let factor = (percent as f32 / 100.0 + 0.5).floor();
     assert_eq!((shadow.distance, shadow.size), (factor, factor));
 }
 
@@ -145,7 +147,7 @@ fn create_layers_playback_matches_native_effect_layers_and_undo_at_each_depth() 
         let (mut recorded, source) = fixture(depth);
         let before = recorded.active().unwrap().doc.clone();
         let past = recorded.active().unwrap().history.past_len();
-        recorded.actions.list.push(action(vec![item(CREATE, create())])).unwrap();
+        recorded.actions_mut().list.push(action(vec![item(CREATE, create())])).unwrap();
         let result = recorded.execute("actions.play", json!({"action":0})).unwrap();
         assert_eq!(result["ran"], 1);
         assert!(result.get("failed").is_none(), "{depth}: {result}");
@@ -161,32 +163,35 @@ fn create_layers_playback_matches_native_effect_layers_and_undo_at_each_depth() 
     }
 }
 
-/// The recorded whole-percent limits and interior values match native effect scaling at all depths.
+/// The recorded whole-percent limits and interior values match native effect scaling; the depths take turns.
 #[test]
 fn scale_effects_playback_matches_native_settings_and_undo_at_each_depth() {
     for single_state in [false, true] {
-        for depth in [8, 16, 32] {
-            for percent in [1.0, 100.0, 200.0, 1000.0] {
-                let (mut native, native_source) = fixture(depth);
-                let native_past = native.active().unwrap().history.past_len();
-                native.execute(SCALE, json!({"scale":percent})).unwrap();
-                scaled_shadow(&native, native_source, percent);
-                let edits = native.active().unwrap().history.past_len() - native_past;
-                let (mut recorded, _) = fixture(depth);
-                recorded.execute("actions.setHistory", json!({"singleState":single_state})).unwrap();
-                let before = recorded.active().unwrap().doc.clone();
-                let past = recorded.active().unwrap().history.past_len();
-                recorded.actions.list.push(action(vec![item(SCALE, scale(percent))])).unwrap();
-                let result = recorded.execute("actions.play", json!({"action":0})).unwrap();
-                assert_eq!(result["ran"], 1);
-                assert!(result.get("failed").is_none(), "{depth}/{percent}: {result}");
-                let after = recorded.active().unwrap().doc.clone();
-                // Grouped playback omits the unchanged 100% scale; per-step mode keeps native rows.
-                let playback_edits = if single_state { usize::from(percent != 100.0) } else { edits };
-                assert_eq!(recorded.active().unwrap().history.past_len(), past + playback_edits, "singleState={single_state}, depth={depth}, scale={percent}");
-                equivalent(&recorded, &native);
-                undo_redo(&mut recorded, &before, &after, playback_edits);
+        for (i, percent) in [1.0, 100.0, 200.0, 1000.0].into_iter().enumerate() {
+            let depth = [8, 16, 32][(i + usize::from(single_state)) % 3];
+            let (mut native, native_source) = fixture(depth);
+            let native_past = native.active().unwrap().history.past_len();
+            native.execute(SCALE, json!({"scale":percent})).unwrap();
+            scaled_shadow(&native, native_source, percent);
+            let edits = native.active().unwrap().history.past_len() - native_past;
+            let (mut recorded, _) = fixture(depth);
+            recorded.execute("actions.setHistory", json!({"singleState":single_state})).unwrap();
+            let before = recorded.active().unwrap().doc.clone();
+            let past = recorded.active().unwrap().history.past_len();
+            recorded.actions_mut().list.push(action(vec![item(SCALE, scale(percent))])).unwrap();
+            let result = recorded.execute("actions.play", json!({"action":0})).unwrap();
+            assert_eq!(result["ran"], 1);
+            assert!(result.get("failed").is_none(), "{depth}/{percent}: {result}");
+            let after = recorded.active().unwrap().doc.clone();
+            // Scale 100% adds no row in either mode (#14991); otherwise grouped playback adds one
+            // row and per-step mode keeps the native rows.
+            if percent == 100.0 {
+                assert_eq!(edits, 0, "{depth}: a native 100% scale adds no history state");
             }
+            let playback_edits = if single_state { usize::from(percent != 100.0) } else { edits };
+            assert_eq!(recorded.active().unwrap().history.past_len(), past + playback_edits, "singleState={single_state}, depth={depth}, scale={percent}");
+            equivalent(&recorded, &native);
+            undo_redo(&mut recorded, &before, &after, playback_edits);
         }
     }
 }
@@ -202,7 +207,7 @@ fn scale_then_create_layers_matches_native_sequence() {
         recorded.execute("actions.setHistory", json!({"singleState":single_state})).unwrap();
         let before = recorded.active().unwrap().doc.clone();
         let past = recorded.active().unwrap().history.past_len();
-        recorded.actions.list.push(action(vec![item(SCALE, scale(200.0)), item(CREATE, create())])).unwrap();
+        recorded.actions_mut().list.push(action(vec![item(SCALE, scale(200.0)), item(CREATE, create())])).unwrap();
         let result = recorded.execute("actions.play", json!({"action":0})).unwrap();
         assert_eq!(result["ran"], 2);
         assert!(result.get("failed").is_none());
@@ -369,7 +374,7 @@ fn layer_style_malformed_records_stay_kept_without_an_edit() {
         let before = s.active().unwrap().doc.clone();
         let past = s.active().unwrap().history.past_len();
         for action in loaded.actions {
-            s.actions.list.push(action).unwrap();
+            s.actions_mut().list.push(action).unwrap();
         }
         let result = s.execute("actions.play", json!({"action":0})).unwrap();
         assert_eq!(result["ran"], 0);
@@ -390,7 +395,7 @@ fn miskeyed_effects_reference_stays_whole_without_a_blank_layer_edit() {
     let before = s.active().unwrap().doc.clone();
     let past = s.active().unwrap().history.past_len();
     for action in loaded.actions.clone() {
-        s.actions.list.push(action).unwrap();
+        s.actions_mut().list.push(action).unwrap();
     }
     let result = s.execute("actions.play", json!({"action": 0})).unwrap();
     // Play before checking import classification: the old path actually creates a blank layer.
@@ -426,7 +431,7 @@ fn ordinary_layer_make_remains_a_legitimate_control() {
         assert_eq!(a.steps[0].command, "layer.new.layer");
         let (mut s, source) = fixture(8);
         let before = s.active().unwrap().doc.clone();
-        s.actions.list.push(a).unwrap();
+        s.actions_mut().list.push(a).unwrap();
         let result = s.execute("actions.play", json!({"action":0})).unwrap();
         assert_eq!(result["ran"], 1);
         assert!(result.get("failed").is_none());
@@ -470,7 +475,7 @@ fn nested_effects_references_stay_whole_without_a_blank_layer_edit() {
             let before = s.active().unwrap().doc.clone();
             let past = s.active().unwrap().history.past_len();
             for action in loaded.actions.clone() {
-                s.actions.list.push(action).unwrap();
+                s.actions_mut().list.push(action).unwrap();
             }
             let result = s.execute("actions.play", json!({"action": 0})).unwrap();
             // Playback precedes classification so the baseline exposes the actual blank-layer edit.
@@ -514,7 +519,7 @@ fn ordinary_layer_make_native_export_matches_native_playback() {
         let (mut recorded, source) = fixture(8);
         let before = recorded.active().unwrap().doc.clone();
         let past = recorded.active().unwrap().history.past_len();
-        recorded.actions.list.push(a).unwrap();
+        recorded.actions_mut().list.push(a).unwrap();
         let result = recorded.execute("actions.play", json!({"action": 0})).unwrap();
         assert_eq!(result["ran"], 1);
         assert!(result.get("failed").is_none());

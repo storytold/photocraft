@@ -12,6 +12,7 @@
 //! OK is held ([`check`]): the check resolves the picks and runs the merge, and answers the
 //! engine's refusal as the reason shown in the dialog. [`run`] has nothing left to do.
 
+use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
@@ -52,15 +53,12 @@ fn modes(count: usize) -> Vec<(String, &'static str)> {
     MODES.iter().filter(|(key, _)| mode_of(key).color_channels() <= count).map(|(key, label)| (key.to_string(), *label)).collect()
 }
 
-/// The documents that can be merged, by document id and name: the open grayscale ones of the
-/// active document's size, the active one first, as the engine picks them without params.
+/// The documents that can be merged, by document id and name: the engine's rule
+/// ([`channel_cmds::mergeable`]: flat grayscale documents of the active document's size and bit
+/// depth, #32099), in the order they were opened, as the engine picks them without params (#32095).
 fn sources(app: &PhotocraftApp) -> Vec<Source> {
-    let Some(active) = app.session.active() else { return Vec::new() };
     let docs = app.session.documents();
-    let fits = |i: usize| docs.get(i).filter(|d| d.doc.mode == ColorMode::Grayscale && d.doc.size == active.doc.size);
-    let current = app.session.active_index();
-    let others = (0..docs.len()).filter(|i| Some(*i) != current);
-    current.into_iter().chain(others).filter_map(|i| fits(i).map(|d| (d.doc.id.0, d.doc.name.clone()))).collect()
+    channel_cmds::mergeable(&app.session).into_iter().filter_map(|i| docs.get(i)).map(|d| (d.doc.id.0, d.doc.name.clone())).collect()
 }
 
 fn sources_of(captured: &Value) -> Vec<Source> {
@@ -145,7 +143,7 @@ fn rows(sources: &[Source], f: &DialogFields) -> Vec<Param> {
 fn build(sources: Vec<Source>) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
     move |f: &mut DialogFields| {
         let why = problem(&sources, f);
-        let mut dialog = ParamDialog::new(COMMAND, tl!("Merge Channels"), rows(&sources, f)).ok_enabled(why.is_none());
+        let mut dialog = ParamDialog::new(COMMAND, tl!("Merge Channels"), rows(&sources, f)).values(Bind::bound(f)).ok_enabled(why.is_none());
         if let Some(why) = why {
             dialog = dialog.ok_reason(Label::from(tl!(why)));
         }
@@ -180,7 +178,7 @@ mod tests {
 
     use super::*;
 
-    fn app(docs: usize) -> PhotocraftApp {
+    fn app(docs: usize) -> Box<PhotocraftApp> {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         for _ in 0..docs {
             app.run("file.new", json!({"width": 8, "height": 8, "mode": "grayscale"})).unwrap();
@@ -213,7 +211,7 @@ mod tests {
     }
 
     /// Three grayscale documents filled black, mid gray and white, then the active one is `active`.
-    fn shaded(active: usize) -> PhotocraftApp {
+    fn shaded(active: usize) -> Box<PhotocraftApp> {
         let mut app = app(3);
         for (i, gray) in ["#000000", "#808080", "#ffffff"].into_iter().enumerate() {
             app.session.set_active(i);
@@ -228,15 +226,54 @@ mod tests {
         let mut app = app(3);
         app.run("file.new", json!({"width": 9, "height": 8, "mode": "grayscale"})).unwrap();
         app.run("file.new", json!({"width": 8, "height": 8, "mode": "rgb"})).unwrap();
+        // #32099: a 16-bit and a layered grayscale document of the size are not offered either.
+        app.run("file.new", json!({"width": 8, "height": 8, "mode": "grayscale", "depth": 16})).unwrap();
+        app.run("file.new", json!({"width": 8, "height": 8, "mode": "grayscale"})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
         app.session.set_active(2);
-        let ids = [id(&app, 2), id(&app, 0), id(&app, 1)];
+        let ids = [id(&app, 0), id(&app, 1), id(&app, 2)];
         let offered = sources(&app);
-        assert_eq!(offered.iter().map(|s| s.0).collect::<Vec<_>>(), ids, "the active one first");
+        assert_eq!(offered.iter().map(|s| s.0).collect::<Vec<_>>(), ids, "in the order they opened, the active one too (#32095)");
         let f = open_fields(&offered);
         assert_eq!(f.text("mode"), Some("rgb"));
         assert_eq!(picks(&f), ids, "one each, none repeated");
-        assert_eq!(params(&app, &offered, &f).unwrap(), json!({"mode": "rgb", "documents": [2, 0, 1]}));
+        assert_eq!(params(&app, &offered, &f).unwrap(), json!({"mode": "rgb", "documents": [0, 1, 2]}));
         assert!(open(&mut PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default())).is_none());
+    }
+
+    #[test]
+    fn changing_merge_mode_updates_channel_assignments_and_merges_cmyk() {
+        use egui::accesskit::Role;
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let mut app = app(4);
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .with_max_steps(64)
+            .with_context(ctx)
+            .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+        PhotocraftApp::setup_context(&h.ctx, Default::default());
+        h.run_steps(4);
+
+        assert!(h.query_by_role_and_label(Role::ComboBox, "Red").is_some());
+        assert!(h.query_by_role_and_label(Role::ComboBox, "Black").is_none());
+
+        for (mode, first_channel, has_black) in [("CMYK Color", "Cyan", true), ("Lab Color", "Lightness", false), ("CMYK Color", "Cyan", true)] {
+            h.get_by_role_and_label(Role::ComboBox, "Mode").click();
+            h.run_steps(3);
+            h.get_by_role_and_label(Role::ListBoxOption, mode).click();
+            h.run_steps(4);
+            assert!(h.query_by_role_and_label(Role::ComboBox, first_channel).is_some(), "assignment rows should follow {mode}");
+            assert_eq!(h.query_by_role_and_label(Role::ComboBox, "Black").is_some(), has_black);
+        }
+
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(4);
+        let docs = h.state().session.documents();
+        assert_eq!(docs.len(), 1, "the four sources have been merged");
+        assert_eq!(docs[0].doc.mode, ColorMode::Cmyk);
     }
 
     /// A document picked for two channels greys OK with the reason; a refused OK keeps the dialog
@@ -310,5 +347,24 @@ mod tests {
         assert_eq!(crate::dialogs::confirm(&mut app, &ctx, dialog).unwrap_err(), CHANGED);
         assert!(is_open(&app));
         assert_eq!(app.session.documents().len(), 3);
+    }
+
+    /// #32099: a picked document given a layer or another bit depth while the dialog is open is
+    /// refused at OK with its name; the dialog stays and nothing closes.
+    #[test]
+    fn a_pick_given_a_layer_or_another_depth_is_refused_and_keeps_the_dialog() {
+        for change in ["layer.new.layer", "image.mode.bits16"] {
+            let mut app = app(3);
+            let ctx = app.ctx().clone();
+            let dialog = open(&mut app).unwrap();
+            // The Blue pick: its depth is compared with the first pick's (Red, the active one).
+            app.session.set_active(1);
+            let name = app.session.active().unwrap().doc.name.clone();
+            app.run(change, json!({})).unwrap();
+            let why = crate::dialogs::confirm(&mut app, &ctx, dialog).unwrap_err();
+            assert!(why.contains(&name), "{change}: {why}");
+            assert!(is_open(&app), "{change}");
+            assert_eq!(app.session.documents().len(), 3, "{change}");
+        }
     }
 }

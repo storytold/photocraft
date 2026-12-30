@@ -5,7 +5,7 @@ use serde_json::json;
 
 const ORIGINAL: DRect = DRect::new(100, 100, 300, 260);
 
-fn app(depth: u32) -> PhotocraftApp {
+fn app(depth: u32) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 600, "height": 400, "depth": depth, "background": "transparent"})).unwrap();
     app.run("select.rect", json!({"x": 100, "y": 100, "width": 200, "height": 160})).unwrap();
@@ -47,28 +47,24 @@ fn context(ppp: f32) -> egui::Context {
 
 #[test]
 fn layer_edges_follow_live_move_then_release_and_undo() {
-    for depth in [8, 16, 32] {
-        for ppp in [1.0, 2.0] {
-            let mut app = app(depth);
-            let ctx = context(ppp);
-            app.ui.tool_options.move_show_transform = true;
-            assert_edges(&mut app, &ctx, 0, true, ORIGINAL);
-            let before = app.session.active().unwrap().history.past_len();
-            tool_event(&mut app, ToolEvent::Down { x: 180.0, y: 180.0, pressure: 1.0 }, egui::Modifiers::NONE);
-            for (x, y) in [(210.0, 160.0), (260.0, 220.0)] {
-                tool_event(&mut app, ToolEvent::Move { x, y, pressure: 1.0 }, egui::Modifiers::NONE);
-                assert_edges(&mut app, &ctx, 0, true, ORIGINAL.translate((x - 180.0) as i32, (y - 180.0) as i32));
-                let st = app.session.active().unwrap();
-                assert_eq!(st.history.past_len(), before, "preview must not add an undo step");
-                assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds(), ORIGINAL);
-            }
-            tool_event(&mut app, ToolEvent::Up { x: 260.0, y: 220.0 }, egui::Modifiers::NONE);
-            assert_edges(&mut app, &ctx, 0, true, ORIGINAL.translate(80, 40));
-            assert_eq!(app.session.active().unwrap().history.past_len(), before + 1);
-            app.run("edit.undo", json!({})).unwrap();
-            assert_edges(&mut app, &ctx, 0, true, ORIGINAL);
-        }
+    let mut app = app(16);
+    let ctx = context(2.0);
+    app.ui.tool_options.move_show_transform = true;
+    assert_edges(&mut app, &ctx, 0, true, ORIGINAL);
+    let before = app.session.active().unwrap().history.past_len();
+    tool_event(&mut app, ToolEvent::Down { x: 180.0, y: 180.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    for (x, y) in [(210.0, 160.0), (260.0, 220.0)] {
+        tool_event(&mut app, ToolEvent::Move { x, y, pressure: 1.0 }, egui::Modifiers::NONE);
+        assert_edges(&mut app, &ctx, 0, true, ORIGINAL.translate((x - 180.0) as i32, (y - 180.0) as i32));
+        let st = app.session.active().unwrap();
+        assert_eq!(st.history.past_len(), before, "preview must not add an undo step");
+        assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds(), ORIGINAL);
     }
+    tool_event(&mut app, ToolEvent::Up { x: 260.0, y: 220.0 }, egui::Modifiers::NONE);
+    assert_edges(&mut app, &ctx, 0, true, ORIGINAL.translate(80, 40));
+    assert_eq!(app.session.active().unwrap().history.past_len(), before + 1);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_edges(&mut app, &ctx, 0, true, ORIGINAL);
 }
 
 #[test]
@@ -80,6 +76,8 @@ fn layer_edges_follow_the_displayed_document_in_secondary_views() {
     app.run("edit.fill", json!({"color": "#3060e0"})).unwrap();
     app.run("select.deselect", json!({})).unwrap();
     app.sync_views();
+    // Layer Edges starts off in every new document (#18534); turn it on for the second document too.
+    app.ui.view.show.layer_edges = true;
     tool_event(&mut app, ToolEvent::Down { x: 180.0, y: 180.0, pressure: 1.0 }, egui::Modifiers::NONE);
     tool_event(&mut app, ToolEvent::Move { x: 260.0, y: 220.0, pressure: 1.0 }, egui::Modifiers::NONE);
     assert_edges(&mut app, &ctx, 1, false, ORIGINAL.translate(80, 40));

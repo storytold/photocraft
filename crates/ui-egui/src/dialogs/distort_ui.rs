@@ -61,14 +61,41 @@ impl Distort {
 
 /// The active layer's pixels (a pixel layer, or a smart object's rendering) and its id.
 pub(crate) fn active_pixels(app: &PhotocraftApp) -> Result<(LayerId, Surface, bool), String> {
+    active_pixels_ref(app).map(|(id, surf, smart)| (id, surf.clone(), smart))
+}
+
+/// [`active_pixels`] without the copy, for checks.
+fn active_pixels_ref(app: &PhotocraftApp) -> Result<(LayerId, &Surface, bool), String> {
     let st = app.session.active().ok_or("no document")?;
     let id = st.active_layer.ok_or("no active layer")?;
     let l = st.doc.layer(id).ok_or("no layer")?;
     match &l.content {
-        LayerContent::Raster(s) => Ok((id, s.clone(), false)),
-        LayerContent::Smart(sm) => sm.cache.clone().map(|c| (id, c, true)).ok_or_else(|| "the smart object has no pixels".to_string()),
+        LayerContent::Raster(s) => Ok((id, s, false)),
+        LayerContent::Smart(sm) => sm.cache.as_ref().map(|c| (id, c, true)).ok_or_else(|| "the smart object has no pixels".to_string()),
         other => Err(format!("needs a pixel layer or smart object (active layer is {} {} layer)", other.article(), other.kind_name())),
     }
+}
+
+/// Liquify, RAW Develop and, on a layer without pixels, Filter Gallery preview the same surface
+/// their command will edit. Capture the target
+/// with it so a channel change before OK cannot redirect the edit. Menu checks only borrow the
+/// surface, including for large sparse masks.
+pub(crate) fn dialog_source<'a>(app: &'a PhotocraftApp, id: &str) -> Result<(LayerId, &'a Surface, Value), String> {
+    use photocraft_engine::channel_cmds;
+
+    let params = channel_cmds::inject_target(&app.session, id, app.with_mask_target(id, Value::Null));
+    if let Some(reason) = app.session.disabled_reason_with(id, &params) {
+        return Err(reason);
+    }
+    if channel_cmds::gray_target(&params).is_some() {
+        let st = app.session.active().ok_or("no document")?;
+        let layer = st.active_layer.ok_or("no active layer")?;
+        let surface = channel_cmds::read_target_surface(&st.doc, Some(layer), &params).map_err(|e| e.to_string())?;
+        return Ok((layer, surface, params["target"].clone()));
+    }
+    let (layer, surface, _) = active_pixels_ref(app)?;
+    let target = photocraft_engine::color_channels::selected(&app.session).map_or_else(|| json!("pixels"), |colors| colors.params());
+    Ok((layer, surface, target))
 }
 
 /// The colour set full-window filters capture, or Null when none is targeted: the command then
@@ -121,7 +148,7 @@ pub(crate) fn active_filter_target(app: &PhotocraftApp) -> Result<(LayerId, Surf
 pub(crate) mod component_tests {
     use super::*;
 
-    pub fn app(mode: &str, depth: u32) -> PhotocraftApp {
+    pub fn app(mode: &str, depth: u32) -> Box<PhotocraftApp> {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
         app.run("file.new", json!({"width":64,"height":48,"mode":mode,"depth":depth})).unwrap();
         app.session
@@ -142,7 +169,52 @@ pub(crate) mod component_tests {
         app
     }
 
-    pub fn without_alpha(mut app: PhotocraftApp) -> PhotocraftApp {
+    /// A two-tone plane with an edge through the middle, distinct from the solid red layer below it.
+    pub fn gray_target(case: &str) -> (Box<PhotocraftApp>, Value) {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width":120, "height":80})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.fill", json!({"color":"#ff0000"})).unwrap();
+        let target = match case {
+            "mask" | "adjustment" => {
+                if case == "adjustment" {
+                    app.run("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+                } else {
+                    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+                }
+                app.run("channel.target", json!({"channel":"mask"})).unwrap();
+                json!("mask")
+            }
+            "alpha" => {
+                app.run("channel.new", json!({"name":"saved"})).unwrap();
+                app.run("channel.target", json!({"channel":"saved"})).unwrap();
+                json!({"channel":0})
+            }
+            "quickMask" => {
+                app.run("select.editInQuickMaskMode", json!({"on":true})).unwrap();
+                json!("quickMask")
+            }
+            _ => panic!("unexpected case {case}"),
+        };
+        let params = json!({"target":target});
+        app.session
+            .edit("Two tones", |doc, layer| {
+                let (surface, _) = photocraft_engine::channel_cmds::target_surface(doc, *layer, &params)?;
+                for (x, gray) in [(0, 0.25), (60, 0.75)] {
+                    surface.write_region(Rect::from_xywh(x, 0, 60, 80), &vec![gray; 60 * 80]);
+                }
+                Ok(())
+            })
+            .unwrap();
+        (app, params)
+    }
+
+    pub fn plane<'a>(app: &'a PhotocraftApp, params: &Value) -> &'a Surface {
+        let st = app.session.active().unwrap();
+        photocraft_engine::channel_cmds::read_target_surface(&st.doc, st.active_layer, params).unwrap()
+    }
+
+    pub fn without_alpha(mut app: Box<PhotocraftApp>) -> Box<PhotocraftApp> {
         app.session
             .edit("Alpha-less native raster", |doc, id| {
                 let bounds = doc.bounds();
@@ -217,6 +289,7 @@ pub(crate) fn workspace_fields(app: &PhotocraftApp, key: &str) -> Option<Value> 
 }
 
 /// Whether the workspace `key` names is open.
+#[cfg(not(target_arch = "wasm32"))]
 fn workspace_open(app: &PhotocraftApp, key: &str) -> bool {
     app.framework.dialogs.open_dialogs().iter().any(|d| d.key.as_deref() == Some(key))
 }
@@ -266,18 +339,23 @@ pub fn display_doc(app: &PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u6
 pub fn menu(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
     let empty = params.as_object().is_none_or(|o| o.is_empty());
     let ui = params.get("ui");
+    #[cfg(not(target_arch = "wasm32"))]
     let hosted = |app: &mut PhotocraftApp, key: &str, ui: &Value| crate::control::dialogs::workspace_ui(app, ctx, key, ui);
     match id {
         "filter.filterGallery" if empty => Some(crate::gallery_ui::open(app).map(|_| json!({"gallery": crate::gallery_ui::describe(app)}))),
+        #[cfg(not(target_arch = "wasm32"))]
         "filter.filterGallery" if ui.is_some() && workspace_open(app, id) => Some(hosted(app, id, ui.unwrap_or(&Value::Null))),
         "filter.liquify" if empty => Some(crate::liquify_ui::open(app, ctx).map(|_| json!({"liquify": crate::liquify_ui::describe(app)}))),
+        #[cfg(not(target_arch = "wasm32"))]
         "filter.liquify" if ui.is_some() && workspace_open(app, id) => Some(hosted(app, id, ui.unwrap_or(&Value::Null))),
+        #[cfg(not(target_arch = "wasm32"))]
         "edit.contentAwareFill" if ui.is_some() && workspace_open(app, id) => Some(hosted(app, id, ui.unwrap_or(&Value::Null))),
         // `ui` addresses the workspace: closed, that is an error, not a fill with the defaults.
         "edit.contentAwareFill" if ui.is_some() => Some(Err("Content-Aware Fill is not open".into())),
+        #[cfg(not(target_arch = "wasm32"))]
         "select.selectAndMask" if ui.is_some() && workspace_open(app, id) => Some(hosted(app, id, ui.unwrap_or(&Value::Null))),
         "select.selectAndMask" if ui.is_some() => Some(Err("Select and Mask is not open".into())),
-        "select.selectAndMask" => Some(crate::select_mask_ui::open(app).map(|_| json!({"selectAndMask": crate::select_mask_ui::describe(app)}))),
+        "select.selectAndMask" => Some(crate::select_mask_ui::open_routed(app, params).map(|_| json!({"selectAndMask": crate::select_mask_ui::describe(app)}))),
         "edit.puppetWarp" | "layer.smartObjects.puppetWarp" if empty => {
             Some(crate::puppet_ui::begin(app, ctx, id).map(|_| json!({"puppet": app.distort.describe()["puppet"]})))
         }
@@ -291,9 +369,56 @@ pub fn menu(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Val
             Some(crate::perspective_ui::control(app, ui.unwrap_or(&Value::Null)))
         }
         "filter.vanishingPoint" if empty => Some(crate::vp_ui::begin(app, ctx).map(|_| json!({"vanishingPoint": crate::vp_ui::describe(app)}))),
+        #[cfg(not(target_arch = "wasm32"))]
         "filter.vanishingPoint" if ui.is_some() && workspace_open(app, id) => Some(hosted(app, id, ui.unwrap_or(&Value::Null))),
+        // Workspace controls must not fall through to engine edits when no workspace is open.
+        "filter.filterGallery" | "filter.liquify" | "filter.vanishingPoint" if ui.is_some() => Some(Err(format!("{id} is not open"))),
         _ => None,
     }
+}
+
+/// Whether the open Puppet or Perspective Warp on the active document can undo, and redo, a step of its own.
+pub(crate) fn session_history(app: &PhotocraftApp) -> Option<(bool, bool)> {
+    if let Some(p) = app.distort.puppet.as_ref().filter(|p| on_doc(app, p.document)) {
+        return Some((p.warp.can_undo(), p.warp.can_redo()));
+    }
+    app.distort.perspective.as_ref().filter(|p| on_doc(app, p.document)).map(|p| (p.warp.can_undo(), p.warp.can_redo()))
+}
+
+/// Edit > Undo and Redo while a warp is open follow the session's own steps.
+pub(crate) fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    let (undo, redo) = session_history(app)?;
+    match id {
+        "edit.undo" => Some(undo),
+        "edit.redo" => Some(redo),
+        _ => None,
+    }
+}
+
+/// Takes Undo and Redo for the open warp, for every caller (menus, shortcuts, the control channel): the document
+/// history never moves behind the session, also when the session has nothing left to step (#31125, #31070).
+pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<Value, String>> {
+    let forward = match id {
+        "edit.undo" => false,
+        "edit.redo" => true,
+        _ => return None,
+    };
+    cancel_stale(app);
+    if app.distort.puppet.is_some() {
+        if forward {
+            crate::puppet_ui::redo(app);
+        } else {
+            crate::puppet_ui::undo(app);
+        }
+    } else {
+        let session = &mut app.distort.perspective.as_mut()?.warp;
+        if forward {
+            session.redo();
+        } else {
+            session.undo();
+        }
+    }
+    Some(Ok(Value::Null))
 }
 
 /// Keyboard while a warp is open. Puppet Warp takes ⌘Z and ⇧⌘Z for its own pin history; Enter, Esc and Delete are
@@ -369,6 +494,27 @@ mod tests {
     use craft::behavior::kurbo::Point;
     use craft::imaging::ui::warp::pin::{Pin, PinEdit};
 
+    /// A closed workspace request must not open a workspace or escape to an engine edit, on any target.
+    #[test]
+    fn closed_workspace_ui_requests_are_consumed_without_editing() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        let ctx = app.ctx().clone();
+        app.session.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+        app.session.execute("select.rect", json!({"x": 1, "y": 1, "width": 1, "height": 1})).unwrap();
+        let before = app.session.active().unwrap().history.past_len();
+        let document = app.session.active().unwrap().doc.clone();
+        for id in ["edit.contentAwareFill", "select.selectAndMask", "filter.filterGallery", "filter.liquify", "filter.vanishingPoint"] {
+            for ui in [Value::Null, json!({}), json!({"cancel": true}), json!({"sampling": "rectangular"})] {
+                let reply = menu(&mut app, &ctx, id, &json!({"ui": ui}));
+                assert!(matches!(reply, Some(Err(ref error)) if error.contains("not open")), "{id}: {reply:?}");
+                assert_eq!(modal_workspace(&app), None, "{id} must not open a workspace");
+                assert!(Arc::ptr_eq(&document, &app.session.active().unwrap().doc), "{id} must not edit the document");
+            }
+        }
+        assert_eq!(app.session.active().unwrap().history.past_len(), before);
+        assert!(app.caf.is_none());
+    }
+
     fn paint_bar(app: &mut PhotocraftApp) {
         app.session
             .edit("paint", |doc, active| {
@@ -380,6 +526,23 @@ mod tests {
 
     fn pin(x: f64, y: f64) -> Pin {
         Pin::new(Point::new(x, y), Point::new(x, y))
+    }
+
+    #[test]
+    fn mask_filter_menus_follow_the_target_on_pixel_and_adjustment_layers() {
+        for case in ["adjustment", "mask"] {
+            let (mut app, _) = component_tests::gray_target(case);
+            for id in [photocraft_engine::distort_cmds::LIQUIFY, photocraft_engine::lens_cmds::RAW] {
+                assert!(app.session.is_enabled(id), "{id}: the engine takes the {case} mask");
+                assert!(crate::menus::is_enabled(&app, id), "{id}: the dialog can open on the {case} mask");
+            }
+            if case == "adjustment" {
+                app.run("layer.layerMask.delete", json!({})).unwrap();
+                for id in [photocraft_engine::distort_cmds::LIQUIFY, photocraft_engine::lens_cmds::RAW] {
+                    assert!(!crate::menus::is_enabled(&app, id), "{id}: no pixels or mask to preview");
+                }
+            }
+        }
     }
 
     /// #5115: Puppet Warp is per-document. Switching tabs drops the session so Ctrl+Z and

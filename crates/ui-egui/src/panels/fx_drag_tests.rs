@@ -11,7 +11,7 @@ use crate::PhotocraftApp;
 use crate::layers_panel_nodes::{drag, row};
 
 /// `a` with a Drop Shadow and a Color Overlay, and `b` above it without effects.
-fn harness() -> (Harness<'static, PhotocraftApp>, LayerId, LayerId) {
+fn harness() -> (Harness<'static, Box<PhotocraftApp>>, LayerId, LayerId) {
     let mut s = photocraft_engine::Session::new();
     s.execute("file.new", json!({"width": 64, "height": 48})).unwrap();
     let a = s.execute("layer.new.layer", json!({"name": "a"})).unwrap()["layer"].as_u64().unwrap();
@@ -27,27 +27,28 @@ fn harness() -> (Harness<'static, PhotocraftApp>, LayerId, LayerId) {
     (h, LayerId(a), LayerId(b))
 }
 
-fn effects(h: &Harness<'_, PhotocraftApp>, id: LayerId) -> Vec<&'static str> {
+fn effects(h: &Harness<'_, Box<PhotocraftApp>>, id: LayerId) -> Vec<&'static str> {
     h.state().session.active().unwrap().doc.layer(id).unwrap().effects.items.iter().map(photocraft_doc::Effect::label).collect()
 }
 
 #[test]
 fn alt_dragging_an_effect_row_onto_a_layer_copies_it() {
     let (mut h, a, b) = harness();
-    assert_eq!(effects(&h, a), ["Drop Shadow", "Color Overlay"]);
+    // Stored in Photoshop's canonical list order whatever the add order: the overlay above the shadow.
+    assert_eq!(effects(&h, a), ["Color Overlay", "Drop Shadow"]);
     let steps = h.state().session.active().unwrap().history.past_len();
 
     // ⌥-drag one effect row onto `b`: just that effect is copied.
     let from = row(&h, "Color Overlay").center();
     let to = row(&h, "b").center();
     drag(&mut h, from, to, Modifiers::ALT);
-    assert_eq!(effects(&h, a), ["Drop Shadow", "Color Overlay"]);
+    assert_eq!(effects(&h, a), ["Color Overlay", "Drop Shadow"]);
     assert_eq!(effects(&h, b), ["Color Overlay"]);
     assert_eq!(h.state().session.active().unwrap().history.past_len(), steps + 1, "one history step");
 }
 
 /// The Layers panel footer's Delete button.
-fn trash_button(h: &Harness<'_, PhotocraftApp>) -> Pos2 {
+fn trash_button(h: &Harness<'_, Box<PhotocraftApp>>) -> Pos2 {
     h.query_all_by_role(Role::Button).find(|n| n.accesskit_node().label().as_deref() == Some("Delete layer")).unwrap().rect().center()
 }
 

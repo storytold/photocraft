@@ -22,7 +22,7 @@ pub(crate) fn accepted(app: &mut PhotocraftApp, method: &str, params: Value) {
 }
 
 /// Two selected shapes share the measured controls frame (100,100)..(800,500).
-fn fixture() -> (PhotocraftApp, egui::Context, [LayerId; 2]) {
+fn fixture() -> (Box<PhotocraftApp>, egui::Context, [LayerId; 2]) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 1000, "height": 700, "background": "white"})).unwrap();
     let mut layers = Vec::new();
@@ -118,6 +118,101 @@ fn bounds_under_preview(app: &PhotocraftApp, old: [Rect; 2], preview: [[f64; 2];
     })
 }
 
+#[test]
+fn move_controls_can_transform_an_overset_paragraph() {
+    let (mut app, ctx, _) = fixture();
+    let created = app.run("type.create", json!({"box": [150, 175, 125, 38], "text": "Sample", "size": 18})).unwrap();
+    let id = LayerId(created["layer"].as_u64().unwrap());
+    let ink = bounds(&app, id);
+    assert!(!ink.is_empty(), "the sample starts with visible text");
+    accepted(&mut app, "ui.menu.invoke", json!({"id": "edit.freeTransform"}));
+    let r = app.ui.transform.as_ref().unwrap().session.rect();
+    assert_eq!([r.x0, r.y0, r.x1, r.y1], [150.0, 175.0, 275.0, 213.0], "a paragraph opens on its text box");
+    crate::transform_tool::cancel(&mut app);
+
+    app.run("type.setStyle", json!({"size": 72})).unwrap();
+    assert!(bounds(&app, id).is_empty(), "all of the text is overset");
+    app.run("shape.create", json!({"kind": "rect", "rect": [125, 145, 180, 120], "fill": "#7bc139"})).unwrap();
+    app.run("layer.select", json!({"layer": id.0})).unwrap();
+    let before = app.run("type.info", json!({"layer": id.0})).unwrap();
+    let steps = app.session.active().unwrap().history.past_len();
+
+    pointer(&mut app, &ctx, "down", [275.0, 213.0]);
+    pointer(&mut app, &ctx, "move", [295.0, 219.0]);
+    let transform = app.ui.transform.as_ref().expect("a Move handle opens Free Transform on the paragraph box");
+    let r = transform.session.rect();
+    assert_eq!([r.x0, r.y0, r.x1, r.y1], [150.0, 175.0, 275.0, 213.0]);
+    let preview = app.transform_preview.as_ref().unwrap();
+    let doc = &app.session.active().unwrap().doc;
+    assert!(std::sync::Arc::ptr_eq(&preview.doc, doc), "the opaque layer above remains in the live document");
+    pointer(&mut app, &ctx, "move", [315.0, 225.0]);
+    pointer(&mut app, &ctx, "up", [315.0, 225.0]);
+    enter(&mut app);
+
+    assert_one_transform(&app, steps);
+    let after = app.run("type.info", json!({"layer": id.0})).unwrap();
+    assert_ne!(after["transform"], before["transform"]);
+    assert_eq!(after["text"], "Sample");
+    assert_eq!(after["shape"], before["shape"]);
+    assert!(bounds(&app, id).is_empty(), "transforming does not make overset text paint");
+    assert!(app.session.undo());
+    let restored = app.run("type.info", json!({"layer": id.0})).unwrap();
+    assert_eq!(restored["transform"], before["transform"]);
+}
+
+const NO_VISIBLE_TYPE: &str = "Could not warp: the text has no visible type to warp";
+
+fn overset_paragraph() -> (Box<PhotocraftApp>, egui::Context) {
+    let (mut app, ctx, _) = fixture();
+    let created = app.run("type.create", json!({"box": [150, 175, 125, 38], "text": "Sample", "size": 72})).unwrap();
+    let id = LayerId(created["layer"].as_u64().unwrap());
+    assert!(bounds(&app, id).is_empty(), "all of the text is overset");
+    app.ui.status.clear();
+    (app, ctx)
+}
+
+#[test]
+fn warp_on_an_overset_paragraph_says_it_cannot_warp() {
+    let (mut app, ctx) = overset_paragraph();
+    assert_eq!(crate::transform_tool::begin_warp(&mut app, &ctx), Err(NO_VISIBLE_TYPE.into()));
+    assert!(app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_none()), "no warp opens over text that does not paint");
+    assert_eq!(app.ui.status, NO_VISIBLE_TYPE);
+}
+
+#[test]
+fn warp_command_reports_an_error_on_an_overset_paragraph() {
+    let (mut app, _) = overset_paragraph();
+    let reply = call(&mut app, "ui.menu.invoke", json!({"id": "edit.transform.warp"}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"], NO_VISIBLE_TYPE);
+    assert_eq!(app.ui.status, NO_VISIBLE_TYPE);
+    assert!(app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_none()));
+}
+
+/// Warp first applies a box that was moved or scaled. When that commit runs in the background the caller is told so,
+/// not given the status line the running job has just cleared.
+#[test]
+fn warp_while_the_transform_is_still_being_applied_says_so() {
+    let (mut app, ctx) = overset_paragraph();
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.moved(craft::behavior::kurbo::Vec2::new(8.0, 0.0)));
+    app.background_jobs = true;
+    let result = crate::transform_tool::begin_warp(&mut app, &ctx);
+    assert!(crate::transform_tool::committing(&app).is_some(), "the commit runs in the background");
+    assert_eq!(result, Err("Free Transform is still being applied".into()));
+    assert!(app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_none()), "the box stays and no warp opens");
+}
+
+#[test]
+fn empty_layers_still_have_no_free_transform_box() {
+    let (mut app, ctx, _) = fixture();
+    for (command, params) in [("layer.new.layer", json!({})), ("type.create", json!({"box": [150, 175, 125, 38], "text": " ", "size": 72}))] {
+        app.run(command, params).unwrap();
+        assert!(crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).is_err());
+        assert!(app.ui.transform.is_none());
+    }
+}
+
 /// Where a press lands decides the gesture: a corner, the rotation band at 100 %, the visible corner at 200 %, a handle
 /// off the canvas and the interior.
 #[test]
@@ -209,6 +304,32 @@ fn move_controls_press_zones_start_the_matching_gesture() {
         assert!(app.session.redo());
         assert_eq!(app.session.active().unwrap().doc, after, "{what}: one Redo restores the transform");
     }
+}
+
+/// A single shape layer's session names its box menu (Free Transform Path) inside a scoped child `Ui`; the box keeps the
+/// id the Move tool's controls gave it, so the drag that opened the session carries on.
+#[test]
+fn move_controls_drag_on_a_single_shape_layer_carries_on_in_the_session_box() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 1000, "height": 700, "background": "white"})).unwrap();
+    app.run("shape.create", json!({"kind": "rect", "rect": [100, 100, 200, 100], "fill": "#ff0000"})).unwrap();
+    app.sync_views();
+    crate::canvas::testing::window(&mut app, egui::vec2(1400.0, 900.0));
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    let ctx = crate::canvas::testing::ctx(&app);
+    accepted(&mut app, "ui.set", json!({"tool": "Move", "moveShowTransform": true, "zoom": 1.0, "center": [500, 350]}));
+    pointer(&mut app, &ctx, "down", [300.0, 200.0]);
+    pointer(&mut app, &ctx, "move", [290.0, 190.0]);
+    let t = app.ui.transform.as_ref().expect("the press on the corner opens Free Transform");
+    assert!(t.layers.is_empty() && t.path.is_none(), "a single whole shape layer");
+    let initial = quad(&app);
+    pointer(&mut app, &ctx, "move", [250.0, 170.0]);
+    pointer(&mut app, &ctx, "up", [250.0, 170.0]);
+    let preview = quad(&app);
+    assert_ne!(preview, initial, "the session's box carried the drag on");
+    assert!(preview[2][0] < 270.0 && preview[2][1] < 185.0, "the dragged corner followed the pointer: {preview:?}");
 }
 
 /// Visibility and setting gates must reject entry even when the point geometrically hits a handle.
@@ -424,7 +545,7 @@ fn color_picker_release_ends_an_ordinary_move_drag() {
 
 /// A 400 × 300 document with a target block at (300..350, 200..260) and the moving block at (40..90, 40..80), at
 /// 100 %, with Snap and Smart Guides on.
-fn snap_box() -> PhotocraftApp {
+fn snap_box() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
     app.sync_views();
@@ -457,7 +578,7 @@ fn assert_quad(app: &PhotocraftApp, expected: [[f64; 2]; 4], what: &str) {
 }
 
 /// The app of `snap_box` with guides at x 110 and y 30 and the box of `menu` open.
-fn corner_guides(menu: &str) -> PhotocraftApp {
+fn corner_guides(menu: &str) -> Box<PhotocraftApp> {
     let mut app = snap_box();
     app.run("view.newGuide", json!({"orientation": "vertical", "position": 110})).unwrap();
     app.run("view.newGuide", json!({"orientation": "horizontal", "position": 30})).unwrap();
@@ -475,7 +596,7 @@ fn move_corner(app: &mut PhotocraftApp, index: usize, offset: [f64; 2], end: [f6
 }
 
 fn free_transform(app: &mut PhotocraftApp, reference_point: bool) {
-    app.ui.tool_options.transform.show_reference_point = reference_point;
+    app.run("prefs.set", json!({"path": "tools.showReferencePoint", "value": reference_point})).unwrap();
     let app_ctx = app.ctx().clone();
     crate::menus::invoke(app, &app_ctx, "edit.freeTransform", json!({})).unwrap();
 }
@@ -528,6 +649,7 @@ fn skew_control_corner_on_editable_type_slides_the_whole_edge() {
     let ctrl = Modifiers { command: true, ctrl: true, ..Modifiers::NONE };
     for legacy in [false, true] {
         let mut app = snap_box();
+        crate::canvas::testing::not_a_mac(app.ctx());
         app.run("type.create", json!({"x": 40, "y": 60, "text": "Hello"})).unwrap();
         app.run("prefs.set", json!({"path": "general.useLegacyFreeTransform", "value": legacy})).unwrap();
         let app_ctx = app.ctx().clone();
@@ -576,7 +698,7 @@ fn a_snapped_distort_commits_one_undoable_transform() {
 /// 20.6 and 1040.4. Off, the box follows the pointer exactly.
 #[test]
 fn free_transform_of_a_shape_keeps_whole_pixels() {
-    for grid in [true, false] {
+    for (grid, stroked) in [(true, false), (false, false), (true, true), (false, true)] {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 1080, "height": 1080, "resolution": 72})).unwrap();
         app.run("prefs.set", json!({"path": "tools.snapVectorToolsAndTransformsToPixelGrid", "value": grid})).unwrap();
@@ -588,7 +710,11 @@ fn free_transform_of_a_shape_keeps_whole_pixels() {
         app.ui.views[0].clear_pending();
         app.ui.extras.snap = true;
         app.ui.view.show.smart_guides = true;
-        app.ui.tool = Tool::Rectangle;
+        crate::tool_memory::select(&mut app, Tool::Rectangle);
+        if !stroked {
+            let reply = crate::canvas::testing::control(&mut app, "ui.set", json!({"shapeStroke": null}));
+            assert_eq!(reply["ok"], true, "{reply}");
+        }
         let m = Modifiers::NONE;
         press(&mut app, [40.0, 31.0], m);
         move_to(&mut app, [300.0, 700.0], m);
@@ -596,6 +722,15 @@ fn free_transform_of_a_shape_keeps_whole_pixels() {
         app.ui.tool = Tool::Move;
         let app_ctx = app.ctx().clone();
         crate::menus::invoke(&mut app, &app_ctx, "edit.freeTransform", json!({})).unwrap();
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        let path_bounds = |app: &PhotocraftApp| {
+            let st = app.session.active().unwrap();
+            let photocraft_doc::LayerContent::Shape(sh) = &st.doc.layer(layer).unwrap().content else { panic!("a shape layer") };
+            assert_eq!(sh.stroke.as_ref().map(|s| s.width), stroked.then_some(1.0));
+            sh.path.control_bounds().unwrap()
+        };
+        let original = path_bounds(&app);
+        let source = quad(&app);
         let whole = |q: [[f64; 2]; 4]| q.iter().flatten().all(|v| v.fract() == 0.0);
         // The left edge handle, grabbed 1.3 px inside, dropped away from any snap target.
         let q = quad(&app);
@@ -612,12 +747,22 @@ fn free_transform_of_a_shape_keeps_whole_pixels() {
         let q = quad(&app);
         assert_eq!(whole(q), grid, "grid {grid}: corner {q:?}");
         crate::transform_tool::commit(&mut app);
-        let st = app.session.active().unwrap();
-        let photocraft_doc::LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a shape layer") };
-        let (x0, y0, x1, y1) = sh.path.control_bounds().unwrap();
-        if grid {
+        let (x0, y0, x1, y1) = path_bounds(&app);
+        if grid && !stroked {
             for v in [x0, y0, x1, y1] {
                 assert!((v - v.round()).abs() < 1e-6, "committed shape {:?}", (x0, y0, x1, y1));
+            }
+        }
+        if stroked {
+            // The snap applies to the outer, painted frame. The fill path sits inside the stroke
+            // and must land where the committed box maps it, not be rounded again independently.
+            let map = |axis: usize, v: f64| {
+                let fraction = (v - source[0][axis]) / (source[2][axis] - source[0][axis]);
+                q[0][axis] + fraction * (q[2][axis] - q[0][axis])
+            };
+            let expected = [map(0, original.0), map(1, original.1), map(0, original.2), map(1, original.3)];
+            for (actual, expected) in [x0, y0, x1, y1].into_iter().zip(expected) {
+                assert!((actual - expected).abs() < 1e-6, "grid {grid}: stroke frame maps the fill to {expected}, got {actual}");
             }
         }
     }

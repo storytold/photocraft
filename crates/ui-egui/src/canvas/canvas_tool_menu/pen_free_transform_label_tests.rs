@@ -3,9 +3,9 @@
 //! finished path. A path that exists but isn't active keeps Free Transform Path.
 
 use egui::Modifiers;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::NodeT;
 
-use super::tests::{app, choose_open, confirm_hosted, harness, pen_clicks, right_click};
+use super::tests::{app, choose_open, confirm_hosted, harness, menu_row, pen_clicks, right_click};
 use super::{PEN_MENU, rows};
 use crate::PhotocraftApp;
 use crate::state::Tool;
@@ -14,15 +14,15 @@ const LABELS: [&str; 3] = ["Free Transform", "Free Transform Points", "Free Tran
 
 /// Right-click the middle of the canvas with `tool`: the one transform row label the path menu
 /// shows, and whether that row is enabled. `ui.inspect` lists the row the same way.
-fn transform_row(mut app: PhotocraftApp, tool: Tool) -> (&'static str, bool) {
+pub(super) fn transform_row(mut app: Box<PhotocraftApp>, tool: Tool) -> (&'static str, bool) {
     app.ui.tool = tool;
     let mut h = harness(app);
     let center = h.state().last_canvas_rect.center();
     right_click(&mut h, center, Modifiers::NONE);
     assert!(h.state().ui.canvas_tool_menu.as_ref().is_some_and(|m| m.tool == tool && rows(m) == PEN_MENU), "{tool:?}: the path menu is open");
-    let shown: Vec<_> = LABELS.into_iter().filter(|label| h.query_by_label(label).is_some()).collect();
+    let shown: Vec<_> = LABELS.into_iter().filter(|label| menu_row(&h, label).is_some()).collect();
     assert_eq!(shown.len(), 1, "{tool:?}: one transform row, got {shown:?}");
-    let enabled = !h.get_by_label(shown[0]).accesskit_node().is_disabled();
+    let enabled = !menu_row(&h, shown[0]).expect("the transform row").accesskit_node().is_disabled();
     let inspected = crate::control::inspect(h.state(), &h.ctx);
     let entries = inspected["canvasToolMenu"]["entries"].as_array().cloned().unwrap_or_default();
     let entry = entries.iter().find(|e| e["id"] == "path.transform");

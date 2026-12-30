@@ -153,6 +153,10 @@ pub struct SlowFrames {
     threshold_ms: f64,
     /// The previous frame's UI build (for its `present_ms`).
     prev_ui_ms: Option<f64>,
+    /// The previous frame's start and `stroke_ms`, and the rest of the frame before it
+    /// ([`Self::rest_ms`]).
+    prev: (f64, f64),
+    prev_rest_ms: f64,
     /// When the last log line went out, and the slow frames since that weren't logged.
     logged_at: Option<f64>,
     unlogged: usize,
@@ -160,7 +164,15 @@ pub struct SlowFrames {
 
 impl Default for SlowFrames {
     fn default() -> Self {
-        Self { frames: VecDeque::with_capacity(SLOW_FRAMES), threshold_ms: SLOW_FRAME_MS, prev_ui_ms: None, logged_at: None, unlogged: 0 }
+        Self {
+            frames: VecDeque::with_capacity(SLOW_FRAMES),
+            threshold_ms: SLOW_FRAME_MS,
+            prev_ui_ms: None,
+            prev: (0.0, 0.0),
+            prev_rest_ms: 0.0,
+            logged_at: None,
+            unlogged: 0,
+        }
     }
 }
 
@@ -176,6 +188,18 @@ impl SlowFrames {
         self.threshold_ms = ms;
     }
 
+    /// How long frames take now apart from rendering stroke points, waiting for the display (or
+    /// the software renderer) included: the shorter of the last two, for the frame that started
+    /// at `start`. So one pause between frames, such as a pen held still, is not a slow frame.
+    pub(crate) fn rest_ms(&self, start: f64) -> f64 {
+        self.since_prev_ms(start).min(self.prev_rest_ms)
+    }
+
+    fn since_prev_ms(&self, start: f64) -> f64 {
+        let (t, stroke_ms) = self.prev;
+        start - t - stroke_ms
+    }
+
     /// Close frame `s` at `now`: `gpu` says the canvas is on the GPU, `gpu_ms` is the GPU's
     /// latest composite time. A slow frame is kept, and logged at most once a second.
     pub fn finish(&mut self, mut s: FrameStages, now: f64, gpu: bool, gpu_ms: Option<f64>) -> FrameStages {
@@ -185,6 +209,8 @@ impl SlowFrames {
         s.gpu_ms = gpu_ms.filter(|_| on_gpu);
         s.present_ms = s.cpu_prev_ms.zip(self.prev_ui_ms).map(|(cpu, ui)| (cpu - ui).max(0.0));
         self.prev_ui_ms = Some(s.ui_ms);
+        self.prev_rest_ms = self.since_prev_ms(s.t);
+        self.prev = (s.t, s.stroke_ms);
         if let Some(line) = self.push(&s) {
             log::info!("{line}");
         }
@@ -261,6 +287,21 @@ mod tests {
     }
 
     #[test]
+    fn the_rest_of_a_frame_leaves_out_its_stroke_and_a_single_pause() {
+        let mut r = SlowFrames::default();
+        // Each frame starts 100 ms after the one before and spends 40 of them on the stroke.
+        for k in 1..=3 {
+            let mut s = frame(f64::from(k) * 100.0, 0.0);
+            s.stroke_ms = 40.0;
+            r.finish(s, f64::from(k) * 100.0 + 50.0, false, None);
+        }
+        assert_eq!(r.rest_ms(400.0), 60.0, "a wait for the stroke doesn't count, so it can't feed itself");
+        assert_eq!(r.rest_ms(5000.0), 60.0, "the first frame after a pause");
+        r.finish(frame(5000.0, 0.0), 5050.0, false, None);
+        assert_eq!(r.rest_ms(5100.0), 100.0, "the second");
+    }
+
+    #[test]
     fn stages_never_exceed_the_frame() {
         let mut r = SlowFrames::default();
         // A command run between frames (before the hook) makes the stages longer than the clock.
@@ -311,13 +352,15 @@ mod app_tests {
     /// One frame of `passes` egui passes of `pass_ms` each, through the app's hooks: the raw input
     /// hook starts the record once, and each pass's UI build ends in `finish_frame`. Every pass but
     /// the last asks egui for another, as a sizing pass does. `stroke`: each pass renders stroke
-    /// points for 1 ms.
-    fn frame(app: &mut PhotocraftApp, ctx: &egui::Context, passes: usize, pass_ms: u64, stroke: bool) {
+    /// points for 1 ms. Returns the first pass's input time, before any UI work.
+    fn frame(app: &mut PhotocraftApp, ctx: &egui::Context, passes: usize, pass_ms: u64, stroke: bool) -> Option<f64> {
+        let mut first_input_ms = None;
         app.perf.stage.start(crate::gpu_canvas::now_ms(), 1);
         ctx.run_ui(egui::RawInput::default(), |ui| {
             let ctx = ui.ctx().clone();
             let t0 = crate::gpu_canvas::now_ms();
             app.perf.stage.ui_start(t0, None);
+            first_input_ms.get_or_insert(app.perf.stage.input_ms);
             std::thread::sleep(std::time::Duration::from_millis(pass_ms));
             if stroke {
                 app.perf.stage.stroke_ms += 1.0;
@@ -328,18 +371,21 @@ mod app_tests {
             app.finish_frame(&ctx, crate::gpu_canvas::now_ms() - t0);
         })
         .drop_without_applying_deltas();
+        first_input_ms
     }
 
     #[test]
     fn two_30_ms_passes_of_one_frame_are_one_60_ms_slow_frame() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         let ctx = app.ctx().clone();
-        frame(&mut app, &ctx, 2, 30, false);
+        let first_input_ms = frame(&mut app, &ctx, 2, 30, false);
         let frames: Vec<_> = app.slow_frames.frames().cloned().collect();
         assert_eq!(frames.len(), 1, "{frames:?}");
         let f = &frames[0];
         assert!(f.frame_ms >= 60.0 && f.ui_ms >= 60.0, "both passes: {f:?}");
-        assert!(f.input_ms < 30.0, "the first pass isn't the second's input: {f:?}");
+        // Context initialization or scheduler delays before the first pass are real input time.
+        // The invariant is that a later pass does not replace it with the first pass's UI time.
+        assert_eq!(Some(f.input_ms), first_input_ms, "the first pass isn't the second's input: {f:?}");
         assert_eq!(app.perf.stage, super::FrameStages::default(), "the last pass closed the record");
     }
 
@@ -349,9 +395,9 @@ mod app_tests {
         app.stroke_trace.output = crate::stroke_trace::Output::Stderr;
         let ctx = app.ctx().clone();
         for _ in 0..3 {
-            frame(&mut app, &ctx, 2, 1, true);
+            assert!(frame(&mut app, &ctx, 2, 1, true).is_some(), "the frame ran at least one UI pass");
         }
-        frame(&mut app, &ctx, 2, 1, false);
+        assert!(frame(&mut app, &ctx, 2, 1, false).is_some(), "the frame ran at least one UI pass");
         let s = app.stroke_trace.last.clone().expect("the stroke ended");
         assert_eq!(s.frames, 3, "{s:?}");
         assert_eq!(s.moves, [1.0, 1.0], "each row has its frame's moves: {s:?}");
@@ -377,7 +423,7 @@ mod app_tests {
         })
         .drop_without_applying_deltas();
         assert!(app.live_stroke.is_none() && app.stroke_trace.last.is_none());
-        frame(&mut app, &ctx, 2, 1, false);
+        assert!(frame(&mut app, &ctx, 2, 1, false).is_some(), "the frame ran at least one UI pass");
         let s = app.stroke_trace.last.clone().expect("the stroke ended");
         assert_eq!(s.frames, 1, "the frame whose stroke the last pass cancelled: {s:?}");
     }

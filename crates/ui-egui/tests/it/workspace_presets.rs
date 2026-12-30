@@ -1,6 +1,7 @@
 //! #1120: workspace selection/reset must apply useful layouts, including saved layouts.
 
 use photocraft_engine::Session;
+use photocraft_engine::prefs::SavedPrefsExt;
 use photocraft_ui_egui::dock;
 use photocraft_ui_egui::{PhotocraftApp, menus};
 use serde_json::{Value, json};
@@ -8,16 +9,18 @@ use serde_json::{Value, json};
 /// The panels the presets differ in, in the order [`shown`] reports them.
 const PANELS: [&str; 6] = ["color", "properties", "navigator", "history", "character", "layers"];
 
-const PRESETS: [(&str, &str, &[&str], bool); 6] = [
+const PRESETS: [(&str, &str, &[&str], bool); 7] = [
     ("essentials", "Essentials", &["color", "properties", "navigator", "history", "layers"], false),
     ("photography", "Photography", &["properties", "navigator", "history", "layers"], false),
     ("painting", "Painting", &["color", "layers"], false),
     ("graphicAndWeb", "Graphic and Web", &["properties", "character", "layers"], false),
     ("pixelArt", "Pixel Art", &["color", "navigator", "layers"], false),
     ("motion", "Motion", &["properties", "layers"], true),
+    ("coreTools", "Core Tools", &["properties", "history", "layers"], false),
 ];
 
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
+    crate::longer_scratch_wait();
     PhotocraftApp::new(Session::new(), Default::default())
 }
 
@@ -32,7 +35,7 @@ fn select(app: &mut PhotocraftApp, suffix: &str) {
 
 /// Whether the workspace holds `panel`, in a column of icons or not.
 fn is_open(app: &PhotocraftApp, panel: &str) -> bool {
-    app.ui.docking.layout.contains(&panel.to_owned())
+    app.ui.docking.layout().contains(&panel.to_owned())
 }
 
 fn shown(app: &PhotocraftApp) -> Vec<&'static str> {
@@ -104,6 +107,7 @@ fn preset_layouts_round_trip_through_remembered_preferences() {
         dock::persist(&mut app);
         let mut session = Session::new();
         session.load_prefs_json(&app.session.prefs_to_json()).unwrap();
+        crate::longer_scratch_wait();
         let mut restored = PhotocraftApp::new(session, Default::default());
         dock::restore(&mut restored);
         assert_eq!(layout(&restored), expected, "restore {suffix}");
@@ -120,6 +124,7 @@ fn open_timeline_is_saved_without_saving_playback() {
     let prefs = app.session.prefs_to_json();
     let mut session = Session::new();
     session.load_prefs_json(&prefs).unwrap();
+    crate::longer_scratch_wait();
     let mut restored = PhotocraftApp::new(session, Default::default());
     dock::restore(&mut restored);
     assert!(is_open(&restored, "timeline"));
@@ -140,6 +145,7 @@ fn custom_workspaces_restore_timeline_visibility_and_dock_after_presets() {
         invoke(&mut app, "workspace.new", json!({"name": name}));
         let mut session = Session::new();
         session.load_prefs_json(&app.session.prefs_to_json()).unwrap();
+        crate::longer_scratch_wait();
         let mut restored = PhotocraftApp::new(session, Default::default());
         select(&mut restored, if suffix == "motion" { "essentials" } else { "motion" });
         invoke(&mut restored, "window.workspace.select", json!({"name": name}));
@@ -157,7 +163,7 @@ fn custom_workspaces_restore_timeline_visibility_and_dock_after_presets() {
 fn legacy_workspace_without_timeline_visibility_still_loads() {
     let mut app = app();
     select(&mut app, "painting");
-    let painting = app.ui.docking.clone();
+    let painting = craft::behavior::dock::Workspace::clone(&app.ui.docking);
     // PLAN: assumed the integration crate reaches `craft` (the facade) as the app crate does.
     app.workspaces.set.saved.push(craft::behavior::dock::NamedWorkspace::new("legacy", "Legacy", painting));
     select(&mut app, "motion");
@@ -171,13 +177,11 @@ fn legacy_workspace_without_timeline_visibility_still_loads() {
 #[test]
 fn presets_preserve_shell_preferences_and_workspace_lock() {
     let mut app = app();
-    app.ui.panels.options_bar = false;
     app.ui.panels.status_bar = false;
     app.workspaces.set.locked = true;
     for (suffix, _, _, _) in PRESETS {
         select(&mut app, suffix);
         assert!(is_open(&app, "toolbar"), "{suffix} has the toolbar");
-        assert!(!app.ui.panels.options_bar);
         assert!(!app.ui.panels.status_bar);
         assert!(app.workspaces.set.locked);
     }

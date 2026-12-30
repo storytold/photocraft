@@ -12,11 +12,12 @@ use serde_json::json;
 use super::tests::{harness, right_click, screen_of};
 use super::{PEN_MENU, rows};
 use crate::PhotocraftApp;
+use crate::canvas::testing;
 use crate::state::Tool;
 
 /// 800 x 600 with a saved, targeted **Path 1**: a closed square (100,300)(300,300)(300,500)
 /// (100,500), an open line (400,300)->(700,300) and an open S-curve (400,450)->(700,450).
-pub(super) fn setup(tool: Tool) -> PhotocraftApp {
+pub(super) fn setup(tool: Tool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
     let path = json!({"subpaths": [
@@ -34,7 +35,7 @@ pub(super) fn setup(tool: Tool) -> PhotocraftApp {
 }
 
 /// A harness over [`setup`] with the right-click at document point `at` done.
-pub(super) fn right_clicked(tool: Tool, at: [f32; 2]) -> Harness<'static, PhotocraftApp> {
+pub(super) fn right_clicked(tool: Tool, at: [f32; 2]) -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = harness(setup(tool));
     let p = screen_of(h.state(), at);
     right_click(&mut h, p, Modifiers::NONE);
@@ -50,13 +51,13 @@ pub(super) fn steps(app: &PhotocraftApp) -> usize {
 }
 
 /// The path menu is open and its rows are the Pen's, in the Pen's order.
-fn assert_path_menu(h: &Harness<'static, PhotocraftApp>, tool: Tool) {
+fn assert_path_menu(h: &Harness<'static, Box<PhotocraftApp>>, tool: Tool) {
     assert!(h.state().ui.canvas_tool_menu.as_ref().is_some_and(|m| m.tool == tool && rows(m) == PEN_MENU), "{tool:?}: the path menu is open");
 }
 
 /// The first entry of the open menu is `label`, above Create Vector Mask, and is the only one of
 /// the two Add / Delete Anchor Point entries shown.
-pub(super) fn assert_top_entry(h: &Harness<'static, PhotocraftApp>, tool: Tool, label: &str) {
+pub(super) fn assert_top_entry(h: &Harness<'static, Box<PhotocraftApp>>, tool: Tool, label: &str) {
     assert_path_menu(h, tool);
     let other = if label == "Delete Anchor Point" { "Add Anchor Point" } else { "Delete Anchor Point" };
     assert!(h.query_by_label(other).is_none(), "{other} is not offered");
@@ -65,7 +66,7 @@ pub(super) fn assert_top_entry(h: &Harness<'static, PhotocraftApp>, tool: Tool, 
 
 /// The context-menu contract after a menu edit: undo restores the whole original path and redo
 /// replays the edit (the path as it was right after the menu choice, `edited`).
-fn assert_undo_redo(h: &mut Harness<'static, PhotocraftApp>, original: &Path, edited: &Path) {
+fn assert_undo_redo(h: &mut Harness<'static, Box<PhotocraftApp>>, original: &Path, edited: &Path) {
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(&saved(h.state()), original, "undo restores the whole path");
     h.state_mut().run("edit.redo", json!({})).unwrap();
@@ -115,6 +116,34 @@ fn right_click_on_an_anchor_offers_delete_anchor_point_on_top_and_it_deletes() {
 #[test]
 fn right_click_on_a_segment_offers_add_anchor_point_on_top() {
     add_on_the_edge(Tool::DeleteAnchorPoint);
+}
+
+/// #33464: with the corner (300,300) selected the transform row reads Free Transform Points and opens the box over
+/// the corner's square, not the whole path's number dialog; the box moves only that corner.
+#[test]
+fn free_transform_points_moves_only_the_selected_anchor() {
+    let mut app = setup(Tool::DeleteAnchorPoint);
+    // The press on empty canvas hides the anchors, so the click on the corner selects instead of deleting.
+    testing::click(&mut app, [750.0, 100.0], Modifiers::NONE);
+    testing::click(&mut app, [300.0, 300.0], Modifiers::NONE);
+    assert_eq!(app.ui.direct_selection.anchors, vec![[0, 1]], "the corner is selected");
+    let mut expected = saved(&app);
+    let mut h = harness(app);
+    let p = screen_of(h.state(), [300.0, 300.0]);
+    right_click(&mut h, p, Modifiers::NONE);
+    h.get_by_label("Free Transform Points").click();
+    h.run_steps(2);
+    let rect = h.state().ui.transform.as_ref().expect("the box opened").rect_array();
+    assert_eq!(rect, [100.0, 300.0, 300.0, 500.0], "the box frames the corner's square");
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    let corner = &mut expected.subpaths[0].knots[1];
+    for p in [&mut corner.anchor, &mut corner.in_ctrl, &mut corner.out_ctrl] {
+        p.x += 1.0;
+    }
+    assert_eq!(saved(h.state()), expected, "only the corner moved");
 }
 
 /// The entry is about the path as it was when the menu opened: an edit meanwhile (a control call

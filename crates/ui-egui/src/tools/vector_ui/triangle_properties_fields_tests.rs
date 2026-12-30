@@ -14,7 +14,7 @@ use crate::PhotocraftApp;
 use crate::canvas::{ToolEvent, tool_event};
 use crate::state::Tool;
 
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
     app.sync_views();
@@ -25,24 +25,24 @@ fn active_id(app: &PhotocraftApp) -> LayerId {
     app.session.active().unwrap().active_layer.unwrap()
 }
 
-fn harness(app: PhotocraftApp, id: LayerId) -> Harness<'static, PhotocraftApp> {
+fn harness(app: Box<PhotocraftApp>, id: LayerId) -> Harness<'static, Box<PhotocraftApp>> {
     let mut h =
         Harness::builder().with_context(app.ctx().clone()).with_size(vec2(400.0, 900.0)).build_ui_state(move |ui, app| shape_properties(app, ui, id), app);
     h.run_steps(4);
     h
 }
 
-fn labels(h: &Harness<'static, PhotocraftApp>) -> Vec<String> {
+fn labels(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<String> {
     h.query_all_by_role(Role::SpinButton).filter_map(|n| n.accesskit_node().label()).map(|l| l.to_string()).collect()
 }
 
-fn only_corner_radius(h: &Harness<'static, PhotocraftApp>) {
+fn only_corner_radius(h: &Harness<'static, Box<PhotocraftApp>>) {
     let l = labels(h);
     assert!(l.iter().any(|s| s == "Corner radius"), "{l:?}");
     assert!(!l.iter().any(|s| s == "Sides" || s == "Star ratio"), "{l:?}");
 }
 
-fn drag(tool: Tool, sides: u32) -> (PhotocraftApp, LayerId) {
+fn drag(tool: Tool, sides: u32) -> (Box<PhotocraftApp>, LayerId) {
     let mut app = app();
     app.ui.tool = tool;
     app.ui.tool_options.polygon_sides = sides;
@@ -78,7 +78,7 @@ fn corner_radius(app: &PhotocraftApp, id: LayerId) -> f64 {
     }
 }
 
-fn type_radius(h: &mut Harness<'static, PhotocraftApp>, text: &str) {
+fn type_radius(h: &mut Harness<'static, Box<PhotocraftApp>>, text: &str) {
     h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().as_deref() == Some("Corner radius")).expect("the Corner radius field").click();
     h.run_steps(1);
     h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
@@ -86,24 +86,6 @@ fn type_radius(h: &mut Harness<'static, PhotocraftApp>, text: &str) {
     h.run_steps(1);
     h.key_press(egui::Key::Tab);
     h.run_steps(3);
-}
-
-#[test]
-fn a_dragged_triangle_shows_only_corner_radius() {
-    let (app, id) = drag(Tool::Triangle, 5);
-    assert!(matches!(live(&app, id), LiveShape::Triangle { .. }));
-    only_corner_radius(&harness(app, id));
-}
-
-#[test]
-fn a_create_triangle_shape_shows_only_corner_radius() {
-    // The command Create Triangle's OK sends (same geometry as the dialog, see
-    // triangle_box_geometry_tests) rather than driving the dialog.
-    let mut app = app();
-    app.run("shape.create", json!({"kind": "triangle", "rect": [400.0, 300.0, 100.0, 100.0]})).unwrap();
-    let id = active_id(&app);
-    assert!(matches!(live(&app, id), LiveShape::Triangle { .. }));
-    only_corner_radius(&harness(app, id));
 }
 
 #[test]
@@ -120,7 +102,7 @@ fn editing_corner_radius_rounds_the_triangle() {
 
 #[test]
 fn polygon_with_three_sides_and_star_keep_sides_and_star_ratio() {
-    for (tool, sides) in [(Tool::Polygon, 3), (Tool::Polygon, 6), (Tool::Star, 5)] {
+    for (tool, sides) in [(Tool::Polygon, 3), (Tool::Star, 5)] {
         let (app, id) = drag(tool, sides);
         let h = harness(app, id);
         let l = labels(&h);

@@ -6,6 +6,7 @@
 use egui::{Modifiers, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use photocraft_engine::presets::PresetsExt;
 use serde_json::json;
 
 use craft::color_ui::ui::{ColorPanelCommand, ColorPanelMode, ColorPanelRamp};
@@ -13,14 +14,14 @@ use craft::color_ui::ui::{ColorPanelCommand, ColorPanelMode, ColorPanelRamp};
 use crate::PhotocraftApp;
 use crate::theme::AppTheme;
 
-fn new_app() -> PhotocraftApp {
+fn new_app() -> Box<PhotocraftApp> {
     PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default())
 }
 
 /// The Color tab of `kind` for `app`, alone in a 300 x 400 pt group that it fills.
-fn color_tab_of(kind: AppTheme, app: PhotocraftApp) -> Harness<'static, PhotocraftApp> {
+fn color_tab_of(kind: AppTheme, app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(300.0, 400.0)).with_step_dt(1.0 / 60.0).build_ui_state(
-        move |ui, app: &mut PhotocraftApp| {
+        move |ui, app: &mut Box<PhotocraftApp>| {
             if ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
                 crate::panels::panel_docking::probe::body(app, ui, "color");
             }
@@ -106,7 +107,7 @@ fn options_persist_restore_and_follow_outside_changes() {
 
 /// The Color tab in `mode` with a document holding one selected black rectangle, the Rectangle tool
 /// in hand, foreground blue and background red, editing the background well if `background`.
-fn color_tab_with_a_shape(mode: ColorPanelMode, background: bool) -> Harness<'static, PhotocraftApp> {
+fn color_tab_with_a_shape(mode: ColorPanelMode, background: bool) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = new_app();
     app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
     app.sync_views();
@@ -120,7 +121,7 @@ fn color_tab_with_a_shape(mode: ColorPanelMode, background: bool) -> Harness<'st
 }
 
 /// Types `text` into the first channel's number field (Hue, Red) and commits it with Enter.
-fn type_first_channel(h: &mut Harness<'_, PhotocraftApp>, text: &str) {
+fn type_first_channel(h: &mut Harness<'_, Box<PhotocraftApp>>, text: &str) {
     h.query_all_by_role(egui::accesskit::Role::SpinButton).next().unwrap().click();
     h.run_steps(2);
     h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
@@ -178,10 +179,99 @@ fn copy_commands_and_add_to_swatches() {
 
     app.ui.color_panel.panel.background = false;
     app.ui.color_panel.panel.mode = ColorPanelMode::ColorWheel;
-    let count = |app: &PhotocraftApp| app.session.presets.swatches.iter().map(|group| group.entries.len()).sum::<usize>();
+    let count = |app: &PhotocraftApp| app.session.presets().swatches.iter().map(|group| group.entries.len()).sum::<usize>();
     let before = count(&app);
     let mut h = color_tab_of(AppTheme::pro(), app);
     h.get_by_label("Add to Swatches").click();
     h.run_steps(3);
     assert_eq!(count(h.state()), before + 1, "one swatch of the foreground");
+}
+
+/// #22756: choosing Color Wheel in the Color panel menu (or via `ui.set colorPanel`) persists to
+/// `config.toml` while the app is running and restores across a restart, and changing back to the
+/// default Hue Cube replaces the saved choice.
+#[test]
+fn frame_loop_persists_color_panel_mode_to_config_and_restores_after_restart() {
+    let folder = tempfile::tempdir().unwrap();
+    let open_services = |dir: &std::path::Path| {
+        let options = photocraft_engine::prefs::store_options(Some(dir)).debounce(std::time::Duration::ZERO);
+        crate::Services { settings: Some(craft::settings::SettingsStore::open_with(options)), ..Default::default() }
+    };
+    let dir = folder.path().to_path_buf();
+    let mut h = Harness::builder().with_size(vec2(1200.0, 800.0)).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, AppTheme::pro());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), open_services(&dir));
+        app.run("file.new", json!({"width": 200, "height": 150})).unwrap();
+        app
+    });
+    h.run_steps(3);
+    let config_path = folder.path().join("config.toml");
+    let before_touch = std::fs::read_to_string(&config_path).unwrap_or_default();
+    assert!(!before_touch.contains("colorPanel"), "an untouched launch leaves colorPanel unset");
+
+    // Pick Color Wheel from the Color panel menu and step frames so the frame loop persists it.
+    crate::panels::color::run_menu_command(h.state_mut(), ColorPanelCommand::ColorWheel);
+    h.run_steps(4);
+    let saved = std::fs::read_to_string(&config_path).unwrap_or_default();
+    assert!(saved.contains("colorWheel"), "colorWheel written to config.toml while open; got:\n{saved}");
+
+    // A fresh launch from the same config folder starts in Color Wheel.
+    let reopened = PhotocraftApp::new(photocraft_engine::Session::new(), open_services(folder.path()));
+    assert_eq!(reopened.ui.color_panel.panel.mode, ColorPanelMode::ColorWheel, "relaunch restores Color Wheel");
+
+    // Switching back to the default Hue Cube replaces the saved mode on disk.
+    crate::panels::color::run_menu_command(h.state_mut(), ColorPanelCommand::HueCube);
+    h.run_steps(4);
+    let reverted = PhotocraftApp::new(photocraft_engine::Session::new(), open_services(folder.path()));
+    assert_eq!(reverted.ui.color_panel.panel.mode, ColorPanelMode::HueCube, "switching back to Hue Cube persists");
+}
+
+/// #22756: changing the Color panel mode right before quitting (before another UI frame runs)
+/// still flushes `[colorPanel]` to `config.toml` on normal exit.
+#[test]
+fn normal_exit_flushes_color_panel_mode_to_disk() {
+    let folder = tempfile::tempdir().unwrap();
+    let open_app = || {
+        let options = photocraft_engine::prefs::store_options(Some(folder.path()));
+        let services = crate::Services { settings: Some(craft::settings::SettingsStore::open_with(options)), ..Default::default() };
+        PhotocraftApp::new(photocraft_engine::Session::new(), services)
+    };
+
+    let mut app = open_app();
+    let ctx = app.ctx().clone();
+    let (req, _rx) = crate::control::ControlRequest::new("ui.set", json!({"colorPanel": {"mode": "colorWheel", "ramp": "grayscaleRamp"}}));
+    let crate::control::Reply::Done(reply) = crate::control::handle(&mut app, &ctx, &req) else {
+        panic!("expected immediate reply");
+    };
+    assert_eq!(reply["ok"], true);
+    // Quit before any frame runs after the change.
+    crate::tool_memory::save_on_exit(&mut app).unwrap();
+    drop(app);
+
+    let reopened = open_app();
+    assert_eq!(reopened.ui.color_panel.panel.mode, ColorPanelMode::ColorWheel);
+    assert_eq!(reopened.ui.color_panel.panel.ramp, ColorPanelRamp::GrayscaleRamp);
+}
+
+/// #22756: a preference change (`prefs.set`) pending when a later request edits the Color panel in the same frame
+/// reaches the panel first, so the panel edit lands on top of it instead of being overwritten at the frame's end.
+#[test]
+fn panel_edit_after_a_preference_change_in_one_frame_stays() {
+    let mut app = new_app();
+    crate::color_panel_ui::persist(&mut app);
+    let ctx = app.ctx().clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut app = app.with_control(rx);
+    // An earlier request of this frame chose Color Wheel through the preferences.
+    let mut wheel = app.ui.color_panel;
+    wheel.panel.mode = ColorPanelMode::ColorWheel;
+    app.session.prefs.edit(|p| p.color_panel = serde_json::to_value(wheel).unwrap());
+    let (req, reply) = crate::control::ControlRequest::new("ui.set", json!({"colorPanel": {"mode": "rgbSliders"}}));
+    tx.send(req).unwrap();
+    app.drain_control(&ctx);
+    assert_eq!(reply.recv().unwrap()["ok"], true);
+    crate::color_panel_ui::persist(&mut app);
+    assert_eq!(app.ui.color_panel.panel.mode, ColorPanelMode::RgbSliders, "the later panel edit stays");
+    let stored: crate::state::ColorPanelState = serde_json::from_value(app.session.prefs().color_panel.clone()).unwrap();
+    assert_eq!(stored.panel.mode, ColorPanelMode::RgbSliders, "and is the one remembered");
 }

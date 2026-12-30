@@ -21,6 +21,7 @@ use craft::imaging::ui::scopes::{
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandSet as _, CommandState};
 use craft::ui::runtime::env::Label;
+use craft::ui::style::DataChannel;
 use photocraft_color::ColorMode;
 use photocraft_doc::adjust::ToneSpace;
 use photocraft_doc::{DocId, Document, LayerContent};
@@ -118,7 +119,7 @@ impl HistChannel {
 
     /// The colour the channel draws in; Luminosity and the composite are neutral.
     fn ink(self, mode: ColorMode) -> ChannelColor {
-        self.tone_channel(mode).map_or(ChannelColor::Neutral, |channel| channel.color())
+        self.tone_channel(mode).map_or(ChannelColor::Channel(DataChannel::Luma), |channel| channel.color())
     }
 }
 
@@ -322,6 +323,27 @@ pub fn resolve_source(st: &photocraft_engine::DocState, choice: HistSourceChoice
     }
 }
 
+/// Keeps the fallback to Entire Image: when the selected layer changes within the same document and the stored
+/// choice is Adjustment Composite, which the new layer can't use, the stored choice becomes Entire Image, so
+/// selecting the adjustment layer again doesn't bring Adjustment Composite back. A document switch, the first
+/// frame and a layer that keeps the choice applicable leave the stored choice as it is. The remembered layer
+/// belongs to one opening of a document, told by its admission serial: a reopened file can keep its `DocId`, and
+/// that is a new document, not a layer change, whether the panel was drawn in between or not.
+fn keep_source_fallback(app: &mut PhotocraftApp) {
+    let Some(st) = app.session.active() else { return };
+    let now = (st.doc.id, app.session.document_serial(st.doc.id), st.active_layer);
+    let previous = app.hist_layer.replace(now);
+    let Some((doc, serial, layer)) = previous else { return };
+    if doc != now.0 || serial != now.1 || layer == now.2 {
+        return;
+    }
+    let choice = HistSourceChoice::from_key(&app.ui.histogram.settings.source);
+    if choice == HistSourceChoice::AdjustmentComposite && resolve_source(st, choice).0 != choice {
+        app.ui.histogram.settings.source = HistSourceChoice::EntireImage.key().into();
+        persist_options(app);
+    }
+}
+
 /// Whether Adjustment Composite applies to `st` (an adjustment layer is selected).
 fn adjustment_selected(st: &photocraft_engine::DocState) -> bool {
     st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Adjustment(_)))
@@ -332,9 +354,9 @@ fn max_cache_level(app: &PhotocraftApp) -> u32 {
     app.session.prefs().performance.cache_levels.clamp(1, tone::MAX_CACHE_LEVEL)
 }
 
-/// The source the panel counts: Compact View shows no Source menu and represents the entire image.
+/// The source the panel counts: the one chosen in the larger views, which Compact View keeps (it only has no Source menu).
 fn source_choice(opts: &ScopeSettings) -> HistSourceChoice {
-    if opts.view == ScopeView::Compact { HistSourceChoice::EntireImage } else { HistSourceChoice::from_key(&opts.source) }
+    HistSourceChoice::from_key(&opts.source)
 }
 
 /// The key of the document's histogram the panel wants now, with the space and source it counts.
@@ -351,7 +373,9 @@ fn committed_key(app: &PhotocraftApp) -> Option<(HistKey, ToneSpace, HistSource)
         Some((d, r, k)) if d == doc && r == revision => k,
         _ => tone::selection_key(&st.doc),
     };
-    let source_tag = tone::tag(source, space, HistScope::Selection, sel);
+    // A tile that fails to read counts as zeros, and as its pixels again once it reads, without a new revision: the
+    // key follows the scratch read-error generation too (`crate::scratch_reads`).
+    let source_tag = crate::scratch_reads::with(tone::tag(source, space, HistScope::Selection, sel));
     Some((HistKey { doc, revision, source: source_tag, preview: 0, max_level }, space, source))
 }
 
@@ -363,7 +387,8 @@ fn adjustment_preview(app: &mut PhotocraftApp) -> Option<(Arc<Document>, u64)> {
         return Some(shown);
     }
     app.live_adjust.as_ref()?;
-    let (doc, key) = crate::canvas::display_doc(app, idx);
+    // The histogram counts the document, not what View › Show Active Layer Only draws of it (#9705).
+    let (doc, key) = crate::canvas::display_doc_previews(app, idx, None);
     (key != 0).then_some((doc, key))
 }
 
@@ -396,8 +421,11 @@ fn refresh_sel_key(app: &mut PhotocraftApp) {
 
 /// Brings the panel's histograms up to date as far as one frame should: lands a finished count,
 /// keeps entries a view-only revision didn't invalidate, and starts the next count (at most one at
-/// a time, at most every 250 ms per entry). `ctx` repaints when a worker delivers.
+/// a time, at most every 250 ms per entry). While a count runs, the panel asks the framework to run
+/// it again in 30 ms to land the result: a worker thread cannot wake one settled region, and the
+/// panel's version holds no worker state.
 pub fn update(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    keep_source_fallback(app);
     refresh_sel_key(app);
     let want = want(app);
     // A finished worker lands its histogram in the slot its key names — unless it was computed
@@ -450,7 +478,7 @@ pub fn update(app: &mut PhotocraftApp, ctx: &egui::Context) {
         app.doc_hist_preview = None;
     }
     if app.hist_job.is_some() {
-        ctx.request_repaint_after(std::time::Duration::from_millis(30));
+        poll(ctx);
         return;
     }
     let now = ctx.input(|i| i.time) * 1000.0;
@@ -469,39 +497,42 @@ pub fn update(app: &mut PhotocraftApp, ctx: &egui::Context) {
         None
     };
     match job {
-        Some((Some(doc), key)) => spawn(app, ctx, doc, key, want.source, want.space),
+        Some((Some(doc), key)) => {
+            spawn(app, doc, key, want.source, want.space);
+            poll(ctx);
+        }
         Some((None, _)) => {}
         None if stale(&app.doc_hist, &want.committed) || want.preview.as_ref().is_some_and(|(_, k)| stale(&app.doc_hist_preview, k)) => {
-            ctx.request_repaint_after(std::time::Duration::from_millis(260));
+            craft::ui::runtime::frame::request_repaint_after(ctx, 0.26);
         }
         None => {}
     }
 }
 
+/// Runs the panel again in 30 ms to land the running count.
+fn poll(ctx: &egui::Context) {
+    craft::ui::runtime::frame::request_repaint_after(ctx, 0.03);
+}
+
 /// Counts `doc` for `key` on a worker thread (inline on the web, where there are none, or when a
 /// spawn fails), delivered through `app.hist_job`.
-fn spawn(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document>, key: HistKey, source: HistSource, space: ToneSpace) {
+fn spawn(app: &mut PhotocraftApp, doc: Arc<Document>, key: HistKey, source: HistSource, space: ToneSpace) {
     let (tx, rx) = std::sync::mpsc::channel();
     #[cfg(not(target_arch = "wasm32"))]
     let spawned = {
         let doc = doc.clone();
         let tx = tx.clone();
-        let ctx = ctx.clone();
         std::thread::Builder::new()
             .name("histogram".into())
             .spawn(move || {
                 let t0 = crate::gpu_canvas::now_ms();
                 let h = Arc::new(tone::compute_histograms_at(&doc, source, space, HistScope::Selection, key.max_level));
                 let _ = tx.send((key, crate::gpu_canvas::now_ms() - t0, h));
-                ctx.request_repaint();
             })
             .is_ok()
     };
     #[cfg(target_arch = "wasm32")]
-    let spawned = {
-        let _ = ctx;
-        false
-    };
+    let spawned = false;
     if !spawned {
         let t0 = crate::gpu_canvas::now_ms();
         let h = Arc::new(tone::compute_histograms_at(&doc, source, space, HistScope::Selection, key.max_level));
@@ -609,12 +640,23 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
     }
     let frame = ScopeFrame::histogram(set);
+    let source_before = app.ui.histogram.settings.source.clone();
     let out = ScopePanel::new(&mut app.ui.histogram).frame(&frame).sources(&sources).markers(&markers).has_selection(has_selection).show(ui);
-    if out.settings_changed {
+    apply_output(app, &source_before, out.settings_changed, out.refresh);
+}
+
+/// What the scope panel's pass asked for. The next `update` recounts for a changed source or channel from the
+/// settings. A new source or Uncached Refresh empties the level readout (the dragged range, so Level, Count and
+/// Percentile); a channel change keeps it.
+pub(crate) fn apply_output(app: &mut PhotocraftApp, source_before: &str, settings_changed: bool, refresh: bool) {
+    if settings_changed {
+        if app.ui.histogram.settings.source != source_before {
+            app.ui.histogram.range = None;
+        }
         persist_options(app);
     }
-    // The next `update` recounts for a changed source or channel from the settings.
-    if out.refresh {
+    if refresh {
+        app.ui.histogram.range = None;
         uncached_refresh(app);
     }
 }
@@ -637,12 +679,22 @@ pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandSta
         .collect()
 }
 
+/// [`command_states`], derived from the panel's settings and whether a document with a selection is open.
+pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::sync::Arc<crate::app::framework::SourceStates> {
+    let active = app.session.active();
+    let facts = (&app.ui.histogram, active.is_some(), active.is_some_and(|st| st.doc.selection.is_some()));
+    crate::app::framework::derived_states(app, name, &facts, || command_states(app))
+}
+
 /// Runs a scope command the menu or a key fired: the settings change, then they persist; Uncached Refresh recounts.
 /// Returns whether the command belongs to this panel.
 pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
     let Some(command) = ScopeCommand::from_ref(command) else { return false };
     match ScopePanel::run_command(&mut app.ui.histogram, command) {
-        Some(ScopeMenuAction::Refresh) => uncached_refresh(app),
+        Some(ScopeMenuAction::Refresh) => {
+            app.ui.histogram.range = None;
+            uncached_refresh(app);
+        }
         Some(ScopeMenuAction::SettingsChanged) => persist_options(app),
         _ => {}
     }

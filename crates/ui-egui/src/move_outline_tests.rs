@@ -14,7 +14,7 @@ use crate::state::{Tool, View};
 
 /// A 64×64 document with two painted layers: A covers (8..24)², B covers (40..56)². B is active,
 /// the Move tool (Auto-Select on) is current and View › Show › Layer Edges is on.
-fn app() -> (PhotocraftApp, LayerId, LayerId) {
+fn app() -> (Box<PhotocraftApp>, LayerId, LayerId) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
     app.sync_views();
@@ -44,7 +44,9 @@ fn app() -> (PhotocraftApp, LayerId, LayerId) {
         pending: Vec::new(),
         doc_size: [64, 64],
         rotation: 0.0,
+        flip_horizontal: false,
         zoom_animating: false,
+        zoom_jumping: false,
         zoom_anchor: None,
         zoom_from: None,
     }];
