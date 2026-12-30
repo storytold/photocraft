@@ -214,22 +214,119 @@ fn rasterize_layer_style_on_a_layer_without_effects_changes_nothing() {
 }
 
 #[test]
-fn layer_style_on_a_huge_document_is_refused_not_a_panic() {
+fn bake_plan_covers_the_large_sizes_without_a_full_canvas() {
+    for area in [photocraft_geom::Rect::new(0, 0, 17000, 17000), photocraft_geom::Rect::new(0, 0, 40000, 30000)] {
+        let plan = bake_plan(area);
+        assert!(plan.len() > 1, "the bake is split for {area:?}");
+        assert_eq!(plan.first().unwrap().x0, area.x0);
+        assert_eq!(plan.last().unwrap().x1, area.x1);
+        let mut covered = 0u64;
+        for (i, band) in plan.iter().enumerate() {
+            assert_eq!(band.x0, area.x0);
+            assert_eq!(band.x1, area.x1);
+            if i > 0 {
+                assert_eq!(band.y0, plan[i - 1].y1, "bands are contiguous and disjoint");
+            }
+            let px = u64::from(band.width()) * u64::from(band.height());
+            assert!(px <= BAKE_BAND_CAP_PIXELS, "one band holds {px} px");
+            covered += px;
+        }
+        assert_eq!(covered, u64::from(area.width()) * u64::from(area.height()), "every pixel is planned once");
+    }
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 40000, "height": 30000, "background": "transparent"})).unwrap();
+    s.execute("file.new", json!({"width": 40, "height": 30, "depth": 8})).unwrap();
+    let fmt = doc(&s).pixel_format();
+    // 40000 x 30000 at 8-bit needs ~4.9 GB of output tiles: within the 64-bit
+    // MAX_LAYER_BYTES (32 GB) but past the 32-bit limit (2 GB), so the plan is admitted
+    // only on 64-bit targets.
+    if cfg!(target_pointer_width = "64") {
+        assert!(check_bake_plan(photocraft_geom::Rect::new(0, 0, 40000, 30000), fmt).is_ok());
+    } else {
+        assert!(check_bake_plan(photocraft_geom::Rect::new(0, 0, 40000, 30000), fmt).is_err());
+    }
+    assert!(check_bake_plan(photocraft_geom::Rect::new(0, 0, 17000, 17000), fmt).is_ok());
+    assert!(check_bake_plan(photocraft_geom::Rect::new(0, 0, 300000, 300000), fmt).is_err());
+    // A 1,000,000-wide band is one 256-row tile band of 256M px: past the per-band cap.
+    assert!(check_bake_plan(photocraft_geom::Rect::new(0, 0, 1_000_000, 256), fmt).is_err());
+}
+
+#[test]
+fn banded_bake_matches_the_single_render_at_every_seam() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 80, "height": 600, "depth": 8})).unwrap();
+    let id = s.execute("layer.new.layer", json!({"name": "a"})).unwrap()["layer"].as_u64().unwrap();
+    fill_active(&mut s, photocraft_geom::Rect::new(10, 10, 80, 590), "#e02010");
+    s.execute("layer.layerStyle.dropShadow", json!({"blend": "normal", "distance": 6, "size": 4, "color": "#102040"})).unwrap();
+    s.execute("layer.layerStyle.outerGlow", json!({"blend": "normal", "size": 5, "color": "#20c040", "add": true})).unwrap();
+    s.execute("layer.layerStyle.stroke", json!({"size": 2, "position": "outside", "color": "#0000ff", "add": true})).unwrap();
+    let l = layer(&s, id).clone();
+    let area = render_area(doc(&s), &l);
+    let fmt = doc(&s).pixel_format();
+    let n = fmt.channels();
+    let mut one_shot_doc = doc(&s).clone();
+    let stack = std::mem::replace(&mut one_shot_doc.layers, vec![alone_layer(&l)].into());
+    let buf = photocraft_compose::render(&one_shot_doc, area);
+    one_shot_doc.layers = stack;
+    let mut expected = Surface::new(fmt);
+    let mut data = vec![0.0f32; buf.px.len() * n];
+    for (px, out) in buf.px.iter().zip(data.chunks_exact_mut(n)) {
+        from_rgba_into(&fmt, *px, out);
+    }
+    expected.write_region(buf.rect, &data);
+    let expected = expected.read_region(area);
+    for band_rows in [256, 512] {
+        let mut d = doc(&s).clone();
+        let banded = bake_surface(&mut d, area, alone_layer(&l), fmt, band_rows).unwrap();
+        assert_eq!(banded.read_region(area), expected, "band_rows {band_rows}: pixels differ from the single render");
+    }
+}
+
+#[test]
+fn bake_surface_restores_the_layer_stack() {
+    let (mut s, id) = scene(8);
+    let l = layer(&s, id).clone();
+    let area = render_area(doc(&s), &l);
+    let fmt = doc(&s).pixel_format();
+    let mut d = doc(&s).clone();
+    let layers_before = d.layers.clone();
+    let px = bake_surface(&mut d, area, alone_layer(&l), fmt, 256).unwrap();
+    assert!(!px.content_bounds().is_empty(), "the banded bake produced pixels");
+    assert_eq!(d.layers, layers_before, "the real stack is restored after the banded render");
+}
+
+#[test]
+fn a_bake_refused_by_the_plan_changes_nothing() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 300000, "height": 300000, "background": "transparent"})).unwrap();
     let id = s.execute("layer.new.layer", json!({"name": "big"})).unwrap()["layer"].as_u64().unwrap();
     s.execute("layer.layerStyle.dropShadow", json!({"layer": id})).unwrap();
     s.execute("layer.layerStyle.blendingOptions", json!({"layer": id, "transparencyShapesLayer": false})).unwrap();
+    s.execute("select.rect", json!({"x": 1, "y": 2, "width": 3, "height": 4})).unwrap();
     let st = s.active_mut().unwrap();
     st.saved_revision = st.revision;
-    let steps = s.active().unwrap().history.past_len();
+    let (revision, steps, journal) = (s.active().unwrap().revision, s.active().unwrap().history.past_len(), s.journal.len());
+    let selection = s.active().unwrap().doc.selection.clone();
+    let before = s.active().unwrap().doc.clone();
     let err = s.execute(ID, json!({"layer": id})).unwrap_err().to_string();
     assert!(err.contains("Rasterize Layer Style"), "{err}");
-    assert!(err.contains("working memory"), "{err}");
     assert!(!err.contains("internal error"), "{err}");
     assert_eq!(layer(&s, id).effects.items.len(), 1, "the effect stays live");
-    assert_eq!(s.active().unwrap().history.past_len(), steps, "no history step");
-    assert!(!s.active().unwrap().is_dirty(), "document remains clean");
+    assert!(matches!(layer(&s, id).content, LayerContent::Raster(_)), "the raster stays");
+    // The refusal happens inside `compound`, whose checkpoint restore bumps the revision by
+    // exactly one (view bookkeeping) and follows it with `saved_revision` for a clean document:
+    // the actual document, history, journal and selection are the ones from before the call.
+    assert_eq!(s.active().unwrap().revision, revision + 1, "one checkpoint-restore revision bump");
+    assert_eq!(s.active().unwrap().saved_revision, s.active().unwrap().revision, "the clean document stays clean");
+    assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before), "the document itself was restored");
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+    assert_eq!(s.journal.len(), journal);
+    assert_eq!(s.active().unwrap().doc.selection, selection);
+    assert!(!s.active().unwrap().is_dirty());
+    // Control: a refusal before `compound` starts (no effects) moves no revision at all.
+    let plain = s.execute("layer.new.layer", json!({"name": "plain"})).unwrap()["layer"].as_u64().unwrap();
+    let revision = s.active().unwrap().revision;
+    assert!(s.execute(ID, json!({"layer": plain})).is_err());
+    assert_eq!(s.active().unwrap().revision, revision, "a pre-compound refusal bumps no revision");
 }
 
 #[test]
