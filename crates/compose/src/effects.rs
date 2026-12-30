@@ -214,7 +214,9 @@ pub fn output_bounds(layer: &Layer, source: Rect) -> Rect {
     output_bounds_with_light(layer, source, None)
 }
 
-pub(crate) fn output_bounds_with_light(layer: &Layer, source: Rect, light: Option<&GlobalLight>) -> Rect {
+/// [`output_bounds`] with the document light: a distant shadow that follows it reaches only where
+/// the resolved angle puts it, not all around.
+pub fn output_bounds_with_light(layer: &Layer, source: Rect, light: Option<&GlobalLight>) -> Rect {
     if source.is_empty() || !has_effects(layer) {
         return source;
     }
