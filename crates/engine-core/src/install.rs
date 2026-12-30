@@ -200,6 +200,7 @@ pub fn register(install: &mut Install) {
     hooks.run_params.push(crate::filters_ext::journal_shape_path);
     hooks.run_params.push(crate::filters_ext::journal_drawn_seed);
     hooks.run_params.push(crate::filters_ext::journal_halftone_radius);
+    hooks.run_params.push(crate::lens_cmds::journal_wide_focal);
     hooks.run_params.push(crate::print_cmds::journal_params);
     hooks.start_params.push(crate::layer_copy_cmds::journal_names);
     hooks.run_params.push(crate::presets::tools::journal_params);

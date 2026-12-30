@@ -1308,7 +1308,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let spec = crate::commands::find(&id).ok_or_else(|| EngineError::Other("unknown saved filter".into()))?;
                 crate::param_check::check(spec, &params)?;
                 if repeats_lens_command(&id) {
-                    (spec.enabled)(s).map_err(|why| EngineError::Disabled(id.clone(), why))?;
+                    named_wide_angle_enabled(s, &id, &params).unwrap_or_else(|| (spec.enabled)(s)).map_err(|why| EngineError::Disabled(id.clone(), why))?;
                     if crate::channel_cmds::target_of(&params) != crate::channel_cmds::Target::Pixels {
                         return Err(EngineError::Disabled(id, "not available while a mask or channel is targeted".into()));
                     }
@@ -1385,6 +1385,13 @@ pub(crate) fn remember_halftone_values(s: &mut Session, params: &Value) {
 /// These lens filters repeat through their own commands instead of the generic filter kernel.
 fn repeats_lens_command(id: &str) -> bool {
     matches!(id, crate::lens_cmds::LENS | crate::lens_cmds::WIDE)
+}
+
+/// A read-only availability query also uses the layer named by the warp or its repeat.
+pub(crate) fn named_wide_angle_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    p.get("layer").filter(|layer| !layer.is_null())?;
+    (id == crate::lens_cmds::WIDE || id == "filter.lastFilter" && last_filter(s).is_some_and(|(id, _)| id == crate::lens_cmds::WIDE))
+        .then(|| crate::lens_cmds::wide_angle_enabled_with(s, p))
 }
 
 /// The most recent filter command in the session journal, retargeted at the active layer: dialogs

@@ -265,7 +265,10 @@ fn resolved_lens_params(p: &Value, lc: &LensCorrection, focal: Option<f64>) -> V
     q
 }
 
-/// Adaptive Wide Angle settings; a zero focal length is taken from EXIF when present.
+/// A journaled zero focal length keeps the model's default on replay, even on a document with EXIF.
+const WIDE_FOCAL_RESOLVED: &str = "_wideFocalResolved";
+
+/// Adaptive Wide Angle settings; a zero focal length is taken from EXIF when present on a fresh call.
 pub fn wide_params(cmd: &str, p: &Value, info: Option<&exif::CameraInfo>) -> Result<WideAngle> {
     let mut wa: WideAngle = serde_json::from_value(p.clone())
         .map_err(|e| bad(cmd, format!("bad params: {e} (constraints: [{{\"a\":[x,y],\"b\":[x,y],\"orientation\":\"free|horizontal|vertical\"}}])")))?;
@@ -275,19 +278,41 @@ pub fn wide_params(cmd: &str, p: &Value, info: Option<&exif::CameraInfo>) -> Res
     wa.scale = wa.scale.clamp(50.0, 150.0);
     wa.crop_factor = wa.crop_factor.clamp(0.1, 10.0);
     if wa.focal_length <= 0.0
-        && let Some(i) = info
+        && !flag(p, WIDE_FOCAL_RESOLVED, false)
+        && let Some(focal) = wide_exif_focal(info, wa.crop_factor)
     {
-        if let Some(f) = i.focal_length {
-            wa.focal_length = f;
-            if let Some(f35) = i.focal_length_35mm {
-                wa.crop_factor = (f35 / f).clamp(0.1, 10.0);
-            }
-        } else if let Some(f35) = i.focal_length_35mm {
-            wa.focal_length = f35;
-            wa.crop_factor = 1.0;
-        }
+        (wa.focal_length, wa.crop_factor) = focal;
     }
     Ok(wa)
+}
+
+fn wide_exif_focal(info: Option<&exif::CameraInfo>, crop: f64) -> Option<(f64, f64)> {
+    let info = info?;
+    if let Some(focal) = info.focal_length {
+        Some((focal, info.focal_length_35mm.map_or(crop, |f35| (f35 / focal).clamp(0.1, 10.0))))
+    } else {
+        info.focal_length_35mm.map(|f35| (f35, 1.0))
+    }
+}
+
+/// Save the calibration from the document the filter ran on. For a job this runs at submission,
+/// and the journal receives these values only when the job commits.
+pub(crate) fn journal_wide_focal(s: &Session, id: &str, p: &mut Value) {
+    if id != WIDE || flag(p, WIDE_FOCAL_RESOLVED, false) {
+        return;
+    }
+    let focal = num(p, "focalLength", 0.0);
+    if focal > 0.0 {
+        return;
+    }
+    let crop = num(p, "cropFactor", WideAngle::default().crop_factor).clamp(0.1, 10.0);
+    let info = s.active().and_then(|st| camera_info(&st.doc));
+    let (focal, crop) = wide_exif_focal(info.as_ref(), crop).unwrap_or((focal, crop));
+    p["focalLength"] = json!(focal);
+    p["cropFactor"] = json!(crop);
+    if focal <= 0.0 {
+        p[WIDE_FOCAL_RESOLVED] = Value::Bool(true);
+    }
 }
 
 /// Camera Raw settings (ACR names in camelCase).
@@ -549,10 +574,8 @@ fn camera_info(doc: &Document) -> Option<exif::CameraInfo> {
     doc.metadata.exif.as_ref().map(|e| exif::read(e))
 }
 
-fn filterable(s: &Session) -> std::result::Result<(), String> {
-    let d = s.active().ok_or("no document open")?;
-    let id = d.active_layer.ok_or("no active layer")?;
-    match &d.doc.layer(id).ok_or("no active layer")?.content {
+fn filterable(layer: &Layer) -> std::result::Result<(), String> {
+    match &layer.content {
         LayerContent::Raster(_) => Ok(()),
         LayerContent::Smart(sm) if sm.cache.is_some() => Ok(()),
         other => Err(format!("filters need a pixel layer (active layer is {} {} layer)", other.article(), other.kind_name())),
@@ -562,7 +585,11 @@ fn filterable(s: &Session) -> std::result::Result<(), String> {
 /// Lens Correction and Adaptive Wide Angle: a filterable layer, and not a targeted mask or channel,
 /// where Photoshop greys them out (#10457).
 fn lens_enabled(s: &Session) -> std::result::Result<(), String> {
-    filterable(s)?;
+    lens_layer_enabled(s, crate::active_layer_of(s)?)
+}
+
+fn lens_layer_enabled(s: &Session, layer: &Layer) -> std::result::Result<(), String> {
+    filterable(layer)?;
     if crate::channel_cmds::filters_target_a_channel(s) {
         return Err("not available while a mask or channel is targeted".into());
     }
@@ -579,21 +606,26 @@ fn generative_refusal(doc: &Document, id: LayerId) -> std::result::Result<(), &'
 /// Adaptive Wide Angle is also off in 32-bit RGB (#27519). 32-bit Grayscale was not measured and keeps it. It is off on a
 /// generative layer until that is rasterized, and on the empty Background of a Multichannel document.
 fn wide_angle_enabled(s: &Session) -> std::result::Result<(), String> {
-    // First the depth: `lens_enabled`'s reason on a type layer makes the menu offer to rasterize the layer, here for nothing.
-    if s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::F32) {
+    wide_angle_enabled_with(s, &Value::Null)
+}
+
+/// Check the layer the call will edit, defaulting to the active layer for the menu.
+pub(crate) fn wide_angle_enabled_with(s: &Session, p: &Value) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    // First the depth: the reason on a type layer makes the menu offer to rasterize the layer, here for nothing.
+    if d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::F32 {
         return Err("not available in 32-bit documents".into());
     }
-    lens_enabled(s)?;
+    let layer = match crate::commands::explicit_layer(s, p).map_err(|e| e.to_string())? {
+        Some(id) => d.doc.layer(id).ok_or_else(|| EngineError::UnknownLayer { id, known: crate::commands::layer_listing(&d.doc) }.to_string())?,
+        None => crate::active_layer_of(s)?,
+    };
+    lens_layer_enabled(s, layer)?;
     // After the channel check: with a channel targeted, that is the reason.
-    if let Some(why) = crate::ink_background_refusal(s) {
+    if let Some(why) = crate::ink_background_refusal_for(&d.doc, layer.id) {
         return Err(why.into());
     }
-    if let Some(d) = s.active()
-        && let Some(id) = d.active_layer
-    {
-        generative_refusal(&d.doc, id)?;
-    }
-    Ok(())
+    generative_refusal(&d.doc, layer.id).map_err(String::from)
 }
 
 /// Lens Correction is also off in 32-bit RGB, CMYK, Lab and Multichannel (#30206). 32-bit Grayscale and Duotone
@@ -618,7 +650,7 @@ fn raw_enabled(s: &Session) -> std::result::Result<(), String> {
     raw_mode(s)?;
     // A targeted alpha channel or Quick Mask is filtered instead of the layer (#10457).
     if !crate::channel_cmds::edits_channel(s) {
-        filterable(s)?;
+        filterable(crate::active_layer_of(s)?)?;
     }
     Ok(())
 }
@@ -781,7 +813,7 @@ fn lens_correction_with_profile(s: &mut Session, p: &Value, resolved: Option<&le
 
 fn adaptive_wide_angle(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    // The precondition judges the active layer; the call may name another.
+    // Keep the receiver check at the edit entry point too.
     generative_refusal(&st.doc, target(s, p)?).map_err(|why| EngineError::Other(why.into()))?;
     let frame = st.doc.bounds();
     let info = camera_info(&st.doc);
@@ -971,7 +1003,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Adaptive Wide Angle…",
             menu: &["Filter"],
             shortcut: Some("Cmd+Alt+Shift+A"),
-            params: r##"{"model":"auto|fisheye|perspective|fullSpherical","focalLength":0..200=0,"cropFactor":0.1..10=1,"scale":50..150=100,"constraints":[{"a":[x,y],"b":[x,y],"orientation":"free|horizontal|vertical"}]}"##,
+            params: r##"{"model":"auto|fisheye|perspective|fullSpherical","focalLength":0..200=0,"cropFactor":0.1..10=1,"scale":50..150=100,"constraints":[{"a":[x,y],"b":[x,y],"orientation":"free|horizontal|vertical"}],"layer":id?}"##,
             enabled: wide_angle_enabled,
             run: adaptive_wide_angle,
             journal: true,

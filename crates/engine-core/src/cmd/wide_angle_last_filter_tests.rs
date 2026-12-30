@@ -88,6 +88,7 @@ fn a_generative_layer_is_rasterized_before_the_warp_or_its_repeat() {
     let mut s = picture();
     s.execute("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap();
     s.execute(WIDE, settings()).unwrap();
+    let plain = s.active().unwrap().active_layer.unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
     crate::tests::fill_active(&mut s, Some(Rect::new(10, 8, 54, 25)), "#007766");
     let id = s.active().unwrap().active_layer.unwrap();
@@ -103,16 +104,74 @@ fn a_generative_layer_is_rasterized_before_the_warp_or_its_repeat() {
         assert_refused(&mut s, command, json!({}));
     }
 
-    // The precondition judges the active layer, so a call that names the generative layer is refused by the run.
-    s.execute("layer.new.layer", json!({})).unwrap();
+    let generative = s.active().unwrap().doc.layer(id).unwrap().clone();
     for command in [WIDE, LAST] {
-        assert_refused(&mut s, command, json!({"layer": id.0}));
+        let before = pixels(&s, plain);
+        let mut params = if command == WIDE { settings() } else { json!({}) };
+        params["layer"] = json!(plain.0);
+        assert!(s.is_enabled_with(command, &params), "{command}");
+        s.precheck(command, &params).unwrap();
+        if command == LAST {
+            params["rasterize"] = json!(true);
+        }
+        s.execute(command, params).unwrap();
+        let st = s.active().unwrap();
+        assert_eq!(st.active_layer, Some(id), "{command}");
+        assert_eq!(st.doc.layer(id).unwrap(), &generative, "{command}");
+        assert_ne!(pixels(&s, plain), before, "{command}");
+    }
+
+    s.execute("layer.select", json!({"layer": plain.0})).unwrap();
+    s.execute("select.rect", json!({"x": 12, "y": 12, "width": 8, "height": 8})).unwrap();
+    s.execute("select.float", json!({"dx": 4, "dy": 2})).unwrap();
+    for command in [WIDE, LAST] {
+        let params = json!({"layer": id.0});
+        assert_eq!(s.disabled_reason_with(command, &params).as_deref(), Some(crate::generative_cmds::PAINT_REFUSAL), "{command}");
+        assert_refused(&mut s, command, params);
+        let floating = crate::float_cmds::floating(s.active().unwrap()).unwrap();
+        assert_eq!((floating.layer, floating.offset), (plain, (4, 2)), "{command}");
     }
 
     let before = pixels(&s, id);
     s.execute(LAST, json!({"layer": id.0, "rasterize": true})).unwrap();
     assert!(s.active().unwrap().doc.layer(id).unwrap().generative.is_none());
     assert_ne!(pixels(&s, id), before);
+}
+
+#[test]
+fn a_repeat_keeps_the_focal_settings_in_another_document() {
+    let source_exif = exif::build(&exif::CameraInfo { focal_length: Some(8.0), focal_length_35mm: Some(16.0), ..Default::default() });
+    for source_exif in [Some(source_exif.into()), None, Some(vec![0].into())] {
+        let mut s = picture();
+        s.edit("source metadata", |doc, _| {
+            doc.metadata.exif = source_exif;
+            Ok(())
+        })
+        .unwrap();
+        let mut params = settings();
+        let fields = params.as_object_mut().unwrap();
+        fields.remove("focalLength");
+        fields.remove("cropFactor");
+        let crate::jobs::Started::Job(job) = s.start(WIDE, params.clone()).unwrap() else { panic!("expected a filter job") };
+
+        s.execute("file.new", json!({"width": 64, "height": 48})).unwrap();
+        crate::tests::fill_active(&mut s, Some(Rect::new(8, 6, 48, 36)), "#e04400");
+        s.edit("destination metadata", |doc, _| {
+            doc.metadata.exif = Some(exif::build(&exif::CameraInfo { focal_length: Some(50.0), focal_length_35mm: Some(75.0), ..Default::default() }).into());
+            Ok(())
+        })
+        .unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        let first = s.wait_job(job).unwrap();
+        let repeated = s.execute(LAST, json!({})).unwrap();
+        assert_eq!(repeated["params"]["focalLength"], first["params"]["focalLength"]);
+        assert_eq!(repeated["params"]["cropFactor"], first["params"]["cropFactor"]);
+        assert_eq!(repeated["focalPx"], first["focalPx"]);
+        let repeated_pixels = pixels(&s, id);
+        assert!(s.undo());
+        s.execute(WIDE, params).unwrap();
+        assert_ne!(pixels(&s, id), repeated_pixels);
+    }
 }
 
 #[test]
