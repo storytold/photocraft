@@ -21,8 +21,10 @@
 //! Names that reach the file system are always rebuilt from a restricted character set
 //! ([`clean_component`]), symbolic links are never followed, and depth, file count, file size and
 //! library size are all bounded, so a hostile folder or archive cannot escape the library or
-//! exhaust the disk. An archive is unpacked into a new directory in the system's temporary folder,
-//! which is removed again. A [`Session`](crate::Session) has no library by default (headless, tests and
+//! exhaust the disk. That covers what is in the folder or archive, not other programs: the lock binds
+//! only PhotoCraft, and paths are checked before they are used, so a program that swaps folders for
+//! links in the meantime is not kept out. An archive is unpacked into a new directory in the system's
+//! temporary folder, which is removed again, and a damaged one is refused as a whole (`zip`). A [`Session`](crate::Session) has no library by default (headless, tests and
 //! the web build never touch the disk); the desktop app attaches one. Commands: `lut_library_cmds`.
 
 use std::collections::{HashMap, HashSet};

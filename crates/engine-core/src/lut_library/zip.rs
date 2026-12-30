@@ -1,72 +1,47 @@
-//! A minimal, bounded `.zip` reader for LUT packs: stored and deflated entries only, no zip64,
-//! no encryption. Only LUT files are extracted, into a directory of the caller's choosing, under
-//! names rebuilt from a restricted character set (a hostile archive cannot write elsewhere). A LUT
-//! entry that is left out is reported with the reason, like a file of a folder.
+//! Unpacking a `.zip` LUT pack. `craft-zip` bounds what is indexed; the `zip` crate it is built on
+//! unpacks (stored and deflated entries). Only LUT files are extracted, into a directory of the
+//! caller's choosing, under names rebuilt from a restricted character set (a hostile archive cannot
+//! write elsewhere).
+//!
+//! An archive is taken whole or not at all where its integrity is concerned: a LUT entry whose two
+//! headers disagree, whose length is not the declared one or whose checksum is wrong refuses the
+//! archive, also when its other entries can be read, so a damaged download never replaces an
+//! installed pack. An intact entry this reader cannot use (encrypted, another compression method, too
+//! large, an odd path) is left out and reported with the reason, like a file of a folder.
 
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{ErrorKind, Read};
 use std::path::Path;
+
+use zip::read::ZipReadOptions;
+use zip::result::ZipError;
 
 use super::names::Names;
 use super::{MAX_DEPTH, MAX_FILES, MAX_LUT_BYTES, is_lut};
 
-const EOCD_SIG: u32 = 0x0605_4b50;
-const CENTRAL_SIG: u32 = 0x0201_4b50;
-const LOCAL_SIG: u32 = 0x0403_4b50;
-/// Largest central directory read (tens of thousands of entries with long names).
-const MAX_CENTRAL_BYTES: u64 = 16 << 20;
+/// Most entries indexed, LUTs or not.
+const MAX_ENTRIES: u64 = 65_535;
+/// Largest trailing metadata read (tens of thousands of entries with long names).
+const MAX_METADATA_BYTES: u64 = 16 << 20;
 
-fn u16_at(b: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(b.get(at..at.checked_add(2)?)?.try_into().ok()?))
-}
+type Archive = zip::ZipArchive<craft_zip::MetadataReader<fs::File>>;
 
-fn u32_at(b: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?))
-}
-
-struct Entry {
-    name: String,
-    method: u16,
-    flags: u16,
-    compressed: u64,
-    offset: u64,
-}
-
-fn central_directory(f: &mut fs::File) -> Result<Vec<Entry>, String> {
-    let len = f.metadata().map_err(|e| e.to_string())?.len();
-    let tail = len.min(66_000);
-    f.seek(SeekFrom::Start(len - tail)).map_err(|e| e.to_string())?;
-    let mut buf = vec![0u8; tail as usize];
-    f.read_exact(&mut buf).map_err(|e| e.to_string())?;
-    let at = (0..buf.len().saturating_sub(21)).rev().find(|&i| u32_at(&buf, i) == Some(EOCD_SIG)).ok_or("not a zip file")?;
-    let (count, size, offset) = (u16_at(&buf, at + 10), u32_at(&buf, at + 12), u32_at(&buf, at + 16));
-    let (Some(count), Some(size), Some(offset)) = (count, size, offset) else { return Err("damaged zip file".into()) };
-    if count == u16::MAX || size == u32::MAX || offset == u32::MAX {
-        return Err("zip64 archives are not supported".into());
+/// Index the archive `f`, or why it cannot be trusted as a whole.
+fn open(mut f: fs::File) -> Result<Archive, String> {
+    let damaged = |e: String| format!("not a zip file, or a damaged zip file ({e})");
+    craft_zip::check_entry_count_seekable(&mut f, MAX_ENTRIES).map_err(|e| if e.is_limit() { e.to_string() } else { damaged(e.to_string()) })?;
+    let (reader, indexing) = craft_zip::MetadataReader::new(f, MAX_METADATA_BYTES).map_err(|e| e.to_string())?;
+    let mut archive = zip::ZipArchive::new(reader).map_err(|e| damaged(e.to_string()))?;
+    indexing.finish();
+    // The index keeps one entry per name, so the others would go missing without a word.
+    if archive.has_duplicate_names() {
+        return Err("damaged zip file (two entries have the same name)".into());
     }
-    if u64::from(size) > MAX_CENTRAL_BYTES || u64::from(offset) + u64::from(size) > len {
-        return Err("damaged zip file".into());
+    // Entries that share their data are how a small archive unpacks to a huge one.
+    if archive.has_overlapping_files().map_err(|e| damaged(e.to_string()))? {
+        return Err("damaged zip file (its entries overlap)".into());
     }
-    f.seek(SeekFrom::Start(u64::from(offset))).map_err(|e| e.to_string())?;
-    let mut cd = vec![0u8; size as usize];
-    f.read_exact(&mut cd).map_err(|e| e.to_string())?;
-    let mut entries = Vec::new();
-    let mut p = 0usize;
-    // Bounded by MAX_CENTRAL_BYTES: an entry takes at least 46 bytes of it.
-    while u32_at(&cd, p) == Some(CENTRAL_SIG) {
-        let (flags, method) = (u16_at(&cd, p + 8).unwrap_or(0), u16_at(&cd, p + 10).unwrap_or(0));
-        let compressed = u64::from(u32_at(&cd, p + 20).unwrap_or(0));
-        let (n, x, c) = (u16_at(&cd, p + 28).unwrap_or(0) as usize, u16_at(&cd, p + 30).unwrap_or(0) as usize, u16_at(&cd, p + 32).unwrap_or(0) as usize);
-        let offset = u64::from(u32_at(&cd, p + 42).unwrap_or(0));
-        let name = cd.get(p + 46..p + 46 + n).map(|b| String::from_utf8_lossy(b).into_owned()).ok_or("damaged zip file")?;
-        entries.push(Entry { name, method, flags, compressed, offset });
-        p += 46 + n + x + c;
-    }
-    // Fewer than announced: the rest would go missing without a word.
-    if entries.len() < usize::from(count) {
-        return Err("damaged zip file".into());
-    }
-    Ok(entries)
+    Ok(archive)
 }
 
 /// The components of the LUT entry `name`, or why its path cannot be used. `None` for what a folder
@@ -87,50 +62,60 @@ fn lut_parts(name: &str) -> Option<Result<Vec<String>, String>> {
     Some(Ok(parts.into_iter().map(str::to_string).collect()))
 }
 
-/// The unpacked bytes of `e`, or why it is left out. `used` grows by what was unpacked, also for an
-/// entry that turns out too large, so the budget bounds the work and not only the result.
-fn unpack(f: &mut fs::File, e: &Entry, used: &mut u64) -> Result<Vec<u8>, String> {
-    let damaged = || "damaged zip entry".to_string();
-    let too_large = || format!("file too large (over {MAX_LUT_BYTES} bytes)");
-    if e.flags & 1 != 0 {
-        return Err("encrypted zip entry".into());
+/// Why an entry gave no bytes.
+enum Refused {
+    /// It is intact as far as can be told, but not usable here.
+    Unusable(String),
+    /// The archive is not what its author packed.
+    Damaged(String),
+    /// Unpacking it would go over the budget.
+    OverBudget,
+}
+
+/// The unpacked bytes of the entry at `index`: exactly as many as both of its headers declare, with
+/// the checksum they declare. `left` is what may still be unpacked.
+fn unpack(archive: &mut Archive, index: usize, left: u64) -> Result<Vec<u8>, Refused> {
+    let mut entry = archive.by_index_with_options(index, ZipReadOptions::new().enforce_header_consistency(true)).map_err(|e| match e {
+        ZipError::UnsupportedArchive(ZipError::PASSWORD_REQUIRED) => Refused::Unusable("encrypted zip entry".into()),
+        ZipError::UnsupportedArchive(_) | ZipError::CompressionMethodNotSupported(_) => Refused::Unusable(e.to_string()),
+        e => Refused::Damaged(e.to_string()),
+    })?;
+    let declared = entry.size();
+    if declared > MAX_LUT_BYTES {
+        return Err(Refused::Unusable(format!("file too large (over {MAX_LUT_BYTES} bytes)")));
     }
-    if e.compressed > MAX_LUT_BYTES {
-        return Err(too_large());
+    if declared > left {
+        return Err(Refused::OverBudget);
     }
-    let mut head = [0u8; 30];
-    f.seek(SeekFrom::Start(e.offset)).map_err(|_| damaged())?;
-    f.read_exact(&mut head).map_err(|_| damaged())?;
-    if u32_at(&head, 0) != Some(LOCAL_SIG) {
-        return Err(damaged());
-    }
-    let skip = i64::from(u16_at(&head, 26).unwrap_or(0)) + i64::from(u16_at(&head, 28).unwrap_or(0));
-    f.seek(SeekFrom::Current(skip)).map_err(|_| damaged())?;
-    let raw = f.by_ref().take(e.compressed);
+    // One byte past the declared size tells an entry that is longer from one that ends there. The
+    // reader compares the checksum at the entry's end, and names a method it lacks at the first read.
     let mut data = Vec::new();
-    let read = match e.method {
-        0 => raw.take(MAX_LUT_BYTES + 1).read_to_end(&mut data),
-        8 => flate2::read::DeflateDecoder::new(raw).take(MAX_LUT_BYTES + 1).read_to_end(&mut data),
-        m => return Err(format!("unsupported zip compression ({m})")),
-    };
-    *used = used.saturating_add(data.len() as u64);
-    read.map_err(|_| damaged())?;
-    if data.len() as u64 > MAX_LUT_BYTES { Err(too_large()) } else { Ok(data) }
+    entry.by_ref().take(declared + 1).read_to_end(&mut data).map_err(|e| match e.kind() {
+        ErrorKind::Unsupported => Refused::Unusable(e.to_string()),
+        _ => Refused::Damaged(e.to_string()),
+    })?;
+    if data.len() as u64 != declared {
+        return Err(Refused::Damaged(format!("{} bytes long where {declared} are declared", data.len())));
+    }
+    Ok(data)
 }
 
 /// Extract the LUT files of the archive `zip` into `dest` (created) and return the LUT entries left
-/// out, as `(path in the archive, reason)`. `budget` bounds the total extracted size; going over it
-/// refuses with the library-size message for `cap`. `progress` returns `false` to cancel.
+/// out, as `(path in the archive, reason)`. A damaged archive is refused (see the module header), and
+/// `dest` may then hold some of its files: the caller removes it. `budget` bounds the total extracted
+/// size; going over it refuses with the library-size message for `cap`. `progress` returns `false` to
+/// cancel.
 pub(super) fn extract(zip: &Path, dest: &Path, budget: u64, cap: u64, progress: &mut dyn FnMut(f32, &str) -> bool) -> Result<Vec<(String, String)>, String> {
     let shown = zip.display();
-    let mut f = fs::File::open(zip).map_err(|e| format!("{shown}: {e}"))?;
-    let len = f.metadata().map_err(|e| format!("{shown}: {e}"))?.len();
-    let entries = central_directory(&mut f).map_err(|e| format!("{shown}: {e}"))?;
+    let f = fs::File::open(zip).map_err(|e| format!("{shown}: {e}"))?;
+    let mut archive = open(f).map_err(|e| format!("{shown}: {e}"))?;
     let (mut wanted, mut skipped) = (Vec::new(), Vec::new());
-    for e in &entries {
-        match lut_parts(&e.name) {
-            Some(Ok(parts)) => wanted.push((e, parts)),
-            Some(Err(why)) => skipped.push((e.name.clone(), why)),
+    for index in 0..archive.len() {
+        let entry = archive.by_index_raw(index).map_err(|e| format!("{shown}: damaged zip file ({e})"))?;
+        let name = entry.name().map_err(|e| format!("{shown}: damaged zip file ({e})"))?.into_owned();
+        match lut_parts(&name) {
+            Some(Ok(parts)) => wanted.push((index, name, parts)),
+            Some(Err(why)) => skipped.push((name, why)),
             None => {}
         }
     }
@@ -140,27 +125,22 @@ pub(super) fn extract(zip: &Path, dest: &Path, budget: u64, cap: u64, progress: 
     if wanted.len() > MAX_FILES {
         return Err(format!("more than {MAX_FILES} LUT files in {shown}"));
     }
-    // Entries that share their data (a zip bomb) add up to more than the archive holds.
-    if wanted.iter().fold(0u64, |sum, (e, _)| sum.saturating_add(e.compressed)) > len {
-        return Err(format!("{shown}: damaged zip file"));
-    }
     fs::create_dir_all(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
     let (mut used, mut names, mut written) = (0u64, Names::default(), 0usize);
-    for (i, (e, parts)) in wanted.iter().enumerate() {
-        if !progress(i as f32 / wanted.len() as f32 * 0.5, &e.name) {
+    for (i, (index, name, parts)) in wanted.iter().enumerate() {
+        if !progress(i as f32 / wanted.len() as f32 * 0.5, name) {
             return Err("cancelled".into());
         }
-        let data = unpack(&mut f, e, &mut used);
-        if used > budget {
-            return Err(super::budget::grow_error(cap));
-        }
-        let data = match data {
+        let data = match unpack(&mut archive, *index, budget.saturating_sub(used)) {
             Ok(data) => data,
-            Err(why) => {
-                skipped.push((e.name.clone(), why));
+            Err(Refused::OverBudget) => return Err(super::budget::grow_error(cap)),
+            Err(Refused::Damaged(why)) => return Err(format!("{shown}: damaged zip file ({name}: {why})")),
+            Err(Refused::Unusable(why)) => {
+                skipped.push((name.clone(), why));
                 continue;
             }
         };
+        used = used.saturating_add(data.len() as u64);
         let path = names.claim(parts).split('/').fold(dest.to_path_buf(), |p, part| p.join(part));
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|er| format!("{}: {er}", parent.display()))?;

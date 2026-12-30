@@ -22,7 +22,7 @@ fn go(lib: &LutLibrary, src: &Path, pack: Option<&str>) -> Result<InstallReport,
     lib.install(src, pack, true, &mut |_, _| true)
 }
 
-/// A zip archive (stored or deflated entries), written by hand.
+/// A zip archive (stored or deflated entries), written by hand, with real checksums.
 pub(super) fn make_zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
     let (mut out, mut central) = (Vec::new(), Vec::new());
     for (name, data, deflate) in entries {
@@ -35,12 +35,14 @@ pub(super) fn make_zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
         };
         let method: u16 = if *deflate { 8 } else { 0 };
         let offset = out.len() as u32;
+        let mut crc = flate2::Crc::new();
+        crc.update(data);
         let mut local = Vec::new();
         local.extend(0x0403_4b50u32.to_le_bytes());
         local.extend([20, 0, 0, 0]);
         local.extend(method.to_le_bytes());
         local.extend([0u8; 4]);
-        local.extend(0u32.to_le_bytes());
+        local.extend(crc.sum().to_le_bytes());
         local.extend((packed.len() as u32).to_le_bytes());
         local.extend((data.len() as u32).to_le_bytes());
         local.extend((name.len() as u16).to_le_bytes());
@@ -52,7 +54,7 @@ pub(super) fn make_zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
         central.extend([20, 0, 20, 0, 0, 0]);
         central.extend(method.to_le_bytes());
         central.extend([0u8; 4]);
-        central.extend(0u32.to_le_bytes());
+        central.extend(crc.sum().to_le_bytes());
         central.extend((packed.len() as u32).to_le_bytes());
         central.extend((data.len() as u32).to_le_bytes());
         central.extend((name.len() as u16).to_le_bytes());
@@ -166,9 +168,11 @@ fn a_zip_installs_like_a_folder_and_hostile_entries_stay_out() {
 fn a_zip_entry_that_cannot_be_unpacked_is_listed_with_the_reason() {
     let cube = |n: usize| write_cube(&LutFile::identity(n).unwrap());
     let mut zip = make_zip(&[("odd.cube", cube(3).as_bytes(), true), ("ok.cube", cube(4).as_bytes(), true)]);
-    // Another compression method in the first central entry.
+    // Another compression method in both headers of the first entry.
     let at = zip.windows(4).position(|w| w == 0x0201_4b50u32.to_le_bytes()).unwrap();
-    zip[at + 10] = 99;
+    for method in [8, at + 10] {
+        zip[method] = 98;
+    }
     let base = temp("zipskip");
     fs::write(base.join("Some.zip"), zip).unwrap();
     let r = go(&LutLibrary::new(base.join("lib")), &base.join("Some.zip"), None).unwrap();

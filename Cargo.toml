@@ -70,6 +70,9 @@ craft-jpeg = { git = "https://github.com/storytold/craft-libs", rev = "85407fa6e
 craft-pcraft-format = { git = "https://github.com/storytold/craft-libs", rev = "85407fa6e7196f6c7801171c27ee1480f381585f" }
 craft-pcraft-bundle = { git = "https://github.com/storytold/craft-libs", rev = "85407fa6e7196f6c7801171c27ee1480f381585f" }
 craft-zip = { git = "https://github.com/storytold/craft-libs", rev = "85407fa6e7196f6c7801171c27ee1480f381585f" }
+# The reader craft-zip is built on, with the features craft-zip gives it: LUT packs also need its check
+# of the local against the central headers, which craft-zip does not offer yet.
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
 craft-ora = { git = "https://github.com/storytold/craft-libs", rev = "85407fa6e7196f6c7801171c27ee1480f381585f" }
 craft-kra = { git = "https://github.com/storytold/craft-libs", rev = "85407fa6e7196f6c7801171c27ee1480f381585f" }
 craft-xcf = { git = "https://github.com/storytold/craft-libs", rev = "85407fa6e7196f6c7801171c27ee1480f381585f" }

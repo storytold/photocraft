@@ -199,6 +199,63 @@ fn the_name_and_the_room_are_checked_again_before_publishing() {
     assert!(race("room", "q", each * 100).is_ok());
 }
 
+/// FredApps and RiddleMeThis3 (photocraft#1171): a damaged archive replaced the installed pack.
+#[test]
+fn a_damaged_zip_never_replaces_the_installed_pack() {
+    let base = temp("damaged");
+    put(&base, "v1/old.cube", &cube("old"));
+    let (new, other) = (cube("new"), cube("other"));
+    let central = |zip: &[u8]| zip.windows(4).position(|w| w == 0x0201_4b50u32.to_le_bytes()).unwrap();
+    // Offsets into the first entry's local header (which starts the archive), its data and its
+    // central header. The second entry stays readable.
+    let (crc, size, data) = ((14, 16), (22, 24), 30 + "new.cube".len());
+    type Damage<'a> = &'a dyn Fn(&mut Vec<u8>, usize);
+    let cases: [(&str, bool, Damage<'_>); 9] = [
+        ("intact", true, &|_, _| {}),
+        ("the checksum in both headers", false, &|z, c| {
+            z[crc.0] ^= 1;
+            z[c + crc.1] ^= 1;
+        }),
+        ("the checksum in one header", false, &|z, _| z[crc.0] ^= 1),
+        ("a longer length in both headers", false, &|z, c| {
+            z[size.0] += 1;
+            z[c + size.1] += 1;
+        }),
+        ("a shorter length in both headers", false, &|z, c| {
+            z[size.0] -= 1;
+            z[c + size.1] -= 1;
+        }),
+        ("the length in one header", false, &|z, c| z[c + size.1] += 1),
+        ("another name in the local header", false, &|z, _| z[30] = b'x'),
+        ("a changed byte of data", false, &|z, _| z[data + 9] ^= 1),
+        ("the end cut off", false, &|z, _| z.truncate(z.len() - 30)),
+    ];
+    for deflate in [false, true] {
+        for (what, ok, damage) in &cases {
+            let _ = fs::remove_dir_all(base.join("lib"));
+            let lib = LutLibrary::new(base.join("lib"));
+            go(&lib, &base.join("v1"), "p", false).unwrap();
+            let mut zip = make_zip(&[("new.cube", new.as_bytes(), deflate), ("other.cube", other.as_bytes(), deflate)]);
+            // The lengths are changed in their lowest byte, which must not carry.
+            assert!((1..255).contains(&zip[size.0]));
+            let at = central(&zip);
+            damage(&mut zip, at);
+            fs::write(base.join("v2.zip"), zip).unwrap();
+
+            let done = go(&lib, &base.join("v2.zip"), "p", true);
+            if *ok {
+                assert!(done.unwrap().replaced, "{what}");
+                assert_eq!(files(&lib, "p"), ["new.cube", "other.cube"], "{what}");
+            } else {
+                let e = done.expect_err(what);
+                assert!(e.contains("damaged zip"), "{what}: {e}");
+                assert_eq!(files(&lib, "p"), ["old.cube"], "{what}, deflated: {deflate}");
+                assert_eq!(leftovers(&lib), [""; 0], "{what}");
+            }
+        }
+    }
+}
+
 /// Every change to the library, tried while locking a file fails with the error `error` makes: each is
 /// refused before it reads, unpacks or copies anything, and what is installed or left over stays.
 fn nothing_changes_while_locking_fails(name: &str, error: fn() -> std::io::Error, reason: &str) {
