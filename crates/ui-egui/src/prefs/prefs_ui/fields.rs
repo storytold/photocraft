@@ -1195,7 +1195,7 @@ fn page_tooltips(rules: &mut BTreeMap<String, SettingRule>) {
 }
 
 /// The English hover text of the Interface rows the window draws, by key (#25954).
-const INTERFACE_HELP: [(&str, &str); 16] = [
+const INTERFACE_HELP: [(&str, &str); 17] = [
     ("highlightColor", "The colour of the selected rows in lists and panels; Blue changes only the Pro (Medium Gray) theme."),
     ("language", "The language of menus, panels and dialogs; Auto follows the system."),
     ("uiFontSize", "The size of the text in menus, panels and dialogs."),
@@ -1210,6 +1210,7 @@ const INTERFACE_HELP: [(&str, &str); 16] = [
     ("showBoundingBoxWhenDraggingLayer", "While dragging a layer with the Move tool, shows only its outline until you let go."),
     ("systemTitleBar", "Uses the system's title bar and window buttons instead of PhotoCraft's own."),
     ("showFileNameInTitle", "Shows the active document's file name in the window title."),
+    ("showAppNameAndVersionInTitle", "Ends the window title with PhotoCraft's name and version, so screenshots show which build it is."),
     ("notificationAutoHide", "Notices in the corner of the window close by themselves unless the pointer rests on them."),
     ("notificationDurationSeconds", "How long a notice stays on screen before it closes by itself."),
 ];

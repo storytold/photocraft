@@ -626,6 +626,9 @@ pub struct Interface {
     /// already name the file, so this can be turned off for a plain "PhotoCraft" title (#5037).
     /// The unsaved-changes mark stays either way.
     pub show_file_name_in_title: bool,
+    /// End the title bar and the OS window title with the app name and its version (`PhotoCraft 0.26.0`), so a
+    /// screenshot shows which build it is (#35696). Off by default.
+    pub show_app_name_and_version_in_title: bool,
     /// Notices (the lower-right cards) hide themselves after
     /// [`Interface::notification_duration_seconds`] unless the pointer rests on them (#2022).
     pub notification_auto_hide: bool,
@@ -769,6 +772,7 @@ impl Default for Interface {
             show_bounding_box_when_dragging_layer: false,
             system_title_bar: false,
             show_file_name_in_title: true,
+            show_app_name_and_version_in_title: false,
             notification_auto_hide: true,
             notification_duration_seconds: 6,
         }
