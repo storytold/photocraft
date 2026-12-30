@@ -55,10 +55,15 @@ fn run(app: &mut PhotocraftApp, id: &str, p: Value) {
     }
 }
 
-/// Previous or Next: `command` with the comp the panel highlights. The one it applies is the selected one afterwards (#30497).
+/// Previous or Next: `command` with the comp the panel highlights, unless that is the applied one: an action then records a
+/// step from the comp that is applied when it plays. The one it applies is the selected one afterwards (#30497).
 fn step(app: &mut PhotocraftApp, command: &str) {
-    let selected: Vec<u32> = highlighted(app).into_iter().collect();
-    match app.run(command, json!({ "selected": selected })) {
+    let applied = app.session.active().and_then(|st| st.doc.last_applied_comp);
+    let params = match highlighted(app).filter(|comp| Some(*comp) != applied) {
+        Some(comp) => json!({ "selected": [comp] }),
+        None => json!({}),
+    };
+    match app.run(command, params) {
         Ok(_) => {
             let applied = app.session.active().and_then(|st| st.doc.last_applied_comp);
             select(app, applied);
