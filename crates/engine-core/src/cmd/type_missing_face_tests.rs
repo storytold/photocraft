@@ -157,3 +157,37 @@ fn psd_round_trip_of_installed_family_with_unavailable_style_has_no_missing_font
     assert!(run.faux_bold && run.faux_italic, "faux flags survive PSD round-trip");
     assert_eq!(super::missing_fonts(&reopened), Vec::<String>::new(), "reopened PSD must not report a missing font");
 }
+
+/// #35372: `canvas_geom::retag_text` (invoked on resolution / canvas geometry changes for layers
+/// with `psd_raw.is_some()`) must not deadlock when `postscript_for` resolves a run whose
+/// `postscript_name` is `None`.
+#[test]
+fn resolution_change_does_not_deadlock_on_nameless_type_layer() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 300, "height": 120})).unwrap();
+    s.execute(
+        "type.create",
+        json!({
+            "x": 20,
+            "y": 70,
+            "text": "Hello",
+            "size": 36,
+            "font": photocraft_text::fonts::MONO_FAMILY,
+            "weight": 700,
+            "italic": true,
+            "fauxBold": true,
+            "fauxItalic": true
+        }),
+    )
+    .unwrap();
+    let LayerContent::Text(before) = &s.active().unwrap().doc.layers.last().unwrap().content else { panic!("type layer") };
+    assert!(before.psd_raw.is_some(), "created type layer carries psd_raw");
+    assert_eq!(before.char_runs()[0].style.postscript_name, None);
+
+    // Changing resolution without resampling exercises `canvas_geom::set_resolution` -> `retag_text`.
+    s.execute("image.imageSize", json!({"resolution": 144.0, "resample": false})).unwrap();
+    let LayerContent::Text(after) = &s.active().unwrap().doc.layers.last().unwrap().content else { panic!("type layer") };
+    let tysh = after.psd_raw.as_ref().expect("psd_raw rebuilt");
+    let decoded = photocraft_text::psd::text_layer_from_tysh(tysh, 144.0).unwrap();
+    assert_eq!(decoded.char_runs()[0].style.postscript_name.as_deref(), Some("JetBrainsMono-Regular"));
+}

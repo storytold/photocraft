@@ -661,3 +661,54 @@ fn psd_export_writes_installed_face_postscript_name_when_requested_style_is_abse
     let explicit_reopened = crate::psd::text_layer_from_tysh(&explicit_tysh, 72.0).unwrap();
     assert_eq!(explicit_reopened.char_runs()[0].style.postscript_name.as_deref(), Some("JetBrainsMono-BoldItalic"));
 }
+
+/// #35372: for an installed variable font, PSD export preserves named instances and spanned
+/// non-default weights (without resetting them to the base Regular face), while still writing the
+/// real base face PostScript name when the requested slant is genuinely unavailable.
+#[test]
+fn variable_font_psd_export_preserves_spanned_weight_and_instances_without_missing_face() {
+    use photocraft_doc::{TextLayer, text::TextRun};
+
+    const FAMILY: &str = "Var Export Probe";
+    {
+        let mut engine = crate::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !engine.has_family(FAMILY) {
+            engine.register_font_data(instance_font_named(&INTER_REGULAR, FAMILY, Some("VarExportProbe"), "Light Condensed"));
+        }
+    }
+
+    let round_trip = |style: CharStyle| {
+        let layer = TextLayer { text: "Hello".into(), runs: vec![TextRun { len: 5, style }], ..Default::default() };
+        let tysh = crate::psd::build_tysh(&layer, 72.0, None).unwrap();
+        let reopened = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+        reopened.char_runs()[0].style.clone()
+    };
+
+    // 1. Named instance with explicit PostScript name ("Heavy" -> "InstanceTest-Black").
+    let heavy = round_trip(CharStyle { font_family: FAMILY.into(), font_style: "Heavy".into(), weight: 900, ..Default::default() });
+    assert_eq!(heavy.postscript_name.as_deref(), Some("InstanceTest-Black"));
+    assert_eq!(heavy.weight, 900);
+
+    // 2. Named instance with derived PostScript name ("Light Condensed" -> "VarExportProbe-LightCondensed").
+    let light = round_trip(CharStyle { font_family: FAMILY.into(), font_style: "Light Condensed".into(), weight: 300, ..Default::default() });
+    assert_eq!(light.postscript_name.as_deref(), Some("VarExportProbe-LightCondensed"));
+    assert_eq!(light.weight, 300);
+
+    // 3. Spanned non-default weight with no named instance (700): keeps Bold weight instead of
+    //    resetting to Regular (400), and still counts as drawn by the variable face.
+    let bold = round_trip(CharStyle { font_family: FAMILY.into(), weight: 700, ..Default::default() });
+    assert_eq!(bold.postscript_name.as_deref(), Some("VarExportProbe-Bold"));
+    assert_eq!(bold.weight, 700);
+
+    // 4. Unavailable slant (italic on an upright-only variable font): writes the real installed
+    //    base face PostScript name instead of fabricating "VarExportProbe-BoldItalic".
+    let faux_italic = round_trip(CharStyle { font_family: FAMILY.into(), weight: 700, italic: true, faux_italic: true, ..Default::default() });
+    assert_eq!(faux_italic.postscript_name.as_deref(), Some("InstanceTest-Regular"));
+    assert!(faux_italic.faux_italic);
+
+    let mut engine = crate::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    for (label, run) in [("heavy", &heavy), ("light", &light), ("bold", &bold), ("faux_italic", &faux_italic)] {
+        let ps = run.postscript_name.as_deref().unwrap();
+        assert!(engine.fonts.family_draws_face(FAMILY, ps, run.weight, run.italic), "{label}: {ps} must be drawn by {FAMILY}");
+    }
+}
