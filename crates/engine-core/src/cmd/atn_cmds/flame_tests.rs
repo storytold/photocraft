@@ -381,8 +381,8 @@ fn various_angle_exports_as_flame_type_four() {
     assert_eq!(script_of(&item.descriptor.unwrap()), with(&[("mFlameType", "4")]));
 }
 
-/// The settings dialog also sends the seed, new layer and path rows with their defaults: those change
-/// nothing when the step runs, so an edited step still saves as `decoRenderFlame`.
+/// An edited step can still save as `decoRenderFlame` with the dialog's default seed and new layer
+/// values and an empty path from an older dialog.
 #[test]
 fn defaults_the_settings_dialog_adds_do_not_stop_an_edited_step_saving_as_flame() {
     let loaded = import(&file(flame(PATH, DEFAULT_TEXT))).unwrap();
