@@ -334,7 +334,12 @@ fn round4(v: f64) -> f64 {
     (v * 10_000.0).round() / 10_000.0
 }
 
-/// An area to six significant digits, and to no fewer than `round4`'s four decimals: `area × factor²`
+/// A value as the Measurement Log records it (#30795).
+fn round6(v: f64) -> f64 {
+    (v * 1_000_000.0).round() / 1_000_000.0
+}
+
+/// An area to six significant digits, and to no fewer than `round6`'s six decimals: `area × factor²`
 /// drops its float noise (0.00027200000000000005 is 0.000272), a tiny calibrated area keeps its
 /// digits rather than rounding to zero (#16552), and a large one loses nothing (#24854).
 fn round_area(v: f64) -> f64 {
@@ -342,7 +347,7 @@ fn round_area(v: f64) -> f64 {
         return v;
     }
     // Decimals for six significant digits; at most 400, past the smallest subnormal's 324.
-    let decimals = (5.0 - v.abs().log10().floor()).clamp(4.0, 400.0) as usize;
+    let decimals = (5.0 - v.abs().log10().floor()).clamp(6.0, 400.0) as usize;
     format!("{v:.decimals$}").parse().unwrap_or(v)
 }
 
@@ -1529,16 +1534,16 @@ fn feature_values(m: &mut Map<String, Value>, f: &Feature, count: Option<usize>,
         m.insert("count".into(), json!(count));
     }
     m.insert("area".into(), json!(round_area(f.area * factor * factor)));
-    m.insert("perimeter".into(), json!(round4(f.perimeter * factor)));
-    m.insert("circularity".into(), json!(round4(f.circularity())));
-    m.insert("height".into(), json!(round4(f64::from(f.bounds.height()) * factor)));
-    m.insert("width".into(), json!(round4(f64::from(f.bounds.width()) * factor)));
-    m.insert("grayMin".into(), json!(round4(f.gray_min)));
-    m.insert("grayMax".into(), json!(round4(f.gray_max)));
-    m.insert("grayMean".into(), json!(round4(f.gray_mean)));
+    m.insert("perimeter".into(), json!(round6(f.perimeter * factor)));
+    m.insert("circularity".into(), json!(round6(f.circularity())));
+    m.insert("height".into(), json!(round6(f64::from(f.bounds.height()) * factor)));
+    m.insert("width".into(), json!(round6(f64::from(f.bounds.width()) * factor)));
+    m.insert("grayMin".into(), json!(round6(f.gray_min)));
+    m.insert("grayMax".into(), json!(round6(f.gray_max)));
+    m.insert("grayMean".into(), json!(round6(f.gray_mean)));
     // Null where there is none, so that the column stays and its cell is empty.
-    m.insert("grayMedian".into(), json!(f.gray_median.map(round4)));
-    m.insert("integratedDensity".into(), json!(round4(f.area * f.gray_mean)));
+    m.insert("grayMedian".into(), json!(f.gray_median.map(round6)));
+    m.insert("integratedDensity".into(), json!(round6(f.area * f.gray_mean)));
     m.insert("histogram".into(), json!(f.histograms));
 }
 
@@ -1637,10 +1642,8 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
                 if let Some(count) = count {
                     m.insert("count".into(), json!(count));
                 }
-                m.insert("length".into(), json!(round4(length * factor)));
-                // Protractor rows report six decimal places (#16511). A single line keeps the readout's precision.
-                let angle = if r.protractor.is_some() { (angle * 1_000_000.0).round() / 1_000_000.0 } else { round4(angle) };
-                m.insert("angle".into(), json!(angle));
+                m.insert("length".into(), json!(round6(length * factor)));
+                m.insert("angle".into(), json!(round6(angle)));
                 rows.push(m);
             };
             if let Some(end) = r.protractor {
