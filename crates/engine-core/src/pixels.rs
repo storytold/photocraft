@@ -360,7 +360,7 @@ fn adjusted_with_transfer(
 /// An adjustment Photoshop applies to a Lab or CMYK layer's own channels: `op`
 /// changes one pixel's colour channels, exact on the stored values with no trip through RGB, and
 /// the selection mixes those values (alpha untouched).
-fn adjusted_channels(s: &Surface, r: Rect, selection: Option<&Surface>, op: impl Fn(&mut [f32])) -> Vec<f32> {
+pub(crate) fn adjusted_channels(s: &Surface, r: Rect, selection: Option<&Surface>, op: impl Fn(&mut [f32])) -> Vec<f32> {
     let fmt = s.format();
     let (n, colors) = (fmt.channels(), fmt.mode.color_channels());
     let mut raw = s.read_region(r);
