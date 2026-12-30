@@ -102,6 +102,15 @@ pub fn character_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bo
     type_sections(app, ui, !paragraph, paragraph, true);
 }
 
+/// A section of a type layer's Properties page. The inspector's widget ids change with the layer, so each would start open
+/// on every layer: the open state is kept for the session under `name`, for every type layer in every document (#31507).
+pub(super) fn page_section(ui: &mut egui::Ui, name: &'static str, title: &'static str, mut body: impl FnMut(&mut egui::Ui)) {
+    let key = egui::Id::unique("properties.type_layer.section_open").with(name);
+    let mut open = ui.ctx().data(|data| data.get_temp(key)).unwrap_or(true);
+    Section::new(title).open(Bind::bound(&mut open)).show(ui, |ui, _| body(ui));
+    ui.ctx().data_mut(|data| data.insert_temp(key, open));
+}
+
 /// The Character and/or Paragraph sections.
 fn type_sections(app: &mut PhotocraftApp, ui: &mut egui::Ui, character: bool, paragraph: bool, standalone_panel: bool) {
     if !standalone_panel && target(app).is_none() {
@@ -110,10 +119,18 @@ fn type_sections(app: &mut PhotocraftApp, ui: &mut egui::Ui, character: bool, pa
     let unit = values::doc_unit(app);
     if character {
         // Only the Character panel has the anti-aliasing select; Properties has it in Type Options.
-        Section::new(tl!("Character")).show(ui, |ui, _| character_controls(app, ui, unit, standalone_panel));
+        if standalone_panel {
+            Section::new(tl!("Character")).show(ui, |ui, _| character_controls(app, ui, unit, true));
+        } else {
+            page_section(ui, "character", tl!("Character"), |ui| character_controls(app, ui, unit, false));
+        }
     }
     if paragraph {
-        Section::new(tl!("Paragraph")).show(ui, |ui, _| paragraph_controls(app, ui, unit, standalone_panel));
+        if standalone_panel {
+            Section::new(tl!("Paragraph")).show(ui, |ui, _| paragraph_controls(app, ui, unit, true));
+        } else {
+            page_section(ui, "paragraph", tl!("Paragraph"), |ui| paragraph_controls(app, ui, unit, false));
+        }
     }
 }
 
@@ -132,7 +149,7 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
     // Size and leading shown in points go down to 0.01 pt, as `type.setStyle` takes them (#17864).
     let mut controls =
         CharacterControls::new(tl!("Character"), &shown, &families, &styles).unit(unit).fine_point_sizes(true).digits(&digits).languages(&languages);
-    controls = controls.rows(values::character_rows()).font_picker(font_state.source()).opentype_rows(&east_asian);
+    controls = controls.rows(values::character_rows(app, anti_alias)).font_picker(font_state.source()).opentype_rows(&east_asian);
     // The size list starts with a greyed Other row; the kerning list sets 0 apart and greys its numbers unless the
     // text is being edited (#17961).
     controls = controls.grouped_menus(true);
@@ -259,7 +276,7 @@ fn type_options(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let method_entries: Vec<Entry<TextAntiAlias>> = methods.iter().map(|&m| Entry::new(m, m.label(&words).clone())).collect();
     let orientation_entries =
         [Entry::new(TextOrientation::Horizontal, words.horizontal.clone()), Entry::new(TextOrientation::Vertical, words.vertical.clone())];
-    Section::new(tl!("Type Options")).show(ui, |ui, _| {
+    page_section(ui, "options", tl!("Type Options"), |ui| {
         let mut edits: Vec<EditEvent<TypeBarChange>> = Vec::new();
         let method = Select::new(words.anti_alias.clone(), Bind::given(values::shown(values::anti_alias(app))), &method_entries).show(ui);
         edits.extend(method.events.map(TypeBarChange::AntiAlias));
@@ -304,6 +321,10 @@ mod character_panel_leading_auto_tests;
 #[cfg(test)]
 #[path = "character_panel_axes_tests.rs"]
 mod character_panel_axes_tests;
+
+#[cfg(test)]
+#[path = "character_panel_tsume_tests.rs"]
+mod character_panel_tsume_tests;
 
 #[cfg(test)]
 #[path = "character_panel_east_asian_opentype_tests.rs"]

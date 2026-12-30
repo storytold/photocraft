@@ -11,9 +11,9 @@ use crate::PhotocraftApp;
 
 const COMMAND: &str = "layer.videoLayers.replaceFootage";
 
-/// An app with a video layer made from `folder`/first.png; the next file dialog gives `answer`.
+/// An app with a video layer made from `folder`/first1.png; the next file dialog gives `answer`.
 fn app_with_footage(folder: &Path, answer: Picked) -> Box<PhotocraftApp> {
-    let first = write(folder, "first.png", &png());
+    let first = write(folder, "first1.png", &png());
     let mut app = app_picking(vec![picked(&first), answer]);
     pick(&mut app, "layer.videoLayers.newVideoLayerFromFile");
     assert!(!app.ui.status_error, "{}", app.ui.status);
@@ -144,5 +144,16 @@ fn a_readable_file_replaces_the_footage_as_before() {
     let after = footage(&app);
     assert!(alerts(&app).is_empty() && !app.ui.status_error, "{}", app.ui.status);
     assert_eq!((after.0, after.1), (before.0, before.1 + 1));
-    assert!(before.3.contains("first.png") && after.3.contains("second.png"), "{} {}", before.3, after.3);
+    assert!(before.3.contains("first1.png") && after.3.contains("second.png"), "{} {}", before.3, after.3);
+}
+
+/// A new video layer refuses a still image outside a numbered series, also while a type mask is open. Replace Footage takes it.
+#[test]
+fn a_still_image_without_a_number_replaces_the_footage_while_a_type_mask_is_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_with_footage(dir.path(), picked(&write(dir.path(), "second.png", &png())));
+    open_empty_type_mask(&mut app);
+    pick(&mut app, COMMAND);
+    assert!(alerts(&app).is_empty() && !app.ui.status_error, "{}", app.ui.status);
+    assert!(footage(&app).3.contains("second.png"), "{}", footage(&app).3);
 }

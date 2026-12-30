@@ -146,7 +146,20 @@ fn a_missing_file_leaves_an_empty_type_mask_open() {
 #[test]
 fn a_missing_file_leaves_a_pen_path_in_another_tab_open() {
     let dir = tempfile::tempdir().unwrap();
-    let mut app = app_picking(vec![picked(&dir.path().join("gone.png"))]);
+    refused_with_pen_open(&dir.path().join("gone.png"));
+}
+
+#[test]
+fn a_readable_still_leaves_a_mask_and_another_tabs_pen_path_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("still.png");
+    std::fs::write(&path, png()).unwrap();
+    refused_with_the_mask_open(&path);
+    refused_with_pen_open(&path);
+}
+
+fn refused_with_pen_open(path: &Path) {
+    let mut app = app_picking(vec![picked(path)]);
     let ctx = app.ctx().clone();
     super::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
     app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
@@ -232,9 +245,21 @@ fn a_command_with_a_path_gets_the_plain_error_and_no_alert() {
 }
 
 #[test]
+fn a_readable_unnumbered_still_explains_the_missing_series_in_the_picker() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("still.png");
+    std::fs::write(&path, png()).unwrap();
+    let mut app = app_picking(vec![picked(&path)]);
+    let before = state(&app);
+    pick(&mut app, COMMAND);
+    assert!(matches!(alerts(&app).as_slice(), [message] if message.contains("still.png") && message.contains("numbered series")));
+    assert_eq!(state(&app), before);
+}
+
+#[test]
 fn a_readable_file_works_as_before() {
     let dir = tempfile::tempdir().unwrap();
-    let good = dir.path().join("good.png");
+    let good = dir.path().join("good1.png");
     std::fs::write(&good, png()).unwrap();
     let mut app = app_picking(vec![picked(&good)]);
     let (layers, _, _) = state(&app);

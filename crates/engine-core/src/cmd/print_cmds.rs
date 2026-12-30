@@ -2204,6 +2204,9 @@ impl Links<'_> {
                 layer.name = format!("{new}{rest}");
             }
         }
+        // Preserve the names chosen above through the temporary relink, just
+        // as for a file URL in the top-level document.
+        let names: Vec<_> = relinks.iter().map(|(id, _, _)| inner.layer(*id).map(|l| l.name.clone())).collect();
         let mut t = Session::new();
         t.add_document(inner, None);
         // Relinked to the copies where they are now (relinking reads them), then pointed at where they will be: the
@@ -2217,11 +2220,14 @@ impl Links<'_> {
             t.active().and_then(|d| {
                 // Only the native format is decoded here, and it keeps the links.
                 let mut doc = (*d.doc).clone();
-                for (id, path, _) in &relinks {
+                for ((id, path, _), chosen) in relinks.iter().zip(names) {
                     if let Some(layer) = doc.layer_mut(*id)
                         && let LayerContent::Smart(so) = &mut layer.content
                     {
                         so.source = SmartSource::Linked { path: path.clone() };
+                        if let Some(name) = chosen {
+                            layer.name = name;
+                        }
                     }
                 }
                 crate::file_cmds::encode(&doc, name, None).ok()
@@ -2463,6 +2469,9 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
             layer.name = format!("{new}{rest}");
         }
     }
+    // The package policy above already chose the names. Relinking the temporary
+    // copies can change them again, e.g. when a file URL becomes a disk path.
+    let names: Vec<_> = relinks.iter().filter_map(|(id, _)| doc.layer(*id).map(|l| (*id, l.name.clone()))).collect();
     let mut t = Session::new();
     t.add_document(doc, None);
     // Relinked to the copies where they are now (relinking reads them), then pointed at where
@@ -2472,6 +2481,11 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
         t.execute("layer.smartObjects.relinkToFile", json!({"layer": id.0, "path": built}))?;
     }
     let mut pdoc = (*t.active().ok_or(EngineError::NoDocument)?.doc).clone();
+    for (id, name) in names {
+        if let Some(layer) = pdoc.layer_mut(id) {
+            layer.name = name;
+        }
+    }
     // Only the native format keeps the links; PSD and PSB embed the files, which are read while
     // the document is written, so there they stay at the copies that exist now.
     for (id, path) in relinks.iter().filter(|_| ext == "pcraft") {
