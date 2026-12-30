@@ -57,6 +57,65 @@ fn each_transparency_dither_mixes_a_half_transparent_area_into_clear_and_opaque_
     }
 }
 
+/// The red channel of each opaque pixel of a half-opaque grey `level` area of `size`, exported with `method` as the
+/// transparency dither, `colour` as the colour dither and a black and white table.
+fn opaque_greys(level: f32, (w, h): (i32, i32), method: &str, colour: &str) -> Vec<u8> {
+    let path = format!("{}/grey.gif", tmp(&format!("grey-{method}-{colour}")));
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": w, "height": h, "name": "grey.psd", "background": "transparent"})).unwrap();
+    s.edit("paint", |doc, active| {
+        let fmt = doc.pixel_format();
+        let mut l = Layer::raster("Half", fmt);
+        l.surface_mut().unwrap().fill_rect(Rect::new(0, 0, w, h), &photocraft_raster::from_rgba(&fmt, [level, level, level, 0.5]));
+        *active = Some(doc.insert_above(None, l));
+        Ok(())
+    })
+    .unwrap();
+    s.execute(
+        COMMAND,
+        json!({"format": "gif", "colorTable": ["#000000", "#ffffff"], "dither": colour, "ditherAmount": 100, "transparencyDither": method, "path": path}),
+    )
+    .unwrap();
+    let img =
+        photocraft_codecs::decode(&std::fs::read(path).unwrap()).unwrap().convert(photocraft_codecs::ChannelLayout::Rgba, photocraft_codecs::SampleType::U8);
+    img.data().as_chunks::<4>().0.iter().filter(|p| p[3] == 255).map(|p| p[0]).collect()
+}
+
+#[test]
+fn the_pixels_a_transparency_dither_keeps_still_mix_their_colours() {
+    for method in ["diffusion", "pattern", "noise"] {
+        for colour in ["diffusion", "pattern", "noise"] {
+            // Diffusion shows lost error on a dark grey; Pattern and Noise only reach both colours near mid grey.
+            let level = if colour == "diffusion" { 0.25 } else { 0.5 };
+            let greys = opaque_greys(level, (32, 32), method, colour);
+            assert!(greys.contains(&0) && greys.contains(&255), "{method} with {colour} colour dither mixes black and white: {greys:?}");
+        }
+    }
+}
+
+#[test]
+fn diffusion_dithers_a_row_of_half_opaque_pixels_between_transparent_ones() {
+    let mut s = crate::session();
+    let path = format!("{}/row.gif", tmp("row"));
+    s.execute("file.new", json!({"width": 32, "height": 1, "name": "row.psd", "background": "transparent"})).unwrap();
+    s.edit("paint", |doc, active| {
+        let fmt = doc.pixel_format();
+        let mut l = Layer::raster("Dots", fmt);
+        let surf = l.surface_mut().unwrap();
+        for x in (0..32).step_by(2) {
+            surf.fill_rect(Rect::new(x, 0, x + 1, 1), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 0.5]));
+        }
+        *active = Some(doc.insert_above(None, l));
+        Ok(())
+    })
+    .unwrap();
+    s.execute(COMMAND, json!({"format": "gif", "transparencyDither": "diffusion", "path": path})).unwrap();
+    let img =
+        photocraft_codecs::decode(&std::fs::read(path).unwrap()).unwrap().convert(photocraft_codecs::ChannelLayout::Rgba, photocraft_codecs::SampleType::U8);
+    let dots: Vec<u8> = img.data().as_chunks::<4>().0.iter().step_by(2).map(|p| p[3]).collect();
+    assert!(dots.contains(&0) && dots.contains(&255), "some half-opaque pixels become transparent: {dots:?}");
+}
+
 #[test]
 fn no_transparency_dither_cuts_at_half_opacity_as_before() {
     let dir = tmp("none");
