@@ -1,5 +1,6 @@
 //! #28365: with the Quick Mask row active, Delete Channel in the Channels panel menu leaves Quick Mask like the trash
-//! button. With an alpha channel active it deletes that channel, and on the composite and colour rows it stays greyed.
+//! button. With an alpha channel active it deletes that channel, and on the composite it stays greyed, as on a colour row
+//! in Quick Mask. Out of Quick Mask one colour channel can be deleted (#15675).
 
 use egui::accesskit::Role;
 use egui::{Event, Modifiers, PointerButton, Pos2};
@@ -107,10 +108,10 @@ fn delete_channel_on_an_alpha_channel_in_quick_mask_deletes_that_channel() {
 }
 
 #[test]
-fn delete_channel_stays_greyed_on_the_composite_and_colour_rows() {
+fn delete_channel_stays_greyed_on_the_composite_and_on_a_colour_row_in_quick_mask() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let red = ("channel.target", json!({"channel": {"color": 0}}));
-    for (row, steps) in [("RGB", vec![]), ("Red", vec![red.clone()]), ("Red in Quick Mask", vec![(QUICK_MASK, json!({})), red])] {
+    for (row, steps) in [("RGB", vec![]), ("Red in Quick Mask", vec![(QUICK_MASK, json!({})), red])] {
         assert!(!open_menu(&mut harness(&steps)).1, "Delete Channel is greyed with {row} active");
     }
 }
