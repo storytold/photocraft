@@ -2507,6 +2507,7 @@ impl Session {
     /// leaves the document, the history, Fade, the journal and the filter's remembered values (`last_runs`) as they were. Runs inline: a plate's filter or stroke finishes before the
     /// next starts, so a job-capable command is not started in the background here.
     fn dispatch_on_each_ink(&mut self, id: &str, mut params: Value, inks: &[usize]) -> Result<Started> {
+        crate::filters_ext::share_pattern(id, &mut params);
         let captured_background = self.supply_ink_filter_colours(id, &mut params);
         let index = self.active.ok_or(EngineError::NoDocument)?;
         let checkpoint = self.docs.get(index).cloned().ok_or(EngineError::NoDocument)?;
@@ -3080,6 +3081,9 @@ mod stylize_multichannel_tests;
 #[cfg(test)]
 #[path = "emboss_multichannel_tests.rs"]
 mod emboss_multichannel_tests;
+#[cfg(test)]
+#[path = "mezzotint_multichannel_tests.rs"]
+mod mezzotint_multichannel_tests;
 
 #[cfg(test)]
 #[path = "unsharp_mask_multichannel_tests.rs"]

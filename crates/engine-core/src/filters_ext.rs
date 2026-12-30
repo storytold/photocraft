@@ -37,15 +37,35 @@ fn seed(p: &Value) -> u32 {
     i(p, "seed", 0) as u32
 }
 /// The filters that draw a new pattern on every run with no `seed`, or seed 0, as in the reference
-/// application: Clouds and Difference Clouds (#11338), Crystallize (#27685). Other seeded filters
-/// keep seed 0 as a seed.
+/// application: Clouds and Difference Clouds (#11338), Crystallize (#27685), Mezzotint (#30872). Other
+/// seeded filters keep seed 0 as a seed.
 fn draws_new_pattern(id: &str) -> bool {
-    matches!(id, "filter.render.clouds" | "filter.render.differenceClouds" | "filter.pixelate.crystallize")
+    matches!(id, "filter.render.clouds" | "filter.render.differenceClouds" | "filter.pixelate.crystallize" | "filter.pixelate.mezzotint")
+}
+
+/// Draws the seed for a run on every ink of a Multichannel document, so that the inks share its pattern as the
+/// channels of an RGB document do (#30882).
+pub(crate) fn share_pattern(id: &str, p: &mut Value) {
+    if !draws_new_pattern(id) || seed(p) != 0 {
+        return;
+    }
+    if !p.is_object() {
+        *p = json!({});
+    }
+    let shared = drawn_seed(p).unwrap_or_else(fresh_seed);
+    if let Value::Object(m) = p {
+        m.insert(DRAWN_SEED.into(), json!(shared));
+    }
 }
 
 /// The seed a dialog drew for its preview, passed beside a `seed` of 0 so that OK applies what the
 /// preview showed (#27685). It is for one run: the journal and a recorded step leave it out.
 pub const DRAWN_SEED: &str = "_drawnSeed";
+
+/// The [`DRAWN_SEED`] in `p`; `None` for one that cannot be a drawn seed.
+fn drawn_seed(p: &Value) -> Option<u32> {
+    p.get(DRAWN_SEED).and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()).filter(|v| *v != 0)
+}
 
 /// Puts the seed of this run into the params of a filter that draws a new pattern on every run: the
 /// one its dialog drew, else a fresh one. The menu item, Last Filter and a played action step all
@@ -57,8 +77,9 @@ pub(crate) fn resolve_render_seed(id: &str, p: &mut Value) {
         return;
     }
     let explicit = seed(p) != 0;
+    let drawn = drawn_seed(p);
     if let Value::Object(m) = p {
-        let drawn = m.remove(DRAWN_SEED).and_then(|v| v.as_u64()).and_then(|v| u32::try_from(v).ok()).filter(|v| *v != 0);
+        m.remove(DRAWN_SEED);
         if !explicit {
             m.insert("seed".into(), json!(drawn.unwrap_or_else(fresh_seed)));
         }
