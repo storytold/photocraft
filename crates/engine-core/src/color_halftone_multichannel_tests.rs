@@ -276,3 +276,41 @@ fn one_targeted_or_named_channel_changes_only_that_channel() {
         }
     }
 }
+
+/// A Multichannel document of one ink, untargeted, screens that ink as ink too: the same as its plate beside an empty
+/// second ink, at 8 and 16 bit.
+#[test]
+fn one_ink_alone_is_screened_as_ink() {
+    for depth in [8, 16] {
+        let inks = |spot: bool| {
+            let mut s = crate::session();
+            picture(&mut s, depth, "grayscale");
+            if spot {
+                s.execute("channel.newSpot", json!({"name": "Spot", "color": "#ff00ff", "solidity": 100})).unwrap();
+                s.edit("empty spot", |doc, _| {
+                    doc.channels[0].surface.fill_rect(Rect::new(0, 0, W, H), &[0.0]);
+                    Ok(())
+                })
+                .unwrap();
+            }
+            s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+            s.execute("image.mode.multichannel", json!({})).unwrap();
+            if !s.active().unwrap().channel_view.all_inks {
+                s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+            }
+            assert!(s.active().unwrap().channel_view.all_inks, "{depth}-bit, spot {spot}: every ink is targeted");
+            assert_eq!(s.active().unwrap().doc.channels.len(), 1 + usize::from(spot));
+            s
+        };
+        let mut one = inks(false);
+        let before = channels(&one)[0].clone();
+        one.execute(COMMAND, entered()).unwrap();
+        let mut two = inks(true);
+        two.execute(COMMAND, entered()).unwrap();
+        let (alone, beside) = (&channels(&one)[0], &channels(&two)[0]);
+        assert_ne!(alone, &before, "{depth}-bit: the ink is screened");
+        let level = if depth == 8 { 1.0 / 255.0 } else { 1.0 / 65535.0 };
+        let off = largest_difference(alone, beside);
+        assert!(off <= level * 1.01, "{depth}-bit: alone and beside an empty ink differ by {off}");
+    }
+}

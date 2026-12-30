@@ -854,7 +854,10 @@ pub(crate) fn ink_fan_out(s: &Session, id: &str, params: &Value) -> Option<Vec<u
         Some(_) => return None,
     }
     let inks: Vec<usize> = st.doc.channels.iter().enumerate().filter(|(_, c)| c.spot.is_some()).map(|(i, _)| i).collect();
-    (inks.len() > 1).then_some(inks)
+    // Color Halftone screens an ink as ink only when it runs on the inks in turn, so a document of one ink takes that
+    // path too (#27381).
+    let one_halftone_ink = id == crate::filters::COLOR_HALFTONE && inks.len() == 1;
+    (inks.len() > 1 || one_halftone_ink).then_some(inks)
 }
 
 /// The alpha channel a stroke with `params` paints besides the colour channels (#28560): the one targeted
