@@ -1926,9 +1926,8 @@ impl DabGenerator {
             return;
         };
         let mut cv = std::mem::take(&mut self.curve_buf);
-        cv.clear();
         self.smoother.push_sample(p, pen, &mut cv);
-        for &q in &cv {
+        for q in cv.drain(..) {
             curve.push(q, sm);
         }
         self.curve_buf = cv;
@@ -1958,7 +1957,6 @@ impl DabGenerator {
     /// Feed input points; appends the new primary and dual dabs.
     pub fn push(&mut self, pts: &[StrokePoint], dabs: &mut Vec<Dab>, dual: &mut Vec<Dab>) {
         let mut sm = std::mem::take(&mut self.scratch);
-        sm.clear();
         for p in pts {
             // Resolve each endpoint without pen data before smoothing interpolates it with pen
             // points: its pressure, tilt and rotation come from the pose, also with Pressure
@@ -1984,8 +1982,11 @@ impl DabGenerator {
             {
                 sm.push(StrokePoint { time: p.time, ..held });
             }
+            // Walk each report as it arrives. Keep room for the next one, but leave no
+            // spent points for a live preview to copy when it clones the generator.
+            self.walk(&sm, dabs, dual);
+            sm.clear();
         }
-        self.walk(&sm, dabs, dual);
         self.scratch = sm;
     }
 
