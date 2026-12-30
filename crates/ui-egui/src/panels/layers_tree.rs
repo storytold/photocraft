@@ -1467,7 +1467,7 @@ fn adjustment_key_icon(key: &str) -> Option<IconId> {
 /// The glyph `adj`'s Layers panel row shows: its Adjustments panel kind's, the app's own for Clarity and Dehaze (#22746),
 /// Grain (#1748) and RAW Develop (#1755), which the Adjustments panel doesn't offer, and none (the generic glyph) for an adjustment
 /// kept as imported.
-fn adjustment_icon(adj: &Adjustment) -> Option<IconId> {
+pub(super) fn adjustment_icon(adj: &Adjustment) -> Option<IconId> {
     match adj {
         Adjustment::Light { .. } => Some(IconId::new(LIGHT_ICON)),
         Adjustment::ClarityDehaze { .. } => Some(IconId::new(CLARITY_DEHAZE_ICON)),

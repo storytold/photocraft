@@ -2,6 +2,7 @@
 //! dock. All actions run the engine `timeline.*` commands, so the control channel drives it the same way.
 
 use craft::behavior::IconId;
+use craft::layers::ui::thumbs::{LayerThumb, ThumbContents};
 use craft::theme::variant::Tone;
 use craft::timeline::PlaybackClock;
 use craft::timeline::time::{FrameRate, Tick, TimeRange};
@@ -14,12 +15,17 @@ use craft::ui::display::{Shade, Text};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::{Notice, NoticeLayout};
+use craft::ui::primitives::textures::{Priority, TextureState, ThumbRequest, ThumbnailOptions, Thumbnails, fit_rect};
+use craft::ui::primitives::{IconSpec, paint_icon};
+use craft::ui::runtime::env::Env;
 use craft::ui::runtime::frame::request_repaint_after;
-use craft::ui::style::TypeRole;
+use craft::ui::style::{DataColor, TypeRole};
 use craft::ui::value_drag::Slider;
+use photocraft_doc::{Document, LayerContent, LayerId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::layers_tree::{PhotoThumbs, adjustment_icon};
 use crate::PhotocraftApp;
 
 /// Timeline panel view state: the playback clock. Whether the panel is open is the workspace's.
@@ -229,6 +235,7 @@ const TRACK_NAME_WIDTH: f32 = 120.0;
 fn track_rows(app: &PhotocraftApp, ui: &mut egui::Ui, duration: usize, current: usize) {
     let Some(doc) = app.session.active().map(|d| d.doc.clone()) else { return };
     let tokens = crate::theme::Tokens::get(ui.ctx());
+    let pictures = ClipPictures::new(app, ui, &doc);
     for track in photocraft_doc::layer_tracks(&doc) {
         let first = track.clip_start + 1;
         let last = track.clip_start + track.clip_len;
@@ -236,15 +243,90 @@ fn track_rows(app: &PhotocraftApp, ui: &mut egui::Ui, duration: usize, current: 
             crate::i18n::t("{name}: clip from frame {first} to {last}"),
             &[("name", &track.name), ("first", &first.to_string()), ("last", &last.to_string())],
         );
-        track_row(ui, &tokens, &track.name, &described, Some((track.clip_start, track.clip_len)), duration, current);
+        let clip = Clip { frames: (track.clip_start, track.clip_len), layer: track.layer, pictures: &pictures };
+        track_row(ui, &tokens, &track.name, &described, Some(clip), duration, current);
     }
     let audio = tl!("Audio Track");
     let described = crate::i18n::fmt(crate::i18n::t("{name}: no clips"), &[("name", audio)]);
     track_row(ui, &tokens, audio, &described, None, duration, current);
 }
 
-/// One track row: the name, then the lane with the clip (`start`, `len` in frames) and the playhead.
-fn track_row(ui: &mut egui::Ui, t: &crate::theme::Tokens, name: &str, described: &str, clip: Option<(usize, usize)>, duration: usize, current: usize) {
+/// What a track's clip shows: its first frame and its length, and the picture of its layer.
+struct Clip<'a> {
+    frames: (usize, usize),
+    layer: LayerId,
+    pictures: &'a ClipPictures<'a>,
+}
+
+/// The pictures at the left end of the clips (#32239): the Layers panel's, at the clip's size.
+struct ClipPictures<'a> {
+    doc: &'a Document,
+    source: PhotoThumbs<'a>,
+    store: Thumbnails<LayerThumb<LayerId>>,
+    contents: ThumbContents,
+    env: Env,
+}
+
+impl<'a> ClipPictures<'a> {
+    fn new(app: &'a PhotocraftApp, ui: &egui::Ui, doc: &'a Document) -> Self {
+        Self {
+            doc,
+            source: PhotoThumbs::new(app, doc),
+            store: Thumbnails::in_context(ui.ctx(), "photocraft-timeline-clip-thumbs", ThumbnailOptions::new()),
+            contents: super::layers_panel_ui::thumbnail_contents(app),
+            env: Env::of(ui),
+        }
+    }
+
+    /// Paints the picture of `layer` in `rect`. A layer without pixels of its own shows on a tile what its Layers panel row
+    /// shows: a T for text, or the adjustment's icon.
+    fn paint(&self, painter: &egui::Painter, t: &crate::theme::Tokens, layer: LayerId, rect: egui::Rect) {
+        let request = ThumbRequest::for_cell(rect.width(), painter.ctx().pixels_per_point());
+        let key = LayerThumb::pixels(layer, self.contents);
+        let state = self.store.state(painter.ctx(), &self.source, &key, &request, Priority::VISIBLE);
+        if let Some(picture) = state.shown() {
+            let size = egui::vec2(picture.size.width as f32, picture.size.height as f32);
+            painter.image(picture.id, fit_rect(rect, size), picture.uv(), egui::Color32::WHITE);
+            return;
+        }
+        if state != TextureState::Empty {
+            return;
+        }
+        painter.rect_filled(rect, 0.0, t.field);
+        match self.doc.layer(layer).map(|l| &l.content) {
+            Some(LayerContent::Text(_)) => {
+                painter.text(rect.center(), egui::Align2::CENTER_CENTER, "T", egui::FontId::proportional(rect.height() * 0.8), t.text);
+            }
+            Some(LayerContent::Adjustment(adjustment)) => {
+                if let Some(icon) = adjustment_icon(adjustment) {
+                    let spec = IconSpec::svg(icon).data_color(DataColor::new(t.text));
+                    paint_icon(painter, &self.env.tokens, self.env.direction, rect.shrink(1.0), &spec);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The relative luminance of an opaque colour.
+fn luminance(color: egui::Color32) -> f32 {
+    let [r, g, b, _] = egui::Rgba::from(color).to_array();
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+fn contrast(a: egui::Color32, b: egui::Color32) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// The colour of the name on a clip: of the theme's two text colours the one easier to read there.
+fn clip_text(t: &crate::theme::Tokens) -> egui::Color32 {
+    let clip = t.field.blend(t.accent_soft);
+    if contrast(t.accent_text, clip) > contrast(t.text, clip) { t.accent_text } else { t.text }
+}
+
+/// One track row: the name, then the lane with the clip and the playhead.
+fn track_row(ui: &mut egui::Ui, t: &crate::theme::Tokens, name: &str, described: &str, clip: Option<Clip<'_>>, duration: usize, current: usize) {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), TRACK_HEIGHT), egui::Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ListItem, true, described));
     if !ui.is_rect_visible(rect) {
@@ -263,14 +345,32 @@ fn track_row(ui: &mut egui::Ui, t: &crate::theme::Tokens, name: &str, described:
     painter.rect_filled(lane, t.radius_sm, t.field);
     let frames = duration.max(1) as f32;
     let x_of = |frame: usize| lane.left() + lane.width() * (frame as f32 / frames).min(1.0);
-    if let Some((start, len)) = clip {
+    if let Some(Clip { frames: (start, len), layer, pictures }) = clip {
         let clip_rect = egui::Rect::from_min_max(egui::pos2(x_of(start), lane.top() + 2.0), egui::pos2(x_of(start + len), lane.bottom() - 2.0));
         painter.rect_filled(clip_rect, t.radius_sm, t.accent_soft);
         painter.rect_stroke(clip_rect, t.radius_sm, egui::Stroke::new(1.0, t.accent_border), egui::StrokeKind::Inside);
+        let inside = clip_rect.intersect(lane).shrink(2.0);
+        let picture = egui::Rect::from_min_size(inside.min, egui::Vec2::splat(inside.height()));
+        let mut text_left = inside.left() + 2.0;
+        // A clip too narrow for the picture shows none.
+        if inside.contains_rect(picture) {
+            pictures.paint(&painter, t, layer, picture);
+            text_left = picture.right() + 4.0;
+        }
+        let room = egui::Rect::from_min_max(egui::pos2(text_left, clip_rect.top()), egui::pos2(inside.right(), clip_rect.bottom()));
+        if room.is_positive() {
+            let galley = painter.layout_no_wrap(name.to_owned(), egui::TextStyle::Small.resolve(ui.style()), clip_text(t));
+            let at = egui::pos2(room.left(), room.center().y - galley.size().y / 2.0);
+            painter.with_clip_rect(room.intersect(painter.clip_rect())).galley(at, galley, clip_text(t));
+        }
     }
     let x = x_of(current) + lane.width() / frames / 2.0;
     painter.vline(x, lane.y_range(), egui::Stroke::new(1.0, t.accent));
 }
+
+#[cfg(test)]
+#[path = "timeline_clip_bar_tests.rs"]
+mod timeline_clip_bar_tests;
 
 #[cfg(test)]
 mod tests {

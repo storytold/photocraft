@@ -1,0 +1,120 @@
+//! #32239: each clip in the Timeline panel shows its layer's picture and name.
+
+use egui::{Rect, Shape, TextureId, vec2};
+use egui_kittest::Harness;
+use serde_json::json;
+
+use super::{body, clip_text, contrast};
+use crate::PhotocraftApp;
+use crate::theme::AppTheme;
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+/// A Timeline of a pixel layer "Sky" and `more` layers above it.
+fn panel(width: f32, more: impl FnOnce(&mut PhotocraftApp)) -> H {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48, "background": "white"})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Sky"})).unwrap();
+    app.run("edit.fill", json!({"color": "#3060c0"})).unwrap();
+    more(&mut app);
+    app.run("timeline.create", json!({"duration": 10, "fps": 30.0})).unwrap();
+    let mut h =
+        Harness::builder().with_context(app.ctx().clone()).with_size(vec2(width, 400.0)).with_step_dt(0.001).build_ui_state(|ui, app| body(app, ui), app);
+    h.run_steps(4);
+    h
+}
+
+/// The shapes the last pass painted, each with the rectangle it is cut off at.
+fn painted(h: &H) -> Vec<(Shape, Rect)> {
+    fn leaves(shape: &Shape, clip: Rect, out: &mut Vec<(Shape, Rect)>) {
+        match shape {
+            Shape::Vec(inner) => inner.iter().for_each(|shape| leaves(shape, clip, out)),
+            shape => out.push((shape.clone(), clip)),
+        }
+    }
+    let mut out = Vec::new();
+    h.output().shapes.iter().for_each(|clipped| leaves(&clipped.shape, clipped.clip_rect, &mut out));
+    out
+}
+
+/// Where the texts `text` are painted, from the left, with what is cut off left out.
+fn texts(h: &H, text: &str) -> Vec<Rect> {
+    let mut found: Vec<Rect> = painted(h)
+        .iter()
+        .filter_map(|(shape, clip)| match shape {
+            Shape::Text(painted) if painted.galley.text() == text => Some(Rect::from_min_size(painted.pos, painted.galley.size()).intersect(*clip)),
+            _ => None,
+        })
+        .collect();
+    found.sort_by(|a, b| a.left().total_cmp(&b.left()));
+    found
+}
+
+/// Where pictures are painted in the row of the layer `name`: the buttons above the rows paint their icons as pictures too.
+fn pictures(h: &H, name: &str) -> Vec<Rect> {
+    let row = texts(h, name)[0].y_range();
+    let textured = painted(h).into_iter().filter(|(shape, _)| shape.texture_id() != TextureId::default()).map(|(shape, _)| shape.visual_bounding_rect());
+    textured.filter(|picture| row.contains(picture.center().y)).collect()
+}
+
+#[test]
+fn a_clip_shows_the_picture_and_then_the_name() {
+    let h = panel(1000.0, |_| ());
+    let [_, name] = texts(&h, "Sky")[..] else { panic!("the name is in the column and on the clip") };
+    let [picture] = pictures(&h, "Sky")[..] else { panic!("one picture") };
+    assert!(picture.right() < name.left() && picture.y_range().contains(name.center().y), "{picture:?} {name:?}");
+}
+
+#[test]
+fn a_text_layer_shows_a_t_and_no_picture() {
+    let h = panel(1000.0, |app| {
+        app.run("type.create", json!({"text": "Hello", "x": 5, "y": 20, "size": 12})).unwrap();
+    });
+    assert_eq!((texts(&h, "T").len(), pictures(&h, "Hello").len(), pictures(&h, "Sky").len()), (1, 0, 1));
+}
+
+/// Whether drawing the panel hands a new picture to the screen. The harness takes the pictures itself, so this draws without it.
+fn new_picture(app: &mut PhotocraftApp) -> bool {
+    let ctx = app.ctx().clone();
+    let mut new = false;
+    for _ in 0..4 {
+        let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 400.0)));
+        let mut output = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| body(app, ui));
+        new |= !output.textures_delta.set.is_empty();
+        output.textures_delta.clear();
+    }
+    new
+}
+
+#[test]
+fn renaming_and_painting_update_the_clip() {
+    let mut h = panel(1000.0, |_| ());
+    new_picture(h.state_mut());
+    assert!(!new_picture(h.state_mut()), "nothing changes by itself");
+    h.state_mut().run("edit.fill", json!({"color": "#c03020"})).unwrap();
+    assert!(new_picture(h.state_mut()));
+    let layer = h.state().session.active().unwrap().active_layer.unwrap();
+    h.state_mut().run("layer.renameLayer", json!({"layer": layer.0, "name": "Clouds"})).unwrap();
+    h.run_steps(2);
+    assert_eq!((texts(&h, "Sky").len(), texts(&h, "Clouds").len()), (0, 2));
+}
+
+#[test]
+fn a_long_name_ends_inside_its_clip_and_a_narrow_clip_shows_no_picture() {
+    let long = "A very long layer name that does not fit on its clip";
+    let rename = |app: &mut PhotocraftApp| drop(app.run("layer.renameLayer", json!({"name": long})).unwrap());
+    let h = panel(300.0, rename);
+    assert!(texts(&h, long).iter().all(|text| text.right() <= 300.0));
+    assert_eq!(pictures(&h, long).len(), 1);
+    // The column of names takes 120 points.
+    let h = panel(134.0, rename);
+    assert!(pictures(&h, long).is_empty(), "no room for a picture");
+}
+
+#[test]
+fn the_name_is_readable_in_every_theme() {
+    for theme in AppTheme::all() {
+        let t = theme.tokens();
+        assert!(contrast(clip_text(&t), t.field.blend(t.accent_soft)) >= 4.5, "{theme:?}");
+    }
+}
