@@ -118,8 +118,8 @@ pub(crate) fn supply_sharpen_amount(id: &str, params: &mut Value, amount: f32) {
     }
 }
 
-/// The params an action step stored without a Smart Sharpen amount plays with, for the editor that opens on the step.
-pub fn supply_stored_sharpen_amount(id: &str, params: &mut Value) {
+/// The params an action step stored without a Smart Sharpen amount plays with, also for the editor that opens on the step.
+pub(crate) fn supply_stored_sharpen_amount(id: &str, params: &mut Value) {
     supply_sharpen_amount(id, params, STORED_SHARPEN_AMOUNT);
 }
 
