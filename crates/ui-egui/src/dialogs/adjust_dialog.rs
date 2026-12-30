@@ -54,6 +54,8 @@ pub(crate) struct HostedAdjustDialog {
 
 /// The side-button form: OK, Cancel and "Preview (Alt+P)" in a column right of the controls, Alt+P toggling Preview.
 struct SideForm {
+    /// The seed used for the Reset button even if a client edits the value before the first frame.
+    opening: DialogValue,
     /// The adjustment kind, for Reset.
     kind: &'static str,
     title: String,
@@ -96,7 +98,25 @@ impl DerefMut for HostedAdjustDialog {
     }
 }
 
+/// Consume held keys without toggling Preview on each keyboard repeat.
+fn consume_preview_shortcut(ui: &egui::Ui) -> bool {
+    ui.input_mut(|input| {
+        let first_press = input.events.iter().any(|event| {
+            matches!(event, egui::Event::Key { key: egui::Key::P, pressed: true, repeat: false, modifiers, .. }
+                if modifiers.matches_logically(egui::Modifiers::ALT))
+        });
+        input.consume_key(egui::Modifiers::ALT, egui::Key::P) && first_press
+    })
+}
+
 impl HostedAdjustDialog {
+    fn seed(&mut self, value: DialogValue) {
+        if let Some(form) = &mut self.side {
+            form.opening = value.clone();
+        }
+        self.inner.seed(value);
+    }
+
     // A change and Cancel can arrive together. Once the host closes the dialog, take() cannot read its checkbox.
     fn remember_preview(&self, ctx: &egui::Context, before: bool) {
         if let Some(key) = self.preview_key
@@ -181,7 +201,7 @@ impl StackDialog for HostedAdjustDialog {
     }
 
     fn show(&mut self, ui: &mut egui::Ui, stack: &DialogStack) -> Option<DialogResult<Self::Result>> {
-        if self.alt_p_preview && stack.top() == Some(self.inner.id()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::P)) {
+        if self.alt_p_preview && stack.top() == Some(self.inner.id()) && consume_preview_shortcut(ui) {
             let preview = !self.inner.is_previewing();
             let _ = self.inner.set_json_field(ui.ctx(), "preview", Value::Bool(preview));
             let announcement = if preview { tl!("Preview on").to_string() } else { tl!("Preview off").to_string() };
@@ -194,7 +214,7 @@ impl StackDialog for HostedAdjustDialog {
             return result;
         };
         let mut preview = self.inner.is_previewing();
-        if stack.top() == Some(self.inner.id()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::P)) {
+        if stack.top() == Some(self.inner.id()) && consume_preview_shortcut(ui) {
             preview = !preview;
             let announcement = if preview { tl!("Preview on").to_string() } else { tl!("Preview off").to_string() };
             announce(ui.ctx(), announcement, Politeness::Polite);
@@ -205,16 +225,17 @@ impl StackDialog for HostedAdjustDialog {
         let mut comparing = false;
         let reset = reset_target(form.kind.into(), None);
         let stale = form.setup.lock().map_or(true, |setup| setup.stale);
-        let SideForm { title, rows, open, held, comparing: form_comparing, canvas, editor, .. } = form;
+        let SideForm { opening, title, rows, open, held, comparing: form_comparing, canvas, editor, .. } = form;
         // Exposure and Posterize open with their field focused; Photo Filter leaves the focus where the shared host
         // does, so Enter is OK.
         let (canvas, rows, first_field) = (*canvas, *rows, editor.is_none());
         let shown = FormDialog::new(title.clone(), Bind::bound(&mut value))
             .opened(Bind::bound(open))
+            .opening(opening.clone())
             .button_place(ButtonPlace::Side)
             .shaped(move |dialog| if first_field { dialog.initial_focus(Initial::FirstField) } else { dialog })
             // The live value is the one Reset keeps Photo Filter's Preserve Luminosity from (#25857).
-            .reset_with(|current, _, _| reset(current, current))
+            .reset_with(|current, opened, _| reset(current, opened))
             .held(held)
             .footer_extra(|ui| {
                 let shown = Checkbox::new(Bind::bound(&mut preview)).label(tl!("Preview (Alt+P)").to_string()).show(ui);
@@ -1124,6 +1145,7 @@ fn open_hosted(
         _ => None,
     }
     .map(|(kind, title, rows, editor)| SideForm {
+        opening: dialog.value().clone(),
         kind,
         title,
         rows,

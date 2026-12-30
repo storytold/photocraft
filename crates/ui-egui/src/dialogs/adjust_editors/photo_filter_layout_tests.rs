@@ -26,9 +26,12 @@ fn open() -> Harness<'static, Box<PhotocraftApp>> {
 
 fn toggle_preview(h: &mut Harness<'static, Box<PhotocraftApp>>) {
     h.event(Event::ModifiersChanged(Modifiers::ALT));
-    for pressed in [true, false] {
-        h.event(Event::Key { key: Key::P, physical_key: Some(Key::P), pressed, repeat: false, modifiers: Modifiers::ALT });
+    let mut first = None;
+    for (pressed, repeat) in [(true, false), (true, true), (true, true), (false, false)] {
+        h.event(Event::Key { key: Key::P, physical_key: Some(Key::P), pressed, repeat, modifiers: Modifiers::ALT });
         h.run_steps(1);
+        let preview = adjust_dialog::hosted(h.state(), adjust_dialog::open_value(h.state()).unwrap().id).unwrap().is_previewing();
+        assert_eq!(preview, *first.get_or_insert(preview), "holding Alt+P must only toggle Preview once");
     }
     h.event(Event::ModifiersChanged(Modifiers::NONE));
     h.run_steps(3);
