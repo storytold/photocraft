@@ -124,7 +124,11 @@ pub(crate) fn open_dropped(app: &mut PhotocraftApp, file: &craft::ui::runtime::d
         "grd" => ("gradient.presets.importGrd", "gradients"),
         _ => return None,
     };
-    let path = file.path.as_deref().filter(|path| path.is_absolute()).map(|path| path.to_string_lossy());
+    let path = file.path.as_deref().filter(|path| path.is_absolute()).map(|path| crate::file_open::path_text(path, false));
+    let path = match path.transpose() {
+        Ok(path) => path,
+        Err(e) => return Some(Err(e)),
+    };
     let params = match (&path, &file.bytes) {
         (Some(path), _) if what == "brushes" => native_abr_params(path),
         (Some(path), _) => Ok(json!({"path": path})),

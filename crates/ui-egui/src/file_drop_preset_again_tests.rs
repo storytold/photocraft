@@ -83,3 +83,24 @@ fn file_open_still_asks_about_the_group() {
     assert!(asks(&app));
     assert_eq!(groups(&app).0, ["Kit"]);
 }
+
+/// The name with the replacement character is another file: it must not load in place of the dropped one.
+#[cfg(unix)]
+#[test]
+fn a_dropped_path_that_is_not_unicode_loads_no_other_file() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    for (name, bytes) in [(&b"Kit\xff.abr"[..], brushes()), (b"Fire\xff.grd", gradients())] {
+        let path = dir.path().join(std::ffi::OsStr::from_bytes(name));
+        std::fs::write(path.to_string_lossy().as_ref(), bytes).unwrap();
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let mut file = OsFile::default();
+        file.name = path.file_name().unwrap().to_string_lossy().into_owned();
+        file.path = Some(path);
+        let ctx = app.ctx().clone();
+        app.open_dropped(&ctx, vec![file], DropTo::Window);
+        assert_eq!(groups(&app), (vec![], vec![]));
+        assert!(app.ui.status_error && app.ui.status.contains("not valid Unicode"), "{}", app.ui.status);
+    }
+}
