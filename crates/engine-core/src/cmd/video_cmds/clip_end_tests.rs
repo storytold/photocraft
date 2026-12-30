@@ -239,14 +239,22 @@ fn crop_and_straighten_photos_stays_available_past_the_end_of_the_clip() {
     assert!(s.is_enabled("file.automate.cropAndStraightenPhotos"));
 }
 
+/// [`past_the_end`] with a floating piece. The layer has no pixels there to float, so it is a piece of its mask.
+fn floating_past_the_end() -> Session {
+    let (mut s, _) = past_the_end();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("select.float", json!({"dx": 1, "dy": 1, "target": "mask"})).unwrap();
+    s
+}
+
 /// A refused adjustment leaves a floating selection floating, without a history step.
 #[test]
 fn a_refused_adjustment_keeps_a_floating_selection_past_the_end_of_the_clip() {
-    let (mut s, _) = past_the_end();
-    s.execute("select.float", json!({"dx": 1, "dy": 1})).unwrap();
+    let mut s = floating_past_the_end();
     assert!(crate::float_cmds::drops_for(&s, "image.adjustments.invert"), "setup: a selection floats");
     for id in ["image.adjustments.invert", "image.autoTone"] {
-        refuses(&mut s, id, json!({}));
+        refuses(&mut s, id, json!({"target": "pixels"}));
         assert!(crate::float_cmds::drops_for(&s, id), "{id}: it still floats");
     }
 }
@@ -261,8 +269,7 @@ fn a_refused_rasterize_or_transform_keeps_a_floating_selection_past_the_end_of_t
         ("edit.transform.rotate180", json!({})),
     ];
     for (id, params) in edits {
-        let (mut s, _) = past_the_end();
-        s.execute("select.float", json!({"dx": 1, "dy": 1})).unwrap();
+        let mut s = floating_past_the_end();
         refuses(&mut s, id, params);
         assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "{id}: it still floats");
     }
@@ -277,7 +284,7 @@ fn cut_reaches_a_mask_and_channels_past_the_end_of_the_clip_and_not_the_pixels()
     s.execute("layer.select", json!({"layer": id.0})).unwrap();
     s.execute("select.all", json!({})).unwrap();
     let frames = video(&s, id).frames.clone();
-    for params in [json!({"target": "mask"}), json!({"channel": 0})] {
+    for params in [json!({"target": "mask"}), json!({"target": {"channel": 0}})] {
         s.execute("edit.cut", params.clone()).unwrap_or_else(|e| panic!("{params}: {e}"));
         assert!(video(&s, id).frames == frames, "{params}: no frame was changed");
     }
@@ -290,7 +297,7 @@ fn cut_reaches_a_mask_and_channels_past_the_end_of_the_clip_and_not_the_pixels()
 fn transforming_a_group_is_refused_past_the_end_of_a_clip_inside_it() {
     let (mut s, id) = past_the_end();
     s.execute("select.deselect", json!({})).unwrap();
-    s.execute("layer.groupLayers", json!({"layers": [id.0]})).unwrap();
+    s.execute("layer.groupLayers", json!({})).unwrap();
     assert_ne!(s.active().unwrap().active_layer, Some(id), "setup: the group is active");
     let transform = json!({"rect": [0, 0, 8, 6], "scaleX": 50});
     refuses(&mut s, "edit.transform", transform.clone());
@@ -312,7 +319,7 @@ fn a_clip_that_starts_later_ends_later() {
         go_to(&mut s, frame);
         assert_eq!(same(&composite(&s), &background), clear, "frame {frame}");
     }
-    refuses(&mut s, "edit.fill", json!({"color": "#ff0000"}));
+    refuses(&mut s, "filter.pixelate.mosaic", json!({"cellSize": 4}));
     go_to(&mut s, CLIP);
     assert!(video(&s, id).frames == frames, "no frame was overwritten");
 }

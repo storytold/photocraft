@@ -99,8 +99,8 @@ fn a_clip_that_fits_leaves_the_timeline_as_long_as_it_was() {
     let mut s = session(20, 2);
     let id = add(&mut s, &footage("fits"));
     assert_eq!((clip(&mut s, 0), duration(&s)), (json!({"start": 2, "length": 3}), 20));
-    // After its end the clip holds its last frame, as before.
-    assert_eq!(levels(&mut s, id, 4..6), [Some(204), Some(204)]);
+    // After its end the clip shows nothing (#27131).
+    assert_eq!(levels(&mut s, id, 4..6), [Some(204), None]);
 }
 
 /// The clip keeps its place, out of reach, until the timeline is long enough again.
@@ -198,7 +198,6 @@ fn frame_commands_act_on_the_frame_shown() {
     assert_eq!(frame_count(&s, id), 4);
 }
 
-/// After the clip's end its last frame shows, so the commands act on that one.
 /// Rasterize keeps the frame shown: there is none before the start or past the end (#27131).
 #[test]
 fn rasterize_is_refused_before_the_start() {
@@ -220,6 +219,7 @@ fn rasterize_is_refused_before_the_start() {
     }
 }
 
+/// After the clip's end nothing shows, and the frame commands act on its last frame.
 #[test]
 fn past_the_end_frame_commands_act_on_the_last_frame() {
     let mut s = session(9, 1);
