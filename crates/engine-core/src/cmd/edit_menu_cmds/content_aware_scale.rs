@@ -95,15 +95,10 @@ fn cas_pixels(
     (nw, nh): (usize, usize),
     amount: f32,
 ) -> Result<Vec<f32>> {
-    use photocraft_algo::seam::{carve_with, resize_bilinear, skin_mask};
+    use photocraft_algo::seam::{carve_with, resize_bilinear};
     let n = fmt.channels();
     if skin_tones {
-        let rgba: Vec<f32> = img.chunks_exact(n).flat_map(|px| to_rgba(&fmt, px)).collect();
-        let skin = skin_mask(w, h, 4, &rgba);
-        protect = Some(match protect {
-            Some(pm) => pm.iter().zip(&skin).map(|(a, b)| a.max(*b)).collect(),
-            None => skin,
-        });
+        protect = Some(with_skin_tones(img, (w, h), fmt, protect));
     }
     ctx.check()?;
     let carved = if amount > 0.0 {
@@ -117,6 +112,16 @@ fn cas_pixels(
         (true, false) => plain,
         _ => carved.iter().zip(&plain).map(|(c, l)| l + (c - l) * amount).collect::<Vec<f32>>(),
     })
+}
+
+/// The protection map `protect` with the skin tones of `img` (`fmt`, `w` x `h`) added.
+fn with_skin_tones(img: &[f32], (w, h): (usize, usize), fmt: PixelFormat, protect: Option<Vec<f32>>) -> Vec<f32> {
+    let rgba: Vec<f32> = img.chunks_exact(fmt.channels().max(1)).flat_map(|px| to_rgba(&fmt, px)).collect();
+    let skin = photocraft_algo::seam::skin_mask(w, h, 4, &rgba);
+    match protect {
+        Some(pm) => pm.iter().zip(&skin).map(|(a, b)| a.max(*b)).collect(),
+        None => skin,
+    }
 }
 
 pub(super) fn content_aware_scale(s: &mut Session, p: &Value) -> Result<Value> {
@@ -220,6 +225,10 @@ pub fn content_aware_scale_vacate(doc: &mut Document, id: LayerId, region: Rect,
 pub fn content_aware_scale_source(doc: &Document, id: LayerId, region: Rect) -> Result<Option<Surface>> {
     let (Some(sel), Some(surf)) = (doc.selection.as_ref(), doc.layer(id).and_then(|l| l.surface())) else { return Ok(None) };
     let fmt = PixelFormat { alpha: true, ..surf.format() };
+    // A scratch read that fails reads as zeros: refuse pixels that were unreadable before the lift or failed during it,
+    // as the commit does.
+    surf.region_health(region).and_then(|()| sel.region_health(region)).map_err(EngineError::Other)?;
+    let generation = photocraft_raster::spill::read_error_generation();
     let mut out = Surface::new(fmt);
     let mut y = region.y0;
     while y < region.y1 {
@@ -228,6 +237,7 @@ pub fn content_aware_scale_source(doc: &Document, id: LayerId, region: Rect) -> 
         out.try_write_region(band, &px).map_err(|e| EngineError::Other(e.to_string()))?;
         y = band.y1;
     }
+    photocraft_raster::spill::check_since(generation).map_err(EngineError::Other)?;
     Ok(Some(out))
 }
 
@@ -249,16 +259,22 @@ fn scale_lifted(
     amount: f32,
 ) -> Result<Vec<f32>> {
     let n = fmt.channels().max(1);
+    // Skin tones are found in the pixels' own colours, before they are premultiplied.
+    let protect = if skin_tones { Some(with_skin_tones(&img, size, fmt, protect)) } else { protect };
     for px in img.chunks_exact_mut(n) {
         if let Some((a, colour)) = px.split_last_mut() {
             colour.iter_mut().for_each(|c| *c *= *a);
         }
     }
-    let mut out = cas_pixels(ctx, label, &img, size, fmt, protect, skin_tones, new_size, amount)?;
+    let mut out = cas_pixels(ctx, label, &img, size, fmt, protect, false, new_size, amount)?;
+    // No clamp: a 32-bit layer keeps colour values above 1.
     for px in out.chunks_exact_mut(n) {
         if let Some((a, colour)) = px.split_last_mut() {
             let alpha = *a;
-            colour.iter_mut().for_each(|c| *c = if alpha > 0.0 && alpha.is_finite() { (*c / alpha).clamp(0.0, 1.0) } else { 0.0 });
+            colour.iter_mut().for_each(|c| {
+                let straight = *c / alpha;
+                *c = if alpha > 0.0 && straight.is_finite() { straight } else { 0.0 };
+            });
         }
     }
     Ok(out)

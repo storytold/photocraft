@@ -226,3 +226,56 @@ fn the_box_source_is_the_same_across_its_bands() {
     let worst = got.iter().zip(&whole).map(|(g, w)| (g - w).abs()).fold(0.0f32, f32::max);
     assert!(worst <= 1.0 / 255.0 + 1e-6, "largest difference {worst}");
 }
+
+/// A 32-bit layer keeps colour values above 1 through the selected scale, as it does without a selection.
+#[test]
+fn a_32_bit_selection_keeps_colours_above_one() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 20, "depth": 32, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "L"})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("bright", |doc, _| {
+        doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 40, 20), &[2.0, 0.5, 0.25, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 40, "height": 20})).unwrap();
+    s.execute(SCALE, json!({"width": 20, "amount": 0})).unwrap();
+    let px = rgba(&s, id, 10, 10);
+    assert!((px[0] - 2.0).abs() < 1e-3 && (px[3] - 1.0).abs() < 1e-3, "{px:?}");
+}
+
+/// Skin protection reads the selected pixels' own colours, not their colours times alpha: a translucent skin colour
+/// beside a translucent gray keeps all its columns when the seams take half the width, in the command and in the preview.
+#[test]
+fn translucent_skin_is_protected_in_a_selection() {
+    const SKIN: [f32; 4] = [0.8, 0.5, 0.3, 0.25];
+    let session = || {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 4, "background": "white"})).unwrap();
+        s.execute("layer.new.layer", json!({"name": "L"})).unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        s.edit("paint", |doc, _| {
+            let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+            surface.fill_rect(Rect::new(0, 0, 10, 4), &SKIN);
+            surface.fill_rect(Rect::new(10, 0, 20, 4), &[0.5, 0.5, 0.5, 0.25]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 20, "height": 4})).unwrap();
+        (s, id)
+    };
+    let skin = |px: [f32; 4], what: &str| assert!((px[0] - SKIN[0]).abs() < 0.02 && (px[2] - SKIN[2]).abs() < 0.02, "{what}: {px:?}");
+    let p = json!({"width": 10, "amount": 100, "protectSkinTones": true});
+    let (mut s, id) = session();
+    s.execute(SCALE, p.clone()).unwrap();
+    for x in 0..10 {
+        skin(rgba(&s, id, x, 1), &format!("the command at x {x}"));
+    }
+    let (s, _) = session();
+    let preview = super::ContentAwareScalePreview::new(&s, &p, 4096).unwrap();
+    let piece = preview.run(&crate::jobs::JobCtx::new()).unwrap();
+    for x in 0..10 {
+        skin(piece.rgba(x, 1), &format!("the preview at x {x}"));
+    }
+}
