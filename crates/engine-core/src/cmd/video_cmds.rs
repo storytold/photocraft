@@ -583,6 +583,9 @@ struct Footage {
     /// Decoder warnings that survived salvaging, e.g. a GIF or WebP truncated mid-animation
     /// (#11113): the frames are real but incomplete, and the caller must disclose that.
     warnings: Vec<String>,
+    /// Whether the frames came from a numbered still image series (> 1 sibling files) rather than a
+    /// single file or an explicit folder path (#31791).
+    series: bool,
 }
 
 /// The frame rate for a GIF's frame delays (milliseconds): that of the most common delay, the
@@ -633,6 +636,16 @@ fn footage_byte_limit() -> u64 {
     MAX_FOOTAGE_BYTES
 }
 
+/// Maximum number of frames one footage import may keep: the production timeline cap, or a test
+/// scope's lowered cap so a regression can reach the refusal without creating a million files.
+fn footage_frame_limit() -> usize {
+    #[cfg(test)]
+    if let Some(limit) = limits::max_footage_frames() {
+        return limit;
+    }
+    crate::timeline_cmds::MAX_DURATION
+}
+
 /// Import options for footage files. A test scope may lower the PSD/layered-TIFF memory limit,
 /// which the user's preferences do not expose, to reach an admission refusal on a small file.
 fn footage_import_options(s: &Session) -> photocraft_io::ImportOptions {
@@ -653,10 +666,11 @@ mod limits {
     struct Overrides {
         psd_max_pixel_bytes: Option<u64>,
         max_footage_bytes: Option<u64>,
+        max_footage_frames: Option<usize>,
     }
 
     thread_local! {
-        static CURRENT: Cell<Overrides> = const { Cell::new(Overrides { psd_max_pixel_bytes: None, max_footage_bytes: None }) };
+        static CURRENT: Cell<Overrides> = const { Cell::new(Overrides { psd_max_pixel_bytes: None, max_footage_bytes: None, max_footage_frames: None }) };
     }
 
     /// Restores the previous overrides when dropped.
@@ -671,6 +685,11 @@ mod limits {
         /// Lowers the retained footage-frame limit for the current thread.
         pub(crate) fn max_footage_bytes(limit: u64) -> Self {
             Self::set(Overrides { max_footage_bytes: Some(limit), ..Default::default() })
+        }
+
+        /// Lowers the maximum number of frames one footage import may keep for the current thread.
+        pub(crate) fn max_footage_frames(limit: usize) -> Self {
+            Self::set(Overrides { max_footage_frames: Some(limit), ..Default::default() })
         }
 
         fn set(next: Overrides) -> Self {
@@ -691,6 +710,10 @@ mod limits {
     pub(super) fn max_footage_bytes() -> Option<u64> {
         CURRENT.with(|current| current.get().max_footage_bytes)
     }
+
+    pub(super) fn max_footage_frames() -> Option<usize> {
+        CURRENT.with(|current| current.get().max_footage_frames)
+    }
 }
 
 /// The engine error for a failed page of a multi-page TIFF. A memory refusal keeps its typed form,
@@ -703,18 +726,101 @@ fn tiff_page_error(display: &std::path::Path, name: &str, page: usize, error: ph
     }
 }
 
+/// How [`load_frames_with`] resolves a single file path.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SeriesMode {
+    /// Load only the named file (or every image in a folder).
+    SingleFile,
+    /// When `path` is a numbered still file, also load its matching neighbours in the same folder
+    /// in number order (#31791).
+    NumberedSeries,
+}
+
+fn is_image_ext(ext: &str) -> bool {
+    matches!(ext, "png" | "jpg" | "jpeg" | "tif" | "tiff" | "webp" | "bmp" | "gif" | "tga" | "exr" | "hdr" | "pcraft" | "psd")
+}
+
+/// Split a file path into `(prefix, extension_lowercase, trailing_digits)` when its stem ends
+/// with ASCII digits and its extension is a supported image format.
+fn series_parts(path: &std::path::Path) -> Option<(&str, String, &str)> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    if !is_image_ext(&ext) {
+        return None;
+    }
+    let stem = path.file_stem()?.to_str()?;
+    let prefix = stem.trim_end_matches(|c: char| c.is_ascii_digit());
+    let digits = &stem[prefix.len()..];
+    if digits.is_empty() {
+        return None;
+    }
+    Some((prefix, ext, digits))
+}
+
+/// Whether `bytes` is an animated GIF/WebP or a multi-page TIFF, which keeps loading its own
+/// frames instead of expanding to sibling files in the folder (#31791).
+fn is_multi_frame(name: &str, bytes: &[u8]) -> bool {
+    match photocraft_formats::detect(name, bytes) {
+        Some(photocraft_formats::Format::WebP) => photocraft_codecs::webp_is_animated(bytes),
+        Some(photocraft_formats::Format::Tiff) => tiff_pages(bytes).0.len() > 1,
+        Some(photocraft_formats::Format::Gif) => {
+            let mut count = 0usize;
+            let _ = photocraft_io::import_gif_frames(name, bytes, &mut |_, _| {
+                count += 1;
+                if count > 1 { Err(photocraft_io::IoError::Cancelled) } else { Ok(()) }
+            });
+            count > 1
+        }
+        _ => false,
+    }
+}
+
+/// Sibling files in `path`'s folder that belong to the same numbered image series (same prefix
+/// before trailing ASCII digits and same extension, ignoring ASCII case), in numerical order.
+/// Returns `Err` as soon as the series exceeds `max_frames`.
+fn series_files(path: &std::path::Path, prefix: &str, ext: &str, max_frames: usize) -> Result<Vec<std::path::PathBuf>> {
+    let dir = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => std::path::Path::new("."),
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Ok(vec![path.to_path_buf()]);
+    };
+    let mut matches: Vec<(usize, String, std::path::PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let candidate = entry.path();
+        let Some((cand_prefix, cand_ext, cand_digits)) = series_parts(&candidate) else {
+            continue;
+        };
+        if cand_prefix != prefix || cand_ext != ext || !candidate.is_file() {
+            continue;
+        }
+        if matches.len() >= max_frames {
+            return Err(EngineError::Other(format!("the footage has more than {max_frames} frames")));
+        }
+        let trimmed = cand_digits.trim_start_matches('0');
+        matches.push((trimmed.len(), trimmed.to_string(), candidate));
+    }
+    if matches.is_empty() {
+        return Ok(vec![path.to_path_buf()]);
+    }
+    matches.sort();
+    Ok(matches.into_iter().map(|(_, _, p)| p).collect())
+}
+
 /// Load frames from `path`: a single image (1 frame, or every frame of an animated GIF or WebP), or a
 /// directory of images (sorted = an image sequence). Each becomes a full raster frame in the
 /// document's format.
 fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft_io::ImportOptions) -> Result<Footage> {
+    load_frames_with(path, fmt, opts, SeriesMode::SingleFile)
+}
+
+fn load_frames_with(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft_io::ImportOptions, series_mode: SeriesMode) -> Result<Footage> {
     let p = std::path::Path::new(path);
-    let is_img = |f: &std::path::Path| {
-        matches!(
-            f.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(),
-            Some("png" | "jpg" | "jpeg" | "tif" | "tiff" | "webp" | "bmp" | "gif" | "tga" | "exr" | "hdr" | "pcraft" | "psd")
-        )
-    };
+    let is_img = |f: &std::path::Path| f.extension().and_then(|e| e.to_str()).is_some_and(|e| is_image_ext(&e.to_ascii_lowercase()));
+    let max_footage_bytes = footage_byte_limit();
+    let max_footage_frames = footage_frame_limit();
     let folder = p.is_dir();
+    let mut picked_bytes: Option<Vec<u8>> = None;
     let files: Vec<std::path::PathBuf> = if folder {
         let mut v: Vec<_> = std::fs::read_dir(p)
             .map_err(|e| EngineError::Other(format!("read dir `{path}`: {e}")))?
@@ -723,23 +829,34 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
             .collect();
         v.sort();
         v
+    } else if series_mode == SeriesMode::NumberedSeries
+        && let Some((prefix, ext, _)) = series_parts(p)
+    {
+        let bytes = crate::allocation::read_file_within(p, max_footage_bytes).map_err(|e| EngineError::Other(format!("read `{}`: {e}", p.display())))?;
+        let name = p.to_string_lossy();
+        let files = if is_multi_frame(&name, &bytes) { vec![p.to_path_buf()] } else { series_files(p, prefix, &ext, max_footage_frames)? };
+        picked_bytes = Some(bytes);
+        files
     } else {
         vec![p.to_path_buf()]
     };
     if files.is_empty() {
         return Err(EngineError::Other(format!("no images in `{path}`")));
     }
+    if files.len() > max_footage_frames {
+        return Err(EngineError::Other(format!("the footage has more than {max_footage_frames} frames")));
+    }
+    let series = !folder && files.len() > 1;
     let mut standalone_still = false;
     let mut frames: Vec<Surface> = Vec::with_capacity(files.len());
     let mut delays = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     // Each frame stores whole tiles however little it draws, so count the tiles kept so far.
     let mut kept_bytes = 0u64;
-    let max_footage_bytes = footage_byte_limit();
     let mut keep = |frames: &mut Vec<Surface>, surface: Surface| -> std::result::Result<(), String> {
         // A frame of fully transparent pixels stores no tiles, so the count needs its own limit.
-        if frames.len() >= crate::timeline_cmds::MAX_DURATION {
-            return Err(format!("the footage has more than {} frames", crate::timeline_cmds::MAX_DURATION));
+        if frames.len() >= max_footage_frames {
+            return Err(format!("the footage has more than {max_footage_frames} frames"));
         }
         let tile = u64::from(photocraft_geom::TILE_SIZE.unsigned_abs()).pow(2) * surface.format().bytes_per_pixel() as u64;
         kept_bytes = kept_bytes.saturating_add(tile.saturating_mul(surface.tile_count() as u64));
@@ -750,7 +867,13 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
         Ok(())
     };
     for f in &files {
-        let bytes = crate::allocation::read_file_within(f, max_footage_bytes).map_err(|e| EngineError::Other(format!("read `{}`: {e}", f.display())))?;
+        let bytes = if f == p
+            && let Some(bytes) = picked_bytes.take()
+        {
+            bytes
+        } else {
+            crate::allocation::read_file_within(f, max_footage_bytes).map_err(|e| EngineError::Other(format!("read `{}`: {e}", f.display())))?
+        };
         let name = f.to_string_lossy();
         // A GIF (a still one is its only frame) or an animated WebP brings every frame.
         let format = photocraft_formats::detect(&name, &bytes);
@@ -830,7 +953,7 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
     // Only a lone GIF or WebP says how fast it plays; a sequence mixing files has no single rate.
     let fps = if files.len() == 1 { fps_from_delays(&delays) } else { None };
     let fps_stated = fps.is_some() && (delays.len() > 1 || delays.iter().any(|&d| d >= 20));
-    Ok(Footage { frames, standalone_still, fps, fps_stated, warnings })
+    Ok(Footage { frames, standalone_still, fps, fps_stated, warnings, series })
 }
 
 /// Shared with the picker so the alert can translate the same reason returned to scripts.
@@ -910,10 +1033,14 @@ fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
         .and_then(Value::as_str)
         .ok_or_else(|| EngineError::BadParams { cmd: "layer.videoLayers.replaceFootage".into(), msg: "need `path`".into() })?
         .to_string();
-    let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
-    let Footage { frames, warnings, fps, fps_stated, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
+    let (fmt, has_timeline) = {
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        (doc.pixel_format(), doc.timeline.is_some())
+    };
+    let Footage { frames, warnings, fps, fps_stated, series, .. } = load_frames_with(&path, fmt, &footage_import_options(s), SeriesMode::NumberedSeries)?;
     // Only timing the file states replaces the layer's rate; an untimed still keeps it.
-    let fps = fps.filter(|_| fps_stated);
+    // A numbered image series in a document without a timeline uses 30 fps (#31791).
+    let fps = fps.filter(|_| fps_stated).or_else(|| (series && !has_timeline).then_some(30.0));
     let mut out = edit_video(s, "Replace Footage", move |v| {
         if let Some(rate) = fps {
             v.fps = rate;
@@ -946,7 +1073,7 @@ fn interpret_footage(s: &mut Session, p: &Value) -> Result<Value> {
 /// were stored, the frame shown stays, as it may be painted. Every other frame keeps its footage and
 /// its edits. A file that no longer reaches the frame is an error and changes nothing.
 fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
-    let (src, fmt) = {
+    let (src, fmt, multi_frame) = {
         let st = s.active().ok_or(EngineError::NoDocument)?;
         let id = st.active_layer.ok_or(EngineError::NoDocument)?;
         let v = st
@@ -955,14 +1082,15 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
             .and_then(|l| l.video.as_ref())
             .ok_or_else(|| EngineError::BadParams { cmd: "layer.videoLayers.reloadFrame".into(), msg: "not a video layer".into() })?;
         shown_frame(v, v.frame_at(st.doc.timeline.as_ref()))?;
-        (v.source.clone(), st.doc.pixel_format())
+        (v.source.clone(), st.doc.pixel_format(), v.frames.len() > 1)
     };
     let photocraft_doc::VideoSource::File { path } = src else {
         return Err(EngineError::BadParams { cmd: "layer.videoLayers.reloadFrame".into(), msg: "this layer has no file source to reload".into() });
     };
     // The footage path is stored in the document.
     let file = crate::doc_path::resolve(&path).map_err(|why| crate::doc_path::refusal("the footage", &path, why))?;
-    let Footage { mut frames, warnings, .. } = load_frames(&file.to_string_lossy(), fmt, &footage_import_options(s))?;
+    let series_mode = if multi_frame { SeriesMode::NumberedSeries } else { SeriesMode::SingleFile };
+    let Footage { mut frames, warnings, .. } = load_frames_with(&file.to_string_lossy(), fmt, &footage_import_options(s), series_mode)?;
     let mut out = edit_frame(s, "Reload Frame", move |v, at| {
         if at >= frames.len() {
             return Err(EngineError::BadParams {
@@ -1379,3 +1507,6 @@ mod replace_footage_enabled_tests;
 #[cfg(test)]
 #[path = "video_cmds/render_video_flat_psd_tests.rs"]
 mod render_video_flat_psd_tests;
+
+#[cfg(test)]
+mod replace_footage_sequence_tests;
