@@ -8,7 +8,7 @@ use photocraft_doc::text::CharStyle;
 use photocraft_engine::preset_store::{Asset, LIBRARIES_DIR, MemBackend, PresetBackend, PresetStoreExt, open};
 use serde_json::{Value, json};
 
-use super::libraries_panel::{DeleteAsk, PANEL, decode, sample};
+use super::libraries_panel::{DeleteAsk, PANEL, check_window, decode, sample};
 use crate::PhotocraftApp;
 use crate::dialogs::alerts;
 use crate::panel_docking::{is_front, show_panel};
@@ -238,6 +238,15 @@ fn a_library_another_program_made_shows_when_the_window_is_back_in_front() {
     let damaged = |label: String| label.contains("Some library files can't be read");
     let panel = h.get_by_role_and_label(Role::TabPanel, "Libraries");
     assert!(panel.children_recursive().filter_map(|node| node.accesskit_node().label()).any(damaged), "and it says what it could not read");
+
+    // The user can come back to a document's own window as well.
+    h.input_mut().focused = false;
+    h.run_steps(4);
+    files.write(&format!("{LIBRARIES_DIR}/{id}.json"), br#"{"format":"photocraft-library","version":1,"name":"Renamed"}"#).unwrap();
+    let input = egui::RawInput { events: vec![egui::Event::WindowFocused(true)], ..Default::default() };
+    crate::testing::run_ui(&egui::Context::default(), input, |ui| check_window(h.state_mut(), ui.ctx()));
+    h.run_steps(4);
+    assert!(shown(&h, "Renamed"));
 }
 
 /// The pictures of a graphic and of a character style, whose names do not tell what they are.
@@ -258,7 +267,8 @@ fn previews_show_the_graphic_and_the_font() {
 
     let ink = |name: &str, bold: bool| {
         let style = CharStyle { weight: if bold { 700 } else { 400 }, ..Default::default() };
-        let image = sample(name, &style, 40, egui::Color32::BLACK);
+        let mut engine = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let image = sample(&mut engine, name, &style, 40, egui::Color32::BLACK);
         let columns = |x: &usize| (0..image.height()).any(|y| image[(*x, y)].a() > 0);
         (image.pixels.iter().map(|px| u64::from(px.a())).sum::<u64>(), (0..image.width()).filter(columns).count(), image.width())
     };
