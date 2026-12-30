@@ -6,6 +6,8 @@
 //!
 //! The work for a pixel grows with the radius, so a large disc is taken over cells of 2, 4, 8 … pixels and read between them.
 
+use std::ops::Range;
+
 use photocraft_geom::Rect;
 use photocraft_raster::Interrupt;
 
@@ -91,10 +93,11 @@ pub(crate) fn reach(radius: f32) -> f32 {
     ((disc.margin + 2 * disc.between()) * disc.cell) as f32
 }
 
-/// The cells `area` lies in, as a rectangle of cell numbers.
-fn cells_of(area: Rect, cell: i32) -> Rect {
-    let last = |v: i32| (v - 1).div_euclid(cell) + 1;
-    Rect::new(area.x0.div_euclid(cell), area.y0.div_euclid(cell), last(area.x1), last(area.y1))
+/// The cells the pixels `from..to` lie in, with `beyond` more on each side. In 64 bits: the disc reaches past the first and the
+/// last pixel number there is.
+fn cells_of(from: i32, to: i32, cell: i32, beyond: i32) -> Range<i64> {
+    let (cell, beyond) = (i64::from(cell), i64::from(beyond));
+    i64::from(from).div_euclid(cell) - beyond..(i64::from(to) - 1).div_euclid(cell) + 1 + beyond
 }
 
 /// The average of the disc of this radius around every pixel of `out`. `source` holds the premultiplied pixels of `window`
@@ -106,23 +109,25 @@ pub(super) fn blur(source: &[f32], window: Rect, n: usize, out: Rect, radius: f3
         return Some(vec![0.0; width * height * n]);
     }
     let disc = Disc::new(radius);
-    let averages = cells_of(out, disc.cell).inflate(disc.between());
-    let read = averages.inflate(disc.margin);
+    let cells_along = |beyond: i32| (cells_of(out.x0, out.x1, disc.cell, beyond), cells_of(out.y0, out.y1, disc.cell, beyond));
+    let count = |cells: &Range<i64>| (cells.end - cells.start) as usize;
+    let (average_xs, average_ys) = cells_along(disc.between());
+    let (read_xs, read_ys) = cells_along(disc.between() + disc.margin);
 
     // An eighth of the sum of the pixels in each cell, and of how many they are, both divided by the cell's size.
     let part = 0.125 / (disc.cell * disc.cell) as f32;
-    let (columns, stride) = (read.width() as usize, n + 1);
-    // Where a cell starts, within `from..=to`. The cells read can lie past the last pixel number there is.
-    let start = |cell: i32, from: i32, to: i32| (i64::from(cell) * i64::from(disc.cell)).clamp(from.into(), to.into()) as i32;
-    let mut cells = vec![0.0f32; columns * read.height() as usize * stride];
+    let (columns, stride) = (count(&read_xs), n + 1);
+    // Where a cell starts, within `from..=to`.
+    let start = |cell: i64, from: i32, to: i32| (cell * i64::from(disc.cell)).clamp(from.into(), to.into()) as i32;
+    let mut cells = vec![0.0f32; columns * count(&read_ys) * stride];
     par_rows(&mut cells, columns, stride, |row, cells| {
-        let cell = read.y0 + row as i32;
+        let cell = read_ys.start + row as i64;
         for y in start(cell, window.y0, window.y1)..start(cell + 1, window.y0, window.y1) {
             let line = &source[(y - window.y0) as usize * source_row..][..source_row];
-            let (x0, x1) = (start(read.x0, window.x0, window.x1), start(read.x1, window.x0, window.x1));
+            let (x0, x1) = (start(read_xs.start, window.x0, window.x1), start(read_xs.end, window.x0, window.x1));
             for x in x0..x1 {
                 let from = &line[(x - window.x0) as usize * n..][..n];
-                let to = &mut cells[(x.div_euclid(disc.cell) - read.x0) as usize * stride..][..stride];
+                let to = &mut cells[(i64::from(x.div_euclid(disc.cell)) - read_xs.start) as usize * stride..][..stride];
                 for (to, from) in to.iter_mut().zip(from) {
                     *to += from * part;
                 }
@@ -132,8 +137,8 @@ pub(super) fn blur(source: &[f32], window: Rect, n: usize, out: Rect, radius: f3
     });
 
     // The average of the disc around each cell.
-    let across = averages.width() as usize;
-    let mut result = vec![0.0f32; across * averages.height() as usize * n];
+    let across = count(&average_xs);
+    let mut result = vec![0.0f32; across * count(&average_ys) * n];
     par_rows(&mut result, across, n, |row, result| {
         if ctl.cancelled() {
             return;
@@ -164,18 +169,18 @@ pub(super) fn blur(source: &[f32], window: Rect, n: usize, out: Rect, radius: f3
     }
 
     // The values between the middles of the cells.
-    let place = |v: i32, first: i32| {
+    let place = |v: i32, first: i64| {
         // From the first cell on in whole numbers: far from the origin a float has no half pixels.
-        let from_first = i64::from(v) - i64::from(first) * i64::from(disc.cell);
+        let from_first = i64::from(v) - first * i64::from(disc.cell);
         let at = (from_first as f32 + 0.5) / disc.cell as f32 - 0.5;
         (at.floor().max(0.0) as usize, at - at.floor())
     };
     // In 64 bits, where the difference of two samples always fits.
     let mix = |a: f64, b: f64, part: f32| a + (b - a) * f64::from(part);
-    let xs: Vec<(usize, f32)> = (out.x0..out.x1).map(|x| place(x, averages.x0)).collect();
+    let xs: Vec<(usize, f32)> = (out.x0..out.x1).map(|x| place(x, average_xs.start)).collect();
     let mut pixels = vec![0.0f32; width * height * n];
     par_rows(&mut pixels, width, n, |row, pixels| {
-        let (y, down) = place(out.y0 + row as i32, averages.y0);
+        let (y, down) = place(out.y0 + row as i32, average_ys.start);
         let (upper, lower) = (&result[y * across * n..][..across * n], &result[(y + 1) * across * n..][..across * n]);
         for (pixel, &(x, right)) in pixels.chunks_exact_mut(n).zip(&xs) {
             let (upper, lower) = (&upper[x * n..][..2 * n], &lower[x * n..][..2 * n]);
