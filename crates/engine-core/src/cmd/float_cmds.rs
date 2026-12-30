@@ -540,6 +540,9 @@ fn keeps_floating(id: &str) -> bool {
             // AI Blend into Scene has no AI service to run it yet: it refuses and changes nothing (#19634).
             // Drop the piece for it once a service can take the job.
             | "layer.blendIntoScene"
+            // Save Levels Preset only reads a Levels layer's settings: the piece neither is touched nor needs
+            // settling for it, and a failed write afterwards must not leave a History step behind.
+            | "levels.presets.save"
             // They read their file once, refuse what they must and then drop the piece themselves (#31490).
             | "type.characterStyle.load"
             | "type.paragraphStyle.load"

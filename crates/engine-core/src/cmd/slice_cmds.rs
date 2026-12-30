@@ -36,9 +36,26 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
 
+impl Session {
+    /// Whether View › Lock Slices is on for the active document.
+    pub fn slices_locked(&self) -> bool {
+        self.active().is_some_and(|d| self.slices_locked_in(d.doc.id))
+    }
+
+    /// Whether View › Lock Slices is on for `document`.
+    pub fn slices_locked_in(&self, document: photocraft_doc::DocId) -> bool {
+        self.file_menu.slices_locked.contains(&document)
+    }
+
+    /// The documents with View › Lock Slices on.
+    pub fn documents_with_locked_slices(&self) -> &craft_tracked::Tracked<Vec<photocraft_doc::DocId>> {
+        &self.file_menu.slices_locked
+    }
+}
+
 fn unlocked(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
-    if s.file_menu.slices_locked { Err("slices are locked (View › Lock Slices)".into()) } else { Ok(()) }
+    if s.slices_locked() { Err("slices are locked (View › Lock Slices)".into()) } else { Ok(()) }
 }
 
 fn has_slices(s: &Session) -> std::result::Result<(), String> {
@@ -630,7 +647,7 @@ pub(crate) fn arrange_enabled(s: &Session, id: &str, p: &Value) -> Option<std::r
 /// Whether a valid Arrange Slice call changes nothing (the slice is already at that end): dispatch keeps a floating
 /// selection floating for it, as the call neither edits the document nor adds a History step.
 pub(crate) fn arrange_does_nothing(s: &Session, id: &str, p: &Value) -> bool {
-    id == "slice.arrange" && !s.file_menu.slices_locked && arrangement(s, p).is_ok_and(|a| a.moves.is_none())
+    id == "slice.arrange" && !s.slices_locked() && arrangement(s, p).is_ok_and(|a| a.moves.is_none())
 }
 
 fn promote(s: &mut Session, p: &Value) -> Result<Value> {
@@ -890,7 +907,7 @@ fn list(s: &mut Session) -> Result<Value> {
     if !current {
         warnings.push(STALE_SLICES_WARNING.into());
     }
-    Ok(json!({"slices": all, "locked": s.file_menu.slices_locked, "warnings": warnings}))
+    Ok(json!({"slices": all, "locked": s.slices_locked(), "warnings": warnings}))
 }
 
 fn layer_based(s: &mut Session, p: &Value) -> Result<Value> {
@@ -943,8 +960,14 @@ fn layer_based(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn lock(s: &mut Session, p: &Value) -> Result<Value> {
-    let on = p.get("on").and_then(Value::as_bool).unwrap_or(!s.file_menu.slices_locked);
-    s.file_menu.slices_locked = on;
+    let id = s.active().ok_or(EngineError::NoDocument)?.doc.id;
+    let was = s.slices_locked();
+    let on = p.get("on").and_then(Value::as_bool).unwrap_or(!was);
+    if on && !was {
+        s.file_menu.slices_locked.push(id);
+    } else if was && !on {
+        s.file_menu.slices_locked.retain(|locked| *locked != id);
+    }
     Ok(json!({"locked": on}))
 }
 
@@ -1099,3 +1122,7 @@ mod layer_slice_mask_tests;
 #[cfg(test)]
 #[path = "slice_cmds/flatten_keeps_slices_tests.rs"]
 mod flatten_keeps_slices_tests;
+
+#[cfg(test)]
+#[path = "slice_cmds/lock_per_document_tests.rs"]
+mod lock_per_document_tests;
