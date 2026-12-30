@@ -141,6 +141,17 @@ fn grad_mag(p: &[f32], w: usize, h: usize) -> Vec<f32> {
 /// Running-mean blur of radius `r` steps along direction `d` ((1,0), (0,1), (1,1) or (1,-1))
 /// of an interleaved `n`-channel buffer.
 fn line_blur(buf: &mut [f32], n: usize, w: usize, h: usize, d: (i32, i32), r: usize) {
+    line_blur_masked(buf, n, None, w, h, d, r);
+}
+
+/// Alpha-aware single-channel directional blur that ignores `hidden` (zero-alpha) samples and
+/// normalizes by the remaining visible weight.
+fn line_blur_visible(buf: &mut [f32], hidden: &[bool], w: usize, h: usize, d: (i32, i32), r: usize) {
+    let mask = hidden.contains(&true).then_some(hidden);
+    line_blur_masked(buf, 1, mask, w, h, d, r);
+}
+
+fn line_blur_masked(buf: &mut [f32], n: usize, hidden: Option<&[bool]>, w: usize, h: usize, d: (i32, i32), r: usize) {
     if r == 0 || w == 0 || h == 0 {
         return;
     }
@@ -149,6 +160,7 @@ fn line_blur(buf: &mut [f32], n: usize, w: usize, h: usize, d: (i32, i32), r: us
     let norm = 1.0 / (2 * r + 1) as f64;
     let mut idx = Vec::new();
     let mut vals = Vec::new();
+    let mut weights = Vec::new();
     for sy in 0..hi {
         for sx in 0..wi {
             if inside(sx - d.0, sy - d.1) {
@@ -162,14 +174,36 @@ fn line_blur(buf: &mut [f32], n: usize, w: usize, h: usize, d: (i32, i32), r: us
                 y += d.1;
             }
             let m = idx.len() as isize;
-            for c in 0..n {
-                vals.clear();
-                vals.extend(idx.iter().map(|&o| buf[o + c] as f64));
-                let at = |k: isize| vals[k.clamp(0, m - 1) as usize];
-                let mut acc: f64 = (-(r as isize)..=r as isize).map(at).sum();
-                for (k, &o) in idx.iter().enumerate() {
-                    buf[o + c] = (acc * norm) as f32;
-                    acc += at(k as isize + r as isize + 1) - at(k as isize - r as isize);
+            if let Some(hid) = hidden {
+                weights.clear();
+                weights.extend(idx.iter().map(|&o| if hid[o / n] { 0.0f64 } else { 1.0f64 }));
+                let w_at = |k: isize| weights[k.clamp(0, m - 1) as usize];
+                for c in 0..n {
+                    vals.clear();
+                    vals.extend(idx.iter().map(|&o| {
+                        let v = buf[o + c] as f64;
+                        if hid[o / n] || !v.is_finite() { 0.0 } else { v }
+                    }));
+                    let at = |k: isize| vals[k.clamp(0, m - 1) as usize];
+                    let mut acc: f64 = (-(r as isize)..=r as isize).map(at).sum();
+                    let mut wsum: f64 = (-(r as isize)..=r as isize).map(w_at).sum();
+                    for (k, &o) in idx.iter().enumerate() {
+                        buf[o + c] = if wsum > 0.0 { (acc / wsum) as f32 } else { 0.0 };
+                        let ki = k as isize;
+                        acc += at(ki + r as isize + 1) - at(ki - r as isize);
+                        wsum += w_at(ki + r as isize + 1) - w_at(ki - r as isize);
+                    }
+                }
+            } else {
+                for c in 0..n {
+                    vals.clear();
+                    vals.extend(idx.iter().map(|&o| buf[o + c] as f64));
+                    let at = |k: isize| vals[k.clamp(0, m - 1) as usize];
+                    let mut acc: f64 = (-(r as isize)..=r as isize).map(at).sum();
+                    for (k, &o) in idx.iter().enumerate() {
+                        buf[o + c] = (acc * norm) as f32;
+                        acc += at(k as isize + r as isize + 1) - at(k as isize - r as isize);
+                    }
                 }
             }
         }
@@ -452,7 +486,8 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         // Traced over the whole image before tiling (see [`Prepared`]).
         F::Cutout => 0,
         F::DryBrush | F::Fresco => kuwahara_reach(1 + g("brushSize") as usize) + gs(1.0) + 2,
-        F::FilmGrain | F::ChalkCharcoal | F::Reticulation | F::Grain | F::MosaicTiles | F::Texturizer => 0,
+        F::FilmGrain | F::Reticulation | F::Grain | F::MosaicTiles | F::Texturizer => 0,
+        F::ChalkCharcoal => 5,
         F::RoughPastels => gs(0.6 + 1.2) + ((2.0 + g("strokeLength")) / 2.0) as i32 + 3,
         F::NeonGlow => gs(g("glowSize").abs() * 0.6 + 0.5),
         F::DiffuseGlow => gs(GLOW_SOFTNESS) + gs(glow_spread(g("glowAmount"))),
@@ -501,6 +536,23 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
 /// How far Glowing Edges carries one pixel into another: the blur and the edge window.
 fn glowing_edges_spread(e: &GalleryEffect) -> i32 {
     gs(0.3 + e.get("smoothness") * 0.25) + (e.get("edgeWidth") / 2.0).ceil() as i32 + 2
+}
+
+/// Maps smeared Chalk & Charcoal edge/tone intensity and diagonal stroke noise under `strokePressure` (0..=5).
+fn chalk_stroke(sig: f32, n: f32, pr: f32) -> f32 {
+    if sig <= 1e-4 {
+        return 0.0;
+    }
+    let val = sig.powf(0.75) * 0.92 + (n - 0.5) * 0.42;
+    if pr < 1.0 {
+        let soft = clamp01(sig * (0.28 + 0.54 * n)).min(0.86);
+        let one = smoothstep(0.10, 0.72, val) * sig.powf(0.35);
+        soft * (1.0 - pr) + one * pr
+    } else {
+        let u = (pr - 1.0) / 4.0;
+        let aa = 0.31 * (1.0 - u) + 0.015 * u;
+        smoothstep(0.41 - aa, 0.41 + aa, val) * sig.powf(0.35 * (1.0 - u))
+    }
 }
 
 /// Which pixels of `r` (inside `src`) are fully transparent; empty without an alpha channel.
@@ -869,7 +921,7 @@ fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Op
     let handled = apply_artistic(e, win)
         || apply_brush_strokes(e, win)
         || apply_distort(e, win, cover)
-        || apply_sketch(e, win, ctx)
+        || apply_sketch(e, win, hidden, ctx)
         || apply_stylize_texture(e, win, hidden, ctx, alpha);
     debug_assert!(handled, "every gallery filter belongs to a category");
 }
@@ -1381,7 +1433,7 @@ fn photocopy_tone(p: &Px) -> f32 {
 }
 
 /// Sketch filters (foreground is ink, background is paper).
-fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
+fn apply_sketch(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) -> bool {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
     let (fg, bg) = (rgb(e.foreground), rgb(e.background));
@@ -1399,15 +1451,23 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             }
         }
         F::ChalkCharcoal => {
-            let (ca, ch, pr) = (g("charcoalArea") / 20.0, g("chalkArea") / 20.0, g("strokePressure") / 5.0);
-            let mid = mix(fg, bg, 0.5);
+            let (ca, ch, pr) = (g("charcoalArea"), g("chalkArea"), g("strokePressure"));
+            let dark_cut = if ca <= 6.0 { 0.04 + (ca / 6.0) * 0.345 } else { 0.385 + ((ca - 6.0) / 14.0) * 0.40 };
+            let light_cut = if ch <= 6.0 { 0.96 - (ch / 6.0) * 0.44 } else { 0.52 - ((ch - 6.0) / 14.0) * 0.42 };
+            let l: Vec<f32> = win.c.iter().map(channel_mean).collect();
+            let mut dark_sig: Vec<f32> = l.iter().map(|&v| ((dark_cut - v) / dark_cut.max(1e-4)).max(0.0)).collect();
+            let mut light_sig: Vec<f32> = l.iter().map(|&v| ((v - light_cut) / (1.0 - light_cut).max(1e-4)).max(0.0)).collect();
+            // Smear along each stroke's diagonal so strokes run across shape borders (#28780),
+            // ignoring RGB stored under fully transparent pixels.
+            line_blur_visible(&mut dark_sig, hidden, w, h, (1, 1), 4);
+            line_blur_visible(&mut light_sig, hidden, w, h, (1, -1), 3);
+            let mid = [0.5, 0.5, 0.5];
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
-                let l = channel_mean(&win.c[i]);
-                let cn = strokes(x, y, (1, 1), 9.0, 0.9, 121) - 0.5;
-                let kn = strokes(x, y, (1, -1), 9.0, 0.9, 122) - 0.5;
-                let cc = smoothstep(0.25, 0.6, (1.0 - l) * (0.4 + ca * 1.2) + cn * (0.6 + pr * 0.4) - 0.15);
-                let kc = smoothstep(0.25, 0.6, l * (0.4 + ch * 1.2) + kn * (0.6 + pr * 0.4) - 0.15);
+                let cn = strokes(x, y, (1, 1), 9.0, 0.9, 121);
+                let kn = strokes(x, y, (1, -1), 9.0, 0.9, 122);
+                let cc = chalk_stroke(dark_sig[i], cn, pr);
+                let kc = chalk_stroke(light_sig[i], kn, pr);
                 win.c[i] = mix(mix(mid, fg, cc), bg, kc * (1.0 - cc));
             }
         }
