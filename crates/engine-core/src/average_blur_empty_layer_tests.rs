@@ -48,6 +48,31 @@ fn one_visible_pixel_no_selection_and_a_mask_still_run() {
     s.execute(AVERAGE, json!({})).unwrap();
 }
 
+/// Pixels far apart on a large layer: only the stored tiles are read, unless the layer is opaque where nothing is stored.
+#[test]
+fn only_tiles_that_can_show_paint_are_read() {
+    let canvas = Rect::new(0, 0, 8192, 8192);
+    let mut sparse = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+    sparse.fill_rect(Rect::new(8191, 8191, 8192, 8192), &[1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(crate::filters::tiles_with_alpha(&sparse, canvas).count(), 1);
+    let mut opaque = photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::RGBA8, &[1.0, 1.0, 1.0, 1.0]);
+    opaque.fill_rect(Rect::new(8191, 8191, 8192, 8192), &[1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(crate::filters::tiles_with_alpha(&opaque, canvas).count(), canvas.tiles().count());
+}
+
+/// Layers that are opaque where nothing is stored: a selection there still has pixels to average.
+#[test]
+fn an_opaque_default_counts_as_paint() {
+    let mut s = session(12);
+    s.edit("opaque", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        *surface = photocraft_raster::Surface::with_default(surface.format(), &[1.0, 1.0, 1.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute(AVERAGE, json!({})).unwrap();
+}
+
 /// Not measured there: they can still spread colour into the selection.
 #[test]
 fn blur_and_blur_more_run_on_a_selection_beside_the_content() {

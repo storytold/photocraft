@@ -724,7 +724,7 @@ pub(crate) fn empty_layer_refusal(s: &Session, id: &str, p: &Value) -> Result<()
 fn selection_shows_paint(s: &Surface, selection: &Surface, canvas: Rect) -> Result<bool> {
     let (channels, mask_channels) = (s.channels(), selection.channels());
     let area = selection.content_bounds().intersect(&canvas);
-    for tile in area.tiles() {
+    for tile in tiles_with_alpha(s, area) {
         let part = tile.rect().intersect(&area);
         let (pixels, mask) = (s.try_read_region(part)?, selection.try_read_region(part)?);
         let alphas = pixels.chunks_exact(channels).filter_map(<[f32]>::last);
@@ -734,6 +734,12 @@ fn selection_shows_paint(s: &Surface, selection: &Surface, canvas: Rect) -> Resu
         }
     }
     Ok(false)
+}
+
+/// The tiles of `area` where `s` can have alpha above 0: the stored ones, or all when the pixels never painted have alpha.
+pub(crate) fn tiles_with_alpha(s: &Surface, area: Rect) -> impl Iterator<Item = photocraft_geom::TileCoord> + '_ {
+    let covered = s.default_pixel().last().is_some_and(|alpha| *alpha > 0.0);
+    area.tiles().filter(move |tile| covered || s.tile(*tile).is_some())
 }
 
 /// Whether `s` has a visible pixel beside the canvas that differs from the default pixel (#27719). In a layer that is
