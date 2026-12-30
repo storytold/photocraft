@@ -236,13 +236,15 @@ fn range_unit(command: &str, p: Param) -> Param {
     }
 }
 
-/// The range alert `command`'s dialog raised, as the user reads it: Smart Sharpen's Reduce Noise names its limits as
-/// plain numbers (0 and 100) while its field shows the percent sign (#32036). No other row of that dialog runs from 0% to
-/// 100%, so the message tells which field raised it, also when the value already stood at the limit and nothing changed.
+/// Reduce Noise and Smart Sharpen's noise field use plain integer limits. Match the form's localized alert, since several
+/// fields can already be at a limit and typing past it need not change the stored value (#31745, #32036).
 pub(super) fn reworded_range_alert(ctx: &egui::Context, command: &str, alert: Alert<'static>) -> Alert<'static> {
-    if filter_of(command) != "filter.sharpen.smartSharpen" {
-        return alert;
-    }
+    let filter = filter_of(command);
+    let title = match filter.as_ref() {
+        "filter.noise.reduceNoise" => title_of("Reduce Noise…"),
+        "filter.sharpen.smartSharpen" => Label::from(tl!("PhotoCraft")),
+        _ => return alert,
+    };
     let env = Env::of_root(ctx);
     let mut plain = craft::ui::text::RangeAlert::new(0.0, 0.0, 0.0..=100.0);
     plain.whole = true;
@@ -252,9 +254,17 @@ pub(super) fn reworded_range_alert(ctx: &egui::Context, command: &str, alert: Al
         let fields = HostedAlert::new(alert).json_fields();
         fields.as_ref().and_then(|fields| fields.get("message")).and_then(Value::as_str).unwrap_or_default().to_owned()
     };
-    let worded = |range| message(Alert::range(tl!("PhotoCraft"), range, &env));
+    let worded = |range: &craft::ui::text::RangeAlert| message(Alert::range(tl!("PhotoCraft"), range, &env));
     let raised = message(alert);
-    Alert::new(tl!("PhotoCraft"), if raised == worded(&percent) { worded(&plain) } else { raised })
+    if filter == "filter.noise.reduceNoise" {
+        // Strength is the only field with a smaller range. Leave how it accepts typed values alone.
+        let mut strength = craft::ui::text::RangeAlert::new(0.0, 0.0, 0.0..=10.0);
+        if raised == worded(&strength) {
+            strength.whole = true;
+            return Alert::range(title, &strength, &env);
+        }
+    }
+    Alert::new(title, if raised == worded(&percent) { worded(&plain) } else { raised })
 }
 
 /// [`is_pixel_param`] for `key` of `command`. Some commands use those names for relative values:
