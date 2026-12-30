@@ -79,7 +79,7 @@ impl Plan {
         }
         let extent = match method {
             RadialMethod::Spin => amount.to_radians(),
-            RadialMethod::Zoom => amount / 200.0,
+            RadialMethod::Zoom => super::zoom_span(amount),
         };
         // Only prepare interval counts reachable in the requested output. This
         // avoids preparing all Best tables (64MiB) for a tiny image/selection.
@@ -106,20 +106,21 @@ impl Plan {
             for i in 0..=n {
                 tables.push(match method {
                     RadialMethod::Spin => ((i as f32 / n as f32 - 0.5) * extent).sin_cos(),
-                    RadialMethod::Zoom => (0.0, 1.0 - extent * i as f32 / n as f32),
+                    RadialMethod::Zoom => (0.0, super::zoom_scale(extent, i, n)),
                 });
             }
         }
         Some(Self { center, extent, method, tables, max_intervals, valid: true })
     }
 
-    /// `None` on cancellation or invalid image storage or allocation failure. Sampling beyond
-    /// `src.rect` is transparent, including the individual taps at its edges.
+    /// `None` on cancellation or invalid image storage or allocation failure. A tap past the
+    /// filter's frame (`ctx.bounds`) reads the frame's nearest edge pixel; one inside the frame but
+    /// past `src.rect` is transparent.
     pub(crate) fn filter(&self, src: &Image, out: Rect, ctx: &Ctx, ctl: &Interrupt<'_>) -> Option<Vec<f32>> {
         if !self.valid || ctl.cancelled() || src.ch == 0 {
             return None;
         }
-        let source = Source::new(src)?;
+        let source = Source::new(src, ctx.bounds)?;
         let len = sample_len(out, src.ch)?;
         let mut result = Vec::new();
         result.try_reserve_exact(len).ok()?;
@@ -212,7 +213,11 @@ impl Plan {
 
     #[inline]
     fn position<const SPIN: bool>(&self, dx: f32, dy: f32, (s, c): (f32, f32)) -> (f32, f32) {
-        if SPIN { (self.center.0 + dx * c - dy * s, self.center.1 + dx * s + dy * c) } else { (self.center.0 + dx * c, self.center.1 + dy * c) }
+        if SPIN {
+            (self.center.0 + dx * c - dy * s, self.center.1 + dx * s + dy * c)
+        } else {
+            (super::zoom_coord(self.center.0, dx, c), super::zoom_coord(self.center.1, dy, c))
+        }
     }
 }
 
@@ -224,18 +229,27 @@ fn sample_len(rect: Rect, channels: usize) -> Option<usize> {
 struct Source<'a> {
     image: &'a Image,
     width: usize,
+    /// The filter's frame: reads past it repeat its edge pixels (#10542).
+    frame: Rect,
 }
 
 impl<'a> Source<'a> {
-    fn new(image: &'a Image) -> Option<Self> {
+    fn new(image: &'a Image, frame: Rect) -> Option<Self> {
         if image.ch == 0 || sample_len(image.rect, image.ch)? != image.data.len() {
             return None;
         }
-        Some(Self { image, width: image.rect.width() as usize })
+        Some(Self { image, width: image.rect.width() as usize, frame })
     }
 
     #[inline]
     fn pixel(&self, x: i64, y: i64) -> Option<&'a [f32]> {
+        // As `Image::get_edge` with `Edge::Repeat`: a tap past the frame reads its nearest edge
+        // pixel, so a Spin arc leaving the canvas doesn't pull in transparency.
+        let f = self.frame;
+        if f.is_empty() {
+            return None;
+        }
+        let (x, y) = (x.clamp(i64::from(f.x0), i64::from(f.x1) - 1), y.clamp(i64::from(f.y0), i64::from(f.y1) - 1));
         let b = self.image.rect;
         if x < i64::from(b.x0) || x >= i64::from(b.x1) || y < i64::from(b.y0) || y >= i64::from(b.y1) {
             return None;

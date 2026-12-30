@@ -1,4 +1,4 @@
-//! Document slices ↔ PSD resource 1050 (see `photocraft_psd::slices`).
+//! Document slices ↔ PSD resource 1050 (see `craft_psd::slices`).
 //!
 //! Import keeps user and layer-based slices (auto slices are regenerated from them) and links
 //! layer-based slices to the layer whose `lyid` they name. Export writes the preserved resource
@@ -7,12 +7,12 @@
 
 use std::collections::HashMap;
 
+use craft_psd::slices::{SliceRecord, SlicesResource};
 use photocraft_doc::slices::{self, Slice, SliceKind, SliceOrigin, Slices};
 use photocraft_doc::{Document, LayerId, Rect};
-use photocraft_psd::slices::{SliceRecord, SlicesResource};
 
 /// Image resource id of the slices.
-pub const SLICES: u16 = photocraft_psd::slices::SLICES;
+pub const SLICES: u16 = craft_psd::slices::SLICES;
 
 fn raw(doc: &Document) -> Option<&[u8]> {
     doc.metadata.psd_resources.iter().find(|(id, _, _)| *id == SLICES).map(|(_, _, d)| d.as_slice())
@@ -46,6 +46,7 @@ pub fn slices_from_psd(raw: Option<&[u8]>, doc: &Document) -> Slices {
                 horizontal_align: s.horizontal_align,
                 vertical_align: s.vertical_align,
                 background: (s.color[0] != 0).then_some(s.color),
+                matte: false,
                 outsets: s.outsets,
             }
         })
@@ -130,8 +131,15 @@ pub fn export_resource(doc: &Document, layer_ids: &HashMap<LayerId, u32>) -> (Op
     }
     let group_name = if doc.slices.group_name.is_empty() { slices::base_name(doc) } else { doc.slices.group_name.clone() };
     let res = SlicesResource { version: 6, bounds: [0, 0, doc.size.height as i32, doc.size.width as i32], group_name, slices: records };
-    let warning = omitted_auto_slices.then(|| "auto slices omitted because the slice id space is exhausted".to_string());
-    (Some(Some(res.to_bytes())), warning)
+    let matte = doc.slices.list.iter().any(|s| s.matte);
+    let warnings: Vec<&str> = [
+        (omitted_auto_slices, "auto slices omitted because the slice id space is exhausted"),
+        (matte, "slices with the background Matte saved without a background"),
+    ]
+    .into_iter()
+    .filter_map(|(on, text)| on.then_some(text))
+    .collect();
+    (Some(Some(res.to_bytes())), (!warnings.is_empty()).then(|| warnings.join("; ")))
 }
 
 #[cfg(test)]

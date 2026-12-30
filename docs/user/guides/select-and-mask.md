@@ -19,7 +19,7 @@ Smart selection runs on your computer. It needs no account and no cloud.
 
 ## Adjust the selection
 
-- **Select › Inverse Selection** swaps the selected and unselected areas.
+- **Select › Inverse** swaps the selected and unselected areas.
 - **Select › Modify** has **Border…**, **Smooth…**, **Expand…**, **Contract…** and **Feather…**. Feather softens the edge.
 - **Select › Select and Mask…** refines an edge, for example around hair.
 - **Select › Deselect** removes the selection. **Select › Reselect** brings back the last one.
@@ -35,6 +35,6 @@ To start with the whole layer visible or hidden and paint the mask yourself, use
 
 - **Layer › Layer Mask › Delete** removes the mask.
 - **Layer › Layer Mask › Apply** applies the mask to the layer's pixels.
-- **Layer › Layer Mask › Disable Layer Mask** (or **Enable Layer Mask**) switches the mask off and on.
+- **Layer › Layer Mask › Disable** (or **Enable**) switches the mask off and on.
 
 To limit a color adjustment to the selection, see [Adjust colors without changing your pixels](adjust-colors-with-adjustment-layers.md).

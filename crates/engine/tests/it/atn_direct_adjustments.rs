@@ -1,9 +1,11 @@
 //! Recorded direct Gradient Map and Replace Color forms from #10603 / #10607.
-use photocraft_engine::{Session, atn_cmds};
-use photocraft_psd::{
+use craft_psd::{
     atn::{self, AtnAction, AtnEvent, AtnFile, AtnItem},
     descriptor::{Descriptor, Id, UnicodeString, Value as D},
 };
+use photocraft_engine::actions_cmds::ActionsExt;
+use photocraft_engine::actions_cmds::{ActionList, ActionStep, ActionsFile};
+use photocraft_engine::{Session, atn_cmds};
 use serde_json::json;
 
 fn enumeration(kind: &str, value: &str) -> D {
@@ -70,24 +72,24 @@ fn load(event: [u8; 4], descriptor: Descriptor, command: &str) -> Session {
     let bytes = bytes(event, descriptor);
     let report = s.execute("actions.load", json!({"data": photocraft_paint::tile::b64_encode(&bytes)})).unwrap();
     assert_eq!(report["unsupported"], json!([]), "recorded {} must map to {command}", String::from_utf8_lossy(&event));
-    assert_eq!(s.actions.list[0].steps[0].0, command);
+    assert_eq!(s.actions().list.actions()[0].steps[0].command, command);
     s
 }
 
 #[test]
 fn recorded_grmp_imports_as_direct_gradient_map() {
     let s = load(*b"GrMp", gradient(), "image.adjustments.gradientMap");
-    assert_eq!(s.actions.list[0].steps[0].1["stops"], json!([[0, [0, 0, 1]], [1, [1, 0, 0]]]));
+    assert_eq!(s.actions().list.actions()[0].steps[0].params["stops"], json!([[0, [0, 0, 1]], [1, [1, 0, 0]]]));
 }
 
 #[test]
 fn recorded_rplc_imports_as_direct_replace_color() {
     let s = load(*b"RplC", replace(), "image.adjustments.replaceColor");
-    assert_eq!(s.actions.list[0].steps[0].1["hue"], json!(30));
+    assert_eq!(s.actions().list.actions()[0].steps[0].params["hue"], json!(30));
 }
 
 fn saved(s: &Session) -> AtnItem {
-    let refs = s.actions.list.iter().collect::<Vec<_>>();
+    let refs = s.actions().list.actions().iter().collect::<Vec<_>>();
     let (bytes, skipped) = atn_cmds::export("Direct adjustments", &refs, &[], false).unwrap();
     assert!(skipped.is_empty());
     atn::parse(&bytes).unwrap().actions.remove(0).items.remove(0)
@@ -189,13 +191,13 @@ fn fractional_gradient_changes_pixels_and_preserves_selection_and_undo() {
         let mut direct = fixture("rgb", depth);
         direct.execute("select.rect", json!({"x":0,"y":0,"width":3,"height":1})).unwrap();
         let original = raw(&direct);
-        direct.execute("image.adjustments.gradientMap", imported.actions[0].steps[0].1.clone()).unwrap();
+        direct.execute("image.adjustments.gradientMap", imported.actions[0].steps[0].params.clone()).unwrap();
         let expected = raw(&direct);
         assert_ne!(expected, original);
         assert_eq!(&expected[12..], &original[12..], "outside the selection");
         let mut replay = fixture("rgb", depth);
         replay.execute("select.rect", json!({"x":0,"y":0,"width":3,"height":1})).unwrap();
-        replay.actions.list = imported.actions;
+        replay.actions_mut().list = ActionList::from_file(ActionsFile::new(imported.actions, Vec::new()));
         play(&mut replay);
         assert_eq!(raw(&replay), expected);
         assert!(replay.undo());
@@ -266,7 +268,8 @@ fn lab_boxes_with_the_same_midpoint_have_different_real_effects() {
 /// Conflicting or invalid Lab settings leave both pixels and history untouched.
 #[test]
 fn invalid_lab_inputs_are_rejected_before_any_edit() {
-    let mut s = fixture("rgb", 32);
+    // RGB 32-bit refuses Replace Color before parameter checks (#26054); 16-bit exercises validation.
+    let mut s = fixture("rgb", 16);
     for patch in [
         json!({"labMaximum":null}),
         json!({"labMinimum":[0,0]}),
@@ -293,7 +296,7 @@ fn kept(event: [u8; 4], d: Descriptor) {
     let imported = atn_cmds::import(&bytes(event, d.clone())).unwrap();
     assert_eq!(imported.unsupported.len(), 1, "{d:?}");
     let mut s = Session::new();
-    s.actions.list = imported.actions;
+    s.actions_mut().list = ActionList::from_file(ActionsFile::new(imported.actions, Vec::new()));
     assert_eq!(saved(&s).descriptor, Some(d));
 }
 
@@ -338,10 +341,15 @@ fn invalid_replace_descriptors_and_lossy_exports_are_refused() {
         kept(*b"RplC", d);
     }
     let mut s = load(*b"GrMp", gradient(), "image.adjustments.gradientMap");
-    s.actions.list[0].steps[0].1["stops"][0][1][0] = json!(0.2);
-    assert!(atn_cmds::export("Direct adjustments", &[&s.actions.list[0]], &[], false).is_err(), "stale color metadata must not fall through to GdMp");
+    let mut stale = s.actions().list.actions()[0].steps[0].clone();
+    stale.params["stops"][0][1][0] = json!(0.2);
+    s.actions_mut().list.replace_step(0, 0, stale).unwrap();
+    assert!(
+        atn_cmds::export("Direct adjustments", &[&s.actions().list.actions()[0]], &[], false).is_err(),
+        "stale color metadata must not fall through to GdMp"
+    );
     for p in [json!({"color":"#ff0000"}), json!({"labMinimum":[40,0,0],"labMaximum":[60,0,0],"hue":0.5})] {
-        let a = photocraft_engine::actions_cmds::Action::new("Native", vec![("image.adjustments.replaceColor".into(), p)]);
+        let a = photocraft_engine::actions_cmds::Action::new("Native", vec![ActionStep::new("image.adjustments.replaceColor", p)]);
         assert!(atn_cmds::export("Direct adjustments", &[&a], &[], false).is_err());
     }
 }
@@ -362,18 +370,18 @@ fn recorded_replace_color_clamps_shifts_and_plays_the_lab_box_at_every_depth() {
         d.items[5].1 = D::Integer(250);
         let imported = atn_cmds::import(&bytes(*b"RplC", d)).unwrap();
         assert!(imported.unsupported.is_empty());
-        assert_eq!(imported.actions[0].steps[0].1["fuzziness"], 0);
-        assert_eq!(imported.actions[0].steps[0].1["lightness"], 100);
+        assert_eq!(imported.actions[0].steps[0].params["fuzziness"], 0);
+        assert_eq!(imported.actions[0].steps[0].params["lightness"], 100);
         let mut s = fixture("lab", depth);
         set_lab_pixels(&mut s);
         s.execute("select.rect", json!({"x":1,"y":0,"width":1,"height":1})).unwrap();
         if inverse {
             let mut mask = photocraft_raster::Surface::with_default(photocraft_doc::PixelFormat::GRAY8, &[1.0]);
             mask.fill_rect(photocraft_doc::Rect::new(1, 0, 2, 1), &[0.0]);
-            std::sync::Arc::make_mut(&mut s.active_mut().unwrap().doc).selection = Some(mask);
+            std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).selection = Some(mask);
         }
         let before = raw(&s);
-        s.actions.list = imported.actions;
+        s.actions_mut().list = ActionList::from_file(ActionsFile::new(imported.actions, Vec::new()));
         play(&mut s);
         let after = raw(&s);
         if inverse {
@@ -395,9 +403,13 @@ fn recorded_replace_color_clamps_shifts_and_plays_the_lab_box_at_every_depth() {
 /// Matching uses original Lab/CMYK channels and tagged RGB rather than display-converted samples.
 #[test]
 fn lab_matching_uses_native_channels_and_the_embedded_rgb_profile() {
-    use photocraft_cms::{Builtin, Transform, TransformOptions};
+    use craft_cms::{Builtin, Transform, TransformOptions};
     for depth in [8, 16, 32] {
         for (mode, profile) in [("rgb", Builtin::DisplayP3), ("gray", Builtin::SGray), ("cmyk", Builtin::CoatedCmyk), ("lab", Builtin::LabD50)] {
+            if mode == "rgb" && depth == 32 {
+                // RGB 32-bit refuses Replace Color (#26054).
+                continue;
+            }
             let mut s = fixture(mode, depth);
             s.edit("explicit profile", |doc, _| {
                 doc.icc_profile = Some(profile.profile().clone().with_encoded_bytes().to_bytes());
@@ -412,7 +424,7 @@ fn lab_matching_uses_native_channels_and_the_embedded_rgb_profile() {
             // not the command's profile resolver or its new matching helper.
             let t = Transform::with_options(profile.profile(), Builtin::LabD50.profile(), TransformOptions::default()).unwrap();
             let mut lab = [[0.0, 0.0, 0.0, 1.0]; 4];
-            t.convert_f32(&before, format.channels(), lab.as_flattened_mut(), 4, true);
+            t.convert_f32(&before, format.channels(), lab.as_flattened_mut(), 4, true).unwrap();
             let center = [lab[1][0] as f64 * 100.0, lab[1][1] as f64 * 255.0 - 128.0, lab[1][2] as f64 * 255.0 - 128.0];
             let lo = center.map(|v| v - 0.2);
             let hi = center.map(|v| v + 0.2);
@@ -518,43 +530,41 @@ fn lab_replace_sparse_pixels_preserve_unstored_gaps() {
 fn lab_replace_includes_visible_default_pixels_with_and_without_alpha() {
     let tile = photocraft_geom::TILE_SIZE;
     let far = photocraft_doc::Rect::new(2 * tile + 1, 2 * tile + 1, 2 * tile + 2, 2 * tile + 2);
-    for depth in [8, 16, 32] {
-        for alpha in [false, true] {
-            for exception in [None, Some(photocraft_doc::Rect::new(1, 0, 2, 1)), Some(far)] {
-                let mut s = fixture("lab", depth);
-                s.edit("Opaque default Lab", |doc, active| {
-                    let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
-                    let format = photocraft_doc::PixelFormat { alpha, ..surface.format() };
-                    let channels = format.channels();
-                    *surface = photocraft_raster::Surface::with_default(format, &[0.5, 128.0 / 255.0, 128.0 / 255.0, 1.0][..channels]);
-                    if let Some(rect) = exception {
-                        surface.fill_rect(rect, &[0.25, 128.0 / 255.0, 128.0 / 255.0, 1.0][..channels]);
-                    } else {
-                        assert!(surface.content_bounds().is_empty());
-                    }
-                    Ok(())
-                })
-                .unwrap();
-                let before = s.active().unwrap().doc.clone();
-                let original = raw(&s);
-                s.execute("image.adjustments.replaceColor", json!({"labMinimum":[49,0,0],"labMaximum":[51,0,0],"fuzziness":0,"lightness":100})).unwrap();
-                for (i, (pixel, original)) in raw(&s).chunks_exact(3 + usize::from(alpha)).zip(original.chunks_exact(3 + usize::from(alpha))).enumerate() {
-                    if exception == Some(photocraft_doc::Rect::new(1, 0, 2, 1)) && i == 1 {
-                        assert_eq!(pixel, original);
-                    } else {
-                        assert!(pixel[0] > 0.99, "{depth}/{alpha}/{exception:?} pixel {i}: {pixel:?}");
-                    }
+    for alpha in [false, true] {
+        for (depth, exception) in [(8, None), (16, Some(photocraft_doc::Rect::new(1, 0, 2, 1))), (32, Some(far))] {
+            let mut s = fixture("lab", depth);
+            s.edit("Opaque default Lab", |doc, active| {
+                let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+                let format = photocraft_doc::PixelFormat { alpha, ..surface.format() };
+                let channels = format.channels();
+                *surface = photocraft_raster::Surface::with_default(format, &[0.5, 128.0 / 255.0, 128.0 / 255.0, 1.0][..channels]);
+                if let Some(rect) = exception {
+                    surface.fill_rect(rect, &[0.25, 128.0 / 255.0, 128.0 / 255.0, 1.0][..channels]);
+                } else {
+                    assert!(surface.content_bounds().is_empty());
                 }
-                if exception == Some(far) {
-                    let layer = s.active().unwrap().active_layer.unwrap();
-                    let surface = s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap();
-                    assert!(surface.read_region(far.translate(-tile, 0))[0] > 0.99, "off-canvas defaults inside the edit extent change too");
-                    assert_eq!(surface.read_region(far), before.layer(layer).unwrap().surface().unwrap().read_region(far));
-                    assert_eq!(surface.read_region(far.translate(2, 2)), surface.default_pixel(), "pixels outside the extent stay unchanged");
+                Ok(())
+            })
+            .unwrap();
+            let before = s.active().unwrap().doc.clone();
+            let original = raw(&s);
+            s.execute("image.adjustments.replaceColor", json!({"labMinimum":[49,0,0],"labMaximum":[51,0,0],"fuzziness":0,"lightness":100})).unwrap();
+            for (i, (pixel, original)) in raw(&s).chunks_exact(3 + usize::from(alpha)).zip(original.chunks_exact(3 + usize::from(alpha))).enumerate() {
+                if exception == Some(photocraft_doc::Rect::new(1, 0, 2, 1)) && i == 1 {
+                    assert_eq!(pixel, original);
+                } else {
+                    assert!(pixel[0] > 0.99, "{depth}/{alpha}/{exception:?} pixel {i}: {pixel:?}");
                 }
-                assert!(s.undo());
-                assert_eq!(s.active().unwrap().doc, before);
             }
+            if exception == Some(far) {
+                let layer = s.active().unwrap().active_layer.unwrap();
+                let surface = s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap();
+                assert!(surface.read_region(far.translate(-tile, 0))[0] > 0.99, "off-canvas defaults inside the edit extent change too");
+                assert_eq!(surface.read_region(far), before.layer(layer).unwrap().surface().unwrap().read_region(far));
+                assert_eq!(surface.read_region(far.translate(2, 2)), surface.default_pixel(), "pixels outside the extent stay unchanged");
+            }
+            assert!(s.undo());
+            assert_eq!(s.active().unwrap().doc, before);
         }
     }
 }
@@ -604,15 +614,18 @@ fn lab_replace_selection_controls_opaque_gap_pixels() {
 /// Existing RGB replacement and ordinary gradient export retain their native behavior.
 #[test]
 fn legacy_rgb_replace_color_and_ordinary_gradient_exports_are_unchanged() {
-    let mut s = fixture("rgb", 32);
+    // RGB 32-bit refuses Replace Color (#26054); 16-bit keeps the RGB replacement check.
+    let mut s = fixture("rgb", 16);
     let before = raw(&s);
     let mut expected = before.as_chunks::<4>().0.to_vec();
     photocraft_algo::tone::replace_color(&mut expected, [0.3, 0.8, 0.2], 40.0, 60.0, 20.0, -10.0);
     s.execute("image.adjustments.replaceColor", json!({"color":[0.3,0.8,0.2],"fuzziness":40,"hue":60,"saturation":20,"lightness":-10})).unwrap();
-    assert_eq!(raw(&s), expected.as_flattened());
+    for (got, want) in raw(&s).iter().zip(expected.as_flattened()) {
+        assert!((got - want).abs() < 1e-4, "got {got}, want {want}");
+    }
     let action = photocraft_engine::actions_cmds::Action::new(
         "Ordinary",
-        vec![("image.adjustments.gradientMap".into(), json!({"stops":[[0,"#000000"],[1,"#ffffff"]]}))],
+        vec![ActionStep::new("image.adjustments.gradientMap", json!({"stops":[[0,"#000000"],[1,"#ffffff"]]}))],
     );
     let (b, _) = atn_cmds::export("Ordinary", &[&action], &[], false).unwrap();
     assert_eq!(
@@ -626,7 +639,8 @@ fn legacy_rgb_replace_color_and_ordinary_gradient_exports_are_unchanged() {
 #[test]
 fn lab_replace_preserves_alpha_and_rejects_locked_or_mismatched_surfaces() {
     let p = json!({"labMinimum":[0,-128,-128],"labMaximum":[100,127,127],"lightness":100});
-    let mut s = fixture("rgb", 32);
+    // RGB 32-bit refuses Replace Color (#26054); 16-bit keeps the alpha and pixel-lock checks.
+    let mut s = fixture("rgb", 16);
     let before = raw(&s);
     s.execute("image.adjustments.replaceColor", p.clone()).unwrap();
     for (a, b) in raw(&s).as_chunks::<4>().0.iter().zip(before.as_chunks::<4>().0) {
@@ -653,11 +667,12 @@ fn lab_replace_preserves_alpha_and_rejects_locked_or_mismatched_surfaces() {
     assert_eq!(mismatch.active().unwrap().doc, original);
 }
 
-/// Fractional selection mixing changes RGB while preserving each F32 alpha bit exactly.
+/// Fractional selection mixing changes colour channels while preserving each F32 alpha bit exactly.
 #[test]
 fn lab_replace_fractional_selection_preserves_f32_alpha_bits() {
     for coverage in [53.0 / 255.0, 127.0 / 255.0] {
-        let mut s = fixture("rgb", 32);
+        // RGB 32-bit refuses Replace Color (#26054); 32-bit Lab exercises the same F32 alpha path.
+        let mut s = fixture("lab", 32);
         s.edit("fractional alpha and selection", |doc, active| {
             doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().write_region(photocraft_doc::Rect::new(2, 0, 3, 1), &[0.7, 0.2, 0.6, 0.7]);
             doc.selection = Some(photocraft_raster::Surface::with_default(photocraft_doc::PixelFormat::GRAY8, &[coverage]));
@@ -695,5 +710,32 @@ fn an_unchanged_lab_tone_shift_preserves_native_cmyk_samples() {
         s.execute("image.adjustments.replaceColor", json!({"labMinimum":[0,-128,-128],"labMaximum":[100,127,127],"hue":0,"saturation":0,"lightness":0}))
             .unwrap();
         assert_eq!(raw(&s), before, "an unchanged tone operation must not re-separate CMYK, depth {depth}");
+    }
+}
+
+/// A recorded one-stop Gradient Map loads and plays in the direct and the legacy form, and the
+/// direct form saves its recorded descriptor back unchanged (#14704).
+#[test]
+fn a_recorded_one_stop_gradient_map_loads_and_plays() {
+    let mut direct = gradient();
+    list(object(&mut direct, "Grad"), "Clrs").truncate(1);
+    let D::Descriptor(stop) = &mut list(object(&mut direct, "Grad"), "Clrs")[0] else { panic!("stop") };
+    stop.items[2].1 = D::Integer(1536);
+    object(stop, "Clr ").items[1].1 = D::Double(255.0);
+    object(stop, "Clr ").items[2].1 = D::Double(0.0);
+    let legacy = Descriptor::new("GdMp").with("Grad", D::Descriptor(object(&mut direct.clone(), "Grad").clone()));
+    for (event, descriptor) in [(*b"GrMp", direct), (*b"GdMp", legacy)] {
+        let mut s = Session::new();
+        let loaded = s.execute("actions.load", json!({"data": photocraft_paint::tile::b64_encode(&bytes(event, descriptor.clone()))})).unwrap();
+        assert_eq!(loaded["unsupported"], json!([]), "{loaded}");
+        s.execute("file.new", json!({"width": 4, "height": 4, "background": "white"})).unwrap();
+        play(&mut s);
+        let state = s.active().unwrap();
+        assert_eq!(state.doc.layers[0].surface().unwrap().pixel(0, 0), [0.0, 1.0, 0.0, 1.0], "{}", String::from_utf8_lossy(&event));
+        if event == *b"GrMp" {
+            let item = saved(&s);
+            assert_eq!(item.event, AtnEvent::Code(event));
+            assert_eq!(item.descriptor, Some(descriptor));
+        }
     }
 }

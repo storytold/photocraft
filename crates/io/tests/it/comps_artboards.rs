@@ -4,13 +4,15 @@
 #[cfg(feature = "corpus")]
 use std::path::PathBuf;
 
+use craft_psd::PsdFile;
+use craft_psd::descriptor::{Value, VersionedDescriptor};
+use craft_psd::metadata::parse_shmd;
 use photocraft_color::{BlendMode, Color, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::comps::capture_states;
-use photocraft_doc::{Artboard, ArtboardBackground, Document, Layer, LayerComp, LayerContent};
-use photocraft_geom::{Rect, Size};
+use photocraft_doc::{Artboard, ArtboardBackground, Document, Frame, Layer, LayerComp, LayerContent, ShapeStroke};
+use photocraft_geom::{Affine, Rect, Size};
 use photocraft_io::comps_map::LAYER_COMPS;
 use photocraft_io::{ExportOptions, export, import};
-use photocraft_psd::PsdFile;
 
 #[cfg(feature = "corpus")]
 fn corpus(rel: &str) -> Vec<u8> {
@@ -71,7 +73,7 @@ fn corpus_layer_comps_import_and_verbatim_export() {
     assert_eq!(back.last_applied_comp, edited.last_applied_comp);
     // Other metadata items in shmd (`cust`) survive regeneration.
     let r = out2.layers().iter().find(|r| r.block(b"shmd").is_some()).unwrap();
-    let items = photocraft_psd::metadata::parse_shmd(&r.block(b"shmd").unwrap().data).unwrap();
+    let items = craft_psd::metadata::parse_shmd(&r.block(b"shmd").unwrap().data).unwrap();
     assert!(items.iter().any(|i| &i.key == b"cust"));
     assert!(items.iter().any(|i| &i.key == b"cmls"));
 
@@ -84,7 +86,7 @@ fn corpus_layer_comps_import_and_verbatim_export() {
     assert!(out3.resource(LAYER_COMPS).is_none());
     for r in out3.layers() {
         if let Some(b) = r.block(b"shmd") {
-            assert!(photocraft_psd::metadata::parse_shmd(&b.data).unwrap().iter().all(|i| &i.key != b"cmls"));
+            assert!(craft_psd::metadata::parse_shmd(&b.data).unwrap().iter().all(|i| &i.key != b"cmls"));
         }
     }
 }
@@ -134,7 +136,7 @@ fn synthetic(depth: SampleType) -> Document {
         g.artboard =
             Some(Artboard { rect: Rect::new(40, 0, 80, 40), background: ArtboardBackground::Custom(Color::rgb(0.0, 1.0, 0.0)), preset: String::new() });
     }
-    d.layers = vec![g1, g2];
+    d.layers = vec![g1, g2].into();
     let states = capture_states(&d);
     d.layer_comps.push(LayerComp {
         id: 11,
@@ -164,6 +166,63 @@ fn synthetic(depth: SampleType) -> Document {
     d
 }
 
+/// The `enab` of each of a layer record's `cmls` entries, by comp id (0 = Last Document State).
+fn comp_visibility(r: &craft_psd::LayerRecord) -> Vec<(i32, Option<bool>)> {
+    let items = parse_shmd(&r.block(b"shmd").expect("shmd").data).unwrap();
+    let cmls = items.iter().find(|i| &i.key == b"cmls").expect("cmls");
+    let (vd, _) = VersionedDescriptor::parse_prefix(&cmls.data).unwrap();
+    let Some(Value::List(settings)) = vd.descriptor.get("layerSettings") else { panic!("no layerSettings") };
+    settings
+        .iter()
+        .map(|s| {
+            let Value::Descriptor(s) = s else { panic!("{s:?}") };
+            let Some(Value::List(ids)) = s.get("compList") else { panic!("no compList") };
+            let [Value::Integer(id)] = ids.as_slice() else { panic!("{ids:?}") };
+            let enab = match s.get("enab") {
+                Some(Value::Boolean(b)) => Some(*b),
+                _ => None,
+            };
+            (*id, enab)
+        })
+        .collect()
+}
+
+/// The "Frame Image" group and "Frame Stroke" border exist only in the PSD, so no comp records
+/// them: hiding them like layers added after the comp would empty the frame in other readers.
+#[test]
+fn a_visibility_comp_does_not_hide_the_export_only_parts_of_a_frame() {
+    let mut d = Document::new("f", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    let fmt = d.pixel_format();
+    let mut frame = Layer::group("frame", vec![Layer::raster("child", fmt)]);
+    frame.frame = Some(Box::new(Frame {
+        path: photocraft_vector::shapes::rect(0.0, 0.0, 1.0, 1.0),
+        transform: Affine { m: [6.0, 0.0, 0.0, 6.0, 1.0, 1.0] },
+        stroke: Some(ShapeStroke::default()),
+    }));
+    d.layers = vec![frame].into();
+    let states = capture_states(&d);
+    d.layer_comps.push(LayerComp {
+        id: 1,
+        name: "Comp".into(),
+        comment: String::new(),
+        apply_visibility: true,
+        apply_position: true,
+        apply_appearance: false,
+        states,
+    });
+    // A layer added inside the frame after the capture is still hidden by the comp.
+    d.layers[0].children_mut().unwrap().push(Layer::raster("added", fmt));
+
+    let f = PsdFile::from_bytes(&to_psd(&d)).unwrap();
+    let of = |name: &str| comp_visibility(f.layers().iter().find(|r| r.name() == name).unwrap_or_else(|| panic!("no {name}")));
+    for part in ["Frame Image", "Frame Stroke"] {
+        assert_eq!(of(part), [(1, None), (0, None)], "{part}");
+    }
+    assert_eq!(of("frame"), [(1, Some(true)), (0, None)]);
+    assert_eq!(of("child"), [(1, Some(true)), (0, None)]);
+    assert_eq!(of("added"), [(1, Some(false)), (0, None)]);
+}
+
 #[test]
 fn synthetic_psd_roundtrip_all_depths() {
     for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
@@ -184,10 +243,9 @@ fn synthetic_psd_roundtrip_all_depths() {
             };
             let mut want = named(&d, a);
             if a.name == "One" {
-                // "One" records nothing for Board 1. A PSD can't say "leaves it alone": its entry
-                // has no `enab`, which Photoshop reads as the previous comp's visibility (Both:
-                // shown), and so does the import now (#8093).
-                want.push(("Board 1".to_string(), Some(true), None));
+                // A layer absent from a visibility comp must be written as hidden. Without
+                // explicit `enab`, PSD would inherit visibility from the preceding comp (#8093).
+                want.push(("Board 1".to_string(), Some(false), None));
                 want.sort_by(|x, y| x.0.cmp(&y.0));
             }
             assert_eq!(want, named(&back, b), "{depth:?} comp {}", a.name);
@@ -251,8 +309,8 @@ fn synthetic_pcraft_roundtrip_keeps_everything() {
 /// A layer at (4, 4) whose preserved `shmd` block offsets it by `(dx, 0)` in comp 1, plus the
 /// matching resource 1065: what a PSD with that comp data imports to before decoding comps.
 fn doc_with_raw_comp_offset(dx: i32) -> Document {
-    use photocraft_psd::descriptor::{Descriptor, UnicodeString, Value, VersionedDescriptor};
-    use photocraft_psd::metadata::{MetadataItem, write_shmd};
+    use craft_psd::descriptor::{Descriptor, UnicodeString, Value, VersionedDescriptor};
+    use craft_psd::metadata::{MetadataItem, write_shmd};
     let obj = |class: &str| Descriptor { name: UnicodeString(vec![0]), ..Descriptor::new(class) };
     let mut d = Document::new("s", Size::new(32, 32), ColorMode::Rgb, SampleType::U8);
     let mut l = Layer::raster("A", PixelFormat::RGBA8);

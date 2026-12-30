@@ -21,7 +21,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 const ALIGN: u64 = 4096;
@@ -48,6 +48,7 @@ pub(crate) struct Allocator {
 
 impl Allocator {
     /// Bytes currently allocated (end of file minus free space).
+    #[cfg(test)]
     pub fn used(&self) -> u64 {
         self.end - self.by_offset.values().sum::<u64>()
     }
@@ -108,6 +109,9 @@ pub(crate) struct ScratchFile {
     #[cfg(not(windows))]
     linked: bool,
     allocator: Mutex<Allocator>,
+    /// What [`ScratchFile::used`] reads. No lock: `free` truncates the file under the allocator lock,
+    /// and a dead folder would block that, so a status read must not wait for it.
+    used: AtomicU64,
 }
 
 impl std::fmt::Debug for ScratchFile {
@@ -129,6 +133,7 @@ impl ScratchFile {
             #[cfg(not(windows))]
             linked,
             allocator: Mutex::new(Allocator::default()),
+            used: AtomicU64::new(0),
         })
     }
 
@@ -145,6 +150,7 @@ impl ScratchFile {
     pub fn write(&self, data: &[u8]) -> std::io::Result<Extent> {
         let len = u32::try_from(data.len()).map_err(|_| std::io::Error::other("block larger than 4 GiB"))?;
         let mut extent = self.lock().alloc(len);
+        self.used.fetch_add(extent.alloc, Ordering::Relaxed);
         if let Err(e) = write_all_at(&self.main, data, extent.offset) {
             self.free(extent);
             return Err(e);
@@ -154,8 +160,19 @@ impl ScratchFile {
     }
 
     /// Read an extent into `buf` (resized to it) and check its CRC.
+    #[cfg(any(test, not(all(feature = "testgen", not(target_arch = "wasm32")))))]
     pub fn read_into(&self, extent: Extent, buf: &mut Vec<u8>) -> std::io::Result<()> {
-        buf.resize(extent.len as usize, 0);
+        self.read_into_after_allocation(extent, buf, |_| {})
+    }
+
+    #[cfg(all(feature = "testgen", not(target_arch = "wasm32")))]
+    pub fn read_into_measured(&self, extent: Extent, buf: &mut Vec<u8>, measurement: &mut Option<crate::spill::PackedReloadBytes>) -> std::io::Result<()> {
+        self.read_into_after_allocation(extent, buf, |len| *measurement = crate::spill::PackedReloadBytes::enter(len))
+    }
+
+    fn read_into_after_allocation(&self, extent: Extent, buf: &mut Vec<u8>, on_allocation: impl FnOnce(usize)) -> std::io::Result<()> {
+        zeroed(buf, extent.len as usize)?;
+        on_allocation(buf.len());
         read_exact_at(self.reader(), buf, extent.offset)?;
         if crc32fast::hash(buf) != extent.crc32 {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("scratch CRC mismatch at offset {}", extent.offset)));
@@ -164,6 +181,7 @@ impl ScratchFile {
     }
 
     pub fn free(&self, extent: Extent) {
+        self.used.fetch_sub(extent.alloc, Ordering::Relaxed);
         let mut allocator = self.lock();
         allocator.free(extent);
         if allocator.end == 0 {
@@ -175,7 +193,7 @@ impl ScratchFile {
     }
 
     pub fn used(&self) -> u64 {
-        self.lock().used()
+        self.used.load(Ordering::Relaxed)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Allocator> {
@@ -357,6 +375,16 @@ pub(crate) fn read_exact_at(_file: &File, _buf: &mut [u8], _offset: u64) -> std:
     Err(std::io::ErrorKind::Unsupported.into())
 }
 
+/// Make `buf` `len` zero bytes. A buffer that can't be allocated is an `OutOfMemory` error, never
+/// an abort: a reload under memory pressure then makes its tile unreadable (#22716).
+fn zeroed(buf: &mut Vec<u8>, len: usize) -> std::io::Result<()> {
+    buf.clear();
+    // A kind-only error: building a message would allocate, which can fail under the same pressure.
+    buf.try_reserve_exact(len).map_err(|_| std::io::Error::from(std::io::ErrorKind::OutOfMemory))?;
+    buf.resize(len, 0);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -484,6 +512,23 @@ mod tests {
     }
 
     #[test]
+    fn used_follows_writes_and_frees() {
+        let dir = std::env::temp_dir().join(format!("pc-scratch-used-{}", std::process::id()));
+        let scratch = ScratchFile::create(&dir).unwrap();
+        assert_eq!(scratch.used(), 0);
+        let a = scratch.write(b"one").unwrap();
+        assert_eq!(scratch.used(), a.alloc);
+        let b = scratch.write(&[1u8; 9000]).unwrap();
+        assert_eq!(scratch.used(), a.alloc + b.alloc);
+        scratch.free(a);
+        assert_eq!(scratch.used(), b.alloc);
+        scratch.free(b);
+        assert_eq!(scratch.used(), 0);
+        drop(scratch);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn file_roundtrip_and_crc() {
         let dir = std::env::temp_dir().join("photocraft-scratch-test");
         let scratch = ScratchFile::create(&dir).unwrap();
@@ -502,5 +547,16 @@ mod tests {
         let path = scratch.path().to_path_buf();
         drop(scratch);
         assert!(!path.exists(), "scratch file is removed on drop");
+    }
+
+    // #22716 review: `read_into` grew its buffer with an infallible `resize`, which aborts when the
+    // allocation fails; now that is an `OutOfMemory` error the reload turns into an unreadable tile.
+    #[test]
+    fn a_read_buffer_that_cannot_be_allocated_is_an_error() {
+        let mut buf = vec![7u8; 3];
+        let error = zeroed(&mut buf, usize::MAX).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::OutOfMemory);
+        zeroed(&mut buf, 16).unwrap();
+        assert_eq!(buf, [0; 16]);
     }
 }

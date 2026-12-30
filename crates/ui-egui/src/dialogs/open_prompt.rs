@@ -5,18 +5,27 @@
 //! cancelling a profile question retains its existing behaviour of cancelling the whole queue.
 //! Files that finish reading while a prompt is up wait their turn.
 
+use photocraft_engine::color_cmds::ColorExt;
 use std::sync::Arc;
 
+use craft::color_ui::ui::{ProfileAction, ProfileMismatchDialog, ProfileMode, ProfileQuestion};
+use craft::ui::dialog::{DialogResult, PromptAnswer, PromptChoice, StandardPrompt};
+use craft::ui::runtime::env::Label;
 use photocraft_doc::{ColorMode, Document};
 use serde_json::{Value, json};
 
+use super::alerts;
 use crate::PhotocraftApp;
 
-/// The field that marks a prompt as this module's.
-const FIELD: &str = "__heldOpen";
-/// A regular dialog: agents see it in `ui.inspect` and answer through
-/// `ui.dialog.confirm` / `ui.dialog.cancel`, just like the profile prompt.
-const DAMAGE_FIELD: &str = "__psdDamagedOpen";
+/// Tags the damaged-file prompt: the front of `held_opens` is the damaged file.
+pub(crate) struct DamageTag;
+
+/// Tags a high-memory prompt with the preflight it asks about, so an answer that arrives after the
+/// queue moved on is not applied to another file.
+pub(crate) struct MemoryTag {
+    /// The `MemoryPrompt::id` the prompt was opened for.
+    pub(crate) id: u64,
+}
 
 /// A file read and decoded, waiting to open.
 pub struct Held {
@@ -43,10 +52,12 @@ pub struct Held {
     /// The Color Settings policy was already applied (a background open added it before it had
     /// to wait); otherwise opening applies it.
     pub policy_applied: bool,
+    /// Held by Open as Smart Object: the document holds the smart object layer already, and is
+    /// admitted by [`photocraft_engine::file_cmds::admit_as_smart_object`].
+    pub smart_object: bool,
+    /// The files its smart objects came from, given back once the document is admitted.
+    pub smart_origins: Vec<photocraft_engine::smart_cmds::SmartOrigin>,
 }
-
-/// Dialog field for the high-memory confirmation prompt.
-pub const MEMORY_FIELD: &str = "__psdMemoryOpen";
 
 /// Item kind in the arrival-ordered open prompt queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +72,8 @@ pub struct MemoryPrompt {
     pub id: u64,
     pub name: String,
     pub path: Option<String>,
+    /// Original read source when an untitled open has no save/recent path.
+    pub error_source: Option<String>,
     pub slot: Option<usize>,
     pub order: Option<crate::jobs_ui::OpenOrder>,
     pub estimated: u64,
@@ -87,7 +100,65 @@ pub fn arrive(app: &mut PhotocraftApp, held: Held) {
 
 /// Whether any open prompt (damage, profile or high-memory) is currently on screen.
 pub fn has_open_dialog(app: &PhotocraftApp) -> bool {
-    app.ui.dialogs.iter().any(|d| owns(&d.fields) || owns_damage(&d.fields) || owns_memory(&d.fields))
+    app.framework.dialogs.is_open::<ProfileMismatchDialog>()
+        || alerts::prompt_tagged::<DamageTag>(app).is_some()
+        || alerts::prompt_tagged::<MemoryTag>(app).is_some()
+}
+
+/// The result pump (`dialogs::TAKERS`): closes a damage or memory prompt whose file left the queue
+/// (a cancelled profile question drops every queued file), applies the profile prompt's result,
+/// then lets the next queued prompt open once the previous one is gone. Each pass drains only
+/// results already stored, so a second pass in one frame finds nothing to apply twice.
+pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    close_stale(app, ctx);
+    match app.framework.dialogs.take::<ProfileMismatchDialog>() {
+        Some(DialogResult::Ok(profile)) => {
+            remember_missing(app, ctx, profile.action);
+            let action = engine_action(profile.action);
+            // A failed open is reported by `open` itself (`open_failed`).
+            let _ = if profile.remember { answer_remembering(app, action) } else { answer(app, Some(action)) };
+        }
+        Some(_) => {
+            let _ = answer(app, None);
+        }
+        None => {}
+    }
+    advance(app);
+}
+
+/// Closes the damage or memory prompt that no longer matches the front of its queue.
+fn close_stale(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let damaged = app.held_opens.front().is_some_and(|h| h.damage_pending);
+    if !damaged && let Some(id) = alerts::prompt_tagged::<DamageTag>(app) {
+        app.framework.dialogs.cancel_by_id(ctx, id);
+    }
+    let front = app.held_memory_prompts.front().map(|m| m.id);
+    if let Some(id) = alerts::prompt_tagged::<MemoryTag>(app)
+        && alerts::prompt_tag::<MemoryTag>(app).map(|tag| tag.id) != front
+    {
+        app.framework.dialogs.cancel_by_id(ctx, id);
+    }
+}
+
+/// The answer of a damage or memory prompt (`dialogs::PROMPTS`): Proceed opens the file, Cancel
+/// drops that file only. `false` for another family's prompt.
+pub(crate) fn answer_prompt(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let accept = answer.choice == PromptChoice::Proceed;
+    if answer.take_tag::<DamageTag>().is_some() {
+        if let Err(e) = answer_damage(app, accept) {
+            app.ui.status = e;
+            app.ui.status_error = true;
+        }
+        return true;
+    }
+    if let Some(MemoryTag { id }) = answer.take_tag::<MemoryTag>() {
+        // `answer_memory` reports its own failures in the status bar.
+        if app.held_memory_prompts.front().map(|m| m.id) == Some(id) {
+            let _ = answer_memory(app, accept);
+        }
+        return true;
+    }
+    false
 }
 
 /// Opens queued files in order until one needs its prompt, which is shown if it isn't yet.
@@ -138,52 +209,84 @@ pub fn advance(app: &mut PhotocraftApp) {
     }
 }
 
+/// The color mode as the profile prompt words it.
+fn profile_mode(mode: ColorMode) -> ProfileMode {
+    match mode {
+        ColorMode::Cmyk => ProfileMode::Cmyk,
+        ColorMode::Grayscale => ProfileMode::Gray,
+        _ => ProfileMode::Rgb,
+    }
+}
+
+/// Whether the profile question is about a file without a profile.
+fn is_missing(question: &Value) -> bool {
+    question.get("missing").and_then(Value::as_bool) == Some(true)
+}
+
+/// Where the last choice confirmed for a file of `mode` without a profile is kept, for the session.
+fn missing_choice_id(mode: ColorMode) -> egui::Id {
+    egui::Id::unique("photocraft.open-prompt.missing-profile-choice").with(mode)
+}
+
+/// Keeps the confirmed `action` when the prompt was about a file without a profile: the prompt starts on it for the next
+/// such file of the same mode (#30902).
+fn remember_missing(app: &PhotocraftApp, ctx: &egui::Context, action: ProfileAction) {
+    let Some(front) = app.held_opens.front().filter(|front| front.question.as_ref().is_some_and(is_missing)) else { return };
+    let id = missing_choice_id(front.doc.mode);
+    ctx.data_mut(|data| data.insert_temp(id, action));
+}
+
 /// Shows the Embedded Profile Mismatch (or missing profile) prompt for the first queued file.
 fn show(app: &mut PhotocraftApp) {
     let Some(front) = app.held_opens.front() else { return };
     let Some(q) = &front.question else { return };
-    // The mode reads as the catalogs name it (French "RVB"); the file name goes in last, so
-    // nothing in it is taken for a placeholder.
-    let mode = tl!(match front.doc.mode {
-        ColorMode::Cmyk => "CMYK",
-        ColorMode::Grayscale => "Gray",
-        _ => "RGB",
-    });
-    let name = front.name.as_str();
-    let working = crate::i18n::fmt(tl!("Working: {working}"), &[("working", q.get("working").and_then(Value::as_str).unwrap_or("?"))]);
-    let missing = q.get("missing").and_then(Value::as_bool) == Some(true);
-    // A mismatch names the two profiles on the choices they belong to (`prefs_ui::mismatch_body`).
-    let message = if missing {
-        let what = crate::i18n::fmt(tl!("The document “{name}” does not have an embedded {mode} profile."), &[("mode", mode), ("name", name)]);
-        format!("{what}\n{working}")
+    let mode = profile_mode(front.doc.mode);
+    let text = |key: &str| q.get(key).and_then(Value::as_str).unwrap_or("?").to_owned();
+    let (question, action) = if is_missing(q) {
+        // The last choice confirmed for this mode, whatever the policy is (#30902).
+        let last = app.ctx().data(|data| data.get_temp(missing_choice_id(front.doc.mode)));
+        (ProfileQuestion::missing(text("working")), last.unwrap_or(ProfileAction::LeaveAsIs))
     } else {
-        crate::i18n::fmt(
-            tl!("The document “{name}” has an embedded color profile that does not match the current {mode} working space."),
-            &[("mode", mode), ("name", name)],
-        )
+        let action = match q.get("action").and_then(Value::as_str) {
+            Some("convert") => ProfileAction::ConvertToWorking,
+            Some("discard") => ProfileAction::Discard,
+            _ => ProfileAction::UseEmbedded,
+        };
+        (ProfileQuestion::mismatch(text("embedded"), text("working")), action)
     };
-    let action = q.get("action").and_then(Value::as_str).unwrap_or("preserve").to_string();
-    let names = json!({
-        "embedded": q.get("embedded").and_then(Value::as_str).unwrap_or("?"),
-        "working": q.get("working").and_then(Value::as_str).unwrap_or("?"),
-        "policyKey": policy_key(front.doc.mode),
-    });
-    crate::prefs_ui::open_mismatch(app, &message, &action, missing, FIELD, names);
+    let dialog = ProfileMismatchDialog::new(front.name.clone(), mode, question).action(action).rememberable(policy_key(front.doc.mode).is_some());
+    // Refused only when the question is already open; it keeps its answers.
+    let _ = app.framework.dialogs.open_unless_open(dialog);
+}
+
+/// The engine's name for a profile answer (`ColorState::resolve_open`).
+fn engine_action(action: ProfileAction) -> &'static str {
+    match action {
+        ProfileAction::UseEmbedded | ProfileAction::LeaveAsIs => "preserve",
+        ProfileAction::ConvertToWorking => "convert",
+        ProfileAction::Discard => "discard",
+        ProfileAction::AssignWorking => "assignWorking",
+        // `ProfileAction` is non-exhaustive: an action added later keeps the file as it is.
+        _ => "preserve",
+    }
+}
+
+/// Whether the opened document counts as modified after the answer `action`, as measured in the
+/// reference application (#30907): the working space assigned to a file without a profile, or a
+/// conversion although the policy is to preserve embedded profiles.
+fn marks_modified(question: Option<&Value>, action: &str) -> bool {
+    let policy = question.and_then(|q| q.get("policy")).and_then(Value::as_str);
+    action == "assignWorking" || (action == "convert" && policy == Some("preserve"))
 }
 
 /// The Color Settings policy that answers this mode's files when Ask On Mismatch is off.
 fn policy_key(mode: ColorMode) -> Option<&'static str> {
     match photocraft_engine::color_cmds::mode_space(mode) {
-        photocraft_cms::ColorSpace::Rgb => Some("policyRgb"),
-        photocraft_cms::ColorSpace::Cmyk => Some("policyCmyk"),
-        photocraft_cms::ColorSpace::Gray => Some("policyGray"),
+        craft::cms::ColorSpace::Rgb => Some("policyRgb"),
+        craft::cms::ColorSpace::Cmyk => Some("policyCmyk"),
+        craft::cms::ColorSpace::Gray => Some("policyGray"),
         _ => None,
     }
-}
-
-/// Whether `fields` are one of this module's prompts.
-pub fn owns(fields: &serde_json::Map<String, Value>) -> bool {
-    fields.contains_key(FIELD)
 }
 
 /// The prompt's answer: `Some(action)` (OK) opens the first queued file with it and moves on to
@@ -193,7 +296,7 @@ pub fn answer(app: &mut PhotocraftApp, action: Option<&str>) -> Result<Value, St
         return Err("answer the damaged PSD confirmation first".into());
     }
     let Some(action) = action else {
-        let dropped = app.held_opens.len() + app.held_memory_prompts.len();
+        let dropped = app.held_opens.len() + app.held_memory_prompts.len() + app.jobs.pending_opens.len();
         let name = app.held_opens.front().map(|h| h.name.clone()).or_else(|| app.held_memory_prompts.front().map(|m| m.name.clone())).unwrap_or_default();
         for m in app.held_memory_prompts.drain(..) {
             app.session.cancel_pending_preflight(m.id);
@@ -205,9 +308,11 @@ pub fn answer(app: &mut PhotocraftApp, action: Option<&str>) -> Result<Value, St
             app.session.cancel_job(job);
         }
         app.jobs.opens.clear();
+        app.jobs.open_bytes.clear();
         app.jobs.batches.clear();
-        app.ui.dialogs.retain(|d| !owns(&d.fields) && !owns_damage(&d.fields) && !owns_memory(&d.fields));
-        app.ui.status = crate::i18n::fmt(tl!("Cancelled opening {name}"), &[("name", &name)]);
+        // Files still queued behind the job limit (#23908) belong to the cancelled request too.
+        app.jobs.pending_opens.clear();
+        app.ui.status = crate::i18n::fmt(tl!("Canceled opening {name}"), &[("name", &name)]);
         app.ui.status_error = false;
         return Ok(json!({"cancelled": dropped}));
     };
@@ -236,9 +341,7 @@ pub fn answer_remembering(app: &mut PhotocraftApp, action: &str) -> Result<Value
         _ => "preserve",
     };
     app.run("edit.colorSettings", json!({key: policy, "askOnMismatch": false}))?;
-    let same = |h: &Held| {
-        !h.damage_pending && policy_key(h.doc.mode) == Some(key) && h.question.as_ref().is_some_and(|q| q.get("missing").and_then(Value::as_bool) != Some(true))
-    };
+    let same = |h: &Held| !h.damage_pending && policy_key(h.doc.mode) == Some(key) && h.question.as_ref().is_some_and(|q| !is_missing(q));
     let Some(held) = app.held_opens.pop_front() else { return Err("no file is waiting to open".into()) };
     if let Some(pos) = app.prompt_order.iter().position(|p| *p == PromptKind::Open) {
         app.prompt_order.remove(pos);
@@ -256,43 +359,16 @@ pub fn answer_remembering(app: &mut PhotocraftApp, action: &str) -> Result<Value
     r
 }
 
-/// Whether the fields belong to the damage confirmation (not the profile prompt).
-pub(crate) fn owns_damage(fields: &serde_json::Map<String, Value>) -> bool {
-    fields.contains_key(DAMAGE_FIELD)
-}
-
-/// Shows the standard agent-visible confirmation for the first damaged PSD
-/// waiting in the open queue, including its decoding warnings.
+/// Shows the framework's damaged-file prompt for the first damaged PSD waiting in the open queue,
+/// with its decoding warnings. Another family's prompt being open leaves the file waiting: the
+/// next `take` pass tries again.
 fn show_damage(app: &mut PhotocraftApp) {
     let Some(front) = app.held_opens.front().filter(|h| h.damage_pending) else { return };
-    let message = format!(
-        "{}\n\n{}\n\n{}",
-        crate::i18n::fmt(tl!("The document “{name}” may be damaged."), &[("name", &front.name)]),
-        tl!("Some layers, pixels or masks could not be read. Do you want to continue opening it?"),
-        tl!("If you continue, saving over the original may permanently discard unreadable data. Save a copy to keep the original."),
-    );
-    let fields = [
-        (DAMAGE_FIELD.into(), json!(true)),
-        ("__label".into(), json!("Damaged Photoshop document")),
-        ("name".into(), json!(front.name)),
-        ("message".into(), json!(message)),
-        ("warnings".into(), json!(front.warnings)),
-    ]
-    .into_iter()
-    .collect();
-    app.ui.open_dialog(crate::state::DialogKind::Command, fields);
-}
-
-/// Body of the standard modal; the same fields are visible to automation.
-pub(crate) fn damage_body(ui: &mut egui::Ui, fields: &serde_json::Map<String, Value>) {
-    ui.label(fields.get("message").and_then(Value::as_str).unwrap_or_default());
-    if let Some(warnings) = fields.get("warnings").and_then(Value::as_array) {
-        egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
-            for warning in warnings.iter().filter_map(Value::as_str) {
-                ui.label(warning);
-            }
-        });
-    }
+    let prompt = StandardPrompt::damaged_file(front.name.clone())
+        .paragraph(tl!("If you continue, saving over the original may permanently discard unreadable data. Save a copy to keep the original."))
+        .lines(front.warnings.iter().cloned().map(Label::from))
+        .tag(DamageTag);
+    let _ = alerts::open_prompt(app, prompt);
 }
 
 /// Continue or discard this file only, then move the queue forward. Accepting does not
@@ -309,7 +385,7 @@ pub(crate) fn answer_damage(app: &mut PhotocraftApp, accept: bool) -> Result<Val
         if let Some(pos) = app.prompt_order.iter().position(|p| *p == PromptKind::Open) {
             app.prompt_order.remove(pos);
         }
-        app.ui.status = crate::i18n::fmt(tl!("Cancelled opening {name}"), &[("name", &name)]);
+        app.ui.status = crate::i18n::fmt(tl!("Canceled opening {name}"), &[("name", &name)]);
         app.ui.status_error = false;
     }
     advance(app);
@@ -323,24 +399,40 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
     if held.damage_pending {
         return Err("damaged PSD cannot be opened before confirmation".into());
     }
-    let Held { mut doc, read_only, damage_pending: _, name, path, warnings, bytes, slot, order, question, policy_applied } = held;
+    app.sync_document_snap();
+    app.sync_document_show();
+    let Held { mut doc, read_only, damage_pending: _, name, path, warnings, bytes, slot, order, question, policy_applied, smart_object, smart_origins } = held;
+    let modified = action.is_some_and(|action| marks_modified(question.as_ref(), action));
     let index = if question.is_some() || policy_applied {
         if let Some(action) = action
-            && let Err(e) = app.session.color.resolve_open(&mut doc, action)
+            && let Err(e) = app.session.color().resolve_open(&mut doc, action)
         {
             app.open_failed(&name, &e.to_string());
             return Err(e.to_string());
         }
-        app.session.add_document(doc, None)
+        if smart_object { photocraft_engine::file_cmds::admit_as_smart_object(&mut app.session, doc) } else { app.session.add_document(doc, None) }
+    } else if smart_object {
+        // A damage-only hold has no colour question: apply the policy as the engine's open does,
+        // then admit it as the smart object document it is (name, history label, snapshot).
+        let ignore_exif = app.session.prefs().file_handling.ignore_exif_profile_tag;
+        app.session.color().open_policy(&mut doc, ignore_exif);
+        photocraft_engine::file_cmds::admit_as_smart_object(&mut app.session, doc)
     } else {
         app.session.open_document(doc, None).0
     };
     // add_document may remap a persisted ID already owned by another open document.
     let document = app.session.documents().get(index).map(|st| st.doc.id).ok_or("the opened document is missing")?;
+    app.session.give_smart_origins(document, smart_origins);
     if let Some(st) = app.session.active_mut() {
         st.source_read_only = read_only;
+        if modified {
+            // No revision ever equals this, so closing asks to save the user's conversion or
+            // assignment; an undone edit doesn't make the document read as saved either.
+            st.saved_revision = 0;
+        }
+        photocraft_engine::fx_view_cmds::collapse_all(st);
     }
-    let slot = crate::jobs_ui::tab_slot(app, slot, order);
+    let slot = crate::jobs_ui::tab_slot(app, document, slot, order);
     let index = match slot {
         Some(slot) => app
             .run("document.move", json!({"document": index, "to": slot}))
@@ -350,7 +442,8 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
         None => index,
     };
     app.session.set_active(index);
-    crate::jobs_ui::after_open(app, document, &name, path.as_deref(), &warnings, bytes.as_deref().map(Vec::as_slice))?;
+    crate::jobs_ui::after_open(app, document, &name, path.as_deref(), &warnings, bytes.as_ref())?;
+    crate::jobs_ui::keep_last_active(app, order);
     Ok(json!({"document": index, "action": action}))
 }
 
@@ -361,6 +454,7 @@ pub fn arrive_memory(
     id: u64,
     name: String,
     path: Option<String>,
+    error_source: Option<String>,
     slot: Option<usize>,
     order: Option<crate::jobs_ui::OpenOrder>,
     estimated: u64,
@@ -368,19 +462,20 @@ pub fn arrive_memory(
     capacity_unknown: bool,
     uncertain_capacity_warning: bool,
 ) {
-    app.held_memory_prompts.push_back(MemoryPrompt { id, name, path, slot, order, estimated, available, capacity_unknown, uncertain_capacity_warning });
+    app.held_memory_prompts.push_back(MemoryPrompt {
+        id,
+        name,
+        path,
+        error_source,
+        slot,
+        order,
+        estimated,
+        available,
+        capacity_unknown,
+        uncertain_capacity_warning,
+    });
     app.prompt_order.push_back(PromptKind::Memory);
     advance_memory(app);
-}
-
-/// Whether a dialog's fields mark it as the high-memory confirmation.
-pub fn owns_memory(fields: &serde_json::Map<String, Value>) -> bool {
-    fields.contains_key(MEMORY_FIELD)
-}
-
-/// Draws the high-memory prompt's message body from its dialog fields.
-pub(crate) fn memory_body(ui: &mut egui::Ui, fields: &serde_json::Map<String, Value>) {
-    ui.label(fields.get("message").and_then(Value::as_str).unwrap_or_default());
 }
 
 /// Advances the shared open-prompt queue; memory prompts take their turn with damage and profile
@@ -389,8 +484,20 @@ pub fn advance_memory(app: &mut PhotocraftApp) {
     advance(app);
 }
 
-/// Builds and opens the confirmation dialog for a queued high-memory preflight.
+/// Opens the confirmation prompt for a queued high-memory preflight: Open or Cancel. Another
+/// family's prompt being open leaves it waiting: the next `take` pass tries again.
 fn show_memory(app: &mut PhotocraftApp, prompt: &MemoryPrompt) {
+    let shown = StandardPrompt::custom(memory_message(prompt))
+        .title(tl!("High Memory Photoshop Document"))
+        .button(PromptChoice::Proceed, tl!("Open"))
+        .button(PromptChoice::Cancel, tl!("Cancel"))
+        .tag(MemoryTag { id: prompt.id });
+    let _ = alerts::open_prompt(app, shown);
+}
+
+/// The text the high-memory prompt shows: the estimate against the available memory, the slowdown
+/// warning and, where they apply, the low-memory and unknown-capacity warnings.
+pub(crate) fn memory_message(prompt: &MemoryPrompt) -> String {
     let est_gb = prompt.estimated as f64 / (1u64 << 30) as f64;
     // An unmeasured capacity is never printed as a number, even if a stale measurement is
     // attached: the engine's `capacityUnknown` wins.
@@ -407,28 +514,17 @@ fn show_memory(app: &mut PhotocraftApp, prompt: &MemoryPrompt) {
     };
     message.push_str("\n\n");
     message.push_str(tl!("Opening this document uses more memory and may slow down your computer or other running applications."));
+    if available.is_some_and(|a| a.saturating_sub(prompt.estimated) < photocraft_io::memory::LOW_MEMORY_WARNING_MARGIN) {
+        message.push_str("\n\n");
+        message.push_str(tl!("Little memory would be left after opening this file. Close other apps first, or PhotoCraft may run out of memory."));
+    }
     if prompt.uncertain_capacity_warning {
         message.push_str("\n\n");
         message.push_str(tl!(
             "The estimate is above 8 GiB and the available memory is unknown, so this process or browser tab may run out of memory. You can still try to open it."
         ));
     }
-
-    let fields = [
-        (MEMORY_FIELD.into(), json!(true)),
-        ("__label".into(), json!(tl!("High Memory Photoshop Document"))),
-        ("name".into(), json!(prompt.name)),
-        ("id".into(), json!(prompt.id)),
-        ("message".into(), json!(message)),
-        ("estimated".into(), json!(prompt.estimated)),
-        ("available".into(), json!(available)),
-        ("capacityUnknown".into(), json!(prompt.capacity_unknown)),
-        ("uncertainCapacityWarning".into(), json!(prompt.uncertain_capacity_warning)),
-    ]
-    .into_iter()
-    .collect();
-
-    app.ui.open_dialog(crate::state::DialogKind::Command, fields);
+    message
 }
 
 /// Answers the front high-memory prompt: accepts and starts the approved open, or declines and
@@ -444,6 +540,7 @@ pub(crate) fn answer_memory(app: &mut PhotocraftApp, accept: bool) -> Result<Val
     let id = front.id;
     let name = front.name.clone();
     let path = front.path.clone();
+    let error_source = front.error_source.clone();
     let slot = front.slot;
     let order = front.order;
 
@@ -453,20 +550,34 @@ pub(crate) fn answer_memory(app: &mut PhotocraftApp, accept: bool) -> Result<Val
         Ok(r) => {
             if accept {
                 if let Some(job) = r.get("job").and_then(Value::as_u64) {
-                    app.jobs.opens.push(crate::jobs_ui::OpenTab { job: photocraft_engine::jobs::JobId(job), name: name.clone(), path, slot, order });
+                    app.jobs.opens.push(crate::jobs_ui::OpenTab {
+                        job: photocraft_engine::jobs::JobId(job),
+                        name: name.clone(),
+                        path,
+                        error_source: error_source.clone(),
+                        slot,
+                        order,
+                    });
                     app.jobs.focus = Some(photocraft_engine::jobs::JobId(job));
                     app.ui.chrome.home = None;
                     app.ui.status = crate::i18n::fmt(tl!("Opening {name}…"), &[("name", &name)]);
                     app.ui.status_error = false;
                 } else if let Some(result) = r.get("result") {
-                    let tab = crate::jobs_ui::OpenTab { job: photocraft_engine::jobs::JobId(0), name: name.clone(), path: path.clone(), slot, order };
+                    let tab = crate::jobs_ui::OpenTab {
+                        job: photocraft_engine::jobs::JobId(0),
+                        name: name.clone(),
+                        path: path.clone(),
+                        error_source: error_source.clone(),
+                        slot,
+                        order,
+                    };
                     if let Err(e) = crate::jobs_ui::finish_open_tab(app, &tab, result) {
                         app.ui.status = e;
                         app.ui.status_error = true;
                     }
                 }
             } else {
-                app.ui.status = crate::i18n::fmt(tl!("Cancelled opening {name}"), &[("name", &name)]);
+                app.ui.status = crate::i18n::fmt(tl!("Canceled opening {name}"), &[("name", &name)]);
                 app.ui.status_error = false;
                 crate::jobs_ui::end_batch(app);
             }
@@ -475,8 +586,13 @@ pub(crate) fn answer_memory(app: &mut PhotocraftApp, accept: bool) -> Result<Val
             Ok(r)
         }
         Err(err) => {
-            app.ui.status = err.clone();
-            app.ui.status_error = true;
+            let source = path.as_deref().or(error_source.as_deref()).unwrap_or(&name);
+            // A template may have reserved an Untitled name; presentation names its read source,
+            // while the returned error keeps the approval command's original wrapper.
+            let prefix = format!("{name}: ");
+            let error = err.strip_prefix(&prefix).unwrap_or(&err);
+            let reason = if name != crate::file_open::display_name(source) { error.strip_prefix(&prefix).unwrap_or(error) } else { error };
+            app.open_failed_in_batch(source, reason, order);
             crate::jobs_ui::end_batch(app);
             advance(app);
             crate::jobs_ui::end_batch(app);
@@ -484,3 +600,7 @@ pub(crate) fn answer_memory(app: &mut PhotocraftApp, accept: bool) -> Result<Val
         }
     }
 }
+
+#[cfg(test)]
+#[path = "missing_profile_remember_tests.rs"]
+mod missing_profile_remember_tests;

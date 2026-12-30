@@ -1,13 +1,13 @@
 use super::import::{
-    CHANNELS, CUSTOM_CELL, CUSTOM_OFFSET, CUSTOM_SCALE, DIFFUSE_MODES, EXTRUDE_DEPTH, EXTRUDE_DEPTHS, EXTRUDE_SIZE, EXTRUDE_TYPES, GALLERY_COMMAND, Known,
-    LENSES, MEZZOTINT_TYPES, NO_OPTIONS, OFFSET_FILL, POLAR_MODE, RADIAL_METHOD, RADIAL_QUALITY, RIPPLE_SIZE, SMART_BLUR_MODE, SMART_BLUR_QUALITY,
-    SMART_SHARPEN, SPHERIZE_MODE, TILE_COUNT, TILE_FILLS, TILE_OFFSET, TRACE_EDGES, UNDEFINED_AREAS, WAVE_TYPE, WIND_DIRECTIONS, WIND_METHODS, ZIGZAG_STYLE,
-    colour_rgbc, enum_param, from_hex, gallery_item, known_by_command, pf_range, pi_range, seed_param,
+    AUTO_COMMANDS, CHANNELS, CUSTOM_CELL, CUSTOM_OFFSET, CUSTOM_SCALE, DIFFUSE_MODES, EXTRUDE_DEPTH, EXTRUDE_DEPTHS, EXTRUDE_SIZE, EXTRUDE_TYPES,
+    GALLERY_COMMAND, Known, LENSES, MEZZOTINT_TYPES, NO_OPTIONS, OFFSET_FILL, POLAR_MODE, RADIAL_METHOD, RADIAL_QUALITY, RIPPLE_SIZE, SMART_BLUR_MODE,
+    SMART_BLUR_QUALITY, SMART_SHARPEN, SPHERIZE_MODE, TILE_COUNT, TILE_FILLS, TILE_OFFSET, TRACE_EDGES, UNDEFINED_AREAS, WAVE_TYPE, WIND_DIRECTIONS,
+    WIND_METHODS, ZIGZAG_STYLE, colour_rgbc, enum_param, from_hex, gallery_item, known_by_command, pf_range, pi_range, seed_param,
 };
 use super::placed::enumv;
 use super::{
     Class, Descriptor, FilterStack, Id, J, ReferenceItem, SmartFilter, UNSUPPORTED_FILTER, UnicodeString, Value, camera_raw, displace, hue_sat,
-    perspective_warp,
+    perspective_warp, puppet,
 };
 
 // ---------- writing ----------
@@ -101,6 +101,17 @@ fn adjustments(p: &J, curves: bool) -> Result<Value, String> {
     Ok(Value::List(list))
 }
 
+/// The `Adjs` entry of a Levels filter saved with Auto: the flag of `command` and no values (#28028). `None` for
+/// the plain Levels command.
+fn auto_levels(command: &str, p: &J) -> Result<Option<Value>, String> {
+    let Some((flag, _)) = AUTO_COMMANDS.iter().find(|(_, auto)| *auto == command) else { return Ok(None) };
+    if let Some(key) = p.as_object().and_then(|o| o.keys().find(|key| !is_meta(key))) {
+        return Err(format!("setting `{key}` has no PSD equivalent"));
+    }
+    let entry = Descriptor::new("LvlA").with("Chnl", channel_ref(b"Cmps")).with(flag, Value::Boolean(true));
+    Ok(Some(Value::List(vec![Value::Descriptor(entry)])))
+}
+
 /// Crystallize's and Pointillize's cell size range (`ClSz`, a `long`).
 pub(super) const CELL_SIZE: (i32, i32) = (3, 300);
 
@@ -151,15 +162,21 @@ fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
             .with("SmBQ", enum_param(p, "quality", "high", "SmBQ", &SMART_BLUR_QUALITY)?)
             .with("SmBM", enum_param(p, "mode", "normal", "SmBM", &SMART_BLUR_MODE)?),
         "RdlB" => {
-            // Photoshop wrote no centre key for a centred blur; an off-centre one is unmeasured.
-            for k in ["centerX", "centerY"] {
-                if (pf_range(p, k, 0.5, 0.0, 1.0)? - 0.5).abs() > 1e-9 {
-                    return Err("an off-centre Radial Blur centre is not written to PSD".into());
-                }
-            }
-            d.with("Amnt", pi_range(p, "amount", 10.0, 1, 100)?)
+            let d = d
+                .with("Amnt", pi_range(p, "amount", 10.0, 1, 100)?)
                 .with("BlrM", enum_param(p, "method", "spin", "BlrM", &RADIAL_METHOD)?)
-                .with("BlrQ", enum_param(p, "quality", "good", "BlrQ", &RADIAL_QUALITY)?)
+                .with("BlrQ", enum_param(p, "quality", "good", "BlrQ", &RADIAL_QUALITY)?);
+            // An explicit centre is stored even at the midpoint or beyond the edge (#30154).
+            if p["centerX"].is_null() && p["centerY"].is_null() {
+                d
+            } else {
+                let coordinate = |key: &str| match p.get(key) {
+                    None | Some(J::Null) => Ok(Value::Double(0.5)),
+                    Some(v) => v.as_f64().filter(|x| x.is_finite()).map(Value::Double).ok_or_else(|| format!("setting `{key}` is not a number")),
+                };
+                let centre = Descriptor::new("Pnt ").with("Hrzn", coordinate("centerX")?).with("Vrtc", coordinate("centerY")?);
+                d.with("Cntr", Value::Descriptor(centre))
+            }
         }
         "Msc " => d.with("ClSz", unit(b"#Pxl", pf(p, "cellSize", 10.0))),
         // Photoshop's Mezzotint has no seed (it is random on every render), so `seed` is not saved.
@@ -193,7 +210,7 @@ fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
         }
         // Photoshop stores no random seed for these: `seed` is ours only and is not written.
         "Dfs " => d.with("Md  ", enum_out(p, "mode", "normal", "DfsM", &DIFFUSE_MODES)?),
-        "TrcC" => d.with("Lvl ", pi_in(p, "level", 128.0, 0, 255)).with("Edg ", enum_out(p, "edge", "lower", "CntE", &TRACE_EDGES)?),
+        "TrcC" => d.with("Lvl ", pi_in(p, "level", 128.0, 0, 255)).with("Edg ", enum_out(p, "edge", "upper", "CntE", &TRACE_EDGES)?),
         "Crst" => d.with("ClSz", pi_in(p, "cellSize", 10.0, CELL_SIZE.0, CELL_SIZE.1)),
         "Pntl" => d.with("ClSz", pi_in(p, "cellSize", 5.0, CELL_SIZE.0, CELL_SIZE.1)),
         // Photoshop stores no random seed for these: our `seed` is not written.
@@ -240,7 +257,7 @@ fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
         }
         "Fbrs" => d.with("Vrnc", pi(p, "variance", 16.0)).with("Strg", pi(p, "strength", 4.0)).with("RndS", seed_param(p)),
         "Clds" | "DfrC" => d.with("FlRs", seed_param(p)),
-        "Lvls" => d.with("Adjs", adjustments(p, false)?),
+        "Lvls" => d.with("Adjs", auto_levels(k.command, p)?.map_or_else(|| adjustments(p, false), Ok)?),
         "Crvs" => d.with("Adjs", adjustments(p, true)?),
         "adaptCorrect" => {
             if p.as_object().is_some_and(|o| o.keys().any(|k| !is_meta(k))) {
@@ -308,6 +325,12 @@ pub fn item_for_filter(f: &SmartFilter) -> Result<Descriptor, String> {
     }
     if perspective_warp::handles(&f.command) {
         return perspective_warp::export_item(f);
+    }
+    if f.command == puppet::COMMAND && f.params.get(puppet::TEMPLATE_KEY).is_some() {
+        let mut d = puppet::export_item(&f.params)?;
+        set(&mut d, "blendOptions", blend_options(f));
+        set(&mut d, "enab", Value::Boolean(f.visible));
+        return Ok(d);
     }
     if f.command == UNSUPPORTED_FILTER {
         let raw = f.params.get("psd").and_then(J::as_str).and_then(from_hex).ok_or("its filter data is missing")?;
