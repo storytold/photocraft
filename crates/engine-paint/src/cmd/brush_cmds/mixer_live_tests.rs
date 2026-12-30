@@ -212,6 +212,29 @@ fn mixer_sample_is_spatial_and_keeps_document_pixels() {
     assert!(s.tools.mixer.spatial.as_ref().unwrap().iter().any(|p| p[0] > 0.9 && p[1] < 0.1 && p[3] > 0.9));
 }
 
+#[test]
+fn tilted_mixer_reloads_and_previews_the_vertical_end_of_a_turned_tip() {
+    let mut s = fixture(PixelFormat::RGBA8);
+    // Only the stretched end reaches the blue stripe, 22–28 px above the sample point.
+    s.edit("stripe", |doc, id| {
+        let surface = crate::channel_cmds::target_surface(doc, *id, &json!({}))?.0;
+        surface.fill_rect(Rect::new(40, 20, 56, 26), &[0.0, 0.0, 1.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let mut p = json!({"points":[[48,48,0.5,45,0]],"size":60,"sampleAllLayers":false,"wet":0,"mix":0,
+        "brush":{"angle":90.0,"pressureSize":false,"hardness":1.0,"shapeDynamics":{"enabled":true,"size":{"control":"penTilt"},"tiltScale":2.0}}});
+    s.execute("brush.mixer.sample", p.clone()).unwrap();
+    p["points"] = json!([[144, 48, 0.5, 45, 0]]);
+    let live = LiveMixer::begin(&s, &p).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let preview = live.doc.layer(id).unwrap().surface().unwrap();
+    assert!(preview.rgba(144, 23)[2] > 0.9 && preview.rgba(144, 23)[3] > 0.5);
+    s.execute("paint.mixerBrush", p).unwrap();
+    let bounds = s.active().unwrap().doc.bounds();
+    assert_eq!(preview.read_region(bounds), target(&s).read_region(bounds));
+}
+
 /// Smoothing tails match replay and invalid input cannot mutate the last valid preview.
 #[test]
 fn mixer_live_smoothing_tail_and_invalid_input() {

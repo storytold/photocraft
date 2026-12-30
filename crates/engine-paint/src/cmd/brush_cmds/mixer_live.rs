@@ -501,7 +501,7 @@ pub(super) fn sample(s: &mut Session, p: &Value) -> Result<Value> {
                 if dab.flip_y {
                     v = -v;
                 }
-                let (mut dx, mut up) = (u * cos + v * sin, u * sin - v * cos);
+                let (mut dx, mut up) = (u * cos + v * sin, (u * sin - v * cos) * dab.height_factor());
                 if !(0.999..=1.0).contains(&dab.proj_scale) {
                     let (sin, cos) = dab.proj_angle.sin_cos();
                     let along = (dx * cos + up * sin) * (dab.proj_scale.max(0.05) - 1.0);

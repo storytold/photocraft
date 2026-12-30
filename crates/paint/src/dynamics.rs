@@ -1106,10 +1106,11 @@ pub(crate) fn unfloored_base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
     // Diameter, as in the reference (#17766).
     if b.pressure_size {
         f = s.point.pressure.clamp(0.0, 1.0);
-    } else if sd.enabled && !matches!(sd.size.control, Control::Off | Control::PenTilt) {
-        // Pen Tilt does not shrink the size; Tilt Scale stretches the tip's height (`tilt_height`).
+    } else if sd.enabled && sd.size.control != Control::Off {
+        // With Pen Tilt, pressure sets the diameter before the lean stretches the tip (#27553).
+        let value = if sd.size.control == Control::PenTilt { s.point.pressure.clamp(0.0, 1.0) } else { dynamic_value(&sd.size, s) };
         let min = sd.size.minimum.clamp(0.0, 1.0);
-        f = min + (1.0 - min) * dynamic_value(&sd.size, s);
+        f = min + (1.0 - min) * value;
     }
     b.size * f
 }
@@ -1192,9 +1193,47 @@ fn nominal_step_len(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {
     let step = if brush.build_up { step.saturating_sub(1) } else { step };
     let s = StepInput { point: *p, direction: 0.0, initial_direction: 0.0, step, path: 0.0, timed: false };
     let d = base_diameter(brush, &s).max(1.0);
-    let short_axis =
-        if !brush.spacing_enabled || (brush.aliased && brush.square) { d } else { d * (brush.roundness.clamp(0.01, 1.0) * tilt_height(brush, p)).min(1.0) };
+    let short_axis = if !brush.spacing_enabled || (brush.aliased && brush.square) {
+        d
+    } else {
+        let ro = brush.roundness.clamp(0.01, 1.0);
+        let height = tilt_height(brush, p);
+        if height == 1.0 || ro == 1.0 {
+            d * ro
+        } else {
+            let angle = &brush.shape_dynamics.angle;
+            let turn = brush.angle + control_angle(angle.control, angle.fade_steps, &s);
+            let turn = document_angle(brush, p, turn);
+            d * stretched_short_axis(ro, height, turn.to_radians())
+        }
+    };
     f64::from(short_axis * brush.spacing.max(0.01))
+}
+
+/// After any flips, which mirror the tip on screen, apply the view and pen rotation.
+fn document_angle(brush: &BrushSettings, p: &StrokePoint, mut angle: f32) -> f32 {
+    let shape = &brush.shape_dynamics;
+    if brush.view_angle != 0.0 && BrushSettings::follows_screen(&brush.tip, brush.roundness, shape) {
+        angle += brush.view_angle;
+    }
+    if shape.enabled && shape.brush_projection {
+        angle += p.rotation;
+    }
+    angle
+}
+
+/// Short diameter of a rotated unit ellipse stretched along document Y. The squared axes are
+/// the eigenvalues of the transformed ellipse. Their product is the squared area scale.
+fn stretched_short_axis(ro: f32, height: f32, angle: f32) -> f32 {
+    if angle == 0.0 {
+        return (ro * height).min(1.0);
+    }
+    let (sin, cos) = angle.sin_cos();
+    let width2 = cos * cos + (ro * sin).powi(2);
+    let height2 = height * height * (sin * sin + (ro * cos).powi(2));
+    let cross = height * cos * sin * (1.0 - ro * ro);
+    let major = (0.5 * (width2 + height2 + (width2 - height2).hypot(2.0 * cross))).sqrt();
+    ro * height / major
 }
 
 /// Builds the primary dabs of a step (Shape Dynamics, Scattering, Transfer, Color, Texture depth).
@@ -1281,16 +1320,14 @@ impl DabBuilder {
                     }
                 }
             }
-            // After the flips: they mirror the tip on the screen.
-            if b.view_angle != 0.0 && BrushSettings::follows_screen(&b.tip, b.roundness, sd) {
-                angle += b.view_angle;
-            }
-            // Tilt Scale and Brush Projection (Shape Dynamics).
-            // The stretched height stops at the largest brush size.
-            let height = tilt_height(b, &s.point).min((MAX_BRUSH_SIZE / (diameter * roundness)).max(1.0));
+            let angle = document_angle(b, &s.point, angle).to_radians();
             let (proj_angle, proj_scale) = pen_projection(b, &s.point, diameter);
-            if sd.enabled && sd.brush_projection {
-                angle += s.point.rotation;
+            // Tilt Scale grows the rotated tip vertically in the document. Limit its final height.
+            let mut height = tilt_height(b, &s.point);
+            if height > 1.0 {
+                let (sin, cos) = angle.sin_cos();
+                let span = diameter * sin.hypot(roundness * cos);
+                height = height.min((MAX_BRUSH_SIZE / span).max(1.0));
             }
             // Jittered sizes, flattened and projected tips were not measured: they keep the plain dab. The
             // settings decide, so a stroke does not switch shape where a jittered dab lands on full size.
@@ -1365,7 +1402,7 @@ impl DabBuilder {
                 center: c,
                 radius,
                 alpha: flow.clamp(0.0, 1.0),
-                angle: angle.to_radians(),
+                angle,
                 roundness,
                 height,
                 flip_x: fx,
@@ -1606,6 +1643,7 @@ struct BackgroundEraserStamp {
     at: Point,
     radius: f64,
     short_radius: f64,
+    height: f64,
     sin: f64,
     cos: f64,
 }
@@ -1614,6 +1652,8 @@ impl BackgroundEraserStamp {
     fn reaches_half_tip(&self, at: Point) -> bool {
         let (dx, dy) = (at.x - self.at.x, self.at.y - at.y);
         let distance_squared = dx * dx + dy * dy;
+        // Project the document direction onto the vertically stretched axes.
+        let dy = dy * self.height;
         let (along, across) = (dx * self.cos + dy * self.sin, dy * self.cos - dx * self.sin);
         // Divide the right side by distance_squared to get the ellipse's squared half-extent in this direction.
         // A relative tolerance keeps decimal spacing on the nominal grid at the exact half-tip boundary.
@@ -1626,7 +1666,10 @@ impl BackgroundEraserStamp {
     /// Distance to the boundary of an ellipse wholly inside the rejected region. The true half-extent
     /// uses the tip's support function. Cauchy–Schwarz bounds that from below by the ellipse's radial extent.
     fn rejected_run(&self, point: StrokePoint, dx: f64, dy: f64) -> f64 {
-        let normalize = |x: f64, y: f64| [(x * self.cos + y * self.sin) / self.radius, (y * self.cos - x * self.sin) / self.short_radius];
+        let normalize = |x: f64, y: f64| {
+            let y = y / self.height;
+            [(x * self.cos + y * self.sin) / self.radius, (y * self.cos - x * self.sin) / self.short_radius]
+        };
         let [x, y] = normalize(point.x - self.at.x, self.at.y - point.y);
         let [vx, vy] = normalize(dx, -dy);
         let c = x * x + y * y - Self::EDGE_TOLERANCE.recip();
@@ -1667,7 +1710,14 @@ impl BackgroundEraserSpacing {
         );
         if let Some(tip) = dabs.get(first) {
             let (sin, cos) = f64::from(tip.angle).sin_cos();
-            self.last = Some(BackgroundEraserStamp { at, radius: f64::from(tip.radius), short_radius: f64::from(tip.half_height()), sin, cos });
+            self.last = Some(BackgroundEraserStamp {
+                at,
+                radius: f64::from(tip.radius),
+                short_radius: f64::from(tip.half_height()),
+                height: f64::from(tip.height_factor()),
+                sin,
+                cos,
+            });
             walker.step += 1;
         }
         true
@@ -1679,26 +1729,31 @@ impl BackgroundEraserSpacing {
 
     fn constant_pitch(brush: &BrushSettings, from: &StrokePoint, to: &StrokePoint, step: u64) -> bool {
         let shape = &brush.shape_dynamics;
-        // The lean stretches the tip, and with it the pitch, at every size and Pressure for Size. Not
-        // at Tilt Scale 0, nor on a round tip, whose short axis is its width.
-        let stretches = shape.enabled && shape.size.control == Control::PenTilt && shape.tilt_scale > 0.0 && brush.roundness < 1.0;
-        if stretches && (from.tilt_x != to.tilt_x || from.tilt_y != to.tilt_y) {
+        let same_tilt = from.tilt_x == to.tilt_x && from.tilt_y == to.tilt_y;
+        let constant = |d: &Dynamic| match d.control {
+            Control::Off | Control::Direction | Control::InitialDirection => true,
+            Control::Fade => step >= u64::from(d.fade_steps.max(1)),
+            Control::PenPressure => from.pressure == to.pressure,
+            Control::PenTilt => same_tilt,
+            Control::StylusWheel => from.wheel == to.wheel,
+            Control::Rotation => from.rotation == to.rotation,
+        };
+        // A flat tip's short axis changes with both lean and rotation, even at constant pressure.
+        let tilt_size = shape.enabled && shape.size.control == Control::PenTilt;
+        if tilt_size
+            && shape.tilt_scale > 0.0
+            && brush.roundness < 1.0
+            && (!same_tilt || !constant(&shape.angle) || (shape.brush_projection && from.rotation != to.rotation))
+        {
             return false;
         }
         if brush.size <= 1.0 {
             return true;
         }
-        if brush.pressure_size {
+        if brush.pressure_size || tilt_size {
             return from.pressure == to.pressure;
         }
-        !shape.enabled
-            || match shape.size.control {
-                Control::Off | Control::Direction | Control::InitialDirection | Control::PenTilt => true,
-                Control::Fade => step >= u64::from(shape.size.fade_steps.max(1)),
-                Control::PenPressure => from.pressure == to.pressure,
-                Control::StylusWheel => from.wheel == to.wheel,
-                Control::Rotation => from.rotation == to.rotation,
-            }
+        !shape.enabled || constant(&shape.size)
     }
 
     fn walk(&mut self, walker: &mut PathWalker, builder: &mut DabBuilder, brush: &BrushSettings, point: StrokePoint, dabs: &mut Vec<Dab>) {
