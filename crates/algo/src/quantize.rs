@@ -169,15 +169,16 @@ fn forced_colors(f: Forced) -> Vec<Rgb8> {
     }
 }
 
-/// The colours of an opaque image, counted part by part as [`build_palette`] counts them, up to one more than Exact holds.
+/// The colours of an image's opaque pixels, counted part by part as [`build_palette`] counts them, up to one more than
+/// Exact holds.
 #[derive(Default)]
 pub struct ImageColors(std::collections::HashSet<Rgb8>);
 
 impl ImageColors {
-    /// Adds the colours of `px` and tells whether Exact can still hold them all.
+    /// Adds the colours of the opaque pixels of `px` and tells whether Exact can still hold them all.
     pub fn add(&mut self, px: &[[f32; 4]]) -> bool {
         let mut last = None;
-        for color in px.iter().map(rgb8) {
+        for color in px.iter().filter(|p| p[3] >= 1.0).map(rgb8) {
             if last.replace(color) != Some(color) && self.0.insert(color) && !self.fit_exact() {
                 break;
             }

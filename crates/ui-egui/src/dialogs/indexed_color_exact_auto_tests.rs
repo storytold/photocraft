@@ -136,6 +136,28 @@ fn values_chosen_by_hand_on_a_small_image_are_remembered() {
     assert_eq!(shown(&app, id), is("perceptual", 16, "primaries"));
 }
 
+/// Forced opens on None where the remembered one has no room. A choice made there is remembered, None left as it is isn't.
+#[test]
+fn a_forced_choice_replaces_the_one_that_did_not_fit() {
+    for (chosen, remembered) in [(Some("blackWhite"), "blackWhite"), (Some("primaries"), "primaries"), (None, "web")] {
+        let mut app = app();
+        image(&mut app, 300);
+        let id = open(&mut app);
+        set(&mut app, id, "forced", json!("web"));
+        close(&mut app, id, true);
+        image(&mut app, 200);
+        let id = open(&mut app);
+        assert_eq!(shown(&app, id), is("exact", 200, "none"));
+        if let Some(chosen) = chosen {
+            set(&mut app, id, "forced", json!(chosen));
+        }
+        close(&mut app, id, true);
+        image(&mut app, 300);
+        let id = open(&mut app);
+        assert_eq!(shown(&app, id), is("selective", 256, remembered), "{chosen:?}");
+    }
+}
+
 /// An image with transparency was not measured: it opens as before, and an Exact chosen there is remembered.
 #[test]
 fn an_image_with_transparency_opens_on_the_remembered_palette() {
@@ -202,5 +224,32 @@ fn a_recorded_step_opens_on_its_own_values() {
         close(&mut app, id, false);
         let id = crate::panels::actions::open_recorded_editor(&mut app, COMMAND, &json!({})).unwrap();
         assert_eq!(shown(&app, id).0, "selective", "{colors} colours: a step without a palette");
+    }
+}
+
+/// Exact can't hold more than 256 opaque colours, whatever the clear pixels count as and wherever they are.
+#[test]
+fn more_than_256_opaque_colours_grey_exact_beside_clear_pixels_too() {
+    let mut app = app();
+    for clear in [0, 399] {
+        for (colors, palette) in [(300, "selective"), (200, "exact")] {
+            app.run("file.new", json!({"width": 20, "height": 20, "background": "transparent"})).unwrap();
+            app.sync_views();
+            let id = open(&mut app);
+            set(&mut app, id, "palette", json!("exact"));
+            close(&mut app, id, true);
+            image(&mut app, colors);
+            app.run("layer.new.layerFromBackground", json!({})).unwrap();
+            app.session
+                .edit("fixture", |doc, active| {
+                    doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().write_pixel(clear % 20, clear / 20, &[0.0; 4]);
+                    Ok(())
+                })
+                .unwrap();
+            app.sync_views();
+            let id = open(&mut app);
+            assert_eq!(shown(&app, id).0, palette, "{colors} colours, clear pixel {clear}");
+            close(&mut app, id, false);
+        }
     }
 }

@@ -99,3 +99,27 @@ fn the_colours_of_an_image_too_large_to_convert_are_not_counted() {
     assert!(image_colors(&s).is_none());
     assert!(s.execute("image.mode.indexedColor", json!({"palette": "exact"})).is_err());
 }
+
+/// A clear pixel gives the same answer in the first band and in a later one, which too many colours leave unread (#29024).
+#[test]
+fn a_clear_pixel_counts_the_same_wherever_it_is() {
+    let side = 3000;
+    assert!(photocraft_compose::band_rows_for(side as u32, 0) < side, "more than one band");
+    for (colors, counted) in [(300, Some(257)), (200, None)] {
+        for clear in [1, side - 1] {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": side, "height": side, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
+            s.execute("layer.new.layerFromBackground", json!({})).unwrap();
+            s.edit("fixture", |doc, _| {
+                let surface = doc.layers[0].surface_mut().unwrap();
+                for i in 0..colors {
+                    surface.write_pixel(i, 0, &[(i % 256) as f32 / 255.0, (i / 256) as f32, 0.0, 1.0]);
+                }
+                surface.write_pixel(0, clear, &[0.0; 4]);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(image_colors(&s).map(|c| c.count()), counted, "{colors} colours, clear pixel in row {clear}");
+        }
+    }
+}

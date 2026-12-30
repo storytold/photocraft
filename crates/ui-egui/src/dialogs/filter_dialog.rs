@@ -2248,7 +2248,8 @@ const EXACT: &str = "exact";
 const AUTOMATIC_EXACT: &str = "automaticExact";
 
 /// How the Indexed Color dialog opens on the active image (#29024): on Exact with the image's number of colours when it
-/// has at most 256, else with Exact greyed. An image with transparency was not measured and opens as remembered.
+/// has at most 256, else with Exact greyed. An image with transparency was not measured: it opens as remembered, with
+/// Exact greyed only where its opaque pixels alone have more than 256 colours.
 struct IndexedOpening {
     exact_greyed: bool,
     /// The values that replace the remembered ones.
@@ -2286,9 +2287,13 @@ impl IndexedOpening {
         Some(Self { exact_greyed: false, values })
     }
 
-    /// The keys an automatic Exact sets, for the dialog's captured state.
+    /// The values an automatic Exact sets, for the dialog's captured state.
     fn captured(&self) -> Value {
-        if self.exact_greyed { Value::Null } else { json!({ AUTOMATIC_EXACT: self.values.iter().map(|(key, _)| *key).collect::<Vec<_>>() }) }
+        if self.exact_greyed {
+            Value::Null
+        } else {
+            json!({ AUTOMATIC_EXACT: self.values.iter().map(|(key, value)| ((*key).to_owned(), json!(value))).collect::<serde_json::Map<_, _>>() })
+        }
     }
 
     /// Sets the values in the open dialog `id`: its opening laid the remembered ones over the given fields.
@@ -2308,14 +2313,15 @@ fn grey_exact(params: Vec<Param>, opening: Option<&IndexedOpening>) -> Vec<Param
     params.into_iter().map(|p| if p.key == "palette" { p.disabled_options([EXACT]) } else { p }).collect()
 }
 
-/// What the Indexed Color dialog remembered for the values an automatic Exact sets, when `result` kept that palette: it
-/// does not replace them.
+/// What the Indexed Color dialog remembered for the values an automatic Exact sets, when `result` kept that palette: those
+/// left as they were set do not replace it.
 fn held_by_automatic_exact(ctx: &egui::Context, command: &str, captured: &Value, result: &ParamResult) -> Vec<(String, Option<FieldValue>)> {
     if command != INDEXED_COLOR || result.fields.text("palette") != Some(EXACT) {
         return Vec::new();
     }
-    let set = captured.get(AUTOMATIC_EXACT).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
-    set.map(|key| (key.to_owned(), saved_field(ctx, command, key))).collect()
+    let set = captured.get(AUTOMATIC_EXACT).and_then(Value::as_object).into_iter().flatten();
+    let unchanged = set.filter(|(key, value)| result.fields.get(key).is_some_and(|kept| json!(kept) == **value));
+    unchanged.map(|(key, _)| (key.clone(), saved_field(ctx, command, key))).collect()
 }
 
 /// Define Brush Preset's Name row: it opens focused with its whole text selected, so typing replaces the default name

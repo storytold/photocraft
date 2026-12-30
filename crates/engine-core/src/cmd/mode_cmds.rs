@@ -492,23 +492,23 @@ fn indexed_gray_settings(s: &Session) -> (bool, TransformOptions) {
 }
 
 /// The colours Indexed Color would count in the active image, read only until there are too many for Exact (#29024).
-/// `None` for an image with transparency, where Transparency and Matte decide, and for one too large to convert.
+/// `None` for an image with transparency, where Transparency and Matte decide, unless its opaque pixels alone have too
+/// many colours. `None` too for an image too large to convert.
 pub fn image_colors(s: &Session) -> Option<quantize::ImageColors> {
     let doc = &s.active()?.doc;
     check_composite(doc, CMD_INDEXED).ok()?;
     let (default_gray, options) = indexed_gray_settings(s);
     let gray = gray_to_working_rgb(doc, default_gray, options).ok()?;
     let mut colors = quantize::ImageColors::default();
+    let mut transparent = false;
     let read = photocraft_compose::render_bands(doc, doc.bounds(), 0, |mut band| {
-        if band.px.iter().any(|p| p[3] < 1.0) {
-            return Err(None);
-        }
+        transparent |= band.px.iter().any(|p| p[3] < 1.0);
         if let Some((_, transform)) = &gray {
             convert_gray(transform, band.px.iter_mut().map(|p| p.as_mut_slice())).map_err(|_| None)?;
         }
         if colors.add(&band.px) { Ok(()) } else { Err(Some(())) }
     });
-    (read != Err(None)).then_some(colors)
+    (read != Err(None) && !(transparent && colors.fit_exact())).then_some(colors)
 }
 
 /// Replace the document's layers by one 8-bit layer holding `px` in `mode`'s storage format.
