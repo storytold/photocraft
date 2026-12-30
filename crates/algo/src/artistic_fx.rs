@@ -483,7 +483,7 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::ConteCrayon => 0,
         F::GraphicPen => (g("strokeLength") / 2.0) as i32 + 2,
         F::HalftonePattern => gs(halftone_cell(e) * 0.15),
-        F::NotePaper => gs(1.0) + gs(1.2) + 2,
+        F::NotePaper => 3,
         F::Photocopy => gs(photocopy_sigma(g("detail"))),
         F::Plaster => gs(0.5 + g("smoothness") * 0.8) + gs(1.5) + 2,
         F::Stamp => gs(0.3 + g("smoothness") * 0.3),
@@ -1515,17 +1515,61 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             }
         }
         F::NotePaper => {
-            let (bal, gr, rel) = (g("imageBalance") / 50.0, g("graininess") / 20.0, g("relief") / 25.0);
-            let mut l = win.c.iter().map(channel_mean).collect::<Vec<f32>>();
-            blur1(&mut l, w, h, 1.0);
-            let mut m: Vec<f32> = l.iter().map(|&v| smoothstep(bal - 0.05, bal + 0.05, v)).collect();
-            blur1(&mut m, w, h, 1.2);
-            let (gx, gy) = sobel(&m, w, h);
+            let (bal, gr, rel) = (g("imageBalance"), g("graininess") / 20.0, g("relief") / 25.0);
+            let thr = if bal <= 0.0 {
+                -0.01
+            } else if bal <= 25.0 {
+                (126.0 / 255.0) * (bal / 25.0)
+            } else {
+                (126.0 + (253.0 - 126.0) * ((bal - 25.0) / 25.0)) / 255.0
+            };
+            let dark_mask: Vec<bool> = win.c.iter().map(|p| channel_mean(p) < thr).collect();
+            let fg_darker = match lum(&fg).total_cmp(&lum(&bg)) {
+                std::cmp::Ordering::Less => true,
+                std::cmp::Ordering::Greater => false,
+                std::cmp::Ordering::Equal => fg
+                    .iter()
+                    .zip(bg)
+                    .find_map(|(a, b)| match a.total_cmp(&b) {
+                        std::cmp::Ordering::Equal => None,
+                        ord => Some(ord.is_lt()),
+                    })
+                    .unwrap_or(true),
+            };
+            let (darker, lighter) = if fg_darker { (fg, bg) } else { (bg, fg) };
+            let lift = (179.0 / 255.0) * lum(&lighter).clamp(0.0, 1.0);
+            let dark_max = darker[0].max(darker[1]).max(darker[2]);
+            let dark_paper = if dark_max < 1e-4 {
+                [lift, lift, lift]
+            } else if dark_max < lift {
+                let s = lift / dark_max;
+                [darker[0] * s, darker[1] * s, darker[2] * s]
+            } else {
+                darker
+            };
             for i in 0..win.c.len() {
+                let is_dark = dark_mask[i];
+                let yi = i / w;
+                let xi = i % w;
+                let edge_shade = if is_dark && rel > 0.0 {
+                    if yi >= 1 && !dark_mask[(yi - 1) * w + xi] {
+                        1.0 - 0.85 * rel
+                    } else if yi >= 2 && !dark_mask[(yi - 2) * w + xi] {
+                        1.0 - 0.50 * rel
+                    } else {
+                        1.0
+                    }
+                } else {
+                    1.0
+                };
                 let (x, y) = win.xy(i);
-                let n = (hash01(x, y, 0, 161) - 0.5) * gr * 0.3;
-                let f = shade(gx[i], gy[i], light_dir("topLeft"), rel * 6.0).clamp(0.0, 2.0);
-                win.c[i] = map(mix(fg, bg, m[i]), |v| (v + n) * f);
+                let fy = y as f32;
+                let fx = x as f32 / 3.5;
+                let fine = (hash01(x, y, 0, 161) - 0.5) * 3.464;
+                let emboss = (vnoise(fx, fy, 162) - vnoise(fx, fy - 1.0, 162)) * 3.0;
+                let delta = gr * (-0.035 + 0.060 * fine + 1.15 * rel * rel * emboss);
+                let base = if is_dark { dark_paper } else { lighter };
+                win.c[i] = map(base, |v| ((v + delta) * edge_shade).clamp(0.0, 1.0));
             }
         }
         F::Photocopy => {
