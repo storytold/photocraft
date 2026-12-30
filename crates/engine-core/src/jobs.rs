@@ -2129,6 +2129,10 @@ impl Session {
             || adjustment
             || id == "filter.distort.displace"
             || crate::video_cmds::PIXEL_CHECKED_IDS.contains(&id)
+            // A Levels preset load or Levels Auto refuses a damaged preset file, an unknown algorithm or a canvas
+            // too large to analyse.
+            || id == "levels.presets.load"
+            || id == "levels.auto"
         {
             self.active.and_then(|index| {
                 self.docs
