@@ -78,3 +78,44 @@ fn leave_no_dark_rim_where_an_opaque_shape_meets_transparency() {
     assert!(rim(&low) > rim(&normal) - 1.0, "rim {} against {}", rim(&low), rim(&normal));
     assert!((levels(&low.pixel(35, 20)[..3]) - 48.0).abs() < 0.5);
 }
+
+#[test]
+fn smooth_a_noisy_opaque_shape_up_to_transparency_without_a_dark_rim() {
+    let area = Rect::new(0, 0, 80, 120);
+    let shape = Rect::new(20, 10, 60, 110);
+    let mut src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+    src.fill_rect(area, &[0.0; 4]);
+    src.fill_rect(shape, &[48.0 / 255.0, 48.0 / 255.0, 48.0 / 255.0, 1.0]);
+    let add = FilterParams::AddNoise { amount: 10.0, distribution: Distribution::Gaussian, monochromatic: true, seed: 56 };
+    let src = apply(&src, &add, shape, area, None);
+    let run = |preserve_details| {
+        let p = FilterParams::ReduceNoise { strength: 2.0, preserve_details, reduce_color_noise: 0.0, sharpen_details: 0.0, remove_jpeg_artifact: false };
+        apply(&src, &p, area, area, None)
+    };
+    let (low, normal) = (run(0.0), run(60.0));
+    // Mean and deviation of the brightness in one column of the shape.
+    let column = |image: &Surface, x| {
+        let values: Vec<f32> = (12..108).map(|y| levels(&image.pixel(x, y)[..3])).collect();
+        let mean = values.iter().sum::<f32>() / values.len() as f32;
+        (mean, (values.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / values.len() as f32).sqrt())
+    };
+    for x in [20, 59] {
+        let (rim, noise) = column(&low, x);
+        let (normal_rim, normal_noise) = column(&normal, x);
+        assert!(rim > normal_rim - 1.0, "rim {rim} against {normal_rim}");
+        assert!(noise < 0.8 * normal_noise, "edge noise {noise} against {normal_noise}");
+    }
+}
+
+#[test]
+fn keep_the_end_of_a_thin_line_on_a_transparent_layer() {
+    let area = Rect::new(0, 0, 60, 40);
+    let mut src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+    src.fill_rect(area, &[0.0; 4]);
+    src.fill_rect(Rect::new(20, 10, 21, 30), &[24.0 / 255.0, 24.0 / 255.0, 24.0 / 255.0, 1.0]);
+    let p = FilterParams::ReduceNoise { strength: 3.0, preserve_details: 0.0, reduce_color_noise: 0.0, sharpen_details: 0.0, remove_jpeg_artifact: false };
+    let out = apply(&src, &p, area, area, None);
+    // The plain filter already takes it to 20; the stronger smoothing adds nothing on top.
+    let end = levels(&out.pixel(20, 10)[..3]);
+    assert!(end > 19.0, "line end {end}");
+}

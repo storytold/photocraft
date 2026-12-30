@@ -177,62 +177,72 @@ fn guide_moments(g: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     moments
 }
 
-/// Local deviations, in levels, between which the extra smoothing of [`guided_luma`] fades out.
+/// Local deviations, in levels, between which the extra smoothing of [`luma_fit`] fades out.
 const SPECK_DEVIATION: f32 = 24.0;
 const LINE_DEVIATION: f32 = 30.0;
 
-/// Variance of `g` in each window weighted by `alpha`, so hidden colour of transparent pixels does not count.
-/// Windows without coverage have none.
-fn covered_variance(g: &[f32], alpha: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
-    let mut moments = Vec::with_capacity(g.len() * 3);
-    for (&v, &a) in g.iter().zip(alpha) {
-        let a = a.clamp(0.0, 1.0);
-        moments.extend_from_slice(&[a, a * v, a * v * v]);
+/// Slope and offset of the self-guided fit in a window of this `mean` and variance (`covariance` of the guide
+/// with itself). `boost` (0 to 1) raises the noise allowance in flat regions.
+fn luma_fit(mean: f32, covariance: f32, eps: f32, boost: f32) -> [f32; 2] {
+    let variance = covariance.max(0.0);
+    let mut denominator = variance + eps;
+    if boost > 0.0 {
+        // Fit to #30177: at full boost keep at most a third of the local variation.
+        // A deviation of 24 levels still includes isolated specks. By 30 (a thin line
+        // on grey) leave the edge response alone.
+        let speck_variance = (SPECK_DEVIATION / 255.0).powi(2);
+        let line_variance = (LINE_DEVIATION / 255.0).powi(2);
+        if variance < line_variance {
+            let edge = crate::fxutil::smoothstep(speck_variance, line_variance, variance);
+            denominator += 2.0 * variance * boost * (1.0 - edge);
+        }
     }
-    box_blur_n(&mut moments, w, h, 3, r);
-    moments
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .map(|m| {
-            if m[0] <= 1e-6 {
-                return 0.0;
-            }
-            let mean = m[1] / m[0];
-            (m[2] / m[0] - mean * mean).max(0.0)
-        })
-        .collect()
+    // Keep the original unclamped numerator, including roundoff below zero.
+    let a = covariance / denominator;
+    [a, mean - a * mean]
 }
 
 /// Self-guided luminance: mean(p) = mean(g), mean(g*p) = mean(g*g).
-/// `boost` (0 to 1) raises the noise allowance in flat regions; `alpha`, when given, keeps the colour of
-/// transparent pixels out of the variance that allowance is based on.
-fn guided_luma(g: &[f32], alpha: Option<&[f32]>, w: usize, h: usize, r: usize, eps: f32, boost: f32) -> Vec<f32> {
-    let speck_variance = (SPECK_DEVIATION / 255.0).powi(2);
-    let line_variance = (LINE_DEVIATION / 255.0).powi(2);
-    let covered = if boost > 0.0 { alpha.map(|a| covered_variance(g, a, w, h, r)) } else { None };
+/// `boost` is that of [`luma_fit`].
+fn guided_luma(g: &[f32], w: usize, h: usize, r: usize, eps: f32, boost: f32) -> Vec<f32> {
     let mut ab = guide_moments(g, w, h, r);
-    for (i, pair) in ab.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+    for pair in ab.as_chunks_mut::<2>().0.iter_mut() {
         let mean = pair[0];
-        let covariance = pair[1] - mean * mean;
-        let mut denominator = covariance.max(0.0) + eps;
-        if boost > 0.0 {
-            // Fit to #30177: at full boost keep at most a third of the local variation.
-            // A deviation of 24 levels still includes isolated specks. By 30 (a thin line
-            // on grey) leave the edge response alone.
-            let variance = covered.as_ref().map_or(covariance.max(0.0), |c| c[i]);
-            if variance < line_variance {
-                let edge = crate::fxutil::smoothstep(speck_variance, line_variance, variance);
-                denominator += 2.0 * variance * boost * (1.0 - edge);
-            }
-        }
-        // Keep the original unclamped numerator, including roundoff below zero.
-        let a = covariance / denominator;
-        pair[0] = a;
-        pair[1] = mean - a * mean;
+        *pair = luma_fit(mean, pair[1] - mean * mean, eps, boost);
     }
     box_blur_n(&mut ab, w, h, 2, r);
     g.iter().zip(ab.as_chunks::<2>().0.iter()).map(|(&v, pair)| pair[0] * v + pair[1]).collect()
+}
+
+/// What the stronger smoothing adds to each pixel of a layer with transparency: the change of a self-guided
+/// filter with `boost`, mixed in by `strong`, less the change of the one without, mixed in by `mix`. Both filters
+/// count pixels by their `alpha`, so the hidden colour of transparent pixels adds no dark rim. Transparent pixels
+/// get nothing.
+fn covered_boost(g: &[f32], alpha: &[f32], (w, h, r): (usize, usize, usize), eps: f32, boost: f32, (mix, strong): (f32, f32)) -> Vec<f32> {
+    let mut moments = Vec::with_capacity(g.len() * 3);
+    for (&v, &a) in g.iter().zip(alpha) {
+        let a = if a > 0.0 { a.min(1.0) } else { 0.0 };
+        moments.extend_from_slice(&[a, a * v, a * v * v]);
+    }
+    box_blur_n(&mut moments, w, h, 3, r);
+    let mut ab = Vec::with_capacity(g.len() * 2);
+    for m in moments.as_chunks::<3>().0 {
+        // A window without coverage keeps the pixel, with or without the boost.
+        let [plain, boosted] = if m[0] > 1e-6 {
+            let mean = m[1] / m[0];
+            let variance = (m[2] / m[0] - mean * mean).max(0.0);
+            [0.0, boost].map(|boost| luma_fit(mean, variance, eps, boost))
+        } else {
+            [[1.0, 0.0]; 2]
+        };
+        ab.extend_from_slice(&[strong * boosted[0] - mix * plain[0], strong * boosted[1] - mix * plain[1]]);
+    }
+    box_blur_n(&mut ab, w, h, 2, r);
+    g.iter()
+        .zip(alpha)
+        .zip(ab.as_chunks::<2>().0.iter())
+        .map(|((&v, &a), pair)| if a > 0.0 { pair[0] * v + pair[1] - (strong - mix) * v } else { 0.0 })
+        .collect()
 }
 
 /// Chroma planes share the cleaned guide's mean and regularised variance.
@@ -327,11 +337,22 @@ pub(crate) fn reduce_noise(src: &Image, out: Rect, ctx: &Ctx, spec: &DenoiseSpec
         // mix in more of the result even at moderate strength. Both changes fade out
         // by the default Preserve Details setting.
         let boost = (1.0 - keep / 0.6).max(0.0).powi(2);
-        let d = guided_luma(&yv, alpha.as_deref(), ww, wh, r.min(MAX_LUMA_R), eps, boost);
+        let r = r.min(MAX_LUMA_R);
         let mix = s.sqrt();
         let k = mix + boost * mix * (1.0 - mix);
-        for (v, dv) in yv.iter_mut().zip(d) {
-            *v += (dv - *v) * k;
+        // With transparency among the pixels read, both changes are worked out from the covered pixels alone, on
+        // top of the plain filter. Where all of them are opaque no weighting is needed.
+        if let Some(alpha) = alpha.as_deref().filter(|a| boost > 0.0 && a.iter().any(|&a| a < 1.0)) {
+            let d = guided_luma(&yv, ww, wh, r, eps, 0.0);
+            let added = covered_boost(&yv, alpha, (ww, wh, r), eps, boost, (mix, k));
+            for ((v, dv), add) in yv.iter_mut().zip(d).zip(added) {
+                *v += (dv - *v) * mix + add;
+            }
+        } else {
+            let d = guided_luma(&yv, ww, wh, r, eps, boost);
+            for (v, dv) in yv.iter_mut().zip(d) {
+                *v += (dv - *v) * k;
+            }
         }
     }
     // Chroma: guided by the cleaned luma so colour edges stay put.
@@ -437,7 +458,7 @@ mod tests {
                 for r in [0, 1, MAX_LUMA_R, MAX_CHROMA_R, 25] {
                     for eps in [0.000001, 0.0036] {
                         let expected = reference_guided(&g, &g, w, h, r, eps);
-                        let actual = guided_luma(&g, None, w, h, r, eps, 0.0);
+                        let actual = guided_luma(&g, w, h, r, eps, 0.0);
                         assert_bits(&actual, &expected);
                         for amount in [0.01, 0.45, 1.0] {
                             let mut actual_p = p.clone();
