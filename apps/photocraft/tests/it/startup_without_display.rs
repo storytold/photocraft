@@ -35,7 +35,8 @@ fn missing_display_preserves_existing_gpu_crash_evidence() {
 fn a_control_server_only_variables_ask_for_does_not_stop_the_launch() {
     let dir = std::env::temp_dir().join(format!("photocraft-stale-control-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let vars = [("PHOTOCRAFT_CONTROL_PORT", "0"), ("PHOTOCRAFT_CONTROL_TOKEN", "invalid")];
+    // The log file's content depends on the filter, which a developer's own `RUST_LOG` would set.
+    let vars = [("PHOTOCRAFT_CONTROL_PORT", "0"), ("PHOTOCRAFT_CONTROL_TOKEN", "invalid"), ("RUST_LOG", "error")];
     let (_, error) = launch_with(&dir, &[], &vars);
     let log = std::fs::read_to_string(dir.join("logs").join("photocraft.log")).unwrap();
     let (code, with_flag) = launch_with(&dir, &["--automation-read-root", dir.to_str().unwrap()], &vars);
