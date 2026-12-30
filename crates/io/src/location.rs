@@ -16,6 +16,8 @@ const COUNT: usize = 2;
 const IPTC_RESOURCE: u16 = 1028;
 /// The PSD image resource with a second EXIF block, beside the one the document keeps.
 const EXIF_RESOURCE_3: u16 = 1059;
+/// In every XMP packet, whatever it holds and whatever its prefixes: the namespace of RDF.
+const RDF_NAMESPACE: &[u8] = b"22-rdf-syntax-ns";
 /// The layer block whose items can hold the layer's XMP packet.
 const LAYER_METADATA: &[u8; 4] = b"shmd";
 /// IPTC application record: content location, city, sublocation, state, country code and country.
@@ -104,7 +106,7 @@ fn may_hold_xmp(block: &[u8]) -> bool {
     items.iter().any(|item| {
         // Without its zeros, UTF-16 reads like UTF-8.
         let text: Vec<u8> = item.data.iter().copied().filter(|byte| *byte != 0).collect();
-        names(&text, b"gps") || names(&text, b"layerXMP")
+        [b"gps".as_slice(), b"layerXMP", RDF_NAMESPACE].iter().any(|word| names(&text, word))
     })
 }
 

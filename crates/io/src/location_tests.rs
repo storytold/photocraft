@@ -225,6 +225,21 @@ fn a_psd_copy_loses_the_gps_of_its_second_exif_block() {
     assert_eq!(Tiff::parse(&clean).unwrap().ifds[0].string(MAKE).as_deref(), Some("TestMake"));
 }
 
+/// A packet under another key, with place names and no GPS position, is still a packet.
+#[test]
+fn a_layer_block_with_place_names_alone_is_left_out() {
+    use craft_psd::metadata::{MetadataItem, write_shmd};
+    let mut doc = Document::with_background("photo", Size::new(4, 4), ColorMode::Rgb, SampleType::U8, Color::rgba(0.2, 0.4, 0.6, 1.0));
+    let city = packet("<rdf:Description xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\" photoshop:City=\"Lyon\"/>");
+    let utf16 = city.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<_>>();
+    for data in [city.into_bytes(), utf16] {
+        doc.layers[0].psd_blocks = vec![(*LAYER_METADATA, Arc::new(write_shmd(&[MetadataItem::new(*b"othr", data)])))];
+        let (copy, warnings) = without_location(&doc, true);
+        assert!(copy.layers[0].psd_blocks.is_empty());
+        assert_eq!(warnings, ["layer XMP metadata left out: its location could not be removed"]);
+    }
+}
+
 /// The layer block that holds a packet the reader could not take out goes whole; one without a packet stays.
 #[test]
 fn a_layer_packet_that_cannot_be_read_is_left_out_with_a_warning() {
