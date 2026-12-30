@@ -272,6 +272,9 @@ fn apply_text(params: &mut CameraRaw, report: &mut LoadReport, name: &str, value
 /// (PV5 = 11.0 / `PrVe` 184549376 and PV6 = 15.4 / `PrVe` 251920384).
 const VERIFIED_FILTER_PROCESS_VERSIONS: &[&str] = &["11.0", "15.4"];
 
+/// Default no-op camera profiles written by Camera Raw Filter on rendered images.
+const DEFAULT_FILTER_CAMERA_PROFILES: &[&str] = &["Default Color", "Embedded"];
+
 /// Fields of a raw-file crop, which the RAW Develop Filter does not have.
 fn is_crop_key(name: &str) -> bool {
     name == "HasCrop" || CROP_KEYS.contains(&name) || name.starts_with("Crop")
@@ -279,8 +282,7 @@ fn is_crop_key(name: &str) -> bool {
 
 /// Parse a non-negative integer grain seed (rejecting negative numbers, fractions and text).
 fn parse_grain_seed(value: &str) -> Option<u64> {
-    let v = value.trim();
-    v.strip_prefix('+').unwrap_or(v).parse::<u64>().ok()
+    value.trim().parse::<u64>().ok()
 }
 
 /// Validate a filter XMP packet with the bounded strict XML reader before the lenient sidecar
@@ -315,7 +317,9 @@ fn apply_filter_setting(report: &mut LoadReport, name: &str, val: &Value) -> boo
             true
         }
         "CameraProfile" => {
-            report.ignored.push(name.to_string());
+            if !matches!(val, Value::Text(v) if DEFAULT_FILTER_CAMERA_PROFILES.contains(&v.trim())) {
+                report.ignored.push(name.to_string());
+            }
             true
         }
         "WhiteBalance" => {
@@ -357,7 +361,8 @@ pub fn load(params: &mut CameraRaw, bytes: &[u8]) -> Result<LoadReport, String> 
 
 /// [`load`] for a RAW Develop Filter step: validates well-formed XML (no DOCTYPE), requires at
 /// least one `crs:` entry, skips raw-file crop fields, and reports unverified `ProcessVersion`,
-/// active unsupported `WhiteBalance`, `CameraProfile`, and active non-default `GrainSeed` values.
+/// active unsupported `WhiteBalance`, non-default `CameraProfile`, and active non-default
+/// `GrainSeed` values.
 pub fn load_filter(params: &mut CameraRaw, bytes: &[u8]) -> Result<LoadReport, String> {
     load_inner(params, bytes, false)
 }
@@ -806,27 +811,34 @@ mod tests {
     #[test]
     fn load_filter_reports_unverified_modes_profile_and_active_grain_seed() {
         let filter_report = |attrs: &str| load_filter(&mut CameraRaw::default(), with(attrs).as_bytes()).unwrap();
-        // Verified process versions and Custom / neutral As Shot white balance pass.
+        // Verified process versions, default filter profiles, and Custom / neutral As Shot white balance pass.
         for ok in [
             r#"crs:ProcessVersion="11.0" crs:Exposure2012="+0.5""#,
             r#"crs:ProcessVersion="15.4" crs:WhiteBalance="Custom" crs:IncrementalTemperature="+10""#,
             r#"crs:ProcessVersion="15.4" crs:WhiteBalance="As Shot" crs:Exposure2012="+0.5""#,
+            r#"crs:CameraProfile="Default Color" crs:Exposure2012="+0.5""#,
+            r#"crs:CameraProfile="Embedded" crs:Exposure2012="+0.5""#,
             r#"crs:GrainAmount="0" crs:GrainSeed="2834497962" crs:Exposure2012="+0.5""#,
             r#"crs:GrainAmount="15" crs:GrainSeed="0""#,
         ] {
             let r = filter_report(ok);
             assert!(r.ignored.is_empty(), "{ok}: {:?}", r.ignored);
         }
-        // Unverified process version, unsupported WB, CameraProfile, and active/damaged GrainSeed are named.
+        // Unverified process version, unsupported WB, non-default CameraProfile, and active/damaged GrainSeed are named.
         for (attrs, expected) in [
             (r#"crs:ProcessVersion="6.7" crs:Exposure2012="+0.5""#, "ProcessVersion"),
             (r#"crs:WhiteBalance="Auto" crs:Exposure2012="+0.5""#, "WhiteBalance"),
             (r#"crs:WhiteBalance="Daylight" crs:Exposure2012="+0.5""#, "WhiteBalance"),
             (r#"crs:WhiteBalance="As Shot" crs:IncrementalTemperature="+10""#, "WhiteBalance"),
-            (r#"crs:CameraProfile="Default Color" crs:Exposure2012="+0.5""#, "CameraProfile"),
             (r#"crs:CameraProfile="Adobe Monochrome" crs:Exposure2012="+0.5""#, "CameraProfile"),
+            (r#"crs:CameraProfile="Adobe Vivid" crs:Exposure2012="+0.5""#, "CameraProfile"),
+            (r#"crs:CameraProfile="" crs:Exposure2012="+0.5""#, "CameraProfile"),
             (r#"crs:GrainAmount="15" crs:GrainSeed="2834497962""#, "GrainSeed"),
             (r#"crs:GrainAmount="0" crs:GrainSeed="abc""#, "GrainSeed"),
+            (r#"crs:GrainAmount="15" crs:GrainSeed="++0""#, "GrainSeed"),
+            (r#"crs:GrainAmount="0" crs:GrainSeed="++0""#, "GrainSeed"),
+            (r#"crs:GrainAmount="15" crs:GrainSeed="++1""#, "GrainSeed"),
+            (r#"crs:GrainAmount="0" crs:GrainSeed="++1""#, "GrainSeed"),
         ] {
             let r = filter_report(attrs);
             assert_eq!(r.ignored, vec![expected.to_string()], "{attrs}: {r:?}");

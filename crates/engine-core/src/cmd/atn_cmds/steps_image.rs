@@ -343,6 +343,10 @@ fn camera_raw_range(key: &str) -> std::ops::RangeInclusive<f64> {
 /// Save Actions writes the step back unchanged while its settings are the ones it imported with.
 pub(crate) const CAMERA_RAW_DESCRIPTOR: &str = "__atnDescriptor";
 
+/// The hidden param marking an imported Camera Raw Filter step whose recorded descriptor exceeded
+/// the retention budget and could not be kept for faithful export.
+pub(crate) const CAMERA_RAW_UNEXPORTABLE: &str = "__atnUnexportable";
+
 /// The colour grading wheels' keys, the tone curve splits and the vignette style.
 const CAMERA_RAW_GRADES: &[&str] =
     &["STSH", "STSS", "CgSL", "CgMH", "CgMS", "CgML", "STHH", "STHS", "CgHL", "CgGH", "CgGS", "CgGL", "PC_1", "PC_2", "PC_3", "PCVS"];
@@ -426,8 +430,13 @@ fn camera_raw_from_xmp(d: &Descriptor, value: &D) -> Mapped {
     let Some(mut m) = camera_raw_xmp_params(&settings) else {
         return camera_raw_refused("cannot encode RAW Develop settings");
     };
-    if let Some(encoded) = super::convert::encode_bounded_descriptor(d) {
-        m.insert(CAMERA_RAW_DESCRIPTOR.into(), json!(encoded));
+    match super::convert::encode_bounded_descriptor(d) {
+        Some(encoded) => {
+            m.insert(CAMERA_RAW_DESCRIPTOR.into(), json!(encoded));
+        }
+        None => {
+            m.insert(CAMERA_RAW_UNEXPORTABLE.into(), json!(true));
+        }
     }
     step(crate::lens_cmds::RAW, Value::Object(m))
 }
@@ -553,6 +562,9 @@ pub(super) fn camera_raw_from(d: &Descriptor) -> Mapped {
 /// params are still what that descriptor imports as: an edited step, or one PhotoCraft recorded,
 /// has no verified Photoshop form and Save Actions refuses it.
 pub(super) fn camera_raw_to(_: &str, p: &Value) -> Option<Descriptor> {
+    if super::jbool(p, CAMERA_RAW_UNEXPORTABLE).unwrap_or(false) {
+        return None;
+    }
     let d = Descriptor::from_bytes(&photocraft_paint::tile::b64_decode(jstr(p, CAMERA_RAW_DESCRIPTOR)?)?).ok()?;
     let Mapped::Steps(steps) = camera_raw_from(&d) else { return None };
     let [(id, imported)] = steps.as_slice() else { return None };

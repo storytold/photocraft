@@ -100,7 +100,7 @@ pub use steps_doc::{bitmap_seed_unsupported, paste_keeps_position};
 /// answer must keep it, or the edited step could no longer be saved back as the recorded event (#30317).
 pub use steps_flame::SOURCE as FLAME_SOURCE;
 pub(crate) use steps_gallery::RECORDED_EVENT;
-pub(crate) use steps_image::CAMERA_RAW_DESCRIPTOR;
+pub(crate) use steps_image::{CAMERA_RAW_DESCRIPTOR, CAMERA_RAW_UNEXPORTABLE};
 #[cfg(test)]
 use steps_image::{apply_image_from, transform_to};
 pub use steps_layer::duplicate_targets_artboard;

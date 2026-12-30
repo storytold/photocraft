@@ -227,10 +227,14 @@ fn xmpp_active_unsupported_settings_fail_with_names_and_leave_pixels_unchanged()
         let mut s = test_session();
         let before = center_px(&s);
         let (loaded, played) = load_and_play(&mut s, descriptor.clone());
-        assert_eq!(loaded["unsupported"].as_array().unwrap().len(), 1, "refused XMPp must appear in actions.load unsupported report: {loaded}");
+        let unsupported = loaded["unsupported"].as_array().unwrap();
+        assert_eq!(unsupported.len(), 1, "refused XMPp must appear in actions.load unsupported report: {loaded}");
+        let load_reason = unsupported[0]["reason"].as_str().unwrap_or("");
+        assert!(!load_reason.is_empty(), "actions.load unsupported row must carry refusal reason: {loaded}");
         let error = played["failed"]["error"].as_str().unwrap_or("");
         assert!(!error.is_empty(), "step with unsupported settings must not pass as complete: {played}");
         for name in *expected_names {
+            assert!(load_reason.contains(name), "load reason must name `{name}`: {load_reason}");
             assert!(error.contains(name), "error must name `{name}`: {error}");
         }
         assert_eq!(center_px(&s), before, "refused step must leave pixels unchanged");
@@ -246,14 +250,15 @@ fn xmpp_active_unsupported_settings_fail_with_names_and_leave_pixels_unchanged()
 
 #[test]
 fn xmpp_processing_modes_camera_profile_and_grain_seed_are_checked_in_filter_mode() {
-    // Active unsupported modes/profile/grain-seed must refuse naming the key and leave pixels alone.
+    // Active unsupported modes/non-default profile/grain-seed must refuse naming the key and leave pixels alone.
     let refused_cases: &[(&str, &str)] = &[
         (&xmp_attrs(r#"crs:Exposure2012="+1.00" crs:WhiteBalance="Auto""#), "WhiteBalance"),
         (&xmp_attrs(r#"crs:Exposure2012="+1.00" crs:WhiteBalance="Daylight""#), "WhiteBalance"),
         (&xmp_attrs(r#"crs:IncrementalTemperature="+10" crs:WhiteBalance="As Shot""#), "WhiteBalance"),
         (&xmp_attrs(r#"crs:Exposure2012="+1.00" crs:ProcessVersion="6.7""#), "ProcessVersion"),
-        (&xmp_attrs(r#"crs:Exposure2012="+1.00" crs:CameraProfile="Default Color""#), "CameraProfile"),
         (&xmp_attrs(r#"crs:Exposure2012="+1.00" crs:CameraProfile="Adobe Monochrome""#), "CameraProfile"),
+        (&xmp_attrs(r#"crs:Exposure2012="+1.00" crs:CameraProfile="Adobe Vivid""#), "CameraProfile"),
+        (&xmp_attrs(r#"crs:Exposure2012="+1.00" crs:CameraProfile="""#), "CameraProfile"),
         (&xmp_attrs(r#"crs:GrainAmount="25" crs:GrainSeed="2834497962""#), "GrainSeed"),
         (&xmp_attrs(r#"crs:Exposure2012="+1.00" crs:GrainAmount="0" crs:GrainSeed="abc""#), "GrainSeed"),
     ];
@@ -267,11 +272,12 @@ fn xmpp_processing_modes_camera_profile_and_grain_seed_are_checked_in_filter_mod
         assert_eq!(center_px(&s), before, "{xmp}: refused step must leave pixels unchanged");
     }
 
-    // Verified process versions, neutral As Shot WB (Temp=0, Tint=0), idle GrainSeed with GrainAmount=0,
-    // and default GrainSeed=0 with active grain all play cleanly.
+    // Verified process versions, default filter profiles (Default Color / Embedded), neutral As Shot WB
+    // (Temp=0, Tint=0), idle GrainSeed with GrainAmount=0, and default GrainSeed=0 with active grain all play cleanly.
     let allowed_cases: &[&str] = &[
         &xmp_attrs(r#"crs:ProcessVersion="11.0" crs:WhiteBalance="As Shot" crs:Exposure2012="+1.00""#),
-        &xmp_attrs(r#"crs:ProcessVersion="15.4" crs:WhiteBalance="Custom" crs:Exposure2012="+1.00""#),
+        &xmp_attrs(r#"crs:ProcessVersion="15.4" crs:WhiteBalance="Custom" crs:CameraProfile="Default Color" crs:Exposure2012="+1.00""#),
+        &xmp_attrs(r#"crs:ProcessVersion="15.4" crs:WhiteBalance="Custom" crs:CameraProfile="Embedded" crs:Exposure2012="+1.00""#),
         &xmp_attrs(r#"crs:Exposure2012="+1.00" crs:GrainAmount="0" crs:GrainSeed="2834497962""#),
         &xmp_attrs(r#"crs:Exposure2012="+1.00" crs:GrainAmount="25" crs:GrainSeed="0""#),
     ];
@@ -372,7 +378,9 @@ fn xmpp_refused_steps_report_unsupported_when_disabled_and_preserve_localized_pa
     let unsupported = loaded["unsupported"].as_array().unwrap();
     assert_eq!(unsupported.len(), 2, "both disabled and enabled refused steps must be reported: {loaded}");
     assert_eq!(unsupported[0]["step"], 0);
+    assert!(unsupported[0]["reason"].as_str().is_some_and(|r| !r.is_empty()), "step 0 must include refusal reason: {loaded}");
     assert_eq!(unsupported[1]["step"], 1);
+    assert!(unsupported[1]["reason"].as_str().is_some_and(|r| r.contains("Glow")), "step 1 must report Glow in actions.load unsupported row: {loaded}");
 
     // Playing skips the disabled step 0 and fails at step 1 naming Glow.
     let played = s.execute("actions.play", json!({"action": "Run"})).unwrap();
@@ -521,11 +529,81 @@ fn steps_without_xmpp_play_as_today() {
     assert!(played.get("failed").is_none(), "{played}");
     assert!(center_px(&s)[0] > before[0] + 0.05);
 
-    // Plain step with an unknown key stays an unsupported Photoshop step.
+    // Plain step with an unknown key stays an unsupported Photoshop step without a reason field.
     let mut s = test_session();
     let before = center_px(&s);
     let (loaded, played) = load_and_play(&mut s, v6_with_exposure(1.0).with("PerV", D::Integer(20)));
     assert_eq!(loaded["unsupported"].as_array().unwrap().len(), 1, "{loaded}");
+    assert!(loaded["unsupported"][0].get("reason").is_none(), "ordinary unsupported step should not add reason: {loaded}");
     assert_eq!(played["failed"]["id"], PHOTOSHOP_STEP, "{played}");
     assert_eq!(center_px(&s), before);
+}
+
+#[test]
+fn non_xmpp_unsupported_step_over_11_mib_keeps_descriptor_and_round_trips() {
+    let big_len = super::super::convert::MAX_RETAINED_DESCRIPTOR_BYTES + 1024;
+    let big_desc = desc("null").with("Data", D::RawData(vec![0x5Au8; big_len]));
+    let item = AtnItem {
+        event: AtnEvent::name("unknownThirdPartyStep"),
+        dictionary: b"Third Party Step".to_vec(),
+        descriptor: Some(big_desc.clone()),
+        ..Default::default()
+    };
+    let imported = super::super::convert::import(&atn_bytes(vec![item])).unwrap();
+    assert_eq!(imported.unsupported.len(), 1);
+    assert!(imported.unsupported[0].reason.is_none());
+    let step = &imported.actions[0].steps[0];
+    assert_eq!(step.command, PHOTOSHOP_STEP);
+    assert!(step.params["descriptor"].is_string(), "ordinary unsupported step must retain its descriptor");
+    assert!(step.params.get("unexportable").is_none(), "ordinary unsupported step must not be marked unexportable");
+
+    let refs: Vec<&crate::actions_cmds::Action> = imported.actions.iter().collect();
+    let (saved, skipped) = super::super::convert::export("RawText", &refs, &[], false).unwrap();
+    assert!(skipped.is_empty());
+    let back = atn::parse(&saved).unwrap();
+    assert_eq!(back.actions[0].items[0].descriptor, Some(big_desc));
+}
+
+#[test]
+fn playable_xmpp_step_with_oversized_sibling_descriptor_plays_and_marks_unexportable() {
+    let xmp = xmp_attrs(r#"crs:ProcessVersion="15.4" crs:CameraProfile="Default Color" crs:Exposure2012="+1.25""#);
+    let pad_len = super::super::convert::MAX_RETAINED_DESCRIPTOR_BYTES + 1024;
+    let huge_playable = v6_with_exposure(-2.0).with("XMPp", D::Text(UnicodeString::new_nul(&xmp))).with("Blob", D::RawData(vec![0x33u8; pad_len]));
+
+    let mut s = test_session();
+    let before = center_px(&s);
+    let (loaded, played) = load_and_play(&mut s, huge_playable.clone());
+    assert!(loaded["unsupported"].as_array().unwrap().is_empty(), "{loaded}");
+    assert!(played.get("failed").is_none(), "{played}");
+    assert!(center_px(&s)[0] > before[0] + 0.05, "playable XMPp with huge sibling must still brighten");
+
+    let step = &s.actions().list.actions()[0].steps[0];
+    assert_eq!(step.command, crate::lens_cmds::RAW);
+    assert!(step.params.get(super::CAMERA_RAW_DESCRIPTOR).is_none());
+    assert_eq!(step.params.get(super::CAMERA_RAW_UNEXPORTABLE), Some(&json!(true)));
+
+    // Strict save reports the oversized descriptor rather than generic "has no Photoshop equivalent".
+    let strict_err = s.execute("actions.save", json!({"action": "Run"})).unwrap_err().to_string();
+    assert!(strict_err.contains("oversized descriptor"), "{strict_err}");
+
+    // skipUnsupported omits the step and lists it in skipped.
+    let skipped_save = s.execute("actions.save", json!({"action": "Run", "skipUnsupported": true})).unwrap();
+    let skipped = skipped_save["skipped"].as_array().unwrap();
+    assert_eq!(skipped.len(), 1, "{skipped_save}");
+    assert_eq!(skipped[0]["id"], crate::lens_cmds::RAW);
+    let saved_empty = atn::parse(&photocraft_paint::tile::b64_decode(skipped_save["data"].as_str().unwrap()).unwrap()).unwrap();
+    assert!(saved_empty.actions[0].items.is_empty());
+
+    // Playing onto a Smart Object strips __atnUnexportable from stored Smart Filter params.
+    let mut s_smart = test_session();
+    s_smart.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let (_, played_smart) = load_and_play(&mut s_smart, huge_playable);
+    assert!(played_smart.get("failed").is_none(), "{played_smart}");
+    let doc = &s_smart.active().unwrap().doc;
+    let layer_id = s_smart.active().unwrap().active_layer.unwrap();
+    let photocraft_doc::LayerContent::Smart(so) = &doc.layer(layer_id).unwrap().content else {
+        panic!("expected smart object");
+    };
+    assert_eq!(so.smart_filters.len(), 1);
+    assert!(so.smart_filters[0].params.get(super::CAMERA_RAW_UNEXPORTABLE).is_none(), "Smart Filter must not store __atnUnexportable");
 }

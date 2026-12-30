@@ -14,6 +14,8 @@ pub struct Unsupported {
     pub step: usize,
     pub event: String,
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// What a `.atn` file imports to.
@@ -122,15 +124,16 @@ pub(super) fn encode_bounded_descriptor(d: &Descriptor) -> Option<String> {
 
 fn photoshop_step(item: &AtnItem, label: String, reason: Option<&str>) -> (String, Value) {
     let mut unexportable = false;
-    let descriptor = match &item.descriptor {
-        Some(d) => match encode_bounded_descriptor(d) {
+    let descriptor = match (&item.descriptor, reason) {
+        (Some(d), Some(_)) => match encode_bounded_descriptor(d) {
             Some(encoded) => Some(encoded),
             None => {
                 unexportable = true;
                 None
             }
         },
-        None => None,
+        (Some(d), None) => Some(photocraft_paint::tile::b64_encode(&d.to_bytes())),
+        (None, _) => None,
     };
     let event_kind = match &item.event {
         AtnEvent::Code(_) => "code",
@@ -409,12 +412,12 @@ fn convert_action(file: &AtnFile, a: &AtnAction, set: &str, unsupported: &mut Ve
             }
             Mapped::Unsupported { harmless } => {
                 let label = file.item_label(item);
-                unsupported.push(Unsupported { action: name.clone(), step: i, event: item.event.id(), name: label.clone() });
+                unsupported.push(Unsupported { action: name.clone(), step: i, event: item.event.id(), name: label.clone(), reason: None });
                 (vec![photoshop_step(item, label, None)], item.enabled && !harmless)
             }
             Mapped::UnsupportedReason { reason } => {
                 let label = file.item_label(item);
-                unsupported.push(Unsupported { action: name.clone(), step: i, event: item.event.id(), name: label.clone() });
+                unsupported.push(Unsupported { action: name.clone(), step: i, event: item.event.id(), name: label.clone(), reason: Some(clip_name(&reason)) });
                 (vec![photoshop_step(item, label, Some(&reason))], item.enabled)
             }
         };
@@ -736,7 +739,9 @@ pub fn export(
                     // faithfully. Keep that error contract; only PhotoCraft-only command IDs use the
                     // library event as a portable representation.
                     // A Flame step its recorded text can't hold keeps PhotoCraft's own event (#30317).
-                    if id == PHOTOSHOP_STEP && super::jbool(params, "unexportable").unwrap_or(false) {
+                    if (id == PHOTOSHOP_STEP && super::jbool(params, "unexportable").unwrap_or(false))
+                        || (id == crate::lens_cmds::RAW && super::jbool(params, super::CAMERA_RAW_UNEXPORTABLE).unwrap_or(false))
+                    {
                         return Err(format!(
                             "step {} of `{}` (`{id}`) omitted an oversized descriptor on import and cannot be exported faithfully; pass \"skipUnsupported\": true to leave it out",
                             i + 1,
