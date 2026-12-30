@@ -447,7 +447,14 @@ fn apply_footer(app: &mut PhotocraftApp, ctx: &egui::Context, button: ChannelsFo
                 load_selection(app, key, SelectionOperation::from_mods(mods));
             }
         }
-        ChannelsFooterButton::Delete => apply_footer_drop(app, button, rows),
+        ChannelsFooterButton::Delete if mods.alt => apply_footer_drop(app, button, rows),
+        ChannelsFooterButton::Delete => {
+            if let Some(&key @ (Row::Alpha(_) | Row::QuickMask)) = rows.first() {
+                crate::dialogs::delete_channel_prompt::ask(app, key);
+            } else {
+                apply_footer_drop(app, button, rows);
+            }
+        }
         _ => {}
     }
 }
@@ -757,6 +764,10 @@ mod new_spot_ctrl_click_tests;
 #[cfg(test)]
 #[path = "channels_quick_mask_footer_tests.rs"]
 mod channels_quick_mask_footer_tests;
+
+#[cfg(test)]
+#[path = "channels_delete_confirm_tests.rs"]
+mod channels_delete_confirm_tests;
 
 #[cfg(test)]
 #[path = "channels_quick_mask_options_label_tests.rs"]

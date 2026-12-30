@@ -1,0 +1,183 @@
+//! A normal click on the Channels footer trash asks before deleting an alpha or spot channel or leaving Quick Mask
+//! (Yes / No, modelled on `delete_brush_group_alert`); Alt+click and a row dropped on the button act at once.
+
+use super::*;
+use craft::ui::dialog::DialogId;
+
+use crate::dialogs::alerts;
+
+type Pending = crate::dialogs::delete_channel_prompt::Pending;
+
+fn app_with_channels() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    app.run("channel.new", json!({"name": "Alpha 1", "fill": "white"})).unwrap();
+    app.run("channel.new", json!({"name": "Alpha 2", "fill": "white"})).unwrap();
+    app
+}
+
+fn app_with_spot() -> Box<PhotocraftApp> {
+    let mut app = app_with_channels();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 24})).unwrap();
+    app.run("channel.newSpot", json!({"name": "Ink", "color": "#0000ff", "solidity": 100})).unwrap();
+    app
+}
+
+fn names(app: &PhotocraftApp) -> Vec<String> {
+    app.session.active().unwrap().doc.channels.iter().map(|c| c.name.clone()).collect()
+}
+
+fn steps(app: &PhotocraftApp) -> usize {
+    app.session.active().unwrap().history.past_len()
+}
+
+fn quick_mask_on(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| st.doc.quick_mask.is_some())
+}
+
+fn question(app: &PhotocraftApp) -> Option<DialogId> {
+    alerts::prompt_tagged::<Pending>(app)
+}
+
+fn footer(app: &mut PhotocraftApp, ctx: &egui::Context, row: Row, mods: Mods) {
+    apply_footer(app, ctx, ChannelsFooterButton::Delete, &[row], mods);
+}
+
+fn yes(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    crate::dialogs::confirm(app, ctx, question(app).expect("the delete question is open")).unwrap();
+}
+
+#[test]
+fn yes_deletes_the_alpha_channel_in_one_step() {
+    let mut app = app_with_channels();
+    let ctx = app.ctx().clone();
+    let before = steps(&app);
+    app.run("channel.target", json!({"channel": 0})).unwrap();
+    footer(&mut app, &ctx, Row::Alpha(0), Mods::default());
+    let id = question(&app).expect("the trash asks first");
+    let prompt = app.framework.dialogs.get::<craft::ui::dialog::StandardPrompt>().unwrap();
+    let host = app.framework.host();
+    assert_eq!(prompt.shown_message(host), "Delete the channel “Alpha 1”?");
+    assert_eq!(prompt.shown_buttons(host).into_iter().map(|(_, label)| label).collect::<Vec<_>>(), ["Yes", "No"]);
+    assert_eq!(names(&app), ["Alpha 1", "Alpha 2"], "nothing deleted while it asks");
+    assert_eq!(steps(&app), before);
+    yes(&mut app, &ctx);
+    assert!(question(&app).is_none());
+    assert_eq!(names(&app), ["Alpha 2"]);
+    assert_eq!(steps(&app), before + 1, "one Delete Channel step");
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Delete Channel"));
+    assert_eq!(app.session.active().unwrap().channel_view.target, ChannelTarget::Composite, "the composite becomes active");
+    let _ = id;
+}
+
+#[test]
+fn yes_deletes_the_spot_channel() {
+    let mut app = app_with_spot();
+    let ctx = app.ctx().clone();
+    let before = steps(&app);
+    let spot = names(&app).iter().position(|name| name == "Ink").expect("the spot channel");
+    app.run("channel.target", json!({"channel": spot})).unwrap();
+    footer(&mut app, &ctx, Row::Alpha(spot), Mods::default());
+    assert!(question(&app).is_some(), "the trash asks for a spot channel too");
+    yes(&mut app, &ctx);
+    assert!(!names(&app).contains(&"Ink".to_owned()), "the spot channel is deleted");
+    assert_eq!(steps(&app), before + 1);
+}
+
+#[test]
+fn yes_deletes_an_alpha_channel_while_quick_mask_stays_on() {
+    let mut app = app_with_channels();
+    let ctx = app.ctx().clone();
+    app.run("select.rect", json!({"x": 8, "y": 8, "width": 16, "height": 16})).unwrap();
+    app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    app.run("channel.target", json!({"channel": 0})).unwrap();
+    assert!(quick_mask_on(&app));
+    footer(&mut app, &ctx, Row::Alpha(0), Mods::default());
+    yes(&mut app, &ctx);
+    assert_eq!(names(&app), ["Alpha 2"], "only the alpha channel is deleted");
+    assert!(quick_mask_on(&app), "Quick Mask stays on");
+}
+
+#[test]
+fn yes_on_the_quick_mask_row_leaves_quick_mask() {
+    let mut app = app_with_channels();
+    let ctx = app.ctx().clone();
+    app.run("select.rect", json!({"x": 8, "y": 8, "width": 16, "height": 16})).unwrap();
+    app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    let before = steps(&app);
+    footer(&mut app, &ctx, Row::QuickMask, Mods::default());
+    let prompt = app.framework.dialogs.get::<craft::ui::dialog::StandardPrompt>().unwrap();
+    assert_eq!(prompt.shown_message(app.framework.host()), "Delete the channel “Quick Mask”?");
+    assert!(quick_mask_on(&app), "still in Quick Mask while it asks");
+    yes(&mut app, &ctx);
+    assert!(!quick_mask_on(&app));
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Exit Quick Mask"));
+    assert_eq!(steps(&app), before + 1);
+}
+
+#[test]
+fn no_and_escape_change_nothing() {
+    for escape in [false, true] {
+        let mut app = app_with_channels();
+        let ctx = app.ctx().clone();
+        let (before_names, before) = (names(&app), steps(&app));
+        app.run("channel.target", json!({"channel": 0})).unwrap();
+        footer(&mut app, &ctx, Row::Alpha(0), Mods::default());
+        let id = question(&app).expect("the question opens");
+        if escape {
+            crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
+        } else {
+            app.framework.dialogs.set_json_field(&ctx, id, "choice", json!("cancel")).unwrap();
+            crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+        }
+        assert!(question(&app).is_none(), "escape {escape}: the question closes");
+        assert_eq!((names(&app), steps(&app)), (before_names, before), "escape {escape}: document and history unchanged");
+    }
+    // Quick Mask: No stays in it.
+    let mut app = app_with_channels();
+    let ctx = app.ctx().clone();
+    app.run("select.rect", json!({"x": 8, "y": 8, "width": 16, "height": 16})).unwrap();
+    app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    let before = steps(&app);
+    footer(&mut app, &ctx, Row::QuickMask, Mods::default());
+    let id = question(&app).unwrap();
+    crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
+    assert!(quick_mask_on(&app) && steps(&app) == before);
+}
+
+#[test]
+fn yes_after_the_document_changed_deletes_nothing() {
+    let mut app = app_with_channels();
+    let ctx = app.ctx().clone();
+    app.run("channel.target", json!({"channel": 0})).unwrap();
+    footer(&mut app, &ctx, Row::Alpha(0), Mods::default());
+    assert!(question(&app).is_some());
+    app.run("channel.new", json!({"name": "Later"})).unwrap();
+    let (after_change, after_steps) = (names(&app), steps(&app));
+    yes(&mut app, &ctx);
+    assert_eq!((names(&app), steps(&app)), (after_change, after_steps), "Yes deletes no channel after a change");
+    assert!(names(&app).contains(&"Alpha 1".to_owned()), "the asked-about channel survives");
+}
+
+#[test]
+fn alt_click_and_a_drop_act_at_once() {
+    let mut app = app_with_channels();
+    let ctx = app.ctx().clone();
+    app.run("channel.target", json!({"channel": 0})).unwrap();
+    footer(&mut app, &ctx, Row::Alpha(0), Mods { alt: true, ..Mods::NONE });
+    assert!(question(&app).is_none(), "Alt+click asks nothing");
+    assert_eq!(names(&app), ["Alpha 2"], "Alt+click deletes at once");
+
+    let mut app = app_with_channels();
+    apply_footer_drop(&mut app, ChannelsFooterButton::Delete, &[Row::Alpha(1)]);
+    assert!(question(&app).is_none(), "a drop asks nothing");
+    assert_eq!(names(&app), ["Alpha 1"], "a drop deletes at once");
+}
+
+#[test]
+fn direct_channel_delete_never_asks() {
+    let mut app = app_with_channels();
+    app.run("channel.delete", json!({"channel": 0})).unwrap();
+    assert!(question(&app).is_none());
+    assert_eq!(names(&app), ["Alpha 2"]);
+}

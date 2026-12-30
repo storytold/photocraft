@@ -35,6 +35,14 @@ fn enabled(h: &H, name: &str) -> bool {
     !h.get_by_label(name).accesskit_node().is_disabled()
 }
 
+/// Answers the trash's Yes/No question with Yes.
+fn answer_yes(h: &mut H) {
+    let id = crate::dialogs::alerts::prompt_tagged::<crate::dialogs::delete_channel_prompt::Pending>(h.state()).expect("the trash asks first");
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+}
+
 fn quick_mask_on(h: &H) -> bool {
     h.state().session.active().is_some_and(|st| st.doc.quick_mask.is_some())
 }
@@ -66,6 +74,8 @@ fn delete_on_the_quick_mask_row_leaves_quick_mask_like_its_button() {
     h.run_steps(4);
     h.get_by_label(DELETE).click();
     h.run_steps(4);
+    assert!(quick_mask_on(&h), "the trash asks before leaving Quick Mask");
+    answer_yes(&mut h);
     assert!(!quick_mask_on(&h), "Delete left Quick Mask");
     assert_eq!(h.state_mut().run("document.inspect", json!({})).unwrap()["selectionBounds"], before, "the selection is back, as with the button");
     assert!(enabled(&h, SAVE) && !enabled(&h, DELETE), "the footer is back to its states out of Quick Mask");
@@ -79,6 +89,8 @@ fn delete_with_an_all_black_mask_warns_that_no_pixels_are_selected() {
     h.run_steps(4);
     h.get_by_label(DELETE).click();
     h.run_steps(4);
+    assert!(quick_mask_on(&h), "the trash asks before leaving Quick Mask");
+    answer_yes(&mut h);
     assert!(!quick_mask_on(&h), "Delete left Quick Mask");
     assert_eq!(crate::dialogs::alerts::alerts(h.state()).len(), 1, "the alert, as with the Quick Mask button");
 }
