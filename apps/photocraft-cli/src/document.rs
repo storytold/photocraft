@@ -72,18 +72,25 @@ pub(crate) fn convert(a: &ConvertArgs, _out: &mut dyn Write, err: &mut dyn Write
     Ok(())
 }
 
-pub(crate) fn info(a: &InfoArgs, out: &mut dyn Write) -> Result {
+pub(crate) fn info(a: &InfoArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result {
     let file = &a.file;
     let mut h = Headless::trusted_local();
     let opened = h.open_with_approval(file, a.approve_high_memory)?;
-    let mut doc = match (a.detail, h.session.active()) {
-        (true, Some(st)) => photocraft_engine::inspect::document_detail(st),
-        _ => h.inspect(None)?,
-    };
     let mut warnings = opened["warnings"].as_array().cloned().unwrap_or_default();
     if let Some(st) = h.session.active() {
         warnings.extend(missing_font_warnings(&st.doc).into_iter().map(Value::String));
     }
+    if a.brief {
+        let warning_lines: Vec<String> = warnings.iter().map(|w| w.as_str().map(str::to_owned).unwrap_or_else(|| w.to_string())).collect();
+        let mut seen = std::collections::HashSet::new();
+        warn_dedup(err, &warning_lines, &mut seen);
+        let doc = h.inspect(None)?;
+        return write_brief_info(out, &doc);
+    }
+    let mut doc = match (a.detail, h.session.active()) {
+        (true, Some(st)) => photocraft_engine::inspect::document_detail(st),
+        _ => h.inspect(None)?,
+    };
     doc["warnings"] = Value::Array(warnings);
     doc["file"] = json!(file.to_string_lossy());
     // Drop per-session noise.
@@ -93,6 +100,67 @@ pub(crate) fn info(a: &InfoArgs, out: &mut dyn Write) -> Result {
         }
     }
     print_json(out, &doc, if a.compact { JsonStyle::Compact } else { JsonStyle::Pretty })
+}
+
+/// Concise summary for `info --brief`: canvas size/mode header plus one line per layer.
+fn write_brief_info(out: &mut dyn Write, doc: &Value) -> Result {
+    let width = doc["width"].as_u64().unwrap_or(0);
+    let height = doc["height"].as_u64().unwrap_or(0);
+    let mode = doc["mode"].as_str().unwrap_or("Unknown");
+    let depth = doc["depth"].as_u64().unwrap_or(0);
+    let dpi = doc["resolution"].as_f64().map(|r| r as f32);
+    match dpi {
+        Some(res) if res.is_finite() && res.fract() == 0.0 => {
+            writeln!(out, "{width}x{height} {mode} {depth}-bit {res:.0}dpi")?;
+        }
+        Some(res) if res.is_finite() => {
+            writeln!(out, "{width}x{height} {mode} {depth}-bit {res}dpi")?;
+        }
+        _ => {
+            writeln!(out, "{width}x{height} {mode} {depth}-bit")?;
+        }
+    }
+    if let Some(layers) = doc["layers"].as_array() {
+        write_brief_layers(out, layers, 0)?;
+    }
+    Ok(())
+}
+
+/// `[x, y, width, height]` of a layer for `info --brief`: its own bounds, or for a group (which
+/// has no pixels of its own) the union of its children's, hidden ones included, as `layer.list`
+/// measures it. Fill and adjustment layers, empty groups, and layers whose bounds are empty (zero
+/// width or height, such as a type layer of only whitespace) have none, and add nothing to a group.
+fn brief_bounds(layer: &Value) -> Option<[i64; 4]> {
+    if let Some(arr) = layer["bounds"].as_array() {
+        let n: Vec<i64> = arr.iter().filter_map(Value::as_i64).collect();
+        return <[i64; 4]>::try_from(n).ok().filter(|b| b[2] > 0 && b[3] > 0);
+    }
+    let children = layer["children"].as_array()?;
+    children.iter().filter_map(brief_bounds).reduce(|a, b| {
+        let (x0, y0) = (a[0].min(b[0]), a[1].min(b[1]));
+        let (x1, y1) = ((a[0] + a[2]).max(b[0] + b[2]), (a[1] + a[3]).max(b[1] + b[3]));
+        [x0, y0, x1 - x0, y1 - y0]
+    })
+}
+
+fn write_brief_layers(out: &mut dyn Write, layers: &[Value], depth: usize) -> Result {
+    let indent = "  ".repeat(depth);
+    for layer in layers {
+        let id = layer["id"].as_u64().unwrap_or(0);
+        let kind = layer["kind"].as_str().unwrap_or("unknown");
+        let name = layer["name"].as_str().unwrap_or("");
+        let quoted_name = serde_json::to_string(name).unwrap_or_else(|_| format!("{name:?}"));
+        let visible = layer["visible"].as_bool().unwrap_or(false);
+        let bounds = match brief_bounds(layer) {
+            Some([x, y, w, h]) => format!("[{x},{y},{w},{h}]"),
+            None => "none".to_owned(),
+        };
+        writeln!(out, "{indent}#{id} {kind} {quoted_name} bounds={bounds} visible={visible}")?;
+        if let Some(children) = layer["children"].as_array() {
+            write_brief_layers(out, children, depth + 1)?;
+        }
+    }
+    Ok(())
 }
 
 /// `(id, params)` pairs from repeated `--cmd`/`--params` flags.
@@ -462,5 +530,62 @@ mod inline_params_tests {
         let id = "x".repeat(4000);
         let h = hint(&format!("{id} {{}}"));
         assert!(h.chars().count() < 300, "{} chars", h.chars().count());
+    }
+}
+
+#[cfg(test)]
+mod brief_info_tests {
+    use super::*;
+
+    fn render_brief(doc: &Value) -> String {
+        let mut buf = Vec::new();
+        write_brief_info(&mut buf, doc).unwrap();
+        String::from_utf8(buf).unwrap()
+    }
+
+    #[test]
+    fn a_group_unions_its_children_and_ignores_empty_bounds() {
+        let group = json!({"kind": "Group", "bounds": null, "children": [
+            {"kind": "Type", "bounds": [0, 0, 0, 0]},
+            {"kind": "Type", "bounds": [40, 80, 100, 30]},
+            {"kind": "Pixel", "bounds": [10, 100, 20, 60], "visible": false},
+            {"kind": "Pixel", "bounds": null},
+        ]});
+        assert_eq!(brief_bounds(&group), Some([10, 80, 130, 80]));
+        assert_eq!(brief_bounds(&json!({"bounds": [0, 0, 0, 0]})), None);
+        let only_empty = json!({"bounds": null, "children": [{"bounds": [0, 0, 0, 0]}, {"bounds": [5, 5, 10, 0]}]});
+        assert_eq!(brief_bounds(&only_empty), None);
+    }
+
+    #[test]
+    fn fractional_f32_resolution_prints_without_f64_widening_noise() {
+        let doc = json!({
+            "width": 640,
+            "height": 360,
+            "mode": "Rgb",
+            "depth": 8,
+            "resolution": 72.1_f32,
+            "layers": [],
+        });
+        assert_eq!(render_brief(&doc), "640x360 Rgb 8-bit 72.1dpi\n");
+
+        let whole = json!({
+            "width": 640,
+            "height": 360,
+            "mode": "Rgb",
+            "depth": 8,
+            "resolution": 300.0_f32,
+            "layers": [],
+        });
+        assert_eq!(render_brief(&whole), "640x360 Rgb 8-bit 300dpi\n");
+
+        let missing = json!({
+            "width": 640,
+            "height": 360,
+            "mode": "Rgb",
+            "depth": 8,
+            "layers": [],
+        });
+        assert_eq!(render_brief(&missing), "640x360 Rgb 8-bit\n");
     }
 }
