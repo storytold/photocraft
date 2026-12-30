@@ -1230,6 +1230,8 @@ mod wave_script_values_tests;
 mod wave_slider_scale_tests;
 #[cfg(test)]
 mod zigzag_last_values_tests;
+#[cfg(test)]
+mod zigzag_mnemonic_tests;
 
 #[cfg(test)]
 mod lifecycle_tests;
@@ -1427,6 +1429,8 @@ mod deinterlace_scripted_values_tests;
 mod dialog_title_ellipsis_tests;
 #[cfg(test)]
 mod displace_scripted_values_tests;
+#[cfg(test)]
+mod paragraph_styles_modifier_click_tests;
 
 #[cfg(test)]
 mod profile_open_tests;
@@ -1611,6 +1615,8 @@ mod psd_open_tests;
 mod save_identity_tests;
 #[cfg(test)]
 mod save_selection_channel_order_tests;
+#[cfg(test)]
+mod save_selection_name_field_tests;
 
 #[cfg(test)]
 mod move_shift_click_tests;
@@ -2141,7 +2147,6 @@ mod view_compare_color_mode_tests;
 
 #[cfg(test)]
 mod character_style_options_dialog_tests;
-
 #[cfg(test)]
 mod character_style_options_preview_tests;
 
@@ -2176,3 +2181,6 @@ mod vanishing_point_settings_kept_tests;
 
 #[cfg(test)]
 mod guide_layout_preview_color_tests;
+
+#[cfg(test)]
+mod new_artboard_size_fields_tests;
