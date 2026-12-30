@@ -88,6 +88,13 @@ pub fn libraries_revision() -> u64 {
     CHANGES.load(Ordering::Relaxed)
 }
 
+impl Asset {
+    /// Whether the item is nothing without the document beside it.
+    fn needs_document(&self) -> bool {
+        matches!(self, Self::Graphic { .. } | Self::LayerStyle { patterns: true, .. })
+    }
+}
+
 /// A library or an item: what the file says beside its content.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Record {
@@ -269,7 +276,8 @@ impl Libraries<'_> {
         self.files.write(&file.to_string(), bytes)?;
         // Not after a failure: what waits for a full disk is tried again at every use, and nothing is new then.
         changed();
-        Ok(())
+        // An older copy that waits must not come after it.
+        self.waiting.as_ref().map_or(Ok(()), |waiting| waiting.files.remove(&file.to_string()))
     }
 
     fn remove(&self, file: &FileName) -> Outcome<()> {
@@ -281,11 +289,12 @@ impl Libraries<'_> {
         Ok(())
     }
 
-    /// Whether the library was deleted, or is being deleted. One that cannot be read is still there.
-    fn deleted(&self, library: &str) -> bool {
+    /// Whether the library was deleted, or is being deleted; an error when its file cannot tell.
+    fn deleted(&self, library: &str) -> Outcome<bool> {
         match self.read(&FileName::library(library)) {
-            Ok(bytes) => Record::decode(&bytes, LIBRARY_FORMAT).is_ok_and(|record| record.deleted),
-            Err(e) => missing_file(&e),
+            Ok(bytes) => Record::decode(&bytes, LIBRARY_FORMAT).map(|record| record.deleted),
+            Err(e) if missing_file(&e) => Ok(true),
+            Err(e) => Err(e),
         }
     }
 
@@ -345,7 +354,7 @@ impl Libraries<'_> {
             let Some(id) = &file.item else { continue };
             let document = files.get(&FileName::item(library, id, DOCUMENT));
             match self.read(file).and_then(|bytes| Record::decode(&bytes, ITEM_FORMAT)).and_then(|r| Ok((asset(&r)?, r))) {
-                Ok((Asset::Graphic { .. } | Asset::LayerStyle { patterns: true, .. }, _)) if document.is_none() => {
+                Ok((asset, _)) if asset.needs_document() && document.is_none() => {
                     listing.problems.push(format!("Libraries: {file} skipped: {} is missing", FileName::item(library, id, DOCUMENT)));
                 }
                 Ok((asset, Record { name, created, modified, .. })) => {
@@ -401,7 +410,9 @@ impl Libraries<'_> {
         self.library(library)?;
         let bytes = record.encode()?;
         // Reading it back would fail, so it is not written.
-        asset(&Record::decode(&bytes, ITEM_FORMAT)?)?;
+        if asset(&Record::decode(&bytes, ITEM_FORMAT)?)?.needs_document() && document.is_none() {
+            return Err("the document of the item is missing".into());
+        }
         let files = self.names()?;
         if files.keys().filter(|file| file.library == library && file.item.is_some() && file.extension == RECORD).count() >= MAX_LIBRARY_ITEMS {
             return Err(format!("the library has {MAX_LIBRARY_ITEMS} items already, the most it can hold"));
@@ -426,7 +437,7 @@ impl Libraries<'_> {
     /// and this one goes too. After any other error it stays.
     fn write_item(&self, record: &FileName, bytes: &[u8]) -> Outcome<()> {
         self.write(record, bytes)?;
-        if self.deleted(&record.library) {
+        if self.deleted(&record.library).unwrap_or(false) {
             self.remove(record).ok();
             return Err(format!("there is no library `{}`", record.library));
         }
@@ -449,8 +460,9 @@ impl Libraries<'_> {
     pub fn remove_item(&self, library: &str, item: &str) -> Outcome<()> {
         self.library(library)?;
         let (record, document) = (FileName::item(library, item, RECORD), FileName::item(library, item, DOCUMENT));
-        // One that cannot be read can be removed as well.
-        if !is_id(item) || !self.names()?.contains_key(&record) {
+        // One that cannot be read can be removed as well, and so can a document that an earlier removal left.
+        let files = self.names()?;
+        if !is_id(item) || !(files.contains_key(&record) || files.contains_key(&document)) {
             return Err(format!("there is no item `{item}` in this library"));
         }
         self.remove(&record)?;
@@ -509,8 +521,9 @@ fn move_kept(kept: &MemBackend, store: &dyn PresetBackend) -> Outcome<()> {
     // The library, then the documents, then the items that need them.
     names.sort_by_key(|file| (file.item.is_some(), file.extension == RECORD));
     names.iter().try_for_each(|file| {
-        // The library is in the store by now, unless another program has deleted it there.
-        if file.item.is_none() || !store.deleted(&file.library) {
+        // The library is in the store by now, unless another program has deleted it there. While that cannot be told, the
+        // file waits.
+        if file.item.is_none() || !store.deleted(&file.library)? {
             store.write(file, &kept.read(file)?)?;
         }
         kept.remove(file)
