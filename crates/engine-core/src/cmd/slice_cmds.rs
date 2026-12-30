@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use photocraft_doc::slices::{self, ResolvedSlice, Slice, SliceKind, SliceOrigin};
-use photocraft_doc::{Document, Layer, LayerContent};
+use photocraft_doc::{Document, Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -1196,7 +1196,9 @@ fn list(s: &mut Session) -> Result<Value> {
     Ok(json!({"slices": all, "locked": s.slices_locked(), "warnings": warnings}))
 }
 
-fn layer_based(s: &mut Session, p: &Value) -> Result<Value> {
+/// The layers New Layer Based Slice makes a slice for, with their bounds: the active layer first,
+/// then the other targets when every one of them can take a slice, else the active layer alone.
+pub fn layer_based_bounds(s: &Session, p: &Value) -> Result<Vec<(LayerId, Rect)>> {
     let cmd = "layer.newLayerBasedSlice";
     let layer = layer_param(s, p)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -1223,6 +1225,12 @@ fn layer_based(s: &mut Session, p: &Value) -> Result<Value> {
         }
         bounds.push((other, r));
     }
+    Ok(bounds)
+}
+
+fn layer_based(s: &mut Session, p: &Value) -> Result<Value> {
+    let bounds = layer_based_bounds(s, p)?;
+    let rect = bounds[0].1;
     let label = if bounds.len() > 1 { "New Slices From Layers" } else { "New Slice From Layer" };
     let id = s.edit(label, |doc, _| {
         let first = doc.slices.next_id().ok_or_else(exhausted_id)?;
