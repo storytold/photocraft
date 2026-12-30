@@ -1053,11 +1053,21 @@ impl ColorState {
         let lut = self.display_lut_with(doc, size, hdr, on)?;
         let mut bytes = lut.to_rgba8();
         let warn = pv.gamut_warning && !proofs_own_inks(doc, &self.document_profile(doc), &pv.setup);
-        let check = if warn { Some(GamutCheck::new(&display.source, &pv.setup.profile, pv.gamut_threshold).map_err(cms_err)?) } else { None };
+        let dichromat_check = if warn { crate::proof_sim::DichromatGamut::for_kind(&display.source, pv.setup.kind, pv.gamut_threshold)? } else { None };
+        let profile_check = if warn && dichromat_check.is_none() {
+            Some(GamutCheck::new(&display.source, &pv.setup.profile, pv.gamut_threshold).map_err(cms_err)?)
+        } else {
+            None
+        };
         let s = (size - 1) as f32;
         for (i, px) in bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let rgb = [(i % size) as f32 / s, ((i / size) % size) as f32 / s, (i / (size * size)) as f32 / s];
-            px[3] = if check.as_ref().is_some_and(|c| c.out_of_gamut(&rgb).unwrap_or(false)) { 255 } else { 0 };
+            let flagged = if let Some(c) = dichromat_check.as_ref() {
+                c.out_of_gamut(&rgb)
+            } else {
+                profile_check.as_ref().is_some_and(|c| c.out_of_gamut(&rgb).unwrap_or(false))
+            };
+            px[3] = if flagged { 255 } else { 0 };
         }
         // Desaturate Monitor Colors (#14244) after Proof Colors, on the monitor values; the gamut
         // warning's alpha stays.
@@ -2169,11 +2179,12 @@ pub(crate) fn mode_step_label(mode: ColorMode) -> &'static str {
 
 // ------------------------------------------------------------------ gamut
 
-/// Out-of-gamut mask of the document composite against `setup`'s profile: one byte per
-/// canvas pixel (255 = out of gamut, transparent pixels never are), plus the count. Judged in the
-/// composite profile of the mode, as the free [`composite_profile`] describes it; a session judges
-/// in [`ColorState::composite_profile`] instead, the space the canvas shows ([`ColorState::gamut_mask`],
-/// #14224).
+/// Out-of-gamut mask of the document composite: one byte per canvas pixel (255 = out of gamut,
+/// transparent pixels never are), plus the count. The check uses
+/// [`DichromatGamut`](crate::proof_sim::DichromatGamut) for Protanopia proofs and `setup`'s
+/// profile for other setups (including Deuteranopia until measured).
+/// The source is the mode's [`composite_profile`]. A session uses [`ColorState::composite_profile`],
+/// the space the canvas shows ([`ColorState::gamut_mask`], #14224).
 pub fn gamut_mask(doc: &Document, setup: &ProofSetup, threshold: f32) -> Result<(Vec<u8>, usize)> {
     if proofs_own_inks(doc, &document_profile(doc), setup) {
         return Ok(in_gamut(doc));
@@ -2183,8 +2194,10 @@ pub fn gamut_mask(doc: &Document, setup: &ProofSetup, threshold: f32) -> Result<
 
 /// Whether `setup` proofs a CMYK document in the document's own profile: every ink it holds is one the proof prints, so
 /// the gamut warning flags nothing, whatever the RGB composite on the display looks like (#30836).
+/// Always false for [`ProofKind::Protanopia`](crate::proof_sim::ProofKind::Protanopia), which is
+/// judged by [`DichromatGamut`](crate::proof_sim::DichromatGamut) rather than `setup.profile`.
 fn proofs_own_inks(doc: &Document, own: &Profile, setup: &ProofSetup) -> bool {
-    doc.mode == ColorMode::Cmyk && crate::file_cmds::same_profile(own, &setup.profile)
+    setup.kind != crate::proof_sim::ProofKind::Protanopia && doc.mode == ColorMode::Cmyk && crate::file_cmds::same_profile(own, &setup.profile)
 }
 
 /// [`gamut_mask`] for a document with no pixel out of gamut. Empty past [`photocraft_compose::MAX_RENDER_PIXELS`], where
@@ -2196,6 +2209,12 @@ fn in_gamut(doc: &Document) -> (Vec<u8>, usize) {
 }
 
 fn gamut_mask_against(doc: &Document, source: &Profile, setup: &ProofSetup, threshold: f32) -> Result<(Vec<u8>, usize)> {
+    if let Some(check) = crate::proof_sim::DichromatGamut::for_kind(source, setup.kind, threshold)? {
+        let buf = photocraft_compose::flatten(doc);
+        let mut mask = vec![0u8; buf.px.len()];
+        let count = check.mask_rgba(&buf.px, &mut mask);
+        return Ok((mask, count));
+    }
     let check = GamutCheck::new(source, &setup.profile, threshold).map_err(cms_err)?;
     let buf = photocraft_compose::flatten(doc);
     let mut mask = vec![0u8; buf.px.len()];
@@ -2689,6 +2708,8 @@ fn proof_colors(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn gamut_warning(s: &mut Session, p: &Value) -> Result<Value> {
+    use crate::proof_sim::ProofKind;
+
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = st.doc.clone();
     // Resolved before anything changes, so a refused or unreadable override leaves the warning as it was.
@@ -2703,11 +2724,16 @@ fn gamut_warning(s: &mut Session, p: &Value) -> Result<Value> {
     let (on, threshold) = (pv.gamut_warning, pv.gamut_threshold);
     if let Some(profile) = other {
         setup.profile = profile;
+        setup.kind = ProofKind::Profile;
     }
     let (_, count) = s.color().gamut_mask(&doc, &setup, threshold)?;
     // 64 bits: a document may hold more pixels than a 32-bit `usize` (wasm) counts.
     let total = u64::from(doc.size.width) * u64::from(doc.size.height);
-    Ok(json!({ "on": on, "profile": setup.profile.description, "threshold": threshold, "outOfGamut": count, "fraction": count as f64 / total.max(1) as f64 }))
+    let (key, target) = match setup.kind {
+        ProofKind::Protanopia => ("kind", setup.kind.id()),
+        _ => ("profile", setup.profile.description.as_str()),
+    };
+    Ok(json!({ "on": on, (key): target, "threshold": threshold, "outOfGamut": count, "fraction": count as f64 / total.max(1) as f64 }))
 }
 
 /// Edit › Color Settings: read or change working spaces, policies and conversion options.
