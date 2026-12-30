@@ -1,0 +1,241 @@
+//! #31510: the layouts and the Release button of Properties' Dynamic Text section, and the command behind Release.
+
+use egui::accesskit::{Role, Toggled};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use photocraft_doc::text::{DynamicLayout, DynamicText, TextShape};
+use photocraft_doc::{LayerContent, LayerId, TextLayer};
+use photocraft_text::TextLayout;
+use serde_json::{Value, json};
+
+use crate::PhotocraftApp;
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+const PROSE: &str = "The quick brown fox jumps over the lazy dog and runs away from the big bad wolf";
+
+/// The Dynamic Text section for a document whose active layer is `words` in a box of `size`.
+fn harness(words: &str, size: [f32; 2]) -> H {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
+    app.run("type.create", json!({"text": words, "x": 100, "y": 100, "size": 18, "box": [100, 100, size[0], size[1]]})).unwrap();
+    app.sync_views();
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(400.0, 400.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| super::section(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h.run_steps(4);
+    h
+}
+
+fn run(h: &mut H, id: &str, params: Value) {
+    h.state_mut().run(id, params).unwrap();
+    h.run_steps(3);
+}
+
+fn active(h: &H) -> LayerId {
+    h.state().session.active().unwrap().active_layer.unwrap()
+}
+
+fn text(h: &H) -> &TextLayer {
+    super::target_text(h.state()).unwrap()
+}
+
+fn layout(t: &TextLayer) -> TextLayout {
+    photocraft_text::shared().lock().unwrap().layout(t, 72.0)
+}
+
+fn steps(h: &H) -> usize {
+    h.state().session.active().unwrap().history.past_len()
+}
+
+/// The layout Block or the button Release.
+fn control<'h>(h: &'h H, name: &'h str) -> egui_kittest::Node<'h> {
+    h.get_by_role_and_label(if name == "Block" { Role::RadioButton } else { Role::Button }, name)
+}
+
+fn click(h: &mut H, name: &str) {
+    control(h, name).click();
+    h.run_steps(3);
+}
+
+fn enabled(h: &H, name: &str) -> bool {
+    !control(h, name).accesskit_node().is_disabled()
+}
+
+fn block_pressed(h: &H) -> bool {
+    control(h, "Block").accesskit_node().toggled() == Some(Toggled::True)
+}
+
+/// The glyphs with ink, and where they stand.
+fn drawn(t: &TextLayer) -> Vec<(u32, f32, f32)> {
+    let l = layout(t);
+    let inked = |r: &std::ops::Range<usize>| t.text[r.clone()].chars().any(|c| !c.is_whitespace() && !c.is_control());
+    l.glyphs.iter().zip(&l.glyph_ranges).filter(|(_, r)| inked(r)).map(|(g, _)| (g.id, g.x, g.y)).collect()
+}
+
+/// `after` draws what `before` does, to within a pixel.
+fn assert_same_picture(before: &TextLayer, after: &TextLayer, case: &str) {
+    let (a, b) = (drawn(before), drawn(after));
+    assert_eq!(a.len(), b.len(), "{case}");
+    assert!(a.iter().zip(&b).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 1.0 && (a.2 - b.2).abs() < 1.0), "{case}: {a:?} {b:?}");
+}
+
+/// The size and leading each line's characters have; `None` where a line mixes them.
+fn line_styles(t: &TextLayer) -> Vec<Option<(f32, Option<f32>)>> {
+    let line = |l: &photocraft_text::LineInfo| {
+        let mut at = 0;
+        let runs = t.runs.iter().filter(|r| {
+            at += r.len;
+            at > l.range.start && at - r.len < l.range.end
+        });
+        let mut styles: Vec<_> = runs.map(|r| (r.style.size_pt, r.style.leading_pt)).collect();
+        styles.dedup();
+        (styles.len() == 1).then(|| styles[0])
+    };
+    layout(t).lines.iter().map(line).collect()
+}
+
+#[test]
+fn release_keeps_the_picture_as_ordinary_type_in_one_step() {
+    let mut h = harness(PROSE, [300.0, 150.0]);
+    assert!(!block_pressed(&h) && !enabled(&h, "Release"), "no layout and no Release before the fit is on");
+    click(&mut h, "Block");
+    assert!(block_pressed(&h) && enabled(&h, "Release"));
+    let (fitted, before) = (text(&h).clone(), steps(&h));
+    click(&mut h, "Release");
+    let released = text(&h).clone();
+    assert_eq!((released.dynamic, steps(&h)), (None, before + 1));
+    assert_eq!((&released.text, &released.shape), (&fitted.text, &fitted.shape));
+    assert_same_picture(&fitted, &released, "prose");
+    let styles: Vec<_> = line_styles(&released).into_iter().map(|s| s.expect("one size and leading per line")).collect();
+    assert!(styles.len() > 1 && styles.windows(2).any(|w| w[0].0 != w[1].0), "{styles:?}");
+    assert!(styles[0].1.is_none() && styles[1..].iter().all(|s| s.1.is_some()), "only the first line's leading is automatic: {styles:?}");
+    assert!(!block_pressed(&h) && !enabled(&h, "Release"));
+    // Released type is not fitted again by the next edit.
+    run(&mut h, "type.setStyle", json!({"tracking": 10}));
+    assert_eq!(text(&h).dynamic, None);
+    for _ in 0..2 {
+        run(&mut h, "edit.undo", json!({}));
+    }
+    assert_eq!((text(&h).dynamic, &text(&h).runs), (fitted.dynamic, &fitted.runs));
+}
+
+/// The command without the GUI, on text and settings that ordinary type sets differently.
+#[test]
+fn release_keeps_the_picture_of_other_blocks() {
+    type Setup = [(&'static str, Value)];
+    let cases: [(&str, &str, [f32; 2], &Setup); 7] = [
+        ("a block shrunk to its box", PROSE, [600.0, 20.0], &[]),
+        ("paragraphs", "One two\nthree four\n\nfive", [300.0, 400.0], &[("type.setStyle", json!({"spaceBefore": 6, "spaceAfter": 4}))]),
+        ("wide word spaces", PROSE, [300.0, 250.0], &[("type.dynamicText.set", json!({"wordSpacing": 250}))]),
+        ("no word spaces", PROSE, [300.0, 250.0], &[("type.dynamicText.set", json!({"wordSpacing": 0}))]),
+        ("loose lines", PROSE, [300.0, 250.0], &[("type.dynamicText.set", json!({"lineSpacing": 200}))]),
+        ("centred", PROSE, [900.0, 20.0], &[("type.setStyle", json!({"align": "center"}))]),
+        ("stretched letters", PROSE, [300.0, 250.0], &[("type.setStyle", json!({"verticalScale": 150}))]),
+    ];
+    for (case, words, size, setup) in cases {
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width": 1000, "height": 600})).unwrap();
+        s.execute("type.create", json!({"text": words, "x": 40, "y": 40, "size": 18, "box": [40, 40, size[0], size[1]]})).unwrap();
+        s.execute("type.dynamicText.block", json!({})).unwrap();
+        for (id, params) in setup {
+            s.execute(id, params.clone()).unwrap();
+        }
+        let layer = |s: &photocraft_engine::Session| {
+            let d = s.active().unwrap();
+            match &d.doc.layer(d.active_layer.unwrap()).unwrap().content {
+                LayerContent::Text(t) => t.clone(),
+                _ => panic!("the active layer is type"),
+            }
+        };
+        let fitted = layer(&s);
+        s.execute("type.dynamicText.release", json!({})).unwrap_or_else(|e| panic!("{case}: {e}"));
+        let released = layer(&s);
+        assert_eq!(released.dynamic, None, "{case}");
+        assert_same_picture(&fitted, &released, case);
+    }
+}
+
+#[test]
+fn a_layout_or_release_chosen_while_typing_is_a_step_of_its_own() {
+    for button in ["Block", "Release"] {
+        let mut h = harness(PROSE, [300.0, 250.0]);
+        if button == "Release" {
+            click(&mut h, "Block");
+        }
+        let was = text(&h).dynamic;
+        let ctx = h.ctx.clone();
+        crate::type_tool::edit_active(h.state_mut(), &ctx).unwrap();
+        super::super::host::type_text(h.state_mut(), "Typed ");
+        h.run_steps(3);
+        click(&mut h, button);
+        assert!(h.state().ui.text_edit.is_none(), "{button} commits the edit");
+        assert_ne!(text(&h).dynamic, was);
+        let typed = text(&h).text.clone();
+        assert!(typed.contains("Typed "));
+        run(&mut h, "edit.undo", json!({}));
+        assert_eq!((text(&h).dynamic, &text(&h).text), (was, &typed), "{button}: undo keeps the typing");
+    }
+}
+
+#[test]
+fn the_section_is_greyed_with_several_type_layers() {
+    let mut h = harness(PROSE, [300.0, 250.0]);
+    click(&mut h, "Block");
+    let first = active(&h);
+    run(&mut h, "type.create", json!({"text": "Two", "x": 10, "y": 30}));
+    let second = active(&h);
+    run(&mut h, "layer.select", json!({"layers": [second.0, first.0]}));
+    let several = h.state().session.active().unwrap().selected_layers().len();
+    assert_eq!((several, enabled(&h, "Block"), enabled(&h, "Release")), (2, false, false));
+}
+
+/// Release covers horizontal Block type in a box; elsewhere the layer stays as it is.
+#[test]
+fn release_is_refused_where_it_is_not_defined() {
+    let mut h = harness(PROSE, [300.0, 250.0]);
+    let id = active(&h);
+    let set = |h: &mut H, change: &dyn Fn(&mut TextLayer)| {
+        let edited = h.state_mut().session.edit("import", |doc, _| {
+            if let LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content {
+                change(t);
+            }
+            Ok(())
+        });
+        edited.unwrap();
+        h.run_steps(3);
+        let before = text(h).clone();
+        assert!(!enabled(h, "Release"));
+        assert!(h.state_mut().run("type.dynamicText.release", json!({"layer": id.0})).is_err());
+        assert_eq!((&before.runs, before.dynamic), (&text(h).runs, text(h).dynamic));
+    };
+    set(&mut h, &|t| t.dynamic = Some(DynamicText::new(DynamicLayout::Circle)));
+    set(&mut h, &|t| {
+        t.dynamic = Some(DynamicText::new(DynamicLayout::Block));
+        t.orientation = photocraft_doc::text::Orientation::Vertical;
+    });
+    set(&mut h, &|t| {
+        t.orientation = photocraft_doc::text::Orientation::Horizontal;
+        t.shape = TextShape::Path { path: Default::default(), start: 0.0, end: None, flip: false, lower_half: false };
+    });
+}
+
+/// Ordinary list items hang from their markers, a Block layout's lines do not: Release says so and changes nothing.
+#[test]
+fn release_is_refused_when_ordinary_type_would_look_different() {
+    let mut h = harness(PROSE, [300.0, 250.0]);
+    run(&mut h, "type.setStyle", json!({"list": "bullet"}));
+    click(&mut h, "Block");
+    let ctx = h.ctx.clone();
+    crate::type_tool::edit_active(h.state_mut(), &ctx).unwrap();
+    h.run_steps(3);
+    let (before, was) = (text(&h).clone(), steps(&h));
+    assert!(h.state_mut().session.precheck("type.dynamicText.release", &json!({})).is_err(), "refused before a floating selection drops");
+    click(&mut h, "Release");
+    assert!(h.state().ui.status_error, "the status bar says why");
+    assert!(h.state().ui.text_edit.is_some(), "the text edit goes on");
+    assert_eq!((text(&h).dynamic, &text(&h).runs, steps(&h)), (before.dynamic, &before.runs, was));
+}

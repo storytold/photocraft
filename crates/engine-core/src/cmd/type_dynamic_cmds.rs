@@ -1,9 +1,10 @@
 //! Dynamic Text on a type layer: the Block layout, which sizes every line to span the text box
 //! (`photocraft_text` lays it out), its word and line spacing, and switching it off. The layer
-//! keeps its text and its own type sizes throughout.
+//! keeps its text and its own type sizes throughout, until Release makes the fitted sizes its own.
 
-use photocraft_doc::text::{DynamicLayout, DynamicText, Orientation, TextShape};
+use photocraft_doc::text::{DynamicLayout, DynamicText, Orientation, ParagraphStyle, TextRun, TextShape};
 use photocraft_doc::{LayerContent, LayerId, TextLayer};
+use photocraft_text::{TextEngine, TextLayout};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, layer_param};
@@ -18,6 +19,7 @@ pub(crate) fn enabled_for_layer(s: &Session, id: &str, p: &Value) -> Option<std:
     Some(match id {
         "type.dynamicText.block" => t().and_then(has_block_shape),
         "type.dynamicText.off" => t().and_then(is_dynamic_text),
+        "type.dynamicText.release" => t().and_then(is_releasable_text),
         "type.dynamicText.set" => t().and_then(is_block_text),
         _ => return None,
     })
@@ -69,6 +71,22 @@ fn is_block(s: &Session) -> std::result::Result<(), String> {
 
 fn is_block_text(t: &TextLayer) -> std::result::Result<(), String> {
     block_of(t).map(|_| ()).ok_or_else(|| "the type layer is not Dynamic Text in the Block layout".into())
+}
+
+fn is_releasable(s: &Session) -> std::result::Result<(), String> {
+    is_releasable_text(one_text(s)?)
+}
+
+/// Release is for horizontal Block type in a text box.
+fn is_releasable_text(t: &TextLayer) -> std::result::Result<(), String> {
+    is_block_text(t)?;
+    if t.orientation == Orientation::Vertical {
+        return Err("vertical Dynamic Text cannot be released".into());
+    }
+    match t.shape {
+        TextShape::Box { .. } | TextShape::Point => Ok(()),
+        TextShape::Area { .. } | TextShape::Path { .. } => Err("Dynamic Text in a shape or on a path cannot be released".into()),
+    }
 }
 
 fn block_of(t: &TextLayer) -> Option<DynamicText> {
@@ -137,6 +155,181 @@ fn off(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// Makes a Block layer ordinary type that looks the same: the size each line is drawn at becomes its characters' own.
+fn release(s: &mut Session, p: &Value) -> Result<Value> {
+    is_releasable_text(text_param(s, p)?).map_err(EngineError::Other)?;
+    with_text(s, p, "Release Dynamic Text", |t, dpi| {
+        *t = released(t, dpi)?;
+        turn_off(t, dpi);
+        Ok(state(t))
+    })
+}
+
+/// How far (text-space px) released glyphs may stand from where the Block layout drew them.
+const DRIFT: f32 = 0.5;
+/// Fitted lines span the box to a fraction of a pixel, and ordinary type breaks a line that is a hair too wide: how much
+/// narrower (px) the released lines are tried.
+const SLACK: [f32; 3] = [0.0, 0.1, 0.3];
+
+/// A line of the Block layout, as ordinary type has to be set to draw it.
+struct FittedLine {
+    /// Its characters in the layer's text, with the spaces and the break that end it.
+    start: usize,
+    end: usize,
+    /// What the layer's own sizes are multiplied by.
+    scale: f32,
+    /// Its width (px).
+    width: f32,
+    /// Fixed leading (pt); `None` (automatic) on the first line.
+    leading: Option<f32>,
+}
+
+/// A word space the Block spacing makes wider or narrower: its bytes, and the tracking that does the same.
+struct WordSpace {
+    start: usize,
+    end: usize,
+    tracking: f32,
+}
+
+/// Block layer `t` as ordinary type of the fitted sizes: every line spans the box, so the box makes the same lines. An
+/// error when ordinary type cannot look the same (such as a list, whose lines hang from their markers).
+fn released(t: &TextLayer, dpi: f32) -> Result<TextLayer> {
+    let plain = TextLayer { dynamic: None, ..t.clone() };
+    if !TextEngine::fits_block(t) {
+        return Ok(plain); // Drawn as ordinary type already.
+    }
+    let mut engine = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let fitted = engine.layout(t, dpi);
+    // The same characters at the layer's own sizes; without a box none of them is hidden.
+    let own = engine.layout(&TextLayer { shape: TextShape::Point, ..plain.clone() }, dpi);
+    let lines = fitted_lines(t, &fitted, &own);
+    let spaces = word_spaces(t, &fitted, &own, &lines);
+    for slack in SLACK {
+        let mut out = TextLayer { runs: released_runs(t, &lines, &spaces, slack), ..plain.clone() };
+        out.sync_summary();
+        let mut laid = engine.layout(&out, dpi);
+        // The Block layout makes room for raised and stretched letters above its first line, a text box does not.
+        let drop = fitted.lines.first().zip(laid.lines.first()).map_or(0.0, |(a, b)| a.baseline - b.baseline);
+        if drop.abs() > DRIFT
+            && let TextShape::Box { y, height, .. } = &mut out.shape
+        {
+            *y += drop;
+            *height = (*height - drop).max(1.0);
+            laid = engine.layout(&out, dpi);
+        }
+        if looks_the_same(&fitted, &laid, &t.text) {
+            return Ok(out);
+        }
+    }
+    Err(EngineError::Other("ordinary type cannot keep the look of this Dynamic Text".into()))
+}
+
+fn fitted_lines(t: &TextLayer, fitted: &TextLayout, own: &TextLayout) -> Vec<FittedLine> {
+    let size = |l: &TextLayout, at: usize| l.styles.get(style_index(l, at)).map_or(1.0, |s| s.size_pt);
+    let paragraphs = t.paragraph_runs();
+    let paragraph = |at: usize| {
+        let mut end = 0;
+        let holds_at = |r: &&photocraft_doc::text::ParagraphRun| {
+            end += r.len;
+            at < end
+        };
+        paragraphs.iter().find(holds_at).or(paragraphs.last()).map(|r| r.style.clone()).unwrap_or_else(ParagraphStyle::default)
+    };
+    let mut lines: Vec<FittedLine> = Vec::with_capacity(fitted.lines.len());
+    for (i, line) in fitted.lines.iter().enumerate() {
+        let start = line.range.start;
+        let above = i.checked_sub(1).and_then(|i| fitted.lines.get(i));
+        let leading = above.map(|above| {
+            // Ordinary type adds the space around paragraphs to the leading.
+            let apart = above.paragraph != line.paragraph;
+            let space = if apart { paragraph(above.range.start).space_after_pt + paragraph(start).space_before_pt } else { 0.0 };
+            (line.baseline - above.baseline) / fitted.px_per_pt - space
+        });
+        lines.push(FittedLine {
+            start,
+            end: fitted.lines.get(i + 1).map_or(t.text.len(), |next| next.range.start),
+            scale: size(fitted, start) / size(own, start),
+            width: line.x1 - line.x0,
+            leading,
+        });
+    }
+    lines
+}
+
+/// The run of `l` that styles the character at byte `at`.
+fn style_index(l: &TextLayout, at: usize) -> usize {
+    l.run_starts.partition_point(|s| *s <= at).saturating_sub(1)
+}
+
+/// The line of `lines` that has byte `at`.
+fn line_at(lines: &[FittedLine], at: usize) -> Option<&FittedLine> {
+    lines.get(lines.partition_point(|l| l.start <= at).saturating_sub(1))
+}
+
+fn word_spaces(t: &TextLayer, fitted: &TextLayout, own: &TextLayout, lines: &[FittedLine]) -> Vec<WordSpace> {
+    if t.dynamic.is_none_or(|d| d.normalized().word_spacing == 1.0) {
+        return Vec::new();
+    }
+    let natural: std::collections::HashMap<usize, f32> = own.clusters.iter().map(|c| (c.range.start, c.advance)).collect();
+    let spaces = fitted.clusters.iter().filter(|c| matches!(t.text.get(c.range.clone()), Some(" " | "\u{a0}")));
+    let mut spaces: Vec<WordSpace> = spaces
+        .filter_map(|c| {
+            let added = c.advance - natural.get(&c.range.start)? * line_at(lines, c.range.start)?.scale;
+            let style = fitted.styles.get(style_index(fitted, c.range.start))?;
+            let em = style.size_pt * fitted.px_per_pt * style.horizontal_scale;
+            let tracking = added / em * 1000.0;
+            (tracking.is_finite() && tracking.abs() > 0.01).then_some(WordSpace { start: c.range.start, end: c.range.end, tracking })
+        })
+        .collect();
+    spaces.sort_by_key(|s| s.start);
+    spaces
+}
+
+/// The character runs of `t` cut at the lines, each at the size its line is drawn at.
+fn released_runs(t: &TextLayer, lines: &[FittedLine], spaces: &[WordSpace], slack: f32) -> Vec<TextRun> {
+    let mut out: Vec<TextRun> = Vec::new();
+    let mut at = 0;
+    for run in t.char_runs() {
+        let run_end = at + run.len;
+        while at < run_end {
+            let mut end = run_end;
+            let mut style = run.style.clone();
+            if let Some(line) = line_at(lines, at) {
+                end = end.min(line.end.max(at + 1));
+                let scale = line.scale * if line.width > slack { 1.0 - slack / line.width } else { 1.0 };
+                style.size_pt *= scale;
+                style.baseline_shift_pt *= scale;
+                style.leading_pt = line.leading;
+            }
+            if let Some(space) = spaces.get(spaces.partition_point(|s| s.end <= at)) {
+                if space.start <= at {
+                    end = end.min(space.end);
+                    style.tracking += space.tracking;
+                } else {
+                    end = end.min(space.start);
+                }
+            }
+            match out.last_mut() {
+                Some(last) if last.style == style => last.len += end - at,
+                _ => out.push(TextRun { len: end - at, style }),
+            }
+            at = end;
+        }
+    }
+    out
+}
+
+/// Whether two layouts of `text` draw the same characters in the same places.
+fn looks_the_same(a: &TextLayout, b: &TextLayout, text: &str) -> bool {
+    let drawn = |l: &TextLayout| -> Vec<(u32, f32, f32)> {
+        // Without the invisible glyphs: spaces, breaks and the direction marks a line can start with.
+        let inked = |r: &std::ops::Range<usize>| text.get(r.clone()).is_some_and(|t| t.contains(|c: char| !c.is_whitespace() && !c.is_control()));
+        l.glyphs.iter().zip(&l.glyph_ranges).filter(|(_, r)| inked(r)).map(|(g, _)| (g.id, g.x, g.y)).collect()
+    };
+    let (a, b) = (drawn(a), drawn(b));
+    a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() <= DRIFT && (a.2 - b.2).abs() <= DRIFT)
+}
+
 /// `key` as a percentage in `range`, as the fraction the layer stores; `None` when it is absent.
 fn percent(p: &Value, key: &str, range: [f32; 2]) -> Result<Option<f32>> {
     let Some(v) = p.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
@@ -160,9 +353,16 @@ fn spacing_params(p: &Value) -> Result<(Option<f32>, Option<f32>, &'static str)>
     Ok((word, line, label))
 }
 
-/// The `check_params` hook: a spacing request that cannot run is refused before a floating selection drops.
-pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
-    if id == "type.dynamicText.set" { spacing_params(p).map(|_| ()) } else { Ok(()) }
+/// The `check_params` hook: a spacing request or a release that cannot run is refused before a floating selection drops.
+pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
+    match id {
+        "type.dynamicText.set" => spacing_params(p).map(|_| ()),
+        "type.dynamicText.release" => match (s.active(), text_param(s, p)) {
+            (Some(d), Ok(t)) if is_releasable_text(t).is_ok() => released(t, d.doc.resolution_dpi).map(|_| ()),
+            _ => Ok(()),
+        },
+        _ => Ok(()),
+    }
 }
 
 /// Changes the spacing of a Block layer. The lines keep their words and span the box; the box
@@ -211,6 +411,14 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![
         spec("type.dynamicText.block", "Block", &["Type", "Convert to Dynamic Text"], LP, can_be_block, block),
         spec("type.dynamicText.off", "Turn Off Dynamic Text", &[], LP, is_dynamic, off),
+        spec(
+            "type.dynamicText.release",
+            "Release Dynamic Text",
+            &[],
+            r##"{"layer":id?} (Block layout of horizontal type in a text box only; the type looks the same, each line's fitted size becomes its characters' own)"##,
+            is_releasable,
+            release,
+        ),
         spec(
             "type.dynamicText.set",
             "Dynamic Text Spacing",

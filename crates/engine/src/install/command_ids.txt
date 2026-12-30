@@ -592,6 +592,7 @@ type.convertToPointText
 type.togglePointParagraph
 type.dynamicText.block
 type.dynamicText.off
+type.dynamicText.release
 type.dynamicText.set
 type.warpText
 type.attachToPath
