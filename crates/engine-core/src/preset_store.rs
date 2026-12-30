@@ -141,9 +141,14 @@ const GROUP_FORMAT: &str = "photocraft-brush-group";
 
 /// Where the store's files live. File names are relative (`name.pcbrushes`, `tips/x.pctip`).
 pub trait PresetBackend: Send {
-    /// Every file in the store with its size in bytes (the top level plus [`TIPS_DIR`] and [`LIBRARIES_DIR`]).
+    /// Every file in the store with its size in bytes (the top level plus [`TIPS_DIR`]).
     /// A missing store is empty, not an error.
     fn list(&self) -> Result<Vec<(String, u64)>, String>;
+    /// Those of [`LIBRARIES_DIR`], alone or among others. Apart from [`Self::list`], so that a trouble with that folder does not
+    /// keep the brushes from loading.
+    fn list_libraries(&self) -> Result<Vec<(String, u64)>, String> {
+        self.list()
+    }
     /// Read a file, failing when it is larger than `max` bytes.
     fn read(&self, name: &str, max: u64) -> Result<Vec<u8>, String>;
     /// Replace a file atomically (a crash leaves the old or the new file, never half of one).
@@ -244,6 +249,10 @@ impl PresetBackend for DirBackend {
         let mut out = Vec::new();
         self.list_dir("", &mut out)?;
         self.list_dir(TIPS_DIR, &mut out)?;
+        Ok(out)
+    }
+    fn list_libraries(&self) -> Result<Vec<(String, u64)>, String> {
+        let mut out = Vec::new();
         self.list_dir(LIBRARIES_DIR, &mut out)?;
         Ok(out)
     }

@@ -247,9 +247,9 @@ fn not_found(file: &FileName, error: &str) -> bool {
 
 impl Libraries<'_> {
     fn names(&self) -> Outcome<BTreeMap<FileName, u64>> {
-        let mut files = self.files.list()?;
+        let mut files = self.files.list_libraries()?;
         if let Some(waiting) = &self.waiting {
-            files.extend(waiting.files.list()?);
+            files.extend(waiting.files.list_libraries()?);
         }
         Ok(files.into_iter().filter_map(|(name, size)| Some((FileName::parse(&name)?, size))).collect())
     }
@@ -361,8 +361,13 @@ impl Libraries<'_> {
             return Err(format!("there are {MAX_LIBRARIES} libraries already, the most there can be"));
         }
         let id = fresh_id();
-        self.write(&FileName::library(&id), &Record::new(LIBRARY_FORMAT, name, Value::Null).encode()?)?;
-        Ok(id)
+        let file = FileName::library(&id);
+        let written = self.write(&file, &Record::new(LIBRARY_FORMAT, name, Value::Null).encode()?);
+        if written.is_err() {
+            // Nobody asks for this id again, so the browser's store must not go on waiting to save it.
+            self.remove(&file).ok();
+        }
+        written.map(|()| id)
     }
 
     pub fn rename(&self, library: &str, name: &str) -> Outcome<()> {
@@ -415,18 +420,20 @@ impl Libraries<'_> {
         let (record, layers) = (FileName::item(library, &id, RECORD), FileName::item(library, &id, DOCUMENT));
         let written = document.map_or(Ok(()), |d| self.write(&layers, d)).and_then(|()| self.write_item(&record, &bytes));
         if written.is_err() {
+            // As in `create`.
+            self.remove(&record).ok();
             self.remove(&layers).ok();
         }
         written.map(|()| id)
     }
 
-    /// Writes an item's record. Another program may have deleted the library since it was read: it removed the items it saw,
-    /// and this one goes too. After any other error it stays.
-    fn write_item(&self, record: &FileName, bytes: &[u8]) -> Outcome<()> {
-        self.write(record, bytes)?;
-        if self.deleted(&record.library).unwrap_or(false) {
-            self.remove(record).ok();
-            return Err(format!("there is no library `{}`", record.library));
+    /// Writes a file of an item. Another program may have deleted the library since it was read: it removed the files it saw,
+    /// and this one goes too. When that cannot be told, it is written all the same.
+    fn write_item(&self, file: &FileName, bytes: &[u8]) -> Outcome<()> {
+        self.write(file, bytes)?;
+        if self.deleted(&file.library).unwrap_or(false) {
+            self.remove(file).ok();
+            return Err(format!("there is no library `{}`", file.library));
         }
         Ok(())
     }
@@ -452,8 +459,9 @@ impl Libraries<'_> {
         if !is_id(item) || !(files.contains_key(&record) || files.contains_key(&document)) {
             return Err(format!("there is no item `{item}` in this library"));
         }
-        self.remove(&record)?;
-        self.remove(&document)
+        // The larger file first: when it cannot be removed, nothing has changed and the item can be removed again.
+        self.remove(&document)?;
+        self.remove(&record)
     }
 
     /// What an item is.
@@ -482,8 +490,7 @@ pub(super) fn check(files: &dyn PresetBackend) -> Vec<String> {
     let libraries = Libraries { files, stored: true, waiting: None };
     let names = match libraries.names() {
         Ok(names) => names,
-        // Said of the store as a whole already.
-        Err(_) => return Vec::new(),
+        Err(e) => return vec![format!("Libraries: {e}")],
     };
     for file in names.keys().filter(|file| file.item.is_none()) {
         if libraries.read(file).and_then(|bytes| Record::decode(&bytes, LIBRARY_FORMAT)).is_ok_and(|record| record.deleted) {
@@ -514,8 +521,10 @@ fn move_kept(kept: &MemBackend, store: &dyn PresetBackend) -> Outcome<()> {
         let moved = (|| {
             // The library is in the store by now, unless another program has deleted it there. While that cannot be told, the
             // file waits.
-            if file.item.is_none() || !store.deleted(&file.library)? {
+            if file.item.is_none() {
                 store.write(file, &kept.read(file)?)?;
+            } else if !store.deleted(&file.library)? {
+                store.write_item(file, &kept.read(file)?)?;
             }
             kept.remove(file)
         })();

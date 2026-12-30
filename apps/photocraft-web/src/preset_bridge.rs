@@ -695,6 +695,21 @@ mod tests {
         assert!(!b.unsaved(), "discarding the rejected absent record resolves its pending edit");
     }
 
+    /// Nothing will ever save under the random name of a library or an item that was refused.
+    #[test]
+    fn a_library_that_a_full_store_refuses_leaves_no_unsaved_edit() {
+        let b = Bridge::default();
+        let (mut s, _) = session(b.clone());
+        for n in 1..MAX_RECORDS {
+            b.load(&format!("{n}.pcbrushes"), Vec::new()).unwrap();
+        }
+        let library = s.execute("library.create", json!({"name": "Mine"})).unwrap()["library"].clone();
+        b.finish(b.begin().unwrap(), Ok(()));
+        assert!(s.execute("library.create", json!({"name": "Other"})).is_err());
+        assert!(s.execute("library.add", json!({"library": library, "type": "color"})).is_err());
+        assert!(!b.unsaved(), "{:?}", b.error());
+    }
+
     #[test]
     fn older_successful_transaction_does_not_resolve_an_omitted_edit() {
         let b = Bridge::default();
