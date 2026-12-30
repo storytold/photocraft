@@ -229,7 +229,7 @@ fn smart_sharpen_matches_the_reference_convolution_for_colour_and_coverage() {
         let surface = source(area, format);
         let ctx = Ctx { bounds: area, mode: format.mode, alpha: format.alpha };
         for (radius, reduce_noise) in [(0.1, 0.0), (1.0, 10.0), (64.0, 100.0)] {
-            let original = Image::read_clamped(&surface, area.inflate((radius * 3.0_f32).ceil() as i32), area);
+            let original = Image::read_clamped(&surface, area.inflate(weak_edges::reach(radius)), area);
             let kernel = reference::gaussian_kernel(radius);
             let blurred = reference::conv_sep(&original, area, &kernel, &kernel, format.alpha);
             let mut expected = original.crop(area);
@@ -242,14 +242,21 @@ fn smart_sharpen_matches_the_reference_convolution_for_colour_and_coverage() {
                     // Coverage above 1 is only rounding of the weights' sum.
                     let blurred = if format.alpha && i == channels - 1 { blurred.min(1.0) } else { *blurred };
                     let delta = *original - blurred;
-                    let keep = 1.0 - reduce_noise / 100.0 * (-(delta.abs() * 40.0)).exp();
-                    *original += 5.0 * delta * keep;
+                    *original += 5.0 * delta;
                 }
                 if format.alpha {
                     pixel[channels - 1] = pixel[channels - 1].clamp(0.0, 1.0);
                 }
             }
-            same_bits(&smart(&original, area, &ctx, 500.0, radius, reduce_noise), &expected);
+            let hold_back = |data: &mut [f32], pixels: weak_edges::Pixels| {
+                let settings = weak_edges::Settings { amount: 500.0, radius, noise: reduce_noise };
+                assert!(weak_edges::hold_back(data, &pixels, area, &ctx, settings, &Interrupt::NONE));
+            };
+            let mut window = expected.clone();
+            hold_back(&mut window, weak_edges::Pixels::Window(&original));
+            same_bits(&smart(&original, area, &ctx, 500.0, radius, reduce_noise), &window);
+            // The layer ends at the area, past which the window repeats its last pixels.
+            hold_back(&mut expected, weak_edges::Pixels::Layer(&surface, Some(area), None));
             crate::mix_selection(&mut expected, area, &selection, &original, format.alpha);
             let mut expected_surface = surface.clone();
             expected_surface.write_region(area, &expected);
@@ -573,8 +580,8 @@ fn wide_sharpening_stripes_reuse_the_same_exact_rows_at_clamped_edges() {
     let ctx = Ctx { bounds: extent, mode: ColorMode::Rgb, alpha: true };
     for rect in [Rect::new(-73, -51, -54, 271), Rect::new(211, 198, 237, 551), Rect::new(932, 590, 951, 973)] {
         let src = Image::read_clamped(&surface, rect.inflate(reach), extent);
-        let expected = smart_with(&src, rect, &ctx, 435.0, radius, 67.0, &Interrupt::NONE).unwrap();
-        let (originals, actual) = plan.run(&surface, rect, &Interrupt::NONE, smart_combine(435.0, 67.0)).unwrap();
+        let expected = smart_with(&src, rect, &ctx, 435.0, radius, &Interrupt::NONE).unwrap();
+        let (originals, actual) = plan.run(&surface, rect, &Interrupt::NONE, smart_combine(435.0)).unwrap();
         same_bits(&originals.data, &src.crop(rect));
         same_bits(&actual, &expected);
     }
@@ -591,7 +598,7 @@ fn preview_tiles_share_the_same_blur_across_partial_cells_and_clamped_image_edge
         for rect in [Rect::new(-73, -51, -38, -24), Rect::new(77, 195, 108, 247), Rect::new(927, 958, 951, 973)] {
             let reach = exact::halo(radius) + preview::halo(scale);
             let src = Image::read_clamped(&surface, rect.inflate(reach), extent);
-            let combine = smart_combine(435.0, 67.0);
+            let combine = smart_combine(435.0);
             let expected = preview::run(&src, rect, true, radius, scale, &Interrupt::NONE, &combine).unwrap();
             let actual = plan.render(&Image::read(&surface, rect), rect, true, &Interrupt::NONE, combine).unwrap();
             same_bits(&actual, &expected);
@@ -620,7 +627,10 @@ fn large_smart_sharpen_areas_match_the_per_tile_kernels_across_stripe_and_tile_s
         Rect::new(50, 40, 320, 80),
     ];
     let params = |radius| crate::FilterParams::SmartSharpen { amount: 435.0, radius, reduce_noise: 67.0 };
-    let mixed = |mut data: Vec<f32>, rect: Rect, src: &Image| {
+    let mixed = |mut data: Vec<f32>, rect: Rect, src: &Image, radius: f32| {
+        let layer = weak_edges::Pixels::Layer(&surface, Some(extent), None);
+        let settings = weak_edges::Settings { amount: 435.0, radius, noise: 67.0 };
+        assert!(weak_edges::hold_back(&mut data, &layer, rect, &ctx, settings, &Interrupt::NONE));
         crate::mix_selection(&mut data, rect, &selection, src, true);
         data
     };
@@ -629,7 +639,7 @@ fn large_smart_sharpen_areas_match_the_per_tile_kernels_across_stripe_and_tile_s
     let exact = crate::try_apply_in_with(&surface, &params(radius), extent, extent, Some(&selection), extent, &Interrupt::NONE).unwrap();
     for rect in seams {
         let src = Image::read_clamped(&surface, rect.inflate(exact::halo(radius)), extent);
-        let expected = mixed(smart_with(&src, rect, &ctx, 435.0, radius, 67.0, &Interrupt::NONE).unwrap(), rect, &src);
+        let expected = mixed(smart_with(&src, rect, &ctx, 435.0, radius, &Interrupt::NONE).unwrap(), rect, &src, radius);
         same_bits(&exact.read_region(rect), &expected);
     }
 
@@ -638,8 +648,8 @@ fn large_smart_sharpen_areas_match_the_per_tile_kernels_across_stripe_and_tile_s
         let quick = crate::try_apply_preview_in_with(&surface, &params(radius), extent, extent, Some(&selection), extent, &Interrupt::NONE).unwrap();
         for rect in seams {
             let src = Image::read_clamped(&surface, rect.inflate(exact::halo(radius) + preview::halo(scale)), extent);
-            let combine = smart_combine(435.0, 67.0);
-            let expected = mixed(preview::run(&src, rect, true, radius, scale, &Interrupt::NONE, &combine).unwrap(), rect, &src);
+            let combine = smart_combine(435.0);
+            let expected = mixed(preview::run(&src, rect, true, radius, scale, &Interrupt::NONE, &combine).unwrap(), rect, &src, radius);
             same_bits(&quick.read_region(rect), &expected);
         }
     }
