@@ -768,6 +768,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     rasterize_prompt::answer,
     crate::tools::perspective_crop_ui::answer,
     crate::tools::perspective_crop_ui::switch_answer,
+    crate::perspective_ui::answer,
     crate::tools::perspective_crop_ui::invalid_answer,
     live_shape_prompt::answer,
     full_screen_notice::answer,
