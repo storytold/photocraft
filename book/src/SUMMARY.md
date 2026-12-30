@@ -1,6 +1,6 @@
 # Summary
 
-[PhotoCraft Documentation](README.md)
+[Photo Solver Documentation](README.md)
 
 # Getting started
 

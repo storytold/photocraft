@@ -44,7 +44,7 @@ pub struct Panels {
     pub options_bar: bool,
     #[serde(default = "yes")]
     pub status_bar: bool,
-    /// The title bar with the in-window menus. An app that embeds PhotoCraft's UI and draws its own
+    /// The title bar with the in-window menus. An app that embeds Photo Solver's UI and draws its own
     /// bar can hide it; the caption buttons of a custom title bar go with it.
     #[serde(default = "yes")]
     pub menu_bar: bool,

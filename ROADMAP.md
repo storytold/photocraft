@@ -1,10 +1,10 @@
-# PhotoCraft roadmap
+# Photo Solver roadmap
 
 **Stage: alpha** · next: beta, ~30 points (ready for real work ~45% → ~75%, with reliable PSD) and ~1,100–1,800 h away
 
 > **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-12 · **Change:** minor (missing-tools counts agree with the measured toolbox inventory: tools 68/68, rank 5 estimate 60–100 h → 2–9 h, breadth ~76% → ~79%, #15348; previously: historical effort calibration dated; estimates unchanged; Print: Japanese paper sizes — はがき, 往復はがき, JIS B5/B4, A6, L判, 2L判, KG判, 六切, 四切; previously: Object Finder retains large enclosed foregrounds (#6548); Russian catalog covers every dynamic label; previously minor: oracle floor 145 of 258 and 953 open issues, as in gaps.md and on GitHub; toolbox count 56 of 68, 12 missing) · **Target:** Adobe Photoshop 2026
 
-PhotoCraft's one-page summary of how close it is to Adobe Photoshop 2026 (27.11.0, measured from
+Photo Solver's one-page summary of how close it is to Adobe Photoshop 2026 (27.11.0, measured from
 the installed app on 2026-10-10) at version 0.6.0. Detail: [target-app parity](docs/target-app-parity.md)
 (methodology, weights, evidence), [gaps](docs/gaps.md) (the ranked work list),
 [roadmap](docs/roadmap.md) (milestones, current focus), [scorecard](docs/scorecard.md) and

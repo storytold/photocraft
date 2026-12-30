@@ -1,6 +1,6 @@
 //! The saved window geometry and egui layout (`ui.ron`, written by eframe's persistence).
 //!
-//! eframe restores this state while it creates the window, before PhotoCraft's code runs, and
+//! eframe restores this state while it creates the window, before Photo Solver's code runs, and
 //! some values it does not check abort startup: a zoom factor of zero, NaN or 1e30 fails a
 //! `dpi` assertion, and a NaN or huge window size fails surface creation. A truncated or
 //! hand-edited file would then crash every launch. [`sanitize`] runs first and removes a file
@@ -67,7 +67,7 @@ pub fn sanitize(path: Option<&Path>) {
 const WINDOW_KEY: &str = "window";
 
 /// Takes full screen out of the window state eframe has just put in `storage`, with the maximized state the window
-/// had in Standard Screen Mode (`Services::save_window`). PhotoCraft starts in Standard Screen Mode, but eframe makes
+/// had in Standard Screen Mode (`Services::save_window`). Photo Solver starts in Standard Screen Mode, but eframe makes
 /// a window saved full screen full screen again after creating it (`WindowSettings::initialize_window`), past the
 /// builder `restored_window` corrects: the next launch opened a full-screen window without a title bar that Standard
 /// Screen Mode did not bring back (#19901). Entering full screen restores a maximized window first, so the saved

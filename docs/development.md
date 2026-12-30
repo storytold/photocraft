@@ -30,15 +30,15 @@ This error indicates an application-control restriction; moving `CARGO_TARGET_DI
 reinstalling Rust does not establish that the blocked executable is trusted. See Microsoft's
 [Smart App Control FAQ](https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions)
 for the available controls; there is no per-app exception. On a managed device, ask your
-administrator about an approved development environment. If you only want to run PhotoCraft,
+administrator about an approved development environment. If you only want to run Photo Solver,
 use the [packaged Windows release](https://github.com/storytold/photocraft/releases) to avoid
 building locally; the downloaded app is still subject to Windows application-control checks.
 
 ## Build and run
 
-On Linux and FreeBSD, PhotoCraft keeps its integrated client-side decorated title bar by default (#4439), including desktop-matched buttons. Enabling **System Title Bar** in Preferences switches to the system frame at the next launch: on GNOME/Wayland, winit provides font-free Adwaita controls; on X11, the window manager supplies the frame. Explicit saved choices are respected and Windows/macOS defaults are unchanged.
+On Linux and FreeBSD, Photo Solver keeps its integrated client-side decorated title bar by default (#4439), including desktop-matched buttons. Enabling **System Title Bar** in Preferences switches to the system frame at the next launch: on GNOME/Wayland, winit provides font-free Adwaita controls; on X11, the window manager supplies the frame. Explicit saved choices are respected and Windows/macOS defaults are unchanged.
 
-A clipboard read waits for the app that owns the clipboard: arboard's Wayland data-control read has no time limit, and its X11 read waits up to 4 s for each format. On Linux and the BSDs, a paste reads the system clipboard on a worker thread with an arboard handle of its own, which the worker opens at its first read (`apps/photocraft/src/services/clipboard_reads.rs`). The window waits at most 2 s for copied files or text and 10 s for a bitmap, including opening that handle and the Wayland read of other image types. A read with no answer in that time fails the paste with an error, and later pastes fail at once until that app answers or a copy in PhotoCraft replaces the clipboard's contents. PhotoCraft keeps at most four such unanswered reads; past that, a copy does not start a new reader, and pastes fail until one of them ends. On X11, and on every backend on the BSDs, quitting within 25 s of an unanswered read waits for that read to end, so the app's own handle is the last one and hands what PhotoCraft copied to the clipboard manager.
+A clipboard read waits for the app that owns the clipboard: arboard's Wayland data-control read has no time limit, and its X11 read waits up to 4 s for each format. On Linux and the BSDs, a paste reads the system clipboard on a worker thread with an arboard handle of its own, which the worker opens at its first read (`apps/photocraft/src/services/clipboard_reads.rs`). The window waits at most 2 s for copied files or text and 10 s for a bitmap, including opening that handle and the Wayland read of other image types. A read with no answer in that time fails the paste with an error, and later pastes fail at once until that app answers or a copy in Photo Solver replaces the clipboard's contents. Photo Solver keeps at most four such unanswered reads; past that, a copy does not start a new reader, and pastes fail until one of them ends. On X11, and on every backend on the BSDs, quitting within 25 s of an unanswered read waits for that read to end, so the app's own handle is the last one and hands what Photo Solver copied to the clipboard manager.
 
 ```sh
 cargo run --release -p photocraft -- path/to/image.psd      # desktop app
@@ -54,7 +54,7 @@ cargo xtask parity                                         # Photoshop menu cove
 
 Image code is slow at `opt-level 0`, so the workspace profile builds dependencies at `opt-level 2`. Use `--release` for anything interactive. Test builds compile ui-egui itself at `opt-level 0` (`[profile.test.package.photocraft-ui-egui]` in `Cargo.toml`): it was one of the biggest test-build units, and its tests run no heavy pixel code of their own.
 
-The dev profile builds PhotoCraft's crates with `debug = "line-tables-only"` and dependencies with no debug info: panic backtraces keep file and line in PhotoCraft code, and test binaries link about twice as fast. To inspect local variables in a debugger, build with `CARGO_PROFILE_DEV_DEBUG=true`.
+The dev profile builds Photo Solver's crates with `debug = "line-tables-only"` and dependencies with no debug info: panic backtraces keep file and line in Photo Solver code, and test binaries link about twice as fast. To inspect local variables in a debugger, build with `CARGO_PROFILE_DEV_DEBUG=true`.
 
 ### Faster local builds
 
@@ -74,7 +74,7 @@ rustc-wrapper = "sccache"          # compile cache shared by all your target dir
 linker = "rust-lld"                # ships with the toolchain; CI's Windows jobs link with it too
 ```
 
-- **Compile cache.** sccache reuses compiled dependencies across target directories, branches and worktrees. It does not cache PhotoCraft's own crates in dev builds, because Cargo builds those incrementally. **On Windows, use sccache 0.20.0 or newer.** Since Rust 1.100, Cargo passes one `-L dependency=` path per built crate, so for crates with many dependencies (`craft`, `photocraft-automation`) the compiler command line goes over Windows' 32,767-character limit. Cargo then passes the arguments in a response file, but older sccache versions expand that file and fail with `os error 206` ([#13543](https://github.com/storytold/photocraft/issues/13543)). Check with `sccache --version`, and upgrade with the install command above. To build once without the wrapper, run `cargo --config "build.rustc-wrapper=''" build ...` (the same quoting works in cmd, PowerShell and POSIX shells). With several worktrees or target directories, also list their roots in `SCCACHE_BASEDIRS` (separated by `;` on Windows, `:` elsewhere; sccache 0.21.0 reads it for each compile, while 0.20 reads it only when its server starts, so run `sccache --stop-server` after changing it there), for example in the `[env]` table of the same file. sccache then omits those paths from its cache keys, so one checkout reuses what another compiled. In one measurement, a second target directory got 212 of 212 compiles from the cache with it, and 175 of 212 without.
+- **Compile cache.** sccache reuses compiled dependencies across target directories, branches and worktrees. It does not cache Photo Solver's own crates in dev builds, because Cargo builds those incrementally. **On Windows, use sccache 0.20.0 or newer.** Since Rust 1.100, Cargo passes one `-L dependency=` path per built crate, so for crates with many dependencies (`craft`, `photocraft-automation`) the compiler command line goes over Windows' 32,767-character limit. Cargo then passes the arguments in a response file, but older sccache versions expand that file and fail with `os error 206` ([#13543](https://github.com/storytold/photocraft/issues/13543)). Check with `sccache --version`, and upgrade with the install command above. To build once without the wrapper, run `cargo --config "build.rustc-wrapper=''" build ...` (the same quoting works in cmd, PowerShell and POSIX shells). With several worktrees or target directories, also list their roots in `SCCACHE_BASEDIRS` (separated by `;` on Windows, `:` elsewhere; sccache 0.21.0 reads it for each compile, while 0.20 reads it only when its server starts, so run `sccache --stop-server` after changing it there), for example in the `[env]` table of the same file. sccache then omits those paths from its cache keys, so one checkout reuses what another compiled. In one measurement, a second target directory got 212 of 212 compiles from the cache with it, and 175 of 212 without.
 - **Linker.** On Windows, rust-lld links the large test binaries and the app faster than `link.exe`; a `photocraft-ui-egui` test rebuild took 25 s instead of 32 s on one machine. The delay-load arguments in `.cargo/config.toml` and the apps' `build.rs` are lld-link options too.
 - **Short target path on Windows.** Every `-L` path above starts with the target directory, so a short `CARGO_TARGET_DIR` (CI uses `D:\t`) keeps the command line shorter. A short path alone is not enough for `craft`: you still need a recent sccache or no wrapper.
 - **Where the time goes.** `cargo build --timings -p photocraft` writes `cargo-timings/cargo-timing.html` in the target directory, with one bar per crate. After a change in a low-layer crate, the chain `photocraft-algo` → `photocraft-engine-core` → `photocraft-ui-egui` → the app usually decides the wall time, and `photocraft-ui-egui` is the largest step. Splitting it is tracked in [#15701](https://github.com/storytold/photocraft/issues/15701).
@@ -195,17 +195,17 @@ CRAFT_I18N_DIR="$PWD/../craft-i18n" cargo run --release -p photocraft
 - Use an absolute path: `crates/ui-base/build.rs` embeds every locale with a `photocraft.tsv` (and its `common.tsv`) as `CRAFT_I18N`, read through the `craft-i18n` crate (`crates/ui-base/src/i18n.rs`). Unset, `CRAFT_I18N` is empty and the interface is English only; a bad path is a build warning, or an error with `CRAFT_I18N_REQUIRED=1` (CI and release builds set both, through craft-common-actions' `checkout-craft-i18n`).
 - The web build embeds the same catalogs, raw: they ship inside the gzipped wasm parts (`packaging/web/package.sh`), so only the download grows with them.
 - Tests that need a translation skip with a note when `CRAFT_I18N` is empty; CI builds with it, so they run there.
-- A PR here adds English only; translations are added in craft-i18n and reach PhotoCraft when `craft-i18n.rev` moves (a test keeps both flatpak manifests on the same commit). `cargo xtask i18n-report` lists what each language lacks.
+- A PR here adds English only; translations are added in craft-i18n and reach Photo Solver when `craft-i18n.rev` moves (a test keeps both flatpak manifests on the same commit). `cargo xtask i18n-report` lists what each language lacks.
 
 ## One instance per user
 
-On Windows and Linux the first PhotoCraft holds an exclusive lock on `instance.lock` in the config directory (0600 on Unix, narrowed on the next start if an earlier version left it readable; the directory is 0700 when single-instance creates it) and listens on a loopback port named in `instance.json` (with a fresh 256-bit token; the file is 0600 on Unix). Inside a Flatpak it listens on a Unix socket instead, `$XDG_RUNTIME_DIR/app/<app id>/instance.sock` (0600), because Flatpak isolates each sandbox's network namespace, loopback included, unless the app is granted `--share=network`, while that runtime directory is shared by all sandboxes of the app (#1540); the lock, token and protocol are the same. A later launch hands its file arguments there and exits, so files opened from Explorer or a file manager become tabs in the running window (#3708). The primary answers `ok` only once its UI has taken the files; a launch whose files it never received or explicitly did not take (the primary is starting, hung or closing, or the request could not be written; the primary takes only a whole request line) keeps retrying the lock for up to 10 s, becoming the primary itself once the old one lets go, and then starts a separate instance, so a file is never acknowledged and lost. A file list over the request limit is not sent: that launch starts a separate instance at once. If the files were sent to a primary with the readiness handshake and no receipt came back, the launch does not open them, which could open them twice: it says to check the running window's tabs and exits. When the event loop ends (and before the CPU-compatibility relaunch) the primary refuses new files, removes its `instance.json` (only while it still names this process) and then frees the lock. It applies only with the per-user settings folder: a portable copy (`PhotoCraftData` beside the executable) or `PHOTOCRAFT_CONFIG_DIR` may be shared between users, so those launches run separately. So do `--new-instance` (or `PHOTOCRAFT_NEW_INSTANCE=1`), every `--control` launch, and launches given a per-process option (`--safe-gpu`, `--present-mode`, `--frame-latency`, `--stroke-trace`, `--in-window-menus`, `--automation-*-root`). The CPU-compatibility relaunch is the exception: the `--safe-gpu` it adds itself (it also sets `PHOTOCRAFT_GPU_STARTUP_FAILURE`) doesn't count, so the relaunch takes over as the primary from the launch that failed; a `--safe-gpu` a person passes still runs separately. A `cargo run` while an installed PhotoCraft is running forwards to it: pass `--new-instance` or set `PHOTOCRAFT_CONFIG_DIR`. macOS gets the same behaviour from LaunchServices (`apple_events.rs`). On native Wayland the running window can't bring itself forward (that takes the launcher's `XDG_ACTIVATION_TOKEN`, and winit 0.30 can't activate an existing window with one), so it asks for attention instead and the taskbar highlights it; X11, XWayland and Windows bring it to the front. Code: `apps/photocraft/src/single_instance.rs`.
+On Windows and Linux the first Photo Solver holds an exclusive lock on `instance.lock` in the config directory (0600 on Unix, narrowed on the next start if an earlier version left it readable; the directory is 0700 when single-instance creates it) and listens on a loopback port named in `instance.json` (with a fresh 256-bit token; the file is 0600 on Unix). Inside a Flatpak it listens on a Unix socket instead, `$XDG_RUNTIME_DIR/app/<app id>/instance.sock` (0600), because Flatpak isolates each sandbox's network namespace, loopback included, unless the app is granted `--share=network`, while that runtime directory is shared by all sandboxes of the app (#1540); the lock, token and protocol are the same. A later launch hands its file arguments there and exits, so files opened from Explorer or a file manager become tabs in the running window (#3708). The primary answers `ok` only once its UI has taken the files; a launch whose files it never received or explicitly did not take (the primary is starting, hung or closing, or the request could not be written; the primary takes only a whole request line) keeps retrying the lock for up to 10 s, becoming the primary itself once the old one lets go, and then starts a separate instance, so a file is never acknowledged and lost. A file list over the request limit is not sent: that launch starts a separate instance at once. If the files were sent to a primary with the readiness handshake and no receipt came back, the launch does not open them, which could open them twice: it says to check the running window's tabs and exits. When the event loop ends (and before the CPU-compatibility relaunch) the primary refuses new files, removes its `instance.json` (only while it still names this process) and then frees the lock. It applies only with the per-user settings folder: a portable copy (`the portable data folder` beside the executable) or `PHOTOCRAFT_CONFIG_DIR` may be shared between users, so those launches run separately. So do `--new-instance` (or `PHOTOCRAFT_NEW_INSTANCE=1`), every `--control` launch, and launches given a per-process option (`--safe-gpu`, `--present-mode`, `--frame-latency`, `--stroke-trace`, `--in-window-menus`, `--automation-*-root`). The CPU-compatibility relaunch is the exception: the `--safe-gpu` it adds itself (it also sets `PHOTOCRAFT_GPU_STARTUP_FAILURE`) doesn't count, so the relaunch takes over as the primary from the launch that failed; a `--safe-gpu` a person passes still runs separately. A `cargo run` while an installed Photo Solver is running forwards to it: pass `--new-instance` or set `PHOTOCRAFT_CONFIG_DIR`. macOS gets the same behaviour from LaunchServices (`apple_events.rs`). On native Wayland the running window can't bring itself forward (that takes the launcher's `XDG_ACTIVATION_TOKEN`, and winit 0.30 can't activate an existing window with one), so it asks for attention instead and the taskbar highlights it; X11, XWayland and Windows bring it to the front. Code: `apps/photocraft/src/single_instance.rs`.
 
 ## Performance reports from users
 
 Ask a user who reports lag for Help › Performance Report… and its saved file. The report (`schema` in the file, layout in `crates/engine/src/perf_report.rs`) has these parts:
 
-- `environment`: version, system, processor, memory, the scratch disk (`paused` means it is full or failing), the settings that differ from the defaults, PhotoCraft and graphics environment variables by name, plug-ins, and the open documents' sizes and layer counts.
+- `environment`: version, system, processor, memory, the scratch disk (`paused` means it is full or failing), the settings that differ from the defaults, Photo Solver and graphics environment variables by name, plug-ins, and the open documents' sizes and layer counts.
 - `application`: the graphics adapter and driver, window and screen size, the brush in use, and the slow frames kept from before the run (what the user actually did when it lagged).
 - `engine`: fixed workloads on a 12 megapixel picture. `machine.oneCore`, `machine.allCores` and `machine.disk` say how fast the computer itself is, so compare the other rows with them before blaming our code.
 - `window`: the running window with a 24 megapixel document, per step. `time` is our work per frame, `betweenFrames` what the user sees, and `stages` where the work went. A long `betweenFrames` with a short `time` means waiting for the graphics driver or the screen.
@@ -214,13 +214,13 @@ Nothing is sent, and the report must never identify anyone. A text setting is sh
 
 ## Graphics startup and device loss
 
-`--reset-preferences`, or Ctrl+Alt+Shift (Cmd+Option+Shift on macOS) held while the app starts, asks whether to reset the preferences and then starts the app again, reset or not (#29434). It keeps what Reset Preferences On Quit keeps. Because it asks, the flag is safe to leave in a shortcut's or launcher's saved options. The keys are watched until the window opens; native Wayland can't report them, so use the flag there. Nothing is reset while another PhotoCraft holds `instance.lock`, whatever options this launch has; a separate instance that holds no lock (`--new-instance`, `--safe-gpu`, a portable copy) is not noticed. Files that later launches hand over during the question open after the restart. The flag can't be combined with `--control`. Code: `apps/photocraft/src/reset_preferences.rs`.
+`--reset-preferences`, or Ctrl+Alt+Shift (Cmd+Option+Shift on macOS) held while the app starts, asks whether to reset the preferences and then starts the app again, reset or not (#29434). It keeps what Reset Preferences On Quit keeps. Because it asks, the flag is safe to leave in a shortcut's or launcher's saved options. The keys are watched until the window opens; native Wayland can't report them, so use the flag there. Nothing is reset while another Photo Solver holds `instance.lock`, whatever options this launch has; a separate instance that holds no lock (`--new-instance`, `--safe-gpu`, a portable copy) is not noticed. Files that later launches hand over during the question open after the restart. The flag can't be combined with `--control`. Code: `apps/photocraft/src/reset_preferences.rs`.
 
 `--safe-gpu` starts with the CPU renderer for one launch (no GPU canvas; a software adapter for the window where the platform has one: WARP on Windows, llvmpipe over GL on Linux). Before creating the wgpu device the app writes and locks `gpu-starting.json` in the config directory; it clears it once the first frames have rendered. A launch that finds an unlocked marker knows the previous start died inside the graphics driver (#4) and uses the next safer backend (Windows: Vulkan → DX12 → CPU; Linux: Vulkan → GL → CPU; macOS: Metal → CPU), remembering a working hardware backend in `performance.gpuBackend` (Preferences › Performance › GPU Backend, with **Reset GPU Backend**). CPU recovery is temporary until **Keep Using CPU** is chosen in the recovery dialog; dismissing the dialog or quitting without a choice preserves the previous GPU preference (#3483). With `auto`, Intel, AMD and Qualcomm (Windows on ARM) adapters on Windows use DX12 (AMD's Vulkan driver stalled the window for seconds on resize); when DXGI lists an Intel adapter, the app creates its wgpu instance with DX12 only, so the first start doesn't load the Intel Vulkan driver, and a discrete GPU beside the Intel one also runs on DX12. Under `auto` and without a `WGPU_BACKEND` override, whenever DXGI lists at least one Direct3D 12 adapter the instance leaves OpenGL out: wgpu's OpenGL backend keeps a hidden window on a thread that pumps no messages, and a keyboard-layout switch through its system hotkey then freezes the app (#9219, #15304). OpenGL stays only where DX12 lists no adapter at all, which on current Windows means no Direct3D 12 runtime at all (Windows 7, a DX12-less GPU; #5191, #1788) - Windows 10 and later list WARP even on old GPUs and in VMs, and WARP already ranks ahead of OpenGL there. Help › System Info shows the adapter, backend, driver and fallback state.
 
 On Linux, on a machine with several GPUs (say an eGPU, a discrete laptop GPU and an iGPU), `auto` takes the first discrete adapter the driver lists; choose another in Preferences › Performance › Advanced › GPU adapter (`performance.gpuAdapter`, Linux; a case-insensitive piece of the adapter's name, empty is automatic), or for one launch with `PHOTOCRAFT_GPU_ADAPTER=nvidia`. An adapter that is missing or can't present to the window falls back to the automatic choice, with a note in System Info.
 
-For automatic Linux launches, startup first checks Vulkan adapter metadata for the NVIDIA NVK/GM108 combination associated with UI corruption. Only when that exact adapter is present does PhotoCraft ensure OpenGL is included in the backend set and take over adapter selection. Other Linux systems keep wgpu's native automatic selection and backend set. If NVK/GM108 is the preferred adapter, the fallback must be surface-compatible and a different physical GPU; the same NVIDIA device exposed through another backend is not considered safe. The configured high-performance, low-power or no-preference ordering is preserved. Explicit backend, adapter and `WGPU_BACKEND` choices are not overridden.
+For automatic Linux launches, startup first checks Vulkan adapter metadata for the NVIDIA NVK/GM108 combination associated with UI corruption. Only when that exact adapter is present does Photo Solver ensure OpenGL is included in the backend set and take over adapter selection. Other Linux systems keep wgpu's native automatic selection and backend set. If NVK/GM108 is the preferred adapter, the fallback must be surface-compatible and a different physical GPU; the same NVIDIA device exposed through another backend is not considered safe. The configured high-performance, low-power or no-preference ordering is preserved. Explicit backend, adapter and `WGPU_BACKEND` choices are not overridden.
 
 On DX12 the shader compiler is FXC (`d3dcompiler_47.dll`, part of Windows), or a `dxcompiler.dll` placed beside `photocraft.exe`, loaded by its full path. wgpu's default looks `dxcompiler.dll` up by name, which reaches the current directory and `PATH` and loaded other programs' incompatible builds (#712).
 
@@ -245,11 +245,11 @@ Native pixel residency, RAM limits and scratch failure recovery are described in
 [`scratch-disks.md`](scratch-disks.md). Control `ui.inspect` includes `scratch` counters and
 the `memory` sample, effective allowances and current working reservations.
 
-The desktop app writes its `log` records to standard error and to `logs/photocraft.log` in the settings directory (Linux `~/.config/photocraft/logs/`, macOS `~/Library/Application Support/Photocraft/logs/`, Windows `%APPDATA%\Photocraft\logs\`, or under `PHOTOCRAFT_CONFIG_DIR` / the portable data folder). A start launched from a desktop menu or the Dock has no terminal, so this file is what to attach to a bug report: GPU startup fallbacks, a lost device and the crash guard's panic report all land there. Each launch moves the previous log to `photocraft.1.log` (and that one to `photocraft.2.log`), so the log of a run that crashed survives the next start. A launch while another PhotoCraft is still running leaves that instance's log where it is and writes its own `photocraft-<pid>.log` next to it (the newest two of those are kept once their instances have exited; the `PhotoCraft <version>, log file <path>` line at startup names the file in use). The file stops growing at 16 MiB. `--version` and command-line errors write no file. A desktop start that fails before any window exists logs the error and, when no terminal, automation client or headless session can report it, shows it in a dialog naming this file (#7643).
+The desktop app writes its `log` records to standard error and to `logs/photocraft.log` in the settings directory (Linux `~/.config/photocraft/logs/`, macOS `~/Library/Application Support/Photocraft/logs/`, Windows `%APPDATA%\Photocraft\logs\`, or under `PHOTOCRAFT_CONFIG_DIR` / the portable data folder). A start launched from a desktop menu or the Dock has no terminal, so this file is what to attach to a bug report: GPU startup fallbacks, a lost device and the crash guard's panic report all land there. Each launch moves the previous log to `photocraft.1.log` (and that one to `photocraft.2.log`), so the log of a run that crashed survives the next start. A launch while another Photo Solver is still running leaves that instance's log where it is and writes its own `photocraft-<pid>.log` next to it (the newest two of those are kept once their instances have exited; the `Photo Solver <version>, log file <path>` line at startup names the file in use). The file stops growing at 16 MiB. `--version` and command-line errors write no file. A desktop start that fails before any window exists logs the error and, when no terminal, automation client or headless session can report it, shows it in a dialog naming this file (#7643).
 
-By default PhotoCraft's own crates log at `info` and everything else at `warn`. `RUST_LOG` replaces that with env_logger-style directives, for example `RUST_LOG=debug`, `RUST_LOG=warn,photocraft_gpu=trace` or `RUST_LOG=info,wgpu_core=warn`; a directive ending in `*` covers every target starting with it (`photocraft*=debug`). The logger is `apps/photocraft/src/logging.rs`; the web build logs to the browser console instead.
+By default Photo Solver's own crates log at `info` and everything else at `warn`. `RUST_LOG` replaces that with env_logger-style directives, for example `RUST_LOG=debug`, `RUST_LOG=warn,photocraft_gpu=trace` or `RUST_LOG=info,wgpu_core=warn`; a directive ending in `*` covers every target starting with it (`photocraft*=debug`). The logger is `apps/photocraft/src/logging.rs`; the web build logs to the browser console instead.
 
-A file dragged in from the desktop logs two lines at `info` (`file_open.rs`; file names are left out): `N file(s) dragged over the window` when the drag reaches the window, and `N file(s) dropped on the window: <target>, pointer known|unknown` when it is released. Neither line means the operating system never offered the files to PhotoCraft: on Windows, a PhotoCraft started with Run as administrator gets nothing from a File Explorer that is not elevated, and a drag from a browser or a zip folder carries no file path. Only the first line means PhotoCraft saw the drag but not the drop. Both lines with no document opened are normal for a drop on the canvas (the file is placed as a layer) and for a preset file (it is imported into its library). A routing or open error also shows as a notice.
+A file dragged in from the desktop logs two lines at `info` (`file_open.rs`; file names are left out): `N file(s) dragged over the window` when the drag reaches the window, and `N file(s) dropped on the window: <target>, pointer known|unknown` when it is released. Neither line means the operating system never offered the files to Photo Solver: on Windows, a Photo Solver started with Run as administrator gets nothing from a File Explorer that is not elevated, and a drag from a browser or a zip folder carries no file path. Only the first line means Photo Solver saw the drag but not the drop. Both lines with no document opened are normal for a drop on the canvas (the file is placed as a layer) and for a preset file (it is imported into its library). A routing or open error also shows as a notice.
 
 ## Environment variables
 
@@ -365,7 +365,7 @@ The `--cli` selector is removed; all remaining arguments, stdin, stdout, stderr 
 
 ### GPU rendering
 
-PhotoCraft CLI supports optional native GPU acceleration for flat exports and composition in `convert`, `run`, `batch`, `serve`, and headless `mcp`:
+Photo Solver CLI supports optional native GPU acceleration for flat exports and composition in `convert`, `run`, `batch`, `serve`, and headless `mcp`:
 
 - `--gpu`: Opt into GPU acceleration. Prefers a hardware adapter, performs bounded multi-band readback, and automatically falls back to CPU if an unsupported document feature (such as unsupported blend modes or layered saves) is encountered or if the GPU device becomes unavailable.
 - `--no-gpu`: Explicitly disable GPU rendering and use CPU composition (the default).
@@ -418,7 +418,7 @@ desktop directory `.pcraft` reads use only the granted read capabilities.
 
 Tools:
 
-- `agent_folders` (where the app opens and saves files for agents: `read_folder`, `write_folder`; a headless session with several read roots adds `read_folders`. With the preferences' folders empty this is the default agent folder, `Documents/ArtCraft/Agents/PhotoCraft`. In `--bridge` mode both are `null`, with a note: the app's own launch decides)
+- `agent_folders` (where the app opens and saves files for agents: `read_folder`, `write_folder`; a headless session with several read roots adds `read_folders`. With the preferences' folders empty this is the default agent folder, `Documents/ArtCraft/Agents/Photo Solver`. In `--bridge` mode both are `null`, with a note: the app's own launch decides)
 - `session_list`
 - `doc_open`, `doc_new`, `doc_place`, `doc_replace_smart_object`, `doc_export_layers`, `doc_export_data_sets`, `doc_import_data_sets`, `doc_save`, `doc_export`, `doc_inspect`, `render_preview` (returns a PNG image), `doc_select`, `doc_close`
 - `command_list`, `command_run`, `command_batch` (several commands per call)
@@ -486,7 +486,7 @@ A typical agent loop (place inputs under a configured read root and outputs unde
 
 `craft-cms` ([storytold/craft-libs](https://github.com/storytold/craft-libs/tree/main/crates/cms)) is our own pure-Rust ICC engine (v2/v4 parsing, matrix/TRC and LUT profiles, all four
 intents, black point compensation). It ships CC0 built-in profiles, including a synthetic
-"PhotoCraft Coated CMYK", because Adobe's CMYK profiles are proprietary (see its README).
+"Photo Solver Coated CMYK", because Adobe's CMYK profiles are proprietary (see its README).
 
 - Documents carry an optional embedded ICC profile (`Document::icc_profile`); `edit.assignProfile`
   and `edit.convertToProfile` change it. Mode changes (`image.mode.*`) convert through cms.
@@ -506,7 +506,7 @@ the live command registry (`menus::is_live`) and rewrites [`docs/parity-checklis
 `CRAFT_I18N_DIR` names (the one the build embeds; without it the report says it was skipped). Its
 English-key set is derived from UI `tl!` literals and `trn` forms, the menu catalog and UI command
 table, and menu command labels in the engine source; each key is looked up as the app does (the
-`craft-i18n` crate: PhotoCraft's rows over the shared ones). After the counts and the rows kept in
+`craft-i18n` crate: Photo Solver's rows over the shared ones). After the counts and the rows kept in
 English (a translation that is the English itself) it lists, per language, the source keys it lacks
 (one line for a language with none), then any catalog rows the crate skips. A missing translation
 shows in English and fails nothing: `cargo xtask ci` runs the report as its last step so the list
@@ -577,7 +577,7 @@ that matches nothing any more is an error, so the list only shrinks.
 
 ### Headless GPU rendering and flat export (issue #8062)
 
-PhotoCraft foundation PR 1 adds an optional, additive headless GPU rendering backend for flat export and headless automation sessions:
+Photo Solver foundation PR 1 adds an optional, additive headless GPU rendering backend for flat export and headless automation sessions:
 
 - **Layering & Contracts:**
   - `photocraft-gpu` (L3) provides windowless native context creation ([`NativeContext`]), checked bounded band readback ([`readback::render_bands`]), and device health monitoring ([`DeviceHealth`]). It does not depend on IO or UI crates.
@@ -597,7 +597,7 @@ PhotoCraft foundation PR 1 adds an optional, additive headless GPU rendering bac
 
 ## Scorecard and performance budgets
 
-[`docs/scorecard.md`](scorecard.md) says, with numbers, where PhotoCraft stands per area. It is
+[`docs/scorecard.md`](scorecard.md) says, with numbers, where Photo Solver stands per area. It is
 generated; never edit it by hand.
 
 ```sh
@@ -750,7 +750,7 @@ How the web shell (`apps/photocraft-web/src/web.rs`) differs from desktop:
 - **File dialogs** use `rfd::AsyncFileDialog`. Chosen file contents arrive asynchronously through `Services::file_dialog`; this includes File › Open and single-file commands such as Place Embedded.
 - **Save / Save As / Export** trigger a browser download of the encoded bytes. The shell does this with a Blob, an object URL and a temporary `<a download>`, all created from Rust. There is no save dialog, so the suggested name becomes the download name.
 - **Drag-and-drop:** `WebShell` takes the frame's `dropped_files` before the app sees them, except files dropped on the document tab strip, which the framework opens at the slot the strip marks. It reads each file with `DroppedFile::bytes_async` (files to open in name order) and pushes the bytes of files routed to open into `Services::inbox`; files dropped on the canvas for placing go to `Services::place_inbox` with the document id.
-- **Startup failures:** `index.html` shows "Loading PhotoCraft…" until the app removes it, or replaces it with the error when the web runner fails to start. If the `.wasm` never downloads or doesn't match the page's `.js` (a stale cached `index.html` after a deploy), no Rust runs at all, so the page itself (CSS only, no script) adds a hint with a Reload link after 20 seconds.
+- **Startup failures:** `index.html` shows "Loading Photo Solver…" until the app removes it, or replaces it with the error when the web runner fails to start. If the `.wasm` never downloads or doesn't match the page's `.js` (a stale cached `index.html` after a deploy), no Rust runs at all, so the page itself (CSS only, no script) adds a hint with a Reload link after 20 seconds.
 - **No control server:** browsers can't listen on TCP. To automate the web build, drive headless Chrome with `--remote-debugging-port`. `Page.setInterceptFileChooserDialog` plus `DOM.setFileInputFiles` covers Open, `Input.dispatchDragEvent` with `files` covers drops, and `Browser.setDownloadBehavior` captures downloads.
 - Headless Chrome on macOS (`--headless=new --enable-unsafe-webgpu`) gets a real WebGPU adapter.
 
@@ -861,7 +861,7 @@ cargo run -p craft-psd --example atn_roundtrip -- "Default Actions.atn"   # pars
 ```
 
 The Classic Actions panel asks before clearing, resetting, or replacing the library. Reset
-offers OK, Cancel, and Append for PhotoCraft Basics. Replace validates the entire ATN archive
+offers OK, Cancel, and Append for Photo Solver Basics. Replace validates the entire ATN archive
 before it removes existing sets. The latest library change can be undone through Edit › Undo
 without changing document History. Command callers use `confirm: true` with `actions.clearAll`,
 `actions.reset` (mode `append` or `replace`), or `actions.replace`, then `actions.undoLibrary`
@@ -870,7 +870,7 @@ to undo. Use `actions.load` for a same-set import.
 The real-file oracles are `corpus/atn/` (16 sets from seven public repositories, see *Test
 corpora*): `craft-psd`'s corpus test parses every file and rewrites it byte for byte;
 `photocraft-engine`'s loads, saves and reloads every set and caps the steps that still have no
-PhotoCraft equivalent.
+Photo Solver equivalent.
 
 Events outside the table load as `actions.photoshopStep` steps that keep the descriptor
 verbatim (so Save Actions writes them back) and fail at playback with the step's Photoshop name.
@@ -1087,7 +1087,7 @@ free-memory figure. This holds for `doc.open` and `doc.place` and for the MCP `d
 command. GUI automation imports currently cross a service boundary that returns string errors.
 
 When measured free memory set the limit, the refusal message gives the free amount and ends with
-"Close other apps and try again"; a reading of zero says PhotoCraft measured no free memory. The approval prompt warns that PhotoCraft may run out of
+"Close other apps and try again"; a reading of zero says Photo Solver measured no free memory. The approval prompt warns that Photo Solver may run out of
 memory when opening the file would leave less than 1 GiB of the measured free RAM
 (`LOW_MEMORY_WARNING_MARGIN`).
 
@@ -1231,7 +1231,7 @@ value to match and differ from the base. Numbers compare by exact value, so `17`
 Every check is run and reported (not only the first failure), each result naming the layer and the property path. See the starter recipes for examples. Regenerate hashes when deliberately changing
 the corpus pin, and review them against `xtask/photoshop-corpus.sha256`.
 
-These checks use PhotoCraft's own importer and inspector; they do **not** prove that
+These checks use Photo Solver's own importer and inspector; they do **not** prove that
 Photoshop can open the output or interprets it correctly. The report marks those
 stages `not_run`. The ordinary CI gate does not yet run this recipe command or
 upload its artifacts; that integration and the Photoshop judge are separate work.
@@ -1268,9 +1268,9 @@ their own modes, an upper stroke covering lower ones.
 ## System printing
 
 `file.print` and `file.printOneCopy` keep PDF layout, scaling, marks and ICC conversion in
-PhotoCraft and submit the rendered bytes through `craft-print` at the Git revision pinned in
+Photo Solver and submit the rendered bytes through `craft-print` at the Git revision pinned in
 `Cargo.toml`. CUPS streams the PDF on macOS/Linux; Windows uses the shared Windows PDF backend.
-The driver receives exact physical sheet size so it does not scale PhotoCraft's layout twice.
+The driver receives exact physical sheet size so it does not scale Photo Solver's layout twice.
 Windows raster printing does not establish physical-printer colour fidelity; test critical
 photo output with the actual printer and its profile.
 

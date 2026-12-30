@@ -1,9 +1,9 @@
-PhotoCraft portable mode
+Photo Solver portable mode
 
-While this file sits next to photocraft.exe, PhotoCraft keeps its preferences, brush presets,
-crash-recovery autosaves and startup state in the PhotoCraftData folder beside it, and writes
-nothing to %APPDATA% or %LOCALAPPDATA%. Copy the whole folder to move PhotoCraft with its settings.
+While this file sits next to photocraft.exe, Photo Solver keeps its preferences, brush presets,
+crash-recovery autosaves and startup state in the portable data folder beside it, and writes
+nothing to %APPDATA% or %LOCALAPPDATA%. Copy the whole folder to move Photo Solver with its settings.
 
 Delete this file to use the normal per-user folders instead: %APPDATA%\Photocraft for settings
-and %LOCALAPPDATA%\Photocraft\Recovery for crash-recovery autosaves. If PhotoCraftData can't be
-written (for example on a read-only drive), PhotoCraft says so and uses those folders instead.
+and %LOCALAPPDATA%\Photocraft\Recovery for crash-recovery autosaves. If the portable data folder can't be
+written (for example on a read-only drive), Photo Solver says so and uses those folders instead.

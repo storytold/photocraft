@@ -42,7 +42,7 @@ pub(crate) fn block_on<T>(future: impl Future<Output = T>) -> T {
     }
 }
 
-/// Per-user settings directory: `PHOTOCRAFT_CONFIG_DIR`, else `<exe dir>/PhotoCraftData` in
+/// Per-user settings directory: `PHOTOCRAFT_CONFIG_DIR`, else the app's data folder beside the exe in
 /// portable mode, else the platform convention. Everything the app persists lives under it
 /// except, on Windows and Linux, crash-recovery autosaves; see [`crate::app_dirs`].
 pub fn config_dir() -> Option<PathBuf> {
@@ -415,7 +415,7 @@ fn unreadable_file_message(path: &std::path::Path, error: &std::io::Error, flatp
     let Some(app_id) = flatpak_id.filter(|id| !id.is_empty()) else { return message };
     let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(path);
     format!(
-        "{message}. PhotoCraft runs as a Flatpak and can only read files in folders it has access to: open the file with File › Open, or share its folder with `flatpak override --user --filesystem={} {app_id}`, then restart PhotoCraft and paste again.",
+        "{message}. Photo Solver runs as a Flatpak and can only read files in folders it has access to: open the file with File › Open, or share its folder with `flatpak override --user --filesystem={} {app_id}`, then restart Photo Solver and paste again.",
         shell_literal(&flatpak_filesystem_path(&folder.display().to_string()))
     )
 }
@@ -803,7 +803,7 @@ fn clipboard_answer(cb: &mut arboard::Clipboard, request: Request) -> Answer {
 /// last arboard handle dropped hands what the app copied to a clipboard manager, and a text read
 /// tries six formats and waits up to 4 s for each, so the wait is 25 s. On the compositor's
 /// data-control protocol, where a read may never end and nothing is handed over, there is no wait.
-/// On the BSDs, where PhotoCraft can't tell which of the two arboard opened, the wait is 25 s. The
+/// On the BSDs, where Photo Solver can't tell which of the two arboard opened, the wait is 25 s. The
 /// reads' worker runs this after it opens its handle, since asking the compositor talks to it.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn clipboard_reads_finish() -> std::time::Duration {
@@ -925,7 +925,7 @@ impl OsClipboard {
         }
     }
 
-    /// Takes the reads out of use when their read is unanswered, after a copy in PhotoCraft
+    /// Takes the reads out of use when their read is unanswered, after a copy in Photo Solver
     /// ([`clipboard_reads::forget_unanswered`]).
     #[cfg(all(unix, not(target_os = "macos")))]
     fn forget_unanswered(&mut self) {
@@ -1358,14 +1358,14 @@ pub fn agent_automation(settings: &craft::automation::agents::AgentSettings) -> 
     }
 }
 
-/// The in-app agent's tools (Window › Agent, `Services::agent_tools`): PhotoCraft's MCP tool set on
+/// The in-app agent's tools (Window › Agent, `Services::agent_tools`): Photo Solver's MCP tool set on
 /// a thread of its own, through the agent link to this window, with the agent folders the link applies
 /// (the person's own, else this launch's default agent folder).
 pub fn agent_tools() -> photocraft_ui_egui::AgentToolsService {
     photocraft_ui_egui::AgentToolsService {
         serve: Box::new(|bridge, settings| {
             let Some(dir) = config_dir() else {
-                log::warn!("the agent's tools need PhotoCraft's settings folder, and there is none");
+                log::warn!("the agent's tools need Photo Solver's settings folder, and there is none");
                 return;
             };
             let folders = settings.folders_with(crate::agent_default_folder().as_deref());

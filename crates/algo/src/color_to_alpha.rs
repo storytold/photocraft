@@ -19,7 +19,7 @@
 //! channel limit vanish like one around a mid-range key (#13433).
 //!
 //! The arithmetic runs on the stored channel values of the document (encoded, not linearised, at
-//! every depth). That is the space PhotoCraft's Normal blending composites in, so the unmixed
+//! every depth). That is the space Photo Solver's Normal blending composites in, so the unmixed
 //! layer over a fill of the removed colour gives back the original pixels exactly.
 
 use photocraft_geom::Rect;

@@ -10,7 +10,7 @@ With a painting tool, **Shift+Alt+right-click** on the canvas opens the HUD Colo
 
 The existing canvas eyedropper continues to sample the document while the Color Picker is open, including canvas zoom and pan. This works without operating-system screen-capture permission.
 
-## Pick a color outside PhotoCraft
+## Pick a color outside Photo Solver
 
 **Pick screen color** is available in compact color-selection popups, including fills, shapes, gradients, layer effects, guides and preferences. The full Color Picker dialog has no screen button, as in the reference application: while it is open, a click on the canvas samples the image into its new colour.
 
@@ -22,13 +22,13 @@ Screen snapshots are held in memory, are never written or transmitted by the pic
 
 ## Platform behavior
 
-- **Linux/X11:** a native Rust X11 client captures the composed desktop. An advertised primary-display ICC profile is converted to sRGB through PhotoCraft's color-management library. Outputs with no published profile use an sRGB fallback.
-- **Linux/Wayland:** the desktop's XDG `PickColor` portal owns selection and permission UI and returns sRGB. Magnification and zoom controls depend on the portal implementation; PhotoCraft cannot capture other applications directly under Wayland.
+- **Linux/X11:** a native Rust X11 client captures the composed desktop. An advertised primary-display ICC profile is converted to sRGB through Photo Solver's color-management library. Outputs with no published profile use an sRGB fallback.
+- **Linux/Wayland:** the desktop's XDG `PickColor` portal owns selection and permission UI and returns sRGB. Magnification and zoom controls depend on the portal implementation; Photo Solver cannot capture other applications directly under Wayland.
 - **Windows:** native screen capture with monitor-specific fullscreen viewports. Captured pixels currently use an sRGB fallback; HDR and arbitrary monitor-profile accuracy are not guaranteed.
 - **macOS:** safe CoreGraphics bindings capture the composed screen and use the snapshot's own ICC profile when available. Screen Recording permission may be required. The existing macOS 11 deployment target is preserved. The window-list capture API is deprecated by Apple, so current macOS releases require explicit manual validation; migration to modern native sampling must also preserve older-app compatibility.
 - **Web:** browsers exposing the standard EyeDropper API use the browser's native sampling/magnification UI. Browser support and zoom controls vary. Unsupported browsers retain document sampling and color fields; external screen sampling is unavailable.
 
-The implementation follows publicly documented Photoshop behavior for the full Type Color Picker and outside-image sampling. PhotoCraft's popups use an explicit screen-pick action and frozen snapshots rather than the reference application's press-and-drag gesture; dragging from the canvas to outside the document is tracked in #11755.
+The implementation follows publicly documented Photoshop behavior for the full Type Color Picker and outside-image sampling. Photo Solver's popups use an explicit screen-pick action and frozen snapshots rather than the reference application's press-and-drag gesture; dragging from the canvas to outside the document is tracked in #11755.
 
 ## Verification
 

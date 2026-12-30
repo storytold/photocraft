@@ -1,4 +1,4 @@
-//! Crash-safe file replacement: the one way PhotoCraft writes a document to disk.
+//! Crash-safe file replacement: the one way Photo Solver writes a document to disk.
 //!
 //! [`atomic_write`] never truncates the destination. It writes a temporary file in the **same
 //! directory**, flushes it to stable storage (`sync_all`), renames it over the destination and,
@@ -731,7 +731,7 @@ fn sleep_ms(_ms: u64) {}
 fn portal_clause(path: &Path) -> String {
     if is_document_portal_path(path) {
         "; the folder is served by the desktop document portal (Flatpak sandbox), which serves the file but may not serve \
-         the temporary file an atomic save creates beside it and renames over it — grant PhotoCraft direct access to the folder \
+         the temporary file an atomic save creates beside it and renames over it — grant Photo Solver direct access to the folder \
          (for example in Flatseal) or save to a local folder instead"
             .to_string()
     } else {
@@ -1027,7 +1027,7 @@ pub(crate) fn publication_error(error: io::Error, path: &Path) -> io::Error {
 /// "File not found" instead (#5750, #7600, #7999). Empty elsewhere.
 fn access_denied_hint(windows: bool) -> &'static str {
     if windows {
-        ". If Controlled folder access is on in Windows Security, allow PhotoCraft under Ransomware protection › \
+        ". If Controlled folder access is on in Windows Security, allow Photo Solver under Ransomware protection › \
          Allow an app through Controlled folder access, or save to a folder outside Documents, Pictures and Desktop"
     } else {
         ""

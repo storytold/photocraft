@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
-  <title>PhotoCraft</title>
+  <title>Photo Solver</title>
   <link data-trunk rel="rust" data-bin="photocraft-web" data-cargo-profile="wasm-release" data-cargo-features="heif" data-wasm-opt="z" data-wasm-opt-params="--converge" data-weak-refs />
   <style>
     html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #262626; }
@@ -34,15 +34,15 @@
   <canvas id="photocraft_canvas"></canvas>
   <div id="photocraft_loading">
     <noscript>
-      <p>PhotoCraft needs JavaScript to run. Allow JavaScript for this site, then <a href="">Reload</a> to start.</p>
+      <p>Photo Solver needs JavaScript to run. Allow JavaScript for this site, then <a href="">Reload</a> to start.</p>
     </noscript>
-    <p>Loading PhotoCraft&hellip;</p>
-    <p id="photocraft_stalled">This is taking longer than usual. If PhotoCraft doesn't start, its files may have failed to
+    <p>Loading Photo Solver&hellip;</p>
+    <p id="photocraft_stalled">This is taking longer than usual. If Photo Solver doesn't start, its files may have failed to
       download or come from a different version of this page. <a href="">Reload</a> to try again; the browser
       console lists what failed.</p>
   </div>
   <div id="photocraft_stopped" hidden role="alert">
-    <p><strong>PhotoCraft stopped.</strong></p>
+    <p><strong>Photo Solver stopped.</strong></p>
     <p>Changes since the last save in this tab can't be recovered. <a href="">Reload</a> to start again.</p>
     <p id="photocraft_stopped_detail"></p>
   </div>

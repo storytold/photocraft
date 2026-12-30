@@ -1,5 +1,5 @@
-PhotoCraft
-Copyright (c) 2026 ArtCraft Team and the PhotoCraft contributors.
+Photo Solver
+Copyright (c) 2026 ArtCraft Team and the Photo Solver contributors.
 Licensed under the MIT License or the Apache License, Version 2.0, at your option
 (LICENSE-MIT, LICENSE-APACHE).
 
@@ -79,7 +79,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 Optional PDF reader (craft-pdf)
 
-PhotoCraft imports PDF pages through craft-pdf (https://github.com/storytold/craft-libs,
+Photo Solver imports PDF pages through craft-pdf (https://github.com/storytold/craft-libs,
 MIT OR Apache-2.0), pinned to revision c5a1cbfb5f9049f9270955caffb5bee5997aebf7. It vendors
 Hayro 0.7.1, hayro-interpret 0.7.0, hayro-syntax 0.7.2, hayro-jbig2 0.3.0 and
 hayro-cmap 0.1.0 (https://github.com/LaurenzV/hayro, MIT OR Apache-2.0). The reader bundles

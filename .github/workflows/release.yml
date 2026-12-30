@@ -52,7 +52,7 @@ jobs:
       # Build and sign the Flatpak OCI layout, but push it only from the flatpak-oci job below.
       stage-flatpak-oci: true
       app-name: photocraft
-      app-title: PhotoCraft
+      app-title: Photo Solver
       # Standard runner: free for a public repository; the shared default (macos-15-xlarge) is billed.
       macos-runner: macos-15
       macos-regression-manifest: tests/regression/brush-pressure.json

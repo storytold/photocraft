@@ -2,7 +2,7 @@
 
 ## Set up
 
-Agents use PhotoCraft through its own CLI alone: `photocraft-cli mcp` is an MCP server on stdio.
+Agents use Photo Solver through its own CLI alone: `photocraft-cli mcp` is an MCP server on stdio.
 
 1. Install `photocraft-cli` onto `PATH` with `cargo install --path apps/photocraft-cli --locked`
    ([details below](#install-and-register)), or use the one a release ships
@@ -24,7 +24,7 @@ refuses to start without both `--automation-read-root` and `--automation-write-r
 error, exit 2), whatever the open window's agent settings are: it keeps to the folders it is
 given. See [Start a session](#start-a-session) for more read roots and what a write root allows.
 `--headless` runs an in-process engine session without a window; without it, a build with the
-suite's experimental `AI-MCP` flag may reach the open PhotoCraft window instead, but only while
+suite's experimental `AI-MCP` flag may reach the open Photo Solver window instead, but only while
 the agent folders that window keeps agents to lie inside the roots (its read folder inside a read
 root, its write folder inside the write root). Otherwise the session works headless inside the
 roots and stays headless until the MCP client restarts it.
@@ -32,7 +32,7 @@ roots and stays headless until the MCP client restarts it.
 The one exception is `photocraft-cli mcp --bridge <port>`, which needs no roots: it reaches a
 running `photocraft --control <port>`, and that app keeps every request to its own automation
 folders (its root flags, else the agent folders in Preferences › AI Integrations). To drive a
-running PhotoCraft from scripts or tests, start it that way and use `--bridge` (below).
+running Photo Solver from scripts or tests, start it that way and use `--bridge` (below).
 
 ## Install and register
 
@@ -73,7 +73,7 @@ not put the CLI on `PATH`.
 
 ## Start a session
 
-PhotoCraft follows the same conventions as FilmCraft #28. Start a headless session:
+Photo Solver follows the same conventions as FilmCraft #28. Start a headless session:
 
 ```sh
 photocraft-cli mcp --headless \
@@ -127,7 +127,7 @@ from the system clipboard. `edit.paste` with `as: "path"` or `as: "shape"` can u
 A client has the full rights of the roots it is given: it can read any file below the read
 root, and `doc_save`, `doc_export` and the export tools can create files anywhere below the
 write root. `doc_save` and `doc_export` replace an existing file only when its extension is an
-image or document format PhotoCraft writes (PNG, JPEG, TIFF, PSD, PSB, .pcraft, OpenRaster,
+image or document format Photo Solver writes (PNG, JPEG, TIFF, PSD, PSB, .pcraft, OpenRaster,
 PDF, …) or its bytes are an image; anything else (`src/main.rs`, `.env`) is refused and left
 untouched. The multi-file exports (layers, data sets) never replace a file. An agent reads
 text from documents (layer names, metadata) that may try to steer it, so prefer a dedicated

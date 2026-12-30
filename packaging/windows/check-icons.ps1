@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Check MSI icon references without building or installing PhotoCraft.
+  Check MSI icon references without building or installing Photo Solver.
 
 .DESCRIPTION
   Shortcuts must be plain (not advertised) and use the target exe's embedded icon, so a copy
