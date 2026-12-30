@@ -1,6 +1,6 @@
 //! Filter › Other: Custom (5×5 convolution) and HSB/HSL, and the fixed kernel of Filter › Blur › Blur.
 
-use photocraft_color::ColorMode;
+use photocraft_color::{ColorMode, SampleType};
 use photocraft_geom::Rect;
 
 use crate::fxutil::{ncol, rgba, set_rgba, xy};
@@ -243,13 +243,14 @@ pub(crate) fn hsl_to_rgb(c: [f32; 3]) -> [f32; 3] {
 
 /// HSB/HSL: reinterprets the three colour channels — encodes RGB as
 /// H, S, B/L in the R, G, B channels, or decodes such channels back to RGB.
-pub(crate) fn hsb_hsl(src: &Image, out: Rect, ctx: &Ctx, input: HsbModel, output: HsbModel) -> Vec<f32> {
+pub(crate) fn hsb_hsl(src: &Image, out: Rect, ctx: &Ctx, input: HsbModel, output: HsbModel, sample: SampleType) -> Vec<f32> {
     let n = src.ch;
     let mut res = src.crop(out);
     if input == output {
         return res;
     }
     let native = ctx.mode == ColorMode::Rgb;
+    let byte_hue = native && input == HsbModel::Rgb && sample == SampleType::U8;
     for px in res.chunks_exact_mut(n) {
         let c4 = if native { [px[0], px[1], px[2], 1.0] } else { rgba(ctx, px) };
         let c = [c4[0].clamp(0.0, 1.0), c4[1].clamp(0.0, 1.0), c4[2].clamp(0.0, 1.0)];
@@ -258,11 +259,15 @@ pub(crate) fn hsb_hsl(src: &Image, out: Rect, ctx: &Ctx, input: HsbModel, output
             HsbModel::Hsb => hsb_to_rgb(c),
             HsbModel::Hsl => hsl_to_rgb(c),
         };
-        let o = match output {
+        let mut o = match output {
             HsbModel::Rgb => rgb,
             HsbModel::Hsb => rgb_to_hsb(rgb),
             HsbModel::Hsl => rgb_to_hsl(rgb),
         };
+        if byte_hue {
+            // Hue is cyclic: a full turn is 256 steps and wraps to red (#30236).
+            o[0] = (o[0] * 256.0).round().rem_euclid(256.0) / 255.0;
+        }
         if native {
             px[..3].copy_from_slice(&o);
         } else {

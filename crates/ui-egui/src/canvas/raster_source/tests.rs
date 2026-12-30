@@ -284,7 +284,6 @@ fn a_dab_under_a_shown_spot_redraws_only_its_part_of_the_overlay() {
     let mut app = app_with(1024, 1024, "white");
     app.run("select.rect", json!({"x": 20, "y": 20, "width": 40, "height": 40})).unwrap();
     app.run("channel.newSpot", json!({"color": "#00ffff"})).unwrap();
-    app.run("select.deselect", json!({})).unwrap();
     app.run("tools.setBrush", json!({"brush": {"size": 12, "hardness": 1.0, "smoothing": {"amount": 0.0}}})).unwrap();
     app.ui.tool = crate::state::Tool::Brush;
     let ctx = app.ctx().clone();

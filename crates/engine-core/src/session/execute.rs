@@ -158,10 +158,8 @@ impl Session {
         if id == "filter.render.tree" {
             crate::render_cmds::smart_object_refusal(self, &run_params)?;
         }
-        // An empty Box Blur target is refused before dispatch drops a floating selection (#27243).
-        if id == crate::filters::BOX_BLUR_ID && crate::float_cmds::drops_for(self, id) {
-            crate::filters::box_blur_empty_refusal(self, &run_params)?;
-        }
+        // An empty Box Blur / Minimum target is refused before dispatch drops a floating selection (#27243, #30898).
+        crate::filters::pre_drop_empty_refusal(self, id, &run_params)?;
         // An empty Black & White target stays enabled, but must refuse before dispatch drops a
         // floating selection: dropping it would move the selection and add a History step.
         // Shadows/Highlights likewise (#26564).
@@ -545,7 +543,7 @@ impl Session {
         // Select and Mask opened with no selection or layer mask makes its selection with the workspace's tools; OK
         // sends those edits, and they are what the command selects. The parameterless menu entry keeps its rule.
         if spec.id == "select.refineEdge" && makes_selection(params) {
-            return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
+            return crate::smartselect_cmds::select_mask_document(self);
         }
         // A warp that names its layer (an open warp session's commit) runs whatever else is
         // selected; the menu (no params) is greyed with several layers selected.
@@ -587,6 +585,10 @@ impl Session {
             && self.active().is_some_and(|d| d.doc.layer(target).is_some())
         {
             return crate::layer_multi_cmds::can_group_named_layer(self, target);
+        }
+        // A named layer replaces the whole selection, even if it is itself selected (#30852).
+        if spec.id == "view.newGuidesFromShape" && params.get("layer").is_some_and(|l| !l.is_null()) {
+            return crate::file_cmds::has_shape(self, commands::explicit_layer(self, params).map_err(|e| e.to_string())?);
         }
         // Copy Shape Attributes naming its layer likewise copies that shape layer whatever is active
         // or selected.
@@ -636,7 +638,8 @@ impl Session {
     /// when `params` name an existing layer of the active document: checked on that layer rather
     /// than on the active one, which stays active (#466). A script, action or agent can then
     /// Replace Contents, Rasterize or Merge Down a layer without selecting it first. `None` for
-    /// other commands, or without such a layer.
+    /// other commands, or without such a layer; layer styles and New Guides From Shape refuse a
+    /// missing one here with [`EngineError::UnknownLayer`].
     pub(crate) fn explicit_layer_enabled(&mut self, spec: &commands::CommandSpec, params: &Value) -> Result<Option<std::result::Result<(), String>>> {
         if !spec.params.contains("\"layer\":id") {
             return Ok(None);
@@ -660,7 +663,8 @@ impl Session {
         };
         let Some(d) = self.active_mut() else { return Ok(None) };
         if d.doc.layer(target).is_none() {
-            if commands::layer_style_rejects_background(spec.id) {
+            // New Guides From Shape likewise names the layers there are (#30852).
+            if commands::layer_style_rejects_background(spec.id) || spec.id == "view.newGuidesFromShape" {
                 return Err(EngineError::UnknownLayer { id: target, known: commands::layer_listing(&d.doc) });
             }
             return Ok(None);

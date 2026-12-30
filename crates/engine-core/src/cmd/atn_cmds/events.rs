@@ -106,8 +106,6 @@ enum Lost {
 const UNHOLDABLE: &[(&str, &[(&str, Lost)])] = &[
     // Crst carries ClSz only; replay draws new cells, as seed 0 does (#7668, #27685).
     ("filter.pixelate.crystallize", &[("seed", Lost::ReplaysAs("0"))]),
-    // RdlB carries Amnt, BlrM and BlrQ; replay spins or zooms about the middle of the layer.
-    ("filter.blur.radialBlur", &[("centerX", Lost::ReplaysAs("0.5")), ("centerY", Lost::ReplaysAs("0.5"))]),
     // Mnm /Mxm carry Rds only; replay keeps squareness, and so does the command for anything but
     // the exact string "roundness" -- see `preserve` in filters.rs.
     ("filter.other.minimum", &[("preserve", Lost::DiffersAt("roundness"))]),
@@ -544,6 +542,14 @@ pub(super) const EVENTS: &[Event] = &[
     ev!("Mdn ", "median", "Median", "filter.noise.median", &[F("Rds ", "radius", Kind::Px)]),
     ev!("DstS", "dustAndScratches", "Dust & Scratches", "filter.noise.dustAndScratches", &[F("Rds ", "radius", Kind::Px), F("Thsh", "threshold", Kind::Long)]),
     ev!("Dspc", "despeckle", "Despeckle", "filter.noise.despeckle", &[]),
+    Event {
+        code: "",
+        name: "denoise",
+        label: "Reduce Noise",
+        ids: &[super::steps_reduce_noise::COMMAND],
+        from: super::steps_reduce_noise::from,
+        to: super::steps_reduce_noise::to,
+    },
     // Photoshop records Emboss's angle, height and amount as plain integers (#7946).
     ev!(
         "Embs",
@@ -863,6 +869,62 @@ pub(super) const EVENTS: &[Event] = &[
         ids: &["layer.videoLayers.deleteFrame"],
         from: |d| super::steps_video::from(d, "layer.videoLayers.deleteFrame"),
         to: |_, p| super::steps_video::to(p),
+    },
+    Event {
+        code: "",
+        name: "restoreFrame",
+        label: "Restore Frame",
+        ids: &["layer.videoLayers.restoreFrame"],
+        from: |d| super::steps_video::from(d, "layer.videoLayers.restoreFrame"),
+        to: |_, p| super::steps_video::to(p),
+    },
+    Event {
+        code: "",
+        name: "restoreAllFrames",
+        label: "Restore All Frames",
+        ids: &["layer.videoLayers.restoreAllFrames"],
+        from: |d| super::steps_video::from(d, "layer.videoLayers.restoreAllFrames"),
+        to: |_, p| super::steps_video::to(p),
+    },
+    Event {
+        code: "",
+        name: "reloadFrame",
+        label: "Reload Frame",
+        ids: &["layer.videoLayers.reloadFrame"],
+        from: |d| super::steps_video::from(d, "layer.videoLayers.reloadFrame"),
+        to: |_, p| super::steps_video::to(p),
+    },
+    Event {
+        code: "",
+        name: "showAlteredVideo",
+        label: "Show Altered Video",
+        ids: &[super::steps_video::SHOW_ALTERED],
+        from: |d| super::steps_video::altered_from(d, true),
+        to: |_, p| super::steps_video::altered_to(p, true),
+    },
+    Event {
+        code: "",
+        name: "hideAlteredVideo",
+        label: "Hide Altered Video",
+        ids: &[super::steps_video::SHOW_ALTERED],
+        from: |d| super::steps_video::altered_from(d, false),
+        to: |_, p| super::steps_video::altered_to(p, false),
+    },
+    Event {
+        code: "",
+        name: "addVideoLayer",
+        label: "New Video Layer from File",
+        ids: &["layer.videoLayers.newVideoLayerFromFile"],
+        from: |d| super::steps_video::footage_from(d, "layer.videoLayers.newVideoLayerFromFile"),
+        to: |_, p| super::steps_video::footage_to(p),
+    },
+    Event {
+        code: "",
+        name: "replaceFootage",
+        label: "Replace Footage",
+        ids: &["layer.videoLayers.replaceFootage"],
+        from: |d| super::steps_video::footage_from(d, "layer.videoLayers.replaceFootage"),
+        to: |_, p| super::steps_video::footage_to(p),
     },
     target_event!("isolateLayers", "Isolate Layers", "select.isolateLayers"),
     target_event!("textLoadDefaultTypeStyles", "Load Default Type Styles", "type.loadDefaultTypeStyles"),
