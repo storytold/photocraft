@@ -1554,7 +1554,12 @@ pub fn resume(app: &mut PhotocraftApp, token: u64) -> Result<(), String> {
         return Err(e.to_string());
     }
     // The dialog's command may run as a background job; the next step needs its result.
-    let waited = app.session.active().map(|d| d.doc.id).and_then(|doc| app.session.job_on(doc)).map(|job| app.session.wait_job(job.id));
+    let job = app.session.active().map(|d| d.doc.id).and_then(|doc| app.session.job_on(doc)).map(|job| job.id);
+    let waited = job.map(|job| app.session.wait_job(job));
+    // A Last Filter among the next steps repeats what this dialog confirmed (#30820).
+    if let (Some(job), Some(waited)) = (job, &waited) {
+        crate::filter_dialog::dialog_filter_job_ended(app, job, waited.is_ok());
+    }
     // The job's finishing step may have picked a preset (a Print Document script event).
     app.apply_picked_preset_captures();
     if let Some(Err(e)) = waited {

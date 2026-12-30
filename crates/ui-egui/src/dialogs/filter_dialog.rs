@@ -1503,10 +1503,16 @@ fn tell_dialog_filter(app: &mut PhotocraftApp, number: u64, command: String, par
 
 /// A job ended: when it was a filter confirmed in its dialog, the session gets its values only if it was applied.
 pub(crate) fn on_dialog_filter_job_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::JobEvent) {
+    dialog_filter_job_ended(app, e.id, matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_)));
+}
+
+/// Job `id` ended and was `applied` or not. A playing action waits for its dialog's job and says so itself, before its next
+/// step and before the job's event.
+pub(crate) fn dialog_filter_job_ended(app: &mut PhotocraftApp, id: photocraft_engine::jobs::JobId, applied: bool) {
     let waiting = &mut app.jobs.dialog_filters.waiting;
-    let Some(i) = waiting.iter().position(|(job, ..)| *job == e.id) else { return };
+    let Some(i) = waiting.iter().position(|(job, ..)| *job == id) else { return };
     let (_, number, command, params) = waiting.remove(i);
-    if matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_)) {
+    if applied {
         tell_dialog_filter(app, number, command, params);
     }
 }
