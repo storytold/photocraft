@@ -486,7 +486,7 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::NotePaper => gs(1.0) + gs(1.2) + 2,
         F::Photocopy => gs(photocopy_sigma(g("detail"))),
         F::Plaster => gs(0.5 + g("smoothness") * 0.8) + gs(1.5) + 2,
-        F::Stamp => gs(0.3 + g("smoothness") * 0.3),
+        F::Stamp => gs(3.8) + gs(2.15 + (g("smoothness") - 1.0).max(0.0) * 0.075),
         F::TornEdges => gs(1.0),
         F::WaterPaper => 2 * (fiber_length(e) / 6.0) as i32 + 2,
         // Twice: hidden pixels within one spread take their colour from up to one spread further.
@@ -1567,12 +1567,29 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             }
         }
         F::Stamp => {
-            let bal = g("lightDarkBalance") / 50.0;
-            let mut l = win.c.iter().map(channel_mean).collect::<Vec<f32>>();
-            blur1(&mut l, w, h, 0.3 + g("smoothness") * 0.3);
+            let sm = g("smoothness").max(1.0);
+            let t = ((sm - 1.0) / 49.0).clamp(0.0, 1.0);
+            let s_sm = 2.15 + (sm - 1.0) * 0.075;
+            let k = 2.15 - 1.45 * t.powf(0.7);
+            let fl = -1.20;
+            let thr_mid = (79.5 - 9.5 * t) / 255.0;
+            let b = (g("lightDarkBalance") / 50.0).clamp(0.0, 1.0);
+            let thr = if b <= 0.05 {
+                (fl - 0.05) + (0.01 - (fl - 0.05)) * (b / 0.05)
+            } else if b <= 0.5 {
+                0.01 + (thr_mid - 0.01) * ((b - 0.05) / 0.45)
+            } else {
+                thr_mid + (0.996 - thr_mid) * ((b - 0.5) / 0.5)
+            };
+            let l: Vec<f32> = win.c.iter().map(channel_mean).collect();
+            let mut wide = l.clone();
+            blur1(&mut wide, w, h, 3.8);
+            // Pull darker sides down along lighter neighbours so edges outline without shifting flat light areas.
+            let mut score: Vec<f32> = l.iter().zip(&wide).map(|(&v, &bw)| (v - k * (bw - v).max(0.0).sqrt()).max(fl)).collect();
+            blur1(&mut score, w, h, s_sm);
             for i in 0..win.c.len() {
                 // Smooth the shapes without introducing colors between the ink and paper.
-                win.c[i] = if l[i] < bal { fg } else { bg };
+                win.c[i] = if score[i] < thr { fg } else { bg };
             }
         }
         F::TornEdges => {
