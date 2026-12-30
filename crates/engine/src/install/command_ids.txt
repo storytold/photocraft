@@ -1133,3 +1133,6 @@ curves.presets.list
 curves.presets.save
 curves.presets.load
 curves.presets.delete
+levels.presets.save
+levels.presets.load
+levels.auto
