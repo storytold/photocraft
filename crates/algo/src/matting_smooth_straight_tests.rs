@@ -76,8 +76,16 @@ fn thin_round_and_soft_shapes_are_smoothed_as_before() {
     let gap = mask(&|x, _| f32::from(!(100..110).contains(&x)));
     let faint = mask(&|_, _| 0.25);
     let ramp = mask(&|x, _| (x as f32 / SIZE as f32).clamp(0.01, 0.99));
-    let circle = mask(&|x, y| f32::from((x as i32 - 110).pow(2) + (y as i32 - 110).pow(2) < 60 * 60));
-    for (name, mask) in [("stripe", stripe), ("spot", spot), ("gap", gap), ("circle", circle), ("faint", faint), ("ramp", ramp)] {
+    let circle = |radius| mask(&|x, y| f32::from((x as i32 - 110).pow(2) + (y as i32 - 110).pow(2) < radius * radius));
+    for (name, mask) in [
+        ("stripe", stripe),
+        ("spot", spot),
+        ("gap", gap),
+        ("circle, radius 60", circle(60)),
+        ("circle, radius 85", circle(85)),
+        ("faint", faint),
+        ("ramp", ramp),
+    ] {
         for amount in [25.0, 50.0, 100.0] {
             let (new, old) = new_and_old(&mask, amount);
             assert!(close(&new, &old), "{name}, Smooth {amount}");
@@ -187,8 +195,26 @@ fn a_speck_beside_a_straight_edge_goes_away() {
         let mask = hard(|x, y| y >= 100 || speck(x, y));
         for inverted in [false, true] {
             let of = |v: &[f32]| -> Vec<f32> { v.iter().map(|v| if inverted { 1.0 - v } else { *v }).collect() };
-            let result = new_and_old(&of(&mask), 100.0).0;
-            assert!(difference(&result, &of(&plane), |_, _| true) < 1e-3, "{gap} px apart, inverted {inverted}");
+            let input = of(&mask);
+            for amount in [25.0, 50.0, 100.0] {
+                let (new, old) = new_and_old(&input, amount);
+                assert!(difference(&new, &old, speck) < 1e-3, "{gap} px apart, inverted {inverted}, Smooth {amount}");
+                if amount == 100.0 {
+                    assert!(difference(&new, &of(&plane), |_, _| true) < 1e-3, "{gap} px apart, inverted {inverted}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_small_shape_touching_only_at_a_corner_stays_as_before() {
+    let small = |x, y| (90..100).contains(&x) && (90..100).contains(&y);
+    for inverted in [false, true] {
+        let mask = hard(|x, y| (small(x, y) || ((100..200).contains(&x) && (100..200).contains(&y))) != inverted);
+        for amount in [25.0, 50.0, 100.0] {
+            let (new, old) = new_and_old(&mask, amount);
+            assert!(difference(&new, &old, small) < 1e-3, "inverted {inverted}, Smooth {amount}");
         }
     }
 }
@@ -203,7 +229,44 @@ fn the_short_sides_of_a_rectangle_stay_hard() {
         assert!(difference(&result, &upright, |x, y| away(x, 90, 130) || away(y, 10, 210)) < 1e-3, "Smooth {amount}");
     }
     for amount in [25.0, 50.0, 100.0] {
-        let (a, b) = (new_and_old(&turned(&upright), amount).0, turned(&new_and_old(&upright, amount).0));
-        assert!(difference(&a, &b, |_, _| true) < 1e-3, "Smooth {amount}: a rectangle lying down is rounded the same");
+        let horizontal = turned(&upright);
+        let vertical_result = new_and_old(&upright, amount).0;
+        let horizontal_result = new_and_old(&horizontal, amount).0;
+        let midpoint = |x, y| (109..=110).contains(&x) && ((9..=10).contains(&y) || (209..=210).contains(&y));
+        assert!(difference(&vertical_result, &upright, midpoint) < 1e-3, "Smooth {amount}: short side midpoints");
+        assert!(difference(&horizontal_result, &turned(&vertical_result), |_, _| true) < 1e-3, "Smooth {amount}: a rectangle lying down is rounded the same");
+    }
+}
+
+#[test]
+fn a_wedge_apex_at_the_canvas_border_is_rounded() {
+    for bottom in [90, SIZE as i32] {
+        let mut mask = hard(|x, y| y >= (x - 110).abs() && y < bottom);
+        let (mut x, mut y) = (110, 0);
+        for _ in 0..4 {
+            for inverted in [false, true] {
+                let input: Vec<_> = mask.iter().map(|&v| if inverted { 1.0 - v } else { v }).collect();
+                let (new, old) = new_and_old(&input, 100.0);
+                let apex = y * SIZE + x;
+                assert!((old[apex] - f32::from(inverted)).abs() < 1e-3);
+                assert!((new[apex] - old[apex]).abs() < 1e-3, "apex ({x}, {y}), inverted {inverted}, bottom {bottom}");
+            }
+            mask = turned(&mask);
+            (x, y) = (SIZE - 1 - y, x);
+        }
+    }
+}
+
+#[test]
+fn inactive_smooth_leaves_the_read_and_output_bounds_alone() {
+    for base in [RefineParams::default(), RefineParams { radius: 4.0, ..Default::default() }] {
+        for amount in [0.0, 1.0, 7.0, 7.499] {
+            let p = RefineParams { smooth: amount, ..base };
+            assert_eq!(p.halo(), base.halo(), "Smooth {amount}");
+            assert_eq!(p.spread(), base.spread(), "Smooth {amount}");
+        }
+        let p = RefineParams { smooth: 7.5, ..base };
+        assert!(p.halo() > base.halo());
+        assert!(p.spread() > base.spread());
     }
 }
