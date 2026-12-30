@@ -80,10 +80,11 @@ fn each_color_mode_remembers_its_own_choice() {
     for assigned in files {
         let mut app = app();
         answer_file(&mut app, assigned, ASSIGN);
-        for name in files {
-            let expected = if name == assigned { ASSIGN } else { LEAVE };
-            assert_eq!(answer_file(&mut app, name, LEAVE), expected, "{name} after Assign for {assigned}");
+        for name in files.into_iter().filter(|&name| name != assigned) {
+            assert_eq!(answer_file(&mut app, name, LEAVE), LEAVE, "{name} after Assign for {assigned}");
         }
+        // Asked last, so a Leave from another mode that also lands in this one's memory shows.
+        assert_eq!(answer_file(&mut app, assigned, LEAVE), ASSIGN, "{assigned} after Leave for the other modes");
     }
 }
 
