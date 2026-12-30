@@ -861,3 +861,18 @@ fn a_case_insensitive_folder_cannot_hold_two_spellings_of_one_set_name() {
     assert_eq!(files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), vec!["x"], "one set");
     assert!(errors.is_empty(), "{errors:?}");
 }
+
+#[test]
+fn read_sets_with_failures_reports_the_discovered_path() {
+    let (_tmp, dir) = folder_with(&[("Painting.mnu", "<broken")]);
+    let mut failed = Vec::new();
+    let (files, errors) = crate::menu_sets::read_sets_with_failures(&dir, |name, path, error| {
+        failed.push((name, path, error));
+    });
+    assert!(files.is_empty(), "{files:?}");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0].0, "Painting");
+    assert_eq!(failed[0].1, dir.join("Painting.mnu"));
+    assert!(failed[0].2.contains("Painting.mnu"), "{}", failed[0].2);
+}

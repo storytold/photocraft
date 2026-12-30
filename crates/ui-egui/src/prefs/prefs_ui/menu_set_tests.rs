@@ -1267,8 +1267,44 @@ fn unreadable_save_keeps_the_saved_copy_and_reopens_modified() {
     assert!(h.state().session.prefs().menus.hidden.is_empty());
 }
 
+/// Confirmed Delete of a set whose `.mnu` file could not be read removes the set from preferences
+/// and sends the discovered file (preserving its actual extension spelling, `Painting.mnu`, without
+/// guessing `Painting.MNU`) to the trash, without touching other unreadable sets (#34689).
 #[test]
-fn unreadable_delete_reports_the_discovered_path_and_preserves_both_copies() {
+fn unreadable_delete_trashes_the_discovered_file_and_removes_the_set() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = unreadable_painting(tmp.path());
+    let other = menu_sets::folder(tmp.path()).join("Web.mnu");
+    std::fs::write(&other, b"<also broken").unwrap();
+    let mut h = file_harness(Arc::new(ScriptedFiles::new()), tmp.path());
+    with_numbered_sets(h.state_mut());
+    let trashed: Arc<std::sync::Mutex<Vec<std::path::PathBuf>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let trashed_log = trashed.clone();
+    h.state_mut().services.trash = Some(Box::new(move |target: &str| {
+        let p = std::path::PathBuf::from(target);
+        trashed_log.lock().unwrap().push(p.clone());
+        std::fs::remove_file(&p).map_err(|e| e.to_string())
+    }));
+    open_menus(&mut h);
+    button(&h, DELETE).click();
+    h.run_steps(2);
+    answer(&mut h, YES);
+    ok(&mut h);
+    assert_eq!(*trashed.lock().unwrap(), vec![path.clone()], "Delete trashed the discovered Painting.mnu path");
+    assert!(!path.exists(), "the corrupt Painting.mnu file was removed");
+    assert_eq!(std::fs::read(&other).unwrap(), b"<also broken", "other unreadable sets are untouched");
+    let line = &h.state().ui.status;
+    assert!(!line.contains("not deleted"), "successful Delete reports no delete failure: {line}");
+    let p = h.state().session.prefs();
+    assert!(!p.menu_sets.contains_key("Painting"), "Painting left the preferences: {:?}", p.menu_sets.keys().collect::<Vec<_>>());
+    assert!(p.menu_sets.contains_key("Web"), "other sets stay in preferences");
+    assert!(p.menu_set.is_empty(), "active set returned to built-in: {:?}", p.menu_set);
+}
+
+/// When trashing the discovered unreadable file fails at OK, Delete reports the discovered path
+/// and restores the saved set copy instead of dropping it.
+#[test]
+fn unreadable_delete_failure_reports_the_discovered_path_and_preserves_both_copies() {
     let tmp = tempfile::tempdir().unwrap();
     let path = unreadable_painting(tmp.path());
     let mut h = file_harness(Arc::new(ScriptedFiles::new()), tmp.path());
@@ -1277,11 +1313,39 @@ fn unreadable_delete_reports_the_discovered_path_and_preserves_both_copies() {
     button(&h, DELETE).click();
     h.run_steps(2);
     answer(&mut h, YES);
+    h.state_mut().services.trash = Some(Box::new(|_: &str| Err("the volume has no trash".to_string())));
     ok(&mut h);
     let line = &h.state().ui.status;
     assert!(h.state().ui.status_error && line.contains("not deleted") && line.contains("Painting.mnu"), "{line}");
     assert_eq!(std::fs::read(&path).unwrap(), b"<broken");
     assert!(h.state().session.prefs().menu_sets.contains_key("Painting"));
+}
+
+/// Deleting an unreadable set and saving a new set with the same name elsewhere before OK writes
+/// the new file and still trashes the old corrupt file at its discovered path.
+#[test]
+fn unreadable_delete_then_recreate_elsewhere_trashes_corrupt_file_and_saves_new_set() {
+    let tmp = tempfile::tempdir().unwrap();
+    let corrupt = unreadable_painting(tmp.path());
+    let recreated = tmp.path().join("elsewhere").join("Painting.MNU");
+    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![recreated.clone()])]));
+    let mut h = file_harness(files, tmp.path());
+    with_numbered_sets(h.state_mut());
+    open_menus(&mut h);
+    button(&h, DELETE).click();
+    h.run_steps(2);
+    answer(&mut h, YES);
+    show_all(&mut h);
+    button(&h, SAVE).click();
+    h.run_steps(4);
+    assert_eq!(row_value(&h), "Painting");
+    ok(&mut h);
+    assert!(!corrupt.exists(), "the old corrupt Painting.mnu was removed");
+    let written = std::fs::read_to_string(&recreated).expect("the new Painting.MNU was written elsewhere");
+    assert!(written.contains(&root("Painting")), "{written}");
+    let p = h.state().session.prefs();
+    assert_eq!(p.menu_set, "Painting");
+    assert!(p.menu_sets["Painting"].hidden.is_empty(), "the recreated set replaced the old one");
 }
 
 #[test]

@@ -211,8 +211,8 @@ pub(crate) struct MenusDraft {
     pub(crate) sets: BTreeMap<String, MenuSet>,
     /// Copies before the first edit, including sets found only on disk. A refused write keeps this copy.
     original_sets: BTreeMap<String, Option<MenuSet>>,
-    /// Scan errors by set name, including the discovered path. Neither Save nor Delete can
-    /// safely infer the contents of these files from a preferences copy.
+    /// Scan errors by set name, including the discovered path. Save cannot safely infer the
+    /// contents of these files from a preferences copy.
     unreadable: BTreeMap<String, String>,
     /// The set the row names as the one in use; "" is the built-in set.
     pub(crate) set: String,
@@ -384,12 +384,10 @@ impl MenusDraft {
     /// another file, and the delete still answers for the file it was made for.
     fn delete_named(&mut self, name: &str) {
         if self.set == name {
-            // A refused Delete must not free a slot for a new set at the cap.
             self.original_sets.entry(name.to_owned()).or_insert_with(|| self.sets.get(name).cloned());
-            if !self.unreadable.contains_key(name) {
-                self.delete();
-            }
+            self.delete();
             self.file_delete.insert(name.to_owned(), self.set_file_of(name));
+            self.unreadable.remove(name);
         }
     }
 }
@@ -635,13 +633,16 @@ pub fn open(app: &mut PhotocraftApp, tab: u64) {
     // are on items we have no measured number for - the file of such a set holds no rows at all. A
     // file that does not read is said out loud, not skipped in silence (#14450).
     let mut unreadable = BTreeMap::new();
+    let mut unreadable_paths = BTreeMap::new();
     let (from_files, errors) = sets_folder(app).map_or_else(Default::default, |dir| {
-        menu_sets::read_sets_with_failures(&dir, |name, error| {
+        menu_sets::read_sets_with_failures(&dir, |name, path, error| {
+            unreadable_paths.insert(name.clone(), path);
             unreadable.insert(name, error);
         })
     });
     if let Some(session) = app.prefs_rt.shortcuts.as_mut() {
         session.menus.unreadable = unreadable;
+        session.menus.file_paths.extend(unreadable_paths);
         for file in from_files {
             let held = session.menus.sets.get(&file.name).cloned();
             if held.is_none() && session.menus.sets.len() >= menu_sets::MAX_SETS {
@@ -1270,11 +1271,6 @@ fn write_set_files(app: &mut PhotocraftApp, menus: &mut MenusDraft) -> String {
             // The set's replacement never reached the disk: the file this delete was made for is the
             // only copy of it the folder holds, and it stays for the next open to read. Said by the
             // refused-save line above, so this delete adds no line of its own.
-            continue;
-        }
-        if let Some(error) = menus.unreadable.get(name) {
-            failed.insert(name.as_str());
-            refused_delete.push(error.clone());
             continue;
         }
         let path = match target {
