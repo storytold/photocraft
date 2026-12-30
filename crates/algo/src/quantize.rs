@@ -512,7 +512,8 @@ fn hash01(x: usize, y: usize, seed: u32) -> f32 {
 
 /// Maps every opaque pixel to its palette entry (in place) with the chosen dither; returns the
 /// index per pixel. Pixels with alpha < ½ become index `transparent` (and alpha 0) when given;
-/// otherwise alpha is kept. `amount` (0..=1) scales diffusion / pattern / noise strength.
+/// otherwise alpha is kept. `amount` (0..=1) scales diffusion strength (Pattern and Noise always
+/// dither at full strength).
 pub fn quantize(px: &mut [[f32; 4]], w: usize, pal: &[Rgb8], dither: Dither, amount: f32, transparent: Option<usize>) -> Vec<u8> {
     let lookup = Nearest::new(pal.iter().map(|c| c.map(f32::from)));
     quantize_with(px, w, pal, dither, amount, transparent, |c| lookup.find(c.map(|v| v * 255.0)))
@@ -529,8 +530,61 @@ fn quantize_with(
 ) -> Vec<u8> {
     let h = px.len().checked_div(w).unwrap_or(0);
     let mut idx = vec![0u8; px.len()];
-    // Typical palette spacing sets the ordered/noise dither amplitude.
-    let spread = (1.0 / (pal.len() as f32).cbrt().max(1.0)).min(0.5) * amount.clamp(0.0, 1.0);
+    // Measured cubes (Uniform 8: {0, 255}^3, step 1; Web: {0, 51, …, 255}^3, step 1/5) dither across
+    // one full channel step. Unmeasured palettes keep the cube-root spacing at full strength (Amount
+    // has no effect on Pattern and Noise).
+    let cube_step = if pal.len() == 8 {
+        let mut mask = 0u8;
+        let ok = pal.iter().all(|&[r, g, b]| {
+            if matches!(r, 0 | 255) && matches!(g, 0 | 255) && matches!(b, 0 | 255) {
+                let bit = (u8::from(r != 0) << 2) | (u8::from(g != 0) << 1) | u8::from(b != 0);
+                mask |= 1 << bit;
+                true
+            } else {
+                false
+            }
+        });
+        (ok && mask == u8::MAX).then_some(1.0f32)
+    } else if pal.len() == 216 {
+        let mut seen = [false; 216];
+        let mut count = 0usize;
+        let ok = pal.iter().all(|&[r, g, b]| {
+            if r % 51 == 0 && g % 51 == 0 && b % 51 == 0 {
+                let i = usize::from(r / 51) * 36 + usize::from(g / 51) * 6 + usize::from(b / 51);
+                if let Some(slot) = seen.get_mut(i)
+                    && !*slot
+                {
+                    *slot = true;
+                    count += 1;
+                }
+                true
+            } else {
+                false
+            }
+        });
+        (ok && count == 216).then_some(1.0f32 / 5.0)
+    } else {
+        None
+    };
+    let spread = cube_step.unwrap_or_else(|| (1.0 / (pal.len() as f32).cbrt().max(1.0)).min(0.5));
+    let pattern_shift = |x: usize, y: usize| {
+        if cube_step.is_some() {
+            // Entry = 255 - 4 * M where M = (bayer8 + 0.5) * 64 - 0.5; shifting by (4 * M - 127) / 255 * step
+            // crosses the midpoint between adjacent cube levels iff (v - lower) / step >= entry.
+            (bayer8(x, y) * 256.0 - 1.0) / 255.0 * spread
+        } else {
+            bayer8(x, y) * spread
+        }
+    };
+    let noise_shift = |x: usize, y: usize| {
+        let n = hash01(x, y, 7) - 0.5;
+        if cube_step.is_some() {
+            // Strictly inside (-0.5, 0.5) so exact cube levels stay put and other values stay in their bracketing pair.
+            n * (511.0 / 512.0) * spread
+        } else {
+            n * spread
+        }
+    };
     // None / Pattern / Noise dither have no cross-pixel dependency: map every pixel in parallel.
     // (Diffusion propagates error between pixels, so it stays serial below.)
     if dither != Dither::Diffusion {
@@ -549,8 +603,14 @@ fn quantize_with(
                 }
                 let mut c = [pv[0], pv[1], pv[2]];
                 match dither {
-                    Dither::Pattern => c = c.map(|v| v + bayer8(x, y) * spread),
-                    Dither::Noise => c = c.map(|v| v + (hash01(x, y, 7) - 0.5) * spread),
+                    Dither::Pattern => {
+                        let t = pattern_shift(x, y);
+                        c = c.map(|v| v + t);
+                    }
+                    Dither::Noise => {
+                        let t = noise_shift(x, y);
+                        c = c.map(|v| v + t);
+                    }
                     _ => {}
                 }
                 let c = c.map(|v| v.clamp(0.0, 1.0));
@@ -592,11 +652,11 @@ fn quantize_with(
                     }
                 }
                 Dither::Pattern => {
-                    let t = bayer8(x, y) * spread;
+                    let t = pattern_shift(x, y);
                     c = c.map(|v| v + t);
                 }
                 Dither::Noise => {
-                    let t = (hash01(x, y, 7) - 0.5) * spread;
+                    let t = noise_shift(x, y);
                     c = c.map(|v| v + t);
                 }
             }
@@ -913,6 +973,9 @@ pub fn to_bitmap_custom(gray: &mut [f32], w: usize, map: &[f32], mw: usize, mh: 
 #[cfg(test)]
 #[path = "quantize_diffusion_noise_tests.rs"]
 mod diffusion_noise_tests;
+#[cfg(test)]
+#[path = "quantize_dither_strength_tests.rs"]
+mod dither_strength_tests;
 #[cfg(test)]
 #[path = "quantize_forced_order_tests.rs"]
 mod forced_order_tests;
