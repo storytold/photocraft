@@ -162,12 +162,20 @@ fn direct_preserves_upstream_quality_ceilings_and_discrete_samples() {
         *v = ((i * 37 + i / 1000 * 13) % 101) as f32 / 100.0;
     }
     let ctx = Ctx { bounds, mode: ColorMode::Grayscale, alpha: false };
-    for (quality, limit) in [(crate::RadialQuality::Draft, 64), (crate::RadialQuality::Good, 256), (crate::RadialQuality::Best, 4096)] {
+    for (quality, limit) in [
+        (crate::RadialQuality::Draft, super::super::RADIAL_DRAFT_SAMPLES),
+        (crate::RadialQuality::Good, super::super::RADIAL_GOOD_SAMPLES),
+        (crate::RadialQuality::Best, 4096),
+    ] {
         for method in [RadialMethod::Spin, RadialMethod::Zoom] {
             let plan = Plan::with_quality(bounds, 100.0, method, quality, (0.5, 0.5), &Interrupt::NONE).expect("quality plan");
             assert_eq!(plan.max_intervals, limit);
-            // Zoom now covers 40% of the radius. Even Best must hit its ceiling here.
-            assert_eq!(plan.table(12000.0, 0.0).expect("capped table").len(), limit + 1);
+            if quality == crate::RadialQuality::Best {
+                // Zoom now covers 40% of the radius. Even Best must hit its ceiling here.
+                assert_eq!(plan.table(12000.0, 0.0).expect("capped table").len(), limit + 1);
+            } else {
+                assert_eq!(plan.tables.len(), limit * super::super::RADIAL_STRATUM_BINS);
+            }
             let actual = plan.filter(&source, out, &ctx, &Interrupt::NONE).expect("direct output");
             let expected = super::super::average_samples(&source, out, &ctx, (crate::image::Edge::Repeat, ctx.bounds), |x, y, samples| {
                 let (dx, dy) = (x - 500.0, y - 500.0);
@@ -175,18 +183,34 @@ fn direct_preserves_upstream_quality_ceilings_and_discrete_samples() {
                     RadialMethod::Spin => 100.0f32.to_radians(),
                     RadialMethod::Zoom => 0.4,
                 };
-                let intervals = (extent * (dx * dx + dy * dy).sqrt()).ceil().clamp(1.0, limit as f32) as usize;
-                for i in 0..=intervals {
-                    samples.push(match method {
-                        RadialMethod::Spin => {
-                            let (sin, cos) = ((i as f32 / intervals as f32 - 0.5) * extent).sin_cos();
-                            (500.0 + dx * cos - dy * sin, 500.0 + dx * sin + dy * cos)
-                        }
-                        RadialMethod::Zoom => {
-                            let k = 1.0 + (i as f32 / intervals as f32 - 0.5) * extent;
-                            (500.0 + dx * k, 500.0 + dy * k)
-                        }
-                    });
+                if quality == crate::RadialQuality::Best {
+                    let intervals = (extent * (dx * dx + dy * dy).sqrt()).ceil().clamp(1.0, limit as f32) as usize;
+                    for i in 0..=intervals {
+                        samples.push(match method {
+                            RadialMethod::Spin => {
+                                let (sin, cos) = ((i as f32 / intervals as f32 - 0.5) * extent).sin_cos();
+                                (500.0 + dx * cos - dy * sin, 500.0 + dx * sin + dy * cos)
+                            }
+                            RadialMethod::Zoom => {
+                                let k = 1.0 + (i as f32 / intervals as f32 - 0.5) * extent;
+                                (500.0 + dx * k, 500.0 + dy * k)
+                            }
+                        });
+                    }
+                } else {
+                    for k in 0..limit {
+                        let u = super::super::radial_stratified_u(k, super::super::radial_jitter_bin(x, y, k), limit);
+                        samples.push(match method {
+                            RadialMethod::Spin => {
+                                let (sin, cos) = ((u - 0.5) * extent).sin_cos();
+                                (500.0 + dx * cos - dy * sin, 500.0 + dx * sin + dy * cos)
+                            }
+                            RadialMethod::Zoom => {
+                                let scale = 1.0 + (u - 0.5) * extent;
+                                (500.0 + dx * scale, 500.0 + dy * scale)
+                            }
+                        });
+                    }
                 }
             });
             assert_eq!(actual, expected, "{quality:?}, {method:?}: preserve discrete positions");
