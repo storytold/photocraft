@@ -1,7 +1,7 @@
 //! #28407: File › Open as Smart Object starts in the folder of its last confirmed open, and the first Save As of
 //! the document it made starts there too, with the document's name. It still adds nothing to Open Recent.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use craft::host::ScriptedFiles;
@@ -105,7 +105,8 @@ fn the_dialog_and_the_first_save_start_in_the_folder_of_the_source() {
                 answer(&mut app, &files, Picked::Cancelled);
                 assert_eq!(request.directory, Some(folders.dir("b")), "{command}");
                 let name = request.file_name.expect("a suggested name");
-                assert_eq!(Path::new(&name).file_stem().unwrap(), "layered", "{command}: the document's name");
+                assert_eq!(name, format!("{}.psd", app.session.active().unwrap().doc.name), "{command}: the document's name");
+                assert_eq!(name, "layered-1.psd", "{command}: not the source's name");
             }
             assert_eq!(*app.ui.recent_files, recent, "Open Recent is not changed");
             assert!(app.session.active().unwrap().path.is_none(), "the source is not the save target");
@@ -147,7 +148,8 @@ fn only_the_documents_the_command_made_save_beside_their_source() {
     open_as_smart_object(&mut app, &files, &[folders.file("b", "layered.png"), folders.file("b", "other.png")]);
     open_as_smart_object(&mut app, &files, &[folders.file("c", "third.png")]);
     app.run("file.new", json!({"width": 20, "height": 20})).unwrap();
-    app.run("file.placeEmbedded", json!({"path": folders.recent()})).unwrap();
+    // A file the command opened too, so its folder is known.
+    app.run("file.placeEmbedded", json!({"path": folders.file("b", "layered.png").to_string_lossy()})).unwrap();
     for (document, folder) in ["b", "b", "c", "a"].into_iter().enumerate() {
         app.session.set_active(document);
         assert_eq!(starts_in(&mut app, &files, "file.saveAs"), Some(folders.dir(folder)), "document {document}");
@@ -160,7 +162,7 @@ fn a_file_opened_in_between_decides_the_folder_again() {
     let folders = Folders::new();
     let (mut app, files) = app(&[]);
     open_as_smart_object(&mut app, &files, &[folders.file("b", "layered.png")]);
-    app.ui.recent_files.insert(0, folders.recent());
+    app.push_recent(&folders.recent());
     for command in ["file.openAsSmartObject", "file.saveAs"] {
         assert_eq!(starts_in(&mut app, &files, command), Some(folders.dir("a")), "{command}");
     }
@@ -168,14 +170,12 @@ fn a_file_opened_in_between_decides_the_folder_again() {
     assert_eq!(starts_in(&mut app, &files, "file.openAsSmartObject"), Some(folders.dir("c")));
 }
 
-/// The newest entry opened or saved again counts as well, although the list looks the same.
+/// The newest entry opened or saved again in the same second counts as well, although the list looks the same.
 #[test]
 fn the_newest_file_opened_again_decides_the_folder_again() {
     let folders = Folders::new();
     let (mut app, files) = app(&[]);
     app.push_recent(&folders.recent());
-    let minute_ago = chrono::Utc::now().timestamp() - 60;
-    app.session.prefs.edit(|p| p.file_handling.recent_opened.values_mut().for_each(|opened| *opened = minute_ago));
     open_as_smart_object(&mut app, &files, &[folders.file("b", "layered.png")]);
     app.push_recent(&folders.recent());
     for command in ["file.openAsSmartObject", "file.saveAs"] {
@@ -183,13 +183,36 @@ fn the_newest_file_opened_again_decides_the_folder_again() {
     }
 }
 
+/// Clearing the list is no open: the folder stays, but one that another open replaced doesn't come back.
 #[test]
-fn a_cleared_recent_list_keeps_the_folder() {
+fn a_cleared_recent_list_neither_forgets_nor_revives_the_folder() {
     let folders = Folders::new();
-    let (mut app, files) = app(&[folders.recent()]);
-    open_as_smart_object(&mut app, &files, &[folders.file("b", "layered.png")]);
-    app.clear_recent();
-    for command in ["file.openAsSmartObject", "file.saveAs"] {
-        assert_eq!(starts_in(&mut app, &files, command), Some(folders.dir("b")), "{command}");
+    for (opened_after, folder) in [(false, Some(folders.dir("b"))), (true, None)] {
+        let (mut app, files) = app(&[folders.recent()]);
+        open_as_smart_object(&mut app, &files, &[folders.file("b", "layered.png")]);
+        if opened_after {
+            app.push_recent(&folders.file("c", "third.png").to_string_lossy());
+        }
+        app.clear_recent();
+        for command in ["file.openAsSmartObject", "file.saveAs"] {
+            assert_eq!(starts_in(&mut app, &files, command), folder, "{command}, opened after: {opened_after}");
+        }
+    }
+}
+
+/// The source must not be offered as the file to write, also with a dot in its name.
+#[test]
+fn the_first_save_never_suggests_the_source_file() {
+    let folders = Folders::new();
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 6, "height": 5, "background": "white"})).unwrap();
+    let psd = photocraft_io::export(&s.active().unwrap().doc, "poster.psd", &Default::default()).unwrap().bytes;
+    for (source, suggested) in [("poster.psd", "poster-1.psd"), ("poster.v2.psd", "poster.v2-1.psd")] {
+        let path = folders.file("b", source);
+        std::fs::write(&path, &psd).unwrap();
+        let (mut app, files) = app(&[folders.recent()]);
+        open_as_smart_object(&mut app, &files, &[path]);
+        let request = ask(&mut app, &files, "file.save");
+        assert_eq!((request.file_name.as_deref(), request.directory), (Some(suggested), Some(folders.dir("b"))), "{source}");
     }
 }

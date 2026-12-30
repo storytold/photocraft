@@ -1593,6 +1593,9 @@ fn finish_open_bytes(
         let _ = app.run("document.move", json!({"document": index, "to": slot}));
     }
     after_open(app, document, name, path, &warnings, bytes.as_ref())?;
+    if v.get("smartObject").and_then(Value::as_bool).unwrap_or(false) {
+        app.opened_as_smart_object(document);
+    }
     keep_last_active(app, order);
     Ok(())
 }

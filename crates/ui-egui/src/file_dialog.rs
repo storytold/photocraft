@@ -761,7 +761,7 @@ impl PhotocraftApp {
     /// dialog hands them over, reporting each failure as File › Open does.
     pub fn open_dialog_as_smart_object(&mut self) -> Result<Value, String> {
         let mut request = self.open_many_request();
-        if let Some(dir) = self.smart_object_opens.last_folder(self.newest_recent().as_ref()).filter(|dir| folder_exists(dir)) {
+        if let Some(dir) = self.smart_object_opens.last_folder().filter(|dir| folder_exists(dir)) {
             request = request.directory(dir);
         }
         self.ask_file(request, |app, picked| {
@@ -770,8 +770,7 @@ impl PhotocraftApp {
             // active (#28779, as File › Open since #14056). No `show_if_open`: the file opens as another document even
             // when it is already open.
             let paths: Vec<String> = path_strings(&picked).iter().map(|p| crate::file_open::absolute(p)).collect();
-            let newest = app.newest_recent();
-            app.smart_object_opens.remember(&paths, newest);
+            app.smart_object_opens.files.extend_from_slice(&paths);
             let batch = crate::jobs_ui::begin_batch(app);
             for (seq, path) in paths.iter().enumerate() {
                 let order = crate::jobs_ui::OpenOrder { batch, seq };
@@ -785,19 +784,24 @@ impl PhotocraftApp {
         })
     }
 
-    fn newest_recent(&self) -> Option<NewestRecent> {
-        let path = self.ui.recent_files.first()?.clone();
-        let opened = self.session.prefs().file_handling.recent_opened.get(&path).copied().unwrap_or_default();
-        Some(NewestRecent { path, opened })
+    /// Notes `document` as made by Open as Smart Object. Save As suggests its own name ("layered-1") with the extension of
+    /// the source, whose name would offer to replace the source file (#28407).
+    pub(crate) fn opened_as_smart_object(&mut self, document: photocraft_doc::DocId) {
+        self.smart_object_opens.documents.push(document);
+        if let Some(st) = self.session.document_mut(document)
+            && let Some(ext) = st.source_filename.as_deref().and_then(|source| Path::new(source).extension())
+        {
+            st.source_filename = Some(format!("{}.{}", st.doc.name, ext.to_string_lossy()));
+        }
     }
 
-    /// The folder of the file the active document was opened from as a smart object, while that is newer than the
-    /// newest Open Recent entry and the folder is still there.
+    /// The folder of the file the active document was opened from as a smart object, unless another file was opened or
+    /// saved since or the folder is gone.
     fn smart_object_source_folder(&self) -> Option<String> {
         let doc = self.session.active()?.doc.id;
-        let files = self.smart_object_opens.files(self.newest_recent().as_ref())?;
-        let origin = self.session.smart_origins.iter().find(|(d, _, origin, _)| *d == doc && files.contains(origin))?;
-        let dir = Path::new(&origin.2).parent().filter(|dir| folder_exists(dir))?;
+        let opens = &self.smart_object_opens;
+        let origin = self.session.smart_origins.iter().find(|(d, _, origin, _)| *d == doc && opens.files.contains(origin))?;
+        let dir = Path::new(&origin.2).parent().filter(|dir| opens.documents.contains(&doc) && folder_exists(dir))?;
         Some(dir.to_string_lossy().into_owned())
     }
 
@@ -989,46 +993,17 @@ pub(crate) fn export_start_dir(remembered: Option<&str>, document_dir: Option<Pa
     remembered.filter(|d| !d.is_empty()).map(PathBuf::from).filter(|d| exists(d)).or(document_dir)
 }
 
-/// The newest Open Recent entry and the time of its last open or save.
-struct NewestRecent {
-    path: String,
-    opened: i64,
-}
-
-/// The files chosen in Open as Smart Object's dialog since a file was last opened or saved another way: the command adds
-/// no Open Recent entry itself (#28407).
+/// The files chosen in Open as Smart Object's dialog and the documents the command made, since a file was last opened or
+/// saved another way: the command adds no Open Recent entry itself (#28407).
 #[derive(Default)]
 pub(crate) struct SmartObjectOpens {
     files: Vec<String>,
-    newest_recent: Option<NewestRecent>,
+    documents: Vec<photocraft_doc::DocId>,
 }
 
 impl SmartObjectOpens {
-    fn remember(&mut self, chosen: &[String], newest: Option<NewestRecent>) {
-        if self.followed_by(newest.as_ref()) {
-            self.files.clear();
-        }
-        if self.files.is_empty() {
-            self.newest_recent = newest;
-        }
-        self.files.extend_from_slice(chosen);
-    }
-
-    /// Whether a file was opened or saved after the files. An entry taken off the list, or a cleared list, is no such file.
-    fn followed_by(&self, newest: Option<&NewestRecent>) -> bool {
-        match (newest, &self.newest_recent) {
-            (Some(now), Some(then)) => now.opened > then.opened || (now.opened == then.opened && now.path != then.path),
-            (now, _) => now.is_some(),
-        }
-    }
-
-    /// The files, or `None` once another file was opened or saved after them.
-    fn files(&self, newest: Option<&NewestRecent>) -> Option<&[String]> {
-        (!self.followed_by(newest)).then_some(self.files.as_slice())
-    }
-
-    fn last_folder(&self, newest: Option<&NewestRecent>) -> Option<PathBuf> {
-        self.files(newest)?.last().and_then(|file| Path::new(file).parent()).map(Path::to_path_buf)
+    fn last_folder(&self) -> Option<PathBuf> {
+        self.files.last().and_then(|file| Path::new(file).parent()).map(Path::to_path_buf)
     }
 }
 
