@@ -188,6 +188,11 @@ pub(crate) fn reidentify_copied_layers(doc: &mut Document) {
     if let Some(last) = &mut doc.last_document_state {
         remap(last);
     }
+    for (group, _) in &mut doc.comp_group_visibility {
+        if let Some(&new_id) = ids.get(group) {
+            *group = new_id;
+        }
+    }
     for def in &mut doc.variables.defs {
         if let Some(&new_id) = ids.get(&def.layer) {
             def.layer = new_id;

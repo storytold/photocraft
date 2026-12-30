@@ -7,7 +7,9 @@
 //! `"comp": id | name` and default to the comp with the apply marker: the one applied, created or
 //! duplicated last.
 
-use photocraft_doc::comps::{capture_states, comp_matches, hidden_when_uncaptured, layer_position, next_comp_id, records_what, stands_in_for};
+use photocraft_doc::comps::{
+    capture_states, comp_matches, group_visibility, hidden_when_uncaptured, layer_position, next_comp_id, records_what, stands_in_for,
+};
 use photocraft_doc::{ColorMode, CompAppearance, CompLayerState, Document, LayerComp, LayerId};
 use photocraft_engine_core::artboard_cmds;
 use serde_json::{Value, json};
@@ -254,16 +256,17 @@ fn matches_comp(doc: &Document, comp: &LayerComp, now: &[CompLayerState]) -> boo
             }
             // An earlier application can already have hidden this layer; a group or artboard keeps its
             // visibility. Keep the backup that knows the original visibility while the properties the comp
-            // restores still match it. A layer missing from the backup, or moved or restyled since, is a new edit.
+            // restores still match it (a PSD's backup has no appearance). A layer missing from the backup, or moved or
+            // restyled since, is a new edit.
             let hidden = doc.layer(live.layer).is_none_or(hidden_when_uncaptured);
-            (!hidden || live.visible == Some(false))
+            let as_left = if hidden { live.visible == Some(false) } else { group_as_left(doc, live) };
+            as_left
                 && doc.last_document_state.as_ref().is_some_and(|backup| {
                     let backups: &std::collections::HashMap<_, _> =
                         backup_layers.get_or_insert_with(|| backup.states.iter().map(|st| (st.layer, st)).collect());
                     backups.get(&live.layer).is_some_and(|kept| {
-                        (hidden || kept.visible == live.visible)
-                            && (!comp.apply_position || carried_position(doc, &saved, backups, live.layer, kept.position) == live.position)
-                            && (!comp.apply_appearance || kept.appearance == live.appearance)
+                        (!comp.apply_position || carried_position(doc, &saved, backups, live.layer, kept.position) == live.position)
+                            && (!comp.apply_appearance || kept.appearance.is_none() || kept.appearance == live.appearance)
                     })
                 })
         })
@@ -295,32 +298,33 @@ fn carried_position(
 /// The history label of a comp application.
 const APPLY_LABEL: &str = "Apply Layer Comp";
 
-/// The history entry of the last Apply Layer Comp, when every step since left the layers' visibility, position and
-/// appearance alone (a selection or a view step, say), so the document still holds what that application produced.
-fn last_application(d: &photocraft_engine_core::DocState) -> Option<usize> {
+/// Whether every step since the last Apply Layer Comp left the layers' visibility, position and appearance alone
+/// (a selection or a view step, say), so the document still holds what that application produced.
+fn layers_as_last_applied(d: &photocraft_engine_core::DocState) -> bool {
     let labels = d.history.entries();
-    let current = labels.len().checked_sub(1)?;
+    let Some(current) = labels.len().checked_sub(1) else { return false };
     if labels[current] == APPLY_LABEL {
-        return Some(current);
+        return true;
     }
     let now = capture_states(&d.doc);
     for at in (0..current).rev() {
-        if capture_states(&*d.history.state(at)?) != now {
-            return None;
+        let Some(earlier) = d.history.state(at) else { return false };
+        if capture_states(&earlier) != now {
+            return false;
         }
         if labels[at] == APPLY_LABEL {
-            return Some(at);
+            return true;
         }
     }
-    None
+    false
 }
 
 /// Whether the layers' visibility is still what applying the last applied comp left: a layer it has a visibility for
 /// has it when the comp restores visibility, and a layer it has no state for is hidden. A visibility change made
 /// with History Options › Make Layer Visibility Changes Undoable off leaves no history step, so neither the
-/// label nor the stored states show it; the live layers do. A group or artboard without a state was left as it was in
-/// `before`, the document the comp was applied to; without that one, nothing tells.
-fn visibility_as_applied(doc: &Document, now: &[CompLayerState], before: Option<&Document>) -> bool {
+/// label nor the stored states show it; the live layers do. A group or artboard without a state still has the
+/// visibility the application left it.
+fn visibility_as_applied(doc: &Document, now: &[CompLayerState]) -> bool {
     // A duplicate holds the marker without having been applied: the comp the layers came from counts.
     let comp = match doc.layout_comp {
         None => doc.last_applied_comp.and_then(|id| doc.comp(id)),
@@ -332,25 +336,27 @@ fn visibility_as_applied(doc: &Document, now: &[CompLayerState], before: Option<
     let Some(comp) = comp else { return true };
     now.iter().all(|live| match comp.state(live.layer) {
         Some(st) => !comp.apply_visibility || st.visible.is_none() || st.visible == live.visible,
-        None if doc.layer(live.layer).is_some_and(|l| !hidden_when_uncaptured(l)) => {
-            before.and_then(|b| b.layer(live.layer)).is_none_or(|l| live.visible == Some(l.visible))
-        }
+        None if doc.layer(live.layer).is_some_and(|l| !hidden_when_uncaptured(l)) => group_as_left(doc, live),
         None => live.visible == Some(false),
     })
+}
+
+/// Whether a group or artboard has the visibility the last applied comp left it.
+fn group_as_left(doc: &Document, live: &CompLayerState) -> bool {
+    doc.comp_group_visibility.iter().any(|(group, visible)| *group == live.layer && live.visible == Some(*visible))
 }
 
 fn apply(s: &mut Session, id: u32, label: &str) -> Result<Value> {
     // The layers are as the last application left them: nothing was edited since, so the backup still holds
     // the layout before the comps. The layout alone cannot always tell: a layer the last comp has no state for
     // stays where an earlier comp put it, which the backup does not predict.
-    let applied_at = s.active().and_then(last_application);
-    let before = applied_at.and_then(|at| s.active()?.history.state(at.checked_sub(1)?));
+    let just_applied = s.active().is_some_and(layers_as_last_applied);
     s.edit(label, |doc, _| {
         let comp = doc.comp(id).cloned().ok_or_else(|| EngineError::Other(format!("no layer comp with id {id}")))?;
         // Ordinary edits can leave last_applied_comp pointing at an outdated layout (#919).
         // Preserve the edited layout, but keep the original backup while cycling unedited comps.
         let states = capture_states(doc);
-        let kept = applied_at.is_some() && doc.last_document_state.is_some() && visibility_as_applied(doc, &states, before.as_deref());
+        let kept = just_applied && doc.last_document_state.is_some() && visibility_as_applied(doc, &states);
         if !kept && !matches_last_comp(doc, &states) {
             doc.last_document_state = Some(LayerComp {
                 id: 0,
@@ -363,6 +369,7 @@ fn apply(s: &mut Session, id: u32, label: &str) -> Result<Value> {
             });
         }
         apply_comp(doc, &comp, false);
+        doc.comp_group_visibility = group_visibility(doc);
         doc.last_applied_comp = Some(id);
         doc.layout_comp = None;
         Ok(())

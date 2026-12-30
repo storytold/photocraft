@@ -89,6 +89,11 @@ pub fn hidden_when_uncaptured(layer: &Layer) -> bool {
     !layer.is_group() || layer.frame.is_some()
 }
 
+/// The visibility of the groups and artboards, which a comp without a state for them leaves as it is.
+pub fn group_visibility(doc: &Document) -> Vec<(LayerId, bool)> {
+    doc.walk().into_iter().filter(|(_, _, l)| !hidden_when_uncaptured(l)).map(|(_, _, l)| (l.id, l.visible)).collect()
+}
+
 /// Capture the full state of every layer.
 pub fn capture_states(doc: &Document) -> Vec<CompLayerState> {
     doc.walk()

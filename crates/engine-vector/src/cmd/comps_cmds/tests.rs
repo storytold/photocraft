@@ -865,32 +865,81 @@ fn an_unrecorded_hide_after_an_application_refreshes_the_backup() {
     }
 }
 
-/// The same with a group added after the capture, which applying the comp leaves as it is (#32322). A group an earlier comp
-/// hid is not such a change: the backup from before both comps stays.
-#[test]
-fn an_unrecorded_hide_of_a_group_the_comp_does_not_know_refreshes_the_backup() {
+/// A document with the comp `plain`, a group "Later" that `plain` does not know, and the comp `hides_group`, which hides it.
+/// Visibility changes leave no history step.
+fn session_with_a_later_group() -> (Session, Value, Value) {
     let (mut s, a, _) = session(8);
     s.execute("history.options", json!({"makeLayerVisibilityChangesUndoable": false})).unwrap();
-    let comp = s.execute("layerComp.new", json!({})).unwrap()["comp"].clone();
+    let plain = s.execute("layerComp.new", json!({})).unwrap()["comp"].clone();
     s.execute("layer.duplicate", json!({"layer": a.0})).unwrap();
-    s.execute("layer.groupLayers", json!({})).unwrap();
-    let group = s.active().unwrap().active_layer.unwrap();
-    assert!(doc(&s).layer(group).unwrap().is_group());
-    let hidden_group = s.execute("layerComp.new", json!({})).unwrap()["comp"].clone();
+    s.execute("layer.groupLayers", json!({"name": "Later"})).unwrap();
+    let hides_group = s.execute("layerComp.new", json!({})).unwrap()["comp"].clone();
+    let group = later_group(&s);
     s.execute("layer.hideLayers", json!({"layer": group.0})).unwrap();
-    s.execute("layerComp.update", json!({"comp": hidden_group})).unwrap();
+    s.execute("layerComp.update", json!({"comp": hides_group})).unwrap();
     s.execute("layer.showLayers", json!({"layer": group.0})).unwrap();
+    (s, plain, hides_group)
+}
 
-    s.execute("layerComp.apply", json!({"comp": hidden_group})).unwrap();
-    s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
-    s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
-    assert!(!doc(&s).layer(group).unwrap().visible, "the other comp hid it");
-    s.execute("layerComp.restoreLastDocumentState", json!({})).unwrap();
-    assert!(doc(&s).layer(group).unwrap().visible, "the backup from before the comps");
+fn later_group(s: &Session) -> LayerId {
+    doc(s).walk().into_iter().map(|(_, _, l)| l).find(|l| l.is_group()).unwrap().id
+}
 
-    s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
-    s.execute("layer.hideLayers", json!({"layer": group.0})).unwrap();
-    s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
-    s.execute("layerComp.restoreLastDocumentState", json!({})).unwrap();
-    assert!(!doc(&s).layer(group).unwrap().visible, "the backup keeps the hide");
+fn later_group_shows(s: &Session) -> bool {
+    doc(s).layer(later_group(s)).unwrap().visible
+}
+
+/// The same with a group added after the capture, which applying the comp leaves as it is (#32322), also when history
+/// holds one state only. A group an earlier comp hid is not such a change: the backup from before both comps stays.
+#[test]
+fn an_unrecorded_hide_of_a_group_the_comp_does_not_know_refreshes_the_backup() {
+    for history_states in [1, 50] {
+        let (mut s, plain, hides_group) = session_with_a_later_group();
+        s.execute("prefs.set", json!({"path": "performance.historyStates", "value": history_states})).unwrap();
+        for comp in [&hides_group, &plain, &plain] {
+            s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
+        }
+        assert!(!later_group_shows(&s), "the other comp hid it");
+        s.execute("layerComp.restoreLastDocumentState", json!({})).unwrap();
+        assert!(later_group_shows(&s), "the backup from before the comps, with {history_states} states");
+
+        s.execute("layerComp.apply", json!({"comp": plain})).unwrap();
+        let group = later_group(&s);
+        s.execute("layer.hideLayers", json!({"layer": group.0})).unwrap();
+        s.execute("layerComp.apply", json!({"comp": plain})).unwrap();
+        s.execute("layerComp.restoreLastDocumentState", json!({})).unwrap();
+        assert!(!later_group_shows(&s), "the backup keeps the hide, with {history_states} states");
+    }
+}
+
+/// A reopened or duplicated document has no history of the comps applied before (#32322).
+#[test]
+fn a_group_an_earlier_comp_hid_keeps_its_backup_in_a_reopened_or_duplicated_document() {
+    for copy in ["psd", "pcraft", "duplicate"] {
+        let (mut s, plain, hides_group) = session_with_a_later_group();
+        s.execute("layerComp.apply", json!({"comp": hides_group})).unwrap();
+        s.execute("layerComp.apply", json!({"comp": plain})).unwrap();
+        match copy {
+            "psd" => {
+                let bytes = photocraft_io::export(doc(&s), "psd", &Default::default()).unwrap().bytes;
+                s.add_document(photocraft_io::import("x.psd", &bytes).unwrap().document, None);
+            }
+            "pcraft" => {
+                let bytes = photocraft_format::save_to_bytes(doc(&s), &Default::default()).unwrap();
+                s.add_document(photocraft_format::load_from_bytes(&bytes).unwrap(), None);
+            }
+            _ => drop(s.execute("image.duplicate", json!({})).unwrap()),
+        }
+        assert!(!later_group_shows(&s), "{copy}: as saved");
+        s.execute("layerComp.apply", json!({"comp": plain})).unwrap();
+        s.execute("layerComp.restoreLastDocumentState", json!({})).unwrap();
+        assert!(later_group_shows(&s), "{copy}: the backup from before the comps");
+
+        s.execute("layerComp.apply", json!({"comp": plain})).unwrap();
+        let group = later_group(&s);
+        s.execute("layer.setProps", json!({"layer": group.0, "visible": false})).unwrap();
+        s.execute("layerComp.apply", json!({"comp": plain})).unwrap();
+        s.execute("layerComp.restoreLastDocumentState", json!({})).unwrap();
+        assert!(!later_group_shows(&s), "{copy}: a hide of one's own is an edit");
+    }
 }

@@ -1241,6 +1241,10 @@ pub struct Document {
     /// "Last Document State": layer state saved when a comp is applied over the document's own
     /// state, restored by `layerComp.restoreLastDocumentState`. Its id is 0.
     pub last_document_state: Option<LayerComp>,
+    /// The groups and artboards with the visibility the last applied comp left them, which it need not have a state for
+    /// ([`comps::group_visibility`]). A visibility that differs is an edit. Not saved: a file opens with the visibility
+    /// it was saved with.
+    pub comp_group_visibility: Vec<(LayerId, bool)>,
     /// Image › Analysis: measurement scale, Count tool groups and the Ruler line.
     pub measurement: Measurement,
     /// Note tool annotations (PSD `Anno`).
@@ -1360,6 +1364,7 @@ impl Document {
             last_applied_comp: None,
             layout_comp: None,
             last_document_state: None,
+            comp_group_visibility: Vec::new(),
             measurement: Measurement::default(),
             notes: Vec::new(),
             text_styles: TextStyles::default(),

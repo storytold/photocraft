@@ -872,6 +872,7 @@ pub(crate) fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId
     for comp in doc.layer_comps.iter_mut().chain(doc.last_document_state.as_mut()) {
         comp.states.iter_mut().filter(|state| state.layer == from).for_each(|state| state.layer = to);
     }
+    doc.comp_group_visibility.iter_mut().filter(|(group, _)| *group == from).for_each(|(group, _)| *group = to);
     doc.variables.defs.iter_mut().filter(|def| def.layer == from).for_each(|def| def.layer = to);
     doc.slices.list.iter_mut().filter(|slice| slice.layer == Some(from)).for_each(|slice| slice.layer = Some(to));
     crate::smart_cmds::mockup::retarget_inputs(doc, from, to);
