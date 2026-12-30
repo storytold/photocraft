@@ -2857,6 +2857,7 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
             continue;
         }
         let Some(act) = panel_act(app, panel, &event).or_else(|| act(panel, &event, rows, selected.as_deref())) else { continue };
+        let row_before = app.ui.presets_ui.selected.get(panel.id).cloned();
         if let PresetEvent::Select { key: PresetKey::Item(key), .. }
         | PresetEvent::Activate { key: PresetKey::Item(key), .. }
         | PresetEvent::DropAt { key: PresetKey::Item(key), .. } = &event
@@ -2892,13 +2893,6 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
             }
             Act::Run(command, params) => {
                 let chosen = shapes_before_edit(app, panel, &event, &params);
-                // The Pattern Stamp keeps its own pattern (#12868), and a pick in the panel sets it whatever tool is
-                // active, also with no document open (#31574).
-                if command == "pattern.presets.select"
-                    && let Some(id) = params.get("pattern").and_then(Value::as_str)
-                {
-                    app.ui.tool_options.pattern_stamp_pattern = Some(id.to_string());
-                }
                 let drops_shape = panel.id == SHAPES.id && matches!(event, PresetEvent::DropAt { .. });
                 // The box still open from the drop before is applied first, so that this one gets its own.
                 if drops_shape && app.ui.transform.is_some() {
@@ -2913,7 +2907,22 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
                         continue;
                     }
                 }
-                let Some(reply) = run(app, &command, params) else { continue };
+                // The Pattern Stamp keeps its own pattern (#12868), and a pick in the panel sets it whatever tool is
+                // active, also with no document open (#31574).
+                let picked = (command == "pattern.presets.select").then(|| params.get("pattern").and_then(Value::as_str).map(str::to_owned)).flatten();
+                let Some(reply) = run(app, &command, params) else {
+                    // A refused pattern is not picked: the panel keeps the one the engine keeps (#31571).
+                    if picked.is_some() {
+                        match row_before {
+                            Some(key) => app.ui.presets_ui.selected.insert(panel.id.into(), key),
+                            None => app.ui.presets_ui.selected.remove(panel.id),
+                        };
+                    }
+                    continue;
+                };
+                if picked.is_some() {
+                    app.ui.tool_options.pattern_stamp_pattern = picked;
+                }
                 after(app, ctx, panel, &event, &reply, rows);
                 if let Some(chosen) = chosen {
                     keep_chosen_shapes(app, chosen);
