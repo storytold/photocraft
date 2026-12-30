@@ -2,6 +2,27 @@ use super::box_blur_multichannel_tests::{channels, converted, steps_of};
 use serde_json::json;
 
 #[test]
+fn equalize_reaches_the_inks_without_a_background_layer() {
+    let mut s = converted(8);
+    s.edit("Layerless inks", |doc, active| {
+        doc.layers.clear();
+        *active = None;
+        Ok(())
+    })
+    .unwrap();
+    let before = channels(&s);
+    assert!(s.active().unwrap().channel_view.all_inks);
+    s.execute("image.adjustments.equalize", json!({})).unwrap();
+    let after = channels(&s);
+    for ink in 0..3 {
+        assert_ne!(after[ink], before[ink]);
+    }
+    assert_eq!(after[3], before[3]);
+    s.undo();
+    assert_eq!(channels(&s), before);
+}
+
+#[test]
 fn adjustments_act_on_the_three_inks_as_one_undoable_step() {
     for (id, label) in [("image.adjustments.invert", "Invert"), ("image.adjustments.equalize", "Equalize")] {
         let mut s = converted(8);
