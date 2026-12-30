@@ -18,7 +18,7 @@ use crate::PhotocraftApp;
 
 const OPTIONS_PREF: &str = "ui.layersPanelOptions";
 const CLIP_PREF: &str = "interface.clipThumbnailsToLayerBounds";
-const LOCK_LAYERS: &str = "layer.lockLayers";
+pub(crate) const LOCK_LAYERS: &str = "layer.lockLayers";
 const DUPLICATE: &str = "layer.duplicate";
 const DELETE: &str = "layer.delete";
 const DELETE_HIDDEN: &str = "layer.delete.hiddenLayers";
@@ -163,6 +163,10 @@ impl<'a> LayerEntries<'a> {
     /// menu has it live.
     fn applies(&self, id: &str) -> bool {
         use photocraft_doc::LayerContent as Content;
+        // Lock All on a hidden layer greys Delete Hidden Layers; the row stays, as in the Layer menu (#30491).
+        if id == DELETE_HIDDEN && self.hidden_layer_locked() {
+            return true;
+        }
         if id != DELETE_HIDDEN {
             let Some(layer) = self.single else {
                 return self.several && id != MASK_ALL_OBJECTS && !crate::layer_menu_ui::single_layer_only(id) && self.live(id);
@@ -186,6 +190,14 @@ impl<'a> LayerEntries<'a> {
             }
         }
         self.live(id)
+    }
+
+    /// Whether a hidden layer's Lock All, its own or a group's, is what keeps Delete Hidden Layers off. An open
+    /// transform box greys the whole Layer menu, and its rows leave the panel menu as before.
+    fn hidden_layer_locked(&self) -> bool {
+        self.app.session.active().is_some()
+            && !crate::transform_tool::greys_layer_menu(self.app, DELETE_HIDDEN)
+            && photocraft_engine::extra_cmds::can_delete_hidden_layers(&self.app.session).is_err()
     }
 
     fn live(&self, id: &str) -> bool {

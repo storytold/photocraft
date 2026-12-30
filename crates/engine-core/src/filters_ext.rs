@@ -36,18 +36,42 @@ fn s<'a>(p: &'a Value, k: &str, d: &'a str) -> &'a str {
 fn seed(p: &Value) -> u32 {
     i(p, "seed", 0) as u32
 }
-/// Clouds and Difference Clouds with no `seed`, or seed 0, draw a new pattern on every run, as
-/// Photoshop's do (#11338): this puts a fresh seed into the run's params. The menu item, Last
-/// Filter and a played action step all run with seed 0 (the journal keeps the step as it was
-/// called, so a recorded step stays random and saves as Photoshop's empty `Clds`), while a smart
-/// filter keeps the drawn seed in its params and re-renders the same clouds. An explicit seed is
-/// kept, so it stays reproducible. Other seeded filters keep seed 0 as a seed.
+/// The filters that draw a new pattern on every run with no `seed`, or seed 0, as in the reference
+/// application: Clouds and Difference Clouds (#11338), Crystallize (#27685). Other seeded filters
+/// keep seed 0 as a seed.
+fn draws_new_pattern(id: &str) -> bool {
+    matches!(id, "filter.render.clouds" | "filter.render.differenceClouds" | "filter.pixelate.crystallize")
+}
+
+/// The seed a dialog drew for its preview, passed beside a `seed` of 0 so that OK applies what the
+/// preview showed (#27685). It is for one run: the journal and a recorded step leave it out.
+pub const DRAWN_SEED: &str = "_drawnSeed";
+
+/// Puts the seed of this run into the params of a filter that draws a new pattern on every run: the
+/// one its dialog drew, else a fresh one. The menu item, Last Filter and a played action step all
+/// run with seed 0 (the journal keeps the step as it was called, so a recorded step stays random and
+/// is saved without a seed), while a smart filter keeps the drawn seed in its params and re-renders
+/// the same pattern. An explicit seed is kept, so it stays reproducible.
 pub(crate) fn resolve_render_seed(id: &str, p: &mut Value) {
-    if matches!(id, "filter.render.clouds" | "filter.render.differenceClouds")
-        && seed(p) == 0
+    if !draws_new_pattern(id) {
+        return;
+    }
+    let explicit = seed(p) != 0;
+    if let Value::Object(m) = p {
+        let drawn = m.remove(DRAWN_SEED).and_then(|v| v.as_u64()).and_then(|v| u32::try_from(v).ok()).filter(|v| *v != 0);
+        if !explicit {
+            m.insert("seed".into(), json!(drawn.unwrap_or_else(fresh_seed)));
+        }
+    }
+}
+
+/// The `run_params` hook: the journal (Last Filter, recorded actions) keeps the step without the seed
+/// its dialog drew, so a repeat draws a new pattern (#27685).
+pub(crate) fn journal_drawn_seed(_: &Session, id: &str, p: &mut Value) {
+    if draws_new_pattern(id)
         && let Value::Object(m) = p
     {
-        m.insert("seed".into(), json!(fresh_seed()));
+        m.remove(DRAWN_SEED);
     }
 }
 
@@ -176,7 +200,7 @@ const PARAMS: &[(&str, Build)] = &[
     ("filter.stylize.extrude", extrude),
     ("filter.stylize.oilPaint", oil_paint),
     ("filter.stylize.tiles", tiles),
-    ("filter.stylize.traceContour", |p| FilterParams::TraceContour { level: f(p, "level", 128.0).clamp(0.0, 255.0), upper: s(p, "edge", "lower") == "upper" }),
+    ("filter.stylize.traceContour", |p| FilterParams::TraceContour { level: f(p, "level", 128.0).clamp(0.0, 255.0), upper: s(p, "edge", "upper") == "upper" }),
     ("filter.stylize.wind", |p| FilterParams::Wind {
         method: choice(p, "method", "wind", WIND_METHODS, WindMethod::Wind),
         from_right: s(p, "direction", "fromRight") != "fromLeft",
@@ -520,7 +544,7 @@ fn uses_colours(id: &str) -> bool {
 pub(crate) fn prepare(s: &Session, id: &str, p: &Value) -> Value {
     let mut out = if p.is_object() { p.clone() } else { json!({}) };
     let _ = resolve_shape_path(s, id, &mut out);
-    supply_cell_size(s, id, &mut out);
+    supply_last_values(s, id, &mut out);
     if uses_colours(id)
         && let Value::Object(m) = &mut out
     {
@@ -575,19 +599,66 @@ pub(crate) fn resolve_shape_path(s: &Session, id: &str, p: &mut Value) -> Result
     Ok(())
 }
 
-/// Crystallize without a `cellSize` runs with the size of its last run, as in the reference application (#27720), or
-/// with the schema's 10 when there was none. A played step without one keeps running at 10. Also a `run_params` hook,
-/// so the journal and a recorded step hold the size that ran.
-pub(crate) fn supply_cell_size(s: &Session, id: &str, p: &mut Value) {
-    if id != "filter.pixelate.crystallize" || p.get("cellSize").is_some() {
-        return;
+/// A value a filter takes from its own last run when a call leaves it out, or the schema's default before any run.
+#[derive(Clone, Copy)]
+enum Remembered {
+    Int(i64),
+    Text(&'static str),
+    Flag(bool),
+}
+
+impl Remembered {
+    fn value(self) -> Value {
+        match self {
+            Remembered::Int(n) => json!(n),
+            Remembered::Text(t) => json!(t),
+            Remembered::Flag(b) => json!(b),
+        }
     }
-    let last = if s.recording.playing > 0 { None } else { crate::filters::last_param(s, id, "cellSize") };
+}
+
+/// The values a filter run without them takes from that filter's last run, as in the reference application. A seed or
+/// a colour is never among them.
+const REMEMBERED: &[(&str, &[(&str, Remembered)])] = &[
+    // #27720
+    ("filter.pixelate.crystallize", &[("cellSize", Remembered::Int(10))]),
+    // #32465
+    ("filter.stylize.wind", &[("method", Remembered::Text("wind")), ("direction", Remembered::Text("fromRight"))]),
+    // #29822
+    (
+        "filter.stylize.extrude",
+        &[
+            ("type", Remembered::Text("blocks")),
+            ("size", Remembered::Int(30)),
+            ("depth", Remembered::Int(30)),
+            ("depthMode", Remembered::Text("random")),
+            ("solidFrontFaces", Remembered::Flag(false)),
+            ("maskIncompleteBlocks", Remembered::Flag(false)),
+        ],
+    ),
+    // #31661
+    ("filter.pixelate.pointillize", &[("cellSize", Remembered::Int(5))]),
+    // #32176: not the colours, which come from the current ones.
+    ("filter.stylize.tiles", &[("count", Remembered::Int(10)), ("maxOffset", Remembered::Int(10)), ("fill", Remembered::Text("background"))]),
+    // #30880
+    ("filter.pixelate.mezzotint", &[("type", Remembered::Text("fineDots"))]),
+];
+
+/// Fills in the values of [`REMEMBERED`] a call of filter `id` leaves out: each from the filter's last run, or the
+/// schema's default when there was none. A played step without them keeps running with the defaults. Also a
+/// `run_params` hook, so the journal and a recorded step hold the values that ran.
+pub(crate) fn supply_last_values(s: &Session, id: &str, p: &mut Value) {
+    let Some((_, keys)) = REMEMBERED.iter().find(|(filter, _)| *filter == id) else { return };
     if p.is_null() {
         *p = json!({});
     }
-    if let Value::Object(m) = p {
-        m.insert("cellSize".into(), last.unwrap_or_else(|| json!(10)));
+    let Value::Object(m) = p else { return };
+    for (key, default) in keys.iter() {
+        if m.contains_key(*key) {
+            continue;
+        }
+        let last = if s.recording.playing > 0 { None } else { crate::filters::last_param(s, id, key) };
+        m.insert((*key).into(), last.unwrap_or_else(|| default.value()));
     }
 }
 
@@ -949,6 +1020,39 @@ fn run_relight(s: &mut Session, p: &Value) -> Result<Value> {
     crate::filters::run_filter(s, "filter.render.relight", p)
 }
 
+/// Filter > Video > NTSC Colors' id.
+pub(crate) const NTSC_COLORS: &str = "filter.video.ntscColors";
+
+/// Filter > Other > HSB/HSL's id.
+pub(crate) const HSB_HSL: &str = "filter.other.hsbHsl";
+
+/// The target rules of the filters that need every colour channel (#30256, #30244). Both are refused on a single
+/// targeted colour channel; NTSC Colors also on a targeted alpha channel, HSB/HSL also on a targeted layer mask. Every
+/// other target (two colour channels, the Quick Mask, a smart filter's mask, and the channel or mask each filter
+/// doesn't refuse) keeps today's behaviour. Last Filter is judged as the filter it repeats, on the target that filter
+/// gets. `None` when the rule doesn't apply.
+pub(crate) fn colour_target_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    let (filter, p) = match crate::filters::repeat_last_filter(s, id, p) {
+        Some((filter, repeated)) => {
+            let injected = crate::channel_cmds::inject_target(s, &filter, repeated);
+            (filter, injected)
+        }
+        None => (id.to_string(), p.clone()),
+    };
+    if !matches!(filter.as_str(), NTSC_COLORS | HSB_HSL) {
+        return None;
+    }
+    let needs = if filter == HSB_HSL { "needs all three colour channels" } else { "needs every colour channel" };
+    let refuse = || Some(Err(needs.to_string()));
+    match crate::channel_cmds::target_of(&p) {
+        Target::Alpha(_) if filter == NTSC_COLORS => refuse(),
+        Target::Mask if filter == HSB_HSL => refuse(),
+        Target::Pixels if crate::color_channels::target(s, &p).ok().flatten().is_some_and(|colors| colors.len() == 1) => refuse(),
+        _ => None,
+    }
+}
+
 macro_rules! cmd {
     ($id:literal, $label:literal, [$($m:literal),*], $params:literal) => {
         CommandSpec {
@@ -1004,7 +1108,7 @@ pub fn specs() -> Vec<CommandSpec> {
             ["Filter", "Stylize"],
             r##"{"count":1..99=10,"maxOffset":1..99=10,"fill":"background|foreground|inverse|unaltered","seed":u32=0,"foreground":json,"background":json}"##
         ),
-        cmd!("filter.stylize.traceContour", "Trace Contour…", ["Filter", "Stylize"], r##"{"level":0..255=128,"edge":"lower|upper"}"##),
+        cmd!("filter.stylize.traceContour", "Trace Contour…", ["Filter", "Stylize"], r##"{"level":0..255=128,"edge":"lower|upper"="upper"}"##),
         cmd!("filter.stylize.wind", "Wind…", ["Filter", "Stylize"], r##"{"method":"wind|blast|stagger","direction":"fromRight|fromLeft","seed":u32=0}"##),
         // Distort
         cmd!(
@@ -1073,7 +1177,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "filter.blur.smartBlur",
             "Smart Blur…",
             ["Filter", "Blur"],
-            r##"{"radius":0.1..100=3,"threshold":0.1..100=25,"quality":"high|medium|low","mode":"normal|edgeOnly|overlayEdge"}"##
+            r##"{"radius":0.1..100=3,"threshold":0.1..100=25,"quality":"low|medium|high"="low","mode":"normal|edgeOnly|overlayEdge"}"##
         ),
         cmd!(
             "filter.blur.lensBlur",

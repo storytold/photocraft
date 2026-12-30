@@ -8,6 +8,15 @@ fn session() -> Session {
     s
 }
 
+/// A dot on the active video layer's current frame, as a brush leaves it.
+pub(super) fn paint(s: &mut Session) {
+    s.edit("Paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().write_pixel(1, 1, &[0.0, 0.0, 1.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+}
+
 fn frames(s: &Session, id: LayerId) -> usize {
     s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().frames.len()
 }
@@ -22,6 +31,7 @@ fn new_blank_insert_duplicate_delete_frames() {
     let start = frames(&s, id);
     s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
     assert_eq!(frames(&s, id), start + 1);
+    paint(&mut s);
     s.execute("layer.videoLayers.duplicateFrame", json!({})).unwrap();
     assert_eq!(frames(&s, id), start + 2);
     s.execute("layer.videoLayers.deleteFrame", json!({})).unwrap();
@@ -67,14 +77,14 @@ fn scrub_keeps_content_a_raster() {
     assert!(matches!(s.active().unwrap().doc.layer(id).unwrap().content, LayerContent::Raster(_)));
 }
 
-fn write_png(path: &str, w: u32, h: u32, color: &str) {
+pub(super) fn write_png(path: &str, w: u32, h: u32, color: &str) {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": w, "height": h, "background": color})).unwrap();
     let bytes = photocraft_io::export(&s.active().unwrap().doc, "png", &photocraft_io::ExportOptions::default()).unwrap().bytes;
     std::fs::write(path, bytes).unwrap();
 }
 
-fn tmpdir(name: &str) -> String {
+pub(super) fn tmpdir(name: &str) -> String {
     let d = std::env::temp_dir().join(format!("pc-video-{}-{name}", std::process::id()));
     let _ = std::fs::create_dir_all(&d);
     d.to_string_lossy().into_owned()
@@ -735,6 +745,35 @@ fn a_truncated_gif_import_is_reported_as_salvaged() {
     assert_eq!(r["warnings"].as_array().unwrap().len(), 1, "{r}");
 }
 
+#[test]
+fn reload_frame_keeps_the_edited_frames_when_the_frame_count_matches() {
+    let dir = tmpdir("reload-keeps");
+    let path = format!("{dir}/anim.gif");
+    write_gif(&path, 8, 8, &[([0, 255, 0], 5), ([0, 0, 255], 5)]);
+    let mut s = session();
+    s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": path})).unwrap();
+    // Paint the displayed first frame blue.
+    {
+        let st = s.active_mut().unwrap();
+        let id = st.active_layer.unwrap();
+        let doc = std::sync::Arc::make_mut(st.doc_mut());
+        let LayerContent::Raster(display) = &mut doc.layer_mut(id).unwrap().content else { panic!("video display") };
+        display.write_pixel(0, 0, &[0.0, 0.0, 1.0, 1.0]);
+    }
+    let red_of = |s: &Session, original: bool| {
+        let st = s.active().unwrap();
+        let v = st.doc.layer(st.active_layer.unwrap()).unwrap().video.clone().unwrap();
+        let frames = if original { v.original_frames.unwrap() } else { v.frames };
+        frames.iter().map(|f| f.pixel(0, 0)[0].round()).collect::<Vec<_>>()
+    };
+    // Only the frame at the playhead is reloaded: its footage is the file's new frame and the
+    // paint on it stays; the other frame keeps its footage and edits.
+    write_gif(&path, 8, 8, &[([255, 255, 255], 5), ([255, 255, 255], 5)]);
+    s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
+    assert_eq!(red_of(&s, false), [0.0, 0.0], "the painted frame (blue, no red) stays; the other frame is untouched");
+    assert_eq!(red_of(&s, true), [1.0, 0.0], "only the footage of the frame at the playhead is the file's new frame");
+}
+
 // ------------------------------------------------------------------ animated WebP footage (#1198)
 
 /// An animated WebP of solid `w`x`h` frames: one `(colour, duration in ms)` each, every frame a
@@ -884,6 +923,7 @@ fn video_edits_keep_a_narrowed_work_area() {
         s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
         s.execute("timeline.setProps", json!({"workStart": 2, "workEnd": 10})).unwrap();
         assert_eq!(work_area(&s), (2, 10, 30));
+        paint(&mut s);
         s.execute(cmd, params).unwrap();
         assert_eq!(work_area(&s), (2, 10, 30), "{cmd} moved the work area");
     }
@@ -1048,3 +1088,6 @@ fn moving_a_video_layer_moves_every_frame() {
     }
     assert_eq!(frames(&s, id), 3, "still a video layer of 3 frames");
 }
+
+#[path = "replace_footage_rate_tests.rs"]
+mod replace_footage_rate_tests;

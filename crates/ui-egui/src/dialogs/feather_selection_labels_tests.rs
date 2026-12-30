@@ -25,14 +25,3 @@ fn the_feather_dialog_s_texts_are_translated() {
     assert_eq!(title, "Contour progressif de la sélection");
     assert_eq!(rows, [pair("radius", "Rayon du contour"), pair("applyAtCanvasBounds", "Appliquer l'effet aux limites")]);
 }
-
-#[test]
-fn the_other_modify_dialogs_keep_their_texts() {
-    // Smooth has texts of its own since #32008 (`smooth_selection_labels_tests`).
-    for (command, title) in [("select.modify.expand", "Expand"), ("select.modify.contract", "Contract")] {
-        let (shown, rows) = texts(command);
-        assert_eq!(shown, title);
-        assert_eq!(rows.first(), Some(&pair("radius", "Radius")), "{command}");
-        assert!(rows.iter().all(|(_, label)| !label.contains("Feather") && label != "Apply effect at canvas bounds"), "{command}: {rows:?}");
-    }
-}

@@ -250,3 +250,69 @@ fn a_refused_adjustment_keeps_a_floating_selection_past_the_end_of_the_clip() {
         assert!(crate::float_cmds::drops_for(&s, id), "{id}: it still floats");
     }
 }
+
+/// Rasterize and Free Transform likewise.
+#[test]
+fn a_refused_rasterize_or_transform_keeps_a_floating_selection_past_the_end_of_the_clip() {
+    let edits = [
+        ("layer.videoLayers.rasterize", json!({})),
+        ("layer.rasterize.video", json!({})),
+        ("edit.transform", json!({"rect": [0, 0, 8, 6], "scaleX": 50})),
+        ("edit.transform.rotate180", json!({})),
+    ];
+    for (id, params) in edits {
+        let (mut s, _) = past_the_end();
+        s.execute("select.float", json!({"dx": 1, "dy": 1})).unwrap();
+        refuses(&mut s, id, params);
+        assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "{id}: it still floats");
+    }
+}
+
+/// Cut takes a mask, an alpha channel or the Quick Mask by itself: no frame is touched, so it works.
+#[test]
+fn cut_reaches_a_mask_and_channels_past_the_end_of_the_clip_and_not_the_pixels() {
+    let (mut s, id) = past_the_end();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("channel.new", json!({})).unwrap();
+    s.execute("layer.select", json!({"layer": id.0})).unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    let frames = video(&s, id).frames.clone();
+    for params in [json!({"target": "mask"}), json!({"channel": 0})] {
+        s.execute("edit.cut", params.clone()).unwrap_or_else(|e| panic!("{params}: {e}"));
+        assert!(video(&s, id).frames == frames, "{params}: no frame was changed");
+    }
+    s.execute("select.all", json!({})).unwrap();
+    refuses(&mut s, "edit.cut", json!({"target": "pixels"}));
+}
+
+/// A group is transformed with the layers inside it, so a clip in it that has ended refuses it too.
+#[test]
+fn transforming_a_group_is_refused_past_the_end_of_a_clip_inside_it() {
+    let (mut s, id) = past_the_end();
+    s.execute("select.deselect", json!({})).unwrap();
+    s.execute("layer.groupLayers", json!({"layers": [id.0]})).unwrap();
+    assert_ne!(s.active().unwrap().active_layer, Some(id), "setup: the group is active");
+    let transform = json!({"rect": [0, 0, 8, 6], "scaleX": 50});
+    refuses(&mut s, "edit.transform", transform.clone());
+    go_to(&mut s, CLIP - 1);
+    s.execute("edit.transform", transform).unwrap();
+}
+
+/// The end counts from where the clip starts (#31263).
+#[test]
+fn a_clip_that_starts_later_ends_later() {
+    let (mut s, id, background) = short_clip();
+    s.edit("Move Clip", |doc, _| {
+        doc.layer_mut(id).unwrap().video.as_mut().unwrap().start = 1;
+        Ok(())
+    })
+    .unwrap();
+    let frames = video(&s, id).frames.clone();
+    for (frame, clear) in [(0, true), (1, false), (CLIP, false), (CLIP + 1, true)] {
+        go_to(&mut s, frame);
+        assert_eq!(same(&composite(&s), &background), clear, "frame {frame}");
+    }
+    refuses(&mut s, "edit.fill", json!({"color": "#ff0000"}));
+    go_to(&mut s, CLIP);
+    assert!(video(&s, id).frames == frames, "no frame was overwritten");
+}

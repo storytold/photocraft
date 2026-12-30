@@ -7,25 +7,28 @@
 //! scales every selected shape with one `edit.transform`, which keeps live shapes live, or the added
 //! component with one `path.transform` of its anchors, as one History step named "Transform Path"; no
 //! Free Transform session opens. With the Line tool a live line that is
-//! the whole selection shows its two ends instead: a drag of one only makes the line longer or shorter. The `CornerWidgets` come
+//! the whole selection shows its two ends and two sides instead: a drag of an end only makes the line longer or shorter, one of a side thicker or thinner. The `CornerWidgets` come
 //! after the box in the canvas body, so a widget wins a press where both reach.
 //!
+//! With the Ellipse tool in Path mode the box goes round the Work Path's last component instead, when that is an upright
+//! ellipse.
+//!
 //! Neither control keeps a drag in PhotoCraft: the box's id salt carries the document, its revision,
-//! the tool and the selected layers, so a switch, an Undo or a tool change makes a new control and the library cancels
+//! the tool and the selected layers (the Work Path's box: no layers), so a switch, an Undo or a tool change makes a new control and the library cancels
 //! the press of the one that is gone.
 
 use std::ops::Range;
 
 use craft::behavior::geometry::quad::{BoxAllow, BoxRules, BoxState, ScaleRule, TransformMode};
 use craft::behavior::geometry::{SNAP_PX, SnapLine};
-use craft::behavior::kurbo::{BezPath, Point, Rect as DocRect};
+use craft::behavior::kurbo::{BezPath, Point, Rect as DocRect, Vec2};
 use craft::behavior::{Axis, EditEvent, GesturePhase};
 use craft::draw::ui::corner::{CornerKind, CornerPoint, CornerTarget, CornerWidgets};
-use craft::draw::ui::transform::{LineEnd, LineEndDrag, LineEnds, LineLook, RotateZone, TransformBox};
+use craft::draw::ui::transform::{LineEnd, LineEnds, LineLook, LineSide, RotateZone, TransformBox};
 use craft::ui::canvas::ToolHost;
 use craft::ui::canvas_controls::SelectionOutline;
 use craft::ui::contract::{Bind, Props, Show};
-use photocraft_doc::vector::{LiveShape, Path};
+use photocraft_doc::vector::{LiveShape, Path, PathOp};
 use photocraft_doc::{DocId, LayerContent, LayerId};
 use photocraft_geom::Affine;
 use photocraft_vector::shapes;
@@ -83,6 +86,7 @@ fn salt(app: &PhotocraftApp) -> Option<(DocId, u64, Tool)> {
 pub(crate) fn box_shows(app: &PhotocraftApp) -> bool {
     app.ui.transform.is_none()
         && !crate::blur_pins::gallery_open(app)
+        && !crate::vector_ui::shape_tool_paints_channel(app)
         && app.ui.view.shows(app.active_show().target_path)
         && !crate::vector_ui::shape_path_unselected(app)
         && matches!(
@@ -105,7 +109,8 @@ fn draws_over(app: &PhotocraftApp, id: LayerId) -> bool {
 /// without those a shape tool [`draws_over`]; one of those hides the box, which leaves only the shapes with widgets.
 /// They are not snap targets, so a handle does not snap to the starting edges and centres of the shapes it scales.
 pub(crate) fn pressed_layers(app: &PhotocraftApp) -> Vec<LayerId> {
-    if !editing(app) {
+    // The Work Path's box edits no layer.
+    if !editing(app) || work_ellipse(app).is_some() {
         return Vec::new();
     }
     let mut layers: Vec<LayerId> = if box_shows(app) {
@@ -230,8 +235,8 @@ fn selection(app: &PhotocraftApp, flat_ok: bool) -> Option<(Vec<u64>, [f64; 4])>
     Some((layers, r))
 }
 
-/// With the Line tool, the active layer's live line when it is the whole selection, and its look: its ends and, with
-/// an arrowhead, the corners of the box aligned with the segment.
+/// With the Line tool, the active layer's live line when it is the whole selection, and its look: its ends, its
+/// sides and, with an arrowhead, the corners of the box aligned with the segment.
 fn live_line(app: &PhotocraftApp) -> Option<(LineLook, LiveShape)> {
     if app.ui.tool != Tool::Line {
         return None;
@@ -266,6 +271,8 @@ fn live_line(app: &PhotocraftApp) -> Option<(LineLook, LiveShape)> {
     });
     // Free ends: a box handle would scale the upright box, and with it the line's thickness (#33235).
     let look = LineLook::new(Point::new(from[0], from[1]), Point::new(to[0], to[1])).with_outline(rotated).ends(LineEnds::Free);
+    let sides = photocraft_engine::vector_cmds::line_sides(live).map(|sides| sides.map(|p| Point::new(p[0], p[1])));
+    let look = look.with_sides(sides);
     Some((look, live.clone()))
 }
 
@@ -308,6 +315,10 @@ fn show_box(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     if !box_shows(app) {
         return;
     }
+    if let Some(ellipse) = work_ellipse(app) {
+        show_work_box(app, ui, rect, ellipse);
+        return;
+    }
     let line = live_line(app);
     let (Some((layers, bounds)), Some(salt)) = (selection(app, line.is_some()), salt(app)) else { return };
     let anchors = boxed_anchors(app, &layers);
@@ -320,7 +331,7 @@ fn show_box(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     // Free mode with rotating, skewing and distorting refused. The outside is the tool's, so the rotate zone is
     // the band that a refused rotation leaves undeclared.
     let rules = BoxRules::in_mode(TransformMode::Free).with_allow(BoxAllow::new(false, false, false)).with_scale(scale);
-    // The Ellipse and the Polygon tool mark the box's centre; a live line shows its ends and midpoint instead of the frame.
+    // The Ellipse and the Polygon tool mark the box's centre; a live line shows its ends and sides instead of the frame.
     let mut transform_box = TransformBox::new(BOX_LABEL, Bind::given(given), start, 0.0)
         .rules(rules)
         .rotate_zone(RotateZone::Band)
@@ -336,8 +347,17 @@ fn show_box(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     }
     let out = transform_box.show_at(ui, rect);
     if let Some((look, live)) = &line {
+        let along = look.to - look.from;
         if let Some(drag) = &out.line_end {
-            drag_line_end(app, ui, rect, layers[0], (look, live), drag, &out.snapped);
+            let at = on_track(app, look.from, along, drag.at, &out.snapped);
+            let dragged = photocraft_engine::vector_cmds::line_end_dragged(live, drag.end == LineEnd::To, [at.x, at.y], drag.mods.alt);
+            drag_line(app, ui, rect, layers[0], drag.phase, "scaleLength", dragged);
+        }
+        if let Some(drag) = &out.line_side {
+            // A side moves square to the line, through its middle.
+            let at = on_track(app, look.from.midpoint(look.to), Vec2::new(-along.y, along.x), drag.at, &out.snapped);
+            let dragged = photocraft_engine::vector_cmds::line_side_dragged(live, drag.side == LineSide::Right, [at.x, at.y], drag.mods.alt);
+            drag_line(app, ui, rect, layers[0], drag.phase, "scaleThickness", dragged);
         }
         return;
     }
@@ -363,24 +383,98 @@ fn show_box(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     }
 }
 
-/// One pass of a drag of a live line's end: the outline it proposes, or on the release one "Transform Path" step. The
-/// end stays on the line's own direction; Alt keeps the midpoint in place.
-fn drag_line_end(
+/// With the Ellipse tool in Path mode, the last component of the active Work Path when it is an upright ellipse:
+/// its subpath and box. The document keeps no live shape for a path, so the outline itself says what it is, also
+/// after an Undo (#34025). The other shape tools' boxes in Path mode are not measured.
+fn work_ellipse(app: &PhotocraftApp) -> Option<(usize, [f64; 4])> {
+    if app.ui.tool != Tool::EllipseShape
+        || app.ui.tool_options.shape_mode != craft::draw::ui::VectorMode::Path
+        || crate::vector_ui::active_path_name(app).as_deref() != Some("work")
+    {
+        return None;
+    }
+    let path = app.session.active()?.doc.work_path.as_ref()?;
+    let index = path.subpaths.len().checked_sub(1)?;
+    // A joined subpath is a hole or part of the component before it.
+    if index > 0 && path.effective_op(index) == PathOp::Join {
+        return None;
+    }
+    let sub = path.subpaths.get(index)?;
+    let (x0, y0, x1, y1) = Path::new(vec![sub.clone()]).control_bounds()?;
+    let [x, y, w, h] = normal_rect([x0, y0, x1 - x0, y1 - y0])?;
+    let ellipse = shapes::ellipse(x, y, w, h);
+    let knots = &ellipse.subpaths.first()?.knots;
+    // A file rounds the points of a path, and a resize scales that error with the ellipse, each axis with its own size.
+    let (reach_x, reach_y) = ((w * 1e-4).max(0.01), (h * 1e-4).max(0.01));
+    let near = |a: photocraft_geom::Point, b: photocraft_geom::Point| (a.x - b.x).abs() < reach_x && (a.y - b.y).abs() < reach_y;
+    let same = sub.closed
+        && sub.knots.len() == knots.len()
+        && sub.knots.iter().zip(knots).all(|(a, b)| near(a.anchor, b.anchor) && near(a.in_ctrl, b.in_ctrl) && near(a.out_ctrl, b.out_ctrl));
+    same.then_some((index, [x0, y0, x1, y1]))
+}
+
+/// The box round the Work Path's subpath `index` ([`work_ellipse`]) with its bounds, the scale a drag commits and the
+/// outline it proposes. A corner follows the pointer; no centre mark.
+fn show_work_box(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect, (index, bounds): (usize, [f64; 4])) {
+    let Some(salt) = salt(app) else { return };
+    let start = DocRect::new(bounds[0], bounds[1], bounds[2], bounds[3]);
+    let given = BoxState::from_rect(start);
+    let rules = BoxRules::in_mode(TransformMode::Free).with_allow(BoxAllow::new(false, false, false)).with_scale(ScaleRule::Free);
+    let out = TransformBox::new(BOX_LABEL, Bind::given(given), start, 0.0)
+        .rules(rules)
+        .rotate_zone(RotateZone::Band)
+        .reference_point(false)
+        .inside_moves(false)
+        .session_arrows(false)
+        .id_salt((BOX_LABEL, "work", salt))
+        .show_at(ui, rect);
+    let ended = match out.edit.events.ended() {
+        Some(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => Some(bounds_of(after)),
+        _ => None,
+    };
+    let now = ended.or_else(|| out.edit.shown.as_ref().and_then(|shown| shown.same()).map(|shown| bounds_of(shown)));
+    let Some((scale, about)) = now.and_then(|now| box_scale(bounds, now)) else { return };
+    let map = Affine { m: [scale[0], 0.0, 0.0, scale[1], about[0] * (1.0 - scale[0]), about[1] * (1.0 - scale[1])] };
+    let Some(sub) = app.session.active().and_then(|st| st.doc.work_path.as_ref()?.subpaths.get(index)) else { return };
+    if ended.is_some() {
+        // The scale of this component's anchors, not the new path: a recorded drag does not replace the whole path.
+        let anchors: Vec<[usize; 2]> = (0..sub.knots.len()).map(|knot| [index, knot]).collect();
+        // The command scales about the anchors' centre.
+        let shift = |a: usize| (about[a] - (bounds[a] + bounds[a + 2]) / 2.0) * (1.0 - scale[a]);
+        let params = json!({
+            "name": "work",
+            "anchors": anchors,
+            "scaleX": scale[0],
+            "scaleY": scale[1],
+            "translateX": shift(0),
+            "translateY": shift(1),
+            "stepName": photocraft_engine::transform_cmds::TRANSFORM_PATH,
+        });
+        run_or_report(app, "path.transform", params);
+    } else {
+        let outline = Path::new(vec![sub.clone()]).transform(&map);
+        SelectionOutline::solid(BOX_OUTLINE_LABEL, &[bez_path(&outline)]).show_at(ui, rect);
+    }
+}
+
+/// One pass of a drag of a live line's end or side that makes it `dragged`, the line and the `scale` parameter of
+/// `shape.edit` for it: the outline it proposes, or on the release one "Transform Path" step.
+fn drag_line(
     app: &mut PhotocraftApp,
     ui: &mut egui::Ui,
     rect: egui::Rect,
     layer: u64,
-    (look, live): (&LineLook, &LiveShape),
-    drag: &LineEndDrag,
-    snapped: &[SnapLine],
+    phase: GesturePhase,
+    scale: &str,
+    dragged: Option<(LiveShape, serde_json::Value)>,
 ) {
-    let at = end_on_line(app, look, drag.at, snapped);
-    let Some((line, resize)) = photocraft_engine::vector_cmds::line_end_dragged(live, drag.end == LineEnd::To, [at.x, at.y], drag.mods.alt) else { return };
-    match drag.phase {
+    let Some((line, resize)) = dragged else { return };
+    match phase {
         GesturePhase::Cancel => {}
         GesturePhase::Commit => {
-            // The change of length, not the new ends: a recorded drag resizes the line it plays on.
-            let params = json!({"layer": layer, "stepName": photocraft_engine::transform_cmds::TRANSFORM_PATH, "scaleLength": resize});
+            // The change of size, not the new line: a recorded drag resizes the line it plays on.
+            let mut params = json!({"layer": layer, "stepName": photocraft_engine::transform_cmds::TRANSFORM_PATH});
+            params[scale] = resize;
             run_or_report(app, "shape.edit", params);
         }
         _ => {
@@ -389,11 +483,10 @@ fn drag_line_end(
     }
 }
 
-/// `at` moved square onto the line `look` runs along, or where that line crosses one of the lines `at` snapped to when
-/// the crossing is within the snap reach of that place.
-fn end_on_line(app: &PhotocraftApp, look: &LineLook, at: Point, snapped: &[SnapLine]) -> Point {
-    let along = look.to - look.from;
-    let on_line = look.from + along * ((at - look.from).dot(along) / along.hypot2());
+/// `at` moved square onto the track a handle runs along, through `origin` in the direction `along`, or where that track
+/// crosses one of the lines `at` snapped to when the crossing is within the snap reach of that place.
+fn on_track(app: &PhotocraftApp, origin: Point, along: Vec2, at: Point, snapped: &[SnapLine]) -> Point {
+    let on_line = origin + along * ((at - origin).dot(along) / along.hypot2());
     let Some(view) = crate::canvas::active_view(app) else { return on_line };
     let away = |p: Point| f64::from(view.to_screen(on_line).distance(view.to_screen(p)));
     snapped
@@ -484,6 +577,7 @@ fn bez_path(path: &Path) -> BezPath {
 /// Do the widgets show with the current tool?
 fn corners_show(app: &PhotocraftApp) -> bool {
     app.ui.transform.is_none()
+        && !crate::vector_ui::shape_tool_paints_channel(app)
         // A Blur Gallery dialog's canvas presses are its pins': the handles would sit above them and edit the shape.
         && !crate::blur_pins::gallery_open(app)
         // They go with the path a click deselected (#27735).

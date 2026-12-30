@@ -1,7 +1,7 @@
 //! Create Rectangle / Ellipse / Triangle / Polygon: a single click (no drag) with a Shape tool opens
 //! the framework's `CreateShapeDialog` on the dialog host. Its OK draws the shape with the options
 //! bar's fill and stroke, as a drag does. The dialog owns the fields, their validation and the
-//! remembered values.
+//! remembered values. While the Quick Mask or an alpha channel is edited, OK paints the shape there instead.
 
 use craft::behavior::kurbo::Point;
 use craft::draw::ui::shape_drag::{CreateShapeDialog, CreateShapeOptions, ShapeKind};
@@ -41,7 +41,11 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: ShapeKind, at: Point) -> Optio
     if kind == ShapeKind::Rectangle {
         options = options.recalled().zero_width();
     }
-    let dialog = if kind == ShapeKind::Polygon { polygon_dialog(app, options) } else { CreateShapeDialog::new(options) };
+    let mut dialog = if kind == ShapeKind::Polygon { polygon_dialog(app, options) } else { CreateShapeDialog::new(options) };
+    // Create Ellipse shows the tool's From Center (#13233), over a remembered one too.
+    if kind == ShapeKind::Ellipse {
+        dialog.set_json_field(app.ctx(), "fromCenter", app.ui.tool_options.ellipse_gear.from_center.into()).ok()?;
+    }
     // Create Ellipse's range alert carries the dialog's own title, "Create Ellipse", as the reference's does (#13230).
     // The other kinds' alerts weren't measured and keep the app's name.
     let dialog = if kind == ShapeKind::Ellipse { dialog } else { dialog.alert_title(tl!("PhotoCraft")) };
@@ -49,8 +53,8 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: ShapeKind, at: Point) -> Optio
 }
 
 /// Create Ellipse opens as Photoshop's does (#13229): with the active ellipse layer's size, or 100 × 100 with a pixel
-/// layer active or none, whatever the last OK was, and From Center unchecked (the tool has no From Center option yet).
-/// Another shape layer active wasn't measured and keeps the remembered values.
+/// layer active or none, whatever the last OK was. Its From Center is the tool's ([`open`]).
+/// Another shape layer active wasn't measured and keeps the remembered size.
 fn ellipse_prefill(app: &PhotocraftApp, mut options: CreateShapeOptions) -> CreateShapeOptions {
     use photocraft_doc::{LayerContent, LiveShape};
 
@@ -62,7 +66,6 @@ fn ellipse_prefill(app: &PhotocraftApp, mut options: CreateShapeOptions) -> Crea
         },
         _ => options.size = (100.0, 100.0),
     }
-    options.from_center = false;
     options.recalled()
 }
 
@@ -153,7 +156,7 @@ fn triangle_prefill(app: &PhotocraftApp, mut options: CreateShapeOptions) -> Cre
 pub(crate) fn click_inside_active_rectangle(app: &PhotocraftApp, kind: ShapeKind, at: [f64; 2]) -> bool {
     use photocraft_doc::{LayerContent, LiveShape};
 
-    if kind != ShapeKind::Rectangle || !matches!(app.ui.tool_options.shape_mode, craft::draw::ui::VectorMode::Shape) {
+    if kind != ShapeKind::Rectangle || crate::vector_ui::drawing_mode(app) != craft::draw::ui::VectorMode::Shape {
         return false;
     }
     let Some(layer) = app.session.active().and_then(|st| st.active_layer.and_then(|id| st.doc.layer(id))) else { return false };
@@ -177,7 +180,7 @@ pub(crate) fn click_inside_active_rectangle(app: &PhotocraftApp, kind: ShapeKind
 pub(crate) fn click_inside_active_ellipse(app: &PhotocraftApp, kind: ShapeKind, at: [f64; 2]) -> bool {
     use photocraft_doc::{LayerContent, LiveShape};
 
-    if kind != ShapeKind::Ellipse || !matches!(app.ui.tool_options.shape_mode, craft::draw::ui::VectorMode::Shape) {
+    if kind != ShapeKind::Ellipse || crate::vector_ui::drawing_mode(app) != craft::draw::ui::VectorMode::Shape {
         return false;
     }
     let Some(layer) = app.session.active().and_then(|st| st.active_layer.and_then(|id| st.doc.layer(id))) else { return false };
@@ -203,6 +206,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
         Ok(_) => {
             if let craft::draw::geometry::shape::ShapeGeometry::Triangle { corner_radius, .. } = shape.geometry {
                 app.ui.tool_options.triangle_corner_radius = corner_radius as f32;
+            }
+            // OK with From Center on turns the Ellipse tool's own on; the Rectangle's stays (#13233, measured).
+            if shape.kind == ShapeKind::Ellipse && shape.from_center {
+                app.ui.tool_options.ellipse_gear.from_center = true;
             }
         }
         Err(error) => {

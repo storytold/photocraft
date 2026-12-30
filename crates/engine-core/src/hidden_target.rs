@@ -1,9 +1,9 @@
 //! Photoshop refuses to paint on or move a hidden layer (#571): the painting and retouching
 //! tools, the Paint Bucket, the Gradient and the Move tool stop with "the target layer is hidden"
 //! instead of changing pixels nobody can see. A layer inside a hidden group is hidden too, except to
-//! Dodge and Burn without Alt on a pixel layer's pixels (#33248, #33523), and to the Eraser on a group's mask or a
-//! smart object's filter mask (#28515). An alpha channel or Quick Mask target has no layer. An Eraser stroke checks an
-//! ordinary alpha channel's own visibility instead.
+//! Dodge and Burn without Alt on a pixel layer's pixels, not its colour channels (#33248, #33523), and to the Eraser
+//! on a group's mask or a smart object's filter mask (#28515). An alpha channel or Quick Mask target has no layer. An
+//! Eraser stroke checks an ordinary alpha channel's own visibility instead.
 //!
 //! The filters, Fill, Stroke, Cut and Clear are refused too, and greyed in the menus (#10476, #27088).
 //! For them only the layer's own eye counts: the reference application still runs them on a layer that
@@ -132,12 +132,17 @@ const IGNORES_TARGET: &[&str] = &[
     "edit.stroke",
 ];
 
+/// Does command `id` edit the layer whatever is targeted ([`IGNORES_TARGET`])?
+pub(crate) fn ignores_target(id: &str) -> bool {
+    IGNORES_TARGET.contains(&id)
+}
+
 /// Does command `id` act on the channel target in its params? Only then does such a target mean
 /// no layer is touched, and only then may it lift the refusal. A routed command outside
 /// [`IGNORES_TARGET`] (Liquify and the raw filter among them) follows the target; Cut is routed
 /// but always clears the layer, which [`acts_on_channel`] handles.
 fn uses_channel_target(id: &str) -> bool {
-    crate::channel_cmds::routed(id) && !IGNORES_TARGET.contains(&id)
+    crate::channel_cmds::routed(id) && !ignores_target(id)
 }
 
 /// Does command `id` act on a channel rather than the layer? Cut copies the channel it is given
@@ -202,7 +207,7 @@ fn hidden_alpha(st: &DocState, index: usize) -> bool {
 }
 
 /// Why command `id` with `params` must not run: a hidden layer, a hidden ordinary alpha channel
-/// the Eraser targets, a video layer past the end of its clip, or a Color Replacement target it can't recolour ([`color_replacement_target`]).
+/// the Eraser targets, an edit of a video layer past the end of its clip, or a Color Replacement target it can't recolour ([`color_replacement_target`]).
 pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     if id == "path.stroke" {
         return path_stroke_hidden(s, params);
@@ -250,16 +255,15 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     let visible = if edit { layer.visible } else { shown(&st.doc, layer.id) || (eraser && eraser_ignores_hidden_parents(layer, target)) };
     if visible || (DRAWS_OVER_NON_PIXELS.contains(&id) && !matches!(layer.content, LayerContent::Raster(_))) {
         // Shown, but a video layer past the end of its clip has no pixels to change (#27131). Its masks have no frames
-        // and stay editable, by Stroke too, which only a channel target sends to the layer. Move shifts every frame of
-        // the clip, so it works there.
-        let moves = matches!(id, "layer.translate" | "layer.setPosition");
+        // and stay editable, by Stroke too, which only a channel target sends to the layer. The painting commands are
+        // refused by `video_cmds::paint_refusal`, and Move works: it shifts every frame of the clip.
         let strokes_mask = id == "edit.stroke" && crate::commands::is_mask_target(&params);
-        let pixels = !moves && !strokes_mask && (target == Target::Pixels || (edit && !uses_channel_target(id)) || id == "edit.cut");
+        let pixels = edit && !strokes_mask && (target == Target::Pixels || !uses_channel_target(id));
         return (pixels && crate::video_cmds::past_clip_end(&st.doc, layer)).then_some(crate::video_cmds::PAST_CLIP_END);
     }
     // `altSwap`: a stroke of the other tool with ⌥ held, which was not measured.
     let tones = matches!(id, "paint.dodge" | "paint.burn") && params.get("altSwap").and_then(Value::as_bool) != Some(true);
-    if tones && tones_in_hidden_group(layer, target) {
+    if tones && tones_in_hidden_group(s, &params, layer, target) {
         return None;
     }
     // The Art History Brush's text was measured on a layer's pixels and its layer mask (#18337);
@@ -285,14 +289,15 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
 }
 
 /// Whether Dodge and Burn work on `target` of `layer` although a group around it is hidden: a pixel layer's pixels, with the
-/// layer's own eye on (#33248, #33523). Masks and other layer kinds were not measured and stay refused.
-fn tones_in_hidden_group(layer: &photocraft_doc::Layer, target: Target) -> bool {
+/// layer's own eye on (#33248, #33523). Masks, other layer kinds and colour channels (an explicit `target` of colours, or
+/// colour rows selected in the Channels panel) were not measured and stay refused.
+fn tones_in_hidden_group(s: &Session, params: &Value, layer: &photocraft_doc::Layer, target: Target) -> bool {
     let pixel_layer = matches!(layer.content, LayerContent::Raster(_)) && layer.frame.is_none() && layer.video.is_none() && layer.generative.is_none();
-    layer.visible && target == Target::Pixels && pixel_layer
+    layer.visible && target == Target::Pixels && pixel_layer && matches!(crate::color_channels::target(s, params), Ok(None))
 }
 
-/// Why Stroke Path with `params` must not run: the pixels of a layer whose own eye is off (#29335), or of a video
-/// layer past the end of its clip (#27131), with every tool. Only the eye was measured. A layer hidden by its group, and a targeted mask, alpha channel
+/// Why Stroke Path with `params` must not run: the pixels of a layer whose own eye is off (#29335), with
+/// every tool. Only that was measured. A layer hidden by its group, and a targeted mask, alpha channel
 /// or Quick Mask, are not refused here: the tools that run their own command follow [`refusal`] for it
 /// (Dodge and Burn work on a layer in a hidden group), and the Brush, Pencil and Eraser paint.
 fn path_stroke_hidden(s: &Session, params: &Value) -> Option<&'static str> {
@@ -300,12 +305,8 @@ fn path_stroke_hidden(s: &Session, params: &Value) -> Option<&'static str> {
     if target_of(&params) != Target::Pixels {
         return None;
     }
-    let doc = &s.active()?.doc;
-    let layer = doc.layer(crate::commands::layer_param(s, &params).ok()?)?;
-    if !layer.visible {
-        return Some(HIDDEN);
-    }
-    crate::video_cmds::past_clip_end(doc, layer).then_some(crate::video_cmds::PAST_CLIP_END)
+    let layer = s.active()?.doc.layer(crate::commands::layer_param(s, &params).ok()?)?;
+    (!layer.visible).then_some(HIDDEN)
 }
 
 /// Why the adjustment `id` with `params` (its target filled in) must not run: the pixels of a video layer past the end

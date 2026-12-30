@@ -1,3 +1,6 @@
+use std::cmp::Ordering;
+use std::collections::BTreeSet;
+
 use super::paths::{join, sanitize, stem, write_file};
 use super::save::{SaveOpts, encode};
 use super::{ColorMode, Document, EngineError, Layer, LayerContent, LayerId, Rect, Result, Session, Surface, Value, from_rgba_into, json, str_param};
@@ -717,11 +720,48 @@ pub(super) fn color_lookup_tables(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ---------- guides ----------
 
-pub(super) fn push_unique(v: &mut Vec<f64>, x: f64) {
-    if !v.iter().any(|g| (g - x).abs() < 0.01) {
-        v.push(x);
+/// The positions of one orientation's guides in order, so a new edge is compared with its two
+/// neighbours instead of with every guide: a selection can hold thousands of shapes.
+pub(super) struct GuideIndex(BTreeSet<Position>);
+
+impl GuideIndex {
+    pub(super) fn new(guides: &[f64]) -> Self {
+        Self(guides.iter().map(|&g| Position(g)).collect())
+    }
+
+    /// Appends `x` to `v`, the guides this indexes, unless one lies within 0.01 px of it.
+    pub(super) fn push_unique(&mut self, v: &mut Vec<f64>, x: f64) {
+        let below = self.0.range(..Position(x)).next_back();
+        let above = self.0.range(Position(x)..).next();
+        if !below.into_iter().chain(above).any(|g| (g.0 - x).abs() < 0.01) {
+            self.0.insert(Position(x));
+            v.push(x);
+        }
     }
 }
+
+/// A guide position in [`f64::total_cmp`] order.
+struct Position(f64);
+
+impl Ord for Position {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+impl PartialOrd for Position {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Position {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Position {}
 
 #[cfg(test)]
 #[path = "export_clut_stack_tests.rs"]

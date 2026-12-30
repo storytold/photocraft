@@ -736,6 +736,7 @@ pub(super) fn paste_from(d: &Descriptor) -> Mapped {
             D::Class(value) if value.class_id.is("Pxel") => None,
             D::Class(value) if value.class_id.is("Path") => Some("path"),
             D::Class(value) if value.class_id.is("shapeClass") => Some("shape"),
+            D::Class(value) if value.class_id.is("smartObject") => Some("smart"),
             _ => return Mapped::Unsupported { harmless: false },
         };
         let in_place = match d.get("inPlace") {
@@ -756,7 +757,16 @@ pub(super) fn paste_from(d: &Descriptor) -> Mapped {
     none(if get_bool(d, "inPlace") == Some(true) { "edit.pasteSpecial.pasteInPlace" } else { "edit.paste" })
 }
 
+/// Whether the step `id` with `p` is a Paste that keeps its origin (the Edit menu's, in a view of a part of the
+/// canvas). The descriptor has no field for where the copy lands, so a plain Paste would replay centred.
+pub fn paste_keeps_position(id: &str, p: &Value) -> bool {
+    id == "edit.paste" && p.get("keepPosition").and_then(Value::as_bool) == Some(true)
+}
+
 pub(super) fn paste_to(id: &str, p: &Value) -> Option<Descriptor> {
+    if paste_keeps_position(id, p) {
+        return None;
+    }
     let mut d = desc("null");
     if let Some(mode) = p.get("as") {
         if id != "edit.paste"
@@ -769,6 +779,7 @@ pub(super) fn paste_to(id: &str, p: &Value) -> Option<Descriptor> {
             "pixels" => "Pxel",
             "path" => "Path",
             "shape" => "shapeClass",
+            "smart" => "smartObject",
             _ => return None,
         };
         d = d.with("As  ", D::Class(class(id)));

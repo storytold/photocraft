@@ -8,6 +8,7 @@
 //! pickers) and are unavailable on the web, where there is no file system; their byte-level
 //! cores ([`place_bytes`], [`open_bytes_as`]) work everywhere.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use photocraft_algo::resample::{Resample, resize_surface, translate_surface};
@@ -17,7 +18,7 @@ use photocraft_geom::Rect;
 use photocraft_raster::{Surface, from_rgba_into};
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, layer_param};
+use crate::commands::{CommandSpec, explicit_layer};
 use crate::{EngineError, Result, Session};
 
 mod batch_run;
@@ -45,10 +46,13 @@ pub(crate) use batch_run::{PausedOpenedBatch, check_batch_depth};
 #[cfg(not(target_arch = "wasm32"))]
 pub use batch_run::{list_images_tree_filtered, validate_flat_outputs};
 pub(crate) use export::bare_format;
+use export::{GuideIndex, color_lookup_tables, layers_to_files};
 pub use export::{LayerExportReport, SkippedExportLayer, bake_cube, export_layers_report_with, export_layers_with, layers_to_files_needs_more_layers};
-use export::{color_lookup_tables, layers_to_files, push_unique};
 use info::file_info;
-pub use info::{CAMERA_FIELDS, camera_data, copyright_marked, file_info_preview, read_file_info, starting_xmp, write_file_info};
+pub use info::{
+    CAMERA_FIELDS, camera_data, checked_file_info_preview, copyright_marked, file_info_preview, normalize_media_date, read_file_info, starting_xmp,
+    write_file_info,
+};
 
 /// Whether a document created now starts with Content Credentials on: Preferences › History & Content Credentials ›
 /// Document Settings is "Enable for new and saved documents" (#16838).
@@ -63,7 +67,7 @@ pub use open::{
     PLACE_EMBEDDED, PLACE_IMAGE, PLACE_LINKED, RAW_LAYOUT_KEYS, open_bytes_as, open_bytes_as_with_options, place_bytes, place_label, place_refusal,
     raw_defaults, raw_layout_param, revert_with,
 };
-pub(crate) use open::{PlaceInput, apply_place, import, import_with_options, tag_exr_colorspace};
+pub(crate) use open::{PlaceInput, apply_place, import, import_placed, import_with_options, tag_exr_colorspace};
 use open::{approve_memory, close_all, close_others, open_as, place, revert};
 pub(crate) use open::{batch_open_notice, batch_open_params, remember_batch_open};
 pub use open_as_smart_object::admit_as_smart_object;
@@ -77,12 +81,13 @@ pub use paths::sanitize;
 pub use paths::stem;
 pub use paths::{
     extension, holds, holds_at, holds_layers, is_openable_image, is_template, layered_extension, list_images, loses_content_credentials, losses_at,
-    mockup_export_loses_editability, portable_device_name, same_destination, same_file, same_kept_destination, saves_in_place, template_name, untitled_name,
+    mockup_export_loses_editability, portable_device_name, same_destination, same_file, same_file_checked, same_kept_destination, saves_in_place,
+    template_name, untitled_name,
 };
 pub(crate) use paths::{file_name, forward_slashes, is_windows_device_name, read_file, read_file_limited, write_file};
 pub(crate) use place_steps::PlaceSteps;
 use processing::{conditional_mode_change, fit_image, flatten_all_effects, flatten_all_masks, image_processor, load_files_into_stack};
-pub use raw_open::apply_raw_color_space;
+pub use raw_open::{apply_raw_color_space, apply_raw_opening_preset};
 pub use raw_save_images::{RAW_SAVE_IMAGES, RawSaveInput, raw_save_formats, raw_save_problem, save_raw_images};
 pub use save::SaveOpts;
 pub(crate) use save::encode;
@@ -133,7 +138,13 @@ fn can_place(s: &Session) -> std::result::Result<(), String> {
 fn can_revert(s: &Session) -> std::result::Result<(), String> {
     native(s)?;
     let d = s.active().ok_or("no document open")?;
-    d.path.as_ref().map(|_| ()).ok_or_else(|| "the document has never been saved".into())
+    if d.path.is_none() {
+        return Err("the document has never been saved".into());
+    }
+    if d.file_in_question {
+        return Err("another document may just have been saved over this document's file; try again once both files can be read".into());
+    }
+    Ok(())
 }
 
 /// Why a Revert that was chosen can't run: the document's file is gone. The app shell asks it too, before its
@@ -160,13 +171,41 @@ pub fn color_lookup_check(doc: &Document) -> std::result::Result<(), String> {
     Ok(())
 }
 
-fn has_shape(s: &Session) -> std::result::Result<(), String> {
+/// The children of a group that is neither an artboard nor a frame, which are groups too.
+fn plain_group_children(layer: &Layer) -> Option<&[Layer]> {
+    match &layer.content {
+        LayerContent::Group(g) if g.artboard.is_none() && layer.frame.is_none() => Some(&g.children),
+        _ => None,
+    }
+}
+
+/// A selected group contributes its direct shape children. For a directly selected shape,
+/// only its own eye matters, even when its parent is hidden (#30853).
+fn guide_paths<'a>(d: &'a crate::DocState, named: &'a Option<LayerId>) -> impl Iterator<Item = (LayerId, &'a photocraft_doc::Path)> {
+    let ids = if named.is_some() { named.as_slice() } else { d.selected_layers() };
+    ids.iter()
+        .filter_map(|&id| d.doc.layer(id))
+        .filter(|layer| layer.visible)
+        .flat_map(|layer| plain_group_children(layer).unwrap_or(std::slice::from_ref(layer)))
+        .filter_map(|layer| match &layer.content {
+            LayerContent::Shape(shape) if layer.visible && !shape.path.is_empty() => Some((layer.id, &shape.path)),
+            _ => None,
+        })
+}
+
+pub(crate) fn has_shape(s: &Session, named: Option<LayerId>) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
-    match d.active_layer.and_then(|id| d.doc.layer(id)) {
-        // The layer's own eye only: a visible layer in a hidden group stays available (#30853).
-        Some(l) if matches!(l.content, LayerContent::Shape(_)) && !l.visible => Err("the active layer is hidden".into()),
-        Some(l) if matches!(l.content, LayerContent::Shape(_)) => Ok(()),
-        _ => Err("the active layer is not a shape layer".into()),
+    if guide_paths(d, &named).next().is_some() {
+        return Ok(());
+    }
+    let layer = if named.is_some() { "the named layer" } else { "the active layer" };
+    match named.or(d.active_layer).and_then(|id| d.doc.layer(id)) {
+        None if named.is_some() => Err("no such layer".into()),
+        Some(l) if matches!(l.content, LayerContent::Shape(_)) && !l.visible => Err(format!("{layer} is hidden")),
+        Some(l) if matches!(l.content, LayerContent::Shape(_)) => Err("the shape has no path".into()),
+        Some(l) if plain_group_children(l).is_some() && !l.visible => Err("the group is hidden".into()),
+        Some(l) if plain_group_children(l).is_some() => Err("the group has no visible shapes".into()),
+        _ => Err(format!("{layer} is not a shape layer")),
     }
 }
 
@@ -187,8 +226,26 @@ impl crate::DocState {
         self.path = Some(path);
         self.source_filename = None;
         self.saved_revision = self.revision;
+        self.saved_channels = crate::doc_state::channels_by_name(&self.doc);
+        self.file_in_question = false;
         self.before.saved = self.doc.canvas_state;
         renamed
+    }
+
+    /// A finished save to `path`, the document's own file, wrote the real merged image (`merged`)
+    /// or none: a PSD keeps what the file holds now for its later plain Saves (#28449), and a PSB
+    /// follows the preference. `merged` is judged from the document that was written, the caller's
+    /// snapshot (`maximize || psd_always_has_merged_image(snapshot)`), never from this live
+    /// document, which may have changed since. Like [`Self::saved_to`], no history step.
+    pub fn note_merged_image(&mut self, path: &str, merged: bool) {
+        let own = match extension(path).as_deref() {
+            Some("psd") => Some(merged),
+            Some("psb") => None,
+            _ => return,
+        };
+        if self.doc.file_encoding.psd_merged_image != own {
+            Arc::make_mut(self.doc_mut()).file_encoding.psd_merged_image = own;
+        }
     }
 
     /// Completes a copy of the document in canvas state `written`, written to `path`. One over the document's own file
@@ -206,7 +263,8 @@ impl crate::DocState {
         self.before.saved = written;
     }
 
-    /// Gives `restored`, a document from history, the file identity [`Self::saved_to`] changes outside history.
+    /// Gives `restored`, a document from history, the file identity [`Self::saved_to`] and
+    /// [`Self::note_merged_image`] change outside history.
     pub(crate) fn keep_file_identity(&self, restored: &mut Arc<Document>) {
         if restored.name != self.doc.name {
             Arc::make_mut(restored).name.clone_from(&self.doc.name);
@@ -214,6 +272,10 @@ impl crate::DocState {
         let source_images = self.doc.file_encoding.source_images;
         if restored.file_encoding.source_images != source_images {
             Arc::make_mut(restored).file_encoding.source_images = source_images;
+        }
+        let merged = self.doc.file_encoding.psd_merged_image;
+        if restored.file_encoding.psd_merged_image != merged {
+            Arc::make_mut(restored).file_encoding.psd_merged_image = merged;
         }
     }
 }
@@ -280,25 +342,35 @@ fn new_guide_layout(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn guides_from_shape(s: &mut Session, p: &Value) -> Result<Value> {
-    let id = layer_param(s, p)?;
+    let named = explicit_layer(s, p)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let l = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-    let LayerContent::Shape(sh) = &l.content else { return Err(EngineError::Other("the layer is not a shape layer".into())) };
-    let (x0, y0, x1, y1) = sh.path.control_bounds().ok_or(EngineError::Other("the shape has no path".into()))?;
+    // A shape selected together with its group counts once.
+    let mut taken = HashSet::new();
+    let bounds: Vec<_> = guide_paths(d, &named).filter(|(id, _)| taken.insert(*id)).filter_map(|(id, path)| Some((id, path.curve_bounds()?))).collect();
+    // Keep the command's bounds reply for the active shape, or the first shape of a group.
+    let (_, primary) = bounds
+        .iter()
+        .find(|(id, _)| Some(*id) == d.active_layer)
+        .or_else(|| bounds.first())
+        .ok_or_else(|| EngineError::Other("the shape has no path".into()))?;
     let color = crate::guide_layout::preference_color(s);
     s.edit("New Guides From Shape", |doc, _| {
         let guides = &mut doc.guides;
         let (first_horizontal, first_vertical) = (guides.horizontal.len(), guides.vertical.len());
-        for x in [x0, (x0 + x1) / 2.0, x1] {
-            push_unique(&mut guides.vertical, x);
-        }
-        for y in [y0, (y0 + y1) / 2.0, y1] {
-            push_unique(&mut guides.horizontal, y);
+        let mut vertical = GuideIndex::new(&guides.vertical);
+        let mut horizontal = GuideIndex::new(&guides.horizontal);
+        for &(_, (x0, y0, x1, y1)) in &bounds {
+            for x in [x0, x1] {
+                vertical.push_unique(&mut guides.vertical, x);
+            }
+            for y in [y0, y1] {
+                horizontal.push_unique(&mut guides.horizontal, y);
+            }
         }
         crate::guide_layout::color_new_guides(guides, first_horizontal, first_vertical, color);
         Ok(())
     })?;
-    Ok(json!({"bounds": [x0, y0, x1, y1]}))
+    Ok(json!({"bounds": primary}))
 }
 
 fn clear_canvas_guides(s: &mut Session) -> Result<Value> {
@@ -524,7 +596,16 @@ pub fn specs() -> Vec<CommandSpec> {
             "File Info…",
             &["File"],
             Some("Cmd+Alt+Shift+I"),
-            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?,"camera":json? (read-only; ignored on resubmission),"history":str? (read-only; ignored on resubmission),"gps":json? (read-only; ignored on resubmission)} (read when no editable keys are provided; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only; and "gps":{"position","altitude","imageDirection","destination","bearing","distance","timeStamp","receiverMovement","processingMethod","mapDatum","areaInformation","differentialCorrection","tagVersion"} as display text read from the EXIF GPS directory or the exif:GPS* XMP properties, present keys only)"##,
+            concat!(
+                r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?,"##,
+                r##""artist":str?,"album":str?,"genre":str?,"composer":str?,"engineer":str?,"releaseDate":date?,"comments":str?,"numberOfBeats":numeric-str?,"tempo":numeric-str?,"rootNote":str?,"instrument":str?,"##,
+                r##""tapeName":str?,"scene":str?,"shotTake":str?,"shotDate":date?,"logComment":str?,"alternateTapeName":str?,"alternateTimecode":str?,"##,
+                r##""camera":json?,"history":str?,"gps":json?,"trackNumber":str?,"creationDate":str?,"creatorTool":str?,"sampleRate":str?,"sampleType":str?,"channels":str?,"##,
+                r##""durationValue":str?,"durationScale":str?,"audioFormat":str?,"loop":json?,"stretchMode":str?,"frameRate":str?,"compressor":str?,"fieldOrder":str?,"##,
+                r##""alphaMode":str?,"frameWidth":str?,"frameHeight":str?,"pixelAspectRatio":str?,"startTimecode":str?} "##,
+                r##"(read when no editable keys are provided; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only; and "gps":{"position","altitude","imageDirection","destination","bearing","distance","timeStamp","receiverMovement","processingMethod","mapDatum","areaInformation","differentialCorrection","tagVersion"} as display text read from the EXIF GPS directory or the exif:GPS* XMP properties, present keys only) "##,
+                "Camera, history, and GPS are read-only and ignored on resubmission. Dates accept full or partial XMP dates. Audio technical metadata (trackNumber through stretchMode) and video technical metadata (frameRate through startTimecode) are read-only. Loop is boolean or null. An editable key whose value equals the stored one is ignored and not validated."
+            ),
             has_doc,
             file_info
         ),
@@ -555,7 +636,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Batch…",
             &["File", "Automate"],
             None,
-            r##"{"action":name|index|[steps]? (used only when steps is absent; named actions exclude disabled steps),"set":str? (for a named action),"steps":[[commandId,params]|{"command":id,"params":{}}…] (a recorded action; a Save, Save As or Save a Copy step marks the document written to output, in this command's format and options: as the save found it if it was closed or another document is active at the end, else as the action leaves it; with no such step, the active document at the end),"source":"folder|open"="folder" (open runs on live documents; with an output folder the run closes each document whose own copy it wrote and that is still at the revision that copy holds, even one the run left changed, and keeps the tab of one whose step or write failed and of one that was never saved),"input":folder|[paths] (folder source),"errorLog":path? (blank disables it),"suppressOpenOptions":bool=false (use caller RAW defaults and fully supported prior XMP without a dialog; unsupported prior settings or unanswerable profile questions fail the input),"suppressWarnings":bool=false (apply caller opening policy without profile questions; import diagnostics remain in notices),"overrideOpen":bool=false (execute action Open steps with the current input path, retaining other Open options; without an executed Open the input fails),"includeNonImages":bool=false (folder inputs report unsupported files as per-file errors instead of skipping them; arrays are unchanged),"includeSubfolders":bool=false (a folder input also takes the images in its subfolders, up to 32 levels and 100000 files; ordinary outputs are flat; namingComponents can retain subfolders when flatOutput is false),"destination":"folder|saveAndClose"="folder" (Save and Close writes the same source path/format; rejects already-open sources and changed result document identity),"output":folder? (required only for folder; omit for Save and Close),"format":"same|png|jpg|psd|tiff|…"="same" (Save and Close requires same),"quality":0..12?,"jpegFormat":"baseline|optimized|progressive"?,"namingComponents":[{"component":choice}|{"text":str}]? (up to six; the exact filename, with no automatic extension),"compatibility":{"macintosh":bool,"windows":bool,"unix":bool}?,"flatOutput":bool=false (structured naming only; put every result directly under output, dropping its subfolder path; duplicate output names make later results error entries),"overrideSaveAs":bool? (recorded routing; requires a directly represented Save configuration),"stopOnError":bool=false (report the first failed input and stop; earlier outputs remain saved),"naming":string? (blank keeps source names; {name}/{NAME}/{Name}, {serial}/{serial:1..4}, {letter}/{LETTER}, {date} and date formats, {ext}/{EXT}; template determines the whole filename),"startingSerial":1..4294967295=1 (position among the inputs; a folder input the opener refuses by name, with includeNonImages, does not use up a number, while an input that fails later, in its import, action or save, still does),"tiffLayers":bool? (Folder default false; Save and Close default true, with false refused when TIFF layer data would be lost),"tiffCompression":"none|lzw|zip"?,"tiffTransparency":bool?,"tiffPyramid":bool=false,"tgaBits":24|32?,"dpxBits":8|10|12|16? (DPX: bits per sample; unset, 8 for an 8-bit document, else 16),"ddsCompression":"none|bc1|bc2|bc3"="none" (DDS: uncompressed, or block compression; BC1 keeps alpha on or off),"ddsMipmaps":bool=false (DDS: also write the full mip chain),"maximizeCompatibility":bool? (PSD/PSB: write the real merged image; unset, Preferences > File Handling > Maximize PSD and PSB File Compatibility),"pdfSpotPlates":bool=true (PDF: spot channels as overprinting Separation plates after the image; a Multichannel document as plates alone, so false refuses it),"pdfStandard":"none|x1a2001|x3-2002|x4-2008"="none" (PDF: write PDF/X; the document flattened, in the output profile's colour),"pdfOutputProfile":"document|working-cmyk"|id|path? (PDF/X: the CMYK output profile; unset, a CMYK document's own or, untagged, the built-in default; else the working CMYK),"pdfBleedMm":0..50=0 (PDF/X: the bleed already inside the document, outside the trim box),"pdfConvert":bool=true (PDF/X-3 and PDF/X-4: false keeps the colour in the document's profile),"calledActions":[{"name","steps"}…]? (internal action references; default: the session's; a named source is selected from the caller)} → {files, errors, stopped?, skipped?, errorLog?, documents?, plannedOutputs? (every output this run plans to write, including the entries that failed: the planned outputs its error-log guard protects; the run's inputs are protected separately)} (structured naming, includeNonImages and Save and Close refuse duplicate results; ordinary native templates keep the later result)"##,
+            r##"{"action":name|index|[steps]? (used only when steps is absent; named actions exclude disabled steps),"set":str? (for a named action),"steps":[[commandId,params]|{"command":id,"params":{}}…] (a recorded action; a Save, Save As or Save a Copy step marks the document written to output, in this command's format and options: as the save found it if it was closed or another document is active at the end, else as the action leaves it; with no such step, the active document at the end),"source":"folder|open"="folder" (open runs on live documents; with an output folder the run closes each document whose own copy it wrote and that is still at the revision that copy holds, even one the run left changed, and keeps the tab of one whose step or write failed and of one that was never saved),"input":folder|[paths] (folder source),"errorLog":path? (blank disables it),"suppressOpenOptions":bool=false (use caller RAW defaults and fully supported prior XMP without a dialog; unsupported prior settings or unanswerable profile questions fail the input),"suppressWarnings":bool=false (apply caller opening policy without profile questions; import diagnostics remain in notices),"overrideOpen":bool=false (execute action Open steps with the current input path, retaining other Open options; without an executed Open the input fails),"includeNonImages":bool=false (folder inputs report unsupported files as per-file errors instead of skipping them; arrays are unchanged),"includeSubfolders":bool=false (a folder input also takes the images in its subfolders, up to 32 levels and 100000 files; ordinary outputs are flat; namingComponents can retain subfolders when flatOutput is false),"destination":"folder|saveAndClose"="folder" (Save and Close writes the same source path/format; rejects already-open sources and changed result document identity),"output":folder? (required only for folder; omit for Save and Close),"format":"same|png|jpg|psd|tiff|…"="same" (Save and Close requires same),"quality":0..12?,"jpegFormat":"baseline|optimized|progressive"?,"namingComponents":[{"component":choice}|{"text":str}]? (up to six; the exact filename, with no automatic extension),"compatibility":{"macintosh":bool,"windows":bool,"unix":bool}?,"flatOutput":bool=false (structured naming only; put every result directly under output, dropping its subfolder path; duplicate output names make later results error entries),"overrideSaveAs":bool? (recorded routing; requires a directly represented Save configuration),"stopOnError":bool=false (report the first failed input and stop; earlier outputs remain saved),"naming":string? (blank keeps source names; {name}/{NAME}/{Name}, {serial}/{serial:1..4}, {letter}/{LETTER}, {date} and date formats, {ext}/{EXT}; template determines the whole filename),"startingSerial":1..4294967295=1 (position among the inputs; a folder input the opener refuses by name, with includeNonImages, does not use up a number, while an input that fails later, in its import, action or save, still does),"tiffLayers":bool? (Folder default false; Save and Close default true, with false refused when TIFF layer data would be lost),"tiffCompression":"none|lzw|zip"?,"tiffTransparency":bool?,"tiffPyramid":bool=false,"tgaBits":24|32?,"dpxBits":8|10|12|16? (DPX: bits per sample; unset, 8 for an 8-bit document, else 16),"ddsCompression":"none|bc1|bc2|bc3"="none" (DDS: uncompressed, or block compression; BC1 keeps alpha on or off),"ddsMipmaps":bool=false (DDS: also write the full mip chain),"maximizeCompatibility":bool? (PSD/PSB: write the real merged image; unset, Preferences > File Handling > Maximize PSD and PSB File Compatibility, except that destination saveAndClose keeps the merged image each PSD has or lacks),"pdfSpotPlates":bool=true (PDF: spot channels as overprinting Separation plates after the image; a Multichannel document as plates alone, so false refuses it),"pdfStandard":"none|x1a2001|x3-2002|x4-2008"="none" (PDF: write PDF/X; the document flattened, in the output profile's colour),"pdfOutputProfile":"document|working-cmyk"|id|path? (PDF/X: the CMYK output profile; unset, a CMYK document's own or, untagged, the built-in default; else the working CMYK),"pdfBleedMm":0..50=0 (PDF/X: the bleed already inside the document, outside the trim box),"pdfConvert":bool=true (PDF/X-3 and PDF/X-4: false keeps the colour in the document's profile),"calledActions":[{"name","steps"}…]? (internal action references; default: the session's; a named source is selected from the caller)} → {files, errors, stopped?, skipped?, errorLog?, documents?, plannedOutputs? (every output this run plans to write, including the entries that failed: the planned outputs its error-log guard protects; the run's inputs are protected separately)} (structured naming, includeNonImages and Save and Close refuse duplicate results; ordinary native templates keep the later result)"##,
             native,
             batch
         ),
@@ -564,7 +645,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Image Processor…",
             &["File", "Scripts"],
             None,
-            r##"{"source":"folder|current|open"="folder" (current processes a copy of the active document; open processes copies of all open documents, including unsaved edits; originals and history stay unchanged),"input":folder|[paths]? (required for folder source),"includeSubfolders":bool=false (a folder input also takes the images in its subfolders, up to 32 levels and 100000 files; each result keeps its subfolder under output),"output":folder,"format":"jpg|png|psd|tiff|…"="jpg","quality":0..12=8,"jpegFormat":"baseline|optimized|progressive"?,"tiffLayers":bool=false,"tiffCompression":"none|lzw|zip"?,"tiffTransparency":bool?,"tiffPyramid":bool=false,"tgaBits":24|32?,"dpxBits":8|10|12|16? (DPX: bits per sample; unset, 8 for an 8-bit document, else 16),"ddsCompression":"none|bc1|bc2|bc3"="none" (DDS: uncompressed, or block compression; BC1 keeps alpha on or off),"ddsMipmaps":bool=false (DDS: also write the full mip chain),"maximizeCompatibility":bool? (PSD/PSB: write the real merged image; unset, Preferences > File Handling > Maximize PSD and PSB File Compatibility),"pdfSpotPlates":bool=true (PDF: spot channels as overprinting Separation plates after the image; a Multichannel document as plates alone, so false refuses it),"width":px?,"height":px? (fit, never enlarge),"convertToSrgb":bool=false,"action":name|index? (Run Action: plays on each image's working copy before it is resized, converted and saved; a JPEG result sees the flattened image; named actions exclude disabled steps and Save steps; an unknown action or set is an error before any file is written),"set":str? (the set of the named action),"jpeg":{enabled?:bool=true,quality?:1..12=5,convertToSrgb?:bool=false,resize?:bool=false,width?:1..30000=1,height?:1..30000=1}|false?,"psd":{enabled?:bool=true,maximizeCompatibility?:bool=true,resize?:bool=false,width?:1..30000=1,height?:1..30000=1}|false?,"tiff":{enabled?:bool=true,lzw?:bool=false,resize?:bool=false,width?:1..30000=1,height?:1..30000=1}|false?} → {files, errors} (without format, supplying jpeg/psd/tiff selects per-format mode; omitted, null, false or disabled sections are skipped; at least one must be enabled. Errors in per-format mode identify the format.)"##,
+            r##"{"source":"folder|current|open"="folder" (current processes a copy of the active document; open processes copies of all open documents, including unsaved edits; originals and history stay unchanged),"input":folder|[paths]? (required for folder source),"openFirstImage":bool=false (folder source only; a first RAW returns {pending:true,rawSettingsRequired:{path}} before writing; the desktop opens RAW Develop and resumes with its chosen settings; action playback requires explicit rawSettings),"rawSettings":json? (run-local {firstPath,settings,defaults,crop?}: RAW Develop settings, workflow defaults and optional normalized {top,left,bottom,right} crop; folder source only, null is unset; requires openFirstImage and the same first input, which must be a RAW; every RAW uses them instead of its sidecar),"includeSubfolders":bool=false (a folder input also takes the images in its subfolders, up to 32 levels and 100000 files; each result keeps its subfolder under output),"output":folder,"format":"jpg|png|psd|tiff|…"="jpg","quality":0..12=8,"jpegFormat":"baseline|optimized|progressive"?,"tiffLayers":bool=false,"tiffCompression":"none|lzw|zip"?,"tiffTransparency":bool?,"tiffPyramid":bool=false,"tgaBits":24|32?,"dpxBits":8|10|12|16? (DPX: bits per sample; unset, 8 for an 8-bit document, else 16),"ddsCompression":"none|bc1|bc2|bc3"="none" (DDS: uncompressed, or block compression; BC1 keeps alpha on or off),"ddsMipmaps":bool=false (DDS: also write the full mip chain),"maximizeCompatibility":bool? (PSD/PSB: write the real merged image; unset, Preferences > File Handling > Maximize PSD and PSB File Compatibility),"pdfSpotPlates":bool=true (PDF: spot channels as overprinting Separation plates after the image; a Multichannel document as plates alone, so false refuses it),"width":px?,"height":px? (fit, never enlarge),"convertToSrgb":bool=false,"action":name|index? (Run Action: plays on each image's working copy before it is resized, converted and saved; a JPEG result sees the flattened image; named actions exclude disabled steps and Save steps; an unknown action or set is an error before any file is written),"set":str? (the set of the named action),"jpeg":{enabled?:bool=true,quality?:1..12=5,convertToSrgb?:bool=false,resize?:bool=false,width?:1..30000=1,height?:1..30000=1}|false?,"psd":{enabled?:bool=true,maximizeCompatibility?:bool=true,resize?:bool=false,width?:1..30000=1,height?:1..30000=1}|false?,"tiff":{enabled?:bool=true,lzw?:bool=false,resize?:bool=false,width?:1..30000=1,height?:1..30000=1}|false?} → {files, errors, notices?} (without format, supplying jpeg/psd/tiff selects per-format mode; omitted, null, false or disabled sections are skipped; at least one must be enabled. Errors in per-format mode identify the format.)"##,
             native,
             image_processor
         ),
@@ -633,7 +714,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             new_guide_layout
         ),
-        spec!("view.newGuidesFromShape", "New Guides From Shape", &["View"], None, r##"{"layer":id?}"##, has_shape, guides_from_shape),
+        spec!(
+            "view.newGuidesFromShape",
+            "New Guides From Shape",
+            &["View"],
+            None,
+            r##"{"layer":id?} (one layer or the selection, including visible shapes directly in selected groups)"##,
+            |s| has_shape(s, None),
+            guides_from_shape
+        ),
         spec!("view.clearCanvasGuides", "Clear Canvas Guides", &["View"], None, "{}", crate::guide_layout::has_guide, |s, _| clear_canvas_guides(s)),
     ]
 }
@@ -659,8 +748,16 @@ mod place_selection_centre_tests;
 mod new_document_xmp_tests;
 
 #[cfg(test)]
+#[path = "file_cmds/save_psd_keeps_merged_choice_tests.rs"]
+mod save_psd_keeps_merged_choice_tests;
+
+#[cfg(test)]
 #[path = "file_cmds/file_info_history_page_tests.rs"]
 mod file_info_history_page_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/file_info_media_tests.rs"]
+mod file_info_media_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/file_info_gps_tests.rs"]
@@ -841,3 +938,7 @@ mod load_stack_order_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "file_cmds/load_stack_depth_tests.rs"]
 mod load_stack_depth_tests;
+
+#[cfg(test)]
+#[path = "../guides_from_several_layers_tests.rs"]
+mod guides_from_several_layers_tests;

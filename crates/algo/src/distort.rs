@@ -23,11 +23,6 @@ pub(crate) fn remap(src: &Image, out: Rect, ctx: &Ctx, edge: Edge, f: impl Fn(f3
     res
 }
 
-pub(crate) fn centre(b: Rect) -> (f32, f32, f32) {
-    let (w, h) = (b.width() as f32, b.height() as f32);
-    (b.x0 as f32 + w / 2.0, b.y0 as f32 + h / 2.0, w.min(h) / 2.0)
-}
-
 /// The bounds' centre and half width and height: Twirl, Pinch and Spherize act inside the ellipse
 /// inscribed in the bounds, as Photoshop's do, so on a wide or tall image the effect reaches all
 /// four edges instead of stopping at a circle fitted to the shorter side (#5643). A point maps to
@@ -37,22 +32,41 @@ fn ellipse(b: Rect) -> (f32, f32, f32, f32) {
     (b.x0 as f32 + w / 2.0, b.y0 as f32 + h / 2.0, w / 2.0, h / 2.0)
 }
 
+/// Twirl turns the picture clockwise for a positive `angle`: by all of it in the centre, by nothing at the edge of the
+/// ellipse, and in between by the share measured for #32296. The centre is the middle of the pixel in the middle of the
+/// bounds, and with an even size of the one right and below it, so that pixel stays in place.
 pub(crate) fn twirl(src: &Image, out: Rect, ctx: &Ctx, angle: f32) -> Vec<f32> {
-    let (cx, cy, hx, hy) = ellipse(ctx.bounds);
+    // Sampling every pixel at its own place would still round soft colours and drop the colour of clear pixels.
+    if angle == 0.0 {
+        return src.crop(out);
+    }
+    let (b, (_, _, hx, hy)) = (ctx.bounds, ellipse(ctx.bounds));
+    let middle = |start: i32, size: u32| start as f32 + (size / 2) as f32 + 0.5;
+    let (cx, cy) = (middle(b.x0, b.width()), middle(b.y0, b.height()));
     let a = angle.to_radians();
-    remap(src, out, ctx, Edge::Repeat, |x, y| {
-        if hx <= 0.0 || hy <= 0.0 {
-            return (x, y);
+    let n = src.ch;
+    let mut res = Vec::with_capacity(out.width() as usize * out.height() as usize * n);
+    let mut tmp = vec![0.0f32; n];
+    for y in out.y0..out.y1 {
+        for x in out.x0..out.x1 {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let (u, v) = if hx > 0.0 && hy > 0.0 { ((px - cx) / hx, (py - cy) / hy) } else { (0.0, 0.0) };
+            let r = (u * u + v * v).sqrt();
+            // The pixel in the middle and the ones from the edge of the ellipse on read from their own place:
+            // they are copied, as sampling would round soft colours and drop the colour of clear pixels. A pixel of the
+            // output area outside the bounds keeps its own colour too, as at angle 0, instead of the colour of the
+            // nearest pixel inside the bounds.
+            if r >= 1.0 || r <= 0.0 {
+                res.extend((0..n).map(|c| src.get(x, y, c)));
+                continue;
+            }
+            let (s, c) = (a * (1.0 - r).powi(2)).sin_cos();
+            let (sx, sy) = (cx + (u * c + v * s) * hx, cy + (v * c - u * s) * hy);
+            src.sample(sx, sy, Edge::Repeat, ctx.bounds, ctx.alpha, &mut tmp);
+            res.extend_from_slice(&tmp);
         }
-        let (u, v) = ((x - cx) / hx, (y - cy) / hy);
-        let r = (u * u + v * v).sqrt();
-        if r >= 1.0 {
-            return (x, y);
-        }
-        let t = a * (1.0 - r);
-        let (s, c) = t.sin_cos();
-        (cx + (u * c - v * s) * hx, cy + (u * s + v * c) * hy)
-    })
+    }
+    res
 }
 
 /// How far Pinch moves the place a pixel is read from, as a part of its distance `d` from the centre (1 on the edge of
@@ -84,14 +98,32 @@ fn sphere_1d(rn: f32, a: f32) -> f32 {
     rn + a.abs() * (target - rn)
 }
 
+/// The centre and the half axes Spherize bends within, fitted to the values measured for #32042: the centre is the middle
+/// of the pixel in the middle of the bounds, with an even size of the one right and below it, and the ellipse is smaller
+/// by one pixel on its longer axis.
+fn sphere(b: Rect) -> (f32, f32, f32, f32) {
+    let (_, _, hx, hy) = ellipse(b);
+    let middle = |start: i32, size: u32| start as f32 + (size / 2) as f32 + 0.5;
+    let k = 1.0 - 1.0 / hx.max(hy).max(1.0);
+    (middle(b.x0, b.width()), middle(b.y0, b.height()), hx * k, hy * k)
+}
+
 pub(crate) fn spherize(src: &Image, out: Rect, ctx: &Ctx, amount: f32, mode: SpherizeMode) -> Vec<f32> {
-    let (cx, cy, hx, hy) = ellipse(ctx.bounds);
+    let (cx, cy, hx, hy) = sphere(ctx.bounds);
+    // The first and the last pixel of a row and a column stay, also along the shorter axis.
+    let at_end = |at: f32, start: i32, end: i32| at <= start as f32 + 0.5 || at >= end as f32 - 0.5;
+    let b = ctx.bounds;
     let a = (amount / 100.0).clamp(-1.0, 1.0);
+    if a == 0.0 {
+        // The way there and back over the ellipse would round the coordinates.
+        return src.crop(out);
+    }
     remap(src, out, ctx, Edge::Repeat, |x, y| {
         let (dx, dy) = (x - cx, y - cy);
+        let (end_x, end_y) = (at_end(x, b.x0, b.x1), at_end(y, b.y0, b.y1));
         match mode {
             SpherizeMode::Normal => {
-                if hx <= 0.0 || hy <= 0.0 {
+                if end_x || end_y {
                     return (x, y);
                 }
                 let (u, v) = (dx / hx, dy / hy);
@@ -103,13 +135,13 @@ pub(crate) fn spherize(src: &Image, out: Rect, ctx: &Ctx, amount: f32, mode: Sph
                 (cx + u * k * hx, cy + v * k * hy)
             }
             SpherizeMode::HorizontalOnly => {
-                if dx.abs() >= hx {
+                if end_x || dx.abs() >= hx {
                     return (x, y);
                 }
                 (cx + dx.signum() * hx * sphere_1d(dx.abs() / hx, a), y)
             }
             SpherizeMode::VerticalOnly => {
-                if dy.abs() >= hy {
+                if end_y || dy.abs() >= hy {
                     return (x, y);
                 }
                 (x, cy + dy.signum() * hy * sphere_1d(dy.abs() / hy, a))
@@ -148,7 +180,7 @@ fn shape(t: WaveType, position: f32, length: f32, phase: f32) -> f32 {
     }
 }
 
-/// Wave: displace `src` over `out` by the average of `w.generators` seeded waves (at most `MAX_WAVE_GENERATORS`) along each axis.
+/// Wave: displace `src` over `out` by the sum of `w.generators` seeded waves (at most `MAX_WAVE_GENERATORS`) along each axis.
 pub(crate) fn wave(src: &Image, out: Rect, ctx: &Ctx, w: WaveSpec) -> Vec<f32> {
     let n = w.generators.clamp(1, MAX_WAVE_GENERATORS);
     let lerp = |(a, b): (f32, f32), t: f32| a + (b - a).max(0.0) * t;
@@ -173,7 +205,7 @@ pub(crate) fn wave(src: &Image, out: Rect, ctx: &Ctx, w: WaveSpec) -> Vec<f32> {
             dx += amp * shape(w.wave_type, ly, len, p1);
             dy += amp * shape(w.wave_type, lx, len, p2);
         }
-        let (sx, sy) = (x + dx / n as f32, y + dy / n as f32);
+        let (sx, sy) = (x + dx, y + dy);
         if wrap { (wave_coordinate(sx, b.x0, b.width()), wave_coordinate(sy, b.y0, b.height())) } else { (sx, sy) }
     })
 }
@@ -265,30 +297,32 @@ pub(crate) fn polar(src: &Image, out: Rect, ctx: &Ctx, mode: PolarMode) -> Vec<f
     let b = ctx.bounds;
     let (w, h) = (b.width().max(1) as f32, b.height().max(1) as f32);
     let (cx, cy) = (b.x0 as f32 + w / 2.0, b.y0 as f32 + h / 2.0);
-    let rmax = w.min(h) / 2.0;
     // Photoshop 27.11: the angle runs counter-clockwise from 12 o'clock, and points past the
     // source's edge repeat its edge pixels (the corners outside the circle are filled, not empty).
     // Photoshop evaluates the map at pixel corners and reads the source at the resulting index
     // (half a pixel from `remap`'s centres): within 2 levels on a whole test chart in both directions.
-    remap(src, out, ctx, Edge::Repeat, |x, y| polar_map(x - 0.5, y - 0.5, mode, b, (w, h), (cx, cy), rmax))
+    remap(src, out, ctx, Edge::Repeat, |x, y| polar_map(x - 0.5, y - 0.5, mode, b, (w, h), (cx, cy)))
 }
 
-fn polar_map(x: f32, y: f32, mode: PolarMode, b: Rect, (w, h): (f32, f32), (cx, cy): (f32, f32), rmax: f32) -> (f32, f32) {
+/// The polar side of the map is the ellipse inscribed in the bounds, a circle only when they are square (#31638): its
+/// distances count in half the width across and half the height down.
+fn polar_map(x: f32, y: f32, mode: PolarMode, b: Rect, (w, h): (f32, f32), (cx, cy): (f32, f32)) -> (f32, f32) {
+    let (hx, hy) = (w / 2.0, h / 2.0);
     let (sx, sy) = match mode {
         PolarMode::RectangularToPolar => {
             // Output is polar: angle from 12 o'clock counter-clockwise → source x, radius → source y.
-            let (dx, dy) = (x - cx, y - cy);
+            let (dx, dy) = (x - cx, (y - cy) * (hx / hy));
             // The 12 o'clock seam itself reads the source's right edge (360°, not 0°).
             let theta = (-dx).atan2(-dy);
             let theta = if theta <= 0.0 { theta + std::f32::consts::TAU } else { theta };
             let r = (dx * dx + dy * dy).sqrt();
-            (b.x0 as f32 + theta / std::f32::consts::TAU * w, b.y0 as f32 + r / rmax * h)
+            (b.x0 as f32 + theta / std::f32::consts::TAU * w, b.y0 as f32 + r / hx * h)
         }
         PolarMode::PolarToRectangular => {
             // Photoshop's angle is one column ahead of its radius row (fitted exactly).
             let theta = (x + 1.0 - b.x0 as f32) / w * std::f32::consts::TAU;
-            let r = (y - b.y0 as f32) / h * rmax;
-            (cx - r * theta.sin(), cy - r * theta.cos())
+            let r = (y - b.y0 as f32) / h;
+            (cx - r * hx * theta.sin(), cy - r * hy * theta.cos())
         }
     };
     (sx + 0.5, sy + 0.5)
