@@ -2,6 +2,7 @@
 //!
 //! The document is 400 x 300 px, grey (128, 128, 128), with an orange (255, 128, 0) rectangle at x 100..299,
 //! y 75..224: Inner Bevel, Smooth, Depth 100 %, Up, Size 7 px, Soften 0, light 120° / 30°.
+//! The highlights were measured with Linear Dodge (Add) at 50 %.
 
 use photocraft_geom::Rect;
 use serde_json::json;
@@ -36,12 +37,16 @@ fn edges(contour: &str, range: i32) -> Vec<[f32; 3]> {
     (75..82).chain(218..225).map(|y| [0, 1, 2].map(|c| (at(y)[c] * 255.0).round())).collect()
 }
 
-/// The highlights were measured with Linear Dodge, which leaves the red and blue of Screen and another green.
+/// A pixel measured with Linear Dodge as Screen gives it. White at strength `a` lifts green 128 by `a * 255` with
+/// Linear Dodge and by `a * 127` with Screen; red (255) and blue (0) come out alike, so blue tells `a`.
+fn with_screen([red, green, blue]: [f32; 3]) -> [f32; 3] {
+    if blue > 0.0 { [red, 128.0 + blue * 127.0 / 255.0, blue] } else { [red, green, blue] }
+}
+
 fn assert_near(contour: &str, range: i32, measured: [[f32; 3]; 14]) {
     let got = edges(contour, range);
-    for (row, (got, want)) in got.iter().zip(measured).enumerate() {
-        let highlight = want[2] > 0.0;
-        for c in (0..3).filter(|c| !(highlight && *c == 1)) {
+    for (row, (got, want)) in got.iter().zip(measured.map(with_screen)).enumerate() {
+        for c in 0..3 {
             assert!((got[c] - want[c]).abs() <= 3.0, "{contour} at {range} %, row {row}: {got:?}, measured {want:?}");
         }
     }
