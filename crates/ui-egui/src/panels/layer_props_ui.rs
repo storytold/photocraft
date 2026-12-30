@@ -729,7 +729,10 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, com
             crate::vector_ui::shape_properties(app, ui, layer.id);
             crate::mask_props_ui::shape_properties(app, ui, layer);
         }
-        LayerContent::Smart(sm) => smart_object_section(app, ui, layer.id, sm.interpolation, sm.sampling()),
+        LayerContent::Smart(sm) => {
+            let drawn = layer.surface().map_or(sm.sampling(), |s| photocraft_algo::warp::placement_interp(sm.sampling(), s.format()));
+            smart_object_section(app, ui, layer.id, sm.interpolation, drawn);
+        }
         _ => {}
     }
     // Re-read: a section above may have changed the layer (e.g. point to paragraph type).
@@ -855,7 +858,14 @@ const SMART_INTERPOLATIONS: [(Interpolation, &str, &str); 3] = [
 fn smart_object_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, current: Option<Interpolation>, drawn: Interpolation) {
     let entries: Vec<Entry<Option<Interpolation>>> = SMART_INTERPOLATIONS.iter().map(|(i, _, label)| Entry::new(Some(*i), tl!(*label).to_string())).collect();
     let enabled = app.ui.transform.is_none() && app.session.is_enabled(SMART_INTERPOLATION);
-    let unpicked = SMART_INTERPOLATIONS.iter().find(|(i, _, _)| *i == drawn).map_or("Bicubic", |(_, _, label)| label);
+    let unpicked = match drawn {
+        Interpolation::Nearest => "Nearest Neighbor",
+        Interpolation::Bilinear => "Bilinear",
+        Interpolation::Bicubic => "Bicubic",
+        Interpolation::BicubicSmoother => "Bicubic Smoother",
+        Interpolation::BicubicSharper => "Bicubic Sharper",
+        Interpolation::BicubicAutomatic => "Bicubic Automatic",
+    };
     let mut picked = current;
     Section::new(tl!("Smart Object")).show(ui, |ui, _| {
         Field::new(tl!("Interpolation")).enabled(enabled).show(ui, |ui, _| {
@@ -967,12 +977,16 @@ fn quick_actions_section(app: &PhotocraftApp, ui: &mut egui::Ui, content: &Layer
     if actions.is_empty() {
         return;
     }
-    // The inspector's widget ids change with the layer. Smart objects share this choice for the session.
-    let key = egui::Id::unique("properties.smart_object.quick_actions.open");
-    let smart = matches!(content, LayerContent::Smart(_));
+    // The inspector's widget ids change with the layer. Smart objects share this choice for the session, and so do type
+    // layers among themselves (#31507).
+    let key = match content {
+        LayerContent::Smart(_) => Some(egui::Id::unique("properties.smart_object.quick_actions.open")),
+        LayerContent::Text(_) => Some(egui::Id::unique("properties.type_layer.quick_actions.open")),
+        _ => None,
+    };
     let mut open = true;
     let mut section = Section::new(tl!("Quick Actions"));
-    if smart {
+    if let Some(key) = key {
         open = ui.ctx().data(|data| data.get_temp(key)).unwrap_or(true);
         section = section.open(Bind::bound(&mut open));
     }
@@ -984,10 +998,14 @@ fn quick_actions_section(app: &PhotocraftApp, ui: &mut egui::Ui, content: &Layer
             }
         });
     });
-    if smart {
+    if let Some(key) = key {
         ui.ctx().data_mut(|data| data.insert_temp(key, open));
     }
 }
+
+#[cfg(test)]
+#[path = "section_open_state_tests.rs"]
+mod section_open_state_tests;
 
 #[cfg(test)]
 #[path = "quick_actions_collapsed_tests.rs"]
