@@ -478,3 +478,7 @@ mod fill_path_title_tests;
 #[cfg(test)]
 #[path = "stroke_subpath_title_tests.rs"]
 mod stroke_subpath_title_tests;
+
+#[cfg(test)]
+#[path = "stroke_path_eyedropper_tests.rs"]
+mod stroke_path_eyedropper_tests;
