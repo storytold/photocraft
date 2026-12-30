@@ -66,10 +66,11 @@ pub fn register(install: &mut Install) {
     install.incomplete.push(INCOMPLETE);
     let hooks = &mut install.hooks;
     hooks.coalesce_journal.push(crate::brush_cmds::coalesce_journal);
+    hooks.check_params.push(crate::adjustment_brush_cmds::check_params);
     // Refuse eraser and Patch targets at admission so an invalid stroke leaves a floating selection in place.
     // The Gradient's Indexed Color (#17536) and RGB 32-bit mode (#17531) refusals are checked there too, for the same reason.
     hooks.admit.push(|s, id, params| {
-        // The Magic Eraser in Quick Mask (#31477), likewise.
+        // The Magic Eraser in Quick Mask (#31477), on a layer mask or an alpha channel (#34062), likewise.
         if id == "paint.magicEraser"
             && let Some(why) = crate::eraser_cmds::magic_eraser_press_refusal(s, params)
         {
@@ -101,7 +102,15 @@ pub fn register(install: &mut Install) {
             "paint.gradient" => return crate::paint_cmds::gradient_mode_refusal(s, params),
             "paint.bucket" => return crate::paint_cmds::bucket_mode_refusal(s, &crate::channel_cmds::inject_target(s, id, params.clone())),
             "paint.spotHealing" => return crate::retouch_cmds::spot_healing_admit(s, params),
-            "paint.outlineFill" => return crate::paint_cmds::outline_fill_mode_refusal(s, &crate::channel_cmds::inject_target(s, id, params.clone())),
+            "paint.outlineFill" => {
+                let params = crate::channel_cmds::inject_target(s, id, params.clone());
+                // The `path` form refuses all it can without painting here, the points form its modes and a `historyName` it does not take.
+                return if params.get("path").is_some_and(|v| !v.is_null()) {
+                    crate::paint_cmds::path_shape_refusal(s, &params)
+                } else {
+                    crate::paint_cmds::points_history_name_refusal(&params).and_then(|()| crate::paint_cmds::outline_fill_mode_refusal(s, &params))
+                };
+            }
             // The Patch tool's refusals that need no geometry, before a floating selection drops (CodeRabbit on #16178).
             "paint.patch" => crate::retouch_cmds::patch_admit_refusal(s, &crate::channel_cmds::inject_target(s, id, params.clone())),
             // The Remove tool's Indexed Color refusal (#32973), here so a floating selection stays; planning keeps its own.

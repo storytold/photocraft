@@ -117,6 +117,56 @@ fn mismatched_channel_count_converts_the_printed_look() {
 }
 
 #[test]
+fn flatten_converts_the_printed_look_where_the_inks_would_be_reused() {
+    for (mode, command) in [("cmyk", "image.mode.cmyk"), ("lab", "image.mode.lab")] {
+        let mut s = session(mode, 8);
+        s.execute("image.mode.multichannel", json!({})).unwrap();
+        // A coloured placed layer over part of the inks, with no stored pixels once `shown` was rendered with them.
+        let mut square = Layer::raster("Square", doc(&s).pixel_format());
+        square.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(2, 1, 8, 6), &[0.8, 0.3, 0.1, 1.0]);
+        let rgb = Document::new("Source", doc(&s).size, ColorMode::Rgb, SampleType::U8);
+        let mut placed = crate::smart_cmds::layers_to_smart(&rgb, "Placed", vec![square]).unwrap();
+        let id = placed.id;
+        s.edit("place", |doc, _| {
+            doc.layers.push(placed.clone());
+            Ok(())
+        })
+        .unwrap();
+        let shown = photocraft_compose::flatten(doc(&s));
+        let LayerContent::Smart(smart) = &mut placed.content else { panic!("a placed layer") };
+        smart.cache = None;
+        s.edit("drop cache", |doc, _| {
+            *doc.layer_mut(id).unwrap() = placed;
+            Ok(())
+        })
+        .unwrap();
+        let before = s.active().unwrap().history.past_len();
+        // The inks fit the target, so the plain command reuses them as the channels.
+        let plain = s.execute(command, json!({"flatten": false})).unwrap();
+        assert_eq!(plain["converted"], "channels", "{command}");
+        s.execute("edit.undo", json!({})).unwrap();
+        // Flatten renders the document, layers and inks, into the new Background instead.
+        let r = s.execute(command, json!({"flatten": true})).unwrap();
+        assert_eq!(r["converted"], "appearance", "{command}");
+        assert_eq!(doc(&s).layers.len(), 1);
+        assert!(doc(&s).background().is_some());
+        let d = doc(&s);
+        let fmt = d.pixel_format();
+        for (x, y) in [(4, 3), (10, 7)] {
+            let p = shown.get(x, y);
+            let want = photocraft_raster::from_rgba(&fmt, [p[0], p[1], p[2], 1.0]);
+            let got = d.layers[0].surface().unwrap().pixel(x, y);
+            for c in 0..fmt.mode.color_channels() {
+                assert!((got[c] - want[c]).abs() <= 2.0 * tol(8), "{command} at {x},{y}: {got:?} vs {want:?}");
+            }
+        }
+        assert_eq!(s.active().unwrap().history.past_len(), before + 1, "{command}");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(doc(&s).mode, ColorMode::Multichannel, "{command}");
+    }
+}
+
+#[test]
 fn duotone_inks_become_channels() {
     let mut s = session("grayscale", 8);
     s.execute("image.mode.duotone", json!({"type": "duotone"})).unwrap();

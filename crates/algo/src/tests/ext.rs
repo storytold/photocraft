@@ -173,12 +173,18 @@ fn new_filters_agree_across_bit_depths() {
         ) || matches!(p, FilterParams::Extrude { level_based: true, .. })
     };
     for p in new_filters() {
+        let mut params_u8 = p.clone();
+        if let FilterParams::LensBlur { noise, distribution, .. } = &mut params_u8 {
+            // 8-bit RGB applies noise at full strength. Match the effective amount used at 16 and 32 bits.
+            *noise = crate::lens_blur_noise_tests::legacy_equivalent(*distribution, *noise);
+        }
         let outs: Vec<Vec<f32>> = [SampleType::U8, SampleType::U16, SampleType::F32]
             .iter()
             .map(|&st| {
                 let s = pattern(st, R);
+                let params = if st == SampleType::U8 { &params_u8 } else { &p };
                 // Clamp float results the way integer storage does, so HDR overshoot does not count.
-                run(&s, &p).read_region(R).into_iter().map(|v| v.clamp(0.0, 1.0)).collect()
+                run(&s, params).read_region(R).into_iter().map(|v| v.clamp(0.0, 1.0)).collect()
             })
             .collect();
         // De-Interlace reads four rows at 8 and 16 bits and keeps the average of two rows at 32 bits (#27976).
@@ -379,11 +385,11 @@ fn trace_contour_draws_line_at_level_crossing() {
     let mut s = flat(SampleType::F32, R, [0.2, 0.2, 0.2, 1.0]);
     s.fill_rect(Rect::new(20, 0, 40, 30), &[0.8, 0.8, 0.8, 1.0]);
     let up = run(&s, &FilterParams::TraceContour { level: 128.0, upper: true });
-    assert_eq!(up.pixel(20, 10)[0], 0.0, "line on the bright side");
-    assert_eq!(up.pixel(19, 10)[0], 1.0);
+    assert_eq!(up.pixel(19, 10)[0], 0.0, "line on the dark side");
+    assert_eq!(up.pixel(20, 10)[0], 1.0);
     assert_eq!(up.pixel(30, 10)[0], 1.0);
     let lo = run(&s, &FilterParams::TraceContour { level: 128.0, upper: false });
-    assert_eq!(lo.pixel(19, 10)[0], 0.0, "line on the dark side");
+    assert_eq!(lo.pixel(20, 10)[0], 0.0, "line on the bright side");
 }
 
 #[test]
@@ -807,8 +813,8 @@ fn displace_shifts_by_map_and_shear_by_curve() {
     for x in 0..30 {
         assert_eq!(out.pixel(x, 7), s.pixel(x + 3, 7), "x={x}");
     }
-    let sh = run(&s, &FilterParams::Shear { points: vec![[0.0, 0.1], [1.0, 0.1]], undefined: UndefinedAreas::Wrap });
-    assert_eq!(sh.pixel(10, 4), s.pixel(8, 4));
+    let sh = run(&s, &FilterParams::Shear { points: vec![[0.0, 0.2], [1.0, 0.2]], undefined: UndefinedAreas::Wrap });
+    assert_eq!(sh.pixel(10, 4), s.pixel(7, 4));
 }
 
 /// #10444: Photoshop 2025, Displace at 100 % with constant maps on a synthetic image: level 160

@@ -281,7 +281,7 @@ fn a_notes_author_draft_in_the_active_document_stays() {
         app.run("notes.add", json!({"x": 20, "y": 20, "author": "Ann", "color": [1.0, 0.5, 0.75]})).unwrap();
         let second = app.session.documents()[1].doc.id;
         app.ui.tool = Tool::Note;
-        app.ui.analysis.note_selected = Some(0);
+        crate::analysis::select_note(&mut app, Some(0));
         crate::analysis::show_note_options(&mut app, 0);
         app.ui.analysis.note_author = "Draft".into();
         testing::frame(&mut app);

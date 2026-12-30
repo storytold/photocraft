@@ -142,7 +142,7 @@ pub(crate) enum PickTarget {
     Pasteboard,
     /// The Remove tool's overlay colour (#12549).
     RemoveOverlayColor,
-    /// The Pen's Path Options popover colour (#25230).
+    /// The Path Options gear's colour (the Pen's, Path Selection's, Direct Selection's and Ellipse's): the line the path overlay draws (#25230).
     PathOptionsColor,
     /// A colour row `key` of `window`, which the app holds itself; the answer waits in [`answer_for_window`].
     Window {
@@ -796,8 +796,19 @@ fn commit(app: &mut PhotocraftApp, profile: Option<CmykConverter>, target: PickT
         PickTarget::Foreground => set_tool_color(app, "foreground", picked, profile),
         PickTarget::Background => set_tool_color(app, "background", picked, profile),
         PickTarget::Command { command, params, document, domain } => {
-            if *domain != PickerDomain::Legacy && *document != app.session.active().map(|st| st.doc.id) {
+            // The Count swatch's OK can make a first group (#33358), so it stays on its document at any depth.
+            let bound = *domain != PickerDomain::Legacy || command == "count.setGroup";
+            if bound && *document != app.session.active().map(|st| st.doc.id) {
                 return Err(tl!("The Color Picker's document is no longer active.").to_string());
+            }
+            // The swatch opened with no group asks for the first one, and one opened for a group asks for that group: a group
+            // made or removed since is not what it was opened for (`count.setGroup` would recolour another, or make a new one).
+            if command == "count.setGroup" {
+                let has_groups = app.session.active().is_some_and(|st| !st.doc.measurement.count_groups.is_empty());
+                let for_a_group = params.get("group").is_some();
+                if has_groups != for_a_group {
+                    return Err(tl!("The document's count groups changed, so the Color Picker's colour was not applied.").to_string());
+                }
             }
             let shown = crate::color_picker_preview::shown_for(app, &target, picked);
             let mut p = if params.is_object() { params.clone() } else { json!({}) };
@@ -874,9 +885,9 @@ fn commit(app: &mut PhotocraftApp, profile: Option<CmykConverter>, target: PickT
             app.ui.tool_options.remove_overlay_color = Some(picked.color.to_rgb_array());
             Ok(json!({ "color": color }))
         }
-        // The Pen's Path Options popover: the colour of the path's lines and anchors (#25230).
+        // The Path Options gear's Color swatch in a tool's gear: the colour the path overlay draws its line in (#25230).
         PickTarget::PathOptionsColor => {
-            app.ui.tool_options.path_options.color = Some(picked.color.to_rgb_array().map(|v| (v * 255.0).round() as u8));
+            app.ui.tool_options.path_options.color = Some(picked.color.to_rgb_array().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8));
             Ok(json!({ "color": color }))
         }
         PickTarget::Inapplicable => Ok(json!({})),

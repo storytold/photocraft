@@ -70,6 +70,9 @@ pub(crate) struct PaintStroke {
     /// The pointer's last constrained position in the drag, also when the move was too small to add
     /// a point: Escape ends the stroke there, as a release would (#17608).
     pub(crate) pointer_at: Option<[f64; 2]>,
+    /// The view's rotation at the press for a Brush or Eraser stroke (`brush_cursor::tip_view_angle`), else 0. The
+    /// engine decides which tips turn by it.
+    pub(crate) view_angle: f64,
     /// The press came from a pen, by the pointer's own kind: with Windows Ink the tablet feed reads
     /// nothing, so the feed alone does not tell a pen from a mouse.
     pub(crate) pen: bool,
@@ -113,6 +116,7 @@ impl PaintStroke {
             line: false,
             background_mouse_line: false,
             pointer_at: None,
+            view_angle: 0.0,
             pen: false,
             tap_end_pressure: None,
             build_up: false,
@@ -670,6 +674,7 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
         stroke.raw_start = raw;
     }
     stroke.line = from.is_some();
+    stroke.view_angle = cx.space().map_or(0.0, |space| crate::brush_cursor::tip_view_angle(app, tool, space.view.rotation));
     stroke.pen = pointer.kind == PointerKind::Pen;
     stroke.build_up = app.session.tools.brush.build_up;
     stroke.automated = app.automation_input && !super::tools::person_press(app.ctx());
@@ -726,7 +731,7 @@ impl CanvasTool for PaintTool<'_> {
         let Self { scope, state, .. } = self;
         let now_ms = cx.time * 1000.0;
         scope.with_app(|app| {
-            crate::brush_cursor::sync_tip(app);
+            crate::brush_cursor::sync_tip(app, state.stroke.as_ref().map(|stroke| stroke.view_angle));
             with_resize(app, |r, app| r.each_pass(app, cx));
             // The readout request lasts one pass: a pass without pointer input repeats it.
             app.brush_resize.hud(app, cx);
@@ -923,6 +928,9 @@ impl CanvasTool for PaintTool<'_> {
             // A mouse Eraser stroke is kept the same way (#33097); its Pencil and Block modes have no Airbrush, so a
             // setting left from Brush mode does not count. Erase to History runs as the History Brush and is discarded.
             // A mouse Color Replacement stroke is kept as the Brush's (#33310); that tool has no Airbrush either.
+            // A mouse Dodge stroke is kept as the Brush's (#33505); its Airbrush, and Burn turned to Dodge with Alt, were not
+            // measured and keep the discard.
+            // A mouse Healing Brush stroke is kept the same way (#33996); the tool has no Airbrush.
             // A mouse Background Eraser stroke is kept the same way (#33096); it has no Airbrush.
             // For the Brush and History Brush, Build-up is the stroke's, latched at the press: a mid-stroke tool switch replaces
             // the session brush.
@@ -933,15 +941,14 @@ impl CanvasTool for PaintTool<'_> {
                 Tool::HistoryBrush => !stroke.pen && mouse && !stroke.erase && !stroke.build_up,
                 Tool::ArtHistoryBrush => true,
                 Tool::Brush => mouse && !stroke.pen && !stroke.build_up,
+                Tool::Dodge => mouse && !stroke.pen && !airbrush && !stroke.modifiers.alt,
                 Tool::Pencil => !stroke.pen && mouse,
                 Tool::Eraser => {
                     let no_airbrush = crate::eraser_ui::pencil_mode(app, stroke.tool) || crate::eraser_ui::block_mode(app, stroke.tool);
                     mouse && !stroke.pen && (no_airbrush || !airbrush)
                 }
                 Tool::Blur => mouse && !stroke.pen && !stroke.modifiers.alt,
-                Tool::CloneStamp => mouse && !stroke.pen,
-                Tool::ColorReplacement => mouse && !stroke.pen,
-                Tool::BackgroundEraser => mouse && !stroke.pen,
+                Tool::CloneStamp | Tool::ColorReplacement | Tool::Healing | Tool::BackgroundEraser => mouse && !stroke.pen,
                 _ => false,
             };
             match state.stroke.take() {
@@ -951,9 +958,9 @@ impl CanvasTool for PaintTool<'_> {
                     app.trail = None;
                     crate::selection_brush_preview::clear(app);
                 }
-                // As `release` ends it. A Brush, Pencil, Eraser, Blur, Clone Stamp or Color Replacement ⇧-click already holds its
-                // connecting point in the stroke's points, the Background Eraser's is still in `background_connection`.
-                // The live stroke stays for `finish`, whose commit reads its seed or takes its pixels.
+                // As `release` ends it. A Brush, Pencil, Eraser, Blur, Dodge, Clone Stamp, Color Replacement or Healing Brush
+                // ⇧-click already holds its connecting point in the stroke's points, the Background Eraser's is still in
+                // `background_connection`. The live stroke stays for `finish`, whose commit reads its seed or takes its pixels.
                 Some(mut stroke) if reason == CancelReason::Escape && keeps(&stroke) => {
                     let background_connection = state.background_connection.take();
                     if background_connection.is_none() {
@@ -972,7 +979,10 @@ impl CanvasTool for PaintTool<'_> {
                         stroke.connect(line);
                     }
                     crate::panels::region_versions::finish_stroke(app, stroke);
-                    app.trail = None;
+                    // Healing still being computed keeps its trail until it lands.
+                    if crate::jobs_ui::healing_job(app).is_none() {
+                        app.trail = None;
+                    }
                 }
                 stroke => {
                     state.stroke = stroke;
@@ -1074,7 +1084,11 @@ impl CanvasTool for PaintTool<'_> {
                 }
             }
             // This tool owns the paint state while the canvas host runs.
-            crate::brush_cursor::cursor(app, cx, stroke)
+            // The pass's events may have started or ended the stroke since `each_pass` held the tip for its angle, so the tip
+            // is held again for the angle the pose below takes (a no-op while they agree).
+            let held = self.state.stroke.as_ref().map(|stroke| stroke.view_angle);
+            crate::brush_cursor::sync_tip(app, held);
+            crate::brush_cursor::cursor(app, cx, stroke, held)
         })
     }
 
@@ -1164,3 +1178,7 @@ mod pencil_auto_erase_chain_end_tests;
 #[cfg(test)]
 #[path = "brush_resize_drag_cursor_tests.rs"]
 mod brush_resize_drag_cursor_tests;
+
+#[cfg(test)]
+#[path = "rotated_view_tip_angle_tests.rs"]
+mod rotated_view_tip_angle_tests;

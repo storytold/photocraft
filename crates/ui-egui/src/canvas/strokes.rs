@@ -132,11 +132,26 @@ fn clone_dab_coverage(
     Some((window, cropped))
 }
 
+/// Whether Alt+Shift is showing the Clone Stamp's overlay for as long as it is held: only while
+/// Show Overlay and Auto Hide are off and between strokes, and without Ctrl or Command.
+pub(crate) fn clone_overlay_held(app: &PhotocraftApp) -> bool {
+    let mods = craft::ui::runtime::pointer::mods(app.ctx());
+    let overlay = &app.session.presets().clone.overlay;
+    app.ui.tool == Tool::CloneStamp
+        && mods.alt
+        && mods.shift
+        && !mods.ctrl
+        && !mods.cmd
+        && !overlay.show
+        && !overlay.auto_hide
+        && super::paint_tool::stroking(app).is_none()
+}
+
 /// The transient source image beneath the brush outline at document point `at`; never part of the
 /// document render. The Clone Source panel drives the Clone Stamp and the Healing Brush alike, so
-/// both show it. `None` when the overlay is off, hidden by Auto Hide during a stroke, or there is
-/// nothing to show; the pixels are rebuilt only when the key (document, revision, hover point,
-/// source mapping and document, overlay settings) changes.
+/// both show it. `None` when the overlay is off (and not held up by [`clone_overlay_held`]), hidden
+/// by Auto Hide during a stroke, or there is nothing to show; the pixels are rebuilt only when the
+/// key (document, revision, hover point, source mapping and document, overlay settings) changes.
 ///
 /// PLAN: the contract's `(app, at)` has no display argument, so the overlay is drawn for the main
 /// display's colour management; a second window on another monitor shows it through the main one's.
@@ -144,7 +159,10 @@ pub(crate) fn clone_source(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Clon
     use photocraft_engine::presets::clone_source::overlay_blend;
     let overlay = app.session.presets().clone.overlay.clone();
     let tool = app.ui.tool;
-    if !matches!(tool, Tool::CloneStamp | Tool::Healing) || !overlay.show || (overlay.auto_hide && super::paint_tool::stroking(app).is_some()) {
+    if !matches!(tool, Tool::CloneStamp | Tool::Healing)
+        || !(overlay.show || clone_overlay_held(app))
+        || (overlay.auto_hide && super::paint_tool::stroking(app).is_some())
+    {
         return None;
     }
     let slot = app.session.presets().clone.active().clone();
@@ -154,7 +172,7 @@ pub(crate) fn clone_source(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Clon
         return None;
     }
     // Both tools repeat source reads in Pattern Preview; this also refreshes a stationary hover.
-    let wrap = app.ui.view.pattern_preview;
+    let wrap = crate::view_cmds::pattern_preview_on(app);
     let ignore_adjustments = tool == Tool::Healing && app.ui.tool_options.healing_ignore_adjustments;
     let st = app.session.active()?;
     let target = paint_target(app);
@@ -468,6 +486,9 @@ pub(super) fn stroke_params(app: &PhotocraftApp, d: &PaintStroke, points: &[Vec<
         && let Some(tip) = crate::stylus::Stylus::eraser_tip_params(app)
     {
         p["brush"] = tip;
+    }
+    if d.view_angle != 0.0 {
+        p["viewAngle"] = json!(d.view_angle);
     }
     unsmoothed_line(&mut p, d.line);
     if d.clear {
@@ -944,15 +965,37 @@ pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f6
     if matches!(tool, Tool::Pencil | Tool::Eraser) && app.last_stroke_history.is_some_and(|stroke| stroke.moved(app)) {
         return None;
     }
+    if tool == Tool::Brush && on_layer_added_since_stroke(app) {
+        return None;
+    }
     if tool == Tool::Pencil && app.ui.tool_options.pencil_auto_erase && PencilAutoEraseEndpoint::current(app) != app.last_pencil_auto_erase {
         return None;
     }
-    // After an Undo the Brush goes on from the last stroke still in effect, if there is one (#31941).
-    let in_effect = app.session.active()?.history.stroke_end();
-    if tool == Tool::Brush && in_effect != app.brush_history_end {
-        return in_effect;
+    // The Healing Brush's line ends with a step back through History too (#33993); the note on the other tools above
+    // leaves it out.
+    if tool == Tool::Healing && app.last_stroke_history.is_some_and(|stroke| stroke.moved(app)) {
+        return None;
     }
-    Some(point)
+    // After an Undo the Brush (#31941) and the History Brush (#33985) go on from their last stroke still in effect,
+    // if there is one.
+    let (in_effect, left) = (st.history.stroke_ends(), app.history_stroke_ends);
+    match tool {
+        Tool::Brush if in_effect.brush != left.brush => in_effect.brush,
+        Tool::HistoryBrush if in_effect.history_brush != left.history_brush => in_effect.history_brush,
+        _ => Some(point),
+    }
+}
+
+/// Whether the active layer was added after the last stroke: the Brush starts afresh there (#32202). A layer that a
+/// Brush press added itself (Create new layer when brushing) is judged by the Smart Object or type layer that was
+/// active at that press, as the line preview before the press judged it. Layer from Background and Background from
+/// Layer can put a layer under another id, so such a layer is judged by the id it was first made under.
+fn on_layer_added_since_stroke(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let Some(active) = st.active_layer else { return false };
+    let judged = app.brush_added_layer.filter(|(added, _)| *added == active).map_or(active, |(_, painted_for)| painted_for);
+    let judged = st.first_id(judged).unwrap_or(judged);
+    app.layers_since_stroke.is_some_and(|mark| judged > mark)
 }
 
 /// Ends a painting gesture at its release: the painting part of the old gesture finish. A click
@@ -1006,6 +1049,10 @@ fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
     if (live_retouch_command(d.tool).is_some() && !healing) || crate::retouch_ui::dab_params(app, d.tool).is_some() || d.tool == Tool::ColorReplacement {
         app.live_stroke = None;
     }
+    // An Eraser stroke that erases to history runs as the History Brush, but is none of its strokes.
+    let erases_to_history = d.tool == Tool::HistoryBrush
+        && d.history_params.as_ref().and_then(|params| params.get("eraseToHistory")).and_then(serde_json::Value::as_bool) == Some(true);
+    let revision_before = app.session.active().map(|st| st.revision);
     let finished = crate::adjustment_brush::finish_stroke(app, d.tool, &d.points, d.line)
         || crate::eraser_ui::finish_stroke(app, d.tool, &d.points, d.line, d.background_mouse_line, crate::eraser_ui::mouse_stroke(&app.stylus, d.pen))
         || crate::retouch_ui::finish_stroke_with(app, d.tool, &d.points, d.modifiers, d.line, d.history_params.clone());
@@ -1014,11 +1061,10 @@ fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
         app.live_stroke = None;
     }
     if finished {
-        if d.tool == Tool::HistoryBrush
-            && d.history_params.as_ref().and_then(|params| params.get("eraseToHistory")).and_then(serde_json::Value::as_bool) == Some(true)
-            && app.ui.status_error
-            && app.ui.status == "Cannot erase to history because the source history state has no matching layer."
-        {
+        if d.tool == Tool::HistoryBrush && !erases_to_history {
+            note_stroke_end(app, d.tool, revision_before);
+        }
+        if erases_to_history && app.ui.status_error && app.ui.status == "Cannot erase to history because the source history state has no matching layer." {
             // Only the missing-layer mask refusal is an alert. A source without the mask itself,
             // channels, and the History Brush keep their existing status-bar handling.
             app.ui.status.clear();
@@ -1028,7 +1074,6 @@ fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
         return;
     }
     if matches!(d.tool, Tool::Brush | Tool::Pencil | Tool::Eraser) {
-        let revision_before = app.session.active().map(|st| st.revision);
         let new_layer = crate::rasterize_prompt::brush_new_layer_step(app, d.tool);
         let (background, from_live) = commit_brush_stroke(app, &d, new_layer.as_ref().map(|(key, _)| key.as_str()));
         crate::rasterize_prompt::name_brush_new_layer_step(app, new_layer);
@@ -1046,7 +1091,7 @@ fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
             app.pencil_auto_erase_chain = Some(chain);
         }
         if d.tool == Tool::Brush {
-            note_brush_end(app, revision_before);
+            note_stroke_end(app, d.tool, revision_before);
         }
     }
     if let Some(before) = auto_erase_start {
@@ -1065,23 +1110,31 @@ fn set_stroke_end(app: &mut PhotocraftApp, d: &PaintStroke, smoothing: Option<&p
     let (x, y) = snap_aliased_tip(app, d.tool, d.history_params.as_ref(), end.x, end.y);
     if let Some(st) = app.session.active() {
         app.last_stroke_end = Some((st.doc.id, [x, y, f64::from(end.pressure)]));
+        app.layers_since_stroke = Some(photocraft_doc::LayerId::fresh());
         app.stylus.stroke_end_tilt = [end.tilt_x, end.tilt_y];
         app.stylus.stroke_end_tap_pressure = d.tap_end_pressure;
     }
 }
 
-/// Keeps the Brush stroke's end with the History state it made, so Undo brings back the end of the stroke before it
-/// (#31941). A stroke that painted nothing (the document is still at `revision_before`) leaves the state's end alone.
-fn note_brush_end(app: &mut PhotocraftApp, revision_before: Option<u64>) {
+/// Keeps the end of a stroke of `tool`, the Brush or the History Brush, with the History state it made, so Undo
+/// brings back the end of that tool's stroke before it (#31941, #33985). A stroke that painted nothing (the document
+/// is still at `revision_before`) leaves the state's end alone.
+fn note_stroke_end(app: &mut PhotocraftApp, tool: Tool, revision_before: Option<u64>) {
     let end = app.last_stroke_end;
     let Some(st) = app.session.active_mut() else { return };
+    let mut ends = st.history.stroke_ends();
     if Some(st.revision) != revision_before
         && let Some((doc, point)) = end
         && doc == st.doc.id
     {
-        st.history.set_stroke_end(Some(point));
+        *(if tool == Tool::Brush { &mut ends.brush } else { &mut ends.history_brush }) = Some(point);
+        st.history.set_stroke_ends(ends);
     }
-    app.brush_history_end = st.history.stroke_end();
+    if tool == Tool::Brush {
+        app.history_stroke_ends.brush = ends.brush;
+    } else {
+        app.history_stroke_ends.history_brush = ends.history_brush;
+    }
 }
 
 /// Where a Brush, Pencil or Eraser stroke's paint ended: Smoothing without Catch-up on Stroke End
@@ -1349,6 +1402,10 @@ pub(crate) fn set_eraser_mode(app: &mut PhotocraftApp, mode: &str) {
         app.last_stroke_end = None;
     }
 }
+
+#[cfg(test)]
+#[path = "brush_shift_click_new_layer_tests.rs"]
+mod brush_shift_click_new_layer_tests;
 
 #[cfg(test)]
 #[path = "eraser_shift_click_mode_change_tests.rs"]
