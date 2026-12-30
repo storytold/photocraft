@@ -2761,13 +2761,18 @@ impl Session {
         if crate::smart_cmds::clear_does_nothing(self, id, &params) && before.kept(self) {
             return;
         }
+        // Video Frames to Layers that only asked about its frame limit imported nothing: a recorded step would import
+        // footage that is within the limit at playback, also after Cancel (#26747).
+        if id == "file.import.videoFramesToLayers" && params.get("askOverLimit") == Some(&Value::Bool(true)) && before.kept(self) {
+            return;
+        }
         crate::filters::note_run(self, id, &params);
         if let Some(from) = nested_from.filter(|_| crate::actions_record::replayable(id)) {
             self.journal.truncate(from);
         }
         // The edit is committed, so a panic in the journal steps is logged and the step is still
         // journaled with the params the command ran with, not reported as a failed command (#8604).
-        let ran_with = params.clone();
+        let ran_with = crate::actions_record::without_ask_over_limit(id, params.clone());
         let journaled_from = self.journal.len();
         let journaled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             #[cfg(test)]
