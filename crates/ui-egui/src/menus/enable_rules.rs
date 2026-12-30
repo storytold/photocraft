@@ -189,7 +189,6 @@ fn background_blocks(doc: &Document, background: &Layer, id: &str) -> bool {
             | "layer.mergeDown"
             // The Background can't go into a group (#12866, measured on the canvas menu).
             | "layer.new.groupFromLayers"
-            | "layer.lockLayers"
             | "layer.maskAllObjects"
             | "edit.perspectiveWarp"
     )
