@@ -121,3 +121,32 @@ fn a_targeted_channel_is_left_alone() {
     assert_eq!(app.session.active().unwrap().doc.channels, channels);
     assert_eq!(shape(&app)[0], dropped[0] + 5.0);
 }
+
+/// In Quick Mask no box opens, except with the colour channels active: the edits go to the layers then.
+#[test]
+fn quick_mask_opens_a_box_only_with_the_colour_channels_active() {
+    for inactive in [false, true] {
+        let mut app = app(Tool::Move);
+        app.run("select.editInQuickMaskMode", json!({})).unwrap();
+        let st = app.session.active_mut().unwrap();
+        assert!(st.doc.quick_mask.is_some());
+        st.channel_view.quick_mask_inactive = inactive;
+        drop_shape(&mut app, 0.0);
+        assert_eq!(app.ui.transform.is_some(), inactive);
+    }
+}
+
+/// While the box before is still being applied in the background, a drop says that it placed nothing.
+#[test]
+fn a_drop_during_a_running_commit_says_so() {
+    let mut app = app(Tool::Move);
+    drop_shape(&mut app, 0.0);
+    app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.moved(craft::behavior::kurbo::Vec2::new(5.0, 0.0)));
+    app.background_jobs = true;
+    let layers = |app: &PhotocraftApp| app.session.active().unwrap().doc.layers.len();
+    let before = layers(&app);
+    drop_shape(&mut app, 0.0);
+    assert!(crate::transform_tool::committing(&app).is_some(), "the commit runs in the background");
+    assert_eq!(layers(&app), before);
+    assert!(app.ui.status_error && app.ui.status.contains("not placed"), "{}", app.ui.status);
+}

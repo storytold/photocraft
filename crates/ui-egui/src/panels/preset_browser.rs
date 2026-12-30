@@ -2707,6 +2707,11 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
                 if drops_shape && app.ui.transform.is_some() {
                     crate::transform_tool::commit(app);
                     if app.ui.transform.is_some() {
+                        // A commit that failed says why itself; one that still runs has said nothing yet.
+                        if crate::transform_tool::committing(app).is_some() {
+                            app.ui.status = tl!("The shape was not placed: the transform before it is still being applied. Drop it again.").into();
+                            app.ui.status_error = true;
+                        }
                         continue;
                     }
                 }
@@ -2731,8 +2736,8 @@ fn transform_dropped_shape(app: &mut PhotocraftApp, ctx: &egui::Context, reply: 
         return;
     }
     // Nor is it a targeted channel's: the new layer takes the target, as a click on its row does. In Quick Mask the box
-    // would be the mask's, so none opens.
-    let Some(st) = app.session.active_mut().filter(|st| st.doc.quick_mask.is_none()) else { return };
+    // would be the mask's, so none opens, unless the colour channels are active there.
+    let Some(st) = app.session.active_mut().filter(|st| !st.channel_view.quick_mask_takes_composite(&st.doc)) else { return };
     st.channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::Composite;
     app.sync_mask_targets();
     // The box is the new layer's, not the one of the path or the anchors selected before the drop.
