@@ -9,7 +9,8 @@ use craft_psd::resources::{ImageResource, ResolutionInfo, ids};
 use craft_psd::{ColorMode as PsdMode, Compression, Header, ImageData, PsdFile};
 use photocraft_color::ColorMode;
 use photocraft_color::PixelFormat;
-use photocraft_doc::{ColorTable, Document};
+use photocraft_doc::{ColorTable, Document, Locks};
+use photocraft_raster::Surface;
 
 /// Indexed Color Table Count: the number of colours in the table (u16).
 pub(crate) const COLOR_TABLE_COUNT: u16 = 1046;
@@ -18,11 +19,37 @@ pub(crate) const TRANSPARENCY_INDEX: u16 = 1047;
 /// Channel resources (names, display info, alpha identifiers): these modes have no extra channels.
 const CHANNEL_RESOURCES: [u16; 4] = [1006, 1045, 1053, crate::channel_map::DISPLAY_INFO];
 
+/// The colour table of a document when a PSD can hold it: at most 256 entries, one of them opaque.
+fn usable_table(doc: &Document) -> Option<&ColorTable> {
+    doc.color_table.as_ref().filter(|t| t.colors.len() <= 256 && (0..t.colors.len()).any(|i| Some(i) != t.transparent.map(usize::from)))
+}
+
+/// Whether the document is Indexed Color with a transparent colour table entry.
+pub(crate) fn has_transparent_entry(doc: &Document) -> bool {
+    doc.mode == ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
+}
+
+/// Whether the Index layer's raster has transparent pixels over the canvas.
+pub(crate) fn index_layer_has_transparency(doc: &Document, surface: &Surface) -> bool {
+    has_transparent_entry(doc) && surface.format().alpha && !crate::flat::opaque_surface(surface, doc.bounds())
+}
+
+/// Remove the Index layer's automatic locks when writing it as an ordinary RGB layer.
+pub(crate) fn index_layer_locks_for_rgb(locks: Locks) -> Locks {
+    Locks { transparency: false, position: false, artboard: false, ..locks }
+}
+
+/// Whether [`document_to_psd`] writes `doc`, as palette indices or bits and without layers.
+pub(crate) fn is_written(doc: &Document) -> bool {
+    let plain = doc.channels.is_empty() && (doc.quick_mask.is_none() || doc.mode == ColorMode::Indexed);
+    plain && (doc.mode == ColorMode::Bitmap || doc.mode == ColorMode::Indexed && usable_table(doc).is_some())
+}
+
 /// The PSD for an Indexed Color document with a colour table of at most 256 entries, one of them
 /// opaque, or a Bitmap document; None for any other document (it is written like the others). A
-/// document with alpha channels, or a Bitmap document with a Quick Mask, is written like the
-/// others too: the importer does not read those extra channels of these modes back, so they
-/// would be lost. An Indexed document's Quick Mask is written as Photoshop writes it: an 8-bit
+/// document with alpha channels, or a Bitmap document with a Quick Mask, is written by the layered
+/// writer to keep those channels. In that RGB fallback, a transparent Index layer's automatic
+/// locks are omitted. An Indexed document's Quick Mask is written as Photoshop writes it: an 8-bit
 /// extra channel after the index plane, named in the channel resources and marked by 1022.
 /// A file past `size_limit` bytes is written as PSB (see `psd_export::fit_psd_size`); `None` keeps
 /// the version whatever the size.
@@ -32,10 +59,10 @@ pub(crate) fn document_to_psd(
     size_limit: Option<u64>,
     patterns: Option<&[photocraft_doc::PsdGlobalBlock]>,
 ) -> Result<Option<(PsdFile, Vec<String>)>, crate::IoError> {
-    if !doc.channels.is_empty() || (doc.quick_mask.is_some() && doc.mode != ColorMode::Indexed) {
+    if !is_written(doc) {
         return Ok(None);
     }
-    let table = doc.color_table.as_ref().filter(|t| t.colors.len() <= 256 && (0..t.colors.len()).any(|i| Some(i) != t.transparent.map(usize::from)));
+    let table = usable_table(doc);
     let (mode, mut plane, color_mode_data) = match doc.mode {
         ColorMode::Indexed => {
             let Some(table) = table else {

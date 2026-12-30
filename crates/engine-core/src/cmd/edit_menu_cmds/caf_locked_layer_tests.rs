@@ -31,7 +31,10 @@ fn a_layer_locked_on_its_own_keeps_the_fill_available_and_takes_no_output() {
     for lock in ["all", "pixels"] {
         let mut s = caf_session();
         let layer = s.active().unwrap().active_layer.unwrap();
-        s.execute("layer.lockLayers", json!({lock: true})).unwrap();
+        // Set the lock directly: the Lock Layers dialog preserves the Background's locks (#30758).
+        s.execute("layer.setProps", json!({"locks": {lock: true}})).unwrap();
+        let locks = s.active().unwrap().doc.layer(layer).unwrap().locks;
+        assert!(if lock == "all" { locks.all } else { locks.pixels });
         assert!(s.is_enabled("edit.contentAwareFill"), "{lock}: Content-Aware Fill stays available on a layer locked on its own");
         let before = s.active().unwrap().doc.clone();
         let (layers, past, revision) = {
@@ -50,7 +53,7 @@ fn a_layer_locked_on_its_own_keeps_the_fill_available_and_takes_no_output() {
             );
         }
         // Unlocking the layer lets the fill run, to a new layer as before.
-        s.execute("layer.lockLayers", json!({lock: false})).unwrap();
+        s.execute("layer.setProps", json!({"locks": {lock: false}})).unwrap();
         s.execute("edit.contentAwareFill", fill(layer, "new")).unwrap();
         assert!(s.active().unwrap().doc.walk().len() > layers, "{lock}: the unlocked layer fills to a new layer");
     }

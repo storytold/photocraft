@@ -83,7 +83,16 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Va
     invoke_typed(app, ctx, id, params).map_err(|error| error.to_string())
 }
 
-pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, mut params: Value) -> EngineResult<Value> {
+pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> EngineResult<Value> {
+    invoke_with_origin(app, ctx, id, params, false)
+}
+
+/// The Layers panel footer opens fill controls directly while retaining the menu's admission checks.
+pub(crate) fn invoke_from_layers_panel(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> Result<Value, String> {
+    invoke_with_origin(app, ctx, id, params, true).map_err(|error| error.to_string())
+}
+
+fn invoke_with_origin(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, mut params: Value, from_layers_panel: bool) -> EngineResult<Value> {
     let picked = crate::delete_layer_prompt::take_pick(&mut params);
     if crate::perspective_crop_ui::blocks_menu(app, id) || crate::discard_ui::kept_by_perspective_crop(app, id, &params) {
         return Err(EngineError::Automation {
@@ -158,7 +167,7 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
     }
     let revealed = crate::layer_reveal::mark(app);
     let history = crate::panels::history::mark(app);
-    let result = invoke_unguarded_typed(app, ctx, id, params);
+    let result = invoke_unguarded_typed(app, ctx, id, params, from_layers_panel);
     crate::layer_reveal::file(app, revealed);
     crate::panels::history::file(app, history);
     let r = result?;
@@ -578,6 +587,8 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                 _ => "intersect",
             };
             p.insert("mode".into(), json!(mode));
+            // As in the engine's commands, these leave Make Selection's remembered values alone (#29272).
+            p.insert("remember".into(), json!(false));
             crate::vector_ui::path_to_selection(app, Value::Object(p))
         }
         "image.duplicate" if params.as_object().is_none_or(|o| o.is_empty()) && !ctx.input(|i| i.modifiers.alt) => {
@@ -688,8 +699,7 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                         Some((true, path, d)) => {
                             // Another app changed the file since it was opened or saved: ask first (#6596).
                             let doc = d.doc.id;
-                            crate::disk_change_prompt::intercept(app, doc, &path, false, crate::FormatChoices::default())
-                                .unwrap_or_else(|| app.save_in_place(path, crate::FormatChoices::default()))
+                            crate::disk_change_prompt::intercept(app, doc, &path, false, choices.clone()).unwrap_or_else(|| app.save_in_place(path, choices))
                         }
                         Some((false, path, d)) if photocraft_engine::file_cmds::saves_in_place(&path) => {
                             // Its own file is layered but can't hold what the document has now.
@@ -795,7 +805,7 @@ pub(crate) fn wia_no_device_text(result: &Value) -> Option<(&'static str, &'stat
 
 /// Dispatch UI actions and dialogs, falling back to the engine for other commands.
 pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> Result<Value, String> {
-    invoke_unguarded_typed(app, ctx, id, params).map_err(|error| error.to_string())
+    invoke_unguarded_typed(app, ctx, id, params, false).map_err(|error| error.to_string())
 }
 
 fn no_document(message: &str) -> EngineError {
@@ -928,7 +938,13 @@ pub(crate) fn draft_before_save(app: &mut PhotocraftApp, id: &str) -> Option<Res
     None
 }
 
-fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> EngineResult<Value> {
+/// A menu creation has a New Layer step; the panel footer starts at Pattern Fill.
+fn open_pattern_fill_dialog(app: &mut PhotocraftApp, from_layers_panel: bool) -> EngineResult<Value> {
+    let dialog = if from_layers_panel { crate::pattern_fill_ui::open_new(app) } else { crate::new_layer_ui::open_pattern(app) };
+    dialog.map(dialog_reply).map_err(EngineError::Other)
+}
+
+fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value, from_layers_panel: bool) -> EngineResult<Value> {
     #[cfg(test)]
     DISPATCHED.with(|log| log.borrow_mut().push(id.to_owned()));
     let disabled = |message| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message };
@@ -1133,11 +1149,8 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             }
             crate::color_range_ui::open(app).map(dialog_reply).map_err(EngineError::Other)
         }
-        // Layer › New Fill Layer › Pattern… from the menu: the Pattern Fill dialog (with params:
-        // the engine directly).
-        photocraft_engine::pattern_fill_cmds::CREATE if params.as_object().is_none_or(|o| o.is_empty()) => {
-            crate::pattern_fill_ui::open_new(app).map(dialog_reply).map_err(EngineError::Other)
-        }
+        // Explicit parameters continue straight to the engine.
+        photocraft_engine::pattern_fill_cmds::CREATE if params.as_object().is_none_or(|o| o.is_empty()) => open_pattern_fill_dialog(app, from_layers_panel),
         // Edit › Fill… from the menu or its shortcuts: the Fill dialog (with params: the engine).
         crate::fill_ui::COMMAND if params.as_object().is_none_or(|o| o.is_empty()) => {
             // Admission follows the effective mask/channel target, just like enablement and run.
@@ -1544,6 +1557,10 @@ fn paste_from_menu(app: &mut PhotocraftApp) -> EngineResult<Value> {
         return crate::path_components::paste(app);
     }
     read.map_err(EngineError::Other)?;
+    // Vector art copied in another app: the Paste dialog asks what to make of it (#11158).
+    if crate::paste_vector_ui::asks(app) {
+        return Ok(dialog_reply(crate::paste_vector_ui::open(app)));
+    }
     // The engine centres on an active selection first. Without one, a copy from this document
     // goes to the middle of the canvas while the whole canvas shows (#29661). In a view of a
     // part of it, such a copy keeps its origin while that is visible. What is not visible, or
