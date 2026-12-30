@@ -48,13 +48,14 @@ fn runs_without_a_seed_draw_a_new_one_and_name_it() {
 fn a_recorded_step_keeps_the_seed_that_was_drawn() {
     let mut s = session();
     s.execute("actions.record", json!({"name": "Fibres"})).unwrap();
-    let (seed, first) = drawn(&mut s, FIBERS, json!({"variance": 20}));
+    let seed = s.execute(FIBERS, json!({"variance": 20})).unwrap()["filter"]["seed"].clone();
     s.execute("actions.stop", json!({})).unwrap();
+    let first = pixels(&s);
     assert_eq!(s.actions().list.actions()[0].steps[0].params["seed"], seed);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(pixels(&s) != first);
     s.execute("actions.play", json!({"action": "Fibres"})).unwrap();
-    assert!(s.active().unwrap().history.past_len() > 0);
-    s.execute(FIBERS, json!({"variance": 20, "seed": seed})).unwrap();
-    assert!(pixels(&s) == first, "the step's seed draws the recorded pattern");
+    assert!(pixels(&s) == first, "playing the action draws the recorded pattern");
 }
 
 /// 0 is a seed like any other here: only a run that names none draws one.
