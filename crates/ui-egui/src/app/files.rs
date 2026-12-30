@@ -887,6 +887,7 @@ impl PhotocraftApp {
     /// A file that is slow to answer is not waited for (#32920): its document is held, unsaved and with no
     /// file to write back to ([`photocraft_engine::DocState::file_in_question`]), until [`Self::poll_other_files`] hears.
     pub(crate) fn detach_others_from_file(&mut self, path: &str, saver: DocId) {
+        self.session.file_replaced(path);
         self.drop_rebound_other_files();
         let bound: Vec<(DocId, String)> =
             self.session.documents().iter().filter(|st| st.doc.id != saver).filter_map(|st| Some((st.doc.id, st.path.clone()?))).collect();

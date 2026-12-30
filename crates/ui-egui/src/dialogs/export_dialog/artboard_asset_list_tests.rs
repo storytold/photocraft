@@ -123,8 +123,8 @@ fn each_ticked_board_is_its_own_file_at_its_own_size() {
     );
 }
 
-/// Boards written one by one can leave parts of the canvas out, so they are not what the unsaved-changes question calls
-/// an export of the document.
+/// Artboards and a smaller canvas can leave parts of the picture out, so they are not what the unsaved-changes question
+/// calls an export of the document.
 #[test]
 fn only_the_whole_picture_counts_as_an_export_of_the_document() {
     let (app, _, _) = two_boards();
@@ -139,6 +139,14 @@ fn only_the_whole_picture_counts_as_an_export_of_the_document() {
     let path = path_in(&dir, "photo.png");
     export_to_path(&mut h, id, &path);
     assert_eq!(h.state().session.active().unwrap().last_export(), Some((path.as_str(), true)));
+
+    let app = h.state_mut();
+    let cut = json!({"path": path_in(&dir, "cut.png"), "format": "png", "canvasWidth": 20, "canvasHeight": 30});
+    replay(app, &cut).unwrap();
+    assert_eq!(app.session.active().unwrap().last_export(), Some((path.as_str(), true)), "a cut picture doesn't take its place");
+    add_board(app, [0, 0, 20, 30], "Half");
+    replay(app, &json!({"path": path, "format": "png"})).unwrap();
+    assert_eq!(app.session.active().unwrap().last_export(), None, "the file now holds only the board");
 }
 
 #[test]

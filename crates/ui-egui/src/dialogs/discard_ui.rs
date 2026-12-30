@@ -785,8 +785,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// since. An export is no save, as it can leave out layers and settings, so the question still comes. `None` keeps the
 /// dialog's own text: nothing was exported, or the command is a revert, which no export bears on.
 fn export_message(app: &PhotocraftApp, doc: DocId, scope: CloseScope) -> Option<String> {
-    let st = app.session.tracked(doc)?;
-    let (path, unchanged) = st.last_export()?;
+    let (path, unchanged) = last_export(app, doc)?;
     let template = match (scope, unchanged) {
         (CloseScope::Close, true) => {
             tl!("“{name}” was exported to “{file}” and has not changed since. Do you want to save the document too before closing?")
@@ -798,7 +797,33 @@ fn export_message(app: &PhotocraftApp, doc: DocId, scope: CloseScope) -> Option<
         (CloseScope::Quit, false) => tl!("“{name}” has changed since it was exported to “{file}”. Do you want to save the changes before quitting?"),
         (CloseScope::Revert, _) => return None,
     };
-    Some(crate::i18n::fmt(template, &[("name", &st.doc.name), ("file", &crate::file_open::display_name(path))]))
+    let name = &app.session.tracked(doc)?.doc.name;
+    let mut file = crate::file_open::display_name(path);
+    // Quick Export writes `photo.jpg` as `photo-assets/photo.jpg`: the name alone would read as the document's own file.
+    if file == **name
+        && let Some(folder) = std::path::Path::new(path).parent().and_then(std::path::Path::file_name)
+    {
+        file = format!("{}/{file}", folder.to_string_lossy());
+    }
+    Some(crate::i18n::fmt(template, &[("name", name), ("file", &file)]))
+}
+
+/// The file `doc` was last exported to and whether it is still as exported. Work that is still open on it and that it
+/// doesn't hold yet, such as a moved Free Transform, is a change: the file lacks it and closing drops it.
+fn last_export(app: &PhotocraftApp, doc: DocId) -> Option<(&str, bool)> {
+    let (path, unchanged) = app.session.tracked(doc)?.last_export()?;
+    let open = Some(doc) == crate::transform_tool::unsaved_transform(app) || (app.active_doc_id().ok() == Some(doc) && work_open(app));
+    Some((path, unchanged && !open))
+}
+
+/// Whether a tool holds work on the active document that is not in it yet, a transform aside. Text being typed is.
+fn work_open(app: &PhotocraftApp) -> bool {
+    crate::vector_ui::draft_unsaved(app)
+        || app.distort.active()
+        || crate::cam_transform::active(app)
+        || crate::retouch_ui::bar::strokes_wait(app)
+        || crate::crop_ui::pending(app)
+        || crate::perspective_crop_ui::pending(app)
 }
 
 /// Whether the prompt's command is Close All or Close Others over several documents, unchanged ones included: each of
@@ -912,10 +937,10 @@ pub(crate) fn describe(app: &PhotocraftApp, dialogs: &mut Value) {
     let Some(entry) = dialogs.as_array_mut().and_then(|list| list.iter_mut().find(|d| d["id"] == key.as_str())) else { return };
     entry["id"] = json!(CONTROL_ID);
     let Some(p) = app.discard.as_ref() else { return };
-    let asked = p.docs.first().and_then(|&doc| app.session.tracked(doc));
-    let name = asked.map(|d| d.doc.name.clone());
-    let exported = asked.and_then(|d| d.last_export()).map(|(path, unchanged)| json!({"path": path, "unchanged": unchanged}));
+    let name = p.docs.first().and_then(|&doc| app.session.tracked(doc)).map(|d| d.doc.name.clone());
     let reverts = p.id == "file.revert";
+    let asked = p.docs.first().filter(|_| !reverts);
+    let exported = asked.and_then(|&doc| last_export(app, doc)).map(|(path, unchanged)| json!({"path": path, "unchanged": unchanged}));
     let choices: &[&str] = match (reverts, answered_together(p) > 1 || closes_several(p)) {
         (true, _) => &["dontSave", "cancel"],
         (false, false) => &["save", "dontSave", "cancel"],

@@ -1,11 +1,10 @@
+use photocraft_geom::Rect;
 use serde_json::json;
 
 use crate::Session;
 
-fn folder(name: &str) -> String {
-    let dir = std::env::temp_dir().join(format!("pc-exported-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.to_string_lossy().into_owned()
+fn path_in(dir: &tempfile::TempDir, name: &str) -> String {
+    dir.path().join(name).to_string_lossy().into_owned()
 }
 
 fn edited() -> Session {
@@ -21,8 +20,8 @@ fn last_export(s: &Session) -> Option<(String, bool)> {
 
 #[test]
 fn an_export_is_current_until_the_document_changes() {
-    let dir = folder("current");
-    let path = format!("{dir}/photo.png");
+    let dir = tempfile::tempdir().unwrap();
+    let path = path_in(&dir, "photo.png");
     let mut s = edited();
     assert_eq!(last_export(&s), None);
     s.execute("file.export.quickExport", json!({"path": path})).unwrap();
@@ -36,33 +35,79 @@ fn an_export_is_current_until_the_document_changes() {
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(last_export(&s), Some((path, true)), "Undo is back at what was exported");
 
-    s.saved_to(format!("{dir}/photo.psd"));
+    s.saved_to(path_in(&dir, "photo.psd"));
     assert_eq!(last_export(&s), None, "the save holds everything");
+}
+
+/// What leaves a saved document unmodified leaves an exported one as exported, also when nothing else holds the
+/// document that was exported any more: the history was purged, or the document was changed in place.
+#[test]
+fn an_export_stays_current_over_what_is_no_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = path_in(&dir, "photo.png");
+    let mut s = edited();
+    s.execute("layer.groupLayers", json!({"name": "group"})).unwrap();
+    s.execute("file.export.quickExport", json!({"path": path})).unwrap();
+    let group = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.setExpanded", json!({"layer": group.0})).unwrap();
+    assert_eq!(last_export(&s), Some((path.clone(), true)), "the Layers panel shows a group open or closed");
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("edit.purge.histories", json!({})).unwrap();
+    assert_eq!(last_export(&s), Some((path.clone(), true)), "the history that held the exported state is gone");
+    s.execute("layer.new.layer", json!({})).unwrap();
+    assert_eq!(last_export(&s), Some((path, false)));
+}
+
+/// Moved pixels are in no document until they are dropped, so an export just before lacks the move.
+#[test]
+fn moved_pixels_are_a_change_before_they_are_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = path_in(&dir, "photo.png");
+    let mut s = edited();
+    s.edit("square", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(1, 1, 5, 5), &[0.5, 0.5, 0.5, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("file.export.quickExport", json!({"path": path})).unwrap();
+    s.execute("select.float", json!({"dx": 2})).unwrap();
+    assert_eq!(last_export(&s), Some((path, false)));
 }
 
 #[test]
 fn only_a_finished_export_of_the_whole_image_counts() {
-    let dir = folder("whole");
+    let dir = tempfile::tempdir().unwrap();
     let mut s = edited();
-    std::fs::create_dir_all(format!("{dir}/taken.png")).unwrap();
-    s.execute("file.export.quickExport", json!({"path": format!("{dir}/taken.png")})).unwrap_err();
-    s.execute("file.export.share", json!({"path": format!("{dir}/shared.jpg")})).unwrap();
+    std::fs::create_dir(dir.path().join("taken.png")).unwrap();
+    s.execute("file.export.quickExport", json!({"path": path_in(&dir, "taken.png")})).unwrap_err();
+    s.execute("file.export.share", json!({"path": path_in(&dir, "shared.jpg")})).unwrap();
     s.execute("file.export.saveForWebLegacy", json!({"format": "png24"})).unwrap();
     assert_eq!(last_export(&s), None, "a failed export, a temporary file and an estimate leave nothing to rely on");
 
-    let path = format!("{dir}/web.png");
+    let path = path_in(&dir, "web.png");
     s.execute("file.export.saveForWebLegacy", json!({"format": "png24", "path": path})).unwrap();
     assert_eq!(last_export(&s), Some((path, true)));
 }
 
 #[test]
 fn a_file_exported_over_counts_only_for_the_later_document() {
-    let path = format!("{}/photo.png", folder("over"));
+    let dir = tempfile::tempdir().unwrap();
+    let path = path_in(&dir, "photo.png");
     let mut s = edited();
     s.execute("file.export.quickExport", json!({"path": path})).unwrap();
     s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
     s.execute("file.export.quickExport", json!({"path": path})).unwrap();
-    assert_eq!(last_export(&s), Some((path, true)));
+    assert_eq!(last_export(&s), Some((path.clone(), true)));
     s.set_active(0);
     assert_eq!(last_export(&s), None, "the file no longer holds the first document");
+
+    for (command, params) in [("file.saveACopy", json!({"path": path})), ("layer.quickExportAsPng", json!({"path": path}))] {
+        s.set_active(0);
+        s.execute("file.export.quickExport", json!({"path": path})).unwrap();
+        s.set_active(1);
+        s.execute(command, params).unwrap();
+        s.set_active(0);
+        assert_eq!(last_export(&s), None, "{command} wrote over the file");
+    }
 }

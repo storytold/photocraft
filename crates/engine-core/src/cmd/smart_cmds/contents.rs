@@ -945,6 +945,7 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
         && st.path.is_none()
     {
         st.saved_revision = st.revision;
+        st.exported = None;
     }
     Ok(Some(warnings))
 }

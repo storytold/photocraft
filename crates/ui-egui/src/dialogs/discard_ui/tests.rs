@@ -315,18 +315,52 @@ fn the_question_names_the_file_the_document_was_exported_to() {
         }
         app
     };
-    for command in ["file.close", EXIT] {
+    let fields = |h: &mut Prompted| control(h, "ui.inspect", json!({}))["result"]["dialogs"][0]["fields"].clone();
+    for (command, ending) in [("file.close", "before closing?"), (EXIT, "before quitting?")] {
         for edit_after in [false, true] {
             let mut h = prompt_for(exported(edit_after, false), command, craft::host::target::Os::Linux);
             let told =
                 if edit_after { "has changed since it was exported to “mushroom.jpg”" } else { "exported to “mushroom.jpg” and has not changed since" };
-            assert!(h.query_by_label_contains(told).is_some(), "{command}: should say {told}");
-            let fields = control(&mut h, "ui.inspect", json!({}))["result"]["dialogs"][0]["fields"].clone();
-            assert_eq!(fields["exported"], json!({"path": "/pics/mushroom.jpg", "unchanged": !edit_after}), "{command}");
+            assert!(h.query_by(|node| node.label().is_some_and(|text| text.contains(told) && text.ends_with(ending))).is_some(), "{command}: {told}");
+            assert_eq!(fields(&mut h)["exported"], json!({"path": "/pics/mushroom.jpg", "unchanged": !edit_after}), "{command}");
         }
     }
-    let h = prompt_for(exported(false, true), "file.close", craft::host::target::Os::Linux);
+    let mut h = prompt_for(exported(false, true), "file.close", craft::host::target::Os::Linux);
     assert!(h.query_by_label_contains("mushroom.jpg").is_none(), "a browser download may have been cancelled");
+    assert!(fields(&mut h)["exported"].is_null());
+
+    let mut app = exported(false, false);
+    app.run("file.new", json!({"width": 8, "height": 8, "name": "mushroom.jpg"})).unwrap();
+    let written = app.session.active().unwrap().doc.clone();
+    app.session.exported_to(&written, "/pics/mushroom.jpg");
+    make_dirty(&mut app, 1);
+    let h = prompt_for(app, "file.close", craft::host::target::Os::Linux);
+    assert!(h.query_by_label_contains("to “pics/mushroom.jpg”").is_some(), "the file is not the document's own of that name");
+}
+
+/// Four corners placed with Perspective Crop, not applied yet.
+fn place_perspective_quad(app: &mut PhotocraftApp) {
+    let quad = [(1.0, 1.0), (6.0, 2.0), (6.0, 6.0), (1.0, 7.0)].map(craft::behavior::kurbo::Point::from);
+    app.canvas_tools.perspective.tool.set(Some(quad));
+}
+
+/// Closing drops an edit that is still open, so the question must not call the document unchanged since an export that
+/// lacks it. A box nobody moved is no edit.
+#[test]
+fn an_open_edit_is_a_change_since_the_export() {
+    let unchanged = |begin: fn(&mut PhotocraftApp), command: &str| {
+        let mut app = app_with_docs(1);
+        make_dirty(&mut app, 0);
+        begin(&mut app);
+        let written = app.session.active().unwrap().doc.clone();
+        app.session.exported_to(&written, "/pics/mushroom.jpg");
+        let mut h = prompt_for(app, command, craft::host::target::Os::Linux);
+        control(&mut h, "ui.inspect", json!({}))["result"]["dialogs"][0]["fields"]["exported"]["unchanged"].clone()
+    };
+    assert_eq!(unchanged(open_untouched_transform, "file.close"), json!(true));
+    assert_eq!(unchanged(open_transform, "file.close"), json!(false));
+    assert_eq!(unchanged(place_perspective_quad, EXIT), json!(false));
+    assert_eq!(unchanged(open_transform, "file.revert"), Value::Null, "no export bears on a revert");
 }
 
 /// "Apply to All" (a checkbox, as in Photoshop) gives the answer to every document still to ask about.

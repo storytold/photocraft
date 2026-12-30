@@ -217,7 +217,7 @@ impl crate::DocState {
             _ => return,
         };
         if self.doc.file_encoding.psd_merged_image != own {
-            Arc::make_mut(self.doc_mut()).file_encoding.psd_merged_image = own;
+            self.without_edit(|doc| Arc::make_mut(doc).file_encoding.psd_merged_image = own);
         }
     }
 

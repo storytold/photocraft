@@ -1668,19 +1668,29 @@ fn export_to(app: &mut PhotocraftApp, f: &Map<String, Value>, path: &str) -> Res
     let doc = source_document_from(whole.clone(), f)?;
     let source_profile = effective_source_profile(app, &doc);
     let r = write_export(app, &doc, f, path, &source_profile)?;
+    note_whole_export(app, &whole, f, path);
     if !f.contains_key("__layer") {
-        note_whole_export(app, &whole, path);
         record_step(app, f, path, None, false);
     }
     Ok(r)
 }
 
-/// Notes that `whole`, the open document as it was exported, went to `path`, for the question about unsaved changes. A
-/// browser download isn't noted: it can be cancelled and reports nothing back.
-fn note_whole_export(app: &mut PhotocraftApp, whole: &Arc<Document>, path: &str) {
-    if !app.services.write_unconfirmed {
+/// Notes that `whole`, the open document as it was exported with the settings `f`, went to `path`, for the question
+/// about unsaved changes. A part of the picture isn't noted: a layer, the artboards' area of a larger canvas, or a
+/// Canvas Size of the compact dialog that cuts the picture. Neither is a browser download, which can be cancelled and
+/// reports nothing back.
+fn note_whole_export(app: &mut PhotocraftApp, whole: &Arc<Document>, f: &Map<String, Value>, path: &str) {
+    let part = f.contains_key("__layer") || f.contains_key("__area") || canvas_cuts(whole, f);
+    if !part && !app.services.write_unconfirmed {
         app.session.exported_to(whole, path);
     }
+}
+
+/// Whether the compact dialog's canvas is smaller than the picture at its exported size.
+fn canvas_cuts(doc: &Document, f: &Map<String, Value>) -> bool {
+    let picture = export_pixels(f64::from(doc.size.width), f64::from(doc.size.height), f, None);
+    let canvas = legacy_canvas(f).ok().flatten();
+    canvas.zip(picture.ok()).is_some_and(|((width, height), (w, h))| width < w || height < h)
 }
 
 /// Hands an Export As of the whole document, or of an artboard (#18695), to an action being recorded and to the
@@ -1784,10 +1794,10 @@ fn export_sizes(app: &mut PhotocraftApp, f: &Map<String, Value>, rows: &[ScaleRo
             if cfg!(target_arch = "wasm32") { Publish::Replace } else { Publish::NewOnly },
         )?);
     }
-    if !f.contains_key("__layer")
-        && let Some(name) = names.first()
-    {
-        note_whole_export(app, &whole, &std::path::Path::new(dir).join(name).to_string_lossy());
+    // The question names one file: the largest.
+    let largest = rows.iter().zip(&names).max_by(|(a, _), (b, _)| a.size.factor().total_cmp(&b.size.factor()));
+    if let Some((_, name)) = largest {
+        note_whole_export(app, &whole, f, &std::path::Path::new(dir).join(name).to_string_lossy());
     }
     let template = "Exported {n} files";
     app.ui.status = crate::i18n::fmt(tl!(template), &[("n", &exported.len().to_string())]);
@@ -1836,6 +1846,7 @@ fn write_export_file(
         (Publish::Replace, _) => services.write.as_mut().ok_or("no writer configured")?,
     };
     write(path, &bytes)?;
+    app.session.file_replaced(path);
     // The size the way Image Size and Canvas Size write one: the locale's decimal mark and unit names (#19302).
     let size = craft::ui::runtime::env::Env::of_root(app.ctx()).units().file_size(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
     let template = "Exported {path} ({size})";
@@ -1891,8 +1902,8 @@ pub(crate) fn replay(app: &mut PhotocraftApp, params: &Value) -> Result<Value, S
     let publish = if folder_entry { Publish::Entry } else { Publish::Replace };
     let source_profile = effective_source_profile(app, &doc);
     let r = write_export_file(app, &doc, &f, path, &source_profile, publish)?;
-    if params.get("artboard").is_none() {
-        note_whole_export(app, &whole, path);
+    if area.is_none() {
+        note_whole_export(app, &whole, &f, path);
     }
     Ok(r)
 }
