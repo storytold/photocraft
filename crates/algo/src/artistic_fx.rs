@@ -44,6 +44,20 @@ impl Win {
     fn sample(&self, x: f32, y: f32) -> Px {
         let fx = (x - 0.5 - self.r.x0 as f32).clamp(0.0, (self.w - 1) as f32);
         let fy = (y - 0.5 - self.r.y0 as f32).clamp(0.0, (self.h - 1) as f32);
+        self.bilinear(fx, fy)
+    }
+    /// Bilinear sample displaced from integer pixel `(x, y)` by `(dx, dy)`, clamped to `clip`
+    /// when given (intersected with the window) and otherwise to the window.
+    fn sample_shifted(&self, x: i32, y: i32, dx: f32, dy: f32, clip: Option<Rect>) -> Px {
+        let (x0, y0, x1, y1) = match clip.map(|c| c.intersect(&self.r)).filter(|c| !c.is_empty()) {
+            Some(c) => ((c.x0 - self.r.x0) as f32, (c.y0 - self.r.y0) as f32, (c.x1 - 1 - self.r.x0) as f32, (c.y1 - 1 - self.r.y0) as f32),
+            None => (0.0, 0.0, (self.w - 1) as f32, (self.h - 1) as f32),
+        };
+        let fx = ((x - self.r.x0) as f32 + dx).clamp(x0, x1.max(x0));
+        let fy = ((y - self.r.y0) as f32 + dy).clamp(y0, y1.max(y0));
+        self.bilinear(fx, fy)
+    }
+    fn bilinear(&self, fx: f32, fy: f32) -> Px {
         let (x0, y0) = (fx.floor() as usize, fy.floor() as usize);
         let (x1, y1) = ((x0 + 1).min(self.w - 1), (y0 + 1).min(self.h - 1));
         let (ax, ay) = (fx - x0 as f32, fy - y0 as f32);
@@ -765,6 +779,11 @@ pub(crate) fn reach(effects: &[GalleryEffect]) -> i32 {
 
 /// Runs a stack of effects over `out` (the source covers `out` grown by [`reach`]).
 pub(crate) fn run(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
+    run_in(effects, src, out, ctx, None)
+}
+
+/// Runs a stack of effects over `out`, clamping Distort source lookups to `sel` when given.
+pub(crate) fn run_in(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx, sel: Option<Rect>) -> Vec<f32> {
     let n = src.ch;
     let r = src.rect;
     let (w, h) = (r.width() as usize, r.height() as usize);
@@ -777,7 +796,7 @@ pub(crate) fn run(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx) 
     // The reach that sized `src` comes from the clamped values, so the pixels must use them too.
     let cover = glow_cover(effects, src, r, ctx);
     for e in effects.iter().map(GalleryEffect::clamped) {
-        apply(&e, &mut win, &hidden, ctx, alpha, cover.as_deref());
+        apply(&e, &mut win, &hidden, ctx, alpha, cover.as_deref(), sel);
     }
     finish(&win, src, out, ctx)
 }
@@ -793,11 +812,12 @@ pub(crate) fn is_global(effects: &[GalleryEffect]) -> bool {
 pub(crate) struct Prepared {
     traced: cutout::Traced,
     rest: Vec<GalleryEffect>,
+    sel: Option<Rect>,
 }
 
 impl Prepared {
     /// `None` for a stack that has no Cutout (it runs tile by tile as usual).
-    pub(crate) fn new(effects: &[GalleryEffect], src: &Image, ctx: &Ctx) -> Option<Prepared> {
+    pub(crate) fn new(effects: &[GalleryEffect], src: &Image, ctx: &Ctx, sel: Option<Rect>) -> Option<Prepared> {
         // Held to the declared ranges once here (see `run`), so the traced shapes and the tiles agree.
         let effects = &effects.iter().map(GalleryEffect::clamped).collect::<Vec<_>>();
         let last = effects.iter().rposition(|e| e.filter == F::Cutout)?;
@@ -810,10 +830,10 @@ impl Prepared {
         let hidden = hidden_mask(src, r, ctx);
         let cover = glow_cover(before, src, r, ctx);
         for e in before {
-            apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref());
+            apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref(), sel);
         }
         let traced = cutout::trace(&win.c, cutout_rect(r), &cutout_settings(effects.get(last)?));
-        Some(Prepared { traced, rest: effects.get(last + 1..).unwrap_or_default().to_vec() })
+        Some(Prepared { traced, rest: effects.get(last + 1..).unwrap_or_default().to_vec(), sel })
     }
 
     /// The stack's result over `out` (`src` is the image it was prepared from).
@@ -828,7 +848,7 @@ impl Prepared {
         let hidden = hidden_mask(src, r, ctx);
         let cover = glow_cover(&self.rest, src, r, ctx);
         for e in &self.rest {
-            apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref());
+            apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref(), self.sel);
         }
         finish(&win, src, out, ctx)
     }
@@ -863,12 +883,13 @@ fn glow_cover(effects: &[GalleryEffect], src: &Image, r: Rect, ctx: &Ctx) -> Opt
     cover.iter().any(|a| *a < 1.0).then_some(cover)
 }
 
-/// Applies one gallery effect to the working window in place, whose alpha is `cover` (see [`glow_cover`]). Each category
-/// handles its own filters and reports whether the effect was one of them.
-fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Option<&Image>, cover: Option<&[f32]>) {
+/// Applies one gallery effect to the working window in place, whose alpha is `cover` (see [`glow_cover`]), clamping
+/// Distort source lookups to `sel` when given. Each category handles its own filters and reports whether the effect
+/// was one of them.
+fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Option<&Image>, cover: Option<&[f32]>, sel: Option<Rect>) {
     let handled = apply_artistic(e, win)
         || apply_brush_strokes(e, win)
-        || apply_distort(e, win, cover)
+        || apply_distort(e, win, cover, sel)
         || apply_sketch(e, win, ctx)
         || apply_stylize_texture(e, win, hidden, ctx, alpha);
     debug_assert!(handled, "every gallery filter belongs to a category");
@@ -1261,7 +1282,7 @@ pub(crate) fn glass_bytes(effects: &[GalleryEffect], global: Option<(u64, u64)>,
 /// How far Glass moves every pixel of `r` along x and y: the slope of its texture times a gain. The numbers for Frosted fit the
 /// measurements in #28680 (Distortion, Scaling) and #28688 (Smoothness). The other textures were measured at the default
 /// Smoothness of 3 only and are there as before.
-fn glass_shifts(e: &GalleryEffect, r: Rect) -> Vec<(f32, f32)> {
+fn glass_shifts(e: &GalleryEffect, r: Rect, origin: (i32, i32)) -> Vec<(f32, f32)> {
     let (distortion, smoothness, scale) = (e.get("distortion"), e.get("smoothness"), (e.get("scaling") / 100.0).clamp(0.5, 2.0));
     let kind = e.choice("texture");
     let (step, blur) = glass_step_and_blur(e);
@@ -1282,7 +1303,7 @@ fn glass_shifts(e: &GalleryEffect, r: Rect) -> Vec<(f32, f32)> {
     let margin = gs(blur) as usize + step;
     let (w, h) = (r.width() as usize + 2 * margin, r.height() as usize + 2 * margin);
     let place = |start: i32, i: usize| (i64::from(start) - margin as i64 + i as i64) as f32;
-    let raw: Vec<f32> = (0..w * h).map(|i| texture(kind, place(r.x0, i % w), place(r.y0, i / w), scale)).collect();
+    let raw: Vec<f32> = (0..w * h).map(|i| texture(kind, place(r.x0 - origin.0, i % w), place(r.y0 - origin.1, i / w), scale)).collect();
     let mut soft = raw.clone();
     if blur >= 0.3 {
         blur1(&mut soft, w, h, blur);
@@ -1300,7 +1321,7 @@ fn glass_shifts(e: &GalleryEffect, r: Rect) -> Vec<(f32, f32)> {
 }
 
 /// Distort filters.
-fn apply_distort(e: &GalleryEffect, win: &mut Win, cover: Option<&[f32]>) -> bool {
+fn apply_distort(e: &GalleryEffect, win: &mut Win, cover: Option<&[f32]>, sel: Option<Rect>) -> bool {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
     let bg = rgb(e.background);
@@ -1335,10 +1356,11 @@ fn apply_distort(e: &GalleryEffect, win: &mut Win, cover: Option<&[f32]>) -> boo
             }
         }
         F::Glass => {
+            let origin = sel.map_or((0, 0), |s| (s.x0, s.y0));
             let src = Win { r: win.r, w, h, c: win.c.clone() };
-            for (i, (dx, dy)) in glass_shifts(e, win.r).into_iter().enumerate() {
+            for (i, (dx, dy)) in glass_shifts(e, win.r, origin).into_iter().enumerate() {
                 let (x, y) = win.xy(i);
-                win.c[i] = src.sample(x as f32 + 0.5 + dx, y as f32 + 0.5 + dy);
+                win.c[i] = src.sample_shifted(x, y, dx, dy, sel);
             }
         }
         F::OceanRipple => {
@@ -1357,7 +1379,7 @@ fn apply_distort(e: &GalleryEffect, win: &mut Win, cover: Option<&[f32]>) -> boo
                 let (fx, fy) = (x as f32 / s, y as f32 / s);
                 let dx = shift(vnoise(fx, fy, 111));
                 let dy = shift(vnoise(fx, fy, 112));
-                win.c[i] = src.sample(x as f32 + 0.5 + dx, y as f32 + 0.5 + dy);
+                win.c[i] = src.sample_shifted(x, y, dx, dy, sel);
             }
         }
         _ => return false,

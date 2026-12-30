@@ -54,6 +54,8 @@ pub mod features;
 #[cfg(test)]
 mod filter_gallery_diffuse_glow_tests;
 #[cfg(test)]
+mod filter_gallery_distort_selection_tests;
+#[cfg(test)]
 mod filter_gallery_glass_tests;
 #[cfg(test)]
 mod filter_gallery_ocean_ripple_magnitude_tests;
@@ -1733,10 +1735,11 @@ fn apply_tiled_with_impl(
             return None;
         }
     }
+    let sel_bounds = selection.filter(|sel| !crate::selection::default_selected(sel)).map(Surface::content_bounds).filter(|r| !r.is_empty());
     let shared = (halo == Halo::Bounds).then(|| global_source(surface, params, area, bounds));
     // A Filter Gallery stack with a Cutout traces the whole image once; tiles only fill it in.
     let gallery = match (params, &shared) {
-        (FilterParams::FilterGallery { effects }, Some(src)) => artistic_fx::Prepared::new(effects, src, &ctx),
+        (FilterParams::FilterGallery { effects }, Some(src)) => artistic_fx::Prepared::new(effects, src, &ctx, sel_bounds),
         _ => None,
     };
     if ctl.cancelled() {
@@ -1874,6 +1877,7 @@ fn apply_tiled_with_impl(
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
                 FilterParams::HsbHsl { input, output } if rgb_document => Some(other2::hsb_hsl(src, *t, &ctx, input, output, fmt.sample)),
                 FilterParams::TraceContour { level, upper } => Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample)),
+                FilterParams::FilterGallery { ref effects } => Some(artistic_fx::run_in(effects, src, *t, &ctx, sel_bounds)),
                 _ => Some(kernel(params, src, *t, &ctx)),
             },
         }) else {
