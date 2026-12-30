@@ -242,7 +242,8 @@ pub(crate) fn mezzo_threshold(kind: MezzotintType, x: i32, y: i32, c: u32, seed:
         } else if s < 0.6 {
             (2.0 * s - 0.4) / 1.2
         } else {
-            1.0 - (1.0 - s) * (1.0 - s) / 0.48
+            // Keep the threshold below 1.0 even when subtraction rounds up, so a pure-white channel stays white.
+            (1.0 - (1.0 - s) * (1.0 - s) / 0.48).min(1.0_f32.next_down())
         }
     };
     match kind {

@@ -88,9 +88,22 @@ fn mezzotint_strokes_threshold_survives_coordinate_limits() {
         for x in [i32::MAX - 1, i32::MAX, i32::MIN, i32::MIN + 1] {
             for y in [-1, 0, i32::MAX, i32::MIN] {
                 let t = mezzo_threshold(kind, x, y, 0, 0);
-                assert!((0.0..=1.0).contains(&t), "{kind:?} at ({x}, {y}): {t}");
+                assert!((0.0..1.0).contains(&t), "{kind:?} at ({x}, {y}): {t}");
             }
         }
+    }
+}
+
+#[test]
+fn mezzotint_strokes_keep_pure_white() {
+    // At the origin, this seed makes the upper threshold formula round to 1.0 before capping.
+    let seed = 15_907_904;
+    let r = Rect::new(0, 0, 1, 1);
+    let mut src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    src.fill_rect(r, &[1.0; 4]);
+    for kind in [MezzotintType::ShortStrokes, MezzotintType::MediumStrokes, MezzotintType::LongStrokes] {
+        let out = crate::apply(&src, &FilterParams::Mezzotint { kind, seed }, r, r, None);
+        assert_eq!(out.read_region(r), [1.0; 4], "{kind:?}");
     }
 }
 
