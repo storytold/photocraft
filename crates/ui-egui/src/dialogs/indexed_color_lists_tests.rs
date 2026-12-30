@@ -29,7 +29,8 @@ fn list_of(value: &str) -> Vec<String> {
 fn indexed_color_lists_are_ordered_labelled_and_grouped() {
     assert_eq!(
         list_of("Local (Selective)"),
-        ["Exact", "System (Mac OS)", "System (Windows)", "Web", "Uniform", "―", "Local (Perceptual)", "Local (Selective)", "Local (Adaptive)"]
+        // #7320 adds the loaded/custom table's own entry after the Local group.
+        ["Exact", "System (Mac OS)", "System (Windows)", "Web", "Uniform", "―", "Local (Perceptual)", "Local (Selective)", "Local (Adaptive)", "―", "Custom…"]
     );
     assert_eq!(list_of("Black and White"), ["None", "―", "Black and White", "Primaries", "Web"]);
     assert_eq!(list_of("None"), ["None", "―", "Foreground Color", "Background Color", "White", "Black", "50% Gray", "Netscape Gray", "―", "Custom…"]);

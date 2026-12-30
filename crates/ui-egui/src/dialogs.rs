@@ -218,7 +218,8 @@ pub(crate) mod params {
             check: Some(filter_dialog::check),
             footer: Some(color_table_ui::footer_action),
             cancel: Some(filter_dialog::cancel),
-            ..ParamFamily::new(|key| key == "image.mode.colorTable", filter_dialog::run)
+            // Color Table, and Indexed Color's Palette: Custom… grid, share the Load…/Save… actions.
+            ..ParamFamily::new(|key| key == color_table_ui::COMMAND || key == color_table_ui::INDEXED_COLOR, filter_dialog::run)
         },
         ParamFamily {
             check: Some(contact_sheet_ui::check),
@@ -1277,6 +1278,7 @@ pub(crate) mod color_settings_dialog;
 mod color_settings_policy_greying_tests;
 pub mod color_table_ui;
 pub(crate) mod conditional_mode_change_dialog;
+// The editable palette grid and palette files shared by the Color Table and Indexed Color dialogs (#7320).
 pub(crate) mod contact_sheet_ui;
 pub(crate) mod content_credentials_prompt;
 pub mod convert_layers_prompt;
@@ -1413,6 +1415,7 @@ mod number_field_letter_filter_tests;
 mod open_profile_modified_tests;
 pub mod open_prompt;
 pub mod palette;
+pub(crate) mod palette_file_ui;
 pub mod paragraph_text_size;
 pub mod paste_vector_ui;
 #[cfg(test)]

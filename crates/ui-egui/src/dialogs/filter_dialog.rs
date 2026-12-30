@@ -1139,6 +1139,15 @@ pub(crate) fn fields(app: &PhotocraftApp, command: &str, params: &[Param]) -> Di
     if command == super::rotate_canvas_ui::COMMAND {
         super::rotate_canvas_ui::open_values(&mut fields);
     }
+    // Indexed Color's Palette: Custom… starts from the document's table, else from the palette the
+    // dialog opens on, so the grid always has entries to edit. (Color Table is not seeded: its row
+    // shows the document's table until a Load… or an edit fills `colors`, which keeps its Reset and
+    // params as main has them.) #7320.
+    if command == rows::INDEXED_COLOR {
+        let colors = crate::dialogs::palette_file_ui::opening_table(app);
+        crate::dialogs::palette_file_ui::set_table(&mut fields, crate::dialogs::palette_file_ui::CUSTOM_FIELD, &colors);
+        crate::dialogs::palette_file_ui::set_transparent(&mut fields, crate::dialogs::palette_file_ui::document_table(app).and_then(|(_, t)| t));
+    }
     if command == super::shadows_highlights_dialog::COMMAND {
         super::shadows_highlights_dialog::open_values(app.ctx(), &mut fields);
     }
@@ -1779,7 +1788,7 @@ fn builder(
         if let Some(patterns) = &patterns {
             dialog = dialog.patterns(crate::panels::preset_browser::pattern_source(patterns.clone()));
         }
-        if key == "image.mode.colorTable" {
+        if key == crate::color_table_ui::COMMAND || key == rows::INDEXED_COLOR {
             dialog = dialog.extra_buttons(vec![
                 ("load".to_owned(), FooterButton::new(tl!("Load…").to_string(), DialogRole::Other).stays_open(true)),
                 ("save".to_owned(), FooterButton::new(tl!("Save…").to_string(), DialogRole::Other).stays_open(true)),
@@ -2692,7 +2701,18 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         const KEEP: &[&str] = &["coalesce", "target", "layer", "channel", "targetChannel", "document"];
         map.retain(|key, _| key.starts_with('_') || KEEP.contains(&key.as_str()) || schema.has_key(key));
     }
-    params_of(&map)
+    // Indexed Color's table belongs to Palette: Custom only (#7320); `paletteColors` and the explicit
+    // `transparent` are dropped for a preset (the Color Table preset rule ran above, on `map`).
+    final_params(command, fields, &map)
+}
+
+/// The dialog values as the command's parameters, with Indexed Color's Palette: Custom… keys dropped
+/// unless Palette is Custom (#7320).
+fn final_params(command: &str, fields: &DialogFields, map: &Map<String, Value>) -> Value {
+    if command == rows::INDEXED_COLOR {
+        return crate::color_table_ui::indexed_color_params(fields, params_of(map));
+    }
+    params_of(map)
 }
 
 /// Send Save Selection's destination as the channel selector its choice id stands for.
