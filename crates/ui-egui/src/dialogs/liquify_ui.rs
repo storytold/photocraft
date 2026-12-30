@@ -899,6 +899,13 @@ impl LiquifyApp {
 /// Opens the workspace on the active layer.
 pub fn open(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<DialogId, String> {
     let (layer, surf, target) = crate::distort_ui::dialog_source(app, photocraft_engine::distort_cmds::LIQUIFY)?;
+    if let Err(error) = photocraft_engine::filters::check_liquify_target(&app.session, &json!({"target": target})) {
+        let message = error.to_string();
+        if message == photocraft_engine::filters::LIQUIFY_EMPTY {
+            crate::dialogs::alerts::alert(app, crate::app::refusal_status(&message));
+        }
+        return Err(message);
+    }
     let canvas = app.session.active().ok_or("no document")?.doc.bounds();
     open_on(app, layer, surf.clone(), target, Vec::new(), auto_cell(canvas), None)
 }

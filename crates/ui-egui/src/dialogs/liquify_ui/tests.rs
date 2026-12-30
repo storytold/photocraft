@@ -987,6 +987,15 @@ fn the_preview_and_backdrop_match_the_canvas_on_a_managed_document() {
             for alpha in [1.0, 0.37, 0.0] {
                 for component in [false, true] {
                     let mut app = managed_app(profile, depth, [0.55, 0.35, 0.25, alpha]);
+                    if alpha == 0.0 && !component {
+                        // Liquify needs paint on the layer (#30786). Keep every pixel under test fully transparent.
+                        app.session
+                            .edit("paint outside the canvas", |doc, active| {
+                                doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().write_pixel(-1, 0, &[1.0; 4]);
+                                Ok(())
+                            })
+                            .unwrap();
+                    }
                     if component {
                         app.run("channel.target", json!({"colors": [0, 2]})).unwrap();
                     }

@@ -1373,6 +1373,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
     use photocraft_engine::filters::BOX_BLUR_EMPTY;
     use photocraft_engine::filters::DIFFUSE_EMPTY;
+    use photocraft_engine::filters::LIQUIFY_EMPTY;
     use photocraft_engine::filters::MINIMUM_EMPTY;
     use photocraft_engine::filters::MOTION_BLUR_EMPTY;
     use photocraft_engine::filters::OFFSET_EMPTY;
@@ -1398,6 +1399,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         BRIGHTNESS_CONTRAST_EMPTY,
         DIFFUSE_EMPTY,
         BOX_BLUR_EMPTY,
+        LIQUIFY_EMPTY,
         MINIMUM_EMPTY,
         OFFSET_EMPTY,
         GLOBAL_LIGHT_BACKGROUND_ONLY,
@@ -1422,6 +1424,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         let before = error.strip_suffix(reason).filter(|before| before.is_empty() || before.ends_with(": "))?;
         let text = match reason {
             BOX_BLUR_EMPTY => tl!("Could not complete the Box Blur command because the selected area is empty."),
+            LIQUIFY_EMPTY => tl!("Liquify needs pixels to warp. The layer is empty."),
             MINIMUM_EMPTY => tl!("Could not complete the Minimum command because the selected area is empty."),
             OFFSET_EMPTY => tl!("Could not complete the Offset command because the selected area is empty."),
             GLOBAL_LIGHT_BACKGROUND_ONLY => tl!("the document has only the Background layer"),
