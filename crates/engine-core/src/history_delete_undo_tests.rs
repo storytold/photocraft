@@ -543,11 +543,7 @@ fn an_edit_after_an_action_whose_edits_cancel_out_and_that_deletes_a_snapshot_is
     assert!(s.active().unwrap().coalesce.is_some(), "the edit is open for merging as the action starts");
     play_set(
         &mut s,
-        vec![
-            ("image.adjustments.invert", json!({})),
-            ("image.adjustments.invert", json!({})),
-            ("history.deleteSnapshot", json!({"snapshot": snap})),
-        ],
+        vec![("image.adjustments.invert", json!({})), ("image.adjustments.invert", json!({})), ("history.deleteSnapshot", json!({"snapshot": snap}))],
     );
     assert!(s.active().unwrap().snapshots().iter().all(|sn| sn.id != snap), "the snapshot is deleted");
     edit(&mut s, 40);
