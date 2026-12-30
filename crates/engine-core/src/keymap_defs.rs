@@ -167,7 +167,8 @@ fn overrides_of(shortcuts: &BTreeMap<String, String>, alternates: &BTreeMap<Stri
         // The app gives the Lock Layers dialog its key only while no other command has it, and older settings can lack the
         // removal of Toggle Preview Mode's (#27199). A saved main key, or its removal, stands either way.
         if APP_COMMANDS.iter().any(|(app, _)| id == app) && !shortcuts.contains_key(id) {
-            let other = |other: &str| other != id && !REMOVED_COMMANDS.contains(&other);
+            // A key used inside a workspace has that workspace's scope, so both can have the same one.
+            let other = |other: &str| other != id && !REMOVED_COMMANDS.contains(&other) && crate::prefs::taskspaces::taskspace_key(other).is_none();
             let others = shortcuts.iter().filter(|(id, _)| other(id)).map(|(_, key)| key);
             let further = alternates.iter().filter(|(id, _)| other(id)).flat_map(|(_, keys)| keys);
             if others.chain(further).any(|key| normalize_shortcut(key) == default.main) {
@@ -277,6 +278,12 @@ mod tests {
         assert_eq!(set.get(PREVIEW_MODE.0).map(String::as_str), Some(""));
         let prefs = Preferences { shortcuts: set, alternate_shortcuts: alternates, ..Default::default() };
         assert_eq!(prefs_overrides(&prefs).get(PREVIEW_MODE.0), Some(&[][..]));
+
+        // A further key brings the default back, also while a tool inside a workspace has the same key.
+        let mut prefs = Preferences::default();
+        prefs.alternate_shortcuts.insert(PREVIEW_MODE.0.into(), vec!["F7".into()]);
+        prefs.shortcuts.insert("selectMask.hand".into(), PREVIEW_MODE.1.into());
+        assert_eq!(prefs_overrides(&prefs).get(PREVIEW_MODE.0), Some(&[PREVIEW_MODE.1.to_owned(), "F7".to_owned()][..]));
 
         // Its default key is no change.
         overrides.insert(PREVIEW_MODE.0.to_owned(), vec![PREVIEW_MODE.1.to_owned()]);
