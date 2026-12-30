@@ -258,7 +258,7 @@ impl WebSettings {
             WebMetadata::All => "all",
         };
         let matte = self.matte.map_or("none".to_string(), |c| format!("#{:02x}{:02x}{:02x}", to8(c[0]), to8(c[1]), to8(c[2])));
-        let mut p = json!({"format": format, "palette": palette, "colors": self.colors, "dither": dither, "ditherAmount": (self.dither_amount * 100.0).round(), "transparency": self.transparency, "matte": matte, "interlaced": self.interlaced, "webSnap": (self.web_snap * 100.0).round(), "quality": self.quality, "lossless": self.lossless, "progressive": self.progressive, "optimized": self.optimized, "embedIcc": self.embed_icc, "metadata": metadata, "convertToSrgb": self.convert_to_srgb});
+        let mut p = json!({"format": format, "palette": palette, "colors": self.colors, "dither": dither, "ditherAmount": self.dither_amount * 100.0, "transparency": self.transparency, "matte": matte, "interlaced": self.interlaced, "webSnap": self.web_snap * 100.0, "quality": self.quality, "lossless": self.lossless, "progressive": self.progressive, "optimized": self.optimized, "embedIcc": self.embed_icc, "metadata": metadata, "convertToSrgb": self.convert_to_srgb});
         if let Some(table) = &self.color_table {
             p["colorTable"] = json!(table.iter().map(|c| rgb_hex(*c)).collect::<Vec<_>>());
         }
@@ -268,6 +268,13 @@ impl WebSettings {
         }
         p
     }
+}
+
+#[test]
+fn fractional_percentages_survive_a_settings_round_trip() {
+    let settings = WebSettings::from_params(&json!({"webSnap": 5.4, "ditherAmount": 37.25}), "test").unwrap();
+    let replay = WebSettings::from_params(&settings.to_params(), "test").unwrap();
+    assert_eq!(replay, settings);
 }
 
 /// A palette colour in command/control-channel notation.
