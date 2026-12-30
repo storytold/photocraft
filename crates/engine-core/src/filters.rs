@@ -641,6 +641,9 @@ fn no_visible_pixels_refusal(s: &Session, p: &Value, message: &str, count_beside
 /// The alert for a filter that cannot run on an empty pixel layer.
 pub const SELECTED_AREA_EMPTY: &str = "Could not complete the command because the selected area is empty.";
 
+/// The reference application's alert for Motion Blur on a pixel layer with nothing on it (#31166).
+pub const MOTION_BLUR_EMPTY: &str = "Could not complete the Motion Blur command because the selected area is empty.";
+
 /// Whether the filter `id` is refused on an empty pixel layer. Other filters still run there: some, like Clouds, fill it.
 pub(crate) fn requires_pixels(id: &str) -> bool {
     matches!(
@@ -681,21 +684,13 @@ pub(crate) fn requires_pixels(id: &str) -> bool {
 /// Check the resolved pixel target before editing (#27719, #30223, #31760). Masks, channels and
 /// an empty selected part of a painted layer still run.
 pub(crate) fn empty_layer_refusal(s: &Session, p: &Value) -> Result<()> {
-    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
-        return Ok(());
-    }
-    let id = crate::commands::layer_param(s, p)?;
-    let d = s.active().ok_or(EngineError::NoDocument)?;
-    let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-    if let LayerContent::Raster(surface) = &layer.content
-        // Without alpha every pixel is covered, also where nothing is stored.
-        && surface.format().alpha
-        && !crate::adjust_cmds::has_visible_pixels(surface, d.doc.bounds())?
-        && !paint_beside_canvas(surface, d.doc.bounds())?
-    {
-        return Err(EngineError::Other(SELECTED_AREA_EMPTY.into()));
-    }
-    Ok(())
+    no_visible_pixels_refusal(s, p, SELECTED_AREA_EMPTY, true)
+}
+
+/// Why Motion Blur with `p` must stop before it edits anything (#31166): the same empty pixel layer the filters in
+/// [`requires_pixels`] refuse, with the message naming Motion Blur.
+pub(crate) fn motion_blur_refusal(s: &Session, p: &Value) -> Result<()> {
+    no_visible_pixels_refusal(s, p, MOTION_BLUR_EMPTY, true)
 }
 
 /// Whether `s` has a visible pixel beside the canvas that differs from the default pixel (#27719). In a layer that is
@@ -891,6 +886,9 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         && s.active().zip(layer).and_then(|(d, id)| d.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)))
     {
         label = name.to_string();
+    }
+    if id == "filter.blur.motionBlur" {
+        motion_blur_refusal(s, p)?;
     }
     let id = id.to_string();
     let p = p.clone();
