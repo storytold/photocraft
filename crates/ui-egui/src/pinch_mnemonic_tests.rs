@@ -22,6 +22,9 @@ fn alt_a_targets_the_amount_number() {
     h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
     h.run_steps(2);
     assert!(h.query_by_label("Cancel").is_some());
+    h.get_by_label("Cancel").focus();
+    h.run_steps(2);
+    assert!(!h.get_by_role_and_label(Role::SpinButton, "Amount").is_focused());
     h.key_press_modifiers(Modifiers::ALT, Key::A);
     h.run_steps(3);
     let amount = h.get_by_role_and_label(Role::SpinButton, "Amount");
