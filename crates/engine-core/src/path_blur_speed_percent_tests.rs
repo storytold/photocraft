@@ -86,6 +86,9 @@ fn an_old_record_without_a_speed_looks_as_it_did() {
     s.execute(ID, json!({})).unwrap();
     assert_eq!(recorded(&s)["speedPercent"], json!(50));
     assert_ne!(shown(&s), pixels);
+    // An edit that names a speed in pixels alone replaces it.
+    s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"speed": 50}})).unwrap();
+    assert_eq!((recorded(&s).get("speedPercent"), shown(&s)), (None, pixels));
 
     // An action raises `playing`, a batch or a droplet `batch_depth`.
     for (playing, batch_depth) in [(1, 0), (0, 1)] {
