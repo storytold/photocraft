@@ -93,6 +93,15 @@ fn automatic_colours_also_trim_a_given_web_table() {
 }
 
 #[test]
+fn automatic_colours_apply_edits_to_the_original_table_indices() {
+    let px = [[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]];
+    let st = settings(json!({"preset": "GIF Restrictive", "colorTable": ["#000000", "#ff0000", "#0000ff"], "colorTableEdits": {"2": "#00ff00"}}));
+    let out = encode(&px, 2, &st);
+    assert_eq!(out.preview.as_slice(), &[255, 0, 0, 255, 0, 255, 0, 255]);
+    assert_eq!(out.colors, Some(2));
+}
+
+#[test]
 fn gif_restrictive_through_the_engine_holds_only_the_documents_colours() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 16, "height": 16, "background": "white"})).unwrap();
