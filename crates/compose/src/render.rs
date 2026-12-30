@@ -941,15 +941,15 @@ pub fn render_layer_in(doc: &Document, layer: &Layer, rect: Rect) -> Buffer {
         return Buffer::transparent(Rect::EMPTY);
     }
     let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
-    // A lone layer: a deep knockout reveals transparency, not the document's Background.
-    let cx = Ctx { doc: None, ..Ctx::for_doc(doc, &patterns) };
+    // Keep artboard ancestry and isolate knockouts from the document's Background.
+    let cx = Ctx::for_doc(doc, &patterns);
     let lab = doc.mode == photocraft_color::ColorMode::Lab;
     let hdr = doc.depth == photocraft_color::SampleType::F32;
     let eight_bit = eight_bit_rgb(doc);
     let cmyk = cmyk_space(doc);
     photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
         let mut buf = Buffer::transparent(rect);
-        in_blend_space(lab, hdr, eight_bit, || composite_stack_at(std::slice::from_ref(layer), &mut buf, &cx, advanced::Scope::ROOT));
+        in_blend_space(lab, hdr, eight_bit, || composite_stack_at(std::slice::from_ref(layer), &mut buf, &cx, advanced::Scope::ISOLATED));
         buf
     })
 }

@@ -10,7 +10,7 @@ use craft::ui::display::Text;
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
-use craft::ui::runtime::env::Env;
+use craft::ui::runtime::env::{Env, UnitKind};
 use craft::ui::sections::Section;
 use craft::ui::style::TypeRole;
 use photocraft_engine::type_extra_cmds::{KANA_FEATURE_TAG, PROPORTIONAL_METRICS_COMMAND, ROMAN_ITALIC_FEATURE_TAG};
@@ -50,12 +50,14 @@ pub(crate) fn opentype_command(tag: &str) -> Option<&'static str> {
 /// [`EAST_ASIAN_OPENTYPE_BUTTONS`] as the Character controls draw them, pressed and enabled as the Type menu shows the
 /// same rows: Kana and Roman Italics need Japanese text in a font with the feature, Proportional Metrics is always on
 /// and greyed. A greyed button's tooltip says why. A pixel layer selected beside the type layers greys only the menu's
-/// rows (#32344).
-fn east_asian_opentype_rows(app: &PhotocraftApp) -> Vec<OpenTypeRow> {
+/// rows (#32344). With `preview`, a preview of the target's document, Kana and Roman Italics are pressed as it has them.
+fn east_asian_opentype_rows(app: &PhotocraftApp, preview: Option<&photocraft_doc::Document>) -> Vec<OpenTypeRow> {
     EAST_ASIAN_OPENTYPE_BUTTONS
         .iter()
         .map(|&(tag, id, name, icon)| {
-            let row = OpenTypeRow::new(tag, tl!(name), icon).on(Some(crate::view_cmds::checked(app, id).unwrap_or(false)));
+            let previewed = (id != PROPORTIONAL_METRICS_COMMAND).then(|| values::japanese_toggle_in(app, preview, tag)).flatten();
+            let on = previewed.or_else(|| crate::view_cmds::checked(app, id)).unwrap_or(false);
+            let row = OpenTypeRow::new(tag, tl!(name), icon).on(Some(on));
             if crate::menus::is_enabled_after_transform(app, id) {
                 row
             } else if id == PROPORTIONAL_METRICS_COMMAND {
@@ -100,6 +102,15 @@ pub fn character_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bo
     type_sections(app, ui, !paragraph, paragraph, true);
 }
 
+/// A section of a type layer's Properties page. The inspector's widget ids change with the layer, so each would start open
+/// on every layer: the open state is kept for the session under `name`, for every type layer in every document (#31507).
+pub(super) fn page_section(ui: &mut egui::Ui, name: &'static str, title: &'static str, mut body: impl FnMut(&mut egui::Ui)) {
+    let key = egui::Id::unique("properties.type_layer.section_open").with(name);
+    let mut open = ui.ctx().data(|data| data.get_temp(key)).unwrap_or(true);
+    Section::new(title).open(Bind::bound(&mut open)).show(ui, |ui, _| body(ui));
+    ui.ctx().data_mut(|data| data.insert_temp(key, open));
+}
+
 /// The Character and/or Paragraph sections.
 fn type_sections(app: &mut PhotocraftApp, ui: &mut egui::Ui, character: bool, paragraph: bool, standalone_panel: bool) {
     if !standalone_panel && target(app).is_none() {
@@ -108,26 +119,37 @@ fn type_sections(app: &mut PhotocraftApp, ui: &mut egui::Ui, character: bool, pa
     let unit = values::doc_unit(app);
     if character {
         // Only the Character panel has the anti-aliasing select; Properties has it in Type Options.
-        Section::new(tl!("Character")).show(ui, |ui, _| character_controls(app, ui, unit, standalone_panel));
+        if standalone_panel {
+            Section::new(tl!("Character")).show(ui, |ui, _| character_controls(app, ui, unit, true));
+        } else {
+            page_section(ui, "character", tl!("Character"), |ui| character_controls(app, ui, unit, false));
+        }
     }
     if paragraph {
-        Section::new(tl!("Paragraph")).show(ui, |ui, _| paragraph_controls(app, ui, unit, standalone_panel));
+        if standalone_panel {
+            Section::new(tl!("Paragraph")).show(ui, |ui, _| paragraph_controls(app, ui, unit, true));
+        } else {
+            page_section(ui, "paragraph", tl!("Paragraph"), |ui| paragraph_controls(app, ui, unit, false));
+        }
     }
 }
 
 fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit, anti_alias: bool) {
-    let shown = values::character_values(app);
+    // Properties shows the pending style of the Character Style Options dialog, as the canvas does (#28051).
+    let pending = if anti_alias { None } else { crate::type_panels_ui::color_picker::pending_doc(app) };
+    let pending = pending.as_deref();
+    let shown = values::character_values_in(app, pending);
     let families = fonts::families_unless_scanning();
-    let styles = values::style_names(app, &shown);
-    let face = values::face_axes(app);
+    let styles = values::style_names_in(app, pending, &shown);
+    let face = values::face_axes(app, pending);
     let mut font_state = fonts::font_state(app);
     let digits = values::digit_entries();
     let languages = values::language_entries();
-    let east_asian = east_asian_opentype_rows(app);
+    let east_asian = east_asian_opentype_rows(app, pending);
     // Size and leading shown in points go down to 0.01 pt, as `type.setStyle` takes them (#17864).
     let mut controls =
         CharacterControls::new(tl!("Character"), &shown, &families, &styles).unit(unit).fine_point_sizes(true).digits(&digits).languages(&languages);
-    controls = controls.rows(values::character_rows()).font_picker(font_state.source()).opentype_rows(&east_asian);
+    controls = controls.rows(values::character_rows(app, anti_alias)).font_picker(font_state.source()).opentype_rows(&east_asian);
     // The size list starts with a greyed Other row; the kerning list sets 0 apart and greys its numbers unless the
     // text is being edited (#17961).
     controls = controls.grouped_menus(true);
@@ -189,8 +211,17 @@ fn anti_alias_select(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 fn paragraph_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit, standalone_panel: bool) {
     let shown = if standalone_panel { values::paragraph_panel_values(app) } else { values::paragraph_values(app) };
     let vertical = values::orientation(app) == TextOrientation::Vertical;
-    let out = ParagraphControls::new(tl!("Paragraph"), &shown).unit(unit).point_text(values::point_text(app)).vertical(vertical).show(ui);
+    // The reference's alerts were measured with the fields in points; in another unit they stay silent (#31463).
+    let alerts = unit.kind == UnitKind::Points;
+    let controls = ParagraphControls::new(tl!("Paragraph"), &shown).unit(unit).point_text(values::point_text(app)).vertical(vertical);
+    let out = controls.invalid_entries(alerts).show(ui);
     values::apply_paragraph_events(app, &out.edits);
+    // Text that is no number kept the value; a number outside the field's range committed the closest limit.
+    if let Some(alert) = out.invalid_entry.filter(|_| alerts) {
+        crate::tools::option_cells::invalid_entry_alert(app, ui, &alert);
+    } else if let Some(alert) = out.out_of_range.filter(|_| alerts) {
+        crate::tools::option_cells::range_alert(app, ui, &alert);
+    }
     if standalone_panel {
         list_buttons(app, ui);
     }
@@ -245,7 +276,7 @@ fn type_options(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let method_entries: Vec<Entry<TextAntiAlias>> = methods.iter().map(|&m| Entry::new(m, m.label(&words).clone())).collect();
     let orientation_entries =
         [Entry::new(TextOrientation::Horizontal, words.horizontal.clone()), Entry::new(TextOrientation::Vertical, words.vertical.clone())];
-    Section::new(tl!("Type Options")).show(ui, |ui, _| {
+    page_section(ui, "options", tl!("Type Options"), |ui| {
         let mut edits: Vec<EditEvent<TypeBarChange>> = Vec::new();
         let method = Select::new(words.anti_alias.clone(), Bind::given(values::shown(values::anti_alias(app))), &method_entries).show(ui);
         edits.extend(method.events.map(TypeBarChange::AntiAlias));
@@ -292,5 +323,13 @@ mod character_panel_leading_auto_tests;
 mod character_panel_axes_tests;
 
 #[cfg(test)]
+#[path = "character_panel_tsume_tests.rs"]
+mod character_panel_tsume_tests;
+
+#[cfg(test)]
 #[path = "character_panel_east_asian_opentype_tests.rs"]
 mod character_panel_east_asian_opentype_tests;
+
+#[cfg(test)]
+#[path = "paragraph_panel_entry_alert_tests.rs"]
+mod paragraph_panel_entry_alert_tests;

@@ -9,7 +9,8 @@ use craft::ui::runtime::env::{Label, UnitKind, Units};
 
 /// The path that path commands act on without a name: the one selected in the Paths panel, else
 /// the work path while it is shown (not after Make Selection hid it, #6079), else the selected
-/// layer's shape path (unless a click deselected it, [`shape_path_unselected`]) or vector mask; `None` when there's none.
+/// layer's shape path (unless a click deselected it, [`shape_path_unselected`]) or vector mask; `None` when there's none. A
+/// work path or shape path that Escape put away with the current tool is skipped too (#12745).
 pub fn active_path_name(app: &PhotocraftApp) -> Option<String> {
     if shape_path_unselected(app) {
         return None;
@@ -23,7 +24,8 @@ pub fn active_path_name(app: &PhotocraftApp) -> Option<String> {
     };
     let selected = app.ui.selected_path.as_deref().filter(|s| rows.iter().any(|r| key(r) == *s)).map(str::to_string);
     let work = rows.iter().find(|r| r.kind == PathRow::Work).filter(|_| work_path_shown(app)).map(key);
-    selected.or(work).or_else(|| rows.iter().find(|r| r.kind == PathRow::Layer).map(key))
+    let layer = || rows.iter().find(|r| r.kind == PathRow::Layer).filter(|_| crate::direct_select::escape_put_away_shape(app).is_none()).map(key);
+    selected.or(work).or_else(layer)
 }
 
 /// Is the active shape layer's own path not selected (#27735)? A Path Selection click on another layer's shape with
@@ -62,10 +64,10 @@ pub(super) fn deselect_shape_path(app: &mut PhotocraftApp) {
 
 /// Is the active path a saved path called "layer", not the active layer's own path (#23869)? The selection is a
 /// bare name, so the Paths panel records which of the two it picked; every other way to select "layer" clears that.
+/// It must not ask [`active_path_name`]: that asks [`work_path_shown`], which comes back here (#12745).
 pub fn active_path_is_saved(app: &PhotocraftApp) -> bool {
     app.ui.selected_path_saved
         && app.ui.selected_path.as_deref() == Some("layer")
-        && active_path_name(app).as_deref() == Some("layer")
         && app.session.active().is_some_and(|st| st.doc.paths.iter().any(|p| p.name == "layer"))
 }
 
@@ -146,12 +148,18 @@ pub fn path_to_selection(app: &mut PhotocraftApp, params: Value) -> Result<Value
     let name = active_path_name(app)
         .ok_or_else(|| tl!("No path to make a selection from: draw one with the Pen tool or select one in the Paths panel.").to_string())?;
     let mut p = params.as_object().cloned().unwrap_or_default();
+    // Without values of its own this is the shortcut: feather 0, and the remembered values stay.
+    if !p.contains_key("feather") && !p.contains_key("antiAlias") {
+        p.entry("remember").or_insert(json!(false));
+    }
     p.insert("name".into(), json!(name));
     if active_path_is_saved(app) {
         p.insert("saved".into(), json!(true));
     }
     let whole_path = p.get("subpaths").is_none_or(Value::is_null);
+    let revision = app.session.active().map(|st| st.revision);
     let r = app.run("path.toSelection", Value::Object(p))?;
+    crate::canvas_tool_menu::pen_dialogs::name_make_selection_step(app, revision);
     if whole_path {
         deselect_loaded_path(app, &name);
     }
@@ -160,7 +168,7 @@ pub fn path_to_selection(app: &mut PhotocraftApp, params: Value) -> Result<Value
 
 /// The Pen options bar's Make Shape (Path mode, #10934): a new shape layer from the path being
 /// drawn, or else from the Work Path or saved path that is the target path, with the shape tools'
-/// fill and stroke, as one History step. A path being drawn is not committed: the shape takes what
+/// fill and the Pen's own stroke, as one History step. A path being drawn is not committed: the shape takes what
 /// the commit would have made (with a vector mask targeted, only the drawn path, and the mask
 /// stays), see [`super::pen::make_shape_from_draft`]. A shape layer's own path or vector mask
 /// isn't copied. The Work Path becomes the shape's path, so it is no longer selected in the Paths
@@ -238,7 +246,7 @@ pub(crate) fn saved_path_components_selected(app: &PhotocraftApp) -> bool {
 /// Is the active document's Work Path drawn and edited on the canvas? Not after
 /// [`deselect_loaded_path`] hid it, until the Work Path is selected again in the Paths panel (which
 /// ends the hide; a saved path or a layer's path doesn't show it) or it changes (a new one drawn, Make Work Path,
-/// `path.set`…) (#6079).
+/// `path.set`…) (#6079), and not with Convert Point after its Escape put it away (#12745).
 pub(crate) fn work_path_shown(app: &PhotocraftApp) -> bool {
     app.session.active().is_none_or(|st| work_path_shown_in(app, &st.doc))
 }
@@ -250,6 +258,9 @@ pub(crate) fn work_path_shown_in(app: &PhotocraftApp, doc: &Document) -> bool {
     let active = app.session.active().is_some_and(|st| st.doc.id == doc.id);
     if active && app.ui.selected_path.as_deref() == Some("work") {
         return true;
+    }
+    if active && crate::direct_select::work_path_put_away(app) {
+        return false;
     }
     let Some((id, hidden)) = &app.ui.hidden_work_path else { return true };
     doc.id.0 != *id || doc.work_path.as_ref() != Some(hidden)
@@ -270,18 +281,22 @@ pub(super) fn selected_document_geometry(app: &PhotocraftApp) -> Option<(String,
     }
 }
 
+/// Whether a pixel selection, a mask or a channel is what a transform would take before the path selected in the Paths
+/// panel.
+fn other_target(app: &PhotocraftApp) -> bool {
+    // `paint_target` answers "pixels" for a non-raster layer even with a colour channel targeted, so the
+    // engine's own colour selection is asked too: Rotate and Flip keep refusing there as before.
+    app.session.active().is_some_and(|st| st.doc.selection.is_some())
+        || targeted_vector_mask_id(app).is_some()
+        || crate::canvas::paint_target(app) != "pixels"
+        || photocraft_engine::color_channels::selected(&app.session).is_some()
+}
+
 /// The work path while it is the path selected in the Paths panel, whatever the tool, for Edit ›
 /// Transform's Rotate and Flip (#29734). `None` with a selection, a targeted mask or channel, and
 /// for saved paths: these transform what they did before.
 pub(crate) fn selected_work_path(app: &PhotocraftApp) -> Option<&Path> {
-    let st = app.session.active()?;
-    // `paint_target` answers "pixels" for a non-raster layer even with a colour channel targeted, so the
-    // engine's own colour selection is asked too: Rotate and Flip keep refusing there as before.
-    let other = st.doc.selection.is_some()
-        || targeted_vector_mask_id(app).is_some()
-        || crate::canvas::paint_target(app) != "pixels"
-        || photocraft_engine::color_channels::selected(&app.session).is_some();
-    let (name, path) = selected_document_geometry(app).filter(|_| !other)?;
+    let (name, path) = selected_document_geometry(app).filter(|_| !other_target(app))?;
     (name == "work" && app.ui.selected_path.as_deref() == Some("work")).then_some(path)
 }
 
@@ -292,7 +307,7 @@ pub(crate) fn targeted_vector_mask(app: &PhotocraftApp) -> Option<(u64, Path)> {
     Some((id, mask.path.clone()))
 }
 
-pub(super) fn targeted_vector_mask_id(app: &PhotocraftApp) -> Option<u64> {
+pub(crate) fn targeted_vector_mask_id(app: &PhotocraftApp) -> Option<u64> {
     let st = app.session.active()?;
     let l = st.active_layer.and_then(|id| st.doc.layer(id))?;
     let targeted = app.ui.vector_mask_target || st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::VectorMask;
@@ -567,8 +582,44 @@ pub(crate) fn edit_path(path: &Path, key: u64) -> EditPath {
     EditPath::new(key, subpaths).copies(copies)
 }
 
-/// Edit › Free Transform Path (⌘T with Path Selection, Direct Selection, or the anchors selected with Add or Delete Anchor Point): the path the
-/// box transforms (the one Path Selection edits) and `path.transform`'s params that name it.
+/// Edit › Free Transform Path (⌘T): the path the box transforms and `path.transform`'s params that
+/// name it. With a path tool it is the one Path Selection edits
+/// ([`tool_free_transform_path`]), with any other tool the one selected in the Paths panel
+/// ([`panel_path`], #29673).
+pub(crate) fn free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> {
+    tool_free_transform_path(app).or_else(|| {
+        let (target, path) = panel_path(app)?;
+        Some((target.params(app), path.clone()))
+    })
+}
+
+/// Whether [`free_transform_path`] is a work or saved path, not a layer's own. Asked by the menu facts every frame, so
+/// it copies no path.
+pub(crate) fn transforms_document_path(app: &PhotocraftApp) -> bool {
+    let path = if tool_transforms_path(app) { target_path_ref(app).filter(|(_, path)| path.control_bounds().is_some()) } else { panel_path(app) };
+    path.is_some_and(|(target, _)| matches!(target, PathRef::Work | PathRef::Saved(_)))
+}
+
+/// The work or saved path selected in the Paths panel, whatever the tool, while Edit › Free
+/// Transform Path takes it instead of the layer (#29673). `None` with a pixel selection, a targeted
+/// mask or channel, or a path still being drawn: those were not measured and keep the layer's box.
+pub(crate) fn panel_path(app: &PhotocraftApp) -> Option<(PathRef, &Path)> {
+    selected_document_geometry(app)?;
+    let other = app.ui.pen.is_some() || other_target(app);
+    let (target, path) = target_path_ref(app).filter(|_| !other)?;
+    path.control_bounds()?;
+    Some((target, path))
+}
+
+/// Whether the tool itself makes ⌘T transform a path: Path Selection, Direct Selection, and Add or Delete Anchor Point while it has
+/// anchors selected (#33087, #33464).
+fn tool_transforms_path(app: &PhotocraftApp) -> bool {
+    matches!(app.ui.tool, Tool::PathSelection | Tool::DirectSelection) || free_transform_points(app)
+}
+
+/// [`free_transform_path`] while [`tool_transforms_path`], else `None`. Asked by the boxes a
+/// press on the layer's own handles opens, whatever the Paths panel has selected: Move's Show Transform Controls and the
+/// Frame tool.
 ///
 /// Free Transform Points (#13209): when Direct Selection has anchors selected on that same path, the
 /// params name those anchors as well, so the box transforms only them, and
@@ -578,8 +629,8 @@ pub(crate) fn edit_path(path: &Path, key: u64) -> EditPath {
 /// frames its whole component and moves only those anchors (#19684). A segment on its own and no
 /// selection keep today's whole-path transform. The Add and Delete Anchor Point tools transform the anchors
 /// they have selected the same way (#33087, #33464); without any, their ⌘T stays on the layer.
-pub(crate) fn free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> {
-    if !matches!(app.ui.tool, Tool::PathSelection | Tool::DirectSelection) && !free_transform_points(app) {
+pub(crate) fn tool_free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> {
+    if !tool_transforms_path(app) {
         return None;
     }
     let (target, path) = target_path(app)?;
@@ -615,7 +666,8 @@ pub(crate) fn free_transform_points(app: &PhotocraftApp) -> bool {
 /// On any pixel layer, the Background included, the work or saved path active in the Paths panel,
 /// clicked on the canvas or not (#28377); on a pixel layer other than the Background also the work
 /// or saved path a selected component belongs to (the one Path Selection edits). Other layers and
-/// states give `None`, so the icon keeps transforming the layer.
+/// states give `None`, so the icon runs Edit › Free Transform, which
+/// takes [`free_transform_path`]'s path, else the layer (#29673).
 pub(crate) fn task_bar_free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> {
     let st = app.session.active()?;
     let id = st.active_layer?;
@@ -1446,8 +1498,9 @@ fn preview_kind(app: &PhotocraftApp, doc: &Document, target: PathRef, path: &Pat
     }
 }
 
-/// `offset` adjusted so the Path Selection tool's move of the whole targeted shape layer leaves
-/// its outline's left and top edges on whole pixels, when that layer has Align Edges on (#13279).
+/// `offset` adjusted so the Path Selection tool's move of the whole targeted shape layer leaves its painted box's left
+/// and top edges (the fill, grown to the stroke's outer edge) on whole pixels, as the renderer rounds them, when that
+/// layer has Align Edges on (#13279).
 /// Anything else (another tool, a move of some of its components, a vector mask, a saved or work path, Align
 /// Edges off) keeps `offset`, as before. Under the ⇧ lock (`locked`) only a moving axis lands on whole pixels: an axis
 /// the lock holds still keeps its zero offset, so a horizontal move stays horizontal. A 45° diagonal lock (both axes
@@ -1463,26 +1516,37 @@ fn aligned_offset_on(app: &PhotocraftApp, target: Option<(PathRef, &Path)>, offs
     if app.ui.tool != Tool::PathSelection || targeted_vector_mask(app).is_some() || some_components {
         return offset;
     }
+    // A drag that rounds to nothing leaves the shape where it is (CodeRabbit on #22806).
+    if offset == [0.0; 2] {
+        return offset;
+    }
     let Some((crate::direct_select::PathRef::Layer(id), path)) = target else { return offset };
-    let aligned = app
-        .session
-        .active()
-        .and_then(|st| st.doc.layer(photocraft_doc::LayerId(id)))
-        .is_some_and(|l| matches!(&l.content, LayerContent::Shape(sh) if sh.use_aligned_rendering));
-    let Some(bounds) = outline_bounds(path).filter(|_| aligned) else { return offset };
+    let shape = app.session.active().and_then(|st| st.doc.layer(photocraft_doc::LayerId(id))).and_then(|l| match &l.content {
+        LayerContent::Shape(sh) if sh.use_aligned_rendering => Some(sh),
+        _ => None,
+    });
+    // Align Edges off, or an inverted path, which the renderer doesn't align either (`align_edges::aligned_path`): no
+    // need to walk the outline on every drag frame.
+    let Some(shape) = shape.filter(|_| !path.inverted) else { return offset };
+    // The edges the renderer snaps: what the shape paints, its stroke's outer edge included (`align_edges`), so the
+    // painted edge moves as far as the drag. A shape that paints nothing isn't aligned by the renderer either.
+    let Some((x0, y0)) = photocraft_vector::align_edges::painted_box(path, shape, photocraft_vector::DEFAULT_TOLERANCE).map(|b| (b.0, b.1)) else {
+        return offset;
+    };
     // A lock with both axes moving is the 45° diagonal: snapping each axis on its own would break the line, so the
     // move keeps its exact offset.
     if locked && offset[0] != 0.0 && offset[1] != 0.0 {
         return offset;
     }
+    // As the renderer rounds: a half rounds up. An axis the ⇧ lock holds still keeps its zero offset.
     let snap = |edge: f64, d: f64| {
         if locked && d == 0.0 {
             return d;
         }
-        let r = (edge + d).round() - edge;
+        let r = (edge + d + 0.5).floor() - edge;
         if r.is_finite() { r } else { d }
     };
-    [snap(bounds.x0, offset[0]), snap(bounds.y0, offset[1])]
+    [snap(x0, offset[0]), snap(y0, offset[1])]
 }
 
 /// Selects the layer a Path Selection or Direct Selection click picked. With Select: Active Layers a pick of one of several selected layers
@@ -1601,7 +1665,7 @@ pub(super) fn path_selection_finish_snapped(
     // Path Selection with Align Edges on the moved shape layer: its edges land on whole pixels
     // (#13279). A move that rounds back to the start leaves no History step either.
     let aligned = aligned_offset(app, [dx, dy], locked);
-    if aligned == [0.0; 2] && [dx, dy] != [0.0; 2] {
+    if aligned == [0.0; 2] {
         return;
     }
     let [dx, dy] = aligned;

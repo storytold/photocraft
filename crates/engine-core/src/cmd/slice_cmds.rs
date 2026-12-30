@@ -32,9 +32,26 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
 
+impl Session {
+    /// Whether View › Lock Slices is on for the active document.
+    pub fn slices_locked(&self) -> bool {
+        self.active().is_some_and(|d| self.slices_locked_in(d.doc.id))
+    }
+
+    /// Whether View › Lock Slices is on for `document`.
+    pub fn slices_locked_in(&self, document: photocraft_doc::DocId) -> bool {
+        self.file_menu.slices_locked.contains(&document)
+    }
+
+    /// The documents with View › Lock Slices on.
+    pub fn documents_with_locked_slices(&self) -> &craft_tracked::Tracked<Vec<photocraft_doc::DocId>> {
+        &self.file_menu.slices_locked
+    }
+}
+
 fn unlocked(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
-    if s.file_menu.slices_locked { Err("slices are locked (View › Lock Slices)".into()) } else { Ok(()) }
+    if s.slices_locked() { Err("slices are locked (View › Lock Slices)".into()) } else { Ok(()) }
 }
 
 fn has_slices(s: &Session) -> std::result::Result<(), String> {
@@ -124,6 +141,31 @@ pub(crate) fn refresh(s: &mut Session) {
     }
 }
 
+/// The slice stops following its layer and keeps its rectangle and options.
+fn detach(sl: &mut Slice) {
+    sl.origin = SliceOrigin::User;
+    sl.layer = None;
+}
+
+/// Turns the layer-based slices of shown layers into user slices, for an edit that is about to
+/// merge those layers away (Flatten Image). Call it inside that edit, before the layers go; the
+/// slice of a hidden or empty layer is left for [`refresh`] to drop with its layer.
+pub(crate) fn keep_layer_slices(doc: &mut Document) {
+    let kept: Vec<u32> = doc
+        .slices
+        .list
+        .iter()
+        .filter(|sl| sl.origin == SliceOrigin::Layer && !sl.rect.is_empty())
+        .filter(|sl| sl.layer.and_then(|l| doc.path_of(l)).is_some_and(|path| doc.shown_at(&path)))
+        .map(|sl| sl.id)
+        .collect();
+    for id in kept {
+        if let Some(sl) = doc.slices.get_mut(id) {
+            detach(sl);
+        }
+    }
+}
+
 // ---------- params ----------
 
 pub(crate) fn rect_param(p: &Value) -> Option<Rect> {
@@ -190,8 +232,7 @@ fn apply_options(sl: &mut Slice, p: &Value, cmd: &str) -> Result<()> {
     if let Some(r) = rect_param(p) {
         if sl.origin == SliceOrigin::Layer {
             // Editing a layer-based slice's geometry promotes it to a user slice.
-            sl.origin = SliceOrigin::User;
-            sl.layer = None;
+            detach(sl);
         }
         sl.rect = r;
     }
@@ -463,7 +504,7 @@ pub(crate) fn arrange_enabled(s: &Session, id: &str, p: &Value) -> Option<std::r
 /// Whether a valid Arrange Slice call changes nothing (the slice is already at that end): dispatch keeps a floating
 /// selection floating for it, as the call neither edits the document nor adds a History step.
 pub(crate) fn arrange_does_nothing(s: &Session, id: &str, p: &Value) -> bool {
-    id == "slice.arrange" && !s.file_menu.slices_locked && arrangement(s, p).is_ok_and(|a| a.moves.is_none())
+    id == "slice.arrange" && !s.slices_locked() && arrangement(s, p).is_ok_and(|a| a.moves.is_none())
 }
 
 fn promote(s: &mut Session, p: &Value) -> Result<Value> {
@@ -479,8 +520,7 @@ fn promote(s: &mut Session, p: &Value) -> Result<Value> {
         _ => s.edit("Promote to User Slice", |doc, _| {
             let id = store(doc, t)?;
             if let Some(sl) = doc.slices.get_mut(id) {
-                sl.origin = SliceOrigin::User;
-                sl.layer = None;
+                detach(sl);
             }
             Ok(id)
         })?,
@@ -719,7 +759,7 @@ fn list(s: &mut Session) -> Result<Value> {
         all.extend(stored_json(&d.doc, sl.id, &resolved));
     }
     let warnings: Vec<String> = slices::overflow_warning(&d.doc).into_iter().collect();
-    Ok(json!({"slices": all, "locked": s.file_menu.slices_locked, "warnings": warnings}))
+    Ok(json!({"slices": all, "locked": s.slices_locked(), "warnings": warnings}))
 }
 
 fn layer_based(s: &mut Session, p: &Value) -> Result<Value> {
@@ -772,8 +812,14 @@ fn layer_based(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn lock(s: &mut Session, p: &Value) -> Result<Value> {
-    let on = p.get("on").and_then(Value::as_bool).unwrap_or(!s.file_menu.slices_locked);
-    s.file_menu.slices_locked = on;
+    let id = s.active().ok_or(EngineError::NoDocument)?.doc.id;
+    let was = s.slices_locked();
+    let on = p.get("on").and_then(Value::as_bool).unwrap_or(!was);
+    if on && !was {
+        s.file_menu.slices_locked.push(id);
+    } else if was && !on {
+        s.file_menu.slices_locked.retain(|locked| *locked != id);
+    }
     Ok(json!({"locked": on}))
 }
 
@@ -920,3 +966,11 @@ mod combine_tests;
 #[cfg(test)]
 #[path = "slice_cmds/arrange_tests.rs"]
 mod arrange_tests;
+
+#[cfg(test)]
+#[path = "slice_cmds/flatten_keeps_slices_tests.rs"]
+mod flatten_keeps_slices_tests;
+
+#[cfg(test)]
+#[path = "slice_cmds/lock_per_document_tests.rs"]
+mod lock_per_document_tests;

@@ -32,11 +32,25 @@ fn trim_enabled(s: &Session) -> std::result::Result<(), String> {
     Ok(())
 }
 
-/// 16 and 32 Bits/Channel: the reference application greys both for an Indexed Color document.
+/// Indexed Color and 8-bit Duotone (#30416) cannot switch to 16 or 32 Bits/Channel.
 fn bit_depth_enabled(s: &Session) -> std::result::Result<(), String> {
-    has_doc(s)?;
-    if s.active().is_some_and(|d| d.doc.mode == ColorMode::Indexed) {
-        return Err("not available in Indexed Color mode".into());
+    let doc = &s.active().ok_or("no document open")?.doc;
+    match doc.mode {
+        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+        ColorMode::Duotone if doc.depth == SampleType::U8 => Err("not available in Duotone mode".into()),
+        _ => Ok(()),
+    }
+}
+
+/// 32 Bits/Channel also excludes 8 and 16 bit CMYK and Lab (#25415).
+/// A CMYK or Lab document already at 32 bit (not measured) keeps the same-depth no-op.
+fn bits32_enabled(s: &Session) -> std::result::Result<(), String> {
+    bit_depth_enabled(s)?;
+    if let Some(d) = s.active()
+        && matches!(d.doc.mode, ColorMode::Cmyk | ColorMode::Lab)
+        && d.doc.depth != SampleType::F32
+    {
+        return Err("not available in CMYK and Lab modes".into());
     }
     Ok(())
 }
@@ -775,7 +789,7 @@ fn image_size_noise_peak(doc: &Document, nw: u32, nh: u32) -> Result<NoisePeak> 
 /// two passes, one axis still at its old size ([`largest_resize_rect`]). The refusal suggests
 /// Delete Cropped Pixels only when the surfaces over the budget are all ones it clips
 /// ([`delete_cropped_pixels`]).
-fn check_hidden_resample_budget(cmd: &str, doc: &mut Document, sx: f64, sy: f64, filter: Resample) -> Result<()> {
+pub(crate) fn check_hidden_resample_budget(cmd: &str, doc: &mut Document, sx: f64, sy: f64, filter: Resample) -> Result<()> {
     let new_canvas = scaled_rect(doc.bounds(), sx, sy);
     // The surfaces Delete Cropped Pixels clips; masks, channels, the selection, type, shapes and
     // smart objects keep their pixels outside the crop.
@@ -909,6 +923,14 @@ pub fn translate_doc(doc: &mut Document, cmd: &str, dx: i32, dy: i32) -> Result<
     Ok(())
 }
 
+/// A crop or a new canvas size that moves the canvas corner by (`dx`, `dy`) starts the artboards' positions at the new one
+/// (#31362).
+fn artboards_count_from_the_corner(doc: &mut Document, by: (i32, i32)) {
+    if by != (0, 0) {
+        doc.artboard_origin = [0, 0];
+    }
+}
+
 /// Delete Cropped Pixels on a layer tree: crops pixel-layer data only to `r`. Type and smart
 /// objects move by shifting their rendered pixels, so cutting those would clip them at the old
 /// edge. A video layer's stored frames are its pixels too: the displayed content is only the frame
@@ -997,6 +1019,7 @@ fn crop_doc_with_shape_paint(doc: &mut Document, cmd: &str, r: Rect, delete_pixe
         delete_cropped_pixels(&mut doc.layers, r);
     }
     translate_doc(doc, cmd, dx, dy)?;
+    artboards_count_from_the_corner(doc, (dx, dy));
     doc.size = Size::new(r.width(), r.height());
     // A Background cannot hold transparent pixels: like an opaque Canvas Size extension, the area
     // an extending Crop adds is filled with the extension (background) colour.
@@ -1218,6 +1241,7 @@ fn canvas_size(s: &mut Session, p: &Value) -> Result<Value> {
     s.set_canvas_step(CanvasStep::Canvas { offset: (dx, dy), size: Size::new(nw, nh), cut_background: cuts_background });
     s.edit("Canvas Size", |doc, _| {
         crate::canvas_geom::keeping_count_points(doc, |doc| translate_doc(doc, "image.canvasSize", dx, dy))?;
+        artboards_count_from_the_corner(doc, (dx, dy));
         // The reference application drops the selection when the canvas size changes (#14539);
         // a Canvas Size that keeps the size is not measured and keeps it.
         if (nw, nh) != (ow as u32, oh as u32) {
@@ -1244,9 +1268,10 @@ fn canvas_size(s: &mut Session, p: &Value) -> Result<Value> {
         // A shrink or no-op resize must not silently convert the Background.
         if ext[3] == 0.0
             && (nw > ow as u32 || nh > oh as u32)
-            && let Some(bg) = doc.background_mut()
+            && let Some(id) = doc.background().map(|l| l.id)
         {
-            crate::extra_cmds::unlock_background(bg);
+            // As the other conversions of the Background: a transparent Index layer loses its nesting lock too.
+            crate::extra_cmds::background_to_layer(doc, id);
         }
         // The locked Background layer is extended with the extension colour.
         if ext[3] > 0.0
@@ -1271,8 +1296,7 @@ fn crop(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Image › Reveal All's crop: as `image.crop` with Delete Cropped Pixels off, but the Background
-/// stays a Background and an extension takes the background colour (Reveal All keeps its own
-/// behaviour; only the Crop tool's was measured, #10867).
+/// stays a Background and an RGB extension takes white (#30428).
 pub(crate) fn crop_keeping_background(s: &mut Session, p: &Value) -> Result<Value> {
     crop_with(s, p, true)
 }
@@ -1282,9 +1306,9 @@ pub(crate) fn crop_keeping_background(s: &mut Session, p: &Value) -> Result<Valu
 /// and an extension is transparent on every layer (#10867) but the one a synthesising crop fills
 /// (#28487). Returns that layer, if there was a Background.
 fn unlock_background_for_crop(doc: &mut Document) -> Option<LayerId> {
-    let bg = doc.background_mut()?;
-    crate::extra_cmds::unlock_background(bg);
-    Some(bg.id)
+    let id = doc.background().map(|l| l.id)?;
+    crate::extra_cmds::background_to_layer(doc, id);
+    Some(id)
 }
 
 /// Indexed, Bitmap and Multichannel documents always delete what a crop cuts off: the reference application greys
@@ -1357,7 +1381,7 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
         return Err(EngineError::Other("nothing to crop: pass x/y/width/height or make a selection".into()));
     }
     s.set_sampler_map(target.sampler_map(r));
-    let extension = crop_extension(s);
+    let extension = if keep_background && s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb) { [1.0; 4] } else { crop_extension(s) };
     // Only the Crop tool's frame (an explicit rectangle) resizes a canvas-sized artboard; a
     // selection crop leaves boards as they are.
     let tool_frame = explicit.is_some();
@@ -1378,7 +1402,21 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
             filled = crate::crop_fill::fill_uncovered(doc, *active, &crate::crop_fill::Coverage::crop(r, original.width, original.height), layer_0)?;
         }
         // crop_doc already translated the selection to the new origin.
-        if tool_frame || target.size.is_some() {
+        // Reveal All keeps hard selections when the canvas grows left, right or down.
+        // A feathered mask or growth above the canvas keeps the original clearing rule.
+        let keep_selection = keep_background
+            && r.y0 >= 0
+            && doc.selection.as_ref().is_some_and(|mask| {
+                let sample = mask.format().sample;
+                let hard = |bytes: &[u8]| {
+                    bytes.chunks_exact(sample.bytes()).all(|value| {
+                        let coverage = photocraft_color::read_sample(value, sample, 0);
+                        coverage == 0.0 || coverage == 1.0
+                    })
+                };
+                hard(mask.default_bytes()) && mask.tiles().all(|(_, tile)| hard(&tile.bytes()))
+            });
+        if (tool_frame || target.size.is_some()) && !keep_selection {
             doc.selection = None;
         }
         target.apply(doc)
@@ -1613,8 +1651,8 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
 }
 
 /// The colour a crop fills the area past the canvas with: the background colour, or on an Indexed
-/// Color document the colour table's entry nearest to it (Euclidean RGB, a tie to the lower index),
-/// so the table keeps its entries (#17677).
+/// Color document the colour table's opaque entry nearest to it (Euclidean RGB, a tie to the lower
+/// index), so the table keeps its entries (#17677).
 fn crop_extension(s: &Session) -> [f32; 4] {
     let bg = s.tools.background;
     let Some(table) = s.active().filter(|d| d.doc.mode == ColorMode::Indexed).and_then(|d| d.doc.color_table.as_ref()) else {
@@ -1623,7 +1661,7 @@ fn crop_extension(s: &Session) -> [f32; 4] {
     if table.colors.is_empty() {
         return bg;
     }
-    let [r, g, b] = table.rgb(table.nearest([bg[0], bg[1], bg[2]]));
+    let [r, g, b] = table.rgb(table.nearest_paint([bg[0], bg[1], bg[2]]));
     [r, g, b, bg[3]]
 }
 
@@ -2190,7 +2228,13 @@ fn plan_depth_crossing(doc: &Document, current: SampleType, depth: SampleType, w
 /// so they leave through the profile's encoded variant, not the linear one the samples use: a
 /// built-in's own curve when the colorants are its (ProPhoto's gamma 1.8), else the sRGB curve.
 fn encoded_colour_transform(icc: Option<&[u8]>, working: &craft_cms::Profile) -> Option<craft_cms::Transform> {
-    use craft_cms::{Builtin, ColorSpace, Curve, Intent, Profile, Transform};
+    craft_cms::Transform::new(&encoded_colour_profile(icc)?, working, craft_cms::Intent::RelativeColorimetric, false).ok()
+}
+
+/// The profile the model colours of a linear RGB document `icc` are in: its encoded variant
+/// ([`encoded_colour_transform`]). `None` for no profile, or one that is not RGB.
+pub(crate) fn encoded_colour_profile(icc: Option<&[u8]>) -> Option<craft_cms::Profile> {
+    use craft_cms::{Builtin, ColorSpace, Curve, Profile};
     let linear = Profile::parse(icc?).ok().filter(|p| p.color_space == ColorSpace::Rgb)?;
     let identity = |p: &Profile| p.trc.as_ref().is_some_and(|t| t.iter().all(Curve::is_identity));
     let known = Builtin::ALL.into_iter().map(Builtin::profile).filter(|b| b.color_space == ColorSpace::Rgb && b.is_matrix_shaper() && !identity(b)).find(|b| {
@@ -2198,13 +2242,12 @@ fn encoded_colour_transform(icc: Option<&[u8]>, working: &craft_cms::Profile) ->
         l.trc = Some([Curve::Identity, Curve::Identity, Curve::Identity]);
         l.same_colors(&linear)
     });
-    let encoded = known.cloned().unwrap_or_else(|| {
+    Some(known.cloned().unwrap_or_else(|| {
         let c = craft_cms::curve::srgb_trc();
         let mut q = linear.clone();
         q.trc = Some([c.clone(), c.clone(), c]);
         q
-    });
-    Transform::new(&encoded, working, Intent::RelativeColorimetric, false).ok()
+    }))
 }
 
 /// Fill, text, shape and effect colours of a linear gray document narrowing to `target`: they
@@ -2296,10 +2339,14 @@ fn change_depth_with(doc: &mut Document, depth: SampleType, working: &craft_cms:
     }
     if current != SampleType::F32 && to_linear {
         // Widening a gray document: remember the gray its model colours are in.
+        // An untagged one was decoded through the default transfer, so the Dot Gain 20% that
+        // narrowing reads it with then stands in (`convert_gray_model_colours`): with it, a later
+        // conversion to RGB reads the colours in it too (#29778).
         doc.gray_before_linear = match (&next_icc, &doc.icc_profile) {
-            (Some(linear), Some(own)) if doc_mode == ColorMode::Grayscale => {
-                Some(photocraft_doc::GrayBeforeLinear { linear: linear.clone(), own: own.clone() })
-            }
+            (Some(linear), own) if doc_mode == ColorMode::Grayscale => Some(photocraft_doc::GrayBeforeLinear {
+                linear: linear.clone(),
+                own: own.clone().unwrap_or_else(|| craft_cms::Builtin::DotGain20Compat.profile().to_bytes()),
+            }),
             _ => None,
         };
     } else if current == SampleType::F32 && !to_linear {
@@ -2372,7 +2419,13 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
     // channels, guides and paths are copied.
     doc.selection = None;
     doc.id = photocraft_doc::DocId::fresh();
-    doc.name = p.get("name").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("{} copy", d.doc.name));
+    let untitled = || crate::file_cmds::untitled_name("Untitled", |n| s.documents().iter().any(|d| d.doc.name == n) || s.held_open_named(n));
+    // An empty name is named like a new document, as File > New does.
+    doc.name = match p.get("name").and_then(Value::as_str) {
+        Some("") => untitled(),
+        Some(name) => name.to_string(),
+        None => format!("{} copy", d.doc.name),
+    };
     if p.get("mergedOnly").and_then(Value::as_bool).unwrap_or(false) {
         let buf = flatten_whole(&doc, "image.duplicate")?;
         let fmt = doc.pixel_format();
@@ -2387,10 +2440,13 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
         merged.locks.transparency = has_background;
         merged.locks.position = has_background;
         doc.layers = vec![merged].into();
+        // The copy has no artboards, so none of their shift either (#31362).
+        doc.artboard_origin = [0, 0];
         // A merged-only copy has no original layers for saved comps to restore.
         // Don't carry dangling comp state into a single-layer flattened document.
         doc.layer_comps.clear();
         doc.last_applied_comp = None;
+        doc.layout_comp = None;
         doc.last_document_state = None;
         // Likewise, variables drove template layers that no longer exist: drop the whole
         // binding set (defs, data sets and the active index) on the flattened copy.
@@ -2417,7 +2473,12 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
 /// inside it would conflict when main is merged in.
 fn duplicate_with_source(s: &mut Session, p: &Value) -> Result<Value> {
     let samplers = s.active().map(|d| d.color_samplers.clone()).unwrap_or_default();
+    let slices_locked = s.slices_locked();
     let out = duplicate(s, p)?;
+    // Whether the copy takes over Lock Slices was not measured: it stays locked, as before (#30832).
+    if slices_locked && let Some(copy) = s.active().map(|d| d.doc.id) {
+        s.file_menu.slices_locked.push(copy);
+    }
     if let Some(st) = s.active_mut() {
         st.source_state_id = st.history.row_id(0);
         st.color_samplers = samplers;
@@ -2505,7 +2566,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "32 Bits/Channel",
             ["Image", "Mode"],
             r##"{"flatten":bool (RGB 8-bit documents with an adjustment layer this depth cannot keep: Vibrance, Clarity and dehaze, Invert, Posterize, Threshold or Gradient Map; true flattens the image first; false discards such layers and keeps the others; without it a visible one is merged with the layers below it, as is a Vibrance layer in a group unless true)}"##,
-            bit_depth_enabled,
+            bits32_enabled,
             |s, p| convert_depth(s, SampleType::F32, p)
         ),
         spec!("image.duplicate", "Duplicate…", ["Image"], r##"{"name":text,"mergedOnly":bool=false}"##, has_doc, duplicate_with_source),
@@ -2520,6 +2581,9 @@ mod duplicate_linked_files_tests;
 #[path = "image_cmds/duplicate_selection_tests.rs"]
 mod duplicate_selection_tests;
 
+#[cfg(test)]
+#[path = "image_mode_bits32_cmyk_lab_tests.rs"]
+mod image_mode_bits32_cmyk_lab_tests;
 #[cfg(test)]
 #[path = "mode_indexed_bit_depth_tests.rs"]
 mod mode_indexed_bit_depth_tests;

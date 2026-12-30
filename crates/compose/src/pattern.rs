@@ -146,6 +146,20 @@ impl<'a> PreparedPatterns<'a> {
         state.slots.contains_key(&(std::ptr::from_ref(p) as usize))
     }
 
+    /// True when a `None` from [`PreparedPatterns::get`] for this pattern may succeed on a later
+    /// call: the pattern is paintable, within the uncached cap and not charged to this render, so
+    /// `get` tried to convert it and the conversion failed (for example, memory was short). A
+    /// missing, unpaintable or over-cap pattern, or one whose slot is already charged, stays
+    /// unavailable.
+    pub(crate) fn failed_get_may_retry(&self, id: &str, name: &str) -> bool {
+        let Some(p) = photocraft_doc::pattern::find(self.patterns, id, name) else { return false };
+        if !p.is_paintable() || !usize::try_from(p.working_bytes()).is_ok_and(|b| b <= MAX_UNCACHED_PATTERN_BYTES) {
+            return false;
+        }
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        !state.slots.contains_key(&(std::ptr::from_ref(p) as usize))
+    }
+
     pub(crate) fn get(&self, id: &str, name: &str) -> Option<Arc<Tile>> {
         let p = photocraft_doc::pattern::find(self.patterns, id, name)?;
         if !p.is_paintable() {
@@ -968,17 +982,23 @@ impl Placement {
             return place;
         }
         place.origin = (place.origin.0.round(), place.origin.1.round());
-        if place.inv_scale < 1.0 {
+        place.at_texel_index()
+    }
+
+    /// This placement reading a magnified tile at each pixel's integer index rather than its
+    /// centre (see [`Placement::overlay`]); unchanged at 100 % and below.
+    pub fn at_texel_index(mut self) -> Placement {
+        if self.inv_scale < 1.0 {
             // The sampler reads the pixel centre `x + 0.5` and puts texel centres at `i + 0.5`;
             // reading index `x` at texel `i` instead moves the origin back by
             // (scale - 1) / 2 document pixels. Only the origin moves, so the GPU mirror reads
             // it through `parts` unchanged.
             // Bilinear interpolation spans one texel, or `scale` document pixels, so the number
             // of mixed output pixels depends on the scale and the edge's position on the grid.
-            let shift = 0.5 * (1.0 / place.inv_scale - 1.0);
-            place.origin = (place.origin.0 - shift, place.origin.1 - shift);
+            let shift = 0.5 * (1.0 / self.inv_scale - 1.0);
+            self.origin = (self.origin.0 - shift, self.origin.1 - shift);
         }
-        place
+        self
     }
 
     /// (origin, inverse rotation (cos, sin), inverse scale), for GPU shaders.

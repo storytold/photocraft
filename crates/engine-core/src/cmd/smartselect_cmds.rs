@@ -20,7 +20,30 @@ use crate::{EngineError, Result, Session};
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
+
+/// The workspace can make its own selection, but it always needs a supported document mode.
+pub fn select_mask_document(s: &Session) -> std::result::Result<(), String> {
+    use photocraft_color::ColorMode;
+    let d = s.active().ok_or_else(|| "no document open".to_string())?;
+    if matches!(d.doc.mode, ColorMode::Bitmap | ColorMode::Indexed) {
+        return Err("Select and Mask is unavailable in Bitmap and Indexed Color documents".into());
+    }
+    Ok(())
+}
+
+/// The enabled check of `select.focusArea`: a document that is not in Bitmap or Indexed Color mode (#27013). The
+/// reference application greys the command in both; Duotone and Multichannel are not measured and stay enabled.
+fn has_focus_area_mode(s: &Session) -> std::result::Result<(), String> {
+    use photocraft_color::ColorMode;
+    has_doc(s)?;
+    match s.active().map(|d| d.doc.mode) {
+        Some(ColorMode::Bitmap) => Err("not available in Bitmap mode".into()),
+        Some(ColorMode::Indexed) => Err("not available in Indexed Color mode".into()),
+        _ => Ok(()),
+    }
+}
 fn has_selection_or_mask(s: &Session) -> std::result::Result<(), String> {
+    select_mask_document(s)?;
     let d = s.active().ok_or_else(|| "no document open".to_string())?;
     if d.doc.selection.is_some() {
         return Ok(());
@@ -1486,7 +1509,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Focus Area…",
             ["Select"],
             r##"{"range":0..1=0.5,"noise":0..1=0,"sampleAllLayers":bool=false,"mode":"replace|add|subtract|intersect"="replace"} (samples the active layer, hidden or not. By default the composite is read instead when the layer has no pixels of its own (an artboard, frame, adjustment or fill layer, or a group while a selection exists), when a selection exists and the layer is empty, or while a layer mask or channel is targeted. Without a selection, a plain group selects nothing and adds one Focus Area history step, and an empty layer is sampled as it is, finds nothing and leaves selection and history unchanged)"##,
-            has_doc,
+            has_focus_area_mode,
             focus_area
         ),
     ]
@@ -1494,6 +1517,8 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod focus_area_active_layer_tests;
+#[cfg(test)]
+mod focus_area_modes_tests;
 #[cfg(test)]
 mod object_hard_edge_tests;
 #[cfg(test)]
@@ -1521,6 +1546,9 @@ mod quick_add_full_tests;
 mod quick_edge_ring_depth_tests;
 #[cfg(test)]
 mod quick_pasteboard_tests;
+#[cfg(test)]
+#[path = "select_mask_modes_tests.rs"]
+mod select_mask_modes_tests;
 #[cfg(test)]
 #[path = "select_subject_background_bounds_tests.rs"]
 mod select_subject_background_bounds_tests;

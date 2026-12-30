@@ -24,6 +24,7 @@ use crate::fonts::guess_from_postscript;
 mod build;
 mod edit;
 mod import;
+mod spacing;
 
 #[cfg(test)]
 mod dynamic_text_keys_tests;
@@ -235,6 +236,20 @@ mod nonfinite_tests {
             let data = style_sheet_data(&s, 0, 1.0);
             assert_eq!(data.get("BaselineDirection").and_then(E::as_i64), Some(if rotate { 2 } else { 1 }));
             assert_eq!(char_style(&[Some(&sheet)], &data, &[], 1.0).rotate_roman, rotate);
+        }
+    }
+
+    /// #32330: tsume is saved, a run's own 0 wins over its sheet's value, and a value outside 0 to 1 is brought inside.
+    #[test]
+    fn tsume_round_trips() {
+        let sheet = parse(b"<< /Tsume .5 >>").unwrap();
+        for tsume in [0.0, 0.6] {
+            let data = style_sheet_data(&CharStyle { tsume, ..Default::default() }, 0, 1.0);
+            assert_eq!(char_style(&[Some(&sheet)], &data, &[], 1.0).tsume, tsume);
+        }
+        for (hostile, read) in [("7", 1.0), ("-3", 0.0), ("nan", 0.0)] {
+            let d = parse(format!("<< /Tsume {hostile} >>").as_bytes()).unwrap();
+            assert_eq!(char_style(&[], &d, &[], 1.0).tsume, read, "{hostile}");
         }
     }
 
