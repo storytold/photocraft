@@ -426,28 +426,30 @@ fn with_released_movement_locks<R>(l: &mut Layer, f: impl FnOnce(&mut Layer) -> 
 
 // ---------- flatten helpers ----------
 
-/// The flattened image as straight RGBA (hard-edged over white when `opaque`), or `cmd`'s refusal of a
+/// The flattened image as straight RGBA, or `cmd`'s refusal of a
 /// canvas past the compositor's limit (whose flatten would be empty, not the canvas's size) or
-/// whose four floats a pixel are past the working-memory budget.
-fn composite(doc: &Document, opaque: bool, cmd: &str) -> Result<Vec<[f32; 4]>> {
+/// whose four floats a pixel are past the working-memory budget. `marks`: the palette asks which pixels are selected.
+fn composite(doc: &Document, cmd: &str, marks: bool) -> Result<Vec<[f32; 4]>> {
     crate::file_cmds::check_flattenable(doc, cmd)?;
     // The flattened image (four floats a pixel), the layer's pixels made from it (its channels
     // as floats, up to four, reserved at once) while it is still held, and the palette index of
-    // each pixel; beside them the 8-bit surface they are written to, charged by its whole tiles.
+    // each pixel, with `marks` and a selection also its mark ([`favoured_pixels`]); beside them the 8-bit surface they are written
+    // to, charged by its whole tiles.
     let surface = photocraft_raster::tile_storage_bytes(doc.bounds(), &storage_format(ColorMode::Indexed));
-    crate::allocation::check_dense_with(doc.bounds(), 2 * std::mem::size_of::<[f32; 4]>() as u64 + 1, surface, "Indexed Color")?;
-    let mut px = crate::image_cmds::flatten_whole(doc, cmd)?.into_px();
-    // In place: a second copy beside the flatten would double the budget charged.
-    // No blending: from half alpha up a pixel keeps its full colour, below it is white (#29061).
-    if opaque {
-        for p in &mut px {
-            if p[3] < 0.5 {
-                p[..3].fill(1.0);
-            }
-            p[3] = 1.0;
+    let bytes = 1 + u64::from(marks && doc.selection.is_some());
+    crate::allocation::check_dense_with(doc.bounds(), 2 * std::mem::size_of::<[f32; 4]>() as u64 + bytes, surface, "Indexed Color")?;
+    Ok(crate::image_cmds::flatten_whole(doc, cmd)?.into_px())
+}
+
+/// Puts `px` hard-edged over white, in place: a second copy beside the flatten would double the budget charged.
+/// No blending: from half alpha up a pixel keeps its full colour, below it is white (#29061).
+fn over_white(px: &mut [[f32; 4]]) {
+    for p in px {
+        if p[3] < 0.5 {
+            p[..3].fill(1.0);
         }
+        p[3] = 1.0;
     }
-    Ok(px)
 }
 
 /// Replace the document's layers by one 8-bit layer holding `px` in `mode`'s storage format.
@@ -602,6 +604,22 @@ fn white_first(colors: &mut [[u8; 3]], indices: &mut [u8]) {
     }
 }
 
+/// Marks the pixels of the flattened image `px` that the palette favours (#29054): fully selected and not clear. Empty without
+/// a selection, and when it holds the whole picture, which favours no colour. Partly selected pixels and clear ones were not
+/// measured and count as without a selection.
+fn favoured_pixels(doc: &Document, px: &[[f32; 4]]) -> Result<Vec<bool>> {
+    let Some(selection) = &doc.selection else { return Ok(Vec::new()) };
+    let bounds = doc.bounds();
+    let mut marks = crate::allocation::capacity(px.len(), "Indexed Color")?;
+    let mut whole = true;
+    for (y, row) in (bounds.y0..bounds.y1).zip(px.chunks_exact((bounds.width() as usize).max(1))) {
+        let levels = selection.read_region(photocraft_geom::Rect::new(bounds.x0, y, bounds.x1, y + 1));
+        whole &= levels.iter().all(|level| *level >= 1.0);
+        marks.extend(row.iter().zip(levels).map(|(pixel, level)| level >= 1.0 && pixel[3] >= 0.5));
+    }
+    Ok(if whole { Vec::new() } else { marks })
+}
+
 fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "image.mode.indexedColor";
     let kind = PaletteKind::from_id(str_or(p, "palette", "selective"))
@@ -629,7 +647,12 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
     let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
         crate::channel_cmds::admit_mode(doc, ColorMode::Indexed)?;
         let mut matte = matte;
-        let mut px = composite(doc, !transparency && matte.is_none(), CMD)?;
+        let favours = matches!(kind, PaletteKind::Adaptive | PaletteKind::Perceptual | PaletteKind::Selective);
+        let mut px = composite(doc, CMD, favours)?;
+        let favoured = if favours { favoured_pixels(doc, &px)? } else { Vec::new() };
+        if !transparency && matte.is_none() {
+            over_white(&mut px);
+        }
         // The composite repeats the stored gray sample. Convert it to the RGB space
         // used by Indexed Color before building the palette or blending a matte.
         if doc.mode == ColorMode::Grayscale && default_gray {
@@ -675,7 +698,9 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
                 pixel[3] = 1.0;
             }
         }
-        let mut pal = quantize::build_palette(&px, kind, if has_clear { colors.saturating_sub(1).max(2) } else { colors }, forced).map_err(|e| bad(CMD, e))?;
+        let room = if has_clear { colors.saturating_sub(1).max(2) } else { colors };
+        let mut pal = quantize::build_palette_favouring(&px, &favoured, kind, room, forced).map_err(|e| bad(CMD, e))?;
+        drop(favoured);
         // Exact must reserve one palette slot for clear pixels.
         if kind == PaletteKind::Exact && has_clear && pal.len() >= 256 {
             return Err(bad(CMD, "Exact with transparency needs 255 or fewer opaque palette colours plus one transparent entry"));
@@ -1360,3 +1385,7 @@ mod gray_to_indexed_brightness_tests;
 #[cfg(test)]
 #[path = "mode_indexed_index_layer_palettes_tests.rs"]
 mod mode_indexed_index_layer_palettes_tests;
+
+#[cfg(test)]
+#[path = "mode_indexed_selection_weight_tests.rs"]
+mod mode_indexed_selection_weight_tests;
