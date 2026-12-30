@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Fill, Surface};
 
 /// A Bézier knot (anchor + two control points).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct Knot {
     pub anchor: Point,
     /// Control point of the segment arriving at this knot.
@@ -50,7 +50,7 @@ impl Knot {
 }
 
 /// How a subpath combines with the subpaths before it (Photoshop's path operations).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum PathOp {
     /// Combine shapes (union).
     #[default]
@@ -68,14 +68,14 @@ pub enum PathOp {
 }
 
 /// Winding rule used to fill each subpath.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum FillRule {
     #[default]
     NonZero,
     EvenOdd,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct Subpath {
     pub closed: bool,
     pub knots: Vec<Knot>,
@@ -114,7 +114,7 @@ impl Subpath {
 }
 
 /// A vector path: subpaths plus how they are filled and combined.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct Path {
     pub subpaths: Vec<Subpath>,
     #[serde(default)]
@@ -164,19 +164,67 @@ impl Path {
         let first = it.next()?;
         Some(it.fold((first.x, first.y, first.x, first.y), |b, p| (b.0.min(p.x), b.1.min(p.y), b.2.max(p.x), b.3.max(p.y))))
     }
+    /// Bounds of the curve itself `(x0, y0, x1, y1)`: a handle that lies outside it does not count.
+    pub fn curve_bounds(&self) -> Option<(f64, f64, f64, f64)> {
+        let ((x0, x1), (y0, y1)) = (self.curve_range(|p| p.x)?, self.curve_range(|p| p.y)?);
+        Some((x0, y0, x1, y1))
+    }
+    /// The lowest and highest coordinate `of` the curve's points.
+    fn curve_range(&self, of: fn(Point) -> f64) -> Option<(f64, f64)> {
+        let mut range: Option<(f64, f64)> = None;
+        let mut add = |v: f64| range = Some(range.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v))));
+        for sub in &self.subpaths {
+            let n = sub.knots.len();
+            sub.knots.iter().for_each(|k| add(of(k.anchor)));
+            // A single knot has no segment, not even back to itself.
+            for i in 0..if sub.closed && n > 1 { n } else { n.saturating_sub(1) } {
+                let (a, b) = (&sub.knots[i], &sub.knots[(i + 1) % n]);
+                turning_values([of(a.anchor), of(a.out_ctrl), of(b.in_ctrl), of(b.anchor)]).for_each(&mut add);
+            }
+        }
+        range
+    }
+}
+
+/// The values of the cubic with these control values where it turns back between its ends.
+fn turning_values([p0, p1, p2, p3]: [f64; 4]) -> impl Iterator<Item = f64> {
+    // The roots of the slope, 3 (a t^2 + 2 b t + c). One that does not exist is not a number, which no range holds.
+    let (a, b, c) = (p3 - 3.0 * p2 + 3.0 * p1 - p0, p2 - 2.0 * p1 + p0, p1 - p0);
+    let q = -(b + (b * b - a * c).sqrt().copysign(b));
+    [q / a, c / q].into_iter().filter(|t| *t > 0.0 && *t < 1.0).map(move |t| {
+        let u = 1.0 - t;
+        u * u * u * p0 + 3.0 * u * t * (u * p1 + t * p2) + t * t * t * p3
+    })
 }
 
 /// A document-level path (Paths panel entry).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
 pub struct NamedPath {
     pub name: String,
     pub path: Path,
     /// Original PSD path resource data; reused on export while it still decodes to `path`.
     pub psd_raw: Option<Arc<Vec<u8>>>,
+    /// The path is a painting symmetry path (`None`: a plain path).
+    pub symmetry: Option<PathSymmetry>,
+}
+
+/// What makes a saved path a painting symmetry path: a symmetry type chose it, or Make Symmetry Path did.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub struct PathSymmetry {
+    /// The straight symmetry the path was made for (`"vertical"`, `"horizontal"`, `"dual"`, `"diagonal"`), which
+    /// mirrors across whole lines through the path's axes; `None` for a path Make Symmetry Path made the symmetry,
+    /// which mirrors across the path itself.
+    pub preset: Option<String>,
+    /// Radial or Mandala segment count as stored, even outside the painting range.
+    /// With no stored count the outline supplies it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_count: Option<i32>,
+    /// The path is the document's active painting symmetry. At most one path is.
+    pub active: bool,
 }
 
 /// The document's clipping path (PSD resource 2999): which saved path clips on export.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct ClippingPath {
     pub name: String,
     /// Output flatness in device pixels (0 = printer default).
@@ -184,7 +232,7 @@ pub struct ClippingPath {
 }
 
 /// A layer's vector mask (Layer › Vector Mask).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct VectorMask {
     pub path: Path,
     pub enabled: bool,
@@ -204,7 +252,7 @@ impl VectorMask {
 }
 
 /// Where a stroke sits relative to the path.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum StrokeAlign {
     Inside,
     #[default]
@@ -212,7 +260,7 @@ pub enum StrokeAlign {
     Outside,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum LineCap {
     #[default]
     Butt,
@@ -220,7 +268,7 @@ pub enum LineCap {
     Square,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum LineJoin {
     #[default]
     Miter,
@@ -229,7 +277,7 @@ pub enum LineJoin {
 }
 
 /// Shape stroke (Photoshop's shape "Stroke" options, not the layer-style stroke).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default)]
 pub struct ShapeStroke {
     /// Width in px.
@@ -291,7 +339,7 @@ impl ShapeStroke {
 }
 
 /// Parametric ("live") shape the path was generated from, kept for re-editing (Properties panel).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum LiveShape {
     /// Rectangle `[x, y, w, h]` with corner radii `[tl, tr, br, bl]` (all zero = sharp).
@@ -302,15 +350,20 @@ pub enum LiveShape {
     Ellipse {
         rect: [f64; 4],
     },
-    /// Regular polygon or star inscribed in `rect`; `star_ratio` = inner/outer radius (1 = polygon).
+    /// Regular polygon or star in `rect`; `star_ratio` = inner/outer radius (1 = polygon).
     /// `corner_radius` rounds every vertex of a polygon and the outer points of a star (0 = sharp),
-    /// each within what its edges allow.
+    /// each within what its edges allow. With `fills_box` (the Polygon tool and Create Polygon,
+    /// #13298) the polygon is stretched so its tight box is `rect`, with a vertex at the top centre
+    /// for an odd side count and a flat top edge for an even one; without it (files saved before it,
+    /// the Star tool, a ⇧-constrained drag) it is inscribed in `rect`'s ellipse, a vertex at the top.
     Polygon {
         rect: [f64; 4],
         sides: u32,
         star_ratio: f64,
         #[serde(default)]
         corner_radius: f64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fills_box: bool,
     },
     /// Isosceles triangle filling `rect`: the apex at the centre of the top edge, then the bottom
     /// right and the bottom left corner (the Triangle tool, Create Triangle). `corner_radius`
@@ -341,12 +394,15 @@ pub enum LiveShape {
 }
 
 /// A shape layer: a filled and/or stroked path.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct ShapeLayer {
     pub path: Path,
     /// `None` = no fill (Photoshop's fill "none").
     pub fill: Option<Fill>,
     pub stroke: Option<ShapeStroke>,
+    /// Align Edges (PSD `sn2P`, scripting `useAlignedRendering`): at render time the whole shape
+    /// is fitted to whole document pixels (`photocraft_vector::align_edges`); `path` is unchanged.
+    pub use_aligned_rendering: bool,
     pub live: Option<LiveShape>,
     /// Rasterized appearance (from PSD or `photocraft-vector`).
     pub cache: Option<Surface>,
@@ -362,7 +418,17 @@ pub struct ShapeLayer {
 
 impl Default for ShapeLayer {
     fn default() -> Self {
-        ShapeLayer { path: Path::default(), fill: None, stroke: None, live: None, cache: None, psd_raw: None, density: 1.0, feather: 0.0 }
+        ShapeLayer {
+            path: Path::default(),
+            fill: None,
+            stroke: None,
+            use_aligned_rendering: false,
+            live: None,
+            cache: None,
+            psd_raw: None,
+            density: 1.0,
+            feather: 0.0,
+        }
     }
 }
 
@@ -400,9 +466,18 @@ mod tests {
     fn a_polygon_saved_before_corner_radii_loads_sharp() {
         let old = r#"{"kind":"polygon","rect":[0.0,0.0,10.0,10.0],"sides":3,"star_ratio":1.0}"#;
         let back: LiveShape = serde_json::from_str(old).unwrap();
-        assert_eq!(back, LiveShape::Polygon { rect: [0.0, 0.0, 10.0, 10.0], sides: 3, star_ratio: 1.0, corner_radius: 0.0 });
-        let round = LiveShape::Polygon { rect: [0.0; 4], sides: 6, star_ratio: 1.0, corner_radius: 4.5 };
+        assert_eq!(back, LiveShape::Polygon { rect: [0.0, 0.0, 10.0, 10.0], sides: 3, star_ratio: 1.0, corner_radius: 0.0, fills_box: false });
+        let round = LiveShape::Polygon { rect: [0.0; 4], sides: 6, star_ratio: 1.0, corner_radius: 4.5, fills_box: false };
         assert_eq!(serde_json::from_str::<LiveShape>(&serde_json::to_string(&round).unwrap()).unwrap(), round);
+    }
+
+    /// #13298: the Polygon tool's geometry flag survives a save, and a polygon without it writes no key.
+    #[test]
+    fn a_polygon_filling_its_box_keeps_the_flag() {
+        let filled = LiveShape::Polygon { rect: [400.0, 300.0, 200.0, 100.0], sides: 6, star_ratio: 1.0, corner_radius: 0.0, fills_box: true };
+        assert_eq!(serde_json::from_str::<LiveShape>(&serde_json::to_string(&filled).unwrap()).unwrap(), filled);
+        let inscribed = LiveShape::Polygon { rect: [0.0; 4], sides: 5, star_ratio: 1.0, corner_radius: 0.0, fills_box: false };
+        assert!(!serde_json::to_string(&inscribed).unwrap().contains("fills_box"));
     }
 
     #[test]

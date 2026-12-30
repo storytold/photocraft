@@ -17,7 +17,8 @@
 //! [`SmartObject::smart_filters`](photocraft_doc::SmartObject). Filters PhotoCraft implements map
 //! to their command id and dialog parameters; any other filter becomes a
 //! [`UNSUPPORTED_FILTER`] entry that keeps its descriptor verbatim (hex in `params.psd`), so it is
-//! listed, can be hidden, reordered or deleted, and is written back unchanged.
+//! listed and written back unchanged. While its imported effect is visible, only removing the
+//! filter can allow the stack to be rendered again.
 //!
 //! Camera Raw and Displace keep their whole item as a template next to the editable settings
 //! (Displace's carries the embedded displacement map, see `displace_map.rs`); so does Perspective
@@ -31,7 +32,7 @@ use craft_psd::filter_effects::{EffectsPlane, FilterEffectsItem};
 use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{LayerMask, SmartFilter, SmartObject};
 use photocraft_geom::warp::{BezierMesh, Warp, WarpStyle};
-use photocraft_geom::{Affine, Rect as GeomRect};
+use photocraft_geom::{Affine, Interpolation, Rect as GeomRect};
 use photocraft_raster::Surface;
 use serde_json::{Map, Value as J, json};
 
@@ -40,6 +41,12 @@ use crate::blocks::{enum_of, get_desc, num};
 #[cfg(test)]
 #[path = "smart_map/halftone_tests.rs"]
 mod halftone_tests;
+#[cfg(test)]
+#[path = "smart_map/negative_seed_tests.rs"]
+mod negative_seed_tests;
+#[cfg(test)]
+#[path = "smart_map/ntsc_colors_tests.rs"]
+mod ntsc_colors_tests;
 
 #[path = "camera_raw_map.rs"]
 mod camera_raw;
@@ -68,9 +75,40 @@ pub use import::filter_from_item;
 use import::{GALLERY_EFFECTS, LENSES, MEZZOTINT_TYPES, adjustment_list, known_params};
 use import::{code, from_hex, int, to_hex};
 use placed::enumv;
-pub use placed::{PlacedSpec, plld_bytes, sold_bytes, stored_size};
+pub use placed::{PlacedSpec, plld_bytes, rebase_sold_size, sold_bytes, stored_size};
 #[cfg(test)]
 use placed::{quad_moved, warp_desc};
+
+/// The private layer block that keeps the method a smart object is drawn with ([`SmartObject::sampling`]), which
+/// Photoshop's placed-layer data has no field for: version 1, the method, 0 and 0. Read back as
+/// [`SmartObject::drawn_interpolation`].
+pub(crate) const METHOD_KEY: [u8; 4] = *b"pcIm";
+
+/// The [`METHOD_KEY`] data of `sm`, or none when it has no method on record.
+pub(crate) fn method_block(sm: &SmartObject) -> Option<[u8; 4]> {
+    let code = match sm.interpolation.or(sm.drawn_interpolation)? {
+        Interpolation::Nearest => 1,
+        Interpolation::Bilinear => 2,
+        Interpolation::Bicubic => 3,
+        Interpolation::BicubicSmoother => 4,
+        Interpolation::BicubicSharper => 5,
+        Interpolation::BicubicAutomatic => 6,
+    };
+    Some([1, code, 0, 0])
+}
+
+/// The method of [`METHOD_KEY`] data, or none for data this version doesn't know.
+pub(crate) fn read_method(data: &[u8]) -> Option<Interpolation> {
+    match data {
+        [1, 1, 0, 0] => Some(Interpolation::Nearest),
+        [1, 2, 0, 0] => Some(Interpolation::Bilinear),
+        [1, 3, 0, 0] => Some(Interpolation::Bicubic),
+        [1, 4, 0, 0] => Some(Interpolation::BicubicSmoother),
+        [1, 5, 0, 0] => Some(Interpolation::BicubicSharper),
+        [1, 6, 0, 0] => Some(Interpolation::BicubicAutomatic),
+        _ => None,
+    }
+}
 
 /// Command id of a Photoshop smart filter PhotoCraft does not implement. Its params hold the
 /// filter's name, Photoshop filter id and descriptor (`psd`, hex); it renders as a pass-through.
@@ -199,6 +237,22 @@ pub fn filter_stack(fx: &Descriptor) -> FilterStack {
 /// (`filterMaskExtendWithWhite`), as a grayscale mask of `sample` depth. `Ok(None)` when the
 /// item has no mask or it is all white (no mask); `Err` when it can't be decoded.
 pub fn mask_from_item(item: &FilterEffectsItem, sample: SampleType, stack: &FilterStack) -> Result<Option<LayerMask>, String> {
+    let surface = mask_surface_from_item(item, sample)?.filter(|surface| surface.tile_count() != 0);
+    Ok(surface.and_then(|surface| mask_from_surface(Some(surface), sample, stack)))
+}
+
+/// Decode the mask as import retains it, including switches without an explicit pixel payload.
+pub(crate) fn mask_from_item_preserving_switches(
+    item: Option<&FilterEffectsItem>,
+    sample: SampleType,
+    stack: &FilterStack,
+) -> Result<Option<LayerMask>, String> {
+    let surface = item.map(|item| mask_surface_from_item(item, sample)).transpose()?.flatten();
+    Ok(mask_from_surface(surface, sample, stack))
+}
+
+/// Decode the shared pixel payload without discarding white coverage needed by other layers.
+pub(crate) fn mask_surface_from_item(item: &FilterEffectsItem, sample: SampleType) -> Result<Option<Surface>, String> {
     if item.mask.is_none() {
         return Ok(None);
     }
@@ -214,10 +268,18 @@ pub fn mask_from_item(item: &FilterEffectsItem, sample: SampleType, stack: &Filt
     surface.write_interleaved(GeomRect::new(rect.left, rect.top, rect.right, rect.bottom), &bytes);
     photocraft_raster::scratch::give(bytes);
     surface.prune();
-    if surface.content_bounds().is_empty() {
-        return Ok(None);
+    Ok(Some(surface))
+}
+
+/// Apply a layer's switches after cloning the cached surface, whose tile payloads stay shared.
+/// A supplied surface must already be pruned against white: zero tiles mean all-white coverage.
+/// An absent pixel payload is also white, but must not discard disabled or linked switches.
+pub(crate) fn mask_from_surface(surface: Option<Surface>, sample: SampleType, stack: &FilterStack) -> Option<LayerMask> {
+    if stack.mask_enabled && !stack.mask_linked && surface.as_ref().is_none_or(|surface| surface.tile_count() == 0) {
+        return None;
     }
-    Ok(Some(LayerMask { surface, enabled: stack.mask_enabled, linked: stack.mask_linked, density: 1.0, feather: 0.0 }))
+    let surface = surface.unwrap_or_else(|| Surface::with_default(PixelFormat::new(ColorMode::Grayscale, sample, false), &[1.0]));
+    Some(LayerMask { surface, enabled: stack.mask_enabled, linked: stack.mask_linked, density: 1.0, feather: 0.0 })
 }
 
 /// The unfiltered placed pixels of an `FEid` item (the inverse of [`feid_item`]), in `fmt`: colour
@@ -354,5 +416,9 @@ pub fn uuid_from(seed: &[u8]) -> String {
     format!("{}-{}-{}-{}-{}", &x[..8], &x[8..12], &x[12..16], &x[16..20], &x[20..32])
 }
 
+#[cfg(test)]
+mod levels_auto_flag_tests;
+#[cfg(test)]
+mod radial_blur_centre_tests;
 #[cfg(test)]
 mod tests;

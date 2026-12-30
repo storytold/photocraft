@@ -24,7 +24,7 @@ fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
 /// A synthetic record envelope, not an Affinity document writer (there is no object graph).
 fn file(png: &[u8]) -> Vec<u8> {
     let mut b = vec![0; 72];
-    b[..4].copy_from_slice(photocraft_affinity::MAGIC);
+    b[..4].copy_from_slice(craft_affinity::MAGIC);
     b[4..6].copy_from_slice(&12u16.to_le_bytes());
     b[8..12].copy_from_slice(b"nsrP");
     b[12..16].copy_from_slice(b"#Inf");
@@ -196,7 +196,7 @@ proptest! {
 
 mod native {
     use super::*;
-    use photocraft_affinity::synth::{self, F, Method, tag};
+    use craft_affinity::synth::{self, F, Method, tag};
     use photocraft_doc::LayerContent;
 
     fn rgba(r: f32, g: f32, b: f32, a: f32) -> F {
@@ -308,6 +308,37 @@ mod native {
             assert!(export(d, "copy.psd", &ExportOptions::default()).is_ok());
             assert!(export(d, "copy.af", &ExportOptions::default()).is_err());
         }
+    }
+
+    #[test]
+    fn native_affinity_without_text_imports_with_the_text_engine_held() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let bytes = document(Method::Stored);
+        let held = photocraft_text::shared().lock().unwrap_or_else(|error| error.into_inner());
+        let (started_tx, started_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let _ = started_tx.send(());
+            let result = import("native.af", &bytes);
+            let _ = done_tx.send(());
+            result
+        });
+
+        let started = started_rx.recv_timeout(Duration::from_secs(10));
+        let observed = started.is_ok() && done_rx.recv_timeout(Duration::from_secs(10)).is_ok();
+        // As in the PSD lock test, release even on timeout before joining or asserting.
+        drop(held);
+        let imported = worker.join().expect("import worker panicked").expect("native Affinity import failed");
+        assert!(started.is_ok(), "worker never acknowledged the import");
+        assert!(observed, "a text-free native Affinity import waited for the held text engine");
+        assert!(imported.source_read_only && !imported.preview_only);
+        let board = &imported.document.layers[0];
+        assert_eq!(board.name, "Board");
+        let ring = &board.children().unwrap()[0];
+        assert_eq!(ring.name, "Ring");
+        assert!(matches!(ring.content, LayerContent::Shape(_)));
     }
 
     #[test]
