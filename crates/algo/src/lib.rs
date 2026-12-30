@@ -50,6 +50,8 @@ pub mod exif;
 pub mod faces;
 pub mod features;
 #[cfg(test)]
+mod filter_gallery_diffuse_glow_tests;
+#[cfg(test)]
 mod filter_gallery_glass_tests;
 #[cfg(test)]
 mod filter_gallery_ocean_ripple_magnitude_tests;
@@ -59,6 +61,8 @@ mod fxutil;
 mod gallery;
 pub mod hdr;
 pub mod histogram;
+#[cfg(test)]
+mod hsb_hsl_hue_scale_tests;
 mod image;
 pub mod inpaint;
 pub mod lcp;
@@ -70,6 +74,8 @@ mod lens_flare_data;
 pub mod liquify;
 pub mod magnetic;
 pub mod matting;
+#[cfg(test)]
+mod median_square_window_tests;
 mod noise;
 pub mod nonlocal;
 #[cfg(test)]
@@ -94,6 +100,10 @@ mod relight;
 pub mod remove;
 mod render;
 pub mod render2;
+#[cfg(test)]
+mod render2_flame_candle_tests;
+#[cfg(test)]
+mod render2_flame_direction_tests;
 #[cfg(test)]
 mod render2_flame_strength_tests;
 pub mod resample;
@@ -1115,7 +1125,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::PathBlur { paths } => gallery::path(src, out, ctx, paths),
         FilterParams::Blur { transparency_locked } => other2::blur_kernel(src, out, ctx, *transparency_locked),
         FilterParams::Custom { kernel, scale, offset } => other2::custom(src, out, ctx, kernel, *scale, *offset),
-        FilterParams::HsbHsl { input, output } => other2::hsb_hsl(src, out, ctx, *input, *output),
+        FilterParams::HsbHsl { input, output } => other2::hsb_hsl(src, out, ctx, *input, *output, photocraft_color::SampleType::F32),
         FilterParams::HdrToning(options) => tone::checked_hdr::run_image(src, out, ctx, options),
         FilterParams::Percentile(options) => rank::run_image(src, out, ctx, options),
         FilterParams::ChannelNoise(options) => channel_noise::run_image(src, out, ctx, options),
@@ -1288,6 +1298,27 @@ pub fn try_apply_in_with(
         .ok_or_else(|| if ctl.cancelled() { ApplyError::Cancelled } else { ApplyError::WorkingData })
 }
 
+/// [`try_apply_in_with`] for a filter run on a layer's own pixels: Average takes the mean of a CMYK or Lab layer's own
+/// channels (#30049). A Smart Object's render keeps [`try_apply_in_with`], whose Average is the mean of the RGB conversion.
+/// Every other filter runs as in [`try_apply_in_with`].
+pub fn try_apply_native_in_with(
+    surface: &Surface,
+    params: &FilterParams,
+    area: Rect,
+    bounds: Rect,
+    selection: Option<&Surface>,
+    extent: Rect,
+    ctl: &photocraft_raster::Interrupt,
+) -> Result<Surface, ApplyError> {
+    if !matches!(params, FilterParams::Average) {
+        return try_apply_in_with(surface, params, area, bounds, selection, extent, ctl);
+    }
+    if ctl.cancelled() {
+        return Err(ApplyError::Cancelled);
+    }
+    average::apply_native_preserving_alpha_with(surface, area.intersect(&extent), extent, selection, ctl).map_err(ApplyError::Native)
+}
+
 /// A temporary interactive frame, at full output resolution. Filters without a
 /// low-frequency approximation use the same kernel as Apply.
 pub fn try_apply_preview_in_with(
@@ -1389,7 +1420,9 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
     // Result groups hold at most RESULT_BUDGET bytes of floats, and never more than the area.
     let base = area.size().area().saturating_mul(floats).min(RESULT_BUDGET as u64).saturating_mul(3);
     let windows = match params.halo_for(bounds) {
-        Halo::Bounds => base.saturating_add(global_source_bytes(params, area, bounds, channels)),
+        Halo::Bounds => {
+            base.saturating_add(global_source_bytes(params, area, bounds, channels)).saturating_add(gallery_cutout_bytes(params, area, bounds, tile, threads))
+        }
         Halo::Radius(r) => {
             // Field Blur runs in row bands of one window each (gallery::Bands).
             let bands = match params {
@@ -1400,10 +1433,14 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
                 base.saturating_add(bands.bytes)
             } else {
                 let side = tile.saturating_add((r.max(0) as u64).saturating_mul(2));
+                let window = side.saturating_mul(side);
                 // Minimum and Maximum change a copy of the window (`min_max_ink`).
-                let windows = if matches!(params, FilterParams::Minimum { .. } | FilterParams::Maximum { .. }) { 2 } else { 1 };
+                let copies = if matches!(params, FilterParams::Minimum { .. } | FilterParams::Maximum { .. }) { 2 } else { 1 };
                 let scratch = tile.saturating_mul(tile).saturating_mul(tile_buffers(params));
-                base.saturating_add(side.saturating_mul(side).saturating_mul(windows).saturating_add(scratch).saturating_mul(floats).saturating_mul(threads))
+                // A Filter Gallery worker's working copy and planes cover its whole window, not only the tile.
+                let working = window.saturating_mul((gallery_working_samples(params) as u64).saturating_mul(4));
+                let worker = window.saturating_mul(copies).saturating_add(scratch).saturating_mul(floats).saturating_add(working);
+                base.saturating_add(worker.saturating_mul(threads))
             }
         }
     };
@@ -1445,6 +1482,26 @@ fn gallery_glass_bytes(params: &FilterParams, area: Rect, bounds: Rect, tile: u6
             artistic_fx::glass_bytes(effects, Some((u64::from(whole.width()), u64::from(whole.height()))), tile, threads)
         }
     }
+}
+
+/// What a Filter Gallery stack with a Cutout works in beside its whole-image source (see
+/// [`artistic_fx::Prepared`]): first the effects up to the last Cutout run over that whole image,
+/// then each worker runs the effects after it over its own window. The two never overlap, so the
+/// larger one counts. A phase with no effects to run charges nothing.
+fn gallery_cutout_bytes(params: &FilterParams, area: Rect, bounds: Rect, tile: u64, threads: u64) -> u64 {
+    let FilterParams::FilterGallery { effects } = params else { return 0 };
+    let Some(last) = effects.iter().rposition(|e| e.filter == GalleryFilter::Cutout) else { return 0 };
+    let per_pixel = (gallery_working_samples(params) as u64).saturating_mul(4);
+    let image = bounds.union(&area).size().area();
+    let before = if last == 0 { 0 } else { image.saturating_mul(per_pixel) };
+    let rest = effects.get(last.saturating_add(1)..).unwrap_or_default();
+    let after = if rest.is_empty() {
+        0
+    } else {
+        let side = tile.saturating_add((artistic_fx::reach(rest).max(0) as u64).saturating_mul(2));
+        side.saturating_mul(side).min(image).saturating_mul(per_pixel).saturating_mul(threads)
+    };
+    before.max(after)
 }
 
 /// Tile-sized float buffers a radius filter's worker holds beside its source window. Shape Blur
@@ -1785,6 +1842,7 @@ fn apply_tiled_with_impl(
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
                 }
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
+                FilterParams::HsbHsl { input, output } if rgb_document => Some(other2::hsb_hsl(src, *t, &ctx, input, output, fmt.sample)),
                 FilterParams::TraceContour { level, upper } => Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample)),
                 _ => Some(kernel(params, src, *t, &ctx)),
             },
@@ -1895,7 +1953,7 @@ fn apply_box_blur(
     let band = i32::try_from(RESULT_BUDGET / column_bytes.max(1)).unwrap_or(i32::MAX).max(blur::STRIP) / blur::STRIP * blur::STRIP;
     let bands: Vec<Rect> = (area.x0..area.x1).step_by(band as usize).map(|x| Rect::new(x, area.y0, x.saturating_add(band).min(area.x1), area.y1)).collect();
     for (i, b) in bands.iter().enumerate() {
-        let strips = blur::box_blur(src, &read, *b, n, fmt.alpha, boxes, ctl)?;
+        let strips = blur::box_blur(src, &read, *b, (n, fmt.alpha), boxes, matches!(params, FilterParams::GaussianBlur { .. }), ctl)?;
         // Each strip lies in one tile column: the columns' tiles are written in parallel.
         let mut columns: Vec<(Surface, Vec<blur::Strip>)> = Vec::new();
         for (t, data) in strips {
@@ -2039,6 +2097,9 @@ mod wave_sine_shape_tests;
 mod tests;
 
 #[cfg(test)]
+mod zigzag_mapping_tests;
+
+#[cfg(test)]
 mod wave_generator_sum_tests;
 
 #[cfg(test)]
@@ -2052,6 +2113,9 @@ mod wind_step_edge_tests;
 
 #[cfg(test)]
 mod wind_stagger_tests;
+
+#[cfg(test)]
+mod fragment_result_tests;
 
 /// The current upstream sampler through the identical source/selection/tile pipeline.
 #[cfg(test)]
@@ -2167,9 +2231,13 @@ mod filter_gallery_grain_strength_tests;
 #[cfg(test)]
 mod filter_gallery_graphic_pen_tests;
 #[cfg(test)]
+mod filter_gallery_patchwork_relief_tests;
+#[cfg(test)]
 mod filter_gallery_patchwork_squares_tests;
 #[cfg(test)]
 mod filter_gallery_photocopy_tests;
+#[cfg(test)]
+mod filter_gallery_stained_glass_light_tests;
 #[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;
 #[cfg(test)]
@@ -2213,3 +2281,6 @@ mod tiles_grid_tests;
 mod clouds_cmyk_tests;
 #[cfg(test)]
 mod twirl_mapping_tests;
+
+#[cfg(test)]
+mod find_edges_transparency_tests;

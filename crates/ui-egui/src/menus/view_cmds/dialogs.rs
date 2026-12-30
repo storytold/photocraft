@@ -89,12 +89,12 @@ fn check_footage_file(path: &str) -> Result<(), EngineError> {
 }
 
 /// After a footage command: its warnings and the Timeline panel, when it worked.
-fn footage_imported(app: &mut PhotocraftApp, path: &str, result: Option<&Value>) {
+fn footage_imported(app: &mut PhotocraftApp, path: &str, result: Option<&Value>, show_timeline: bool) {
     if let Some(value) = result {
         // #11113: footage salvaged from a truncated GIF or WebP must say so.
         let what = crate::i18n::fmt(crate::i18n::t("Imported {name}"), &[("name", &crate::file_open::display_name(path))]);
         crate::notices::footage_warnings(app, value, &what);
-        if app.session.active().is_some_and(|d| d.doc.timeline.is_some()) {
+        if show_timeline && app.session.active().is_some_and(|d| d.doc.timeline.is_some()) {
             let _ = crate::panel_docking::show_panel(app, "timeline", Some(true));
         }
     }
@@ -800,6 +800,9 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 // The source group above draws and edits this field. Keep its typed default and
                 // remembered value here, since hosted forms don't remember custom rows.
                 Param::new("includeSubfolders", subfolders, ParamKind::bool(false)).shown(false),
+                Param::new("openFirstImage", tl!("Open First Image to Apply Settings"), ParamKind::bool(false))
+                    .enabled_when("source", "folder")
+                    .tooltip(tl!("Choose settings in RAW Develop for the first RAW image and use them for this run.")),
                 image_processor_section("2", tl!("Select location to save processed images")),
                 folder("output", tl!("Output Folder"), format!("{dir}/processed")),
                 image_processor_section("3", tl!("File Type")),
@@ -1666,7 +1669,8 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
         chans.extend(photocraft_engine::channel_cmds::color_names(mode).iter().map(|n| n.to_string()));
     }
     chans.extend(d.channels.iter().map(|c| c.name.clone()));
-    let alphas: Vec<String> = std::iter::once("new".to_string()).chain(d.channels.iter().map(|c| c.name.clone())).collect();
+    // Save Selection's destinations: the alpha channels in panel order, then New, which stays preselected (#31821).
+    let alphas: Vec<String> = d.channels.iter().map(|c| c.name.clone()).chain(std::iter::once("new".to_string())).collect();
     // The active layer's transparency, and its mask only when it has one.
     let layer = st.active_layer.and_then(|l| d.layer(l));
     let mut load = chans.clone();
@@ -2962,7 +2966,7 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 check_footage_file(&path).map_err(|e| app.footage_read_failed(&path, &e))?;
                 app.with_document(doc, |app| {
                     let r = app.run_typed(&cmd, json!({"path": path}));
-                    footage_imported(app, &path, r.as_ref().ok());
+                    footage_imported(app, &path, r.as_ref().ok(), false);
                     r.map_err(|e| app.footage_read_failed(&path, &e))
                 })
             }))
@@ -2976,7 +2980,7 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             Some(app.pick_file_bytes(move |app, path, _bytes| {
                 app.with_document(doc, |app| {
                     let r = app.run(&cmd, json!({"path": path}));
-                    footage_imported(app, &path, r.as_ref().ok());
+                    footage_imported(app, &path, r.as_ref().ok(), true);
                     r
                 })
             }))
@@ -3114,6 +3118,9 @@ pub(crate) fn write_copy_with(app: &mut PhotocraftApp, doc: &photocraft_doc::Doc
     let (bytes, warnings) = export(doc, path, settings)?;
     let write = app.services.write.as_mut().ok_or("no writer configured")?;
     write(path, &bytes)?;
+    // Over the document's own file, its later plain Saves keep what this copy holds (#28449).
+    let merged = PhotocraftApp::written_merged_image(settings, doc);
+    app.note_merged_image(doc.id, path, None, merged, true, false);
     app.detach_others_from_file(path, doc.id);
     app.restamp_own_file(doc.id, path);
     if let Some(st) = app.session.document_mut(doc.id) {

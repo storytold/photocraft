@@ -187,6 +187,7 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
     let label = match p.get("historyName").and_then(Value::as_str) {
         Some(DRAG_PATHS) => DRAG_PATHS,
         Some(DUPLICATE_PATH) => DUPLICATE_PATH,
+        Some("New Path") => "New Path",
         _ => pen_history_name(p, CMD, if is_work(name.as_deref()) { "Work Path" } else { "Save Path" })?,
     };
     // Editing the path the painting symmetry is taken from moves the symmetry with it.
@@ -968,7 +969,8 @@ pub(super) fn select_to_work_path(s: &mut Session, p: &Value) -> Result<Value> {
     vector::trace::set_work_path_ops(&mut path, &mask, area);
     let knots: usize = path.subpaths.iter().map(|s| s.knots.len()).sum();
     let subpaths = path.subpaths.len();
-    s.edit("Make Work Path", |doc, _| {
+    s.edit("Make Path", |doc, _| {
+        doc.selection = None;
         doc.work_path = Some(path);
         Ok(())
     })?;

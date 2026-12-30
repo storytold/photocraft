@@ -162,7 +162,10 @@ fn panel_source<T: MemoProps + Send + 'static>(inputs: PanelInputs<T>, thumb: Th
 /// What a swatch's picture is drawn from.
 #[derive(Clone)]
 enum Art {
+    /// One tile of the pattern, in its shape ([`pattern_image`]).
     Pattern(Arc<photocraft_doc::Pattern>),
+    /// The pattern repeated over the whole square ([`repeated_pattern_image`]).
+    RepeatedPattern(Arc<photocraft_doc::Pattern>),
     Shape(Arc<ShapePreset>),
 }
 
@@ -188,6 +191,7 @@ impl Swatch {
     fn texture(&self, ctx: &egui::Context) -> TextureId {
         match &self.art {
             Art::Pattern(pattern) => TextureCache::texture(ctx, self.picture.clone(), || pattern_image(pattern)),
+            Art::RepeatedPattern(pattern) => TextureCache::texture(ctx, self.picture.clone(), || repeated_pattern_image(pattern)),
             Art::Shape(shape) => TextureCache::texture(ctx, self.picture.clone(), || shape_image(shape)),
         }
     }
@@ -432,21 +436,45 @@ fn c32(c: [f32; 4]) -> Color32 {
     Color32::from_rgba_unmultiplied(q(c[0]), q(c[1]), q(c[2]), q(c[3]))
 }
 
-/// A 64×64 swatch of `pattern`. Only the pixels the swatch shows are read: a pattern file can declare a padded source
-/// of any size, and reading it whole to pick 4096 of its pixels is gigabytes of floats. Tiles smaller than the swatch
-/// repeat; larger ones are shown shrunk.
+/// The side of a pattern's swatch in pixels.
+const PATTERN_SWATCH: u32 = 64;
+
+/// The colour of `pattern`'s pixel (`x`, `y`). Only this pixel is read: a pattern file can declare a padded source of
+/// any size, and reading it whole to pick the few thousand pixels of a swatch is gigabytes of floats.
+fn pattern_pixel(pattern: &photocraft_doc::Pattern, x: u32, y: u32) -> Color32 {
+    let px = pattern.surface.read_region(photocraft_geom::Rect::from_xywh(x as i32, y as i32, 1, 1));
+    c32(photocraft_raster::to_rgba(&pattern.surface.format(), &px))
+}
+
+/// A square swatch of one tile of `pattern`, scaled to fit with its aspect ratio kept and centred (#31105). What the
+/// tile does not cover stays clear, so the cell shows there.
 fn pattern_image(pattern: &photocraft_doc::Pattern) -> ColorImage {
-    const S: u32 = 64;
+    const S: u32 = PATTERN_SWATCH;
+    let (w, h) = (u64::from(pattern.width.max(1)), u64::from(pattern.height.max(1)));
+    let longer = w.max(h);
+    // A side of the tile on the swatch, at least a pixel, and the tile's pixel under the middle of the swatch's pixel `at`.
+    let fit = |side: u64| ((side * u64::from(S) + longer / 2) / longer).clamp(1, u64::from(S)) as u32;
+    let source = |at: u32, side: u64, shown: u32| ((2 * u64::from(at) + 1) * side / (2 * u64::from(shown))) as u32;
+    let (shown_w, shown_h) = (fit(w), fit(h));
+    let (left, top) = ((S - shown_w) / 2, (S - shown_h) / 2);
+    let mut image = ColorImage::new([S as usize, S as usize], vec![Color32::TRANSPARENT; (S * S) as usize]);
+    for y in 0..shown_h {
+        for x in 0..shown_w {
+            image.pixels[((top + y) * S + left + x) as usize] = pattern_pixel(pattern, source(x, w, shown_w), source(y, h, shown_h));
+        }
+    }
+    image
+}
+
+/// A square swatch filled with `pattern`: a tile smaller than the swatch repeats, a larger one is shown shrunk.
+fn repeated_pattern_image(pattern: &photocraft_doc::Pattern) -> ColorImage {
+    const S: u32 = PATTERN_SWATCH;
     let (w, h) = (pattern.width.max(1), pattern.height.max(1));
-    let format = pattern.surface.format();
     let step = (w.max(h) as f32 / S as f32).max(1.0);
     let mut image = ColorImage::new([S as usize, S as usize], vec![Color32::TRANSPARENT; (S * S) as usize]);
     for y in 0..S {
         for x in 0..S {
-            let sx = ((x as f32 * step) as u32) % w;
-            let sy = ((y as f32 * step) as u32) % h;
-            let px = pattern.surface.read_region(photocraft_geom::Rect::from_xywh(sx as i32, sy as i32, 1, 1));
-            image.pixels[(y * S + x) as usize] = c32(photocraft_raster::to_rgba(&format, &px));
+            image.pixels[(y * S + x) as usize] = pattern_pixel(pattern, ((x as f32 * step) as u32) % w, ((y as f32 * step) as u32) % h);
         }
     }
     image
@@ -472,6 +500,17 @@ fn pattern_swatch(pattern: &Arc<photocraft_doc::Pattern>) -> Swatch {
         picture: pattern_key(pattern),
         art: Art::Pattern(Arc::clone(pattern)),
     }
+}
+
+/// What the pattern picker's closed field shows of the picked `pattern` when that is not the picture of its row: a
+/// pattern that is not square fills the field repeated. How the reference draws that one was not measured (#31105).
+fn closed_swatch(pattern: &Arc<photocraft_doc::Pattern>) -> Option<Swatch> {
+    let (_, id, pixels) = pattern_key(pattern);
+    (pattern.width != pattern.height).then(|| Swatch {
+        picture: ("pattern-repeated", id, pixels),
+        art: Art::RepeatedPattern(Arc::clone(pattern)),
+        ..pattern_swatch(pattern)
+    })
 }
 
 /// Paints the whole of `texture` into `rect`.
@@ -2529,6 +2568,15 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
             gradient_export::run_context(app, target);
             continue;
         }
+        // A style's context menu changes the Delete target without applying the style.
+        if panel.id == STYLES.id
+            && let PresetEvent::Selection(SelectionChange::Set(keys)) = &event
+            && let Some(PresetKey::Item(name)) = keys.last()
+            && secondary_click(ctx)
+        {
+            app.ui.presets_ui.selected.insert(panel.id.into(), name.clone());
+            continue;
+        }
         if panel.id == TOOL_PRESETS.id {
             match &event {
                 // A right-click selects the row its menu acts on, and applies it as a click does (#31474).
@@ -3015,10 +3063,14 @@ pub(crate) fn pattern_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, selecte
 pub(crate) fn pattern_picker_with_tip(app: &mut PhotocraftApp, ui: &mut egui::Ui, selected: &str, tip: Option<String>) -> Option<String> {
     const ID: &str = PATTERN_PICKER;
     let source = pattern_source(pattern_swatches(app));
+    let closed = held_patterns(app).iter().find(|pattern| pattern.id == selected).and_then(closed_swatch);
     let mut value = Some(selected.to_string()).filter(|id| app.session.patterns.items.iter().any(|pattern| &pattern.id == id));
     let before = value.clone();
     let mut state = picker_state(&app.ui.presets_ui, ID);
-    let picker = PresetPicker::new(tl!("Patterns"), Bind::bound(&mut value), &source, Bind::bound(&mut state));
+    let mut picker = PresetPicker::new(tl!("Patterns"), Bind::bound(&mut value), &source, Bind::bound(&mut state));
+    if let Some(swatch) = closed {
+        picker = picker.face_thumb(swatch.face(0.0));
+    }
     let _ = match tip {
         Some(tip) => picker.tooltip(tip).show(ui),
         None => picker.show(ui),
@@ -3342,6 +3394,10 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
 }
 
 #[cfg(test)]
+#[path = "styles_panel_right_click_tests.rs"]
+mod styles_panel_right_click_tests;
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -3422,6 +3478,10 @@ mod tool_presets_inline_rename_empty_tests;
 #[cfg(test)]
 #[path = "tool_presets_double_click_tests.rs"]
 mod tool_presets_double_click_tests;
+
+#[cfg(test)]
+#[path = "pattern_thumbnail_shape_tests.rs"]
+mod pattern_thumbnail_shape_tests;
 
 #[cfg(test)]
 #[path = "pattern_drop_tests.rs"]

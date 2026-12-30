@@ -827,8 +827,8 @@ fn png_contents(parent: &Document, contents_id: SmartContentsId, child: &Documen
 
 /// Whether a PNG holds all of `doc`: one plain pixel layer inside the canvas (clear beyond it), in RGB or Grayscale at 8 or 16 bits, and
 /// nothing else set in the layer or the document. Comparing with a bare layer and a bare document covers every other
-/// property, a later one too. Not counted as lost: the layer's name and locks, the selection, and a stereo PNG's `sTER`
-/// mark, which the export writes again.
+/// property, a later one too. Not counted as lost: the layer's name and locks, the selection, the unsaved
+/// [`Document::first_ids`], and a stereo PNG's `sTER` mark, which the export writes again.
 fn fits_png(doc: &Document) -> bool {
     let [layer] = &doc.layers[..] else { return false };
     let LayerContent::Raster(pixels) = &layer.content else { return false };
@@ -839,6 +839,7 @@ fn fits_png(doc: &Document) -> bool {
         icc_profile: doc.icc_profile.clone(),
         layers: doc.layers.clone(),
         selection: doc.selection.clone(),
+        first_ids: doc.first_ids.clone(),
         // The PNG's `sTER` pairing is written again on export; any other remembered encoding setting is not.
         file_encoding: photocraft_doc::FileEncoding { png_stereo: doc.file_encoding.png_stereo, ..Default::default() },
         metadata: Metadata { xmp: doc.metadata.xmp.clone(), exif: doc.metadata.exif.clone(), text: doc.metadata.text.clone(), ..Default::default() },
@@ -872,7 +873,7 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
         None => (None, Arc::new(encode_source(&child)?)),
     };
     // Drawn anew from the new contents, so with the preference of now (#28338).
-    let preference = photocraft_geom::Interpolation::parse(s.prefs().general.image_interpolation.name());
+    let preference = photocraft_geom::Interpolation::parse_all(s.prefs().general.image_interpolation.name());
     let prev = s.active;
     let used = s.use_order();
     s.active = Some(parent);
@@ -886,6 +887,12 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
         let mut warnings = Vec::new();
         for id in ids {
             warnings.extend(unreadable_warp_note(doc, id)?);
+            // Its masks move from the box it was drawn in (the object as it is now, kept here) onto the one the preference of
+            // now draws the new contents in, once the fit below has set their placement.
+            let method = smart(doc, id)?.interpolation.unwrap_or(preference);
+            let framed = doc.layer(id).ok_or(EngineError::NoLayer(id))?.frame.is_some();
+            let mut previous = smart(doc, id)?.clone();
+            previous.cache = None;
             for told in unapplied_filters(smart(doc, id)?).iter().map(|name| unapplied_filter_warning(name)) {
                 if !warnings.contains(&told) {
                     warnings.push(told);
@@ -893,10 +900,13 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
             }
             let old = parent_frame(doc, smart(doc, id)?, link.opened_size);
             let sm = smart_mut(doc, id)?;
+            // The fit that took the new contents' units onto the old ones, for the masks' map below.
+            let mut fit = Affine::IDENTITY;
             if let Some(m) = old.and_then(|frame| fit_map(frame, new, Fit::Contents))
                 && !already_fitted(&m)
                 && m.inverse().is_some()
             {
+                fit = m;
                 // Contents still as large as they were opened: only the PSD's stored size differs.
                 if sm.psd_raw.is_some() && child.size == link.opened_size {
                     restate_units(sm, &m, new);
@@ -914,6 +924,9 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
             sm.drawn_interpolation = Some(preference);
             sm.source_size = None;
             detach_psd(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?);
+            let map = if framed { None } else { crate::transform_cmds::box_map(doc, &previous, smart(doc, id)?, &fit, method) };
+            let fmt = doc.pixel_format();
+            crate::transform_cmds::follow_box_map(fmt, doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?, map, method)?;
             refresh_or_fail(doc, id)?;
         }
         Ok(warnings)

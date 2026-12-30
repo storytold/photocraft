@@ -22,6 +22,17 @@ pub(crate) use validation::{validate_params, validate_stored_params};
 fn f(p: &Value, k: &str, d: f32) -> f32 {
     p.get(k).and_then(Value::as_f64).map_or(d, |v| v as f32)
 }
+/// Emboss's angle within half a turn: past it, the same direction one turn away. Exactly 360 and -360 are 180, not 0,
+/// as the reference application draws them (#29756).
+/// Worked in f64: near 360 an f32 rounds a value such as 359.99999 to exactly 360.
+fn emboss_angle(angle: f64) -> f32 {
+    (match angle.clamp(-360.0, 360.0) {
+        a if a.abs() == 360.0 => 180.0,
+        a if a > 180.0 => a - 360.0,
+        a if a < -180.0 => a + 360.0,
+        a => a,
+    }) as f32
+}
 fn i(p: &Value, k: &str, d: i32) -> i32 {
     // Clamped like the neighbouring filter params: an out-of-range value saturates instead of
     // wrapping through `as i32` (`3e9` used to come back as a negative offset).
@@ -192,7 +203,7 @@ fn plain_params(id: &str, p: &Value) -> Option<FilterParams> {
         "filter.other.offset" => FilterParams::Offset { horizontal: i(p, "horizontal", 0), vertical: i(p, "vertical", 0), undefined: undefined(p) },
         "filter.pixelate.mosaic" => FilterParams::Mosaic { cell_size: f(p, "cellSize", 10.0).clamp(2.0, 200.0) },
         "filter.stylize.emboss" => FilterParams::Emboss {
-            angle: f(p, "angle", 135.0).clamp(-180.0, 180.0),
+            angle: emboss_angle(p.get("angle").and_then(Value::as_f64).unwrap_or(135.0)),
             height: f(p, "height", 3.0).clamp(1.0, 100.0),
             amount: f(p, "amount", 100.0).clamp(1.0, 500.0),
         },
@@ -282,7 +293,7 @@ pub(crate) fn apply_filter_to_surface_in(
     }
     // Image › Adjustments recorded as smart filters (Levels, Curves, Shadows/Highlights… from PSD).
     if let Some(kind) = id.strip_prefix("image.adjustments.") {
-        return crate::adjust_cmds::adjust_as_filter(kind, params, surf, None, None);
+        return crate::adjust_cmds::adjust_as_filter(kind, params, surf, None, false, None);
     }
     // Levels saved with Auto (from a PSD): measured again on what the filter gets, with the clip of the Image menu's
     // commands. A channel whose clipped range is empty stays as it is; those commands stretch at least one level.
@@ -479,6 +490,10 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
     let refused = refused || s.lab_refuses_difference_clouds(id, &params);
     // Sharpen Edges, Reduce Noise and Despeckle on the RGB pixels of a 32-bit document likewise.
     let refused = refused || s.rgb_32_bit_refuses_filter(id, &params);
+    // Find Edges and Solarize likewise (#30263).
+    let refused = refused || s.stylize_32_bit_refuses_filter(id, &params);
+    // And the filters of the mode and depth table, such as Tiles on the RGB pixels of a 16-bit or 32-bit document (#32177).
+    let refused = refused || s.mode_refuses_filter(id, &params);
     let command = if rasterize && !lists && !refused { rasterize_command(s, &params) } else { None };
     // Whether the filter can run on the target layer as it is: the precondition is checked on the
     // layer the call names, not the active one, as the filter itself resolves it.
@@ -634,9 +649,14 @@ pub(crate) fn requires_pixels(id: &str) -> bool {
             | "filter.pixelate.pointillize"
             | "filter.render.differenceClouds"
             | "filter.render.lensFlare"
+            | "filter.sharpen.sharpen"
+            | "filter.sharpen.sharpenEdges"
+            | "filter.sharpen.sharpenMore"
             | "filter.sharpen.unsharpMask"
             | "filter.stylize.tiles"
             | "filter.stylize.wind"
+            | "filter.stylize.extrude"
+            | "filter.video.deInterlace"
             | "filter.video.ntscColors"
     )
 }
@@ -677,6 +697,27 @@ fn paint_beside_canvas(s: &Surface, canvas: Rect) -> Result<bool> {
         }
     }
     Ok(false)
+}
+
+/// Filters whose scripted values may pass the dialog's range: what is stored (a smart filter's
+/// or a filter layer's settings) is limited to the range the renderer uses, so it reports what ran.
+const STORED_AT_LIMITS: &[&str] = &["filter.sharpen.unsharpMask", "filter.noise.dustAndScratches"];
+
+/// Limit the numbers of `params` for filter `id` to its schema's ranges, as [`params_for`] does when
+/// it renders. Other filters, non-numbers and in-range values stay as given.
+pub(crate) fn clamp_to_limits(id: &str, params: &mut serde_json::Map<String, Value>) {
+    if !STORED_AT_LIMITS.contains(&id) {
+        return;
+    }
+    let Some(schema) = crate::commands::find(id).and_then(crate::param_schema::of) else { return };
+    for (key, value) in params.iter_mut() {
+        if let Some((min, max)) = schema.param(key).and_then(|param| param.range())
+            && let Some(n) = value.as_f64()
+            && !(min..=max).contains(&n)
+        {
+            *value = json!(n.clamp(min, max));
+        }
+    }
 }
 
 /// Why a Color Halftone with `p` must stop before it adds a smart filter: what the reference application stores for a
@@ -778,6 +819,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     let mut params = p.clone();
     if let Value::Object(m) = &mut params {
         m.remove("__kind");
+        clamp_to_limits(id, m);
         // Reopening a smart filter drops an out-of-range size and shows the default instead (#27718).
         if let FilterParams::Crystallize { cell_size, .. } = &fp
             && let Some(size) = m.get_mut("cellSize").filter(|v| v.is_number())
@@ -815,7 +857,10 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             let filter = |surf: &photocraft_raster::Surface, fp: &FilterParams, area, bounds, sel: Option<&photocraft_raster::Surface>, extent| {
                 let _working = photocraft_raster::memory::try_reserve_operation(algo::working_bytes_in(fp, area, bounds, surf.format().channels(), extent))
                     .map_err(EngineError::Other)?;
-                let apply = if ctx.fast_filter_preview() { algo::try_apply_preview_in_with } else { algo::try_apply_in_with };
+                // A layer's own pixels: Average takes the mean of a CMYK or Lab layer's own channels (#30049); a Smart Object's
+                // render (`apply_filter_to_surface_in`) keeps the mean of the RGB conversion.
+                let apply =
+                    if ctx.fast_filter_preview() && fp.supports_fast_preview() { algo::try_apply_preview_in_with } else { algo::try_apply_native_in_with };
                 ctx.stage(0.1, 1.0, &msg, |ctl| algo::paint::in_document_mode(doc_mode, || apply(surf, fp, area, bounds, sel, extent, ctl)))
                     .map_err(filter_error)
             };
@@ -1217,7 +1262,7 @@ pub fn specs() -> Vec<CommandSpec> {
         filter_cmd!("filter.noise.median", "Median…", ["Filter", "Noise"], r##"{"radius":1..500=1}"##),
         filter_cmd!("filter.noise.dustAndScratches", "Dust & Scratches…", ["Filter", "Noise"], r##"{"radius":1..500=1,"threshold":0..255=0}"##),
         filter_cmd!("filter.pixelate.mosaic", "Mosaic…", ["Filter", "Pixelate"], r##"{"cellSize":2..200=10}"##),
-        filter_cmd!("filter.stylize.emboss", "Emboss…", ["Filter", "Stylize"], r##"{"angle":-180..180=135,"height":1..100=3,"amount":1..500=100}"##),
+        filter_cmd!("filter.stylize.emboss", "Emboss…", ["Filter", "Stylize"], r##"{"angle":-360..360=135,"height":1..100=3,"amount":1..500=100}"##),
         filter_cmd!("filter.stylize.findEdges", "Find Edges", ["Filter", "Stylize"], "{}"),
         filter_cmd!("filter.stylize.solarize", "Solarize", ["Filter", "Stylize"], "{}"),
         filter_cmd!("filter.distort.twirl", "Twirl…", ["Filter", "Distort"], r##"{"angle":-999..999=50}"##),
@@ -1279,6 +1324,67 @@ pub fn specs() -> Vec<CommandSpec> {
             journal: true,
         },
     ]
+}
+
+/// Color Halftone's command, whose values a call may leave out ([`supply_last_halftone_values`]).
+pub(crate) const COLOR_HALFTONE: &str = "filter.pixelate.colorHalftone";
+
+/// The values Color Halftone keeps between runs: Max. Radius and the four screen angles.
+const HALFTONE_VALUES: [&str; 5] = ["maxRadius", "channel1", "channel2", "channel3", "channel4"];
+
+/// What Color Halftone uses for a value nobody gave and no earlier run left: radius 8, angles 108, 162, 90 and 45
+/// (the defaults the filter is built with in `filters_ext`).
+const HALFTONE_DEFAULTS: [f64; 5] = [8.0, 108.0, 162.0, 90.0, 45.0];
+
+/// The values of the session's last successful Color Halftone run, whether a scripted call, a step of a played action
+/// or a droplet made it; none before the first run. The session keeps them here, not in the journal, which a played
+/// action's step leaves out (`actions.play` stands for the steps it ran).
+#[derive(Default)]
+pub(crate) struct LastHalftoneValues(Option<serde_json::Map<String, Value>>);
+
+/// `params` of a Color Halftone call with the values it leaves out taken from the session's last Color Halftone run
+/// (`last`), as the reference application's scripted run takes them; before any run they are the defaults (radius 8,
+/// angles 108, 162, 90 and 45), written into `params` so the first run's journal entry is complete and Last Filter
+/// repeats that run, not one made later. A filter run in between doesn't change them (#27341).
+pub(crate) fn supply_last_halftone_values(last: &LastHalftoneValues, params: &mut Value) {
+    let Some(last) = &last.0 else { return supply_halftone_defaults(params) };
+    if params.is_null() {
+        *params = json!({});
+    }
+    let Some(object) = params.as_object_mut() else { return };
+    for key in HALFTONE_VALUES {
+        if !object.contains_key(key)
+            && let Some(value) = last.get(key)
+        {
+            object.insert(key.to_owned(), value.clone());
+        }
+    }
+}
+
+/// `params` of a saved Color Halftone step with the values it leaves out set to the defaults, which is what such a step
+/// plays with whatever the session ran last (an older step, or one a Record Again keeps as it was given).
+pub(crate) fn supply_halftone_defaults(params: &mut Value) {
+    if params.is_null() {
+        *params = json!({});
+    }
+    let Some(object) = params.as_object_mut() else { return };
+    for (key, default) in HALFTONE_VALUES.into_iter().zip(HALFTONE_DEFAULTS) {
+        if !object.contains_key(key) {
+            object.insert(key.to_owned(), json!(default));
+        }
+    }
+}
+
+/// Keep the values a Color Halftone run used as the session's last ones: `params` as the run had them, a value it
+/// left out (a played step's) as the default it used. A value that isn't a number is read as the filter reads it,
+/// as the default.
+pub(crate) fn remember_halftone_values(s: &mut Session, params: &Value) {
+    let mut used = serde_json::Map::new();
+    for (key, default) in HALFTONE_VALUES.into_iter().zip(HALFTONE_DEFAULTS) {
+        let value = params.get(key).filter(|v| v.is_number()).cloned().unwrap_or_else(|| json!(default));
+        used.insert(key.to_owned(), value);
+    }
+    s.slot_or_default_mut::<LastHalftoneValues>().0 = Some(used);
 }
 
 /// The most recent filter command in the session journal, retargeted at the active layer: dialogs
@@ -1362,6 +1468,8 @@ pub(crate) fn repeat_last_filter(s: &Session, id: &str, params: &Value) -> Optio
 #[cfg(test)]
 #[path = "crystallize_empty_layer_tests.rs"]
 mod crystallize_empty_layer_tests;
+#[cfg(test)]
+mod emboss_angle_range_tests;
 #[cfg(test)]
 #[path = "shear_empty_layer_tests.rs"]
 mod shear_empty_layer_tests;
