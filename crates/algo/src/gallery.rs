@@ -26,6 +26,8 @@ mod field_blur_two_pin_tests;
 #[cfg(test)]
 mod path_streak_tests;
 #[cfg(test)]
+mod path_strobe_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -409,11 +411,51 @@ fn spin_impl<const N: usize>(src: &Image, out: Rect, ctx: &Ctx, pins: &[SpinPin]
 /// Path Blur: motion blur whose direction follows the nearest paths
 /// (inverse-distance weighted tangents) and whose length is the path speed.
 /// Taper lets the streak of every pixel fade toward both its ends.
-pub(crate) fn path(src: &Image, out: Rect, ctx: &Ctx, paths: &[BlurPath]) -> Vec<f32> {
-    if src.ch == 4 { path_impl::<4>(src, out, ctx, paths) } else { path_impl::<0>(src, out, ctx, paths) }
+pub(crate) fn path(src: &Image, out: Rect, ctx: &Ctx, paths: &[BlurPath], strobe_strength: u32, strobe_flashes: u32) -> Vec<f32> {
+    if src.ch == 4 {
+        path_impl::<4>(src, out, ctx, paths, strobe_strength, strobe_flashes)
+    } else {
+        path_impl::<0>(src, out, ctx, paths, strobe_strength, strobe_flashes)
+    }
 }
 
-fn path_impl<const N: usize>(src: &Image, out: Rect, ctx: &Ctx, paths: &[BlurPath]) -> Vec<f32> {
+fn path_impl<const N: usize>(src: &Image, out: Rect, ctx: &Ctx, paths: &[BlurPath], strobe_strength: u32, strobe_flashes: u32) -> Vec<f32> {
+    #[inline]
+    fn add_strobe_sample<const N: usize>(src: &Image, clip: Rect, alpha: bool, (x, y): (i32, i32), (ox, oy): (f32, f32), weight: f32, acc: &mut [f32; MAXC]) {
+        if !(ox.is_finite() && oy.is_finite() && weight > 0.0) {
+            return;
+        }
+        let n = if N == 0 { src.ch } else { N };
+        let (fx0, fy0) = (ox.floor(), oy.floor());
+        let (ax, ay) = (ox - fx0, oy - fy0);
+        let (ix0, iy0) = (fx0 as i32, fy0 as i32);
+        let x0 = x.saturating_add(ix0).clamp(clip.x0, clip.x1 - 1);
+        let x1 = x.saturating_add(ix0.saturating_add(1)).clamp(clip.x0, clip.x1 - 1);
+        let y0 = y.saturating_add(iy0).clamp(clip.y0, clip.y1 - 1);
+        let y1 = y.saturating_add(iy0.saturating_add(1)).clamp(clip.y0, clip.y1 - 1);
+        let w = src.rect.width() as usize;
+        let rect = src.rect;
+        for (sx, sy, k) in
+            [(x0, y0, (1.0 - ax) * (1.0 - ay) * weight), (x1, y0, ax * (1.0 - ay) * weight), (x0, y1, (1.0 - ax) * ay * weight), (x1, y1, ax * ay * weight)]
+        {
+            if k <= 0.0 {
+                continue;
+            }
+            let start = ((sy - rect.y0) as usize * w + (sx - rect.x0) as usize) * n;
+            let Some(px) = src.data.get(start..start + n) else { continue };
+            if !alpha {
+                acc.iter_mut().zip(px).for_each(|(sum, v)| *sum += v * k);
+                continue;
+            }
+            let Some((a, colour)) = px.split_last() else { continue };
+            let wk = a * k;
+            acc.iter_mut().zip(colour).for_each(|(sum, v)| *sum += v * wk);
+            if let Some(sum) = acc.get_mut(colour.len()) {
+                *sum += wk;
+            }
+        }
+    }
+
     let n = if N == 0 { src.ch } else { N };
     let b = ctx.bounds;
     let (bw, bh) = (b.width() as f32, b.height() as f32);
@@ -428,6 +470,9 @@ fn path_impl<const N: usize>(src: &Image, out: Rect, ctx: &Ctx, paths: &[BlurPat
     if segs.is_empty() || clip.is_empty() {
         return res;
     }
+    let strength_pct = strobe_strength.min(100);
+    let strength = strength_pct as f32 / 100.0;
+    let flashes = strobe_flashes.clamp(1, 100);
     let source = streak::Source { image: src, clip, alpha: ctx.alpha };
     let mut acc = [0.0f32; MAXC];
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
@@ -448,11 +493,34 @@ fn path_impl<const N: usize>(src: &Image, out: Rect, ctx: &Ctx, paths: &[BlurPat
             ws += w;
         }
         // No command asks for more than 500 px.
-        let Some(streak) = streak::Streak::new((dx, dy), (len / ws).min(1000.0), taper / ws) else { continue };
+        let streak_len = (len / ws).min(1000.0);
+        let Some(streak) = streak::Streak::new((dx, dy), streak_len, taper / ws) else { continue };
         acc.fill(0.0);
-        let total = streak.add_to::<N>(&mut acc, &source, (x, y));
-        for v in acc.iter_mut().take(n) {
-            *v /= total;
+        if strength_pct == 0 {
+            let total = streak.add_to::<N>(&mut acc, &source, (x, y));
+            for v in acc.iter_mut().take(n) {
+                *v /= total;
+            }
+        } else {
+            if strength_pct < 100 {
+                let total = streak.add_to::<N>(&mut acc, &source, (x, y));
+                let scale = (1.0 - strength) / total;
+                for v in acc.iter_mut().take(n) {
+                    *v *= scale;
+                }
+            }
+            let dir_len = dx.hypot(dy);
+            let (ux, uy) = (dx / dir_len, dy / dir_len);
+            let copy_weight = strength / flashes as f32;
+            if flashes == 1 {
+                add_strobe_sample::<N>(src, clip, ctx.alpha, (x, y), (0.0, 0.0), copy_weight, &mut acc);
+            } else {
+                let denom = (flashes - 1) as f32;
+                for k in 0..flashes {
+                    let s = (k as f32 / denom - 0.5) * streak_len;
+                    add_strobe_sample::<N>(src, clip, ctx.alpha, (x, y), (ux * s, uy * s), copy_weight, &mut acc);
+                }
+            }
         }
         unpremul_px(&mut acc[..n], ctx.alpha);
         px.copy_from_slice(&acc[..n]);

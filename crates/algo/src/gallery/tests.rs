@@ -292,8 +292,8 @@ fn four_channel_path_blur_matches_generic_sampling_at_edges() {
     let paths = [BlurPath { points: vec![[0.0, 0.1], [0.4, 0.7], [1.0, 0.3]], speed: 120.0, taper: 75.0 }, BlurPath::default()];
     for (mode, alpha) in [(ColorMode::Rgb, true), (ColorMode::Cmyk, false)] {
         let ctx = Ctx { bounds, mode, alpha };
-        let actual = path(&src, bounds, &ctx, &paths);
-        let expected = path_impl::<0>(&src, bounds, &ctx, &paths);
+        let actual = path(&src, bounds, &ctx, &paths, 0, 4);
+        let expected = path_impl::<0>(&src, bounds, &ctx, &paths, 0, 4);
         assert_eq!(actual.len(), expected.len());
         for (a, b) in actual.iter().zip(&expected) {
             assert_eq!(a.to_bits(), b.to_bits());
