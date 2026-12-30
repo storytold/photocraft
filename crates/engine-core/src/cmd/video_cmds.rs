@@ -414,6 +414,11 @@ fn edit_video(s: &mut Session, label: &str, f: impl FnOnce(&mut VideoData) -> Re
 /// inserted. Move before syncing so the next stroke reaches the new frame and one undo restores both the stack and the
 /// playhead.
 fn edit_video_and_seek(s: &mut Session, label: &str, f: impl FnOnce(&mut VideoData, Option<usize>) -> Result<Option<AddedFrame>>) -> Result<Value> {
+    edit_clip(s, label, false, f)
+}
+
+/// [`edit_video_and_seek`]; with `show_all`, the timeline also grows for frames that lay past its end before the edit.
+fn edit_clip(s: &mut Session, label: &str, show_all: bool, f: impl FnOnce(&mut VideoData, Option<usize>) -> Result<Option<AddedFrame>>) -> Result<Value> {
     let count = s.edit(label, |doc, active| {
         store(doc);
         let timeline = doc.timeline.clone();
@@ -429,6 +434,9 @@ fn edit_video_and_seek(s: &mut Session, label: &str, f: impl FnOnce(&mut VideoDa
                 make_room_for_clip(t, start, n, was_end)?;
             } else {
                 check_clip_end(t, start.saturating_add(n), was_end)?;
+            }
+            if show_all {
+                grow_duration(t, start.saturating_add(n));
             }
             if let Some(frame) = added {
                 t.current = start.saturating_add(frame.at);
@@ -901,14 +909,15 @@ fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
     let Footage { frames, warnings, fps, fps_stated } = load_frames(&path, fmt, &footage_import_options(s))?;
     // Only timing the file states replaces the layer's rate; an untimed still keeps it.
     let fps = fps.filter(|_| fps_stated);
-    let mut out = edit_video(s, "Replace Footage", move |v| {
+    // New footage plays to its end, also where the old clip ended past the timeline (#30674).
+    let mut out = edit_clip(s, "Replace Footage", true, move |v, _| {
         if let Some(rate) = fps {
             v.fps = rate;
         }
         v.original_frames = Some(frames.clone());
         v.frames = frames;
         v.source = photocraft_doc::VideoSource::File { path: path.clone() };
-        Ok(())
+        Ok(None)
     })?;
     if !warnings.is_empty() {
         out["warnings"] = Value::from(warnings);

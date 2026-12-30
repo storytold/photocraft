@@ -120,3 +120,20 @@ fn the_frame_limit_still_applies() {
     assert!(error.contains("limited"), "{error}");
     assert_eq!(video(&s).frames.len(), FRAMES);
 }
+
+/// The clip already ends past the timeline, so its new footage does not push the end out.
+#[test]
+fn replaced_footage_plays_to_its_end() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["1.png", "2.png", "3.png", "4.png", "5.png", "6.png"] {
+        super::tests::write_png(dir.path().join(name).to_str().unwrap(), 8, 8, "#0000ff");
+    }
+    let mut s = session();
+    for _ in 0..2 {
+        s.execute(INSERT, json!({})).unwrap();
+    }
+    assert_eq!((video(&s).frames.len(), timeline(&s).duration), (FRAMES + 2, FRAMES));
+    s.execute("layer.videoLayers.replaceFootage", json!({"path": dir.path()})).unwrap();
+    assert_eq!(video(&s).frames.len(), FRAMES + 1);
+    assert_eq!((timeline(&s).duration, timeline(&s).work_end), (FRAMES + 1, FRAMES + 1));
+}
