@@ -46,7 +46,8 @@ fn harness() -> (Harness<'static, Box<PhotocraftApp>>, LayerId, LayerId) {
 /// The active document's view of the canvas area.
 fn active_view(app: &PhotocraftApp) -> craft::behavior::CanvasView {
     let d = app.session.active_index().unwrap();
-    app.ui.views[d].canvas_view(app.last_canvas_rect, app.canvas_ppp(), app.ui.view.flip_horizontal, app.ui.view.display_aspect())
+    let view = &app.ui.views[d];
+    view.canvas_view(app.last_canvas_rect, app.canvas_ppp(), view.flip_horizontal, app.ui.view.display_aspect())
 }
 
 fn to_screen(view: &craft::behavior::CanvasView, x: f64, y: f64) -> Pos2 {

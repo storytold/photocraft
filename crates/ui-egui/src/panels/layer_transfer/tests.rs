@@ -666,7 +666,8 @@ fn a_drop_places_the_layer_by_target_shift_and_document_size_and_leaves_the_jobs
         app.session.set_active(1);
         app.jobs.focus = Some(job);
         arm(&app, paint);
-        super::drop(&mut app, &ctx, 1, crate::state::ViewKey::first(app.session.documents()[1].doc.id), target, shift);
+        let view = crate::state::ViewKey::first(app.session.documents()[1].doc.id);
+        super::drop(&mut app, &ctx, 1, view, target, shift);
         let copied = photocraft_engine::layer_multi_cmds::layer_bounds(&app.session.documents()[1].doc.layers[1]).unwrap();
         assert_eq!(([copied.x0, copied.y0], copied.width()), (want, 10), "{target:?}, Shift {shift}, onto {size:?}");
         assert_eq!(app.jobs.focus, None, "the destination was already active");
@@ -675,7 +676,8 @@ fn a_drop_places_the_layer_by_target_shift_and_document_size_and_leaves_the_jobs
         app.session.set_active(0);
         app.jobs.focus = Some(job);
         arm(&app, paint);
-        super::drop(&mut app, &ctx, 0, crate::state::ViewKey::first(app.session.documents()[0].doc.id), Canvas([10.0, 10.0]), false);
+        let view = crate::state::ViewKey::first(app.session.documents()[0].doc.id);
+        super::drop(&mut app, &ctx, 0, view, Canvas([10.0, 10.0]), false);
         assert_eq!((app.jobs.focus, app.session.documents()[0].doc.layers.len()), (None, 2));
     }
 }
