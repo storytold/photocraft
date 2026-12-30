@@ -36,7 +36,8 @@ use crate::state::Tool;
 pub struct SliceUi {
     /// The selected slice's display number (Slice Select tool); with several selected, the first picked.
     pub selected: Option<usize>,
-    /// The other selected slices' display numbers, in the order they were added.
+    /// The other selected slices' display numbers, in the order they were added. Whatever in the slice tools selects
+    /// one slice or none, or renumbers the slices for one, empties it ([`select_one`]).
     pub also_selected: Vec<usize>,
     /// Slice Select options bar › Hide Auto Slices.
     pub hide_auto: bool,
@@ -553,14 +554,10 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: SliceEvent) {
         SliceEvent::Draw(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => draw(app, after),
         SliceEvent::Draw(_) => {}
         SliceEvent::Move { number, event, .. } | SliceEvent::Resize { number, event, .. } => edit_slice(app, number, event),
-        SliceEvent::Select { number, .. } => {
-            app.ui.slices.selected = number;
-            app.ui.slices.also_selected.clear();
-        }
+        SliceEvent::Select { number, .. } => select_one(app, number),
         SliceEvent::Command(command) => run_command(app, command),
         SliceEvent::Refused(_) => {
-            app.ui.slices.selected = None;
-            app.ui.slices.also_selected.clear();
+            select_one(app, None);
             app.ui.status = tl!("Slices are locked (View › Lock Slices)").to_string();
             app.ui.status_error = true;
         }
@@ -573,10 +570,7 @@ fn draw(app: &mut PhotocraftApp, rect: DocRect) {
     let (x, y) = (rect.x0.round(), rect.y0.round());
     let (w, h) = ((rect.x1 - rect.x0).round(), (rect.y1 - rect.y0).round());
     match app.run("slice.new", json!({"rect": [x, y, w, h]})) {
-        Ok(v) => {
-            app.ui.slices.selected = v.get("number").and_then(Value::as_u64).map(|n| n as usize);
-            app.ui.slices.also_selected.clear();
-        }
+        Ok(v) => select_one(app, v.get("number").and_then(Value::as_u64).map(|n| n as usize)),
         Err(e) => report(app, e),
     }
 }
@@ -599,6 +593,12 @@ fn edit_slice(app: &mut PhotocraftApp, number: usize, event: EditEvent<DocRect>)
         }
         _ => {}
     }
+}
+
+/// Selects the one slice with display number `number`, or none: the others of a selection of several go with it.
+fn select_one(app: &mut PhotocraftApp, number: Option<usize>) {
+    app.ui.slices.selected = number;
+    app.ui.slices.also_selected.clear();
 }
 
 /// The selected slices' display numbers, the first picked first.
@@ -628,6 +628,7 @@ fn moved_together(doc: &photocraft_doc::Document, selected: &[usize], number: us
 /// Moves the stored slice that owns piece `number` by the change from `before` to `after`; a gesture
 /// that moved no edge changes nothing. With `with_selected` (an arrow key), a move that keeps the size takes every
 /// selected user slice along by the same pixels, as one `slice.set` and so one history step, "Drag Slices" (#26902).
+/// A move of one slice leaves that slice the only one selected.
 fn commit_slice(app: &mut PhotocraftApp, number: usize, before: Option<DocRect>, after: DocRect, with_selected: bool) {
     let Some(doc) = app.session.active().map(|d| d.doc.clone()) else { return };
     let Some(piece) = slices::resolve(&doc).into_iter().find(|r| r.number == number) else { return };
@@ -664,7 +665,10 @@ fn commit_slice(app: &mut PhotocraftApp, number: usize, before: Option<DocRect>,
     }
     let id = stored.id;
     match app.run("slice.set", json!({"slice": id, "rect": [moved.x0, moved.y0, moved.width(), moved.height()]})) {
-        Ok(_) => app.ui.slices.selected = number_of(app, id),
+        Ok(_) => {
+            let number = number_of(app, id);
+            select_one(app, number);
+        }
         Err(e) => report(app, e),
     }
 }
@@ -738,7 +742,7 @@ pub(crate) fn select_for_menu(app: &mut PhotocraftApp, number: u32) -> bool {
     if resolved(app, n).is_none() {
         return false;
     }
-    app.ui.slices.selected = Some(n);
+    select_one(app, Some(n));
     app.canvas_tools.slice.selected(Some(n));
     true
 }
@@ -747,7 +751,7 @@ pub(crate) fn select_for_menu(app: &mut PhotocraftApp, number: u32) -> bool {
 pub(crate) fn select_stored(app: &mut PhotocraftApp, id: Option<u64>) {
     let number =
         app.session.active().and_then(|st| slices::resolve(&st.doc).into_iter().find(|r| r.id.is_some() && r.id.map(u64::from) == id)).map(|r| r.number);
-    app.ui.slices.selected = number;
+    select_one(app, number);
     app.canvas_tools.slice.selected(number);
 }
 
@@ -796,19 +800,21 @@ pub(crate) fn row_enabled(app: &PhotocraftApp, number: Option<u32>, row: &str) -
 
 /// Runs a slice command of the bar, the keyboard or a double click.
 fn run_command(app: &mut PhotocraftApp, command: SliceCommand) {
+    // Promote and Slices From Guides can renumber the slices: the number in `selected` stays, the others go.
+    let kept = app.ui.slices.selected;
     let result: Result<(), String> = match command {
         SliceCommand::Delete => match selected_target(app) {
-            Some(SliceTarget::Stored(id)) => app.run("slice.delete", json!({"slice": id})).map(|_| app.ui.slices.selected = None),
+            Some(SliceTarget::Stored(id)) => app.run("slice.delete", json!({"slice": id})).map(|_| select_one(app, None)),
             // An auto slice is made from the user slices around it: it goes when they do.
             _ => Ok(()),
         },
         SliceCommand::Promote => match selected_target(app) {
-            Some(target) => app.run("slice.promote", target.params()).map(|_| ()),
+            Some(target) => app.run("slice.promote", target.params()).map(|_| select_one(app, kept)),
             None => Ok(()),
         },
         SliceCommand::Divide => open_divide(app).map(|_| ()),
         SliceCommand::Options => open_options(app).map(|_| ()),
-        SliceCommand::FromGuides => app.run("slice.fromGuides", json!({})).map(|_| ()),
+        SliceCommand::FromGuides => app.run("slice.fromGuides", json!({})).map(|_| select_one(app, kept)),
         _ => Ok(()),
     };
     if let Err(e) = result {
@@ -967,7 +973,7 @@ fn take_options(app: &mut PhotocraftApp) {
                 _ => {}
             }
             match app.run("slice.set", params) {
-                Ok(v) => app.ui.slices.selected = v.get("number").and_then(Value::as_u64).map(|n| n as usize),
+                Ok(v) => select_one(app, v.get("number").and_then(Value::as_u64).map(|n| n as usize)),
                 Err(e) => report(app, e),
             }
         }
@@ -1009,7 +1015,7 @@ fn take_divide(app: &mut PhotocraftApp) {
             }
             match app.run("slice.divide", params) {
                 // The first piece takes over the divided slice's number: leave none of the pieces selected.
-                Ok(_) => app.ui.slices.selected = None,
+                Ok(_) => select_one(app, None),
                 Err(e) => report(app, e),
             }
         }

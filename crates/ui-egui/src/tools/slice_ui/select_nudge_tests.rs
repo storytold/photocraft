@@ -160,6 +160,23 @@ fn a_plain_click_ends_the_selection_of_several() {
     assert_eq!((rect(&app, a), rect(&app, b)), (A, Rect::new(301, 50, 451, 150)), "and the arrow moves only B");
 }
 
+/// A right-click on another slice selects it alone, so the slices selected before it stay where they are.
+#[test]
+fn a_right_click_on_another_slice_ends_the_selection_of_several() {
+    let (mut app, a, b) = clicked_a();
+    // Below A and B, so their numbers stay.
+    let third = Rect::new(100, 250, 200, 350);
+    let c = app.run("slice.new", new_slice(third)).unwrap()["slice"].as_u64().unwrap() as u32;
+    also_select(&mut app, &[b]);
+    assert_eq!(selected_ids(&app), [a, b], "A and B are selected");
+    let on_c = number(&app, c) as u32;
+    assert!(super::select_for_menu(&mut app, on_c), "the right-click selects C");
+    app.ui.tool = Tool::Slice;
+    testing::frame(&mut app);
+    testing::key(&mut app, Key::ArrowRight, Modifiers::NONE);
+    assert_eq!((rect(&app, a), rect(&app, b), rect(&app, c)), (A, B, Rect::new(101, 250, 201, 350)), "only C moves");
+}
+
 /// The same move without the GUI: `slice.set` with `"slices"` and `"offset"` on a session of its own.
 #[test]
 fn slice_set_moves_several_slices_in_one_step_or_none_of_them() {

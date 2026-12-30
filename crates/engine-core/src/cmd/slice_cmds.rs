@@ -403,13 +403,13 @@ fn move_slices(s: &mut Session, p: &Value) -> Result<Value> {
     for &id in &ids {
         let sl = d.doc.slices.get(id).ok_or_else(|| bad(cmd, format!("no slice with id {id}")))?;
         if sl.origin != SliceOrigin::User {
-            return Err(bad(cmd, format!("slice {id} is not a user slice")));
+            return Err(bad(cmd, format!("slice with id {id} is not a user slice")));
         }
         let r = sl.rect;
         let to = (|| Some(Rect::new(r.x0.checked_add(dx)?, r.y0.checked_add(dy)?, r.x1.checked_add(dx)?, r.y1.checked_add(dy)?)))()
-            .ok_or_else(|| bad(cmd, format!("slice {id} cannot move that far")))?;
+            .ok_or_else(|| bad(cmd, format!("slice with id {id} cannot move that far")))?;
         if to.intersect(&canvas).is_empty() {
-            return Err(bad(cmd, format!("slice {id} would be off the canvas")));
+            return Err(bad(cmd, format!("slice with id {id} would be off the canvas")));
         }
         moved.push((id, to));
     }
