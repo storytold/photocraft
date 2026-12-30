@@ -115,7 +115,7 @@ fn example_invert_matches_builtin_invert_and_round_trips_the_registry() {
                     true => 0.0,
                 };
                 let got = pixels(&b);
-                for (i, (old, new)) in before.chunks_exact(4).zip(got.chunks_exact(4)).enumerate() {
+                for (i, (old, new)) in before.as_chunks::<4>().0.iter().zip(got.as_chunks::<4>().0).enumerate() {
                     let (x, y) = ((i % 40) as i32, (i / 40) as i32);
                     let k = if old[3] == 0.0 { 0.0 } else { amount(x, y) };
                     for ch in 0..3 {
