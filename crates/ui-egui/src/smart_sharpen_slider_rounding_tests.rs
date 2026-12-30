@@ -86,6 +86,26 @@ fn fractions_from_an_older_dialog_run_at_the_shown_precision() {
 }
 
 #[test]
+fn filter_layer_dialogs_keep_their_slider_precision() {
+    let new_layer = format!("{}sharpen.smartSharpen", photocraft_engine::filter_layer::NEW_PREFIX);
+    let mut h = document();
+    let id = open(h.state_mut(), &new_layer).unwrap();
+    h.run_steps(4);
+    slide(&mut h, "Amount");
+    let value = command_params(&new_layer, fields(h.state(), id))["amount"].as_f64().unwrap();
+    assert_ne!(value.fract(), 0.0, "New Filter Layer: {value}");
+
+    let mut h = document();
+    let made = h.state_mut().run(&new_layer, json!({})).unwrap();
+    let layer = photocraft_doc::LayerId(made["layer"].as_u64().unwrap());
+    let id = crate::filter_layer_dialog::open(h.state_mut(), layer).unwrap().unwrap();
+    h.run_steps(4);
+    slide(&mut h, "Amount");
+    let value = command_params(COMMAND, fields(h.state(), id))["amount"].as_f64().unwrap();
+    assert_ne!(value.fract(), 0.0, "the layer's editor: {value}");
+}
+
+#[test]
 fn editing_one_smart_filter_slider_keeps_the_other_recorded_fractions() {
     let mut h = document();
     let saved = json!({"amount": 152.25, "radius": 1.234, "reduceNoise": 16.75});
