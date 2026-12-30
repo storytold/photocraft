@@ -118,3 +118,10 @@ Help › Performance Report… times PhotoCraft on the user's computer and write
 description of what it makes.
 
 No trademark list or register was searched for these words. This is a naming record, not a legal determination.
+
+## Storage Craft (file.storageCraft)
+
+The File menu's **Storage Craft…** opens the window for files in Storage Craft, and is named after that product of ours. The
+buttons **Get Latest Version**, **Use Mine**, **Use Theirs** and **Keep Both** are plain descriptions of what they do.
+
+No trademark list or register was searched for these words. This is a naming record, not a legal determination.

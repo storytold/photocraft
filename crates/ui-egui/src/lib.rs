@@ -981,6 +981,9 @@ pub struct PhotocraftApp {
     /// Preferences, autosave and snapping runtime state (see `prefs_ui`, `snap_ui`).
     pub(crate) prefs_rt: prefs_ui::Runtime,
     pub(crate) updates_rt: updates_ui::Runtime,
+    /// The Storage Craft connection, once it was used (File › Storage Craft…).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) storage_craft: Option<dialogs::storage_craft::StorageCraft>,
     /// Close, Revert or Exit parked behind the unsaved-changes prompt (see `discard_ui`).
     pub(crate) discard: Option<discard_ui::Prompt>,
     /// The active document and tool the request found, while an answered or saved close resumes; None means no override.

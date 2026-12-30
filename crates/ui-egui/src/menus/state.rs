@@ -328,6 +328,17 @@ fn open_box_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         .or_else(|| crate::cam_transform::is_enabled(app, id))
 }
 
+/// Whether this build can reach Storage Craft: the web build and hosts that set no connection can't.
+fn storage_craft_available(app: &PhotocraftApp) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    return app.services.storage_craft.is_some();
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = app;
+        false
+    }
+}
+
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     is_enabled_outside_the_menu(app, id) && !image_menu_greyed_by_type_edit(app, id)
 }
@@ -497,6 +508,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         | "window.panel.minimize"
         | "window.panel.iconic" => !app.workspaces.set.locked,
         "file.open" | "file.exit" | "file.clearRecent" | "file.removeRecent" | "help.about" | "help.systemInfo" | "edit.search" | "updates.status" => true,
+        "file.storageCraft" => storage_craft_available(app),
         "help.performanceReport" => cfg!(not(target_arch = "wasm32")),
         "help.checkForUpdates" => app.updates_rt.available(),
         crate::agent_panel::COMMAND => crate::agent_panel::offered(app),

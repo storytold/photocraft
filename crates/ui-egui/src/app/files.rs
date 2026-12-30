@@ -967,6 +967,9 @@ impl PhotocraftApp {
     /// state (unless a copy), the status, script events and the warnings.
     pub(crate) fn saved(&mut self, doc: DocId, revision: u64, path: &str, warnings: &[String], copy: bool) {
         self.saved_inner(doc, revision, path, warnings, copy, SaveKind::User);
+        // A linked copy's new contents go to Storage Craft, whichever document wrote them.
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::dialogs::storage_craft::saved(self, path);
     }
 
     /// [`Self::saved`] for automation saves: no user-configured hooks (docs/control-protocol.md).

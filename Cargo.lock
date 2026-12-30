@@ -7052,6 +7052,7 @@ dependencies = [
  "photocraft-geom",
  "photocraft-io",
  "photocraft-raster",
+ "photocraft-storage",
  "photocraft-ui-egui",
  "plist",
  "rfd",
@@ -7539,6 +7540,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "photocraft-storage"
+version = "0.26.0"
+dependencies = [
+ "base64 0.22.1",
+ "getrandom 0.3.4",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "ureq",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "photocraft-testkit"
 version = "0.26.0"
 dependencies = [
@@ -7616,6 +7632,7 @@ dependencies = [
  "photocraft-plugins",
  "photocraft-raster",
  "photocraft-raw",
+ "photocraft-storage",
  "photocraft-testkit",
  "photocraft-text",
  "photocraft-ui-base",
@@ -7630,6 +7647,7 @@ dependencies = [
  "tempfile",
  "toml",
  "unicode-normalization",
+ "url",
  "wat",
  "web-time",
  "winsafe",

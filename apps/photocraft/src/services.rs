@@ -61,6 +61,17 @@ pub fn saved_prefs() -> photocraft_engine::prefs::SavedPrefs {
     photocraft_engine::prefs::read_saved(config_dir().as_deref())
 }
 
+/// Storage Craft, with linked copies kept beside the settings. `STORAGE_CRAFT_ORIGIN` names another server for
+/// development; the client accepts plain HTTP only from this computer.
+fn storage_craft() -> Option<photocraft_storage::Options> {
+    Some(photocraft_storage::Options {
+        origin: std::env::var("STORAGE_CRAFT_ORIGIN").unwrap_or_else(|_| "https://storage.craft.ing".into()),
+        app: "photocraft".into(),
+        callback: "/storage/callback".into(),
+        folder: config_dir()?.join("Storage Craft"),
+    })
+}
+
 fn gpu_memo_file() -> Option<PathBuf> {
     config_dir().map(|d| d.join("gpu-compositor.json"))
 }
@@ -1412,6 +1423,7 @@ pub fn native(
             crate::crash_guard::guard("Export", || photocraft_io::export(doc, path, &opts).map(|r| (r.bytes, r.warnings)).map_err(|e| e.to_string()))
         })),
         save_file: Some(Arc::new(save_file)),
+        storage_craft: storage_craft(),
         files: Some(Arc::new(files)),
         file_panels: Some(file_panels),
         settings: Some(settings),

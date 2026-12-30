@@ -39,6 +39,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("codecs", Class::Standalone),
     // Optional HEIF/HEIC decoder (heic-rs), used only by `codecs` behind its `heif` feature.
     ("raw", Class::Standalone),
+    // The Storage Craft client: files over HTTPS, no document types.
+    ("storage", Class::Standalone),
     ("affinity", Class::Standalone),
     ("adobe-assets", Class::Standalone),
     ("doc", Class::Layer(1)),

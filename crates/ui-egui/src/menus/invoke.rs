@@ -735,6 +735,8 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             Ok(Value::Null)
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::dialogs::storage_craft::COMMAND => crate::dialogs::storage_craft::open(app).map(|id| json!({"dialog": id.value().to_string()})),
         "file.clearRecent" => {
             app.clear_recent();
             Ok(Value::Null)
