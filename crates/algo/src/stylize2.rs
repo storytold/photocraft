@@ -300,7 +300,7 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
             }
             ExtrudeType::Blocks => {
                 // Candidate blocks: own cell and the neighbours whose front faces can reach here.
-                let k = (reach / cs as f32).ceil() as i32 + 1;
+                let k = extrude::search_range(spec, reach, half_diag, cs as f32);
                 let mut best: Option<(f32, i32, i32, u8)> = None; // (height, gx, gy, face: 0 front, 1..4 sides)
                 for dy in -k..=k {
                     for dx in -k..=k {
@@ -313,7 +313,8 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
                             continue;
                         }
                         let h = info(cx, cy).1;
-                        if best.is_some_and(|bb| bb.0 >= h) {
+                        let hidden = |front: bool| best.is_some_and(|bb| extrude::hides((bb.0, spec.solid_front && bb.3 == 0), (h, front)));
+                        if hidden(spec.solid_front) {
                             continue;
                         }
                         // Front face offset grows with height and distance from the centre.
@@ -321,16 +322,9 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
                         let off = reach * h / half_diag;
                         let (ox, oy) = ((mx - bcx) * off, (my - bcy) * off);
                         let half = cs as f32 / 2.0;
+                        let grow = extrude::growth(spec, half, off);
                         // Sweep t ∈ [0, 1] from base to front: inside if some t puts the pixel in the square.
-                        let interval = |p: f32, m: f32, o: f32| -> Option<(f32, f32)> {
-                            // |p − (m + o t)| ≤ half
-                            if o.abs() < 1e-6 {
-                                return ((p - m).abs() <= half).then_some((0.0, 1.0));
-                            }
-                            let (a, bb) = ((p - m - half) / o, (p - m + half) / o);
-                            let (lo, hi) = (a.min(bb).max(0.0), a.max(bb).min(1.0));
-                            (lo <= hi).then_some((lo, hi))
-                        };
+                        let interval = |p: f32, m: f32, o: f32| extrude::interval(p, m, o, half, grow);
                         let (Some(ix), Some(iy)) = (interval(fx, mx, ox), interval(fy, my, oy)) else { continue };
                         let (lo, hi) = (ix.0.max(iy.0), ix.1.min(iy.1));
                         if lo > hi {
@@ -346,6 +340,9 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
                         } else {
                             4
                         };
+                        if hidden(spec.solid_front && face == 0) {
+                            continue;
+                        }
                         best = Some((h, cx, cy, face));
                     }
                 }
