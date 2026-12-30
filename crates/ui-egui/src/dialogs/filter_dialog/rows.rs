@@ -36,6 +36,7 @@ use crate::PhotocraftApp;
 const DE_INTERLACE: &str = "filter.video.deInterlace";
 const POLAR_COORDINATES: &str = "filter.distort.polarCoordinates";
 const INDEXED_COLOR: &str = "image.mode.indexedColor";
+pub(crate) const COLOR_TABLE: &str = "image.mode.colorTable";
 pub(crate) const LENS_BLUR: &str = "filter.blur.lensBlur";
 pub(crate) const SHAPE_BLUR: &str = "filter.blur.shapeBlur";
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
@@ -71,6 +72,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
     match command {
         POLAR_COORDINATES => polar_coordinates(params),
         INDEXED_COLOR => indexed_color(app, params),
+        COLOR_TABLE => color_table(params),
         LENS_BLUR => lens_blur(app, params),
         MATCH_COLOR => match_color(app, params),
         photocraft_engine::lens_cmds::LENS => lens_correction(params),
@@ -344,6 +346,29 @@ fn indexed_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
     let seed = indexed_matte_seed(&indexed_matte_defaults(app), "foreground").unwrap_or([1.0; 3]);
     let matte_color = Param::new(MATTE_COLOR, Label::from(tl!("Matte Color")), ParamKind::color(Some(seed))).visible_when("matte", "custom");
     params.insert(at + 1, matte_color);
+}
+
+/// Color Table's menu: Custom, then the built-in tables. It leaves out `web`, which the command takes as well (#14363).
+fn color_table(params: &mut [Param]) {
+    let table = menu([
+        ("custom", Label::from(tl!("Custom"))),
+        ("blackBody", Label::from(tl!("Black Body"))),
+        ("grayscale", Label::from(tl!("Grayscale"))),
+        ("spectrum", Label::from(tl!("Spectrum"))),
+        ("systemMac", Label::from(tl!("System (Mac OS)"))),
+        ("systemWindows", Label::from(tl!("System (Windows)"))),
+    ]);
+    relist(params, "table", table, &[1]);
+}
+
+/// Adds Web to Color Table's menu for a step `recorded` with it.
+pub(crate) fn offer_web_table(command: &str, params: &mut [Param], recorded: Option<&Value>) {
+    if command == COLOR_TABLE
+        && recorded.and_then(|step| step.get("table")).and_then(Value::as_str) == Some("web")
+        && let Some(ParamKind::Choice { options, .. }) = row(params, "table").map(|table| &mut table.kind)
+    {
+        options.push(("web".to_owned(), Label::from(tl!("Web"))));
+    }
 }
 
 /// The tool colours as the active document encodes them; `None` where the document cannot hold the colour.
