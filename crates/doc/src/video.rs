@@ -35,7 +35,7 @@ pub struct VideoData {
     /// Timeline frame the clip starts at; the layer shows nothing before it.
     pub start: usize,
     /// How far the layer was moved since the footage came in: the footage's top-left corner in the document. The frames
-    /// hold the moved pixels, so this only places footage that replaces them.
+    /// hold the moved pixels, so this only places footage that replaces them or is reloaded.
     pub moved: (i32, i32),
 }
 

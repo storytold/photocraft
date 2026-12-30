@@ -99,6 +99,30 @@ fn the_place_is_kept_in_a_saved_document() {
     assert_eq!(covers(&s), Rect::new(100, 80, 300, 180));
 }
 
+/// Reload Frame reads the file again: its frame, and on a layer without stored footage every footage frame, lands at the place.
+#[test]
+fn a_reloaded_frame_lands_at_the_moved_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let clip = footage(dir.path(), 160, 120);
+    for stored in [true, false] {
+        let mut s = session(&clip);
+        s.execute("layer.translate", json!({"dx": 100, "dy": 80})).unwrap();
+        if !stored {
+            s.edit("legacy", |doc, active| {
+                doc.layer_mut(active.unwrap()).unwrap().video.as_mut().unwrap().original_frames = None;
+                Ok(())
+            })
+            .unwrap();
+        }
+        s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
+        assert_eq!(covers(&s), Rect::new(100, 80, 260, 200), "stored footage: {stored}");
+        // Restore needs paint.
+        super::tests::paint(&mut s);
+        s.execute("layer.videoLayers.restoreAllFrames", json!({})).unwrap();
+        assert_eq!(covers(&s), Rect::new(100, 80, 260, 200), "restored, stored footage: {stored}");
+    }
+}
+
 /// Auto-Align and artboards move the origin under every layer: the footage goes with it.
 #[test]
 fn a_moved_document_origin_moves_the_place() {

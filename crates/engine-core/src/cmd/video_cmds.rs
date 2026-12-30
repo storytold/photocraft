@@ -936,7 +936,8 @@ fn interpret_footage(s: &mut Session, p: &Value) -> Result<Value> {
 /// footage becomes the file's frame, and so does the frame shown unless it was painted on (only
 /// Restore Frame and Restore All Frames discard paint). On a layer saved before footage frames
 /// were stored, the frame shown stays, as it may be painted. Every other frame keeps its footage and
-/// its edits. A file that no longer reaches the frame is an error and changes nothing.
+/// its edits. The file's frame lands where the layer was moved to. A file that no longer reaches the
+/// frame, or footage that [`move_footage`] refuses there, is an error and changes nothing.
 fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
     let (src, fmt) = {
         let st = s.active().ok_or(EngineError::NoDocument)?;
@@ -969,6 +970,9 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
         // brings the new footage.
         let legacy = v.original_frames.is_none();
         let n = v.frames.len();
+        // The file's frames go where the layer was moved to, as with Replace Footage (#31784). Only those kept are moved.
+        let kept = if legacy { 0..n.min(frames.len()) } else { at..at + 1 };
+        move_footage(&mut frames[kept], v.moved)?;
         let original = v.original_frames.get_or_insert_with(|| (0..n).map(|i| frames.get(i).cloned().unwrap_or_else(|| blank_of(fmt))).collect());
         let fresh = frames.swap_remove(at);
         // Paint on the frame stays: the shown frame follows the file only while it is still the
