@@ -985,12 +985,14 @@ fn seekable_thumbnail_skips_unrelated_archive_payloads() {
     let archive = bundle.finish().unwrap();
     assert_eq!(read_thumbnail(&archive).unwrap().as_deref(), Some(png.as_slice()));
 
+    // The archive's own size is no limit (#35573): only its metadata is, and the entries are read each within its own.
     let mut counted = CountedArchive { cursor: Cursor::new(archive.as_slice()), bytes_read: 0 };
     let archive_len = archive.len() as u64;
-    assert!(matches!(read_thumbnail_seekable(&mut counted, archive_len - 1), Err(FormatError::LimitExceeded(_))));
-    assert_eq!(counted.bytes_read, 0);
-    assert_eq!(read_thumbnail_seekable(&mut counted, archive_len).unwrap(), Some(png));
+    assert_eq!(read_thumbnail_seekable(&mut counted, archive_len / 8).unwrap(), Some(png));
     assert!(counted.bytes_read < payload.len(), "read {} archive bytes", counted.bytes_read);
+    let mut counted = CountedArchive { cursor: Cursor::new(archive.as_slice()), bytes_read: 0 };
+    let refused = read_thumbnail_seekable(&mut counted, 16);
+    assert!(refused.is_err(), "metadata over its limit is refused: {refused:?}");
 }
 
 /// The full-size composite is an optional manifest member: a bundle without it (every file saved

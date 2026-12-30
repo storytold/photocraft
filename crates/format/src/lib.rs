@@ -274,10 +274,11 @@ pub fn read_thumbnail(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
     thumbnail_from_source(&store::ZipSource::new(bytes)?)
 }
 
-/// The embedded thumbnail (PNG bytes) from a seekable ZIP bundle.
-/// Bounds the archive length and ZIP metadata window by `max_archive_bytes`.
-pub fn read_thumbnail_seekable(reader: impl std::io::Read + std::io::Seek, max_archive_bytes: u64) -> Result<Option<Vec<u8>>> {
-    thumbnail_from_source(&store::SeekableZipSource::new(reader, max_archive_bytes)?)
+/// The embedded thumbnail (PNG bytes) from a seekable ZIP bundle. Reads only the ZIP metadata, bounded by
+/// `max_metadata_bytes`, the manifest and the thumbnail entry, each within its own limit, so the bundle's own size does
+/// not matter (#35573).
+pub fn read_thumbnail_seekable(reader: impl std::io::Read + std::io::Seek, max_metadata_bytes: u64) -> Result<Option<Vec<u8>>> {
+    thumbnail_from_source(&store::SeekableZipSource::new(reader, max_metadata_bytes)?)
 }
 
 fn thumbnail_from_source(src: &dyn ByteSource) -> Result<Option<Vec<u8>>> {

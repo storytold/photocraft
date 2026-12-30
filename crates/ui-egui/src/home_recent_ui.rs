@@ -727,9 +727,11 @@ fn load_thumbnail_image_bounded(path: &str, file_len: u64) -> Option<ColorImage>
         return read_psd_thumbnail_bounded(std_path, file_len);
     }
 
-    // Enforce 64 MB input budget for all other file types (.pcraft, PNG, JPEG, TIFF, etc.)
+    // A 64 MB input budget for the files read whole (PNG, JPEG, TIFF, etc.). A `.pcraft` is not read whole: its
+    // ZIP metadata, manifest and thumbnail entry each have their own limit, so a large bundle keeps its thumbnail (#35573).
     const MAX_THUMBNAIL_FILE_SIZE: u64 = 64 * 1024 * 1024;
-    if file_len > MAX_THUMBNAIL_FILE_SIZE {
+    let pcraft = ext.eq_ignore_ascii_case("pcraft");
+    if file_len > MAX_THUMBNAIL_FILE_SIZE && !pcraft {
         return None;
     }
 
@@ -740,7 +742,7 @@ fn load_thumbnail_image_bounded(path: &str, file_len: u64) -> Option<ColorImage>
     };
 
     // 2. If .pcraft, read the embedded thumbnail PNG
-    if ext.eq_ignore_ascii_case("pcraft") {
+    if pcraft {
         if std_path.is_dir() {
             let thumb_path = std_path.join("thumb.png");
             if let Ok(thumb_meta) = std::fs::metadata(&thumb_path)
@@ -1327,6 +1329,28 @@ mod tests {
         assert!(thumb.is_none(), "flat images exceeding 4096 on longest side must be skipped");
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    /// #35573: a zipped `.pcraft` is not read whole, so one over the 64 MB budget keeps its thumbnail; a flat image over
+    /// it, which is read whole, still gets none.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_pcraft_over_64_mb_keeps_its_thumbnail() {
+        let dir = tempfile::tempdir().unwrap();
+        let doc = photocraft_doc::Document::new("Big", photocraft_geom::Size::new(4, 3), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+        let mut thumb = photocraft_raster::Rgba8Image::new(4, 3);
+        thumb.pixels.fill(200);
+        let opts = photocraft_format::SaveOptions { thumbnail: Some(thumb), ..Default::default() };
+        let bundle = dir.path().join("big.pcraft");
+        std::fs::write(&bundle, photocraft_format::save_to_bytes(&doc, &opts).unwrap()).unwrap();
+        // The file's length as Home has it from the file system: what a bundle with large layers measures.
+        let over = 100 * 1024 * 1024;
+        let shown = load_thumbnail_image_bounded(&bundle.to_string_lossy(), over).expect("the embedded thumbnail");
+        assert_eq!(shown.size, [4, 3]);
+
+        let photo = dir.path().join("photo.png");
+        std::fs::write(&photo, flat_png([20, 100, 60, 255])).unwrap();
+        assert!(load_thumbnail_image_bounded(&photo.to_string_lossy(), over).is_none(), "a flat image over 64 MB is still skipped");
     }
 
     #[cfg(not(target_arch = "wasm32"))]

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::collections::{BTreeMap, HashMap};
 #[cfg(all(test, windows))]
 use std::io::Write;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek};
 use std::path::Path;
 #[cfg(any(all(test, not(unix)), all(test, windows)))]
 use std::path::PathBuf;
@@ -166,15 +166,15 @@ pub(crate) struct SeekableZipSource<R: Read + Seek> {
 }
 
 impl<R: Read + Seek> SeekableZipSource<R> {
-    pub(crate) fn new(mut reader: R, max_archive_bytes: u64) -> Result<Self> {
-        if reader.seek(SeekFrom::End(0))? > max_archive_bytes {
-            return Err(FormatError::LimitExceeded(format!("thumbnail archive exceeds {max_archive_bytes} bytes")));
-        }
+    /// Opens the archive by its central directory, which may take up to `max_metadata_bytes`. The archive's own size is
+    /// not limited: an entry is read only when asked for, each within its own limit, so a large bundle costs no more to
+    /// read a small entry from (#35573).
+    pub(crate) fn new(mut reader: R, max_metadata_bytes: u64) -> Result<Self> {
         reader.rewind()?;
         let limits = craft_pcraft_bundle::Limits::default();
         let zip = craft_zip::SeekableArchive::open(
             reader,
-            craft_zip::SeekableLimits { max_entries: limits.max_entries, max_metadata_bytes: max_archive_bytes, max_total_bytes: limits.max_total_bytes },
+            craft_zip::SeekableLimits { max_entries: limits.max_entries, max_metadata_bytes, max_total_bytes: limits.max_total_bytes },
         )
         .map_err(crate::zip::map_read_error)?;
         if zip.has_duplicate_names() || !zip.contains(MANIFEST) {
