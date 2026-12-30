@@ -43,6 +43,18 @@ fn the_menu_entry_is_enabled_with_nothing_selected_and_greyed_without_a_document
     assert!(crate::menus::is_enabled(&app, MENU), "a document and nothing selected: enabled");
 }
 
+/// With no active layer (Select › Deselect Layers) the workspace has nothing to preview and `open` refuses, so the
+/// entry stays greyed, as before #31860 (review on #35043).
+#[test]
+fn the_menu_entry_is_greyed_with_no_active_layer() {
+    let mut app = app_with_doc();
+    app.run("select.deselectLayers", json!({})).unwrap();
+    assert!(app.session.active().unwrap().active_layer.is_none());
+    assert!(!crate::menus::is_enabled(&app, MENU), "no active layer: greyed");
+    assert!(open_from_menu(&mut app).is_err());
+    assert!(app.select_mask_target.is_none(), "the workspace stays closed");
+}
+
 #[test]
 fn the_entry_opens_the_workspace_on_an_empty_mask_with_nothing_selected() {
     let mut app = app_with_doc();

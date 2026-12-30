@@ -542,9 +542,12 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         "edit.paste" | "edit.pasteSpecial.pasteInPlace" => app.session.is_enabled(id) || (os_clipboard_has_image(app) && app.session.active().is_some()),
         "file.newFromClipboard" => app.session.is_enabled(id) || os_clipboard_has_image(app),
         // With nothing selected and no layer mask the workspace opens empty and its tools make the selection (#31860), so a
-        // document in a mode it supports (not Bitmap or Indexed Color, #31864) is all it needs; the engine command
-        // `select.refineEdge` keeps its own rule for a call with no edits.
-        "select.selectAndMask" => photocraft_engine::smartselect_cmds::select_mask_document(&app.session).is_ok(),
+        // document in a mode it supports (not Bitmap or Indexed Color, #31864) with an active layer, which the workspace
+        // previews, is all it needs; the engine command `select.refineEdge` keeps its own rule for a call with no edits.
+        "select.selectAndMask" => {
+            photocraft_engine::smartselect_cmds::select_mask_document(&app.session).is_ok()
+                && app.session.active().is_some_and(|st| st.active_layer.is_some_and(|id| st.doc.layer(id).is_some()))
+        }
         "type.editText" => app
             .session
             .active()
