@@ -348,6 +348,10 @@ Each element describes one command, in registry order:
 | `needsDocument` | boolean | `true` when it is off because no document is open (#3664) |
 | `keywords` | string, optional | Other names the command is found by (#5060), e.g. `select.rect`'s Elliptical Marquee; only present on commands that have them |
 
+When View › Lock Slices prevents an otherwise runnable `layer.newLayerBasedSlice` call, the command
+list reports `enabled: false` with the lock reason. The New Layer Based Slice menu item stays
+available so it can show how to unlock slices.
+
 Filtering narrows the same array without changing its elements: `serve`'s `engine.commands
 {filter}` and the MCP tool's `filter` keep commands whose id, label or keywords contain the text
 (case-insensitive), and the MCP tool's `enabled_only` keeps those with `enabled: true`. The
