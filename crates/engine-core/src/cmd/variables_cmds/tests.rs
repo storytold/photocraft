@@ -932,3 +932,41 @@ fn a_later_entry_for_a_variable_does_not_override_the_first() {
     assert_eq!(text_of(&s, title), "First");
     assert_eq!(doc(&s).variables.data_sets[0].values.len(), 2, "the later entry stays stored");
 }
+
+#[test]
+fn a_refused_define_leaves_a_floating_selection_floating() {
+    let (mut s, photo, badge, _title) = session();
+    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 16, "height": 16})).unwrap();
+    s.execute("select.float", json!({"dx": 10, "dy": 0})).unwrap();
+    assert!(s.active().unwrap().floating.is_some());
+
+    let history_before = s.active().unwrap().history.entries();
+    let doc_before = Arc::clone(&s.active().unwrap().doc);
+
+    let refused = [
+        (
+            "duplicate variable name",
+            json!({"defs": [
+                {"name": "dup", "layer": photo.0, "type": "visibility"},
+                {"name": "dup", "layer": badge.0, "type": "visibility"},
+            ]}),
+        ),
+        ("missing layer", json!({"defs": [{"name": "v", "layer": 999_999, "type": "visibility"}]})),
+        ("invalid type", json!({"defs": [{"name": "v", "layer": photo.0, "type": "bogus"}]})),
+    ];
+
+    for (label, params) in refused {
+        assert!(s.execute("image.variables.define", params).is_err(), "{label}: expected refusal");
+        let st = s.active().unwrap();
+        assert!(st.floating.is_some(), "{label}: refused Define must keep floating selection");
+        assert_eq!(st.floating.as_ref().unwrap().offset, (10, 0), "{label}: floating piece moved");
+        assert_eq!(st.history.entries(), history_before, "{label}: History grew after refused Define");
+        assert!(Arc::ptr_eq(&doc_before, &st.doc), "{label}: document mutated after refused Define");
+    }
+
+    // A valid Define still drops the floating selection and defines the variable.
+    s.execute("image.variables.define", json!({"defs": [{"name": "v", "layer": photo.0, "type": "visibility"}]})).unwrap();
+    let st = s.active().unwrap();
+    assert!(st.floating.is_none(), "valid Define drops floating selection");
+    assert_eq!(st.doc.variables.defs.len(), 1);
+}

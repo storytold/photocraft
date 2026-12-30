@@ -2157,6 +2157,7 @@ impl Session {
             || adjustment
             || id == "filter.distort.displace"
             || (id == "history.deleteSnapshot" && params.get("selected").and_then(Value::as_bool) == Some(true))
+            || id == "image.variables.define"
             || crate::video_cmds::PIXEL_CHECKED_IDS.contains(&id)
             || id == "layer.videoLayers.newVideoLayerFromFile"
             // A Levels preset load or Levels Auto refuses a damaged preset file, an unknown algorithm or a canvas
