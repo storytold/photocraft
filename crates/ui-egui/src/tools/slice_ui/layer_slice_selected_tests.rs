@@ -173,7 +173,7 @@ fn a_slice_made_earlier_shows_as_selected_once_slice_select_picks_it() {
     let (x, y) = (f64::from(center.x0 + 5), f64::from(center.y0 + 5));
     crate::canvas::tool_event(&mut app, crate::canvas::ToolEvent::Down { x, y, pressure: 1.0 }, egui::Modifiers::NONE);
     crate::canvas::tool_event(&mut app, crate::canvas::ToolEvent::Up { x, y }, egui::Modifiers::NONE);
-    assert_eq!(selected(&app), Some(SliceOrigin::Layer));
+    assert_eq!((app.ui.slices.selected, selected(&app)), (Some(first), Some(SliceOrigin::Layer)));
     assert!(shows_selected(&mut app));
 }
 
@@ -213,6 +213,7 @@ fn another_document_has_no_selected_slice() {
     app.run(COMMAND, json!({})).unwrap();
     app.run("image.duplicate", json!({})).unwrap();
     app.ui.tool = Tool::SliceSelect;
+    assert!(!enabled(&app, SliceCommand::Delete), "the menu says so at once");
     run_command(&mut app, SliceCommand::Delete);
     assert_eq!(app.session.active().unwrap().doc.slices.list.len(), 1, "the slice of the other document stays");
     assert_eq!(app.ui.slices.selected, None);

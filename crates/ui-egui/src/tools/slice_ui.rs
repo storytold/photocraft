@@ -589,13 +589,18 @@ pub(crate) struct SelectedSlice {
 /// Keeps the selection on its slice: at the slice's new number after an edit that numbered the slices anew, and at none once
 /// the slice is gone or another document is the active one.
 fn follow_selected(app: &mut PhotocraftApp) {
-    let Some(kept) = app.selected_slice.filter(|kept| app.ui.slices.selected == Some(kept.number)) else { return };
-    let here = app.session.active().is_some_and(|st| st.doc.id == kept.document);
-    if here && resolved(app, kept.number).is_some_and(|slice| slice.id == Some(kept.id)) {
-        return;
+    let number = selected_now(app);
+    if number != app.ui.slices.selected {
+        select(app, number);
     }
-    let number = if here { number_of(app, kept.id) } else { None };
-    select(app, number);
+}
+
+/// The number the selection has once [`follow_selected`] ran.
+fn selected_now(app: &PhotocraftApp) -> Option<usize> {
+    let Some(kept) = app.selected_slice.filter(|kept| app.ui.slices.selected == Some(kept.number)) else { return app.ui.slices.selected };
+    app.session.active().filter(|st| st.doc.id == kept.document)?;
+    let stays = resolved(app, kept.number).is_some_and(|slice| slice.id == Some(kept.id));
+    if stays { Some(kept.number) } else { number_of(app, kept.id) }
 }
 
 /// Selects the slice New Layer Based Slice made (#30829), from the command's result `made`. Several slices made at once
@@ -682,7 +687,7 @@ fn run_command(app: &mut PhotocraftApp, command: SliceCommand) {
 
 /// The state of each slice command: gated by the selected slice's origin, the lock and the document.
 pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
-    let origin = app.ui.slices.selected.and_then(|n| resolved(app, n)).map(|r| origin_of(r.origin));
+    let origin = selected_now(app).and_then(|n| resolved(app, n)).map(|r| origin_of(r.origin));
     let locked = app.session.file_menu.slices_locked;
     let has_doc = app.session.active().is_some();
     [SliceCommand::Delete, SliceCommand::Options, SliceCommand::Promote, SliceCommand::Divide, SliceCommand::FromGuides]
@@ -702,7 +707,7 @@ struct StatesFacts<'a> {
 
 /// [`command_states`], derived from [`StatesFacts`].
 pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::sync::Arc<crate::app::framework::SourceStates> {
-    let facts = StatesFacts { doc: app.session.active_tracked(), selected: app.ui.slices.selected, locked: app.session.file_menu.slices_locked };
+    let facts = StatesFacts { doc: app.session.active_tracked(), selected: selected_now(app), locked: app.session.file_menu.slices_locked };
     crate::app::framework::derived_states(app, name, &facts, || command_states(app))
 }
 
