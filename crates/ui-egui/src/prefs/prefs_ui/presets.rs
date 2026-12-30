@@ -292,15 +292,21 @@ fn run_menu(app: &mut PhotocraftApp, kind: &str, index: usize, command: &str) {
     }
 }
 
+fn rename_data(app: &PhotocraftApp, kind: &str, index: usize) -> Value {
+    let presets = app.session.presets();
+    match kind {
+        "tools" => json!(presets.tool_presets.get(index)),
+        "contours" => json!(index.checked_sub(photocraft_engine::layer_style::CONTOURS.len()).and_then(|at| presets.contours.get(at))),
+        _ => Value::Null,
+    }
+}
+
 /// The name dialog over `kind`'s preset at `index`, titled for the kind, its current name selected.
 fn open_name(app: &mut PhotocraftApp, kind: &str, index: usize) {
     let Some(current) = load_names(app, kind).get(index).cloned() else { return };
     let title = if kind == "tools" { tl!("Tool Preset Name") } else { tl!("Contour Name") };
     let start = current.clone();
-    let mut captured = json!({"kind": kind, "index": index, "name": current});
-    if kind == "tools" {
-        captured["toolPreset"] = json!(app.session.presets().tool_presets.get(index));
-    }
+    let captured = json!({"kind": kind, "index": index, "name": current, "preset": rename_data(app, kind, index)});
     crate::dialogs::params::open_param_unsaved(app, NAME, DialogFields::new(), captured, move |fields: &mut DialogFields| {
         let rows = vec![Param::new("name", tl!("Name:"), ParamKind::text(start.clone())).select_on_focus()];
         ParamDialog::command(NAME, title, rows).values(Bind::bound(fields))
@@ -318,9 +324,7 @@ fn check_name(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label
     let kind = captured["kind"].as_str().ok_or_else(changed)?;
     let index = captured["index"].as_u64().and_then(|i| usize::try_from(i).ok()).ok_or_else(changed)?;
     let name = captured["name"].as_str().ok_or_else(changed)?;
-    if load_names(app, kind).get(index).map(String::as_str) != Some(name)
-        || (kind == "tools" && json!(app.session.presets().tool_presets.get(index)) != captured["toolPreset"])
-    {
+    if load_names(app, kind).get(index).map(String::as_str) != Some(name) || rename_data(app, kind, index) != captured["preset"] {
         return Err(changed());
     }
     edit_row(app, kind, PresetEvent::rename(index, text.to_owned())).map_err(Label::from)
@@ -393,6 +397,26 @@ fn a_standard_contour_refuses_rename_without_closing_the_dialog() {
     let id = app.framework.dialogs.open_dialogs().last().unwrap().id;
     app.framework.dialogs.set_json_field(&ctx, id, "name", json!("New contour name")).unwrap();
     assert!(crate::dialogs::testing::confirm(&mut app, id).is_err());
+    assert!(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_some());
+    assert_eq!(load_names(&mut app, "contours"), names);
+}
+
+#[test]
+fn a_replaced_user_contour_cannot_receive_a_pending_rename() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let make = "layer.layerStyle.contours.new";
+    app.run(make, json!({"name": "Hill", "contour": "Gaussian"})).unwrap();
+    let names = load_names(&mut app, "contours");
+    let index = names.iter().position(|name| name == "Hill").unwrap();
+    open_name(&mut app, "contours", index);
+    crate::dialogs::testing::show(&mut app);
+    let id = app.framework.dialogs.open_dialogs().last().unwrap().id;
+    app.run("layer.layerStyle.contours.delete", json!({"name": "Hill"})).unwrap();
+    app.run(make, json!({"name": "Hill", "contour": "Linear"})).unwrap();
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, "name", json!("Ridge")).unwrap();
+    let error = crate::dialogs::testing::confirm(&mut app, id).unwrap_err();
+    assert!(error.contains("preset changed"), "{error}");
     assert!(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_some());
     assert_eq!(load_names(&mut app, "contours"), names);
 }
