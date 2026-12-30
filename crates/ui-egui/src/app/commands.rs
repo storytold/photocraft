@@ -648,11 +648,11 @@ impl PhotocraftApp {
                 match params.get("as") {
                     None => None,
                     Some(value) => match value.as_str() {
-                        Some(mode @ ("pixels" | "path" | "shape")) => Some(mode),
+                        Some(mode @ ("pixels" | "path" | "shape" | "smart")) => Some(mode),
                         _ => {
                             return Err(EngineError::Automation {
                                 code: AutomationErrorCode::InvalidParameters,
-                                message: "`as` must be pixels, path or shape".into(),
+                                message: "`as` must be pixels, path, shape or smart".into(),
                             });
                         }
                     },
@@ -843,7 +843,8 @@ impl PhotocraftApp {
             self.ui.status = loaded_type_styles_status(reply);
             self.ui.status_error = false;
         }
-        // The preset is applied but its shape is gone: the message stays until the next command that succeeds.
+        // The tool is switched but part of the preset was not applied (its shape is gone, or its options do not
+        // decode): the message stays until the next command that succeeds.
         if id == "tool.presets.select"
             && let Some(warning) = reply["warning"].as_str()
         {
@@ -1138,6 +1139,9 @@ impl PhotocraftApp {
         self.sync_document_snap();
         // The Layers panel filter belongs to the active document (#10877).
         crate::layer_filter_ui::per_document::follow_document(self);
+        // So does the status bar item (#27867).
+        let open: Vec<_> = self.session.documents().iter().map(|st| (st.doc.id, self.session.document_serial(st.doc.id))).collect();
+        crate::chrome_ui::follow_status_items(&mut self.ui.chrome, &open);
         self.sync_document_show();
         // The Paths panel selection and canvas context menu belong to the active document.
         // Ordinary edits replace the snapshot and advance its revision; a replaced snapshot

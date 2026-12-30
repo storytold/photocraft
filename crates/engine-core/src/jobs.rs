@@ -2129,6 +2129,10 @@ impl Session {
             || adjustment
             || id == "filter.distort.displace"
             || crate::video_cmds::PIXEL_CHECKED_IDS.contains(&id)
+            // A Levels preset load or Levels Auto refuses a damaged preset file, an unknown algorithm or a canvas
+            // too large to analyse.
+            || id == "levels.presets.load"
+            || id == "levels.auto"
         {
             self.active.and_then(|index| {
                 self.docs
@@ -3012,6 +3016,10 @@ mod median_multichannel_tests;
 #[cfg(test)]
 #[path = "dust_and_scratches_multichannel_tests.rs"]
 mod dust_and_scratches_multichannel_tests;
+
+#[cfg(test)]
+#[path = "wind_multichannel_tests.rs"]
+mod wind_multichannel_tests;
 
 #[cfg(test)]
 #[path = "../../io/tests/support/recovery_psd.rs"]
