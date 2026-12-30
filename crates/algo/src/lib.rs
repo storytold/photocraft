@@ -766,12 +766,17 @@ impl FilterParams {
     /// Whether the filter places and sizes its pattern by the canvas even with a selection
     /// (Clouds, Fibers), moves the whole canvas under it (Offset, #31289), limits its working
     /// area to the canvas (Average), or compares a pixel with neighbours past the selection's edge
-    /// (Trace Contour, #32265). The output area is still clipped to the selection; Average also
-    /// weights its mean by that coverage.
+    /// (Trace Contour, #32265), or places its pins by the canvas (Field Blur, Iris Blur and
+    /// Tilt-Shift, #29883: a pin can sit outside the selection and still blur inside it). The
+    /// output area is still clipped to the selection; Average also weights its mean by that
+    /// coverage.
     pub fn sizes_by_canvas(&self) -> bool {
         matches!(
             self,
             FilterParams::Clouds { .. }
+                | FilterParams::FieldBlur { .. }
+                | FilterParams::IrisBlur { .. }
+                | FilterParams::TiltShift { .. }
                 | FilterParams::Fibers { .. }
                 | FilterParams::SetAlpha { .. }
                 | FilterParams::AlphaCurve { .. }

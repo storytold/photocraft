@@ -85,7 +85,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         super::COLOR_HALFTONE => color_halftone(params),
         _ if crate::blur_pins::handles(command) => {
             if let Some((kind, bounds, start)) = crate::blur_pins::initial(app, command) {
-                let canvas = crate::blur_pins::canvas_bounds(app).unwrap_or(bounds);
+                let canvas = crate::blur_pins::canvas_bounds(app, kind).unwrap_or(bounds);
                 params.push(crate::blur_pins::blur_row(kind, bounds, canvas, crate::blur_pins::smart_layer_active(app), start));
             }
         }

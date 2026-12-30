@@ -9,7 +9,9 @@
 //! `centerY`, `blur`, `angle`, `focus` and `transition`. `selected` is the selected pin's index (-1 for none), shared
 //! by the panel and the overlay, which run in different passes. The bounds are the engine's: on a Smart Object the placed
 //! content, or the canvas for a filter saved before the pins followed the object (its `pinSpace` field); on any other
-//! layer the selection's when there is one, else the canvas.
+//! layer the canvas for Field Blur, Iris Blur and Tilt-Shift (a selection only limits where the blur shows, so their pins
+//! start in the middle of the image and can sit outside it), and for Spin Blur the selection's when there is one, else
+//! the canvas.
 
 use craft::imaging::ui::blur_pins::{DEFAULT_AMOUNT, MAX_PINS};
 use craft::imaging::ui::{BlurKind, BlurPin, BlurPins, BlurPinsOverlay, BlurPinsPanel, IrisShape, TiltBand};
@@ -142,12 +144,17 @@ pub(crate) fn smart_layer_active(app: &PhotocraftApp) -> bool {
 
 /// The bounds the pins are fractions of, in document pixels, as the engine resolves them. On a Smart Object: the
 /// placed content when the filter's pins are for the object (`object`) and it has any, else the canvas (the engine
-/// ignores the selection there, and an empty object falls back to the canvas). On any other layer: the selection's,
-/// else the canvas. Takes `&mut` because the selection's bounds are cached in the app.
-pub(crate) fn document_bounds(app: &mut PhotocraftApp, object: bool) -> Option<[f64; 4]> {
+/// ignores the selection there, and an empty object falls back to the canvas). On any other layer: the canvas for
+/// Field Blur, Iris Blur and Tilt-Shift, whose pins the engine places by the canvas and whose blur the selection only
+/// limits (#29883); for Spin Blur the selection's, else the canvas. Takes `&mut` because the selection's bounds are
+/// cached in the app.
+pub(crate) fn document_bounds(app: &mut PhotocraftApp, kind: BlurKind, object: bool) -> Option<[f64; 4]> {
     let canvas = app.session.active()?.doc.bounds();
     if smart_layer_active(app) {
         return Some(if object { object_bounds_cached(app).unwrap_or_else(|| rect_array(canvas)) } else { rect_array(canvas) });
+    }
+    if kind != BlurKind::Spin {
+        return Some(rect_array(canvas));
     }
     let (doc, selection) = app.session.active().map(|st| (st.doc.id, st.doc.selection.clone()))?;
     let b = selection.map(|s| app.cached_bounds(u64::MAX - doc.0, &s)).filter(|b| !b.is_empty()).unwrap_or(canvas);
@@ -155,15 +162,15 @@ pub(crate) fn document_bounds(app: &mut PhotocraftApp, object: bool) -> Option<[
 }
 
 /// The bounds of a saved filter whose pins are fractions of the canvas, for the row of a dialog that opened on one.
-pub(crate) fn canvas_bounds(app: &mut PhotocraftApp) -> Option<[f64; 4]> {
-    document_bounds(app, false)
+pub(crate) fn canvas_bounds(app: &mut PhotocraftApp, kind: BlurKind) -> Option<[f64; 4]> {
+    document_bounds(app, kind, false)
 }
 
 /// The kind, bounds and start pin a Blur Gallery `command` opens with; `None` for another command or without a
 /// document. The bounds are those of a new filter (the object's on a Smart Object).
 pub(crate) fn initial(app: &mut PhotocraftApp, command: &str) -> Option<(BlurKind, [f64; 4], BlurPin)> {
     let kind = kind_of(command)?;
-    let bounds = document_bounds(app, true)?;
+    let bounds = document_bounds(app, kind, true)?;
     Some((kind, bounds, start_of(&DialogFields::new(), kind)))
 }
 
@@ -398,7 +405,7 @@ pub(crate) fn overlay(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect
     let kind = app.framework.dialogs.get::<HostedParamDialog>().filter(|d| Some(d.id()) == top).and_then(|d| d.key()).and_then(kind_of);
     let Some(kind) = kind else { return };
     let Some(object) = app.framework.dialogs.get::<HostedParamDialog>().map(|d| object_space(d.fields())) else { return };
-    let Some(bounds) = document_bounds(app, object) else { return };
+    let Some(bounds) = document_bounds(app, kind, object) else { return };
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedParamDialog>() else { return };
     let mut pins = pins_of(dialog.fields(), kind, bounds);
     let before = pins.clone();

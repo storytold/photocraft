@@ -141,7 +141,8 @@ fn selecting_another_pin_shows_its_geometry() {
 
 #[test]
 fn it_opens_with_one_selected_pin_in_the_middle_of_the_bounds() {
-    for (selection, want) in [(false, [0.0, 0.0, 400.0, 300.0]), (true, [100.0, 50.0, 300.0, 150.0])] {
+    // A selection only limits where Field Blur shows: its pins are fractions of the canvas either way (#29883).
+    for (selection, want) in [(false, [0.0, 0.0, 400.0, 300.0]), (true, [0.0, 0.0, 400.0, 300.0])] {
         let mut app = app_with(selection);
         crate::filter_dialog::open(&mut app, COMMAND).unwrap();
         assert!(app.framework.dialogs.get::<HostedParamDialog>().is_some(), "the dialog is hosted");
@@ -340,11 +341,11 @@ fn a_saved_filter_opens_over_the_space_its_pins_were_saved_in() {
     let mut legacy = DialogFields::new();
     seed_saved_space(&mut legacy, COMMAND, &recorded(json!({"pins": [{"x": 0.5, "y": 0.5, "blur": 10.0}]})));
     assert!(!object_space(&legacy), "no recorded space is the canvas");
-    assert_eq!(document_bounds(&mut app, object_space(&legacy)), Some([0.0, 0.0, 400.0, 300.0]));
+    assert_eq!(document_bounds(&mut app, BlurKind::Field, object_space(&legacy)), Some([0.0, 0.0, 400.0, 300.0]));
     let mut saved = DialogFields::new();
     seed_saved_space(&mut saved, COMMAND, &recorded(json!({PIN_SPACE: PIN_SPACE_OBJECT, "pins": []})));
     assert!(object_space(&saved));
-    assert_eq!(document_bounds(&mut app, object_space(&saved)), Some([100.0, 50.0, 300.0, 150.0]));
+    assert_eq!(document_bounds(&mut app, BlurKind::Field, object_space(&saved)), Some([100.0, 50.0, 300.0, 150.0]));
     // A new dialog has no space yet and is for the object.
     assert!(object_space(&DialogFields::new()));
 }
