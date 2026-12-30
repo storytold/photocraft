@@ -1000,7 +1000,21 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
     if pasted.len() > 1 {
         crate::layer_multi_cmds::reselect(s, pasted.into_iter().map(|(id, _)| id).collect(), Some(id));
     }
+    leave_mask_target(s);
     Ok(json!({"layer": id.0, "offset": [dx, dy]}))
+}
+
+/// Pasted layers take the edit target off a mask: it belonged to the layer that was active before. A pasted layer
+/// with a mask of its own would keep the Channels panel on it, and the next edit would write into that mask (#22344).
+fn leave_mask_target(s: &mut Session) {
+    use crate::channel_cmds::ChannelTarget;
+    if !s.active().is_some_and(|d| matches!(d.channel_view.target, ChannelTarget::LayerMask | ChannelTarget::VectorMask)) {
+        return;
+    }
+    if let Some(d) = s.active_mut() {
+        d.channel_view.target = ChannelTarget::Composite;
+    }
+    s.sync_tools_mask_target();
 }
 
 /// [`paste_offset`] for a paste into a channel, a mask or the Quick Mask of `doc`: the painted

@@ -42,7 +42,8 @@ impl PhotocraftApp {
 
     /// A paste that made a layer targets that layer's pixels: the mask target belonged to the layer
     /// that was active, and Paste Into / Outside and a copied layer bring a mask of their own. A
-    /// paste into a mask or channel keeps its layer active, so its target stays.
+    /// paste into a mask or channel keeps its layer active, so its target stays. The engine takes the Channels panel's
+    /// target off a mask itself when whole layers are pasted.
     pub(crate) fn target_pasted_layer<E>(&mut self, before: Option<Option<photocraft_doc::LayerId>>, result: &Result<Value, E>) {
         let (Some(before), Ok(reply)) = (before, result) else { return };
         let Some(active) = self.session.active().and_then(|st| st.active_layer) else { return };

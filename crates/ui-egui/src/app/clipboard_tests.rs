@@ -630,6 +630,14 @@ fn copy_and_paste_with_the_mask_targeted_keep_the_layer() {
                 let mask = pasted.mask.as_ref().unwrap_or_else(|| panic!("{case}: the mask came along"));
                 assert!(mask.value(6, 6) < 0.01 && mask.value(20, 20) > 0.99, "{case}: the mask keeps its values");
                 assert!(st.doc.layer(below.id).unwrap().mask == below.mask, "{case}: nothing is written into the targeted mask");
+                assert_eq!(st.channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::Composite, "{case}: the mask target is left");
+                if !adjustment {
+                    let (id, mask, gray) = (pasted.id, pasted.mask.clone(), pasted.surface().unwrap().rgba(20, 20));
+                    app.run("edit.fill", serde_json::json!({"color": "#ff0000"})).unwrap();
+                    let filled = app.session.active().unwrap().doc.layer(id).unwrap();
+                    assert!(filled.surface().unwrap().rgba(20, 20) != gray, "{case}: the next edit changes the pasted pixels");
+                    assert!(filled.mask == mask, "{case}: the next edit leaves the pasted mask alone");
+                }
             }
         }
     }
