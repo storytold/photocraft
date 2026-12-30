@@ -2158,6 +2158,8 @@ mod view_pixel_aspect_correction_note_tests;
 mod pattern_stamp_reset_defaults_tests;
 
 #[cfg(test)]
+mod last_filter_dialog_values_tests;
+#[cfg(test)]
 mod lens_blur_layout_tests;
 
 #[cfg(test)]

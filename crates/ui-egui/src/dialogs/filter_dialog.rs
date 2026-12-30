@@ -3526,7 +3526,9 @@ pub(super) fn finish(
     let held_size = (cmd == "filter.pixelate.crystallize").then(|| saved_field(ctx, &cmd, "cellSize"));
     // So do the settings of the filters of [`SEED_NOT_REMEMBERED`] (#32465, #29822, #31661, #32176, #30880).
     let held_settings = held_settings(app, ctx, &cmd);
+    app.session.begin_dialog_run(&cmd);
     let outcome = crate::actions::run_step_dialog(app, result.id, &cmd, params.clone());
+    app.session.end_dialog_run();
     if outcome.is_ok()
         && let Some(before) = held_flatten
     {
