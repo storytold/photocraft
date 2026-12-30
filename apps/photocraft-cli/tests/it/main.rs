@@ -1,6 +1,7 @@
 //! The crate's integration tests, linked into one test binary.
 
 mod cli;
+mod command_file;
 mod gpu;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod malloc_tuning;

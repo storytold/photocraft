@@ -162,6 +162,15 @@ fn a_malformed_flatten_choice_does_not_discard_or_merge() {
         assert!(doc(&s).layer(vibrance).is_some());
         assert_eq!((doc(&s).mode, doc(&s).depth, history_len(&s)), (ColorMode::Rgb, SampleType::U8, before));
     }
+    // A Multichannel source refuses it too, before its own conversion runs.
+    for command in [GRAYSCALE, CMYK, LAB] {
+        let (source, _, _, _, _) = fixture(BlendMode::PassThrough);
+        let mut s = session(source);
+        s.execute("image.mode.multichannel", json!({})).unwrap();
+        let before = history_len(&s);
+        assert!(matches!(s.execute(command, json!({"flatten": "yes"})), Err(EngineError::BadParams { .. })), "{command}");
+        assert_eq!((doc(&s).mode, history_len(&s)), (ColorMode::Multichannel, before), "{command}");
+    }
 }
 
 #[test]

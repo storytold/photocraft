@@ -209,6 +209,26 @@ fn in_each_window(tool: Tool, check: impl Fn(&mut Desktop)) {
     }
 }
 
+/// #28253: a document window reads Esc too, with a focus of its own. The main window's View dropdown still keeps the first.
+#[test]
+fn the_first_escape_only_leaves_the_comparisons_dropdown_beside_another_window() {
+    use super::compare_split::{COMMAND, on};
+    let mut d = Desktop::new(true, Tool::Brush);
+    let ctx = d.h.ctx.clone();
+    crate::menus::invoke(d.h.state_mut(), &ctx, COMMAND, json!({})).unwrap();
+    d.steps(4);
+    d.h.get_by_role_and_label(Role::ComboBox, "View").focus();
+    d.steps(4);
+    let focused = |d: &Desktop| d.h.get_by_role_and_label(Role::ComboBox, "View").is_focused();
+    assert!(focused(&d));
+    d.h.key_press(Key::Escape);
+    d.steps(4);
+    assert!(on(d.app()) && !focused(&d), "the first Escape takes the focus away");
+    d.h.key_press(Key::Escape);
+    d.steps(4);
+    assert!(!on(d.app()), "the second ends the comparison");
+}
+
 /// The other tests run the main window's pass with every step, so they would not notice a command that waits for one.
 #[test]
 fn a_key_down_or_up_in_another_window_asks_for_a_main_window_frame() {
@@ -472,6 +492,29 @@ fn a_second_enter_closes_the_gradient_picker_in_the_window() {
         d.send(vec![key(false, false)]);
         d.press(Key::Enter, Modifiers::NONE);
         assert!(opened(d), "a new press opens it");
+    });
+}
+
+/// Enter in the window that shows the compared document ends the comparison (#28252), and the main window's View
+/// dropdown keeps its first Esc while that window's own passes run.
+#[test]
+fn enter_in_the_window_ends_the_comparison_and_the_main_windows_dropdown_keeps_its_esc() {
+    use crate::canvas::compare_split::{COMMAND, on};
+    in_each_window(Tool::Brush, |d| {
+        let ctx = d.h.ctx.clone();
+        crate::menus::invoke(d.h.state_mut(), &ctx, COMMAND, json!({})).unwrap();
+        d.steps(4);
+        d.h.get_by_role_and_label(Role::ComboBox, "View").focus();
+        d.steps(4);
+        assert!(d.h.get_by_role_and_label(Role::ComboBox, "View").is_focused());
+        d.h.key_press(Key::Escape);
+        d.steps(4);
+        assert!(on(d.app()), "the first Esc only leaves the dropdown");
+        assert!(!d.h.get_by_role_and_label(Role::ComboBox, "View").is_focused());
+
+        d.press(Key::Enter, Modifiers::NONE);
+        assert!(!on(d.app()));
+        assert_eq!(d.app().ui.tool, Tool::Brush);
     });
 }
 

@@ -87,8 +87,8 @@ fn the_face_name_of_basic_paragraph_does_not_replace_a_styles_font() {
     styles.character.push(CharacterStyleDef { id: 1, name: "Arial".into(), attrs: font("Arial") });
     let saved = crate::export(&document(styles.clone(), None), "t.psd", &crate::ExportOptions::default()).unwrap();
     let once = crate::import("t.psd", &saved.bytes).unwrap().document;
-    // Loading the character styles of the file gives the ones opening it gives, with the reset of the face name.
-    assert_eq!(crate::text_styles_map::character_styles_of_bytes(saved.bytes).unwrap(), once.text_styles.character);
+    // Loading the styles of the file gives the ones opening it gives, with the reset of the face name.
+    assert_eq!(crate::text_styles_map::styles_of_bytes(saved.bytes).unwrap(), once.text_styles);
     for back in [&once.text_styles, &reopened(&once).text_styles] {
         assert_eq!(back.basic, styles.basic);
         let font = |para, chr| {

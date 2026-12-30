@@ -208,6 +208,17 @@ pub fn specs() -> Vec<CommandSpec> {
                         _ => Ok(()),
                     }
                 },
+                "selectiveColor" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Lab => Err("not available in Lab mode".into()),
+                        ColorMode::Grayscale => Err("not available in Grayscale mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
+                        _ => Ok(()),
+                    }
+                },
                 "invert" => invert_layer_enabled,
                 "threshold" => threshold_layer_enabled,
                 // Posterize is refused in 32-bit Grayscale (#28271).
@@ -473,15 +484,15 @@ pub fn specs() -> Vec<CommandSpec> {
                 // re-runs from the source instead of baking into a copy of the pixels.
                 // The filter takes the layer name ("Color and vibrance"), while pixels keep "Vibrance".
                 let label = adj.label().to_string();
-                let result = if crate::adjust_cmds::adjust_as_smart_filter(s, &kind, adj.layer_label(), recorded.as_ref().unwrap_or(p))? {
-                    Value::Null
+                if crate::adjust_cmds::adjust_as_smart_filter(s, &kind, adj.layer_label(), recorded.as_ref().unwrap_or(p))? {
+                    if let Some(choice) = color_balance_choice {
+                        s.edit_state.color_balance_preserve_luminosity = Some(choice);
+                    }
+                    Ok(crate::adjust_params::with_warnings(Value::Null, warnings))
                 } else {
-                    destructive_adjust(s, &label, adj, p)?
-                };
-                if let Some(choice) = color_balance_choice {
-                    s.edit_state.color_balance_preserve_luminosity = Some(choice);
+                    // The destructive edit saves the choice when it lands.
+                    destructive_adjust(s, &label, adj, p, warnings, color_balance_choice)
                 }
-                Ok(crate::adjust_params::with_warnings(result, warnings))
             },
             journal: true,
         });
@@ -614,3 +625,7 @@ mod adjustment_layers_gray32_tests;
 #[cfg(test)]
 #[path = "../../adjust_cmds/vibrance_smart_filter_name_tests.rs"]
 mod vibrance_smart_filter_name_tests;
+
+#[cfg(test)]
+#[path = "../../selective_color_layer_enabled_modes_tests.rs"]
+mod selective_color_layer_enabled_modes_tests;

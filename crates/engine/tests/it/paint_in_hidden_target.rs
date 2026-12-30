@@ -74,7 +74,18 @@ fn tones_a_pixel_layer_in_a_hidden_group(cmd: &str) {
         let e = s.execute(refused, params.clone()).unwrap_err().to_string();
         assert!(e.contains(HIDDEN), "{refused} {params}: {e}");
     }
+    // Colour channels were not measured: an explicit target and the Channels panel's selection stay refused.
     let steps = s.active().unwrap().history.past_len();
+    for target in [json!({"colors": [0]}), json!({"colors": [0, 1]}), json!({"color": 2})] {
+        let params = json!({"points": [[10, 10]], "size": 9, "target": target});
+        let e = s.execute(cmd, params).unwrap_err().to_string();
+        assert!(e.contains(HIDDEN), "{cmd} {target}: {e}");
+    }
+    s.execute("channel.target", json!({"channel": "red"})).unwrap();
+    let e = s.execute(cmd, json!({"points": [[10, 10]], "size": 9})).unwrap_err().to_string();
+    assert!(e.contains(HIDDEN), "{cmd}, red channel targeted: {e}");
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "{cmd}: the refused strokes changed nothing");
     s.execute(cmd, click("pixels")).unwrap();
     assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "{cmd}");
     s.execute("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
