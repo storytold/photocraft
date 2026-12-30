@@ -42,16 +42,25 @@ fn smart_blur_oracle(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: 
     let stride = ((ri + target - 1) / target).max(1);
     let mut offs = Vec::new();
     if quality == BlurQuality::Low && stride > 1 {
-        let count = target * target;
-        let coordinates: Vec<_> = (0..count)
-            .map(|i| {
-                let q = (i as f32 + 0.5) / count as f32;
-                let tapered = r * std::f32::consts::FRAC_1_SQRT_2 * (1.0 - (1.0 - q).sqrt());
-                tapered.max(q * target as f32).round() as i32
-            })
-            .collect();
+        // Keep the expected pairing here so the exact comparison can detect changes to it.
+        const EXPECTED_Y_RANKS: [usize; 16] = [3, 9, 12, 13, 5, 8, 15, 7, 0, 4, 14, 6, 10, 2, 11, 1];
+        let coordinates: [_; EXPECTED_Y_RANKS.len()] = std::array::from_fn(|rank| {
+            // Invert the disc's column distribution independently of the production table.
+            let target = std::f64::consts::FRAC_PI_2 * (rank as f64 + 0.125) / EXPECTED_Y_RANKS.len() as f64;
+            let (mut lo, mut hi) = (0.0, 1.0);
+            for _ in 0..32 {
+                let x = f64::midpoint(lo, hi);
+                let area = x.asin() + x * (1.0 - x * x).sqrt();
+                if area < target {
+                    lo = x;
+                } else {
+                    hi = x;
+                }
+            }
+            (f64::midpoint(lo, hi) * f64::from(r)).round() as i32
+        });
         offs.push((0, 0));
-        for (i, j) in [0, 12, 1, 6, 2, 13, 4, 11, 14, 7, 3, 5, 15, 8, 10, 9].into_iter().enumerate() {
+        for (i, j) in EXPECTED_Y_RANKS.into_iter().enumerate() {
             for x in [-coordinates[i], coordinates[i]] {
                 for y in [-coordinates[j], coordinates[j]] {
                     if (x * x + y * y) as f32 <= r * r + 0.5 {
@@ -197,13 +206,12 @@ fn opaque_rgba_retains_ordered_colour_averages_and_alpha() {
     // A full window includes the scalar border, several interior blocks and a short tail.
     // A narrow crop reads its neighbours from both sides of the output rectangle.
     for out in [win, Rect::new(9, 6, 12, 17)] {
-        for radius in [12.0, 13.0] {
-            let quality = BlurQuality::High;
+        for (radius, quality) in [(12.0, BlurQuality::High), (13.0, BlurQuality::High), (10.0, BlurQuality::Low)] {
             let mode = SmartBlurMode::Normal;
             exact(
                 &smart_blur(&src, out, &ctx, radius, 25.0, quality, mode),
                 &smart_blur_oracle(&src, out, &ctx, radius, 25.0, quality, mode),
-                &format!("opaque RGBA r={radius} {out:?}"),
+                &format!("opaque RGBA {quality:?} r={radius} {out:?}"),
             );
         }
     }

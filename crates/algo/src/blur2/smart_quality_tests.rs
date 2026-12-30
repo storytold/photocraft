@@ -5,30 +5,32 @@ use photocraft_color::{ColorMode, PixelFormat};
 use photocraft_raster::Surface;
 
 fn low_row(radius: f32, level: impl Fn(i32) -> u8) -> Vec<i32> {
-    low_middle_row(radius, 25.0, |x, _| level(x))
+    middle_row(radius, 25.0, BlurQuality::Low, |x, _| level(x))
 }
 
-/// Row 20 of a 200 × 40 grey picture after a Low Smart Blur.
-fn low_middle_row(radius: f32, threshold: f32, level: impl Fn(i32, i32) -> u8) -> Vec<i32> {
-    let area = Rect::new(0, 0, 200, 40);
+/// Row 20 of a 200 × 40 output, with room for the pattern to continue past its edges.
+fn middle_row(radius: f32, threshold: f32, quality: BlurQuality, level: impl Fn(i32, i32) -> u8) -> Vec<i32> {
+    let output = Rect::new(0, 0, 200, 40);
+    let area = output.inflate(radius.ceil() as i32);
     let mut image = Surface::new(PixelFormat::RGBA8);
-    let pixels: Vec<u8> = (0..200 * 40)
+    let pixels: Vec<u8> = (0..area.width() * area.height())
         .flat_map(|i| {
-            let v = level(i % 200, i / 200);
+            let (x, y) = xy(area, i as usize);
+            let v = level(x, y);
             [v, v, v, 255]
         })
         .collect();
     image.write_interleaved(area, &pixels);
-    let params = FilterParams::SmartBlur { radius, threshold, quality: BlurQuality::Low, mode: SmartBlurMode::Normal };
-    let out = apply_in(&image, &params, area, area, None, area);
+    let params = FilterParams::SmartBlur { radius, threshold, quality, mode: SmartBlurMode::Normal };
+    let out = apply_in(&image, &params, output, area, None, area);
     (0..200).map(|x| (out.pixel(x, 20)[0] * 255.0).round() as i32).collect()
 }
 
 #[test]
 fn low_quality_smooths_two_pixel_stripes_without_blurring_the_high_contrast_edge() {
     let row = low_row(10.0, |x| match x {
-        0..100 => {
-            if x % 4 < 2 {
+        ..100 => {
+            if x.rem_euclid(4) < 2 {
                 100
             } else {
                 120
@@ -58,7 +60,7 @@ fn one_line_fades_symmetrically_without_gaps_or_separate_copies() {
 fn a_diagonal_line_fades_symmetrically_without_gaps_or_separate_copies() {
     for radius in [5, 10] {
         for half_width in [0, 1] {
-            let row = low_middle_row(radius as f32, 100.0, |x, y| if (x - y).abs() <= half_width { 199 } else { 100 });
+            let row = middle_row(radius as f32, 100.0, BlurQuality::Low, |x, y| if (x - y).abs() <= half_width { 199 } else { 100 });
             // The line crosses this row at column 20.
             let right = &row[20..=20 + 2 * radius];
             assert!(right[radius] > 100 && right[0] < 199, "radius {radius}, half width {half_width}: {right:?}");
@@ -66,6 +68,19 @@ fn a_diagonal_line_fades_symmetrically_without_gaps_or_separate_copies() {
             assert!(right.iter().eq(row[20 - 2 * radius..=20].iter().rev()), "radius {radius}, half width {half_width}: {row:?}");
         }
     }
+}
+
+#[test]
+fn a_low_contrast_step_gets_wider_as_low_radius_increases() {
+    let width = |radius, quality| {
+        let row = middle_row(radius, 25.0, quality, |x, _| if x < 100 { 100 } else { 120 });
+        // Count pixels between 10% and 90% of the step, inclusive.
+        row.into_iter().filter(|v| (102..=118).contains(v)).count()
+    };
+    let [at_five, at_seven, at_ten] = [5.0, 7.0, 10.0].map(|r| width(r, BlurQuality::Low));
+    let high = width(10.0, BlurQuality::High);
+    assert!(at_five < at_seven && at_seven < at_ten, "Low widths: {at_five}, {at_seven}, {at_ten}");
+    assert!(at_ten.abs_diff(high) <= 2, "radius 10 widths: Low {at_ten}, High {high}");
 }
 
 #[test]

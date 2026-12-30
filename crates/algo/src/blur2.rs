@@ -185,11 +185,33 @@ mod shape_tests;
 
 // ---------- smart blur ----------
 
-/// A regular coarse grid can miss whole stripes (#31991). At Low, give each quadrant
-/// sixteen horizontal ranks and pair each with a different vertical one, so both axes keep
-/// the same spread. The pairing is a searched table: at radii 5 and 10, the weight of a
-/// diagonal line only falls away from it. Reflect it across both axes to avoid a shift.
-fn smart_positions(r: f32, quality: BlurQuality, target: i32, stride: i32) -> Vec<(i32, i32)> {
+// Unit disc column quantiles. The positive half has CDF 2/π × (asin(x) + x√(1 − x²)).
+// Sample at (rank + 1/8) / 16 to balance the rounded weights on two-pixel stripes.
+const SMART_DISC_RANKS: [f32; 16] = [
+    0.006_135_96,
+    0.055_251_43,
+    0.104_501_2,
+    0.154_009_1,
+    0.203_907_4,
+    0.254_342_3,
+    0.305_480_2,
+    0.357_517,
+    0.410_691_3,
+    0.465_305_4,
+    0.521_758_5,
+    0.580_606_6,
+    0.642_679,
+    0.709_334_6,
+    0.783_161_9,
+    0.870_747_5,
+];
+// Pair each horizontal rank with a different vertical rank. The pairing keeps axial
+// and diagonal line responses from rising again away from the line at radii 5 and 10.
+const SMART_DISC_Y_RANKS: [usize; SMART_DISC_RANKS.len()] = [3, 9, 12, 13, 5, 8, 15, 7, 0, 4, 14, 6, 10, 2, 11, 1];
+
+/// A regular coarse grid can miss whole stripes (#31991). Above Low's dense range,
+/// scale the disc ranks by the radius, reflect the pairs across both axes and add the centre.
+fn smart_positions(r: f32, quality: BlurQuality, stride: i32) -> Vec<(i32, i32)> {
     let limit = (r * r + 0.5).max(2.0);
     if stride == 1 || quality != BlurQuality::Low {
         // Keep the full disc at small radii. Anchor a coarser Medium or High grid at zero.
@@ -197,18 +219,10 @@ fn smart_positions(r: f32, quality: BlurQuality, target: i32, stride: i32) -> Ve
         let axis = (-reach..=reach).step_by(stride as usize);
         return axis.clone().flat_map(|y| axis.clone().map(move |x| (x, y))).filter(|(x, y)| (x * x + y * y) as f32 <= limit).collect();
     }
-    // The vertical rank that goes with each horizontal rank.
-    const Y_RANKS: [i32; 16] = [0, 12, 1, 6, 2, 13, 4, 11, 14, 7, 3, 5, 15, 8, 10, 9];
-    let position = |rank: i32| {
-        let u = (rank as f32 + 0.5) / Y_RANKS.len() as f32;
-        // A triangular density tapers towards the edge of the inscribed square.
-        // At the transition keep at least the spacing of the dense grid.
-        let offset = r * std::f32::consts::FRAC_1_SQRT_2 * (1.0 - (1.0 - u).sqrt());
-        offset.max(target as f32 * u).round() as i32
-    };
+    let coordinates = SMART_DISC_RANKS.map(|q| (r * q).round() as i32);
     let mut positions = vec![(0, 0)];
-    for (x_rank, y_rank) in (0..).zip(Y_RANKS) {
-        let (x, y) = (position(x_rank), position(y_rank));
+    for (x, y_rank) in coordinates.into_iter().zip(SMART_DISC_Y_RANKS) {
+        let y = coordinates[y_rank];
         if (x * x + y * y) as f32 <= limit {
             positions.extend([(x, y), (-x, y), (x, -y), (-x, -y)]);
         }
@@ -256,7 +270,7 @@ pub(crate) fn smart_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, thresho
     let neighbour_weight = mix / (9.0 - 8.0 * mix);
     // Each offset with its distance in samples within the window.
     let offs: Vec<(i32, i32, isize)> =
-        smart_positions(r, quality, target, stride).into_iter().map(|(dx, dy)| (dx, dy, (dy as isize * ww + dx as isize) * n as isize)).collect();
+        smart_positions(r, quality, stride).into_iter().map(|(dx, dy)| (dx, dy, (dy as isize * ww + dx as isize) * n as isize)).collect();
     let at = |x: i32, y: i32| win.contains(x, y).then(|| ((y - win.y0) as usize * ww as usize + (x - win.x0) as usize) * n);
     let zeros = [0.0f32; MAXC];
     let data = &src.data[..];
