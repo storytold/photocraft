@@ -1,6 +1,7 @@
 //! #30591: Layer › Rasterize › Type and Layer leave a type layer under Lock All as it is.
 
 use photocraft_doc::{LayerContent, LayerId};
+use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -56,7 +57,7 @@ fn layer_records_one_step_and_keeps_the_locked_type_layer() {
     let (before, layer) = (steps(&s), s.active().unwrap().doc.layer(locked).unwrap().clone());
     assert_eq!(s.execute(LAYER, json!({})).unwrap()["layers"], json!([]));
     assert_eq!(steps(&s), before + 1);
-    assert_eq!(s.active().unwrap().history.entries().last().unwrap(), "Rasterize");
+    assert_eq!(s.active().unwrap().history.entries().last().unwrap(), "Rasterize Layer");
     assert_eq!(s.active().unwrap().doc.layer(locked), Some(&layer));
 }
 
@@ -71,6 +72,34 @@ fn the_other_selected_layers_are_still_converted() {
         assert!(!is_type(&s, free) && is_type(&s, locked), "{command}");
         assert_eq!(steps(&s), before + 1, "{command}");
     }
+}
+
+/// With a piece of another layer floating, the refusal leaves it floating and adds no step. A layer that can be converted
+/// drops it.
+#[test]
+fn a_refused_type_leaves_a_floating_selection() {
+    let (mut s, free, locked) = session();
+    let pixels = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    s.edit("paint", |doc, _| {
+        doc.layer_mut(LayerId(pixels)).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 60, 60), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.select", json!({"layers": [free.0, locked.0]})).unwrap();
+    s.execute("layer.select", json!({"layer": pixels, "mode": "add"})).unwrap();
+    assert_eq!(s.active().unwrap().active_layer, Some(LayerId(pixels)));
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    s.execute("select.float", json!({"dx": 40, "dy": 0})).unwrap();
+    let floats = |s: &Session| crate::float_cmds::floating(s.active().unwrap()).is_some();
+    let state = |s: &Session| (floats(s), steps(s), s.active().unwrap().revision);
+    let before = state(&s);
+    assert!(before.0);
+    let error = s.execute(TYPE, json!({"layer": locked.0})).unwrap_err().to_string();
+    assert!(error.contains("\"Lock\" is locked"), "{error}");
+    assert_eq!(state(&s), before);
+
+    assert_eq!(s.execute(TYPE, json!({})).unwrap()["layers"], json!([free.0]));
+    assert!(!floats(&s) && !is_type(&s, free) && is_type(&s, locked));
 }
 
 /// A single lock and a locked group were not measured, and Layer Style and All Layers work on a locked type layer.

@@ -625,6 +625,10 @@ pub(crate) fn before_dispatch(s: &mut Session, id: &str, spec: &CommandSpec, par
     if crate::smart_cmds::clear_does_nothing(s, id, params) {
         return Ok(None);
     }
+    // Rasterize Type is refused on a type layer with Lock All, so the piece stays (#30591).
+    if crate::extra_cmds::rasterize_type_refused(s, id, params) {
+        return Ok(None);
+    }
     if drops_for(s, id) {
         s.admit(id, spec, params)?;
     }

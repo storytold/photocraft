@@ -1608,13 +1608,23 @@ fn type_unlocked(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
+/// Whether Rasterize › Type is about to be refused because every type layer it would convert is locked: a floating
+/// selection stays then.
+pub(crate) fn rasterize_type_refused(s: &Session, id: &str, p: &Value) -> bool {
+    id == "layer.rasterize.type"
+        && crate::layer_multi_cmds::targets(s, p).is_ok_and(|ids| {
+            let (kept, others): (Vec<LayerId>, Vec<LayerId>) = ids.into_iter().partition(|&id| keeps_locked_type(s, id));
+            !kept.is_empty() && !others.iter().any(|&id| has_rasterize_work(s, id, Some("type")))
+        })
+}
+
 fn type_locked(s: &Session, id: LayerId) -> EngineError {
     s.active().and_then(|d| crate::commands::check_all_unlocked(&d.doc, id).err()).unwrap_or(EngineError::NoLayer(id))
 }
 
 /// Rasterize › Layer on a locked type layer alone: the step is recorded and changes nothing, as in the reference application.
 fn record_unchanged(s: &mut Session, id: LayerId) -> Result<Value> {
-    s.edit(rasterize_label(None), |_, _| Ok(()))?;
+    s.edit("Rasterize Layer", |_, _| Ok(()))?;
     Ok(json!({"layer": id.0, "layers": []}))
 }
 
