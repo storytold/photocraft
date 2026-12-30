@@ -73,7 +73,7 @@ pub fn without_develop_note(warnings: &[String]) -> Vec<String> {
 /// Queues the open-time dialog for the document whose import completed, independent of the
 /// active tab: the dialog shows on the next frame, or adds it to its filmstrip when it is already
 /// open. A delayed completion for a closed document must not review another photograph.
-/// `source` holds the bytes the open read and the file behind the handle it read them from.
+/// `source` holds the bytes the open read and the file they are known to come from: with none, Done never moves it.
 /// `warnings` are the import's: its note says which demosaic method the open developed with.
 pub fn queue_open_dialog(
     app: &mut PhotocraftApp,
@@ -109,7 +109,7 @@ pub fn queue_open_dialog(
         crop: report.crop,
         marks: report.marks.clone(),
         read_marks: report.marks,
-        file: file.or_else(|| path.zip(bytes).and_then(|(path, bytes)| file_with(path, bytes))),
+        file,
         trash: false,
         initial_auto: None,
         original_from_sidecar: false,
@@ -119,7 +119,16 @@ pub fn queue_open_dialog(
     Ok(())
 }
 
-/// The file at `path` when it holds `bytes`, for an open that was given the bytes and not the file they came from.
+/// The source of an open that is given a raw's `bytes` and not the file they came from: the file at `path`, when it holds
+/// them now. An open that read the file itself knows which one it was, or that it changed meanwhile, and never asks.
+pub(crate) fn given_raw(app: &PhotocraftApp, path: Option<&str>, bytes: std::sync::Arc<Vec<u8>>) -> photocraft_engine::OpeningRaw {
+    // Only the open-time dialog moves files.
+    let path = path.filter(|_| app.session.prefs().raw_defaults.open_in_camera_raw);
+    let file = path.and_then(|path| file_with(path, &bytes));
+    photocraft_engine::OpeningRaw { bytes, file }
+}
+
+/// The file at `path` when it holds `bytes`.
 #[cfg(not(target_arch = "wasm32"))]
 fn file_with(path: &str, bytes: &[u8]) -> Option<photocraft_io::FileIdentity> {
     let file = photocraft_io::FileIdentity::of_path(path.as_ref()).ok()?;

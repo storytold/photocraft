@@ -32,8 +32,8 @@ use craft::ui::runtime::overlay::CloseReason;
 use craft::ui::shell::OpeningCard;
 use craft::ui::style::TypeRole;
 use photocraft_doc::DocId;
-use photocraft_engine::Opening;
 use photocraft_engine::jobs::{BatchQuestion, CancelRefused, JobCtx, JobEvent, JobId, JobInfo, JobOutcome, OPEN_JOB, OpenSource, Started};
+use photocraft_engine::{Opening, OpeningRaw};
 use serde_json::{Value, json};
 
 use crate::{ExportSettings, PhotocraftApp, SaveFileFn, notices};
@@ -218,8 +218,8 @@ pub struct SaveJob {
 pub struct JobsUi {
     /// Background opens, in tab order.
     pub opens: Vec<OpenTab>,
-    /// Supplied RAW buffers kept until their background open jobs finish (#12415).
-    pub(crate) open_bytes: std::collections::HashMap<JobId, Arc<Vec<u8>>>,
+    /// Supplied RAW files kept until their background open jobs finish (#12415).
+    pub(crate) open_bytes: std::collections::HashMap<JobId, OpeningRaw>,
     /// Sets of files opened together that still have members opening (see [`OpenOrder`]).
     pub(crate) batches: Vec<OpenBatch>,
     /// Batch file opens refused at the background job limit, in the order given: started as
@@ -482,13 +482,13 @@ pub fn start_open(
     // Keep the admitted RAW bytes even if the preset changes while the job runs.
     // A supplied path may already name a different photo when the job finishes.
     let kept = match &source {
-        OpenSource::Bytes(b) if photocraft_io::raw::is_raw(b) => Some(b.clone()),
+        OpenSource::Bytes(b) if photocraft_io::raw::is_raw(b) => Some(crate::camera_raw_ui::given_raw(app, path.as_deref(), b.clone())),
         _ => None,
     };
     match app.session.start_open_for_user_with_background(name, source, app.background_jobs).map_err(|e| e.to_string())? {
         // Inline (wasm, or background jobs off): finish now, like a background open that ended at
         // once. A preflight keeps the slot and set order in its memory prompt.
-        Started::Done(v) => finish_open_bytes(app, name, path.as_deref(), error_source.as_deref(), slot, order, OpenCompletion { value: &v, bytes: kept }),
+        Started::Done(v) => finish_open_bytes(app, name, path.as_deref(), error_source.as_deref(), slot, order, OpenCompletion { value: &v, raw: kept }),
         Started::Job(job) => {
             if let Some(kept) = kept {
                 app.jobs.open_bytes.insert(job, kept);
@@ -623,8 +623,8 @@ pub(crate) fn finish_open_tab(app: &mut PhotocraftApp, tab: &OpenTab, v: &Value)
 }
 
 /// [`finish_open_tab`] with the tab's kept source bytes already taken out of [`JobsUi::open_bytes`].
-fn finish_open_tab_with(app: &mut PhotocraftApp, tab: &OpenTab, v: &Value, kept: Option<Arc<Vec<u8>>>) -> Result<(), String> {
-    let r = finish_open_bytes(app, &tab.name, tab.path.as_deref(), tab.error_source.as_deref(), tab.slot, tab.order, OpenCompletion { value: v, bytes: kept });
+fn finish_open_tab_with(app: &mut PhotocraftApp, tab: &OpenTab, v: &Value, kept: Option<OpeningRaw>) -> Result<(), String> {
+    let r = finish_open_bytes(app, &tab.name, tab.path.as_deref(), tab.error_source.as_deref(), tab.slot, tab.order, OpenCompletion { value: v, raw: kept });
     end_batch(app);
     r
 }
@@ -1360,17 +1360,17 @@ fn finish_open(
     slot: Option<usize>,
     order: Option<OpenOrder>,
 ) -> Result<(), String> {
-    finish_open_bytes(app, name, path, error_source, slot, order, OpenCompletion { value: v, bytes: None })
+    finish_open_bytes(app, name, path, error_source, slot, order, OpenCompletion { value: v, raw: None })
 }
 
-/// The decode result and any pathless RAW source associated with it.
+/// The decode result and any supplied RAW source associated with it.
 struct OpenCompletion<'a> {
     value: &'a Value,
-    bytes: Option<Arc<Vec<u8>>>,
+    raw: Option<OpeningRaw>,
 }
 
-/// [`finish_open`] for a file that came without a path: `bytes` are its contents, kept (only for a
-/// raw, which Camera Raw develops again) in the held open and handed to [`after_open`].
+/// [`finish_open`] for a file that came without a path: `raw` holds its contents (only for a
+/// raw, which Camera Raw develops again), kept in the held open and handed to [`after_open`].
 fn finish_open_bytes(
     app: &mut PhotocraftApp,
     name: &str,
@@ -1378,7 +1378,7 @@ fn finish_open_bytes(
     error_source: Option<&str>,
     slot: Option<usize>,
     order: Option<OpenOrder>,
-    OpenCompletion { value: v, bytes }: OpenCompletion<'_>,
+    OpenCompletion { value: v, raw }: OpenCompletion<'_>,
 ) -> Result<(), String> {
     if let Some(preflight_id) = v.get("pendingPreflight").and_then(Value::as_u64) {
         let estimated = v.get("estimated").and_then(Value::as_u64).unwrap_or(0);
@@ -1409,7 +1409,7 @@ fn finish_open_bytes(
         name: name.to_string(),
         path: path.map(str::to_string),
         warnings: warnings.clone(),
-        bytes: bytes.clone(),
+        raw: raw.clone(),
         slot,
         order,
         question,
@@ -1440,26 +1440,26 @@ fn finish_open_bytes(
         let source = st.opening_raw_source.clone();
         let doc = Arc::try_unwrap(st.into_document()).unwrap_or_else(|d| (*d).clone());
         let mut waiting = held(doc, read_only, None, true, origins);
-        waiting.bytes = source.map(|raw| raw.bytes).or(waiting.bytes);
+        waiting.raw = source.or(waiting.raw);
         crate::open_prompt::arrive(app, waiting);
         return Ok(());
     }
     if let Some(slot) = tab_slot(app, document, slot, order) {
         let _ = app.run("document.move", json!({"document": index, "to": slot}));
     }
-    after_open(app, document, name, path, &warnings, bytes.as_ref())
+    after_open(app, document, name, path, &warnings, raw)
 }
 
 /// What every open does for its admitted document: remember where it came from, say
 /// so, show the import warnings (a raw opens in Camera Raw first, developed from `path` or
-/// `bytes`) and fire the "Open Document" script events.
+/// `raw`) and fire the "Open Document" script events.
 pub(crate) fn after_open(
     app: &mut PhotocraftApp,
     document: DocId,
     name: &str,
     path: Option<&str>,
     warnings: &[String],
-    bytes: Option<&Arc<Vec<u8>>>,
+    raw: Option<OpeningRaw>,
 ) -> Result<(), String> {
     let index = app.session.documents().iter().position(|st| st.doc.id == document).ok_or("the opened document is missing")?;
     app.session.set_active(index);
@@ -1481,8 +1481,8 @@ pub(crate) fn after_open(
         app.opened_from(p);
     }
     app.sync_views();
-    let native_raw = app.session.document_mut(document).and_then(|st| st.opening_raw_source.take());
-    let bytes = native_raw.as_ref().map(|raw| &raw.bytes).or(bytes);
+    let raw = app.session.document_mut(document).and_then(|st| st.opening_raw_source.take()).or(raw);
+    let bytes = raw.as_ref().map(|raw| &raw.bytes);
     // Fonts the document's type uses that aren't installed join the import warnings (#4559).
     let warnings = crate::file_open::with_missing_fonts(app, warnings.to_vec());
     let warnings = warnings.as_slice();
@@ -1491,7 +1491,7 @@ pub(crate) fn after_open(
     app.ui.status_error = false;
     // A raw opens in Camera Raw first; the dialog says how it was developed.
     if crate::camera_raw_ui::wants_open_dialog(app, warnings) {
-        let file = native_raw.as_ref().and_then(|raw| raw.file.clone());
+        let file = raw.as_ref().and_then(|raw| raw.file.clone());
         crate::camera_raw_ui::queue_open_dialog(app, document, name, path, (bytes, file), warnings)?;
         notices::io_warnings(app, &opened, &crate::camera_raw_ui::without_develop_note(warnings));
     } else {

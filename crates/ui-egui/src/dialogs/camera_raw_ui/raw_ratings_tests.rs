@@ -172,6 +172,78 @@ fn a_file_replaced_while_the_photo_opened_is_not_moved() {
     }
 }
 
+/// A photo behind another file's prompt is still the file its open read, also when an exact copy took its place before the
+/// prompt was answered.
+#[test]
+fn a_file_replaced_by_its_copy_behind_a_prompt_is_not_moved() {
+    for (background, replaced) in [(true, false), (true, true), (false, false), (false, true)] {
+        let (mut app, dng, dir, raw_path, _) = raw_with_sidecar(&format!("replaced-prompt-{background}-{replaced}"), None);
+        let ctx = app.ctx().clone();
+        let moved = recording_trash(&mut app);
+        let mut session = photocraft_engine::Session::new();
+        session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        crate::open_prompt::arrive(
+            &mut app,
+            crate::open_prompt::Held {
+                doc: (*session.active().unwrap().doc).clone(),
+                read_only: false,
+                damage_pending: true,
+                name: "Earlier damaged file".into(),
+                path: None,
+                warnings: Vec::new(),
+                raw: None,
+                slot: None,
+                order: None,
+                question: None,
+                policy_applied: false,
+                smart_object: false,
+                smart_origins: Vec::new(),
+            },
+        );
+        app.background_jobs = background;
+        if background {
+            app.open_path(&raw_path).unwrap();
+            finish_background_opens(&mut app, &ctx);
+        } else {
+            app.open_file(&raw_path, &dng).unwrap();
+        }
+        app.background_jobs = false;
+        assert_eq!((app.held_opens.len(), app.raw_shelf.len()), (2, 0), "the photo waits");
+        if replaced {
+            replace_with(&dir, &raw_path, &dng);
+        }
+        let prompt = crate::dialogs::alerts::prompt_tagged::<crate::open_prompt::DamageTag>(&app).unwrap();
+        assert!(app.framework.dialogs.cancel_by_id(&ctx, prompt));
+        crate::open_prompt::answer_damage(&mut app, false).unwrap();
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": true}}})).unwrap().unwrap();
+        done(&mut app, &ctx).unwrap();
+        assert_eq!(moved.lock().unwrap().len(), usize::from(!replaced), "background: {background}, replaced: {replaced}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// An open that saw its file change while it read it doesn't know which file is at the path now, whatever that one holds.
+#[test]
+fn a_file_that_changed_while_it_was_read_is_not_moved() {
+    let (mut app, dng, dir, raw_path, _) = raw_with_sidecar("changed-read", None);
+    let ctx = app.ctx().clone();
+    let moved = recording_trash(&mut app);
+    let imported = photocraft_io::import("IMG_0100.cr2", &dng).unwrap();
+    let index = app.session.add_document(imported.document, None);
+    let state = app.session.active_mut().unwrap();
+    // What the import reports for such a file.
+    state.opening_raw_source = Some(photocraft_engine::OpeningRaw { bytes: Arc::new(dng), file: None });
+    let document = app.session.documents()[index].doc.id;
+    crate::jobs_ui::after_open(&mut app, document, "IMG_0100.cr2", Some(&raw_path), &imported.warnings, None).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": true}}})).unwrap().unwrap();
+    let r = done(&mut app, &ctx).unwrap();
+    assert_eq!(r["notTrashed"], json!(["IMG_0100.cr2"]), "{r}");
+    assert!(moved.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Where the sidecar can't be looked for, a photo nobody changed has nothing to lose: Done closes.
 #[test]
 fn done_closes_when_the_sidecar_of_an_untouched_raw_cannot_be_looked_for() {
