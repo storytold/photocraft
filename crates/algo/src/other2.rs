@@ -77,7 +77,7 @@ pub(crate) fn blur_kernel(src: &Image, out: Rect, ctx: &Ctx, locked: bool) -> Ve
 }
 
 /// Blur More: the fixed [`BLUR_MORE_KERNEL`]. Shares [`blur_kernel`]'s alpha weighting and lock handling.
-/// `apply` runs it only on 8-bit RGB layers with transparency unlocked ([`unmeasured_blur_more`] otherwise).
+/// `apply` runs Blur More this way only where it was measured, as [`blur_more_kernel_u8`] ([`unmeasured_blur_more`] otherwise).
 pub(crate) fn blur_more_kernel(src: &Image, out: Rect, ctx: &Ctx, locked: bool) -> Vec<f32> {
     blur_with(&BLUR_MORE_KERNEL, 14, src, out, ctx, locked)
 }
@@ -134,33 +134,45 @@ pub(crate) fn blur_kernel_u8(src: &Image, out: Rect, ctx: &Ctx, locked: bool) ->
 }
 
 /// What Blur More runs as where its alpha weighting was not measured: `Some` Custom convolution for
-/// a locked layer, an opaque one, or any mode or depth but 8-bit RGB; `None` for the measured case
-/// and for every other filter.
-pub(crate) fn unmeasured_blur_more(params: &crate::FilterParams, format: photocraft_color::PixelFormat) -> Option<crate::FilterParams> {
+/// a locked layer, one with no alpha, or any mode or depth but 8-bit RGB; `None` for the measured case
+/// and for every other filter. `rgb_document` tells the document's mode apart from the layer's:
+/// Multichannel documents keep their layers in RGB too ([`crate::paint::in_document_mode`]).
+pub(crate) fn unmeasured_blur_more(params: &crate::FilterParams, format: photocraft_color::PixelFormat, rgb_document: bool) -> Option<crate::FilterParams> {
     let crate::FilterParams::BlurMore { transparency_locked } = params else { return None };
-    let measured = !transparency_locked && format.alpha && format.mode == ColorMode::Rgb && format.sample == photocraft_color::SampleType::U8;
+    let measured = !transparency_locked && format.alpha && rgb_document && format.mode == ColorMode::Rgb && format.sample == photocraft_color::SampleType::U8;
     (!measured).then(blur_more_custom)
 }
+
+/// Blur More's kernel as halves, over [`BLUR_MORE_SCALE`].
+const BLUR_MORE_HALVES: [f32; 25] = [
+    0.0, 0.0, 0.0, 0.0, 0.0, //
+    0.0, 0.5, 1.0, 0.5, 0.0, //
+    0.0, 1.0, 1.0, 1.0, 0.0, //
+    0.0, 0.5, 1.0, 0.5, 0.0, //
+    0.0, 0.0, 0.0, 0.0, 0.0,
+];
+const BLUR_MORE_SCALE: f32 = 7.0;
 
 /// Blur More as [`custom`] runs it (the same kernel as halves over 7, whose whole-number rounding
 /// was not measured, #27886).
 fn blur_more_custom() -> crate::FilterParams {
-    crate::FilterParams::Custom {
-        kernel: vec![
-            0.0, 0.0, 0.0, 0.0, 0.0, //
-            0.0, 0.5, 1.0, 0.5, 0.0, //
-            0.0, 1.0, 1.0, 1.0, 0.0, //
-            0.0, 0.5, 1.0, 0.5, 0.0, //
-            0.0, 0.0, 0.0, 0.0, 0.0,
-        ],
-        scale: 7.0,
-        offset: 0.0,
-    }
+    crate::FilterParams::Custom { kernel: BLUR_MORE_HALVES.to_vec(), scale: BLUR_MORE_SCALE, offset: 0.0 }
 }
 
-/// [`blur_more_kernel`] in 8-bit whole numbers, rounding sums with `(sum + 7) / 14`.
+/// [`blur_more_kernel`] in 8-bit whole numbers, rounding sums with `(sum + 7) / 14`. A pixel whose
+/// 3×3 neighbourhood is fully opaque has no alpha to weight: it keeps the Custom convolution's result,
+/// which can round a tie the other way.
 pub(crate) fn blur_more_kernel_u8(src: &Image, out: Rect, ctx: &Ctx, locked: bool) -> Vec<f32> {
-    blur_u8_with(&BLUR_MORE_KERNEL, 14, src, out, ctx, locked)
+    let mut res = blur_u8_with(&BLUR_MORE_KERNEL, 14, src, out, ctx, locked);
+    let opaque = custom(src, out, ctx, &BLUR_MORE_HALVES, BLUR_MORE_SCALE, 0.0);
+    let n = src.ch;
+    for (i, (px, custom_px)) in res.chunks_exact_mut(n).zip(opaque.chunks_exact(n)).enumerate() {
+        let (x, y) = xy(out, i);
+        if BLUR_MORE_KERNEL.iter().all(|&(dx, dy, _)| src.get(x + dx, y + dy, n - 1) >= 1.0) {
+            px.copy_from_slice(custom_px);
+        }
+    }
+    res
 }
 
 fn blur_u8_with(taps: &[(i32, i32, u8)], denom: i32, src: &Image, out: Rect, ctx: &Ctx, locked: bool) -> Vec<f32> {

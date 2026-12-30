@@ -584,9 +584,9 @@ pub enum FilterParams {
     Blur {
         transparency_locked: bool,
     },
-    /// Fixed 3×3 Blur More kernel `[1 2 1; 2 2 2; 1 2 1] / 14`. Same alpha weighting and lock rules as [`FilterParams::Blur`],
-    /// measured only on 8-bit RGB layers that have alpha and unlocked transparency: `apply` runs every other layer
-    /// as the Custom convolution of the same kernel, as before.
+    /// Fixed 3×3 Blur More kernel `[1 2 1; 2 2 2; 1 2 1] / 14`. Same alpha weighting as [`FilterParams::Blur`],
+    /// measured only on 8-bit layers of RGB documents that have alpha and unlocked transparency: `apply` runs every
+    /// other layer, and the fully opaque parts of a measured one, as the Custom convolution of the same kernel, as before.
     BlurMore {
         transparency_locked: bool,
     },
@@ -1650,10 +1650,11 @@ fn apply_tiled_with_impl(
     let ab_mid = sharpen::lab_ab_mid(fmt.mode, fmt.sample);
     // Read here, on the calling thread: the tiles below may run on other threads.
     let rgb_document = paint::in_rgb_document();
-    // Blur More's alpha weighting was measured on 8-bit RGB layers with transparent pixels and
-    // unlocked transparency. Everything else (a locked layer, an opaque one, another mode or
-    // depth) keeps the Custom convolution it used to run.
-    let unmeasured_blur_more = other2::unmeasured_blur_more(params, fmt);
+    // Blur More's alpha weighting was measured on transparent pixels of 8-bit layers in RGB
+    // documents, with transparency unlocked. Everything else (a locked layer, one with no alpha,
+    // another document mode or depth, and opaque neighbourhoods, see `blur_more_kernel_u8`) keeps
+    // the Custom convolution it used to run.
+    let unmeasured_blur_more = other2::unmeasured_blur_more(params, fmt, rgb_document);
     let params = unmeasured_blur_more.as_ref().unwrap_or(params);
     // Prepare the immutable sample transforms once for all output tiles. If the
     // optional table allocation fails, use the existing sampler; only a real

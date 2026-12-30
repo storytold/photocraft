@@ -830,7 +830,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         &label,
         move |doc, _, ctx| {
             ctx.check()?;
-            // Custom divides and rounds by the document's colour mode, which a layer's RGB format does not tell.
+            // Custom and Blur More go by the document's colour mode, which a layer's RGB format does not tell.
             let doc_mode = Some(doc.mode);
             let prepare_kernel = |fp: &mut FilterParams| ctx.stage(0.0, 0.1, "Preparing filter", |ctl| crate::filters_ext::resolve_shape_kernel(fp, &p, ctl));
             let filter = |surf: &photocraft_raster::Surface, fp: &FilterParams, area, bounds, sel: Option<&photocraft_raster::Surface>, extent| {

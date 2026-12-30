@@ -182,8 +182,8 @@ pub(super) fn blend_surfaces(base: &Surface, top: &Surface, mode: BlendMode, opa
 /// Runs the smart filter stack on the placed (unfiltered) content. A filter the session's
 /// authority denies surfaces its error (the trusted compositor path has no gate installed, so
 /// this reads ambiently only when the caller established one and it refuses). It is given no
-/// document, so it counts as an RGB one: Custom in 8-bit rounds in whole numbers, as it does not
-/// in an Indexed or Multichannel document's [`render`].
+/// document, so it counts as an RGB one: Custom in 8-bit rounds in whole numbers, and Blur More
+/// weights by alpha, as they do not in an Indexed or Multichannel document's [`render`].
 pub fn apply_smart_filters(placed: &Surface, sm: &SmartObject, canvas: Rect) -> Result<Surface> {
     apply_smart_filters_in(None, placed, sm, canvas)
 }
@@ -289,7 +289,7 @@ fn apply_smart_filter(doc: Option<&Document>, f: &SmartFilter, sm: &SmartObject,
     } else if let Some(out) = adjusted(f, &params, cur, doc.and_then(crate::adjust_cmds::tone_profile)) {
         out?
     } else {
-        // Custom divides and rounds by the document's colour mode, which the surface's RGB format does not tell.
+        // Custom and Blur More go by the document's colour mode, which the surface's RGB format does not tell.
         photocraft_algo::paint::in_document_mode(doc.map(|d| d.mode), || {
             crate::filters::apply_filter_to_surface_in(&f.command, &params, cur, canvas, None, extent, ctx)
         })?

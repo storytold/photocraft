@@ -141,3 +141,31 @@ fn blur_more_with_locked_transparency_rounds_a_tie_as_it_did_before() {
     s.execute("filter.blur.blurMore", json!({})).unwrap();
     assert_eq!(active_pixel_u8(&s, 1, 1)[0], 40);
 }
+
+#[test]
+fn blur_more_keeps_alpha_on_a_layer_of_a_multichannel_document() {
+    let mut s = new_doc(10, 6, "rgb", 8, false);
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    s.edit("layer", |doc, active| {
+        let mut layer = photocraft_doc::Layer::raster("Pixels", doc.pixel_format());
+        layer.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 5, 6), &[0.0, 1.0, 0.0, 128.0 / 255.0]);
+        *active = Some(layer.id);
+        doc.layers.push(layer);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("filter.blur.blurMore", json!({})).unwrap();
+    assert_eq!(active_pixel_u8(&s, 4, 3), vec![0, 255, 0, 128]);
+    assert_eq!(active_pixel_u8(&s, 5, 3)[3], 0);
+}
+
+#[test]
+fn blur_more_rounds_a_tie_on_opaque_pixels_as_it_did_before() {
+    // The sum for red is 1 + 255 · 2 = 511 over 14: exactly 36.5, which the Custom convolution stored as 36.
+    let mut s = new_doc(3, 3, "rgb", 8, true);
+    fill_active(&mut s, Rect::new(0, 0, 3, 3), &[0.0, 0.0, 0.0, 1.0]);
+    fill_active(&mut s, Rect::new(0, 0, 1, 1), &[1.0 / 255.0, 0.0, 0.0, 1.0]);
+    fill_active(&mut s, Rect::new(1, 0, 2, 1), &[1.0, 0.0, 0.0, 1.0]);
+    s.execute("filter.blur.blurMore", json!({})).unwrap();
+    assert_eq!(active_pixel_u8(&s, 1, 1), vec![36, 0, 0, 255]);
+}
