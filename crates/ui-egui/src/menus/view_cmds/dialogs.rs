@@ -2974,14 +2974,14 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
         }
         return None;
     }
+    // Edit Contents asks for a missing linked file whether or not it names its `layer` (the Layers panel names it).
+    if id == "layer.smartObjects.editContents" {
+        return locate_missing_file(app, params);
+    }
     // The form's own OK runs the command with every part chosen; only a lone `path` asks for the parts of that file.
     let path_only = params.as_object().is_some_and(|o| o.len() == 1 && o.contains_key("path"));
     if id == "file.openExrParts" && (no_params(params) || path_only) {
         return open_exr_parts_dialog(app, params);
-    }
-    // Edit Contents asks for a missing linked file whether or not it names its `layer` (the Layers panel names it).
-    if id == "layer.smartObjects.editContents" {
-        return locate_missing_file(app, params);
     }
     // Export Contents naming its `layer` but no `path` asks for the file like the menu does, for that smart object; with
     // a `path` the engine writes it.

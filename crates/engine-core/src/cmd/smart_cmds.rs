@@ -700,9 +700,9 @@ pub(crate) use contents::on_close;
 pub(crate) use contents::replace_placed_contents;
 pub(crate) use contents::unreadable_warp_note;
 pub use contents::{
-    Fit, MissingLinkedFile, commit_child, contents_of, detach_psd_in_frame, detach_psd_in_pixels, edit_contents_missing_file, replace_contents_bytes,
-    replace_contents_fit, replace_contents_from_bytes,
+    Fit, commit_child, contents_of, detach_psd_in_frame, detach_psd_in_pixels, replace_contents_bytes, replace_contents_fit, replace_contents_from_bytes,
 };
+pub use contents::{MissingLinkedFile, edit_contents_missing_file};
 use contents::{
     convert_to_embedded, convert_to_embedded_layers, edit_contents, export_contents, is_smart_child, path_param, replace_contents, set_source, update_all,
 };
