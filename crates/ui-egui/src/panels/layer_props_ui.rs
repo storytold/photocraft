@@ -6,7 +6,7 @@
 use craft::behavior::geometry::quad::BoxState;
 use craft::behavior::kurbo::{Point, Rect, Size};
 use craft::behavior::{ColumnWidth, EditEvent, EditEvents, IconId, Mixed, RulerUnits, Ticks};
-use craft::draw::ui::{SizeUnit, TransformField, TransformFields, TransformGroups, TransformRow};
+use craft::draw::ui::{SizeUnit, TransformField, TransformFields, TransformGroups, TransformRow, TransformSource};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::canvas::{CanvasRulers, RulerText};
 use craft::ui::contract::{Bind, Entry, MemoKey, MemoProps, MemoView, Props as _, Show as _, ShowContainer as _, Sizing};
@@ -35,6 +35,24 @@ const ONE_COLUMN: &[ColumnWidth] = &[ColumnWidth::fill(1.0)];
 /// the top-left corner (Photoshop's Properties W/H fields), or `layer.translate` params for X/Y.
 /// `tol` is the smallest change, in px, that counts as an edit (see [`edit_tolerance`]).
 pub fn transform_params(layer: u64, b: [f64; 4], w: Option<f64>, h: Option<f64>, linked: bool, tol: f64) -> Option<Value> {
+    let [nw, nh] = new_size(b, w, h, linked, tol, 1.0)?;
+    let (x0, y0) = (b[0], b[1]);
+    let quad = [[x0, y0], [x0 + nw, y0], [x0 + nw, y0 + nh], [x0, y0 + nh]];
+    Some(json!({"layer": layer, "rect": b, "quad": quad}))
+}
+
+/// [`transform_params`] for a measured text box. The scale goes as a matrix about the top-left corner: the corners of a
+/// large box at a fraction of a pixel would leave a tiny skew in the text's own matrix, which then has no measured box.
+/// A side that follows the other through the link keeps the ratio, also under a pixel.
+fn text_box_params(layer: u64, b: [f64; 4], w: Option<f64>, h: Option<f64>, linked: bool, tol: f64) -> Option<Value> {
+    let [nw, nh] = new_size(b, w, h, linked, tol, 0.0)?;
+    let (sx, sy) = (nw / (b[2] - b[0]), nh / (b[3] - b[1]));
+    Some(json!({"layer": layer, "rect": b, "matrix": [sx, 0.0, 0.0, sy, b[0] * (1.0 - sx), b[1] * (1.0 - sy)]}))
+}
+
+/// The width and height that typing `w` or `h` gives the box `b`; `None` when neither differs from the box's by `tol`.
+/// With `linked`, the other side follows by the same factor and is held to `least_follower` px.
+fn new_size(b: [f64; 4], w: Option<f64>, h: Option<f64>, linked: bool, tol: f64, least_follower: f64) -> Option<[f64; 2]> {
     // Keep the transform geometry in f64. Rounding the linked W/H ratio and
     // quad corners to f32 can introduce a tiny anisotropic scale, which makes
     // a diagonal live ArrowLine lose its editable parameters after resizing.
@@ -46,17 +64,15 @@ pub fn transform_params(layer: u64, b: [f64; 4], w: Option<f64>, h: Option<f64>,
     let (mut nw, mut nh) = (w.map_or(bw, |v| v.max(1.0)), h.map_or(bh, |v| v.max(1.0)));
     if linked {
         if w.is_some() {
-            nh = (nw * bh / bw).max(1.0);
+            nh = (nw * bh / bw).max(least_follower);
         } else if h.is_some() {
-            nw = (nh * bw / bh).max(1.0);
+            nw = (nh * bw / bh).max(least_follower);
         }
     }
     if (nw - bw).abs() < tol && (nh - bh).abs() < tol {
         return None;
     }
-    let (x0, y0) = (b[0], b[1]);
-    let quad = [[x0, y0], [x0 + nw, y0], [x0 + nw, y0 + nh], [x0, y0 + nh]];
-    Some(json!({"layer": layer, "rect": b, "quad": quad}))
+    Some([nw, nh])
 }
 
 /// Half the last decimal a field shows in `unit`, in that unit. At least `least` decimals count: the pixel field shows
@@ -266,10 +282,22 @@ fn point_type_box(app: &PhotocraftApp, layer: &Layer) -> Option<[f64; 4]> {
 /// What [`point_type_box`] keeps: the document state, revision, layer, fonts and glyph protection it was measured at.
 type PointBox = ((u64, u64, u64, u64, bool), Option<[f64; 4]>);
 
-/// The X / Y part of a committed edit: a move of the reference point is one `layer.translate`.
-fn apply_move(app: &mut PhotocraftApp, layer: &Layer, before: &TransformRow, after: &TransformRow) {
+/// Half the last of the two decimals a measured text box's fields show: a move this close to a whole pixel is whole.
+const WHOLE_MOVE: f64 = 0.005;
+
+/// The X / Y part of a committed edit: a move of the reference point is one `layer.translate`. A measured text box
+/// (`text_box`) stands at fractions of a pixel, so a move of it by part of one, which `layer.translate` can't make, is
+/// one `edit.transform`. A hidden layer keeps the whole-pixel `layer.translate`, which refuses it.
+fn apply_move(app: &mut PhotocraftApp, layer: &Layer, before: &TransformRow, after: &TransformRow, text_box: bool) {
     let (dx, dy) = (after.state.pivot.x - before.state.pivot.x, after.state.pivot.y - before.state.pivot.y);
     if !dx.is_finite() || !dy.is_finite() {
+        return;
+    }
+    if text_box
+        && [dx, dy].iter().any(|d| (d - d.round()).abs() > WHOLE_MOVE)
+        && photocraft_engine::hidden_target::refusal(&app.session, "layer.translate", &json!({"layer": layer.id.0})).is_none()
+    {
+        run(app, "edit.transform", json!({"layer": layer.id.0, "matrix": [1.0, 0.0, 0.0, 1.0, dx, dy]}));
         return;
     }
     let (dx, dy) = (dx.round() as i32, dy.round() as i32);
@@ -330,26 +358,53 @@ fn apply_line_transform(app: &mut PhotocraftApp, layer: &Layer, rect: Rect, tol:
                 }
             }
         }
-        apply_move(app, layer, before, after);
+        apply_move(app, layer, before, after, false);
     }
 }
 
+/// The frame a running gesture of the Transform fields began in: whether it is the measured text box, and the
+/// tolerances of W and H.
+type GestureFrame = (bool, (f64, f64));
+
 /// Applies the edits the Transform fields committed in this pass: a W or H change past `tol` is one
-/// `edit.transform`, an X or Y change one `layer.translate`. A commit that left the box where it was
+/// `edit.transform`, an X or Y change one move ([`apply_move`]). A commit that left the box where it was
 /// (a click with no change, a value the field rounds back to the shown one) changes nothing.
 ///
 /// `text_box`: the fields show the layer's measured text box ([`point_type_box`]), so a size scales from that kind of box.
 /// If a fresh measurement is unavailable, the size edit is skipped. Joint selections and an ink fallback scale from
-/// the layer's [`current_frame`].
-fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f64, f64), text_box: bool, events: &EditEvents<TransformRow>) {
+/// the layer's [`current_frame`]. A gesture keeps the kind of box and the tolerances of the pass it began in, whose values
+/// it edits: a busy text engine can come free while it runs. `sources` names the field of each event.
+fn apply_transform(
+    app: &mut PhotocraftApp,
+    layer: &Layer,
+    linked: bool,
+    tol: (f64, f64),
+    text_box: bool,
+    events: &EditEvents<TransformRow>,
+    sources: &[TransformSource],
+) {
     // While a transform box is open the section is a read-out ([`transform_section`]): an edit here would change the
     // layer under the box, which holds its own copy, and Done or Cancel would then mix the two.
     if app.ui.transform.is_some() {
         return;
     }
-    for event in events.iter() {
-        let (EditEvent::Commit { before: Mixed::Same(before), after, .. } | EditEvent::Set { before: Mixed::Same(before), after, .. }) = event else {
-            continue;
+    let gesture = |id| egui::Id::unique(("pc-properties-transform-gesture", id));
+    for (at, event) in events.iter().enumerate() {
+        let (before, after, (text_box, tol)) = match event {
+            EditEvent::Begin { id, .. } => {
+                app.ctx().data_mut(|data| data.insert_temp::<GestureFrame>(gesture(*id), (text_box, tol)));
+                continue;
+            }
+            EditEvent::Cancel { id, .. } => {
+                app.ctx().data_mut(|data| data.remove_temp::<GestureFrame>(gesture(*id)));
+                continue;
+            }
+            EditEvent::Commit { id, before: Mixed::Same(before), after, .. } => {
+                let began = app.ctx().data_mut(|data| data.remove_temp::<GestureFrame>(gesture(*id)));
+                (before, after, began.unwrap_or((text_box, tol)))
+            }
+            EditEvent::Set { before: Mixed::Same(before), after, .. } => (before, after, (text_box, tol)),
+            _ => continue,
         };
         let (bw, bh) = box_size(before);
         let (aw, ah) = box_size(after);
@@ -357,7 +412,8 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
         let h_changed = (ah - bh).abs() >= tol.1;
         if w_changed || h_changed {
             // Linked, the typed side carries the other one along.
-            let w = w_changed.then_some(aw);
+            let typed_h = linked && h_changed && sources.get(at) == Some(&TransformSource::Field(TransformField::H));
+            let w = (w_changed && !typed_h).then_some(aw);
             let h = (h_changed && !(linked && w.is_some())).then_some(ah);
             let tolerance = match (w, h) {
                 (Some(_), None) => tol.0,
@@ -369,13 +425,14 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
             } else {
                 current_frame(app, layer.id)
             };
+            let params = if text_box { text_box_params } else { transform_params };
             if let Some(bb) = bb
-                && let Some(params) = transform_params(layer.id.0, bb, w, h, linked, tolerance)
+                && let Some(params) = params(layer.id.0, bb, w, h, linked, tolerance)
             {
                 run(app, "edit.transform", params);
             }
         }
-        apply_move(app, layer, before, after);
+        apply_move(app, layer, before, after, text_box);
     }
 }
 
@@ -498,13 +555,14 @@ fn follow_transform_hold(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// the fields take no caret and no edit; a click in them keeps Enter in the panel while Escape stays the transform's
 /// (#17887, #18645). A live shape's fields are greyed as well; the others keep their look. The key holds whether a box
 /// is open and, while one is, the focused widget, so a caret that lands in a field runs the section, which lets it go.
-/// `text_box` marks a measured point-type box for size edits. `type_box` marks a type layer's changed Free Transform box
-/// ([`changed_type_box`]), whose fields are greyed too.
+/// `text_box` marks a measured point-type box, which shows at least two decimals and takes edits of part of a pixel.
+/// `type_box` marks a type layer's changed Free Transform box ([`changed_type_box`]), whose fields are greyed too.
 fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, bb: [f64; 4], text_box: bool, type_box: bool) {
     let (unit, dpi, ppi) = ruler_unit(app);
     let (dw, dh) = app.session.active().map_or((1.0, 1.0), |s| (f64::from(s.doc.size.width), f64::from(s.doc.size.height)));
-    // A live line shows at least two decimals (#13265), so a hundredth of a pixel is an edit.
-    let least = if line_row(layer, [bb[0], bb[1]]).is_some() { 2 } else { 1 };
+    // A live line (#13265) and a measured text box (#31504) show at least two decimals, so a hundredth of a pixel is an
+    // edit.
+    let least = if text_box || line_row(layer, [bb[0], bb[1]]).is_some() { 2 } else { 1 };
     let units = app.ui.properties_field_units.shown(unit);
     let step = |unit: Unit, extent: f64| (unit.to_px(half_step(unit, least), dpi, extent, ppi) - unit.to_px(0.0, dpi, extent, ppi)).abs();
     let tol = (edit_tolerance(layer, text_box, step(units[0], dw)), edit_tolerance(layer, text_box, step(units[1], dh)));
@@ -602,9 +660,10 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
                     .size_unit(SizeUnit::length(w_text, h_text))
                     .length_units(&entries)
                     .pixels_per_inch(dpi);
-                if is_line {
+                if is_line || *text_box {
                     // A line's W, X and Y are rarely whole pixels: show two decimals, as the reference does
-                    // (W 223.61, X 399.78, Y 299.56), and keep a unit's own when it has more.
+                    // (W 223.61, X 399.78, Y 299.56), and keep a unit's own when it has more. A measured text box
+                    // is fractional too.
                     fields = fields.length_decimals(|unit| (*unit.decimals().end()).max(2));
                 }
                 let out = fields.show(ui);
@@ -642,7 +701,7 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
         None => {
             // The bound link already holds this pass's toggle; a toggle carries no edit.
             let linked = app.ui.properties_linked;
-            apply_transform(app, layer, linked, *tol, *text_box, &out.events);
+            apply_transform(app, layer, linked, *tol, *text_box, &out.events, &out.sources);
         }
     }
     // The flip acts on the line shown here (#24703): without `layer` it would take every selected

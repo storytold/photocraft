@@ -1,6 +1,8 @@
 //! #31504: for one line of upright point type the Transform fields of Properties show its text box, from the origin to
 //! the end of the last letter's advance and as high as the line, not the painted letters.
 
+use std::time::{Duration, Instant};
+
 use egui::accesskit::Role;
 use egui::{Key, Modifiers, vec2};
 use egui_kittest::Harness;
@@ -32,7 +34,26 @@ fn harness(params: Value) -> H {
 }
 
 fn line(text: &str) -> H {
-    harness(json!({"text": text}))
+    let mut h = harness(json!({"text": text}));
+    settle(&mut h);
+    h
+}
+
+/// Runs passes until the fields show the active layer's measured text box, and returns it, `[x0, y0, x1, y1]`. Another
+/// test can hold the shared text engine, which leaves the fields on the letters' bounds for a while.
+fn settle(h: &mut H) -> [f64; 4] {
+    let start = Instant::now();
+    loop {
+        h.run_steps(1);
+        let st = h.state().session.active().unwrap();
+        if let Some(bb @ [x0, y0, x1, y1]) = super::point_type_box(h.state(), st.doc.layer(st.active_layer.unwrap()).unwrap())
+            && values(h).iter().zip([x0, y0, x1 - x0, y1 - y0]).all(|(a, b)| (a - b).abs() < 0.01)
+        {
+            return bb;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "the fields show {:?}, not a measured text box", values(h));
+        std::thread::yield_now();
+    }
 }
 
 /// The Transform fields: X, Y, W, H.
@@ -97,9 +118,11 @@ fn a_typed_size_keeps_the_left_and_top_edges() {
     let [x, y, w, hh] = values(&h);
     let double = (w * 2.0).round();
     type_into(&mut h, "Width", &double.to_string());
+    settle(&mut h);
     assert!(near(&values(&h), &[x, y, double, hh]), "{:?} from {:?}", values(&h), [x, y, w, hh]);
     let taller = (hh * 1.5).round();
     type_into(&mut h, "Height", &taller.to_string());
+    settle(&mut h);
     assert!(near(&values(&h), &[x, y, double, taller]), "{:?}", values(&h));
 }
 
@@ -109,7 +132,114 @@ fn a_change_of_part_of_a_pixel_applies() {
     let before = values(&h)[2];
     let typed = ((before + 0.3) * 10.0).round() / 10.0;
     type_into(&mut h, "Width", &typed.to_string());
+    settle(&mut h);
     assert!((values(&h)[2] - typed).abs() < 0.05, "{} from {before}, typed {typed}", values(&h)[2]);
+}
+
+#[test]
+fn the_fields_print_the_box_s_fractions() {
+    let mut h = harness(json!({"x": 100.5}));
+    settle(&mut h);
+    for (label, value) in ["X position", "Y position", "Width", "Height"].into_iter().zip(values(&h)) {
+        let text = h.query_all_by_role_and_label(Role::SpinButton, label).next().expect(label).accesskit_node().value().expect(label);
+        let printed: f64 = text.split_whitespace().next().expect(label).parse().expect(label);
+        assert!((printed - value).abs() <= 0.006, "{label} prints {text} for {value}");
+    }
+}
+
+#[test]
+fn a_typed_position_is_reached_from_a_fraction_of_a_pixel() {
+    let mut h = harness(json!({"x": 100.5}));
+    settle(&mut h);
+    type_into(&mut h, "X position", "111");
+    settle(&mut h);
+    assert!((values(&h)[0] - 111.0).abs() < 0.001, "{:?}", values(&h));
+    type_into(&mut h, "Y position", "90");
+    settle(&mut h);
+    assert!((values(&h)[0] - 111.0).abs() < 0.001 && (values(&h)[1] - 90.0).abs() < 0.001, "{:?}", values(&h));
+}
+
+/// A W scrub begun while the engine is busy edits the letters' width, also when it ends with the text box back. Stretched
+/// ten times, the box is wider than the letters by more than the scrub adds, so mixing the two would shrink the layer.
+#[test]
+fn a_scrub_keeps_the_kind_of_box_it_began_on() {
+    let mut h = line("Hi");
+    h.state_mut().run("type.edit", json!({"transform": [10, 0, 0, 1, ORIGIN[0], ORIGIN[1]]})).unwrap();
+    h.state_mut().ui.properties_linked = false;
+    let [x0, _, x1, _] = settle(&mut h);
+    let [_, _, letters, _] = ink(&h);
+    let (ready, locked) = std::sync::mpsc::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let render = std::thread::spawn(move || {
+        let _guard = photocraft_text::shared().lock().unwrap();
+        ready.send(()).unwrap();
+        // Bound a deadlock if the panel starts waiting on the engine.
+        wait.recv_timeout(Duration::from_secs(5))
+    });
+    locked.recv().unwrap();
+    h.ctx.data_mut(|data| data.remove_temp::<super::PointBox>(egui::Id::unique("pc-properties-point-type-box")));
+    h.run_steps(4);
+    assert!((values(&h)[2] - letters).abs() < 0.5, "busy, the letters' width: {} for {letters}", values(&h)[2]);
+    // The W caption left of the field is what scrubs it.
+    let field = h.query_all_by_role_and_label(Role::SpinButton, "Width").next().expect("the field").rect();
+    let from = egui::pos2(field.left() - 10.0, field.center().y);
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    h.event(egui::Event::PointerMoved(from));
+    h.event(button(from, true));
+    h.run_steps(2);
+    h.event(egui::Event::PointerMoved(from + vec2(8.0, 0.0)));
+    h.run_steps(2);
+    let _ = release.send(());
+    assert!(render.join().unwrap().is_ok(), "the panel waited on the engine");
+    let start = Instant::now();
+    loop {
+        h.run_steps(1);
+        let st = h.state().session.active().unwrap();
+        if super::point_type_box(h.state(), st.doc.layer(st.active_layer.unwrap()).unwrap()).is_some() {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "no measured text box");
+        std::thread::yield_now();
+    }
+    let to = from + vec2(20.0, 0.0);
+    h.event(egui::Event::PointerMoved(to));
+    h.run_steps(2);
+    h.event(button(to, false));
+    h.run_steps(2);
+    let [left, _, right, _] = settle(&mut h);
+    assert!(ink(&h)[2] > letters, "the scrub widened the letters: {} from {letters}", ink(&h)[2]);
+    assert!(right - left > x1 - x0, "and so the box: {} from {}", right - left, x1 - x0);
+}
+
+/// A linked H on a box under a pixel wide keeps the typed height, and the width follows it.
+#[test]
+fn a_linked_height_on_narrow_text_keeps_the_proportions() {
+    let mut h = line("l");
+    let [x0, y0, x1, _] = settle(&mut h);
+    h.state_mut().run("type.edit", json!({"transform": [0.4 / (x1 - x0), 0, 0, 1, x0, ORIGIN[1]]})).unwrap();
+    h.state_mut().ui.properties_linked = true;
+    settle(&mut h);
+    let [_, y, w, hh] = values(&h);
+    assert!(w < 1.0 && (y - y0).abs() < 0.01, "a narrow box: {w} at {y}");
+    let taller = (hh * 1.5).round();
+    type_into(&mut h, "Height", &taller.to_string());
+    settle(&mut h);
+    let [_, _, new_w, new_h] = values(&h);
+    assert!((new_h - taller).abs() < 0.01, "{new_h} for {taller}");
+    assert!((new_w / new_h - w / hh).abs() < 1e-4, "{new_w} x {new_h} from {w} x {hh}");
+}
+
+/// The corners of so wide a box at a fraction of a pixel don't add up exactly; the text must stay upright all the same.
+#[test]
+fn a_very_wide_size_leaves_the_text_box() {
+    let mut h = line("Hello World");
+    // `type.create` reads `f32`; only an `f64` origin such as this one leaves the corners a rounding error apart.
+    h.state_mut().run("type.edit", json!({"transform": [1, 0, 0, 1, 100.1, ORIGIN[1]]})).unwrap();
+    h.state_mut().ui.properties_linked = false;
+    settle(&mut h);
+    type_into(&mut h, "Width", "20000");
+    settle(&mut h);
+    assert!((values(&h)[2] - 20000.0).abs() < 0.05, "{:?}", values(&h));
 }
 
 /// With several layers selected the fields show their joint box of painted pixels, and a typed size scales the active
@@ -133,9 +263,8 @@ fn a_size_typed_with_several_layers_selected_scales_from_the_letters() {
 #[test]
 fn a_joint_box_matching_the_text_box_still_scales_from_the_letters() {
     let mut h = line("Hello World");
-    let st = h.state().session.active().unwrap();
-    let text = st.active_layer.unwrap();
-    let [x0, y0, x1, y1] = super::point_type_box(h.state(), st.doc.layer(text).unwrap()).unwrap();
+    let text = h.state().session.active().unwrap().active_layer.unwrap();
+    let [x0, y0, x1, y1] = settle(&mut h);
     // A diamond with strictly monotone sides reaches each bound at a vertex.
     let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
     let corners = [[x0, my], [mx, y0], [x1, my], [mx, y1]];
