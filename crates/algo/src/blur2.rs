@@ -205,12 +205,67 @@ const SMART_DISC_RANKS: [f32; 16] = [
     0.783_161_9,
     0.870_747_5,
 ];
-// Pair each horizontal rank with a different vertical rank. The pairing keeps axial
-// and diagonal line responses from rising again away from the line at radii 5 and 10.
-const SMART_DISC_Y_RANKS: [usize; SMART_DISC_RANKS.len()] = [3, 9, 12, 13, 5, 8, 15, 7, 0, 4, 14, 6, 10, 2, 11, 1];
+// The vertical rank first tried for each horizontal rank; [`smart_disc_pairing`] adjusts it to the radius.
+const SMART_DISC_Y_RANKS: [usize; SMART_DISC_RANKS.len()] = [8, 4, 14, 7, 5, 15, 10, 0, 12, 1, 13, 11, 6, 3, 9, 2];
+
+/// The vertical rank of each horizontal rank. Rounding moves the samples as the radius changes, and a fixed
+/// pairing that fades a diagonal line smoothly at one radius leaves a separate copy of it at another. Swap
+/// the two ranks that most improve the diagonal response, starting from [`SMART_DISC_Y_RANKS`], until no
+/// swap improves it.
+fn smart_disc_pairing(coordinates: &[i32; SMART_DISC_RANKS.len()], limit: f32) -> [usize; SMART_DISC_RANKS.len()] {
+    let cost = |pairing: &[usize; SMART_DISC_RANKS.len()]| {
+        // Samples at each distance from a diagonal line through the centre, on one side of it.
+        // The radius is at most 100, so no distance is over 200.
+        let mut samples = [0u32; 201];
+        samples[0] = 1;
+        let mut dropped = 0;
+        let mut reach = 0;
+        for (&x, &rank) in coordinates.iter().zip(pairing) {
+            let y = coordinates[rank];
+            if (x * x + y * y) as f32 > limit {
+                dropped += 1;
+                continue;
+            }
+            // The four reflections lie |x − y| and x + y from the line, on each side.
+            for d in [x.abs_diff(y), (x + y).unsigned_abs()] {
+                samples[d as usize] += if d == 0 { 2 } else { 1 };
+                reach = reach.max(d as usize);
+            }
+        }
+        // Keep every sample inside the disc and the response falling. Weigh samples beyond
+        // an empty distance more: they show as a separate copy of the line.
+        let mut cost = 8 * dropped;
+        let mut gap = false;
+        for pair in samples.windows(2).take(reach) {
+            gap |= pair[0] == 0;
+            cost += pair[1].saturating_sub(pair[0]) + if gap { 4 * pair[1] } else { 0 };
+        }
+        cost
+    };
+    let mut pairing = SMART_DISC_Y_RANKS;
+    let mut lowest = cost(&pairing);
+    loop {
+        let mut better = None;
+        for i in 0..pairing.len() {
+            for j in i + 1..pairing.len() {
+                let mut swapped = pairing;
+                swapped.swap(i, j);
+                let next = cost(&swapped);
+                if next < lowest {
+                    lowest = next;
+                    better = Some(swapped);
+                }
+            }
+        }
+        let Some(swapped) = better else {
+            return pairing;
+        };
+        pairing = swapped;
+    }
+}
 
 /// A regular coarse grid can miss whole stripes (#31991). Above Low's dense range,
-/// scale the disc ranks by the radius, reflect the pairs across both axes and add the centre.
+/// scale the disc ranks by the radius, pair them, reflect the pairs across both axes and add the centre.
 fn smart_positions(r: f32, quality: BlurQuality, stride: i32) -> Vec<(i32, i32)> {
     let limit = (r * r + 0.5).max(2.0);
     if stride == 1 || quality != BlurQuality::Low {
@@ -221,7 +276,7 @@ fn smart_positions(r: f32, quality: BlurQuality, stride: i32) -> Vec<(i32, i32)>
     }
     let coordinates = SMART_DISC_RANKS.map(|q| (r * q).round() as i32);
     let mut positions = vec![(0, 0)];
-    for (x, y_rank) in coordinates.into_iter().zip(SMART_DISC_Y_RANKS) {
+    for (x, y_rank) in coordinates.into_iter().zip(smart_disc_pairing(&coordinates, limit)) {
         let y = coordinates[y_rank];
         if (x * x + y * y) as f32 <= limit {
             positions.extend([(x, y), (-x, y), (x, -y), (-x, -y)]);

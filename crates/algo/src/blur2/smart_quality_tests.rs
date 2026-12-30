@@ -8,10 +8,15 @@ fn low_row(radius: f32, level: impl Fn(i32) -> u8) -> Vec<i32> {
     middle_row(radius, 25.0, BlurQuality::Low, |x, _| level(x))
 }
 
-/// Row 20 of a 200 × 40 output, with room for the pattern to continue past its edges.
+const OUTPUT: Rect = Rect::new(0, 0, 200, 40);
+
+/// Row 20 of the output, with room for the pattern to continue past its edges.
 fn middle_row(radius: f32, threshold: f32, quality: BlurQuality, level: impl Fn(i32, i32) -> u8) -> Vec<i32> {
-    let output = Rect::new(0, 0, 200, 40);
-    let area = output.inflate(radius.ceil() as i32);
+    row_of(OUTPUT.inflate(radius.ceil() as i32), radius, threshold, quality, level)
+}
+
+/// Row 20 of the output for an image covering `area`, whose edge pixels repeat beyond it.
+fn row_of(area: Rect, radius: f32, threshold: f32, quality: BlurQuality, level: impl Fn(i32, i32) -> u8) -> Vec<i32> {
     let mut image = Surface::new(PixelFormat::RGBA8);
     let pixels: Vec<u8> = (0..area.width() * area.height())
         .flat_map(|i| {
@@ -22,7 +27,7 @@ fn middle_row(radius: f32, threshold: f32, quality: BlurQuality, level: impl Fn(
         .collect();
     image.write_interleaved(area, &pixels);
     let params = FilterParams::SmartBlur { radius, threshold, quality, mode: SmartBlurMode::Normal };
-    let out = apply_in(&image, &params, output, area, None, area);
+    let out = apply_in(&image, &params, OUTPUT, area, None, area);
     (0..200).map(|x| (out.pixel(x, 20)[0] * 255.0).round() as i32).collect()
 }
 
@@ -46,6 +51,16 @@ fn low_quality_smooths_two_pixel_stripes_without_blurring_the_high_contrast_edge
 }
 
 #[test]
+fn low_quality_follows_the_full_disc_where_the_image_edge_repeats() {
+    let stripes = |x: i32, _| if x.rem_euclid(4) < 2 { 100 } else { 120 };
+    let [low, high] = [BlurQuality::Low, BlurQuality::High].map(|quality| row_of(OUTPUT, 10.0, 25.0, quality, stripes));
+    // The repeated first pixel darkens the columns within one radius of the edge, as it does for the full disc.
+    assert!(low[..=90].iter().zip(&high).all(|(low, high)| low.abs_diff(*high) <= 1), "Low {low:?}, High {high:?}");
+    let smooth = &low[10..=90];
+    assert!(smooth.iter().max().unwrap() - smooth.iter().min().unwrap() <= 1, "{smooth:?}");
+}
+
+#[test]
 fn one_line_fades_symmetrically_without_gaps_or_separate_copies() {
     for radius in [5, 10] {
         let row = low_row(radius as f32, |x| if x == 100 { 120 } else { 100 });
@@ -58,7 +73,7 @@ fn one_line_fades_symmetrically_without_gaps_or_separate_copies() {
 
 #[test]
 fn a_diagonal_line_fades_symmetrically_without_gaps_or_separate_copies() {
-    for radius in [5, 10] {
+    for radius in [5, 7, 10] {
         for half_width in [0, 1] {
             let row = middle_row(radius as f32, 100.0, BlurQuality::Low, |x, y| if (x - y).abs() <= half_width { 199 } else { 100 });
             // The line crosses this row at column 20.
@@ -66,6 +81,22 @@ fn a_diagonal_line_fades_symmetrically_without_gaps_or_separate_copies() {
             assert!(right[radius] > 100 && right[0] < 199, "radius {radius}, half width {half_width}: {right:?}");
             assert!(right.windows(2).all(|p| p[0] >= p[1]), "radius {radius}, half width {half_width}: {right:?}");
             assert!(right.iter().eq(row[20 - 2 * radius..=20].iter().rev()), "radius {radius}, half width {half_width}: {row:?}");
+        }
+    }
+}
+
+#[test]
+fn a_line_never_returns_as_a_separate_copy_at_low_radii_up_to_twelve() {
+    // Once the line has faded to the background level of 100, it must not show again further out.
+    let stays_faded = |row: &[i32]| row.iter().skip_while(|v| **v > 100).all(|v| *v == 100);
+    for tenths in 41..=120 {
+        let radius = tenths as f32 / 10.0;
+        let reach = radius.ceil() as usize;
+        let row = low_row(radius, |x| if x == 100 { 120 } else { 100 });
+        assert!(stays_faded(&row[100..=100 + reach + 1]), "radius {radius}: {row:?}");
+        for half_width in [0, 1] {
+            let row = middle_row(radius, 100.0, BlurQuality::Low, |x, y| if (x - y).abs() <= half_width { 199 } else { 100 });
+            assert!(stays_faded(&row[20..=20 + 2 * reach]), "radius {radius}, half width {half_width}: {row:?}");
         }
     }
 }
