@@ -217,6 +217,8 @@ fn range_unit(command: &str, p: Param) -> Param {
     } else if command == SHADOWS_HIGHLIGHTS && matches!(p.key.as_str(), "blackClip" | "whiteClip") {
         // Black Clip and White Clip keep thousandths of a percent; Up and Down step 0.001, Shift ten times that (#26556).
         p.decimals(SHADOWS_HIGHLIGHTS_CLIP_DECIMALS).arrow_step(SHADOWS_HIGHLIGHTS_CLIP_STEP).unit(UnitKind::Percent)
+    } else if command == "filter.blur.surfaceBlur" && p.key == "threshold" {
+        p.unit_label(Label::from(tl!("levels")))
     } else if command == "filter.distort.displace" && matches!(p.key.as_str(), "horizontal" | "vertical") {
         // Percentages of the map's shift, shown bare and whole. They stay in the pixel list: the shift is a fixed number of
         // document pixels, so a proxy preview still divides them.
@@ -745,6 +747,14 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
 /// The rows of `command`'s dialog for the parameter notation `spec`: the framework's parse of it,
 /// then the app's rows (documents, angle dials, units, the rows only the open document can fill).
 pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<Param> {
+    fn distort_access_key(command: &str, p: Param) -> Param {
+        match (command, p.key.as_str()) {
+            ("filter.distort.ripple", "amount") | ("filter.distort.twirl", "angle") => p.access_key('A'),
+            ("filter.distort.ripple", "size") => p.access_key('S'),
+            _ => p,
+        }
+    }
+
     fn oil_paint_lighting_row(command: &str, p: Param) -> Param {
         if command == "filter.stylize.oilPaint" && matches!(p.key.as_str(), "angle" | "shine") { p.enabled_when("lighting", true) } else { p }
     }
@@ -769,6 +779,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             _ => p,
         }
     }
+    let zigzag = command == "filter.distort.zigZag";
     let filter = filter_of(command);
     let command = filter.as_ref();
     let documents = document_keys(spec);
@@ -885,7 +896,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 p = rows::separate_installed(command, p);
             }
             p = trim_based_on(app, command, p);
-            p = warp_text_row(command, p);
+            p = warp_text_row(app, command, p);
             // Find What / Change To stop at 255 characters (#18269).
             if command == "edit.findAndReplaceText" && matches!(p.key.as_str(), "find" | "replace") {
                 p = p.max_chars(255);
@@ -905,6 +916,12 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             p = radial_blur_amount_row(command, p);
             p = wave_slider_row(command, p);
             p = crystallize_size_row(command, p);
+            p = match (zigzag, p.key.as_str()) {
+                (true, "amount") => p.access_key('A'),
+                (true, "ridges") => p.access_key('R'),
+                (true, "style") => p.access_key('S'),
+                _ => p,
+            };
             if command == "filter.stylize.tiles" && TILES_SLIDERS.contains(&p.key.as_str()) {
                 p = p.decimals(0);
             }
@@ -925,6 +942,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 };
             }
             p = defringe_width_tooltip(command, p);
+            p = distort_access_key(command, p);
             name_feather_row(command, &mut p);
             if p.key == "seed" && matches!(p.kind, ParamKind::Int { .. }) {
                 p = p.randomize();
@@ -937,6 +955,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         })
         // Match Color's Luminance, Color Intensity and Fade take whole numbers and alert past their range (#25778).
         .map(|p| super::match_color_amounts::row(command, &p).unwrap_or(p))
+        .map(|p| if command == "filter.distort.pinch" && p.key == "amount" { p.access_key('A') } else { p })
         .collect();
     if command == crate::bitmap_dialog::COMMAND {
         list = crate::bitmap_dialog::params(app);
@@ -982,9 +1001,6 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     // Shadows/Highlights: the reference dialog's compact and expanded forms, labels and units (#26567).
     if command == super::shadows_highlights_dialog::COMMAND {
         list = super::shadows_highlights_dialog::rows(list);
-    }
-    if command == warp_text_styles::COMMAND {
-        list = greyed_without_warp_style(list);
     }
     if command == CONVERT_PROFILE && convert_profile_option_state(app).is_some() {
         for param in &mut list {
@@ -1258,12 +1274,15 @@ pub(crate) fn overlay(params: &[Param], values: &Map<String, Value>, fields: &mu
 
 /// The values Alt+Cancel restores: the schema defaults, then the command's own defaults, never the
 /// last-used values.
-fn reset_values(params: &[Param], opening: &DialogFields) -> DialogFields {
+fn reset_values(command: &str, params: &[Param], opening: &DialogFields) -> DialogFields {
     let mut reset = DialogFields::new();
     for p in params {
         if let Some(value) = p.kind.default_value() {
             reset.set(p.key.clone(), value);
         }
+    }
+    if command == rows::REPLACE_COLOR {
+        rows::store_replace_color_defaults_whole(&mut reset);
     }
     for (key, value) in opening.iter() {
         reset.set(key, value.clone());
@@ -1702,7 +1721,12 @@ fn builder(
             }
             listed.1.clone()
         };
-        let mut params = if key == "edit.colorSettings" { color_settings_greying(&params, fields) } else { params };
+        let mut params = match key.as_str() {
+            "edit.colorSettings" => color_settings_greying(&params, fields),
+            warp_text_styles::COMMAND if fields.text(warp_text_styles::KEY) != Some("cylinder") => greyed_without_warp_style(params),
+            warp_text_styles::COMMAND => warp_text_styles::cylinder_greying(params, fields),
+            _ => params,
+        };
         if key == MATCH_COLOR {
             rows::refresh_source_layer(&mut params, fields);
         }
@@ -2123,7 +2147,7 @@ fn open_as(
     {
         fields.set("fuzziness", fuzziness.clone());
     }
-    let mut reset = reset_values(&params, &fields);
+    let mut reset = reset_values(command, &params, &fields);
     if command == MATCH_COLOR {
         for key in MATCH_COLOR_SELECTION_FLAGS {
             set_match_color_selection_checkbox(&mut reset, key, false);
@@ -2320,7 +2344,7 @@ pub fn open_with_spec(app: &mut PhotocraftApp, command: &str, label: &str, spec:
     {
         fields.set("target", FieldValue::Json(target));
     }
-    let reset = reset_values(&params, &fields);
+    let reset = reset_values(command, &params, &fields);
     let build = builder(app, command, title_of(label), params, reset, previews(command), false);
     // PLAN: assumed `open_param_unsaved(app, key, fields, captured, build) -> DialogId` (dialogs-w19): `open_param` without the remember key.
     crate::dialogs::params::open_param_unsaved(app, command, fields, Value::Null, build)
@@ -2361,7 +2385,7 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     let mut params = params(app, command, spec.params);
     let library_shape = command == rows::SHAPE_BLUR && rows::offer_library_shape(&mut params, recorded);
     let base = fields(app, command, &params);
-    let reset = reset_values(&params, &base);
+    let reset = reset_values(command, &params, &base);
     let mut opening = base;
     // A Color Lookup filter recorded without interpolation or dither renders with the engine's defaults, not the
     // dialog's (#14419); OK replaces the params, so it opens on what it renders with.
@@ -2427,7 +2451,7 @@ pub fn open_smart_edit_with_spec(app: &mut PhotocraftApp, command: &str, label: 
     let hidden: Map<String, Value> = recorded.iter().filter(|(k, _)| !params.iter().any(|p| p.key == **k)).map(|(k, v)| (k.clone(), v.clone())).collect();
     let mut fixed = DialogFields::new();
     overlay(&params, &hidden, &mut fixed);
-    let reset = reset_values(&params, &fixed);
+    let reset = reset_values(command, &params, &fixed);
     let mut opening = DialogFields::new();
     overlay(&params, recorded, &mut opening);
     let build = builder(app, command, title_of(label), params, reset, previews(command), true);
@@ -2437,12 +2461,12 @@ pub fn open_smart_edit_with_spec(app: &mut PhotocraftApp, command: &str, label: 
 /// Warp Text's rows: the Style menu has an icon beside each style, in the reference's groups (#3656) and None resets
 /// the other values (#32426), and OK over an emptied number shows the invalid-entry alert and leaves the dialog open
 /// (#32429).
-fn warp_text_row(command: &str, p: Param) -> Param {
+fn warp_text_row(app: &PhotocraftApp, command: &str, p: Param) -> Param {
     if command != warp_text_styles::COMMAND {
         return p;
     }
     match p.key.as_str() {
-        warp_text_styles::KEY => warp_text_styles::style_row(p),
+        warp_text_styles::KEY => warp_text_styles::style_row(app, p),
         "bend" | "horizontalDistortion" | "verticalDistortion" => p.alert_when_empty(),
         _ => p,
     }
@@ -2968,9 +2992,12 @@ fn warp_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
         horizontal_distortion: 0.0,
         vertical_distortion: 0.0,
         horizontal: true,
+        ..Default::default()
     });
     // A style without a short id (from a PSD) shows as None. The layer's values show once a style is picked.
-    fields.insert("style".into(), json!(photocraft_text::warp::short_style(&w.style).unwrap_or("none")));
+    // A Cylinder shows as itself, so OK without a change keeps it (#28577).
+    let style = if photocraft_text::warp::is_cylinder(&w) { "cylinder" } else { photocraft_text::warp::short_style(&w.style).unwrap_or("none") };
+    fields.insert("style".into(), json!(style));
     fields.insert("bend".into(), json!(w.value));
     fields.insert("horizontalDistortion".into(), json!(w.horizontal_distortion));
     fields.insert("verticalDistortion".into(), json!(w.vertical_distortion));
@@ -3980,6 +4007,8 @@ mod global_light_preview_tests;
 mod hdr_toning_methods_tests;
 #[cfg(test)]
 mod hdr_toning_range_tests;
+#[cfg(test)]
+mod replace_color_field_input_tests;
 #[cfg(test)]
 #[path = "smooth_selection_labels_tests.rs"]
 mod smooth_selection_labels_tests;
