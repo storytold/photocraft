@@ -1235,9 +1235,30 @@ fn curve_round_trip_keeps_anchor(points: &[CurvePoint], input: f32, output: f32)
     parsed.iter().any(|point| (point.input - input).abs() < 1e-6 && (point.output - output).abs() < 1e-6)
 }
 
-fn move_curve_endpoint(points: &mut [CurvePoint], sample: f32, black: bool, keep_other_end: bool) {
+/// Output level of the midpoint placed by the Curves gray eyedropper (#25619).
+const CURVES_GRAY_MID_OUTPUT: f32 = 127.0 / 255.0;
+
+fn move_curve_endpoint(points: &mut Vec<CurvePoint>, sample: f32, black: bool, keep_other_end: bool) {
     let sample = sample.clamp(0.0, 1.0);
     let target = if black { 0.0 } else { 1.0 };
+    // After a gray pick placed a single midpoint at output 127 between the end points, a white
+    // (or black) pick replaces that midpoint and keeps the other end point (#25619).
+    if let [first, mid, last_pt] = points.as_slice()
+        && first.output.abs() < 1e-6
+        && (mid.output - CURVES_GRAY_MID_OUTPUT).abs() < 0.5 / 255.0
+        && (last_pt.output - 1.0).abs() < 1e-6
+    {
+        let (lo, hi) = if black { (sample, last_pt.input) } else { (first.input, sample) };
+        let candidate = if black {
+            vec![CurvePoint { input: sample, output: 0.0 }, last_pt.clone()]
+        } else {
+            vec![first.clone(), CurvePoint { input: sample, output: 1.0 }]
+        };
+        if lo < hi && curve_round_trip_keeps_anchor(&candidate, sample, target) {
+            *points = candidate;
+            return;
+        }
+    }
     let Some(last) = points.len().checked_sub(1) else { return };
     let (own, other) = if black { (0, last) } else { (last, 0) };
     // The scaling the eyedroppers have always used: a black pick maps every input into
@@ -1596,12 +1617,38 @@ fn curves_end_point_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [
             }
         }
         CurvesEyedropper::NeutralGray => {
-            // Use sampled luma instead of a fixed mid-gray so removing a cast keeps the sample's
-            // brightness. The per-channel curves precede the composite curve, so invert the
-            // existing master curve while preserving it.
-            let target = inverse_master_target(master, rgb_luma(sample));
-            for (curve, value) in per_channel.iter_mut().zip(sample) {
-                anchor_curve(curve, value, target);
+            // After a black or white pick moved an end point on a straight channel curve with an
+            // unedited composite curve, place the gray midpoint at output 127 between the channel's
+            // end points (#25619). Curves with inner points, an edited composite curve, or unmoved
+            // default end points keep the luma-preserving anchor behaviour.
+            let moved_straight = photocraft_doc::adjust::is_identity_curve(master)
+                && per_channel.iter().all(|curve| matches!(curve.as_slice(), [first, last] if first.output.abs() < 1e-6 && (last.output - 1.0).abs() < 1e-6))
+                && per_channel.iter().any(|curve| matches!(curve.as_slice(), [first, last] if first.input > 1e-6 || last.input < 1.0 - 1e-6));
+            if moved_straight {
+                let luma_24 = (sample[0].powf(2.4) * 0.2126 + sample[1].powf(2.4) * 0.7152 + sample[2].powf(2.4) * 0.0722).powf(1.0 / 2.4);
+                let power = if luma_24 > 1e-6 && luma_24 < 1.0 - 1e-6 { Some((1.0 - CURVES_GRAY_MID_OUTPUT).ln() / (1.0 - luma_24).ln()) } else { None };
+                for (curve, value) in per_channel.iter_mut().zip(sample) {
+                    if let [first, last] = curve.as_slice() {
+                        let t = match power {
+                            Some(p) => (1.0 - (1.0 - value).powf(p)).clamp(0.0, 1.0),
+                            None => CURVES_GRAY_MID_OUTPUT,
+                        };
+                        let raw_input = first.input + (last.input - first.input) * t;
+                        let margin = 1.0 / 255.0;
+                        let lo = first.input + margin;
+                        let hi = last.input - margin;
+                        let input = if lo <= hi { raw_input.clamp(lo, hi) } else { (first.input + last.input) * 0.5 };
+                        anchor_curve(curve, input, CURVES_GRAY_MID_OUTPUT);
+                    }
+                }
+            } else {
+                // Use sampled luma instead of a fixed mid-gray so removing a cast keeps the sample's
+                // brightness. The per-channel curves precede the composite curve, so invert the
+                // existing master curve while preserving it.
+                let target = inverse_master_target(master, rgb_luma(sample));
+                for (curve, value) in per_channel.iter_mut().zip(sample) {
+                    anchor_curve(curve, value, target);
+                }
             }
         }
     }
@@ -2297,3 +2344,7 @@ mod levels_white_eyedropper_gamma_tests;
 #[cfg(test)]
 #[path = "photo_filter_presets_tests.rs"]
 mod photo_filter_presets_tests;
+
+#[cfg(test)]
+#[path = "curves_eyedropper_sequence_tests.rs"]
+mod curves_eyedropper_sequence_tests;
