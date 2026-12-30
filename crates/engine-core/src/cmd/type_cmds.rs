@@ -1527,6 +1527,21 @@ fn previous_layer_names(text: &str) -> [String; 2] {
     [first.chars().take(40).collect(), joined_lines(text, "")]
 }
 
+fn missing_glyphs_json(text: &str, runs: Vec<photocraft_text::MissingGlyphRun>) -> Vec<Value> {
+    runs.into_iter()
+        .map(|m| {
+            json!({
+                "start": char_at(text, m.range.start),
+                "end": char_at(text, m.range.end),
+                "text": text.get(m.range.start..m.range.end).unwrap_or(""),
+                "requestedFont": m.requested_font,
+                "fallbackFamily": m.fallback_family,
+                "fallbackPostscriptName": m.fallback_postscript_name,
+            })
+        })
+        .collect()
+}
+
 fn info(s: &Session, p: &Value) -> Result<Value> {
     let id = crate::commands::explicit_layer(s, p)?.or_else(|| s.type_info_default_layer()).map_or_else(|| layer_id(s, p), Ok)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -1555,12 +1570,18 @@ fn info(s: &Session, p: &Value) -> Result<Value> {
             v
         })
         .collect();
-    let layout = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).layout(t, d.doc.resolution_dpi);
+    let (layout, missing_runs) = {
+        let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+        let layout = eng.layout(t, d.doc.resolution_dpi);
+        let missing = eng.missing_glyph_runs(t);
+        (layout, missing)
+    };
     let lines: Vec<Value> = layout
         .lines
         .iter()
         .map(|ln| json!({ "start": char_at(text, ln.range.start), "end": char_at(text, ln.range.end), "baseline": ln.baseline, "x0": ln.x0, "x1": ln.x1, "ascent": ln.ascent, "descent": ln.descent }))
         .collect();
+    let missing_glyphs = missing_glyphs_json(text, missing_runs);
     let bounds = t.cache.as_ref().map(|c| c.content_bounds()).map(|r| json!([r.x0, r.y0, r.x1, r.y1]));
     let warnings = crate::type_extra_cmds::missing_font_warnings_for_layer(t);
     let mut out = json!({
@@ -1576,6 +1597,7 @@ fn info(s: &Session, p: &Value) -> Result<Value> {
         "lines": lines,
         "bounds": bounds,
         "pxPerPt": layout.px_per_pt,
+        "missingGlyphs": missing_glyphs,
     });
     if !warnings.is_empty() {
         out["warnings"] = json!(warnings);
@@ -1770,6 +1792,10 @@ pub fn specs() -> Vec<CommandSpec> {
                     let warnings = crate::type_extra_cmds::missing_font_warnings_for_layer(t);
                     if !warnings.is_empty() {
                         out["warnings"] = json!(warnings);
+                    }
+                    let missing_runs = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).missing_glyph_runs(t);
+                    if !missing_runs.is_empty() {
+                        out["missingGlyphs"] = json!(missing_glyphs_json(&t.text, missing_runs));
                     }
                 }
                 if let Some(d) = s.active() {
@@ -2105,7 +2131,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Type Layer Info",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?} → text, runs/paragraphs (char offsets + styles), shape, transform, laid-out lines (text space px), bounds, "textCut":{"drawn","characters","heightNeeded" (vertical type: "widthNeeded")} when the box hides text"##,
+            params: r##"{"layer":id?} → text, runs/paragraphs (char offsets + styles), shape, transform, laid-out lines (text space px), bounds, "missingGlyphs":[{"start","end","text","requestedFont","fallbackFamily","fallbackPostscriptName"}] (char offsets where the requested font lacks a glyph; fallback fields are null for .notdef), "textCut":{"drawn","characters","heightNeeded" (vertical type: "widthNeeded")} when the box hides text"##,
             enabled: has_doc,
             journal: false,
             run: |s, p| info(s, p),

@@ -1309,3 +1309,61 @@ fn size_keys_at_the_limits_add_no_history_step() {
         assert_eq!(text_layer(&s, id).char_runs()[0].style.size_pt, size as f32);
     }
 }
+
+/// Headless `type.info` and `type.create` report missing glyphs and resolved fallback faces
+/// (or `null` for `.notdef`) per run in character offsets (#35374).
+#[test]
+fn type_info_and_create_report_missing_glyphs_and_fallback_faces() {
+    let mut s = session();
+
+    // Fully covered text: type.info returns an empty list, type.create omits the key.
+    let ok_create = s.execute("type.create", json!({"x": 10, "y": 40, "text": "Hello\nWorld", "font": "JetBrains Mono", "size": 24})).unwrap();
+    assert!(ok_create["missingGlyphs"].is_null(), "covered text omits missingGlyphs on create: {ok_create}");
+    let ok_info = s.execute("type.info", json!({"layer": ok_create["layer"]})).unwrap();
+    assert_eq!(ok_info["missingGlyphs"], json!([]), "covered text reports empty missingGlyphs: {ok_info}");
+
+    // Uncovered glyphs: `\u{250}` falls back to bundled Inter (`Inter-Regular`), `\u{f0000}` has
+    // no fallback and draws as `.notdef` (`null`).
+    let created = s.execute("type.create", json!({"x": 10, "y": 80, "text": "A \u{250} \u{f0000} Z", "font": "JetBrains Mono", "size": 24})).unwrap();
+    let expected = json!([
+        {
+            "start": 2,
+            "end": 3,
+            "text": "\u{250}",
+            "requestedFont": "JetBrains Mono",
+            "fallbackFamily": "Inter",
+            "fallbackPostscriptName": "Inter-Regular",
+        },
+        {
+            "start": 4,
+            "end": 5,
+            "text": "\u{f0000}",
+            "requestedFont": "JetBrains Mono",
+            "fallbackFamily": null,
+            "fallbackPostscriptName": null,
+        }
+    ]);
+    assert_eq!(created["missingGlyphs"], expected, "type.create reports missingGlyphs: {created}");
+    let info = s.execute("type.info", json!({"layer": created["layer"]})).unwrap();
+    assert_eq!(info["missingGlyphs"], expected, "type.info reports missingGlyphs: {info}");
+
+    // Multi-run text: styling the second `\u{250}` in Inter resolves it, leaving only the first.
+    let multi_id =
+        s.execute("type.create", json!({"x": 10, "y": 120, "text": "A\u{250}B\u{250}", "font": "JetBrains Mono", "size": 24})).unwrap()["layer"].clone();
+    s.execute("type.edit", json!({"layer": multi_id, "runs": [{"start": 2, "end": 4, "font": "Inter"}]})).unwrap();
+    let multi_info = s.execute("type.info", json!({"layer": multi_id})).unwrap();
+    assert_eq!(
+        multi_info["missingGlyphs"],
+        json!([
+            {
+                "start": 1,
+                "end": 2,
+                "text": "\u{250}",
+                "requestedFont": "JetBrains Mono",
+                "fallbackFamily": "Inter",
+                "fallbackPostscriptName": "Inter-Regular",
+            }
+        ]),
+        "only the JetBrains Mono run reports the missing glyph: {multi_info}"
+    );
+}

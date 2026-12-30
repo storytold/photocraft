@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashSet;
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 
@@ -15,6 +16,7 @@ use parley::FontContext;
 use parley::fontique::{
     Blob, Collection, CollectionOptions, FamilyInfo, FontInfo, FontInfoOverride, FontStyle, FontWeight, FontWidth, GenericFamily, SourceCache,
 };
+use photocraft_doc::TextLayer;
 use photocraft_doc::text::Caps;
 use skrifa::raw::{FileRef, TableProvider, types::Tag};
 use skrifa::{MetadataProvider, charmap::MapVariant, string::StringId};
@@ -227,6 +229,21 @@ pub struct ResolvedFont {
     pub exact: bool,
 }
 
+/// A contiguous byte range of a text layer whose requested run font lacks a glyph,
+/// together with the fallback face that renders it (or `None` when no fallback covers it
+/// and it draws as `.notdef`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingGlyphRun {
+    /// Byte range in [`TextLayer::text`].
+    pub range: Range<usize>,
+    /// The requested font family of the run (or [`DEFAULT_FAMILY`] when empty).
+    pub requested_font: String,
+    /// The fallback family that covers this range, or `None` when drawn as `.notdef`.
+    pub fallback_family: Option<String>,
+    /// The PostScript name of the resolved fallback face, if any.
+    pub fallback_postscript_name: Option<String>,
+}
+
 /// A named instance of a variable face, as a style name finds it ([`FontDb::named_style_instance`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct StyleInstance {
@@ -313,6 +330,41 @@ fn covers_grapheme(grapheme: &str, uppercase: bool, nominal: impl Fn(char) -> bo
         }
     }
     true
+}
+
+/// Splits `text` into extended grapheme cluster byte spans `(start, end)`.
+/// Groups combining marks (`Extend`, `SpacingMark`), variation selectors (`Extend`),
+/// `ZWJ` sequences, and `\r\n` pairs so [`covers_grapheme`] sees complete clusters.
+fn grapheme_spans(text: &str) -> Vec<(usize, usize)> {
+    use icu_properties::CodePointMapData;
+    use icu_properties::props::GraphemeClusterBreak as G;
+
+    let gcb = CodePointMapData::<G>::new();
+    let mut spans = Vec::new();
+    let mut chars = text.char_indices().peekable();
+    while let Some((start, first)) = chars.next() {
+        let mut end = start + first.len_utf8();
+        let mut prev_class = gcb.get(first);
+        if first == '\r' && chars.peek().is_some_and(|&(_, next)| next == '\n') {
+            if let Some((ni, next)) = chars.next() {
+                end = ni + next.len_utf8();
+            }
+            spans.push((start, end));
+            continue;
+        }
+        while let Some(&(ni, next)) = chars.peek() {
+            let next_class = gcb.get(next);
+            let joins = matches!(next_class, G::Extend | G::SpacingMark | G::ZWJ) || (prev_class == G::ZWJ && !next.is_control());
+            if !joins {
+                break;
+            }
+            chars.next();
+            end = ni + next.len_utf8();
+            prev_class = next_class;
+        }
+        spans.push((start, end));
+    }
+    spans
 }
 
 impl Default for FontDb {
@@ -808,6 +860,107 @@ impl FontDb {
         let uppercase = caps == Caps::AllCaps || (caps == Caps::SmallCaps && !Self::has_gsub_feature(&font, Tag::new(b"smcp")));
         let cmap = font.charmap();
         Some(covers_grapheme(grapheme, uppercase, |ch| cmap.map(ch).is_some_and(|id| id.to_u32() != 0), |ch, selector| cmap.map_variant(ch, selector)))
+    }
+
+    /// If `family`'s matched face for `(weight, italic)` covers `grapheme`, returns
+    /// `(family_name, postscript_name)`.
+    fn face_coverage_face(&mut self, family: &str, weight: u16, italic: bool, caps: Caps, grapheme: &str) -> Option<(String, Option<String>)> {
+        let info = self.family_info(family)?;
+        let family_name = info.name().to_owned();
+        let slant = if italic { FontStyle::Italic } else { FontStyle::Normal };
+        let face = info.match_font(FontWidth::default(), slant, FontWeight::new(weight.clamp(1, 1000) as f32), true)?;
+        let data = face.load(Some(&mut self.fcx.source_cache))?;
+        let font = skrifa::FontRef::from_index(data.as_ref(), face.index()).ok()?;
+        let uppercase = caps == Caps::AllCaps || (caps == Caps::SmallCaps && !Self::has_gsub_feature(&font, Tag::new(b"smcp")));
+        let cmap = font.charmap();
+        if !covers_grapheme(grapheme, uppercase, |ch| cmap.map(ch).is_some_and(|id| id.to_u32() != 0), |ch, selector| cmap.map_variant(ch, selector)) {
+            return None;
+        }
+        let postscript_name = font.localized_strings(StringId::POSTSCRIPT_NAME).english_or_first().map(|s| s.to_string()).filter(|s| !s.is_empty());
+        Some((family_name, postscript_name))
+    }
+
+    /// Contiguous byte ranges of `layer` whose requested run font lacks a glyph,
+    /// together with the fallback face that renders each range (or `None` when no fallback
+    /// covers it and it draws as `.notdef`).
+    ///
+    /// Control characters (such as `\n`, `\r`, `\t`) are skipped, matching [`Self::typing_fallback`].
+    pub fn missing_glyph_runs(&mut self, layer: &TextLayer) -> Vec<MissingGlyphRun> {
+        if layer.text.is_empty() {
+            return Vec::new();
+        }
+        let mut out: Vec<MissingGlyphRun> = Vec::new();
+        let mut fallback_families: Option<Vec<String>> = None;
+        let mut at = 0usize;
+        for run in layer.char_runs() {
+            let end = at.saturating_add(run.len).min(layer.text.len());
+            let Some(slice) = layer.text.get(at..end) else {
+                at = end;
+                continue;
+            };
+            if slice.is_empty() {
+                at = end;
+                continue;
+            }
+            let requested_font = if run.style.font_family.is_empty() { DEFAULT_FAMILY.to_owned() } else { run.style.font_family.clone() };
+            let mut selected = run.style.clone();
+            if selected.font_family.is_empty() {
+                selected.font_family = DEFAULT_FAMILY.to_owned();
+            }
+            self.select_named_face(&mut selected);
+
+            type FallbackFace = (Option<String>, Option<String>);
+            let mut by_grapheme: HashMap<&str, Option<FallbackFace>> = HashMap::new();
+            for (rel_start, rel_end) in grapheme_spans(slice) {
+                let Some(grapheme) = slice.get(rel_start..rel_end) else {
+                    continue;
+                };
+                let missing = if let Some(cached) = by_grapheme.get(grapheme) {
+                    cached.clone()
+                } else {
+                    let computed = if grapheme.is_empty()
+                        || grapheme.chars().any(char::is_control)
+                        || self.face_covers(&selected.font_family, selected.weight, selected.italic, selected.caps, grapheme) == Some(true)
+                    {
+                        None
+                    } else {
+                        if fallback_families.is_none() {
+                            self.register_fallbacks_for(&layer.text);
+                            fallback_families = Some(self.fallback_stack().map(str::to_owned).collect());
+                        }
+                        let resolved = fallback_families
+                            .as_deref()
+                            .unwrap_or(&[])
+                            .iter()
+                            .find_map(|family| self.face_coverage_face(family, run.style.weight, run.style.italic, run.style.caps, grapheme));
+                        Some(resolved.map_or((None, None), |(family, ps)| (Some(family), ps)))
+                    };
+                    by_grapheme.insert(grapheme, computed.clone());
+                    computed
+                };
+                if let Some((fallback_family, fallback_postscript_name)) = missing {
+                    let abs_start = at + rel_start;
+                    let abs_end = at + rel_end;
+                    if let Some(last) = out.last_mut().filter(|last| {
+                        last.range.end == abs_start
+                            && last.requested_font == requested_font
+                            && last.fallback_family == fallback_family
+                            && last.fallback_postscript_name == fallback_postscript_name
+                    }) {
+                        last.range.end = abs_end;
+                    } else {
+                        out.push(MissingGlyphRun {
+                            range: abs_start..abs_end,
+                            requested_font: requested_font.clone(),
+                            fallback_family,
+                            fallback_postscript_name,
+                        });
+                    }
+                }
+            }
+            at = end;
+        }
+        out
     }
 
     /// All family names, sorted.
@@ -2144,6 +2297,69 @@ mod tests {
         let listed = super::FontDb::with_system_fonts().families();
         let missing: Vec<&String> = offered.iter().filter(|n| !listed.contains(n)).collect();
         assert!(missing.is_empty(), "the Catalog lists these families, the font list lacks them: {missing:?}");
+    }
+
+    /// Covered text (including control characters like `\n` and `\t`) produces no missing-glyph
+    /// entries, while uncovered glyphs report contiguous byte ranges with the resolved fallback
+    /// family and PostScript name (or `None` for `.notdef`), and multi-run fonts / caps are
+    /// checked per run (#35374).
+    #[test]
+    fn missing_glyph_runs_reports_fallback_faces_and_notdef() {
+        use photocraft_doc::TextLayer;
+        use photocraft_doc::text::{Caps, CharStyle, TextRun};
+
+        let mut db = super::FontDb::new();
+
+        // All covered in JetBrains Mono (including control chars).
+        let covered = TextLayer { text: "Hello\nWorld\t123".into(), font_family: super::MONO_FAMILY.into(), ..Default::default() };
+        assert!(db.missing_glyph_runs(&covered).is_empty());
+
+        // `\u{250}` and `\u{03d0}` are in bundled Inter but not JetBrains Mono; `\u{f0000}` is
+        // unmapped in every bundled font (`.notdef`). Adjacent missing glyphs with the same
+        // fallback merge into one range.
+        let text = "A \u{250}\u{03d0} \u{f0000} Z".to_string();
+        let layer = TextLayer { text: text.clone(), font_family: super::MONO_FAMILY.into(), ..Default::default() };
+        let runs = db.missing_glyph_runs(&layer);
+        assert_eq!(runs.len(), 2, "{runs:?}");
+        assert_eq!(&text[runs[0].range.clone()], "\u{250}\u{03d0}");
+        assert_eq!(runs[0].requested_font, super::MONO_FAMILY);
+        assert_eq!(runs[0].fallback_family.as_deref(), Some(super::DEFAULT_FAMILY));
+        assert_eq!(runs[0].fallback_postscript_name.as_deref(), Some("Inter-Regular"));
+        assert_eq!(&text[runs[1].range.clone()], "\u{f0000}");
+        assert_eq!(runs[1].requested_font, super::MONO_FAMILY);
+        assert_eq!(runs[1].fallback_family, None);
+        assert_eq!(runs[1].fallback_postscript_name, None);
+
+        // Multi-run text: `\u{250}` is missing in the JetBrains Mono run, covered in the Inter run.
+        let multi_text = "A\u{250}B\u{250}".to_string();
+        let split = "A\u{250}".len();
+        let multi = TextLayer {
+            text: multi_text.clone(),
+            font_family: super::MONO_FAMILY.into(),
+            runs: vec![
+                TextRun { len: split, style: CharStyle { font_family: super::MONO_FAMILY.into(), ..Default::default() } },
+                TextRun { len: multi_text.len() - split, style: CharStyle { font_family: super::DEFAULT_FAMILY.into(), ..Default::default() } },
+            ],
+            ..Default::default()
+        };
+        let multi_runs = db.missing_glyph_runs(&multi);
+        assert_eq!(multi_runs.len(), 1, "{multi_runs:?}");
+        assert_eq!(&multi_text[multi_runs[0].range.clone()], "\u{250}");
+        assert_eq!(multi_runs[0].range.start, 1);
+        assert_eq!(multi_runs[0].requested_font, super::MONO_FAMILY);
+        assert_eq!(multi_runs[0].fallback_family.as_deref(), Some(super::DEFAULT_FAMILY));
+
+        // Caps::AllCaps maps `\u{03d0}` to capital Beta, which JetBrains Mono covers.
+        let caps_layer = TextLayer {
+            text: "\u{03d0}".into(),
+            font_family: super::MONO_FAMILY.into(),
+            runs: vec![TextRun {
+                len: "\u{03d0}".len(),
+                style: CharStyle { font_family: super::MONO_FAMILY.into(), caps: Caps::AllCaps, ..Default::default() },
+            }],
+            ..Default::default()
+        };
+        assert!(db.missing_glyph_runs(&caps_layer).is_empty());
     }
 }
 
