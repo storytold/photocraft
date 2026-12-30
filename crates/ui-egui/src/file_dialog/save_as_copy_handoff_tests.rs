@@ -37,10 +37,9 @@ fn other_type(request: &PickRequest) -> (usize, String) {
         .expect("Save As lists a large document or TIFF type")
 }
 
-/// What a test checks the document by: its path, name and history length.
-fn document(app: &PhotocraftApp) -> (Option<String>, String, usize) {
+fn document(app: &PhotocraftApp) -> (Option<String>, String, usize, u64, bool) {
     let st = app.session.active().unwrap();
-    (st.path.clone(), st.doc.name.clone(), st.history.past_len())
+    (st.path.clone(), st.doc.name.clone(), st.history.past_len(), st.revision, st.is_dirty())
 }
 
 #[test]
