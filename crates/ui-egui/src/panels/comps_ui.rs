@@ -55,6 +55,21 @@ fn run(app: &mut PhotocraftApp, id: &str, p: Value) {
     }
 }
 
+/// Previous or Next: `command` with the comp the panel highlights. The one it applies is the selected one afterwards (#30497).
+fn step(app: &mut PhotocraftApp, command: &str) {
+    let selected: Vec<u32> = highlighted(app).into_iter().collect();
+    match app.run(command, json!({ "selected": selected })) {
+        Ok(_) => {
+            let applied = app.session.active().and_then(|st| st.doc.last_applied_comp);
+            select(app, applied);
+        }
+        Err(e) => {
+            app.ui.status = e;
+            app.ui.status_error = true;
+        }
+    }
+}
+
 /// The panel menu has no rows: Move Up and Move Down belong to the row menu.
 pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
     Vec::new()
@@ -153,8 +168,8 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 }
             }
             LayerCompsEvent::ClearWarning(comp) => run(app, "layerComp.updateWarnings", json!({ "clear": true, "comp": comp })),
-            LayerCompsEvent::Previous => run(app, "layerComp.previous", json!({})),
-            LayerCompsEvent::Next => run(app, "layerComp.next", json!({})),
+            LayerCompsEvent::Previous => step(app, "layerComp.previous"),
+            LayerCompsEvent::Next => step(app, "layerComp.next"),
             LayerCompsEvent::Update(comp) => run(app, "layerComp.update", json!({ "comp": comp })),
             LayerCompsEvent::New => {
                 run(app, "layerComp.new", json!({}));
@@ -170,3 +185,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 #[cfg(test)]
 #[path = "comps_panel_height_tests.rs"]
 mod comps_panel_height_tests;
+
+#[cfg(test)]
+#[path = "comps_step_selection_tests.rs"]
+mod comps_step_selection_tests;
