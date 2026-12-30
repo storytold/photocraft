@@ -255,11 +255,13 @@ pub struct VariablesDialog {
     opening: Option<VariablesState>,
     /// The page the open page list proposes and has not picked yet. It is shown, and is not the state's page.
     proposed: Option<Page>,
+    /// The picker starts fresh when automation changes the page or replaces a pending proposal.
+    page_picker_revision: u64,
 }
 
 impl VariablesDialog {
     fn new(state: VariablesState, layers: Vec<(u64, String, bool)>) -> Self {
-        VariablesDialog { opening: Some(state.clone()), state, layers, apply: None, table: ValueTable::default(), proposed: None }
+        VariablesDialog { opening: Some(state.clone()), state, layers, apply: None, table: ValueTable::default(), proposed: None, page_picker_revision: 0 }
     }
 }
 
@@ -687,7 +689,7 @@ impl StackDialog for VariablesDialog {
     /// of the frame does not file it again.
     fn show(&mut self, ui: &mut egui::Ui, stack: &DialogStack) -> Option<DialogResult<VariablesAnswer>> {
         let id = self.id();
-        let VariablesDialog { state, layers, apply, opening, table, proposed } = self;
+        let VariablesDialog { state, layers, apply, opening, table, proposed, page_picker_revision } = self;
         let previous = state.page;
         let mut reset = false;
         // A dialog over this one keeps the keys from it. An open list or menu of this one takes them and they do
@@ -709,7 +711,7 @@ impl StackDialog for VariablesDialog {
         let shown = form.show(ui, |ui, _form, state| {
             // The open list proposes each row the keys reach; only a pick is a page change. Escape or a press outside
             // drops the proposal.
-            let events = Select::new(label(tl!("Page")), Bind::given(proposed.unwrap_or(state.page)), &pages).show(ui).events;
+            let events = Select::new(label(tl!("Page")), Bind::given(proposed.unwrap_or(state.page)), &pages).id_salt(*page_picker_revision).show(ui).events;
             match (events.committed(), events.last()) {
                 (Some(page), _) => {
                     state.page = *page;
@@ -722,16 +724,16 @@ impl StackDialog for VariablesDialog {
             if layers.is_empty() {
                 Notice::new(Tone::Info, label(tl!("Open a document to define variables."))).layout(NoticeLayout::Centred).show(ui);
             } else if let Some(page) = proposed.filter(|page| *page != state.page) {
-                // A look at a page is not a visit: it shows on a copy, so Data Sets fills in no value and the table
-                // keeps its order, and nothing is left to save if the list closes without a pick.
+                // The preview uses its own widgets and a copy of the form. It can show default values while the
+                // committed data and table state stay intact.
                 let mut look = state.clone();
-                match page {
+                ui.push_id("variables-page-preview", |ui| match page {
                     Page::Define => define_page(ui, layers, &mut look),
                     Page::DataSets => {
                         let mut view = ValueTable { selected: table.selected.clone(), ..ValueTable::default() };
                         data_sets_page(ui, &mut look, layers, &mut view);
                     }
-                }
+                });
             } else if state.page == Page::Define {
                 define_page(ui, layers, state);
             } else {
@@ -752,8 +754,7 @@ impl StackDialog for VariablesDialog {
             // Reset can return to Data Sets from another page without a page change on the next pass.
             table.sort = ColumnSort::ascending(NAME);
         }
-        let table_shows = state.page == Page::DataSets && proposed.is_none_or(|page| page == Page::DataSets);
-        if reset || asked.is_some() || !table_shows {
+        if reset || asked.is_some() || state.page != Page::DataSets {
             table.editing = None;
         }
         if asked.is_some() {
@@ -781,6 +782,10 @@ impl StackDialog for VariablesDialog {
             "dataSets" => self.state.data_sets = serde_json::from_value(value).map_err(bad)?,
             "page" => {
                 let page = serde_json::from_value(value).map_err(bad)?;
+                let had_proposal = self.proposed.take().is_some();
+                if had_proposal || self.state.page != page {
+                    self.page_picker_revision = self.page_picker_revision.wrapping_add(1);
+                }
                 if self.state.page == page {
                     return Ok(());
                 }

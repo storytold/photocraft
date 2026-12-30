@@ -64,11 +64,12 @@ fn data_sets_body(h: &H) -> bool {
 /// The app with the dialog open on `page`, holding two variables and a data set that has a value for only one.
 fn opened_with_an_incomplete_set(page: &str) -> H {
     let mut h = opened();
+    let layer = h.state().session.active().unwrap().doc.layers[0].id.0;
     let state = serde_json::from_value(json!({
         "page": page, "cur": 0,
         "defs": [
-            {"name": "Title", "layer": 1, "type": "textReplacement"},
-            {"name": "Badge", "layer": 1, "type": "visibility"}
+            {"name": "Title", "layer": layer, "type": "textReplacement"},
+            {"name": "Badge", "layer": layer, "type": "visibility"}
         ],
         "dataSets": [{"name": "First", "values": [{"variable": "Title", "kind": "text", "value": "Alpha"}]}]
     }))
@@ -188,8 +189,12 @@ fn a_page_the_open_list_only_proposes_changes_nothing_that_is_saved() {
     tap(&mut h, egui::Key::Escape, egui::Modifiers::NONE);
     assert!(!values_table(&h), "Escape puts the page back");
     assert_eq!(dialog(&mut h).state.params(), saved, "the look at Data Sets left the data sets as they were");
+    click(&mut h, Role::Button, "OK");
+    let doc = &h.state().session.active().unwrap().doc;
+    assert_eq!(super::VariablesState::from_doc(doc, Page::Define).params(), saved, "OK saves the sparse set as it was");
 
     // The control: a pick is a visit, and fills the set in.
+    let mut h = opened_with_an_incomplete_set("define");
     click(&mut h, Role::ComboBox, "Page");
     tap(&mut h, egui::Key::ArrowDown, egui::Modifiers::NONE);
     tap(&mut h, egui::Key::Enter, egui::Modifiers::NONE);
@@ -216,21 +221,31 @@ fn a_page_key_keeps_the_text_typed_before_it_in_the_same_pass() {
     let mut h = opened_with_an_incomplete_set("dataSets");
     click(&mut h, Role::ListItem, "Title, Text Replacement");
     click(&mut h, Role::TextInput, "Title");
-    let keys = crate::shortcuts::parse("Cmd+1").expect("a chord");
-    let (key, mut modifiers) = (keys.logical_key, keys.modifiers);
-    modifiers.mac_cmd = modifiers.command && cfg!(target_os = "macos");
-    modifiers.ctrl |= modifiers.command && !cfg!(target_os = "macos");
-    h.input_mut().events.extend([
-        egui::Event::Text("Zulu".into()),
-        egui::Event::ModifiersChanged(modifiers),
-        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers },
-        egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers },
-        egui::Event::ModifiersChanged(egui::Modifiers::NONE),
-    ]);
-    h.run_steps(3);
+    h.input_mut().events.push(egui::Event::Text("Zulu".into()));
+    keys_in_one_pass(&mut h, &["Cmd+1"]);
     assert_eq!(page(&h), Page::Define, "the page key shows its page");
     let title = dialog(&mut h).state.params()["dataSets"][0]["values"][0]["value"].clone();
     assert!(title.as_str().is_some_and(|text| text.contains("Zulu")), "the text typed before the key was written: {title}");
+    key(&mut h, "Cmd+2");
+    let title = h.get_by_role_and_label(Role::TextInput, "Title").accesskit_node().value().unwrap_or_default();
+    assert!(title.contains("Zulu"), "the replacement text was written: {title}");
+
+    key(&mut h, "Cmd+1");
+    h.query_all_by_role(Role::TextInput)
+        .find(|field| field.accesskit_node().value().as_deref() == Some("Title"))
+        .expect("the Title variable's name field")
+        .click();
+    h.run_steps(4);
+    h.input_mut().events.push(egui::Event::Text("Edited".into()));
+    keys_in_one_pass(&mut h, &["Cmd+2"]);
+    assert_eq!(page(&h), Page::DataSets, "the page key also works from Define");
+    let name = &dialog(&mut h).state.defs[0].name;
+    assert!(name.contains("Edited"), "the name typed before the key was written: {name}");
+    key(&mut h, "Cmd+1");
+    assert!(
+        h.query_all_by_role(Role::TextInput).any(|field| field.accesskit_node().value().is_some_and(|value| value.contains("Edited"))),
+        "the variable name was written"
+    );
 }
 
 #[test]
@@ -286,4 +301,37 @@ fn the_automation_page_field_still_sets_the_page() {
     h.run_steps(4);
     assert_eq!(page(&h), Page::Define);
     assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Page").accesskit_node().value().as_deref(), Some("Define"), "the list follows back");
+}
+
+#[test]
+fn setting_the_automation_page_discards_an_open_preview() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = opened();
+    let ctx = h.ctx.clone();
+    let id = h.state().top_dialog().expect("the Variables dialog is on top");
+    let set = |h: &mut H, page: &str| h.state_mut().framework.dialogs.set_json_field(&ctx, id, "page", json!(page));
+    for (field, label, arrow, current) in
+        [("define", "Define", egui::Key::ArrowDown, Page::Define), ("dataSets", "Data Sets", egui::Key::ArrowUp, Page::DataSets)]
+    {
+        set(&mut h, field).unwrap();
+        h.run_steps(4);
+        click(&mut h, Role::ComboBox, "Page");
+        tap(&mut h, arrow, egui::Modifiers::NONE);
+        assert_eq!(data_sets_body(&h), current == Page::Define, "the other page is previewed");
+
+        assert!(set(&mut h, "invalid").is_err());
+        h.run_steps(4);
+        assert_eq!(data_sets_body(&h), current == Page::Define, "a refused write keeps the preview");
+        set(&mut h, field).unwrap();
+        h.run_steps(4);
+        assert_eq!(page(&h), current);
+        assert_eq!(data_sets_body(&h), current == Page::DataSets, "the body follows the explicit page");
+        assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Page").accesskit_node().value().as_deref(), Some(label));
+        assert!(h.query_all_by_role(Role::ListBoxOption).next().is_none(), "the stale list is closed");
+    }
+
+    click(&mut h, Role::ComboBox, "Page");
+    tap(&mut h, egui::Key::ArrowUp, egui::Modifiers::NONE);
+    tap(&mut h, egui::Key::Enter, egui::Modifiers::NONE);
+    assert_eq!(page(&h), Page::Define, "a new list can still commit a page");
 }
