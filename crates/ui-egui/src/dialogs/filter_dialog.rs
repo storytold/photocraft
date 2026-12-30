@@ -2301,8 +2301,9 @@ fn open_as(
         // and Scale Effects (#14994) reopen at their defaults even if an older version saved values.
         // On a Duotone document the document's own type wins over the last confirmed one (#29005).
         crate::dialogs::params::open_param_unsaved(app, command, fields, captured, build)
-    } else if command == "layer.matting.defringe" {
-        // Defringe opens at Width 1 every time, also if an older version saved a width (#30573).
+    } else if ["layer.matting.defringe", photocraft_engine::lens_cmds::LENS].contains(&command) {
+        // Ignore old saved values. Defringe starts at Width 1 (#30573). Lens Correction starts with neutral
+        // settings and no profile (#30709).
         crate::dialogs::params::open_param_unsaved(app, command, fields, captured, build)
     } else {
         crate::dialogs::params::open_param(app, command, fields, captured, build)
