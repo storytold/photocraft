@@ -554,3 +554,142 @@ fn same_poll_non_raw_open_script_edit_on_raw_redevelop_stays_undoable() {
     assert!(!st.history.can_undo());
     assert!(!app.session.is_enabled("history.undo"));
 }
+
+#[test]
+fn isolate_layers_during_background_filter_keeps_single_open_state() {
+    let (mut app, dng) = default_raw_app();
+    let ctx = app.ctx().clone();
+    app.run(
+        "prefs.set",
+        json!({"values": {
+            "rawDefaults.colorSpace": "srgb",
+            "rawDefaults.bitDepth": "8",
+            "rawDefaults.resolution": 300.0,
+        }}),
+    )
+    .unwrap();
+    app.open_bytes("IMG_0070.dng", &dng).unwrap();
+    let raw = take_queued(&mut app).expect("raw open queues dialog");
+    open_raw(&mut app, &ctx, raw).unwrap();
+    app.background_jobs = true;
+
+    let rev_before = app.session.active().unwrap().revision;
+    let reply = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 30}, "commit": true}})).unwrap().unwrap();
+    let filter_job = photocraft_engine::jobs::JobId(reply["filter"]["job"].as_u64().expect("background filter job"));
+    let doc_id = app.session.active().unwrap().doc.id;
+
+    // Select > Isolate Layers is non-journaled, so it can run while the background RAW filter
+    // job holds the document lock and bumps `revision` without adding history.
+    app.session.execute("select.isolateLayers", json!({"on": true})).unwrap();
+    assert!(app.session.active().unwrap().revision > rev_before);
+
+    let result = app.session.wait_job(filter_job).unwrap();
+    assert!(app.session.active().unwrap().revision >= rev_before + 2, "Isolate Layers plus filter step advances revision by at least two");
+    let event = photocraft_engine::jobs::JobEvent {
+        id: filter_job,
+        command: "filter.cameraRaw".into(),
+        label: "RAW Develop Filter".into(),
+        document: Some(doc_id),
+        outcome: photocraft_engine::jobs::JobOutcome::Done(result),
+        error: None,
+    };
+    on_redevelop_event(&mut app, &event);
+
+    assert_single_open_state(&app, "Open");
+    let st = app.session.active().unwrap();
+    assert_eq!(st.doc.depth, SampleType::U8);
+    assert_eq!(st.doc.resolution_dpi, 300.0);
+    assert!(profile_name(&app).to_lowercase().contains("srgb"));
+}
+
+#[test]
+fn layer_selection_after_background_filter_keeps_single_open_state() {
+    let (mut app, dng) = default_raw_app();
+    let ctx = app.ctx().clone();
+    app.run(
+        "prefs.set",
+        json!({"values": {
+            "rawDefaults.colorSpace": "srgb",
+            "rawDefaults.bitDepth": "8",
+            "rawDefaults.resolution": 300.0,
+        }}),
+    )
+    .unwrap();
+    app.open_bytes("IMG_0071.dng", &dng).unwrap();
+    let raw = take_queued(&mut app).expect("raw open queues dialog");
+    open_raw(&mut app, &ctx, raw).unwrap();
+    app.background_jobs = true;
+
+    let rev_before = app.session.active().unwrap().revision;
+    let reply = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 30}, "commit": true}})).unwrap().unwrap();
+    let filter_job = photocraft_engine::jobs::JobId(reply["filter"]["job"].as_u64().expect("background filter job"));
+    let doc_id = app.session.active().unwrap().doc.id;
+    let layer_id = app.session.active().unwrap().active_layer.expect("active layer");
+
+    let result = app.session.wait_job(filter_job).unwrap();
+    // Simulate a same-poll callback (e.g. a Print script) selecting the RAW's existing layer
+    // after the filter job unlocks the document but before `finalize_filter_step` runs.
+    app.session.execute("layer.select", json!({"layer": layer_id.0})).unwrap();
+    assert!(app.session.active().unwrap().revision >= rev_before + 2, "layer.select after filter step advances revision without adding history");
+
+    let event = photocraft_engine::jobs::JobEvent {
+        id: filter_job,
+        command: "filter.cameraRaw".into(),
+        label: "RAW Develop Filter".into(),
+        document: Some(doc_id),
+        outcome: photocraft_engine::jobs::JobOutcome::Done(result),
+        error: None,
+    };
+    on_redevelop_event(&mut app, &event);
+
+    assert_single_open_state(&app, "Open");
+    let st = app.session.active().unwrap();
+    assert_eq!(st.doc.depth, SampleType::U8);
+    assert_eq!(st.doc.resolution_dpi, 300.0);
+    assert!(profile_name(&app).to_lowercase().contains("srgb"));
+}
+
+#[test]
+fn intervening_edit_after_background_filter_preserves_undo_history() {
+    let (mut app, dng) = default_raw_app();
+    let ctx = app.ctx().clone();
+    app.run(
+        "prefs.set",
+        json!({"values": {
+            "rawDefaults.colorSpace": "srgb",
+            "rawDefaults.bitDepth": "8",
+            "rawDefaults.resolution": 300.0,
+        }}),
+    )
+    .unwrap();
+    app.open_bytes("IMG_0072.dng", &dng).unwrap();
+    let raw = take_queued(&mut app).expect("raw open queues dialog");
+    open_raw(&mut app, &ctx, raw).unwrap();
+    app.background_jobs = true;
+
+    let reply = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 30}, "commit": true}})).unwrap().unwrap();
+    let filter_job = photocraft_engine::jobs::JobId(reply["filter"]["job"].as_u64().expect("background filter job"));
+    let doc_id = app.session.active().unwrap().doc.id;
+
+    let result = app.session.wait_job(filter_job).unwrap();
+    // Simulate a same-poll callback making a real edit after the filter unlocks the document
+    // and before `finalize_filter_step` runs.
+    app.session.execute("image.imageRotation.90cw", json!({})).unwrap();
+
+    let event = photocraft_engine::jobs::JobEvent {
+        id: filter_job,
+        command: "filter.cameraRaw".into(),
+        label: "RAW Develop Filter".into(),
+        document: Some(doc_id),
+        outcome: photocraft_engine::jobs::JobOutcome::Done(result),
+        error: None,
+    };
+    on_redevelop_event(&mut app, &event);
+
+    let st = app.session.active().unwrap();
+    assert!(st.history.can_undo(), "intervening script edit must keep its Undo history");
+    assert!(st.is_dirty(), "intervening script edit must leave the document modified");
+    assert_eq!(st.doc.depth, SampleType::U8);
+    assert_eq!(st.doc.resolution_dpi, 300.0);
+    assert!(profile_name(&app).to_lowercase().contains("srgb"));
+}
