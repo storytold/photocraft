@@ -315,6 +315,43 @@ pub fn from_command_params(kind: &str, p: &Value, base: Option<&Adjustment>, mod
     from_params(kind, &Value::Object(obj), base, mode)
 }
 
+/// Lab has no composite channel (#25633): refuse a non-identity `points` curve on whole-image
+/// Lab Curves commands unless `lightness` carries the same curve (the engine's own `to_params`
+/// and Curves editors mirror `lightness` into `points`).
+pub(crate) fn check_lab_curves_composite(cmd: &str, p: &Value, mode: ColorMode) -> Result<()> {
+    if mode != ColorMode::Lab {
+        return Ok(());
+    }
+    let Some(points_val) = p.get("points").filter(|v| !v.is_null()) else {
+        return Ok(());
+    };
+    let serialized = p.get(SERIALIZED_CURVES).and_then(Value::as_bool) == Some(true);
+    let pencil = match p.get("pencil").filter(|v| !v.is_null()) {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(bad(cmd, "`pencil` must be true or false")),
+    };
+    let parse = |key: &str, v: &Value| -> Result<Vec<CurvePoint>> {
+        if !serialized && v.as_array().and_then(|a| a.first()).is_some_and(Value::is_array) {
+            let pts = parse_curve(cmd, key, v, CurveSource::Params)?;
+            Ok(if pencil { points_to_map(&pts) } else { pts })
+        } else {
+            parse_curve_in(cmd, key, v, pencil)
+        }
+    };
+    let composite = parse("points", points_val)?;
+    let identity = if pencil { is_identity_map(&composite) } else { photocraft_doc::adjust::is_identity_curve(&composite) };
+    if identity {
+        return Ok(());
+    }
+    if let Some(lightness_val) = p.get("lightness").filter(|v| !v.is_null())
+        && parse("lightness", lightness_val)? == composite
+    {
+        return Ok(());
+    }
+    Err(bad(cmd, "Lab Curves has no composite channel; use `lightness`, `a` or `b` instead of `points`"))
+}
+
 /// `adj` as Image › Adjustments applies it: its Vibrance has no Use Legacy control and keeps the
 /// older method (#18837), whatever the params say, and its Black & White weights stay in
 /// -200..300 (a layer keeps them as given, #25567).
