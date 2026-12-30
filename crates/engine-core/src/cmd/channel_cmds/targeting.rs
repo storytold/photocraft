@@ -582,9 +582,10 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
                 _ => None,
             }
         }
-        // The all-ink filters outside the plain filter table. Tiles can work without a selected layer (#32178).
+        // The all-ink filters outside the plain filter table, and the 8-bit Invert and Equalize. Tiles can work without a selected layer (#32178).
         Target::Alpha(i)
-            if is_ink_filter(id) && s.active().is_some_and(|st| st.channel_view.all_inks && i < st.doc.channels.len()) && ink_filter_layer_ready(s, id, p) =>
+            if (is_ink_filter(id) && ink_filter_layer_ready(s, id, p) || ink_adjustment(id) && fans_out_over_inks(s, id, p))
+                && s.active().is_some_and(|st| st.channel_view.all_inks && i < st.doc.channels.len()) =>
         {
             Some(Ok(()))
         }
@@ -789,16 +790,22 @@ pub fn inject_target(s: &Session, id: &str, mut params: Value) -> Value {
     }
 }
 
+pub(crate) fn ink_adjustment(id: &str) -> bool {
+    matches!(id, "image.adjustments.invert" | "image.adjustments.equalize")
+}
+
 /// The commands that run once per ink plate while every ink of a Multichannel document is
 /// targeted (#19850): the brush-style paint tools, which have no composite behaviour there (the Art History Brush keeps its own refusal),
-/// and the filters of [`INK_FILTERS`]. Every
+/// the filters of [`INK_FILTERS`] and two 8-bit adjustments. Every
 /// other command keeps treating that target as the composite: Edit › Fill writes its grey into
-/// every ink itself (#17479, and refuses 16- and 32-bit), and the other filters, the adjustments and Clear
+/// every ink itself (#17479, and refuses 16- and 32-bit), and the other filters, other adjustments and Clear
 /// stay refused on the empty Background row until a channel is picked
 /// (`pixel_edits_of_the_background_are_refused_and_the_inks_stay`).
 fn fans_out_over_inks(s: &Session, id: &str, params: &Value) -> bool {
     // The Art History Brush paints only into one channel or all default channels and answers with its own alert while every ink is targeted (#18510).
-    PAINT_IDS.contains(&id) && id != "paint.artHistoryBrush" && !erases_every_ink(id, params) || filters_every_ink(s, id, params)
+    PAINT_IDS.contains(&id) && id != "paint.artHistoryBrush" && !erases_every_ink(id, params)
+        || filters_every_ink(s, id, params)
+        || ink_adjustment(id) && s.active().is_some_and(|st| st.doc.depth == photocraft_color::SampleType::U8 && st.doc.is_multichannel_inks_only())
 }
 
 /// The filters that run on every ink of a Multichannel document without a channel picked first (#27246; the distort
@@ -907,8 +914,8 @@ pub(crate) fn ink_fan_out(s: &Session, id: &str, params: &Value) -> Option<Vec<u
     let ChannelTarget::Alpha(first) = st.channel_view.target else { return None };
     match params.get("target") {
         None | Some(Value::Null) => {}
-        // Nothing sends that for a filter, so a filter that names the first ink means it alone.
-        Some(t) if !is_ink_filter(id) && t.get("channel").and_then(Value::as_u64) == Some(first as u64) => {}
+        // Filters and adjustments that explicitly name the first ink mean it alone.
+        Some(t) if !is_ink_filter(id) && !ink_adjustment(id) && t.get("channel").and_then(Value::as_u64) == Some(first as u64) => {}
         Some(_) => return None,
     }
     let inks: Vec<usize> = st.doc.channels.iter().enumerate().filter(|(_, c)| c.spot.is_some()).map(|(i, _)| i).collect();
