@@ -52,6 +52,33 @@ fn smooth_noise_and_a_lone_dark_pixel_but_keep_a_line_an_edge_and_colour_differe
 }
 
 #[test]
+fn keep_faint_edges_and_lines_that_are_not_noise() {
+    let area = Rect::new(0, 0, 60, 60);
+    // A step and a one-pixel line, upright and diagonal, 40 levels above grey.
+    let shapes: [fn(i32, i32) -> bool; 4] = [|x, _| x >= 30, |x, y| x + y >= 60, |x, _| x == 30, |x, y| x + y == 60];
+    for alpha in [false, true] {
+        for (shape, inside) in shapes.iter().enumerate() {
+            let mut src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, alpha));
+            for y in 0..60 {
+                for x in 0..60 {
+                    let v = if inside(x, y) { 140.0 / 255.0 } else { 100.0 / 255.0 };
+                    src.write_pixel(x, y, &[v, v, v, 1.0]);
+                }
+            }
+            if alpha {
+                // Transparency within reach, so the covered pixels are filtered by themselves.
+                src.write_pixel(30, 27, &[0.0; 4]);
+            }
+            let p =
+                FilterParams::ReduceNoise { strength: 3.0, preserve_details: 0.0, reduce_color_noise: 0.0, sharpen_details: 0.0, remove_jpeg_artifact: false };
+            let out = apply(&src, &p, area, area, None);
+            let kept = levels(&out.pixel(30, 30)[..3]) - levels(&out.pixel(29, 30)[..3]);
+            assert!(kept > 34.0, "shape {shape}, alpha {alpha}: {kept} of 40 levels kept");
+        }
+    }
+}
+
+#[test]
 fn keep_a_thin_line_on_uniform_grey() {
     let area = Rect::new(0, 0, 60, 40);
     let mut src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, false));
