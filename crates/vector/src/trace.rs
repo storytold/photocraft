@@ -23,9 +23,65 @@ use photocraft_geom::{Point, Rect};
 
 type P = (f64, f64);
 
+/// Marching squares cuts across the corners of a hard rectangle. Recognise
+/// identical runs on consecutive rows before fitting, including a pair of
+/// separate rectangles at the measured work path tolerance (#29299).
+fn hard_rectangles(values: &[f32], rect: Rect, outside: f32, tolerance: f64) -> Option<Path> {
+    if outside != 0.0 || rect.is_empty() {
+        return None;
+    }
+    let w = rect.width() as usize;
+    let values = values.get(..w.checked_mul(rect.height() as usize)?)?;
+    let mut boxes: Vec<Rect> = Vec::new();
+    for (y, row) in (rect.y0..rect.y1).zip(values.chunks_exact(w)) {
+        let mut x = rect.x0;
+        for run in row.chunk_by(|a, b| a == b) {
+            let end = i32::try_from(i64::from(x) + run.len() as i64).ok()?;
+            if run[0] == 1.0 {
+                if let Some(b) = boxes.iter_mut().find(|b| b.y1 == y && b.x0 == x && b.x1 == end) {
+                    b.y1 = y + 1;
+                } else {
+                    // Changing width or touching a previous run is a general outline.
+                    if boxes.len() >= 2 || (!boxes.is_empty() && tolerance != 2.0) || boxes.iter().any(|b| b.y1 == y && b.x0 <= end && x <= b.x1) {
+                        return None;
+                    }
+                    boxes.push(Rect::new(x, y, end, y + 1));
+                }
+            } else if run[0] != 0.0 {
+                return None;
+            }
+            x = end;
+        }
+    }
+    let pair = boxes.len() == 2;
+    let mut paths = Vec::new();
+    for b in boxes {
+        let (x, y, r, d) = (f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1));
+        let mut sub = Subpath::polygon(&[(x, y), (r, y), (r, d), (x, d)]);
+        // The measured pair has handles a third of the way along each edge.
+        if pair {
+            let third = |a: Point, b: Point| Point::new(a.x + (b.x - a.x) / 3.0, a.y + (b.y - a.y) / 3.0);
+            for i in 0..4 {
+                let next = (i + 1) % 4;
+                let (a, b) = (sub.knots[i].anchor, sub.knots[next].anchor);
+                sub.knots[i].out_ctrl = third(a, b);
+                sub.knots[next].in_ctrl = third(b, a);
+            }
+        }
+        if !paths.is_empty() {
+            sub.op = PathOp::Exclude;
+        }
+        paths.push(sub);
+    }
+    Some(Path::new(paths))
+}
+
 /// Traces the 0.5 iso-contours of `values` (row-major over `rect`, values outside read as
 /// `outside`) and fits curves within `tolerance` px.
 pub fn trace_mask(values: &[f32], rect: Rect, outside: f32, tolerance: f64) -> Path {
+    if let Some(path) = hard_rectangles(values, rect, outside, tolerance) {
+        return path;
+    }
     let loops = contours(values, rect, outside);
     let mut subpaths = Vec::new();
     // `contours` only returns loops of three or more points.
@@ -82,6 +138,9 @@ fn is_one_rectangle(values: &[f32], width: usize) -> bool {
 /// two corners that is straight to within half the tolerance (at least 0.75 px) is a line, and the pixel steps of a
 /// hard-edged outline are no corners where a wider search for them serves (from a tolerance of about 1 px).
 pub fn trace_outline(values: &[f32], rect: Rect, outside: f32, tolerance: f64) -> Path {
+    if let Some(path) = hard_rectangles(values, rect, outside, tolerance) {
+        return path;
+    }
     let tol = if tolerance.is_finite() { tolerance.clamp(0.1, 100.0) } else { 2.0 };
     let loops = contours(values, rect, outside);
     let fit = |(i, lp): (usize, &Vec<P>)| Subpath { op: if i == 0 { PathOp::Combine } else { PathOp::Exclude }, ..fit_outline(lp, tol) };
@@ -1266,3 +1325,7 @@ mod trace_operation_tests;
 #[cfg(test)]
 #[path = "trace_touching_areas_tests.rs"]
 mod trace_touching_areas_tests;
+
+#[cfg(test)]
+#[path = "trace_rectangle_tests.rs"]
+mod trace_rectangle_tests;
