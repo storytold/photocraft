@@ -50,6 +50,9 @@ pub struct SelectedGuide {
     /// [`others`] of its orientation's guides when it was selected.
     #[serde(default)]
     pub others: u64,
+    /// Which of the guides at its position it was, counted from 0 in list order.
+    #[serde(default)]
+    pub nth: usize,
 }
 
 /// A fingerprint of every guide of `list` but `index`: their count and positions in order.
@@ -72,13 +75,11 @@ pub fn selected(app: &PhotocraftApp) -> Option<(bool, usize)> {
     }
     let guides = &app.session.active()?.doc.guides;
     let list = if sel.vertical { &guides.vertical } else { &guides.horizontal };
-    // The guide at its index while that is still at its place, or while every other guide is (it moved by itself); else
-    // the first guide at its place.
-    let index = if list.get(sel.index) == Some(&sel.position) || (sel.index < list.len() && others(list, sel.index) == sel.others) {
-        sel.index
-    } else {
-        list.iter().position(|p| *p == sel.position)?
-    };
+    // The guide at its index while every other guide is where it was (nothing changed, or it moved by itself: an Undo
+    // or Redo of its move); else the same one of the guides at its place (the first if there are fewer now).
+    let at_place = || list.iter().enumerate().filter(|(_, p)| **p == sel.position).map(|(i, _)| i);
+    let index =
+        if sel.index < list.len() && others(list, sel.index) == sel.others { sel.index } else { at_place().nth(sel.nth).or_else(|| at_place().next())? };
     let position = *list.get(index)?;
     if !crate::canvas::rulers::is_drawn(app, sel.vertical, position) {
         return None;
@@ -96,7 +97,10 @@ pub fn select(app: &mut PhotocraftApp, vertical: bool, index: usize) {
     let Some(doc) = app.session.active_index() else { return };
     let Some(guides) = app.session.active().map(|st| &st.doc.guides) else { return };
     let list = if vertical { &guides.vertical } else { &guides.horizontal };
-    app.ui.selected_guide = list.get(index).map(|position| SelectedGuide { doc, vertical, position: *position, index, others: others(list, index) });
+    app.ui.selected_guide = list.get(index).map(|&position| {
+        let nth = list.iter().take(index).filter(|p| **p == position).count();
+        SelectedGuide { doc, vertical, position, index, others: others(list, index), nth }
+    });
 }
 
 pub fn clear(app: &mut PhotocraftApp) {

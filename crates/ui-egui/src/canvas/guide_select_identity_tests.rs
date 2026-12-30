@@ -77,3 +77,13 @@ fn a_guide_deleted_before_the_selected_one_does_not_move_the_selection_onto_its_
     app.session.undo();
     assert_eq!(selected(&app), Some((true, 1)));
 }
+
+#[test]
+fn a_guide_deleted_before_the_selected_one_at_a_shared_place_leaves_the_same_guide_selected() {
+    let mut app = app();
+    // Guides at 50, 150 and 150: the first of the two at 150 is selected.
+    app.run("view.newGuide", json!({"orientation": "vertical", "position": 150, "color": "green"})).unwrap();
+    select(&mut app, true, 1);
+    app.run("view.deleteGuide", json!({"orientation": "vertical", "index": 0})).unwrap();
+    assert_eq!(selected(&app), Some((true, 0)), "the light red guide, now first, not the green one after it");
+}
