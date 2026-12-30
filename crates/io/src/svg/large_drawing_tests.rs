@@ -177,6 +177,7 @@ fn shapes_that_look_at_many_pixels_count_for_them() {
             fmt: document.pixel_format(),
             canvas: document.bounds(),
             global: tiny_skia::Transform::from_scale(10.0, 10.0),
+            at_max_side: None,
             max_group_depth: None,
             warnings: Vec::new(),
             noted: Vec::new(),

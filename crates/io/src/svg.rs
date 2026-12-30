@@ -1261,6 +1261,7 @@ fn import_parsed_with_limits(
             fmt: doc.pixel_format(),
             canvas: doc.bounds(),
             global: tiny_skia::Transform::from_scale(cv.scale, cv.scale),
+            at_max_side: cv.above_max_side().then(|| page(&tree, page_scale, MAX_SIDE, &mut Vec::new())),
             max_group_depth,
             warnings,
             noted: Vec::new(),
@@ -1617,6 +1618,8 @@ struct Conv {
     canvas: Rect,
     /// Drawing units → canvas pixels.
     global: tiny_skia::Transform,
+    /// The page the drawing falls back to when this one is above [`MAX_SIDE`].
+    at_max_side: Option<Canvas>,
     max_group_depth: Option<usize>,
     warnings: Vec<String>,
     /// Features already warned about (one warning each).
@@ -1638,6 +1641,21 @@ struct Conv {
     shapes_required: bool,
     /// Pixels the shapes looked at so far, kept or not.
     scanned_shape_pixels: u64,
+}
+
+/// The pixels of `canvas`, `scale` pixels to the unit, that the node lands on, from its box with strokes in its parent's
+/// space (as usvg computes its absolute box, but through `parent`, which is right inside text too).
+fn node_pixels(node: &usvg::Node, parent: tiny_skia::Transform, scale: f32, canvas: Rect) -> Option<Rect> {
+    let bb = match node {
+        usvg::Node::Group(g) => g.layer_bounding_box().transform(parent.pre_concat(g.transform()))?,
+        _ => node.stroke_bounding_box().to_non_zero_rect()?.transform(parent)?,
+    };
+    Some(Rect {
+        x0: ((bb.x() * scale).floor() as i32).max(canvas.x0),
+        y0: ((bb.y() * scale).floor() as i32).max(canvas.y0),
+        x1: ((bb.right() * scale).ceil() as i32).min(canvas.x1),
+        y1: ((bb.bottom() * scale).ceil() as i32).min(canvas.y1),
+    })
 }
 
 impl Conv {
@@ -2035,27 +2053,11 @@ impl Conv {
         fill
     }
 
-    /// The pixels of the canvas the node lands on, from its box with strokes in its parent's space (as usvg computes its
-    /// absolute box, but through `parent`, which is right inside text too).
-    fn node_pixels(&self, node: &usvg::Node, parent: tiny_skia::Transform) -> Option<Rect> {
-        let bb = match node {
-            usvg::Node::Group(g) => g.layer_bounding_box().transform(parent.pre_concat(g.transform()))?,
-            _ => node.stroke_bounding_box().to_non_zero_rect()?.transform(parent)?,
-        };
-        let k = self.global.sx;
-        Some(Rect {
-            x0: ((bb.x() * k).floor() as i32).max(self.canvas.x0),
-            y0: ((bb.y() * k).floor() as i32).max(self.canvas.y0),
-            x1: ((bb.right() * k).ceil() as i32).min(self.canvas.x1),
-            y1: ((bb.bottom() * k).ceil() as i32).min(self.canvas.y1),
-        })
-    }
-
     /// Whether the node is small enough to rasterise once the page is [`MAX_SIDE`] a side.
     fn rasterises_at_max_side(&self, node: &usvg::Node, parent: tiny_skia::Transform) -> bool {
-        let Some(pixels) = self.node_pixels(node, parent) else { return false };
-        let shrink = (f64::from(MAX_SIDE) / f64::from(self.canvas.width().max(self.canvas.height()))).min(1.0);
-        f64::from(pixels.width()) * f64::from(pixels.height()) * shrink * shrink <= MAX_RASTER_PIXELS as f64
+        let Some(page) = &self.at_max_side else { return false };
+        let pixels = node_pixels(node, parent, page.scale, Rect::from_size(page.size));
+        pixels.is_some_and(|area| u64::from(area.width()) * u64::from(area.height()) <= MAX_RASTER_PIXELS)
     }
 
     /// The node rendered by resvg into a pixel layer over its box with strokes, clipped to the canvas.
@@ -2064,7 +2066,7 @@ impl Conv {
     /// cache would keep) is refused where that cache would be left out: it must not take
     /// allowance, which later artwork may need, that the shape would not have taken.
     fn raster_layer(&mut self, node: &usvg::Node, name: String, parent: tiny_skia::Transform, fallback_cache: Option<u64>) -> Option<Layer> {
-        let Rect { x0, y0, x1, y1 } = self.node_pixels(node, parent)?;
+        let Rect { x0, y0, x1, y1 } = node_pixels(node, parent, self.global.sx, self.canvas)?;
         // What resvg shifts the node by before drawing it.
         let shift = node.abs_layer_bounding_box()?;
         let k = self.global.sx;

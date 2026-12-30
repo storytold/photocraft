@@ -172,6 +172,7 @@ fn a_stroked_gradient_is_not_rasterised_where_its_cache_would_be_left_out() {
         fmt,
         canvas: document.bounds(),
         global: tiny_skia::Transform::identity(),
+        at_max_side: None,
         max_group_depth: None,
         warnings: Vec::new(),
         noted: Vec::new(),

@@ -93,20 +93,28 @@ fn a_huge_canvas_of_full_size_shapes_stays_within_the_limit() {
 /// 16384 px, the drawing opens as it did before. Where neither has room, or the shape is off the canvas, it keeps its size.
 #[test]
 fn a_repeated_gradient_is_not_approximated_to_open_larger() {
-    for (height, x, size, approximated) in [("1400", 0, (16_384, 1_147), false), ("12000", 0, (20_000, 12_000), true), ("1400", 30_000, (20_000, 1_400), false)]
-    {
+    for (page_height, x, width, height, size, approximated) in [
+        (1_400, 0, "20000", "1400", (16_384, 1_147), false),
+        (12_000, 0, "20000", "12000", (20_000, 12_000), true),
+        (1_400, 30_000, "20000", "1400", (20_000, 1_400), false),
+        // At 16384 px, 15000 x 1600 is exactly the most that is rasterised, and 16384 x 1465 is just over it.
+        (2_000, 0, "18310.546875", "1953.125", (16_384, 1_638), false),
+        (1_788, 0, "20000", "1788", (20_000, 1_788), true),
+    ] {
         let svg = format!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" width="20000" height="{height}">
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="20000" height="{page_height}">
                 <linearGradient id="g" x2="0.25" spreadMethod="reflect"><stop stop-color="#000"/><stop offset="1" stop-color="#fff"/></linearGradient>
-                <rect x="{x}" width="20000" height="{height}" fill="url(#g)"/></svg>"##
+                <rect x="{x}" width="{width}" height="{height}" fill="url(#g)"/></svg>"##
         );
+        let case = format!("{width} x {height} at {x} on {page_height}");
         let result = import_svg_with_options("size.svg", svg.as_bytes(), &ImportOptions::default()).unwrap();
-        assert_eq!((result.document.size.width, result.document.size.height), size, "{height}, {x}: {:?}", result.warnings);
-        assert_eq!(result.warnings.iter().any(|w| w.contains("approximated")), approximated, "{height}, {x}: {:?}", result.warnings);
+        assert_eq!((result.document.size.width, result.document.size.height), size, "{case}: {:?}", result.warnings);
+        assert_eq!(result.warnings.iter().any(|w| w.contains("approximated")), approximated, "{case}: {:?}", result.warnings);
         if size.0 == 16_384 {
-            // The gradient is black again at half the width.
-            let pixel = photocraft_compose::render(&result.document, Rect::new(8_192, 500, 8_193, 501)).get(8_192, 500);
-            assert!(pixel[0] < 0.01 && pixel[3] > 0.99, "{pixel:?}");
+            // The gradient is black again at half the shape's width.
+            let middle = (width.parse::<f64>().unwrap() * 16_384.0 / 20_000.0 / 2.0) as i32;
+            let pixel = photocraft_compose::render(&result.document, Rect::new(middle, 500, middle + 1, 501)).get(middle, 500);
+            assert!(pixel[0] < 0.01 && pixel[3] > 0.99, "{case}: {pixel:?}");
         }
     }
 }
