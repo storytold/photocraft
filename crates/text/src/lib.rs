@@ -37,6 +37,8 @@ pub mod glyphs;
 #[cfg(test)]
 mod justification_spacing_values_tests;
 #[cfg(test)]
+mod justified_line_limits_tests;
+#[cfg(test)]
 mod justify_all_tests;
 pub mod layout;
 pub mod match_font;
@@ -447,6 +449,8 @@ mod baseline_shift_caret_tests;
 mod block_tests;
 #[cfg(test)]
 mod color_tests;
+#[cfg(test)]
+mod hanging_punctuation_tests;
 #[cfg(test)]
 mod hyphen_tests;
 #[cfg(test)]

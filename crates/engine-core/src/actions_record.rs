@@ -77,6 +77,9 @@ impl PartialEq<&str> for PlaybackFrame {
 pub struct ActionRecording {
     /// Journal length when recording started, and the action index being recorded into.
     pub target: Option<(usize, usize)>,
+    /// Journal length at `actions.record`. `target`'s start moves past it each time the recording takes what it has so
+    /// far into the action.
+    pub began: usize,
     /// Painting-tool strokes are recorded only when the user enables them for this session.
     pub record_tools: bool,
     /// Bumped by each `actions.record`, so a background job knows whether the recording it was
@@ -468,6 +471,15 @@ pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
             "exposure": h.exposure,
             "gamma": h.gamma,
         });
+    }
+    // A vector paste's view centre belongs to the canvas where it was confirmed. Replay uses the
+    // destination's selection or canvas centre, as when the action is saved and loaded again.
+    if s.recording.target.is_some()
+        && id == "edit.paste"
+        && p.get("as").is_some()
+        && let Some(object) = p.as_object_mut()
+    {
+        object.remove("viewportCenter");
     }
     if s.recording.target.is_none() || id != "layer.setProps" || p.get("visible").is_none() {
         return p;
