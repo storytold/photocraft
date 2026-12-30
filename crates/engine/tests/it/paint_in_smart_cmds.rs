@@ -72,6 +72,7 @@ fn a_shown_filter_mask_takes_the_paint() {
     paint(&mut s);
     convert(&mut s);
     s.execute("filter.blur.gaussianBlur", json!({"radius": 3})).unwrap();
+    s.execute("layer.smartFilter.deleteFilterMask", json!({})).unwrap();
     let before = s.active().unwrap().channel_view.clone();
     assert!(s.execute("view.layerMask", json!({"mode": "gray", "mask": "filter"})).is_err(), "no filter mask yet");
     assert_eq!(s.active().unwrap().channel_view, before);
