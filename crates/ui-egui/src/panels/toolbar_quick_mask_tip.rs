@@ -5,10 +5,11 @@
 
 use std::hash::{Hash, Hasher};
 
-use craft::ui::contract::{Gap, Show as _, ShowContainer as _};
+use craft::ui::contract::{Gap, Pad, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Stack;
 use craft::ui::rails::ToolTips;
+use craft::ui::style::SurfaceKind;
 use serde_json::json;
 
 use super::{PhotocraftApp, QUICK_MASK, QuickMaskState, run_quick_mask};
@@ -40,7 +41,7 @@ impl ToolTips<u8> for QuickMaskTip {
     }
 
     fn show(&self, _: &u8, ui: &mut egui::Ui) {
-        Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+        Stack::new().surface(SurfaceKind::Popup).pad(Pad::Control).gap(Gap::Tight).show(ui, |ui, _| {
             Text::new(self.title.clone()).show(ui);
             Text::new(self.hint.clone()).show(ui);
         });
