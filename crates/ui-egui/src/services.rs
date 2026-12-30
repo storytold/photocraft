@@ -704,8 +704,9 @@ pub struct Services {
     /// an automation-driven [`PhotocraftApp::run`] runs, so a local play of a recorded `file.*` step still works.
     pub automation_authorize: Option<AutomationAuthorizeFn>,
     /// The control server agents reach the open window through while the person lets them in
-    /// (Preferences › Integrations, or `--control` for the whole run). `None` on the web and in
-    /// tests that don't set it.
+    /// (Preferences › Integrations, or `--control` for the whole run). `None` on the web, in
+    /// nightly builds, in tests that don't set it, and in a desktop window whose launch couldn't
+    /// start a control server that only environment variables asked for (#35237).
     #[cfg(not(target_arch = "wasm32"))]
     pub agent_link: Option<craft::automation::agents::AgentLink>,
     /// The ArtCraft Launcher's agents switch behind the suite's `AI-MCP` flag, watched on its own

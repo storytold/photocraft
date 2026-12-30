@@ -140,7 +140,8 @@ pub(super) struct PrefsCustom {
     /// The agent link's state, for the Agents page.
     #[cfg(not(target_arch = "wasm32"))]
     agent_status: craft::automation::agents::AgentLinkStatus,
-    /// This build has an agent link; without one (nightly builds) Let Agents Connect would do nothing.
+    /// This window has an agent link; without one (nightly builds, or a control server that only
+    /// environment variables asked for couldn't start) Let Agents Connect would do nothing.
     #[cfg(not(target_arch = "wasm32"))]
     has_agent_link: bool,
     /// The suite's `AI-MCP` flag: the Agents page points to the ArtCraft Launcher's switch.
@@ -327,8 +328,8 @@ impl CustomSettings<PrefPages> for PrefsCustom {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if page == AGENTS_PAGE {
-            // With the flag the ArtCraft Launcher's switch decides, and the page says so. A build with no agent link
-            // (nightly) can't accept agents, so it has no box to tick.
+            // With the flag the ArtCraft Launcher's switch decides, and the page says so. A window with no agent link
+            // (`has_agent_link`) can't accept agents, so it has no box to tick.
             if self.offers_connect() {
                 setting_row(ui, CONNECT_AGENTS, |ui| connect_agents_row(ui, draft, &self.agent_status));
             }
