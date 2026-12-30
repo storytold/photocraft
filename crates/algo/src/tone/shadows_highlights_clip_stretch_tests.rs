@@ -2,7 +2,7 @@
 //! channel value together, before the curves, as the reference application does: its measured results within 3
 //! levels. Clips of 0 / 0 stretch nothing, and grays stay gray.
 
-use super::shadows_highlights;
+use super::{clip_levels, shadows_highlights};
 use crate::tone::ShadowsHighlights;
 
 const W: usize = 64;
@@ -99,7 +99,7 @@ fn patches(p: &ShadowsHighlights) -> [i32; 8] {
 
 /// The test document's gray patches follow the reference application's for large clips, within 3 levels. Where the
 /// reference shows its black floor (3..8 for a patch a Black Clip takes to black, not explained by the measurements),
-/// the patch only has to be that dark.
+/// the patch only has to be that dark; without a Black Clip the 3 levels hold for every patch.
 #[test]
 fn large_clips_stretch_the_test_document_like_the_reference() {
     let highlights = ShadowsHighlights { shadow_amount: 0.0, highlight_amount: 100.0, ..Default::default() };
@@ -112,8 +112,22 @@ fn large_clips_stretch_the_test_document_like_the_reference() {
         ("Highlights 100, White Clip 20", highlights, 0.0, 20.0, [0, 20, 60, 96, 135, 172, 255, 255]),
     ] {
         let got = patches(&ShadowsHighlights { black_clip, white_clip, ..base });
-        let fits = got.iter().zip(reference).all(|(&g, r)| if r <= 8 { g <= 8 } else { (g - r).abs() <= 3 });
+        let fits = got.iter().zip(reference).all(|(&g, r)| if black_clip > 0.0 && (3..=8).contains(&r) { g <= 8 } else { (g - r).abs() <= 3 });
         assert!(fits, "{name}: {got:?}, reference {reference:?}");
+    }
+}
+
+/// A clip that comes to a whole number of values leaves all of them outside, from the black end and from the white
+/// end: 29 % of 3000 values, the default 0.01 % of 30000 and a scripted 0.009 % of 300000. The levels then come from
+/// the gray 0.5 next to them, which so goes to the clipped end.
+#[test]
+fn a_clip_of_a_whole_number_of_values_leaves_all_of_them_outside() {
+    for (clip, pixels, outliers) in [(29.0, 1000, 290), (0.01, 10_000, 1), (0.009, 100_000, 9)] {
+        for (outlier, black_clip, white_clip) in [(0.0, clip, 0.0), (1.0, 0.0, clip)] {
+            let mut px: Vec<[f32; 4]> = (0..pixels).map(|i| if i < outliers { [outlier, outlier, outlier, 1.0] } else { [0.5, 0.5, 0.5, 1.0] }).collect();
+            clip_levels(&mut px, black_clip, white_clip);
+            assert_eq!(px[outliers][0], outlier, "clips {black_clip} / {white_clip} on {pixels} pixels");
+        }
     }
 }
 

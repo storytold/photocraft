@@ -467,7 +467,7 @@ fn clip_levels(px: &mut [[f32; 4]], black: f32, white: f32) {
     }
     // The bin that holds the clip's value, and how many values of that bin lie outside the clip.
     let find = |pct: f32, rev: bool| -> (usize, usize) {
-        let target = (f64::from(pct.clamp(0.0, 50.0)) / 100.0 * n as f64) as u64;
+        let target = clip_rank(pct, n);
         let mut acc = 0;
         for k in 0..4096 {
             let i = if rev { 4095 - k } else { k };
@@ -497,6 +497,21 @@ fn clip_levels(px: &mut [[f32; 4]], black: f32, white: f32) {
             *v = ((*v - lo) / (hi - lo)).clamp(0.0, 1.0);
         }
     }
+}
+
+/// `pct` % (0..=50) of `n`, rounded down, with `pct` taken as the decimal it was written as: the shortest one, of two
+/// to nine places, that gives this `f32`. In floating point alone, 29 % of 3000 and 0.01 % of 30000 come out just
+/// under the whole number.
+fn clip_rank(pct: f32, n: u64) -> u64 {
+    let pct = pct.clamp(0.0, 50.0);
+    for places in 2..=9 {
+        let scale = 10u64.pow(places);
+        let units = (f64::from(pct) * scale as f64).round();
+        if (units / scale as f64) as f32 == pct {
+            return (u128::from(n) * units as u128 / (100 * u128::from(scale))) as u64;
+        }
+    }
+    (f64::from(pct) * n as f64 / 100.0) as u64
 }
 
 /// Clips of 50 % each: half of the channel values of the opaque pixels go to 0 and half to 1. The median is taken
