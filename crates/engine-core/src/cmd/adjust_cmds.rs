@@ -1483,7 +1483,7 @@ pub(crate) fn adjust_as_filter(
             crate::extra_cmds::equalize_pixels(px, &cover, depth);
         })?;
     } else if kind == "shadowsHighlights" {
-        let sh = shadows_highlights_params(p);
+        let sh = shadows_highlights_render_params(p);
         process_surface(&mut out, None, &mut |px, r| tone::shadows_highlights(px, r.width() as usize, r.height() as usize, &sh))?;
     } else {
         let mode = surf.format().mode;
@@ -1570,8 +1570,19 @@ fn shadows_highlights(s: &mut Session, p: &Value) -> Result<Value> {
     if adjust_as_smart_filter(s, "shadowsHighlights", "Shadows/Highlights", p)? {
         return Ok(Value::Null);
     }
-    let sh = shadows_highlights_params(p);
+    let sh = shadows_highlights_render_params(p);
     rgba_edit(s, "Shadows/Highlights", p, move |px, r| tone::shadows_highlights(px, r.width() as usize, r.height() as usize, &sh))
+}
+
+/// Only rendering uses the wider script ranges. Other readers keep the dialog limits.
+fn shadows_highlights_render_params(p: &Value) -> ShadowsHighlights {
+    let dialog = shadows_highlights_params(p);
+    ShadowsHighlights {
+        color: num(p, "color", dialog.color).clamp(-300.0, 300.0),
+        black_clip: num(p, "blackClip", dialog.black_clip).clamp(0.0, 100.0),
+        white_clip: num(p, "whiteClip", dialog.white_clip).clamp(0.0, 100.0),
+        ..dialog
+    }
 }
 
 fn shadows_highlights_params(p: &Value) -> ShadowsHighlights {
@@ -2143,6 +2154,9 @@ mod selective_color_rounding_tests;
 
 #[cfg(test)]
 mod shadows_highlights_availability_tests;
+
+#[cfg(test)]
+mod shadows_highlights_script_ranges_tests;
 
 #[cfg(test)]
 mod shadows_highlights_shh_tests;
