@@ -2912,6 +2912,40 @@ mod layers_to_files_tests;
 #[path = "../../export_data_sets_remember_tests.rs"]
 mod export_data_sets_remember_tests;
 
+#[cfg(test)]
+#[path = "../../edit_contents_locate_tests.rs"]
+mod edit_contents_locate_tests;
+
+/// Edit Contents of a linked smart object whose file is missing asks where the file is, in a picker titled "Locate
+/// Missing File" and the file's name that starts in the file's old folder while it exists (#31387). The file chosen is
+/// linked as Relink to File links it, then its contents open; Cancel changes nothing. `None` when the contents can
+/// open, Edit Contents stops for another reason, or automation, a script or an action step asked: they get the
+/// engine's error.
+fn locate_missing_file(app: &mut PhotocraftApp, params: &Value) -> Option<Result<Value, String>> {
+    if app.automation_input || app.programmatic_playback || app.session.authorize.is_some() {
+        return None;
+    }
+    let missing = photocraft_engine::smart_cmds::edit_contents_missing_file(&app.session, params)?;
+    let doc = app.session.active()?.doc.id;
+    let layer = missing.layer;
+    let title = crate::i18n::fmt(tl!("Locate Missing File {name}"), &[("name", &missing.name)]);
+    let start = missing.folder.map(|d| d.to_string_lossy().into_owned()).or_else(|| crate::file_dialog::last_used_dir(&app.ui.recent_files));
+    Some(app.pick_file_bytes_titled(&[], start, Some(&title), None, None, move |app, path, _| {
+        // A link needs a file on disk, as for Relink to File.
+        if !std::path::Path::new(&path).is_absolute() {
+            return Err(format!("{path}: Relink to File needs a file on disk"));
+        }
+        app.with_document(doc, |app| {
+            let value = app.run("layer.smartObjects.relinkToFile", json!({"layer": layer.0, "path": path}))?;
+            crate::notices::io_result_warnings(app, &value, tl!("Relinked Smart Object"));
+            Ok(())
+        })?;
+        // Outside `with_document`, which would bring the parent back to the front over the opened contents.
+        app.refocus(doc)?;
+        app.run("layer.smartObjects.editContents", json!({"layer": layer.0}))
+    }))
+}
+
 /// Handle menu commands that need a shell action or a parameter dialog before execution.
 pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
     if id == "file.closeAll" || id == "file.closeOthers" {
@@ -2944,6 +2978,10 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
     let path_only = params.as_object().is_some_and(|o| o.len() == 1 && o.contains_key("path"));
     if id == "file.openExrParts" && (no_params(params) || path_only) {
         return open_exr_parts_dialog(app, params);
+    }
+    // Edit Contents asks for a missing linked file whether or not it names its `layer` (the Layers panel names it).
+    if id == "layer.smartObjects.editContents" {
+        return locate_missing_file(app, params);
     }
     // Export Contents naming its `layer` but no `path` asks for the file like the menu does, for that smart object; with
     // a `path` the engine writes it.
