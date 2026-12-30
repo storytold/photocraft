@@ -1267,7 +1267,7 @@ fn import_parsed_with_limits(
             retained_pixel_bytes: 0,
             shape_pixel_bytes: 0,
             editable_gradients: policy.editable_gradients,
-            shapes_required: !policy.editable_gradients && (policy.resizable || cv.fits_one_layer()),
+            shapes_required: !policy.editable_gradients && (policy.resizable || cv.renders_as_one_layer(&tree)),
             scanned_shape_pixels: 0,
         };
         (doc, conv)

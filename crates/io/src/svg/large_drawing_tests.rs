@@ -113,11 +113,13 @@ fn a_masked_element_that_shapes_leave_no_room_for_is_drawn_too() {
 }
 
 /// Nested groups that each need a picture of the page: at the full size the whole drawing can't be rendered at once.
+/// A small green square comes after the two shapes.
 fn drawing_in_groups(depth: usize) -> String {
     let start = drawing(4_000, 2_400);
     let (head, shapes) = start.split_once('>').unwrap();
     let shapes = shapes.trim_end_matches("</svg>");
-    format!("{head}>{}{shapes}{}</svg>", r#"<g style="isolation:isolate">"#.repeat(depth), "</g>".repeat(depth))
+    let square = r##"<rect x="90" width="10" height="10" fill="#00ff00"/>"##;
+    format!("{head}>{}{shapes}{square}{}</svg>", r#"<g style="isolation:isolate">"#.repeat(depth), "</g>".repeat(depth))
 }
 
 /// Neither the shapes nor one pixel layer fit at the full size, so the drawing opens smaller and not empty.
@@ -136,7 +138,9 @@ fn a_drawing_that_can_not_be_one_pixel_layer_opens_smaller() {
     };
     let fixed = import(OmissionPolicy::Warn).unwrap();
     assert_eq!(fixed.document.size, Size::new(4_000, 2_400));
-    assert!(!fixed.document.layers.is_empty(), "{:?}", fixed.warnings);
+    // The circle has no room beside the red half. The square after it has.
+    assert_eq!([(25.0, 30.0), (75.0, 30.0), (95.0, 5.0)].map(|(x, y)| colour_at(&fixed, x, y)), [RED, [0; 4], [0, 255, 0, 255]], "{:?}", fixed.warnings);
+    assert!(fixed.warnings.iter().any(|w| w.contains("some shapes have no pixels")), "{:?}", fixed.warnings);
     assert!(import(OmissionPolicy::Reject).is_err());
 }
 
