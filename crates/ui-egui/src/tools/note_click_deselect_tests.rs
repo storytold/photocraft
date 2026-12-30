@@ -42,6 +42,44 @@ fn clicking_the_selected_note_restores_tool_defaults_without_an_edit() {
     assert_eq!(app.session.active().unwrap().history.past_len(), past);
 }
 
+/// A press held still on the selected note for longer than egui's click time is still a click: the release clears the
+/// selection, as the quick ones do.
+#[test]
+fn a_slow_click_on_the_selected_note_deselects_it() {
+    use craft::ui::canvas::ToolHost;
+    use egui::vec2;
+
+    use crate::canvas::document_display::CanvasHost;
+
+    let mut window = egui_kittest::Harness::builder().with_size(vec2(1500.0, 900.0)).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = false;
+        app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+        app.ui.tool = Tool::Note;
+        app.run("notes.add", json!({"x": 20, "y": 20, "author": "Reviewer"})).unwrap();
+        crate::panel_docking::show_panel(&mut app, "notes", Some(true)).unwrap();
+        super::super::select_note(&mut app, Some(0));
+        super::super::show_note_options(&mut app, 0);
+        app
+    });
+    window.run_steps(6);
+    let view = ToolHost::shown_space(&window.ctx, CanvasHost::main(0).canvas_id()).expect("the canvas is shown").view;
+    let pos = view.to_screen(craft::behavior::kurbo::Point::new(20.0, 20.0)) + vec2(2.0, 2.0);
+    window.hover_at(pos);
+    window.run_steps(2);
+    assert_eq!(super::super::selected_note(window.state()), Some(0));
+    let time = window.ctx.input(|input| input.time);
+    window.drag_at(pos);
+    window.run_steps(8);
+    let held = window.ctx.input(|input| input.time) - time;
+    assert!(held > window.ctx.options(|options| options.input_options.max_click_duration), "the button is held longer than egui's click ({held} s)");
+    assert_eq!(super::super::selected_note(window.state()), Some(0), "the held press changes nothing yet");
+    window.drop_at(pos);
+    window.run_steps(4);
+    assert_eq!(super::super::selected_note(window.state()), None, "the slow click cleared the selection");
+}
+
 /// A press and release in one pass clear the selection with no command and no gesture left running: the options bar's
 /// version still changes, so the memoized bar shows the defaults again.
 #[test]

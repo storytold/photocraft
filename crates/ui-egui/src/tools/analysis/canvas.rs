@@ -833,6 +833,11 @@ enum NoteEvent {
 pub(crate) struct NoteTool {
     /// The pressed note, grab offset and whether a click can deselect it.
     moving: Option<(usize, [f64; 2], bool)>,
+    /// Where the held press went down, on screen.
+    origin: egui::Pos2,
+    /// The held press went past the click distance at some sample. The host also calls `drag` for a press held still
+    /// past egui's click time, so the distance is checked here, whatever the duration.
+    dragged: bool,
     events: Vec<NoteEvent>,
 }
 
@@ -862,6 +867,8 @@ impl CanvasTool for NotePass<'_> {
                     self.state.events.push(NoteEvent::Select { index });
                 }
                 self.state.moving = Some((index, offset, toggle));
+                self.state.origin = pointer.pos;
+                self.state.dragged = false;
                 ToolAction::Claimed
             }
             None => {
@@ -871,28 +878,31 @@ impl CanvasTool for NotePass<'_> {
         }
     }
 
-    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if pointer.pos.distance(self.state.origin) > cx.slop {
+            self.state.dragged = true;
+        }
+    }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let Some((index, offset, toggle)) = self.state.moving.take() else { return };
+        let dragged = std::mem::take(&mut self.state.dragged);
         let Some(at) = doc_at(cx, pointer.pos) else { return };
         let to = [(at[0] - offset[0]).round(), (at[1] - offset[1]).round()];
         // A press and release on one spot moves nothing.
         let from = self.scope.with_app(|app| app.session.active().and_then(|d| d.doc.notes.get(index)).map(|n| n.position));
         if from.is_some_and(|from| dist(from, to) >= 1.0) {
             self.state.events.push(NoteEvent::Move { index, to });
-        } else if toggle
-            && from.is_some()
-            && pointer.mods == Mods::NONE
-            && self.scope.with_app(|app| app.ctx().input(|i| i.pointer.button_clicked(egui::PointerButton::Primary)))
-        {
-            // A drag that returns to its starting point is a release here, but never a click.
+        } else if toggle && from.is_some() && pointer.mods == Mods::NONE && !dragged {
+            // A drag that returns to its starting point is a release here, but never a click; a press held still
+            // for any length of time is one.
             self.state.events.push(NoteEvent::Deselect { index });
         }
     }
 
     fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {
         self.state.moving = None;
+        self.state.dragged = false;
     }
 
     fn claims(&self) -> ToolClaims {
