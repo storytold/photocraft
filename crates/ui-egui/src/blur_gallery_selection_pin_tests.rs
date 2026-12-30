@@ -182,12 +182,12 @@ fn ok_in_the_dialog_blurs_by_the_image() {
 fn last_filter_puts_the_pins_at_the_same_image_positions_after_the_selection_changed() {
     for (command, params) in filters() {
         let mut app = textured();
-        // The filter first runs on another selection, then Last Filter repeats it on the issue's.
-        select(&mut app, [10, 200, 120, 80]);
-        app.run(command, params.clone()).unwrap();
-        app.run("edit.undo", json!({})).unwrap();
-        app.run("select.deselect", json!({})).unwrap();
         check_selected_run(&mut app, command, &params, SELECTION, |app| {
+            // The filter last ran on another selection; Last Filter repeats that run on the issue's.
+            select(app, [10, 200, 120, 80]);
+            app.run(command, params.clone()).unwrap();
+            app.run("edit.undo", json!({})).unwrap();
+            select(app, SELECTION);
             app.run("filter.lastFilter", json!({})).unwrap();
         });
     }
