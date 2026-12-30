@@ -404,6 +404,7 @@ impl PhotocraftApp {
                 .filter(|dir| folder_exists(dir))
                 .cloned()
                 .or_else(|| st.path.as_deref().and_then(|p| Path::new(p).parent()).map(Path::to_path_buf))
+                .filter(|dir| self.is_own_folder(dir))
         });
         let doc = doc.map(|st| st.doc.id);
         let mut request = PickRequest::folder("export");
@@ -423,6 +424,17 @@ impl PhotocraftApp {
         })
     }
 
+    /// Not the settings folder that holds Storage Craft's linked copies.
+    fn is_own_folder(&self, dir: &Path) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return !crate::dialogs::storage_craft::keeps_copies_in(self, dir);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = dir;
+            true
+        }
+    }
+
     fn pick_save_in(
         &mut self,
         suggested: &str,
@@ -434,6 +446,12 @@ impl PhotocraftApp {
     ) -> Result<Value, String> {
         let export = matches!(kind, SaveKind::Export | SaveKind::DeferredLegacyExport);
         let mut suggested = PathBuf::from(suggested);
+        // Linked copies live in a settings folder where the person would not find a new file.
+        if !suggested.parent().is_none_or(|dir| self.is_own_folder(dir))
+            && let Some(name) = suggested.file_name()
+        {
+            suggested = PathBuf::from(name);
+        }
         let doc = self.session.active().map(|d| d.doc.id);
         // Closed documents' folders are no longer needed.
         let open: Vec<_> = self.session.documents().iter().map(|d| d.doc.id).collect();
@@ -443,12 +461,15 @@ impl PhotocraftApp {
                 .and_then(|d| self.save_dirs.get(&d).cloned())
                 // An export doesn't start in a folder that is gone.
                 .filter(|dir| !export || folder_exists(dir))
-                .or_else(|| self.session.active().and_then(|d| d.path.as_deref()).and_then(|p| Path::new(p).parent()).map(Path::to_path_buf));
+                .or_else(|| self.session.active().and_then(|d| d.path.as_deref()).and_then(|p| Path::new(p).parent()).map(Path::to_path_buf))
+                .filter(|dir| self.is_own_folder(dir));
             // Successful opens and saves share the recent list across sessions. An untitled
             // document's export folder is independent of where Save As starts.
             let (remembered, fallback) = match kind {
                 SaveKind::Export | SaveKind::DeferredLegacyExport => (Some(self.session.prefs().export.last_folder.clone()), document_dir),
-                SaveKind::SaveAs if self.session.active().is_some_and(|d| d.path.is_none()) => (last_used_dir(&self.ui.recent_files), None),
+                SaveKind::SaveAs if self.session.active().is_some_and(|d| d.path.is_none()) => {
+                    (last_used_dir(&self.ui.recent_files).filter(|dir| self.is_own_folder(Path::new(dir))), None)
+                }
                 _ => (None, document_dir),
             };
             if let Some(dir) = export_start_dir(remembered.as_deref(), fallback, folder_exists) {

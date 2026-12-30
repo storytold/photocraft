@@ -324,6 +324,18 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
 
 impl PhotocraftApp {
     /// Each frame: tells the watcher which files to watch and acts on the versions it found.
+    /// Whether an open picker, an edit in progress or a job may be working on a document, so its file is not reloaded now.
+    pub(crate) fn mid_edit(&self, ctx: &egui::Context) -> bool {
+        self.file_dialog_open()
+            || self.ui.text_edit.is_some()
+            || crate::panels::apply_data_set_ui::previewing(self)
+            || !self.session.jobs().is_empty()
+            || self.live_stroke.is_some()
+            || self.ui.transform.is_some()
+            || crate::cam_transform::active(self)
+            || ctx.input(|i| i.pointer.any_down() || i.pointer.any_released())
+    }
+
     pub(crate) fn tick_doc_watch(&mut self, ctx: &egui::Context) {
         let _ = self.doc_watch.ctx.get_or_init(|| ctx.clone());
         if !self.session.prefs().general.auto_update_open_documents {
@@ -369,16 +381,7 @@ impl PhotocraftApp {
         // release frame, and that makes the document one with unsaved changes), while text is
         // edited, or while a job runs (a background save's file is PhotoCraft's own version, which
         // the watcher learns of when the save ends); the changes wait in the watcher.
-        if self.dialog_open()
-            || self.file_dialog_open()
-            || self.ui.text_edit.is_some()
-            || crate::panels::apply_data_set_ui::previewing(self)
-            || !self.session.jobs().is_empty()
-            || self.live_stroke.is_some()
-            || self.ui.transform.is_some()
-            || crate::cam_transform::active(self)
-            || ctx.input(|i| i.pointer.any_down() || i.pointer.any_released())
-        {
+        if self.dialog_open() || self.mid_edit(ctx) {
             return;
         }
         for change in self.doc_watch.watch.take_changes() {

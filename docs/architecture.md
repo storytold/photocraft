@@ -128,11 +128,11 @@ photocraft/
 │  ├─ codecs/                  photocraft-codecs    flat raster decode/encode at format-supported depths; AVIF encode only (feature `avif`), HEIF/HEIC decode only (feature `heif`); no JPEG XL
 │  ├─ affinity/                craft-affinity       bounded native Affinity reader: archive, object stream, layers, vectors, text, pixels (shared in craft-libs)
 │  ├─ raw/                     photocraft-raw       clean-room camera RAW decode (DNG, CR2, TIFF/EP) + develop pipeline (standalone, like psd)
+│  ├─ storage/                 photocraft-storage   Storage Craft client: linked local copies, versions, conflicts (standalone, native only; docs/storage-craft.md)
 │  ├─ format/                  photocraft-format    native document format (.pcraft bundle): manifest + content-addressed tiles
 │  ├─ io/                      photocraft-io        import/export orchestration; doc ⇄ PSD mapping; PDF/SVG import (features)
 │  │  ── intelligence ──
 │  ├─ ml/                      photocraft-ml        model registry + InferenceBackend trait (ort native / burn|candle web); SAM2, matting, depth, sky
-│  ├─ storage/                 photocraft-storage   Storage Craft client: linked local copies, versions, conflicts (standalone, native only; docs/storage-craft.md)
 │  ├─ plugins/                 photocraft-plugins   sandboxed WebAssembly filter plug-ins (wasmi host, limits, ABI v1, registry)
 │  │  ── the façade every frontend talks to ──
 │  ├─ tools/                   photocraft-tools     tool state machines (move, marquee, lasso, brush, clone, gradient, crop, transform, pen, text…)
@@ -173,7 +173,7 @@ photocraft/
  L3  compose · gpu · format
  L2  ops · algo · paint · text · vector
  L1  doc
- L0  geom · cms · color · raster           psd, codecs, raw, adobe-assets (standalone, no workspace deps)
+ L0  geom · cms · color · raster           psd, codecs, raw, storage, adobe-assets (standalone, no workspace deps)
 ```
 
 **Rules** (checked by `cargo xtask layers` in CI, which parses `cargo metadata`):

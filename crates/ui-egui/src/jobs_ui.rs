@@ -223,6 +223,8 @@ pub struct SaveJob {
     merged_image: bool,
     /// An automation save records without firing user-configured hooks.
     pub automation: bool,
+    /// Injected input or the control channel asked for it, also for a save that is no automation save.
+    agent: bool,
     /// Where an automation save's file is on disk, recorded instead of `path` (its request path,
     /// relative to the write root as it was when the save started; #21863). Resolved then
     /// ([`PhotocraftApp::saved_automation`]): `None` for a user's save, or a file with no location.
@@ -912,6 +914,7 @@ fn start_save_typed(
                 copy,
                 merged_image,
                 automation,
+                agent: app.agent_input(),
                 location,
                 written,
                 state,
@@ -957,7 +960,7 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, labe
                 // as an inline save does (#4962).
                 let previous = app.session.documents().iter().find(|st| st.doc.id == save.doc).map_or(save.revision, |st| st.saved_revision);
                 let revision = crate::services::saved_revision_after_write(!app.services.write_unconfirmed, save.revision, previous);
-                app.saved(save.doc, revision, &save.path, &warnings_of(&v), save.copy);
+                app.saved_by(save.doc, revision, &save.path, &warnings_of(&v), save.copy, save.agent);
             }
             #[cfg(not(target_arch = "wasm32"))]
             app.doc_watch.wrote(None);

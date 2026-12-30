@@ -966,10 +966,24 @@ impl PhotocraftApp {
     /// Record a written save of document `doc` as it was at `revision`: its name, path and saved
     /// state (unless a copy), the status, script events and the warnings.
     pub(crate) fn saved(&mut self, doc: DocId, revision: u64, path: &str, warnings: &[String], copy: bool) {
+        self.saved_by(doc, revision, path, warnings, copy, self.agent_input());
+    }
+
+    /// Whether the command running now came from an agent: injected input or the control channel.
+    pub(crate) fn agent_input(&self) -> bool {
+        self.automation_input || self.control_invoked || self.session.authorize.is_some()
+    }
+
+    /// [`Self::saved`] for a save whose origin was noted when it started.
+    pub(crate) fn saved_by(&mut self, doc: DocId, revision: u64, path: &str, warnings: &[String], copy: bool, agent: bool) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let from = self.session.documents().iter().find(|st| st.doc.id == doc).and_then(|st| st.path.clone()).filter(|_| !copy);
         self.saved_inner(doc, revision, path, warnings, copy, SaveKind::User);
         // A linked copy's new contents go to Storage Craft, whichever document wrote them.
         #[cfg(not(target_arch = "wasm32"))]
-        crate::dialogs::storage_craft::saved(self, path);
+        crate::dialogs::storage_craft::saved(self, from.as_deref(), path, agent);
+        #[cfg(target_arch = "wasm32")]
+        let _ = agent;
     }
 
     /// [`Self::saved`] for automation saves: no user-configured hooks (docs/control-protocol.md).
@@ -1001,6 +1015,8 @@ impl PhotocraftApp {
             return;
         };
         self.saved_inner(doc, revision, file, warnings, copy, SaveKind::Automation);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::dialogs::storage_craft::saved(self, None, file, true);
     }
 
     fn saved_inner(&mut self, doc: DocId, revision: u64, path: &str, warnings: &[String], copy: bool, kind: SaveKind) {

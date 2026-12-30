@@ -69,6 +69,7 @@ fn storage_craft() -> Option<photocraft_storage::Options> {
         app: "photocraft".into(),
         callback: "/storage/callback".into(),
         folder: config_dir()?.join("Storage Craft"),
+        page: Default::default(),
     })
 }
 
