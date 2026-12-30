@@ -207,6 +207,26 @@ fn a_move_by_position_needs_no_name() {
     assert!(s.execute("shape.presets.edit", json!({"action": "move", "group": "Symbols", "to": "Arrows"})).unwrap_err().to_string().contains("preset"));
 }
 
+/// Two groups whose names differ in the spaces around them only: the one given is meant, by position and by name.
+#[test]
+fn a_group_is_looked_up_with_its_spaces() {
+    for (action, by_position) in [("move", true), ("move", false), ("delete", true), ("delete", false)] {
+        let mut s = session();
+        define(&mut s, " Tri ", json!({"preset": "Star"}));
+        define(&mut s, " Tri ", json!({"preset": "Arrow Up"}));
+        s.presets_mut().shapes[1].name = " Symbols ".into();
+        assert_eq!((knots(&s, 0, " Tri "), knots(&s, 1, " Tri ")), (vec![3], vec![3]));
+        let mut params = json!({"action": action, "group": " Symbols ", "to": "Nature"});
+        if by_position {
+            params["position"] = json!(s.presets().shapes[1].items.iter().position(|shape| shape.name == " Tri ").unwrap());
+        } else {
+            params["preset"] = json!(" Tri ");
+        }
+        s.execute("shape.presets.edit", params).unwrap();
+        assert_eq!((knots(&s, 0, " Tri "), knots(&s, 1, " Tri ")), (vec![3], vec![]), "{action}, by position: {by_position}");
+    }
+}
+
 /// The app saves the presets when the revision of the preferences moves, so an import of shapes alone moves it.
 #[test]
 fn an_import_of_shapes_alone_is_saved() {

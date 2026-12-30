@@ -596,10 +596,18 @@ pub(crate) fn find_loc<T: Named>(groups: &[Group<T>], name: &str, group: Option<
     None
 }
 
+/// The `group` param as given when a group or subgroup of `groups` has exactly that name (a saved or migrated library
+/// can have both `Set` and ` Set `), else trimmed. `None` when it is missing or blank.
+fn group_param<'a, T>(groups: &[Group<T>], p: &'a Value) -> Option<&'a str> {
+    let mut names = groups.iter().flat_map(|g| std::iter::once(&g.name).chain(g.subgroups.iter().map(|sub| &sub.name)));
+    let given = p.get("group").and_then(Value::as_str).filter(|name| !name.trim().is_empty());
+    given.filter(|name| names.any(|n| n == name)).or_else(|| str_param(p, "group"))
+}
+
 /// Resolve an exact row path, retaining the legacy name/group lookup when absent.
 pub(crate) fn find_param_loc<T: Named>(groups: &[Group<T>], name: &str, p: &Value) -> Option<Loc> {
     let Some(path) = p.get("presetPath") else {
-        return find_loc(groups, name, str_param(p, "group"));
+        return find_loc(groups, name, group_param(groups, p));
     };
     let parts: Vec<&str> = path.as_array()?.iter().map(Value::as_str).collect::<Option<_>>()?;
     match parts.as_slice() {
@@ -618,7 +626,7 @@ pub(crate) fn find_param_loc<T: Named>(groups: &[Group<T>], name: &str, p: &Valu
 /// The preset a `position` names exactly: the one at that index of the top group `group`, which must be `name` when that
 /// is given. A name alone can reach a subgroup's preset, or an earlier one of the same name.
 fn find_position<T: Named>(groups: &[Group<T>], name: Option<&str>, position: &Value, p: &Value, cmd: &str) -> Result<Loc> {
-    let group = req_str(p, "group", cmd)?;
+    let group = group_param(groups, p).ok_or_else(|| bad(cmd, "missing `group`"))?;
     if !groups.iter().any(|g| g.name == group) {
         return Err(bad(cmd, format!("no group \"{group}\"")));
     }
@@ -729,7 +737,7 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
         "delete" => {
             // A `position` names one row exactly, as it does for a move.
             if let Some(position) = p.get("position").filter(|value| !value.is_null()) {
-                find_position(groups, Some(req_str(p, "preset", cmd)?), position, p, cmd)?.take(groups);
+                find_position(groups, Some(preset_param(groups, p, cmd)?), position, p, cmd)?.take(groups);
                 return Ok(json!({"deleted": 1}));
             }
             let names: Vec<String> = match p.get("preset") {

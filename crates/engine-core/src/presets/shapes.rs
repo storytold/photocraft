@@ -13,7 +13,7 @@ use photocraft_geom::{Affine, Point, Rect};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Group, Named, always, bad, edit_groups, find, group_index, has_doc, req_str, str_param, unique_name};
+use super::{Group, Named, always, bad, edit_groups, find, group_index, group_param, has_doc, req_str, str_param, unique_name};
 use crate::commands::CommandSpec;
 use crate::edit_menu_cmds::CustomShape;
 use crate::vector_cmds::path_json;
@@ -342,14 +342,6 @@ fn lookup(s: &Session, name: &str, group: Option<&str>, cmd: &str) -> Result<Sha
 /// trimmed (#14291). `None` when it is missing or blank.
 fn preset_name(p: &Value) -> Option<&str> {
     p.get("preset").and_then(Value::as_str).filter(|n| !n.trim().is_empty())
-}
-
-/// The `group` param of a shape lookup in `groups` (as [`all_groups`] lists them): as given when a group has exactly
-/// that name (a saved or migrated library can have both `Set` and ` Set `), else trimmed. `None` when it is missing or
-/// blank.
-fn group_param<'a>(groups: &[Group<ShapePreset>], p: &'a Value) -> Option<&'a str> {
-    let exact = p.get("group").and_then(Value::as_str).filter(|g| !g.trim().is_empty() && groups.iter().any(|x| x.name == *g));
-    exact.or_else(|| str_param(p, "group"))
 }
 
 /// The groups of `groups` (as [`all_groups`] lists them) that a `group` name and a `position` count through, in order:
