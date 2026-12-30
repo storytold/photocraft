@@ -23,8 +23,10 @@ use craft::ui::dialog::StackDialog as _;
 use craft::ui::display::{Picture, PictureSize};
 use craft::ui::list::{ThumbPoints, ThumbSize};
 use craft::ui::patterns::form_dialogs::{HostedParamDialog, Param};
+use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::Label;
-use photocraft_doc::{Document, LayerId};
+use photocraft_doc::{Document, LayerContent, LayerId};
+use photocraft_engine::color_cmds::ColorExt as _;
 use serde_json::{Map, Value};
 
 use super::MATCH_COLOR;
@@ -34,7 +36,7 @@ use crate::PhotocraftApp;
 const TARGET: &str = "__matchColorTarget";
 /// The key of the thumbnail row. It holds no value.
 const THUMBNAIL: &str = "__matchColorThumbnail";
-/// The longer side of the thumbnail, in points and in the pixels rendered for it: the reference's is about 100.
+/// The length of the longer side in points.
 const THUMBNAIL_SIDE: u16 = 100;
 
 /// The picture the thumbnail row shows and what it was rendered from.
@@ -66,15 +68,15 @@ pub(super) fn arrange(app: &PhotocraftApp, params: &mut Vec<Param>) {
 
     rows.push(Param::section(tl!("Image Options")));
     rows.extend(take("luminance").map(|row| row.access_key('l')));
-    rows.extend(relabelled(take("intensity"), tl!("Color Intensity")).map(|row| row.access_key('c')));
+    rows.extend(take("intensity").map(|row| row.access_key('c')));
     rows.extend(take("fade").map(|row| row.access_key('f')));
     rows.extend(take("neutralize").map(|row| row.access_key('n')));
 
     rows.push(Param::section(tl!("Image Statistics")));
     rows.extend(take("useSelectionInSource").map(|row| row.access_key('r')));
     rows.extend(take("useSelectionInTarget").map(|row| row.access_key('t')));
-    rows.extend(relabelled(take("source"), tl!("Source:")).map(|row| row.access_key('s')));
-    rows.extend(relabelled(take("sourceLayer"), tl!("Layer:")).map(|row| row.access_key('y')));
+    rows.extend(relabelled(take("source"), tl!("Source")).map(|row| row.access_key('s')));
+    rows.extend(relabelled(take("sourceLayer"), tl!("Layer")).map(|row| row.access_key('y')));
     rows.append(&mut rest);
     rows.push(thumbnail_row());
     *params = rows;
@@ -92,12 +94,13 @@ fn target_text(doc: &Document) -> String {
 
 /// The thumbnail: the picture [`refresh_thumbnail`] made for the form's source, on the transparency grid.
 fn thumbnail_row() -> Param {
-    Param::custom(THUMBNAIL, Label::Empty, |ui, _, _| {
+    Param::custom(THUMBNAIL, Label::Empty, |ui, fields, _| {
         let shown = ui.ctx().data(|data| data.get_temp::<Thumbnail>(thumbnail_slot()));
         let key = shown.as_ref().map_or(0, |thumbnail| thumbnail.key);
         let render =
             || shown.as_ref().map_or_else(|| egui::ColorImage::filled([1, 1], egui::Color32::TRANSPARENT), |thumbnail| thumbnail.image.as_ref().clone());
-        Picture::new(tl!("Source thumbnail"), key, render).extent(PictureSize::Thumb(ThumbSize::Custom(ThumbPoints::new(THUMBNAIL_SIDE)))).show(ui)
+        let label = if fields.text("source").and_then(|value| value.parse::<usize>().ok()).is_some() { tl!("Source thumbnail") } else { tl!("Target thumbnail") };
+        Picture::new(label, key, render).extent(PictureSize::Thumb(ThumbSize::Custom(ThumbPoints::new(THUMBNAIL_SIDE)))).show(ui)
     })
     .not_remembered()
 }
@@ -112,25 +115,34 @@ fn thumbnail_subject<'a>(app: &'a PhotocraftApp, fields: &Map<String, Value>) ->
             let layer = fields.get("sourceLayer").and_then(Value::as_u64).map(LayerId);
             Some((source, layer.filter(|id| source.doc.layer(*id).is_some())))
         }
-        None => app.session.active().map(|target| (target, None)),
+        None => {
+            let id = crate::dialogs::params::captured(app, MATCH_COLOR).get(0)?.as_u64()?;
+            app.session.documents().iter().find(|target| target.doc.id.0 == id).map(|target| (target, None))
+        }
     }
 }
 
-/// `doc`'s merged image, or its layer `layer` alone, at most [`THUMBNAIL_SIDE`] pixels on the longer side. A chosen
-/// layer shows whether or not it is hidden, as the command reads it.
-fn thumbnail_image(doc: &Document, layer: Option<LayerId>) -> egui::ColorImage {
-    let side = u32::from(THUMBNAIL_SIDE);
-    let picture = match layer.and_then(|id| doc.layer(id)) {
+/// `doc`'s merged image, or its layer `layer` alone, at most `side` pixels on the longer side. A chosen
+/// hidden raster layer is visible only under the same conditions as in `stats_pixels`.
+fn thumbnail_buffer(doc: &Document, layer: Option<LayerId>, side: u32) -> photocraft_compose::Buffer {
+    match layer.and_then(|id| doc.layer(id)) {
         Some(layer) => {
             let mut alone = layer.clone();
-            alone.visible = true;
+            if !alone.visible
+                && matches!(alone.content, LayerContent::Raster(_))
+                && alone.mask.is_none()
+                && alone.vector_mask.is_none()
+                && alone.effects.items.is_empty()
+                && doc.path_of(alone.id).is_some_and(|path| path.split_last().is_some_and(|(_, parents)| doc.shown_at(parents)))
+            {
+                alone.visible = true;
+            }
             let mut solo = doc.clone();
             solo.layers = vec![alone].into();
-            photocraft_compose::thumbnail(&solo, side)
+            photocraft_compose::thumbnail_buffer(&solo, side)
         }
-        None => photocraft_compose::thumbnail(doc, side),
-    };
-    egui::ColorImage::from_rgba_unmultiplied([picture.width as usize, picture.height as usize], &picture.pixels)
+        None => photocraft_compose::thumbnail_buffer(doc, side),
+    }
 }
 
 /// Keeps the thumbnail of the open Match Color dialog on the source its form names: rendered again only when the
@@ -142,13 +154,18 @@ pub(super) fn refresh_thumbnail(app: &PhotocraftApp, fields: &Map<String, Value>
         return;
     };
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (app.session.documents_generation(), subject.doc.id.0, subject.revision, layer.map(|id| id.0), crate::scratch_reads::generation()).hash(&mut hasher);
+    let side = (f32::from(THUMBNAIL_SIDE) * ctx.pixels_per_point()).ceil().max(1.0) as u32;
+    let display = app.session.color().canvas_display(&subject.doc).ok();
+    (app.session.documents_generation(), subject.doc.id.0, subject.revision, layer.map(|id| id.0), side, display.as_ref().map(|d| d.key), crate::scratch_reads::generation())
+        .hash(&mut hasher);
     // Never 0, the key of the row with no picture.
     let key = hasher.finish() | 1;
     if ctx.data(|data| data.get_temp::<Thumbnail>(thumbnail_slot())).is_some_and(|shown| shown.key == key) {
         return;
     }
-    let image = Arc::new(thumbnail_image(&subject.doc, layer));
+    let buffer = thumbnail_buffer(&subject.doc, layer, side);
+    let picture = display.map_or_else(|| buffer.to_rgba8(), |display| display.to_rgba8(&buffer));
+    let image = Arc::new(egui::ColorImage::from_rgba_unmultiplied([picture.width as usize, picture.height as usize], &picture.pixels));
     ctx.data_mut(|data| data.insert_temp(thumbnail_slot(), Thumbnail { key, image }));
     ctx.request_repaint();
 }
@@ -166,10 +183,14 @@ pub(super) fn preview_shortcut(app: &mut PhotocraftApp) -> bool {
     else {
         return false;
     };
-    if !ctx.input_mut(|input| input.consume_key(egui::Modifiers::ALT, egui::Key::P)) {
+    if app.framework.dialogs.stack().top() != Some(id) || !ctx.input_mut(|input| input.consume_key(egui::Modifiers::ALT, egui::Key::P)) {
         return false;
     }
-    let _ = app.framework.dialogs.set_json_field(&ctx, id, "preview", Value::Bool(on));
+    if app.framework.dialogs.set_json_field(&ctx, id, "preview", Value::Bool(on)).is_err() {
+        return false;
+    }
+    let message = if on { tl!("Preview on") } else { tl!("Preview off") };
+    announce(&ctx, message.to_string(), Politeness::Polite);
     ctx.request_repaint();
     true
 }

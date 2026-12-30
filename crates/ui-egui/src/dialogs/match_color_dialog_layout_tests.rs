@@ -127,7 +127,7 @@ fn the_rows_stand_in_the_three_groups_in_the_reference_order() {
     for pair in rows.windows(2) {
         assert!(pair[0].bottom() <= pair[1].top() + 1.0, "each row stands under the one before it: {rows:?}");
     }
-    let thumbnail = labelled(&h, "Source thumbnail");
+    let thumbnail = labelled(&h, "Target thumbnail");
     assert!(thumbnail.top() >= rows[7].bottom() - 1.0, "the thumbnail is in Image Statistics: {thumbnail:?}");
     assert!(thumbnail.width() > rows[6].height() * 2.0, "the thumbnail is a picture, not an icon: {thumbnail:?}");
 
@@ -154,6 +154,7 @@ fn the_thumbnail_shows_the_chosen_source_layer_and_the_target_without_a_source()
     assert_eq!(nearest(thumbnail_colour(&h)), "red", "Source None shows the target");
 
     set(&mut h, id, "source", json!("0"));
+    labelled(&h, "Source thumbnail");
     // The merged source is its top layer over the Background.
     assert_eq!(nearest(thumbnail_colour(&h)), "green", "a source shows its merged image");
 
@@ -166,6 +167,22 @@ fn the_thumbnail_shows_the_chosen_source_layer_and_the_target_without_a_source()
 
     set(&mut h, id, "source", json!("-1"));
     assert_eq!(nearest(thumbnail_colour(&h)), "red", "back at None it shows the target again");
+    assert!(h.state_mut().session.set_active(0));
+    h.run_steps(3);
+    assert_eq!(nearest(thumbnail_colour(&h)), "red", "Source None keeps the target that opened the dialog");
+}
+
+#[test]
+fn a_float_target_thumbnail_uses_the_canvas_display() {
+    use photocraft_engine::color_cmds::ColorExt as _;
+    let (h, _) = open(session(SampleType::F32).0);
+    let app = h.state();
+    let doc = &app.session.active().unwrap().doc;
+    let buffer = photocraft_compose::thumbnail_buffer(doc, 100);
+    let display = app.session.color().canvas_display(doc).unwrap();
+    let expected = display.to_rgba8(&buffer);
+    let image = h.ctx.data(|data| data.get_temp::<Thumbnail>(thumbnail_slot())).unwrap().image;
+    assert_eq!(image.pixels[0].to_array(), expected.pixels[..4]);
 }
 
 #[test]
@@ -195,6 +212,11 @@ fn the_access_keys_reach_their_rows_and_the_preview_box() {
     alt(&mut h, Key::P);
     assert_ne!(preview(&h), before, "Alt+P toggles Preview");
     assert!(matches!(preview(&h), Some(Toggled::True | Toggled::False)));
+    let previewing = |h: &AppHarness| h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().is_previewing();
+    let before = previewing(&h);
+    crate::dialogs::alerts::alert(h.state_mut(), "Match Color");
+    alt(&mut h, Key::P);
+    assert_eq!(previewing(&h), before, "an alert keeps the shortcut out of the form");
 }
 
 #[test]
