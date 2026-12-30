@@ -263,6 +263,15 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     {
         object.remove("shape");
     }
+    // A step recorded without a speed plays with the older default in pixels, so its editor shows that one (#31516).
+    if id == crate::filter_dialog::rows::PATH_BLUR {
+        if values.is_null() {
+            values = json!({});
+        }
+        if let Some(object) = values.as_object_mut().filter(|object| !["speed", "speedPercent"].iter().any(|key| object.contains_key(*key))) {
+            object.insert("speed".into(), json!(photocraft_engine::filters_ext::OLDER_PATH_BLUR_SPEED));
+        }
+    }
     let seeded = crate::menus::seed_frame_size(app, id, &mut values);
     let dialog = crate::bitmap_dialog::opening_recorded_step(app, |app| open_step_editor(app, id, &values))?;
     if let Some(seeded) = seeded {

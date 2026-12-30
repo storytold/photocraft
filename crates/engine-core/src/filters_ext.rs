@@ -498,9 +498,12 @@ fn spin_blur(p: &Value) -> FilterParams {
 /// How far the picture moves at an end of a Path Blur path, in pixels; Speed is a percentage of it.
 const PATH_BLUR_END_POINT_SPEED: f64 = 16.0;
 
-/// The length in pixels of the streaks that Path Blur's Speed of `percent` gives.
+/// The speed in pixels of a Path Blur recorded without one, before Speed was a percentage.
+pub const OLDER_PATH_BLUR_SPEED: u32 = 50;
+
+/// The length in pixels of the streaks that Path Blur's Speed of `percent` gives. Speed is a whole percentage.
 pub fn path_blur_pixels(percent: f64) -> f64 {
-    percent.clamp(0.0, 500.0) / 100.0 * PATH_BLUR_END_POINT_SPEED
+    percent.round().clamp(0.0, 500.0) / 100.0 * PATH_BLUR_END_POINT_SPEED
 }
 
 /// Blur Gallery › Path Blur parameters: the listed paths with bounded speeds, or one straight path from the flat params.
@@ -576,17 +579,28 @@ pub(crate) fn prepare(s: &Session, id: &str, p: &Value) -> Value {
     {
         round_halftone_radius(radius);
     }
-    if id == "filter.blurGallery.pathBlur"
-        && let Value::Object(m) = &mut out
-    {
-        if let Some(percent) = m.get("speedPercent").and_then(Value::as_f64) {
-            m.insert("speedPercent".into(), json!(percent.round()));
-        } else if s.recording.playing == 0 && !m.get("speed").is_some_and(Value::is_number) {
-            // A new call without a speed runs with the dialog's. An action recorded without one keeps the older default.
-            m.insert("speedPercent".into(), json!(50));
-        }
-    }
+    journal_path_blur_speed(s, id, &mut out);
     out
+}
+
+/// The `run_params` hook: the journal (Last Filter, recorded actions) keeps the speed Path Blur ran with, so a step that
+/// named none replays as it ran (#31516). A new call without one runs with the dialog's 50 %. A step an action, a batch or a
+/// droplet plays was recorded when 50 px was the default, and keeps it.
+pub(crate) fn journal_path_blur_speed(s: &Session, id: &str, p: &mut Value) {
+    if id != "filter.blurGallery.pathBlur" {
+        return;
+    }
+    if p.is_null() {
+        *p = json!({});
+    }
+    let Value::Object(m) = p else { return };
+    if let Some(percent) = m.get("speedPercent").and_then(Value::as_f64) {
+        m.insert("speedPercent".into(), json!(percent.round()));
+    } else if !m.get("speed").is_some_and(Value::is_number) {
+        let played = s.recording.playing > 0 || s.recording.batch_depth > 0;
+        let (key, speed) = if played { ("speed", OLDER_PATH_BLUR_SPEED) } else { ("speedPercent", 50) };
+        m.insert(key.into(), json!(speed));
+    }
 }
 
 /// The whole radius within the dialog's range that a new Color Halftone runs with (#27337). Stored smart filters keep

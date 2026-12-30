@@ -87,8 +87,33 @@ fn an_old_record_without_a_speed_looks_as_it_did() {
     assert_eq!(recorded(&s)["speedPercent"], json!(50));
     assert_ne!(shown(&s), pixels);
 
-    let mut playing = session();
-    playing.recording.playing = 1;
-    playing.execute(ID, json!({})).unwrap();
-    assert_eq!(covered(&playing), streak(json!({"speed": 50})));
+    // An action raises `playing`, a batch or a droplet `batch_depth`.
+    for (playing, batch_depth) in [(1, 0), (0, 1)] {
+        let mut s = session();
+        (s.recording.playing, s.recording.batch_depth) = (playing, batch_depth);
+        s.execute(ID, json!({})).unwrap();
+        assert_eq!(covered(&s), streak(json!({"speed": 50})), "playing {playing}, batch {batch_depth}");
+    }
+}
+
+/// A step recorded now without a speed replays with the 50 % it ran with.
+#[test]
+fn a_new_step_without_a_speed_records_the_percentage() {
+    let mut s = session();
+    s.execute("actions.record", json!({"name": "Blur"})).unwrap();
+    s.execute(ID, json!({})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let steps = s.execute("actions.get", json!({"action": "Blur"})).unwrap()["steps"].clone();
+    assert_eq!(steps[0][1]["speedPercent"], json!(50), "{steps}");
+    let mut played = session();
+    played.recording.playing = 1;
+    played.execute(ID, steps[0][1].clone()).unwrap();
+    assert_eq!(covered(&played), covered(&s));
+}
+
+/// A smart filter can be given a fraction without the command: it draws the whole percentage as well.
+#[test]
+fn a_stored_fraction_draws_the_whole_percentage() {
+    let params = |percent: f64| crate::filters::params_for(ID, &json!({"speedPercent": percent})).unwrap();
+    assert_eq!(params(49.6), params(50.0));
 }

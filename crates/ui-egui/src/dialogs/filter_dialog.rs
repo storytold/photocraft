@@ -3861,13 +3861,13 @@ fn scale_preview_params(command: &str, params: &mut Value, k: u32) {
 fn scale_path_blur(params: &mut Value, k: u32) {
     let Some(map) = params.as_object_mut() else { return };
     let percent = map.remove("speedPercent").as_ref().and_then(Value::as_f64);
-    let pixels = percent.map(|percent| photocraft_engine::filters_ext::path_blur_pixels(percent.round()));
+    let pixels = percent.map(photocraft_engine::filters_ext::path_blur_pixels);
     if let Some(pixels) = pixels {
         map.insert("speed".into(), json!(pixels / f64::from(k)));
     }
     for path in map.get_mut("paths").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
         // A path that names no speed runs with the percentage, or with the 50 px of older records.
-        let speed = path.get("speed").map_or(Some(pixels.unwrap_or(50.0)), Value::as_f64);
+        let speed = path.get("speed").map_or(Some(pixels.unwrap_or_else(|| photocraft_engine::filters_ext::OLDER_PATH_BLUR_SPEED.into())), Value::as_f64);
         if let Some(speed) = speed {
             path.insert("speed".into(), json!(speed / f64::from(k)));
         }

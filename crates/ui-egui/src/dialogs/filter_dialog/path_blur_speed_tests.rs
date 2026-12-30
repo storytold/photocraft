@@ -53,7 +53,13 @@ fn an_older_record_opens_with_its_speed_in_pixels() {
         app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id).unwrap().set_field("speed", FieldValue::Number(80.0));
         assert_eq!(sent(&mut app, id)["speed"].as_f64(), Some(80.0));
     }
+    // A step recorded without a speed plays with 50 px, so its editor holds that.
     let mut app = app();
+    let id = crate::panels::actions::runner::open_recorded_editor(&mut app, PATH_BLUR, &json!({})).unwrap();
+    let values = sent(&mut app, id);
+    assert_eq!((values["speed"].as_f64(), values.get("speedPercent")), (Some(50.0), None));
+
+    let mut app = self::app();
     let newer = super::open_smart_edit(&mut app, PATH_BLUR, &object(json!({"speedPercent": 200})), Value::Null).unwrap();
     let values = sent(&mut app, newer);
     assert_eq!((values["speedPercent"].as_f64(), values.get("speed")), (Some(200.0), None));

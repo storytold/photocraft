@@ -6,7 +6,7 @@ use craft::ui::value_drag::SliderScale;
 #[test]
 fn the_midpoint_is_twenty_percent_for_taper_only() {
     let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    let rows = crate::dialogs::filter_dialog::params(&mut app, "filter.blurGallery.pathBlur", r##"{"speed":0..500=50,"taper":0..100=0}"##);
+    let rows = crate::dialogs::filter_dialog::params(&mut app, "filter.blurGallery.pathBlur", r##"{"speedPercent":0..500=50,"taper":0..100=0}"##);
     let slider = |key: &str| {
         let row = rows.iter().find(|p| p.key == key).unwrap();
         let ParamKind::Range { min, max, scale, .. } = &row.kind else { panic!("expected a range") };
@@ -19,5 +19,5 @@ fn the_midpoint_is_twenty_percent_for_taper_only() {
     }
     assert_eq!(scale.value_at(&range, 0.333), 13.0);
     assert_eq!(scale.value_at(&range, 0.663), 46.0);
-    assert_eq!(slider("speed").1, SliderScale::Linear);
+    assert_eq!(slider("speedPercent").1, SliderScale::Linear);
 }
