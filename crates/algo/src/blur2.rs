@@ -444,10 +444,17 @@ pub(crate) fn lens_blur(src: &Image, out: Rect, ctx: &Ctx, spec: &LensSpec) -> V
     let rmax = spec.radius.clamp(0.0, 100.0);
     let blades = spec.blades.clamp(3, 8);
     let curv = spec.curvature.clamp(0.0, 100.0) / 100.0;
-    let rot = spec.rotation.to_radians();
+    // A point spreads opposite the offsets we gather, so a left-facing corner needs a
+    // right-facing sample. Image y increases downwards, hence the negative rotation.
+    let rot = if (0.0..=360.0).contains(&spec.rotation) {
+        -spec.rotation.to_radians()
+    } else {
+        // Preserve the previous interpretation of out-of-range scripted angles.
+        spec.rotation.to_radians() - PI / 2.0
+    };
     let iris = move |u: f32, v: f32| {
         let rho = (u * u + v * v).sqrt();
-        let pr = polygon_radius(v.atan2(u), blades, rot - PI / 2.0);
+        let pr = polygon_radius(v.atan2(u), blades, rot);
         rho <= pr + (1.0 - pr) * curv
     };
     let levels: Vec<Spans> = (0..=LENS_LEVELS).map(|k| Spans::new(rmax * k as f32 / LENS_LEVELS as f32, iris)).collect();
