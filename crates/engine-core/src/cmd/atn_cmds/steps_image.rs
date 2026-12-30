@@ -574,7 +574,11 @@ fn sampled_colors_from(d: &Descriptor) -> Option<Value> {
         return None;
     }
     let mut p = json!({"labMinimum": lo, "labMaximum": hi, "fuzziness": (*fuzziness).clamp(0, 200)});
-    if inverted && get_bool(d, "Invr")? {
+    if inverted {
+        // Measured only as true. False would be left out on the way back, so such a step stays as it is.
+        if !get_bool(d, "Invr")? {
+            return None;
+        }
         p["invert"] = json!(true);
     }
     Some(p)

@@ -480,6 +480,12 @@ pub struct ColorRangeSamples {
     plus_at: Vec<(f32, f32)>,
 }
 
+/// Whether a Lab bound of Color Range has at most two decimals, as an action writes the steps of the 8-bit Lab grid. One with
+/// more lies between two steps ([`ColorRangeSamples::recorded_box`]).
+fn names_grid_steps(bound: &[f64; 3]) -> bool {
+    bound.iter().all(|v| (v * 100.0 - (v * 100.0).round()).abs() < 1e-6)
+}
+
 impl ColorRangeSamples {
     /// Prepare the query without allocating a full-resolution composite. Point samples use
     /// exactly the same compositor/profile as the final selection.
@@ -525,8 +531,14 @@ impl ColorRangeSamples {
     }
 
     /// The samples' box as an action keeps it (#26964): Lab colours with two decimals. In an 8-bit document they name the same
-    /// colours of its Lab grid, elsewhere the box is rounded outwards, so that it still holds every sample.
+    /// colours of its Lab grid, elsewhere the box is rounded outwards, so that it still holds every sample. A subtracted
+    /// sample can leave the box between two steps of the grid: that box is kept as it is, and [`names_grid_steps`] tells.
     pub(crate) fn recorded_box(&self) -> [[f64; 3]; 2] {
+        let steps = [self.range.lo, self.range.hi];
+        let on_grid = steps.iter().all(|c| c.iter().zip(sel::quantize_lab8(*c)).all(|(v, step)| (v - step).abs() < 1e-3));
+        if self.grid && !on_grid {
+            return steps.map(|c| c.map(f64::from));
+        }
         let round = |v: f32, outwards: fn(f64) -> f64| {
             let hundredths = f64::from(v) * 100.0;
             (if self.grid { hundredths.round() } else { outwards(hundredths) }) / 100.0
@@ -534,8 +546,9 @@ impl ColorRangeSamples {
         [self.range.lo.map(|v| round(v, f64::floor)), self.range.hi.map(|v| round(v, f64::ceil))]
     }
 
-    /// The box `labMinimum` and `labMaximum` give, named as for Replace Color (#26964).
-    fn lab_box(p: &Value) -> Result<Option<sel::LabRange>> {
+    /// The box `labMinimum` and `labMaximum` give, named as for Replace Color (#26964), and whether it names steps of the 8-bit
+    /// Lab grid.
+    fn lab_box(p: &Value) -> Result<Option<(sel::LabRange, bool)>> {
         let bad = |msg: &str| EngineError::BadParams { cmd: "select.colorRange".into(), msg: msg.into() };
         if p.get("labMinimum").is_none() && p.get("labMaximum").is_none() {
             return Ok(None);
@@ -545,8 +558,8 @@ impl ColorRangeSamples {
             return Err(bad("a Lab box takes no `color`, `colors`, `points`, `subtractPoints`, `order` or `localized`"));
         }
         let bound = |key: &str| {
-            let lab: Option<Vec<f32>> = p.get(key)?.as_array()?.iter().map(|v| v.as_f64().map(|v| v as f32).filter(|v| v.is_finite())).collect();
-            <[f32; 3]>::try_from(lab?).ok()
+            let lab: Option<Vec<f64>> = p.get(key)?.as_array()?.iter().map(|v| v.as_f64().filter(|v| (*v as f32).is_finite())).collect();
+            <[f64; 3]>::try_from(lab?).ok()
         };
         let (Some(lo), Some(hi)) = (bound("labMinimum"), bound("labMaximum")) else {
             return Err(bad("a Lab box needs both `labMinimum` and `labMaximum`, each [L, a, b]"));
@@ -554,7 +567,8 @@ impl ColorRangeSamples {
         if lo.iter().zip(hi).any(|(lo, hi)| *lo > hi) {
             return Err(bad("`labMinimum` must not exceed `labMaximum`"));
         }
-        Ok(Some(sel::LabRange { lo, hi }))
+        let grid_steps = names_grid_steps(&lo) && names_grid_steps(&hi);
+        Ok(Some((sel::LabRange { lo: lo.map(|v| v as f32), hi: hi.map(|v| v as f32) }, grid_steps)))
     }
 
     fn with_samples(s: &Session, p: &Value, area: Rect, plus: &[sel::RangeSample], minus: &[sel::RangeSample]) -> Result<Self> {
@@ -631,8 +645,8 @@ impl ColorRangeSamples {
         }
         let range = match Self::lab_box(p)? {
             // A lower edge halfway between two steps of the 8-bit grid, such as L 30, takes the lower one (measured).
-            Some(given) if grid => sel::LabRange { lo: sel::quantize_lab8(given.lo.map(|v| v - 1e-3)), hi: sel::quantize_lab8(given.hi) },
-            Some(given) => given,
+            Some((given, true)) if grid => sel::LabRange { lo: sel::quantize_lab8(given.lo.map(|v| v - 1e-3)), hi: sel::quantize_lab8(given.hi) },
+            Some((given, _)) => given,
             None => range.unwrap_or_else(foreground),
         };
         Ok(Self { to_lab, range, grid, fuzziness: fuzz(40.0), localized, plus_at })
@@ -1206,7 +1220,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.colorRange",
             "Color Range…",
             ["Select"],
-            r##"{"select":"sampledColors|reds|yellows|greens|cyans|blues|magentas|highlights|midtones|shadows|skinTones|outOfGamut"="sampledColors","color":"#rrggbb"=foreground,"colors":["#rrggbb",…]?,"points":[[x,y],…]? (eyedropper samples),"subtractPoints":[[x,y],…]? (minus eyedropper),"order":["+"|"-",…]? (click order of points and subtractPoints; default all points first),"labMinimum":[L,a,b]?,"labMaximum":[L,a,b]? (both, in place of colours and points: the box around the sampled colours, as an action keeps it),"fuzziness":0..200=40 (tones: 0..100 %=20),"detectFaces":bool=false (not available yet: refused),"localized":bool=false,"range":0..100=100 (% of the longer side),"tonalRange":level|[lo,hi] (shadows 65, highlights 190, midtones [105,150]),"invert":bool=false,"sampleAllLayers":bool=true,"mode":"replace|add|subtract|intersect"="replace"}"##,
+            r##"{"select":"sampledColors|reds|yellows|greens|cyans|blues|magentas|highlights|midtones|shadows|skinTones|outOfGamut"="sampledColors","color":"#rrggbb"=foreground,"colors":["#rrggbb",…]?,"points":[[x,y],…]? (eyedropper samples),"subtractPoints":[[x,y],…]? (minus eyedropper),"order":["+"|"-",…]? (click order of points and subtractPoints; default all points first),"labMinimum":[L,a,b]?,"labMaximum":[L,a,b]? (both, in place of colours and points: the box around the sampled colours, as an action keeps it; in 8-bit documents up to two decimals name the nearest step of the Lab grid),"fuzziness":0..200=40 (tones: 0..100 %=20),"detectFaces":bool=false (not available yet: refused),"localized":bool=false,"range":0..100=100 (% of the longer side),"tonalRange":level|[lo,hi] (shadows 65, highlights 190, midtones [105,150]),"invert":bool=false,"sampleAllLayers":bool=true,"mode":"replace|add|subtract|intersect"="replace"}"##,
             has_color_range_mode,
             color_range
         ),

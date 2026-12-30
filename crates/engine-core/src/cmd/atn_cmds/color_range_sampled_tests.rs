@@ -80,6 +80,8 @@ fn a_wrong_box_is_refused_and_changes_nothing() {
         json!({"labMaximum": [70, 0, 0]}),
         json!({"labMinimum": [30, 0], "labMaximum": [70, 0, 0]}),
         json!({"labMinimum": [70, 0, 0], "labMaximum": [30, 0, 0]}),
+        // The wrong way round by less than the stored precision.
+        json!({"labMinimum": [30.0000001, 0, 0], "labMaximum": [30, 0, 0]}),
         json!({"labMinimum": [30, 0, 0], "labMaximum": [70, 0, 0], "color": "#808080"}),
         json!({"labMinimum": [30, 0, 0], "labMaximum": [70, 0, 0], "points": [[5, 1]]}),
         json!({"labMinimum": [30, 0, 0], "labMaximum": [70, 0, 0], "localized": true}),
@@ -117,6 +119,7 @@ fn what_a_step_cannot_hold_stays_unsupported() {
         head().with("Mxm ", lab(20.0)).with("colorModel", D::Integer(0)),
         head().with("Mxm ", lab(70.0)).with("colorModel", D::Integer(1)),
         head().with("Mxm ", lab(70.0)),
+        head().with("Mxm ", lab(70.0)).with("Invr", D::Boolean(false)).with("colorModel", D::Integer(0)),
     ] {
         assert_eq!(imported(&d), None, "{d:?}");
     }
@@ -149,6 +152,18 @@ fn recorded_clicks_keep_their_colours_and_not_their_places() {
     let mut other = ramp(true);
     other.execute(CMD, kept).unwrap();
     assert!(levels(&other).iter().rev().eq(picked.iter()));
+}
+
+/// A subtracted click leaves the box between two steps of the Lab grid, and the step selects the same at any fuzziness.
+#[test]
+fn a_subtracted_click_replays_as_it_was() {
+    for fuzziness in [1, 40] {
+        let (picked, kept) = recorded(json!({"fuzziness": fuzziness, "points": [[90, 1], [140, 1]], "subtractPoints": [[90, 1]]}));
+        assert_eq!(selected(kept.clone()), picked, "{kept}");
+        // Also after a way through an action file.
+        let Some(Mapped::Steps(steps)) = color_range_to(CMD, &kept).map(|d| color_range_from(&d)) else { panic!("{kept}") };
+        assert_eq!(selected(steps[0].1.clone()), picked, "{steps:?}");
+    }
 }
 
 #[test]
