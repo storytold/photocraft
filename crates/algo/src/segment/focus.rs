@@ -2,11 +2,15 @@
 //!
 //! Sharpness is measured as local Laplacian energy (the classic "sum of modified Laplacian" /
 //! Laplacian focus measure, Nayar & Nakagawa, "Shape from Focus", PAMI 1994) on a working copy,
-//! normalised by its 99th percentile. `noise` subtracts a noise floor; `range` (0–1, Photoshop's
-//! "In-Focus Range") lowers the threshold as it grows. Because the local energy averages over a
-//! window of radius `r`, the thresholded mask extends into the blurry side of sharp boundaries;
-//! a banded contrast-sensitive min-cut snaps the boundary back to the sharp edge. By default the
-//! result is a hard binary mask (0 or 255); `soften_edge` adds a narrow soft transition along the
+//! normalised by its 99th percentile. `range` (`0.00..=7.50`) lowers the threshold monotonically
+//! as it grows, reaching whole-canvas selection once the effective range
+//! `range * (1 + 10 * (noise - 0.002))` reaches `7.50` (at `range` `7.50` for any `noise`, earlier
+//! as `noise` rises); `noise` (`0.002..=0.100`) widens the effective focus range so noisier images
+//! tolerate more blur. Either parameter can be omitted to compute an automatic per-image value
+//! independently. Because the local energy averages over a window of radius `r`, the thresholded
+//! mask extends into the blurry side of sharp boundaries; a banded contrast-sensitive min-cut snaps
+//! the boundary back to the sharp edge. By default the result is a hard binary mask (0 or 255);
+//! `soften_edge` adds a narrow soft transition along the
 //! edge.
 
 use photocraft_geom::Rect;
@@ -16,6 +20,32 @@ use crate::matting::{box_mean, gaussian_blur};
 
 /// Working-resolution budget (pixels).
 pub const WORK_PX: usize = 1_000_000;
+
+/// Minimum In-Focus Range value (`0.00`).
+pub const MIN_RANGE: f32 = 0.0;
+/// Maximum In-Focus Range value (`7.50`), which selects the entire canvas.
+pub const MAX_RANGE: f32 = 7.5;
+/// Minimum Image Noise Level value (`0.002`).
+pub const MIN_NOISE: f32 = 0.002;
+/// Maximum Image Noise Level value (`0.100`).
+pub const MAX_NOISE: f32 = 0.1;
+
+/// Automatic `range` fallback on a flat or empty image (`3.00`).
+pub const EMPTY_AUTO_RANGE: f32 = 3.0;
+/// Automatic `noise` fallback on a flat or empty image (`0.005`).
+pub const EMPTY_AUTO_NOISE: f32 = 0.005;
+
+/// How strongly `noise` above [`MIN_NOISE`] widens the effective focus range.
+const NOISE_RANGE_GAIN: f32 = 10.0;
+
+/// Result of [`focus_area_auto`]: the selected region (if any) together with the `range` and
+/// `noise` values that were used (either caller-supplied or computed automatically).
+#[derive(Debug, Clone)]
+pub struct FocusAreaResult {
+    pub region: Option<Region>,
+    pub range: f32,
+    pub noise: f32,
+}
 
 /// Exponential colour-contrast decay (`1 / (2 * 0.035^2)`) for the boundary-snapping min-cut.
 const EDGE_BETA: f32 = 1.0 / (2.0 * 0.035 * 0.035);
@@ -33,8 +63,9 @@ fn energy_radius(w: usize, h: usize) -> usize {
     (w.min(h) / 60).max(3)
 }
 
-/// Per-pixel normalised sharpness (`0..=1`) of `img`.
-pub fn sharpness(img: &RgbImage, noise: f32) -> Vec<f32> {
+/// Computes local modified-Laplacian energy `e`, its 25th percentile `p25`, and its 99th
+/// percentile `p99`.
+fn laplacian_energy(img: &super::RgbImage) -> (Vec<f32>, f32, f32) {
     let (w, h) = (img.w, img.h);
     let y: Vec<f32> = img.px.iter().map(|p| 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]).collect();
     let at = |x: usize, yy: usize| y[yy * w + x];
@@ -49,11 +80,67 @@ pub fn sharpness(img: &RgbImage, noise: f32) -> Vec<f32> {
     }
     let r = energy_radius(w, h);
     let e = box_mean(&lap, w, h, r);
+    if e.is_empty() {
+        return (e, 0.0, 0.0);
+    }
     let mut sorted = e.clone();
-    let k = ((sorted.len() as f32 * 0.99) as usize).min(sorted.len().saturating_sub(1));
-    let p99 = *sorted.select_nth_unstable_by(k, |a, b| a.total_cmp(b)).1;
-    let floor = noise.clamp(0.0, 1.0) * 0.5;
-    e.iter().map(|v| ((v / p99.max(1e-6)).min(1.0) - floor).max(0.0) / (1.0 - floor).max(1e-3)).collect()
+    let last = sorted.len() - 1;
+    let k99 = ((sorted.len() as f32 * 0.99) as usize).min(last);
+    let p99 = *sorted.select_nth_unstable_by(k99, |a, b| a.total_cmp(b)).1;
+    let k25 = ((sorted.len() as f32 * 0.25) as usize).min(k99);
+    let p25 = *sorted[..=k99].select_nth_unstable_by(k25, |a, b| a.total_cmp(b)).1;
+    (e, p25, p99)
+}
+
+/// Automatic Image Noise Level (`0.002..=0.100`, rounded to three decimals) from local energy.
+fn auto_noise(p25: f32, p99: f32) -> f32 {
+    if !p99.is_finite() || p99 < 1e-5 {
+        return EMPTY_AUTO_NOISE;
+    }
+    let bg = if p25.is_finite() { p25.max(0.0) } else { 0.0 };
+    let raw = (EMPTY_AUTO_NOISE + 0.015 * p99.min(1.0) + bg / 4.0).clamp(MIN_NOISE, MAX_NOISE);
+    (raw * 1000.0).round() / 1000.0
+}
+
+/// Automatic In-Focus Range (`0.00..=7.50`, rounded to two decimals) from local energy.
+fn auto_range(p25: f32, p99: f32) -> f32 {
+    if !p99.is_finite() || p99 < 1e-5 {
+        return EMPTY_AUTO_RANGE;
+    }
+    let bg = if p25.is_finite() { p25.max(0.0) } else { 0.0 };
+    let sep = ((p99 - bg) / p99).clamp(0.0, 1.0);
+    let raw = (EMPTY_AUTO_RANGE + 0.5 * sep).clamp(MIN_RANGE, MAX_RANGE);
+    (raw * 100.0).round() / 100.0
+}
+
+/// Maps `(range, noise)` to the normalised sharpness threshold `t`.
+///
+/// Works on the effective range `range * (1 + 10 * (noise - 0.002))`. Continuous and strictly
+/// decreasing in `range` until that effective range reaches [`MAX_RANGE`]: above `1.0` for very
+/// small effective ranges (selecting nothing), smoothly decreasing across the working range, and
+/// `0.0` from there on (selecting the entire canvas), so with `noise` above `0.002` the plateau
+/// starts below `range` `7.5`.
+fn threshold(range: f32, noise: f32) -> f32 {
+    let r = range.clamp(MIN_RANGE, MAX_RANGE);
+    let n = noise.clamp(MIN_NOISE, MAX_NOISE);
+    let r_eff = r * (1.0 + NOISE_RANGE_GAIN * (n - MIN_NOISE));
+    if r_eff >= MAX_RANGE {
+        return 0.0;
+    }
+    if r_eff < 0.75 {
+        return 1.0 + (0.75 - r_eff);
+    }
+    if r_eff < 1.0 {
+        return 1.0 - 2.2 * (r_eff - 0.75);
+    }
+    0.45 * ((MAX_RANGE - r_eff) / (MAX_RANGE - 1.0)).powf(1.25)
+}
+
+/// Per-pixel normalised sharpness (`0..=1`) of `img`.
+pub fn sharpness(img: &super::RgbImage, _noise: f32) -> Vec<f32> {
+    let (e, _, p99) = laplacian_energy(img);
+    let denom = p99.max(1e-6);
+    e.iter().map(|v| (v / denom).clamp(0.0, 1.0)).collect()
 }
 
 /// Separable square dilation of a boolean mask by Chebyshev radius `r`.
@@ -249,27 +336,43 @@ fn soften_region(region: Region, canvas: Rect) -> Option<Region> {
     super::trim_region(Region { bbox: area, mask })
 }
 
-/// Focus Area selection over `canvas`.
-pub fn focus_area(sampler: &dyn Sampler, canvas: Rect, range: f32, noise: f32, soften_edge: bool) -> Option<Region> {
+/// Focus Area selection over `canvas` with independent optional `range` (`0.00..=7.50`) and
+/// `noise` (`0.002..=0.100`). Omitting either computes its automatic value from the image; both
+/// used values are returned even when nothing is selected. `soften_edge` adds a narrow soft
+/// transition along the edge.
+pub fn focus_area_auto(sampler: &dyn Sampler, canvas: Rect, range: Option<f32>, noise: Option<f32>, soften_edge: bool) -> FocusAreaResult {
     if canvas.width() < 4 || canvas.height() < 4 {
-        return None;
+        return FocusAreaResult {
+            region: None,
+            range: range.filter(|v| v.is_finite()).unwrap_or(EMPTY_AUTO_RANGE).clamp(MIN_RANGE, MAX_RANGE),
+            noise: noise.filter(|v| v.is_finite()).unwrap_or(EMPTY_AUTO_NOISE).clamp(MIN_NOISE, MAX_NOISE),
+        };
     }
     let step = super::scale_for(canvas, WORK_PX);
     let img = sampler.rgb_scaled(canvas, step);
     let (w, h) = (img.w, img.h);
-    let s = sharpness(&img, noise);
-    let t = 0.05 + 0.9 * (1.0 - range.clamp(0.0, 1.0)).powi(2);
-    let bin: Vec<bool> = s.iter().map(|v| *v >= t).collect();
+    let (e, p25, p99) = laplacian_energy(&img);
+    let used_noise = noise.filter(|v| v.is_finite()).unwrap_or_else(|| auto_noise(p25, p99)).clamp(MIN_NOISE, MAX_NOISE);
+    let used_range = range.filter(|v| v.is_finite()).unwrap_or_else(|| auto_range(p25, p99)).clamp(MIN_RANGE, MAX_RANGE);
+    let t = threshold(used_range, used_noise);
+    let (fw, fh) = (canvas.width() as usize, canvas.height() as usize);
+    if t <= 0.0 {
+        return FocusAreaResult { region: Some(Region { bbox: canvas, mask: vec![255u8; fw * fh] }), range: used_range, noise: used_noise };
+    }
+    if t > 1.0 {
+        return FocusAreaResult { region: None, range: used_range, noise: used_noise };
+    }
+    let denom = p99.max(1e-6);
+    let bin: Vec<bool> = e.iter().map(|v| (v / denom).clamp(0.0, 1.0) >= t).collect();
     let rough = clean_mask(&bin, w, h, 0.05, 0.02);
     if !rough.iter().any(|v| *v) {
-        return None;
+        return FocusAreaResult { region: None, range: used_range, noise: used_noise };
     }
     let snapped = snap_boundary(&img, &rough, energy_radius(w, h));
     let mask = clean_mask(&snapped, w, h, 0.05, 0.02);
     if !mask.iter().any(|v| *v) {
-        return None;
+        return FocusAreaResult { region: None, range: used_range, noise: used_noise };
     }
-    let (fw, fh) = (canvas.width() as usize, canvas.height() as usize);
     let mut out = vec![0u8; fw * fh];
     if step <= 1 {
         for (o, &m) in out.iter_mut().zip(&mask) {
@@ -308,6 +411,13 @@ pub fn focus_area(sampler: &dyn Sampler, canvas: Rect, range: f32, noise: f32, s
         #[cfg(target_arch = "wasm32")]
         out.chunks_mut(fw).enumerate().for_each(|(y, o)| fill(y, o));
     }
-    let region = super::trim_region(Region { bbox: canvas, mask: out })?;
-    if soften_edge { soften_region(region, canvas) } else { Some(region) }
+    let region = super::trim_region(Region { bbox: canvas, mask: out });
+    let region = if soften_edge { region.and_then(|r| soften_region(r, canvas)) } else { region };
+    FocusAreaResult { region, range: used_range, noise: used_noise }
+}
+
+/// Focus Area selection over `canvas` with explicit `range` (`0.00..=7.50`) and `noise`
+/// (`0.002..=0.100`).
+pub fn focus_area(sampler: &dyn Sampler, canvas: Rect, range: f32, noise: f32, soften_edge: bool) -> Option<Region> {
+    focus_area_auto(sampler, canvas, Some(range), Some(noise), soften_edge).region
 }
