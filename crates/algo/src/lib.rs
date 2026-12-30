@@ -2247,6 +2247,9 @@ mod selected_alpha_tests {
 }
 
 #[cfg(test)]
+mod artistic_underpainting_tests;
+
+#[cfg(test)]
 mod artistic_film_grain_tests;
 #[cfg(test)]
 mod artistic_highlights_tests;
