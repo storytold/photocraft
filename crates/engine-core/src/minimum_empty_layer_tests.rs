@@ -105,6 +105,29 @@ fn a_layer_its_default_pixel_covers_is_not_empty() {
     runs(&mut s, json!({"radius": 1}));
 }
 
+/// Some imported backgrounds are opaque by default. With the canvas cleared, paint beside it keeps such a layer from
+/// being empty; erased pixels there, colour bytes and all, do not.
+#[test]
+fn paint_beside_the_canvas_of_an_opaque_default_layer_is_not_empty() {
+    for (alpha, painted) in [(1.0, true), (0.0, false)] {
+        let (mut s, _, empty) = session();
+        s.edit("beside", |doc, _| {
+            let canvas = doc.bounds();
+            let surface = doc.layer_mut(empty).unwrap().surface_mut().unwrap();
+            *surface = photocraft_raster::Surface::with_default(surface.format(), &[1.0; 4]);
+            surface.fill_rect(canvas, &[0.0; 4]);
+            surface.fill_rect(Rect::new(20, 4, 28, 12), &[0.8, 0.2, 0.1, alpha]);
+            Ok(())
+        })
+        .unwrap();
+        if painted {
+            runs(&mut s, json!({"radius": 1}));
+        } else {
+            refused(&mut s, MINIMUM, json!({"radius": 1}));
+        }
+    }
+}
+
 /// Runs `id` as `execute` or as `start` and checks the refusal leaves the document, history and journal as they were.
 fn refused_unchanged(s: &mut Session, params: Value, start_job: bool) {
     let st = s.active().unwrap();
