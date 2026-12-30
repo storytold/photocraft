@@ -151,11 +151,19 @@ fn refusal_for(app: &PhotocraftApp, pending: &Pending) -> Option<String> {
             .and_then(|st| st.doc.channels.iter().find(|channel| channel.id.is(id)))
             .is_none()
             .then(changed),
-        Target::QuickMask(id) => app
-            .session
-            .active()
-            .and_then(|st| st.doc.quick_mask.as_ref())
-            .is_none_or(|mask| !mask.id.is(id))
-            .then(changed),
+        Target::QuickMask(id) => {
+            if app
+                .session
+                .active()
+                .and_then(|st| st.doc.quick_mask.as_ref())
+                .is_none_or(|mask| !mask.id.is(id))
+            {
+                return Some(changed());
+            }
+            // Leaving Quick Mask would drop waiting Remove strokes, as `run_quick_mask` refuses; the control
+            // channel answers with this and leaves the question open instead of closing on a no-op Yes.
+            crate::retouch_ui::wait::blocks(app, "select.editInQuickMaskMode")
+                .then(|| tl!("Apply or reset the Remove strokes first").into())
+        }
     }
 }

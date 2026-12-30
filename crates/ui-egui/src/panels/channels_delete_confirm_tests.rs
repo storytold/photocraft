@@ -301,3 +301,58 @@ fn control_yes_deletes_and_no_keeps_the_channel() {
     assert_eq!(control(&mut app, "ui.dialog.confirm", json!({"choice": "yes"}))["ok"], json!(true));
     assert_eq!(names(&app), ["Alpha 2"]);
 }
+
+fn quick_mask_asked_with_pending_remove_stroke() -> (Box<PhotocraftApp>, egui::Context) {
+    let mut app = app_with_channels();
+    let ctx = app.ctx().clone();
+    app.run("select.rect", json!({"x": 8, "y": 8, "width": 16, "height": 16})).unwrap();
+    app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    footer(&mut app, &ctx, Row::QuickMask, Mods::default());
+    assert!(question(&app).is_some(), "the Quick Mask question is open");
+    app.ui.tool = crate::state::Tool::Remove;
+    crate::retouch_ui::remove_pending_add(&mut app, &[[10.0, 10.0, 1.0], [40.0, 10.0, 1.0]]);
+    assert_eq!(app.remove_pending.len(), 1, "an actual Remove stroke waits");
+    (app, ctx)
+}
+
+#[test]
+fn control_yes_on_the_quick_mask_row_with_pending_remove_strokes_reports_the_refusal() {
+    let (mut app, _ctx) = quick_mask_asked_with_pending_remove_stroke();
+    let before = steps(&app);
+    let reply = control(&mut app, "ui.dialog.confirm", json!({"choice": "yes"}));
+    assert_eq!(reply["ok"], json!(false), "{reply}");
+    assert!(reply["error"].as_str().is_some_and(|error| error.contains("Remove strokes")), "{reply}");
+    assert!(question(&app).is_some(), "the question stays open");
+    assert!(quick_mask_on(&app) && steps(&app) == before, "Quick Mask and history are untouched");
+    assert_eq!(app.remove_pending.len(), 1, "the waiting stroke is untouched");
+    // The success control: once the stroke is reset, the same open question confirms.
+    assert!(crate::retouch_ui::remove_pending_cancel(&mut app));
+    assert_eq!(control(&mut app, "ui.dialog.confirm", json!({"choice": "yes"}))["ok"], json!(true));
+    assert!(question(&app).is_none());
+    assert!(!quick_mask_on(&app));
+}
+
+#[test]
+fn control_no_on_the_quick_mask_row_keeps_quick_mask_and_pending_remove_strokes() {
+    let (mut app, _ctx) = quick_mask_asked_with_pending_remove_stroke();
+    let before = steps(&app);
+    assert_eq!(control(&mut app, "ui.dialog.confirm", json!({"choice": "no"}))["ok"], json!(true));
+    assert!(question(&app).is_none());
+    assert!(quick_mask_on(&app) && steps(&app) == before);
+    assert_eq!(app.remove_pending.len(), 1, "No drops no waiting stroke");
+}
+
+#[test]
+fn control_yes_on_the_quick_mask_row_succeeds_despite_a_stale_prior_error() {
+    let mut app = app_with_channels();
+    let ctx = app.ctx().clone();
+    app.run("select.rect", json!({"x": 8, "y": 8, "width": 16, "height": 16})).unwrap();
+    app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    footer(&mut app, &ctx, Row::QuickMask, Mods::default());
+    assert!(question(&app).is_some());
+    app.ui.status = "an earlier refusal".into();
+    app.ui.status_error = true;
+    assert_eq!(control(&mut app, "ui.dialog.confirm", json!({"choice": "yes"}))["ok"], json!(true));
+    assert!(question(&app).is_none());
+    assert!(!quick_mask_on(&app));
+}
