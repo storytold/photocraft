@@ -9,7 +9,7 @@ use craft::timeline::time::{FrameRate, Tick, TimeRange};
 use craft::timeline::ui::TransportWords;
 use craft::timeline::ui::{TransportBar, TransportButton};
 use craft::ui::buttons::{Button, IconButton};
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, clicked};
+use craft::ui::contract::{Bind, Props as _, Scroll, Show as _, ShowContainer as _, clicked};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
@@ -61,8 +61,24 @@ fn buttons() -> [TransportButton; 4] {
     [TransportButton::PlayStop, TransportButton::custom("stop", IconId::new("square"), "Stop"), TransportButton::StepBack, TransportButton::StepForward]
 }
 
-/// The `timeline` panel body.
+/// The `timeline` panel body. While the active document has no timeline, it scrolls vertically, so a group too short
+/// for it still reaches the create button under the controls.
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    if app.session.active().is_some_and(|d| d.doc.timeline.is_none()) {
+        // The stack's scroll, unlike egui's, gets the wheel in the dock's memoized body. The panel's own spacing keeps
+        // the controls where the created timeline has them.
+        let spacing = ui.spacing().item_spacing;
+        Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+            ui.spacing_mut().item_spacing = spacing;
+            contents(app, ui);
+        });
+    } else {
+        contents(app, ui);
+    }
+}
+
+/// What [`body`] shows.
+fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let now = ui.ctx().input(|i| i.time);
     if app.session.active().is_none() {
         app.ui.timeline.clock.stop(now);
