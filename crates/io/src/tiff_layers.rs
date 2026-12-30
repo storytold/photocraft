@@ -32,12 +32,13 @@ pub fn would_write_layers(doc: &Document) -> bool {
     !(single_layer(doc).is_some() && doc.layers.first().is_some_and(|l| l.locks.transparency))
 }
 
-/// `true` when a TIFF of `doc` keeps all of its layers: it has none, or nothing beyond a
-/// Background ([`would_write_layers`]), or its colour mode is one a layered TIFF holds. A Lab or
-/// Multichannel document with layers is saved as a flat TIFF (see `export_layered`), so the TIFF
+/// `true` when a TIFF of `doc` keeps the document's layers: it is not Multichannel (whose ink
+/// channels a flat TIFF merges), and either has no layers, nothing beyond a Background
+/// ([`would_write_layers`]), or a colour mode a layered TIFF holds. A Lab document with layers
+/// and any Multichannel document are saved as a flat TIFF (see `export_layered`), so the TIFF
 /// can't be that document's own file.
 pub fn keeps_layers(doc: &Document) -> bool {
-    doc.layers.is_empty() || !would_write_layers(doc) || layered_mode(doc)
+    doc.mode != ColorMode::Multichannel && (doc.layers.is_empty() || !would_write_layers(doc) || layered_mode(doc))
 }
 
 /// Save a Copy with Alpha Channels off (#19865): takes the alpha channels out of `doc` before
@@ -1441,5 +1442,37 @@ mod tests {
         }
         assert!(!decoded.load(Ordering::SeqCst), "the composite must not be decoded after the post-gate refusal");
         handle.join().expect("worker thread");
+    }
+
+    #[test]
+    fn keeps_layers_is_false_for_multichannel_without_layers() {
+        use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
+        use photocraft_doc::{AlphaChannel, Document, Layer};
+        use photocraft_geom::Size;
+        use photocraft_raster::Surface;
+
+        let mut layerless = Document::new("Inks", Size::new(4, 4), ColorMode::Multichannel, SampleType::U8);
+        let mut ink = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+        ink.fill_rect(layerless.bounds(), &[1.0]);
+        let mut channel = AlphaChannel::new("Cyan", ink);
+        channel.spot = Some((Color::BLACK, 1.0));
+        layerless.channels.push(channel);
+        assert!(layerless.layers.is_empty());
+        assert!(!super::keeps_layers(&layerless), "layerless Multichannel must not be treated as kept by a flat TIFF");
+
+        let mut with_empty_bg = layerless.clone();
+        let mut bg = Layer::raster("Background", with_empty_bg.pixel_format());
+        bg.locks.transparency = true;
+        bg.locks.position = true;
+        with_empty_bg.layers.push(bg);
+        assert!(!super::keeps_layers(&with_empty_bg), "Multichannel with empty Background row is saved as a copy");
+
+        let mut with_painted_bg = with_empty_bg.clone();
+        let bounds = with_painted_bg.bounds();
+        with_painted_bg.layers[0].surface_mut().unwrap().fill_rect(bounds, &[1.0; 4]);
+        assert!(!super::keeps_layers(&with_painted_bg), "Multichannel with painted Background is saved as a copy");
+
+        let rgb_empty = Document::new("Empty RGB", Size::new(4, 4), ColorMode::Rgb, SampleType::U8);
+        assert!(super::keeps_layers(&rgb_empty), "non-Multichannel document with no layers still keeps layers");
     }
 }
