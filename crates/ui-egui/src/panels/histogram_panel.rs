@@ -228,6 +228,9 @@ pub fn color_channels(mode: ColorMode) -> &'static [HistChannel] {
 /// The 256 bins of `channel` in `h` (counted in the space of a document of `mode`).
 pub fn bins(h: &Histograms, mode: ColorMode, channel: HistChannel) -> &[u32; 256] {
     use HistChannel::*;
+    if mode == ColorMode::Rgb && matches!(channel, Composite | Colors) {
+        return h.pooled_rgb();
+    }
     let i = match (tone_space(mode), channel) {
         (_, Luminosity) => return &h.lum,
         (ToneSpace::Rgb, Red) | (ToneSpace::Cmyk, Cyan) | (ToneSpace::Lab, A) => 1,
@@ -766,3 +769,7 @@ pub fn inspect(app: &PhotocraftApp) -> Value {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "histogram_rgb_pooled_tests.rs"]
+mod histogram_rgb_pooled_tests;

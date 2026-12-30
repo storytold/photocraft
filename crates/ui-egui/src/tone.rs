@@ -5,8 +5,8 @@
 //! space (RGB, CMYK ink brightness, Lab). The Histogram panel and the Threshold dialog's
 //! layer histogram follow the selection. Levels and Curves show the whole input.
 
-use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
+use std::sync::{Arc, OnceLock};
 
 use photocraft_doc::adjust::ToneSpace;
 use photocraft_doc::{DocId, Document, Layer, LayerContent, LayerId};
@@ -23,6 +23,8 @@ static EMPTY: [u32; 256] = [0; 256];
 pub struct Histograms {
     pub tag: u64,
     pub ch: Vec<[u32; 256]>,
+    /// Only the Histogram panel needs the pooled counts. Each count, including a preview, owns its own bins.
+    rgb_pool: OnceLock<Box<[u32; 256]>>,
     /// Luminosity of the composite (0.30 R + 0.59 G + 0.11 B), whatever the space;
     /// empty for a gray plane's.
     pub lum: [u32; 256],
@@ -37,7 +39,14 @@ pub struct Histograms {
 
 impl Default for Histograms {
     fn default() -> Self {
-        Self { tag: 0, ch: Vec::new(), lum: [0; 256], level: 0, pixel_count: 0 }
+        Self { tag: 0, ch: Vec::new(), rgb_pool: OnceLock::new(), lum: [0; 256], level: 0, pixel_count: 0 }
+    }
+}
+
+impl Histograms {
+    /// The panel counts every channel sample at its own level. The editors still use the per-pixel mean in channel 0.
+    pub(crate) fn pooled_rgb(&self) -> &[u32; 256] {
+        self.rgb_pool.get_or_init(|| Box::new(std::array::from_fn(|i| self[1][i].saturating_add(self[2][i]).saturating_add(self[3][i]))))
     }
 }
 
@@ -243,7 +252,7 @@ pub fn compute_histograms_at(doc: &Document, source: HistSource, space: ToneSpac
         }
     }
     let sel_tag = if scope == HistScope::Selection { selection_key(doc) } else { 0 };
-    Histograms { tag: tag(source, space, scope, sel_tag), ch: h, lum, level, pixel_count: pixels }
+    Histograms { tag: tag(source, space, scope, sel_tag), ch: h, rgb_pool: OnceLock::new(), lum, level, pixel_count: pixels }
 }
 
 /// The largest document counted pixel by pixel at the automatic cache level. The web build counts
