@@ -61,6 +61,15 @@ fn gif_128_dithered_below_its_size_ends_with_fewer_colours_and_a_smaller_file() 
 }
 
 #[test]
+fn size_search_keeps_the_highest_quality_that_fits() {
+    let settings = crate::web_cmds::preset_settings("JPEG High").unwrap();
+    assert!(settings.quality > 37);
+    let found = crate::web_cmds::optimize_to_size(&settings, 375, |s| Ok(usize::from(s.quality) * 10)).unwrap();
+    assert!(found.achieved);
+    assert_eq!((found.settings.quality, found.bytes), (37, 370));
+}
+
+#[test]
 fn zero_k_ends_at_the_minimum_without_an_error() {
     let mut s = photo();
     let r = estimate(&mut s, json!({"preset": "GIF 128 Dithered", "targetK": 0}));
