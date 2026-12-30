@@ -154,6 +154,8 @@ fn the_flat_export_matches_the_rgb_conversion() {
         json!([{"name": "Black", "color": "#000000"}]),
         json!([{"name": "Black", "color": "#000000"}, {"name": "Orange", "color": "#ff8000"}]),
         json!([{"name": "Black", "curve": [[0, 0], [50, 30], [100, 100]]}, {"name": "Orange", "color": "#ff8000"}]),
+        // A knee right next to black: the inks' bare paper bends fastest there, between evenly spaced stops.
+        json!([{"name": "Black", "curve": [[0, 0], [87.5, 0], [100, 100]]}]),
     ] {
         let mut s = duotone(&grays, inks.clone(), 8);
         let png = photocraft_io::export(&s.active().unwrap().doc, "png", &Default::default()).unwrap();

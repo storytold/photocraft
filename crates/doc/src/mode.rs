@@ -232,14 +232,54 @@ impl DuotonePrint<'_> {
 
 impl Duotone {
     /// A Gradient Map that turns the gray composite into the printed look; displays and flat
-    /// exports put it on top of a copy of the document.
+    /// exports put it on top of a copy of the document. Its stops are the printed colours of the
+    /// 8-bit grays that a linear gradient needs to stay within [`DISPLAY_TOLERANCE`] of every
+    /// 8-bit gray: few where the print is nearly straight, every level where it bends fast (an
+    /// ink curve's knee next to black).
     pub fn display_adjustment(&self) -> crate::Adjustment {
-        let stops = (0..=32).map(|i| {
-            let t = i as f32 / 32.0;
-            (t, self.render(t))
-        });
-        crate::Adjustment::GradientMap { stops: stops.collect(), reverse: false, dither: false, source: None }
+        let print = self.print();
+        let levels: Vec<(f32, [f32; 3])> = (0..=255u16)
+            .map(|i| {
+                let t = f32::from(i) / 255.0;
+                (t, print.color(t))
+            })
+            .collect();
+        crate::Adjustment::GradientMap { stops: display_stops(&levels), reverse: false, dither: false, source: None }
     }
+}
+
+/// How far (sRGB 0..=1, per channel) the Duotone display gradient may stray from the printed
+/// colour of an 8-bit gray: a quarter level.
+const DISPLAY_TOLERANCE: f32 = 0.25 / 255.0;
+
+/// The stops of `levels` (positions in increasing order with their colours) that a linear
+/// gradient needs to pass within [`DISPLAY_TOLERANCE`] of every one: from each stop, the next is
+/// the farthest one the straight line to it still fits. The first and the last are always kept.
+fn display_stops(levels: &[(f32, [f32; 3])]) -> Vec<(f32, [f32; 3])> {
+    let fits = |from: usize, to: usize| {
+        let (Some(&(t0, c0)), Some(&(t1, c1)), Some(between)) = (levels.get(from), levels.get(to), levels.get(from + 1..to)) else {
+            return false;
+        };
+        let span = (t1 - t0).max(f32::EPSILON);
+        between.iter().all(|(t, c)| {
+            let k = (t - t0) / span;
+            (0..3).all(|i| (c0[i] + (c1[i] - c0[i]) * k - c[i]).abs() <= DISPLAY_TOLERANCE)
+        })
+    };
+    let Some(&first) = levels.first() else { return Vec::new() };
+    let mut stops = vec![first];
+    let mut from = 0;
+    while from + 1 < levels.len() {
+        let mut to = from + 1;
+        while to + 1 < levels.len() && fits(from, to + 1) {
+            to += 1;
+        }
+        if let Some(&stop) = levels.get(to) {
+            stops.push(stop);
+        }
+        from = to;
+    }
+    stops
 }
 
 /// Piecewise-linear evaluation (Photoshop's duotone curves are 13-point linear transfer curves).
@@ -380,6 +420,31 @@ mod tests {
         assert_eq!(d.render(1.0), [1.0; 3]);
         let c = d.render(0.0);
         assert!(c[0] == 1.0 && c[1] == 1.0 && c[2] < 1e-6, "{c:?}");
+    }
+
+    #[test]
+    fn the_display_gradient_follows_every_8_bit_gray_with_few_stops() {
+        // One black ink with a straight curve, and one with a knee next to black (#30451): every
+        // 8-bit gray within a quarter level, with far fewer stops than levels where the print is
+        // smooth.
+        let knee = DuotoneInk {
+            curve: vec![CurvePoint { input: 0.0, output: 0.0 }, CurvePoint { input: 0.875, output: 0.0 }, CurvePoint { input: 1.0, output: 1.0 }],
+            ..DuotoneInk::new("Black", [0.0; 3])
+        };
+        for (ink, most) in [(DuotoneInk::new("Black", [0.0; 3]), 64), (knee, 128)] {
+            let d = Duotone { inks: vec![ink], psd_raw: None };
+            let crate::Adjustment::GradientMap { stops, .. } = d.display_adjustment() else { panic!("a Gradient Map") };
+            assert!(stops.len() <= most, "{} stops", stops.len());
+            assert_eq!((stops.first().map(|s| s.0), stops.last().map(|s| s.0)), (Some(0.0), Some(1.0)));
+            for i in 0..=255u16 {
+                let t = f32::from(i) / 255.0;
+                let w = stops.windows(2).find(|w| t <= w[1].0).expect("t within the stops");
+                let k = (t - w[0].0) / (w[1].0 - w[0].0);
+                let shown: [f32; 3] = std::array::from_fn(|c| w[0].1[c] + (w[1].1[c] - w[0].1[c]) * k);
+                let printed = d.render(t);
+                assert!((0..3).all(|k| (shown[k] - printed[k]).abs() <= 0.25 / 255.0 + 1e-6), "gray {i}: {shown:?} vs {printed:?}");
+            }
+        }
     }
 
     #[test]
