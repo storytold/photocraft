@@ -190,7 +190,10 @@ fn layer_style(s: &Session, p: &Value) -> Result<NewAsset> {
 
 /// Layers, cropped to what they show: the ones given, else the selected ones. The graphic is called as the topmost.
 fn graphic(s: &Session, p: &Value, cmd: &str) -> Result<NewAsset> {
-    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let state = s.active().ok_or(EngineError::NoDocument)?;
+    // A selection that is being moved is taken where it shows, and stays afloat.
+    let shown = crate::float_cmds::displayed(state, (0, 0));
+    let doc = shown.as_ref().unwrap_or(&state.doc);
     if !crate::layer_copy_cmds::layered(doc.mode) {
         return Err(EngineError::Other(format!("a {:?} document has no layers to keep in a library", doc.mode)));
     }
@@ -214,6 +217,8 @@ fn graphic(s: &Session, p: &Value, cmd: &str) -> Result<NewAsset> {
     // The named styles its type uses come along.
     graphic.text_styles.clone_from(&doc.text_styles);
     crate::layer_copy_cmds::adopt_text_styles(&mut graphic, &Default::default())?;
+    // So does the document's own Basic Paragraph, or type that inherits from it would gain overrides.
+    graphic.text_styles.basic.clone_from(&doc.text_styles.basic);
     let asset = Asset::Graphic { width: graphic.size.width, height: graphic.size.height };
     Ok((name, asset, Some(graphic)))
 }

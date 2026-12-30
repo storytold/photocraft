@@ -68,6 +68,11 @@ fn every_kind_of_item_is_there_after_a_restart() {
     let (pixels, text) = (layer(&s, "Box"), layer(&s, "Hello"));
     run(&mut s, "layer.layerStyle.stroke", json!({"layer": pixels, "size": 3}));
     run(&mut s, "tools.setColors", json!({"foreground": [1.0, 128.0 / 255.0, 0.0, 1.0]}));
+    s.edit("Redefine Basic Paragraph", |doc, _| {
+        doc.text_styles.basic.char_attrs.insert("tracking".into(), json!(40.0));
+        Ok(())
+    })
+    .unwrap();
     let library = create(&mut s, "Mine");
     let before = (s.active().unwrap().doc.clone(), s.active().unwrap().history.past_len(), s.active().unwrap().is_dirty());
     add(&mut s, &library, json!({"type": "color"}));
@@ -90,25 +95,27 @@ fn every_kind_of_item_is_there_after_a_restart() {
     let doc = graphic_document(&s, &library, &graphic).unwrap();
     assert!(matches!(&doc.layers[0].content, LayerContent::Text(t) if t.text == "Hello"), "still type");
     assert!(doc.size.width < 80 && doc.size.height < 60, "cropped to the text: {:?}", doc.size);
+    assert_eq!(doc.text_styles.basic, before.0.text_styles.basic);
     let both = graphic_document(&s, &library, &boxed).unwrap();
     assert_eq!(both.layers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Box", "Hello"]);
     assert_eq!((json!(both.size.width), json!(both.size.height)), (found[4]["width"].clone(), found[4]["height"].clone()));
 }
 
-/// Dropping a piece that is being moved would be a History step.
+/// Dropping a piece that is being moved would be a History step, but the graphic has it where it shows.
 #[test]
 fn a_floating_selection_stays_afloat() {
     let (mut s, _) = start(&MemBackend::default());
     picture(&mut s);
     let pixels = layer(&s, "Box");
+    let library = create(&mut s, "Mine");
+    let still = add(&mut s, &library, json!({"type": "graphic", "layer": pixels}));
     run(&mut s, "layer.select", json!({"layer": pixels}));
     run(&mut s, "select.rect", json!({"x": 30, "y": 20, "width": 10, "height": 10}));
-    run(&mut s, "select.float", json!({"dx": 5, "dy": 0}));
+    run(&mut s, "select.float", json!({"dx": -20, "dy": 0}));
     let steps = s.active().unwrap().history.past_len();
-    let library = create(&mut s, "Mine");
-    let item = add(&mut s, &library, json!({"type": "graphic", "layer": pixels}));
-    run(&mut s, "library.removeItem", json!({"library": library, "item": item}));
-    assert!(items(&mut s, &library).is_empty());
+    let moved = add(&mut s, &library, json!({"type": "graphic", "layer": pixels}));
+    let [still, moved] = [still, moved].map(|item| graphic_document(&s, &library, &item).unwrap().size);
+    assert!(moved.width > still.width && moved.height == still.height, "{still:?} {moved:?}");
     let st = s.active().unwrap();
     assert!(st.floating.is_some() && st.history.past_len() == steps);
 }
@@ -142,7 +149,7 @@ fn an_id_that_is_a_path_is_refused() {
     let library = create(&mut s, "Mine");
     let item = add(&mut s, &library, json!({"type": "color"}));
     let before = files.list().unwrap();
-    for id in ["", "..", "../index", &format!("{item}.json"), &item.to_uppercase()] {
+    for id in ["", "..", "../index", &format!("{item}.json"), "0123456789ABCDEF"] {
         assert!(s.execute("library.removeItem", json!({"library": library, "item": id})).is_err(), "{id:?}");
         assert!(s.execute("library.delete", json!({"library": id})).is_err(), "{id:?}");
         assert!(s.libraries().unwrap().delete(id).is_err(), "{id:?}");
@@ -216,6 +223,89 @@ fn an_item_written_into_a_library_that_is_being_deleted_goes_with_it() {
         assert!(s.execute(id, params).is_err(), "{id}");
         assert!(files.list().unwrap().iter().all(|(name, _)| library_file_limit(name).is_none()), "{id}: {:?}", files.list());
     }
+}
+
+/// Files on a disk with a trouble that comes and goes.
+#[derive(Clone, Default)]
+struct Troubled {
+    files: MemBackend,
+    trouble: std::sync::Arc<std::sync::Mutex<Trouble>>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Trouble {
+    #[default]
+    None,
+    /// No room for documents.
+    Full,
+    /// Library files cannot be read any more once an item is written.
+    AfterItem,
+    Unreadable,
+}
+
+impl Troubled {
+    fn set(&self, trouble: Trouble) {
+        *self.trouble.lock().unwrap() = trouble;
+    }
+
+    fn is(&self, trouble: Trouble) -> bool {
+        *self.trouble.lock().unwrap() == trouble
+    }
+}
+
+impl PresetBackend for Troubled {
+    fn list(&self) -> Result<Vec<(String, u64)>, String> {
+        self.files.list()
+    }
+    fn read(&self, name: &str, max: u64) -> Result<Vec<u8>, String> {
+        if self.is(Trouble::Unreadable) && name.matches('.').count() == 1 { Err("the disk does not answer".into()) } else { self.files.read(name, max) }
+    }
+    fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        if self.is(Trouble::Full) && name.ends_with(".pcraft") {
+            return Err("the disk is full".into());
+        }
+        if self.is(Trouble::AfterItem) && name.matches('.').count() == 2 {
+            self.set(Trouble::Unreadable);
+        }
+        self.files.write(name, bytes)
+    }
+    fn remove(&self, name: &str) -> Result<(), String> {
+        self.files.remove(name)
+    }
+}
+
+/// Only a library that is gone takes the item along.
+#[test]
+fn an_item_stays_when_its_library_cannot_be_read_for_a_moment() {
+    let disk = Troubled::default();
+    let mut s = crate::session();
+    s.attach_preset_store(open(Box::new(disk.clone())));
+    let library = create(&mut s, "Mine");
+    let item = add(&mut s, &library, json!({"type": "color"}));
+    disk.set(Trouble::AfterItem);
+    s.execute("library.renameItem", json!({"library": library, "item": item, "name": "Sea"})).ok();
+    assert!(disk.is(Trouble::Unreadable));
+    disk.set(Trouble::None);
+    assert_eq!(each(&items(&mut s, &library), "name"), ["Sea"]);
+}
+
+/// The disk was full when the store was loaded: what waits is named, and saved as soon as there is room.
+#[test]
+fn libraries_that_could_not_move_into_the_store_try_again() {
+    let mut s = crate::session();
+    picture(&mut s);
+    let library = create(&mut s, "Early");
+    let text = layer(&s, "Hello");
+    let item = add(&mut s, &library, json!({"type": "graphic", "layer": text}));
+    let disk = Troubled::default();
+    disk.set(Trouble::Full);
+    assert_eq!(s.attach_preset_store(open(Box::new(disk.clone()))).len(), 1);
+    let problems = |s: &mut Session| run(s, "library.get", json!({"library": library}))["problems"].as_array().unwrap().len();
+    assert_eq!(problems(&mut s), 1);
+    disk.set(Trouble::None);
+    assert_eq!(problems(&mut s), 0);
+    let (s, _) = start(&disk.files);
+    assert_eq!(graphic_document(&s, &library, &item).unwrap().layers.len(), 1);
 }
 
 #[test]

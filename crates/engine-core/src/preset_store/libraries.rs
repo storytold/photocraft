@@ -220,6 +220,8 @@ pub struct Libraries<'a> {
     files: &'a dyn PresetBackend,
     /// Whether they are still there after a restart.
     pub stored: bool,
+    /// Why libraries made before the store was loaded are not all in it yet. Every use tries again.
+    waiting: Option<String>,
 }
 
 type Outcome<T> = std::result::Result<T, String>;
@@ -240,6 +242,14 @@ impl Libraries<'_> {
 
     fn remove(&self, file: &FileName) -> Outcome<()> {
         self.files.remove(&file.to_string())
+    }
+
+    /// Whether the library was deleted, or is being deleted. One that cannot be read is still there.
+    fn deleted(&self, library: &str) -> bool {
+        match self.read(&FileName::library(library)) {
+            Ok(bytes) => Record::decode(&bytes, LIBRARY_FORMAT).is_ok_and(|record| record.deleted),
+            Err(e) => missing_file(&e),
+        }
     }
 
     /// The library's record; an error for one that is gone or being deleted.
@@ -272,7 +282,7 @@ impl Libraries<'_> {
         for file in files.keys().filter(|file| file.item.is_some() && file.extension == RECORD) {
             *items.entry(&file.library).or_default() += 1;
         }
-        let mut listing = Listing { found: Vec::new(), problems: Vec::new() };
+        let mut listing = Listing { found: Vec::new(), problems: self.waiting.iter().cloned().collect() };
         for file in files.keys().filter(|file| file.item.is_none()) {
             let items = items.remove(file.library.as_str()).unwrap_or_default();
             match self.read(file).and_then(|bytes| Record::decode(&bytes, LIBRARY_FORMAT)) {
@@ -293,7 +303,7 @@ impl Libraries<'_> {
     pub fn items(&self, library: &str) -> Outcome<Listing<LibraryItem>> {
         self.library(library)?;
         let files = self.names()?;
-        let mut listing = Listing { found: Vec::new(), problems: Vec::new() };
+        let mut listing = Listing { found: Vec::new(), problems: self.waiting.iter().cloned().collect() };
         for (file, size) in files.iter().filter(|(file, _)| file.library == library && file.extension == RECORD) {
             let Some(id) = &file.item else { continue };
             let document = files.get(&FileName::item(library, id, DOCUMENT));
@@ -376,12 +386,14 @@ impl Libraries<'_> {
     }
 
     /// Writes an item's record. Another program may have deleted the library since it was read: it removed the items it saw,
-    /// and this one goes too.
+    /// and this one goes too. After any other error it stays.
     fn write_item(&self, record: &FileName, bytes: &[u8]) -> Outcome<()> {
         self.write(record, bytes)?;
-        self.library(&record.library).map(|_| ()).inspect_err(|_| {
+        if self.deleted(&record.library) {
             self.remove(record).ok();
-        })
+            return Err(format!("there is no library `{}`", record.library));
+        }
+        Ok(())
     }
 
     pub fn rename_item(&self, library: &str, item: &str, name: &str) -> Outcome<()> {
@@ -431,7 +443,7 @@ fn from_value<T: DeserializeOwned>(value: &Value) -> Outcome<T> {
 
 /// Finishes what an earlier run began to delete, and returns a message for each library that cannot be read.
 pub(super) fn check(files: &dyn PresetBackend) -> Vec<String> {
-    let libraries = Libraries { files, stored: true };
+    let libraries = Libraries { files, stored: true, waiting: None };
     let names = match libraries.names() {
         Ok(names) => names,
         // Said of the store as a whole already.
@@ -445,22 +457,26 @@ pub(super) fn check(files: &dyn PresetBackend) -> Vec<String> {
     libraries.list().map(|listing| listing.problems).unwrap_or_default()
 }
 
-/// Libraries made before the store was loaded move into it. A failed write is the warning returned.
+/// Libraries made before the store was loaded move into it. The warning returned says why some did not yet.
 pub(super) fn write_kept_in_memory(s: &Session) -> Option<String> {
-    let memory = &s.slot::<UnsavedLibraries>().ok()?.0;
-    let store = Libraries { files: s.preset_store()?.backend.as_ref(), stored: true };
-    let kept = Libraries { files: memory, stored: false };
-    let mut names: Vec<FileName> = kept.names().ok()?.into_keys().collect();
+    of(s).ok()?.waiting
+}
+
+/// Moves the files of `kept` into `store`. A file leaves the memory only once it is written, and the next try goes on from
+/// there.
+fn move_kept(kept: &MemBackend, store: &dyn PresetBackend) -> Outcome<()> {
+    let kept = Libraries { files: kept, stored: false, waiting: None };
+    let mut names: Vec<FileName> = kept.names()?.into_keys().collect();
     // The library, then the documents, then the items that need them.
     names.sort_by_key(|file| (file.item.is_some(), file.extension == RECORD));
-    let moved = names.iter().try_for_each(|file| store.write(file, &kept.read(file)?).and_then(|()| kept.remove(file)));
-    moved.err().map(|e| format!("Couldn't save the libraries made before the preset store was loaded: {e}"))
+    names.iter().try_for_each(|file| store.write(&file.to_string(), &kept.read(file)?).and_then(|()| kept.remove(file)))
 }
 
 /// The session's libraries, behind [`PresetStoreExt::libraries`].
 pub(super) fn of(s: &Session) -> Result<Libraries<'_>> {
-    Ok(match s.preset_store() {
-        Some(store) => Libraries { files: store.backend.as_ref(), stored: true },
-        None => Libraries { files: &s.slot::<UnsavedLibraries>()?.0, stored: false },
-    })
+    let kept = &s.slot::<UnsavedLibraries>()?.0;
+    let Some(store) = s.preset_store() else { return Ok(Libraries { files: kept, stored: false, waiting: None }) };
+    let files = store.backend.as_ref();
+    let waiting = move_kept(kept, files).err().map(|e| format!("Libraries made before the preset store was loaded are not all saved yet: {e}"));
+    Ok(Libraries { files, stored: true, waiting })
 }
