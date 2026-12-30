@@ -1303,7 +1303,14 @@ fn answer_asks(app: &mut PhotocraftApp, id: DialogId) {
         }
         None => {
             if let Some(options) = super::auto_color_options::live_change(app, id) {
-                levels_auto_with(app, id, &options);
+                // Only an algorithm the target can run now: after a conversion under the dialog (RGB to Grayscale) the
+                // options still show what it opened with, and a live run would only report that. OK still does.
+                follow_target(app, id);
+                feed_levels_depth(app);
+                let runs = levels_setup(app, id).is_some_and(|setup| super::auto_color_options::supported(&setup, options.algorithm));
+                if runs && levels_auto_with(app, id, &options) {
+                    super::auto_color_options::live_ran(app, id, options);
+                }
             }
         }
     }
@@ -1329,27 +1336,29 @@ fn levels_setup(app: &PhotocraftApp, id: DialogId) -> Option<EditorSetup> {
 /// Auto runs again with `options` over the histograms the dialog shows and its rows go into the dialog's value, as the Auto button's do. An algorithm that
 /// cannot run for this target is reported and leaves the value as it is. The target is the document as it is now: after
 /// a conversion to another colour mode under the dialog, the histograms counted before it are not used, and a target
-/// that is gone is reported like an algorithm that cannot run.
-fn levels_auto_with(app: &mut PhotocraftApp, id: DialogId, options: &super::auto_color_options::AutoOptions) {
+/// that is gone is reported like an algorithm that cannot run. Whether it wrote rows.
+fn levels_auto_with(app: &mut PhotocraftApp, id: DialogId, options: &super::auto_color_options::AutoOptions) -> bool {
     // The answer can come in the pass right after a conversion, before the dialog followed it, or with no pass in
     // between (two control requests in a row): the depth the algorithms are judged by is read now.
     follow_target(app, id);
     feed_levels_depth(app);
-    let Some(setup) = levels_setup(app, id) else { return };
+    let Some(setup) = levels_setup(app, id) else { return false };
     // A target that does not resolve now (a Smart Filter's document left the front, automation addressed a layer that
     // is not there) has no histograms: the ones the dialog kept were counted on another target.
     let gone = app.adjust_open.as_ref().is_none_or(|open| target_context(app, open.smart_filter.as_ref(), &open.recorded).is_err());
-    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id) else { return };
-    let AdjustValue::Levels { levels } = &dialog.value().value else { return };
+    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id) else { return false };
+    let AdjustValue::Levels { levels } = &dialog.value().value else { return false };
     let found = if gone || setup.stale { Err(target_unavailable()) } else { super::auto_color_options::levels_auto(&setup, options, levels) };
     match found {
         Ok(levels) => {
             dialog.value_mut().value = AdjustValue::Levels { levels };
             clear_auto_error(app);
+            true
         }
         Err(error) => {
             app.ui.status = error;
             app.ui.status_error = true;
+            false
         }
     }
 }

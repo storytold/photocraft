@@ -416,15 +416,22 @@ pub(crate) fn is_open_for(app: &PhotocraftApp, parent: DialogId) -> bool {
 
 /// The options Auto runs with again over `parent` while the dialog stays open (#28031): once when it opens and then
 /// after each change of the algorithm or a Clip value, and only for an algorithm that can run for the target. `None`
-/// when nothing changed since the last run, or the dialog is not open over `parent`.
-pub(crate) fn live_change(app: &mut PhotocraftApp, parent: DialogId) -> Option<AutoOptions> {
-    let dialog = app.framework.dialogs.get_mut::<AutoOptionsDialog>().filter(|dialog| dialog.parent == parent)?;
+/// when they already ran ([`live_ran`]), or the dialog is not open over `parent`.
+pub(crate) fn live_change(app: &PhotocraftApp, parent: DialogId) -> Option<AutoOptions> {
+    let dialog = app.framework.dialogs.get::<AutoOptionsDialog>().filter(|dialog| dialog.parent == parent)?;
     let running = dialog.running();
     if !dialog.is_available(running.algorithm) || dialog.ran.as_ref() == Some(&running) {
         return None;
     }
-    dialog.ran = Some(running.clone());
     Some(running)
+}
+
+/// Records that Auto ran with `options` over `parent` and wrote its rows, so [`live_change`] waits for the next change.
+/// A run that wrote nothing (the target was gone) is not recorded and runs again.
+pub(crate) fn live_ran(app: &mut PhotocraftApp, parent: DialogId, options: AutoOptions) {
+    if let Some(dialog) = app.framework.dialogs.get_mut::<AutoOptionsDialog>().filter(|dialog| dialog.parent == parent) {
+        dialog.ran = Some(options);
+    }
 }
 
 /// How the dialog over a parent ended.
