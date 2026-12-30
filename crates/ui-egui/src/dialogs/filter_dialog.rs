@@ -932,6 +932,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 (true, "style") => p.access_key('S'),
                 _ => p,
             };
+            if command == "filter.noise.reduceNoise" && REDUCE_NOISE_SLIDERS.contains(&p.key.as_str()) {
+                p = p.decimals(0).whole_only_inline_range();
+            }
             if command == "filter.stylize.tiles" && TILES_SLIDERS.contains(&p.key.as_str()) {
                 p = p.decimals(0);
             }
@@ -2425,6 +2428,14 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
             opening.set(key, field);
         }
     }
+    // A recorded filter bypasses the slider's rounding when its values are overlaid.
+    if command == "filter.noise.reduceNoise" {
+        for key in REDUCE_NOISE_SLIDERS {
+            if let Some(value) = opening.number(key) {
+                opening.set(key, value.round());
+            }
+        }
+    }
     // The rows show Color and Midtone as whole numbers, so OK sends what they show.
     if command == super::shadows_highlights_dialog::COMMAND {
         super::shadows_highlights_dialog::whole_signed(&mut opening);
@@ -2488,6 +2499,7 @@ fn warp_text_row(app: &PhotocraftApp, command: &str, p: Param) -> Param {
 }
 
 const WAVE_SLIDERS: [&str; 5] = ["generators", "wavelengthMin", "wavelengthMax", "amplitudeMin", "amplitudeMax"];
+const REDUCE_NOISE_SLIDERS: [&str; 4] = ["strength", "preserveDetails", "reduceColorNoise", "sharpenDetails"];
 const TILES_SLIDERS: [&str; 2] = ["count", "maxOffset"];
 
 fn wave_slider_row(command: &str, p: Param) -> Param {
@@ -2521,6 +2533,17 @@ fn apply_whole_crystallize_size(command: &str, fields: &DialogFields, params: &m
         && let Some(size) = fields.number("cellSize")
     {
         params.insert("cellSize".into(), json!(size.round_ties_even()));
+    }
+}
+
+/// Older Reduce Noise dialogs could save fractions. Match the row's precision even before the first edit.
+fn apply_whole_reduce_noise_values(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
+    if command == "filter.noise.reduceNoise" {
+        for key in REDUCE_NOISE_SLIDERS {
+            if let Some(value) = fields.number(key).filter(|v| v.fract() != 0.0) {
+                params.insert(key.into(), json!(value.round()));
+            }
+        }
     }
 }
 
@@ -2643,6 +2666,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     }
     apply_whole_crystallize_size(command, fields, &mut map);
     apply_whole_tiles_values(command, fields, &mut map);
+    apply_whole_reduce_noise_values(command, fields, &mut map);
     if command == rows::RADIAL_BLUR
         && let Some([x, y]) = fields.point("center")
     {
