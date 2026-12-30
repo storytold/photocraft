@@ -329,34 +329,72 @@ fn small_selection_on_sparse_layer_and_mask_with_distant_off_canvas_content_does
 #[test]
 fn off_canvas_disjoint_selection_on_small_document_reserves_actual_develop_area() {
     // A 64×64 document with selected pixels at (0, 0) and (16384, 16384) produces a 16385×16385
-    // develop rectangle (268 MP): it passes MAX_RAW_PIXELS on 64-bit, but requires ~16 GiB of
-    // working memory (far more than the 64×64 canvas's 256 KiB) and exceeds a 32-bit allocation.
+    // develop rectangle (268 MP): it passes MAX_RAW_PIXELS on 64-bit, but requires ~16 GiB (8-bit)
+    // or ~20 GiB (RGBA f32 float blend peak) of working memory and exceeds a 32-bit allocation.
+    for (depth, expected_bytes_per_px) in [(8u8, 64u64), (16, 64), (32, 80)] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 64, "height": 64, "depth": depth, "background": "white"})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+
+        // Without a selection, RGBA f32 does not run `blend_selection_area`, so it reserves 64 B/px;
+        // an identity run on a pixel layer reserves 0 bytes.
+        {
+            let st = s.active().unwrap();
+            let layer = st.active_layer.unwrap();
+            let no_sel = crate::lens_cmds::raw_working_bytes(&st.doc, layer, &json!({}), false, false).unwrap();
+            assert_eq!(no_sel, 64u64 * 64u64 * 64u64, "depth {depth}: unselected canvas reserves 64 B/px");
+            let ident = crate::lens_cmds::raw_working_bytes(&st.doc, layer, &json!({}), false, true).unwrap();
+            assert_eq!(ident, 0, "depth {depth}: identity run on a pixel layer reserves 0 bytes");
+        }
+
+        s.edit("seed disjoint off-canvas selection", |doc, _| {
+            let mut sel = Surface::new(photocraft_color::PixelFormat::GRAY8);
+            sel.write_pixel(0, 0, &[1.0]);
+            sel.write_pixel(16384, 16384, &[1.0]);
+            doc.selection = Some(sel);
+            Ok(())
+        })
+        .unwrap();
+
+        let st = s.active().unwrap();
+        let layer = st.active_layer.unwrap();
+        let expected_bytes = 16385u64 * 16385u64 * expected_bytes_per_px;
+        let reserved = crate::lens_cmds::raw_working_bytes(&st.doc, layer, &json!({}), false, false).unwrap();
+        assert_eq!(reserved, expected_bytes, "depth {depth}: working reservation must reflect the 16385×16385 develop area");
+
+        // Under a 32-bit (wasm32) single-allocation cap (i32::MAX), 16385×16385 RGBA f32 (>4 GiB)
+        // must be rejected before allocating any buffer.
+        let wasm_err = crate::lens_cmds::raw_working_bytes_with_limit(&st.doc, layer, &json!({}), false, false, i32::MAX as usize).unwrap_err();
+        assert!(wasm_err.to_string().contains("too large"), "depth {depth}: 32-bit limit rejects >2 GiB RGBA buffer: {wasm_err}");
+    }
+
+    // End-to-end refusal that does not depend on process-wide memory policy or host RAM: a
+    // disjoint selection spanning > MAX_RAW_PIXELS (20002×20002 > 400 MP) is rejected before
+    // allocating or touching the memory budget.
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 64, "height": 64, "background": "white"})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
-    s.edit("seed disjoint off-canvas selection", |doc, _| {
+    s.edit("seed oversized disjoint selection", |doc, _| {
         let mut sel = Surface::new(photocraft_color::PixelFormat::GRAY8);
         sel.write_pixel(0, 0, &[1.0]);
-        sel.write_pixel(16384, 16384, &[1.0]);
+        sel.write_pixel(20001, 20001, &[1.0]);
         doc.selection = Some(sel);
         Ok(())
     })
     .unwrap();
-
-    let st = s.active().unwrap();
-    let layer = st.active_layer.unwrap();
-    let expected_bytes = 16385u64 * 16385u64 * 64u64;
-    let reserved = crate::lens_cmds::raw_working_bytes(&st.doc, layer, &json!({}), false, false).unwrap();
-    assert_eq!(reserved, expected_bytes, "working reservation must reflect the 16385×16385 develop area");
-
-    // Under a 32-bit (wasm32) single-allocation cap (i32::MAX), 16385×16385 RGBA f32 (>4 GiB)
-    // must be rejected before allocating any buffer.
-    let wasm_err = crate::lens_cmds::raw_working_bytes_with_limit(&st.doc, layer, &json!({}), false, false, i32::MAX as usize).unwrap_err();
-    assert!(wasm_err.to_string().contains("too large"), "32-bit limit rejects >2 GiB RGBA buffer: {wasm_err}");
-
-    // End-to-end execution is refused against the default 8 GiB memory ceiling without allocating.
     let err = s.execute(RAW, json!({"exposure": 1.0})).unwrap_err();
-    assert!(err.to_string().contains("working memory") || err.to_string().contains("too large"), "expected memory/size refusal, got: {err}");
+    assert!(err.to_string().contains("too large"), "expected deterministic size refusal, got: {err}");
+
+    // On a Smart Object, even an identity RAW filter still re-renders the smart filter stack, so
+    // it retains the canvas working-memory reservation rather than shortcutting to 0.
+    let mut smart = crate::session();
+    smart.execute("file.new", json!({"width": 64, "height": 64, "depth": 32, "background": "white"})).unwrap();
+    smart.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    smart.execute("select.rect", json!({"x": 8, "y": 8, "width": 16, "height": 16})).unwrap();
+    let st = smart.active().unwrap();
+    let layer = st.active_layer.unwrap();
+    let smart_ident = crate::lens_cmds::raw_working_bytes(&st.doc, layer, &json!({}), false, true).unwrap();
+    assert_eq!(smart_ident, 64u64 * 64u64 * 64u64, "identity RAW on a Smart Object keeps its canvas reservation");
 }
 
 #[test]
@@ -395,8 +433,15 @@ fn large_sparse_canvas_with_small_selection_reserves_only_selection_area_for_pix
     assert_eq!(after.rgba(0, 0), before.rgba(0, 0), "outside selection untouched");
 
     // Targeted channel/mask path still materialises doc.bounds() in channel_surface_for_filter, so
-    // its reservation accounts for full-canvas channel materialisation and refuses before allocating.
+    // its reservation accounts for full-canvas channel materialisation (independent of host RAM).
     s.execute("layer.layerMask.revealAll", json!({})).unwrap();
-    let mask_err = s.execute(RAW, json!({"exposure": -1.0, "target": "mask"})).unwrap_err();
-    assert!(mask_err.to_string().contains("working memory"), "full-canvas channel materialisation must be refused before allocating: {mask_err}");
+    let st = s.active().unwrap();
+    let layer = st.active_layer.unwrap();
+    let mask_fmt = st.doc.layer(layer).unwrap().mask.as_ref().unwrap().surface.format();
+    let expected_channel = 65536u64 * 65536u64 * (mask_fmt.channels() as u64 * 4 + mask_fmt.bytes_per_pixel() as u64);
+    let mask_params = json!({"target": "mask"});
+    let reserved = crate::lens_cmds::raw_working_bytes(&st.doc, layer, &mask_params, true, false).unwrap();
+    assert_eq!(reserved, expected_channel + 48u64 * 48u64 * 64u64, "channel path reserves full-canvas materialisation plus selection develop");
+    let mask_err = crate::lens_cmds::raw_working_bytes_with_limit(&st.doc, layer, &mask_params, true, false, i32::MAX as usize).unwrap_err();
+    assert!(mask_err.to_string().contains("working memory"), "full-canvas channel materialisation exceeds 32-bit allocation cap: {mask_err}");
 }

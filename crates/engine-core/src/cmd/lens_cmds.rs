@@ -732,33 +732,46 @@ pub(crate) fn raw_working_bytes_with_limit(doc: &Document, layer: LayerId, p: &V
     let mem_err = || EngineError::Other("not enough working memory for this operation; reduce its region or use a streaming format".into());
     // A targeted layer mask, alpha channel or Quick Mask runs `channel_surface_for_filter`,
     // which materialises the full canvas into a dense f32 buffer and writes its tiles.
-    let channel_bytes = if channel {
+    let (channel_bytes, target_fmt) = if channel {
         if let Ok(surf) = crate::channel_cmds::read_target_surface(doc, Some(layer), p) {
+            let fmt = surf.format();
             let canvas_px = doc.size.area();
-            let channels = surf.format().channels();
+            let channels = fmt.channels();
             let buf_bytes = usize::try_from(canvas_px)
                 .ok()
                 .and_then(|px| px.checked_mul(channels))
                 .and_then(|samples| samples.checked_mul(std::mem::size_of::<f32>()))
                 .filter(|&bytes| bytes <= max_alloc)
                 .ok_or_else(mem_err)?;
-            let tile_bytes = canvas_px.checked_mul(surf.format().bytes_per_pixel() as u64).ok_or_else(mem_err)?;
-            (buf_bytes as u64).checked_add(tile_bytes).ok_or_else(mem_err)?
+            let tile_bytes = canvas_px.checked_mul(fmt.bytes_per_pixel() as u64).ok_or_else(mem_err)?;
+            ((buf_bytes as u64).checked_add(tile_bytes).ok_or_else(mem_err)?, Some(fmt))
         } else {
-            0
+            (0, None)
         }
     } else {
-        0
+        (0, doc.layer(layer).and_then(Layer::surface).map(Surface::format))
     };
-    if identity {
+    let smart_target = is_smart_raw_target(doc, layer, p);
+    // An identity RAW run on a pixel layer or targeted channel skips both develop and selection
+    // blending, so only channel materialisation (if any) needs a reservation. A Smart Object still
+    // re-renders its filter stack in `add_smart_filter_in`, so keep its working-memory reservation.
+    if identity && !smart_target {
         return Ok(channel_bytes);
     }
     let area = camera_raw_cmd_area(doc, layer, p);
     let Some(len) = raw_pixels_within(area, max_alloc) else {
         return Err(raw_too_large(area));
     };
-    // 64 bytes/px covers the RGBA f32 buffer, develop intermediates, and output/blend buffers.
-    let develop_bytes = (len as u64).checked_mul(64).ok_or_else(|| raw_too_large(area))?;
+    let fmt = target_fmt.unwrap_or_else(|| doc.pixel_format());
+    let has_selection = !smart_target && selection_bounds(doc.selection.as_ref()).is_some();
+    // 64 bytes/px covers the RGBA f32 buffer, develop intermediates, and output tiles. When a
+    // selection blends the developed rectangle back onto the surface, `blend_selection_area` holds
+    // `o`, `w`, and `r` (3 × channels × f32) alongside both the developed tiles and the
+    // copy-on-write output tiles (2 × bytes_per_pixel) — 80 bytes/px for RGBA f32.
+    let blend_bytes_per_px =
+        if has_selection { (fmt.channels() as u64) * 3 * (std::mem::size_of::<f32>() as u64) + (fmt.bytes_per_pixel() as u64) * 2 } else { 0 };
+    let bytes_per_px = 64u64.max(blend_bytes_per_px);
+    let develop_bytes = (len as u64).checked_mul(bytes_per_px).ok_or_else(|| raw_too_large(area))?;
     develop_bytes.checked_add(channel_bytes).ok_or_else(|| raw_too_large(area))
 }
 
