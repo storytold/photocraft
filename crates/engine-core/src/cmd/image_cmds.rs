@@ -865,13 +865,7 @@ fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
 pub(crate) fn flatten_whole(doc: &Document, cmd: &str) -> Result<photocraft_compose::Buffer> {
     let (w, h) = (doc.size.width, doc.size.height);
     let count = u64::from(w) * u64::from(h);
-    let operation = if cmd == "image.trim" {
-        "trim"
-    } else if cmd == "image.duplicate" {
-        "duplicate merged"
-    } else {
-        "flatten"
-    };
+    let operation = if cmd == "image.duplicate" { "duplicate merged" } else { "flatten" };
     let too_large =
         || bad(cmd, format!("the document ({w} x {h} px) is too large to {operation} (flatten limit {} pixels)", photocraft_compose::MAX_RENDER_PIXELS));
     if count > photocraft_compose::MAX_RENDER_PIXELS {
@@ -1689,13 +1683,8 @@ fn turned_crop_source(old: Size, new: Size, angle: f64, target: Rect) -> Rect {
 /// application greys the choice and refuses it from a script (#26687). An ordinary bottom layer with its transparency
 /// and position locked looks like a Background, but it still trims where it can leave a margin of the flattened image
 /// clear: with a pixel inside the canvas that is clear (pixels outside it do not count), opacity or fill below full,
-/// a layer or vector mask, or Blend If. A canvas over the compositor's render cap is not judged: every Trim of it fails
-/// in [`flatten_whole`].
+/// a layer or vector mask, or Blend If.
 pub fn trim_transparent_refused(doc: &photocraft_doc::Document) -> bool {
-    // Over the compositor's render cap every Trim fails in `flatten_whole`; leave that to it rather than scan the canvas.
-    if u64::from(doc.size.width) * u64::from(doc.size.height) > photocraft_compose::MAX_RENDER_PIXELS {
-        return false;
-    }
     doc.background().is_some_and(|background| {
         background.visible
             && background.opacity >= 1.0
@@ -1714,6 +1703,9 @@ pub fn trim_transparent_refused(doc: &photocraft_doc::Document) -> bool {
 fn covers_canvas(surface: &Surface, canvas: Rect) -> bool {
     if !surface.format().alpha {
         return true;
+    }
+    if surface.tile_count() == 0 {
+        return !surface.default_is_clear();
     }
     // A clear default with the covered pixels short of the canvas, off-canvas ones included, already settles it.
     if surface.default_is_clear() && !surface.covered_bounds().contains_rect(&canvas) {
@@ -1738,6 +1730,393 @@ fn covers_canvas(surface: &Surface, canvas: Rect) -> bool {
     })
 }
 
+/// Maximum width of a single horizontal render chunk in [`scan_trim_subrect`], keeping every band
+/// within ~[`photocraft_compose::BAND_PIXELS`] even on ultra-wide panoramas.
+const TRIM_MAX_CHUNK_WIDTH: i32 = 16_384;
+/// Default width of a vertical edge strip when scanning inward from the left or right edge.
+const TRIM_STRIP_WIDTH: i32 = 256;
+
+fn union_non_empty(a: Rect, b: Rect) -> Rect {
+    if a.is_empty() {
+        b
+    } else if b.is_empty() {
+        a
+    } else {
+        a.union(&b)
+    }
+}
+
+/// Renders one canvas pixel through the same compositing path as [`photocraft_compose::flatten`].
+fn render_trim_pixel(doc: &Document, x: i32, y: i32) -> Result<[f32; 4]> {
+    let mut out = None;
+    let rect = Rect::from_xywh(x, y, 1, 1);
+    photocraft_compose::try_render_bands(doc, rect, 0, |band| -> std::result::Result<(), Infallible> {
+        if let Some(&px) = band.px.first() {
+            out = Some(px);
+        }
+        Ok(())
+    })
+    .map_err(|error| match error {
+        photocraft_compose::RenderBandsError::Allocation(error) => EngineError::Other(format!("could not trim document: {error}")),
+        photocraft_compose::RenderBandsError::Sink(never) => match never {},
+    })?;
+    out.ok_or_else(|| EngineError::Other("could not trim document: compositor returned no pixel".into()))
+}
+
+/// Scans `rect` in bounded horizontal chunks and bands, returning the tight bounding box of all
+/// pixels satisfying `differs` (or [`Rect::EMPTY`] when none qualify).
+fn scan_trim_subrect(doc: &Document, rect: Rect, chunk_w: i32, band_rows: i32, differs: &impl Fn([f32; 4]) -> bool) -> Result<Rect> {
+    if rect.is_empty() {
+        return Ok(Rect::EMPTY);
+    }
+    let chunk_w = chunk_w.max(1);
+    let mut found = Rect::EMPTY;
+    let mut x = rect.x0;
+    while x < rect.x1 {
+        let x1 = x.saturating_add(chunk_w).min(rect.x1);
+        let chunk = Rect::new(x, rect.y0, x1, rect.y1);
+        photocraft_compose::try_render_bands(doc, chunk, band_rows, |band| -> std::result::Result<(), Infallible> {
+            let w = band.rect.width() as usize;
+            if w == 0 {
+                return Ok(());
+            }
+            for (row_idx, row) in band.px.chunks_exact(w).enumerate() {
+                let Some(first_x) = row.iter().position(|&q| differs(q)) else {
+                    continue;
+                };
+                let last_x = row.iter().rposition(|&q| differs(q)).unwrap_or(first_x);
+                let y = band.rect.y0 + row_idx as i32;
+                let row_rect = Rect::new(band.rect.x0 + first_x as i32, y, band.rect.x0 + last_x as i32 + 1, y + 1);
+                found = union_non_empty(found, row_rect);
+            }
+            Ok(())
+        })
+        .map_err(|error| match error {
+            photocraft_compose::RenderBandsError::Allocation(error) => EngineError::Other(format!("could not trim document: {error}")),
+            photocraft_compose::RenderBandsError::Sink(never) => match never {},
+        })?;
+        x = x1;
+    }
+    Ok(found)
+}
+
+/// Chunk, band and strip sizes for [`find_trim_bounds`].
+#[derive(Clone, Copy)]
+struct TrimScanLayout {
+    chunk_w: i32,
+    band_h: i32,
+    strip_w: i32,
+    band_rows: i32,
+}
+
+impl TrimScanLayout {
+    fn for_canvas(canvas: Rect) -> Self {
+        let band_h = photocraft_compose::band_rows_for(canvas.width().min(TRIM_MAX_CHUNK_WIDTH as u32), 0);
+        Self { chunk_w: TRIM_MAX_CHUNK_WIDTH, band_h, strip_w: TRIM_STRIP_WIDTH, band_rows: 0 }
+    }
+}
+
+/// Scans `area` inward from the requested sides `(left, top, right, bottom)` in bounded bands and
+/// strips, stopping each edge scan as soon as a qualifying pixel is found.
+fn scan_trim_edges(doc: &Document, area: Rect, sides: [bool; 4], layout: TrimScanLayout, differs: &impl Fn([f32; 4]) -> bool) -> Result<Rect> {
+    let [left, top, right, bottom] = sides;
+    if area.is_empty() || !(left || top || right || bottom) {
+        return Ok(Rect::EMPTY);
+    }
+    let band_h = layout.band_h.max(1);
+    let strip_w = layout.strip_w.max(1);
+    let mut found = Rect::EMPTY;
+
+    if top || bottom {
+        let mut top_scanned_y1 = area.y0;
+        if top {
+            let mut y = area.y0;
+            while y < area.y1 {
+                let y1 = y.saturating_add(band_h).min(area.y1);
+                let part = scan_trim_subrect(doc, Rect::new(area.x0, y, area.x1, y1), layout.chunk_w, layout.band_rows, differs)?;
+                top_scanned_y1 = y1;
+                if !part.is_empty() {
+                    found = union_non_empty(found, part);
+                    break;
+                }
+                y = y1;
+            }
+            if found.is_empty() {
+                return Ok(Rect::EMPTY);
+            }
+        }
+        if bottom {
+            let stop_y = if top { top_scanned_y1 } else { area.y0 };
+            let mut y1 = area.y1;
+            while y1 > stop_y {
+                let y0 = y1.saturating_sub(band_h).max(stop_y);
+                let part = scan_trim_subrect(doc, Rect::new(area.x0, y0, area.x1, y1), layout.chunk_w, layout.band_rows, differs)?;
+                if !part.is_empty() {
+                    found = union_non_empty(found, part);
+                    break;
+                }
+                y1 = y0;
+            }
+            if found.is_empty() {
+                return Ok(Rect::EMPTY);
+            }
+        }
+        let v_y0 = if top { found.y0 } else { area.y0 };
+        let v_y1 = if bottom { found.y1 } else { area.y1 };
+        if left {
+            let mut x0 = area.x0;
+            while x0 < found.x0 {
+                let x1 = x0.saturating_add(strip_w).min(found.x0);
+                let part = scan_trim_subrect(doc, Rect::new(x0, v_y0, x1, v_y1), layout.chunk_w, layout.band_rows, differs)?;
+                if !part.is_empty() {
+                    found = union_non_empty(found, part);
+                    break;
+                }
+                x0 = x1;
+            }
+        }
+        if right {
+            let mut x1 = area.x1;
+            while x1 > found.x1 {
+                let x0 = x1.saturating_sub(strip_w).max(found.x1);
+                let part = scan_trim_subrect(doc, Rect::new(x0, v_y0, x1, v_y1), layout.chunk_w, layout.band_rows, differs)?;
+                if !part.is_empty() {
+                    found = union_non_empty(found, part);
+                    break;
+                }
+                x1 = x0;
+            }
+        }
+        return Ok(found);
+    }
+
+    // Only horizontal sides (`left` and/or `right`) requested.
+    let mut left_scanned_x1 = area.x0;
+    if left {
+        let mut x0 = area.x0;
+        while x0 < area.x1 {
+            let x1 = x0.saturating_add(strip_w).min(area.x1);
+            let part = scan_trim_subrect(doc, Rect::new(x0, area.y0, x1, area.y1), layout.chunk_w, layout.band_rows, differs)?;
+            left_scanned_x1 = x1;
+            if !part.is_empty() {
+                found = union_non_empty(found, part);
+                break;
+            }
+            x0 = x1;
+        }
+        if found.is_empty() {
+            return Ok(Rect::EMPTY);
+        }
+    }
+    if right {
+        let stop_x = if left { left_scanned_x1 } else { area.x0 };
+        let mut x1 = area.x1;
+        while x1 > stop_x {
+            let x0 = x1.saturating_sub(strip_w).max(stop_x);
+            let part = scan_trim_subrect(doc, Rect::new(x0, area.y0, x1, area.y1), layout.chunk_w, layout.band_rows, differs)?;
+            if !part.is_empty() {
+                found = union_non_empty(found, part);
+                break;
+            }
+            x1 = x0;
+        }
+    }
+    Ok(found)
+}
+
+/// Whether every pixel of `s` inside `canvas` holds the same encoded bytes.
+/// Decodes each shared tile at most once per clipped local rect and stops on the first differing
+/// pixel or tile.
+fn surface_is_uniform_over(s: &Surface, canvas: Rect) -> bool {
+    if s.tile_count() == 0 {
+        return true;
+    }
+    let bpp = s.default_bytes().len().max(1);
+    let mut verified: HashSet<(*const photocraft_raster::Tile, u8, u8, u8, u8)> = HashSet::new();
+    let mut expected: Option<Box<[u8]>> = None;
+    for coord in canvas.tiles() {
+        let tile_rect = coord.rect();
+        let part = tile_rect.intersect(&canvas);
+        if part.is_empty() {
+            continue;
+        }
+        match s.tile(coord) {
+            None => {
+                let def = s.default_bytes();
+                match &expected {
+                    None => expected = Some(Box::from(def)),
+                    Some(prev) if prev.as_ref() != def => return false,
+                    Some(_) => {}
+                }
+            }
+            Some(tile) => {
+                let tile_w = tile_rect.width() as usize;
+                let lx0 = (part.x0 - tile_rect.x0) as usize;
+                let ly0 = (part.y0 - tile_rect.y0) as usize;
+                let lx1 = (part.x1 - tile_rect.x0) as usize;
+                let ly1 = (part.y1 - tile_rect.y0) as usize;
+                let key = (std::sync::Arc::as_ptr(tile), lx0 as u8, ly0 as u8, lx1 as u8, ly1 as u8);
+                if verified.contains(&key) {
+                    continue;
+                }
+                let bytes = tile.bytes();
+                let mut tile_first: Option<&[u8]> = None;
+                for y in ly0..ly1 {
+                    let row_start = (y * tile_w + lx0) * bpp;
+                    let row_end = (y * tile_w + lx1) * bpp;
+                    let Some(row) = bytes.get(row_start..row_end) else {
+                        return false;
+                    };
+                    for px in row.chunks_exact(bpp) {
+                        match (tile_first, &expected) {
+                            (None, Some(prev)) if prev.as_ref() != px => return false,
+                            (None, _) => tile_first = Some(px),
+                            (Some(first), _) if first != px => return false,
+                            (Some(_), _) => {}
+                        }
+                    }
+                }
+                let Some(first) = tile_first else {
+                    return false;
+                };
+                if expected.is_none() {
+                    expected = Some(Box::from(first));
+                }
+                verified.insert(key);
+            }
+        }
+    }
+    true
+}
+
+/// When every visible layer in `doc` composites strictly per-pixel from raster surfaces (no
+/// Multichannel spot backdrop, effects, enabled vector mask, frame, video, Dissolve blend,
+/// feathered mask, artboard, fill, text, shape, smart object, adjustment or filter layer), returns
+/// a sub-rectangle `u` strictly smaller than `canvas` such that every pixel in `canvas \ u` has
+/// identical inputs on every surface and therefore composites to one colour. Returns `None` when
+/// no such reduction applies.
+fn trim_non_uniform_area(doc: &Document, canvas: Rect) -> Option<Rect> {
+    if doc.mode == ColorMode::Multichannel {
+        return None;
+    }
+    fn collect<'a>(layers: &'a [Layer], out: &mut Vec<&'a Surface>) -> bool {
+        for l in layers.iter().filter(|l| l.visible) {
+            if !l.effects.items.is_empty()
+                || l.vector_mask.as_ref().is_some_and(|m| m.enabled)
+                || l.frame.is_some()
+                || l.video.is_some()
+                || l.blend == BlendMode::Dissolve
+            {
+                return false;
+            }
+            if let Some(m) = l.mask.as_ref().filter(|m| m.enabled) {
+                if m.feather != 0.0 {
+                    return false;
+                }
+                out.push(&m.surface);
+            }
+            match &l.content {
+                LayerContent::Raster(s) => out.push(s),
+                LayerContent::Group(g) if g.artboard.is_none() => {
+                    if !collect(&g.children, out) {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
+    let mut surfaces = Vec::new();
+    if !collect(&doc.layers, &mut surfaces) {
+        return None;
+    }
+    let mut area = Rect::EMPTY;
+    for s in surfaces {
+        if s.tile_count() == 0 {
+            continue;
+        }
+        let covered = s.covered_bounds().intersect(&canvas);
+        if covered.is_empty() {
+            continue;
+        }
+        if covered != canvas {
+            area = union_non_empty(area, covered);
+            if area == canvas {
+                return None;
+            }
+        } else if !surface_is_uniform_over(s, canvas) {
+            return None;
+        }
+    }
+    Some(area)
+}
+
+/// Computes the qualifying trim bounds of `doc` for `based_on` and `sides` (`[left, top, right,
+/// bottom]`) using bounded chunks/bands/strips. Returns [`Rect::EMPTY`] when no pixel qualifies.
+fn find_trim_bounds(doc: &Document, based_on: Option<&str>, sides: [bool; 4], layout: TrimScanLayout, use_uniform_shortcut: bool) -> Result<Rect> {
+    let canvas = doc.bounds();
+    if canvas.is_empty() {
+        return Ok(Rect::EMPTY);
+    }
+    let reference = match based_on {
+        Some("topLeft") => Some(render_trim_pixel(doc, canvas.x0, canvas.y0)?),
+        Some("bottomRight") => Some(render_trim_pixel(doc, canvas.x1 - 1, canvas.y1 - 1)?),
+        _ => None,
+    };
+    // Transparency is judged on the image as stored at its depth: alpha under half a step rounds to 0.
+    let half_step = match doc.depth {
+        SampleType::U8 => Some(0.5 / 255.0),
+        SampleType::U16 => Some(0.5 / 65535.0),
+        SampleType::F32 => None,
+    };
+    let differs = |q: [f32; 4]| match reference {
+        None => half_step.map_or(q[3] > 0.0, |h| q[3] >= h),
+        Some(r) => (0..4).any(|c| (q[c] * q[3] - r[c] * r[3]).abs() > 0.5 / 255.0 || (c == 3 && (q[3] - r[3]).abs() > 0.5 / 255.0)),
+    };
+
+    if use_uniform_shortcut && let Some(u) = trim_non_uniform_area(doc, canvas) {
+        let (sx, sy) = if u.is_empty() || u.y0 > canvas.y0 {
+            (canvas.x0, canvas.y0)
+        } else if u.y1 < canvas.y1 {
+            (canvas.x0, canvas.y1 - 1)
+        } else if u.x0 > canvas.x0 {
+            (canvas.x0, canvas.y0)
+        } else {
+            (canvas.x1 - 1, canvas.y0)
+        };
+        let outside_px = render_trim_pixel(doc, sx, sy)?;
+        if !differs(outside_px) {
+            return if u.is_empty() { Ok(Rect::EMPTY) } else { scan_trim_edges(doc, u, sides, layout, &differs) };
+        }
+        if u.is_empty() {
+            return Ok(canvas);
+        }
+        let mut outside = Rect::EMPTY;
+        if u.y0 > canvas.y0 {
+            outside = union_non_empty(outside, Rect::new(canvas.x0, canvas.y0, canvas.x1, u.y0));
+        }
+        if u.y1 < canvas.y1 {
+            outside = union_non_empty(outside, Rect::new(canvas.x0, u.y1, canvas.x1, canvas.y1));
+        }
+        if u.x0 > canvas.x0 {
+            outside = union_non_empty(outside, Rect::new(canvas.x0, canvas.y0, u.x0, canvas.y1));
+        }
+        if u.x1 < canvas.x1 {
+            outside = union_non_empty(outside, Rect::new(u.x1, canvas.y0, canvas.x1, canvas.y1));
+        }
+        let [left, top, right, bottom] = sides;
+        let need = [left && outside.x0 > canvas.x0, top && outside.y0 > canvas.y0, right && outside.x1 < canvas.x1, bottom && outside.y1 < canvas.y1];
+        if need.iter().any(|&v| v) {
+            let inside = scan_trim_edges(doc, u, need, layout, &differs)?;
+            return Ok(union_non_empty(outside, inside));
+        }
+        return Ok(outside);
+    }
+
+    scan_trim_edges(doc, canvas, sides, layout, &differs)
+}
+
 /// Whether `based_on` (Trim's `basedOn`) names one of the two pixel colour choices. Any other value, or none, is
 /// judged by transparency, as [`trim`] does.
 fn trim_based_on_pixel_colour(based_on: Option<&str>) -> bool {
@@ -1760,35 +2139,13 @@ fn trim(s: &mut Session, p: &Value) -> Result<Value> {
     trim_refusal(s, p)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let canvas = d.doc.bounds();
-    let buf = flatten_whole(&d.doc, "image.trim")?;
     let bounds = |r: Rect| json!({ "x": r.x0, "y": r.y0, "width": r.width(), "height": r.height() });
-    let [left, top, right, bottom] = ["left", "top", "right", "bottom"].map(|k| p.get(k).and_then(Value::as_bool).unwrap_or(true));
-    if !(left || top || right || bottom) {
+    let sides @ [left, top, right, bottom] = ["left", "top", "right", "bottom"].map(|k| p.get(k).and_then(Value::as_bool).unwrap_or(true));
+    if !(left || top || right || bottom) || canvas.is_empty() {
         return Ok(bounds(canvas));
     }
-    let w = canvas.width() as usize;
-    let reference = match p.get("basedOn").and_then(Value::as_str) {
-        Some("topLeft") => buf.px.first().copied(),
-        Some("bottomRight") => buf.px.last().copied(),
-        _ => None,
-    };
-    // Transparency is judged on the image as stored at its depth: alpha under half a step rounds to 0.
-    let half_step = match d.doc.depth {
-        SampleType::U8 => Some(0.5 / 255.0),
-        SampleType::U16 => Some(0.5 / 65535.0),
-        SampleType::F32 => None,
-    };
-    let differs = |q: [f32; 4]| match reference {
-        None => half_step.map_or(q[3] > 0.0, |h| q[3] >= h),
-        Some(r) => (0..4).any(|c| (q[c] * q[3] - r[c] * r[3]).abs() > 0.5 / 255.0 || (c == 3 && (q[3] - r[3]).abs() > 0.5 / 255.0)),
-    };
-    let mut b = Rect::EMPTY;
-    for (i, q) in buf.px.iter().enumerate() {
-        if differs(*q) {
-            let (x, y) = ((i % w) as i32, (i / w) as i32);
-            b = if b.is_empty() { Rect::new(x, y, x + 1, y + 1) } else { b.union(&Rect::new(x, y, x + 1, y + 1)) };
-        }
-    }
+    let based_on = p.get("basedOn").and_then(Value::as_str);
+    let b = find_trim_bounds(&d.doc, based_on, sides, TrimScanLayout::for_canvas(canvas), true)?;
     // No qualifying pixels is a no-op. Detected content spanning the canvas still records Trim.
     if b.is_empty() {
         return Ok(bounds(canvas));
@@ -2668,3 +3025,7 @@ mod trim_bitmap_tests;
 #[cfg(test)]
 #[path = "image_crop_keeps_selection_tests.rs"]
 mod image_crop_keeps_selection_tests;
+
+#[cfg(test)]
+#[path = "image_cmds/trim_banded_tests.rs"]
+mod trim_banded_tests;

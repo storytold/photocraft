@@ -1552,13 +1552,13 @@ fn trim_and_duplicate_merged_on_too_large_document_fail_gracefully_without_panic
     let initial_rev = s.active().unwrap().revision;
     let initial_docs = s.documents().len();
 
-    let trim_res = s.execute("image.trim", json!({"basedOn": "topLeft"}));
-    assert!(trim_res.is_err(), "trim on too-large document must return error");
-    let err = trim_res.unwrap_err().to_string();
-    assert!(err.contains("too large to trim"), "error should explain document is too large: {err}");
-    assert_eq!(doc(&s).layers.len(), initial_layers, "layer count unchanged after failed trim");
-    assert_eq!(doc(&s).bounds(), initial_bounds, "canvas size unchanged after failed trim");
-    assert_eq!(s.active().unwrap().revision, initial_rev, "revision unchanged after failed trim");
+    // Trim scans in bounded bands rather than flattening the whole canvas (#35277), so an all-transparent
+    // 40000 x 30000 canvas succeeds cleanly as a no-op.
+    let trim_res = s.execute("image.trim", json!({"basedOn": "topLeft"})).unwrap();
+    assert_eq!(trim_res, json!({"x": 0, "y": 0, "width": 40000, "height": 30000}));
+    assert_eq!(doc(&s).layers.len(), initial_layers, "layer count unchanged after no-op trim");
+    assert_eq!(doc(&s).bounds(), initial_bounds, "canvas size unchanged after no-op trim");
+    assert_eq!(s.active().unwrap().revision, initial_rev, "revision unchanged after no-op trim");
 
     let dup_res = s.execute("image.duplicate", json!({"mergedOnly": true}));
     assert!(dup_res.is_err(), "duplicate merged on too-large document must return error");
