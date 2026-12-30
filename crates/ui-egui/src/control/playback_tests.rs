@@ -134,3 +134,35 @@ fn the_transport_s_buttons_and_the_methods_share_one_playback() {
     assert_eq!(stopped["playing"], false, "{stopped}");
     assert_eq!(stopped["frame"], 6, "the button saw the method's Play as playing, so it did not rewind: {stopped}");
 }
+
+/// The clock belongs to the document Play was pressed on: another document does not count as playing, also before the
+/// panel's next pass stops the clock, and Play starts its own playback.
+#[test]
+fn play_after_another_document_became_active_plays_that_document() {
+    let mut app = app_with_timeline(6);
+    call(&mut app, "timeline.play", json!({}));
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    app.run("timeline.create", json!({"duration": 24, "fps": 12.0})).unwrap();
+    app.run("timeline.setFrame", json!({"frame": 2})).unwrap();
+    assert_eq!(state(&mut app)["playing"], false, "the first document's playback is not this one's");
+
+    let played = call(&mut app, "timeline.play", json!({}));
+    assert_eq!(played["result"], json!({"open": true, "playing": true, "frame": 2}), "{played}");
+}
+
+/// Playback moves the playhead after `timeline.play` as after the button, in the passes that draw the panel.
+#[test]
+fn the_playhead_advances_after_play() {
+    let app = app_with_timeline(6);
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(1000.0, 700.0))
+        .with_step_dt(0.05)
+        .build_ui_state(|ui, app| crate::timeline_ui::body(app, ui), app);
+    h.run_steps(2);
+    call(h.state_mut(), "timeline.play", json!({}));
+    h.run_steps(6);
+    let now = state(h.state_mut());
+    assert_eq!(now["playing"], true, "{now}");
+    assert!(now["frame"].as_u64().is_some_and(|frame| frame > 6), "{now}");
+}

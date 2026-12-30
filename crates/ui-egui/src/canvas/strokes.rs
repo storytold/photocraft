@@ -132,11 +132,26 @@ fn clone_dab_coverage(
     Some((window, cropped))
 }
 
+/// Whether Alt+Shift is showing the Clone Stamp's overlay for as long as it is held: only while
+/// Show Overlay and Auto Hide are off and between strokes, and without Ctrl or Command.
+pub(crate) fn clone_overlay_held(app: &PhotocraftApp) -> bool {
+    let mods = craft::ui::runtime::pointer::mods(app.ctx());
+    let overlay = &app.session.presets().clone.overlay;
+    app.ui.tool == Tool::CloneStamp
+        && mods.alt
+        && mods.shift
+        && !mods.ctrl
+        && !mods.cmd
+        && !overlay.show
+        && !overlay.auto_hide
+        && super::paint_tool::stroking(app).is_none()
+}
+
 /// The transient source image beneath the brush outline at document point `at`; never part of the
 /// document render. The Clone Source panel drives the Clone Stamp and the Healing Brush alike, so
-/// both show it. `None` when the overlay is off, hidden by Auto Hide during a stroke, or there is
-/// nothing to show; the pixels are rebuilt only when the key (document, revision, hover point,
-/// source mapping and document, overlay settings) changes.
+/// both show it. `None` when the overlay is off (and not held up by [`clone_overlay_held`]), hidden
+/// by Auto Hide during a stroke, or there is nothing to show; the pixels are rebuilt only when the
+/// key (document, revision, hover point, source mapping and document, overlay settings) changes.
 ///
 /// PLAN: the contract's `(app, at)` has no display argument, so the overlay is drawn for the main
 /// display's colour management; a second window on another monitor shows it through the main one's.
@@ -144,7 +159,10 @@ pub(crate) fn clone_source(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Clon
     use photocraft_engine::presets::clone_source::overlay_blend;
     let overlay = app.session.presets().clone.overlay.clone();
     let tool = app.ui.tool;
-    if !matches!(tool, Tool::CloneStamp | Tool::Healing) || !overlay.show || (overlay.auto_hide && super::paint_tool::stroking(app).is_some()) {
+    if !matches!(tool, Tool::CloneStamp | Tool::Healing)
+        || !(overlay.show || clone_overlay_held(app))
+        || (overlay.auto_hide && super::paint_tool::stroking(app).is_some())
+    {
         return None;
     }
     let slot = app.session.presets().clone.active().clone();
@@ -154,7 +172,7 @@ pub(crate) fn clone_source(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Clon
         return None;
     }
     // Both tools repeat source reads in Pattern Preview; this also refreshes a stationary hover.
-    let wrap = app.ui.view.pattern_preview;
+    let wrap = crate::view_cmds::pattern_preview_on(app);
     let ignore_adjustments = tool == Tool::Healing && app.ui.tool_options.healing_ignore_adjustments;
     let st = app.session.active()?;
     let target = paint_target(app);
@@ -947,6 +965,9 @@ pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f6
     if matches!(tool, Tool::Pencil | Tool::Eraser) && app.last_stroke_history.is_some_and(|stroke| stroke.moved(app)) {
         return None;
     }
+    if tool == Tool::Brush && on_layer_added_since_stroke(app) {
+        return None;
+    }
     if tool == Tool::Pencil && app.ui.tool_options.pencil_auto_erase && PencilAutoEraseEndpoint::current(app) != app.last_pencil_auto_erase {
         return None;
     }
@@ -963,6 +984,18 @@ pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f6
         Tool::HistoryBrush if in_effect.history_brush != left.history_brush => in_effect.history_brush,
         _ => Some(point),
     }
+}
+
+/// Whether the active layer was added after the last stroke: the Brush starts afresh there (#32202). A layer that a
+/// Brush press added itself (Create new layer when brushing) is judged by the Smart Object or type layer that was
+/// active at that press, as the line preview before the press judged it. Layer from Background and Background from
+/// Layer can put a layer under another id, so such a layer is judged by the id it was first made under.
+fn on_layer_added_since_stroke(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let Some(active) = st.active_layer else { return false };
+    let judged = app.brush_added_layer.filter(|(added, _)| *added == active).map_or(active, |(_, painted_for)| painted_for);
+    let judged = st.first_id(judged).unwrap_or(judged);
+    app.layers_since_stroke.is_some_and(|mark| judged > mark)
 }
 
 /// Ends a painting gesture at its release: the painting part of the old gesture finish. A click
@@ -1077,6 +1110,7 @@ fn set_stroke_end(app: &mut PhotocraftApp, d: &PaintStroke, smoothing: Option<&p
     let (x, y) = snap_aliased_tip(app, d.tool, d.history_params.as_ref(), end.x, end.y);
     if let Some(st) = app.session.active() {
         app.last_stroke_end = Some((st.doc.id, [x, y, f64::from(end.pressure)]));
+        app.layers_since_stroke = Some(photocraft_doc::LayerId::fresh());
         app.stylus.stroke_end_tilt = [end.tilt_x, end.tilt_y];
         app.stylus.stroke_end_tap_pressure = d.tap_end_pressure;
     }
@@ -1368,6 +1402,10 @@ pub(crate) fn set_eraser_mode(app: &mut PhotocraftApp, mode: &str) {
         app.last_stroke_end = None;
     }
 }
+
+#[cfg(test)]
+#[path = "brush_shift_click_new_layer_tests.rs"]
+mod brush_shift_click_new_layer_tests;
 
 #[cfg(test)]
 #[path = "eraser_shift_click_mode_change_tests.rs"]

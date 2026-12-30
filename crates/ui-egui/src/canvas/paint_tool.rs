@@ -928,6 +928,9 @@ impl CanvasTool for PaintTool<'_> {
             // A mouse Eraser stroke is kept the same way (#33097); its Pencil and Block modes have no Airbrush, so a
             // setting left from Brush mode does not count. Erase to History runs as the History Brush and is discarded.
             // A mouse Color Replacement stroke is kept as the Brush's (#33310); that tool has no Airbrush either.
+            // A mouse Dodge stroke is kept as the Brush's (#33505); its Airbrush, and Burn turned to Dodge with Alt, were not
+            // measured and keep the discard.
+            // A mouse Healing Brush stroke is kept the same way (#33996); the tool has no Airbrush.
             // A mouse Background Eraser stroke is kept the same way (#33096); it has no Airbrush.
             // For the Brush and History Brush, Build-up is the stroke's, latched at the press: a mid-stroke tool switch replaces
             // the session brush.
@@ -938,15 +941,14 @@ impl CanvasTool for PaintTool<'_> {
                 Tool::HistoryBrush => !stroke.pen && mouse && !stroke.erase && !stroke.build_up,
                 Tool::ArtHistoryBrush => true,
                 Tool::Brush => mouse && !stroke.pen && !stroke.build_up,
+                Tool::Dodge => mouse && !stroke.pen && !airbrush && !stroke.modifiers.alt,
                 Tool::Pencil => !stroke.pen && mouse,
                 Tool::Eraser => {
                     let no_airbrush = crate::eraser_ui::pencil_mode(app, stroke.tool) || crate::eraser_ui::block_mode(app, stroke.tool);
                     mouse && !stroke.pen && (no_airbrush || !airbrush)
                 }
                 Tool::Blur => mouse && !stroke.pen && !stroke.modifiers.alt,
-                Tool::CloneStamp => mouse && !stroke.pen,
-                Tool::ColorReplacement => mouse && !stroke.pen,
-                Tool::BackgroundEraser => mouse && !stroke.pen,
+                Tool::CloneStamp | Tool::ColorReplacement | Tool::Healing | Tool::BackgroundEraser => mouse && !stroke.pen,
                 _ => false,
             };
             match state.stroke.take() {
@@ -956,9 +958,9 @@ impl CanvasTool for PaintTool<'_> {
                     app.trail = None;
                     crate::selection_brush_preview::clear(app);
                 }
-                // As `release` ends it. A Brush, Pencil, Eraser, Blur, Clone Stamp or Color Replacement ⇧-click already holds its
-                // connecting point in the stroke's points, the Background Eraser's is still in `background_connection`.
-                // The live stroke stays for `finish`, whose commit reads its seed or takes its pixels.
+                // As `release` ends it. A Brush, Pencil, Eraser, Blur, Dodge, Clone Stamp, Color Replacement or Healing Brush
+                // ⇧-click already holds its connecting point in the stroke's points, the Background Eraser's is still in
+                // `background_connection`. The live stroke stays for `finish`, whose commit reads its seed or takes its pixels.
                 Some(mut stroke) if reason == CancelReason::Escape && keeps(&stroke) => {
                     let background_connection = state.background_connection.take();
                     if background_connection.is_none() {
@@ -977,7 +979,10 @@ impl CanvasTool for PaintTool<'_> {
                         stroke.connect(line);
                     }
                     crate::panels::region_versions::finish_stroke(app, stroke);
-                    app.trail = None;
+                    // Healing still being computed keeps its trail until it lands.
+                    if crate::jobs_ui::healing_job(app).is_none() {
+                        app.trail = None;
+                    }
                 }
                 stroke => {
                     state.stroke = stroke;

@@ -1,11 +1,13 @@
 //! Paragraph Text Size: Alt+drag with the Type tool sizes the new paragraph box in a hosted
 //! parameter dialog instead of committing the drag (#12044). Width and Height open in document
-//! pixels with the size that was dragged, decimals kept (a ~100 px drag prefills 99.5), and the box
-//! keeps its top-left where the drag started. OK runs the same `type.create` a plain drag does, so
-//! the placeholder text lands selected exactly as it does there; Cancel closes the dialog and
-//! creates nothing.
+//! pixels with the size of the rectangle the drag drew, rounded to one decimal (99.5), from the press point as
+//! its centre or its corner, as the tool's `box_drag` decides (#29444). The box keeps that
+//! rectangle's top-left, also when the size is changed here. OK runs the same `type.create` a plain
+//! drag does, so the placeholder text lands selected exactly as it does there; Cancel closes the
+//! dialog and creates nothing.
 //!
-//! Both fields take 0 to 300000 px and say so in an alert when a typed value is past that range or
+//! The arrow keys step a field by 100 from the value as it is, by 1000 with Shift, and stop at 0
+//! (#29457). Both fields take 0 to 300000 px and say so in an alert when a typed value is past that range or
 //! is not a number (#29450); [`size_row`] has the rule for each case. While a field still holds
 //! an entry that is not a number, `ui.dialog.confirm` is refused by [`check`] and names the field.
 //! There is no unit menu. The
@@ -13,16 +15,14 @@
 //! start keeps today's rule (the box is the rectangle between the two points), and Cancel beyond
 //! closing the dialog is not specified.
 //!
-//! The Vertical Type Mask tool's rule (#12090) reuses this dialog: a drag with no selection is
-//! drawn from the centre, as with the marquee, so it opens through [`open_centred`] prefilled
-//! with twice the dragged size, and OK centres the box on the drag start.
+//! The Vertical Type Mask tool reuses this dialog (#12090).
 //!
 //! The Vertical Type and Horizontal Type Mask tools (#29448) open it as the Type tool does, but only
 //! for a drag right and down: up or to the left is not measured for them and makes the plain box.
 //!
 //! The dialog is a hosted parameter dialog with a key of its own, so `ui.inspect`, `ui.dialog.set`
-//! and `ui.dialog.confirm` drive it like the other parameter dialogs. The drag's anchor — the
-//! top-left, or the centre for [`open_centred`] —, the document it was made in and the tool, type
+//! and `ui.dialog.confirm` drive it like the other parameter dialogs. The rectangle's
+//! top-left, the document it was made in and the tool, type
 //! options and placeholder preference the new layer is built from are not fields: they are the
 //! family's captured value, read by [`run`]. The last of those is taken when the dialog opens rather
 //! than at OK, because the reference application's dialog is modal — the layer keeps what was active
@@ -60,7 +60,7 @@ pub fn owns(key: &str) -> bool {
     key == KEY
 }
 
-/// The two rows, Width and Height in document pixels, opening at the size that was dragged.
+/// The two rows, Width and Height in document pixels, opening at the size of the rectangle the drag drew.
 fn build(w: f64, h: f64) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
     move |fields: &mut DialogFields| {
         let rows = vec![size_row(WIDTH, tl!("Width"), w), size_row(HEIGHT, tl!("Height"), h)];
@@ -80,7 +80,8 @@ fn size_row(key: &'static str, label: impl Into<Label>, opening: f64) -> Param {
 /// or Enter commits it, and each one that fails leaves an alert for [`take_alert`] and keeps the dialog open:
 /// a number past [`SIZE_PX`] takes the closest end; text that is no number puts the value from before the edit back;
 /// so does the wrong decimal mark under a decimal comma; `50%` keeps the 50; an emptied field shows the range alert
-/// and keeps its value.
+/// and keeps its value. An arrow key adds or takes away 100 from the value as it is, 1000 with Shift (#29457), and stops
+/// at the range's ends.
 fn size_field(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomContext, key: &str, name: &Label, opening: f64) -> egui::Response {
     let env = Env::of(ui);
     let stored = fields.number(key).filter(|v| v.is_finite()).unwrap_or(opening);
@@ -103,7 +104,12 @@ fn size_field(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomConte
     });
     // Under a decimal point the comma was not measured and keeps its reading as a group mark.
     let codec = if comma { codec.strict_decimal() } else { codec };
-    let mut field = NumberField::new(name.clone(), Bind::given(Some(stored)).reset(Some(opening))).codec(codec).range(SIZE_PX).step(1.0).invalid_entries();
+    let mut field = NumberField::new(name.clone(), Bind::given(Some(stored)).reset(Some(opening)))
+        .codec(codec)
+        .range(SIZE_PX)
+        .step(100.0)
+        .step_keeps_decimals()
+        .invalid_entries();
     if let Some(key) = cx.part_key(key) {
         field = field.automation_key(key);
     }
@@ -218,8 +224,9 @@ fn set_size(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), St
     Ok(())
 }
 
-/// Open the dialog on the box an Alt+drag drew: top-left `(x, y)`, size `w` × `h`, in document
-/// pixels and exactly as dragged (the fields keep the decimals). The top-left, the document the drag
+/// Open the dialog on the rectangle an Alt+drag drew: top-left `(x, y)`, size `w` × `h`, in document
+/// pixels, rounded to the one decimal the fields show and held to their range of 0 to 300000.
+/// The top-left, the document the drag
 /// was made in and the settings the new layer is built from are captured for [`run`]: OK creates the
 /// text only while that document is still the active one, and with the tool and options that were
 /// active at the drag.
@@ -228,28 +235,16 @@ fn set_size(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), St
 /// because the reference application's dialog is modal: nothing can change the tool (horizontal or
 /// vertical) or its options between the Alt+drag and OK, so the box always uses what was active at
 /// the drag. A control that changes them while the dialog happens to be open therefore cannot leak
-/// into the new layer (#12044).
+/// into the new layer (#12044, and #12508 for its mask mode).
 pub(crate) fn open(app: &mut PhotocraftApp, at: [f64; 2], w: f64, h: f64, s: &crate::type_tool::TypeSnapshot) -> DialogId {
-    open_with(app, at, w, h, false, s)
-}
-
-/// Open the dialog centred on `(x, y)` — the Vertical Type Mask tool's Alt+drag start (#12090):
-/// the fields prefill the size to place, `(w, h)` is twice the dragged size there, and OK centres
-/// the box on `(x, y)`, so fields edited in the dialog keep the box centred on the drag start.
-pub(crate) fn open_centred(app: &mut PhotocraftApp, at: [f64; 2], w: f64, h: f64, s: &crate::type_tool::TypeSnapshot) -> DialogId {
-    open_with(app, at, w, h, true, s)
-}
-
-/// The shared open: `centred` goes into the captured state next to the anchor point. `s` is the
-/// drag's own snapshot, read at its release: the gesture that opens the dialog is the one whose
-/// settings and mask mode its OK creates with (#12044, #12508).
-fn open_with(app: &mut PhotocraftApp, at: [f64; 2], w: f64, h: f64, centred: bool, s: &crate::type_tool::TypeSnapshot) -> DialogId {
     let captured = json!({
         "at": [at[0], at[1]],
-        "centred": centred,
         "document": app.session.active().map(|st| json!(st.doc.id)).unwrap_or(Value::Null),
         "settings": s,
     });
+    // The fields show one decimal, and OK makes the box with the numbers shown. They also hold
+    // 0 to 300000 px, and a stored value outside that range would show and be used as it is.
+    let [w, h] = [w, h].map(|px| ((px * 10.0).round() / 10.0).clamp(SIZE_PX.start().max(0.0), *SIZE_PX.end()));
     // An alert the last dialog closed on is not this one's.
     let _ = take_alert(app.ctx());
     let fields = DialogFields::from_pairs([(WIDTH, FieldValue::Number(w)), (HEIGHT, FieldValue::Number(h))]);
@@ -274,11 +269,6 @@ pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
         crate::dialogs::alerts::report_error(app, "the Paragraph Text Size dialog has no size");
         return;
     };
-    // `open_with` always captures the anchor rule; the default keeps the plain top-left rule.
-    let centred = captured.get("centred").and_then(Value::as_bool).unwrap_or(false);
-    // #12090: a centred drag places the box by its centre on the captured point, so fields
-    // edited in the dialog keep it centred there; the plain rule puts the top-left at it.
-    let (x, y) = if centred { (x - w / 2.0, y - h / 2.0) } else { (x, y) };
     // The settings are the ones the drag had, not the ones the app has now: the reference dialog is
     // modal, so a control that switched the tool or edited the options while it was open has no say
     // in this layer (#12044).
@@ -299,3 +289,6 @@ mod tests;
 
 #[cfg(test)]
 mod entry_alerts_tests;
+
+#[cfg(test)]
+mod arrow_step_tests;

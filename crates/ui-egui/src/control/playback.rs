@@ -42,7 +42,12 @@ fn play(app: &mut PhotocraftApp, ctx: &egui::Context) -> photocraft_engine::Resu
     if !panel_docking::is_front(app, PANEL) {
         panel_docking::show_panel(app, PANEL, Some(true)).map_err(disabled)?;
     }
-    if !app.ui.timeline.playing() {
+    if !timeline_ui::plays_active(app) {
+        // A clock still running for the document that was active before stops first; the button's press comes after the
+        // panel's pass has stopped it.
+        if app.ui.timeline.playing() {
+            timeline_ui::stop(app);
+        }
         timeline_ui::play_pause(app, ctx.input(|i| i.time));
     }
     Ok(())
@@ -85,10 +90,11 @@ fn has_timeline(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|d| d.doc.timeline.is_some())
 }
 
-/// Whether the active document's timeline plays: the panel's clock runs and there is a timeline for it. A clock left
-/// running after its timeline went is stopped by the panel's next pass, and does not count before that either.
+/// Whether the active document's timeline plays: the panel's clock runs for that document and there is a timeline for it.
+/// A clock left running after its timeline went, or after another document became the active one, is stopped by the
+/// panel's next pass, and does not count before that either.
 fn playing(app: &PhotocraftApp) -> bool {
-    app.ui.timeline.playing() && has_timeline(app)
+    timeline_ui::plays_active(app) && has_timeline(app)
 }
 
 /// What each method replies: whether the Timeline panel is open, whether the timeline plays, and the frame the

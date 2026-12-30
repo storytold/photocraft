@@ -572,7 +572,13 @@ impl ColorState {
         // Per frame: read the proof state in place (the default state allocates a profile).
         let proof = self.proof_ref(doc.id).filter(|pv| pv.enabled || pv.gamut_warning).map(|pv| {
             let s = &pv.setup;
-            (pv.enabled, pv.gamut_warning, s.profile.content_hash(), s.intent, s.bpc, s.simulate_paper, s.kind, pv.gamut_threshold.to_bits())
+            // Legacy Macintosh RGB reads 8-bit numbers with other primaries (#32405).
+            let eight_bit = s.kind == crate::proof_sim::ProofKind::LegacyMacintoshRgb && doc.depth == photocraft_color::SampleType::U8;
+            let kind = (s.kind, eight_bit);
+            // Gamut Warning flags nothing where a CMYK document proofs its own inks (#30836), so its table also follows
+            // the mode and that profile, which the composite's sRGB does not show. The hash is memoized.
+            let own = (pv.gamut_warning && doc.mode == ColorMode::Cmyk).then(|| crate::color_cmds::embedded_profile(doc).map(|p| p.content_hash()));
+            (pv.enabled, pv.gamut_warning, s.profile.content_hash(), s.intent, s.bpc, s.simulate_paper, kind, pv.gamut_threshold.to_bits(), own)
         });
         let hdr =
             crate::proof_sim::hdr_active(self, doc).then(|| self.hdr.get(&doc.id).map(|h| (h.highlight_compression, h.exposure.to_bits(), h.gamma.to_bits())));
