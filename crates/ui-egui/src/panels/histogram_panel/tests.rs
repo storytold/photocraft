@@ -4,6 +4,9 @@ use craft::imaging::ui::scopes::ScopePanelState;
 use egui::{Rect, vec2};
 use serde_json::json;
 
+#[path = "../histogram_cache_threshold_tests.rs"]
+mod histogram_cache_threshold_tests;
+
 fn app_with(params: Value) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", params).unwrap();
@@ -289,7 +292,7 @@ fn cache_levels_one_still_throttles_recounts_and_an_uncached_refresh_does_not() 
 }
 
 /// The Levels, Curves and Threshold dialogs count uncapped: their proxy is as small as before
-/// Cache Levels (about 768 pixels on the longest side), and only a cap halves by powers of two.
+/// Cache Levels (about 768 pixels on the longest side). The panel always halves by powers of two.
 #[test]
 fn uncapped_counts_keep_their_proxy_and_a_cap_reduces_by_powers_of_two() {
     let big = app_with(json!({"width": 6000, "height": 3000}));
@@ -298,6 +301,8 @@ fn uncapped_counts_keep_their_proxy_and_a_cap_reduces_by_powers_of_two() {
     // 6000 / 768 = 7: a 7x proxy, 858 x 429 (rounded up), not an 8x one.
     let auto = tone::compute_histograms(doc, tone::IMAGE, ToneSpace::Rgb, HistScope::Selection);
     assert_eq!(pixels(&auto), 858 * 429);
+    let panel = tone::compute_histograms_at(doc, tone::IMAGE, ToneSpace::Rgb, HistScope::Selection, tone::MAX_CACHE_LEVEL);
+    assert_eq!((panel.level, panel.pixel_count), (4, 750 * 375));
     let capped = tone::compute_histograms_at(doc, tone::IMAGE, ToneSpace::Rgb, HistScope::Selection, 3);
     assert_eq!(capped.level, 3);
     assert_eq!(pixels(&capped), 1500 * 750, "level 3 is a 4x proxy");
