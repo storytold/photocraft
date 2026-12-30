@@ -105,6 +105,11 @@ fn pyramid_tips_lean_away_from_image_centre_proportional_to_depth() {
     let out_tl = apply_in(&s_tl, &pyramids(32.0, 20.0, true), canvas, canvas, None, canvas);
     let tip_tl = measured_tip(&out_tl, tl_cell);
     assert!(tip_tl.0 < 16.0 && tip_tl.1 < 16.0, "top-left tip {tip_tl:?} should lean left and up");
+
+    // Far from the centre, more depth still moves the tip once it nears the edge of its cell.
+    let tip_at = |depth: f32| measured_tip(&apply_in(&s_tl, &pyramids(32.0, depth, true), canvas, canvas, None, canvas), tl_cell);
+    let (tip18, tip20) = (tip_at(18.0), tip_at(20.0));
+    assert!(tip20.0 < tip18.0 && tip20.1 < tip18.1, "depth 18 {tip18:?}, depth 20 {tip20:?}");
 }
 
 #[test]
@@ -160,6 +165,14 @@ fn depth_255_keeps_four_distinct_ordered_faces() {
     let faces = [level(&out, 16, 1), level(&out, 1, 16), level(&out, 30, 16), level(&out, 16, 30)];
     assert!(faces[0] > faces[1] && faces[1] > faces[2] && faces[2] > faces[3], "top, left, right, bottom: {faces:?}");
 
+    // Brighter cells rise higher, and their faces stay visibly apart too.
+    for grey in [64.0, 191.0, 255.0] {
+        let s = rgb8(canvas, [grey / 255.0; 3], None);
+        let out = apply_in(&s, &pyramids(32.0, 255.0, true), canvas, canvas, None, canvas);
+        let faces = [level(&out, 16, 1), level(&out, 1, 16), level(&out, 30, 16), level(&out, 16, 30)];
+        assert!(faces.windows(2).all(|w| w[0] - w[1] > 4), "grey {grey}: top, left, right, bottom: {faces:?}");
+    }
+
     // Off-centre cells of a larger grey image keep visible detail instead of turning black.
     let big = Rect::new(0, 0, 256, 256);
     let s = rgb8(big, [128.0 / 255.0; 3], None);
@@ -194,4 +207,11 @@ fn tiled_output_matches_whole_image_and_blocks_stay_unchanged() {
         let part = apply_in(&s, &p, tile, canvas, None, canvas);
         assert_eq!(part.read_region(tile), whole.read_region(tile), "tile {tile:?}");
     }
+
+    // Blocks keep their pixels: two front faces of each colour, then a top and a left side.
+    let p =
+        FilterParams::Extrude { kind: ExtrudeType::Blocks, size: 16.0, depth: 30.0, level_based: true, solid_front: false, mask_incomplete: false, seed: 1 };
+    let blocks = apply_in(&s, &p, canvas, canvas, None, canvas);
+    let got = [(8, 8), (24, 24), (40, 40), (56, 56), (63, 32), (32, 63)].map(|(x, y)| level(&blocks, x, y));
+    assert_eq!(got, [128, 128, 200, 200, 225, 187], "Blocks pixels");
 }

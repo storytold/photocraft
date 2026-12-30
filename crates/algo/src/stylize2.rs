@@ -113,22 +113,31 @@ pub(crate) struct ExtrudeSpec {
     pub seed: u32,
 }
 
-/// Brightness factor of a pyramid face whose measured response is `1 - slope * height` (darker faces)
-/// or `1 + slope * height` (the top face). The measured line holds up to a knee; past it the factor
-/// eases toward a floor (darker faces) or a ceiling (top) with slope 1 at the knee, so faces stay
-/// distinct and ordered, and never collapse to black or saturate to white, at any height.
-fn pyramid_shade(slope: f32, height: f32, top: bool) -> f32 {
+/// Brightness factor of a pyramid face whose measured response is `1 + slope * height` (the top face,
+/// `limit` above 1) or `1 - slope * height` (a darker face, `limit` below 1). The measured line holds
+/// up to a knee; past it the factor eases toward `limit`, with no corner at the knee. Each darker face
+/// has a limit of its own, so the faces of a high pyramid stay ordered and apart, after rounding to
+/// 8 bits too (except in very dark cells), and no factor reaches zero.
+fn pyramid_shade(slope: f32, height: f32, limit: f32) -> f32 {
     let x = slope * height;
-    if top {
-        const KNEE: f32 = 0.3;
-        const SPAN: f32 = 0.3;
-        if x <= KNEE { 1.0 + x } else { 1.0 + KNEE + SPAN * (1.0 - (-(x - KNEE) / SPAN).exp()) }
-    } else {
-        const KNEE: f32 = 0.4;
-        const FLOOR: f32 = 0.1;
-        const SPAN: f32 = 1.0 - KNEE - FLOOR;
-        if x <= KNEE { 1.0 - x } else { FLOOR + SPAN * (-(x - KNEE) / SPAN).exp() }
+    let (sign, knee) = if limit > 1.0 { (1.0, 0.3) } else { (-1.0, 0.4) };
+    let span = (limit - 1.0).abs() - knee;
+    let change = if x <= knee { x } else { knee + span * (1.0 - (-(x - knee) / span).exp()) };
+    1.0 + sign * change
+}
+
+/// Share of its measured offset that a pyramid tip moves in a cell `cell` px wide, `longest` being the
+/// longer axis of that offset. The measured offset holds up to a knee; past it the tip eases toward a
+/// limit inside the cell, still moving further with more depth, so every face keeps room for pixel
+/// centres. The limit is one pixel short of the cell's edge (a quarter of the cell in tiny cells).
+fn pyramid_tip_scale(longest: f32, cell: f32) -> f32 {
+    let limit = (cell / 2.0 - 1.0).max(cell / 4.0);
+    let knee = 0.8 * limit;
+    if longest <= knee {
+        return 1.0;
     }
+    let (over, span) = (longest - knee, limit - knee);
+    (knee + span * over / (over + span)) / longest
 }
 
 /// Face factor of a pyramid cell `r` with tip `(tx, ty)` (#29799). The tip is kept inside `r` by the
@@ -143,10 +152,10 @@ fn pyramid_face_factor(r: Rect, (tx, ty): (f32, f32), (fx, fy): (f32, f32), heig
     let p = (fx - tx, fy - ty);
     let cross = |a: (f32, f32), b: (f32, f32)| a.0 * b.1 - a.1 * b.0;
     let faces = [
-        (tl, tr, pyramid_shade(0.0108, height, true)),
-        (bl, tl, pyramid_shade(0.0086, height, false)),
-        (tr, br, pyramid_shade(0.0134, height, false)),
-        (br, bl, pyramid_shade(0.0169, height, false)),
+        (tl, tr, pyramid_shade(0.0108, height, 1.6)),
+        (bl, tl, pyramid_shade(0.0086, height, 0.3)),
+        (tr, br, pyramid_shade(0.0134, height, 0.2)),
+        (br, bl, pyramid_shade(0.0169, height, 0.1)),
     ];
     let mut best = (f32::NEG_INFINITY, 1.0);
     for (a, b, factor) in faces {
@@ -282,11 +291,9 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
                 let depth = if spec.depth.is_finite() { spec.depth.clamp(0.0, 255.0) } else { 0.0 };
                 let height = h * depth;
                 let (mx, my) = (r.x0 as f32 + cs as f32 / 2.0, r.y0 as f32 + cs as f32 / 2.0);
-                // The tip leans away from the centre by its height, but stays within 3/4 of the cell's
-                // half-size of the cell centre (direction kept) so every face keeps room for pixel centres.
+                // The tip leans away from the centre by its height, held inside the cell (direction kept).
                 let (dx, dy) = ((mx - bcx) * height / 160.0, (my - bcy) * height / 160.0);
-                let (limit, longest) = (cs as f32 * 0.375, dx.abs().max(dy.abs()));
-                let k = if longest > limit { limit / longest } else { 1.0 };
+                let k = pyramid_tip_scale(dx.abs().max(dy.abs()), cs as f32);
                 let tip = (mx + dx * k, my + dy * k);
                 let factor = pyramid_face_factor(r, tip, (fx, fy), height);
                 shade(px, &col, factor);
