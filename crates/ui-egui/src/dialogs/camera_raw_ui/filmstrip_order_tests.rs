@@ -92,3 +92,33 @@ fn the_dialog_waits_for_a_raw_queued_behind_the_job_limit() {
     super::take(&mut app, &ctx);
     assert!(app.raw.is_some());
 }
+
+/// The raws of a set get its tabs when Open opens them: in its order, with its last file active, and the set ends.
+#[test]
+fn open_ends_the_set_with_its_last_raw_active() {
+    let (mut app, dng) = super::tests::raw_app();
+    app.run("file.new", json!({"width": 10, "height": 10, "name": "before"})).unwrap();
+    loaded(&mut app, &dng, &["a.dng", "b.dng", "c.dng"], &[2, 0, 1]);
+    assert_eq!(app.jobs.batches.len(), 1, "the set waits for the dialog");
+    let ctx = app.ctx().clone();
+    // The last one can not be developed: it comes back, and opens after the others the next time.
+    let bytes = app.raw_shelf[2].raw.bytes.replace(std::sync::Arc::new(b"not a raw file".to_vec()));
+    let mut edited = super::CameraRaw::default();
+    edited.exposure = 0.5;
+    app.raw_shelf[2].kept = Some((edited, Default::default()));
+    super::take(&mut app, &ctx);
+    let open = json!({"ui": {"set": {"selectAll": true}, "commit": true}});
+    super::menu(&mut app, &ctx, "filter.cameraRaw", &open).unwrap().unwrap();
+    assert_eq!((app.raw_shelf.len(), app.jobs.batches.len()), (1, 1), "the set still waits for it");
+    super::dismiss(&mut app, &ctx);
+    app.raw_shelf[0].raw.bytes = bytes.or_else(|| Some(std::sync::Arc::new(dng.clone())));
+    // The user goes on elsewhere meanwhile.
+    app.run("file.new", json!({"width": 10, "height": 10, "name": "after"})).unwrap();
+    super::take(&mut app, &ctx);
+    super::menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    super::take(&mut app, &ctx);
+    let names: Vec<&str> = app.session.documents().iter().map(|st| st.doc.name.as_str()).collect();
+    assert_eq!(names, ["before", "a.dng", "b.dng", "c.dng", "after"]);
+    assert_eq!(app.session.active().map(|st| st.doc.name.as_str()), Some("c.dng"));
+    assert!(app.jobs.batches.is_empty(), "the set is done");
+}

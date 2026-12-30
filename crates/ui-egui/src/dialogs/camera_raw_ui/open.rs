@@ -27,8 +27,11 @@ pub struct RawOpen {
     pub(super) developed: Option<std::sync::Arc<photocraft_doc::Document>>,
     /// The Smart Object origins of the developed document (File › Open as Smart Object), which Open gives back to it.
     pub(super) origins: Vec<photocraft_engine::smart_cmds::SmartOrigin>,
-    /// The place in the tabs the file was dropped at, for Open. Without one it opens as the last tab.
+    /// The place in the tabs the file was dropped at, for Open. Without one and without an `order` it opens as the last
+    /// tab.
     pub(super) slot: Option<usize>,
+    /// Its place among the files opened with it, when it is one of several: its tab goes there.
+    pub(super) order: Option<crate::jobs_ui::OpenOrder>,
     pub name: String,
     pub path: Option<String>,
     /// The original RAW buffer, so redevelopment cannot pick up a replacement at the same path.
@@ -67,6 +70,20 @@ pub struct RawOpen {
 /// the import's: only a raw developed from its sensor data qualifies (not a preview fallback).
 pub fn wants_open_dialog(app: &PhotocraftApp, warnings: &[String]) -> bool {
     app.session.prefs().raw_defaults.open_in_camera_raw && warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE))
+}
+
+/// Whether a raw of the set `batch`, files opened together, waits in the filmstrip: it is no document yet.
+pub(crate) fn holds_set(app: &PhotocraftApp, batch: u64) -> bool {
+    app.raw_shelf.iter().any(|held| held.raw.order.is_some_and(|order| order.batch == batch))
+}
+
+/// Whether the open-time dialog still has the raw `document`: queued on its filmstrip, shown, or being developed
+/// by Open (a re-develop or its Camera Raw step that has not landed). Each of these makes the raw the active
+/// document when it ends.
+pub(crate) fn holds_open_raw(app: &PhotocraftApp, document: photocraft_doc::DocId) -> bool {
+    app.raw_shelf.iter().any(|h| h.raw.document == document)
+        || app.raw.as_ref().and_then(|d| d.raw_open.as_ref()).is_some_and(|raw| raw.document == document)
+        || app.raw_redevelop.iter().any(|job| job.raw.document == document)
 }
 
 /// `warnings` without the "developed with default settings" note: the open-time dialog shows
@@ -120,6 +137,7 @@ pub(super) fn hold_raw(
         developed,
         origins: origins.unwrap_or_default(),
         slot: None,
+        order: None,
         name: name.to_string(),
         path: path.map(str::to_string),
         bytes: bytes.cloned(),
@@ -287,7 +305,7 @@ pub(crate) fn keep_place(app: &mut PhotocraftApp, document: photocraft_doc::DocI
     let Some(at) = app.raw_shelf.iter().position(|held| held.raw.document == document) else { return };
     let key = |order: crate::jobs_ui::OpenOrder| (order.batch, order.seq);
     let tiles = app.raw.as_ref().filter(|session| session.target == Target::OpenRaw).map_or(0, |session| session.tiles);
-    let later = |held: &super::filmstrip::HeldRaw| match (held.order, order) {
+    let later = |held: &super::filmstrip::HeldRaw| match (held.raw.order, order) {
         (Some(held), Some(new)) => key(held) > key(new),
         // Files dropped on the tabs together have the places of their tabs instead.
         (None, None) => held.raw.slot.zip(slot).is_some_and(|(held, new)| held > new),
@@ -296,7 +314,7 @@ pub(crate) fn keep_place(app: &mut PhotocraftApp, document: photocraft_doc::DocI
     let place = app.raw_shelf.iter().take(at).skip(tiles).position(later).map(|place| place + tiles);
     let mut held = app.raw_shelf.remove(at);
     held.raw.slot = slot;
-    held.order = order;
+    held.raw.order = order;
     app.raw_shelf.insert(place.unwrap_or(at), held);
 }
 
@@ -333,7 +351,7 @@ fn open_held_document(app: &mut PhotocraftApp, raw: &mut RawOpen) -> Result<bool
     }
     // Open Recent lists it once it has opened (`list_recent`).
     crate::jobs_ui::opened_document(app, raw.document, &raw.name, raw.path.as_deref(), false);
-    if let Some(slot) = raw.slot {
+    if let Some(slot) = crate::jobs_ui::tab_slot(app, raw.document, raw.slot, raw.order) {
         let _ = app.run("document.move", json!({"document": index, "to": slot.min(index)}));
     }
     app.sync_views();
@@ -679,6 +697,7 @@ pub fn opened_without_dialog(
         developed: None,
         origins: Vec::new(),
         slot: None,
+        order: None,
         name: name.to_string(),
         path: path.map(str::to_string),
         bytes: None,
@@ -835,9 +854,11 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
                 && let Some((developed, origins)) = take_document(app, pending.raw.document)
             {
                 let raw = RawOpen { developed: Some(developed), origins, ..pending.raw };
+                let (document, slot, order) = (raw.document, raw.slot, raw.order);
                 let mut held = super::filmstrip::HeldRaw::new(app, raw);
                 held.kept = Some((pending.params, original));
                 app.raw_shelf.push(held);
+                keep_place(app, document, slot, order);
             }
             app.sync_views();
             crate::notices::error(app, format!("{}: {err}", e.label));

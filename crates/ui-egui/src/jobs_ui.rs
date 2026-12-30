@@ -78,15 +78,45 @@ struct OpenMember {
     opening: Option<Opening>,
 }
 
+/// The open tabs, in order, the position of the active one, and the document closing it would leave active
+/// ([`photocraft_engine::Session::active_after_closing`]), as they were when an open's scripts were about to run.
+#[derive(Clone, Debug)]
+struct OpenFocus {
+    documents: Vec<DocId>,
+    active: usize,
+    falls_to: Option<DocId>,
+}
+
+impl OpenFocus {
+    /// The document the session makes active when only the active tab has been closed since, as the session chose it
+    /// then. `None` when any other tab was closed, opened or moved, or the active one is still open.
+    fn after_closing_active(&self, now: &[DocId]) -> Option<DocId> {
+        if self.active >= self.documents.len() {
+            return None;
+        }
+        let mut rest = self.documents.clone();
+        rest.remove(self.active);
+        if rest != now {
+            return None;
+        }
+        self.falls_to
+    }
+}
+
 /// A set of files opened together: where its tabs start and which members have opened.
 #[derive(Clone, Debug)]
 pub(crate) struct OpenBatch {
     id: u64,
     /// The tab position of the set's first document: after the documents and opens there when it
-    /// started.
+    /// started. Used only while no member is open ([`batch_slot`]); later members go next to the
+    /// nearest one still open.
     base: usize,
-    /// Every member whose document is in place.
+    /// Every member whose document is in place. The one with the highest `seq` still open is the one the
+    /// set leaves active ([`keep_last_active`]), whichever order the opens finish in (#28779).
     opened: Vec<OpenMember>,
+    /// A member was a raw the open-time Camera Raw dialog held when the set's opens ended: the dialog makes the raw
+    /// active, so the set is kept until it is done with ([`settle_raw_batches`]).
+    raw_held: bool,
     /// Failure messages of members that did not open, in the order they failed: shown as one
     /// grouped alert when the set is done, not one modal per file (#23908).
     failures: Vec<String>,
@@ -225,6 +255,9 @@ pub struct JobsUi {
     /// Batch file opens refused at the background job limit, in the order given: started as
     /// running jobs end instead of failing (#23908).
     pub(crate) pending_opens: std::collections::VecDeque<PendingOpen>,
+    /// The tabs and the active one as a finished open left them just before its "Open Document" scripts ran
+    /// ([`note_open_focus`]), for [`keep_last_active`] to tell the focus a closed tab leaves from a tab a script chose.
+    open_focus: Option<OpenFocus>,
     /// The id of the next set.
     next_batch: u64,
     /// Identity of the next per-file failure alert (never a document/save identity).
@@ -242,6 +275,9 @@ pub struct JobsUi {
     pub place: Option<PlaceJob>,
     /// Content-Aware Fill settings waiting for their background fill: remembered when it is applied (#14254).
     pub(crate) caf_settings: Vec<(JobId, Value)>,
+    /// The Paste dialog's answers waiting for their background smart object paste: remembered when it lands
+    /// (`paste_vector_ui::on_job_event`, #11158).
+    pub(crate) paste_choices: Vec<(JobId, craft::ui::patterns::form_dialogs::ParamResult)>,
     /// The Preview box of a confirmed Diffuse dialog waiting for its background run: stored when the run is applied (#29475).
     /// Each carries the number of its confirmation (see `diffuse_confirmed`).
     pub(crate) diffuse_previews: Vec<(JobId, bool, u64)>,
@@ -536,7 +572,7 @@ pub(crate) fn begin_batch(app: &mut PhotocraftApp) -> u64 {
     let id = app.jobs.next_batch;
     app.jobs.next_batch = app.jobs.next_batch.wrapping_add(1);
     let base = app.session.documents().len() + app.jobs.opens.len();
-    app.jobs.batches.push(OpenBatch { id, base, opened: Vec::new(), failures: Vec::new() });
+    app.jobs.batches.push(OpenBatch { id, base, opened: Vec::new(), raw_held: false, failures: Vec::new() });
     id
 }
 
@@ -558,29 +594,137 @@ pub(crate) fn opened_in_order(app: &mut PhotocraftApp, order: OpenOrder, documen
     }
 }
 
+/// The sets that still have a member opening, waiting on its prompt (memory, profile or damage), waiting for a
+/// prompt to clear, or queued behind the background job limit.
+fn waiting_batches(app: &PhotocraftApp) -> Vec<u64> {
+    let held = app.held_memory_prompts.iter().filter_map(|m| m.order.map(|o| o.batch)).chain(app.held_opens.iter().filter_map(|h| h.order.map(|o| o.batch)));
+    let queued = app.jobs.pending_opens.iter().filter_map(|p| p.order.map(|o| o.batch));
+    let opening = app.jobs.opens.iter().filter_map(|o| o.order.map(|o| o.batch));
+    held.chain(queued).chain(opening).collect()
+}
+
+/// Whether a member of `batch` is a raw the open-time Camera Raw dialog still has: on its filmstrip, where it is no
+/// document yet, shown, or being developed by its Open.
+fn batch_in_camera_raw(app: &PhotocraftApp, batch: &OpenBatch) -> bool {
+    crate::camera_raw_ui::holds_set(app, batch.id) || batch.opened.iter().any(|m| crate::camera_raw_ui::holds_open_raw(app, m.document))
+}
+
 /// Every member of the set has been started: forget it unless some are still opening, waiting on
-/// their prompt (memory, profile or damage), waiting for a prompt to clear, or queued behind the
-/// background job limit. A finished set's failures show as one grouped alert, not one modal per
-/// file (#23908).
+/// their prompt (memory, profile or damage), waiting for a prompt to clear, queued behind the
+/// background job limit, or a raw Camera Raw's open-time dialog still has: that dialog makes the raw
+/// active when it opens and when it finishes, so [`settle_raw_batches`] ends such a set after it. A finished
+/// set's failures show as one grouped alert, not one modal per file (#23908).
 pub(crate) fn end_batch(app: &mut PhotocraftApp) {
-    let waiting: Vec<u64> =
-        app.held_memory_prompts.iter().filter_map(|m| m.order.map(|o| o.batch)).chain(app.held_opens.iter().filter_map(|h| h.order.map(|o| o.batch))).collect();
-    let queued: Vec<u64> = app.jobs.pending_opens.iter().filter_map(|p| p.order.map(|o| o.batch)).collect();
-    let (keep, done): (Vec<OpenBatch>, Vec<OpenBatch>) = std::mem::take(&mut app.jobs.batches)
-        .into_iter()
-        .partition(|b| app.jobs.opens.iter().any(|o| o.order.is_some_and(|x| x.batch == b.id)) || waiting.contains(&b.id) || queued.contains(&b.id));
+    let waiting = waiting_batches(app);
+    let mut batches = std::mem::take(&mut app.jobs.batches);
+    for batch in &mut batches {
+        batch.raw_held |= batch_in_camera_raw(app, batch);
+    }
+    let (keep, done): (Vec<OpenBatch>, Vec<OpenBatch>) = batches.into_iter().partition(|b| waiting.contains(&b.id) || batch_in_camera_raw(app, b));
     app.jobs.batches = keep;
     for batch in done {
         app.show_open_failure_alerts(batch.failures);
     }
 }
 
-/// The tab position for a member of a set that just opened: after the members before it that
-/// have opened, so the set reads in order whichever order the opens finish in. The session's
+/// Camera Raw's open-time dialog is done with the raws of a set (opened, developed or cancelled): the set's last
+/// pick that is still open becomes active again when the dialog moved the focus to one of the set's documents, then
+/// the set ends ([`end_batch`]). Called as the dialog's results are taken, every frame.
+pub(crate) fn settle_raw_batches(app: &mut PhotocraftApp) {
+    if app.jobs.batches.is_empty() {
+        return;
+    }
+    let waiting = waiting_batches(app);
+    let ready: Vec<u64> = app.jobs.batches.iter().filter(|b| b.raw_held && !waiting.contains(&b.id) && !batch_in_camera_raw(app, b)).map(|b| b.id).collect();
+    if ready.is_empty() {
+        return;
+    }
+    for id in ready {
+        restore_last_pick(app, id);
+    }
+    end_batch(app);
+}
+
+/// The tab of a member of a set, while it is still open.
+fn member_tab(app: &PhotocraftApp, m: &OpenMember) -> Option<usize> {
+    app.session.documents().iter().position(|st| st.doc.id == m.document && Some(st.opening) == m.opening)
+}
+
+/// Makes the last pick of set `batch` that is still open the active document, when the active one is another
+/// document of the set.
+fn restore_last_pick(app: &mut PhotocraftApp, batch: u64) {
+    let Some(batch) = app.jobs.batches.iter().find(|b| b.id == batch) else { return };
+    let Some(active) = app.session.active_index() else { return };
+    let last = batch.opened.iter().filter_map(|m| Some((m.seq, member_tab(app, m)?))).max_by_key(|(seq, _)| *seq);
+    let in_set = batch.opened.iter().any(|m| member_tab(app, m) == Some(active));
+    if let Some((_, index)) = last
+        && in_set
+        && index != active
+    {
+        app.session.set_active(index);
+        app.sync_views();
+    }
+}
+
+/// A member of a set has opened ([`after_open`]): the set's last member still open becomes the active
+/// document, so a member that finishes after a later one does not take over from it. Members whose tab has
+/// been closed no longer count, whether or not another open has since reused the document's id. A tab the
+/// "Open Document" scripts went to stays: focus moves only from the member that just opened or, when its
+/// tab is gone, from another member of the set, and only when the focus is where closing that tab alone leaves it
+/// ([`note_open_focus`]): a script that closed it and then chose a tab keeps its choice.
+pub(crate) fn keep_last_active(app: &mut PhotocraftApp, order: Option<OpenOrder>) {
+    let focus = app.jobs.open_focus.take();
+    let Some(order) = order else { return };
+    let Some(batch) = app.jobs.batches.iter().find(|b| b.id == order.batch) else { return };
+    let Some(active) = app.session.active_index() else { return };
+    // A member's tab, while it is still open.
+    let tab = |m: &OpenMember| app.session.documents().iter().position(|st| st.doc.id == m.document && Some(st.opening) == m.opening);
+    let from_the_set = match batch.opened.iter().find(|m| m.seq == order.seq).and_then(tab) {
+        Some(own) => own == active,
+        None => {
+            let documents: Vec<DocId> = app.session.documents().iter().map(|st| st.doc.id).collect();
+            let fell_to = focus.and_then(|f| f.after_closing_active(&documents));
+            fell_to == documents.get(active).copied() && batch.opened.iter().any(|m| tab(m) == Some(active))
+        }
+    };
+    let last = batch.opened.iter().filter_map(|m| Some((m.seq, tab(m)?))).max_by_key(|(seq, _)| *seq);
+    if let Some((_, index)) = last
+        && from_the_set
+        && index != active
+    {
+        app.session.set_active(index);
+        app.sync_views();
+    }
+}
+
+/// Remember the tabs and the active one, just before the "Open Document" scripts of a finished open run, for
+/// [`keep_last_active`].
+pub(crate) fn note_open_focus(app: &mut PhotocraftApp) {
+    app.jobs.open_focus = app.session.active_index().map(|active| OpenFocus {
+        documents: app.session.documents().iter().map(|st| st.doc.id).collect(),
+        active,
+        falls_to: app.session.active_after_closing(active),
+    });
+}
+
+/// The tab position for a member of a set that just opened: next to the nearest member still open (after the one
+/// before it, else before the one after it), so the set reads in order whichever order the opens finish in and
+/// whichever tabs were closed meanwhile; the set's first tab position when no member is open. The session's
 /// opening order gets the set's order too: Ctrl+Tab and the Window menu's numbers follow it (#27775).
 fn batch_slot(app: &mut PhotocraftApp, document: DocId, order: OpenOrder) -> Option<usize> {
     let batch = app.jobs.batches.iter_mut().find(|b| b.id == order.batch)?;
-    let slot = batch.base + batch.opened.iter().filter(|m| m.seq < order.seq).count();
+    // The tabs as they are now, without the arriving document: closing or moving a tab since the set started has
+    // moved the members with it, so the slot is read next to the nearest member still open, after one before it,
+    // else before one after it. The set's first tab position holds only while no member is open.
+    let tabs: Vec<(DocId, Opening)> = app.session.documents().iter().filter(|st| st.doc.id != document).map(|st| (st.doc.id, st.opening)).collect();
+    let tab = |m: &OpenMember| tabs.iter().position(|(id, opening)| *id == m.document && Some(*opening) == m.opening);
+    let alive = || batch.opened.iter().filter_map(|m| Some((m.seq, tab(m)?)));
+    let slot = alive()
+        .filter(|(seq, _)| *seq < order.seq)
+        .max_by_key(|(seq, _)| *seq)
+        .map(|(_, at)| at + 1)
+        .or_else(|| alive().filter(|(seq, _)| *seq > order.seq).min_by_key(|(seq, _)| *seq).map(|(_, at)| at))
+        .unwrap_or_else(|| batch.base.min(tabs.len()));
     // Next to the nearest member still open: after one before it, else before one after it.
     let openings: std::collections::HashMap<DocId, Opening> = app.session.documents().iter().map(|st| (st.doc.id, st.opening)).collect();
     let places: std::collections::HashMap<Opening, usize> =
@@ -596,7 +740,7 @@ fn batch_slot(app: &mut PhotocraftApp, document: DocId, order: OpenOrder) -> Opt
 }
 
 /// A set's member `previous` was replaced by `document` (a re-developed raw): the members still
-/// opening find their place next to the new one.
+/// opening find their place next to the new one, and it still counts for the set's active document.
 pub(crate) fn replaced_in_batch(app: &mut PhotocraftApp, previous: DocId, document: DocId) {
     let opening = app.session.tracked(document).map(|st| st.opening);
     for member in app.jobs.batches.iter_mut().flat_map(|b| &mut b.opened) {
@@ -1179,6 +1323,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     // A Vanishing Point commit's session comes back when its job fails or is cancelled.
     crate::vp_ui::on_job_event(app, &e);
     crate::caf_ui::on_job_event(app, &e);
+    crate::paste_vector_ui::on_job_event(app, ctx, &e);
     crate::filter_dialog::on_diffuse_job_event(app, &e);
     crate::liquify_ui::on_job_event(app, &e);
     healing_ended(app, &e);
@@ -1452,6 +1597,7 @@ fn finish_open_bytes(
     }
     after_open(app, document, name, path, &warnings, bytes.as_ref())?;
     crate::camera_raw_ui::keep_place(app, document, slot, order);
+    keep_last_active(app, order);
     Ok(())
 }
 
@@ -1493,6 +1639,7 @@ pub(crate) fn after_open(
         crate::camera_raw_ui::opened_without_dialog(app, index, name, path, bytes, warnings);
     }
     // Script events bound to "Open Document".
+    note_open_focus(app);
     if let Some(document) = app.session.active().map(|st| st.doc.id) {
         crate::camera_raw_ui::document_ready(app, document);
     }

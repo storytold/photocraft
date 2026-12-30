@@ -82,7 +82,7 @@ fn an_edit_builds_only_the_sources_that_read_it() {
     builds_only(&mut h, "the artboard placing mode", |app| app.ui.artboard_tool.adding = true, &["artboard"]);
     builds_only(&mut h, "the selected slice", |app| app.ui.slices.selected = Some(1), &["slice"]);
     // View › Lock Slices reads the lock, so the rule-holding sources build with the slice states.
-    builds_only(&mut h, "the slice lock", |app| app.session.file_menu.slices_locked = true, &[&["slice"][..], &RULES].concat());
+    builds_only(&mut h, "the slice lock", |app| drop(app.run("view.lockSlices", json!({"on": true})).unwrap()), &[&["slice"][..], &RULES].concat());
     builds_only(
         &mut h,
         "a new layer",

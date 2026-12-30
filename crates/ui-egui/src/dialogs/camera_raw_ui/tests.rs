@@ -1255,6 +1255,7 @@ fn auto_tone_of_a_never_shown_raw_matches_the_dialogs() {
         developed: None,
         origins: Vec::new(),
         slot: None,
+        order: None,
         name: "pattern.dng".into(),
         path: None,
         bytes: None,
@@ -1309,6 +1310,7 @@ fn cancel_closes_the_raw_and_the_preference_skips_the_dialog() {
                 developed: None,
                 origins: Vec::new(),
                 slot: None,
+                order: None,
                 name: "x".into(),
                 path: None,
                 bytes: None,
@@ -2167,3 +2169,6 @@ mod sidecar_choice_tests;
 
 #[path = "raw_ratings_tests.rs"]
 mod raw_ratings_tests;
+
+#[path = "open_as_smart_object_raw_tests.rs"]
+mod open_as_smart_object_raw_tests;

@@ -2459,7 +2459,12 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
 /// inside it would conflict when main is merged in.
 fn duplicate_with_source(s: &mut Session, p: &Value) -> Result<Value> {
     let samplers = s.active().map(|d| d.color_samplers.clone()).unwrap_or_default();
+    let slices_locked = s.slices_locked();
     let out = duplicate(s, p)?;
+    // Whether the copy takes over Lock Slices was not measured: it stays locked, as before (#30832).
+    if slices_locked && let Some(copy) = s.active().map(|d| d.doc.id) {
+        s.file_menu.slices_locked.push(copy);
+    }
     if let Some(st) = s.active_mut() {
         st.source_state_id = st.history.row_id(0);
         st.color_samplers = samplers;

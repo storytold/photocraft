@@ -423,6 +423,7 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
     app.session.set_active(index);
     crate::jobs_ui::after_open(app, document, &name, path.as_deref(), &warnings, bytes.as_ref())?;
     crate::camera_raw_ui::keep_place(app, document, slot, order);
+    crate::jobs_ui::keep_last_active(app, order);
     let index = app.session.documents().iter().position(|st| st.doc.id == document);
     Ok(json!({"document": index, "action": action}))
 }
