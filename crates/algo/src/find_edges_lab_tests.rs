@@ -23,7 +23,7 @@ fn edges(s: &Surface) -> Surface {
 
 fn assert_rgb(s: &Surface, x: i32, want: f32, what: &str) {
     let rgb = to_rgba(&s.format(), &s.pixel(x, 5));
-    assert!(rgb[..3].iter().all(|v| (v - want).abs() <= 1.5 / 255.0), "{what}, x {x}: {rgb:?}, not {want}");
+    assert!(rgb[..3].iter().all(|v| (v - want).abs() <= 1.0 / 255.0), "{what}, x {x}: {rgb:?}, not {want}");
 }
 
 #[test]
@@ -58,4 +58,11 @@ fn a_run_on_one_channel_still_finds_the_edges_of_a_and_b() {
     src.fill_rect(RIGHT, &[0.5, 1.0, 1.0]);
     let out = with_one_channel(|| edges(&src));
     assert_eq!((out.pixel(2, 5), out.pixel(5, 5)), (vec![1.0; 3], vec![1.0, 0.0, 0.0]));
+    // `kernel` on its own gives the same, away from the border, where this image has no neighbours to read.
+    let inner = AREA.inflate(-1);
+    let image = Image { ch: 3, rect: AREA, data: src.read_region(AREA) };
+    let ctx = Ctx { mode: ColorMode::Lab, alpha: false, bounds: AREA };
+    let direct = || kernel(&FilterParams::FindEdges, &image, inner, &ctx);
+    assert_eq!(with_one_channel(direct), out.read_region(inner));
+    assert_ne!(direct(), out.read_region(inner), "the whole picture gets neutral a and b");
 }
