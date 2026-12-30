@@ -2232,6 +2232,8 @@ pub(crate) enum Act {
     },
     /// Picking a shape switches to the Custom Shape tool.
     CustomShapeTool,
+    /// A shape dropped beside the document is only stored for the Custom Shape tool; the active tool stays.
+    StoreShape,
     /// Apply the tool preset of this name.
     ToolPreset(String),
     ConfirmToolPresetDelete(String),
@@ -2463,8 +2465,8 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
                 {
                     let point = view.to_doc(pos);
                     if !view.rect.contains(pos) || !doc.bounds().contains(point.x.floor() as i32, point.y.floor() as i32) {
-                        // A pasteboard drop still picks the shape for the tool.
-                        return Some(Act::CustomShapeTool);
+                        // A pasteboard drop stores the shape for the tool and keeps the active tool.
+                        return Some(Act::StoreShape);
                     }
                 }
             }
@@ -2685,6 +2687,8 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
         match act {
             Act::MoveFolder { from, before } => app.ui.presets_ui.move_group(panel.id, names, &from, before.as_deref()),
             Act::CustomShapeTool => crate::tool_memory::select(app, Tool::CustomShape),
+            // The drop handler above has stored the shape for the Custom Shape tool.
+            Act::StoreShape => {}
             Act::ToolPreset(name) => {
                 tool_presets::select_row(app, &name);
             }
@@ -3440,6 +3444,9 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
     picked
 }
 
+#[cfg(test)]
+#[path = "shapes_drop_keeps_tool_tests.rs"]
+mod shapes_drop_keeps_tool_tests;
 #[cfg(test)]
 #[path = "shapes_drop_outside_tests.rs"]
 mod shapes_drop_outside_tests;
