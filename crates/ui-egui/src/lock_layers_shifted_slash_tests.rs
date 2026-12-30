@@ -23,13 +23,26 @@ fn shifted_slash_opens_the_dialog_only_where_the_menu_item_is_live() {
     assert!(!app.dialog_open());
     assert!(app.ui.status_error && app.ui.status.contains("Lock Layers"), "{}", app.ui.status);
 
-    // The Background, for which the Layer menu greys the item.
+    // A lone Background still refuses the direct toggle, even though the dialog is available.
     app.run("file.new", json!({"width": 20, "height": 10})).unwrap();
     (app.ui.status, app.ui.status_error) = (String::new(), false);
     let background = locks(&app);
-    key(&mut app, Key::Slash, SHIFTED);
+    let steps = app.session.active().unwrap().history.past_len();
+    key(&mut app, Key::Slash, Modifiers::COMMAND);
     assert!(!app.dialog_open());
     assert!(app.ui.status_error && app.ui.status.contains("Lock Layers"), "{}", app.ui.status);
+    assert_eq!(locks(&app), background);
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps);
+    assert!(crate::menus::is_enabled(&app, "layer.lockLayers"));
+    key(&mut app, Key::Slash, SHIFTED);
+    crate::dialogs::testing::show(&mut app);
+    let dialog = crate::new_layer_ui::testing::top(&app);
+    let fields = crate::new_layer_ui::testing::fields(&app, dialog);
+    for name in ["transparency", "position", "artboard"] {
+        assert_eq!(fields.bool(name), Some(true), "{name}");
+    }
+    app.framework.dialogs.close_by_id(dialog);
+    key(&mut app, Key::Escape, Modifiers::NONE);
     assert_eq!(locks(&app), background);
 
     // On a US keyboard the press arrives as `?`.
@@ -39,6 +52,24 @@ fn shifted_slash_opens_the_dialog_only_where_the_menu_item_is_live() {
     let dialog = app.framework.dialogs.open_dialogs().pop().expect("a dialog opened");
     assert!(crate::layers_panel_ui::owns(dialog.key.as_deref().unwrap_or_default()), "the Lock Layers dialog");
     assert_eq!(locks(&app), before, "nothing is locked until OK");
+}
+
+#[test]
+fn background_menu_opens_the_dialog_without_toggling_the_lock() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 20, "height": 10})).unwrap();
+    let before = locks(&app);
+    let background = app.session.active().unwrap().active_layer.unwrap();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "layer.lockLayers", json!({})).unwrap();
+    assert_eq!(locks(&app), before);
+    let dialog = app.framework.dialogs.open_dialogs().pop().unwrap();
+    assert!(crate::layers_panel_ui::owns(dialog.key.as_deref().unwrap_or_default()));
+    app.framework.dialogs.close_by_id(dialog.id);
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("layer.select", json!({"layer": background.0, "mode": "add"})).unwrap();
+    assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
+    assert!(crate::menus::is_enabled(&app, "layer.lockLayers"));
 }
 
 /// A key given to another command in Edit › Keyboard Shortcuts after frames ran takes the key from the dialog's row at

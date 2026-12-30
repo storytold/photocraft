@@ -1541,7 +1541,7 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     {
         return;
     }
-    // The Lock Layers dialog's key follows the Layer menu's item, which knows the Background, an open transform and the
+    // The Lock Layers dialog's key follows the Layer menu's item, which knows an open transform and the
     // other states the panel's own row does not (#28590).
     if f.source == FireSource::Key && is_lock_layers_dialog(&f.command) {
         let item = CommandRef::new(crate::layers_panel_ui::LOCK_LAYERS);
@@ -1666,6 +1666,17 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     let id = clip_key_command(app, command);
     // A key that runs another command (Delete, the clip keys) runs it without the fired command's parameters.
     let mut command = if id == f.command.id { f.command.clone() } else { CommandRef::new(id) };
+    if f.source == FireSource::Key
+        && command.id == crate::layers_panel_ui::LOCK_LAYERS
+        && crate::layers_panel_ui::background_selected_alone(app)
+        && crate::menus::can_run(app, &command.id)
+    {
+        let why = tl!("Lock Layers is not available from this shortcut on the Background.");
+        app.ui.status = why.to_owned();
+        app.ui.status_error = true;
+        record(ctx, &command.id, Outcome::Disabled(why.to_owned()));
+        return;
+    }
     // Only when the Quick Mask row was the active one: later deletions keep the eyes as they are.
     if quick_mask && app.session.active().is_some_and(|st| st.channel_view.quick_mask_targeted(&st.doc)) {
         command.params = json!({ "targetColors": true });

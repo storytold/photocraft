@@ -1042,6 +1042,14 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             };
             crate::smart_filter_dialog::open(app, layer, index).map(dialog_reply).map_err(EngineError::Other)
         }
+        crate::layers_panel_ui::LOCK_LAYERS
+            if (params.is_null() || params.as_object().is_some_and(|o| o.is_empty())) && crate::layers_panel_ui::background_selected_alone(app) =>
+        {
+            if let Some(reason) = app.session.disabled_reason(id) {
+                return Err(disabled(reason));
+            }
+            Ok(dialog_reply(crate::layers_panel_ui::open_lock_layers(app)))
+        }
         "layer.layerStyle.blendingOptions" if params.as_object().is_none_or(|o| o.is_empty()) => {
             if let Some(reason) = app.session.disabled_reason(id) {
                 return Err(disabled(reason));
