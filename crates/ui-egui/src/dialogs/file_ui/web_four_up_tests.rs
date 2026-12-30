@@ -31,5 +31,10 @@ fn four_up_encodes_a_dithered_gif_as_the_current_settings_and_without_dither() {
     take(&mut app, &ctx);
     let (current, bottom_left, bottom_right) = (encoded(&app, 0), encoded(&app, 1), encoded(&app, 2));
     assert_eq!(bottom_left.preview, current.preview, "the bottom left pane encodes the current settings");
-    assert_ne!(bottom_right.preview, current.preview, "the bottom right pane encodes without dither");
+    assert_ne!(bottom_right.preview, current.preview, "dither changes this gradient");
+
+    set_option(&mut app, id, "ditherAmount", json!(0));
+    pass(&mut app);
+    take(&mut app, &ctx);
+    assert_eq!(bottom_right.preview, encoded(&app, 0).preview, "the bottom right pane matches the current settings with zero dither");
 }
