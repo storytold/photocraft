@@ -160,8 +160,17 @@ fn cancelling_a_type_mask_edit_after_the_key_removes_its_working_layer() {
     let id = app.run("type.create", json!({"x": 20, "y": 160, "text": "Mask", "size": 30, "coalesce": key})).unwrap()["layer"].as_u64().unwrap();
     app.run("layer.setProps", json!({"layer": id, "visible": false, "coalesce": key})).unwrap();
     let document = app.session.active().map(|st| st.doc.id.0);
-    app.ui.text_edit =
-        Some(crate::state::TextEdit { layer: id, document, caret: 4, anchor: 0, session: key.into(), created: true, mask: true, mask_start_mode: None });
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer: id,
+        document,
+        caret: 4,
+        anchor: 0,
+        session: key.into(),
+        created: true,
+        mask: true,
+        mask_start_mode: None,
+        vertical_mask: false,
+    });
     h.run_steps(2);
 
     tap(&mut h);

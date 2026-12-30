@@ -309,6 +309,7 @@ mod swatch_type_tests {
             created: false,
             mask: false,
             mask_start_mode: None,
+            vertical_mask: false,
         });
         let mut h = Harness::builder()
             .with_context(app.ctx().clone())
