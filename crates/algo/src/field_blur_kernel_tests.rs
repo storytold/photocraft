@@ -129,7 +129,9 @@ fn huge_samples_of_both_signs_stay_finite() {
 fn the_first_and_the_last_pixels_there_are_blur_too() {
     let (first, last) = (Rect::new(i32::MIN, i32::MIN, i32::MIN + 40, i32::MIN + 2), Rect::new(i32::MAX - 40, i32::MAX - 2, i32::MAX, i32::MAX));
     for image in [first, last] {
-        let blurred = super::disc::blur(&[0.5; 80], image, 1, image, 40.0, &photocraft_raster::Interrupt::NONE).unwrap();
-        assert!(blurred.iter().all(|v| (v - 0.5).abs() < 1e-5), "{image:?}");
+        for radius in [1.0, 15.0, 24.0, 40.0, 500.0] {
+            let blurred = super::disc::blur(&[0.5; 80], image, 1, image, radius, &photocraft_raster::Interrupt::NONE).unwrap();
+            assert!(blurred.iter().all(|v| (v - 0.5).abs() < 1e-5), "{image:?}, {radius} px");
+        }
     }
 }
