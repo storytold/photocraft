@@ -327,6 +327,151 @@ fn alt_scroll_zooms_while_a_temporary_tool_is_held() {
     assert_eq!(h.state().ui.tool, crate::state::Tool::Move);
 }
 
+#[test]
+fn alt_scroll_zoom_persists_during_space_pan_drag() {
+    let mut h = harness();
+    let p = h.state().last_canvas_rect.center();
+    h.hover_at(p);
+    h.run_steps(2);
+    // Space (the temporary Hand) is down and the pointer is down on the canvas: a real pan drag,
+    // not just a held key. ⌥ + scroll mid-drag must zoom and stay zoomed through the rest of the drag.
+    h.event(egui::Event::Key { key: Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    let z0 = zoom(&h);
+    let c0 = h.state().ui.views[0].center;
+    press(&mut h, p, true);
+    h.hover_at(p + vec2(20.0, 0.0));
+    h.run_steps(1);
+    h.hover_at(p + vec2(40.0, 0.0));
+    h.run_steps(1);
+    wheel(&h, 2.0, Modifiers::ALT);
+    h.run_steps(40);
+    assert!((zoom(&h) / z0 - 1.1f32.powi(2)).abs() < 1e-3, "zoom applied mid-drag: {z0} -> {}", zoom(&h));
+    // Dragging on after the zoom must not undo it.
+    h.hover_at(p + vec2(60.0, 0.0));
+    h.run_steps(1);
+    h.hover_at(p + vec2(80.0, 0.0));
+    h.run_steps(1);
+    h.run_steps(8);
+    assert!((zoom(&h) / z0 - 1.1f32.powi(2)).abs() < 1e-3, "zoom persists through further dragging: {z0} -> {}", zoom(&h));
+    // Neither does releasing the pointer, and the pan itself still moved the view.
+    press(&mut h, p + vec2(80.0, 0.0), false);
+    h.event(egui::Event::Key { key: Key::Space, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(8);
+    assert!((zoom(&h) / z0 - 1.1f32.powi(2)).abs() < 1e-3, "zoom persists through release: {z0} -> {}", zoom(&h));
+    let c1 = h.state().ui.views[0].center;
+    assert!(c1[0] < c0[0] - 5.0, "the drag still pans: {c0:?} -> {c1:?}");
+    assert_eq!(h.state().ui.tool, crate::state::Tool::Move);
+    // A plain wheel after Space is up still pans without zooming.
+    wheel(&h, 1.0, Modifiers::NONE);
+    h.run_steps(8);
+    assert!((zoom(&h) / z0 - 1.1f32.powi(2)).abs() < 1e-3, "plain wheel does not zoom: {z0} -> {}", zoom(&h));
+}
+
+#[test]
+fn alt_scroll_zoom_before_first_move_persists_through_space_pan_drag() {
+    let mut h = harness();
+    let p = h.state().last_canvas_rect.center();
+    h.hover_at(p);
+    h.run_steps(2);
+    h.event(egui::Event::Key { key: Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    let z0 = zoom(&h);
+    press(&mut h, p, true);
+    // ⌥ + scroll before the pointer has moved at all: the drag's first update must not undo it.
+    wheel(&h, 2.0, Modifiers::ALT);
+    h.run_steps(40);
+    assert!((zoom(&h) / z0 - 1.1f32.powi(2)).abs() < 1e-3, "zoom applied before first move: {z0} -> {}", zoom(&h));
+    h.hover_at(p + vec2(40.0, 0.0));
+    h.run_steps(1);
+    h.hover_at(p + vec2(80.0, 0.0));
+    h.run_steps(1);
+    h.run_steps(8);
+    assert!((zoom(&h) / z0 - 1.1f32.powi(2)).abs() < 1e-3, "zoom persists through the first drag: {z0} -> {}", zoom(&h));
+    press(&mut h, p + vec2(80.0, 0.0), false);
+    h.event(egui::Event::Key { key: Key::Space, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(8);
+    assert!((zoom(&h) / z0 - 1.1f32.powi(2)).abs() < 1e-3, "zoom persists through release: {z0} -> {}", zoom(&h));
+}
+
+#[test]
+fn alt_scroll_zoom_persists_after_space_release_mid_drag() {
+    let mut h = harness();
+    let p = h.state().last_canvas_rect.center();
+    h.hover_at(p);
+    h.run_steps(2);
+    h.event(egui::Event::Key { key: Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    let z0 = zoom(&h);
+    press(&mut h, p, true);
+    h.hover_at(p + vec2(20.0, 0.0));
+    h.run_steps(1);
+    wheel(&h, 2.0, Modifiers::ALT);
+    h.run_steps(40);
+    assert!((zoom(&h) / z0 - 1.1f32.powi(2)).abs() < 1e-3, "zoom applied mid-drag: {z0} -> {}", zoom(&h));
+    // Space goes up while the pointer is still down: the host keeps the Hand for the drag, so dragging on
+    // must not undo the zoom either.
+    h.event(egui::Event::Key { key: Key::Space, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.hover_at(p + vec2(40.0, 0.0));
+    h.run_steps(1);
+    h.hover_at(p + vec2(80.0, 0.0));
+    h.run_steps(1);
+    h.run_steps(8);
+    assert!((zoom(&h) / z0 - 1.1f32.powi(2)).abs() < 1e-3, "zoom persists after Space release mid-drag: {z0} -> {}", zoom(&h));
+    press(&mut h, p + vec2(80.0, 0.0), false);
+    h.run_steps(8);
+    assert!((zoom(&h) / z0 - 1.1f32.powi(2)).abs() < 1e-3, "zoom persists through release: {z0} -> {}", zoom(&h));
+}
+
+#[test]
+fn alt_scroll_zoom_persists_during_selected_hand_drag() {
+    let mut h = harness();
+    h.state_mut().ui.tool = crate::state::Tool::Hand;
+    h.run_steps(2);
+    let p = h.state().last_canvas_rect.center();
+    h.hover_at(p);
+    h.run_steps(2);
+    let z0 = zoom(&h);
+    press(&mut h, p, true);
+    h.hover_at(p + vec2(20.0, 0.0));
+    h.run_steps(1);
+    wheel(&h, 2.0, Modifiers::ALT);
+    h.run_steps(40);
+    assert!((zoom(&h) / z0 - 1.1f32.powi(2)).abs() < 1e-3, "zoom applied mid-drag: {z0} -> {}", zoom(&h));
+    h.hover_at(p + vec2(40.0, 0.0));
+    h.run_steps(1);
+    h.run_steps(8);
+    assert!((zoom(&h) / z0 - 1.1f32.powi(2)).abs() < 1e-3, "zoom persists through further dragging: {z0} -> {}", zoom(&h));
+    press(&mut h, p + vec2(40.0, 0.0), false);
+    h.run_steps(8);
+    assert!((zoom(&h) / z0 - 1.1f32.powi(2)).abs() < 1e-3, "zoom persists through release: {z0} -> {}", zoom(&h));
+}
+
+#[test]
+fn escape_mid_drag_restores_press_time_zoom() {
+    let mut h = harness();
+    let p = h.state().last_canvas_rect.center();
+    h.hover_at(p);
+    h.run_steps(2);
+    h.event(egui::Event::Key { key: Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    let z0 = zoom(&h);
+    press(&mut h, p, true);
+    h.hover_at(p + vec2(20.0, 0.0));
+    h.run_steps(1);
+    wheel(&h, 2.0, Modifiers::ALT);
+    h.run_steps(40);
+    assert!((zoom(&h) / z0 - 1.1f32.powi(2)).abs() < 1e-3, "zoom applied mid-drag: {z0} -> {}", zoom(&h));
+    // Cancelling the drag restores the press-time view, zoom included: the rebase must not run on Cancel.
+    h.key_press(Key::Escape);
+    h.run_steps(8);
+    assert!((zoom(&h) - z0).abs() < 1e-3, "Escape restores press-time zoom: {z0} -> {}", zoom(&h));
+    press(&mut h, p + vec2(20.0, 0.0), false);
+    h.event(egui::Event::Key { key: Key::Space, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+}
+
 /// Type tool (#206): Alt+←/→ at a collapsed caret kerns the pair before it by 20/1000 em (100
 /// with ⌘/Ctrl); the presses share the typing session's one history step (#17904).
 #[test]
