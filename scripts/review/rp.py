@@ -17,7 +17,7 @@ fields they write, the craft-libs diff when the pin moves, past findings on thes
 (AGENTS.md, as `main` has it). That pack is the cached first part of each question; the system prompt holds only our own words, so text
 of the change never stands there. Calls without tools review the pack, with `Altered` for the guarantees the change takes away
 and `Joins` for what it plugs into. `More` and `Joined` judge the code fetched for them. Settling, `Appeal` and the closing calls
-can read that code again within their lookup budgets.
+can read that code again, in what their lookup budgets leave after the findings' requests not answered before.
 
 Reads the repo and GitHub; writes into <out>, and into .git what review.py says. Sends the changed code, the PR text and its issues to the
 model behind the `claude` command, on your account.
@@ -1415,14 +1415,15 @@ def look_up(ch, q, printed=None):
     return t if t.strip() else f"(nothing found; searched: Rust, shader, toml and md files of crates{docs} {in_libs})"
 
 
-def fetch(ch, needs, cap=70_000, seen=None):
-    """The code the passes asked for; `seen` collects the requests already answered. What does not fit is noted in `ch.left`."""
+def fetch(ch, needs, cap=70_000, seen=None, then=()):
+    """The code the passes asked for: `needs`, then each list of `then`, which gets the room that is left. `seen` collects the requests
+    answered. What does not fit is noted in `ch.left`."""
     out, used, printed = [], 0, collections.defaultdict(set)
     seen = set() if seen is None else seen
     asked = set()  # in this call: a request that did not fit is not answered twice, and stays open for a later call
-    # exact places first: a broad search must not take their room
-    for q in sorted((q.strip().strip("`") for q in needs), key=lambda q: not q.startswith(("show ", "fn "))):
-        if q in seen or q in asked:
+    # within each list exact places first: a broad search must not take their room
+    for q in [q for group in (needs, *then) for q in sorted((q.strip().strip("`") for q in group), key=lambda q: not q.startswith(("show ", "fn ")))]:
+        if q in asked:
             continue
         asked.add(q)
         m, before = SHOW.match(q), {p: set(n) for p, n in printed.items()}
@@ -1432,7 +1433,7 @@ def fetch(ch, needs, cap=70_000, seen=None):
             printed = collections.defaultdict(set, before)
             out.append(f"\n## {q}\n(left out, size)")
             ch.left.append(q)
-            if len(t) > cap:  # too large for any call: do not ask again
+            if len(t) > max(cap, 95_000):  # too large for any call (a closing call has the most room): do not ask again
                 seen.add(q)
             continue
         seen.add(q)
@@ -1444,10 +1445,10 @@ def fetch(ch, needs, cap=70_000, seen=None):
 def needs_answer(x):
     """Every confirmed finding that is not trivial, and an open one that would be major or change behaviour: about two more for each review. Of 22 later
     findings of other reviewers that a result had named, 8 had stood among the open ones that asked for no answer (29 December 2026).
-    The severity and kind of an `unclassified` one are placeholders, not a judgement: while it is open it asks for no answer."""
+    One that no call gave a severity or kind (`unclassified`) holds minor and behaviour in their place, so it needs an answer too."""
     if x.get("severity") == "trivial":
         return False
-    return x["verdict"] == "confirmed" or x["verdict"] == "open" and not x.get("unclassified") \
+    return x["verdict"] == "confirmed" or x["verdict"] == "open" \
         and (x.get("severity") == "major" or x.get("severity") == "minor" and x.get("kind") == "behaviour")
 
 
@@ -1650,11 +1651,20 @@ def decide(ch, out, effort, model, found, cost, settle=True, lookups=None):
         source = found if rows is None or any(not x["from"] for x in rows) else origins(rows)
         return [q for name in dict.fromkeys(f["pass"] for f in source) for q in lookups.get(name, ())]
 
+    def gather(needs, rows, cap, had):
+        """The code for one call, and the requests it answers. What is not in `had`, the requests answered before, comes first: the
+        findings' `needs`, then the lookups behind `rows`. Repeated code, in the same order, gets the room that is left."""
+        needs, more = ([q.strip().strip("`") for q in qs] for qs in (needs, earlier(rows)))
+        got = set()
+        text = fetch(ch, [q for q in needs if q not in had], cap, got, ([q for q in more if q not in had], needs, more))
+        return text, got
+
+    had = set()  # the requests answered so far; before the second closing call, only those the first one answered
     res = [{**f, "verdict": "open", "reason": f["why"], "fix": "", "severity": "minor", "kind": "behaviour", "unclassified": True} for f in found]
     if settle and found:
         lst = "\n".join(f"{i}. [{f['pass']}, {f['confidence']}] {f['path']}:{f['line']} {f['title']}\n   Trigger: {f['trigger']}\n   {f['why']}"
                         for i, f in enumerate(found, 1))
-        code = fetch(ch, [q for f in found for q in f["need"][:3]] + earlier(), 80_000)
+        code, had = gather([q for f in found for q in f["need"][:3]], None, 80_000, had)
         r, cost["settle"] = ask(out, SETTLE + lst + "\n\n# Code the passes asked for\n" + code, "results", effort, model)
         res = r
         used = {i for x in res for i in x["from"]}
@@ -1663,26 +1673,23 @@ def decide(ch, out, effort, model, found, cost, settle=True, lookups=None):
                 for i, f in enumerate(found, 1) if i not in used]
         gone = [x for x in res if x["verdict"] == "refuted"]
         if gone:
-            src = origins(gone)
+            code, got = gather([q for f in origins(gone) for q in f["need"][:3]], gone, 40_000, had)
+            had |= got
             r, cost["Appeal"] = ask(out, APPEAL + "\n".join(f"{i}. {x['path']}:{x['line']} {x['title']}\n   Trigger: {x['trigger']}\n   "
                                                             f"Dismissed because: {x['reason']}" for i, x in enumerate(gone, 1))
-                                    + "\n\n# Code\n" + fetch(ch, [q for f in src for q in f["need"][:3]] + earlier(gone), 40_000), "results", effort, model)
+                                    + "\n\n# Code\n" + code, "results", effort, model)
             for x in r:
                 for i in x["from"]:
                     if x["verdict"] != "refuted" and 0 < i <= len(gone):
                         gone[i - 1].update(verdict="open", appeal=True, need=x["need"], reason=f"dismissed first ({gone[i - 1]['reason']}), but: {x['reason']}")
-        seen = set()
         for k in ("Close", "Close again"):
             more = [x for x in res if x["verdict"] == "open" and x["kind"] != "test"]
             if not more:
                 break
             needs = [q for x in more for q in x.get("need", [])[:4]]
-            if k != "Close":
-                new = [q for q in needs if q.strip().strip("`") not in seen]
-                if not new:
-                    break  # nothing new to read
-                needs = new + needs
-            far = fetch(ch, needs + earlier(more), 95_000, seen if k == "Close" else None)
+            if k != "Close" and all(q.strip().strip("`") in had for q in needs):
+                break  # nothing new to read
+            far, had = gather(needs, more, 95_000, had)
             r, cost[k] = ask(out, CLOSE + "\n".join(f"{i}. {x['path']}:{x['line']} {x['title']}\n   Trigger: {x['trigger']}\n   "
                                                     + (f"So far: {x['trace']}\n   " if k != "Close" and x.get("trace") else "") + x["reason"]
                                                     for i, x in enumerate(more, 1)) + "\n\n# Code\n" + far, "results", effort, model)
@@ -1721,15 +1728,14 @@ def write_result(ch, out, rules, res, found, cost):
         md.append(f"**{len(ask_for)} findings need an answer** before the hand-over: `rp.py answer {out} -` with one line each, `<id> fixed <how>`, `<id> wrong "
                   "<the line that makes it impossible>` or `<id> left <why, as the PR body says it>`. Then `rp.py run <out2> local --after "
                   f"{out} --body FILE` reviews the fixes.\n")
-    unjudged = [x for x in res if x["verdict"] == "open" and x.get("unclassified")]
     groups = [("Answer each of these", ask_for), ("True but trivial: chosen, at the very edge, or there before (take what costs a line)", [x for x in res if x["verdict"] == "confirmed" and x not in ask_for]),
-              ("Not proven, and trivial or only about a test or words (nobody found the deciding code; most of these are wrong)", [x for x in res if x["verdict"] == "open" and x not in ask_for and x not in unjudged]),
-              *([("Not classified (no call gave these a severity or kind, so they ask for no answer)", unjudged)] if unjudged else []),
+              ("Not proven, and trivial or only about a test or words (nobody found the deciding code; most of these are wrong)", [x for x in res if x["verdict"] == "open" and x not in ask_for]),
               ("Refuted (reopen one when its reason does not hold)", [x for x in res if x["verdict"] == "refuted"])]
     for name, rows in groups:
         md.append(f"\n## {name} ({len(rows)})\n")
         for x in rows:
-            what = "" if x in unjudged else f", {x['severity']}, {x['kind']}"  # of an unclassified one they are placeholders
+            unjudged = x["verdict"] == "open" and x.get("unclassified")  # its severity and kind are placeholders
+            what = ", not classified" if unjudged else f", {x['severity']}, {x['kind']}"
             md.append(f"- **#{x['id']} {x['path']}:{x['line']}** ({x['verdict']}{what}) {x['title']}\n  Trigger: {x['trigger']}\n"
                       + (f"  Trace: {x['trace']}\n" if x.get("trace") and x["verdict"] != "refuted" else "") + f"  {x['reason']}"
                       + (f"\n  Fix: {x['fix']}" if x["fix"] and x["verdict"] != "refuted" else ""))

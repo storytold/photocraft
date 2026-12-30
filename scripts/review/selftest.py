@@ -239,7 +239,7 @@ rp.ask, ch.left = answer, []
 try:
     rp.one_part(ch, os.path.join(d, "o9"), "low", "none", True)
     fetch = rp.fetch
-    rp.fetch = lambda ch, needs, cap=0, seen=None: fetch(ch, needs, 5, seen)
+    rp.fetch = lambda ch, needs, cap=0, seen=None, then=(): fetch(ch, needs, 5, seen, then)
     finding = {"path": A, "line": 1, "title": "t", "trigger": "x", "why": "w", "need": ["fn calls_far"], "kind": "behaviour", "severity": "minor", "confidence": "high", "pass": "paths"}
     rp.decide(ch, os.path.join(d, "o9"), "low", "none", [finding], {}, True)
     rp.fetch = fetch
@@ -247,11 +247,11 @@ finally:
     rp.ask = real
 check("a search of the settling question that did not fit is reported", set(ch.left) == {"fn calls_far"})
 raw = rp.decide(ch, os.path.join(d, "o9"), "low", "none", [finding], {}, False)[0]
-check("without the settling call no finding asks for an answer", not any(rp.needs_answer(x) for x in raw))
+check("without the settling call a finding still asks for an answer", raw and all(rp.needs_answer(x) for x in raw))
 rp.write_result(ch, os.path.join(d, "o9"), [], raw, [finding], {})
 with open(os.path.join(d, "o9", "result.md"), encoding="utf-8") as f:
     text = f.read()
-check("and result.md calls them unclassified, not trivial", "## Not classified" in text and "(open) t" in text and "about a test or words (nobody found the deciding code; most of these are wrong) (0)" in text)
+check("and result.md lists it to be answered, as not classified", "## Answer each of these (1)" in text and "(open, not classified) t" in text)
 
 
 def closes(out, text, key, *_):
@@ -267,7 +267,8 @@ try:
     never = rp.decide(ch, os.path.join(d, "o9"), "low", "none", [finding], {}, True)[0]
 finally:
     rp.ask = real
-check("a finding the settling call dropped asks for an answer once a later call classifies it", [rp.needs_answer(x) for x in late + never] == [True, False])
+check("a finding the settling call dropped asks for an answer, whether or not a later call classifies it",
+      [(rp.needs_answer(x), "unclassified" in x) for x in late + never] == [(True, False), (True, True)])
 rp.write_result(ch, os.path.join(d, "o9"), [], [], [], {})
 with open(os.path.join(d, "o9", "result.md"), encoding="utf-8") as f:
     text = f.read()
@@ -303,6 +304,37 @@ finally:
     rp.ask = real
 check("settling, appeal and both closing calls receive the lookup evidence even with empty requests",
       len(traced) == 4 and all(t.count("pub fn calls_far") == 1 and "pub fn flip" in t for t in traced) and "struct WidgetBox" in traced[-1])
+
+OLD, BROAD = "show crates/a/src/far.rs 1-161", "grep far"
+room = len(rp.fetch(ch, [OLD]))  # holds the exact lines, or the search and not those lines
+
+
+def crowded(need, settled, lookups):
+    """The prompts of the settling and closing calls on one finding that asks for `need`; the settling call replies `settled`."""
+    prompts = []
+
+    def stub(out, prompt, key, *_):
+        prompts.append(prompt)
+        row = {**finding, "verdict": "open", "reason": "r", "trace": "t", "fix": "", "from": [1], "need": [BROAD]}
+        return [{**row, **settled} if prompt.startswith(rp.SETTLE) else row], {"cost": 0, "write": 0, "read": 0, "out": 0, "sec": 0}
+
+    rp.ask, rp.fetch = stub, lambda ch, needs, cap=0, seen=None, then=(): fetch(ch, needs, room, seen, then)
+    try:
+        rp.decide(ch, os.path.join(d, "o10"), "low", "none", [{**finding, "need": [need]}], {}, True, lookups)
+    finally:
+        rp.ask, rp.fetch = real, fetch
+    return prompts
+
+
+def answered(prompt, q):
+    return f"## {q}\n" in prompt and f"## {q}\n(left out" not in prompt
+
+
+got = crowded(BROAD, {"need": [OLD]}, {"paths": [OLD]})
+check("repeated lookups do not take the room of a finding's search when it is settled", answered(got[0], BROAD))
+check("nor of a search only the first closing call asked for", len(got) == 3 and answered(got[2], BROAD) and not answered(got[2], OLD))
+got = crowded(OLD, {"from": [], "need": [BROAD]}, {})
+check("nor, in the first closing call, of a search the settling call asked for", answered(got[1], BROAD) and not answered(got[1], OLD))
 
 report_out = os.path.join(d, "o10")
 report_file = os.path.join(report_out, "result.md")
