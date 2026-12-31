@@ -1590,8 +1590,8 @@ mod fibers_reset_tests;
 enum Asks {
     Integer,
     Value,
-    /// A number with one decimal.
-    Number,
+    /// A number with this many decimal places in both limits.
+    Number(usize),
 }
 
 /// The number rows of the filters whose range alerts carry the filter's name and plain limits, as in the reference
@@ -1606,10 +1606,11 @@ fn range_rows(command: &str) -> &'static [(&'static str, [f64; 2], Option<Asks>)
         "filter.distort.ripple" => &[("amount", [-999.0, 999.0], Some(Asks::Value))],
         "filter.distort.spherize" => &[("amount", [-100.0, 100.0], Some(Asks::Value))],
         "filter.distort.twirl" => &[("angle", [-999.0, 999.0], Some(Asks::Value))],
+        "filter.noise.addNoise" => &[("amount", [0.1, 400.0], Some(Asks::Number(2)))],
         "filter.render.fibers" => &[("variance", [1.0, 64.0], Some(Asks::Value)), ("strength", [1.0, 64.0], Some(Asks::Value))],
         "filter.render.lensFlare" => &[("brightness", [10.0, 300.0], Some(Asks::Value)), ("centerX", [0.0, 1.0], None), ("centerY", [0.0, 1.0], None)],
         "filter.sharpen.unsharpMask" => {
-            &[("amount", [1.0, 500.0], Some(Asks::Integer)), ("radius", [0.1, 1000.0], Some(Asks::Number)), ("threshold", [0.0, 255.0], Some(Asks::Integer))]
+            &[("amount", [1.0, 500.0], Some(Asks::Integer)), ("radius", [0.1, 1000.0], Some(Asks::Number(1))), ("threshold", [0.0, 255.0], Some(Asks::Integer))]
         }
         _ => &[],
     }
@@ -1663,7 +1664,7 @@ pub(crate) fn range_alert(env: &Env, command: &str, fields: &DialogFields, edite
     let (sentence, decimals) = match asks? {
         Asks::Integer => (&words.range_integer, 0),
         Asks::Value => (&words.range_value, 0),
-        Asks::Number => (&words.range_number, 1),
+        Asks::Number(places) => (&words.range_number, places),
     };
     let [low, high] = limits.map(|end| env.units().number_ungrouped(end, decimals..=decimals));
     let message = sentence.fill(&[("low", low.as_str()), ("high", high.as_str())]).to_string();
