@@ -209,7 +209,7 @@ fn query_key(app: &PhotocraftApp, params: &Value) -> u64 {
     proof.is_some().hash(&mut key);
     if let Some(proof) = proof {
         let setup = &proof.setup;
-        (setup.profile.content_hash(), setup.intent, setup.bpc, setup.simulate_paper, setup.kind).hash(&mut key);
+        (setup.profile.content_hash(), setup.preserve_numbers, setup.intent, setup.bpc, setup.simulate_paper, setup.kind).hash(&mut key);
         (proof.enabled, proof.gamut_warning, proof.gamut_threshold.to_bits()).hash(&mut key);
     }
     // Both fast paths judge colour in the space the session shows the document in (#14224): the

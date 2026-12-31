@@ -54,6 +54,8 @@ pub struct ProofSetup {
     pub name: String,
     #[plain_data(assume = "craft-cms profile: parsed tables and bytes, no interior mutability")]
     pub profile: Arc<Profile>,
+    /// Show the document's colour numbers on the device without conversion (#27938).
+    pub preserve_numbers: bool,
     #[plain_data(assume = "craft-cms rendering intent: a fieldless enum")]
     pub intent: Intent,
     pub bpc: bool,
@@ -72,6 +74,7 @@ impl Default for ProofSetup {
         ProofSetup {
             name: "working-cmyk".into(),
             profile: Arc::clone(COATED_CMYK.get_or_init(|| Arc::new(Builtin::CoatedCmyk.profile().clone()))),
+            preserve_numbers: false,
             intent: Intent::RelativeColorimetric,
             bpc: true,
             simulate_paper: false,
@@ -91,7 +94,7 @@ pub struct ProofView {
     pub gamut_threshold: f32,
 }
 
-type DisplayKey = (u64, u64, Option<(u64, Intent, bool, bool)>);
+type DisplayKey = (u64, u64, Option<(u64, bool, Intent, bool, bool)>);
 
 /// Colour management policy for documents whose embedded profile differs from the working
 /// space (Edit › Color Settings).
@@ -875,13 +878,13 @@ impl ColorState {
         let dst = self.monitor_for(display);
         // Borrowed: the canvas asks per frame, and the default proof state allocates a profile.
         let pv = self.proof_ref(doc.id).filter(|pv| pv.enabled);
-        let proof = pv.map(|pv| (pv.setup.profile.content_hash(), pv.setup.intent, pv.setup.bpc, pv.setup.simulate_paper));
+        let proof = pv.map(|pv| (pv.setup.profile.content_hash(), pv.setup.preserve_numbers, pv.setup.intent, pv.setup.bpc, pv.setup.simulate_paper));
         let key = (src.content_hash(), dst.content_hash(), proof);
         if let Some(t) = self.display_cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
             return Ok(t.clone());
         }
         let t = match pv {
-            Some(pv) => Transform::proof(&src, &pv.setup.profile, &dst, pv.setup.intent, pv.setup.bpc, pv.setup.simulate_paper),
+            Some(pv) => proof_transform(&src, &pv.setup, &dst),
             None => Transform::new(&src, &dst, crate::display_color::DISPLAY_INTENT, crate::display_color::DISPLAY_BPC),
         }
         .map_err(cms_err)?;
@@ -2377,17 +2380,60 @@ fn proof_profile(s: &Session, spec: &str, doc: &Document) -> Result<Arc<Profile>
     s.color().resolve(spec, Some(doc), Some(ColorMode::Cmyk))
 }
 
+/// Checkbox label when Preserve Numbers is available for a document of `mode`/`depth` proofed on
+/// a device in `device`, or `None` when the option is unavailable (#27938).
+///
+/// Only the measured 8-bit pairs are enabled; CMYK-on-CMYK stays unavailable until the display
+/// pipeline sees the document's CMYK numbers rather than an sRGB composite.
+pub fn preserve_numbers_label(mode: ColorMode, depth: SampleType, device: ColorSpace) -> Option<&'static str> {
+    if depth != SampleType::U8 {
+        return None;
+    }
+    match (mode, device) {
+        (ColorMode::Rgb, ColorSpace::Rgb) | (ColorMode::Grayscale, ColorSpace::Rgb) => Some("Preserve RGB Numbers"),
+        (ColorMode::Grayscale, ColorSpace::Gray) => Some("Preserve Numbers"),
+        _ => None,
+    }
+}
+
+/// Display transform for an active profile proof, either converting through the device profile or
+/// interpreting the document's numbers directly in the device profile when `preserve_numbers` is set.
+pub(crate) fn proof_transform(src: &Profile, setup: &ProofSetup, dst: &Profile) -> std::result::Result<Transform, craft_cms::CmsError> {
+    if setup.preserve_numbers {
+        let (intent, bpc) = if setup.simulate_paper { (Intent::AbsoluteColorimetric, false) } else { (Intent::RelativeColorimetric, true) };
+        if setup.profile.color_space == ColorSpace::Gray {
+            let as_rgb = setup.profile.gray_as_rgb().ok_or_else(|| craft_cms::CmsError::Unsupported("gray proof profile has no gray TRC".into()))?;
+            Transform::new(&as_rgb, dst, intent, bpc)
+        } else {
+            Transform::new(&setup.profile, dst, intent, bpc)
+        }
+    } else {
+        Transform::proof(src, &setup.profile, dst, setup.intent, setup.bpc, setup.simulate_paper)
+    }
+}
+
 fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (id, doc) = (st.doc.id, st.doc.clone());
     let name = p.get("profile").and_then(Value::as_str).unwrap_or("working-cmyk").to_string();
     let profile = proof_profile(s, &name, &doc)?;
+    let preserve_numbers = bool_param(p, "preserveNumbers", false);
+    if preserve_numbers {
+        if preserve_numbers_label(doc.mode, doc.depth, profile.color_space).is_none() {
+            return Err(EngineError::Other("Preserve Numbers is not available for this document and proof profile".into()));
+        }
+        if profile.color_space == ColorSpace::Gray && profile.gray_as_rgb().is_none() {
+            return Err(EngineError::Other("Preserve Numbers requires a gray profile with a gray TRC".into()));
+        }
+    }
     let intent = intent_param(p)?;
+    let bpc = bool_param(p, "bpc", true);
     let setup = ProofSetup {
         name,
         profile,
-        intent,
-        bpc: bool_param(p, "bpc", true),
+        preserve_numbers,
+        intent: if preserve_numbers { Intent::RelativeColorimetric } else { intent },
+        bpc: if preserve_numbers { false } else { bpc },
         simulate_paper: bool_param(p, "simulatePaper", false),
         kind: crate::proof_sim::ProofKind::Profile,
     };
@@ -2395,9 +2441,14 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
     pv.setup = setup.clone();
     // Choosing a proof condition shows it, as the fixed presets do.
     pv.enabled = true;
-    Ok(
-        json!({ "profile": setup.profile.description, "intent": setup.intent.id(), "bpc": setup.bpc, "simulatePaper": setup.simulate_paper, "proofColors": pv.enabled }),
-    )
+    Ok(json!({
+        "profile": setup.profile.description,
+        "preserveNumbers": setup.preserve_numbers,
+        "intent": setup.intent.id(),
+        "bpc": setup.bpc,
+        "simulatePaper": setup.simulate_paper,
+        "proofColors": pv.enabled,
+    }))
 }
 
 fn proof_colors(s: &mut Session, p: &Value) -> Result<Value> {
@@ -2704,7 +2755,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "view.proofSetup",
             "Proof Setup…",
             [],
-            r##"{"profile":"working-cmyk|srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020|gray-gamma-2.2|sgray|lab-d50|coated-cmyk" (or a path to an .icc file, including one imported with edit.importProfile)="working-cmyk","intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"simulatePaper":bool=false}"##,
+            r##"{"profile":"working-cmyk|srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020|gray-gamma-2.2|sgray|lab-d50|coated-cmyk" (or a path to an .icc file, including one imported with edit.importProfile)="working-cmyk","preserveNumbers":bool=false,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"simulatePaper":bool=false}"##,
             has_doc,
             proof_setup,
             false
