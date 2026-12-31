@@ -87,7 +87,9 @@ fn has_layer_for_slice(s: &Session) -> std::result::Result<(), String> {
 
 // ---------- geometry ----------
 
-/// Bounds of a layer's pixels plus its layer effects (groups: the union of their children).
+/// Bounds of a layer's visible pixels plus its layer effects (groups: the union of their children).
+/// Measures surfaces by opacity (`painted_bounds`) so erased clear pixels that keep their colour
+/// are not included (#29295).
 pub fn layer_bounds(l: &Layer) -> Rect {
     layer_bounds_with_light(l, &photocraft_doc::GlobalLight::default())
 }
@@ -211,7 +213,11 @@ fn slice_bounds(l: &Layer, light: &photocraft_doc::GlobalLight, reach: Reach) ->
     };
     let own = match &l.content {
         LayerContent::Group(g) => g.artboard.as_ref().map_or_else(|| children(child_reach), |a| a.rect),
-        _ => photocraft_doc::comps::position_bounds(l),
+        LayerContent::Adjustment(_) | LayerContent::Fill(_) => Rect::EMPTY,
+        _ => {
+            let painted = l.surface().map_or(Rect::EMPTY, photocraft_compose::bounds::painted_bounds);
+            photocraft_compose::with_effect_outline(l, painted)
+        }
     };
     // Where the effects take their shape from: unlike the effect layout frame, the outline's
     // coverage includes partially filled edge pixels. Other effect stacks and the standalone
