@@ -768,6 +768,8 @@ pub struct ImportOptions {
     /// physical unit, which otherwise opens at 72 pixels to the inch. A smart object measures its SVG source so,
     /// and placing one keeps that size.
     pub svg_unit_pixels: bool,
+    /// Explicit SVG open settings (target width, height, resolution, mode, anti-aliasing and aspect constraint).
+    pub svg_open: Option<svg::SvgOpenOptions>,
 }
 
 impl Default for ImportOptions {
@@ -786,6 +788,7 @@ impl Default for ImportOptions {
             psd_approved_estimate: None,
             ignore_rotation: false,
             svg_unit_pixels: false,
+            svg_open: None,
         }
     }
 }
@@ -1277,9 +1280,15 @@ fn import_stages(
         let ext = ext.trim_start_matches('.').to_ascii_lowercase();
         // An `.ai` saved without PDF compatibility is PostScript: it takes the EPS importer.
         if ext == "eps" || (ext == "ai" && !bytes.starts_with(b"%PDF-")) {
+            if opts.svg_open.is_some() {
+                return Err(IoError::Unsupported("SVG open options apply only to SVG files".into()));
+            }
             return eps_import::import(name, bytes, opts, ctl);
         }
         if matches!(ext.as_str(), "pdf" | "ai") {
+            if opts.svg_open.is_some() {
+                return Err(IoError::Unsupported("SVG open options apply only to SVG files".into()));
+            }
             return pdf_import::import(name, bytes, opts, ctl);
         }
         route_forced(&ext)
@@ -1294,13 +1303,31 @@ fn import_stages(
         // raster signature wins over a misleading `.pdf` suffix. [`imports_as_pdf`] makes the same
         // choice; keep the two in step.
         match photocraft_formats::detect(name, bytes) {
-            Some(photocraft_formats::Format::Illustrator) if bytes.starts_with(b"%PDF-") => return pdf_import::import(name, bytes, opts, ctl),
-            Some(photocraft_formats::Format::Pdf) => return pdf_import::import(name, bytes, opts, ctl),
-            Some(photocraft_formats::Format::Eps | photocraft_formats::Format::Illustrator) => return eps_import::import(name, bytes, opts, ctl),
+            Some(photocraft_formats::Format::Illustrator) if bytes.starts_with(b"%PDF-") => {
+                if opts.svg_open.is_some() {
+                    return Err(IoError::Unsupported("SVG open options apply only to SVG files".into()));
+                }
+                return pdf_import::import(name, bytes, opts, ctl);
+            }
+            Some(photocraft_formats::Format::Pdf) => {
+                if opts.svg_open.is_some() {
+                    return Err(IoError::Unsupported("SVG open options apply only to SVG files".into()));
+                }
+                return pdf_import::import(name, bytes, opts, ctl);
+            }
+            Some(photocraft_formats::Format::Eps | photocraft_formats::Format::Illustrator) => {
+                if opts.svg_open.is_some() {
+                    return Err(IoError::Unsupported("SVG open options apply only to SVG files".into()));
+                }
+                return eps_import::import(name, bytes, opts, ctl);
+            }
             _ => {}
         }
         route(name, bytes)
     };
+    if opts.svg_open.is_some() && !matches!(selected, Route::Svg) {
+        return Err(IoError::Unsupported("SVG open options apply only to SVG files".into()));
+    }
     match selected {
         Route::Pcraft => {
             let mut document = photocraft_format::load_from_bytes(bytes)?;

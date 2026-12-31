@@ -266,6 +266,18 @@ pub fn open_bytes_as_with_options(
     path: Option<String>,
     approve_high_memory: bool,
 ) -> Result<Value> {
+    open_bytes_as_inner(s, name, bytes, as_ext, path, approve_high_memory, None)
+}
+
+fn open_bytes_as_inner(
+    s: &mut Session,
+    name: &str,
+    bytes: &[u8],
+    as_ext: Option<&str>,
+    path: Option<String>,
+    approve_high_memory: bool,
+    svg_open: Option<photocraft_io::svg::SvgOpenOptions>,
+) -> Result<Value> {
     crate::allocation::checkpoint("importing document")?;
     if let Some(why) = as_ext.and_then(|ext| wrong_format(&file_name(name), ext, bytes)) {
         return Err(EngineError::Other(why));
@@ -277,6 +289,7 @@ pub fn open_bytes_as_with_options(
     let mut opts = crate::jobs::import_options(s.prefs());
     opts.psd_high_memory_approved = approve_high_memory;
     opts.psd_approved_estimate = None;
+    opts.svg_open = svg_open;
     // A Batch scratch session without RAW settings (only the profile warnings are suppressed)
     // renders RAWs as Batch does with both options off: no camera matching, no opening preset.
     let batch_factory_raw = s.batch_open_notices.is_some() && s.batch_raw_open.is_none();
@@ -285,6 +298,9 @@ pub fn open_bytes_as_with_options(
     }
     let raw = super::raw_open::prepare(s, &decode_name, &file_name(name), as_ext, path.as_deref(), bytes)?;
     let (r, raw_settings) = if let Some((imported, settings)) = raw {
+        if opts.svg_open.is_some() {
+            return Err(EngineError::BadParams { cmd: "file.openAs".into(), msg: "SVG open options apply only to SVG files".into() });
+        }
         (imported, Some(settings))
     } else {
         let r = photocraft_io::import_with_options_as(&decode_name, bytes, as_ext, &opts).map_err(|e| match as_ext {
@@ -416,6 +432,68 @@ fn open_photoshop_raw(s: &mut Session, path: &str, bytes: &[u8], layout: &photoc
     Ok(json!({"document": i, "color": color, "warnings": r.warnings}))
 }
 
+const SVG_OPEN_KEYS: &[&str] = &["width", "height", "units", "resolution", "mode", "antiAlias", "constrainProportions"];
+
+/// Optional SVG open settings from `file.openAs` params (`None` when none are given).
+fn svg_open_param(p: &Value) -> Result<Option<photocraft_io::svg::SvgOpenOptions>> {
+    use photocraft_io::svg::{SvgDimension, SvgOpenOptions, SvgSizeUnit};
+    if !SVG_OPEN_KEYS.iter().any(|key| p.get(*key).is_some_and(|v| !v.is_null())) {
+        return Ok(None);
+    }
+    let bad = |msg: String| EngineError::BadParams { cmd: "file.openAs".into(), msg };
+    let given = |key: &str| p.get(key).filter(|v| !v.is_null());
+    let unit = match given("units") {
+        None => SvgSizeUnit::Pixels,
+        Some(v) => match v.as_str() {
+            Some("px") => SvgSizeUnit::Pixels,
+            Some("pt") => SvgSizeUnit::Points,
+            Some("percent") => SvgSizeUnit::Percent,
+            _ => return Err(bad(format!("expected \"px\", \"pt\", or \"percent\" for \"units\", not {v}"))),
+        },
+    };
+    let dim = |key: &str| -> Result<Option<SvgDimension>> {
+        match given(key) {
+            None => Ok(None),
+            Some(v) => {
+                let n = v.as_f64().ok_or_else(|| bad(format!("expected a number for \"{key}\"")))?;
+                Ok(Some(SvgDimension { value: n, unit }))
+            }
+        }
+    };
+    let resolution = match given("resolution") {
+        None => None,
+        Some(v) => Some(v.as_f64().ok_or_else(|| bad("expected a number for \"resolution\"".into()))?),
+    };
+    let mode = match given("mode") {
+        None => None,
+        Some(v) => {
+            let s = v.as_str().ok_or_else(|| bad("expected a string for \"mode\"".into()))?;
+            let m = match s.to_ascii_lowercase().as_str() {
+                "rgb" => ColorMode::Rgb,
+                "grayscale" | "gray" => ColorMode::Grayscale,
+                "cmyk" => ColorMode::Cmyk,
+                "lab" => ColorMode::Lab,
+                "bitmap" => ColorMode::Bitmap,
+                "indexed" => ColorMode::Indexed,
+                "multichannel" => ColorMode::Multichannel,
+                _ => return Err(bad(format!("unknown colour mode {s:?} for \"mode\""))),
+            };
+            Some(m)
+        }
+    };
+    let anti_alias = match given("antiAlias") {
+        None => None,
+        Some(v) => Some(v.as_bool().ok_or_else(|| bad("expected boolean for \"antiAlias\"".into()))?),
+    };
+    let constrain_proportions = match given("constrainProportions") {
+        None => None,
+        Some(v) => Some(v.as_bool().ok_or_else(|| bad("expected boolean for \"constrainProportions\"".into()))?),
+    };
+    let opts = SvgOpenOptions { width: dim("width")?, height: dim("height")?, resolution, mode, anti_alias, constrain_proportions };
+    opts.validate().map_err(|e| bad(e.to_string()))?;
+    Ok(Some(opts))
+}
+
 /// Open the selected file with its decoder options and record its Batch source identity.
 pub(super) fn open_as(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_param(p, "path", "file.openAs")?.to_string();
@@ -433,11 +511,12 @@ pub(super) fn open_as(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::BadParams { cmd: "file.openAs".into(), msg: format!("\"as\" names no format PhotoCraft reads: {ext:?}") });
     }
     let raw_layout = raw_layout_param(p)?;
+    let svg_open = if raw_layout.is_some() { None } else { svg_open_param(p)? };
     let bytes = read_file(&path)?;
     let document_fonts = crate::document_fonts::activate(std::path::Path::new(&path));
     let mut result = match raw_layout {
         Some(layout) => open_photoshop_raw(s, &path, &bytes, &layout)?,
-        None => open_bytes_as_with_options(s, &path, &bytes, as_ext, Some(path.clone()), approve_high_memory)?,
+        None => open_bytes_as_inner(s, &path, &bytes, as_ext, Some(path.clone()), approve_high_memory, svg_open)?,
     };
     if let Some(r) = result.as_object_mut() {
         r.insert("documentFonts".into(), json!(document_fonts.families));

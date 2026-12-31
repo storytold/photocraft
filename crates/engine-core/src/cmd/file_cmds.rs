@@ -546,7 +546,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Open As…",
             &["File"],
             Some("Cmd+Alt+Shift+O"),
-            r##"{"path":str,"as":"psd|png|jpg|tiff|raw|…"? (decode as this format),"approveHighMemory":bool=false (explicitly approve high memory usage),"width":n?,"height":n?,"channels":n=1,"depth":8|16|32=8,"byteOrder":"mac|ibm"="mac","interleaved":bool=true,"header":n=0} (with "as":"raw", any of width…header reads the file as Photoshop Raw pixel bytes; width and height are then required)"##,
+            r##"{"path":str,"as":"psd|png|jpg|tiff|raw|svg|…"? (decode as this format),"approveHighMemory":bool=false (explicitly approve high memory usage),"width":n?,"height":n?,"units":"px|pt|percent"="px" (SVG),"resolution":n? (SVG, ppi),"mode":"rgb"? (SVG),"antiAlias":bool=true (SVG),"constrainProportions":bool? (SVG),"channels":n=1,"depth":8|16|32=8,"byteOrder":"mac|ibm"="mac","interleaved":bool=true,"header":n=0} (with "as":"raw", any of width…header reads the file as Photoshop Raw pixel bytes; width and height are then required; for SVG, width/height/units/resolution/mode/antiAlias/constrainProportions set the open size and resolution)"##,
             native,
             open_as
         ),

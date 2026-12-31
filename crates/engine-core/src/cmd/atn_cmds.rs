@@ -301,3 +301,5 @@ mod canvas_size_default_anchor_tests;
 mod flame_tests;
 #[cfg(test)]
 mod save_selection_step_tests;
+#[cfg(test)]
+mod svg_open_step_tests;
