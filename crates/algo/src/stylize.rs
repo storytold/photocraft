@@ -155,24 +155,95 @@ fn mosaic_sum4(src: &Image, r: Rect, alpha: bool) -> Option<([f32; 4], f32)> {
 }
 
 /// Emboss: gray relief from luminance differences along the light angle.
+///
+/// The two compared points lie half `height` away on each side, bilinearly sampled
+/// (`(r * cos(angle), -r * sin(angle))` with `r = height.max(1.0) * 0.5`).
+/// Flat areas stay at `0.5` (128 in 8-bit); non-zero differences are centered on
+/// `128 / 255` with a tiny nudge toward 128 so exact 8-bit halves round toward 128.
 pub(crate) fn emboss(src: &Image, out: Rect, ctx: &Ctx, angle: f32, height: f32, amount: f32) -> Vec<f32> {
     let n = src.ch;
-    let (s, c) = angle.to_radians().sin_cos();
-    let h = height.max(1.0);
-    let (dx, dy) = ((c * h).round() as i32, (-s * h).round() as i32);
-    let k = amount / 100.0;
-    let mut res = src.crop(out);
-    let mut tmp = vec![0.0f32; n];
-    let lum_at = |x: i32, y: i32, tmp: &mut Vec<f32>| {
-        for (ci, t) in tmp.iter_mut().enumerate() {
-            *t = src.get(x, y, ci);
-        }
-        luma(ctx, tmp)
-    };
     let w = out.width() as usize;
+    if w == 0 || out.height() == 0 || n == 0 {
+        return Vec::new();
+    }
+    let (s, c) = if !angle.is_finite() {
+        (0.0f64, 1.0f64)
+    } else {
+        let a = angle.rem_euclid(360.0);
+        if a == 0.0 || a == 360.0 {
+            (0.0, 1.0)
+        } else if a == 90.0 {
+            (1.0, 0.0)
+        } else if a == 180.0 {
+            (0.0, -1.0)
+        } else if a == 270.0 {
+            (-1.0, 0.0)
+        } else {
+            (a as f64).to_radians().sin_cos()
+        }
+    };
+    let r = (height.max(1.0) as f64) * 0.5;
+    let dx = if c == 0.0 { 0.0 } else { c * r };
+    let dy = if s == 0.0 { 0.0 } else { -s * r };
+    let k = if amount.is_finite() { amount as f64 / 100.0 } else { 0.0 };
+    let mut res = src.crop(out);
+    let outside_lum = luma(ctx, &vec![0.0f32; n]) as f64;
+    let min_x = src.rect.x0 as f64 - 1.0;
+    let max_x = src.rect.x1 as f64;
+    let min_y = src.rect.y0 as f64 - 1.0;
+    let max_y = src.rect.y1 as f64;
+    let lum_at = |ix: i64, iy: i64| -> f64 {
+        if let (Ok(x), Ok(y)) = (i32::try_from(ix), i32::try_from(iy))
+            && src.rect.contains(x, y)
+        {
+            luma(ctx, src.px(x, y)) as f64
+        } else {
+            outside_lum
+        }
+    };
+    let sample_lum = |sx: f64, sy: f64| -> f64 {
+        if src.rect.is_empty() || !(sx > min_x && sx < max_x && sy > min_y && sy < max_y) {
+            return outside_lum;
+        }
+        let fx0 = sx.floor();
+        let fy0 = sy.floor();
+        let x0 = fx0 as i64;
+        let y0 = fy0 as i64;
+        let fx = sx - fx0;
+        let fy = sy - fy0;
+        let row0 = if fx == 0.0 {
+            lum_at(x0, y0)
+        } else {
+            let a = lum_at(x0, y0);
+            a + fx * (lum_at(x0 + 1, y0) - a)
+        };
+        if fy == 0.0 {
+            row0
+        } else {
+            let row1 = if fx == 0.0 {
+                lum_at(x0, y0 + 1)
+            } else {
+                let a = lum_at(x0, y0 + 1);
+                a + fx * (lum_at(x0 + 1, y0 + 1) - a)
+            };
+            row0 + fy * (row1 - row0)
+        }
+    };
+    // Tiny bias (~0.000255 8-bit levels) toward 128 so exact halves round toward 128
+    // under 8-bit quantization `(v * 255.0 + 0.5) as u8`, while remaining invisible
+    // for non-half values and surviving f32 storage.
+    const HALF_BIAS: f64 = 1e-6;
+    const MID_8: f64 = 128.0 / 255.0;
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
-        let (x, y) = (out.x0 + (i % w) as i32, out.y0 + (i / w) as i32);
-        let g = 0.5 + k * (lum_at(x + dx, y + dy, &mut tmp) - lum_at(x - dx, y - dy, &mut tmp));
+        let (x, y) = (out.x0 as f64 + (i % w) as f64, out.y0 as f64 + (i / w) as f64);
+        let delta = k * (sample_lum(x + dx, y + dy) - sample_lum(x - dx, y - dy));
+        let g = if !delta.is_finite() || delta.abs() < 1e-7 {
+            0.5
+        } else if delta > 0.0 {
+            (MID_8 + delta - HALF_BIAS) as f32
+        } else {
+            (MID_8 + delta + HALF_BIAS) as f32
+        };
         set_gray(ctx, px, g.clamp(0.0, 1.0));
     }
     res

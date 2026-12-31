@@ -47,6 +47,8 @@ mod distort;
 mod distort2;
 #[cfg(test)]
 mod dust_and_scratches_window_tests;
+#[cfg(test)]
+mod emboss_height_tests;
 pub mod erase;
 pub mod exif;
 pub mod faces;
