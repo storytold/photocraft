@@ -251,7 +251,7 @@ pub(crate) fn command_params(app: &PhotocraftApp, command: PathsCommands, path: 
     let st = app.session.active()?;
     let _ = name_of(&st.doc, path)?;
     match command {
-        PathsCommands::MakeSelection => Some(("path.toSelection", target(&st.doc, path, json!({}))?)),
+        PathsCommands::MakeSelection => Some(("path.toSelection", target(&st.doc, path, json!({"remember": false}))?)),
         PathsCommands::FillPath => Some(("path.fill", target(&st.doc, path, json!({}))?)),
         PathsCommands::StrokePath => Some(("path.stroke", target(&st.doc, path, json!({}))?)),
         PathsCommands::SavePath => (*path == PathRef::Work).then(|| ("path.rename", json!({"name": "work", "to": free_path_name(&st.doc)}))),
@@ -309,7 +309,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                 SelectionOperation::Intersect => "intersect",
                 _ => "replace",
             };
-            let Some(params) = target(&doc, &key, json!({"mode": mode})) else { return };
+            let Some(params) = target(&doc, &key, json!({"mode": mode, "remember": false})) else { return };
             let revision = app.session.active().map(|st| st.revision);
             if run(app, "path.toSelection", params).is_some() && matches!(key, PathRef::Work | PathRef::Saved(_)) {
                 crate::canvas_tool_menu::pen_dialogs::name_make_selection_step(app, revision);
@@ -389,6 +389,8 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                     crate::canvas_tool_menu::pen_dialogs::open_make_selection(app, &name, is_saved_layer(&doc, &selected), operation);
                 }
                 PathsFooterButton::Load => {
+                    let (feather, anti_alias) = photocraft_engine::vector_cmds::make_selection_values(&app.session);
+                    let base = with_params(base, json!({"feather": feather, "antiAlias": anti_alias}));
                     let revision = app.session.active().map(|st| st.revision);
                     if run(app, "path.toSelection", base).is_some() && matches!(selected, PathRef::Work | PathRef::Saved(_)) {
                         crate::canvas_tool_menu::pen_dialogs::name_make_selection_step(app, revision);
@@ -418,7 +420,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
         PathsEvent::FooterDrop { button, rows, .. } => match button {
             PathsFooterButton::Delete => delete_rows(app, &rows),
             PathsFooterButton::Load => {
-                if let Some(params) = rows.first().and_then(|k| target(&doc, k, json!({}))) {
+                if let Some(params) = rows.first().and_then(|k| target(&doc, k, json!({"remember": false}))) {
                     run(app, "path.toSelection", params);
                 }
             }

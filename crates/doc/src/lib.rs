@@ -687,12 +687,13 @@ pub struct SmartObject {
     /// per pixel with this statistic instead of composited.
     pub stack_mode: Option<StackMode>,
     /// Explicit resampling choice for the placement (the Properties panel's Interpolation menu). It wins over
-    /// General › Image Interpolation. An imported PSD has no saved sampler, so its original filter cache can be
-    /// reused until a sampler is chosen or the placement is drawn anew.
+    /// General › Image Interpolation. A PSD from another application has no saved sampler, so its original filter cache
+    /// can be reused until a sampler is chosen or the placement is drawn anew.
     pub interpolation: Option<photocraft_geom::Interpolation>,
     /// The Image Interpolation preference the placement was last drawn anew with (a transform, a move, saved
     /// contents). Redraws that keep the placement, such as adding a smart filter, repeat it, so a later change of
-    /// the preference leaves the pixels alone. `None` until the first of those.
+    /// the preference leaves the pixels alone. `None` until the first of those. A PSD or TIFF save keeps the method the
+    /// object is drawn with ([`Self::sampling`]) in a private layer block, which reopens as this field.
     pub drawn_interpolation: Option<photocraft_geom::Interpolation>,
     /// Distort / Perspective (or an imported placement whose corners aren't a parallelogram): the
     /// full projective map from source pixels to document pixels, row-major 3×3. It overrides
@@ -1193,6 +1194,12 @@ pub struct Document {
     /// rulers, the Info panel and other position readouts measure from it; `[0, 0]` (the
     /// image's top-left) is the default.
     pub ruler_origin: [f64; 2],
+    /// Where the artboards' zero point lies on the canvas, in document pixels (#31362): growing the canvas to show a board
+    /// or a layer past its left or top edge pushes the document right or down, and this moves along, so Properties keeps
+    /// showing the position that was typed. Scaling, turning or warping the document, or moving the canvas corner with a
+    /// crop or Canvas Size, sets it back to the corner, as does leaving the document without artboards. Not saved: a reopened
+    /// document counts from the canvas corner.
+    pub artboard_origin: [i32; 2],
     /// Active selection as a grayscale coverage surface (None = no selection).
     pub selection: Option<Surface>,
     pub metadata: Metadata,
@@ -1342,6 +1349,7 @@ impl Document {
             channels: Vec::new(),
             guides: Guides::default(),
             ruler_origin: [0.0, 0.0],
+            artboard_origin: [0, 0],
             selection: None,
             metadata: Metadata::default(),
             global_light: GlobalLight::default(),

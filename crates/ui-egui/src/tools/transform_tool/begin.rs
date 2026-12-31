@@ -410,6 +410,7 @@ fn begin_on(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry, path: Op
             placed: None,
             free_transform_warp: false,
             drag: None,
+            pointed: None,
             canvas_focus_pending: true,
         });
         let selected = selected_now(app);
@@ -461,6 +462,7 @@ fn begin_on(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry, path: Op
         placed: placed.map(|(_, _, p)| p),
         free_transform_warp: false,
         drag: None,
+        pointed: None,
         canvas_focus_pending: true,
     };
     let max_side = texture_limit(app, ctx);
@@ -716,6 +718,7 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
         placed: None,
         free_transform_warp: false,
         drag: None,
+        pointed: None,
         canvas_focus_pending: true,
     };
     let max_side = texture_limit(app, ctx);
@@ -931,6 +934,7 @@ pub(crate) fn begin_content_aware(
         placed: None,
         free_transform_warp: false,
         drag: None,
+        pointed: None,
         canvas_focus_pending: true,
     });
     Ok(())
@@ -1035,6 +1039,7 @@ fn begin_lone(
         placed: None,
         free_transform_warp: false,
         drag: None,
+        pointed: None,
         canvas_focus_pending: true,
     };
     let max_side = texture_limit(app, ctx);
@@ -1127,6 +1132,7 @@ fn open_path_box(
         placed: None,
         free_transform_warp: false,
         drag: None,
+        pointed: None,
         canvas_focus_pending: false,
     });
     Ok(())
@@ -1209,6 +1215,7 @@ pub fn begin_selection(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<
         placed: None,
         free_transform_warp: false,
         drag: None,
+        pointed: None,
         canvas_focus_pending: false,
     });
     Ok(())
@@ -1626,14 +1633,22 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
     let current = text.warp.clone();
     let mut plain = without_type_warp(&doc, id);
     // The committed Warp Text bends the text crate's `warp_box` (one line of point type: its text box, else
-    // the laid-out lines' bounds), not a paragraph's text box. The mesh and its texels cover the visible
-    // letters, a lower box, so the preview bends less than the commit (#28578). The box `begin` framed stays the session's outside Warp.
-    let Some(b) = plain.layer(id).map(|l| photocraft_engine::transform_cmds::transform_bounds(&plain, l)).filter(|b| !b.is_empty()) else {
+    // the laid-out lines' bounds), not a paragraph's text box or the ink: the mesh and its texels cover the
+    // same box, so the preview keeps the shape the commit gives, and a Cylinder's handles sit on the text box
+    // as in the reference (#28577). The box `begin` framed stays the session's outside Warp.
+    let Some(ink) = plain.layer(id).map(|l| photocraft_engine::transform_cmds::transform_bounds(&plain, l)).filter(|b| !b.is_empty()) else {
         // Overset text paints nothing: the box is the paragraph frame, which has no type to warp.
         app.ui.status = "Could not warp: the text has no visible type to warp".into();
         return Err(app.ui.status.clone());
     };
+    let b = photocraft_engine::warp_cmds::type_warp_box(&doc, text).map_or(ink, |b| b.doc);
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
+    let cylinder = photocraft_engine::warp_cmds::type_cylinder_doc_space(&doc, text);
+    if cylinder.is_none() && current.as_ref().is_some_and(photocraft_text::warp::is_cylinder) {
+        // One Warp can't show (from a PSD: vertical, distorted, damaged). Opened as Arc 0, Enter would drop it.
+        app.ui.status = "Could not warp: this type has a cylinder that can't be edited. Type > Warp Text can replace it".into();
+        return Err(app.ui.status.clone());
+    }
     // Texels read over another area (a paragraph's box, letters outside it) are read again over `b`,
     // and kept as the box mode's texels for leaving Warp ([`OtherTexels`]).
     let reframed = photocraft_engine::transform_cmds::transform_frame_of(&plain, &[id]) != b;
@@ -1669,6 +1684,7 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
         vertical: !w.horizontal,
         ..Warp::none(rect)
     });
+    let warp = cylinder.unwrap_or(warp);
     // A paragraph's box is not the warp's bounds: the session takes them as its frame while in Warp
     // and gives the box back on leaving it, as for a smart object's stored warp.
     let warp = SessionWarp::new(warp, true);

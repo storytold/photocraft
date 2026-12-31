@@ -216,6 +216,8 @@ mod paths_load_alt_click_tests;
 
 #[cfg(test)]
 mod paths_load_selection_tests;
+#[cfg(test)]
+mod paths_make_work_path_tests;
 
 #[cfg(test)]
 mod paths_symmetry_menu_tests;
@@ -338,6 +340,9 @@ mod triangle_shift_equilateral_tests;
 
 #[cfg(test)]
 mod triangle_press_path_ops_tests;
+
+#[cfg(test)]
+mod ellipse_gear_tests;
 
 #[cfg(test)]
 mod rectangle_gear_tests;
