@@ -188,7 +188,11 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut VectorTools, hos
         Which::Shapes if state.shapes.kind() == ShapeKind::Custom => {
             Box::new(CustomShapePass { scope, tool: &mut state.shapes, proportional: &mut state.custom_box })
         }
-        Which::Shapes => Box::new(&mut state.shapes),
+        Which::Shapes => {
+            // A tool change can end a Custom Shape drag here, where `CustomShapePass` does not see its cancel.
+            state.custom_box = None;
+            Box::new(&mut state.shapes)
+        }
         Which::Freeform => {
             scope.with_app(|app| state.freeform.path_ends(app, host.idx));
             Box::new(&mut state.freeform)
