@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use parley::{PositionedLayoutItem, Run};
 use photocraft_doc::text::{CharStyle, Kerning, TextAlign};
+use skrifa::MetadataProvider;
 use skrifa::instance::NormalizedCoord;
 
 use super::area::{LineMetrics, line_metrics};
@@ -1327,12 +1328,14 @@ impl Para<'_> {
         let st = &env.styles[si as usize];
         let hs = effective_horizontal_scale(st);
         let synth = run.synthesis();
+        // The drawn file's weight decides synthetic bold, matching `measure_run` and PSD export.
+        let drawn_weight = skrifa::FontRef::from_index(run.font().data.as_ref(), run.font().index).map_or(f32::INFINITY, |f| f.attributes().weight.value());
         let face = out.faces.len() as u32;
         out.faces.push(GlyphFace {
             font: run.font().clone(),
             coords: run.normalized_coords().to_vec(),
             size_px: run.font_size(),
-            embolden: synthetic_bold(synth.embolden(), st.weight, run.font_attrs().weight.value()),
+            embolden: synthetic_bold(synth.embolden(), st.weight, drawn_weight),
             skew_deg: if !st.faux_italic && synth.skew().is_some() { crate::render::FAUX_ITALIC_DEG } else { 0.0 },
         });
         let run_x0 = lc.dx + gr.offset() + state.extra;

@@ -1150,6 +1150,17 @@ impl FontDb {
         self.drawn_postscript_and_faux(style).map(|(ps, _, _)| ps)
     }
 
+    /// Whether the installed face that layout draws for `style` is known to ignore a `wght`
+    /// variation at `weight` (e.g. a static face, or a variable face whose `wght` axis does not
+    /// span `weight`). Returns `false` when the family is not installed so an explicit `wght`
+    /// override is still preserved in the synthesized PostScript name.
+    pub(crate) fn drawn_face_ignores_wght(&mut self, style: &photocraft_doc::text::CharStyle, weight: u16) -> bool {
+        let Some((face, _, _)) = self.resolve_drawn_face(style) else {
+            return false;
+        };
+        !face.axes.iter().any(|(tag, min, _, max)| tag == "wght" && (*min..=*max).contains(&f32::from(weight)))
+    }
+
     /// Whether layout synthesizes bold (`embolden`) and italic (`skew`) for `style`'s drawn face.
     pub(crate) fn synthesizes_faux(&mut self, style: &photocraft_doc::text::CharStyle) -> (bool, bool) {
         self.resolve_drawn_face(style).map_or((false, false), |(_, bold, italic)| (bold, italic))

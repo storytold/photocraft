@@ -631,6 +631,11 @@ fn psd_export_writes_installed_face_postscript_name_when_requested_style_is_abse
         let before_layout = engine.layout(&layer, 72.0);
         assert_eq!(before_layout.styles[0].faux_bold, faux_bold, "automatic embolden must not force faux_bold onto fallback faces");
         assert_eq!(before_layout.styles[0].faux_italic, faux_italic, "automatic skew must not force faux_italic onto fallback faces");
+        assert_eq!(
+            before_layout.styles[0].faux_bold || before_layout.faces.iter().any(|f| f.embolden),
+            want_faux_bold,
+            "w={weight}, faux=({faux_bold},{faux_italic}): pre-save bold rendering must match reopened"
+        );
         let tysh = crate::psd::build_tysh(&layer, 72.0, None).unwrap();
         assert_eq!(layer.runs[0].style.faux_bold, faux_bold, "in-memory faux_bold must not be mutated");
         assert_eq!(layer.runs[0].style.faux_italic, faux_italic, "in-memory faux_italic must not be mutated");
@@ -1141,4 +1146,57 @@ fn tsume_with_synthesized_bold_and_italic_matches_reopened_layout() {
     for (i, (bg, ag)) in before.glyphs.iter().zip(&after.glyphs).enumerate() {
         assert!((bg.x - ag.x).abs() < 1e-3, "glyph {i} x shifted across save/reopen: {} vs {}", bg.x, ag.x);
     }
+}
+
+/// #35372: an installed static face without a PostScript name ignores `wght` variations in layout,
+/// so the PSD export fallback must keep `style.weight` rather than writing `<Family>-Black` and
+/// triggering a missing-font warning on reopen.
+#[test]
+fn nameless_static_face_ignores_wght_variation_on_psd_export() {
+    use photocraft_doc::{
+        TextLayer,
+        text::{FontVariation, TextRun},
+    };
+
+    const FAMILY: &str = "Nameless Static Probe";
+    let font_bytes = static_font(&INTER_REGULAR, FAMILY, FAMILY, "Regular", "");
+    {
+        let mut shared = crate::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if shared.fonts.faces(FAMILY).is_empty() {
+            shared.register_font_data(font_bytes.clone());
+        }
+    }
+    let mut engine = crate::TextEngine::new();
+    engine.fonts.register_font_data(font_bytes);
+
+    let style = CharStyle {
+        font_family: FAMILY.into(),
+        weight: 400,
+        postscript_name: None,
+        variations: vec![FontVariation { axis: "wght".into(), value: 900.0 }],
+        ..Default::default()
+    };
+    let layer = TextLayer { text: "Hello".into(), runs: vec![TextRun { len: 5, style }], ..Default::default() };
+    let tysh = crate::psd::build_tysh(&layer, 72.0, None).unwrap();
+    let reopened = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+    let run = &reopened.char_runs()[0].style;
+    assert_eq!(run.postscript_name.as_deref(), Some("NamelessStaticProbe-Regular"));
+    assert_eq!(run.weight, 400);
+    assert!(engine.fonts.family_draws_face(FAMILY, "NamelessStaticProbe-Regular", run.weight, run.italic));
+
+    // When the family is not installed, there is no drawn static face proving `wght` is ignored,
+    // so an explicit `wght` override is preserved in the synthesized PostScript name.
+    let missing_style = CharStyle {
+        font_family: "Uninstalled Var Probe".into(),
+        weight: 400,
+        postscript_name: None,
+        variations: vec![FontVariation { axis: "wght".into(), value: 900.0 }],
+        ..Default::default()
+    };
+    let missing_layer = TextLayer { text: "Hello".into(), runs: vec![TextRun { len: 5, style: missing_style }], ..Default::default() };
+    let missing_tysh = crate::psd::build_tysh(&missing_layer, 72.0, None).unwrap();
+    let missing_reopened = crate::psd::text_layer_from_tysh(&missing_tysh, 72.0).unwrap();
+    let missing_run = &missing_reopened.char_runs()[0].style;
+    assert_eq!(missing_run.postscript_name.as_deref(), Some("UninstalledVarProbe-Black"));
+    assert_eq!(missing_run.weight, 900);
 }
