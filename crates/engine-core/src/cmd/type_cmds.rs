@@ -407,6 +407,7 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
         let other_family = !v.eq_ignore_ascii_case(previous);
         s.font_family = v.to_string();
         s.postscript_name = None;
+        s.psd_variation_axes.clear();
         // Photoshop accepts either a family name or a face's PostScript name in the font field.
         // Resolve only exact PostScript matches here so an unknown family remains untouched.
         let mut text = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
@@ -429,6 +430,7 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
     if let Some(v) = font_style {
         s.font_style = v.to_string();
         s.postscript_name = None;
+        s.psd_variation_axes.clear();
         // The style sets the weight, so a weight slider value set earlier stops overriding it
         // (`variations` in the same call apply after this).
         s.variations.retain(|f| f.axis != "wght");
@@ -465,6 +467,7 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
             s.font_style.clear();
         }
         s.variations.retain(|f| f.axis != "wght");
+        s.psd_variation_axes.clear();
         s.weight = weight;
         hit(true);
     }
@@ -480,6 +483,7 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
             if font_style.is_none() {
                 s.font_style.clear();
             }
+            s.psd_variation_axes.clear();
         }
         s.italic = v;
         hit(true);
@@ -488,6 +492,7 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
         // Another face chosen by its name, as above; a `fontStyle` in the same call did this.
         if font_style.is_none() && named_before.as_deref() != Some(v) {
             drop_shape_axes(s, &mut photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts);
+            s.psd_variation_axes.clear();
         }
         s.postscript_name = Some(v.to_string());
         hit(true);
@@ -700,6 +705,7 @@ fn apply_char_features(s: &mut CharStyle, p: &Value) -> bool {
         hit(true);
     }
     if let Some(Value::Object(m)) = p.get("variations") {
+        s.psd_variation_axes.clear();
         for (axis, v) in m {
             s.variations.retain(|f| &f.axis != axis);
             if let Some(x) = v.as_f64() {
@@ -728,6 +734,8 @@ struct PastedCharStyle {
     postscript_name: Option<String>,
     features: Vec<FontFeature>,
     variations: Vec<FontVariation>,
+    #[serde(default)]
+    psd_variation_axes: Vec<i64>,
     rotate_roman: bool,
     style_sheet: Option<photocraft_doc::text_styles::CharacterStyleDef>,
 }
@@ -738,6 +746,7 @@ impl PastedCharStyle {
         style.postscript_name.clone_from(&self.postscript_name);
         style.features.clone_from(&self.features);
         style.variations.clone_from(&self.variations);
+        style.psd_variation_axes.clone_from(&self.psd_variation_axes);
         style.rotate_roman = self.rotate_roman;
         style.style_sheet = destination_sheet;
     }

@@ -393,9 +393,7 @@ fn txt2_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32, variation_ax
     if font_entry.and_then(|f| f.path(&["0", "0", "0"])).and_then(E::as_str).is_some_and(|name| name != postscript_for(s)) {
         return false;
     }
-    if let Some(want_axes) = variation_axes(s)
-        && font_entry.and_then(txt2_entry_axes).as_deref() != Some(want_axes.as_slice())
-    {
+    if font_entry.and_then(txt2_entry_axes).as_deref() != variation_axes(s).as_deref() {
         return false;
     }
     let auto_leading = s.leading_pt.is_none();
@@ -674,9 +672,9 @@ fn txt2_font_entry(name: &str, kind: i64, axes: Option<&[i64]>) -> E {
 }
 
 /// The 16.16 fixed-point variable-font axis values (`/0 /0 /4`) of a `Txt2` font-list entry.
-fn txt2_entry_axes(entry: &E) -> Option<Vec<i64>> {
+pub(super) fn txt2_entry_axes(entry: &E) -> Option<Vec<i64>> {
     let arr = entry.path(&["0", "0", "4"]).and_then(E::as_array)?;
-    arr.iter().map(E::as_i64).collect()
+    (!arr.is_empty()).then(|| arr.iter().map(E::as_i64).collect()).flatten()
 }
 
 /// The index of the PostScript font `name` (with optional 16.16 fixed-point variable-font `axes`
@@ -2071,13 +2069,33 @@ mod variable_font_txt2_tests {
     }
 
     /// Rebuilds the bundled static font with a custom `name` and `fvar` table defining `axes`
-    /// (`(tag, min, default, max)`) in exact `fvar` order.
-    fn synthetic_variable_font(family: &str, ps_name: &str, axes: &[(&[u8; 4], f32, f32, f32)]) -> Vec<u8> {
+    /// (`(tag, min, default, max)`) in exact `fvar` order and optional named `instances`
+    /// (`(subfamily_name, ps_name, coords)`).
+    fn synthetic_variable_font_with_instances(family: &str, ps_name: &str, axes: &[(&[u8; 4], f32, f32, f32)], instances: &[(&str, &str, &[f32])]) -> Vec<u8> {
         let source = INTER_REGULAR.as_slice();
         let mut names: Vec<(u16, String)> = vec![(1, family.into()), (2, "Regular".into()), (6, ps_name.into()), (16, family.into())];
-        for (i, (tag, ..)) in axes.iter().enumerate() {
-            names.push((256 + i as u16, String::from_utf8_lossy(*tag).into_owned()));
-        }
+        let mut next_id = 256u16;
+        let axis_name_ids: Vec<u16> = axes
+            .iter()
+            .map(|(tag, ..)| {
+                let id = next_id;
+                next_id += 1;
+                names.push((id, String::from_utf8_lossy(*tag).into_owned()));
+                id
+            })
+            .collect();
+        let inst_name_ids: Vec<(u16, u16)> = instances
+            .iter()
+            .map(|(subfamily, inst_ps, _)| {
+                let sub_id = next_id;
+                next_id += 1;
+                let ps_id = next_id;
+                next_id += 1;
+                names.push((sub_id, (*subfamily).into()));
+                names.push((ps_id, (*inst_ps).into()));
+                (sub_id, ps_id)
+            })
+            .collect();
         let mut name = Vec::new();
         let mut strings = Vec::new();
         for value in [0u16, names.len() as u16, (6 + names.len() * 12) as u16] {
@@ -2092,17 +2110,26 @@ mod variable_font_txt2_tests {
         }
         name.extend(strings);
 
+        let inst_size = (4 + axes.len() * 4 + usize::from(!instances.is_empty()) * 2) as u16;
         let mut fvar = Vec::new();
-        for n in [1u16, 0, 16, 2, axes.len() as u16, 20, 0, (4 + axes.len() * 4) as u16] {
+        for n in [1u16, 0, 16, 2, axes.len() as u16, 20, instances.len() as u16, inst_size] {
             fvar.extend(n.to_be_bytes());
         }
-        for (i, (tag, min, default, max)) in axes.iter().enumerate() {
+        for ((tag, min, default, max), name_id) in axes.iter().zip(axis_name_ids) {
             fvar.extend(*tag);
             for v in [*min, *default, *max] {
                 fvar.extend(fixed_bytes(v));
             }
             fvar.extend([0, 0]);
-            fvar.extend((256 + i as u16).to_be_bytes());
+            fvar.extend(name_id.to_be_bytes());
+        }
+        for ((_, _, coords), (sub_id, ps_id)) in instances.iter().zip(inst_name_ids) {
+            fvar.extend(sub_id.to_be_bytes());
+            fvar.extend([0, 0]);
+            for &v in *coords {
+                fvar.extend(fixed_bytes(v));
+            }
+            fvar.extend(ps_id.to_be_bytes());
         }
 
         let count = u16::from_be_bytes(source[4..6].try_into().unwrap()) as usize;
@@ -2136,6 +2163,10 @@ mod variable_font_txt2_tests {
             out.resize(out.len().next_multiple_of(4), 0);
         }
         out
+    }
+
+    fn synthetic_variable_font(family: &str, ps_name: &str, axes: &[(&[u8; 4], f32, f32, f32)]) -> Vec<u8> {
+        synthetic_variable_font_with_instances(family, ps_name, axes, &[])
     }
 
     fn layer_with(text: &str, style: CharStyle) -> TextLayer {
@@ -2332,5 +2363,198 @@ mod variable_font_txt2_tests {
         assert_eq!(fonts.len(), 2);
         assert_eq!(run_font_index(&parsed, 0, 0), 1);
         assert_eq!(txt2_entry_axes(&fonts[1]), Some(vec![32_768_000, 4_915_200]));
+    }
+
+    #[test]
+    fn static_font_with_leftover_variation_does_not_get_axis_array() {
+        let mut db = FontDb::new();
+        let layer = layer_with(
+            "Static",
+            CharStyle {
+                font_family: "Inter".into(),
+                postscript_name: Some("Inter-Regular".into()),
+                variations: vec![FontVariation { axis: "wght".into(), value: 650.0 }],
+                ..Default::default()
+            },
+        );
+        let (raw, _) = build_txt2_counting_with(&[(0, &layer)], None, 72.0, &mut |s| db.txt2_variation_axes(s)).unwrap();
+        let parsed = parse_txt2(&raw).unwrap();
+        let fonts = txt2_fonts(&parsed);
+        assert_eq!(fonts.len(), 1);
+        assert_eq!(fonts[0].path(&["0", "0", "0"]).and_then(E::as_str), Some("Inter-Regular"));
+        assert_eq!(txt2_entry_axes(&fonts[0]), None);
+    }
+
+    #[test]
+    fn named_instance_coordinates_preserved_when_style_omits_axis() {
+        let mut db = FontDb::new();
+        let bytes = synthetic_variable_font_with_instances(
+            "Inst Var",
+            "InstVar-Regular",
+            &[(b"wght", 100.0, 400.0, 900.0), (b"wdth", 75.0, 100.0, 125.0)],
+            &[("Condensed", "InstVar-Condensed", &[400.0, 75.0]), ("Bold Condensed", "InstVar-BoldCondensed", &[700.0, 75.0])],
+        );
+        db.register_font_data(bytes);
+
+        // Style names the width-75 instance and overrides only wght: wdth must stay 75, not fvar default 100.
+        let layer = layer_with(
+            "Hello",
+            CharStyle {
+                font_family: "Inst Var".into(),
+                postscript_name: Some("InstVar-Condensed".into()),
+                variations: vec![FontVariation { axis: "wght".into(), value: 650.0 }],
+                ..Default::default()
+            },
+        );
+        let (raw, _) = build_txt2_counting_with(&[(0, &layer)], None, 72.0, &mut |s| db.txt2_variation_axes(s)).unwrap();
+        let parsed = parse_txt2(&raw).unwrap();
+        assert_eq!(txt2_entry_axes(&txt2_fonts(&parsed)[0]), Some(vec![42_598_400, 4_915_200]));
+
+        // Style names BoldCondensed (wght=700, wdth=75) and overrides only wdth: wght must come from
+        // the named instance (700), not style.weight (500) or fvar default (400).
+        let layer2 = layer_with(
+            "World",
+            CharStyle {
+                font_family: "Inst Var".into(),
+                postscript_name: Some("InstVar-BoldCondensed".into()),
+                weight: 500,
+                variations: vec![FontVariation { axis: "wdth".into(), value: 80.0 }],
+                ..Default::default()
+            },
+        );
+        let (raw2, _) = build_txt2_counting_with(&[(0, &layer2)], None, 72.0, &mut |s| db.txt2_variation_axes(s)).unwrap();
+        let parsed2 = parse_txt2(&raw2).unwrap();
+        assert_eq!(txt2_entry_axes(&txt2_fonts(&parsed2)[0]), Some(vec![45_875_200, 5_242_880]));
+    }
+
+    #[test]
+    fn mismatched_family_and_postscript_name_uses_postscript_face_axes() {
+        let mut db = FontDb::new();
+        db.register_font_data(synthetic_variable_font("DualAxis Var", "DualAxisVar-Regular", &[(b"wght", 100.0, 400.0, 900.0), (b"wdth", 75.0, 100.0, 125.0)]));
+        db.register_font_data(synthetic_variable_font(
+            "TriAxis Var",
+            "TriAxisVar-Regular",
+            &[(b"wght", 100.0, 400.0, 900.0), (b"wdth", 75.0, 100.0, 125.0), (b"opsz", 8.0, 14.0, 72.0)],
+        ));
+
+        let layer = layer_with(
+            "Hello",
+            CharStyle {
+                font_family: "DualAxis Var".into(),
+                postscript_name: Some("TriAxisVar-Regular".into()),
+                variations: vec![
+                    FontVariation { axis: "wght".into(), value: 650.0 },
+                    FontVariation { axis: "wdth".into(), value: 75.0 },
+                    FontVariation { axis: "opsz".into(), value: 24.0 },
+                ],
+                ..Default::default()
+            },
+        );
+        let (raw, _) = build_txt2_counting_with(&[(0, &layer)], None, 72.0, &mut |s| db.txt2_variation_axes(s)).unwrap();
+        let parsed = parse_txt2(&raw).unwrap();
+        let fonts = txt2_fonts(&parsed);
+        assert_eq!(fonts.len(), 1);
+        assert_eq!(fonts[0].path(&["0", "0", "0"]).and_then(E::as_str), Some("TriAxisVar-Regular"));
+        assert_eq!(txt2_entry_axes(&fonts[0]), Some(vec![42_598_400, 4_915_200, 1_572_864]));
+    }
+
+    #[test]
+    fn imported_axes_survive_text_and_size_edits_and_clear_on_explicit_removal() {
+        let mut db = FontDb::new();
+        db.register_font_data(synthetic_variable_font("DualAxis Var", "DualAxisVar-Regular", &[(b"wght", 100.0, 400.0, 900.0), (b"wdth", 75.0, 100.0, 125.0)]));
+
+        let orig_installed = layer_with(
+            "Hello",
+            CharStyle {
+                font_family: "DualAxis Var".into(),
+                postscript_name: Some("DualAxisVar-Regular".into()),
+                size_pt: 24.0,
+                variations: vec![FontVariation { axis: "wght".into(), value: 650.0 }, FontVariation { axis: "wdth".into(), value: 75.0 }],
+                ..Default::default()
+            },
+        );
+        let orig_uninstalled = layer_with(
+            "World",
+            CharStyle {
+                font_family: "Missing Var".into(),
+                postscript_name: Some("MissingVar-Regular".into()),
+                size_pt: 24.0,
+                variations: vec![FontVariation { axis: "wght".into(), value: 550.0 }, FontVariation { axis: "wdth".into(), value: 85.0 }],
+                ..Default::default()
+            },
+        );
+        let tysh0 = crate::psd::set_text_index(&crate::psd::build_tysh(&orig_installed, 72.0, None).unwrap(), 0).unwrap();
+        let tysh1 = crate::psd::set_text_index(&crate::psd::build_tysh(&orig_uninstalled, 72.0, None).unwrap(), 1).unwrap();
+        let (exported, _) = build_txt2_counting_with(&[(0, &orig_installed), (1, &orig_uninstalled)], None, 72.0, &mut |s| db.txt2_variation_axes(s)).unwrap();
+        let exported_tree = parse_txt2(&exported).unwrap();
+
+        // Import both layers back from TySh + Txt2.
+        let mut re0 = crate::psd::text_layer_from_tysh(&tysh0, 72.0).unwrap();
+        let mut re1 = crate::psd::text_layer_from_tysh(&tysh1, 72.0).unwrap();
+        crate::psd::import::apply_txt2_with(&mut re0, &tysh0, &exported_tree, &mut |s, raw| db.decode_txt2_variation_axes(s, raw));
+        crate::psd::import::apply_txt2_with(&mut re1, &tysh1, &exported_tree, &mut |s, raw| db.decode_txt2_variation_axes(s, raw));
+
+        // Installed font restores tagged variations; uninstalled font preserves raw /4 coordinates.
+        assert_eq!(re0.runs[0].style.variations.len(), 2);
+        assert!(re0.runs[0].style.psd_variation_axes.is_empty());
+        assert!(re1.runs[0].style.variations.is_empty());
+        assert_eq!(re1.runs[0].style.psd_variation_axes, vec![36_044_800, 5_570_560]);
+
+        // Untouched save returns exact same bytes.
+        let (untouched, _) = build_txt2_counting_with(&[(0, &re0), (1, &re1)], Some(&exported), 72.0, &mut |s| db.txt2_variation_axes(s)).unwrap();
+        assert_eq!(untouched, exported);
+
+        // Text and size edits on both installed and uninstalled layers preserve their imported /4 axes.
+        let mut edited0 = re0.clone();
+        edited0.text = "Hello!".into();
+        edited0.runs[0].len = edited0.text.len();
+        edited0.runs[0].style.size_pt = 36.0;
+        let mut edited1 = re1.clone();
+        edited1.text = "World!".into();
+        edited1.runs[0].len = edited1.text.len();
+        edited1.runs[0].style.size_pt = 36.0;
+        let (after_edit, _) = build_txt2_counting_with(&[(0, &edited0), (1, &edited1)], Some(&exported), 72.0, &mut |s| db.txt2_variation_axes(s)).unwrap();
+        let after_edit_tree = parse_txt2(&after_edit).unwrap();
+        let edit_fonts = txt2_fonts(&after_edit_tree);
+        assert_eq!(txt2_entry_axes(&edit_fonts[run_font_index(&after_edit_tree, 0, 0) as usize]), Some(vec![42_598_400, 4_915_200]));
+        assert_eq!(txt2_entry_axes(&edit_fonts[run_font_index(&after_edit_tree, 1, 0) as usize]), Some(vec![36_044_800, 5_570_560]));
+
+        // Explicitly removing all custom axes from an imported layer rebuilds the object without /4.
+        let mut cleared0 = re0.clone();
+        cleared0.runs[0].style.variations.clear();
+        let mut cleared1 = re1.clone();
+        cleared1.runs[0].style.psd_variation_axes.clear();
+        let (after_clear, _) = build_txt2_counting_with(&[(0, &cleared0), (1, &cleared1)], Some(&exported), 72.0, &mut |s| db.txt2_variation_axes(s)).unwrap();
+        let after_clear_tree = parse_txt2(&after_clear).unwrap();
+        let clear_fonts = txt2_fonts(&after_clear_tree);
+        assert_eq!(txt2_entry_axes(&clear_fonts[run_font_index(&after_clear_tree, 0, 0) as usize]), None);
+        assert_eq!(txt2_entry_axes(&clear_fonts[run_font_index(&after_clear_tree, 1, 0) as usize]), None);
+    }
+
+    #[test]
+    fn weight_400_and_implicit_italic_slant_match_rendering() {
+        let mut db = FontDb::new();
+        // Face whose fvar wght default is 300 (not 400) and has a negative slnt axis (no ital axis).
+        db.register_font_data(synthetic_variable_font(
+            "Slant Var",
+            "SlantVar-Regular",
+            &[(b"wght", 100.0, 300.0, 900.0), (b"wdth", 75.0, 100.0, 125.0), (b"slnt", -12.0, 0.0, 0.0)],
+        ));
+
+        let layer = layer_with(
+            "Italic",
+            CharStyle {
+                font_family: "Slant Var".into(),
+                postscript_name: Some("SlantVar-Regular".into()),
+                weight: 400,
+                italic: true,
+                variations: vec![FontVariation { axis: "wdth".into(), value: 85.0 }],
+                ..Default::default()
+            },
+        );
+        let (raw, _) = build_txt2_counting_with(&[(0, &layer)], None, 72.0, &mut |s| db.txt2_variation_axes(s)).unwrap();
+        let parsed = parse_txt2(&raw).unwrap();
+        // wght=400 (from style.weight, not fvar default 300), wdth=85, slnt=-12 (clamped from -14).
+        assert_eq!(txt2_entry_axes(&txt2_fonts(&parsed)[0]), Some(vec![26_214_400, 5_570_560, -786_432]));
     }
 }

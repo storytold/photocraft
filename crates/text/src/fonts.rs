@@ -1268,38 +1268,76 @@ impl FontDb {
     /// The variable-font axis values of `style` in the font's `fvar` axis order, encoded as 16.16
     /// fixed-point integers for `Txt2`'s font entry (`/0 /0 /4`, #27527).
     ///
-    /// Returns `None` when `style` sets no valid custom variation axes. When a variable face of the
-    /// font is installed, every axis in its `fvar` table is emitted in font order (using the
-    /// style's value, `style.weight` for a non-default `wght`, or the axis's `fvar` default). When
-    /// the font is not installed or static, falls back to the style's own valid variation axes.
+    /// Returns `None` when `style` sets no valid custom variation axes (and carries no preserved
+    /// raw PSD axes), or when the style's resolved family has installed faces and none of them is
+    /// variable. When a variable face is installed, every axis in its `fvar` table is emitted in
+    /// font order: explicit `style.variations`, then any matching named instance's coordinate,
+    /// then `style.weight` for a non-default `wght`, then the axis's `fvar` default. When the font
+    /// is not installed, falls back to the style's own valid variation axes (or preserved raw PSD
+    /// axes).
     pub(crate) fn txt2_variation_axes(&mut self, style: &photocraft_doc::text::CharStyle) -> Option<Vec<i64>> {
-        if !has_custom_variations(style) {
-            return None;
+        let has_vars = style.variations.iter().any(|v| v.axis.len() == 4 && v.axis.is_ascii() && v.value.is_finite());
+        if !has_vars {
+            return (!style.psd_variation_axes.is_empty()).then(|| style.psd_variation_axes.clone());
         }
-        if let Some(face) = self.variable_face_for_style(style) {
-            let values = face
-                .axes
-                .iter()
-                .map(|(tag, min, default, max)| {
-                    let value = style
-                        .variations
-                        .iter()
-                        .rev()
-                        .find(|v| v.axis == *tag && v.value.is_finite())
-                        .map(|v| v.value.clamp(*min, *max))
-                        .or_else(|| (tag == "wght" && style.weight != 400).then(|| f32::from(style.weight)).filter(|w| (*min..=*max).contains(w)))
-                        .unwrap_or(*default);
-                    fixed_16_16(value)
-                })
-                .collect();
-            return Some(values);
+        match self.variable_face_for_style(style) {
+            VariableFaceLookup::Variable { face, instance_axes } => {
+                let has_ital = face.axes.iter().any(|(t, ..)| t == "ital");
+                let values = face
+                    .axes
+                    .iter()
+                    .map(|(tag, min, default, max)| {
+                        let value = style
+                            .variations
+                            .iter()
+                            .rev()
+                            .find(|v| v.axis == *tag && v.value.is_finite())
+                            .map(|v| v.value.clamp(*min, *max))
+                            .or_else(|| instance_axes.iter().find(|(a, _)| a == tag).map(|(_, v)| v.clamp(*min, *max)))
+                            .or_else(|| (tag == "wght").then(|| f32::from(style.weight)).filter(|w| (*min..=*max).contains(w)))
+                            .or_else(|| (tag == "slnt" && style.italic && !face.italic && !has_ital && *min < 0.0).then(|| min.max(-14.0)))
+                            .unwrap_or(*default);
+                        fixed_16_16(value)
+                    })
+                    .collect();
+                Some(values)
+            }
+            VariableFaceLookup::Static => None,
+            VariableFaceLookup::NotInstalled => fallback_variation_axes(style),
         }
-        fallback_variation_axes(style)
     }
 
-    /// The variable face (`!axes.is_empty()`) in `self` that best matches `style`.
-    fn variable_face_for_style(&mut self, style: &photocraft_doc::text::CharStyle) -> Option<FaceInfo> {
-        let family = if !style.font_family.is_empty() {
+    /// Decodes a PSD `Txt2` `/0 /0 /4` 16.16 fixed-point axis array into tagged
+    /// [`photocraft_doc::text::FontVariation`]s using the installed variable face's `fvar` axis
+    /// order. Returns `None` when no matching variable face is installed, its axis count differs
+    /// from `raw_axes.len()`, or a coordinate does not round-trip losslessly, so the caller
+    /// preserves `raw_axes` verbatim.
+    pub(crate) fn decode_txt2_variation_axes(
+        &mut self,
+        style: &photocraft_doc::text::CharStyle,
+        raw_axes: &[i64],
+    ) -> Option<Vec<photocraft_doc::text::FontVariation>> {
+        let VariableFaceLookup::Variable { face, .. } = self.variable_face_for_style(style) else {
+            return None;
+        };
+        if face.axes.len() != raw_axes.len() {
+            return None;
+        }
+        let mut out = Vec::with_capacity(raw_axes.len());
+        for ((tag, min, _, max), &raw) in face.axes.iter().zip(raw_axes) {
+            let value = (raw as f64 / 65536.0) as f32;
+            if !value.is_finite() || !(*min..=*max).contains(&value) || fixed_16_16(value) != raw {
+                return None;
+            }
+            out.push(photocraft_doc::text::FontVariation { axis: tag.clone(), value });
+        }
+        Some(out)
+    }
+
+    /// Resolves the variable face (and any matching named instance's axis coordinates) for `style`,
+    /// distinguishing an installed static-only family from an uninstalled font.
+    fn variable_face_for_style(&mut self, style: &photocraft_doc::text::CharStyle) -> VariableFaceLookup {
+        let mut family = if !style.font_family.is_empty() {
             style.font_family.clone()
         } else if let Some(ps) = &style.postscript_name {
             self.resolve_postscript(ps).family
@@ -1307,25 +1345,48 @@ impl FontDb {
             DEFAULT_FAMILY.to_string()
         };
         let mut faces = self.known_faces(&family);
-        if !faces.iter().any(|f| !f.axes.is_empty()) && self.ask_font_service() {
+        if (!faces.iter().any(|f| !f.axes.is_empty()) || style.postscript_name.as_deref().is_some_and(|ps| !faces.iter().any(|f| f.has_postscript_name(ps))))
+            && self.ask_font_service()
+        {
             faces = self.known_faces(&family);
         }
-        if !faces.iter().any(|f| !f.axes.is_empty())
-            && let Some(ps) = &style.postscript_name
+        if let Some(ps) = &style.postscript_name
+            && !faces.iter().any(|f| f.has_postscript_name(ps))
         {
             let resolved = self.resolve_postscript(ps);
             if resolved.exact && resolved.family != family {
-                faces = self.known_faces(&resolved.family);
+                family = resolved.family;
+                faces = self.known_faces(&family);
             }
+        }
+        if faces.is_empty() {
+            return VariableFaceLookup::NotInstalled;
+        }
+        let own_ps_index = style.postscript_name.as_deref().and_then(|ps| faces.iter().position(|f| f.postscript_name.as_deref() == Some(ps)));
+        let instance = match (own_ps_index, style.postscript_name.as_deref()) {
+            (None, Some(ps)) => self.named_instance(&family, &faces, ps, NameMatch::LooseBySubfamily),
+            _ => None,
+        };
+        if let Some((idx, instance_axes)) = instance
+            && let Some(face) = faces.get(idx).filter(|f| !f.axes.is_empty())
+        {
+            return VariableFaceLookup::Variable { face: face.clone(), instance_axes };
         }
         let mut variable: Vec<FaceInfo> = faces.into_iter().filter(|f| !f.axes.is_empty()).collect();
         if variable.is_empty() {
-            return None;
+            return VariableFaceLookup::Static;
         }
         if let Some(ps) = style.postscript_name.as_deref()
             && let Some(i) = variable.iter().position(|f| f.has_postscript_name(ps))
         {
-            return Some(variable.swap_remove(i));
+            return VariableFaceLookup::Variable { face: variable.swap_remove(i), instance_axes: Vec::new() };
+        }
+        if !style.font_style.is_empty()
+            && let Some(i) = variable
+                .iter()
+                .position(|f| f.style.eq_ignore_ascii_case(&style.font_style) && f.weight.round() as u16 == style.weight && f.italic == style.italic)
+        {
+            return VariableFaceLookup::Variable { face: variable.swap_remove(i), instance_axes: Vec::new() };
         }
         let covered = |f: &FaceInfo| {
             style
@@ -1334,7 +1395,10 @@ impl FontDb {
                 .filter(|v| v.axis.len() == 4 && v.axis.is_ascii() && v.value.is_finite() && f.axes.iter().any(|(tag, ..)| tag == &v.axis))
                 .count()
         };
-        variable.into_iter().max_by_key(|f| (f.italic == style.italic, covered(f)))
+        match variable.into_iter().max_by_key(|f| (f.italic == style.italic, covered(f))) {
+            Some(face) => VariableFaceLookup::Variable { face, instance_axes: Vec::new() },
+            None => VariableFaceLookup::Static,
+        }
     }
 
     /// The named instance `style` of a variable face of `family`, for a style name no face has
@@ -1470,9 +1534,20 @@ impl FontDb {
     }
 }
 
-/// Whether `style` sets at least one valid finite 4-byte ASCII variation axis.
+/// Result of looking up a variable face for a style's family / PostScript name.
+enum VariableFaceLookup {
+    /// A variable face matched, with optional named-instance axis coordinates.
+    Variable { face: FaceInfo, instance_axes: Vec<(String, f32)> },
+    /// The family has installed faces, none of which is variable.
+    Static,
+    /// No faces for the family / PostScript name are installed.
+    NotInstalled,
+}
+
+/// Whether `style` sets at least one valid finite 4-byte ASCII variation axis or carries
+/// preserved raw PSD `Txt2` variation coordinates.
 pub(crate) fn has_custom_variations(style: &photocraft_doc::text::CharStyle) -> bool {
-    style.variations.iter().any(|v| v.axis.len() == 4 && v.axis.is_ascii() && v.value.is_finite())
+    style.variations.iter().any(|v| v.axis.len() == 4 && v.axis.is_ascii() && v.value.is_finite()) || !style.psd_variation_axes.is_empty()
 }
 
 /// Encodes a design-space axis coordinate as a signed 16.16 fixed-point integer, as `fvar` and

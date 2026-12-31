@@ -129,6 +129,11 @@ pub struct CharStyle {
     pub features: Vec<FontFeature>,
     /// Variable-font axis values.
     pub variations: Vec<FontVariation>,
+    /// Raw 16.16 fixed-point variable-font axis coordinates from a PSD `Txt2` font entry (`/4`),
+    /// preserved when the font was not installed at import time (so axis tags were unknown).
+    /// Cleared when variations or font face are edited.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub psd_variation_axes: Vec<i64>,
     /// BCP-47 language tag (affects shaping and line breaking).
     pub language: Option<String>,
     /// Digit style: which script's digits 0–9 are drawn with.
@@ -172,6 +177,7 @@ impl Default for CharStyle {
             discretionary_ligatures: false,
             features: Vec::new(),
             variations: Vec::new(),
+            psd_variation_axes: Vec::new(),
             language: None,
             digits: Digits::AsTyped,
             rotate_roman: false,
