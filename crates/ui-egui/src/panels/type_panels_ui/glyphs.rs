@@ -150,10 +150,12 @@ impl GlyphSource for PhotoGlyphs {
 }
 
 /// What the panel shows of the app: the font ([`face`]), and whether a glyph has somewhere to go. And what its menu
-/// changes: the order, and whether there are recent glyphs.
-pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool, GlyphSort, bool) {
+/// changes: the order, and whether there are recent glyphs. The footer writes the zoom after the grid is drawn, so the
+/// settings are part of the key too: a replayed body would keep the grid at the size before a press until input
+/// reached the panel (#34481).
+pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool, GlyphSort, bool, u64) {
     let panels = &app.ui.type_panels;
-    (face(app), can_insert(app), panels.glyph_sort, panels.glyph_settings.recent.is_empty())
+    (face(app), can_insert(app), panels.glyph_sort, panels.glyph_settings.recent.is_empty(), crate::panels::region_versions::serialized(&panels.glyph_settings))
 }
 
 /// The family and style of `st`, as the panel names them.
@@ -439,3 +441,7 @@ mod tests {
 #[cfg(test)]
 #[path = "glyphs_history_tests.rs"]
 mod history_tests;
+
+#[cfg(test)]
+#[path = "glyphs_zoom_tests.rs"]
+mod zoom_tests;
