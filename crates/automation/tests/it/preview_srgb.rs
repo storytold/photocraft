@@ -164,3 +164,37 @@ fn an_infinite_sample_previews_as_it_does_without_a_conversion() {
     assert_eq!(unconverted, [255; 4], "the sample reaches the preview: past white is white");
     assert_eq!(infinite("aces-cg"), unconverted);
 }
+
+/// A gray profile the engine cannot view as RGB, here one with a Lab connection space, is taken as sGray, on the
+/// canvas too: the preview keeps the document's numbers and says so. The same tone curve in a profile it can view
+/// is converted, and sGray itself keeps its numbers, both without a warning.
+#[test]
+fn a_gray_profile_that_is_taken_as_sgray_is_reported() {
+    let dot_gain = craft_cms::Builtin::DotGain20Compat.profile();
+    let mut lab = dot_gain.clone();
+    lab.pcs = craft_cms::Pcs::Lab;
+    let lab = lab.with_encoded_bytes();
+    let tagged = |profile: &craft_cms::Profile| {
+        let mut h = Headless::new();
+        new_document(&mut h, &json!({"mode": "grayscale"}));
+        let bytes = profile.to_bytes();
+        h.session
+            .edit("A gray profile", |doc, _| {
+                doc.icc_profile = Some(bytes);
+                Ok(())
+            })
+            .unwrap();
+        let shown = preview(&mut h, 0);
+        (stored(&h), shown, h.drain_diagnostics())
+    };
+
+    let (numbers, shown, warnings) = tagged(&lab);
+    assert_eq!(shown, numbers, "taken as sGray, the document's numbers are its preview");
+    assert!(warnings.iter().any(|w| w.contains("taken as sGray")), "{warnings:?}");
+    let (numbers, shown, warnings) = tagged(dot_gain);
+    assert!(!close(shown, numbers), "Dot Gain 20 % is converted: {numbers:?} to {shown:?}");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let (numbers, shown, warnings) = tagged(craft_cms::Builtin::SGray.profile());
+    assert_eq!(shown, numbers, "sGray needs no conversion");
+    assert!(warnings.is_empty(), "{warnings:?}");
+}

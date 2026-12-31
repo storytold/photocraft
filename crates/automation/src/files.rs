@@ -273,13 +273,16 @@ pub fn render_png_with_renderer(doc: &Document, max_side: u32, mut renderer: Opt
 
 /// [`render_png_with_renderer`] that returns the preview fallback warnings with the bytes.
 pub fn render_png_with_warnings(doc: &Document, max_side: u32, renderer: Option<&mut dyn BandRenderer>) -> Result<(Vec<u8>, Vec<String>), AutomationError> {
-    render_png_in(doc, &photocraft_engine::color_cmds::composite_profile(doc), max_side, renderer)
+    use photocraft_engine::color_cmds::{composite_profile, document_profile};
+    render_png_in(doc, || document_profile(doc), &composite_profile(doc), max_side, renderer)
 }
 
-/// [`render_png_with_warnings`] of a document whose composite is described by `composite`: the profile the session
-/// shows it in, which for an untagged document follows Color Settings ([`crate::Headless::render_png`]).
+/// [`render_png_with_warnings`] in the profiles the session shows the document in, which for an untagged document
+/// follow Color Settings ([`crate::Headless::render_png`]): `composite` describes its composite, and `profile` returns
+/// the profile the document itself is taken in. `profile` is called for a gray document only.
 pub(crate) fn render_png_in(
     doc: &Document,
+    profile: impl FnOnce() -> std::sync::Arc<craft_cms::Profile>,
     composite: &craft_cms::Profile,
     max_side: u32,
     mut renderer: Option<&mut dyn BandRenderer>,
@@ -289,6 +292,11 @@ pub(crate) fn render_png_in(
     let mut warnings = Vec::new();
     let unconverted = |e: craft_cms::CmsError| format!("preview keeps the document's colour values: they could not be converted to sRGB ({e})");
     let gray = photocraft_engine::color_cmds::mode_space(doc.mode) == craft_cms::ColorSpace::Gray;
+    // The engine takes a gray profile it cannot view as RGB as sGray (`composite_profile`), on the canvas too, so
+    // such a document is not converted either.
+    if gray && profile().gray_as_rgb().is_none() {
+        warnings.push("preview keeps the document's colour values: its gray profile cannot be converted and is taken as sGray".into());
+    }
     let to_srgb = srgb_transform(composite, gray).unwrap_or_else(|e| {
         warnings.push(unconverted(e));
         None

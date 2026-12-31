@@ -685,15 +685,14 @@ impl Headless {
         if !matches!(&self.filesystem, Filesystem::TrustedLocal) {
             crate::budgets::check_preview(doc.size.width, doc.size.height, max_side)?;
         }
-        // The profile the canvas shows the document in: its own, or for an untagged document the working space of
+        // The profiles the canvas shows the document in: its own, or for an untagged document the working space of
         // Color Settings. An automation session may not read a working space that is a file: it gets the built-in one.
-        let composite = if self.session.authorize.is_some() && self.session.color().untagged_reads_file(doc) {
-            photocraft_engine::color_cmds::composite_profile(doc)
-        } else {
-            self.session.color().composite_profile(doc)
-        };
+        let color = self.session.color();
+        let builtin = self.session.authorize.is_some() && color.untagged_reads_file(doc);
+        let composite = if builtin { photocraft_engine::color_cmds::composite_profile(doc) } else { color.composite_profile(doc) };
+        let profile = || if builtin { photocraft_engine::color_cmds::document_profile(doc) } else { color.document_profile(doc) };
         let (png, warnings) =
-            files::render_png_in(doc, &composite, max_side, self.renderer.as_mut().map(|b| &mut **b as &mut dyn photocraft_io::BandRenderer))?;
+            files::render_png_in(doc, profile, &composite, max_side, self.renderer.as_mut().map(|b| &mut **b as &mut dyn photocraft_io::BandRenderer))?;
         // Kept here so `drain_diagnostics` returns them whatever the renderer does with
         // `push_diagnostic`.
         self.pending_diagnostics.extend(warnings);
