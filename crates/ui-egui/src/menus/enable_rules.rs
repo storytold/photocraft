@@ -438,8 +438,8 @@ pub(crate) fn layer_mask_menu_blocks(app: &crate::PhotocraftApp, id: &str) -> bo
 /// group plus a layer, and a layer with a linked partner.
 const ONE_LAYER_DISTORTS: [&str; 3] = ["edit.puppetWarp", "edit.perspectiveWarp", "edit.contentAwareScale"];
 
-fn several_layers_block(doc: &Document, selected: &[LayerId], id: &str) -> bool {
-    ONE_LAYER_DISTORTS.contains(&id) && photocraft_engine::distort_cmds::several_layers_selected(doc, selected)
+fn several_layers_block(doc: &Document, selected: &[LayerId], id: &str) -> Option<photocraft_engine::distort_cmds::MultiLayerDistortBlock> {
+    ONE_LAYER_DISTORTS.contains(&id).then(|| photocraft_engine::distort_cmds::multi_layer_distort_block(doc, selected)).flatten()
 }
 
 /// Rename Layer… is greyed in Indexed and Bitmap documents, and while the Background is the one selected layer (#30552).
@@ -625,13 +625,17 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
             tl!("This command isn't available in Quick Mask mode. Leave Quick Mask first.").into()
         });
     }
-    several_layers_block(&st.doc, st.selected_layers(), id).then(|| {
+    several_layers_block(&st.doc, st.selected_layers(), id).map(|block| {
         let name = match id {
-            "edit.puppetWarp" => "Puppet Warp",
-            "edit.perspectiveWarp" => "Perspective Warp",
-            _ => "Content-Aware Scale",
+            "edit.puppetWarp" => tl!("Puppet Warp"),
+            "edit.perspectiveWarp" => tl!("Perspective Warp"),
+            _ => tl!("Content-Aware Scale"),
         };
-        format!("{name} works on one layer at a time: select a single layer")
+        let template = match block {
+            photocraft_engine::distort_cmds::MultiLayerDistortBlock::SeveralLayers => tl!("{name} works on one layer at a time: select a single layer"),
+            photocraft_engine::distort_cmds::MultiLayerDistortBlock::LinkedLayer => tl!("{name} works on one layer at a time: unlink the layer first"),
+        };
+        crate::i18n::fmt(template, &[("name", name)])
     })
 }
 
@@ -781,7 +785,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         let sel = st.selected_layers();
         return sel.len() < 2 || !sel.iter().all(|lid| st.doc.layer(*lid).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))));
     }
-    if several_layers_block(&st.doc, st.selected_layers(), id)
+    if several_layers_block(&st.doc, st.selected_layers(), id).is_some()
         || hidden_layer_blocks(app, id)
         || arrange_blocks(app, id)
         || path_blocks(app, id)

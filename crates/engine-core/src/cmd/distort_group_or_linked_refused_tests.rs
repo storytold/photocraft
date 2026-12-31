@@ -32,13 +32,16 @@ fn setup() -> (Session, LayerId, LayerId) {
     (s, ids[0], ids[1])
 }
 
-fn assert_refused(s: &mut Session, what: &str) {
+fn assert_refused(s: &mut Session, what: &str, expected: &str, forbidden: &str) {
     for cmd in COMMANDS {
         let before = s.active().unwrap().doc.clone();
         let history = s.active().unwrap().history.past_len();
         assert!(!s.is_enabled(cmd), "{cmd}: {what} is disabled");
+        let disabled = s.disabled_reason(cmd).unwrap_or_else(|| panic!("{cmd}: {what} has a disabled reason"));
+        assert!(disabled.contains(expected) && !disabled.contains(forbidden), "{cmd}: {what} disabled_reason: {disabled}");
         let result = s.execute(cmd, params(cmd));
-        assert!(result.is_err(), "{cmd}: {what}: {result:?}");
+        let err = result.expect_err(&format!("{cmd}: {what} should be refused")).to_string();
+        assert!(err.contains(expected) && !err.contains(forbidden), "{cmd}: {what} execute error: {err}");
         assert!(Arc::ptr_eq(&before, &s.active().unwrap().doc), "{cmd}: {what}: document changed");
         assert_eq!(s.active().unwrap().history.past_len(), history, "{cmd}: {what}: history changed");
     }
@@ -51,7 +54,7 @@ fn a_group_plus_a_layer_is_refused() {
     s.execute("layer.groupLayers", json!({})).unwrap();
     let group = s.active().unwrap().active_layer.unwrap();
     s.restore_layer_selection(Some(b), &[group, b], Some(group)).unwrap();
-    assert_refused(&mut s, "a group plus a layer");
+    assert_refused(&mut s, "a group plus a layer", "select a single layer", "unlink");
 }
 
 #[test]
@@ -59,8 +62,11 @@ fn a_layer_with_a_linked_partner_is_refused() {
     let (mut s, a, b) = setup();
     s.restore_layer_selection(Some(b), &[a, b], Some(a)).unwrap();
     s.execute("layer.linkLayers", json!({})).unwrap();
+    // Both linked layers selected: multiple-layer message applies.
+    assert_refused(&mut s, "two selected linked layers", "select a single layer", "unlink");
+    // Single linked layer selected: message tells the user to unlink first.
     s.select_layer(a).unwrap();
-    assert_refused(&mut s, "a linked layer");
+    assert_refused(&mut s, "a linked layer", "unlink", "select a single layer");
 }
 
 #[test]
