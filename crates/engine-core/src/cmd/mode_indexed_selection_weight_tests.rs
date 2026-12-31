@@ -86,7 +86,7 @@ fn other_cases_ignore_the_selection() {
 #[test]
 fn clear_pixels_in_the_selection_are_not_favoured() {
     let clear = Rect::new(0, 0, 64, 32);
-    let table = |selected: bool| {
+    let table = |selected: Option<Rect>| {
         let mut s = session();
         s.edit("clear corner", |doc, active| {
             let layer = doc.layer_mut(active.unwrap()).unwrap();
@@ -104,12 +104,16 @@ fn clear_pixels_in_the_selection_are_not_favoured() {
             Ok(())
         })
         .unwrap();
-        if selected {
-            select_corner(&mut s);
+        if let Some(r) = selected {
+            s.execute("select.rect", json!({"x": r.x0, "y": r.y0, "width": r.width(), "height": r.height()})).unwrap();
         }
         let params = json!({"palette": "selective", "colors": 16, "forced": "none", "dither": "none", "transparency": false});
         s.execute("image.mode.indexedColor", params).unwrap();
         s.active().unwrap().doc.color_table.as_ref().unwrap().colors.clone()
     };
-    assert_eq!(table(true), table(false));
+    let plain = table(None);
+    assert_eq!(table(Some(clear)), plain);
+    assert_eq!(table(Some(AREA)), plain, "the whole picture");
+    // A selection of all but the clear corner and some of what is beside it still counts.
+    assert_ne!(table(Some(Rect::new(64, 0, 256, 128))), plain);
 }

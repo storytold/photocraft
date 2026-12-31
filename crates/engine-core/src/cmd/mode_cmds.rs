@@ -611,11 +611,12 @@ fn favoured_pixels(doc: &Document, px: &[[f32; 4]]) -> Result<Vec<bool>> {
     let Some(selection) = &doc.selection else { return Ok(Vec::new()) };
     let bounds = doc.bounds();
     let mut marks = crate::allocation::capacity(px.len(), "Indexed Color")?;
+    let mut whole = true;
     for (y, row) in (bounds.y0..bounds.y1).zip(px.chunks_exact((bounds.width() as usize).max(1))) {
         let levels = selection.read_region(photocraft_geom::Rect::new(bounds.x0, y, bounds.x1, y + 1));
+        whole &= levels.iter().all(|level| *level >= 1.0);
         marks.extend(row.iter().zip(levels).map(|(pixel, level)| level >= 1.0 && pixel[3] >= 0.5));
     }
-    let whole = px.iter().zip(&marks).all(|(pixel, marked)| *marked || pixel[3] < 0.5);
     Ok(if whole { Vec::new() } else { marks })
 }
 
