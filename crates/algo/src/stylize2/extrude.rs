@@ -27,7 +27,7 @@ pub(super) fn blocks(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> O
     }
     let mut heights = Vec::new();
     heights.try_reserve_exact(count).ok()?;
-    heights.resize(count, f32::NEG_INFINITY);
+    heights.resize(count, (f32::NEG_INFINITY, false));
     let mut res = src.crop(out);
     let area = out.intersect(&b);
     if area.is_empty() {
@@ -35,7 +35,8 @@ pub(super) fn blocks(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> O
     }
     let cs = spec.size.clamp(2.0, 255.0).round() as i32;
     let reach = extrude_reach(spec.depth);
-    let k = (reach / cs as f32).ceil() as i32 + 1;
+    let half_diag = ((b.width() as f32).hypot(b.height() as f32) / 2.0).max(1.0);
+    let k = search_range(spec, reach, half_diag, cs as f32);
     let (x0, y0) = extrude_grid_origin(b, cs);
     let (gx0, gy0) = ((area.x0 - x0).div_euclid(cs), (area.y0 - y0).div_euclid(cs));
     let (gx1, gy1) = ((area.x1 - 1 - x0).div_euclid(cs), (area.y1 - 1 - y0).div_euclid(cs));
@@ -56,7 +57,7 @@ pub(super) fn blocks(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> O
         k,
         reach,
         centre: ((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0),
-        half_diag: ((b.width() as f32).hypot(b.height() as f32) / 2.0).max(1.0),
+        half_diag,
         half: cs as f32 / 2.0,
     };
     // Ascending gy, then gx, is the tie order of every pixel's old candidate search.
@@ -93,6 +94,8 @@ struct Block {
     m: (f32, f32),
     o: (f32, f32),
     off: f32,
+    /// The edges of a solid front face along x and y ([`front_edges`]).
+    front: Option<[(f32, f32); 2]>,
     h: f32,
     col: [f32; MAXC],
 }
@@ -124,7 +127,7 @@ impl BlockPass<'_> {
     }
 
     /// Rasterize the block of grid cell (`cx`, `cy`) over the pixels it can hit.
-    fn paint_cell(&self, cx: i32, cy: i32, heights: &mut [f32], res: &mut [f32]) -> Option<()> {
+    fn paint_cell(&self, cx: i32, cy: i32, heights: &mut [(f32, bool)], res: &mut [f32]) -> Option<()> {
         let ((x0, y0), cs, half) = (self.origin, self.cs, self.half);
         let r = Rect::new(x0 + cx * cs, y0 + cy * cs, x0 + (cx + 1) * cs, y0 + (cy + 1) * cs);
         let clipped = r.intersect(&self.b);
@@ -140,15 +143,17 @@ impl BlockPass<'_> {
         let (mx, my) = (r.x0 as f32 + half, r.y0 as f32 + half);
         let off = self.reach * h / self.half_diag;
         let o = ((mx - self.centre.0) * off, (my - self.centre.1) * off);
+        let grow = growth(self.spec, half, off);
         // Two extra pixels conservatively cover rounding in the unchanged interval test.
         let sweep = Rect::new(
-            (mx.min(mx + o.0) - half).floor() as i32 - 2,
-            (my.min(my + o.1) - half).floor() as i32 - 2,
-            (mx.max(mx + o.0) + half).ceil() as i32 + 2,
-            (my.max(my + o.1) + half).ceil() as i32 + 2,
+            (mx.min(mx + o.0 - grow) - half).floor() as i32 - 2,
+            (my.min(my + o.1 - grow) - half).floor() as i32 - 2,
+            (mx.max(mx + o.0 + grow) + half).ceil() as i32 + 2,
+            (my.max(my + o.1 + grow) + half).ceil() as i32 + 2,
         )
         .intersect(&self.area);
-        let block = Block { r, cx, m: (mx, my), o, off, h, col };
+        let front = front_edges(self.spec, (mx, my), half, self.centre, off);
+        let block = Block { r, cx, m: (mx, my), o, off, front, h, col };
         for y in sweep.y0..sweep.y1 {
             let gy = (y - y0).div_euclid(cs);
             if (cy - gy).abs() > self.k {
@@ -161,8 +166,8 @@ impl BlockPass<'_> {
         Some(())
     }
 
-    /// Paint pixel (`x`, `y`) if `block` covers it and is taller than what is there.
-    fn paint_pixel(&self, block: &Block, x: i32, y: i32, heights: &mut [f32], res: &mut [f32]) -> Option<()> {
+    /// Paint pixel (`x`, `y`) if `block` covers it and what is there does not hide it ([`hides`]).
+    fn paint_pixel(&self, block: &Block, x: i32, y: i32, heights: &mut [(f32, bool)], res: &mut [f32]) -> Option<()> {
         let (cs, half, n) = (self.cs, self.half, self.src.ch);
         let (mx, my) = block.m;
         let (ox, oy) = block.o;
@@ -172,17 +177,21 @@ impl BlockPass<'_> {
         let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
         let i = (y - self.out.y0) as usize * self.out.width() as usize + (x - self.out.x0) as usize;
         let height = heights.get_mut(i)?;
-        if *height >= block.h {
+        if hides(*height, (block.h, self.spec.solid_front)) {
             return Some(());
         }
-        let Some(iy) = interval(fy, my, oy, half) else { return Some(()) };
-        let Some(ix) = interval(fx, mx, ox, half) else { return Some(()) };
+        let Some(iy) = interval(fy, my, oy, half, block.front.map(|front| front[1])) else { return Some(()) };
+        let Some(ix) = interval(fx, mx, ox, half, block.front.map(|front| front[0])) else { return Some(()) };
         let (lo, hi) = (ix.0.max(iy.0), ix.1.min(iy.1));
         if lo > hi {
             return Some(());
         }
-        *height = block.h;
         let face = block_face(hi, ix.1 < iy.1, ox, oy);
+        let shown = (block.h, self.spec.solid_front && face == 0);
+        if hides(*height, shown) {
+            return Some(());
+        }
+        *height = shown;
         let px = res.get_mut(i * n..(i + 1) * n)?;
         self.write_face(block, face, (fx, fy), px)
     }
@@ -233,7 +242,55 @@ pub(super) fn face_shade(face: u8) -> f32 {
     }
 }
 
-fn interval(p: f32, m: f32, o: f32, half: f32) -> Option<(f32, f32)> {
+/// How much farther the front face of a block reaches to each side than its base. A solid front face is the whole cell scaled
+/// from the image centre by the factor `1 + off` that moves it away from there (#29795, measured).
+pub(super) fn growth(spec: &ExtrudeSpec, half: f32, off: f32) -> f32 {
+    if spec.solid_front { half * off } else { 0.0 }
+}
+
+/// The left and right, and the top and bottom edge of the solid front face over the cell around `m`. Each is worked out from the
+/// grid line it starts at alone, so that two blocks of one height share the edge between them to the last bit.
+pub(super) fn front_edges(spec: &ExtrudeSpec, m: (f32, f32), half: f32, centre: (f32, f32), off: f32) -> Option<[(f32, f32); 2]> {
+    let scaled = |edge: f32, centre: f32| edge + (edge - centre) * off;
+    let edges = |m: f32, centre: f32| (scaled(m - half, centre), scaled(m + half, centre));
+    spec.solid_front.then(|| [edges(m.0, centre.0), edges(m.1, centre.1)])
+}
+
+/// How many cells away a block can still reach a pixel.
+pub(super) fn search_range(spec: &ExtrudeSpec, reach: f32, half_diag: f32, cs: f32) -> i32 {
+    ((reach + growth(spec, cs / 2.0, reach / half_diag)) / cs).ceil() as i32 + 1
+}
+
+/// Whether what a pixel shows, the height of its block and whether it is a solid front face, hides another block there. The
+/// higher block wins, and of two equally high ones the first; but a solid front face covers a side of the same height, so that
+/// equally high blocks meet without gaps.
+pub(super) fn hides(shown: (f32, bool), other: (f32, bool)) -> bool {
+    shown.0 >= other.0 && !(shown.0 == other.0 && other.1 && !shown.1)
+}
+
+/// The part of the way from the base (0) to the front face (1) on which the block's square holds `p`, along one axis. The
+/// square starts `half` to each side of `m` and moves by `o`, or its edges move to those of a solid `front`.
+pub(super) fn interval(p: f32, m: f32, o: f32, half: f32, front: Option<(f32, f32)>) -> Option<(f32, f32)> {
+    if let Some((left, right)) = front {
+        let (mut lo, mut hi) = (0.0f32, 1.0f32);
+        // Right of the left edge and left of the right one: `rate * t <= room` for each.
+        for (rate, room) in [(left - (m - half), p - (m - half)), ((m + half) - right, (m + half) - p)] {
+            if rate.abs() < 1e-6 {
+                if room < 0.0 {
+                    return None;
+                }
+            } else if rate > 0.0 {
+                hi = hi.min(room / rate);
+            } else {
+                lo = lo.max(room / rate);
+            }
+        }
+        // The front's own edges decide what it covers: rounding along the way opens no seam beside it.
+        if (left..=right).contains(&p) {
+            return Some((lo.min(1.0), 1.0));
+        }
+        return (lo <= hi).then_some((lo, hi));
+    }
     if o.abs() < 1e-6 {
         return ((p - m).abs() <= half).then_some((0.0, 1.0));
     }

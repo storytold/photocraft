@@ -2260,6 +2260,8 @@ mod extrude_pyramid_tests;
 #[cfg(test)]
 mod extrude_side_shade_tests;
 #[cfg(test)]
+mod extrude_solid_face_tests;
+#[cfg(test)]
 mod filter_gallery_glowing_edges_transparency_tests;
 #[cfg(test)]
 mod filter_gallery_grain_contrast_tests;
