@@ -85,6 +85,7 @@ fn a_wrong_box_is_refused_and_changes_nothing() {
         json!({"labMinimum": [30, 0, 0], "labMaximum": [70, 0, 0], "color": "#808080"}),
         json!({"labMinimum": [30, 0, 0], "labMaximum": [70, 0, 0], "points": [[5, 1]]}),
         json!({"labMinimum": [30, 0, 0], "labMaximum": [70, 0, 0], "localized": true}),
+        json!({"labMinimum": [30, 0, 0], "labMaximum": [70, 0, 0], "select": "reds"}),
     ] {
         let mut s = ramp(false);
         let before = s.active().unwrap().history.past_len();
@@ -157,8 +158,10 @@ fn recorded_clicks_keep_their_colours_and_not_their_places() {
 /// A subtracted click leaves the box between two steps of the Lab grid, and the step selects the same at any fuzziness.
 #[test]
 fn a_subtracted_click_replays_as_it_was() {
-    for fuzziness in [1, 40] {
-        let (picked, kept) = recorded(json!({"fuzziness": fuzziness, "points": [[90, 1], [140, 1]], "subtractPoints": [[90, 1]]}));
+    // The last one ends at L 88, between two steps of the grid but with no more than two decimals.
+    for (fuzziness, points, subtracted) in [(1, [90, 140], 90), (40, [90, 140], 90), (51, [0, 226], 255)] {
+        let points = points.map(|x| [x, 1]);
+        let (picked, kept) = recorded(json!({"fuzziness": fuzziness, "points": points, "subtractPoints": [[subtracted, 1]]}));
         assert_eq!(selected(kept.clone()), picked, "{kept}");
         // Also after a way through an action file.
         let Some(Mapped::Steps(steps)) = color_range_to(CMD, &kept).map(|d| color_range_from(&d)) else { panic!("{kept}") };

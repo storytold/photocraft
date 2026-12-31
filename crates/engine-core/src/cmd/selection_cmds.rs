@@ -483,7 +483,7 @@ pub struct ColorRangeSamples {
 /// Whether a Lab bound of Color Range has at most two decimals, as an action writes the steps of the 8-bit Lab grid. One with
 /// more lies between two steps ([`ColorRangeSamples::recorded_box`]).
 fn names_grid_steps(bound: &[f64; 3]) -> bool {
-    bound.iter().all(|v| (v * 100.0 - (v * 100.0).round()).abs() < 1e-6)
+    bound.iter().all(|v| (v * 100.0 - (v * 100.0).round()).abs() < 1e-8)
 }
 
 impl ColorRangeSamples {
@@ -532,12 +532,20 @@ impl ColorRangeSamples {
 
     /// The samples' box as an action keeps it (#26964): Lab colours with two decimals. In an 8-bit document they name the same
     /// colours of its Lab grid, elsewhere the box is rounded outwards, so that it still holds every sample. A subtracted
-    /// sample can leave the box between two steps of the grid: that box is kept as it is, and [`names_grid_steps`] tells.
+    /// sample can leave the box between two steps of the grid: that box is kept as it is, and [`names_grid_steps`] tells. A
+    /// bound of it that happens to have two decimals, such as L 88, gets more in a place the command does not read.
     pub(crate) fn recorded_box(&self) -> [[f64; 3]; 2] {
         let steps = [self.range.lo, self.range.hi];
         let on_grid = steps.iter().all(|c| c.iter().zip(sel::quantize_lab8(*c)).all(|(v, step)| (v - step).abs() < 1e-3));
         if self.grid && !on_grid {
-            return steps.map(|c| c.map(f64::from));
+            let [mut lo, mut hi] = steps.map(|c| c.map(f64::from));
+            if names_grid_steps(&lo) && names_grid_steps(&hi) {
+                // Less than what separates two values of the command's precision, outwards.
+                let more = |v: f64| (v.abs() * f64::from(f32::EPSILON) / 8.0).max(1e-9);
+                lo[0] -= more(lo[0]);
+                hi[0] += more(hi[0]);
+            }
+            return [lo, hi];
         }
         let round = |v: f32, outwards: fn(f64) -> f64| {
             let hundredths = f64::from(v) * 100.0;
@@ -704,6 +712,9 @@ fn color_range(s: &mut Session, p: &Value) -> Result<Value> {
     // Photoshop's Detect Faces needs a face detector, which there is none of yet (#4455).
     if b(p, "detectFaces", false) {
         return Err(bad("detectFaces: face detection isn't available yet; select without it".into()));
+    }
+    if preset != "sampledColors" && (p.get("labMinimum").is_some() || p.get("labMaximum").is_some()) {
+        return Err(bad(format!("a Lab box is for `sampledColors`, not `{preset}`")));
     }
     let area = color_range_area(&s.active().ok_or(EngineError::NoDocument)?.doc, selection_mode);
     let (area, mut mask) = match preset {
