@@ -150,9 +150,9 @@ pub(super) fn open_filters(req: PickRequest, extensions: &[&str]) -> PickRequest
 /// "Script Files", #13846); `name` is not used when `extensions` is empty.
 pub(super) fn open_filters_named(req: PickRequest, extensions: &[&str], name: &str) -> PickRequest {
     if !extensions.is_empty() {
-        return req.filter(name, extensions);
+        return req.filter(tl!(name), extensions);
     }
-    OPEN_FILTERS.iter().fold(req.filter("All Formats", OPEN_EXTS), |req, (name, exts)| req.filter(*name, exts))
+    OPEN_FILTERS.iter().fold(req.filter(tl!("All Formats"), OPEN_EXTS), |req, (name, exts)| req.filter(*name, exts))
 }
 
 /// `suggested` with a Netpbm subtype's extension (an opened .pgm) as the neutral .pnm, the name
@@ -186,7 +186,7 @@ fn save_filters(suggested: &Path, copy: Option<SaveCopyFormats>, formats: Option
     // the subtype from the image, so the old name could describe other data (CodeRabbit on #9775).
     let ext = if NETPBM_SUBTYPES.contains(&ext.as_str()) { "pnm".to_string() } else { ext };
     if let Some((name, exts)) = OTHER_SAVE_FILTERS.iter().find(|(_, exts)| exts.contains(&ext.as_str())) {
-        return vec![(name.to_string(), exts.iter().map(|e| e.to_string()).collect())];
+        return vec![(tl!(name).to_string(), exts.iter().map(|e| e.to_string()).collect())];
     }
     let types: Vec<&(&str, &[&str])> = match formats {
         Some(formats) => formats.enabled.iter().filter_map(|id| SAVE_FILTERS.iter().find(|(_, exts)| exts[0] == id.as_str())).collect(),

@@ -332,7 +332,7 @@ fn show_box(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     // the band that a refused rotation leaves undeclared.
     let rules = BoxRules::in_mode(TransformMode::Free).with_allow(BoxAllow::new(false, false, false)).with_scale(scale);
     // The Ellipse and the Polygon tool mark the box's centre; a live line shows its ends and sides instead of the frame.
-    let mut transform_box = TransformBox::new(BOX_LABEL, Bind::given(given), start, 0.0)
+    let mut transform_box = TransformBox::new(tl!(BOX_LABEL), Bind::given(given), start, 0.0)
         .rules(rules)
         .rotate_zone(RotateZone::Band)
         .reference_point(false)
@@ -420,7 +420,7 @@ fn show_work_box(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect, (
     let start = DocRect::new(bounds[0], bounds[1], bounds[2], bounds[3]);
     let given = BoxState::from_rect(start);
     let rules = BoxRules::in_mode(TransformMode::Free).with_allow(BoxAllow::new(false, false, false)).with_scale(ScaleRule::Free);
-    let out = TransformBox::new(BOX_LABEL, Bind::given(given), start, 0.0)
+    let out = TransformBox::new(tl!(BOX_LABEL), Bind::given(given), start, 0.0)
         .rules(rules)
         .rotate_zone(RotateZone::Band)
         .reference_point(false)

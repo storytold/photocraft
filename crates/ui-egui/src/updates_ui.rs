@@ -55,7 +55,11 @@ impl Default for Runtime {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn check(app: &mut PhotocraftApp, _ctx: &egui::Context, _params: Value) -> Result<Value, String> {
     let updater = app.updates_rt.updater.as_mut().ok_or_else(|| {
-        if crate::os_window::stable_services_allowed() { "Update checks are not available here" } else { "Nightly updates are managed by ArtCraft Launcher" }
+        if crate::os_window::stable_services_allowed() {
+            tl!("Update checks are not available here")
+        } else {
+            tl!("Nightly updates are managed by ArtCraft Launcher")
+        }
     })?;
     updater.check_now();
     app.ui.updates_open = true;
@@ -127,7 +131,7 @@ fn result(_app: &PhotocraftApp) -> Value {
 /// Update checks need a desktop install.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn check(_app: &mut PhotocraftApp, _ctx: &egui::Context, _params: Value) -> Result<Value, String> {
-    Err("Update checks are not available here".into())
+    Err(tl!("Update checks are not available here").into())
 }
 
 /// Once per pass: the check at start when the preference is on (the `Updater` runs it once per

@@ -693,7 +693,7 @@ impl ActionRunner for ShellRunner<'_> {
             && let Some(stored) = crate::perspective_crop_ui::playback_params(self.app, &p)
         {
             if crate::perspective_crop_ui::playback_token(self.app).is_some() {
-                return StepOutcome::Failed("Perspective Crop is already open for another action".into());
+                return StepOutcome::Failed(tl!("Perspective Crop is already open for another action").into());
             }
             let token = self.app.paused_playbacks.pause(PlayRef::of(action), i + 1, self.app.session.authorize);
             let doc = self.app.session.active().map(|d| d.doc.id);
@@ -709,7 +709,8 @@ impl ActionRunner for ShellRunner<'_> {
         // A correction (`action` set) opens no dialog and runs below.
         if show_dialog && interactive && id == "edit.checkSpelling" && p.get("action").is_none() {
             if let Some(open) = self.app.ui.type_panels.spell.as_ref() {
-                let error = if open.resume.is_some() { "Check Spelling is already open for another action" } else { "Check Spelling is already open" };
+                let error =
+                    if open.resume.is_some() { tl!("Check Spelling is already open for another action") } else { tl!("Check Spelling is already open") };
                 return StepOutcome::Failed(error.into());
             }
             if let Err(error) = crate::type_panels_ui::open_spelling(self.app, p.get("allLayers").and_then(Value::as_bool).unwrap_or(true)) {

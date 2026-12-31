@@ -477,10 +477,17 @@ fn open_exr_parts(app: &mut PhotocraftApp, path: &str) -> Result<Value, String> 
             "part" => {
                 let on = !any && channel_count >= 3;
                 any |= on;
-                let label = format!("{name} ({}×{}, {channel_count} ch)", e["width"].as_u64().unwrap_or(0), e["height"].as_u64().unwrap_or(0));
+                let (width, height) = (e["width"].as_u64().unwrap_or(0).to_string(), e["height"].as_u64().unwrap_or(0).to_string());
+                let label = crate::i18n::fmt(
+                    tl!("{name} ({width}×{height}, {n} ch)"),
+                    &[("name", name), ("width", &width), ("height", &height), ("n", &channel_count.to_string())],
+                );
                 rows.push(Param::new(key, label, ParamKind::bool(on)));
             }
-            "group" => rows.push(Param::new(key, format!("{name} ({channel_count} ch)"), ParamKind::bool(false))),
+            "group" => {
+                let label = crate::i18n::fmt(tl!("{name} ({n} ch)"), &[("name", name), ("n", &channel_count.to_string())]);
+                rows.push(Param::new(key, label, ParamKind::bool(false)));
+            }
             _ => {}
         }
     }
@@ -1670,7 +1677,7 @@ pub(crate) fn layer_comps_recorded_editor(app: &mut PhotocraftApp, title: &str, 
 /// settings that form has no row for ride along unchanged.
 pub(crate) fn batch_recorded_editor(app: &mut PhotocraftApp, title: &str, values: &Value) -> Result<DialogId, String> {
     let dir = crate::dialogs::file_forms::default_dir(app);
-    let (rows, fields) = batch_form(app, &dir, Some(values)).ok_or("No action is available for Batch.")?;
+    let (rows, fields) = batch_form(app, &dir, Some(values)).ok_or(tl!("No action is available for Batch."))?;
     Ok(open_form(app, "file.automate.batch", title, rows, fields, Value::Null))
 }
 

@@ -502,7 +502,7 @@ fn press_at(
     }
     // PLAN: `multiple_color_target` lives in `canvas/strokes.rs`; its owner may move it.
     if crate::canvas::strokes::multiple_color_target(app) {
-        app.ui.status = "Move and transforms on several color channels are not implemented yet".into();
+        app.ui.status = tl!("Move and transforms on several color channels are not implemented yet").into();
         return (ToolAction::Done, None);
     }
     // Auto-Select (or ⌘-click while it is off) picks the layer under the pointer first, not

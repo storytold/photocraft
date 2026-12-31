@@ -274,7 +274,7 @@ impl MenusDraft {
         menu_sets::differs(&self.sets, &self.set, &self.menus())
     }
 
-    /// The set in use as the row shows it: the built-in set's name for "", with "(modified)" while
+    /// The set in use as the row shows it in English: the built-in set's name for "", with "(modified)" while
     /// the menus differ from it. The first edit renames it in place, as measured (#14450).
     fn shown_name(&self) -> String {
         let base = if self.set.is_empty() { DEFAULTS_NAME.to_string() } else { self.set.clone() };
@@ -715,7 +715,7 @@ pub(crate) fn queue_import(app: &mut PhotocraftApp, text: String) {
 /// cell is being edited (#14310), and a Match Case box beside Search (#14317).
 fn options(apply_to_all: bool, keymap: &Keymap) -> Options {
     let platform = keymap.platform();
-    let kys = Format::new(KYS_FORMAT, "Photoshop Keyboard Shortcuts (.kys)", &["kys", "psp"]);
+    let kys = Format::new(KYS_FORMAT, tl!("Photoshop Keyboard Shortcuts (.kys)"), &["kys", "psp"]);
     Options::default().with(|o| {
         o.title = Some(tl!("Keyboard Shortcuts and Menus").to_string());
         o.areas = shortcuts_for();
@@ -1583,8 +1583,9 @@ fn set_row(ui: &mut egui::Ui, draft: &mut MenusDraft) {
 /// hand-edited settings file can hold a set named like the built-in one; it keeps its own row here,
 /// and `MenusDraft::can_save` keeps Save off a name the engine would refuse.
 fn set_entries(draft: &MenusDraft) -> Vec<Entry<String>> {
-    let shown = draft.shown_name();
-    let mut entries = vec![Entry::new(String::new(), if draft.set.is_empty() { shown.clone() } else { DEFAULTS_NAME.to_string() })];
+    let base = if draft.set.is_empty() { tl!(DEFAULTS_NAME) } else { draft.set.as_str() };
+    let shown = if draft.modified() { crate::i18n::fmt(tl!("{set} (modified)"), &[("set", base)]) } else { base.to_owned() };
+    let mut entries = vec![Entry::new(String::new(), if draft.set.is_empty() { shown.clone() } else { tl!(DEFAULTS_NAME).to_string() })];
     entries.extend(draft.sets.keys().map(|name| Entry::new(name.clone(), if *name == draft.set { shown.clone() } else { name.clone() })));
     entries
 }

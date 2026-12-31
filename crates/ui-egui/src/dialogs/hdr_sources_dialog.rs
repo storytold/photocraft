@@ -291,7 +291,7 @@ fn browse(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Result<
         let paths = match picked {
             Picked::Paths(paths) => paths,
             // A browser's picked files have no path the merge could read again; say so rather than list nothing.
-            Picked::Contents(_) => return Err(CONTENTS.into()),
+            Picked::Contents(_) => return Err(tl!(CONTENTS).into()),
             _ => return Ok(Value::Null),
         };
         let paths: Vec<String> = paths.iter().map(|path| path.to_string_lossy().into_owned()).collect();
@@ -345,7 +345,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
                     dialog.set_field(ALIGN, FieldValue::Bool(align));
                 }
             }
-            crate::dialogs::alerts::alert(app, message);
+            crate::dialogs::alerts::alert(app, tl!(&message));
             return;
         }
     };

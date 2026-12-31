@@ -440,7 +440,7 @@ fn controls_box(
     let settings = crate::transform_tool::settings(app);
     let rules = BoxRules::in_mode(TransformMode::Free).with_scale(settings.scale_rule()).with_aspect_linked(settings.aspect_linked);
     let bands = measured_bands(view, &state, pixels_per_point);
-    let control = TransformBox::new(CONTROLS_LABEL, Bind::given(state), start, 0.0)
+    let control = TransformBox::new(tl!(CONTROLS_LABEL), Bind::given(state), start, 0.0)
         .rules(rules)
         .rotate_zone(RotateZone::Band)
         .reference_point(settings.show_reference_point)
@@ -482,7 +482,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect,
     if let Some(start) = quick_mask_frame(app, idx, layer.as_ref().map(|(_, state)| state)) {
         let settings = crate::transform_tool::settings(app);
         let rules = BoxRules::in_mode(TransformMode::Free).with_scale(settings.scale_rule()).with_aspect_linked(settings.aspect_linked);
-        TransformBox::new(CONTROLS_LABEL, Bind::given(BoxState::from_rect(start)), start, 0.0)
+        TransformBox::new(tl!(CONTROLS_LABEL), Bind::given(BoxState::from_rect(start)), start, 0.0)
             .rules(rules)
             .rotate_zone(RotateZone::Band)
             .reference_point(false)

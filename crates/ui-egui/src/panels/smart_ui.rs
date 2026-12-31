@@ -21,8 +21,8 @@ pub(crate) fn filter_label(f: &photocraft_doc::SmartFilter) -> String {
         return tl!("Color and vibrance").to_string();
     }
     if command == photocraft_engine::smart_cmds::UNSUPPORTED_FILTER {
-        let name = f.params.get("name").and_then(Value::as_str).unwrap_or("Smart filter");
-        return format!("{} (kept, not editable)", name.trim_end_matches("...").trim_end_matches('…'));
+        let name = f.params.get("name").and_then(Value::as_str).unwrap_or(tl!("Smart filter"));
+        return crate::i18n::fmt(tl!("{name} (kept, not editable)"), &[("name", name.trim_end_matches("...").trim_end_matches('…'))]);
     }
     photocraft_engine::commands::find(command)
         .map_or_else(|| command.rsplit('.').next().unwrap_or(command).to_string(), |c| tl!(c.label).trim_end_matches('…').to_string())

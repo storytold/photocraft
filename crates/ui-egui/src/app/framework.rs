@@ -737,7 +737,7 @@ impl Framework {
     /// The name of theme `id` for a menu: PhotoCraft's own name for its palettes, else the suite's.
     pub(crate) fn theme_name(&self, id: &ThemeId, dark: bool) -> String {
         AppTheme::palette_label(id.as_str(), dark)
-            .map(str::to_owned)
+            .map(|label| crate::i18n::tr_ctx(crate::i18n::current(), "theme", label).to_owned())
             .or_else(|| self.suite.theme(id).map(|def| def.name))
             .unwrap_or_else(|| id.as_str().to_owned())
     }

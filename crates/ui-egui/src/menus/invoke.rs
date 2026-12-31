@@ -677,7 +677,7 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                     if app.session.active().is_some_and(|d| d.file_to_save().is_some()) {
                         // Another save waiting on its format options refuses this one: before the drawing goes in.
                         if app.save_options_open() {
-                            return Err(crate::SAVE_OPTIONS_OPEN.into());
+                            return Err(tl!(crate::SAVE_OPTIONS_OPEN).into());
                         }
                         defer = crate::vector_ui::draft_adds_layer(app)
                             && app.session.active().is_some_and(|d| d.file_to_save().is_some_and(|p| !photocraft_engine::file_cmds::holds_at(&d.doc, p)));
@@ -719,7 +719,7 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                         Some((false, path, d)) if !defer && crate::saves_flat_in_place(&d.doc, &path) => {
                             let doc = d.doc.id;
                             if app.save_options_open() {
-                                return Err(crate::SAVE_OPTIONS_OPEN.into());
+                                return Err(tl!(crate::SAVE_OPTIONS_OPEN).into());
                             }
                             crate::disk_change_prompt::intercept(app, doc, &path, false, choices.clone())
                                 .unwrap_or_else(|| app.save_flat_in_place(path, choices))
@@ -1729,7 +1729,7 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         | "edit.transform.distort"
         | "edit.transform.perspective" => Some((|| {
             if app.ui.transform.as_ref().is_some_and(|transform| transform.content_aware.is_some()) {
-                return Err(crate::transform_tool::CAS_ONLY_SCALES.into());
+                return Err(tl!(crate::transform_tool::CAS_ONLY_SCALES).into());
             }
             if app.ui.transform.is_none() {
                 if let Some(prompt) = crate::dialogs::video_transform_prompt::before_begin(app, id)? {

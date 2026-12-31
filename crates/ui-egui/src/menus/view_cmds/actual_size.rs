@@ -14,11 +14,11 @@ pub(super) fn apply(app: &mut PhotocraftApp, physical_ppi: Option<f64>, params: 
     if !params.as_object().is_some_and(|object| object.is_empty()) {
         return Err("Actual Size takes an empty parameter object".into());
     }
-    let index = app.session.active_index().ok_or("Actual Size needs an open document")?;
+    let index = app.session.active_index().ok_or(tl!("Actual Size needs an open document"))?;
     let doc = &app.session.documents().get(index).ok_or("no document")?.doc;
     let document_ppi = f64::from(doc.resolution_dpi);
     if !document_ppi.is_finite() || document_ppi <= 0.0 {
-        return Err("Actual Size needs a positive document resolution".into());
+        return Err(tl!("Actual Size needs a positive document resolution").into());
     }
     let physical_ppi = physical_ppi.filter(|ppi| ppi.is_finite() && *ppi >= 1.0).map(f64::floor);
     let fallback = physical_ppi.is_none();
@@ -26,7 +26,7 @@ pub(super) fn apply(app: &mut PhotocraftApp, physical_ppi: Option<f64>, params: 
     let screen_ppi = physical_ppi.unwrap_or(if preferred >= 1.0 { preferred.floor() } else { preferred });
     let zoom = screen_ppi / document_ppi;
     if !zoom.is_finite() || zoom <= 0.0 {
-        return Err("Actual Size needs a positive screen resolution".into());
+        return Err(tl!("Actual Size needs a positive screen resolution").into());
     }
     let size = Size::new(f64::from(doc.size.width), f64::from(doc.size.height));
     let zoom = ZoomScheme::PHOTOSHOP.clamp(zoom, size) as f32;

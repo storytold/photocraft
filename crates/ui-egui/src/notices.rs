@@ -203,7 +203,7 @@ pub fn file_failures(app: &mut PhotocraftApp, what: &str, failures: &[String]) {
 /// Report a failed file operation: the status bar shows it as an error and a notice keeps it on
 /// screen until dismissed.
 pub fn error(app: &mut PhotocraftApp, message: String) {
-    app.ui.status = message.clone();
+    app.ui.status = crate::i18n::t(&message).to_owned();
     app.ui.status_error = true;
     post(app, message, Vec::new(), Tone::Bad, None);
 }

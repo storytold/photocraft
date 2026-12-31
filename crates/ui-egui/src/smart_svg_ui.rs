@@ -111,26 +111,26 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
             return Ok(json!({"deferred": true}));
         }
         if !safe_to_apply(app) {
-            return Err("Finish the current edit or dialog before editing this SVG Smart Object".into());
+            return Err(tr("Finish the current edit or dialog before editing this SVG Smart Object").into());
         }
         let exported = app.run("layer.smartObjects.exportSvg", json!({"layer": layer.0}))?;
         let extension = exported.get("extension").and_then(Value::as_str).unwrap_or("svg").to_string();
         let svg = if let Some(svg) = exported.get("svg").and_then(Value::as_str) {
             svg.as_bytes().to_vec()
         } else {
-            let encoded = exported.get("sourceBase64").and_then(Value::as_str).ok_or("The Smart Object did not export a vector")?;
+            let encoded = exported.get("sourceBase64").and_then(Value::as_str).ok_or(tr("The Smart Object did not export a vector"))?;
             if encoded.len() > MAX_SVG_BYTES.div_ceil(3) * 4 {
-                return Err("The vector exceeds the 16 MiB editor limit".into());
+                return Err(tr("The vector exceeds the 16 MiB editor limit").into());
             }
-            base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|_| "Invalid vector source encoding")?
+            base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|_| tr("Invalid vector source encoding"))?
         };
         let size: Option<(f64, f64)> =
-            serde_json::from_value(exported.get("sourceSize").cloned().unwrap_or(Value::Null)).map_err(|_| "Invalid vector source size")?;
+            serde_json::from_value(exported.get("sourceSize").cloned().unwrap_or(Value::Null)).map_err(|_| tr("Invalid vector source size"))?;
         if svg.len() > MAX_SVG_BYTES {
-            return Err("The SVG exceeds the 16 MiB editor limit".into());
+            return Err(tr("The SVG exceeds the 16 MiB editor limit").into());
         }
-        let fingerprint = exported.get("fingerprint").filter(|v| !v.is_null()).cloned().ok_or("The SVG fingerprint is missing")?;
-        let contents_id = exported.get("contentsId").filter(|v| !v.is_null()).cloned().ok_or("The Smart Object identity is missing")?;
+        let fingerprint = exported.get("fingerprint").filter(|v| !v.is_null()).cloned().ok_or(tr("The SVG fingerprint is missing"))?;
+        let contents_id = exported.get("contentsId").filter(|v| !v.is_null()).cloned().ok_or(tr("The Smart Object identity is missing"))?;
         app.smart_svg.pending = Some(Pending {
             target: Target { doc, layer, contents_id, fingerprint, svg: Arc::new(svg), extension, size },
             editor: Editor::VectorCraft,
@@ -172,14 +172,14 @@ fn writable_target(app: &PhotocraftApp, target: &Target) -> bool {
 fn confirm(app: &mut PhotocraftApp) -> Result<Value, String> {
     let Some(pending) = app.smart_svg.pending.take() else { return Ok(json!({"cancelled": true})) };
     if !safe_to_apply(app) {
-        return Err("Finish the current edit or dialog before editing this SVG Smart Object".into());
+        return Err(tr("Finish the current edit or dialog before editing this SVG Smart Object").into());
     }
     if !same_target(app, &pending.target) {
-        return Err("SVG editing cancelled: the active document changed".into());
+        return Err(tr("SVG editing cancelled: the active document changed").into());
     }
     let exported = app.run("layer.smartObjects.exportSvg", json!({"layer": pending.target.layer.0}))?;
     if exported.get("fingerprint") != Some(&pending.target.fingerprint) || exported.get("contentsId") != Some(&pending.target.contents_id) {
-        return Err("SVG editing cancelled: the Smart Object contents changed".into());
+        return Err(tr("SVG editing cancelled: the Smart Object contents changed").into());
     }
     if pending.editor == Editor::Internal {
         // Re-enter through the normal shell dispatch, retaining its authorization and bookkeeping.
@@ -193,15 +193,15 @@ fn confirm(app: &mut PhotocraftApp) -> Result<Value, String> {
     }
     let existing = app.smart_svg.editing.iter().position(|edit| edit.target.doc == pending.target.doc && edit.target.contents_id == pending.target.contents_id);
     if existing.is_none() && app.smart_svg.editing.len() >= MAX_SESSIONS {
-        return Err("Close a document or stop an SVG editor session before starting another (limit: 8)".into());
+        return Err(tr("Close a document or stop an SVG editor session before starting another (limit: 8)").into());
     }
     let editor = match pending.editor {
         Editor::VectorCraft => ExternalSvgEditor::VectorCraft,
         Editor::Illustrator => ExternalSvgEditor::Illustrator,
-        Editor::Program => ExternalSvgEditor::Program(pending.program.ok_or("Choose an editor executable first")?),
-        Editor::Internal => return Err("Invalid SVG editor choice".into()),
+        Editor::Program => ExternalSvgEditor::Program(pending.program.ok_or(tr("Choose an editor executable first"))?),
+        Editor::Internal => return Err(tr("Invalid SVG editor choice").into()),
     };
-    let open = app.services.open_external_svg.as_mut().ok_or("External SVG editing is unavailable")?;
+    let open = app.services.open_external_svg.as_mut().ok_or(tr("External SVG editing is unavailable"))?;
     let session = open(
         editor,
         crate::ExternalVectorSource { bytes: pending.target.svg.clone(), extension: pending.target.extension.clone(), size: pending.target.size },
@@ -443,7 +443,7 @@ pub(crate) fn poll(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 Ok(saved) if saved.bytes.len() <= MAX_SVG_BYTES && saved.preview_svg.as_ref().is_none_or(|svg| svg.len() <= MAX_SVG_BYTES) => {
                     edit.saved = Some(saved)
                 }
-                Ok(_) => report(app, "The SVG exceeds the 16 MiB editor limit; save a smaller SVG to retry".into()),
+                Ok(_) => report(app, tr("The SVG exceeds the 16 MiB editor limit; save a smaller SVG to retry").into()),
                 Err(error) => report(app, error),
             }
         }
@@ -465,7 +465,7 @@ pub(crate) fn poll(app: &mut PhotocraftApp, ctx: &egui::Context) {
             let svg = match preview.and_then(|svg| String::from_utf8(svg).ok()) {
                 Some(svg) => svg,
                 None => {
-                    report(app, "The saved vector has no valid display preview; save again to retry".into());
+                    report(app, tr("The saved vector has no valid display preview; save again to retry").into());
                     app.smart_svg.editing.push(edit);
                     continue;
                 }
@@ -484,22 +484,25 @@ pub(crate) fn poll(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 Ok(result) => {
                     if let Some(fingerprint) = result.get("fingerprint").filter(|v| !v.is_null()) {
                         edit.target.fingerprint = fingerprint.clone();
-                        crate::notices::io_result_warnings(app, &result, if native { "Vector" } else { "SVG" });
+                        crate::notices::io_result_warnings(app, &result, if native { tr("Vector") } else { "SVG" });
                     } else {
-                        report(app, "The SVG update did not return its fingerprint; syncing stopped".into());
+                        report(app, tr("The SVG update did not return its fingerprint; syncing stopped").into());
                         continue;
                     }
                 }
                 Err(error) => {
                     let stale = error.contains("contents changed") || error.contains("conflicting contents");
-                    let kind = if native { "Vector" } else { "SVG" };
+                    let kind = if native { tr("Vector") } else { "SVG" };
                     report(
                         app,
-                        if stale {
-                            format!("{kind} syncing stopped: {error}")
-                        } else {
-                            format!("{kind} update failed; change the working file and save to retry: {error}")
-                        },
+                        crate::i18n::fmt(
+                            tr(if stale {
+                                "{kind} syncing stopped: {error}"
+                            } else {
+                                "{kind} update failed; change the working file and save to retry: {error}"
+                            }),
+                            &[("kind", kind), ("error", &error)],
+                        ),
                     );
                     if stale {
                         continue;

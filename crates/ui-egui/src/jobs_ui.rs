@@ -1803,7 +1803,7 @@ pub fn dialog(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let percent_text = percent(&j);
     let out = BlockingOverlay::new(tl!(&j.label).to_owned()).opened(Bind::bound(&mut open)).card(true).cancel(tl!("Cancel").to_owned()).show(ui, |ui, _| {
         Text::new(tl!(&j.label).to_owned()).role(TypeRole::BodyStrong).show(ui);
-        let message = if j.message.is_empty() || j.message == j.label { tl!("Working…").to_owned() } else { j.message.clone() };
+        let message = if j.message.is_empty() || j.message == j.label { tl!("Working…").to_owned() } else { tl!(&j.message).to_owned() };
         Text::new(message).shade(Shade::Muted).show(ui);
         let bar = match shown_fraction(&j) {
             Some(fraction) => Progress::new(fraction),
@@ -1973,7 +1973,7 @@ pub fn open_card(app: &mut PhotocraftApp, ui: &mut egui::Ui, job: JobId) {
     let Some(j) = app.session.job(job) else {
         return;
     };
-    let message = if j.message.is_empty() { tl!("Reading…").to_owned() } else { format!("{}…", j.message) };
+    let message = if j.message.is_empty() { tl!("Reading…").to_owned() } else { format!("{}…", tl!(&j.message)) };
     let out = OpeningCard::new(tab.name.clone()).message(message).fraction(shown_fraction(&j)).cancel(tl!("Cancel")).show(ui);
     if out.cancelled {
         cancel(app, job);

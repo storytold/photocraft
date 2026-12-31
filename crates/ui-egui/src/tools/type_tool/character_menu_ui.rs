@@ -313,7 +313,7 @@ fn run(app: &mut PhotocraftApp, ctx: &egui::Context, command: C) -> Result<(), S
         return Ok(());
     }
     if command == C::ChangeTextOrientation {
-        let vertical = super::target_text(app).ok_or("No type layer is selected")?.orientation == photocraft_doc::text::Orientation::Vertical;
+        let vertical = super::target_text(app).ok_or(tl!("No type layer is selected"))?.orientation == photocraft_doc::text::Orientation::Vertical;
         let id = if vertical { "type.orientation.horizontal" } else { "type.orientation.vertical" };
         crate::menus::invoke(app, ctx, id, json!({}))?;
         return Ok(());

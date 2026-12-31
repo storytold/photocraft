@@ -104,7 +104,7 @@ fn adopt_stored(app: &mut PhotocraftApp) -> Vec<craft::settings::SectionError> {
     photocraft_engine::prefs::settle_loaded(store, &app.session);
     if let Some(moved) = moved {
         let template = "Preferences were reset: {error}";
-        let error = format!("the settings file was damaged and was kept as {}", moved.display());
+        let error = crate::i18n::fmt(tl!("the settings file was damaged and was kept as {path}"), &[("path", &moved.display().to_string())]);
         app.ui.status = crate::i18n::fmt(tl!(template), &[("error", &error)]);
     }
     if oversized {
@@ -222,7 +222,7 @@ fn finish_recovery(app: &mut PhotocraftApp, key: &str, v: &Value) {
         .zip(v.get("revision").and_then(Value::as_u64))
         .and_then(|(id, revision)| app.session.documents().iter().find(|st| st.doc.id.0 == id).map(|st| (st.doc.id, revision, st.doc.name.clone())));
     let Some((id, revision, name)) = recovered else {
-        crate::notices::error(app, "The recovered document is no longer open".into());
+        crate::notices::error(app, tl!("The recovered document is no longer open").into());
         return;
     };
     // Track the admitted snapshot's revision, even if another job has already edited it.

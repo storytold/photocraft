@@ -135,7 +135,7 @@ pub fn commit(app: &mut PhotocraftApp) {
     // A warp held under a box mode (#12493) is applied as the box has moved it, moved or not: the session sees only
     // its box, which may be untouched. A degenerate box carries it nowhere: refused, as `edit.transform` refuses it.
     if preview.as_ref().is_some_and(|pv| super::holds_warp(&t, pv) && super::held_warp(&t, pv).is_none()) {
-        return keep_open(app, t, preview, DEGENERATE_BOX.into());
+        return keep_open(app, t, preview, tl!(DEGENERATE_BOX).into());
     }
     let held = preview
         .as_ref()
@@ -189,11 +189,11 @@ pub fn commit(app: &mut PhotocraftApp) {
                 [at.x, at.y]
             });
             if mapped.iter().flatten().any(|v| !v.is_finite()) {
-                return keep_open(app, t, preview, DEGENERATE_BOX.into());
+                return keep_open(app, t, preview, tl!(DEGENERATE_BOX).into());
             }
             ([b.x0, b.y0, b.x1, b.y1], mapped)
         }
-        (Some(_), None) if warp.is_none() => return keep_open(app, t, preview, DEGENERATE_BOX.into()),
+        (Some(_), None) if warp.is_none() => return keep_open(app, t, preview, tl!(DEGENERATE_BOX).into()),
         _ => (rect, quad),
     };
     if t.selection {
@@ -1221,7 +1221,7 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) 
         return Some(Err(tl!("Commit or cancel the transform first").into()));
     }
     if committing(app).is_some() {
-        return box_command(id).then(|| Err(if warping { STILL_WARPING } else { STILL_APPLYING }.into()));
+        return box_command(id).then(|| Err(tl!(if warping { STILL_WARPING } else { STILL_APPLYING }).into()));
     }
     match id {
         "edit.undo" => Some(Ok(step(app, false))),
