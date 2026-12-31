@@ -7,7 +7,7 @@ use craft_psd::{
     BlendMode as PsdBlend, ColorMode as PsdMode, Compression, Header, ImageData, LayerRecord, PsdFile, Rect as PsdRect, SectionType, TaggedBlock, Version,
 };
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{Document, Layer, LayerContent, LayerMask, SmartContentsId};
+use photocraft_doc::{Document, Layer, LayerContent, LayerMask, Locks, SmartContentsId};
 use photocraft_raster::{Interrupt, Surface};
 
 use crate::adjust_map;
@@ -201,6 +201,8 @@ struct Ex<'c> {
     pattern_space: photocraft_compose::pattern::PatternSpace,
     /// The layer written as Photoshop's Background (see [`psd_background`]).
     background: Option<photocraft_doc::LayerId>,
+    /// The transparent Index layer's locks when its record is written as RGB.
+    index_layer_locks: Option<(photocraft_doc::LayerId, Locks)>,
     /// Where encoded channels go instead of memory ([`PsdExportOptions::stage_on_scratch_from`]).
     stage: Option<std::sync::Arc<stage::Stage>>,
 }
@@ -536,10 +538,11 @@ impl Ex<'_> {
         if matches!(l.content, LayerContent::Adjustment(_) | LayerContent::Shape(_)) {
             flags.0 |= LayerFlags::PIXEL_DATA_IRRELEVANT;
         }
+        let locks = self.index_layer_locks.filter(|(id, _)| *id == l.id).map_or(l.locks, |(_, locks)| locks);
         flags.set_hidden(!l.visible);
-        flags.set_transparency_protected(l.locks.transparency);
+        flags.set_transparency_protected(locks.transparency);
         let mut blocks = vec![TaggedBlock::unicode_name(&l.name), TaggedBlock::layer_id(id)];
-        let lspf = blocks::lspf_from_locks(&l.locks);
+        let lspf = blocks::lspf_from_locks(&locks);
         if lspf != 0 {
             blocks.push(TaggedBlock::protection(lspf));
         }
@@ -1132,8 +1135,12 @@ impl Ex<'_> {
             match item {
                 Some(i) => self.smart.new_fx.push(i),
                 // Without the unfiltered pixels Photoshop re-renders from the source itself; only
-                // the filter mask has nowhere to go.
-                None if sm.filter_mask.is_some() => self.warnings.push(format!("layer \"{}\": the smart filter mask was not written to PSD", l.name)),
+                // the filter mask has nowhere to go. An all-white mask with no tiles loses
+                // nothing: the reader makes it again from the stack's switches (enabled and
+                // unlinked, it reads as no mask, as a stored white one does).
+                None if sm.filter_mask.as_ref().is_some_and(|m| m.surface.tile_count() != 0 || m.surface.default_pixel().first() != Some(&1.0)) => {
+                    self.warnings.push(format!("layer \"{}\": the smart filter mask was not written to PSD", l.name));
+                }
                 None => {}
             }
         }

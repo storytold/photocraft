@@ -242,6 +242,10 @@ fn transform_layer_geometry_with_artboards(l: &mut Layer, a: &Affine, content: b
 /// Document-level geometry: paths, notes, Count/Ruler marks, slices and guides. Guides survive
 /// axis-aligned maps (and swap orientation under 90° turns); any other map clears them.
 pub(crate) fn transform_doc_marks(doc: &mut Document, a: &Affine) {
+    // Artboards of a scaled, turned or flipped document count from its canvas corner again (#31362).
+    if a.m[..4] != [1.0, 0.0, 0.0, 1.0] {
+        doc.artboard_origin = [0, 0];
+    }
     for p in &mut doc.paths {
         p.path = p.path.transform(a);
     }
@@ -331,6 +335,11 @@ pub(crate) fn transform_geometry(doc: &mut Document, a: &Affine) {
 /// Perspective Crop maps artboard frames with the pixel warp. Other geometry keeps the affine fit.
 pub(crate) fn transform_perspective_crop_geometry(doc: &mut Document, a: &Affine, h: &Homography) {
     let affine = h.0[6].abs().max(h.0[7].abs()) <= 1e-12 * h.0[8].abs();
+    // As after a Crop, artboards count from the new canvas corner when the crop moves it (#31362). A projective warp
+    // does so even when its affine fit is the identity.
+    if !affine || *a != Affine::default() {
+        doc.artboard_origin = [0, 0];
+    }
     if affine {
         transform_geometry(doc, a);
     } else {
