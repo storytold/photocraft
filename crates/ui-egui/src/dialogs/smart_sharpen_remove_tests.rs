@@ -223,8 +223,8 @@ fn a_stored_filter_without_remove_opens_on_gaussian_blur() {
     let id = open_smart_edit(h.state_mut(), SMART_SHARPEN, &stored, Value::Null).unwrap();
     h.run_steps(3);
     assert_eq!(fields(&h, id).text("remove"), Some("gaussianBlur"));
-    let sent = sent(&h, id);
-    assert_eq!((&sent["remove"], &sent["amount"], &sent["radius"]), (&json!("gaussianBlur"), &json!(150.0), &json!(2.0)));
+    let goes = sent(&h, id);
+    assert_eq!((&goes["remove"], &goes["amount"], &goes["radius"]), (&json!("gaussianBlur"), &json!(150.0), &json!(2.0)));
     let ctx = h.ctx.clone();
     crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
     h.run_steps(2);
@@ -240,6 +240,18 @@ fn a_stored_filter_without_remove_opens_on_gaussian_blur() {
     let id = open_smart_edit(h.state_mut(), SMART_SHARPEN, &stored, Value::Null).unwrap();
     h.run_steps(3);
     assert_eq!(fields(&h, id).text("remove"), Some("lensBlur"));
+    crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(2);
+    // A value this version does not know renders as Gaussian Blur too, and OK keeps it that.
+    for unknown in [json!("boxBlur"), json!(3), Value::Null] {
+        let stored = json!({"amount": 150, "remove": unknown}).as_object().unwrap().clone();
+        let id = open_smart_edit(h.state_mut(), SMART_SHARPEN, &stored, Value::Null).unwrap();
+        h.run_steps(3);
+        assert_eq!(fields(&h, id).text("remove"), Some("gaussianBlur"), "{stored:?}");
+        assert_eq!(sent(&h, id)["remove"], json!("gaussianBlur"));
+        crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+        h.run_steps(2);
+    }
 }
 
 /// The editor of a recorded action step: one without Remove plays as Gaussian Blur and shows it.

@@ -58,7 +58,8 @@ fn assert_row(p: &FilterParams, low: f32, high: f32, want: &[f32]) {
         for alpha in [false, true] {
             let got = across(&sharpened(PixelFormat::new(ColorMode::Rgb, depth, alpha), low, high, p), 6, want.len());
             // 8 bits store whole levels; the deeper results are compared as the levels they round to.
-            let worst = got.iter().zip(want).map(|(g, w)| (g.round() - w).abs()).fold(0.0, f32::max);
+            let worst =
+                got.iter().zip(want).map(|(g, w)| (g.round() - w).abs()).fold(0.0, |worst: f32, d: f32| if d.is_nan() { f32::INFINITY } else { worst.max(d) });
             assert!(worst <= 2.0, "{p:?} at {depth:?}, alpha {alpha}: {got:?} is {worst} levels from {want:?}");
         }
     }
@@ -95,7 +96,8 @@ fn motion_blur_along_the_edge_changes_nothing() {
                 let before = edge(fmt, low, high);
                 let after = apply_in(&before, &p, CANVAS, CANVAS, None, CANVAS);
                 let (before, after) = (before.read_region(CANVAS), after.read_region(CANVAS));
-                let worst = before.iter().zip(&after).map(|(b, a)| (b - a).abs()).fold(0.0, f32::max);
+                let worst =
+                    before.iter().zip(&after).map(|(b, a)| (b - a).abs()).fold(0.0, |worst: f32, d: f32| if d.is_nan() { f32::INFINITY } else { worst.max(d) });
                 assert!(worst <= 1e-6, "{angle} degrees at {depth:?}: changed by {worst}");
             }
         }
@@ -223,6 +225,30 @@ fn flat_areas_and_coverage_stay() {
     }
 }
 
+/// 32-bit samples far above white: a flat area keeps its brightness, and what lies beyond the filter's working range
+/// stays as it is instead of being pulled towards that range.
+#[test]
+fn bright_hdr_samples_keep_their_level() {
+    let rect = Rect::new(0, 0, 24, 18);
+    let ctx = Ctx { bounds: rect, mode: ColorMode::Rgb, alpha: false };
+    for level in [4.0, 1000.0, 65_000.0, 1e6, -1e6, 3e30] {
+        let mut flat = Image::new(rect, 3);
+        flat.data.fill(level);
+        for p in modes() {
+            assert!(kernel(&p, &flat, rect, &ctx) == flat.data, "{p:?} changed a flat picture of level {level}");
+        }
+    }
+    // One sample beyond the range in an ordinary picture: it stays, and the picture stays finite.
+    let mut img = scene(rect, 3, false);
+    let at = (9 * 24 + 12) * 3;
+    img.data[at] = 1e6;
+    for blur in [SharpenBlur::Lens, SharpenBlur::Motion] {
+        let got = kernel(&remove(blur, 200.0, 3.0, 0.0, 30.0), &img, rect, &ctx);
+        assert_eq!(got[at], 1e6, "{blur:?}");
+        assert!(got.iter().all(|v| v.is_finite()), "{blur:?}");
+    }
+}
+
 /// The colour under clear pixels does not reach their neighbours: with the clear pixels painted another colour, the
 /// covered ones come out the same.
 #[test]
@@ -252,7 +278,8 @@ fn opposite_angles_are_the_same_line() {
         let one = kernel(&remove(SharpenBlur::Motion, 100.0, 4.0, 0.0, angle), &img, rect, &ctx);
         for same in [angle + 180.0, angle - 180.0, angle + 360.0, angle - 360.0] {
             let other = kernel(&remove(SharpenBlur::Motion, 100.0, 4.0, 0.0, same), &img, rect, &ctx);
-            let worst = one.iter().zip(&other).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            let worst =
+                one.iter().zip(&other).map(|(a, b)| (a - b).abs()).fold(0.0, |worst: f32, d: f32| if d.is_nan() { f32::INFINITY } else { worst.max(d) });
             assert!(worst < 1e-5, "{angle} and {same} differ by {worst}");
         }
     }
@@ -321,7 +348,7 @@ fn reduce_noise_holds_back_small_corrections() {
     }
     let change = |noise: f32| -> f32 {
         let got = kernel(&remove(SharpenBlur::Lens, 100.0, 2.0, noise, 0.0), &faint, rect, &ctx);
-        got.iter().zip(&faint.data).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
+        got.iter().zip(&faint.data).map(|(a, b)| (a - b).abs()).fold(0.0, |worst: f32, d: f32| if d.is_nan() { f32::INFINITY } else { worst.max(d) })
     };
     assert!(change(0.0) > 0.0);
     assert!(change(100.0) < 0.5 * change(0.0), "{} at 100 %, {} at 0 %", change(100.0), change(0.0));

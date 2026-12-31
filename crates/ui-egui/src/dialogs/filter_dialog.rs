@@ -3092,10 +3092,12 @@ fn smart_sharpen_remove_row(command: &str, mut p: Param) -> Param {
     }
 }
 
-/// A stored Smart Sharpen (a smart filter, a filter layer or a recorded step) without `remove` renders as Gaussian
-/// Blur, so its editor opens on that and not on the dialog's Lens Blur or the blur used last (#32018).
+/// A stored Smart Sharpen (a smart filter, a filter layer or a recorded step) without `remove`, or with one that is
+/// neither Lens Blur nor Motion Blur, renders as Gaussian Blur, so its editor opens on that and not on the dialog's
+/// Lens Blur or the blur used last (#32018).
 pub(crate) fn smart_sharpen_stored_remove(command: &str, recorded: &Map<String, Value>) -> Option<FieldValue> {
-    (filter_of(command) == SMART_SHARPEN && recorded.get("remove").is_none_or(Value::is_null)).then(|| FieldValue::Text("gaussianBlur".into()))
+    let other_blur = matches!(recorded.get("remove").and_then(Value::as_str), Some("lensBlur" | "motionBlur"));
+    (filter_of(command) == SMART_SHARPEN && !other_blur).then(|| FieldValue::Text("gaussianBlur".into()))
 }
 
 /// `p` with its dial when it is a direction angle.

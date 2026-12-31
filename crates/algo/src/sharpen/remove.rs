@@ -309,13 +309,14 @@ impl Plane {
 /// it is. Reduce Noise holds back small corrections as it does for Gaussian Blur.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, reduce_noise: f32, blur: SharpenBlur, angle: f32) -> Vec<f32> {
-    let mut result = src.crop(out);
-    sharpen(&mut result, src, out, ctx, amount, radius, reduce_noise, blur, angle);
-    result
+    let original = src.crop(out);
+    let mut result = original.clone();
+    // All channels or none: a tile that runs out of memory part-way stays as it was.
+    if sharpen(&mut result, src, out, ctx, amount, radius, reduce_noise, blur, angle).is_some() { result } else { original }
 }
 
-/// [`run`] onto `result`, the pixels of `out` as they are; `None` (and `result` as it was, or with only some of its
-/// channels sharpened) when there is nothing to do or no memory for it.
+/// [`run`] onto `result`, the pixels of `out` as they are; `None` when there is nothing to do or no memory for it,
+/// and `result` may then hold only some of its channels sharpened.
 #[allow(clippy::too_many_arguments)]
 fn sharpen(result: &mut [f32], src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, reduce_noise: f32, blur: SharpenBlur, angle: f32) -> Option<()> {
     let n = src.ch;
@@ -374,6 +375,10 @@ fn sharpen(result: &mut [f32], src: &Image, out: Rect, ctx: &Ctx, amount: f32, r
                 None => *twice,
             };
             let original = at(x, y, c);
+            // The blurs are taken of samples held within the limit: one beyond it stays as it is.
+            if original.is_nan() || original.abs() >= LIMIT {
+                continue;
+            }
             let detail = original - once;
             let correction = first * detail + second * (detail - (once - twice));
             // Reduce Noise: small (noise-level) corrections are held back.

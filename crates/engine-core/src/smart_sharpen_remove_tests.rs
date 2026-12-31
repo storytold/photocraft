@@ -95,7 +95,7 @@ fn the_measured_edges_come_out_of_the_command_at_every_depth() {
             let mut s = session(depth);
             s.execute(SMART_SHARPEN, params.clone()).unwrap();
             let got = across(&s, want.len());
-            let worst = got.iter().zip(*want).map(|(g, w)| (g - w).abs()).fold(0.0, f32::max);
+            let worst = got.iter().zip(*want).map(|(g, w)| (g - w).abs()).fold(0.0, |worst: f32, d: f32| if d.is_nan() { f32::INFINITY } else { worst.max(d) });
             assert!(worst <= 2.0, "{params} at {depth} bits: {got:?}, measured {want:?}");
         }
     }

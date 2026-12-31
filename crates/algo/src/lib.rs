@@ -2343,8 +2343,6 @@ mod shear_curve_interpolation_tests;
 #[cfg(test)]
 mod shear_height_scale_tests;
 #[cfg(test)]
-mod smart_sharpen_remove_tests;
-#[cfg(test)]
 mod spherize_edge_tests;
 #[cfg(test)]
 mod tiles_grid_tests;
@@ -2358,3 +2356,6 @@ mod wind_streak_length_tests;
 
 #[cfg(test)]
 mod find_edges_transparency_tests;
+
+#[cfg(test)]
+mod smart_sharpen_remove_tests;
