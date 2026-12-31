@@ -74,29 +74,48 @@ fn index_param(m: &mut Map<String, Value>, k: &str, names: &[&str]) {
     }
 }
 
-/// Flattened polylines of the path Flame follows: `path` (a saved path name, `"work"`), else the
+/// The command id of Filter › Render › Flame.
+pub const FLAME: &str = "filter.render.flame";
+/// The shortest path length Flame accepts, in pixels (#30275, measured).
+pub const FLAME_MIN_PATH_LENGTH: f64 = 50.0;
+/// The longest path length Flame accepts, in pixels (#30275, from reference message).
+pub const FLAME_MAX_PATH_LENGTH: f64 = 50_000.0;
+/// Flame's refusal of a path shorter than [`FLAME_MIN_PATH_LENGTH`].
+pub const FLAME_PATH_TOO_SHORT: &str = "The path is too short for Flame. Use a path between 50 and 50,000 pixels long.";
+/// Flame's refusal of a path longer than [`FLAME_MAX_PATH_LENGTH`].
+pub const FLAME_PATH_TOO_LONG: &str = "The path is too long for Flame. Use a path between 50 and 50,000 pixels long.";
+
+/// Flattened subpaths of the path Flame follows: `path` (a saved path name, `"work"`), else the
 /// work path, else the first saved path. `None` when the document has no path.
-fn flame_paths(s: &Session, p: &Value) -> Option<Vec<Vec<(f32, f32)>>> {
+fn flame_polylines(s: &Session, p: &Value) -> Option<Vec<photocraft_vector::Polyline>> {
     let d = s.active()?;
     let doc = &d.doc;
     let path = match p.get("path").and_then(Value::as_str) {
         Some(n) if !n.is_empty() && !n.eq_ignore_ascii_case("work") => doc.paths.iter().find(|sp| sp.name == n).map(|sp| &sp.path),
         _ => doc.work_path.as_ref().filter(|path| !path.is_empty()).or_else(|| doc.paths.first().map(|sp| &sp.path)),
     }?;
-    let polys: Vec<Vec<(f32, f32)>> = photocraft_vector::flatten_path(path, 0.5)
-        .into_iter()
-        .map(|pl| {
-            let mut v: Vec<(f32, f32)> = pl.pts.iter().map(|&(x, y)| (x as f32, y as f32)).collect();
-            if pl.closed
-                && let Some(&f) = v.first()
-            {
-                v.push(f);
-            }
-            v
-        })
-        .filter(|v| !v.is_empty())
-        .collect();
+    let polys: Vec<photocraft_vector::Polyline> = photocraft_vector::flatten_path(path, 0.5).into_iter().filter(|pl| !pl.pts.is_empty()).collect();
     (!polys.is_empty()).then_some(polys)
+}
+
+/// Why `polys` is outside Flame's path length limits (`None` when within `[50, 50_000]` px).
+fn path_length_refusal(polys: &[photocraft_vector::Polyline]) -> Option<&'static str> {
+    let total: f64 = polys.iter().map(photocraft_vector::Polyline::length).sum();
+    if total < FLAME_MIN_PATH_LENGTH {
+        Some(FLAME_PATH_TOO_SHORT)
+    } else if !total.is_finite() || total > FLAME_MAX_PATH_LENGTH {
+        Some(FLAME_PATH_TOO_LONG)
+    } else {
+        None
+    }
+}
+
+/// Why Flame can't run on the active document's path: its total length across all subpaths is
+/// outside `[50, 50_000]` pixels (#30275). The menu shows it instead of the dialog. Returns `None`
+/// when the document has no path or when the path is within the limits.
+pub fn flame_path_length_refusal(s: &Session) -> Option<&'static str> {
+    let polys = flame_polylines(s, &Value::Null)?;
+    path_length_refusal(&polys)
 }
 
 /// Draws `prims` onto the target layer as one undo step.
@@ -145,6 +164,12 @@ fn canvas(s: &Session) -> Result<Rect> {
 const FLAME_ORANGE: [f32; 4] = [1.0, 110.0 / 255.0, 28.0 / 255.0, 1.0];
 
 fn run_flame(s: &mut Session, p: &Value) -> Result<Value> {
+    let found = flame_polylines(s, p);
+    if let Some(polys) = &found
+        && let Some(why) = path_length_refusal(polys)
+    {
+        return Err(EngineError::Other(why.into()));
+    }
     let mut m = normalized(p, &["color"]);
     let custom = m.get("useCustomColor").and_then(Value::as_bool).unwrap_or(m.contains_key("color"));
     if !custom {
@@ -162,16 +187,30 @@ fn run_flame(s: &mut Session, p: &Value) -> Result<Value> {
     }
     whole_numbers(&mut m, &["seed"]);
     let spec: FlameSpec = spec_from(m)?;
-    let found = flame_paths(s, p);
     let used_path = found.is_some();
-    let paths = found.unwrap_or_else(|| {
-        let c = canvas(s).unwrap_or(Rect::new(0, 0, 1, 1));
-        if spec.flame_type == render2::FlameType::CandleLight {
-            vec![vec![(c.x0 as f32 + c.width() as f32 * 0.5, c.y0 as f32 + c.height() as f32 * 0.75)]]
-        } else {
-            vec![render2::default_flame_path(c)]
-        }
-    });
+    let paths = found
+        .map(|polys| {
+            polys
+                .into_iter()
+                .map(|pl| {
+                    let mut v: Vec<(f32, f32)> = pl.pts.iter().map(|&(x, y)| (x as f32, y as f32)).collect();
+                    if pl.closed
+                        && let Some(&f) = v.first()
+                    {
+                        v.push(f);
+                    }
+                    v
+                })
+                .collect()
+        })
+        .unwrap_or_else(|| {
+            let c = canvas(s).unwrap_or(Rect::new(0, 0, 1, 1));
+            if spec.flame_type == render2::FlameType::CandleLight {
+                vec![vec![(c.x0 as f32 + c.width() as f32 * 0.5, c.y0 as f32 + c.height() as f32 * 0.75)]]
+            } else {
+                vec![render2::default_flame_path(c)]
+            }
+        });
     let prims = render2::flame(&spec, &paths);
     draw(s, "Flame", p, prims, json!({ "usedPath": used_path }))
 }
@@ -272,7 +311,7 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
-            id: "filter.render.flame",
+            id: FLAME,
             label: "Flame…",
             menu: &["Filter", "Render"],
             shortcut: None,
