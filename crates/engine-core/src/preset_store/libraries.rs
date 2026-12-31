@@ -380,6 +380,11 @@ impl Libraries<'_> {
                 Err(e) => listing.problems.push(format!("Libraries: {file} skipped: {e}")),
             }
         }
+        // The program that added it ended between its two files.
+        let alone = |file: &&FileName| file.item.as_ref().is_some_and(|id| !files.contains_key(&FileName::item(library, id, RECORD)));
+        for file in files.keys().filter(|file| file.library == library && file.extension == DOCUMENT).filter(alone) {
+            listing.problems.push(format!("Libraries: {file} skipped: what it belongs to is missing"));
+        }
         listing.found.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
         Ok(listing)
     }

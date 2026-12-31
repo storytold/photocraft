@@ -5,7 +5,7 @@ use super::{
     SmartObject, SmartSource, Surface, Value, encode_source, json, layer_param, other, source_box, translate_surface,
 };
 use photocraft_algo::transform::Interp;
-use photocraft_doc::Fill;
+use photocraft_doc::{Effect, Fill, FxPaint};
 
 /// Rounds float noise off a composed transform (scale 0.1 then 10 should be exactly 1), so
 /// repeated transforms land back on exact, lossless placements.
@@ -436,12 +436,23 @@ fn holds_canvas_laid_fill(layers: &[Layer]) -> bool {
         .any(|l| matches!(l.content, LayerContent::Fill(Fill::Gradient { .. } | Fill::Pattern { .. })) || l.children().is_some_and(holds_canvas_laid_fill))
 }
 
-/// Whether the layer's paint is laid out over the canvas and not in the layer's own frame, so that a smaller canvas would stretch
-/// or move it.
+/// Whether the paint of the layer or of its effects is laid out over the canvas and not in the layer's own frame, so that a
+/// smaller canvas would stretch or move it.
 fn painted_over_canvas(l: &Layer) -> bool {
     let over_canvas = |fill: &Fill| matches!(fill, Fill::Gradient { align: false, .. } | Fill::Pattern { link: false, .. });
+    // A gradient of an effect always spans the layer.
+    let pattern_over_canvas = |effect: &Effect| match effect {
+        Effect::PatternOverlay { link, .. } => !link,
+        Effect::Stroke(stroke) => matches!(stroke.paint, FxPaint::Pattern { .. }) && !stroke.fill.link,
+        Effect::BevelEmboss(bevel) => bevel.texture.as_ref().is_some_and(|texture| !texture.link),
+        _ => false,
+    };
+    if l.effects.enabled && l.effects.items.iter().any(|effect| effect.enabled() && pattern_over_canvas(effect)) {
+        return true;
+    }
     match &l.content {
-        LayerContent::Fill(fill) => over_canvas(fill),
+        // The frame of a Fill layer without a mask is the canvas, also when the paint is aligned with the layer.
+        LayerContent::Fill(fill) => !matches!(fill, Fill::Solid(_)),
         LayerContent::Shape(shape) => shape.fill.as_ref().is_some_and(over_canvas) || shape.stroke.as_ref().is_some_and(|stroke| over_canvas(&stroke.paint)),
         _ => false,
     }
@@ -602,9 +613,9 @@ pub fn layers_to_smart(doc: &Document, name: &str, layers: Vec<Layer>) -> Result
 }
 
 /// The layers `ids` of `doc` as a document of their own, for a graphic of the Libraries panel (#31322): cropped to what they
-/// show, as Convert to Smart Object crops its contents, but to the canvas when their paint depends on it. `None` when they show
-/// nothing.
-pub(crate) fn document_of_layers(doc: &Document, name: &str, ids: &[LayerId]) -> Result<Option<Document>> {
+/// show, as Convert to Smart Object crops its contents, but to the canvas when their paint depends on it. A hidden layer is
+/// taken like the others.
+pub(crate) fn document_of_layers(doc: &Document, name: &str, ids: &[LayerId]) -> Result<Document> {
     let layer = |id: &LayerId| doc.layer(*id).ok_or(EngineError::NoLayer(*id));
     let layers = if let [only] = ids {
         vec![smart_contents_layer(layer(only)?, doc.is_background(*only), true)]
@@ -613,15 +624,21 @@ pub(crate) fn document_of_layers(doc: &Document, name: &str, ids: &[LayerId]) ->
         if clipped_to_one_base(&doc.layers, ids) {
             layers.iter_mut().for_each(|l| l.clipped = false);
         }
+        layers.iter_mut().for_each(|l| l.visible = true);
         layers
     };
-    Ok(cropped_contents(doc, name, layers, None, &painted_over_canvas)?.map(|(contents, ..)| contents))
+    match cropped_contents(doc, name, layers, None, &painted_over_canvas)? {
+        Contents::Shown((contents, ..)) => Ok(contents),
+        Contents::Empty => Err(other("there is nothing to see on the layer")),
+        Contents::TooLarge => Err(other("the layers are too large to keep in a library")),
+    }
 }
 
 /// [`layers_to_smart`], with the bounds the contents get when `layers` render nothing (`None`: an error).
 fn build_smart(doc: &Document, name: &str, layers: Vec<Layer>, empty_bounds: Option<Rect>) -> Result<Layer> {
-    let (sub, b, buf) =
-        cropped_contents(doc, name, layers, empty_bounds, &|_| false)?.ok_or_else(|| other("the layer is empty, so there is nothing to convert"))?;
+    let Contents::Shown((sub, b, buf)) = cropped_contents(doc, name, layers, empty_bounds, &|_| false)? else {
+        return Err(other("the layer is empty, so there is nothing to convert"));
+    };
     let fmt = doc.pixel_format();
     let mut cache = buffer_to_surface(&buf, fmt);
     cache = photocraft_algo::resample::crop_surface(&cache, b);
@@ -648,15 +665,18 @@ fn build_smart(doc: &Document, name: &str, layers: Vec<Layer>, empty_bounds: Opt
     Ok(Layer::new(name, LayerContent::Smart(SmartObject::new(source, Affine::translate(b.x0 as f64, b.y0 as f64), Some(cache)))))
 }
 
-/// The document a smart object keeps `layers` in, cropped to what they show, with those bounds in `doc` and the render they were
-/// found in. `None` when they show nothing and there are no `empty_bounds`. With a layer that `keeps_canvas` nothing is cropped.
-fn cropped_contents(
-    doc: &Document,
-    name: &str,
-    layers: Vec<Layer>,
-    empty_bounds: Option<Rect>,
-    keeps_canvas: &dyn Fn(&Layer) -> bool,
-) -> Result<Option<(Document, Rect, photocraft_compose::Buffer)>> {
+/// What [`cropped_contents`] makes of some layers.
+enum Contents {
+    /// Their document, its bounds in the document they come from and the render these were found in.
+    Shown((Document, Rect, photocraft_compose::Buffer)),
+    Empty,
+    /// The compositor refused to render them.
+    TooLarge,
+}
+
+/// The document a smart object keeps `layers` in, cropped to what they show, or to `empty_bounds` when they show nothing. With a
+/// layer that `keeps_canvas` nothing is cropped.
+fn cropped_contents(doc: &Document, name: &str, layers: Vec<Layer>, empty_bounds: Option<Rect>, keeps_canvas: &dyn Fn(&Layer) -> bool) -> Result<Contents> {
     let (mut sub, region, buf) = render_smart_contents(doc, name, layers)?;
     let mut b = alpha_bounds(&buf, region);
     if b.is_empty() && sub.layers.iter().any(|l| l.opacity <= 0.0) {
@@ -668,7 +688,10 @@ fn cropped_contents(
     }
     if b.is_empty() {
         // The compositor refuses an oversized render with an empty-rect buffer: that is not an empty layer.
-        let Some(bounds) = empty_bounds.filter(|_| buf.rect == region) else { return Ok(None) };
+        if buf.rect != region {
+            return Ok(Contents::TooLarge);
+        }
+        let Some(bounds) = empty_bounds else { return Ok(Contents::Empty) };
         b = bounds;
     }
     // A filter layer reads the canvas it is on (Mosaic lays its grid from the canvas origin, a
@@ -682,7 +705,7 @@ fn cropped_contents(
     }
     sub.layers.iter_mut().for_each(|l| shift_layer(l, -b.x0, -b.y0));
     sub.size = Size::new(b.width(), b.height());
-    Ok(Some((sub, b, buf)))
+    Ok(Contents::Shown((sub, b, buf)))
 }
 
 /// The bounds of the pixels in `buf` (covering `region`) with any coverage.

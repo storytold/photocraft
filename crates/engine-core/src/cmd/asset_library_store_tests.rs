@@ -419,7 +419,7 @@ fn a_removed_item_is_gone_though_the_disk_keeps_its_files_for_a_while() {
     }
 }
 
-/// The disk failed between the two files of an item.
+/// The disk failed between the two files of an item. What is left is named, and can be removed.
 #[test]
 fn an_item_that_was_removed_in_part_can_be_removed_again() {
     let files = MemBackend::default();
@@ -429,6 +429,8 @@ fn an_item_that_was_removed_in_part_can_be_removed_again() {
     let library = create(&mut s, "Mine");
     let item = add(&mut s, &library, json!({"type": "graphic", "layer": text}));
     files.remove(&format!("{LIBRARIES_DIR}/{library}.{item}.json")).unwrap();
+    let problems = run(&mut s, "library.get", json!({"library": library}))["problems"].clone();
+    assert!(problems.as_array().unwrap().len() == 1 && problems[0].as_str().unwrap().contains(&item), "{problems}");
     run(&mut s, "library.removeItem", json!({"library": library, "item": item}));
     assert_eq!(files.list().unwrap().iter().filter(|(name, _)| name.contains(&item)).count(), 0);
 }
@@ -541,19 +543,72 @@ fn a_libraries_folder_that_cannot_be_read_costs_no_brushes() {
     assert!(s.execute("library.list", json!({})).is_err());
 }
 
-/// A gradient that is not aligned with its layer runs over the canvas, and a selection shows a part of it.
-#[test]
-fn a_part_of_a_gradient_over_the_canvas_keeps_its_colors() {
-    let (mut s, _) = start(&MemBackend::default());
-    run(&mut s, "file.new", json!({"width": 100, "height": 10}));
-    run(&mut s, "select.rect", json!({"x": 40, "y": 0, "width": 20, "height": 10}));
-    run(&mut s, "layer.newFillLayer.gradient", json!({"angle": 0, "align": false, "stops": [[0, "#000000"], [1, "#ffffff"]]}));
-    let library = create(&mut s, "Mine");
-    let item = add(&mut s, &library, json!({"type": "graphic"}));
+/// A graphic made of the active layer looks as the layer does in the picture. The layer's first pixel is at `at` there.
+fn check_graphic(s: &mut Session, at: (i32, i32)) {
+    let library = create(s, "Mine");
+    let item = add(s, &library, json!({"type": "graphic"}));
     let doc = &s.active().unwrap().doc;
-    let graphic = graphic_document(&s, &library, &item).unwrap();
+    let graphic = graphic_document(s, &library, &item).unwrap();
     let [shown, kept] = [&**doc, &graphic].map(|doc| photocraft_compose::render(doc, doc.bounds()));
-    for x in [42, 57] {
-        assert_eq!(kept.get(x, 5), shown.get(x, 5));
+    // Where the layer is in the graphic, whatever that was cropped to.
+    let covered = |x: i32, y: i32| kept.get(x, y)[3] > 0.0;
+    let bounds = graphic.bounds();
+    let left = (0..bounds.x1).find(|x| (0..bounds.y1).any(|y| covered(*x, y))).unwrap();
+    let top = (0..bounds.y1).find(|y| (0..bounds.x1).any(|x| covered(x, *y))).unwrap();
+    for (x, y) in [(0, 0), (2, 3), (7, 1), (17, 6)] {
+        assert_eq!(kept.get(left + x, top + y), shown.get(at.0 + x, at.1 + y), "{x} {y}");
     }
+}
+
+/// Paint that is laid out over the canvas would be stretched or moved by a smaller one.
+#[test]
+fn a_graphic_keeps_the_colors_of_paint_that_goes_by_the_canvas() {
+    let picture = || {
+        let (mut s, _) = start(&MemBackend::default());
+        run(&mut s, "file.new", json!({"width": 100, "height": 20, "background": "transparent"}));
+        s
+    };
+    // A part of a gradient over the canvas.
+    let mut s = picture();
+    run(&mut s, "select.rect", json!({"x": 40, "y": 5, "width": 20, "height": 10}));
+    run(&mut s, "layer.newFillLayer.gradient", json!({"angle": 0, "align": false, "stops": [[0, "#000000"], [1, "#ffffff"]]}));
+    check_graphic(&mut s, (40, 5));
+    // One that is aligned with its layer, which is as large as the canvas, and only there from the middle on.
+    let mut s = picture();
+    run(&mut s, "layer.newFillLayer.gradient", json!({"angle": 0, "stops": [[0, "#000000"], [1, "#ffffff"]]}));
+    s.edit("see through", |doc, active| {
+        let LayerContent::Fill(photocraft_doc::Fill::Gradient { opacity_stops, .. }) = &mut doc.layer_mut(active.unwrap()).unwrap().content else { panic!() };
+        *opacity_stops = vec![(0.0, 0.0), (0.5, 0.0), (0.51, 1.0), (1.0, 1.0)];
+        Ok(())
+    })
+    .unwrap();
+    let from = (0..100).find(|x| photocraft_compose::render(&s.active().unwrap().doc, Rect::new(0, 0, 100, 20)).get(*x, 0)[3] > 0.0).unwrap();
+    check_graphic(&mut s, (from, 0));
+    // An effect with a pattern that starts at the corner of the canvas.
+    let mut s = picture();
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(13, 7, 43, 17), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    run(&mut s, "layer.layerStyle.patternOverlay", json!({"link": false}));
+    check_graphic(&mut s, (13, 7));
+}
+
+/// Alone or with others, a hidden layer is taken like one that is not.
+#[test]
+fn hidden_layers_are_in_a_graphic() {
+    let (mut s, _) = start(&MemBackend::default());
+    picture(&mut s);
+    let both = [layer(&s, "Box"), layer(&s, "Hello")];
+    let library = create(&mut s, "Mine");
+    let size = |s: &mut Session, layers: &[u64]| {
+        let item = add(s, &library, json!({"type": "graphic", "layers": layers}));
+        graphic_document(s, &library, &item).unwrap().size
+    };
+    let sizes = [size(&mut s, &both), size(&mut s, &both[..1])];
+    for layer in both {
+        run(&mut s, "layer.setProps", json!({"layer": layer, "visible": false}));
+    }
+    assert_eq!([size(&mut s, &both), size(&mut s, &both[..1])], sizes);
 }
