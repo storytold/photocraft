@@ -797,7 +797,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, com
             if !left_out {
                 crate::vector_ui::shape_properties(app, ui, layer.id);
             }
-            crate::mask_props_ui::shape_properties(app, ui, layer);
+            crate::mask_props_ui::shape_properties(app, ui, layer, components);
         }
         LayerContent::Smart(sm) => {
             let drawn = layer.surface().map_or(sm.sampling(), |s| photocraft_algo::warp::placement_interp(sm.sampling(), s.format()));
