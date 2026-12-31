@@ -119,7 +119,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if IconButton::new(IconId::new("trash")).label(Label::from(tl!("Delete selected measurements"))).enabled(!selected.is_empty()).show(ui).clicked() {
             super::ask_delete_measurements(app, selected);
         }
-        if IconButton::new(IconId::new("file")).label(Label::from(tl!("Export selected measurements (CSV)"))).show(ui).clicked() {
+        if IconButton::new(IconId::new("file")).label(Label::from(tl!("Export selected measurements"))).show(ui).clicked() {
             // PLAN: assumed `export_log(app, rows: Option<Vec<u64>>) -> Result<Value, String>`.
             let chosen = app.ui.analysis.log_selected.items.clone();
             if let Err(e) = export_log(app, (!chosen.is_empty()).then_some(chosen))
