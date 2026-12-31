@@ -199,7 +199,7 @@ fn graphic(s: &Session, p: &Value, cmd: &str) -> Result<NewAsset> {
     let shown = crate::float_cmds::displayed(state, (0, 0));
     let doc = shown.as_ref().unwrap_or(&state.doc);
     if !crate::layer_copy_cmds::layered(doc.mode) {
-        return Err(EngineError::Other(format!("a {:?} document has no layers to keep in a library", doc.mode)));
+        return Err(EngineError::Other(format!("a graphic can't be kept from a {:?} document", doc.mode)));
     }
     let ids = match p.get("layers") {
         None | Some(Value::Null) => crate::commands::explicit_layer(s, p)?.map_or_else(|| crate::layer_multi_cmds::selected(s), |id| vec![id]),
@@ -214,8 +214,7 @@ fn graphic(s: &Session, p: &Value, cmd: &str) -> Result<NewAsset> {
     let ids = crate::layer_multi_cmds::top_level(doc, &ids);
     let top = ids.last().and_then(|id| doc.layer(*id)).ok_or_else(|| EngineError::Other("no layer is selected".into()))?;
     let name = usable_name(&top.name, "Graphic");
-    let mut graphic =
-        crate::smart_cmds::document_of_layers(doc, &name, &ids)?.ok_or_else(|| EngineError::Other("there is nothing to see on the layer".into()))?;
+    let mut graphic = crate::smart_cmds::document_of_layers(doc, &name, &ids)?;
     let empty = Document::new("", graphic.size, graphic.mode, graphic.depth);
     crate::layer_copy_cmds::bind_copied_patterns(&mut graphic, &empty);
     // The named styles its type uses come along.
@@ -291,7 +290,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "library.list",
             "List Libraries",
-            "{} → libraries [{id,name,items,created,modified}] (dates in ms since 1970), problems (files that can't be read), stored (false: this session has no settings store, so its libraries end with it)",
+            "{} → libraries [{id,name,items,created,modified}] (items: how many are on the disk, with those that can't be read; dates in ms since 1970), problems (files that can't be read), stored (false: this session has no settings store, so its libraries end with it)",
             list,
         ),
         spec("library.get", "Show Library", r##"{"library":id|name} → library, name, items [{id,type,name,created,modified,size,…}], problems, stored"##, get),
