@@ -1333,7 +1333,7 @@ impl Para<'_> {
             coords: run.normalized_coords().to_vec(),
             size_px: run.font_size(),
             embolden: synthetic_bold(synth.embolden(), st.weight, run.font_attrs().weight.value()),
-            skew_deg: synth.skew().unwrap_or(0.0),
+            skew_deg: if !st.faux_italic && synth.skew().is_some() { crate::render::FAUX_ITALIC_DEG } else { 0.0 },
         });
         let run_x0 = lc.dx + gr.offset() + state.extra;
         if !state.seen_runs.contains(&run.index()) {

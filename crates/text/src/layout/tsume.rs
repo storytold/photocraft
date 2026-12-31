@@ -24,7 +24,7 @@ use skrifa::MetadataProvider;
 use skrifa::instance::{LocationRef, NormalizedCoord, Size};
 
 use super::shaping::{Para, upright_roman};
-use super::style::{FAUX_BOLD_EM, faux_bold_spacing_em, letter_spacing, synthetic_bold};
+use super::style::{faux_bold_spacing_em, letter_spacing, synthetic_bold};
 use super::vertical::VMetrics;
 use super::{RunBrush, VClass};
 
@@ -214,8 +214,16 @@ impl Para<'_> {
             let Some(st) = style(first) else { continue };
             let em = st.size_pt * env.k;
             let (before, after) = if share(st.tsume) > 0.0 { face.of(first, text, em) } else { (0.0, 0.0) };
-            let made_up = synthetic_bold(run.synthesis().embolden(), st.weight, run.font_attrs().weight.value());
-            let widened = if made_up && !st.faux_bold { FAUX_BOLD_EM * run.font_size() } else { faux_bold_spacing_em(st) * em };
+            let synth = run.synthesis();
+            let face_weight = face.font.attributes().weight.value();
+            let made_up = synthetic_bold(synth.embolden(), st.weight, face_weight);
+            let faux_italic =
+                st.faux_italic || env.synth_faux.get(first.first_style().brush.0 as usize).is_some_and(|&(_, italic)| italic) || synth.skew().is_some();
+            let widened = if made_up && !st.faux_bold {
+                faux_bold_spacing_em(true, faux_italic) * run.font_size()
+            } else {
+                faux_bold_spacing_em(st.faux_bold, faux_italic) * em
+            };
             let upright = first.glyphs().next().is_some_and(|g| face.stands_upright(first, g.id, text));
             let bold = widened / if upright { 2.0 } else { 4.0 };
             let [before, after] = [before, after].map(|blank| (blank - bold).max(0.0) * share(st.tsume));
@@ -250,7 +258,10 @@ impl Para<'_> {
         let env = self.env;
         let run = |t: &Tightened| env.style_at(self.map_offset(t.range.start));
         let style = |t: &Tightened| env.styles.get(run(t));
-        let base = |t: &Tightened| style(t).map(|st| letter_spacing(st, (st.size_pt * env.k).max(0.001), env.vertical) + self.added_spacing(run(t)).0);
+        let base = |t: &Tightened| {
+            let ri = run(t);
+            env.styles.get(ri).map(|st| letter_spacing(st, env.synth_faux[ri], (st.size_pt * env.k).max(0.001), env.vertical) + self.added_spacing(ri).0)
+        };
         let tsume = |t: &Tightened| style(t).map(|st| st.tsume);
         let own = |t: &Tightened| self.roman_at(t.range.start).is_some();
         for word in tightened.chunk_by(|a, b| a.range.end == b.range.start && !b.starts_word) {

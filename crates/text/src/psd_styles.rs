@@ -22,7 +22,10 @@ use photocraft_doc::text_styles::{ParagraphStyleDef, StyleAttrs, apply_attrs, ch
 use photocraft_doc::{TextLayer, TextStyles};
 
 use crate::engine_data::Value as E;
-use crate::psd::{char_style, engine_data, para_style, paragraph_properties, parse_tysh, postscript_for, style_sheet_data, write_tysh};
+use crate::psd::{
+    char_style, engine_data, export_font_and_faux, para_style, paragraph_properties, parse_tysh, style_sheet_data, style_sheet_data_with_faux,
+    synthetic_postscript_for, write_tysh,
+};
 
 /// Style sheets read from one type layer.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -223,7 +226,7 @@ fn named_char_sheet(name: &str, attrs: &StyleAttrs, mut style: CharStyle, fonts:
         if !names_a_face(attrs) {
             style.postscript_name = None;
         }
-        let ps = postscript_for(&style);
+        let ps = synthetic_postscript_for(&style);
         font = fonts.iter().position(|f| *f == ps).unwrap_or_else(|| {
             fonts.push(ps);
             fonts.len() - 1
@@ -353,6 +356,8 @@ pub fn write_style_sheets(tysh: &[u8], layer: &TextLayer, styles: &TextStyles, d
     let mut t = parse_tysh(tysh)?;
     let mut e = engine_data(&t.text)?;
     let k = k_of(dpi);
+    let runs = layer.char_runs();
+    let run_exports: Vec<(String, bool, bool)> = runs.iter().map(|r| export_font_and_faux(&r.style)).collect();
     // The OpenType features the sheets turn on, as off: data for the runs without them.
     let mut sheet_features: Vec<(String, E)> = Vec::new();
     // Per paragraph style: the index of its character sheet, 0 (the normal one) without one.
@@ -398,6 +403,11 @@ pub fn write_style_sheets(tysh: &[u8], layer: &TextLayer, styles: &TextStyles, d
         rd.set("ParagraphSheetSet", E::Array(pset));
         rd.set("TheNormalStyleSheet", E::Int(0));
         rd.set("TheNormalParagraphSheet", E::Int(0));
+        for (ps, _, _) in &run_exports {
+            if !fonts.iter().any(|f| f == ps) {
+                fonts.push(ps.clone());
+            }
+        }
         let fontset = crate::psd::font_set(&fonts, rd.get("FontSet"));
         rd.set("FontSet", fontset);
         match basic_entry(&styles.basic) {
@@ -408,18 +418,18 @@ pub fn write_style_sheets(tysh: &[u8], layer: &TextLayer, styles: &TextStyles, d
     let char_fonts = e.path(&["ResourceDict", "FontSet"]).or_else(|| e.path(&["DocumentResources", "FontSet"])).map(|f| names(Some(f))).unwrap_or_default();
     let char_ix = |id: Option<u32>| id.and_then(|id| styles.character.iter().position(|d| d.id == id)).map(|i| i as i64 + 1);
     let para_ix = |id: Option<u32>| id.and_then(|id| styles.paragraph.iter().position(|d| d.id == id)).map(|i| i as i64 + 1);
-    let runs = layer.char_runs();
     // Each entry lies inside one model run: find it by the entry's start offset.
     let ed_text = e.path(&["EngineDict", "Editor", "Text"]).and_then(E::as_str).unwrap_or("").to_string();
     let entry_lens = crate::psd::utf16_to_byte_lengths(&ed_text, &crate::psd::arr_f(e.path(&["EngineDict", "StyleRun", "RunLengthArray"])));
     let run_at = |off: usize| {
         let mut end = 0usize;
         runs.iter()
-            .find(|r| {
+            .enumerate()
+            .find(|(_, r)| {
                 end = end.saturating_add(r.len);
                 off < end
             })
-            .or(runs.last())
+            .or_else(|| runs.len().checked_sub(1).map(|i| (i, &runs[i])))
     };
     if let Some(E::Array(a)) = e.get_mut("EngineDict").and_then(|d| d.get_mut("StyleRun")).and_then(|r| r.get_mut("RunArray")) {
         let mut off = 0usize;
@@ -430,14 +440,15 @@ pub fn write_style_sheets(tysh: &[u8], layer: &TextLayer, styles: &TextStyles, d
                 remove_key(sheet, "Parent");
                 remove_key(sheet, "Name");
                 let run = run_at(start);
-                if let Some(ix) = char_ix(run.and_then(|r| r.style.style_sheet)) {
+                if let Some(ix) = char_ix(run.and_then(|(_, r)| r.style.style_sheet)) {
                     sheet.set("Parent", E::Int(ix));
                 }
                 // The run's reference may be dropped or renumbered: write what it inherited
                 // too, so it keeps its look whatever sheet it now points to (#3795).
-                if let Some(run) = run {
-                    let fi = char_fonts.iter().position(|f| *f == postscript_for(&run.style)).unwrap_or(0);
-                    fill_missing(sheet, "StyleSheetData", style_sheet_data(&run.style, fi, k));
+                if let Some((ri, run)) = run {
+                    let (ps, faux_bold, faux_italic) = &run_exports[ri];
+                    let fi = char_fonts.iter().position(|f| f == ps).unwrap_or(0);
+                    fill_missing(sheet, "StyleSheetData", style_sheet_data_with_faux(&run.style, fi, *faux_bold, *faux_italic, k));
                     // That data has only the features that are on: the others would come from the sheets.
                     // A run without Contextual Alternates has them on (the model's default), so
                     // it writes that, not off; only an explicit off turns them off.

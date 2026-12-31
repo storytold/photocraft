@@ -85,6 +85,23 @@ pub(super) fn running_starts(lens: impl Iterator<Item = usize>) -> Vec<usize> {
     .collect()
 }
 
+/// Whether each run's primary face synthesizes bold (`embolden`) and italic (`skew`), used to keep
+/// horizontal spacing aligned with PSD export's effective `FauxBold` and `FauxItalic` without
+/// forcing faux flags onto fallback faces.
+pub(super) fn synthetic_faux_runs(fonts: &mut FontDb, runs: &[photocraft_doc::text::TextRun]) -> Vec<(bool, bool)> {
+    runs.iter()
+        .map(|r| {
+            if r.style.faux_bold && r.style.faux_italic {
+                return (false, false);
+            }
+            let mut s = r.style.clone();
+            adopt_postscript_face(fonts, &mut s);
+            let (bold, italic) = fonts.synthesizes_faux(&s);
+            (!r.style.faux_bold && bold, !r.style.faux_italic && italic)
+        })
+        .collect()
+}
+
 /// How each style sets small caps. Fixed for the whole layout, and the font probe only matters for
 /// styles that use small caps. A real `smcp` substitution must receive lowercase source text; only
 /// the fallback path uppercases it and scales it down.
@@ -558,7 +575,7 @@ impl<'a> Para<'a> {
         let width = fixed.max(drawn).max(-self.first_indent);
         let indent = self.indent_start + self.first_indent + width;
         let avail = env.box_rect.2 - indent - self.indent_end;
-        let spacing = letter_spacing(st, px, false) + width / self.break_scale - shaped;
+        let spacing = letter_spacing(st, env.synth_faux[self.si0], px, false) + width / self.break_scale - shaped;
         // Not finite with extreme sizes or indents.
         if !(avail >= px && avail.is_finite() && spacing.is_finite()) {
             return;
@@ -575,7 +592,7 @@ impl<'a> Para<'a> {
         let env = self.env;
         let lead = self.text_of(0..self.lead());
         let mut b = lcx.ranged_builder(fcx, lead, 1.0, false);
-        for p in style_props(self.first_style(), env.k, &self.fallback, self.si0 as u32, env.small_caps[self.si0], env.vertical) {
+        for p in style_props(self.first_style(), env.synth_faux[self.si0], env.k, &self.fallback, self.si0 as u32, env.small_caps[self.si0], env.vertical) {
             b.push_default(p);
         }
         b.push(StyleProperty::LetterSpacing(0.0), 0..self.prefix.len());
@@ -876,7 +893,7 @@ impl<'a> Para<'a> {
     fn spacing_props(&self, ri: usize) -> Option<[StyleProperty<'static, RunBrush>; 2]> {
         let (letter, word) = self.added_spacing(ri);
         let st = &self.env.styles[ri];
-        let own = letter_spacing(st, (st.size_pt * self.env.k).max(0.001), self.env.vertical);
+        let own = letter_spacing(st, self.env.synth_faux[ri], (st.size_pt * self.env.k).max(0.001), self.env.vertical);
         (self.spacing.letter != 0.0 || self.spacing.word != 1.0).then_some([StyleProperty::LetterSpacing(own + letter), StyleProperty::WordSpacing(word)])
     }
 
@@ -886,7 +903,11 @@ impl<'a> Para<'a> {
     pub(super) fn is_letter_spaced(&self) -> bool {
         self.spacing.letter != 0.0
             || self.has_tsume()
-            || self.env.styles.get(self.si0..self.si_end).is_some_and(|s| s.iter().any(|st| letter_spacing(st, 1.0, self.env.vertical) != 0.0))
+            || self
+                .env
+                .styles
+                .get(self.si0..self.si_end)
+                .is_some_and(|s| s.iter().enumerate().any(|(i, st)| letter_spacing(st, self.env.synth_faux[self.si0 + i], 1.0, self.env.vertical) != 0.0))
     }
 
     pub(super) fn first_style(&self) -> &'a CharStyle {
@@ -940,7 +961,7 @@ impl<'a> Para<'a> {
         let mut b = lcx.ranged_builder(fcx, &self.ptext, 1.0, false);
         // Paragraph-start style as the default (covers the direction mark and empty
         // paragraphs), then every run piece intersecting this paragraph.
-        for p in style_props(&env.styles[self.si0], env.k, &self.fallback, self.si0 as u32, env.small_caps[self.si0], env.vertical) {
+        for p in style_props(&env.styles[self.si0], env.synth_faux[self.si0], env.k, &self.fallback, self.si0 as u32, env.small_caps[self.si0], env.vertical) {
             b.push_default(p);
         }
         for p in self.spacing_props(self.si0).into_iter().flatten() {
@@ -1027,7 +1048,7 @@ impl<'a> Para<'a> {
             return;
         }
         let range = self.to_ptext(a)..self.to_ptext(z);
-        for p in style_props(&env.styles[ri], env.k, &self.fallback, ri as u32, env.small_caps[ri], env.vertical) {
+        for p in style_props(&env.styles[ri], env.synth_faux[ri], env.k, &self.fallback, ri as u32, env.small_caps[ri], env.vertical) {
             b.push(p, range.clone());
         }
         for p in self.spacing_props(ri).into_iter().flatten() {

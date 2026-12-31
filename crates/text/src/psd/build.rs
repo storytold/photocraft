@@ -3,8 +3,8 @@ use super::edit::{
     with_modes,
 };
 use super::import::{
-    DYNAMIC_LAYOUTS, DYNAMIC_POSITIONS, DYNAMIC_PREFIX, OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, TXT2_TSUME, dynamic_text, kern_units, manual,
-    object_frame, pair_runs, parse_txt2, postscript_for, real,
+    DYNAMIC_LAYOUTS, DYNAMIC_POSITIONS, DYNAMIC_PREFIX, OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, TXT2_TSUME, dynamic_text, export_font_and_faux,
+    kern_units, manual, object_frame, pair_runs, parse_txt2, real,
 };
 use super::{
     AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, Orientation, ParagraphStyle, TextAlign, TextLayer, TextShape,
@@ -34,14 +34,18 @@ fn flag_feature(s: &CharStyle, tag: &str) -> Option<bool> {
 }
 
 pub(crate) fn style_sheet_data(s: &CharStyle, font: usize, k: f32) -> E {
+    style_sheet_data_with_faux(s, font, s.faux_bold, s.faux_italic, k)
+}
+
+pub(crate) fn style_sheet_data_with_faux(s: &CharStyle, font: usize, faux_bold: bool, faux_italic: bool, k: f32) -> E {
     let (color_type, values) = fill_color(&s.color);
     let mut opentype: Vec<(String, E)> =
         OPENTYPE_KEYS.iter().filter(|(_, tag)| flag_feature(s, tag) == Some(true)).map(|(key, _)| (key.to_string(), E::Bool(true))).collect();
     let mut dict = vec![
         ("Font".into(), E::Int(font as i64)),
         ("FontSize".into(), real(s.size_pt / k)),
-        ("FauxBold".into(), E::Bool(s.faux_bold)),
-        ("FauxItalic".into(), E::Bool(s.faux_italic)),
+        ("FauxBold".into(), E::Bool(faux_bold)),
+        ("FauxItalic".into(), E::Bool(faux_italic)),
         ("AutoLeading".into(), E::Bool(s.leading_pt.is_none())),
         ("Leading".into(), real(s.leading_pt.unwrap_or(0.0) / k)),
         ("HorizontalScale".into(), real(s.horizontal_scale)),
@@ -260,15 +264,16 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
     let mut looked_up = std::collections::HashMap::new();
     for (ri, n) in spans {
         let s = runs.get(ri).map_or(&default, |r| &r.style);
-        let font = *looked_up.entry(postscript_for(s)).or_insert_with_key(|name| txt2_font(fonts, name, seed_empty));
+        let (ps, faux_bold, faux_italic) = export_font_and_faux(s);
+        let font = *looked_up.entry(ps).or_insert_with_key(|name| txt2_font(fonts, name, seed_empty));
         let mut run = base.clone();
         let Some(style) = run.get_mut("0").and_then(|r| r.get_mut("0")).and_then(|r| r.get_mut("6")) else { return Ok(None) };
         if let Some(font) = font {
             style.set("0", E::Int(font));
         }
         style.set("1", real(s.size_pt * k));
-        style.set("2", E::Bool(s.faux_bold));
-        style.set("3", E::Bool(s.faux_italic));
+        style.set("2", E::Bool(faux_bold));
+        style.set("3", E::Bool(faux_italic));
         style.set("4", E::Bool(s.leading_pt.is_none()));
         style.set("5", real(s.leading_pt.unwrap_or(0.0) * k));
         style.set("6", real(s.horizontal_scale));
@@ -381,12 +386,15 @@ fn txt2_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
     let close = |a: f64, b: f64| (a - b).abs() <= 1e-3 * a.abs().max(b.abs()).max(1.0);
     let number = |key: &str, want: f32| style.get(key).and_then(E::as_f64).is_none_or(|v| close(v, f64::from(want)));
     let flag = |key: &str, want: bool| style.get(key).and_then(E::as_bool).is_none_or(|v| v == want);
+    // The reader takes an absent faux key as false, so a true expectation needs the key written.
+    let faux = |key: &str, want: bool| style.get(key).and_then(E::as_bool).unwrap_or(false) == want;
     let font = style.get("0").and_then(E::as_i64).and_then(|i| usize::try_from(i).ok()).and_then(|i| fonts.get(i)).and_then(|f| f.path(&["0", "0", "0"]));
-    if font.and_then(E::as_str).is_some_and(|name| name != postscript_for(s)) {
+    let (ps, faux_bold, faux_italic) = export_font_and_faux(s);
+    if font.and_then(E::as_str).is_some_and(|name| name != ps) {
         return false;
     }
     let auto_leading = s.leading_pt.is_none();
-    if !(number("1", s.size_pt * k) && flag("2", s.faux_bold) && flag("3", s.faux_italic) && flag("4", auto_leading)) {
+    if !(number("1", s.size_pt * k) && faux("2", faux_bold) && faux("3", faux_italic) && flag("4", auto_leading)) {
         return false;
     }
     // An automatic leading's value is Photoshop's own; only a set one is ours to compare.
@@ -493,17 +501,21 @@ fn put_txt2_tsume(runs: &mut [E], tsume: Option<f32>) {
 }
 
 /// Whether one legacy `Features` dictionary agrees with `s`: [`txt2_style_agrees`] for the named
-/// keys. A key the file's run lacks, or holds as another type, is no evidence of an edit. Only a missing `Tsume` counts, as 0:
-/// some files lack the key, and tsume set in one has to reach it.
+/// keys. A key the file's run lacks, or holds as another type, is no evidence of an edit — except
+/// `Tsume` (absent counts as 0) and `FauxBold`/`FauxItalic` (absent counts as `false`, so a style
+/// expecting `true` forces a restyle that writes them).
 fn td_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
     let close = |a: f64, b: f64| (a - b).abs() <= 1e-3 * a.abs().max(b.abs()).max(1.0);
     let number = |key: &str, want: f32| style.get(key).and_then(E::as_f64).is_none_or(|v| close(v, f64::from(want)));
     let flag = |key: &str, want: bool| style.get(key).and_then(E::as_bool).is_none_or(|v| v == want);
-    if style.get("Font").and_then(E::as_i64).and_then(|i| td_font_name(fonts, i)).is_some_and(|name| name != postscript_for(s)) {
+    // The reader takes an absent faux key as false, so a true expectation needs the key written.
+    let faux = |key: &str, want: bool| style.get(key).and_then(E::as_bool).unwrap_or(false) == want;
+    let (ps, faux_bold, faux_italic) = export_font_and_faux(s);
+    if style.get("Font").and_then(E::as_i64).and_then(|i| td_font_name(fonts, i)).is_some_and(|name| name != ps) {
         return false;
     }
     let auto_leading = s.leading_pt.is_none();
-    if !(number("FontSize", s.size_pt * k) && flag("FauxBold", s.faux_bold) && flag("FauxItalic", s.faux_italic) && flag("AutoLeading", auto_leading)) {
+    if !(number("FontSize", s.size_pt * k) && faux("FauxBold", faux_bold) && faux("FauxItalic", faux_italic) && flag("AutoLeading", auto_leading)) {
         return false;
     }
     if style.get("AutoLeading").and_then(E::as_bool) == Some(false) && !auto_leading && !number("Leading", s.leading_pt.unwrap_or(0.0) * k) {
@@ -604,12 +616,13 @@ fn td_restyled(entry: &E, layer: &TextLayer, fonts: &mut Vec<E>, dpi: f32) -> Op
         let s = runs.get(ri).map_or(&default, |r| &r.style);
         let mut run = base.clone();
         let features = run.get_mut("RunData")?.get_mut("StyleSheet")?.get_mut("Features")?;
-        if let Some(font) = td_font(fonts, &postscript_for(s)) {
+        let (ps, faux_bold, faux_italic) = export_font_and_faux(s);
+        if let Some(font) = td_font(fonts, &ps) {
             features.set("Font", E::Int(font));
         }
         features.set("FontSize", real(s.size_pt * k));
-        features.set("FauxBold", E::Bool(s.faux_bold));
-        features.set("FauxItalic", E::Bool(s.faux_italic));
+        features.set("FauxBold", E::Bool(faux_bold));
+        features.set("FauxItalic", E::Bool(faux_italic));
         features.set("AutoLeading", E::Bool(s.leading_pt.is_none()));
         // An automatic leading's value is Photoshop's own (`.01` in the files seen): kept.
         if let Some(leading) = s.leading_pt {
@@ -1498,8 +1511,9 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
     let mut at16 = 0i64;
     for (ri, pair, n) in pair_runs(&ed_text, &runs) {
         let Some(r) = runs.get(ri) else { continue };
-        let fi = font_index(postscript_for(&r.style));
-        let mut data = style_sheet_data(&r.style, fi, k);
+        let (ps, faux_bold, faux_italic) = export_font_and_faux(&r.style);
+        let fi = font_index(ps);
+        let mut data = style_sheet_data_with_faux(&r.style, fi, faux_bold, faux_italic, k);
         data.set("AutoKerning", E::Bool(pair.0));
         data.set("Kerning", E::Int(pair.1));
         // Keys the model doesn't hold (language, stroke, no-break, ...) stay as the run at the
@@ -1650,9 +1664,14 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
         rd.set("FontSet", fontset);
         if rd.get("StyleSheetSet").is_none() {
             let base = runs.first().map(|r| r.style.clone()).unwrap_or_default();
+            let (base_ps, base_faux_bold, base_faux_italic) = export_font_and_faux(&base);
+            let base_fi = fonts.iter().position(|f| *f == base_ps).unwrap_or(0);
             rd.set(
                 "StyleSheetSet",
-                E::Array(vec![E::Dict(vec![("Name".into(), E::String("Normal RGB".into())), ("StyleSheetData".into(), style_sheet_data(&base, 0, k))])]),
+                E::Array(vec![E::Dict(vec![
+                    ("Name".into(), E::String("Normal RGB".into())),
+                    ("StyleSheetData".into(), style_sheet_data_with_faux(&base, base_fi, base_faux_bold, base_faux_italic, k)),
+                ])]),
             );
         }
         if rd.get("ParagraphSheetSet").is_none() {
@@ -2013,5 +2032,38 @@ mod copy_budget_tests {
         let runs = (0..100).map(|i| TextRun { len: 1, style: CharStyle { size_pt: if i % 2 == 0 { 30.0 } else { 40.0 }, ..Default::default() } }).collect();
         let layer = TextLayer { text, runs, ..Default::default() };
         assert_eq!(td_restyled(&entry, &layer, &mut Vec::new(), 72.0), None);
+    }
+
+    /// Absent faux keys in a kept `Txt2` or legacy `Td` run count as `false`: they agree only when
+    /// `false` is expected, and disagree when the style expects synthesized or explicit faux bold
+    /// or italic so the run is restyled with explicit flags (#35372).
+    #[test]
+    fn absent_faux_keys_require_restyle_when_faux_is_expected() {
+        let txt2_fonts = vec![E::Dict(vec![("0".into(), E::Dict(vec![("0".into(), E::Dict(vec![("0".into(), E::String("JetBrainsMono-Regular".into()))]))]))])];
+        let td_fonts = vec![E::Dict(vec![(
+            "Resource".into(),
+            E::Dict(vec![("Identifier".into(), E::Dict(vec![("Name".into(), E::String("JetBrainsMono-Regular".into()))]))]),
+        )])];
+        let txt2_no_faux = E::Dict(vec![("0".into(), E::Int(0)), ("1".into(), E::Real(24.0))]);
+        let td_no_faux = E::Dict(vec![("Font".into(), E::Int(0)), ("FontSize".into(), E::Real(24.0))]);
+
+        let regular = CharStyle { font_family: crate::fonts::MONO_FAMILY.into(), weight: 400, italic: false, size_pt: 24.0, ..Default::default() };
+        assert!(super::txt2_style_agrees(&regular, &txt2_no_faux, &txt2_fonts, 1.0));
+        assert!(super::td_style_agrees(&regular, &td_no_faux, &td_fonts, 1.0));
+
+        // Synthesized bold/italic on Regular-only JetBrains Mono expects faux flags = true.
+        let synth_bold = CharStyle { weight: 700, ..regular.clone() };
+        assert!(!super::txt2_style_agrees(&synth_bold, &txt2_no_faux, &txt2_fonts, 1.0));
+        assert!(!super::td_style_agrees(&synth_bold, &td_no_faux, &td_fonts, 1.0));
+
+        let synth_italic = CharStyle { italic: true, ..regular.clone() };
+        assert!(!super::txt2_style_agrees(&synth_italic, &txt2_no_faux, &txt2_fonts, 1.0));
+        assert!(!super::td_style_agrees(&synth_italic, &td_no_faux, &td_fonts, 1.0));
+
+        // Explicit true flags in the kept run agree.
+        let txt2_with_bold = E::Dict(vec![("0".into(), E::Int(0)), ("1".into(), E::Real(24.0)), ("2".into(), E::Bool(true))]);
+        let td_with_bold = E::Dict(vec![("Font".into(), E::Int(0)), ("FontSize".into(), E::Real(24.0)), ("FauxBold".into(), E::Bool(true))]);
+        assert!(super::txt2_style_agrees(&synth_bold, &txt2_with_bold, &txt2_fonts, 1.0));
+        assert!(super::td_style_agrees(&synth_bold, &td_with_bold, &td_fonts, 1.0));
     }
 }
