@@ -1366,4 +1366,40 @@ fn type_info_and_create_report_missing_glyphs_and_fallback_faces() {
         ]),
         "only the JetBrains Mono run reports the missing glyph: {multi_info}"
     );
+
+    // Alternating multibyte uncovered and covered characters convert to exact character offsets
+    // in a single forward pass.
+    let alt_text = "\u{f0000}A\u{250}é\u{f0000}B";
+    let alt_create = s.execute("type.create", json!({"x": 10, "y": 160, "text": alt_text, "font": "JetBrains Mono", "size": 24})).unwrap();
+    let alt_info = s.execute("type.info", json!({"layer": alt_create["layer"]})).unwrap();
+    assert_eq!(
+        alt_info["missingGlyphs"],
+        json!([
+            {
+                "start": 0,
+                "end": 1,
+                "text": "\u{f0000}",
+                "requestedFont": "JetBrains Mono",
+                "fallbackFamily": null,
+                "fallbackPostscriptName": null,
+            },
+            {
+                "start": 2,
+                "end": 3,
+                "text": "\u{250}",
+                "requestedFont": "JetBrains Mono",
+                "fallbackFamily": "Inter",
+                "fallbackPostscriptName": "Inter-Regular",
+            },
+            {
+                "start": 4,
+                "end": 5,
+                "text": "\u{f0000}",
+                "requestedFont": "JetBrains Mono",
+                "fallbackFamily": null,
+                "fallbackPostscriptName": null,
+            },
+        ]),
+        "alternating multibyte ranges should map to exact char offsets: {alt_info}"
+    );
 }

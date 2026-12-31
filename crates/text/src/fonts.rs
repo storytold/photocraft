@@ -306,6 +306,18 @@ pub struct InstalledUpdate {
 
 /// Check the glyphs for a cluster after the same offset-preserving casing that layout applies.
 fn covers_grapheme(grapheme: &str, uppercase: bool, nominal: impl Fn(char) -> bool, variant: impl Fn(char, char) -> Option<MapVariant>) -> bool {
+    covers_grapheme_inner(grapheme, uppercase, false, nominal, variant)
+}
+
+/// Like [`covers_grapheme`], with optional exemption of invisible joiners (U+200C, U+200D, U+2060)
+/// for missing-glyph diagnostics where joiners carry no ink of their own.
+fn covers_grapheme_inner(
+    grapheme: &str,
+    uppercase: bool,
+    skip_joiners: bool,
+    nominal: impl Fn(char) -> bool,
+    variant: impl Fn(char, char) -> Option<MapVariant>,
+) -> bool {
     let covered = |ch, selector: Option<char>| {
         let Some(selector) = selector else { return nominal(ch) };
         match variant(ch, selector) {
@@ -316,6 +328,9 @@ fn covers_grapheme(grapheme: &str, uppercase: bool, nominal: impl Fn(char) -> bo
     };
     let mut chars = grapheme.chars().peekable();
     while let Some(ch) = chars.next() {
+        if skip_joiners && crate::layout::lines::invisible_joiner(ch) {
+            continue;
+        }
         let selector = chars.next_if(|&next| matches!(next, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}'));
         let mapped = uppercase.then(|| ch.to_uppercase()).filter(|upper| upper.clone().map(char::len_utf8).sum::<usize>() == ch.len_utf8());
         let supported = if let Some(upper) = mapped {
@@ -335,6 +350,8 @@ fn covers_grapheme(grapheme: &str, uppercase: bool, nominal: impl Fn(char) -> bo
 /// Splits `text` into extended grapheme cluster byte spans `(start, end)`.
 /// Groups combining marks (`Extend`, `SpacingMark`), variation selectors (`Extend`),
 /// `ZWJ` sequences, and `\r\n` pairs so [`covers_grapheme`] sees complete clusters.
+/// Control characters end their own span (except `\r\n`) so following combining marks
+/// are handled independently.
 fn grapheme_spans(text: &str) -> Vec<(usize, usize)> {
     use icu_properties::CodePointMapData;
     use icu_properties::props::GraphemeClusterBreak as G;
@@ -349,6 +366,10 @@ fn grapheme_spans(text: &str) -> Vec<(usize, usize)> {
             if let Some((ni, next)) = chars.next() {
                 end = ni + next.len_utf8();
             }
+            spans.push((start, end));
+            continue;
+        }
+        if first.is_control() {
             spans.push((start, end));
             continue;
         }
@@ -862,8 +883,27 @@ impl FontDb {
         Some(covers_grapheme(grapheme, uppercase, |ch| cmap.map(ch).is_some_and(|id| id.to_u32() != 0), |ch, selector| cmap.map_variant(ch, selector)))
     }
 
-    /// If `family`'s matched face for `(weight, italic)` covers `grapheme`, returns
-    /// `(family_name, postscript_name)`.
+    /// Like [`Self::face_covers`], but skips invisible joiners (`U+200C`, `U+200D`, `U+2060`)
+    /// so missing-glyph diagnostics do not flag covered clusters that contain unmapped joiners.
+    fn face_covers_diagnostic(&mut self, family: &str, weight: u16, italic: bool, caps: Caps, grapheme: &str) -> Option<bool> {
+        let family = self.family_info(family)?;
+        let slant = if italic { FontStyle::Italic } else { FontStyle::Normal };
+        let face = family.match_font(FontWidth::default(), slant, FontWeight::new(weight.clamp(1, 1000) as f32), true)?;
+        let data = face.load(Some(&mut self.fcx.source_cache))?;
+        let font = skrifa::FontRef::from_index(data.as_ref(), face.index()).ok()?;
+        let uppercase = caps == Caps::AllCaps || (caps == Caps::SmallCaps && !Self::has_gsub_feature(&font, Tag::new(b"smcp")));
+        let cmap = font.charmap();
+        Some(covers_grapheme_inner(
+            grapheme,
+            uppercase,
+            true,
+            |ch| cmap.map(ch).is_some_and(|id| id.to_u32() != 0),
+            |ch, selector| cmap.map_variant(ch, selector),
+        ))
+    }
+
+    /// If `family`'s matched face for `(weight, italic)` covers `grapheme` (skipping invisible
+    /// joiners), returns `(family_name, postscript_name)`.
     fn face_coverage_face(&mut self, family: &str, weight: u16, italic: bool, caps: Caps, grapheme: &str) -> Option<(String, Option<String>)> {
         let info = self.family_info(family)?;
         let family_name = info.name().to_owned();
@@ -873,7 +913,13 @@ impl FontDb {
         let font = skrifa::FontRef::from_index(data.as_ref(), face.index()).ok()?;
         let uppercase = caps == Caps::AllCaps || (caps == Caps::SmallCaps && !Self::has_gsub_feature(&font, Tag::new(b"smcp")));
         let cmap = font.charmap();
-        if !covers_grapheme(grapheme, uppercase, |ch| cmap.map(ch).is_some_and(|id| id.to_u32() != 0), |ch, selector| cmap.map_variant(ch, selector)) {
+        if !covers_grapheme_inner(
+            grapheme,
+            uppercase,
+            true,
+            |ch| cmap.map(ch).is_some_and(|id| id.to_u32() != 0),
+            |ch, selector| cmap.map_variant(ch, selector),
+        ) {
             return None;
         }
         let postscript_name = font.localized_strings(StringId::POSTSCRIPT_NAME).english_or_first().map(|s| s.to_string()).filter(|s| !s.is_empty());
@@ -886,11 +932,14 @@ impl FontDb {
     ///
     /// Control characters (such as `\n`, `\r`, `\t`) are skipped, matching [`Self::typing_fallback`].
     pub fn missing_glyph_runs(&mut self, layer: &TextLayer) -> Vec<MissingGlyphRun> {
+        use std::borrow::Cow;
+
         if layer.text.is_empty() {
             return Vec::new();
         }
         let mut out: Vec<MissingGlyphRun> = Vec::new();
-        let mut fallback_families: Option<Vec<String>> = None;
+        let mut base_fallback_families: Option<Vec<String>> = None;
+        let mut digit_ctx = crate::digits::Context::default();
         let mut at = 0usize;
         for run in layer.char_runs() {
             let end = at.saturating_add(run.len).min(layer.text.len());
@@ -904,38 +953,81 @@ impl FontDb {
             }
             let requested_font = if run.style.font_family.is_empty() { DEFAULT_FAMILY.to_owned() } else { run.style.font_family.clone() };
             let mut selected = run.style.clone();
+            crate::layout::adopt_postscript_face(self, &mut selected);
             if selected.font_family.is_empty() {
                 selected.font_family = DEFAULT_FAMILY.to_owned();
             }
             self.select_named_face(&mut selected);
+            let serif_run = crate::craft_fonts::is_serif_family(&selected.font_family);
+            let mut run_fallback_families: Option<Vec<String>> = None;
 
             type FallbackFace = (Option<String>, Option<String>);
-            let mut by_grapheme: HashMap<&str, Option<FallbackFace>> = HashMap::new();
+            let mut by_grapheme: HashMap<String, Option<FallbackFace>> = HashMap::new();
             for (rel_start, rel_end) in grapheme_spans(slice) {
                 let Some(grapheme) = slice.get(rel_start..rel_end) else {
                     continue;
                 };
-                let missing = if let Some(cached) = by_grapheme.get(grapheme) {
+                // Apply the same digit transformation and per-paragraph context as layout shaping,
+                // while keeping `at + rel_start..at + rel_end` in the original layer text.
+                let mut transformed: Option<String> = None;
+                for (ci, ch) in grapheme.char_indices() {
+                    if matches!(ch, '\r' | '\n') {
+                        digit_ctx = crate::digits::Context::default();
+                        if let Some(buf) = &mut transformed {
+                            buf.push(ch);
+                        }
+                        continue;
+                    }
+                    let drawn = crate::digits::styled(ch, selected.digits, digit_ctx);
+                    digit_ctx.see(ch);
+                    if drawn != ch {
+                        let buf = transformed.get_or_insert_with(|| grapheme[..ci].to_owned());
+                        buf.push(drawn);
+                    } else if let Some(buf) = &mut transformed {
+                        buf.push(ch);
+                    }
+                }
+                let rendered: Cow<'_, str> = match transformed {
+                    Some(buf) => Cow::Owned(buf),
+                    None => Cow::Borrowed(grapheme),
+                };
+                let missing = if let Some(cached) = by_grapheme.get(rendered.as_ref()) {
                     cached.clone()
                 } else {
-                    let computed = if grapheme.is_empty()
-                        || grapheme.chars().any(char::is_control)
-                        || self.face_covers(&selected.font_family, selected.weight, selected.italic, selected.caps, grapheme) == Some(true)
+                    let computed = if rendered.is_empty()
+                        || rendered.chars().any(char::is_control)
+                        || self.face_covers_diagnostic(&selected.font_family, selected.weight, selected.italic, selected.caps, rendered.as_ref()) == Some(true)
                     {
                         None
                     } else {
-                        if fallback_families.is_none() {
+                        if base_fallback_families.is_none() {
                             self.register_fallbacks_for(&layer.text);
-                            fallback_families = Some(self.fallback_stack().map(str::to_owned).collect());
+                            if rendered.as_ref() != grapheme {
+                                self.register_fallbacks_for(rendered.as_ref());
+                            }
+                            base_fallback_families = Some(self.fallback_stack().map(str::to_owned).collect());
                         }
-                        let resolved = fallback_families
-                            .as_deref()
-                            .unwrap_or(&[])
-                            .iter()
-                            .find_map(|family| self.face_coverage_face(family, run.style.weight, run.style.italic, run.style.caps, grapheme));
+                        let find_in_stack = |db: &mut Self, families: &[String]| {
+                            families.iter().find_map(|family| db.face_coverage_face(family, selected.weight, selected.italic, selected.caps, rendered.as_ref()))
+                        };
+                        let resolve_for_run = |db: &mut Self, base: &[String], run_cache: &mut Option<Vec<String>>| {
+                            if serif_run {
+                                let ordered = run_cache.get_or_insert_with(|| crate::craft_fonts::mincho_first(base));
+                                find_in_stack(db, ordered)
+                            } else {
+                                find_in_stack(db, base)
+                            }
+                        };
+                        let mut resolved = resolve_for_run(self, base_fallback_families.as_deref().unwrap_or(&[]), &mut run_fallback_families);
+                        if resolved.is_none() && rendered.as_ref() != grapheme {
+                            self.register_fallbacks_for(rendered.as_ref());
+                            base_fallback_families = Some(self.fallback_stack().map(str::to_owned).collect());
+                            run_fallback_families = None;
+                            resolved = resolve_for_run(self, base_fallback_families.as_deref().unwrap_or(&[]), &mut run_fallback_families);
+                        }
                         Some(resolved.map_or((None, None), |(family, ps)| (Some(family), ps)))
                     };
-                    by_grapheme.insert(grapheme, computed.clone());
+                    by_grapheme.insert(rendered.into_owned(), computed.clone());
                     computed
                 };
                 if let Some((fallback_family, fallback_postscript_name)) = missing {
@@ -2360,6 +2452,177 @@ mod tests {
             ..Default::default()
         };
         assert!(db.missing_glyph_runs(&caps_layer).is_empty());
+    }
+
+    /// Combining marks following control characters are checked independently while CRLF stays
+    /// grouped as a single control span (#35374).
+    #[test]
+    fn missing_glyph_runs_separates_combining_marks_from_control_chars() {
+        use photocraft_doc::TextLayer;
+
+        assert_eq!(super::grapheme_spans("\r\n\u{1ab0}"), vec![(0, 2), (2, 5)]);
+        assert_eq!(super::grapheme_spans("\n\u{1ab0}"), vec![(0, 1), (1, 4)]);
+
+        let mut db = super::FontDb::new();
+        let text = "\n\u{1ab0}".to_string();
+        let layer = TextLayer { text: text.clone(), font_family: super::DEFAULT_FAMILY.into(), ..Default::default() };
+        let runs = db.missing_glyph_runs(&layer);
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert_eq!(runs[0].range, 1..text.len());
+        assert_eq!(&text[runs[0].range.clone()], "\u{1ab0}");
+    }
+
+    /// PostScript face adoption and resolved weight/slant match layout shaping, while preserving
+    /// the original requested family name (#35374).
+    #[test]
+    fn missing_glyph_runs_adopts_postscript_face_and_resolved_weight() {
+        use photocraft_doc::TextLayer;
+        use photocraft_doc::text::{CharStyle, TextRun};
+
+        let mut db = super::FontDb::new();
+
+        // Requested family is Inter, but PostScript name adopts JetBrainsMono-Regular which lacks
+        // `\u{0250}`, so layout falls back to Inter-Regular while keeping `requested_font = "Inter"`.
+        let adopted = TextLayer {
+            text: "\u{0250}".into(),
+            font_family: super::DEFAULT_FAMILY.into(),
+            runs: vec![TextRun {
+                len: "\u{0250}".len(),
+                style: CharStyle { font_family: super::DEFAULT_FAMILY.into(), postscript_name: Some("JetBrainsMono-Regular".into()), ..Default::default() },
+            }],
+            ..Default::default()
+        };
+        let runs = db.missing_glyph_runs(&adopted);
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert_eq!(runs[0].requested_font, super::DEFAULT_FAMILY);
+        assert_eq!(runs[0].fallback_family.as_deref(), Some(super::DEFAULT_FAMILY));
+        assert_eq!(runs[0].fallback_postscript_name.as_deref(), Some("Inter-Regular"));
+
+        // Requested weight is 700, but `postscript_name` pins JetBrainsMono-Regular (weight 400),
+        // so fallback matching uses resolved weight 400 (`Inter-Regular`, not `Inter-SemiBold`).
+        let pinned_weight = TextLayer {
+            text: "\u{0250}".into(),
+            font_family: super::MONO_FAMILY.into(),
+            runs: vec![TextRun {
+                len: "\u{0250}".len(),
+                style: CharStyle {
+                    font_family: super::MONO_FAMILY.into(),
+                    weight: 700,
+                    postscript_name: Some("JetBrainsMono-Regular".into()),
+                    ..Default::default()
+                },
+            }],
+            ..Default::default()
+        };
+        let runs = db.missing_glyph_runs(&pinned_weight);
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert_eq!(runs[0].fallback_family.as_deref(), Some(super::DEFAULT_FAMILY));
+        assert_eq!(runs[0].fallback_postscript_name.as_deref(), Some("Inter-Regular"));
+    }
+
+    /// Invisible joiners (U+200C, U+200D, U+2060) have no ink of their own and do not cause
+    /// covered clusters to be reported missing, while clusters with an unmapped base character
+    /// followed by a joiner are still reported (#35374).
+    #[test]
+    fn missing_glyph_runs_exempts_invisible_joiners_only() {
+        use photocraft_doc::TextLayer;
+
+        let mut db = super::FontDb::new();
+        for text in ["A\u{200d}A", "A\u{200c}A", "A\u{2060}A"] {
+            let layer = TextLayer { text: text.into(), font_family: super::MONO_FAMILY.into(), ..Default::default() };
+            assert!(db.missing_glyph_runs(&layer).is_empty(), "{text:?} should not be reported missing");
+        }
+
+        // Unmapped base character followed by a joiner is still reported as one cluster.
+        let unmapped = "\u{f0000}\u{200d}".to_string();
+        let layer = TextLayer { text: unmapped.clone(), font_family: super::MONO_FAMILY.into(), ..Default::default() };
+        let runs = db.missing_glyph_runs(&layer);
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert_eq!(runs[0].range, 0..unmapped.len());
+        assert_eq!(runs[0].fallback_family, None);
+
+        // Fallback-covered base character followed by a joiner resolves to its fallback face.
+        let fallback_joined = "\u{0250}\u{200d}".to_string();
+        let layer = TextLayer { text: fallback_joined.clone(), font_family: super::MONO_FAMILY.into(), ..Default::default() };
+        let runs = db.missing_glyph_runs(&layer);
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert_eq!(runs[0].range, 0..fallback_joined.len());
+        assert_eq!(runs[0].fallback_family.as_deref(), Some(super::DEFAULT_FAMILY));
+    }
+
+    /// Digit styles and per-paragraph contextual digit context are applied before checking
+    /// coverage, while reported ranges preserve original text byte offsets (#35374).
+    #[test]
+    fn missing_glyph_runs_checks_styled_digits_with_paragraph_context() {
+        use photocraft_doc::TextLayer;
+        use photocraft_doc::text::{CharStyle, Digits, TextRun};
+
+        let mut db = super::FontDb::new();
+
+        // ASCII `1` styled as Devanagari renders U+0967, which JetBrains Mono does not cover.
+        let devanagari = TextLayer {
+            text: "1".into(),
+            font_family: super::MONO_FAMILY.into(),
+            runs: vec![TextRun { len: 1, style: CharStyle { font_family: super::MONO_FAMILY.into(), digits: Digits::Devanagari, ..Default::default() } }],
+            ..Default::default()
+        };
+        let runs = db.missing_glyph_runs(&devanagari);
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert_eq!(runs[0].range, 0..1);
+        assert_eq!(runs[0].requested_font, super::MONO_FAMILY);
+
+        // Devanagari U+0967 styled as Western renders covered ASCII `1`.
+        let western = TextLayer {
+            text: "\u{0967}".into(),
+            font_family: super::MONO_FAMILY.into(),
+            runs: vec![TextRun {
+                len: "\u{0967}".len(),
+                style: CharStyle { font_family: super::MONO_FAMILY.into(), digits: Digits::Western, ..Default::default() },
+            }],
+            ..Default::default()
+        };
+        assert!(db.missing_glyph_runs(&western).is_empty());
+
+        // Contextual digits: after Devanagari `\u{0915}`, `1` renders as U+0967 (missing),
+        // while after a paragraph break `\n`, context resets so `1` renders as Western `1` (covered).
+        let text = "\u{0915} 1\n1".to_string();
+        let contextual = TextLayer {
+            text: text.clone(),
+            font_family: super::MONO_FAMILY.into(),
+            runs: vec![TextRun {
+                len: text.len(),
+                style: CharStyle { font_family: super::MONO_FAMILY.into(), digits: Digits::Contextual, ..Default::default() },
+            }],
+            ..Default::default()
+        };
+        let runs = db.missing_glyph_runs(&contextual);
+        // `\u{0915}` is missing at 0..3, space is covered, first `1` is missing at 4..5, second `1` is covered.
+        let reported: Vec<&str> = runs.iter().map(|r| &text[r.range.clone()]).collect();
+        assert_eq!(reported, vec!["\u{0915}", "1"], "{runs:?}");
+        assert_eq!(runs[1].range, 4..5);
+    }
+
+    /// Serif runs reorder Japanese craft-font fallbacks with `mincho_first`, matching layout (#35374).
+    #[test]
+    fn missing_glyph_runs_applies_mincho_first_for_serif_runs() {
+        use photocraft_doc::TextLayer;
+
+        let fams = crate::craft_fonts::japanese_families();
+        let has_gothic = fams.iter().any(|f| !f.contains("Mincho"));
+        let has_mincho = fams.iter().any(|f| f.contains("Mincho"));
+        if !(has_gothic && has_mincho) {
+            eprintln!("skipped: built without both Gothic and Mincho craft-fonts");
+            return;
+        }
+        let mut db = super::FontDb::new();
+        let serif = TextLayer { text: "日".into(), font_family: "Example Serif".into(), ..Default::default() };
+        let sans = TextLayer { text: "日".into(), font_family: "Example Sans".into(), ..Default::default() };
+        let serif_runs = db.missing_glyph_runs(&serif);
+        let sans_runs = db.missing_glyph_runs(&sans);
+        assert_eq!(serif_runs.len(), 1, "{serif_runs:?}");
+        assert_eq!(sans_runs.len(), 1, "{sans_runs:?}");
+        assert!(serif_runs[0].fallback_family.as_deref().is_some_and(|f| f.contains("Mincho")), "{serif_runs:?}");
+        assert!(sans_runs[0].fallback_family.as_deref().is_some_and(|f| !f.contains("Mincho")), "{sans_runs:?}");
     }
 }
 

@@ -1528,11 +1528,29 @@ fn previous_layer_names(text: &str) -> [String; 2] {
 }
 
 fn missing_glyphs_json(text: &str, runs: Vec<photocraft_text::MissingGlyphRun>) -> Vec<Value> {
+    let mut prev_byte = 0usize;
+    let mut prev_char = 0usize;
+    let mut advance = |byte_idx: usize| -> usize {
+        let clamped = byte_idx.min(text.len());
+        if clamped >= prev_byte
+            && let Some(seg) = text.get(prev_byte..clamped)
+        {
+            prev_char += seg.chars().count();
+            prev_byte = clamped;
+            return prev_char;
+        }
+        let count = text.char_indices().take_while(|&(i, _)| i < clamped).count();
+        prev_byte = clamped;
+        prev_char = count;
+        count
+    };
     runs.into_iter()
         .map(|m| {
+            let start = advance(m.range.start);
+            let end = advance(m.range.end);
             json!({
-                "start": char_at(text, m.range.start),
-                "end": char_at(text, m.range.end),
+                "start": start,
+                "end": end,
                 "text": text.get(m.range.start..m.range.end).unwrap_or(""),
                 "requestedFont": m.requested_font,
                 "fallbackFamily": m.fallback_family,
