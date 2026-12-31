@@ -12,12 +12,17 @@ const COMMAND: &str = "layer.videoLayers.restoreAllFrames";
 
 /// A blank video layer of three frames, the first two painted, shown at the second one.
 fn app() -> Box<PhotocraftApp> {
+    app_painted(2)
+}
+
+/// [`app`] with the first `frames` frames painted.
+fn app_painted(frames: i64) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.background_jobs = false;
     app.run("file.new", json!({"width": 16, "height": 12})).unwrap();
     app.run("timeline.create", json!({"duration": 3, "fps": 24})).unwrap();
     app.run("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
-    for frame in 0..2 {
+    for frame in 0..frames {
         app.run("timeline.setFrame", json!({"frame": frame})).unwrap();
         app.session
             .edit("Paint", |doc, active| {
@@ -85,6 +90,14 @@ fn the_question_is_about_the_layer_it_was_opened_for() {
     crate::dialogs::prompts_take(&mut app, &ctx);
     assert_eq!(state(&app), before, "the other layer keeps its paint");
     assert!(app.ui.status_error, "{}", app.ui.status);
+}
+
+#[test]
+fn one_painted_frame_is_restored_at_once() {
+    let mut app = app_painted(1);
+    assert!(state(&app).0);
+    pick(&mut app);
+    assert!(!asking(&app) && !state(&app).0);
 }
 
 #[test]

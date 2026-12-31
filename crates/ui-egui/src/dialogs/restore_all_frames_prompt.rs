@@ -22,10 +22,11 @@ impl RestoreAllAsk {
     }
 }
 
-/// Whether command `id` asks first: it came through `menus::invoke` without parameters, and a frame is painted.
+/// Whether command `id` asks first: it came through `menus::invoke` without parameters, and several frames are painted. A
+/// layer with one painted frame was not measured and is restored at once.
 pub(crate) fn asks(app: &PhotocraftApp, id: &str, params: &Value) -> bool {
     let plain = params.is_null() || params.as_object().is_some_and(|object| object.is_empty());
-    id == COMMAND && plain && !app.automation_input && !app.programmatic_playback && app.session.is_enabled(COMMAND)
+    id == COMMAND && plain && !app.automation_input && !app.programmatic_playback && photocraft_engine::video_cmds::several_frames_painted(&app.session)
 }
 
 /// Opens the question for the active layer; `None` without one. Refused while another question is open.
