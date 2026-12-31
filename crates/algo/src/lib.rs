@@ -128,6 +128,8 @@ mod selection_blur;
 pub mod separable;
 mod shape_blur;
 mod sharpen;
+#[cfg(test)]
+mod smart_sharpen_gaussian_tests;
 mod square_dilate;
 pub mod stack;
 mod stylize;

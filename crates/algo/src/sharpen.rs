@@ -43,22 +43,55 @@ pub(crate) fn unsharp(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f3
     exact::run(src, out, ctx, amount, radius, threshold, &Interrupt::NONE).unwrap_or_default()
 }
 
+/// Current Smart Sharpen (Remove: Gaussian Blur) narrows the Gaussian and softens the dark
+/// halo slightly more than the light halo (#32020). Fitted to the measured 8-bit edges
+/// (64->192, 20->60, 195->235) and single-pixel impulse at Amount 100%, Radius 3 px,
+/// Reduce Noise 0% (max error 1 level across all measured samples).
+const SMART_GAUSSIAN_RADIUS_SCALE: f32 = 0.72;
+const SMART_GAUSSIAN_POS_GAIN: f32 = 0.94;
+const SMART_GAUSSIAN_NEG_GAIN: f32 = 0.83;
+
+pub(crate) fn smart_radius(radius: f32, legacy: bool) -> f32 {
+    if legacy { radius } else { radius * SMART_GAUSSIAN_RADIUS_SCALE }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct SmartGaussian {
+    pub(crate) amount: f32,
+    pub(crate) radius: f32,
+    pub(crate) reduce_noise: f32,
+    pub(crate) legacy: bool,
+}
+
 pub(crate) fn smart(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, reduce_noise: f32) -> Vec<f32> {
     smart_with(src, out, ctx, amount, radius, reduce_noise, &Interrupt::NONE).unwrap_or_default()
 }
 
 pub(crate) fn smart_with(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, reduce_noise: f32, ctl: &Interrupt) -> Option<Vec<f32>> {
-    exact::run_with(src, out, ctx, radius, ctl, smart_combine(amount, reduce_noise))
+    smart_with_gaussian(src, out, ctx, SmartGaussian { amount, radius, reduce_noise, legacy: false }, ctl)
+}
+
+pub(crate) fn smart_with_gaussian(src: &Image, out: Rect, ctx: &Ctx, params: SmartGaussian, ctl: &Interrupt) -> Option<Vec<f32>> {
+    if params.radius.is_nan() || params.radius > exact::MAX_RADIUS {
+        return None;
+    }
+    exact::run_with(src, out, ctx, smart_radius(params.radius, params.legacy), ctl, smart_combine_for(params.amount, params.reduce_noise, params.legacy))
 }
 
 pub(crate) fn smart_combine(amount: f32, reduce_noise: f32) -> impl Fn(f32, f32) -> f32 {
+    smart_combine_for(amount, reduce_noise, false)
+}
+
+pub(crate) fn smart_combine_for(amount: f32, reduce_noise: f32, legacy: bool) -> impl Fn(f32, f32) -> f32 {
     let k = amount / 100.0;
     let nr = (reduce_noise / 100.0).clamp(0.0, 1.0);
+    let (pos_gain, neg_gain) = if legacy { (1.0, 1.0) } else { (SMART_GAUSSIAN_POS_GAIN, SMART_GAUSSIAN_NEG_GAIN) };
     move |o, b| {
         let d = o - b;
         // Suppress small (noise-level) differences.
         let keep = 1.0 - nr * (-(d.abs() * 40.0)).exp();
-        o + k * d * keep
+        let gain = if d >= 0.0 { pos_gain } else { neg_gain };
+        o + k * gain * d * keep
     }
 }
 

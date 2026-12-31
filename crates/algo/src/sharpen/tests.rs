@@ -222,18 +222,17 @@ fn smart_sharpen_keeps_selected_pixels_identical_to_the_original_kernel() {
         let ctx = Ctx { bounds: area, mode: format.mode, alpha: format.alpha };
         for (radius, reduce_noise) in [(0.1, 0.0), (1.0, 10.0), (64.0, 100.0)] {
             let original = Image::read_clamped(&surface, area.inflate((radius * 3.0_f32).ceil() as i32), area);
-            let kernel = reference::gaussian_kernel(radius);
+            let kernel = reference::gaussian_kernel(smart_radius(radius, false));
             let blurred = reference::conv_sep(&original, area, &kernel, &kernel, format.alpha);
             let mut expected = original.crop(area);
             let channels = format.channels();
+            let combine = smart_combine(500.0, reduce_noise);
             for (pixel, blurred) in expected.chunks_exact_mut(channels).zip(blurred.chunks_exact(channels)) {
                 if format.alpha && pixel[channels - 1] <= 0.0 {
                     continue;
                 }
                 for (original, blurred) in pixel.iter_mut().zip(blurred).take(format.mode.color_channels()) {
-                    let delta = *original - blurred;
-                    let keep = 1.0 - reduce_noise / 100.0 * (-(delta.abs() * 40.0)).exp();
-                    *original += 5.0 * delta * keep;
+                    *original = combine(*original, *blurred);
                 }
             }
             same_bits(&smart(&original, area, &ctx, 500.0, radius, reduce_noise), &expected);
