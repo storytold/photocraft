@@ -244,7 +244,7 @@ fn load(s: &mut Session, p: &Value) -> Result<Value> {
 /// The black and white input of a 256-bin histogram with 0.1 % clipped at each end, as Image › Auto
 /// Contrast finds them; the whole range when the two would come closer than Levels allows.
 fn clipped_inputs(histogram: &[u64; 256]) -> (f32, f32) {
-    let (black, white) = crate::edit_cmds::clip_points(histogram, 0.001);
+    let (black, white) = crate::edit_cmds::clip_points(histogram, [0.001; 2]);
     // In whole levels: the difference of two f32 fractions two levels apart can round to just under 2/255.
     if ((white - black) * 255.0).round() < 2.0 { (0.0, 1.0) } else { (black, white) }
 }
