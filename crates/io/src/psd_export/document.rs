@@ -148,6 +148,21 @@ fn document_to_psd_by_mode(
     Ok((file, warnings, true))
 }
 
+/// The Duotone a PSD of `doc` is written with. Photoshop has only 8-bit Duotone: it refuses to open a 16-bit one.
+fn written_duotone(doc: &Document) -> Option<&photocraft_doc::Duotone> {
+    let fmt = doc.pixel_format();
+    doc.duotone.as_ref().filter(|d| !d.inks.is_empty() && doc.mode == ColorMode::Duotone && fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8)
+}
+
+/// Whether a PSD of `doc` holds the real merged image even when the save asks for a placeholder
+/// ([`PsdExportOptions::maximize_compatibility`] off): a Duotone needs it, and a file without layers holds nothing else.
+pub fn psd_always_has_merged_image(doc: &Document) -> bool {
+    doc.mode == ColorMode::Multichannel
+        || crate::palette_map::is_written(doc)
+        || written_duotone(doc).is_some()
+        || doc.layers.iter().all(|l| matches!(l.content, LayerContent::Filter(_)))
+}
+
 fn export_supported_document(
     doc: &Document,
     opts: &PsdExportOptions,
@@ -158,17 +173,18 @@ fn export_supported_document(
     patterns: Option<&[photocraft_doc::PsdGlobalBlock]>,
 ) -> Result<(PsdFile, Vec<String>), crate::IoError> {
     // A Duotone is written over its grey plate with its inks: the block it was imported with,
-    // verbatim, while the inks are unedited, else one made from them (`duotone_map`). Photoshop
-    // has only 8-bit Duotone: it refuses to open a 16-bit one.
-    let duotone_inks: Option<Vec<u8>> = doc
-        .duotone
-        .as_ref()
-        .filter(|d| !d.inks.is_empty() && doc.mode == ColorMode::Duotone && fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8)
-        .map(|d| d.psd_raw.as_deref().map_or_else(|| crate::duotone_map::write(d), <[u8]>::to_vec));
+    // verbatim, while the inks are unedited, else one made from them (`duotone_map`).
+    let duotone_inks: Option<Vec<u8>> = written_duotone(doc).map(|d| d.psd_raw.as_deref().map_or_else(|| crate::duotone_map::write(d), <[u8]>::to_vec));
     let sample = fmt.sample;
     let cc = fmt.mode.color_channels();
     let big = doc.size.width > 30_000 || doc.size.height > 30_000;
     let version = psd_version(doc, opts.force_psb);
+    let index_layer_locks = doc.layers.first().and_then(|layer| match &layer.content {
+        LayerContent::Raster(s) if crate::palette_map::index_layer_has_transparency(doc, s) => {
+            Some((layer.id, crate::palette_map::index_layer_locks_for_rgb(layer.locks)))
+        }
+        _ => None,
+    });
     let mut ex = Ex {
         ctl: *ctl,
         fmt,
@@ -193,7 +209,8 @@ fn export_supported_document(
         smart: SmartOut::new(doc, depth),
         patterns: doc.patterns.clone(),
         pattern_space: photocraft_compose::pattern::PatternSpace::of_pixels(doc),
-        background: psd_background(doc),
+        background: if index_layer_locks.is_none() { psd_background(doc) } else { None },
+        index_layer_locks,
         stage: {
             let raw = doc.size.area().saturating_mul(fmt.bytes_per_pixel() as u64).saturating_mul(doc.walk().len() as u64 + 1);
             super::stage::Stage::for_document(raw, opts.stage_on_scratch_from)

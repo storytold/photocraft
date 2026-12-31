@@ -216,7 +216,10 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         let samplers_changed = st.history.color_sampler_history_revision() != before.saved.history.color_sampler_history_revision()
             && (st.color_samplers != before.color_samplers || st.sampler_ids_held() != before.sampler_ids);
         // `first_ids` is unsaved bookkeeping, not content: a Background converted to a layer and back is no change.
-        let unchanged = *st.doc == Document { first_ids: st.doc.first_ids.clone(), ..before.doc.as_ref().clone() };
+        // A video layer's own equality is only its stack shape: frames changed behind an
+        // unchanged display (Reload Frame keeping the edits) are still a change.
+        let unchanged = *st.doc == Document { first_ids: st.doc.first_ids.clone(), ..before.doc.as_ref().clone() }
+            && crate::damage::same_video_frames(&st.doc, &before.doc);
         if unchanged && !symmetry_step && !samplers_changed {
             // Equal content can still have had its canvas turned (a blank one), which the before image follows.
             let canvas_state = st.doc.canvas_state;
