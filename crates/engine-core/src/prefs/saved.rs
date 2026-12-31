@@ -469,7 +469,9 @@ pub(super) fn stage_pref(s: &Session, candidate: &mut Candidate, path: &str, val
     }
     let mut next = candidate.prefs.clone();
     let mut color_changed = false;
-    if path.is_empty() || SECTIONS.iter().any(|(id, _)| *id == path) || matches!(path, "shortcuts" | "alternateShortcuts" | "menus" | "toolbar" | "globalLight")
+    if path.is_empty()
+        || SECTIONS.iter().any(|(id, _)| *id == path)
+        || matches!(path, "shortcuts" | "alternateShortcuts" | "menus" | "toolbar" | "globalLight" | "autoColorOptions")
     {
         // Whole section (or everything): merge the object key by key so each value is checked.
         let obj = value.as_object().ok_or_else(|| format!("`{path}` needs an object"))?;

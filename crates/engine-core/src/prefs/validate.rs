@@ -1,10 +1,11 @@
 use super::shortcuts::normalize_shortcut;
 use super::{
-    AppearanceMode, Ask, BrushTipOutlineWeight, CacheTileSize, CanvasBorder, CanvasColor, CheckerColors, CheckerSize, ColorPicker, ColumnUnit, ControlColor,
-    CredentialsDocuments, ExportLocation, ExportMetadata, FontPreview, GpuBackend, GuideLineStyle, HighlightColor, HudColorPicker, Interpolation, LineStyle,
-    LinuxDisplayServer, LogDestination, LogDetail, OtherCursor, PaintingCursor, PathOptionsColor, PlaybackPerformance, PointSize, PresetResolutionUnit,
-    PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth, RawIntent, RawResolutionUnit, RawSharpen, RawSharpenAmount, RenderingMode,
-    RightClickPaint, TabletInput, TextEngine, TransformationValues, TypeUnit, UiDensity, UiFontSize, UiScale, Unit, UnitsAndRulers, Value, WhenAppClosed,
+    AUTO_CLIP_RANGE, AppearanceMode, Ask, AutoAlgorithm, BrushTipOutlineWeight, CacheTileSize, CanvasBorder, CanvasColor, CheckerColors, CheckerSize,
+    ColorPicker, ColumnUnit, ControlColor, CredentialsDocuments, ExportLocation, ExportMetadata, FontPreview, GpuBackend, GuideLineStyle, HighlightColor,
+    HudColorPicker, Interpolation, LineStyle, LinuxDisplayServer, LogDestination, LogDetail, OtherCursor, PaintingCursor, PathOptionsColor,
+    PlaybackPerformance, PointSize, PresetResolutionUnit, PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth, RawIntent, RawResolutionUnit,
+    RawSharpen, RawSharpenAmount, RenderingMode, RightClickPaint, TabletInput, TextEngine, TransformationValues, TypeUnit, UiDensity, UiFontSize, UiScale,
+    Unit, UnitsAndRulers, Value, WhenAppClosed,
 };
 
 /// Preferences dialog sections in Photoshop's order: (id, title).
@@ -135,6 +136,7 @@ pub fn gpu_adapter_matches(name: &str, wanted: &str) -> bool {
 /// Choices of an enumerated preference (dotted path, e.g. `"cursors.painting"`).
 pub fn choices(path: &str) -> Option<&'static [&'static str]> {
     Some(match path {
+        "autoColorOptions.algorithm" => AutoAlgorithm::NAMES,
         "general.colorPicker" => ColorPicker::NAMES,
         "general.hudColorPicker" => HudColorPicker::NAMES,
         "general.imageInterpolation" => Interpolation::NAMES,
@@ -196,6 +198,7 @@ pub fn choices(path: &str) -> Option<&'static [&'static str]> {
 pub fn range(path: &str) -> Option<(f64, f64)> {
     Some(match path {
         "actions.pauseSeconds" => (1.0, 60.0),
+        "autoColorOptions.clipShadows" | "autoColorOptions.clipHighlights" => AUTO_CLIP_RANGE,
         "fileHandling.recentFileCount" => (0.0, 100.0),
         "tools.nudgeBundlePauseMs" => (100.0, 10_000.0),
         "tools.springLoadedTimingMs" => {

@@ -2655,6 +2655,53 @@ impl Default for CountGroupDefaults {
     }
 }
 
+choice! {
+    /// Auto Color Correction Options › Algorithms (#28047), in the dialog's order.
+    AutoAlgorithm {
+        Monochromatic = "monochromatic",
+        PerChannel = "perChannel",
+        DarkLight = "darkLight",
+        BrightnessContrast = "brightnessContrast",
+    } default BrightnessContrast
+}
+
+/// The Auto Clip fields' range in percent (#28045, #28047).
+pub const AUTO_CLIP_RANGE: (f64, f64) = (0.0, 9.99);
+
+/// Auto Color Correction Options › Save as defaults (#28047): the algorithm and the two Clip values the options dialog
+/// opens with, which Levels › Auto runs with, and whose clips Image › Auto Tone and Auto Contrast take when their call
+/// names none. Kept across restarts with the other preferences. As delivered: Enhance Brightness and Contrast, 0.10 %
+/// at each end.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AutoColorOptions {
+    pub algorithm: AutoAlgorithm,
+    /// The share of the samples the dark end leaves out, in percent, 0.00..=9.99.
+    #[serde(deserialize_with = "auto_clip_percent")]
+    pub clip_shadows: f64,
+    /// The share of the samples the light end leaves out, in percent, 0.00..=9.99.
+    #[serde(deserialize_with = "auto_clip_percent")]
+    pub clip_highlights: f64,
+}
+
+impl Default for AutoColorOptions {
+    fn default() -> Self {
+        Self { algorithm: AutoAlgorithm::default(), clip_shadows: 0.1, clip_highlights: 0.1 }
+    }
+}
+
+/// A saved Auto clip: a number within [`AUTO_CLIP_RANGE`] as given, rounded to two decimals. Anything else is refused, so
+/// `prefs.set` names the error and a settings file with such a value keeps the default for it.
+fn auto_clip_percent<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<f64, D::Error> {
+    let v = f64::deserialize(d)?;
+    let (lo, hi) = AUTO_CLIP_RANGE;
+    // The range is checked before rounding, as `prefs.set` and the Auto commands do: 9.994 is outside it.
+    if !v.is_finite() || !(lo..=hi).contains(&v) {
+        return Err(serde::de::Error::custom(format!("an Auto clip is a percentage from 0.00 to 9.99, got {v}")));
+    }
+    Ok((v * 100.0).round() / 100.0)
+}
+
 /// Layer Mask Display Options (double-click the layer mask's row in the Channels panel, or Mask
 /// Options… on its Layers thumbnail): the colour and opacity of the layer mask rubylith (`\`,
 /// ⇧⌥-click the thumbnail), as last confirmed in any document. Each document keeps its own
@@ -2890,6 +2937,8 @@ pub struct Preferences {
     pub script_events: ScriptEvents,
     /// Layer Mask Display Options: the layer mask rubylith's colour and opacity.
     pub layer_mask_overlay: LayerMaskOverlay,
+    /// Auto Color Correction Options › Save as defaults (#28047).
+    pub auto_color_options: AutoColorOptions,
     /// Layer › Layer Style › Global Light… default for new documents.
     #[serde(default, deserialize_with = "global_light")]
     pub global_light: photocraft_doc::GlobalLight,

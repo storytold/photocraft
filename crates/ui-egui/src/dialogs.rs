@@ -1105,10 +1105,6 @@ const ENGINE_READ: &[&str] = &[
 /// Preference entries a panel saves and restores itself, by key: the Brushes panel's view (#23603).
 const PANEL_VIEWS: &[&str] = &[crate::brush_panel::brushes::VIEW_PREF];
 
-/// Preference entries a dialog reads back itself from `Preferences.dialogs`, by key: the Auto Color Correction Options
-/// saved defaults (#25743). Moved, they would land in a memory scope nothing reads.
-const DIALOG_DEFAULTS: &[&str] = &[auto_color_options::DEFAULTS];
-
 /// Preference entries the engine reads that a workspace also remembers in the framework's store: they stay, and are
 /// copied there only while it holds none. An empty recorded Content-Aware Fill step plays with the engine's copy (#14254).
 const ENGINE_READ_SHARED: &[&str] = &[photocraft_engine::atn_cmds::CAF_WORKSPACE_PREFS];
@@ -1116,7 +1112,7 @@ const ENGINE_READ_SHARED: &[&str] = &[photocraft_engine::atn_cmds::CAF_WORKSPACE
 /// Where the remembered value of the preference entry `key` goes: `None` keeps it in `Preferences.dialogs`, else the
 /// scope it moves to. Order: keep, then route, then the generic `photocraft.<key>`.
 fn memory_destination(key: &str) -> Option<String> {
-    if ENGINE_READ.contains(&key) || PANEL_VIEWS.contains(&key) || DIALOG_DEFAULTS.contains(&key) || WARNING_DIALOG_KEYS.contains(&key) {
+    if ENGINE_READ.contains(&key) || PANEL_VIEWS.contains(&key) || WARNING_DIALOG_KEYS.contains(&key) {
         return None;
     }
     // The keys the app passes to a workspace or dialog (`select.refineEdge.workspace`, `edit.contentAwareFill.workspace`,
@@ -1162,6 +1158,8 @@ pub(crate) fn move_memories(prefs: &mut Preferences, host: &Host) {
     if let Some(answer) = prefs.dialogs.remove("layer.layerMask.doubleClick") {
         prefs.tools.layer_mask_double_click_answered |= answer["skip"].as_bool() == Some(true);
     }
+    // The Auto Color Correction Options defaults became a preference (#28047).
+    auto_color_options::move_saved(prefs);
     let keys: Vec<String> = prefs.dialogs.keys().cloned().collect();
     for key in keys {
         let Some(scope) = memory_destination(&key) else { continue };

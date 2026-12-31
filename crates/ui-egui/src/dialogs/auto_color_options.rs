@@ -9,7 +9,7 @@ use craft::imaging::ui::adjust::{Levels, ToneChannel, ToneSpace};
 use craft::theme::Srgba;
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, TooltipSpec};
-use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
@@ -17,23 +17,28 @@ use craft::ui::patterns::form_dialogs::FormDialog;
 use craft::ui::runtime::env::{Env, UnitKind};
 use craft::ui::sections::GroupBox;
 use craft::ui::style::TypeRole;
-use craft::ui::text::NumberField;
+use craft::ui::text::{NumberField, RangeAlert};
 use photocraft_algo::tone::auto_levels;
 use photocraft_doc::SampleType;
+use photocraft_engine::prefs::{AutoAlgorithm as PrefAlgorithm, AutoColorOptions, Preferences};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::adjust_editors::EditorSetup;
 
-/// The key the saved defaults are kept under in the preferences' dialog values. The entry stays there at the start of
-/// the app (`dialogs::move_memories` skips it), because only [`saved`] reads it.
+/// The key earlier versions kept the saved defaults under in the preferences' dialog values. `dialogs::move_memories`
+/// moves such an entry into the preference `autoColorOptions` ([`move_saved`]), which is where the defaults live now
+/// (#28047): the engine's Auto Tone and Auto Contrast read its clips too.
 pub(crate) const DEFAULTS: &str = "ui.autoColorOptions";
 /// The share of the samples each end leaves out, in percent, when nothing else is saved (measured, #25743).
 const DEFAULT_CLIP: f64 = 0.1;
 /// The Clip fields' range in percent. The reference application's range was not measured (#25743); below 10 % the
 /// two ends can never meet.
 const CLIP_RANGE: std::ops::RangeInclusive<f64> = 0.0..=9.99;
+
+/// The title of the Clip fields' range alert.
+const ALERT_TITLE: &str = "PhotoCraft";
 
 /// The algorithm Auto runs, in the dialog's order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,6 +66,25 @@ impl AutoAlgorithm {
             Self::PerChannel => tl!("Enhance Per Channel Contrast"),
             Self::DarkLight => tl!("Find Dark & Light Colors"),
             Self::BrightnessContrast => tl!("Enhance Brightness and Contrast"),
+        }
+    }
+
+    /// The preference's name for the algorithm.
+    fn to_pref(self) -> PrefAlgorithm {
+        match self {
+            Self::Monochromatic => PrefAlgorithm::Monochromatic,
+            Self::PerChannel => PrefAlgorithm::PerChannel,
+            Self::DarkLight => PrefAlgorithm::DarkLight,
+            Self::BrightnessContrast => PrefAlgorithm::BrightnessContrast,
+        }
+    }
+
+    fn from_pref(algorithm: PrefAlgorithm) -> Self {
+        match algorithm {
+            PrefAlgorithm::Monochromatic => Self::Monochromatic,
+            PrefAlgorithm::PerChannel => Self::PerChannel,
+            PrefAlgorithm::DarkLight => Self::DarkLight,
+            PrefAlgorithm::BrightnessContrast => Self::BrightnessContrast,
         }
     }
 
@@ -191,18 +215,53 @@ pub(crate) fn levels_auto(setup: &EditorSetup, options: &AutoOptions, levels: &[
     Ok(rows)
 }
 
-/// The options the dialog opens with: the saved defaults, or the reference application's.
+/// The options the dialog opens with and Levels › Auto runs with: the saved defaults (the preference
+/// `autoColorOptions`), which are the reference application's until Save as defaults keeps others.
 pub(crate) fn saved(app: &PhotocraftApp) -> AutoOptions {
-    let saved = app.session.prefs().dialogs.get(DEFAULTS).cloned().and_then(|value| serde_json::from_value::<AutoOptions>(value).ok());
-    AutoOptions { save_as_defaults: false, ..saved.unwrap_or_default().normalized() }
+    let saved = &app.session.prefs().auto_color_options;
+    let options = AutoOptions {
+        algorithm: AutoAlgorithm::from_pref(saved.algorithm),
+        clip_shadows: saved.clip_shadows,
+        clip_highlights: saved.clip_highlights,
+        save_as_defaults: false,
+    };
+    options.normalized()
 }
 
-/// Keeps `options` as the defaults of the next opening (Save as defaults).
+/// The preference that keeps `options` (Save as defaults), the Clip values rounded to two decimals as the fields show
+/// them.
+fn to_pref(options: &AutoOptions) -> AutoColorOptions {
+    let options = options.clone().normalized();
+    let two_decimals = |clip: f64| ((clip * 100.0).round() / 100.0).clamp(*CLIP_RANGE.start(), *CLIP_RANGE.end());
+    AutoColorOptions {
+        algorithm: options.algorithm.to_pref(),
+        clip_shadows: two_decimals(options.clip_shadows),
+        clip_highlights: two_decimals(options.clip_highlights),
+    }
+}
+
+/// Keeps `options` as the defaults (Save as defaults): the next opening, the next Levels › Auto, and Image › Auto Tone
+/// and Auto Contrast use them.
 fn save(app: &mut PhotocraftApp, options: &AutoOptions) {
-    let kept = json!({"algorithm": options.algorithm, "clipShadows": options.clip_shadows, "clipHighlights": options.clip_highlights});
-    app.session.prefs.edit(|prefs| {
-        prefs.dialogs.insert(DEFAULTS.into(), kept);
-    });
+    let kept = to_pref(options);
+    app.session.prefs.edit(|prefs| prefs.auto_color_options = kept);
+}
+
+/// Moves the defaults an earlier version saved as a dialog memory ([`DEFAULTS`]) into the preference, once, at the
+/// start of the app. An entry that does not read leaves the preference as it is; either way the old entry goes.
+pub(crate) fn move_saved(prefs: &mut Preferences) {
+    let Some(old) = prefs.dialogs.remove(DEFAULTS) else { return };
+    if let Ok(options) = serde_json::from_value::<AutoOptions>(old) {
+        prefs.auto_color_options = to_pref(&options);
+    }
+}
+
+/// The saved options Levels › Auto runs with in place of its own analysis (#28047): only an algorithm with Clip values
+/// that Auto can run over what `setup` shows. Enhance Brightness and Contrast is what the button runs anyway, and an
+/// algorithm that cannot run here leaves the button's result.
+pub(crate) fn auto_button_options(app: &PhotocraftApp, setup: &EditorSetup) -> Option<AutoOptions> {
+    let options = saved(app);
+    (options.algorithm.clips() && supported(setup, options.algorithm)).then_some(options)
 }
 
 /// The Auto Color Correction Options dialog.
@@ -214,6 +273,15 @@ pub(crate) struct AutoOptionsDialog {
     available: [bool; 4],
     /// The parent's target is an RGB image without a pixel to measure, which is why nothing is available.
     empty: bool,
+    /// A Clip value typed past the range, until the host shows its alert ([`take_range_alert`]).
+    range_alert: Option<PastRange>,
+}
+
+/// What the range alert of a Clip field says: the number typed, the one kept and the range.
+struct PastRange {
+    typed: f64,
+    kept: f64,
+    range: std::ops::RangeInclusive<f64>,
 }
 
 impl AutoOptionsDialog {
@@ -236,10 +304,16 @@ impl StackDialog for AutoOptionsDialog {
         if !runs {
             form = form.ok_reason(tl!("Choose an algorithm that is available").to_string());
         }
+        let mut past_range = None;
         let shown = form.show(ui, |ui, _, options| {
-            body(ui, options, available, empty);
-            true
+            past_range = body(ui, options, available, empty);
+            // OK and Enter wait in the pass a typed Clip value past the range was held to it: the Enter that left the
+            // field shows the range alert over the open dialog rather than also answering OK.
+            past_range.is_none()
         });
+        if let Some(alert) = past_range {
+            self.range_alert = Some(PastRange { typed: alert.typed, kept: alert.kept, range: alert.range });
+        }
         match (shown.accepted, shown.closed) {
             (Some(options), _) => Some(DialogResult::Ok((self.parent, options.normalized()))),
             (None, Some(_)) => Some(DialogResult::Cancel),
@@ -284,8 +358,8 @@ impl StackDialog for AutoOptionsDialog {
     }
 }
 
-/// The dialog's controls, top to bottom.
-fn body(ui: &mut egui::Ui, options: &mut AutoOptions, available: [bool; 4], empty: bool) {
+/// The dialog's controls, top to bottom, and the range alert of a Clip value typed past its range in this pass.
+fn body(ui: &mut egui::Ui, options: &mut AutoOptions, available: [bool; 4], empty: bool) -> Option<RangeAlert> {
     let unsupported = tl!("Not supported yet.");
     GroupBox::new(tl!("Algorithms"), None).show(ui, |ui, _| {
         let group = RadioGroup::new(tl!("Algorithms"), Bind::given(options.algorithm)).show(ui, |ui, _| {
@@ -305,10 +379,11 @@ fn body(ui: &mut egui::Ui, options: &mut AutoOptions, available: [bool; 4], empt
     });
 
     let clips = options.algorithm.clips();
+    let mut past_range = None;
     GroupBox::new(tl!("Target Colors & Clipping"), None).show(ui, |ui, _| {
         let codec = NumberCodec::new(Env::of(ui).units().reader(Some(UnitKind::Percent)), 2);
         // The target colours are shown, not edited: Auto here always aims at black, middle gray and white.
-        let target = |ui: &mut egui::Ui, label: &'static str, gray: f32, mut clip: Option<(&'static str, &mut f64)>| {
+        let mut target = |ui: &mut egui::Ui, label: &'static str, gray: f32, mut clip: Option<(&'static str, &mut f64)>| {
             Row::new().show(ui, |ui, _| {
                 Field::new(label).show(ui, |ui, _| {
                     Swatch::new(label, Srgba::from_rgb_array([gray; 3])).enabled(false).tooltip(TooltipSpec::new(label).disabled_text(unsupported)).show(ui)
@@ -327,6 +402,9 @@ fn body(ui: &mut egui::Ui, options: &mut AutoOptions, available: [bool; 4], empt
                         .enabled(clips)
                         .tooltip(TooltipSpec::new(tl!("Minimum: 0, Maximum: 9.99")))
                         .show(ui);
+                    if let Some(alert) = &field.out_of_range {
+                        past_range = Some(alert.clone());
+                    }
                     if let Some(&typed) = field.value() {
                         **value = typed;
                     }
@@ -347,6 +425,7 @@ fn body(ui: &mut egui::Ui, options: &mut AutoOptions, available: [bool; 4], empt
         tl!("Auto can't measure this image: its algorithms need all channels of an RGB image.")
     };
     Text::new(note).shade(Shade::Faint).role(TypeRole::Caption).show(ui);
+    past_range
 }
 
 /// Opens the dialog over `parent` with the saved defaults, for the algorithms `setup` lets Auto run. The selection
@@ -360,7 +439,22 @@ pub(crate) fn open(app: &mut PhotocraftApp, parent: DialogId, setup: &EditorSetu
     {
         options.algorithm = first;
     }
-    app.framework.dialogs.open_child(AutoOptionsDialog { parent, options, available, empty: rgb_without_samples(setup) }, parent)
+    app.framework.dialogs.open_child(AutoOptionsDialog { parent, options, available, empty: rgb_without_samples(setup), range_alert: None }, parent)
+}
+
+/// Shows the alert of a Clip value typed past its range, as a child of the options dialog (#28045).
+/// The reference words the range as plain numbers with two decimals ("A number between 0.00 and 9.99"), without the
+/// percent sign the field shows.
+pub(crate) fn take_range_alert(app: &mut PhotocraftApp) {
+    let Some(dialog) = app.framework.dialogs.get_mut::<AutoOptionsDialog>() else { return };
+    let Some(past) = dialog.range_alert.take() else { return };
+    let parent = dialog.id();
+    let mut alert = RangeAlert::new(past.typed, past.kept, past.range);
+    alert.decimals = 2..=2;
+    let ctx = app.ctx().clone();
+    let alert = Alert::range(ALERT_TITLE, &alert, &Env::of_root(&ctx));
+    // Over the options dialog, which stays open under it.
+    let _ = super::alerts::show_under(app, alert, Some(parent));
 }
 
 /// The options an OK of the dialog `parent` opened answered with, once; Save as defaults is stored on the way.
@@ -375,3 +469,7 @@ pub(crate) fn answer_for(app: &mut PhotocraftApp, parent: DialogId) -> Option<Au
     }
     (asked == parent).then_some(options)
 }
+
+#[cfg(test)]
+#[path = "auto_clip_range_alert_tests.rs"]
+mod auto_clip_range_alert_tests;
