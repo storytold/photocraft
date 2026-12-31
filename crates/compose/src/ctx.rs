@@ -70,7 +70,8 @@ pub(crate) struct Ctx<'a> {
     /// The whole-region effect maps of this render's layers wouldn't fit in the effect cache
     /// together ([`fx_over_budget`]), so local ones are clipped to the render rect (#8330).
     pub(crate) fx_over_budget: bool,
-    /// The document being rendered (deep knockouts reveal its Background); `None` for a lone layer.
+    /// The document context for effects, layer identities and knockout targets, when available.
+    /// The compositing scope decides whether knockouts can reach its Background.
     pub(crate) doc: Option<&'a Document>,
     /// Raster proxies of plain groups in a temporary transform preview, and their original
     /// canvas frame in work pixels. The rest of the temporary document keeps its own frames.

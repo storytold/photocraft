@@ -45,23 +45,23 @@ fn the_new_mask_takes_the_edits_and_undo_gives_the_alpha_channel_back() {
     assert_eq!(alpha_sample(&s), alpha, "and not the alpha channel");
 }
 
-/// A jump over the step in the History panel gives the same views as Edit › Undo and Redo.
+/// A jump over the step in the History panel keeps the target, unlike Edit › Undo and Redo (#28048): the new mask is not in
+/// the state before, so the composite is the target there, and it stays the target after.
 #[test]
 fn a_history_jump_over_the_step_moves_the_target_as_undo_and_redo_do() {
     let mut s = channel_targeted("masked");
-    let before = view(&s).clone();
     s.execute("layer.newAdjustmentLayer.curves", json!({})).unwrap();
-    let after = view(&s).clone();
     let past = s.active().unwrap().history.past_len();
     for round in 0..2 {
-        s.execute("history.selectState", json!({"state": past - 1})).unwrap();
-        assert_eq!(*view(&s), before, "{round}: back");
-        s.execute("history.selectState", json!({"state": past})).unwrap();
-        assert_eq!(*view(&s), after, "{round}: forward");
+        for state in [past - 1, past] {
+            s.execute("history.selectState", json!({"state": state})).unwrap();
+            assert_eq!(view(&s).target, ChannelTarget::Composite, "{round}: at {state}");
+            assert!(view(&s).is_plain(&s.active().unwrap().doc), "{round}: the canvas shows the image alone at {state}");
+        }
     }
 }
 
-/// A jump forward over the step also moves the tools' mask flag, as Redo does, and back again with Undo.
+/// A jump that ends the target of the new mask also ends the tools' mask target, and a jump forward does not bring either back.
 #[test]
 fn a_history_jump_moves_the_tools_mask_flag_with_the_target() {
     let mut s = channel_targeted("masked");
@@ -70,7 +70,7 @@ fn a_history_jump_moves_the_tools_mask_flag_with_the_target() {
     s.execute("history.selectState", json!({"state": past - 1})).unwrap();
     assert!(!s.tools.mask_targeted, "back at the alpha channel");
     s.execute("history.selectState", json!({"state": past})).unwrap();
-    assert!(s.tools.mask_targeted, "forward at the mask");
+    assert!(!s.tools.mask_targeted, "forward, the composite is still the target");
 }
 
 /// A jump forward over a later layer without a mask drops the mask target there, as each Redo does.
@@ -114,7 +114,8 @@ fn step_to(s: &mut Session, state: usize) {
     }
 }
 
-/// A jump over a channel move and the adjustment layer after it gives the views stepwise Undo and Redo give.
+/// A jump over a channel move and the adjustment layer after it targets the composite, as the mask targeted at the end is not
+/// in the state before; the eyes stay with their channels.
 #[test]
 fn a_history_jump_replays_a_channel_move_before_the_new_mask() {
     let mut s = alpha_moved_past_spot();
@@ -124,14 +125,13 @@ fn a_history_jump_replays_a_channel_move_before_the_new_mask() {
     let end = s.active().unwrap().history.past_len();
     // Stepwise first, the jump after it from the same state.
     step_to(&mut s, start);
-    let back = view(&s).clone();
     step_to(&mut s, end);
-    let forward = view(&s).clone();
-    assert_eq!(forward.target, ChannelTarget::LayerMask);
-    s.execute("history.selectState", json!({"state": start})).unwrap();
-    assert_eq!(*view(&s), back, "back over both steps");
-    s.execute("history.selectState", json!({"state": end})).unwrap();
-    assert_eq!(*view(&s), forward, "forward over both steps");
+    assert_eq!(view(&s).target, ChannelTarget::LayerMask);
+    for (state, way) in [(start, "back"), (end, "forward")] {
+        s.execute("history.selectState", json!({"state": state})).unwrap();
+        assert_eq!(view(&s).target, ChannelTarget::Composite, "{way} over both steps");
+        assert!(view(&s).is_plain(&s.active().unwrap().doc), "{way} over both steps");
+    }
 }
 
 /// A jump to the Quick Mask row after the layer, from a state before it where the composite was picked, gives the
@@ -150,7 +150,9 @@ fn a_history_jump_to_quick_mask_gives_the_view_redo_gives() {
     step_to(&mut s, start);
     s.execute("channel.target", json!({"channel": "composite"})).unwrap();
     s.execute("history.selectState", json!({"state": end})).unwrap();
-    assert_eq!(*view(&s), redone);
+    // The jump writes the alpha channel's eye as off where Redo leaves it out, which reads the same.
+    assert!(!view(&s).alpha_shown(0));
+    assert_eq!(ChannelView { alpha_visible: Vec::new(), ..view(&s).clone() }, redone);
     // Quick Mask takes the target off the adjustment layer's mask, so an edit goes to the Quick Mask.
     assert_eq!(view(&s).target, ChannelTarget::Composite);
 }

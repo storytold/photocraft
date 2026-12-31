@@ -105,6 +105,9 @@ impl PhotocraftApp {
         if gate.is_some() {
             self.session.authorize = gate;
         }
+        // Undoing a note deletion selects the restored note (#31274).
+        crate::tools::analysis::retire_closed_note_records(self);
+        let notes_before = crate::tools::analysis::note_count(self);
         let hint = crate::smart_objects_edit_contents_hint::before(self, id);
         // Canvas Size opens on the extension colour of the last run, with or without its dialog (#14581).
         let extension = (id == "image.canvasSize").then(|| crate::sizing::canvas_extension_of_params(&params));
@@ -134,6 +137,9 @@ impl PhotocraftApp {
         }
         if let Some(color) = extension.filter(|_| result.is_ok()) {
             crate::sizing::note_canvas_extension(self, color);
+        }
+        if result.is_ok() {
+            crate::tools::analysis::reselect_restored_note(self, notes_before);
         }
         // An explicit channel target (⌘2, ⌘\, ⌘3…) decides what the Layers panel targets too:
         // ⌘2 after the mask was targeted goes back to the layer's pixels.
@@ -165,32 +171,54 @@ impl PhotocraftApp {
         {
             notices::io_result_warnings(self, reply, label);
         }
+        self.report_reply(id, &result);
+        result
+    }
+
+    /// Reports what a successful reply to `id` says: the warnings of an export or a Smart Object command, and the
+    /// result of a batch.
+    fn report_reply(&mut self, id: &str, result: &EngineResult<Value>) {
         if id == "file.export.colorLookupTables"
-            && let Ok(reply) = &result
+            && let Ok(reply) = result
         {
             notices::io_result_warnings(self, reply, tl!("Exported the lookup table"));
         }
         if id == "layer.smartObjects.embedAllLinked"
-            && let Ok(reply) = &result
+            && let Ok(reply) = result
         {
             notices::io_result_warnings(self, reply, tl!("Embed All Linked"));
         }
         if matches!(id, "layer.smartObjects.updateModifiedContent" | "layer.smartObjects.updateAllModifiedContent")
-            && let Ok(reply) = &result
+            && let Ok(reply) = result
         {
             notices::io_result_warnings(self, reply, tl!("Updated the Smart Object contents"));
         }
+        // SVG contents become layers here, and some of their shapes only pixels.
+        if id == "layer.smartObjects.editContents"
+            && let Ok(reply) = result
+        {
+            notices::io_result_warnings(self, reply, tl!("Edit Contents"));
+        }
+        if id == "layer.smartObjects.convertToLayers"
+            && let Ok(reply) = result
+        {
+            notices::io_result_warnings(self, reply, tl!("Convert to Layers"));
+        }
         if id == "layer.smartObjects.saveContents"
-            && let Ok(reply) = &result
+            && let Ok(reply) = result
         {
             notices::io_result_warnings(self, reply, tl!("Saved the Smart Object contents"));
         }
+        if id == crate::dialogs::image_processor_ui::COMMAND
+            && let Ok(reply) = result
+        {
+            crate::dialogs::image_processor_ui::first_raw::report_notices(self, reply);
+        }
         if id == "file.automate.batch"
-            && let Ok(reply) = &result
+            && let Ok(reply) = result
         {
             crate::dialogs::batch_result(self, reply);
         }
-        result
     }
 
     /// What a warning in the reply to `id` is about: the adjustment the command makes, or the kind of the layer
@@ -301,7 +329,7 @@ impl PhotocraftApp {
         )
     }
 
-    /// Another brush tip is current, so the Tool Presets row no longer names the brush.
+    /// The selected Tool Presets row no longer names the brush (another tip is current), or its preset is gone.
     fn clear_tool_preset_highlight(&mut self) {
         self.ui.presets_ui.selected.remove("toolPresets");
         craft::ui::runtime::access::announce(self.ctx(), tl!("Tool preset selection cleared."), craft::ui::runtime::access::Politeness::Polite);
@@ -340,6 +368,10 @@ impl PhotocraftApp {
             let tools = &self.session.tools;
             (tools.brush.tip.revision(), tools.current_preset.clone(), tools.current_preset_occurrence)
         });
+        // A rename keeps its preset: its caller moves the selection to the new name. That is the panel's own rename
+        // and the Preset Manager's.
+        let renames = matches!(id, "tool.presets.edit" | "edit.presets.presetManager") && params.get("action").and_then(Value::as_str) == Some("rename");
+        let may_remove_tool_preset = !renames && crate::preset_panels::tool_presets::selected_exists(self);
         let journal_start = self.session.journal.len();
         let selected = crate::tool_feedback::has_selection(self);
         // Package names its folder in the interface language (#13098). The name is made for the
@@ -380,6 +412,11 @@ impl PhotocraftApp {
                 self.clear_tool_preset_highlight();
             }
         }
+        // Only a selection still there with its preset gone counts: a tool switch inside the command (a pick of a
+        // preset of another tool) drops the selection itself, and the pick stores the new one after the command.
+        if may_remove_tool_preset && r.is_ok() && crate::preset_panels::tool_presets::selected_is_missing(self) {
+            self.clear_tool_preset_highlight();
+        }
         if id == "tools.swapColors" && r.is_ok() {
             crate::tool_memory::colors_swapped(self);
         }
@@ -419,7 +456,9 @@ impl PhotocraftApp {
         if crate::paint_mouse::is_mixer_toggle(id) {
             return crate::paint_mouse::run_mixer_toggle(self, id, params);
         }
-        let Some(target) = target else { return jobs_ui::run_typed(self, id, params) };
+        let Some(target) = target else {
+            return jobs_ui::run_typed(self, id, params);
+        };
         let mut typed = None;
         let refocused = self.with_document(target, |app| {
             typed = Some(jobs_ui::run_typed(app, id, params));
@@ -430,6 +469,22 @@ impl PhotocraftApp {
             (Err(error), _) => Err(EngineError::Other(error)),
             (Ok(()), None) => Err(EngineError::Other("no document".into())),
         }
+    }
+
+    fn check_image_processor_source(&self, id: &str, params: &Value) -> EngineResult<()> {
+        use crate::dialogs::image_processor_ui;
+        if id != image_processor_ui::COMMAND {
+            return Ok(());
+        }
+        // A second run must not export the unconfirmed RAW preview.
+        if image_processor_ui::first_raw::has_pending(self) {
+            return Err(EngineError::Other(tl!("Finish the current RAW dialog before starting Image Processor.").into()));
+        }
+        // Document exports need committed pixels. Folder processing can run during Free Transform.
+        if image_processor_ui::waits_for_transform(self, params.get("source").and_then(Value::as_str)) {
+            return Err(EngineError::Other(tl!("Commit or cancel the transform first").into()));
+        }
+        Ok(())
     }
 
     /// A paste command enabled on the strength of the OS clipboard, which held no image: the reply of a quiet no-op.
@@ -562,13 +617,7 @@ impl PhotocraftApp {
         if let Some(result) = smart_svg_ui::intercept(self, id, &params) {
             return result.map_err(EngineError::Other);
         }
-        // Document exports read committed pixels, not the pending Free Transform preview.
-        // Check on execution (also dialog OK and automation), leaving Folder processing usable.
-        if id == crate::dialogs::image_processor_ui::COMMAND
-            && crate::dialogs::image_processor_ui::waits_for_transform(self, params.get("source").and_then(Value::as_str))
-        {
-            return Err(EngineError::Other(tl!("Commit or cancel the transform first").into()));
-        }
+        self.check_image_processor_source(id, &params)?;
         if let Some(r) = transform_tool::intercept(self, id, &params) {
             return r.map_err(EngineError::Other);
         }
@@ -599,11 +648,11 @@ impl PhotocraftApp {
                 match params.get("as") {
                     None => None,
                     Some(value) => match value.as_str() {
-                        Some(mode @ ("pixels" | "path" | "shape")) => Some(mode),
+                        Some(mode @ ("pixels" | "path" | "shape" | "smart")) => Some(mode),
                         _ => {
                             return Err(EngineError::Automation {
                                 code: AutomationErrorCode::InvalidParameters,
-                                message: "`as` must be pixels, path or shape".into(),
+                                message: "`as` must be pixels, path, shape or smart".into(),
                             });
                         }
                     },
@@ -668,8 +717,10 @@ impl PhotocraftApp {
         ) && on_active_layer;
         let commits_normal = self.normal_on_close(id);
         let before_paste = self.active_layer_before_paste(id);
+        let processor_params = (id == crate::dialogs::image_processor_ui::COMMAND).then(|| params.clone());
+        let journal_before = self.session.journal.len();
         let before_activation = (id == "document.activate").then(|| crate::view_cmds::BeforeActivation::capture(self));
-        let r = if id == "actions.play" {
+        let mut r = if id == "actions.play" {
             actions::play(self, &params)
         } else if photocraft_engine::actions_cmds::shell_view_command(id) {
             actions::runner::run_view(self, id, params).map_err(EngineError::Other)
@@ -678,6 +729,9 @@ impl PhotocraftApp {
         } else {
             self.run_job(target, id, params)
         };
+        if let (Some(params), Ok(reply)) = (processor_params, &r) {
+            r = crate::dialogs::image_processor_ui::first_raw::start(self, params, reply.clone(), journal_before).map_err(EngineError::Other);
+        }
         self.target_pasted_layer(before_paste, &r);
         if r.is_ok() {
             self.commit_normal_on_close(commits_normal);
@@ -690,14 +744,24 @@ impl PhotocraftApp {
         if self.run_depth == 1 {
             self.perf.stage.command(id, self.perf.command_ms);
         }
-        match &r {
+        self.report_command_result(id, &r, before_activation.as_ref());
+        self.alert_empty_area(id, &r);
+        if suppress_events {
+            self.session.edit_prefs(|prefs| prefs.script_events.enabled = true);
+        }
+        r
+    }
+
+    /// Refresh the views and report notices or refusals while command event suppression is still active.
+    fn report_command_result(&mut self, id: &str, result: &EngineResult<Value>, before_activation: Option<&crate::view_cmds::BeforeActivation>) {
+        match result {
             Ok(reply) => {
                 if self.ui.status_error {
                     self.ui.status.clear();
                     self.ui.status_error = false;
                 }
                 self.sync_views();
-                if let Some(before) = &before_activation {
+                if let Some(before) = before_activation {
                     crate::view_cmds::limit_activated_tab(self, before);
                 }
                 crate::canvas::compare_split::settle_after(self, id);
@@ -726,11 +790,6 @@ impl PhotocraftApp {
                 }
             }
         }
-        self.alert_empty_area(id, &r);
-        if suppress_events {
-            self.session.edit_prefs(|prefs| prefs.script_events.enabled = true);
-        }
-        r
     }
 
     /// Opens the alert of a Copy or Cut refused for an empty selected area (#29664), if the command was picked in the
@@ -784,7 +843,8 @@ impl PhotocraftApp {
             self.ui.status = loaded_type_styles_status(reply);
             self.ui.status_error = false;
         }
-        // The preset is applied but its shape is gone: the message stays until the next command that succeeds.
+        // The tool is switched but part of the preset was not applied (its shape is gone, or its options do not
+        // decode): the message stays until the next command that succeeds.
         if id == "tool.presets.select"
             && let Some(warning) = reply["warning"].as_str()
         {
@@ -869,9 +929,12 @@ impl PhotocraftApp {
         {
             self.reveal_selection_edges();
         }
-        // A legacy ⌥⌘ channel key that loaded nothing more than half selected warns (#18436); as a job, `jobs_ui` does if its document is still shown.
         if let Ok(result) = result {
+            self.target_added_filter_mask(id, result);
+            // A legacy ⌥⌘ channel key that loaded nothing more than half selected warns (#18436); as a job, `jobs_ui` does if its document is
+            // still shown.
             crate::shortcut_dispatch::warn_weak_channel_load(self, id, result);
+            self.end_mask_targets_after_jump(id, result);
         }
         self.select_attached_type_path(id, result);
         if result.is_ok() && matches!(id, "select.toWorkPath" | "type.createWorkPath") {
@@ -1076,11 +1139,15 @@ impl PhotocraftApp {
         self.sync_document_snap();
         // The Layers panel filter belongs to the active document (#10877).
         crate::layer_filter_ui::per_document::follow_document(self);
+        // So does the status bar item (#27867).
+        let open: Vec<_> = self.session.documents().iter().map(|st| (st.doc.id, self.session.document_serial(st.doc.id))).collect();
+        crate::chrome_ui::follow_status_items(&mut self.ui.chrome, &open);
         self.sync_document_show();
         // The Paths panel selection and canvas context menu belong to the active document.
         // Ordinary edits replace the snapshot and advance its revision; a replaced snapshot
-        // without a newer revision is a reopened document, even with the same ID.
-        let document = self.session.active().map(|st| (st.doc.id, st.revision, std::sync::Arc::downgrade(&st.doc)));
+        // without a newer revision is a reopened document, even with the same ID, unless it is the same open document
+        // (same ID and admission serial) at the same revision: a save that is no edit can move it to a new allocation.
+        let document = self.session.active().map(|st| (st.doc.id, st.revision, std::sync::Arc::downgrade(&st.doc), self.session.document_serial(st.doc.id)));
         // The document that was active before this sync, which a new document opens next to (#19797).
         let previous = self.path_document.as_ref().map(|(id, ..)| *id);
         // Crop's Fill goes back to its default entry when another document that was already open
@@ -1100,7 +1167,9 @@ impl PhotocraftApp {
             self.ui.tool_options.crop.fill = craft::draw::ui::crop::CropFill::Background;
         }
         let same_document = match (&self.path_document, &document) {
-            (Some((old_id, old_revision, old_source)), Some((id, revision, source))) => old_id == id && (revision > old_revision || old_source.ptr_eq(source)),
+            (Some((old_id, old_revision, old_source, old_serial)), Some((id, revision, source, serial))) => {
+                old_id == id && (revision > old_revision || old_source.ptr_eq(source) || (revision == old_revision && serial.is_some() && serial == old_serial))
+            }
             (None, None) => true,
             _ => false,
         };
@@ -1129,7 +1198,13 @@ impl PhotocraftApp {
         vector_ui::cancel_stale(self);
         // Object Selection's analysis put aside by an Adjustment Brush hover goes with its document (#17619).
         crate::object_finder::drop_stale_kept(self);
+        // Before anything draws, each document has its own Snap To targets and Pattern Preview, also one reopened under a
+        // closed one's id (#19610, #32397).
+        crate::view_cmds::sync_snap_to(self);
         let ids: Vec<DocId> = self.session.documents().iter().map(|d| d.doc.id).collect();
+        // A document closed and reopened under its id is another opening: the path it interrupted is gone with it.
+        let openings: Vec<(DocId, u64)> = self.session.documents().iter().map(|d| (d.doc.id, d.source())).collect();
+        self.interrupted_pens.retain(|p| openings.contains(&(p.document(), p.source())));
         // Tracked sources identify open instances even when close/reopen preserves the document ID.
         let documents = self.session.documents();
         // The Type tool's kept layouts go with their document, so a file reopened under its id is laid out anew (#5400).
@@ -1290,9 +1365,12 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::edit_cmds::{EMPTY_AREA_COPY, EMPTY_AREA_CUT};
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
     use photocraft_engine::filters::BOX_BLUR_EMPTY;
+    use photocraft_engine::filters::DIFFUSE_EMPTY;
+    use photocraft_engine::filters::MINIMUM_EMPTY;
     use photocraft_engine::filters::SELECTED_AREA_EMPTY;
     use photocraft_engine::hidden_target::HIDDEN;
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
+    use photocraft_engine::render_cmds::PICTURE_FRAME_TOO_SMALL;
     use photocraft_engine::smart_cmds::SMART_CONTENTS_OPEN;
     use photocraft_engine::type_extra_cmds::{WARP_TEXT_LOCKED, WARP_TEXT_ONE_LOCKED};
     if let Some((before, mode)) = exposure_mode_refusal_parts(error) {
@@ -1309,7 +1387,9 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     [
         BRIGHTNESS_CONTRAST_UNAVAILABLE,
         BRIGHTNESS_CONTRAST_EMPTY,
+        DIFFUSE_EMPTY,
         BOX_BLUR_EMPTY,
+        MINIMUM_EMPTY,
         GLOBAL_LIGHT_BACKGROUND_ONLY,
         LAYER_LOCKED,
         CAF_LOCKED_OUTPUT,
@@ -1323,12 +1403,14 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         WARP_TEXT_ONE_LOCKED,
         EMPTY_AREA_COPY,
         EMPTY_AREA_CUT,
+        PICTURE_FRAME_TOO_SMALL,
     ]
     .into_iter()
     .find_map(|reason| {
         let before = error.strip_suffix(reason).filter(|before| before.is_empty() || before.ends_with(": "))?;
         let text = match reason {
             BOX_BLUR_EMPTY => tl!("Could not complete the Box Blur command because the selected area is empty."),
+            MINIMUM_EMPTY => tl!("Could not complete the Minimum command because the selected area is empty."),
             GLOBAL_LIGHT_BACKGROUND_ONLY => tl!("the document has only the Background layer"),
             LAYER_LOCKED => tl!("the layer is locked"),
             CAF_LOCKED_OUTPUT => tl!("the layer is locked, so Content-Aware Fill cannot fill it"),
