@@ -152,11 +152,12 @@ pub(super) fn revert(s: &mut Session) -> Result<Value> {
 pub fn revert_with(s: &mut Session, bytes: &[u8]) -> Result<Value> {
     let path = s.active().and_then(|d| d.path.clone()).ok_or(EngineError::Other("the document has never been saved".into()))?;
     let mut fresh = import_opened(s, &file_name(&path), bytes)?;
-    // They are the channels that were saved, so the Channels panel and the History states know them again.
-    if let Some(st) = s.active()
-        && st.saved_channels.len() == fresh.channels.len()
-    {
-        fresh.channels.iter_mut().zip(&st.saved_channels).for_each(|(channel, saved)| channel.id = saved.clone());
+    // Under the name it was saved with, a channel is the same one, so the History states know it again.
+    let mut known = s.active().map(|st| st.saved_channels.clone()).unwrap_or_default();
+    for channel in &mut fresh.channels {
+        if let Some(i) = known.iter().position(|(name, _)| *name == channel.name) {
+            channel.id = known.remove(i).1;
+        }
     }
     // The file has the canvas it was saved with.
     fresh.canvas_state = s.active().map(|d| d.before.saved).unwrap_or_default();
@@ -177,7 +178,7 @@ pub fn revert_with(s: &mut Session, bytes: &[u8]) -> Result<Value> {
     })?;
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     st.saved_revision = st.revision;
-    st.saved_channels = st.doc.channel_ids();
+    st.saved_channels = crate::doc_state::channels_by_name(&st.doc);
     Ok(json!({"path": path, "layers": st.doc.layers.len()}))
 }
 
