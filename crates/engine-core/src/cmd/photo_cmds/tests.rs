@@ -71,6 +71,44 @@ fn one_layer_shows_each_pixel(d: &Document, margin: i32) {
 }
 
 #[test]
+fn photomerge_converts_rgb_sources_to_the_first_profile_before_blending() {
+    use craft_cms::Builtin;
+    let cmd = "file.automate.photomerge";
+    let params = json!({"useOpenDocuments": true});
+    let photo = |name, profile: Builtin, red| {
+        let mut doc = doc_from(name, &[[red, 0.0, 1.0, 0.5]], 1, 1, SampleType::U16);
+        doc.icc_profile = Some(profile.profile().to_bytes());
+        doc
+    };
+    // The same red component encoded two ways. Both images must agree in the panorama's space.
+    for reverse in [false, true] {
+        let mut s = crate::session();
+        let mut pair = [photo("linear", Builtin::LinearSrgb, 0.25), photo("encoded", Builtin::Srgb, photocraft_algo_srgb(0.25))];
+        if reverse {
+            pair.reverse();
+        }
+        for doc in pair {
+            s.add_document(doc, None);
+        }
+        let original = |i: usize| s.documents()[i].doc.layers[0].surface().unwrap().rgba(0, 0);
+        let (first, second) = (original(0), original(1));
+        assert!((first[0] - second[0]).abs() > 0.2);
+        let (sources, fmt, profile) = load_sources(&s, &params, cmd, Some(32 << 20)).unwrap();
+        assert_eq!(profile, s.documents()[0].doc.icc_profile);
+        assert_eq!(fmt.sample, SampleType::U16);
+        assert_eq!(sources[0].surf.rgba(0, 0), first);
+        let converted = sources[1].surf.rgba(0, 0);
+        assert!((converted[0] - first[0]).abs() < 0.001, "{converted:?} vs {first:?}");
+        assert_eq!(converted[3], second[3]);
+        assert_eq!(original(1), second);
+
+        // Room for a plain flatten alone does not cover the conversion block as well.
+        let plain = 4 * surface_bytes(1, 1, fmt.bytes_per_pixel());
+        assert!(load_sources(&s, &params, cmd, Some(plain)).is_err());
+    }
+}
+
+#[test]
 fn photomerge_open_documents_reposition_and_perspective() {
     // Float samples here, 16-bit ones below and 8-bit ones in the other tests.
     let (sw, sh) = (520, 220);

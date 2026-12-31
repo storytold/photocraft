@@ -21,7 +21,7 @@ use photocraft_raster::{Surface, to_rgba};
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
-use crate::file_cmds::{file_name, flattened, flattened_checked, import, import_with_options, list_images, read_file, read_file_limited};
+use crate::file_cmds::{check_flattenable, file_name, flattened, import, import_with_options, list_images, read_file, read_file_limited};
 use crate::{EngineError, Result, Session};
 
 /// The sources as Manually Set EV sees them before the merge (#14013).
@@ -127,7 +127,7 @@ impl SourceLoad {
     }
 
     /// What one more source needs while it is flattened: the document's own pixels, the source
-    /// surface, the flatten's working and output surfaces, and a file's encoded bytes.
+    /// surface, the flatten's working and output surfaces, encoded bytes and any profile conversion block.
     fn needed(&self, doc: &Document, bpp: usize, encoded: usize) -> usize {
         let b = doc.bounds();
         let output = surface_bytes(b.width() as usize, b.height() as usize, bpp);
@@ -313,6 +313,7 @@ struct Sources {
     out: Vec<Source>,
     fmt: Option<PixelFormat>,
     icc: Option<std::sync::Arc<Vec<u8>>>,
+    panorama_rgb: Option<std::sync::Arc<craft_cms::Profile>>,
 }
 
 impl Sources {
@@ -329,10 +330,26 @@ impl Sources {
         });
         if self.out.is_empty() && source_fmt.mode == output_fmt.mode {
             self.icc = d.icc_profile.clone();
+            if cmd == "file.automate.photomerge" && d.mode == ColorMode::Rgb {
+                self.panorama_rgb = Some(crate::smart_cmds::raster_profile(d));
+            }
         }
+        // Photomerge tags the panorama with the first image's profile. Bring other RGB
+        // images into that space before registration and gain matching (#11088).
+        let conversion = match &self.panorama_rgb {
+            Some(dst) if !self.out.is_empty() && d.mode == ColorMode::Rgb => crate::smart_cmds::RasterConversion::new(d, output_fmt, dst)
+                .map_err(|_| bad(cmd, format!("could not convert {name} to the first image's RGB profile")))?,
+            _ => None,
+        };
         let info = d.metadata.exif.as_ref().map(|e| exif::read(e)).unwrap_or_default();
-        load.admit(cmd, d, output_fmt.bytes_per_pixel(), encoded)?;
-        self.out.push(Source { name, surf: flattened_checked(d, output_fmt, cmd)?, w: d.size.width as usize, h: d.size.height as usize, exif: info });
+        let staging = conversion.as_ref().map_or(0, |c| c.block_bytes(d.bounds()));
+        load.admit(cmd, d, output_fmt.bytes_per_pixel(), encoded.saturating_add(staging))?;
+        check_flattenable(d, cmd)?;
+        let surf = match conversion {
+            Some(c) => c.flatten(d),
+            None => flattened(d, output_fmt),
+        };
+        self.out.push(Source { name, surf, w: d.size.width as usize, h: d.size.height as usize, exif: info });
         Ok(())
     }
 }
