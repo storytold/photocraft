@@ -144,6 +144,7 @@ fn filter_slider_scale(command: &str, p: &mut Param) {
         }
         ("filter.distort.wave", "generators" | "wavelengthMin" | "wavelengthMax" | "amplitudeMin" | "amplitudeMax") => SliderScale::Linear,
         ("filter.noise.median", "radius") => SliderScale::Table(MEDIAN_RADIUS_TRACK),
+        ("filter.noise.addNoise", "amount") => SliderScale::Linear,
         ("filter.other.highPass" | "filter.sharpen.unsharpMask", "radius") => SliderScale::Table(RADIUS_TRACK),
         // The measured 1 and 2.5 px marks sit near 17% and 28% of the track (#32033).
         ("filter.sharpen.smartSharpen", "radius") => SliderScale::Power(2.5),
@@ -2521,10 +2522,9 @@ pub(crate) fn color_halftone_raw_angles<'a>(values: impl IntoIterator<Item = (&'
         .collect()
 }
 
-/// Opens `command`'s dialog to edit a smart filter: the schema defaults overlaid by the `recorded`
-/// parameters (a key the filter never recorded keeps its default), with the smart-filter `target`
-/// `{layer, index, guard}` as the dialog's captured value, or a recorded Shape Blur step on the step's values (see
-/// `open_step_editor`). The dialog remembers nothing itself; [`finish`] remembers a recorded step's OK.
+/// Opens `command`'s dialog on the schema defaults overlaid by the `recorded` parameters, for a smart filter, a
+/// filter layer, or a recorded Shape Blur step (see `open_step_editor`). The dialog captures `target` and remembers
+/// nothing itself; [`finish`] remembers a recorded step's OK.
 pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<String, Value>, target: Value) -> Result<DialogId, String> {
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
     // A filter layer's editor takes the rows of the dialog that made the layer (#11408).
