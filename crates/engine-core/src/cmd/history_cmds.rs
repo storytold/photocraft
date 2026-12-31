@@ -102,7 +102,13 @@ pub fn copy_row(s: &mut Session, row: usize, name: Option<&str>) -> Result<Value
     let past = st.history.past_len();
     let label =
         if row <= past { st.history.entries().get(row).cloned() } else { st.history.redo_labels().nth(row - past - 1).map(str::to_owned) }.unwrap_or_default();
-    let mut doc = (*src).clone();
+    // An immediate panel copy keeps floating pixels in place in the source and copies what is visible: the
+    // moved pixels with the selection that follows them, as a drop would leave it.
+    let mut doc = if row == past && crate::float_cmds::floating(st).is_some() {
+        crate::float_cmds::dropped(st, (0, 0)).ok_or_else(|| EngineError::Other("could not copy the floating selection".into()))?
+    } else {
+        (*src).clone()
+    };
     doc.id = photocraft_doc::DocId::fresh();
     // The artboard canvas options are not history: the copy starts with the source's current ones, not those the
     // retained state happened to hold (#30865).
