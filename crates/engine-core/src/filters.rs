@@ -870,6 +870,8 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     let id = id.to_string();
     let p = p.clone();
     let layer_id = layer.0;
+    // The composite reads full ink as black. A single channel still filters the stored samples (#30266).
+    let filter_tone = s.filtering_all_inks && matches!(fp, FilterParams::FindEdges | FilterParams::Solarize);
     // The colour of the moment, also when an action or Last Filter runs the filter again.
     let background = s.tools.background;
     // A background job when started with `Session::start` (#210): the filter runs on a worker,
@@ -905,12 +907,27 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             let masked = doc.layer(layer).and_then(|l| l.surface()).filter(|_| whole_mask).map(photocraft_raster::Surface::content_bounds);
             // Neighbourhood filters repeat edge pixels at the canvas edge (or past it, where the
             // layer has off-canvas pixels) instead of fading in transparency, as Photoshop does.
-            if let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, Some(layer), &p)? {
+            let channel = if filter_tone {
+                // InkTone inverts the implicit default too. Keep unvisited tiles sparse.
+                Some(crate::channel_cmds::target_surface(doc, Some(layer), &p)?.0)
+            } else {
+                crate::channel_cmds::channel_surface_for_filter(doc, Some(layer), &p)?
+            };
+            if let Some(surf) = channel {
                 prepare_kernel(&mut fp)?;
                 let content = doc_bounds.union(&surf.content_bounds()).union(&masked.unwrap_or(doc_bounds));
                 let frame = if whole_mask { content } else { bounds };
                 let area = algo::output_area(&fp, content, frame, sel_bounds);
-                *surf = filter(surf, &fp, area, frame, selection.as_ref(), algo::separable::edge_extent(doc_bounds, content))?;
+                let extent = algo::separable::edge_extent(doc_bounds, content);
+                if filter_tone {
+                    let mut tone = crate::channel_cmds::InkTone::lazy(surf)?;
+                    let read = if matches!(fp, FilterParams::FindEdges) { area.inflate(1) } else { area };
+                    tone.reach_with([read.intersect(&content)], || ctx.check())?;
+                    tone.painted = filter(&tone.painted, &fp, area, frame, selection.as_ref(), extent)?;
+                    tone.store_with(surf, area, || ctx.check())?;
+                } else {
+                    *surf = filter(surf, &fp, area, frame, selection.as_ref(), extent)?;
+                }
                 return Ok(fp.clone());
             }
             // Filters that make pixels transparent (Color to Alpha) turn the Background into a
