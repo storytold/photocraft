@@ -906,3 +906,29 @@ fn data_sets_as_files_ignores_other_formats_save_params() {
         .unwrap();
     assert_eq!(ok["files"], json!([format!("{dir}/Data Set 1.psd")]));
 }
+
+/// A data set may hold several entries for one variable. The first is the value, as the Data Sets table shows
+/// and edits it: a later entry never overrides it and never fails an apply.
+#[test]
+fn a_later_entry_for_a_variable_does_not_override_the_first() {
+    let (mut s, photo, _, title) = session();
+    s.execute(
+        "image.variables.define",
+        json!({"defs": [
+            {"name": "photo", "layer": photo.0, "type": "pixelReplacement", "method": "conform"},
+            {"name": "headline", "layer": title.0, "type": "textReplacement"},
+        ]}),
+    )
+    .unwrap();
+    s.execute(
+        "image.variables.dataSets",
+        json!({"dataSets": [{"name": "Two", "values": [
+            {"variable": "headline", "kind": "text", "value": "First"},
+            {"variable": "headline", "kind": "text", "value": "Later"},
+        ]}]}),
+    )
+    .unwrap();
+    s.execute("image.applyDataSet", json!({"name": "Two"})).unwrap();
+    assert_eq!(text_of(&s, title), "First");
+    assert_eq!(doc(&s).variables.data_sets[0].values.len(), 2, "the later entry stays stored");
+}
