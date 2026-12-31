@@ -949,6 +949,9 @@ fn import_psd(
     }
     *damaged = psd_damaged;
     document.name = name.to_string();
+    // PSD decoding and conversion are finished; release the process-wide decode gate before
+    // preparing type layers so waiting on the shared text engine does not stall other PSD imports.
+    drop(admission_guard.into_inner());
     text_import::prepare(&mut document, txt2.as_ref(), ctl).map_err(|_| IoError::Cancelled)?;
     // The file's merged image shows its layers as they were read; a file whose layers were not
     // all read shows something the document does not have.

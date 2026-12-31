@@ -369,3 +369,70 @@ fn native_psd_cancel_returns_while_text_engine_is_held() {
         "PSD did not return cancellation while the text engine was held: {result_while_held:?}"
     );
 }
+
+/// A PSD with editable type releases its decode admission before waiting for the shared text
+/// engine, so an unrelated no-type PSD can still decode while the text engine is held.
+#[test]
+fn native_psd_raster_does_not_wait_behind_type_psd_waiting_for_text_engine() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let type_dir = TempDir::new("gate-release-type");
+    let type_path = native_text_fixture(&type_dir, NativeTextFixture::GroupedCachedType);
+    let raster_dir = TempDir::new("gate-release-raster");
+    let raster_path = native_text_fixture(&raster_dir, NativeTextFixture::FlatRaster);
+
+    let held = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+    let cancel_a = Arc::new(AtomicBool::new(false));
+    let cancel_a_worker = Arc::clone(&cancel_a);
+    let (waiting_tx, waiting_rx) = mpsc::channel();
+    let (done_a_tx, done_a_rx) = mpsc::channel();
+
+    let worker_a = std::thread::spawn(move || {
+        let converted = AtomicBool::new(false);
+        let signaled = AtomicBool::new(false);
+        let progress = |fraction| {
+            if fraction >= 1.0 {
+                converted.store(true, Ordering::Relaxed);
+            }
+        };
+        let cancel = || {
+            if converted.load(Ordering::Relaxed) && !signaled.swap(true, Ordering::Relaxed) {
+                let _ = waiting_tx.send(());
+            }
+            cancel_a_worker.load(Ordering::Relaxed)
+        };
+        let ctl = Interrupt::new(&cancel, &progress);
+        let result = photocraft_io::import_file_for_open_with("type.psd", &type_path, &Default::default(), &ctl).map(|_| ());
+        let _ = done_a_tx.send(());
+        result
+    });
+
+    let waiting = waiting_rx.recv_timeout(Duration::from_secs(10));
+    let (done_b_tx, done_b_rx) = mpsc::channel();
+    let worker_b = waiting.is_ok().then(|| {
+        std::thread::spawn(move || {
+            let result = photocraft_io::import_file_for_open_with("raster.psd", &raster_path, &Default::default(), &Interrupt::NONE);
+            let _ = done_b_tx.send(());
+            result
+        })
+    });
+    let raster_while_type_waits = worker_b.as_ref().map(|_| done_b_rx.recv_timeout(Duration::from_secs(5)));
+
+    // Always cancel worker A and release the text engine before joining or asserting so a baseline
+    // failure cannot strand either worker.
+    cancel_a.store(true, Ordering::Relaxed);
+    let _ = done_a_rx.recv_timeout(Duration::from_secs(10));
+    drop(held);
+
+    let res_a = worker_a.join().expect("type PSD worker panicked");
+    let res_b = worker_b.map(|h| h.join().expect("raster PSD worker panicked"));
+
+    assert!(waiting.is_ok(), "type PSD worker did not reach the text engine wait");
+    assert!(matches!(raster_while_type_waits, Some(Ok(()))), "no-type PSD waited behind a type PSD blocked on the text engine: {raster_while_type_waits:?}");
+    let imported_b = res_b.expect("raster worker was spawned").expect("no-type PSD import failed");
+    check_native_text_fixture(&imported_b.0.document, NativeTextFixture::FlatRaster);
+    assert!(matches!(res_a, Err(photocraft_io::IoError::Cancelled)), "cancelled type PSD worker did not return Cancelled: {res_a:?}");
+}
