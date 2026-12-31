@@ -136,6 +136,14 @@ fn a_click_on_a_thumbnail_selects_it_for_the_field_and_the_preview() {
     let chosen = shapes.iter().find(|shape| Some(shape.as_str()) != text(&before.0, "shapeName")).unwrap();
     pick(&mut h, chosen);
     assert!(!thumbs(&h, chosen).is_empty(), "the popup stays open after a click");
+    // A right-click neither picks nor offers to rename or delete a shape from here.
+    let other = thumbs(&h, shapes.iter().find(|shape| *shape != chosen).unwrap())[0].center();
+    for pressed in [true, false] {
+        h.event(Event::PointerMoved(other));
+        h.event(Event::PointerButton { pos: other, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(2);
+    }
+    assert!(h.query_all_by_role(Role::Menu).next().is_none(), "no row menu");
     let after = sent(&h, id);
     assert_eq!(text(&after, "shapeName"), Some(chosen.as_str()));
     assert_eq!(after.get("shapePath"), Some(&outline(&h, chosen, 0)), "the shape's own outline");

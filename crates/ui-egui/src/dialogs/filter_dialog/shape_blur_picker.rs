@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use craft::ui::contract::Bind;
 use craft::ui::list::{ThumbPoints, ThumbSize};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamKind};
-use craft::ui::patterns::presets::{DefaultOpen, PickerField, PresetPicker, PresetState};
+use craft::ui::patterns::presets::{DefaultOpen, PickerField, PresetPicker, PresetRowMenu, PresetState};
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use photocraft_engine::presets::shapes::ShapePreset;
@@ -106,6 +106,8 @@ fn draw(
         .face_thumb_size(FIELD_THUMB)
         .columns(COLUMNS)
         .default_open(DefaultOpen::None)
+        // The dialog only picks: renaming and deleting stay with the Shapes panel.
+        .row_menu(PresetRowMenu::Off)
         .keep_open();
     if current.is_none() {
         // A built-in shape, or a library shape this library does not hold: its name alone.
