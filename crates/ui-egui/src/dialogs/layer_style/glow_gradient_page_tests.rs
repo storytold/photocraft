@@ -11,7 +11,7 @@ use craft::ui::dialog::{DialogId, StackDialog as _};
 use egui::accesskit::Role;
 use egui::{Modifiers, PointerButton, Pos2, pos2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use egui_kittest::kittest::Queryable as _;
 use photocraft_doc::Effect;
 use photocraft_doc::effects::{FxPaint, Glow};
 use photocraft_engine::presets::gradients::GradientPreset;
