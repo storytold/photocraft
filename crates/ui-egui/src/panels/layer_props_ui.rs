@@ -1024,6 +1024,10 @@ fn quick_actions_section(app: &PhotocraftApp, ui: &mut egui::Ui, content: &Layer
 mod section_open_state_tests;
 
 #[cfg(test)]
+#[path = "type_lists_tests.rs"]
+mod type_lists_tests;
+
+#[cfg(test)]
 #[path = "quick_actions_collapsed_tests.rs"]
 mod quick_actions_collapsed_tests;
 
