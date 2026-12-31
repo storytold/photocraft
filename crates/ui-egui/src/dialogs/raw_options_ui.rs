@@ -238,14 +238,16 @@ struct SmallerImage {
     fields: DialogFields,
 }
 
-/// OK: opens the file with the fields as set, after a question when the image is smaller than the file (#29370). What
+/// OK: opens the file with the fields as set, after a question when the image is smaller than the file is now, which may
+/// have grown since the dialog opened (#29370). What
 /// [`check`] let through and the engine refuses (a file that changed meanwhile) is reported on the status line. The
 /// dialog has closed by then.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let captured = params::captured(app, &result.key);
     let asked = captured["asked"].clone();
     let params = answer(&asked, &result.fields);
-    if let Some(len) = captured["bytes"].as_u64().filter(|len| bytes_taken(&params) < u128::from(*len)) {
+    let now = asked["path"].as_str().and_then(|path| photocraft_format::read_head(std::path::Path::new(path), 0).ok()).map(|(_, len)| len);
+    if let Some(len) = now.or_else(|| captured["bytes"].as_u64()).filter(|len| bytes_taken(&params) < u128::from(*len)) {
         app.framework.dialogs.open(
             StandardPrompt::custom(tl!("The image is smaller than the file. Open it anyway? The rest of the file will not be used."))
                 .title(tl!("Raw Options"))

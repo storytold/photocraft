@@ -38,3 +38,15 @@ fn ok_with_a_size_that_leaves_bytes_over_asks_first() {
     assert!(dialog(&h).is_none());
     assert_eq!(gray_bytes(h.state()), &NOTES[4..13]);
 }
+
+/// The size the dialog started with fitted the file exactly.
+#[test]
+fn a_file_that_grew_while_the_dialog_was_open_asks_too() {
+    let path = notes_file("grew", NOTES);
+    let mut h = harness();
+    open_as_raw(&mut h, &path).unwrap();
+    std::fs::write(&path, [NOTES, b"!"].concat()).unwrap();
+    confirm(&mut h);
+    assert!(crate::dialogs::alerts::prompt_tagged::<SmallerImage>(h.state()).is_some(), "the question is open");
+    assert!(h.state().session.documents().is_empty(), "nothing opens before the answer");
+}
