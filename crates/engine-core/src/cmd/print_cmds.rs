@@ -2274,19 +2274,15 @@ fn replace_resident_payloads(meta: &mut photocraft_doc::Metadata, updates: Vec<(
         if !matches!(&*key, b"lnk2" | b"lnk3" | b"lnkD") {
             continue;
         }
-        let mut matched: Vec<String> = pending
+        let mut block_replacements: HashMap<String, photocraft_io::linked::LinkedFile> = pending
             .keys()
             .filter(|uuid| photocraft_io::linked::embedded_payload_in_blocks(std::iter::once((&*key, data.as_slice())), uuid).is_some())
             .cloned()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .filter_map(|uuid| pending.remove(&uuid).map(|file| (uuid, file)))
             .collect();
-        matched.sort();
-        let mut add = Vec::with_capacity(matched.len());
-        for uuid in matched {
-            if let Some(file) = pending.remove(&uuid) {
-                add.push(file);
-            }
-        }
-        if let Some(rebuilt) = photocraft_io::linked::rebuild_block(data.as_slice(), &|u| !updated_ids.contains(u), &add) {
+        if let Some(rebuilt) = photocraft_io::linked::replace_in_block(data.as_slice(), &|u| !updated_ids.contains(u), |u| block_replacements.remove(u)) {
             *data = std::sync::Arc::new(rebuilt);
         }
     }

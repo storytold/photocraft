@@ -224,3 +224,65 @@ fn package_collects_links_inside_nested_psd_resident_payload_and_respects_depth_
     assert_eq!(deep_result["missing"], json!([]));
     assert_eq!(deep_result["links"], json!([]));
 }
+
+#[test]
+fn package_replaces_psd_resident_payload_before_incomplete_tail() {
+    let (_root, dir) = temp_dir();
+    let (external, png_bytes) = write_png(&dir, "art.png");
+    let inner_pcraft = pcraft_with(SmartSource::Linked { path: external.clone() }, None);
+    let sibling_raw = photocraft_io::linked::encode_linked_file(&photocraft_io::linked::LinkedFile {
+        uuid: "png-uuid".into(),
+        file_name: "raw.png".into(),
+        bytes: png_bytes.clone(),
+    });
+    let pcraft_raw = photocraft_io::linked::encode_linked_file(&photocraft_io::linked::LinkedFile {
+        uuid: "pcraft-uuid".into(),
+        file_name: "inner.pcraft".into(),
+        bytes: inner_pcraft,
+    });
+    let tail: [u8; 9] = [0, 0, 0, 0, 0, 0, 1, 0, 9];
+
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 30, "background": "#ffffff"})).unwrap();
+    s.edit("PSD resident with incomplete tail", |doc, active| {
+        let mut block = sibling_raw.clone();
+        block.extend_from_slice(&pcraft_raw);
+        block.extend_from_slice(&tail);
+        doc.metadata.psd_global_blocks.push((*b"8BIM", *b"lnk2", Arc::new(block)));
+
+        let parent = active.unwrap();
+        let a = doc.insert_above(
+            Some(parent),
+            Layer::new("Resident", LayerContent::Smart(SmartObject::new(SmartSource::Linked { path: "pcraft-uuid".into() }, Affine::IDENTITY, None))),
+        );
+        doc.insert_above(
+            Some(a),
+            Layer::new("Sibling", LayerContent::Smart(SmartObject::new(SmartSource::Linked { path: "png-uuid".into() }, Affine::IDENTITY, None))),
+        );
+        Ok(())
+    })
+    .unwrap();
+
+    let before = (*s.active().unwrap().doc).clone();
+    let result = s.execute("file.package", json!({"dir": format!("{dir}/out")})).unwrap();
+    assert_eq!(result["missing"], json!([]));
+    let copied: Vec<String> = result["links"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+    assert_eq!(copied.len(), 1);
+    assert!(copied[0].ends_with("Links/art.png"));
+
+    let packaged_path = result["document"].as_str().unwrap();
+    let packaged = photocraft_io::import("packaged.pcraft", &std::fs::read(packaged_path).unwrap()).unwrap().document;
+    let (name, payload) = photocraft_io::linked::embedded_payload(&packaged.metadata, "pcraft-uuid")
+        .expect("replacement payload must remain reachable before an incomplete tail");
+    assert_eq!(name, "inner.pcraft");
+    assert!(!payload.is_empty());
+    assert_eq!(all_external_links(&packaged), copied);
+
+    let (_, kept_png) = photocraft_io::linked::embedded_payload(&packaged.metadata, "png-uuid").expect("sibling payload survives");
+    assert_eq!(kept_png, png_bytes.as_slice());
+    let (_, _, lnk2) = packaged.metadata.psd_global_blocks.iter().find(|(_, k, _)| k == b"lnk2").expect("lnk2 block survives");
+    assert!(lnk2.starts_with(&sibling_raw), "sibling record keeps its raw bytes");
+    assert!(lnk2.ends_with(&tail), "incomplete tail stays last");
+
+    assert_eq!(*s.active().unwrap().doc, before);
+}
