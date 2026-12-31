@@ -585,7 +585,7 @@ mod tests {
     }
 
     /// Lighting Effects open over a white 64 x 48 document, its pane shown.
-    fn lighting_effects() -> (PhotocraftApp, DialogId) {
+    fn lighting_effects() -> (Box<PhotocraftApp>, DialogId) {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 64, "height": 48, "background": "white"})).unwrap();
         crate::filter_dialog::open(&mut app, LIGHTING_EFFECTS).expect("Lighting Effects opens a dialog");
