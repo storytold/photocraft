@@ -413,22 +413,35 @@ fn set_slice(s: &mut Session, p: &Value) -> Result<Value> {
     stored_json(&d.doc, id, &slices::resolve(&d.doc)).ok_or_else(|| bad(cmd, "slice vanished"))
 }
 
+fn check_copy_capacity(count: usize) -> Result<()> {
+    if count >= slices::MAX_RESOLVED_SLICES {
+        return Err(bad("slice.copy", format!("the resolver accepts at most {} stored slices", slices::MAX_RESOLVED_SLICES)));
+    }
+    Ok(())
+}
+
+/// Check the source, destination and new ID before dispatch can drop a floating selection.
+pub(crate) fn copy_params(s: &Session, p: &Value) -> Result<(u32, Rect, u32)> {
+    let cmd = "slice.copy";
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    check_copy_capacity(doc.slices.list.len())?;
+    let id = stored(s, p, cmd)?;
+    let rect = rect_param(p).ok_or_else(|| bad(cmd, "give \"rect\":[x,y,w,h] (or x, y, width, height)"))?;
+    if rect.intersect(&doc.bounds()).is_empty() {
+        return Err(bad(cmd, "the copy is outside the canvas"));
+    }
+    Ok((id, rect, doc.slices.next_id().ok_or_else(exhausted_id)?))
+}
+
 /// Alt+drag with Slice Select (#26573): a user slice with the options of the stored slice addressed by `p`, at
 /// `"rect"`, on top of the stacking order, in one "Copy Slice" step. The slice itself stays where it is.
 fn copy_slice(s: &mut Session, p: &Value) -> Result<Value> {
-    let cmd = "slice.copy";
-    let id = stored(s, p, cmd)?;
-    let rect = rect_param(p).ok_or_else(|| bad(cmd, "give \"rect\":[x,y,w,h] (or x, y, width, height)"))?;
-    let canvas = s.active().ok_or(EngineError::NoDocument)?.doc.bounds();
-    if rect.intersect(&canvas).is_empty() {
-        return Err(bad(cmd, "the copy is outside the canvas"));
-    }
-    let copy = s.edit("Copy Slice", |doc, _| {
-        let source = doc.slices.get(id).cloned().ok_or_else(|| bad(cmd, "slice vanished"))?;
-        let copy = doc.slices.next_id().ok_or_else(exhausted_id)?;
+    let (id, rect, copy) = copy_params(s, p)?;
+    s.edit("Copy Slice", |doc, _| {
+        let source = doc.slices.get(id).cloned().ok_or_else(|| bad("slice.copy", "slice vanished"))?;
         // A copy of a layer-based slice is a user slice: it follows no layer.
         doc.slices.list.push(Slice { id: copy, rect, origin: SliceOrigin::User, layer: None, ..source });
-        Ok(copy)
+        Ok(())
     })?;
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let number = slices::resolve(doc).iter().find(|r| r.id == Some(copy)).map(|r| r.number);
