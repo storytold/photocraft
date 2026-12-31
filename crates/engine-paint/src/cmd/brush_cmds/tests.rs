@@ -2319,23 +2319,72 @@ fn alpha_spread(v: &[f32]) -> f32 {
     v.iter().fold(f32::MIN, |m, x| m.max(*x)) - v.iter().fold(f32::MAX, |m, x| m.min(*x))
 }
 
-/// #23682: Pressure for Opacity shows Transfer as on in Brush Settings for the Pencil, so its Opacity Jitter
-/// varies the dabs even while the stored Transfer check is off.
+/// #23682, #35771: Pressure for Opacity shows Transfer as on in Brush Settings for the Pencil and Brush (#25342),
+/// so its Opacity Jitter varies the dabs even while the stored Transfer check is off.
 #[test]
 fn pressure_for_opacity_applies_the_opacity_jitter_with_transfer_unchecked() {
-    let mut s = jitter_session(false);
-    let alphas = click_alphas(&mut s, "paint.pencil", &json!({}));
-    assert!(alpha_spread(&alphas) > 0.1, "the jitter varies the clicks at a constant pressure: {alphas:?}");
+    for (cmd, extra) in [("paint.pencil", json!({})), ("paint.stroke", json!({"brush": {"aliased": true, "hardness": 1.0}}))] {
+        let mut s = jitter_session(false);
+        let alphas = click_alphas(&mut s, cmd, &extra);
+        assert!(alpha_spread(&alphas) > 0.1, "{cmd}: the jitter varies the clicks at a constant pressure: {alphas:?}");
+    }
 }
 
-/// Brush Settings shows Transfer on for Pressure for Opacity only with the Pencil, so the Eraser's Pencil mode and a
-/// Brush with an aliased preset paint as their panel says: no jitter.
+/// Eraser modes do not tick Transfer in Brush Settings under Pressure for Opacity, so they keep the stored Transfer check.
 #[test]
 fn other_tips_keep_the_stored_transfer_check_with_pressure_for_opacity() {
-    let mut s = jitter_session(true);
-    let erased = click_alphas(&mut s, "paint.pencil", &json!({"erase": true}));
-    assert!(alpha_spread(&erased) < 1e-4, "the Eraser's Pencil mode: every click erases alike: {erased:?}");
-    let mut s = jitter_session(false);
-    let painted = click_alphas(&mut s, "paint.stroke", &json!({"brush": {"aliased": true, "hardness": 1.0}}));
-    assert!(alpha_spread(&painted) < 1e-4, "an aliased Brush preset: every click paints alike: {painted:?}");
+    for (cmd, extra) in [("paint.pencil", json!({"erase": true})), ("paint.stroke", json!({"erase": true, "brush": {"aliased": true, "hardness": 1.0}}))] {
+        let mut s = jitter_session(true);
+        let erased = click_alphas(&mut s, cmd, &extra);
+        assert!(alpha_spread(&erased) < 1e-4, "{cmd} erase: every click erases alike: {erased:?}");
+    }
+}
+
+/// #35771: Pressure for Size ticks Shape Dynamics in Brush Settings for the Brush and Pencil (#25342),
+/// so Shape Dynamics jitters (such as Angle Jitter) apply to strokes even with the stored check off;
+/// Eraser modes keep the stored check.
+#[test]
+fn pressure_for_size_applies_shape_dynamics_with_stored_check_off() {
+    let setup = |filled: bool| {
+        let mut s = session(200, 20);
+        s.execute("layer.new.layer", json!({})).unwrap();
+        if filled {
+            s.execute("edit.fill", json!({"contents": "color", "color": [0.0, 0.0, 0.0, 1.0]})).unwrap();
+        }
+        s.execute(
+            "tools.setBrush",
+            json!({
+                "brush": {
+                    "pressureSize": true,
+                    "roundness": 0.25,
+                    "hardness": 1.0,
+                    "shapeDynamics": { "enabled": false, "angle": { "jitter": 1.0 } }
+                }
+            }),
+        )
+        .unwrap();
+        s
+    };
+    let top_row_alphas = |s: &mut Session, cmd: &str, extra: &Value| -> Vec<f32> {
+        for i in 0..24 {
+            let mut p = json!({"points": [[8.0 + 8.0 * f64::from(i), 10.0, 0.8]], "size": 9, "color": "#000000"});
+            for (k, v) in extra.as_object().unwrap() {
+                p[k] = v.clone();
+            }
+            s.execute(cmd, p).unwrap();
+        }
+        // Horizontal unrotated elliptical tip (size 9, roundness 0.25) leaves y=7 untouched,
+        // while angle-jittered tips rotate vertically and cover y=7.
+        (0..24).map(|i| rgba(s, 8 + 8 * i, 7)[3]).collect()
+    };
+
+    for cmd in ["paint.stroke", "paint.pencil"] {
+        let mut s = setup(false);
+        let top = top_row_alphas(&mut s, cmd, &json!({}));
+        assert!(alpha_spread(&top) > 0.1, "{cmd}: angle jitter should rotate some dabs to y=7: {top:?}");
+
+        let mut erased_s = setup(true);
+        let erased_top = top_row_alphas(&mut erased_s, cmd, &json!({"erase": true}));
+        assert!(alpha_spread(&erased_top) < 1e-4, "{cmd} erase: stored Shape Dynamics stays off: {erased_top:?}");
+    }
 }

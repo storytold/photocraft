@@ -210,9 +210,15 @@ fn pressure_overrides_disable_the_minimum_that_painting_ignores() {
 
             h.state_mut().session.tools.brush.shape_dynamics.enabled = false;
             h.run_steps(3);
-            assert!(disabled(&h), "disabled Shape Dynamics does not use the jitter floor");
+            assert!(!disabled(&h), "Pressure for Size applies Shape Dynamics jitters even when stored enabled is false (#35771)");
+
+            h.state_mut().session.tools.brush.pressure_size = false;
+            h.run_steps(3);
+            assert!(disabled(&h), "disabled Shape Dynamics without Pressure for Size does not use the jitter floor");
 
             h.state_mut().session.tools.brush.shape_dynamics.enabled = true;
+            h.state_mut().session.tools.brush.pressure_size = true;
+            h.run_steps(3);
         }
 
         h.state_mut().session.tools.brush.pressure_size = false;

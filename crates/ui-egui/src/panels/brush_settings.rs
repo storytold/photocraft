@@ -72,7 +72,12 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let pencil = tool == Tool::Pencil;
     // The stack's body can run twice in a pass, so each run builds its own panel. It fills its group's room, so the
     // pane scrolls and the strip with its buttons stays in view in a short group.
-    let shown = brush_preview::strip_brush(&before, app.stylus.pen_seen());
+    let mut effective = before.clone();
+    if !no_stroke {
+        effective.shape_dynamics.enabled |= pressure_size;
+        effective.transfer.enabled |= pressure_opacity;
+    }
+    let shown = brush_preview::strip_brush(&effective, app.stylus.pen_seen());
     let out = Stack::new().fill().show(ui, |ui, _| {
         let strip = BrushStrokeStrip::new(
             tl!("Stroke preview"),
