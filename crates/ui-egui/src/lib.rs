@@ -265,6 +265,7 @@ pub use dialogs::stroke_ui;
 pub use dialogs::targa_options_ui;
 pub use dialogs::tiff_options_ui;
 pub use dialogs::vp_ui;
+pub use dialogs::webp_options_ui;
 pub use dialogs::wide_angle_ui;
 use input::alt_grab;
 use input::blend_keys;

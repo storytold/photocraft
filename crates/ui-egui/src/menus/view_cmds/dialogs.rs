@@ -3202,6 +3202,10 @@ fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
                 crate::tiff_options_ui::park(app, path.clone(), true, "file.saveACopy")?;
                 return Ok(true);
             }
+            if crate::webp_options_ui::wants_prompt(app, &path) {
+                crate::webp_options_ui::park(app, path.clone(), true, "file.saveACopy")?;
+                return Ok(true);
+            }
             if crate::pdf_options_ui::is_pdf_path(&path) {
                 let waiting = crate::pdf_options_ui::Parked { copy_of: Some(doc.clone()), ..Default::default() };
                 crate::pdf_options_ui::park(app, path.clone(), "file.saveACopy", waiting)?;

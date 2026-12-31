@@ -6,7 +6,7 @@ use super::{
     DocId, ExportSettings, FormatChoices, PhotocraftApp, SAVE_OPTIONS_OPEN, SaveKind, Value, file_open, jobs_ui, json, notices, open_prompt, other_files,
     plain_raster, preset_files_ui, saved_revision_after_write,
 };
-use crate::{dds_options_ui, jpeg_options_ui, pdf_options_ui, targa_options_ui, tiff_options_ui};
+use crate::{dds_options_ui, jpeg_options_ui, pdf_options_ui, targa_options_ui, tiff_options_ui, webp_options_ui};
 
 /// Why a Save that names no file is refused on a held document ([`PhotocraftApp::detach_others_from_file`]).
 pub(crate) const FILE_IN_QUESTION: &str =
@@ -446,6 +446,13 @@ impl PhotocraftApp {
             tiff_options_ui::park(self, path.clone(), copy, "file.saveAs")?;
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
+        // A WebP asks for WebP Options (lossy/lossless, quality 0–100, live preview) unless the
+        // caller already passed WebP options or a legacy `quality`.
+        if choices.webp.is_none() && !choices.jpeg.is_some_and(|j| j.quality.is_some()) && webp_options_ui::wants_prompt(self, &path) {
+            let copy = self.saves_copy(&path, None)?;
+            webp_options_ui::park(self, path.clone(), copy, "file.saveAs")?;
+            return Ok(serde_json::json!({"path": path, "warnings": []}));
+        }
         let tiff_layers = choices.tiff.and_then(|t| t.layers);
         self.save_as_step(path, tiff_layers, choices)
     }
@@ -474,7 +481,7 @@ impl PhotocraftApp {
 
     /// File › Save over the flat file the document came from, which still holds it
     /// ([`crate::saves_flat_in_place`]): a JPEG asks JPEG Options first, as Photoshop does
-    /// (#2223), a TIFF its TIFF Options, and an RGB Targa or a DDS texture its Targa or DDS
+    /// (#2223), a TIFF its TIFF Options, a WebP its WebP Options, and an RGB Targa or a DDS texture its Targa or DDS
     /// Options, unless `choices` answer them; the answer writes the file and is recorded as a
     /// plain `file.save` (#3531). Anything else is written straight back.
     pub(crate) fn save_flat_in_place(&mut self, path: String, choices: FormatChoices) -> Result<Value, String> {
@@ -500,6 +507,12 @@ impl PhotocraftApp {
         if choices.tiff.is_none() && tiff_options_ui::wants_prompt(self, &path) {
             let copy = self.saves_copy(&path, None)?;
             tiff_options_ui::park(self, path.clone(), copy, "file.save")?;
+            return Ok(serde_json::json!({"path": path, "warnings": []}));
+        }
+        // A WebP asks WebP Options over its own file too, as Save As does.
+        if choices.webp.is_none() && !choices.jpeg.is_some_and(|j| j.quality.is_some()) && webp_options_ui::wants_prompt(self, &path) {
+            let copy = self.saves_copy(&path, None)?;
+            webp_options_ui::park(self, path.clone(), copy, "file.save")?;
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
         self.save_in_place(path, choices)
@@ -604,6 +617,8 @@ impl PhotocraftApp {
                         | "ddsMipmaps"
                         | "quality"
                         | "jpegFormat"
+                        | "webpLossless"
+                        | "webpQuality"
                         | "tiffCompression"
                         | "tiffTransparency"
                         | "tiffPyramid"
