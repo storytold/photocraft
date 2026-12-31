@@ -568,7 +568,11 @@ mod quick_mask_history_name_tests;
 #[cfg(test)]
 mod reduce_noise_empty_layer_tests;
 #[cfg(test)]
+mod save_selection_layer_mask_tests;
+#[cfg(test)]
 mod save_selection_name_text_tests;
+#[cfg(test)]
+mod save_selection_new_document_tests;
 #[cfg(test)]
 mod save_selection_soft_edge_tests;
 #[cfg(test)]
