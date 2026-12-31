@@ -966,7 +966,9 @@ pub(crate) fn unlock_background(l: &mut Layer) {
 /// A transparent Exact Index document: its layer's Prevent Auto-Nesting lock is an Indexed-only
 /// Background trait, so it goes with them (an RGB Background keeps one it was given itself).
 pub(crate) fn is_transparent_index(doc: &photocraft_doc::Document) -> bool {
-    doc.mode == photocraft_color::ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
+    doc.mode == photocraft_color::ColorMode::Indexed
+        && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
+        && doc.background().is_some_and(|layer| layer.locks.artboard)
 }
 
 /// Before `id` gets a layer mask: the Background can't have one, so it becomes a normal layer

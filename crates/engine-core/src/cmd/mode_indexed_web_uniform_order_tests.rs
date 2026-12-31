@@ -30,7 +30,7 @@ fn descends(colors: &[[u8; 3]]) -> bool {
 #[test]
 fn web_runs_from_white_to_black_whatever_forced_says() {
     for forced in [None, Some("none"), Some("blackWhite"), Some("primaries"), Some("web")] {
-        let mut p = json!({"palette": "web"});
+        let mut p = json!({"palette": "web", "transparency": false});
         if let Some(forced) = forced {
             p["forced"] = json!(forced);
         }

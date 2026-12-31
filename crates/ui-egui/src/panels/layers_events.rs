@@ -143,7 +143,7 @@ fn toggle_actions(doc: &photocraft_doc::Document, toggle: LayerToggle<LayerId>, 
             (LayerColumn::Visibility, LayerRowKey::Layer(id)) => {
                 if doc.mode == photocraft_color::ColorMode::Indexed
                     && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
-                    && doc.is_background(*id)
+                    && doc.background().is_some_and(|l| l.id == *id && l.locks.artboard)
                 {
                     continue;
                 }
@@ -627,7 +627,10 @@ fn activate(
         LayerRowKey::Layer(id) => {
             let Some(l) = doc.layer(id) else { return };
             if doc.is_background(id) {
-                if doc.mode == photocraft_color::ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some()) {
+                if doc.mode == photocraft_color::ColorMode::Indexed
+                    && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
+                    && l.locks.artboard
+                {
                     return;
                 }
                 // A plain double-click asks with the New Layer dialog, as the menu entry does (null params); ⌥ converts

@@ -211,7 +211,9 @@ pub(crate) fn turn_document(doc: &mut Document, deg: f64, flush: bool, interp: I
     let fmt = doc.pixel_format();
     let dpi = doc.resolution_dpi;
     let background_id = doc.background().map(|l| l.id);
-    let transparent_index = doc.mode == ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some());
+    let transparent_index = doc.mode == ColorMode::Indexed
+        && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
+        && doc.background().is_some_and(|l| l.locks.artboard);
     // Type in a font that isn't installed turns its own pixels, as it can't re-render (#8860): transform_layer
     // warps them with the layer (#7278).
     for l in doc.layers.iter_mut() {
@@ -667,20 +669,29 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         let has_clear = transparency && px.iter().any(|q| q[3] < 0.5);
-        // With no clear pixel there is no transparent entry, and every pixel is on the solid side
-        // of the half-way split: make it solid, as it would be next to a clear one (#29062).
+        let opaque = px.iter().all(|q| q[3] >= 1.0);
+        // With no pixel below half, every pixel is on the solid side of the half-way split:
+        // make it solid, as it would be next to a clear one (#29062).
         // Only measured for 8-bit images; other depths keep their alpha.
         if transparency && !has_clear && doc.depth == SampleType::U8 {
             for pixel in &mut px {
                 pixel[3] = 1.0;
             }
         }
-        let mut pal = quantize::build_palette(&px, kind, if has_clear { colors.saturating_sub(1).max(2) } else { colors }, forced).map_err(|e| bad(CMD, e))?;
+        // Ticking Transparency adds a transparent entry on opaque 8-bit images too (#29073),
+        // except for Uniform and the fixed 256-entry System palettes (not measured: keep today's table).
+        let opaque_transparent_entry = transparency
+            && opaque
+            && doc.depth == SampleType::U8
+            && matches!(kind, PaletteKind::Exact | PaletteKind::Web | PaletteKind::Perceptual | PaletteKind::Selective | PaletteKind::Adaptive);
+        let reserve_transparent = has_clear || opaque_transparent_entry;
+        let mut pal =
+            quantize::build_palette(&px, kind, if reserve_transparent { colors.saturating_sub(1).max(2) } else { colors }, forced).map_err(|e| bad(CMD, e))?;
         // Exact must reserve one palette slot for clear pixels.
         if kind == PaletteKind::Exact && has_clear && pal.len() >= 256 {
             return Err(bad(CMD, "Exact with transparency needs 255 or fewer opaque palette colours plus one transparent entry"));
         }
-        let transparent = (has_clear && pal.len() < 256).then_some(pal.len());
+        let transparent = (reserve_transparent && pal.len() < 256).then_some(pal.len());
         let w = doc.size.width as usize;
         // The transparent entry joins the table after mapping, so no opaque pixel can take it.
         let mut indices = quantize::quantize(&mut px, w, &pal, dither, amount, transparent);
@@ -704,11 +715,11 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
             // It holds the matte colour, which shows wherever transparency is ignored.
             pal.push(matte.map_or([255; 3], |m| m.map(|v| (v * 255.0).round() as u8)));
         }
-        // With or without a transparent entry, the one layer has the Background traits.
-        single_layer(doc, active, ColorMode::Indexed, &px, if transparent.is_some() { "Index" } else { "Background" }, true);
-        if transparent.is_some()
-            && let Some(layer) = doc.layers.first_mut()
-        {
+        // Only an image with transparent pixels gets the "Index" layer and its artboard lock;
+        // an opaque image stays "Background" even when its colour table has a transparent entry (#29073).
+        let index_layer = has_clear && transparent.is_some();
+        single_layer(doc, active, ColorMode::Indexed, &px, if index_layer { "Index" } else { "Background" }, true);
+        if index_layer && let Some(layer) = doc.layers.first_mut() {
             layer.locks.artboard = true;
         }
         doc.color_table = Some(ColorTable { colors: pal.clone(), transparent: transparent.map(|t| t as u8) });
@@ -1359,3 +1370,7 @@ mod gray_to_indexed_brightness_tests;
 #[cfg(test)]
 #[path = "mode_indexed_index_layer_palettes_tests.rs"]
 mod mode_indexed_index_layer_palettes_tests;
+
+#[cfg(test)]
+#[path = "mode_indexed_opaque_transparency_tests.rs"]
+mod mode_indexed_opaque_transparency_tests;

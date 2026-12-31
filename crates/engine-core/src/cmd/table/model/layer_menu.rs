@@ -651,7 +651,7 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
         // write, which invalidates the document's layer index.
         let targets = ids.iter().map(|&id| doc.path_of(id).map(|path| (id, path)).ok_or(EngineError::NoLayer(id))).collect::<Result<Vec<_>>>()?;
         let background = doc.background().map(|layer| layer.id);
-        let index_layer = doc.mode == photocraft_color::ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some());
+        let index_layer = crate::extra_cmds::is_transparent_index(doc);
         for (id, path) in targets {
             let l = doc.layer_at_mut(&path).ok_or(EngineError::NoLayer(id))?;
             if background == Some(id) && (num("opacity") || num("fill") || blends) {

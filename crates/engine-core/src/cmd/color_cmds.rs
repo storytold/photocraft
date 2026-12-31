@@ -1790,6 +1790,7 @@ fn clear_indexed_only_locks(doc: &mut Document, mode: ColorMode) {
         && mode != ColorMode::Indexed
         && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
         && let Some(layer) = doc.layers.first_mut()
+        && layer.locks.artboard
     {
         layer.locks.transparency = false;
         layer.locks.position = false;
