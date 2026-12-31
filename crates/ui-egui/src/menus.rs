@@ -30,6 +30,8 @@ pub mod parity;
 mod plugin_manage_tests;
 pub mod plugin_ui;
 #[cfg(test)]
+mod revert_unchanged_file_tests;
+#[cfg(test)]
 mod show_all_effects_tests;
 mod state;
 #[cfg(test)]
@@ -54,7 +56,10 @@ pub(crate) use items::{SHOW_ALL_ITEM, ShowAll, holdings, menu_tint, show_all_pat
 pub(crate) use items::{fresh_bar, model_id};
 #[cfg(test)]
 use state::translated_menu_label;
-pub(crate) use state::{can_run, image_menu_greyed_by_type_edit, is_enabled_after_transform, is_enabled_outside_the_menu, nothing_to_save, own_file_moved_on};
+pub(crate) use state::{
+    can_run, image_menu_greyed_by_type_edit, is_enabled_after_transform, is_enabled_outside_the_menu, missing_file_refusal, nothing_to_save, own_file_moved_on,
+    revert_changes_nothing,
+};
 pub use state::{fade_label, is_enabled, last_filter_label};
 pub(crate) use state::{remember_type_convert, retain_transform_modes, reveal_label, targeted_custom_shape_path};
 

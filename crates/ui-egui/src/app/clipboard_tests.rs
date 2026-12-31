@@ -185,6 +185,27 @@ fn action_vector_paste_reads_the_current_svg_source() {
     assert!(matches!(state.doc.layer(state.active_layer.unwrap()).unwrap().content, photocraft_doc::LayerContent::Shape(_)));
 }
 
+/// A recorded Smart paste is a background job when jobs are on; as a step it runs inline, so it has landed when
+/// the action ends and no job is left for the next step to meet.
+#[test]
+fn action_smart_paste_lands_before_the_next_step() {
+    let services = Services { clipboard_get_svg: Some(Box::new(|| Ok(Some(CLIP_SVG.as_bytes().to_vec())))), ..Default::default() };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.run("file.new", json!({"width": 24, "height": 20})).unwrap();
+    app.background_jobs = true;
+    app.session
+        .actions_mut()
+        .list
+        .push(photocraft_engine::actions_cmds::Action::new("SVG", vec![photocraft_engine::actions_cmds::ActionStep::new("edit.paste", json!({"as": "smart"}))]))
+        .unwrap();
+    let result = app.run("actions.play", json!({"action": "SVG"})).unwrap();
+    assert!(result.get("failed").is_none(), "{result}");
+    assert!(!app.session.has_jobs(), "no paste job is left running");
+    assert!(app.background_jobs, "the setting is restored");
+    let state = app.session.active().unwrap();
+    assert!(matches!(state.doc.layer(state.active_layer.unwrap()).unwrap().content, photocraft_doc::LayerContent::Smart(_)));
+}
+
 #[test]
 fn failed_clipboard_reads_preserve_editable_contents_until_retry() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -520,8 +541,9 @@ fn idle_frames_never_read_the_os_clipboard() {
     assert!(h.state().session.clipboard.is_none());
 }
 
-/// #2928: with the layer mask targeted, ⌘C copies the mask's values as grayscale, not the
-/// layer's pixels — so ⌘V (targeting another layer's mask, #1035) moves the mask itself.
+/// #2928: with the layer mask targeted, ⌘C of a selection copies the mask's values as grayscale, not the
+/// layer's pixels — so ⌘V (targeting another layer's mask, #1035) moves the mask itself. Without a selection
+/// ⌘C takes the whole layer (#22344).
 #[test]
 fn copy_with_the_mask_targeted_copies_the_mask_not_the_pixels() {
     let (os, reads) = (OsClip::default(), Arc::default());
@@ -533,7 +555,7 @@ fn copy_with_the_mask_targeted_copies_the_mask_not_the_pixels() {
     app.run("edit.fill", serde_json::json!({"color": "#000000"})).unwrap();
     app.run("select.rect", serde_json::json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
     app.run("edit.fill", serde_json::json!({"color": "#ffffff", "target": "mask"})).unwrap();
-    app.run("select.deselect", serde_json::json!({})).unwrap();
+    app.run("select.all", serde_json::json!({})).unwrap();
     app.ui.mask_target = true;
     let app_ctx = app.ctx().clone();
     crate::menus::invoke(&mut app, &app_ctx, "edit.copy", serde_json::json!({})).unwrap();
@@ -548,6 +570,98 @@ fn copy_with_the_mask_targeted_copies_the_mask_not_the_pixels() {
     let px = clip.surface.rgba(6, 6);
     assert!(px[0] > 0.99 && px[3] > 0.99, "white mask values: {px:?}");
     assert!(clip.surface.rgba(20, 20)[0] < 0.01, "the hidden area copies as black");
+}
+
+/// #22344: a mask that is the picture only because every colour channel is off is shown, not targeted: without a
+/// selection Copy still takes its values, while the same layer with a colour on is copied whole.
+#[test]
+fn copy_with_every_color_off_still_copies_the_shown_mask() {
+    let mut app = app_with_os_clipboard(&OsClip::default(), &Arc::default());
+    app.run("layer.new.layer", serde_json::json!({})).unwrap();
+    app.run("edit.fill", serde_json::json!({"color": "#808080"})).unwrap();
+    app.run("layer.layerMask.revealAll", serde_json::json!({})).unwrap();
+    app.run("select.rect", serde_json::json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    app.run("edit.fill", serde_json::json!({"color": "#000000", "target": "mask"})).unwrap();
+    app.run("select.deselect", serde_json::json!({})).unwrap();
+    app.ui.mask_target = false;
+    let ctx = app.ctx().clone();
+    for colors_off in [true, false] {
+        let st = app.session.active_mut().unwrap();
+        for k in 0..photocraft_engine::channel_cmds::color_count(&st.doc) {
+            st.channel_view.set_color_visible(k, !colors_off);
+        }
+        *app.session.clipboard = None;
+        crate::menus::invoke(&mut app, &ctx, "edit.copy", serde_json::json!({})).unwrap();
+        let clip = app.session.clipboard.as_ref().cloned().expect("something was copied");
+        assert_eq!(clip.layers.is_some(), !colors_off, "colours off {colors_off}: the layer is copied whole only with a colour on");
+        if colors_off {
+            assert!(clip.surface.rgba(6, 6)[0] < 0.01 && clip.surface.rgba(20, 20)[0] > 0.99, "the mask's values");
+        }
+    }
+}
+
+/// #22344: without a selection, Copy takes the whole layer although its mask is targeted, as it is on a new
+/// adjustment layer, and Paste adds that layer with its mask: no white pixel layer, nothing written into a mask.
+#[test]
+fn copy_and_paste_with_the_mask_targeted_keep_the_layer() {
+    use photocraft_doc::LayerContent;
+    for adjustment in [true, false] {
+        for in_channels_panel in [false, true] {
+            let mut app = app_with_os_clipboard(&OsClip::default(), &Arc::default());
+            if adjustment {
+                app.run("layer.newAdjustmentLayer.brightnessContrast", serde_json::json!({"brightness": 40})).unwrap();
+                assert!(app.ui.mask_target, "a new adjustment layer targets its mask");
+            } else {
+                app.run("layer.new.layer", serde_json::json!({})).unwrap();
+                app.run("edit.fill", serde_json::json!({"color": "#808080"})).unwrap();
+                app.run("layer.layerMask.revealAll", serde_json::json!({})).unwrap();
+            }
+            app.run("select.rect", serde_json::json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+            app.run("edit.fill", serde_json::json!({"color": "#000000", "target": "mask"})).unwrap();
+            app.run("select.deselect", serde_json::json!({})).unwrap();
+            let target_mask = |app: &mut PhotocraftApp| {
+                app.ui.mask_target = true;
+                if in_channels_panel {
+                    app.session.active_mut().unwrap().channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::LayerMask;
+                }
+            };
+            target_mask(&mut app);
+            let source = app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).unwrap().clone();
+            let ctx = app.ctx().clone();
+            crate::menus::invoke(&mut app, &ctx, "edit.copy", serde_json::json!({})).unwrap();
+            // Over the copied layer, whose mask is still targeted, and over a masked layer of another document.
+            for (paste, other_document) in [("edit.paste", false), ("edit.pasteSpecial.pasteInPlace", true)] {
+                if other_document {
+                    app.run("file.new", serde_json::json!({"width": 64, "height": 64})).unwrap();
+                    app.run("layer.new.layer", serde_json::json!({})).unwrap();
+                    app.run("layer.layerMask.revealAll", serde_json::json!({})).unwrap();
+                    target_mask(&mut app);
+                }
+                let case = format!("adjustment {adjustment}, Channels panel {in_channels_panel}, {paste}");
+                let below = app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).unwrap().clone();
+                let layers = app.session.active().unwrap().doc.layer_count();
+                crate::menus::invoke(&mut app, &ctx, paste, serde_json::json!({})).unwrap();
+                let st = app.session.active().unwrap();
+                assert_eq!(st.doc.layer_count(), layers + 1, "{case}: the paste made a layer");
+                let pasted = st.doc.layer(st.active_layer.unwrap()).unwrap();
+                match (&pasted.content, &source.content) {
+                    (LayerContent::Adjustment(pasted), LayerContent::Adjustment(copied)) => assert!(pasted == copied, "{case}: its settings"),
+                    (pasted, _) => assert!(!adjustment && matches!(pasted, LayerContent::Raster(_)), "{case}: a layer of the copied kind"),
+                }
+                let mask = pasted.mask.as_ref().unwrap_or_else(|| panic!("{case}: the mask came along"));
+                assert!(mask.value(6, 6) < 0.01 && mask.value(20, 20) > 0.99, "{case}: the mask keeps its values");
+                assert!(st.doc.layer(below.id).unwrap().mask == below.mask, "{case}: nothing is written into the targeted mask");
+                assert_eq!(st.channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::Composite, "{case}: the mask target is left");
+                if !adjustment {
+                    let (id, mask, gray) = (pasted.id, pasted.mask.clone(), pasted.surface().unwrap().rgba(20, 20));
+                    app.run("edit.fill", serde_json::json!({"color": "#ff0000"})).unwrap();
+                    let filled = app.session.active().unwrap().doc.layer(id).unwrap();
+                    assert!(filled.surface().unwrap().rgba(20, 20) != gray, "{case}: the next edit changes the pasted pixels");
+                    assert!(filled.mask == mask, "{case}: the next edit leaves the pasted mask alone");
+                }
+            }
+        }
+    }
 }
 
 /// #1035: with the layer mask targeted (its thumbnail clicked), ⌘V pastes the clipboard's
@@ -917,4 +1031,107 @@ fn a_background_export_reaches_the_os_clipboard_and_one_runs_at_a_time() {
     assert!(app.os_clip_export.is_none() && !app.os_clip_export_again, "nothing left pending");
     let (w, h, px) = os.lock().unwrap().clone().expect("the export reached the OS clipboard");
     assert_eq!((w, h, px.len()), (8, 4, 8 * 4 * 4));
+}
+
+/// A conversion restarted for a copy queued behind another keeps the copy's SVG baseline: Copy
+/// never reads the OS clipboard (it is read only on an explicit paste), whether its mirror waits on
+/// a worker, restarts behind another copy or Export Clipboard is off, and the copy leaves the
+/// order unknown (review on #24323). The first Paste after such a copy remembers the SVG it finds as
+/// older than the copy and asks nothing; SVG that differs from it, copied after that, asks.
+#[test]
+fn a_restarted_export_keeps_the_copy_time_svg_baseline() {
+    let os: OsClip = Arc::default();
+    let svg: SvgClip = Arc::new(Mutex::new(Ok(Some(CLIP_SVG.as_bytes().to_vec()))));
+    let reads = Arc::<std::sync::atomic::AtomicUsize>::default();
+    let (a, s, n) = (os.clone(), svg.clone(), reads.clone());
+    let services = Services {
+        clipboard_set_image: Some(Box::new(move |w: u32, h: u32, px: &[u8]| {
+            *a.lock().unwrap() = Some((w, h, px.to_vec()));
+            Ok(())
+        })),
+        clipboard_get_svg: Some(Box::new(move || {
+            n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            s.lock().unwrap().clone()
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.session.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    app.sync_views();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 4})).unwrap();
+    app.run("edit.copy", json!({})).unwrap();
+    app.background_jobs = true;
+    // Copy A converts on a worker and copy B waits behind it.
+    app.export_os_clipboard();
+    app.export_os_clipboard();
+    assert!(app.os_clip_export_again, "copy B waits for copy A's conversion");
+    let ctx = egui::Context::default();
+    let start = std::time::Instant::now();
+    while app.os_clip_export_again && start.elapsed() < std::time::Duration::from_secs(10) {
+        app.poll_os_clipboard_export(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(!app.os_clip_export_again, "A landed and B's conversion restarted");
+    app.session.edit_prefs(|prefs| prefs.general.export_clipboard = false);
+    app.export_os_clipboard();
+    assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 0, "Copy doesn't read the OS clipboard");
+    // The SVG there when Paste first looks is taken as older than the copy.
+    assert!(!app.external_svg_on_clipboard(), "SVG of unknown age is not offered over the copy");
+    assert!(!app.external_svg_on_clipboard(), "and it stays older");
+    *svg.lock().unwrap() = Ok(Some(CLIP_SVG.replace("#e03020", "#2030e0").into_bytes()));
+    assert!(app.external_svg_on_clipboard(), "SVG copied after that read is offered");
+}
+
+/// Copy doesn't read the OS clipboard, so a failing SVG read there changes nothing at copy time. The SVG
+/// found at the first Paste after the copy may be older than it, so Paste keeps the copy, as it did before
+/// it asked (CodeRabbit on #24323).
+#[test]
+fn an_svg_read_failure_at_copy_time_keeps_the_copy() {
+    let svg: SvgClip = Arc::new(Mutex::new(Err("clipboard is busy".into())));
+    let mut app = app_with_svg_and_image(&svg, &Arc::new(Mutex::new(None)));
+    copy_blue(&mut app);
+    *svg.lock().unwrap() = Ok(Some(CLIP_SVG.as_bytes().to_vec()));
+    assert!(!app.external_svg_on_clipboard(), "SVG of unknown age is not offered over the copy");
+    // After the next copy the first read again takes the SVG as older, and SVG another app copies after that is offered.
+    copy_blue(&mut app);
+    assert!(!app.external_svg_on_clipboard(), "the SVG there at the first Paste is older than the copy");
+    *svg.lock().unwrap() = Ok(Some(CLIP_SVG.replace("#e03020", "#2030e0").into_bytes()));
+    assert!(app.external_svg_on_clipboard(), "SVG copied after that read is offered");
+}
+
+/// A read that finds no SVG after an unmirrored copy shows that any SVG copied later is newer
+/// than the copy: Paste offers it again (CodeRabbit on #24323).
+#[test]
+fn an_empty_svg_read_after_a_failed_one_offers_later_svg() {
+    let svg: SvgClip = Arc::new(Mutex::new(Err("clipboard is busy".into())));
+    let mut app = app_with_svg_and_image(&svg, &Arc::new(Mutex::new(None)));
+    copy_blue(&mut app);
+    *svg.lock().unwrap() = Ok(None);
+    assert!(!app.external_svg_on_clipboard(), "no SVG is there to offer");
+    *svg.lock().unwrap() = Ok(Some(CLIP_SVG.as_bytes().to_vec()));
+    assert!(app.external_svg_on_clipboard(), "SVG copied after the empty read is offered");
+}
+
+/// A copy whose inline mirror to the OS clipboard fails leaves the SVG there older than the copy:
+/// Paste keeps the copy rather than offering that SVG (CodeRabbit on #24323).
+#[test]
+fn a_failed_inline_mirror_keeps_the_copy_over_older_svg() {
+    let ok = Arc::new(Mutex::new(true));
+    let svg: SvgClip = Arc::new(Mutex::new(Ok(None)));
+    let (o, s) = (ok.clone(), svg.clone());
+    let services = Services {
+        clipboard_set_image: Some(Box::new(move |_: u32, _: u32, _: &[u8]| if *o.lock().unwrap() { Ok(()) } else { Err("busy".into()) })),
+        clipboard_get_svg: Some(Box::new(move || s.lock().unwrap().clone())),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.background_jobs = false;
+    copy_blue(&mut app);
+    assert!(!app.clip_unmirrored, "the first copy reached the OS clipboard");
+    // Another app copies vector art X; then a copy in PhotoCraft fails to reach the OS clipboard.
+    *svg.lock().unwrap() = Ok(Some(CLIP_SVG.as_bytes().to_vec()));
+    *ok.lock().unwrap() = false;
+    app.run("edit.copy", json!({})).unwrap();
+    assert!(app.clip_unmirrored, "the second copy stayed off the OS clipboard");
+    assert!(!app.external_svg_on_clipboard(), "X is older than the copy and is not offered");
 }
