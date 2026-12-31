@@ -1229,6 +1229,8 @@ mod wave_script_values_tests;
 #[cfg(test)]
 mod wave_slider_scale_tests;
 #[cfg(test)]
+mod zigzag_empty_field_alert_tests;
+#[cfg(test)]
 mod zigzag_last_values_tests;
 #[cfg(test)]
 mod zigzag_mnemonic_tests;

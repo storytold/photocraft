@@ -1,0 +1,153 @@
+//! #32479: clearing a ZigZag number field and pressing Tab shows an alert titled "ZigZag" with plain bounds
+//! before restoring the previous value, while out-of-range numbers still clamp with their own range alert.
+
+use craft::ui::dialog::DialogId;
+use craft::ui::patterns::form_dialogs::HostedParamDialog;
+use egui::accesskit::Role;
+use egui::{Event, Key, Modifiers};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::json;
+
+use crate::PhotocraftApp;
+
+type App = Harness<'static, Box<PhotocraftApp>>;
+
+const COMMAND: &str = "filter.distort.zigZag";
+
+fn open_zigzag() -> (App, DialogId, usize) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.use_en_us_number_region_in_raw_ui();
+    app.run("file.new", json!({"width": 64, "height": 48, "background": "#808080"})).unwrap();
+    let steps = app.session.active().unwrap().history.entries().len();
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(1000.0, 900.0))
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
+    h.run_steps(2);
+    let id = crate::filter_dialog::open(h.state_mut(), COMMAND).expect("ZigZag opens");
+    h.run_steps(4);
+    (h, id, steps)
+}
+
+fn alerts(h: &App) -> Vec<(String, String)> {
+    let dialogs = h.state().framework.dialogs.open_dialogs();
+    let messages = dialogs.iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_string));
+    h.query_all_by_role(Role::AlertDialog).map(|n| n.accesskit_node().label().unwrap_or_default()).zip(messages).collect()
+}
+
+fn field_value(h: &App, id: DialogId, key: &str) -> Option<f64> {
+    h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("ZigZag stays open").fields().number(key)
+}
+
+fn set_field(h: &mut App, id: DialogId, key: &str, value: i32) {
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, key, json!(value)).unwrap();
+    h.run_steps(2);
+}
+
+#[test]
+fn clearing_amount_or_ridges_and_tabbing_alerts_and_restores_previous_value() {
+    let (mut h, id, steps) = open_zigzag();
+    set_field(&mut h, id, "amount", 35);
+    set_field(&mut h, id, "ridges", 9);
+
+    for (label, key, previous, low, high) in [("Amount", "amount", 35.0, "-100", "100"), ("Ridges", "ridges", 9.0, "0", "20")] {
+        h.get_by_role_and_label(Role::SpinButton, label).click();
+        h.run_steps(2);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.key_press(Key::Backspace);
+        h.run_steps(2);
+        h.key_press(Key::Tab);
+        h.run_steps(4);
+
+        let open_alerts = alerts(&h);
+        assert_eq!(open_alerts.len(), 1, "{label}: one alert opens: {open_alerts:?}");
+        let (title, message) = &open_alerts[0];
+        assert_eq!(title, "ZigZag", "{label}: alert title");
+        assert!(
+            message.contains(low) && message.contains(high) && !message.contains('%'),
+            "{label}: alert names {low} and {high} without a unit: {message:?}"
+        );
+        assert_eq!(field_value(&h, id, key), Some(previous), "{label}: previous value is restored");
+
+        h.key_press(Key::Enter);
+        h.run_steps(4);
+        assert!(alerts(&h).is_empty(), "{label}: Enter dismisses the alert");
+        assert_eq!(h.state().framework.dialogs.open_dialogs().len(), 1, "{label}: ZigZag stays open");
+    }
+
+    assert_eq!(h.state().session.active().unwrap().history.entries().len(), steps, "nothing was applied");
+}
+
+#[test]
+fn out_of_range_amount_or_ridges_still_clamps_with_range_alert() {
+    let (mut h, id, steps) = open_zigzag();
+
+    for (label, key, typed, clamped) in [("Amount", "amount", "200", 100.0), ("Ridges", "ridges", "30", 20.0)] {
+        h.get_by_role_and_label(Role::SpinButton, label).click();
+        h.run_steps(2);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.event(Event::Text(typed.into()));
+        h.run_steps(2);
+        h.key_press(Key::Tab);
+        h.run_steps(4);
+
+        let open_alerts = alerts(&h);
+        assert_eq!(open_alerts.len(), 1, "{label}: one range alert opens: {open_alerts:?}");
+        let (_, message) = &open_alerts[0];
+        assert!(message.contains("Closest value"), "{label}: range alert wording: {message:?}");
+        assert_eq!(field_value(&h, id, key), Some(clamped), "{label}: clamped to closest end");
+
+        h.key_press(Key::Enter);
+        h.run_steps(4);
+        assert!(alerts(&h).is_empty(), "{label}: Enter dismisses the range alert");
+    }
+
+    assert_eq!(h.state().session.active().unwrap().history.entries().len(), steps, "nothing was applied");
+}
+
+#[test]
+fn other_dialogs_still_restore_emptied_fields_silently_on_tab() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.use_en_us_number_region_in_raw_ui();
+    app.run("file.new", json!({"width": 64, "height": 48, "background": "#808080"})).unwrap();
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(1000.0, 900.0))
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
+    h.run_steps(2);
+    let _id = crate::filter_dialog::open(h.state_mut(), "filter.distort.pinch").expect("Pinch opens");
+    h.run_steps(4);
+
+    h.get_by_role_and_label(Role::SpinButton, "Amount").click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.key_press(Key::Backspace);
+    h.run_steps(2);
+    h.key_press(Key::Tab);
+    h.run_steps(4);
+
+    assert!(alerts(&h).is_empty(), "Pinch raises no alert when Amount is cleared and Tab is pressed");
+}
+
+#[test]
+fn zigzag_empty_field_alert_title_is_translated() {
+    let (mut h, _id, _steps) = open_zigzag();
+    crate::i18n::with_language(crate::i18n::fixture_lang("de", "\tZigZag\tZickzack\n"), || {
+        h.get_by_role_and_label(Role::SpinButton, "Amount").click();
+        h.run_steps(2);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.key_press(Key::Backspace);
+        h.run_steps(2);
+        h.key_press(Key::Tab);
+        h.run_steps(4);
+
+        let open_alerts = alerts(&h);
+        assert_eq!(open_alerts.len(), 1, "one alert opens: {open_alerts:?}");
+        assert_eq!(open_alerts[0].0, "Zickzack", "alert title goes through translation");
+    });
+}
+

@@ -570,6 +570,12 @@ pub(crate) mod params {
             {
                 range = Some(alert);
             }
+            // ZigZag's number rows raise their own emptied-field and range alerts (#32479).
+            if key.as_deref().is_some_and(filter_dialog::is_zigzag)
+                && let Some(alert) = filter_dialog::take_zigzag_alert(ctx)
+            {
+                range = Some(alert);
+            }
             // Displace's scales have no unit: their range alert goes under the filter's name, with plain ends.
             if key.as_deref() == Some("filter.distort.displace") && range.is_some() {
                 let env = craft::ui::runtime::env::Env::of_root(ctx);
