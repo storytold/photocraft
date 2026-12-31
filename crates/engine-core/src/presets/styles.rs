@@ -128,7 +128,7 @@ pub fn builtin() -> Vec<Group<StylePreset>> {
                 s("White Stroke", json!([["stroke", {"size": 3, "color": "#ffffff", "position": "outside"}]]), None),
                 s("Inner Shadow", json!([["innerShadow", {"distance": 4, "size": 6, "opacity": 55}]]), None),
                 s("Outer Glow", json!([["outerGlow", {"size": 14, "color": "#ffe9a8", "opacity": 80}]]), None),
-                s("Emboss", json!([["bevelEmboss", {"style": "emboss", "size": 4, "depth": 120}]]), None),
+                s("Emboss", json!([["bevelEmboss", {"style": "emboss", "size": 4, "depth": 120, "highlightOpacity": 75, "shadowOpacity": 75}]]), None),
             ],
         ),
         Group::new(
@@ -146,12 +146,12 @@ pub fn builtin() -> Vec<Group<StylePreset>> {
                 ),
                 s(
                     "Chrome",
-                    json!([["gradientOverlay", {"from": "#3a3f47", "to": "#f4f6f8", "angle": 90}], ["bevelEmboss", {"style": "inner", "size": 6, "depth": 250, "soften": 1}], ["stroke", {"size": 1, "color": "#2a2d33", "position": "outside"}]]),
+                    json!([["gradientOverlay", {"from": "#3a3f47", "to": "#f4f6f8", "angle": 90}], ["bevelEmboss", {"style": "inner", "size": 6, "depth": 250, "soften": 1, "highlightOpacity": 75, "shadowOpacity": 75}], ["stroke", {"size": 1, "color": "#2a2d33", "position": "outside"}]]),
                     None,
                 ),
                 s(
                     "Gold",
-                    json!([["gradientOverlay", {"from": "#8a5a12", "to": "#ffe08a", "angle": 90}], ["bevelEmboss", {"style": "inner", "size": 5, "depth": 180}], ["dropShadow", {"distance": 3, "size": 5, "opacity": 50}]]),
+                    json!([["gradientOverlay", {"from": "#8a5a12", "to": "#ffe08a", "angle": 90}], ["bevelEmboss", {"style": "inner", "size": 5, "depth": 180, "highlightOpacity": 75, "shadowOpacity": 75}], ["dropShadow", {"distance": 3, "size": 5, "opacity": 50}]]),
                     None,
                 ),
                 s(
@@ -172,12 +172,12 @@ pub fn builtin() -> Vec<Group<StylePreset>> {
             vec![
                 s(
                     "Glass",
-                    json!([["gradientOverlay", {"from": "#2b6cb0", "to": "#90cdf4", "angle": 90}], ["innerGlow", {"color": "#ffffff", "size": 6, "opacity": 45, "blend": "screen"}], ["bevelEmboss", {"style": "inner", "size": 8, "depth": 100, "soften": 4}], ["dropShadow", {"distance": 3, "size": 8, "opacity": 40}]]),
+                    json!([["gradientOverlay", {"from": "#2b6cb0", "to": "#90cdf4", "angle": 90}], ["innerGlow", {"color": "#ffffff", "size": 6, "opacity": 45, "blend": "screen"}], ["bevelEmboss", {"style": "inner", "size": 8, "depth": 100, "soften": 4, "highlightOpacity": 75, "shadowOpacity": 75}], ["dropShadow", {"distance": 3, "size": 8, "opacity": 40}]]),
                     None,
                 ),
                 s(
                     "Gel Green",
-                    json!([["gradientOverlay", {"from": "#1f7a3a", "to": "#7be495", "angle": 90}], ["innerShadow", {"distance": 2, "size": 5, "opacity": 35}], ["bevelEmboss", {"style": "inner", "size": 10, "depth": 150, "soften": 6}]]),
+                    json!([["gradientOverlay", {"from": "#1f7a3a", "to": "#7be495", "angle": 90}], ["innerShadow", {"distance": 2, "size": 5, "opacity": 35}], ["bevelEmboss", {"style": "inner", "size": 10, "depth": 150, "soften": 6, "highlightOpacity": 75, "shadowOpacity": 75}]]),
                     None,
                 ),
                 s(
@@ -187,13 +187,13 @@ pub fn builtin() -> Vec<Group<StylePreset>> {
                 ),
                 s(
                     "Pill Red",
-                    json!([["gradientOverlay", {"from": "#9b1c1c", "to": "#f87171", "angle": 90}], ["bevelEmboss", {"style": "pillow", "size": 6, "depth": 120}], ["dropShadow", {"distance": 2, "size": 4, "opacity": 45}]]),
+                    json!([["gradientOverlay", {"from": "#9b1c1c", "to": "#f87171", "angle": 90}], ["bevelEmboss", {"style": "pillow", "size": 6, "depth": 120, "highlightOpacity": 75, "shadowOpacity": 75}], ["dropShadow", {"distance": 2, "size": 4, "opacity": 45}]]),
                     None,
                 ),
                 s("Flat Shadow", json!([["colorOverlay", {"color": "#3b82f6"}], ["dropShadow", {"distance": 5, "size": 0, "opacity": 35, "angle": 90}]]), None),
                 s(
                     "Satin Plum",
-                    json!([["colorOverlay", {"color": "#7e3a8c"}], ["satin", {"color": "#1b0420", "opacity": 55, "size": 18, "distance": 14}], ["bevelEmboss", {"style": "inner", "size": 4, "depth": 80}]]),
+                    json!([["colorOverlay", {"color": "#7e3a8c"}], ["satin", {"color": "#1b0420", "opacity": 55, "size": 18, "distance": 14}], ["bevelEmboss", {"style": "inner", "size": 4, "depth": 80, "highlightOpacity": 75, "shadowOpacity": 75}]]),
                     None,
                 ),
             ],
@@ -607,3 +607,42 @@ mod styles_ungrouped_tests;
 #[cfg(test)]
 #[path = "styles_locked_tests.rs"]
 mod styles_locked_tests;
+
+#[cfg(test)]
+mod bevel_opacities_tests {
+    use super::*;
+
+    #[test]
+    fn builtin_bevel_presets_keep_75_percent_opacities() {
+        let mut checked = Vec::new();
+        for group in builtin() {
+            for preset in group.items {
+                for effect in &preset.effects {
+                    if let Effect::BevelEmboss(bv) = effect {
+                        assert_eq!(bv.highlight.opacity, 0.75, "preset {:?} highlight opacity", preset.name);
+                        assert_eq!(bv.shadow.opacity, 0.75, "preset {:?} shadow opacity", preset.name);
+                        checked.push(preset.name.clone());
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, vec!["Emboss", "Chrome", "Gold", "Glass", "Gel Green", "Pill Red", "Satin Plum"]);
+    }
+
+    #[test]
+    fn applying_builtin_bevel_preset_sets_75_percent_opacities() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+        s.execute("layer.new.layer", json!({"name": "shape"})).unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        s.execute("style.presets.apply", json!({"preset": "Emboss"})).unwrap();
+        let effects = &s.active().unwrap().doc.layer(id).unwrap().effects.items;
+        let bevel = effects.iter().find_map(|fx| match fx {
+            Effect::BevelEmboss(bv) => Some(bv),
+            _ => None,
+        });
+        let bv = bevel.expect("Emboss preset applies a BevelEmboss effect");
+        assert_eq!(bv.highlight.opacity, 0.75);
+        assert_eq!(bv.shadow.opacity, 0.75);
+    }
+}
