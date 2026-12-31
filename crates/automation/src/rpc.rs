@@ -326,14 +326,25 @@ impl Headless {
         let mut left_by_failed_steps = Vec::new();
         for (i, s) in steps.iter().enumerate() {
             let params = s.get("params").cloned().unwrap_or(Value::Null);
-            let r = if let Some(c) = str_of(s, "command") {
-                // Like `engine.execute`: `wait: false` starts a long command as a background job.
-                let wait = s.get("wait").and_then(Value::as_bool).unwrap_or(true);
-                self.command_start(c, params, wait)
-            } else if let Some(m) = str_of(s, "method") {
-                if m == "batch" { Err(bad("nested batch")) } else { self.handle(m, params) }
-            } else {
-                Err(bad(format!("step {i} needs `command` or `method`")))
+            let step = std::panic::AssertUnwindSafe(|| {
+                if let Some(c) = str_of(s, "command") {
+                    // Like `engine.execute`: `wait: false` starts a long command as a background job.
+                    let wait = s.get("wait").and_then(Value::as_bool).unwrap_or(true);
+                    self.command_start(c, params, wait)
+                } else if let Some(m) = str_of(s, "method") {
+                    if m == "batch" { Err(bad("nested batch")) } else { self.handle(m, params) }
+                } else {
+                    Err(bad(format!("step {i} needs `command` or `method`")))
+                }
+            });
+            let r = match std::panic::catch_unwind(step) {
+                Ok(r) => r,
+                Err(panic) => {
+                    // The panic goes on to the caller's guard (`respond` answers it with an error
+                    // and drains), so what the failed steps left is queued again first.
+                    self.requeue_diagnostics(left_by_failed_steps);
+                    std::panic::resume_unwind(panic);
+                }
             };
             let was_error = r.is_err();
             if was_error {
