@@ -7,7 +7,7 @@ use craft::ui::runtime::commands::{CommandRef, CommandState};
 use egui::accesskit::Role;
 use egui::{Event, Modifiers, PointerButton, Pos2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use photocraft_engine::presets::PresetsExt;
 use serde_json::json;
 
