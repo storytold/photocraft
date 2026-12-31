@@ -2028,6 +2028,226 @@ fn older_process_version_warns_for_never_shown_filmstrip_raw_without_duplicates(
     }
 }
 
+/// Thread 1: Load Settings… exposes `olderProcessVersion` and `warning` to automation callers via
+/// the workspace description once the file picker completes, and clears stale results on
+/// subsequent loads and session closure.
+#[test]
+fn load_settings_exposes_older_process_version_to_automation_and_clears_stale() {
+    let old_xmp = concat!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">"#,
+        r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+        r#"<rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" "#,
+        r#"crs:ProcessVersion="6.7" crs:Exposure2012="+0.50"/>"#,
+        r#"</rdf:RDF></x:xmpmeta>"#,
+    );
+    let current_xmp = concat!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">"#,
+        r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+        r#"<rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" "#,
+        r#"crs:ProcessVersion="15.4" crs:Exposure2012="-0.25"/>"#,
+        r#"</rdf:RDF></x:xmpmeta>"#,
+    );
+    let files = Arc::new(ScriptedFiles::answering([Picked::Contents(vec![("OldLook.xmp".into(), old_xmp.as_bytes().to_vec())])]));
+    let services = crate::Services { files: Some(files.clone()), ..Default::default() };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    let ctx = app.ctx().clone();
+    let deliver = |app: &mut PhotocraftApp| {
+        frame(app);
+        app.poll_file_dialog();
+        frame(app);
+    };
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#808080"})).unwrap();
+
+    // Open RAW Develop and invoke Load Settings… through the menu automation path.
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"loadSettings": true}})).unwrap().unwrap();
+    deliver(&mut app);
+    let after_old = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {}})).unwrap().unwrap();
+    assert_eq!(after_old["loadedSettings"]["olderProcessVersion"], json!("6.7"), "{after_old}");
+    let warning = after_old["loadedSettings"]["warning"].as_str().unwrap_or_default();
+    assert!(warning.contains("OldLook.xmp") && warning.contains("6.7"), "unexpected warning: {after_old}");
+
+    // Loading a current-version settings file replaces the report and clears older-version fields.
+    files.queue(Picked::Contents(vec![("CurrentLook.xmp".into(), current_xmp.as_bytes().to_vec())]));
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"loadSettings": true}})).unwrap().unwrap();
+    deliver(&mut app);
+    let after_current = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {}})).unwrap().unwrap();
+    assert!(after_current["loadedSettings"].is_object(), "{after_current}");
+    assert!(after_current["loadedSettings"].get("olderProcessVersion").is_none(), "{after_current}");
+    assert!(after_current["loadedSettings"].get("warning").is_none(), "{after_current}");
+
+    // A cancelled subsequent load clears the previous report rather than leaving it stale.
+    files.queue(Picked::Cancelled);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"loadSettings": true}})).unwrap().unwrap();
+    deliver(&mut app);
+    let after_cancel = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {}})).unwrap().unwrap();
+    assert_eq!(after_cancel["loadedSettings"], Value::Null, "{after_cancel}");
+
+    // Closing and reopening starts with no stale load report.
+    files.queue(Picked::Contents(vec![("OldLook.xmp".into(), old_xmp.as_bytes().to_vec())]));
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"loadSettings": true}})).unwrap().unwrap();
+    deliver(&mut app);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"cancel": true}})).unwrap().unwrap();
+    assert_eq!(describe(&app), Value::Null);
+    let reopened = menu(&mut app, &ctx, "filter.cameraRaw", &json!({})).unwrap().unwrap();
+    assert_eq!(reopened["loadedSettings"], Value::Null, "{reopened}");
+}
+
+/// Thread 2: opening a RAW with an older ProcessVersion sidecar while Open in RAW Develop is off
+/// includes the translated warning in the status bar immediately and across background
+/// redevelopment + filter completion, without posting a second notice or clobbering cancellations.
+#[test]
+fn opened_without_dialog_preserves_older_process_version_in_status_bar() {
+    let old_xmp = concat!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">"#,
+        r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+        r#"<rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" "#,
+        r#"crs:ProcessVersion="6.7" crs:Exposure2012="+0.50" crs:Contrast2012="+20"/>"#,
+        r#"</rdf:RDF></x:xmpmeta>"#,
+    );
+
+    // Case 1: synchronous no-dialog open.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, dng) = raw_app();
+        app.session.prefs.edit(|p| p.raw_defaults.open_in_camera_raw = false);
+        let raw_path = dir.path().join("IMG_0300.cr2").to_string_lossy().into_owned();
+        std::fs::write(&raw_path, &dng).unwrap();
+        std::fs::write(sidecar_path(&raw_path), old_xmp).unwrap();
+        app.open_file(&raw_path, &dng).unwrap();
+
+        assert!(!app.ui.status_error, "status must remain non-error: {}", app.ui.status);
+        assert!(app.ui.status.contains("IMG_0300.cr2") && app.ui.status.contains("6.7"), "{}", app.ui.status);
+        let warnings: Vec<_> = app
+            .ui
+            .notices
+            .iter()
+            .filter(|n| n.tone == craft::theme::variant::Tone::Warn && n.title.contains("IMG_0300.xmp") && n.title.contains("6.7"))
+            .collect();
+        assert_eq!(warnings.len(), 1, "expected exactly one notice: {:?}", app.ui.notices);
+    }
+
+    // Case 2: background redevelop followed by background filter completion.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, dng) = raw_app();
+        app.session.prefs.edit(|p| p.raw_defaults.open_in_camera_raw = false);
+        app.background_jobs = true;
+        let raw_path = dir.path().join("IMG_0301.cr2").to_string_lossy().into_owned();
+        std::fs::write(&raw_path, &dng).unwrap();
+        std::fs::write(sidecar_path(&raw_path), old_xmp).unwrap();
+        app.open_file(&raw_path, &dng).unwrap();
+
+        let ctx = app.ctx().clone();
+        for _ in 0..3000 {
+            crate::jobs_ui::tick(&mut app, &ctx);
+            if app.raw_redevelop.is_empty() && !app.session.has_jobs() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(app.raw_redevelop.is_empty(), "background raw open jobs did not finish");
+        assert!(!app.ui.status_error, "status must remain non-error: {}", app.ui.status);
+        assert!(app.ui.status.contains("IMG_0301.cr2") && app.ui.status.contains("6.7"), "{}", app.ui.status);
+        let warnings: Vec<_> = app
+            .ui
+            .notices
+            .iter()
+            .filter(|n| n.tone == craft::theme::variant::Tone::Warn && n.title.contains("IMG_0301.xmp") && n.title.contains("6.7"))
+            .collect();
+        assert_eq!(warnings.len(), 1, "background completion must not post a second notice: {:?}", app.ui.notices);
+    }
+}
+
+/// Thread 3: opening more than three unseen filmstrip RAWs with older ProcessVersion sidecars
+/// preserves every affected file and version through the actual notice display pass (which caps
+/// simultaneous toast cards at three), while retaining deduplication for already-shown entries.
+#[test]
+fn older_process_version_preserves_warnings_for_more_than_three_unseen_filmstrip_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, dng) = raw_app();
+    app.services.write = Some(Box::new(|_, _| Ok(())));
+    let ctx = app.ctx().clone();
+    let versions = ["5.0", "6.7", "10.0", "11.0", "15.3"];
+    for (idx, version) in versions.iter().enumerate() {
+        let raw_path = dir.path().join(format!("IMG_040{idx}.cr2")).to_string_lossy().into_owned();
+        let xmp = format!(
+            concat!(
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">"#,
+                r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+                r#"<rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" "#,
+                r#"crs:ProcessVersion="{version}" crs:Exposure2012="+0.50"/>"#,
+                r#"</rdf:RDF></x:xmpmeta>"#
+            ),
+            version = version
+        );
+        std::fs::write(&raw_path, &dng).unwrap();
+        std::fs::write(sidecar_path(&raw_path), xmp).unwrap();
+        app.open_file(&raw_path, &dng).unwrap();
+    }
+    assert_eq!(app.raw_shelf.len(), 5);
+
+    // Tile 0 is shown (warns once immediately); tiles 1..=4 are never shown before Open.
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    let opened = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().unwrap();
+    assert_eq!(opened["opened"].as_array().map(Vec::len), Some(5));
+
+    // Run an actual UI frame so `notices::show` drains the outbox into the 3-card toast queue.
+    frame(&mut app);
+    let displayed = crate::notices::shown(&app, &ctx);
+    let warn_text: Vec<String> = displayed
+        .iter()
+        .filter(|(_, _, tone)| *tone == craft::theme::variant::Tone::Warn)
+        .flat_map(|(title, lines, _)| std::iter::once(title.clone()).chain(lines.iter().cloned()))
+        .collect();
+    for (idx, version) in versions.iter().enumerate() {
+        let sidecar_name = format!("IMG_040{idx}.xmp");
+        let hits = warn_text.iter().filter(|t| t.contains(&sidecar_name) && t.contains(version)).count();
+        assert_eq!(hits, 1, "expected {sidecar_name} ({version}) exactly once in displayed notices: {displayed:?}");
+    }
+}
+
+/// Thread 4: Batch completion surfaces older RAW ProcessVersion warnings in a translated,
+/// non-blocking Batch notice even when input and output paths differ, while keeping routine
+/// opening diagnostics suppressed.
+#[test]
+fn batch_result_surfaces_older_process_version_for_different_output_path() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    let result = json!({
+        "files": ["/out/IMG_0500.png"],
+        "notices": [
+            {
+                "file": "/in/IMG_0500.cr2",
+                "warnings": [
+                    "developed with default settings (AHD)",
+                    "/in/IMG_0500.xmp: made for an older RAW process version (6.7) and may look different"
+                ],
+                "olderProcessVersion": {
+                    "file": "/in/IMG_0500.xmp",
+                    "version": "6.7"
+                }
+            }
+        ]
+    });
+    crate::dialogs::batch_result(&mut app, &result);
+
+    assert!(!app.ui.status_error, "older ProcessVersion notice must be non-blocking/non-error");
+    let warn_notices: Vec<_> = app.ui.notices.iter().filter(|n| n.tone == craft::theme::variant::Tone::Warn).collect();
+    assert_eq!(warn_notices.len(), 1, "expected one Batch Warn notice: {:?}", app.ui.notices);
+    assert!(
+        warn_notices[0].title.contains("IMG_0500.xmp") && warn_notices[0].title.contains("6.7"),
+        "expected sidecar filename and version in Batch notice: {:?}",
+        warn_notices[0]
+    );
+    let routine_shown = app
+        .ui
+        .notices
+        .iter()
+        .any(|n| n.title.contains("developed with default settings") || n.lines.iter().any(|l| l.contains("developed with default settings")));
+    assert!(!routine_shown, "routine opening diagnostics must remain suppressed: {:?}", app.ui.notices);
+}
+
 #[path = "sidecar_choice_tests.rs"]
 mod sidecar_choice_tests;
 

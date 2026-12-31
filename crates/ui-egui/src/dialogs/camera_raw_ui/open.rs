@@ -73,18 +73,39 @@ pub fn without_develop_note(warnings: &[String]) -> Vec<String> {
     warnings.iter().filter(|w| !w.contains(photocraft_io::raw::DEVELOPED_NOTE)).cloned().collect()
 }
 
-/// Posts the older `ProcessVersion` warning for `raw` if it has not been reported yet, and marks
-/// both `raw` and any matching filmstrip entry as warned.
-pub(super) fn warn_older_process_version_once(app: &mut PhotocraftApp, raw: &mut RawOpen) {
+/// Marks `raw` and any matching filmstrip entry as warned for an older `ProcessVersion` and
+/// returns `(file, version)` the first time, or `None` if already warned or ignored.
+pub(super) fn take_older_process_version_once(app: &mut PhotocraftApp, raw: &mut RawOpen) -> Option<(String, String)> {
     if raw.older_process_version_warned || app.session.prefs().raw_defaults.ignore_xmp_sidecars {
-        return;
+        return None;
     }
-    let Some((file, version)) = raw.older_process_version.clone() else { return };
-    super::sidecar::post_older_process_version_warning(app, &file, &version);
+    let warning = raw.older_process_version.clone()?;
     raw.older_process_version_warned = true;
     if let Some(held) = app.raw_shelf.iter_mut().find(|h| h.raw.document == raw.document) {
         held.raw.older_process_version = raw.older_process_version.clone();
         held.raw.older_process_version_warned = true;
+    }
+    Some(warning)
+}
+
+/// Posts the older `ProcessVersion` warning for `raw` if it has not been reported yet, and marks
+/// both `raw` and any matching filmstrip entry as warned.
+pub(super) fn warn_older_process_version_once(app: &mut PhotocraftApp, raw: &mut RawOpen) {
+    if let Some((file, version)) = take_older_process_version_once(app, raw) {
+        super::sidecar::post_older_process_version_warning(app, &file, &version);
+    }
+}
+
+/// Status text for a successful open of `raw`, including the translated older-version note when
+/// its sidecar named an older `ProcessVersion`.
+fn opened_status_with_older_version(raw: &RawOpen) -> String {
+    let base = crate::i18n::fmt(tl!("Opened {name}"), &[("name", &raw.name)]);
+    match &raw.older_process_version {
+        Some((_, version)) => {
+            let note = super::sidecar::older_process_version_note(version);
+            format!("{base}; {note}")
+        }
+        None => base,
     }
 }
 
@@ -597,9 +618,19 @@ pub fn opened_without_dialog(
     } else {
         commit_open_raw(app, &params, &raw, (!auto_tone).then_some(&params))
     };
-    if let Err(e) = r {
-        app.ui.status = e;
-        app.ui.status_error = true;
+    match r {
+        Ok(ref v) => {
+            let pending = v.get("pending").and_then(Value::as_bool) == Some(true)
+                || v.get("filter").and_then(|f| f.get("pending")).and_then(Value::as_bool) == Some(true);
+            if !pending && raw.older_process_version.is_some() {
+                app.ui.status = opened_status_with_older_version(&raw);
+                app.ui.status_error = false;
+            }
+        }
+        Err(e) => {
+            app.ui.status = e;
+            app.ui.status_error = true;
+        }
     }
 }
 
@@ -689,6 +720,14 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
         if let Some(document) = notify {
             document_ready(app, document);
         }
+        if let photocraft_engine::jobs::JobOutcome::Done(ref result) = e.outcome
+            && pending.raw.older_process_version.is_some()
+        {
+            app.ui.status = opened_status_with_older_version(&pending.raw);
+            app.ui.status_error = false;
+            app.tell_side_results(&e.command, result);
+            return true;
+        }
         // The usual filter reporting still applies.
         return false;
     }
@@ -698,7 +737,7 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
                 if pending.remember {
                     craft::imaging::ui::raw_develop::RawDevelopWorkspace::remember_previous(app.ctx(), &pending.params);
                 }
-                app.ui.status = crate::i18n::fmt(tl!("Opened {name}"), &[("name", &pending.raw.name)]);
+                app.ui.status = opened_status_with_older_version(&pending.raw);
                 app.ui.status_error = false;
             }
             Err(err) => crate::notices::error(app, format!("{}: {err}", e.label)),

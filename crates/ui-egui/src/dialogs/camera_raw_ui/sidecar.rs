@@ -167,7 +167,7 @@ pub(super) fn save_settings(app: &mut PhotocraftApp) -> Result<Value, String> {
 }
 
 /// Status/notice note when a settings file names an older `ProcessVersion`.
-pub(super) fn older_process_version_note(version: &str) -> String {
+pub(crate) fn older_process_version_note(version: &str) -> String {
     crate::i18n::fmt(tl!("made for an older version ({version}) and may look different"), &[("version", version)])
 }
 
@@ -179,10 +179,40 @@ pub(super) fn post_older_process_version_warning(app: &mut PhotocraftApp, file: 
     title
 }
 
+/// Posts one warning notice for every `(file, version)` pair in `entries` so opening more than
+/// three affected filmstrip entries in one pass never drops warnings at the toast queue's limit.
+pub(super) fn post_older_process_version_warnings(app: &mut PhotocraftApp, entries: &[(String, String)]) {
+    match entries {
+        [] => {}
+        [(file, version)] => {
+            post_older_process_version_warning(app, file, version);
+        }
+        many => {
+            let title = crate::i18n::trn(
+                crate::i18n::current(),
+                many.len() as u64,
+                "{n} RAW settings file uses an older version",
+                "{n} RAW settings files use an older version",
+            );
+            let lines = many
+                .iter()
+                .map(|(file, version)| {
+                    let note = older_process_version_note(version);
+                    crate::i18n::fmt(tl!("{file}: {note}"), &[("file", file), ("note", &note)])
+                })
+                .collect();
+            crate::notices::post(app, title, lines, craft::theme::variant::Tone::Warn, None);
+        }
+    }
+}
+
 /// Load Settings…: applies a Camera Raw `.xmp` settings file's supported settings over the
 /// dialog's; the status bar names how many were not supported.
 pub(super) fn load_settings(app: &mut PhotocraftApp) -> Result<Value, String> {
     settings(app).ok_or(tl!("RAW Develop isn't open"))?;
+    if let Some(session) = app.raw.as_mut() {
+        session.last_settings_load = None;
+    }
     app.pick_file_bytes_filtered(&["xmp"], |app, name, bytes| {
         let file = crate::file_open::display_name(&name);
         let original = app.raw.as_ref().ok_or(tl!("RAW Develop isn't open"))?.original.clone();
@@ -214,6 +244,9 @@ pub(super) fn load_settings(app: &mut PhotocraftApp) -> Result<Value, String> {
                 obj.insert("olderProcessVersion".into(), Value::String(version.clone()));
                 obj.insert("warning".into(), Value::String(title));
             }
+        }
+        if let Some(session) = app.raw.as_mut() {
+            session.last_settings_load = Some(result.clone());
         }
         Ok(result)
     })

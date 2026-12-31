@@ -48,6 +48,37 @@ pub(crate) fn batch_result(app: &mut PhotocraftApp, result: &Value) {
         })
         .collect();
     crate::notices::io_warnings(app, tl!("Batch"), &lost);
+    // Older RAW ProcessVersion warnings are tagged separately from routine opening diagnostics so
+    // they reach the Batch window user even when the input and output paths differ.
+    let older_raw_versions: Vec<String> = result["notices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|notice| {
+            let older = notice.get("olderProcessVersion")?;
+            let file = older.get("file").and_then(Value::as_str)?;
+            let version = older.get("version").and_then(Value::as_str)?;
+            let display = crate::file_open::display_name(file);
+            let note = crate::camera_raw_ui::older_process_version_note(version);
+            Some(crate::i18n::fmt(tl!("{file}: {note}"), &[("file", &display), ("note", &note)]))
+        })
+        .collect();
+    match older_raw_versions.as_slice() {
+        [] => {}
+        [single] => {
+            let title = crate::i18n::fmt(tl!("Batch: {warning}"), &[("warning", single)]);
+            crate::notices::post(app, title, Vec::new(), Tone::Warn, None);
+        }
+        many => {
+            let title = crate::i18n::trn(
+                crate::i18n::current(),
+                many.len() as u64,
+                "Batch: {n} RAW settings file uses an older version",
+                "Batch: {n} RAW settings files use an older version",
+            );
+            crate::notices::post(app, title, many.to_vec(), Tone::Warn, None);
+        }
+    }
     if result.get("cancelled").and_then(Value::as_bool) == Some(true) {
         // The notice stays; a stop the user asked for isn't an error.
         app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", tl!("Batch"))]);

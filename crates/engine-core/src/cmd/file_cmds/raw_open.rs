@@ -6,9 +6,13 @@ use photocraft_io::{ImportResult, raw::RawTuning};
 use super::{Document, EngineError, Result, Session, Value, json};
 use crate::prefs::{RawColorSpace, RawDefaults, RawIntent};
 
-/// The prior settings of a sidecar, its crop (in the raw's stored orientation), and any warning
-/// to surface in the command result.
-type Prior = (CameraRaw, Option<photocraft_io::camera_raw_xmp::Crop>, Option<String>);
+/// The prior settings of a sidecar, its crop (in the raw's stored orientation), and any older
+/// `ProcessVersion` (`(sidecar_path, version)`) to surface in the command result.
+type Prior = (CameraRaw, Option<photocraft_io::camera_raw_xmp::Crop>, Option<(String, String)>);
+
+/// Developed RAW import result, remaining RGB Camera Raw settings, and any older sidecar
+/// `ProcessVersion` (`(sidecar_path, version)`).
+pub(super) type PreparedRaw = (ImportResult, CameraRaw, Option<(String, String)>);
 
 /// Read only a bounded regular XMP file. No ambient sidecar reads are granted to gated sessions.
 #[cfg(not(target_arch = "wasm32"))]
@@ -36,8 +40,8 @@ fn prior_settings(path: Option<&str>) -> Result<Option<Prior>> {
     if !report.ignored.is_empty() {
         return Err(EngineError::Other(format!("{sidecar}: unsupported prior RAW settings: {}", report.ignored.join(", "))));
     }
-    let warning = report.older_process_version.map(|version| format!("{sidecar}: made for an older RAW process version ({version}) and may look different"));
-    Ok(Some((settings, report.crop, warning)))
+    let older_process_version = report.older_process_version.map(|version| (sidecar, version));
+    Ok(Some((settings, report.crop, older_process_version)))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -64,14 +68,7 @@ fn auto_sample(surface: &photocraft_raster::Surface) -> Vec<[f32; 4]> {
 }
 
 /// Develop representable prior settings at the sensor stage, retaining only the remaining RGB work.
-pub(super) fn prepare(
-    s: &Session,
-    name: &str,
-    shown: &str,
-    as_ext: Option<&str>,
-    path: Option<&str>,
-    bytes: &[u8],
-) -> Result<Option<(ImportResult, CameraRaw)>> {
+pub(super) fn prepare(s: &Session, name: &str, shown: &str, as_ext: Option<&str>, path: Option<&str>, bytes: &[u8]) -> Result<Option<PreparedRaw>> {
     prepare_with_settings(s, name, shown, as_ext, path, bytes, None)
 }
 
@@ -84,7 +81,7 @@ pub(super) fn prepare_with_settings(
     path: Option<&str>,
     bytes: &[u8],
     explicit: Option<(&CameraRaw, Option<photocraft_io::camera_raw_xmp::Crop>)>,
-) -> Result<Option<(ImportResult, CameraRaw)>> {
+) -> Result<Option<PreparedRaw>> {
     // An error names the file as chosen and, for Open As, the format asked for, like the other Open As path.
     let fail = |error: photocraft_io::IoError| match as_ext {
         Some(ext) => crate::error::io_open_as_error(shown, ext, error),
@@ -105,7 +102,7 @@ pub(super) fn prepare_with_settings(
         prior_settings(path)?
     };
     let crop = prior.as_ref().and_then(|(_, crop, _)| *crop);
-    let sidecar_warning = prior.as_ref().and_then(|(_, _, warning)| warning.clone());
+    let older_process_version = prior.as_ref().and_then(|(_, _, older)| older.clone());
     let prior = prior.map(|(settings, _, _)| settings);
     let mut opts = crate::jobs::import_options(s.prefs());
     opts.camera_matching = defaults.camera_matching();
@@ -129,11 +126,11 @@ pub(super) fn prepare_with_settings(
     if let Some(warning) = warning {
         imported.warnings.push(warning.into());
     }
-    if let Some(warning) = sidecar_warning {
-        imported.warnings.push(warning);
+    if let Some((sidecar, version)) = &older_process_version {
+        imported.warnings.push(format!("{sidecar}: made for an older RAW process version ({version}) and may look different"));
     }
     defaults.apply_output_sharpening(&mut settings);
-    Ok(Some((imported, settings)))
+    Ok(Some((imported, settings, older_process_version)))
 }
 
 fn sensor_tuning(

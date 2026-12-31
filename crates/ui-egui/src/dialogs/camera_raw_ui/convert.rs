@@ -368,6 +368,7 @@ fn open_session(
         raw_open,
         original,
         source,
+        last_settings_load: None,
         #[cfg(test)]
         gpu,
     });

@@ -63,7 +63,22 @@ fn element_form_and_unreadable_process_versions_do_not_panic() -> Result<(), Str
     assert_eq!(report.older_process_version.as_deref(), Some("6.7"));
     assert!(report.ignored.is_empty());
 
-    for bad in ["", "   ", "abc", "-1.0", "15.4.0.1", "99999999999999999999.0"] {
+    let oversized_patch = format!("6.7.{}", "9".repeat(64));
+    let huge_patch = format!("6.7.{}", "0".repeat(4096));
+    let leading_zeros_major = format!("{}6.7", "0".repeat(40));
+    let leading_zeros_minor = format!("6.{}7", "0".repeat(40));
+    for bad in [
+        "",
+        "   ",
+        "abc",
+        "-1.0",
+        "15.4.0.1",
+        "99999999999999999999.0",
+        oversized_patch.as_str(),
+        huge_patch.as_str(),
+        leading_zeros_major.as_str(),
+        leading_zeros_minor.as_str(),
+    ] {
         let xmp = xmp_with(&format!(r#"crs:ProcessVersion="{bad}" crs:Exposure2012="+0.50""#));
         let mut params = CameraRaw::default();
         let report = load(&mut params, xmp.as_bytes())?;

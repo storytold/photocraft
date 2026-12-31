@@ -249,10 +249,16 @@ fn drop_idle_parts(report: &mut LoadReport, settings: &Settings, params: &Camera
 /// The current Camera Raw process version (process version 6, stored as `15.4`).
 const CURRENT_PROCESS_VERSION: (u32, u32) = (15, 4);
 
+/// Maximum byte length of a trimmed `crs:ProcessVersion` value accepted for parsing and display.
+const MAX_PROCESS_VERSION_LEN: usize = 32;
+
 /// Parses `crs:ProcessVersion` (`"5.0"`, `"6.7"`, `"11.0"`, `"15.4"`, …) into `(major, minor)`.
+///
+/// Kept pure and separate from [`CURRENT_PROCESS_VERSION`] so it can be moved into `craft-crs` in
+/// a dedicated `craft-libs` PR and pin-bump PR.
 fn parse_process_version(value: &str) -> Option<(u32, u32)> {
     let trimmed = value.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed.len() > MAX_PROCESS_VERSION_LEN {
         return None;
     }
     let mut parts = trimmed.split('.');

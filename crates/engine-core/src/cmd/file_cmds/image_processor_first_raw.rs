@@ -104,7 +104,7 @@ pub(super) fn prepare(scratch: &mut Session, parent: &Session, selected: &Settin
     });
     scratch.batch_raw_open = Some(selected.defaults.clone());
     let name = super::super::paths::file_name(path);
-    let (mut imported, settings) = super::super::raw_open::prepare_with_settings(
+    let (mut imported, settings, _) = super::super::raw_open::prepare_with_settings(
         scratch,
         &name,
         &name,
