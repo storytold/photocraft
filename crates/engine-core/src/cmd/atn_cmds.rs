@@ -65,6 +65,7 @@ mod steps_perspective_warp;
 mod steps_type_path;
 
 mod steps_other;
+mod steps_reduce_noise;
 mod steps_render;
 mod steps_selection;
 mod steps_shape_blur;
@@ -246,6 +247,9 @@ mod selection_tests;
 
 #[cfg(test)]
 mod select_mask_output_tests;
+
+#[cfg(test)]
+mod reduce_noise_step_tests;
 
 #[cfg(test)]
 mod render_tests;
