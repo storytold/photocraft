@@ -1689,6 +1689,9 @@ fn dialog_title(command: &str, label: &str) -> Label {
     if command == "select.modify.contract" {
         return Label::from(tl!("Contract Selection"));
     }
+    if command == "view.proofSetup" {
+        return Label::from(tl!("Customize Proof Condition"));
+    }
     if command == super::rotate_canvas_ui::COMMAND { super::rotate_canvas_ui::title() } else { title_of(label) }
 }
 
@@ -1765,7 +1768,7 @@ fn builder(
         if key == "edit.defineCustomShape" {
             dialog = dialog.opens_on_field(true);
         }
-        if matches!(key.as_str(), "edit.definePattern" | super::define_brush_dialog::COMMAND | trim_dialog::COMMAND) {
+        if matches!(key.as_str(), "edit.definePattern" | super::define_brush_dialog::COMMAND | trim_dialog::COMMAND | "view.proofSetup") {
             dialog = dialog.shaped(|dialog| dialog.button_place(craft::ui::dialog::ButtonPlace::Side));
         }
         // Diffuse opens where it was last closed (#29478). Its own key: `memory_scope` holds the values. The open state
@@ -1992,8 +1995,8 @@ fn usable_working_rgb(app: &PhotocraftApp, id: DialogId, path: &str) -> bool {
 fn layout_of(command: &str) -> ParamLayout {
     if command == super::fade_modes::COMMAND || command == REPLACE_COLOR {
         ParamLayout::Below
-    } else if command == color_settings_presets::COMMAND {
-        // Color Settings' option groups as groups, captions before their controls (#14227).
+    } else if command == color_settings_presets::COMMAND || command == "view.proofSetup" {
+        // Color Settings' and Proof Setup's option groups as groups, captions before their controls (#14227, #27935).
         ParamLayout::Document
     } else {
         ParamLayout::Stacked
@@ -4231,6 +4234,9 @@ mod color_settings_preview_tests;
 #[cfg(test)]
 #[path = "feather_selection_decimals_tests.rs"]
 mod feather_selection_decimals_tests;
+#[cfg(test)]
+#[path = "proof_setup_layout_tests.rs"]
+mod proof_setup_layout_tests;
 
 #[cfg(test)]
 #[path = "match_color_use_selection_state_tests.rs"]
