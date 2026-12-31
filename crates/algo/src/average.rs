@@ -353,7 +353,9 @@ fn outside_weights(outer: Rect, area: Rect, selection: Option<&Surface>, ctl: &I
     let dk = f64::from(default.clamp(0., 1.));
     let dh = if dk >= 0.5 { 1. } else { 0. };
     let count = (size(outer) - size(area)).max(0.);
-    let (mut all, mut half) = (dk * count, dh * count);
+    // The stored pixels are counted and summed on their own and the default added for the rest at the end: a difference
+    // from the default would round a tiny coverage away under a default of 1.
+    let (mut stored, mut all, mut half) = (0f64, 0f64, 0f64);
     let mut row = Vec::new();
     row.try_reserve_exact(photocraft_geom::TILE_SIZE as usize * channels).map_err(|_| Error::Allocation)?;
     for (coord, _) in selection.tiles() {
@@ -375,13 +377,15 @@ fn outside_weights(outer: Rect, area: Rect, selection: Option<&Surface>, ctl: &I
                         return Err(Error::NonFiniteSample);
                     }
                     let k = f64::from(coverage.clamp(0., 1.));
-                    all += k - dk;
-                    half += if k >= 0.5 { 1. } else { 0. } - dh;
+                    stored += 1.;
+                    all += k;
+                    half += if k >= 0.5 { 1. } else { 0. };
                 }
             }
         }
     }
-    Ok((all, half))
+    let unstored = (count - stored).max(0.);
+    Ok((all + dk * unstored, half + dh * unstored))
 }
 
 /// Writes the native mean `avg` over the selected part of `area`, as the RGB path mixes its mean: by coverage, leaving
@@ -689,6 +693,17 @@ mod tests {
         assert!(checks.load(SeqCst) <= 2, "{} tiles read for an inverted selection with one stored tile", checks.load(SeqCst));
         let want = 5000. * 5000. - 200.;
         assert_eq!((all, half), (want, want));
+    }
+
+    #[test]
+    /// A tiny stored coverage over a default of 1 keeps its weight: it is summed on its own, not as a difference from the
+    /// default that rounds it away.
+    fn outside_weights_keep_a_tiny_stored_coverage_over_a_full_default() {
+        let gray = PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false);
+        let mut selection = Surface::with_default(gray, &[1.]);
+        selection.fill_rect(Rect::new(0, 0, 3, 1), &[1e-20]);
+        let (all, half) = outside_weights(Rect::new(0, 0, 3, 1), Rect::new(0, 0, 2, 1), Some(&selection), &Interrupt::NONE).unwrap();
+        assert_eq!((all, half), (f64::from(1e-20f32), 0.));
     }
 
     #[test]
