@@ -73,6 +73,36 @@ fn batch_passwords_follow_inline_and_captured_action_parsers() {
 }
 
 #[test]
+fn automation_passwords_follow_nested_step_containers() {
+    let original = json!({
+        "steps": [
+            ["file.automate.createDroplet", {"action": [
+                {"id": "file.scripts.scriptEventsManager", "params": {"add": {"steps": [
+                    ["file.automate.batch", {
+                        "steps": [["file.scripts.browse", {
+                            "script": "file.openAs {\"password\":\"test-only-password\"}",
+                            "steps": [["file.placeEmbedded", import_params()]]
+                        }]],
+                        "calledActions": [{"name": "Captured", "steps": [["file.placeLinked", import_params()]]}]
+                    }]
+                ]}}}
+            ]}],
+            ["unrelated.command", import_params()]
+        ],
+        "script": "file.openAs {\"password\":\"test-only-password\"}",
+        "metadata": {"script": "keep", "steps": [["file.openAs", import_params()]]}
+    });
+    let mut expected = original.clone();
+    expected.as_object_mut().unwrap().remove("script");
+    let batch = expected.pointer_mut("/steps/0/1/action/0/params/add/steps/0/1").unwrap();
+    batch.pointer_mut("/steps/0/1").unwrap().as_object_mut().unwrap().remove("script");
+    batch.pointer_mut("/steps/0/1/steps/0/1").unwrap().as_object_mut().unwrap().remove("password");
+    batch.pointer_mut("/calledActions/0/steps/0/1").unwrap().as_object_mut().unwrap().remove("password");
+    assert_eq!(without_secrets("file.scripts.browse", original.clone()), expected);
+    assert!(original["script"].as_str().unwrap().contains("test-only-password"));
+}
+
+#[test]
 fn deeply_nested_batch_passwords_are_scrubbed_without_recursion() {
     let depth = 4096;
     let mut params = json!({"steps": [["file.openAs", import_params()]]});
@@ -128,6 +158,118 @@ fn nested_batch_passwords_are_absent_from_the_real_journal() {
     assert_eq!(result["errors"], json!([]), "{result}");
     assert_eq!(s.journal.last().unwrap(), &("file.automate.batch".into(), expected));
     assert_eq!(params["steps"][0][1]["action"][0]["params"]["password"], "test-only-password");
+}
+
+#[test]
+fn browse_passwords_are_absent_from_the_real_journal_and_recording() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("input.png");
+    let image = photocraft_codecs::Image::from_u8(2, 2, photocraft_codecs::ChannelLayout::Rgb, vec![100; 12]).unwrap();
+    std::fs::write(&path, photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).unwrap()).unwrap();
+    let import = json!({"path": path, "password": "test-only-password", "page": 1});
+    let steps = json!([["file.openAs", import]]);
+    for params in [
+        json!({"steps": steps}),
+        json!({"script": format!("file.openAs {import}")}),
+        json!({"script": serde_json::to_string(&json!({"steps": steps})).unwrap()}),
+    ] {
+        let mut s = crate::session();
+        s.execute("actions.record", json!({"name": "Browse import"})).unwrap();
+        let result = s.execute("file.scripts.browse", params.clone()).unwrap();
+        assert_eq!(result["ok"], true, "{result}");
+        assert!(s.active().is_some(), "the import still executes");
+        let mut expected = params.clone();
+        let object = expected.as_object_mut().unwrap();
+        object.remove("script");
+        if let Some(steps) = object.get_mut("steps") {
+            steps[0][1].as_object_mut().unwrap().remove("password");
+        }
+        assert_eq!(s.journal.last().unwrap(), &("file.scripts.browse".into(), expected));
+        assert!(!serde_json::to_string(&s.journal).unwrap().contains("test-only-password"));
+        s.execute("actions.stop", json!({})).unwrap();
+        let recorded = s.execute("actions.get", json!({"action": "Browse import"})).unwrap();
+        let mut retained_import = import.clone();
+        retained_import.as_object_mut().unwrap().remove("password");
+        assert_eq!(recorded["steps"], json!([["file.openAs", retained_import]]));
+    }
+}
+
+#[test]
+fn browse_execution_still_receives_password_parameters_before_journaling() {
+    let import = json!({"path": "missing-password-probe.pdf", "password": ["test-only-password"]});
+    for params in [json!({"steps": [["file.openAs", import]]}), json!({"script": format!("file.openAs {import}")})] {
+        let mut s = crate::session();
+        let result = s.execute("file.scripts.browse", params).unwrap();
+        assert_eq!(result["ok"], false, "{result}");
+        assert!(result["results"][0]["error"].as_str().unwrap().contains("password: a string"), "{result}");
+        assert!(!serde_json::to_string(&s.journal).unwrap().contains("test-only-password"));
+    }
+}
+
+fn retained_automation_steps() -> (Value, Value) {
+    let original = json!([
+        ["file.openAs", import_params()],
+        ["file.automate.batch", {
+            "source": "open",
+            "action": [{"command": "file.placeEmbedded", "params": import_params()}],
+            "calledActions": [{"name": "Captured", "steps": [["file.placeLinked", import_params()]]}]
+        }],
+        ["file.scripts.browse", {"script": "file.openAs {\"password\":\"test-only-password\"}"}]
+    ]);
+    let mut expected = original.clone();
+    for path in ["/0/1", "/1/1/action/0/params", "/1/1/calledActions/0/steps/0/1"] {
+        expected.pointer_mut(path).unwrap().as_object_mut().unwrap().remove("password");
+    }
+    expected[2][1].as_object_mut().unwrap().remove("script");
+    (original, expected)
+}
+
+#[test]
+fn droplet_passwords_are_absent_from_the_real_journal_and_recording_but_kept_in_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (steps, retained_steps) = retained_automation_steps();
+    for container in ["steps", "action"] {
+        let path = dir.path().join(format!("{container}.pcdroplet"));
+        let mut params = json!({"path": path, "shim": false});
+        params[container] = steps.clone();
+        let mut expected = params.clone();
+        expected[container] = retained_steps.clone();
+        let mut s = crate::session();
+        s.execute("actions.record", json!({"name": "Create droplet"})).unwrap();
+        s.execute("file.automate.createDroplet", params.clone()).unwrap();
+        assert_eq!(s.journal.last().unwrap(), &("file.automate.createDroplet".into(), expected.clone()));
+        let droplet: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(droplet["action"]["steps"], steps, "the saved droplet keeps execution credentials");
+        s.execute("actions.stop", json!({})).unwrap();
+        let recorded = s.execute("actions.get", json!({"action": "Create droplet"})).unwrap();
+        assert_eq!(recorded["steps"], json!([["file.automate.createDroplet", expected]]));
+        let played = s.execute("actions.play", json!({"action": "Create droplet"})).unwrap();
+        assert!(played.get("failed").is_none(), "{played}");
+        let replayed: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(replayed["action"]["steps"], retained_steps, "replaying creates a droplet without retained secrets");
+        assert_eq!(params[container], steps);
+    }
+}
+
+#[test]
+fn script_event_passwords_are_absent_from_the_real_journal_and_recording_but_kept_in_the_binding() {
+    let (steps, retained_steps) = retained_automation_steps();
+    let params = json!({"add": {"event": "openDocument", "name": "Import", "steps": steps}});
+    let mut expected = params.clone();
+    expected["add"]["steps"] = retained_steps.clone();
+    let mut s = crate::session();
+    s.execute("actions.record", json!({"name": "Bind import"})).unwrap();
+    s.execute("file.scripts.scriptEventsManager", params.clone()).unwrap();
+    assert_eq!(s.journal.last().unwrap(), &("file.scripts.scriptEventsManager".into(), expected.clone()));
+    assert_eq!(s.prefs().script_events.bindings[0].steps.as_ref().unwrap(), &steps, "the live binding keeps execution credentials");
+    s.execute("actions.stop", json!({})).unwrap();
+    let recorded = s.execute("actions.get", json!({"action": "Bind import"})).unwrap();
+    assert_eq!(recorded["steps"], json!([["file.scripts.scriptEventsManager", expected]]));
+    s.execute("file.scripts.scriptEventsManager", json!({"removeAll": true})).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Bind import"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(s.prefs().script_events.bindings[0].steps.as_ref().unwrap(), &retained_steps, "replaying installs a binding without retained secrets");
+    assert_eq!(params["add"]["steps"], steps);
 }
 
 #[test]

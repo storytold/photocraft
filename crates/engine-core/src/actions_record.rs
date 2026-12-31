@@ -458,13 +458,15 @@ pub(crate) fn tool_stroke(id: &str) -> bool {
     )
 }
 
-/// The retained parameters, without PDF passwords in import steps or a Batch's inline and
-/// captured actions. Execution has already used its parameters; the journal, recorded actions,
-/// saved scripts and history logs must not retain their passwords.
+/// The retained parameters, without PDF passwords in import steps or nested automation.
+/// Execution has already used its parameters; the journal, recorded actions, saved scripts
+/// and history logs must not retain their passwords.
 pub(crate) fn without_secrets(id: &str, mut params: Value) -> Value {
     enum Container {
         Import,
-        Batch,
+        Action { called_actions: bool },
+        Browse,
+        ScriptEvents,
         Steps { pairs_only: bool },
         CalledActions,
     }
@@ -472,7 +474,10 @@ pub(crate) fn without_secrets(id: &str, mut params: Value) -> Value {
         fn command(id: &str) -> Option<Self> {
             match id {
                 "file.openAs" | "file.placeEmbedded" | "file.placeLinked" => Some(Self::Import),
-                "file.automate.batch" => Some(Self::Batch),
+                "file.automate.batch" => Some(Self::Action { called_actions: true }),
+                "file.automate.createDroplet" => Some(Self::Action { called_actions: false }),
+                "file.scripts.browse" => Some(Self::Browse),
+                "file.scripts.scriptEventsManager" => Some(Self::ScriptEvents),
                 _ => None,
             }
         }
@@ -485,7 +490,7 @@ pub(crate) fn without_secrets(id: &str, mut params: Value) -> Value {
         return params;
     }
     // Work on borrowed values: neither cloning nor recursive traversal is safe for deeply
-    // nested batches. Only visit containers and step forms their respective parsers read.
+    // nested automation. Only visit containers and step forms their respective parsers read.
     let mut pending = vec![(container, &mut params)];
     while let Some((container, value)) = pending.pop() {
         match container {
@@ -494,16 +499,31 @@ pub(crate) fn without_secrets(id: &str, mut params: Value) -> Value {
                     object.remove("password");
                 }
             }
-            Container::Batch => {
+            Container::Action { called_actions } => {
                 let Some(object) = value.as_object_mut() else { continue };
                 let has_steps = object.contains_key("steps");
                 for (key, value) in object {
                     match key.as_str() {
                         "steps" => pending.push((Container::Steps { pairs_only: false }, value)),
                         "action" if !has_steps && value.is_array() => pending.push((Container::Steps { pairs_only: false }, value)),
-                        "calledActions" => pending.push((Container::CalledActions, value)),
+                        "calledActions" if called_actions => pending.push((Container::CalledActions, value)),
                         _ => {}
                     }
+                }
+            }
+            Container::Browse => {
+                let Some(object) = value.as_object_mut() else { continue };
+                // Inline text can carry passwords in JSON or command-list form. Keep neither:
+                // inline Browse records its executed commands, not this wrapper. File Browse
+                // keeps its path, so recorded file runs still read the original script.
+                object.remove("script");
+                if let Some(steps) = object.get_mut("steps") {
+                    pending.push((Container::Steps { pairs_only: false }, steps));
+                }
+            }
+            Container::ScriptEvents => {
+                if let Some(steps) = value.get_mut("add").and_then(|add| add.get_mut("steps")) {
+                    pending.push((Container::Steps { pairs_only: false }, steps));
                 }
             }
             Container::CalledActions => {

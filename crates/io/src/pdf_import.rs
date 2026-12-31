@@ -28,6 +28,8 @@
 //! Known gaps: Media Box shows nothing outside the crop box (hayro clips to it); `NoView`
 //! annotations are drawn; non-embedded fonts other than the standard 14 fall back to hayro's
 //! base-14 stand-ins; Anti-aliased off settles coverage and opacity under one half as out.
+//! `jbig2_page` refuses symbol- and halftone-coded JBIG2 images at every bitmap size:
+//! the coded data can request bitmaps whose sizes cannot be bounded from the headers.
 
 use std::collections::{HashMap, HashSet};
 #[cfg(not(target_arch = "wasm32"))]
@@ -380,7 +382,8 @@ pub fn bounding_box(bytes: &[u8], page: usize, password: Option<&str>) -> Result
 
 /// Page `page` (from 1) rendered to fit `max_side` pixels on its longer side, on nothing (the
 /// dialog paints the paper).
-pub fn thumbnail(bytes: &[u8], page: usize, max_side: u32, password: Option<&str>) -> Result<Thumbnail, IoError> {
+pub fn thumbnail(bytes: &[u8], page: usize, max_side: u32, password: Option<&str>, ctl: &Interrupt) -> Result<Thumbnail, IoError> {
+    ctl.check().map_err(|_| IoError::Cancelled)?;
     let pdf = load(bytes, password)?;
     let p = page_of(&pdf, page)?;
     let info = page_info(p);
@@ -389,8 +392,8 @@ pub fn thumbnail(bytes: &[u8], page: usize, max_side: u32, password: Option<&str
     let side = |v: f32| ((v * k).round() as u32).clamp(1, 2048);
     let (w, h) = (side(dw), side(dh));
     // A small thumbnail still decodes the page's images at their own size: within budget first.
-    preflight(p, &Interrupt::NONE)?;
-    let (rgba, _) = render_page(p, info.crop, (w, h), true, &Interrupt::NONE)?;
+    preflight(p, ctl)?;
+    let (rgba, _) = render_page(p, info.crop, (w, h), true, ctl)?;
     Ok(Thumbnail { width: w, height: h, rgba })
 }
 
@@ -504,12 +507,14 @@ pub struct PdfImage {
 }
 
 /// Every raster image the file draws, page by page (Photoshop's Images mode).
-pub fn images(bytes: &[u8], password: Option<&str>) -> Result<Vec<PdfImage>, IoError> {
+pub fn images(bytes: &[u8], password: Option<&str>, ctl: &Interrupt) -> Result<Vec<PdfImage>, IoError> {
+    ctl.check().map_err(|_| IoError::Cancelled)?;
     let pdf = load(bytes, password)?;
     let mut out = Vec::new();
     for (p, page) in pdf.pages().iter().enumerate() {
+        ctl.check().map_err(|_| IoError::Cancelled)?;
         codec_check(page)?;
-        let m = marks(page, None, &Interrupt::NONE)?;
+        let m = marks(page, None, ctl)?;
         for placed in m.images {
             out.push(PdfImage { index: out.len() + 1, page: p + 1, width: placed.size.0, height: placed.size.1 });
         }
@@ -546,8 +551,8 @@ pub fn import_image(name: &str, bytes: &[u8], index: usize, chosen: Option<&str>
 }
 
 /// Image `index` (from 1) reduced to fit `max_side`, for the dialog's Images mode.
-pub fn image_thumbnail(bytes: &[u8], index: usize, max_side: u32, password: Option<&str>) -> Result<Thumbnail, IoError> {
-    let r = import_image("thumb.pdf", bytes, index, None, password, &Interrupt::NONE)?;
+pub fn image_thumbnail(bytes: &[u8], index: usize, max_side: u32, password: Option<&str>, ctl: &Interrupt) -> Result<Thumbnail, IoError> {
+    let r = import_image("thumb.pdf", bytes, index, None, password, ctl)?;
     let doc = r.document;
     let (w, h) = (doc.size.width, doc.size.height);
     let k = (max_side.clamp(1, 2048) as f32 / w.max(h).max(1) as f32).min(1.0);
@@ -558,6 +563,7 @@ pub fn image_thumbnail(bytes: &[u8], index: usize, max_side: u32, password: Opti
     let mut rgba = Vec::with_capacity((tw as usize).saturating_mul(th as usize).saturating_mul(4));
     // Nearest-neighbour sampling is plenty for a thumbnail.
     for y in 0..th {
+        ctl.check().map_err(|_| IoError::Cancelled)?;
         let sy = ((y as f32 + 0.5) / k).floor().clamp(0.0, (h - 1) as f32) as i32;
         for x in 0..tw {
             let sx = ((x as f32 + 0.5) / k).floor().clamp(0.0, (w - 1) as f32) as i32;

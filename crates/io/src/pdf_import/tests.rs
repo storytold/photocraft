@@ -382,7 +382,7 @@ fn a_page_that_is_one_image_opens_as_that_image() {
 fn images_mode_lists_and_opens_the_embedded_images() {
     let two =
         image_pdf(400.0, 300.0, &[(100, 50, false, "200 0 0 100 20 150"), (64, 64, true, "64 0 0 64 300 50")], &rect(0.0, 0.0, 10.0, 10.0, (1.0, 0.0, 0.0)));
-    let list = images(&two, None).unwrap();
+    let list = images(&two, None, &Interrupt::NONE).unwrap();
     assert_eq!(list, vec![PdfImage { index: 1, page: 1, width: 100, height: 50 }, PdfImage { index: 2, page: 1, width: 64, height: 64 }]);
     let r = import_pdf("pair.pdf", &two, &PdfOpenOptions { image: Some(2), ..Default::default() }, &Interrupt::NONE).unwrap();
     let d = &r.document;
@@ -392,7 +392,7 @@ fn images_mode_lists_and_opens_the_embedded_images() {
     let r = import_pdf("pair.pdf", &two, &PdfOpenOptions { image: Some(1), name: Some("Foo.pdf".into()), ..Default::default() }, &Interrupt::NONE).unwrap();
     assert_eq!((r.document.name.as_str(), r.document.size.width, r.document.resolution_dpi), ("Foo-1", 100, 36.0));
     assert!(import_pdf("pair.pdf", &two, &PdfOpenOptions { image: Some(3), ..Default::default() }, &Interrupt::NONE).is_err());
-    let t = image_thumbnail(&two, 1, 50, None).unwrap();
+    let t = image_thumbnail(&two, 1, 50, None, &Interrupt::NONE).unwrap();
     assert_eq!((t.width, t.height), (50, 25));
     // Suppress Warnings drops the import notes.
     let big = pdf(&[page(14400.0, 100.0, "")]);
@@ -430,13 +430,23 @@ fn damaged_files_are_errors_not_panics() {
     assert_eq!((r.document.size.width, r.document.resolution_dpi), (1, MIN_RESOLUTION));
 }
 
+/// Closing the dialog cancels page previews, image discovery and extracted image previews.
+#[test]
+fn cancelled_thumbnail_work_stops_before_decoding() {
+    let bytes = image_pdf(40.0, 40.0, &[(2, 2, false, "2 0 0 2 0 0")], "");
+    let stop = Interrupt::cancel_only(&|| true);
+    assert!(matches!(thumbnail(&bytes, 1, 64, None, &stop), Err(IoError::Cancelled)));
+    assert!(matches!(images(&bytes, None, &stop), Err(IoError::Cancelled)));
+    assert!(matches!(image_thumbnail(&bytes, 1, 64, None, &stop), Err(IoError::Cancelled)));
+}
+
 #[test]
 fn thumbnails_fit_the_asked_side() {
     let bytes = pdf(&[TestPage { w: 612.0, h: 792.0, content: "", extra: "/Rotate 90", resources: "" }]);
-    let t = thumbnail(&bytes, 1, 128, None).unwrap();
+    let t = thumbnail(&bytes, 1, 128, None, &Interrupt::NONE).unwrap();
     assert_eq!((t.width, t.height), (128, 99), "the rotated page is landscape");
     assert_eq!(t.rgba.len(), 128 * 99 * 4);
-    assert!(thumbnail(&bytes, 2, 128, None).is_err());
+    assert!(thumbnail(&bytes, 2, 128, None, &Interrupt::NONE).is_err());
 }
 
 /// Without Import PDF answers every page opens as an artboard (#11647); with them, the page the
@@ -504,11 +514,11 @@ fn an_oversized_image_refuses_the_page_before_decoding() {
     let bytes = declared_pdf(&[HUGE], 1, "q 200 0 0 200 0 0 cm /X0 Do Q");
     let e = refused(&bytes, "page");
     assert!(e.contains("40000 × 40000"), "{e}");
-    assert!(thumbnail(&bytes, 1, 64, None).is_err(), "the thumbnail decodes the same image");
+    assert!(thumbnail(&bytes, 1, 64, None, &Interrupt::NONE).is_err(), "the thumbnail decodes the same image");
     assert!(opens_as_image(&bytes, None), "it is a one-image page as far as the file says");
-    assert_eq!(images(&bytes, None).unwrap().len(), 1, "listing images decodes nothing");
+    assert_eq!(images(&bytes, None, &Interrupt::NONE).unwrap().len(), 1, "listing images decodes nothing");
     assert!(import_image("big.pdf", &bytes, 1, None, None, &Interrupt::NONE).is_err(), "Images mode refuses it too");
-    assert!(image_thumbnail(&bytes, 1, 64, None).is_err());
+    assert!(image_thumbnail(&bytes, 1, 64, None, &Interrupt::NONE).is_err());
     // At the limit it is allowed by the declaration (the data then decides).
     let edge = "/Type /XObject /Subtype /Image /Width 8000 /Height 8000 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode";
     assert!(preflight(page_of(&load(&declared_pdf(&[edge], 1, "q 200 0 0 200 0 0 cm /X0 Do Q"), None).unwrap(), 1).unwrap(), &Interrupt::NONE).is_ok());
@@ -643,9 +653,9 @@ fn a_jpx_codestream_larger_than_its_dictionary_refuses_the_page() {
     let big = xobject_pdf(&[(JPX_10, &jpx_header_only(20000, 20000, 1))], 1, DRAW_X0);
     let e = refused(&big, "codestream");
     assert!(e.contains("20000 × 20000") && e.contains("JPX"), "{e}");
-    assert!(thumbnail(&big, 1, 64, None).is_err(), "the thumbnail decodes the same image");
+    assert!(thumbnail(&big, 1, 64, None, &Interrupt::NONE).is_err(), "the thumbnail decodes the same image");
     assert!(import_image("big.pdf", &big, 1, None, None, &Interrupt::NONE).is_err(), "Images mode too");
-    assert!(image_thumbnail(&big, 1, 64, None).is_err());
+    assert!(image_thumbnail(&big, 1, 64, None, &Interrupt::NONE).is_err());
     // In a JP2 file either header counts: the codestream's SIZ or the image header.
     let e = refused(&xobject_pdf(&[(JPX_10, &jp2_file((10, 10), &jpx_header_only(20000, 20000, 1)))], 1, DRAW_X0), "jp2c");
     assert!(e.contains("20000 × 20000"), "{e}");
@@ -694,7 +704,7 @@ fn a_jpx_image_within_its_dictionary_opens() {
         for (x, y, want) in [(0, 0, 10.0), (1, 0, 200.0), (0, 1, 90.0), (1, 1, 30.0)] {
             assert!((pixel(&r, x, y)[0] * 255.0 - want).abs() < 1.5, "({x}, {y}): {:?}", pixel(&r, x, y));
         }
-        assert!(thumbnail(&bytes, 1, 32, None).is_ok());
+        assert!(thumbnail(&bytes, 1, 32, None, &Interrupt::NONE).is_ok());
     }
     // A header that agrees with the dictionary passes the budget; the data then decides (hayro
     // can't decode a header alone, draws nothing, and the page opens as a page).
@@ -904,9 +914,9 @@ fn form_xobject_fan_out_is_bounded_before_the_page_is_interpreted() {
     let deep = form_chain(30, 2);
     assert!(!opens_as_image(&deep, None));
     assert!(bounding_box(&deep, 1, None).is_err());
-    assert!(images(&deep, None).is_err());
+    assert!(images(&deep, None, &Interrupt::NONE).is_err());
     assert!(import_image("deep.pdf", &deep, 1, None, None, &Interrupt::NONE).is_err());
-    assert!(thumbnail(&deep, 1, 32, None).is_err());
+    assert!(thumbnail(&deep, 1, 32, None, &Interrupt::NONE).is_err());
     // Draws that start outside the page's content count too: here an annotation's appearance
     // draws the chain (objects 5..34), and the page content draws nothing.
     let mut forms: Vec<Vec<u8>> = (0..30)
@@ -1076,7 +1086,7 @@ fn a_ccitt_image_is_sized_by_its_decode_parameters() {
     let big = xobject_pdf(&[(&parms(20000, 20000), &[0u8; 8])], 1, DRAW_X0);
     let e = refused(&big, "ccitt");
     assert!(e.contains("CCITT") && e.contains("20000 × 20000"), "{e}");
-    assert!(thumbnail(&big, 1, 64, None).is_err() && import_image("big.pdf", &big, 1, None, None, &Interrupt::NONE).is_err());
+    assert!(thumbnail(&big, 1, 64, None, &Interrupt::NONE).is_err() && import_image("big.pdf", &big, 1, None, None, &Interrupt::NONE).is_err());
     // /Rows smaller than /Height: the height counts; no /Columns: 1728.
     let tall = "/Type /XObject /Subtype /Image /Width 10 /Height 9000 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 8000 /Rows 1 >>";
     let e = refused(&xobject_pdf(&[(tall, &[0u8; 8])], 1, DRAW_X0), "height");
@@ -1146,7 +1156,7 @@ fn a_jbig2_image_is_sized_by_its_segments() {
     let big = jbig2(&[seg(0, 48, &jbig2_page_info(20000, 20000)), seg(1, 49, &[])]);
     let e = refused(&big, "page");
     assert!(e.contains("JBIG2") && e.contains("20000 × 20000"), "{e}");
-    assert!(thumbnail(&big, 1, 64, None).is_err() && import_image("big.pdf", &big, 1, None, None, &Interrupt::NONE).is_err());
+    assert!(thumbnail(&big, 1, 64, None, &Interrupt::NONE).is_err() && import_image("big.pdf", &big, 1, None, None, &Interrupt::NONE).is_err());
     // Within the dictionary's size it passes; the data then decides.
     let small = jbig2(&[seg(0, 48, &jbig2_page_info(10, 10)), seg(1, 38, &region(10, 10, &[0; 4])), seg(2, 49, &[])]);
     assert!(passes(&small));
@@ -1207,9 +1217,9 @@ fn a_stream_that_isnt_an_image_may_not_use_an_image_codec() {
     let check = |bytes: &[u8], what: &str, needle: &str| {
         let e = refused(bytes, what);
         assert!(e.contains(needle) && e.contains("isn't an image"), "{what}: {e}");
-        assert!(thumbnail(bytes, 1, 64, None).is_err(), "{what}: thumbnail");
+        assert!(thumbnail(bytes, 1, 64, None, &Interrupt::NONE).is_err(), "{what}: thumbnail");
         assert!(bounding_box(bytes, 1, None).is_err(), "{what}: bounding box");
-        assert!(images(bytes, None).is_err(), "{what}: Images mode list");
+        assert!(images(bytes, None, &Interrupt::NONE).is_err(), "{what}: Images mode list");
         assert!(!opens_as_image(bytes, None), "{what}: image-only check");
     };
     // The page's content, alone or in an array.

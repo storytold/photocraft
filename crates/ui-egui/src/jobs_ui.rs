@@ -655,9 +655,24 @@ pub(crate) fn begin_batch_at(app: &mut PhotocraftApp, slot: Option<usize>) -> u6
     id
 }
 
-/// A profile cancellation may have ended the original set while a PDF dialog was open.
+/// The original set's tab position while any of its members are still waiting.
 pub(crate) fn batch_base(app: &PhotocraftApp, order: OpenOrder) -> Option<usize> {
     app.jobs.batches.iter().find(|b| b.id == order.batch).map(|b| b.base)
+}
+
+/// Cancel the open queue without separating PDF dialogs that still belong to one set.
+/// Only their ordering reservation survives: cancelled members cannot restore failures or focus.
+pub(crate) fn cancel_batches_except_pdf_dialogs(app: &mut PhotocraftApp) {
+    app.jobs.batches.retain_mut(|batch| {
+        if !app.pdf_import.iter().any(|p| p.order.is_some_and(|o| o.batch == batch.id)) {
+            return false;
+        }
+        batch.opened.clear();
+        batch.raw_held = false;
+        batch.failures.clear();
+        true
+    });
+    app.jobs.open_focus = None;
 }
 
 /// Record one member's failure message on its set, for the grouped alert at [`end_batch`].
@@ -2093,6 +2108,8 @@ pub fn bytes(b: &[u8]) -> OpenSource {
     OpenSource::Bytes(Arc::new(b.to_vec()))
 }
 
+#[cfg(test)]
+mod profile_cancel_order_tests;
 #[cfg(test)]
 mod tests;
 

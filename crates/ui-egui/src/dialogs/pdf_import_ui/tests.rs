@@ -379,6 +379,13 @@ fn dialog_harness(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp
     h
 }
 
+/// Wait only in the test, then let the dialog consume completed previews on the next frame.
+fn finish_previews(h: &mut Harness<'static, Box<PhotocraftApp>>) {
+    let file = held(h.state());
+    assert!(lock(&file).previews.finish(std::time::Duration::from_secs(10)));
+    h.run_steps(2);
+}
+
 #[test]
 fn the_dialog_draws_its_controls() {
     let mut app = app();
@@ -404,9 +411,78 @@ fn the_dialog_draws_its_controls() {
     ] {
         assert!(h.query_all_by_label(label).next().is_some(), "missing {label}");
     }
-    // The thumbnails were rendered.
+    finish_previews(&mut h);
     let held = held(h.state());
     assert!(lock(&held).thumbs.iter().all(|s| s.ready().is_some()), "every page has its thumbnail");
+}
+
+/// Both modes are named radios, and the checked state follows the selected list.
+#[test]
+fn import_mode_radios_expose_the_selected_list() {
+    use egui::accesskit::{Role, Toggled};
+    let mut app = app();
+    app.open_bytes("pair.pdf", &pair_pdf()).unwrap();
+    let mut h = dialog_harness(app);
+    h.run_steps(4);
+    for (on, off) in [("Pages", "Images"), ("Images", "Pages")] {
+        assert_eq!(h.get_by_role_and_label(Role::RadioButton, on).accesskit_node().toggled(), Some(Toggled::True));
+        let other = h.get_by_role_and_label(Role::RadioButton, off);
+        assert_eq!(other.accesskit_node().toggled(), Some(Toggled::False));
+        other.click();
+        h.run_steps(3);
+    }
+    assert_eq!(dialog(h.state()).unwrap().2["select"], "pages");
+}
+
+/// With the worker paused, scrolling or resizing must not start decoding on the event thread
+/// or accept stale pixels. Only the cells in the final viewport can complete.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn preview_jobs_follow_the_visible_rows_and_size() {
+    let mut app = app();
+    app.open_bytes("long.pdf", &pdf(&[(40.0, 40.0, "0 0 40 40 re f"); 40])).unwrap();
+    let jobs = Arc::new(craft::host::ManualJobs::new());
+    let file = held(&app);
+    lock(&file).previews = JobQueue::new(jobs.clone(), Wake::new(|| {}), QueueOptions { lanes: 1, ..Default::default() });
+    let mut h = dialog_harness(app);
+    h.run_steps(4);
+    let mut st = lock(&file);
+    assert!(st.thumbs.iter().all(Slot::is_pending));
+    assert!(!st.visible.is_empty() && st.visible.end < st.thumbs.len());
+    assert_eq!(st.previews.counts().queued, st.visible.len());
+    render_thumbs(&mut st, 20..23);
+    jobs.run_all();
+    assert_eq!(st.previews.counts().finished, 3);
+    // Change size while the old results are waiting for the next frame.
+    poll_previews(&mut st, &h.ctx, false, LARGE);
+    assert!(st.thumbs.iter().all(Slot::is_pending));
+    render_thumbs(&mut st, 20..21);
+    jobs.run_all();
+    poll_previews(&mut st, &h.ctx, false, LARGE);
+    assert_eq!(st.thumbs[20].ready().unwrap().size, (LARGE, LARGE));
+    assert_eq!(st.thumbs.iter().filter(|s| !s.is_pending()).count(), 1);
+}
+
+/// A closed dialog must release pending PDF payloads even when no worker has run yet.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn cancelling_import_releases_queued_preview_sources() {
+    let mut app = app();
+    app.open_bytes("multi.pdf", &three_pages()).unwrap();
+    let jobs = Arc::new(craft::host::ManualJobs::new());
+    let source = {
+        let file = held(&app);
+        let mut st = lock(&file);
+        st.previews = JobQueue::new(jobs.clone(), Wake::new(|| {}), QueueOptions { lanes: 1, ..Default::default() });
+        Arc::downgrade(&st.bytes)
+    };
+    let mut h = dialog_harness(app);
+    h.run_steps(4);
+    assert!(jobs.waiting() > 0);
+    let removed = id(h.state());
+    crate::dialogs::testing::cancel(h.state_mut(), removed).unwrap();
+    assert!(source.upgrade().is_none(), "waiting jobs must not retain the cancelled PDF");
+    assert!(h.state().session.documents().is_empty());
 }
 
 /// A click on a thumbnail selects that page, as the values say; ⌘/Ctrl-click adds one.
@@ -434,16 +510,18 @@ fn a_failed_thumbnail_is_not_retried_and_does_not_hold_back_the_rest() {
     let held = held(&app);
     let mut st = lock(&held);
     let ctx = egui::Context::default();
-    render_thumbs(&mut st, &ctx, false, "small");
-    assert!(st.thumbs[..3].iter().all(|s| matches!(s, Slot::Failed)), "the refused pages are recorded");
-    assert!(st.thumbs[3].is_pending(), "one frame tries three pages");
-    render_thumbs(&mut st, &ctx, false, "small");
-    assert!(st.thumbs[3].ready().is_some(), "the next frame reaches page 4");
-    assert!(!st.thumbs.iter().any(Slot::is_pending), "nothing is left to retry");
-    // A new Thumbnail Size tries every page again.
-    render_thumbs(&mut st, &ctx, false, "large");
-    assert!(st.thumbs[..3].iter().all(|s| matches!(s, Slot::Failed)));
-    assert!(st.thumbs[3].is_pending());
+    for side in [SMALL, LARGE] {
+        poll_previews(&mut st, &ctx, false, side);
+        assert!(st.thumbs.iter().all(Slot::is_pending), "a changed size retries refused pages");
+        render_thumbs(&mut st, 0..4);
+        assert!(st.previews.finish(std::time::Duration::from_secs(10)));
+        poll_previews(&mut st, &ctx, false, side);
+        assert!(st.thumbs[..3].iter().all(|s| matches!(s, Slot::Failed)), "the refused pages are recorded");
+        assert_eq!(st.thumbs[3].ready().unwrap().size, (side, side));
+        render_thumbs(&mut st, 3..4);
+        render_thumbs(&mut st, 0..4);
+        assert_eq!(st.previews.counts(), Default::default(), "scrolling back must not retry failures");
+    }
 }
 
 /// A PDF that needs a user password: a Standard security handler whose `/U` entry doesn't
@@ -524,7 +602,10 @@ fn a_failed_image_listing_keeps_its_error() {
     app.open_bytes("locked.pdf", &encrypted_pdf()).expect("open");
     let held = held(&app);
     let mut st = lock(&held);
-    render_thumbs(&mut st, &egui::Context::default(), true, "small");
+    let ctx = egui::Context::default();
+    poll_previews(&mut st, &ctx, true, SMALL);
+    assert!(st.previews.finish(std::time::Duration::from_secs(10)));
+    poll_previews(&mut st, &ctx, true, SMALL);
     assert_eq!(st.images.as_ref().map(Vec::len), Some(0));
     let e = st.images_error.as_deref().expect("the listing error is kept");
     assert!(e.contains(pdf_import::PASSWORD_REQUIRED), "{e}");
@@ -788,8 +869,11 @@ fn a_range_does_not_start_from_the_other_list() {
     h.get_by_label("Page 2").click();
     h.run_steps(2);
     assert_eq!(lock(&held(h.state())).anchor, Some((false, 1)), "the click anchors a range in Pages");
-    h.get_by_label("Images").click();
+    h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Images").click();
     h.run_steps(4);
+    finish_previews(&mut h);
+    finish_previews(&mut h);
+    assert!(lock(&held(h.state())).image_thumbs[0].ready().is_some());
     h.get_by_label("Image 1").click_modifiers(egui::Modifiers::SHIFT);
     h.run_steps(2);
     assert_eq!(dialog(h.state()).map(|d| d.2["images"].clone()), Some(json!([1])), "only the clicked image");

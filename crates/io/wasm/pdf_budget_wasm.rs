@@ -121,16 +121,16 @@ const J2K_GRAY_2X2: [u8; 143] = [
 fn refused(bytes: &[u8], needle: &str) {
     let e = pdf_import::import_pdf("big.pdf", bytes, &PdfOpenOptions::default(), &Interrupt::NONE).expect_err("the page is refused").to_string();
     assert!(e.contains(needle), "{e}");
-    assert!(pdf_import::thumbnail(bytes, 1, 32, None).is_err(), "the thumbnail is refused");
+    assert!(pdf_import::thumbnail(bytes, 1, 32, None, &Interrupt::NONE).is_err(), "the thumbnail is refused");
     assert!(pdf_import::import_image("big.pdf", bytes, 1, None, None, &Interrupt::NONE).is_err(), "Images mode is refused");
-    assert!(pdf_import::image_thumbnail(bytes, 1, 32, None).is_err(), "the image thumbnail is refused");
+    assert!(pdf_import::image_thumbnail(bytes, 1, 32, None, &Interrupt::NONE).is_err(), "the image thumbnail is refused");
 }
 
 /// `bytes` opens as a document of `size`.
 fn opens(bytes: &[u8], size: (u32, u32)) -> photocraft_io::ImportResult {
     let r = pdf_import::import_pdf("small.pdf", bytes, &PdfOpenOptions::default(), &Interrupt::NONE).expect("opens");
     assert_eq!((r.document.size.width, r.document.size.height), size);
-    assert!(pdf_import::thumbnail(bytes, 1, 32, None).is_ok());
+    assert!(pdf_import::thumbnail(bytes, 1, 32, None, &Interrupt::NONE).is_ok());
     r
 }
 

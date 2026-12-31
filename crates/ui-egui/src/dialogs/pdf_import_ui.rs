@@ -16,8 +16,10 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _};
+use craft::host::Wake;
+use craft::host::queue::{JobQueue, Priority, QueueOptions, QueueOrder};
+use craft::ui::choice::{Checkbox, Radio, RadioGroup};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::{DialogId, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamResult};
 use craft::ui::pickers::Select;
@@ -25,6 +27,7 @@ use craft::ui::runtime::env::Label;
 use craft::ui::text::{NumberField, TextField};
 use egui::{Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use photocraft_io::pdf_import::{self, CropTo, PdfImage, PdfInfo, PdfOpenOptions};
+use photocraft_raster::Interrupt;
 use serde_json::Value;
 
 use crate::PhotocraftApp;
@@ -108,6 +111,12 @@ impl Slot {
     }
 }
 
+/// Only the UI thread uploads textures. Image discovery runs before the first image tile.
+enum Preview {
+    Images(Result<Vec<PdfImage>, photocraft_io::IoError>),
+    Tile(Result<pdf_import::Thumbnail, photocraft_io::IoError>),
+}
+
 /// The file behind a PDF's dialogs: what the values can't hold.
 pub struct Held {
     /// The file name (the Name field starts as it).
@@ -125,8 +134,11 @@ pub struct Held {
     pub password: Option<String>,
     thumbs: Vec<Slot>,
     image_thumbs: Vec<Slot>,
-    /// The Thumbnail Size the textures were rendered for.
-    thumb_key: String,
+    /// The queue belongs to this dialog. Dropping it cancels work without waiting for the decoder.
+    previews: JobQueue<usize, Preview>,
+    showing_images: bool,
+    thumb_side: u32,
+    visible: std::ops::Range<usize>,
     /// Bounding boxes per page, computed when a page's size is first needed.
     bounds: Vec<Option<[f32; 4]>>,
     /// The item a ⇧-click range starts from, and its list (`true`: Images).
@@ -220,6 +232,13 @@ pub(crate) fn open_snapshot(
     order: Option<crate::jobs_ui::OpenOrder>,
 ) -> DialogId {
     let pdf_import::PdfSnapshot { bytes, info } = file;
+    let ctx = app.ctx().clone();
+    let previews = JobQueue::new(
+        Arc::clone(app.framework.host().jobs_shared()),
+        Wake::new(move || ctx.request_repaint()),
+        // Even small thumbnails can decode full-sized scans. Only one per dialog at a time.
+        QueueOptions { lanes: QueueOptions::default_lanes().min(1), name: "pdf-preview", order: QueueOrder::OldestFirst },
+    );
     let mut held = Held {
         file_name: name.to_string(),
         path: path.map(str::to_string),
@@ -230,7 +249,10 @@ pub(crate) fn open_snapshot(
         password: None,
         thumbs: Vec::new(),
         image_thumbs: Vec::new(),
-        thumb_key: String::new(),
+        previews,
+        showing_images: false,
+        thumb_side: 0,
+        visible: 0..0,
         bounds: Vec::new(),
         anchor: None,
         slot: slot.or_else(|| order.and_then(|o| crate::jobs_ui::batch_base(app, o))),
@@ -509,41 +531,77 @@ fn texture(ctx: &egui::Context, name: String, thumb: Result<pdf_import::Thumbnai
     }
 }
 
-/// Renders the missing thumbnails of the list on show, a few per frame.
-fn render_thumbs(st: &mut Held, ctx: &egui::Context, images: bool, size: &str) {
-    if st.thumb_key != size {
-        st.thumbs.iter_mut().for_each(|t| *t = Slot::Pending);
-        st.image_thumbs.iter_mut().for_each(|t| *t = Slot::Pending);
-        st.thumb_key = size.to_string();
-    }
-    if images && st.images.is_none() {
-        st.images = Some(match pdf_import::images(&st.bytes, st.password.as_deref()) {
-            Ok(v) => v,
-            Err(e) => {
-                st.images_error = Some(e.to_string());
-                Vec::new()
-            }
-        });
-        st.image_thumbs = st.images.as_ref().map_or(Vec::new(), |v| v.iter().map(|_| Slot::Pending).collect());
-    }
-    let side = thumb_side(size);
-    let Held { bytes, password, thumbs, image_thumbs, .. } = st;
-    let list = if images { image_thumbs } else { thumbs };
-    let mut budget = 3;
-    for (i, slot) in list.iter_mut().enumerate() {
-        if !slot.is_pending() || budget == 0 {
-            continue;
+/// Poll the current list without waiting. Stop the old jobs before draining their results so
+/// a late page can never become an image, or a small texture replace a newly requested large one.
+fn poll_previews(st: &mut Held, ctx: &egui::Context, images: bool, side: u32) {
+    if st.showing_images != images || st.thumb_side != side {
+        st.previews.reprioritize(|_, _| None);
+        while st.previews.try_recv().is_some() {}
+        st.visible = 0..0;
+        st.showing_images = images;
+        if st.thumb_side != side {
+            st.thumbs.iter_mut().chain(&mut st.image_thumbs).for_each(|slot| *slot = Slot::Pending);
+            st.thumb_side = side;
         }
-        budget -= 1;
-        *slot = if images {
-            texture(ctx, format!("pdf-image-thumb-{i}"), pdf_import::image_thumbnail(bytes, i + 1, side, password.as_deref()))
-        } else {
-            texture(ctx, format!("pdf-page-thumb-{i}"), pdf_import::thumbnail(bytes, i + 1, side, password.as_deref()))
-        };
+        if images && st.images.is_none() {
+            let bytes = Arc::clone(&st.bytes);
+            let password = st.password.clone();
+            // No tile can be queued until the list arrives.
+            st.previews.submit(0, Priority::VISIBLE, move |cancel| {
+                Preview::Images(pdf_import::images(&bytes, password.as_deref(), &Interrupt::cancel_only(&|| cancel.is_cancelled())))
+            });
+        }
     }
-    if list.iter().any(Slot::is_pending) {
-        ctx.request_repaint();
+    while let Some(done) = st.previews.try_recv() {
+        match done.result {
+            Preview::Images(result) => {
+                let list = result.unwrap_or_else(|e| {
+                    st.images_error = Some(e.to_string());
+                    Vec::new()
+                });
+                st.image_thumbs = list.iter().map(|_| Slot::Pending).collect();
+                st.images = Some(list);
+            }
+            Preview::Tile(result) => {
+                let list = if images { &mut st.image_thumbs } else { &mut st.thumbs };
+                if let Some(slot) = list.get_mut(done.key) {
+                    *slot = texture(ctx, format!("pdf-thumb-{}", done.key), result);
+                }
+            }
+        }
     }
+}
+
+/// Queue only newly visible cells. The worker owns the immutable file, never the dialog lock.
+fn render_thumbs(st: &mut Held, visible: std::ops::Range<usize>) {
+    if visible != st.visible {
+        let images = st.showing_images;
+        let side = st.thumb_side;
+        let list = if images { &st.image_thumbs } else { &st.thumbs };
+        st.previews.reprioritize(|i, priority| visible.contains(i).then_some(priority));
+        for i in visible.clone() {
+            if st.visible.contains(&i) || !list.get(i).is_some_and(Slot::is_pending) {
+                continue;
+            }
+            let bytes = Arc::clone(&st.bytes);
+            let password = st.password.clone();
+            st.previews.submit(i, Priority::VISIBLE, move |cancel| {
+                let stopped = || cancel.is_cancelled();
+                let ctl = Interrupt::cancel_only(&stopped);
+                Preview::Tile(if images {
+                    pdf_import::image_thumbnail(&bytes, i + 1, side, password.as_deref(), &ctl)
+                } else {
+                    pdf_import::thumbnail(&bytes, i + 1, side, password.as_deref(), &ctl)
+                })
+            });
+        }
+        st.visible = visible;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    st.previews.resume();
+    // The single-threaded web host has no native lanes. Yield between visible previews.
+    #[cfg(target_arch = "wasm32")]
+    st.previews.run_inline(1);
 }
 
 /// The dialog's one row: Photoshop's two columns.
@@ -552,7 +610,7 @@ fn body(ui: &mut egui::Ui, f: &mut DialogFields, held: &Mutex<Held>) -> egui::Re
     let mut st = lock(held);
     let images = s(f, "select", "pages") == "images";
     let size = s(f, "thumbnailSize", "small").to_string();
-    render_thumbs(&mut st, ui.ctx(), images, &size);
+    poll_previews(&mut st, ui.ctx(), images, thumb_side(&size));
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(PANEL.x);
@@ -588,15 +646,16 @@ fn check(ui: &mut egui::Ui, label: &str, on: bool) -> Option<bool> {
 
 fn left_column(ui: &mut egui::Ui, f: &mut DialogFields, st: &mut Held, t: &Tokens, images: bool, size: &str) {
     ui.label(egui::RichText::new(tl!("Select:")).color(t.text_dim));
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 16.0;
-        if radio(ui, !images, "Pages").clicked() {
-            f.set("select", FieldValue::Text("pages".into()));
-        }
-        if radio(ui, images, "Images").clicked() {
-            f.set("select", FieldValue::Text("images".into()));
-        }
+    let selection = RadioGroup::new(Label::from(tl!("Select:")), Bind::given(images)).show(ui, |ui, _| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 16.0;
+            Radio::new(false).label(Label::from(tl!("Pages"))).show(ui);
+            Radio::new(true).label(Label::from(tl!("Images"))).show(ui);
+        });
     });
+    if let Some(&show_images) = selection.output.value() {
+        f.set("select", FieldValue::Text(if show_images { "images" } else { "pages" }.into()));
+    }
     ui.add_space(4.0);
     // The thumbnail panel.
     let (panel, _) = ui.allocate_exact_size(PANEL, Sense::hover());
@@ -610,7 +669,7 @@ fn left_column(ui: &mut egui::Ui, f: &mut DialogFields, st: &mut Held, t: &Token
     let key = if images { "images" } else { "pages" };
     let count = if images { st.images.as_ref().map_or(0, Vec::len) } else { st.info.as_ref().map_or(0, |i| i.pages.len()) };
     let mut selected = picks(f, key);
-    let side = thumb_side(size) as f32;
+    let side = st.thumb_side as f32;
     let cell = vec2(side + 16.0, side + 30.0);
     let per_row = ((panel.width() - 8.0) / cell.x).floor().max(1.0) as usize;
     let rows = count.div_ceil(per_row.max(1));
@@ -621,12 +680,14 @@ fn left_column(ui: &mut egui::Ui, f: &mut DialogFields, st: &mut Held, t: &Token
         let mods = ui.input(|i| i.modifiers);
         let mut clicked = None;
         let (grid, _) = ui.allocate_exact_size(vec2(inner.width(), (rows as f32 * cell.y).max(1.0)), Sense::hover());
-        for i in 0..count {
-            let (row, col) = (i / per_row.max(1), i % per_row.max(1));
+        let clip = ui.clip_rect().intersect(grid);
+        let first = ((clip.top() - grid.top()) / cell.y).floor() as usize;
+        let end = ((clip.bottom() - grid.top()) / cell.y).ceil() as usize;
+        let visible = first.saturating_mul(per_row).min(count)..end.saturating_mul(per_row).min(count);
+        render_thumbs(st, visible.clone());
+        for i in visible {
+            let (row, col) = (i / per_row, i % per_row);
             let r = Rect::from_min_size(grid.min + vec2(col as f32 * cell.x, row as f32 * cell.y), cell);
-            if !ui.is_rect_visible(r) {
-                continue;
-            }
             let thumb = if images { st.image_thumbs.get(i) } else { st.thumbs.get(i) }.and_then(Slot::ready);
             let on = selected.contains(&(i + 1));
             let paper = Rect::from_center_size(pos2(r.center().x, r.top() + 8.0 + side / 2.0), vec2(side, side));
@@ -848,23 +909,6 @@ fn group(ui: &mut egui::Ui, t: &Tokens, title: &str, content: impl FnOnce(&mut e
         ui.spacing_mut().item_spacing.y = 6.0;
         content(ui);
     });
-}
-
-fn radio(ui: &mut egui::Ui, on: bool, label: &str) -> egui::Response {
-    let t = Tokens::get(ui.ctx());
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 5.0;
-        let (r, resp) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::click());
-        ui.painter().circle_stroke(r.center(), 5.5, Stroke::new(1.2, if on { t.accent } else { t.text_faint }));
-        if on {
-            ui.painter().circle_filled(r.center(), 3.0, t.accent);
-        }
-        let l = ui
-            .add(egui::Label::new(egui::RichText::new(tl!(label)).color(t.text_dim)).selectable(false).sense(Sense::click()))
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        resp.union(l)
-    })
-    .inner
 }
 
 /// Judges Import PDF's OK: it opens something only with a page (or image) selected.
