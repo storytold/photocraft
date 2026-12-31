@@ -109,6 +109,20 @@ pub struct ActionRecording {
     /// run as one Browse… step naming the file. A flush the file's commands cause (an `actions.play`, or `actions.move`
     /// of a recorded step) so commits only what was recorded before it. Emptied when a recording starts or stops.
     pub script_files: Vec<(usize, Option<usize>)>,
+    /// Set while a command runs with values saved or applied before: a step run by an action, a Batch, a droplet or the
+    /// Image Processor, and a Last Filter repeat. A command a script runs is a new one. `playing` and `batch_depth` don't
+    /// tell: a Batch's own steps need not raise `playing`, and a script keeps both (#31164).
+    pub stored_values: bool,
+}
+
+impl Session {
+    /// Runs `f` with [`ActionRecording::stored_values`] set to `stored`, then puts the caller's value back.
+    pub(crate) fn with_stored_values<T>(&mut self, stored: bool, f: impl FnOnce(&mut Session) -> T) -> T {
+        let previous = std::mem::replace(&mut self.recording.stored_values, stored);
+        let result = f(self);
+        self.recording.stored_values = previous;
+        result
+    }
 }
 
 /// The active document as it was before a command ran, captured by the dispatcher.

@@ -482,7 +482,8 @@ fn run_processor_action(scratch: &mut Session, action: Option<&ProcessorAction>,
             if crate::actions_cmds::noop_step(scratch, id, &params) {
                 continue;
             }
-            let result = if contents { scratch.execute(crate::actions_cmds::SAVE_CONTENTS, json!({}))? } else { scratch.execute(id, params)? };
+            let result = scratch
+                .with_stored_values(true, |s| if contents { s.execute(crate::actions_cmds::SAVE_CONTENTS, json!({})) } else { s.execute(id, params) })?;
             if let Some(limit) = crate::actions_cmds::limit_stop(&result) {
                 return Err(EngineError::BatchLimit(limit));
             }

@@ -2243,7 +2243,9 @@ impl Session {
             return started;
         }
         if let Some((other, p)) = hooks.redirect.iter().find_map(|f| f(self, id, &params)) {
-            return self.dispatch(&other, p, background);
+            // A Last Filter repeats values that ran already, so they are taken as stored (#31164).
+            let stored = id == "filter.lastFilter" || self.recording.stored_values;
+            return self.with_stored_values(stored, |s| s.dispatch(&other, p, background));
         }
         self.validate_params(id, spec, &params)?;
         // Refuse conversion before it can drop a floating selection or invalidate Liquify's source.

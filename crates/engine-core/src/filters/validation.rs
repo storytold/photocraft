@@ -14,6 +14,9 @@ use crate::{EngineError, Result};
 /// A recorded or scripted Box Blur radius runs as the closest allowed one, which the reply holds (#27242).
 const DIALOG_RANGES: &[(&str, &str)] = &[
     ("filter.blur.boxBlur", "radius"),
+    // Motion Blur scripts clamp angles and round distances before rendering and recording (#31164).
+    ("filter.blur.motionBlur", "angle"),
+    ("filter.blur.motionBlur", "distance"),
     ("filter.render.lensFlare", "centerX"),
     ("filter.render.lensFlare", "centerY"),
     ("filter.noise.addNoise", "amount"),
@@ -153,8 +156,14 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
 /// these do not store a value its dialog could not show (#32145). Editing a stored filter with `layer.smartFilter.setParams`
 /// merges its values without this check, as it did before.
 pub(crate) fn validate_stored_params(id: &str, params: &Value) -> Result<()> {
-    let Some(schema) = crate::commands::find(id).filter(|_| id == "filter.blur.surfaceBlur").and_then(crate::param_schema::of) else { return Ok(()) };
-    for key in ["radius", "threshold"] {
+    let keys = match id {
+        "filter.blur.surfaceBlur" => ["radius", "threshold"],
+        // The script allowance must not relax the separate filter-layer commands.
+        "filter.blur.motionBlur" => ["angle", "distance"],
+        _ => return Ok(()),
+    };
+    let Some(schema) = crate::commands::find(id).and_then(crate::param_schema::of) else { return Ok(()) };
+    for key in keys {
         if let (Some(value), Some(param)) = (params.get(key), schema.param(key))
             && !param.accepts(value)
         {
