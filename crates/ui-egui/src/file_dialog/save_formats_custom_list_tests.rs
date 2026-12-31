@@ -161,6 +161,16 @@ fn the_default_list_leaves_the_type_lists_unchanged() {
     assert_eq!(after, before);
 }
 
+/// Every save type but raw pixels, which only Save a Copy offers (#31049), sorted.
+fn every_type_but_raw() -> Vec<String> {
+    sorted(SAVE_FILTERS.iter().map(|(_, exts)| exts[0].to_string()).filter(|id| id != "raw").collect())
+}
+
+fn sorted(mut types: Vec<String>) -> Vec<String> {
+    types.sort();
+    types
+}
+
 #[test]
 fn other_save_dialogs_keep_every_type() {
     let (mut app, files) = app();
@@ -179,8 +189,7 @@ fn other_save_dialogs_keep_every_type() {
     // File › Save of an untitled document (not measured) keeps today's list too.
     let ctx = app.ctx().clone();
     menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
-    // Raw pixels are only in Save a Copy's list (#31049).
-    assert_eq!(types(&files).len(), SAVE_FILTERS.len() - 1);
+    assert_eq!(sorted(types(&files)), every_type_but_raw());
 }
 
 /// File › Save on the document's own OpenRaster file that can't hold what the document has now
@@ -191,8 +200,7 @@ fn file_save_of_an_openraster_file_that_cannot_hold_the_document_keeps_every_typ
     app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
     app.session.active_mut().unwrap().path = Some("/a/pic.ora".into());
     let default = ask(&mut app, &files, "file.save");
-    // Raw pixels are only in Save a Copy's list (#31049).
-    assert_eq!(default.0.len(), SAVE_FILTERS.len() - 1);
+    assert_eq!(sorted(default.0.clone()), every_type_but_raw());
     assert_eq!(default.1, "pic.psd");
     customize(&mut app, &["psd", "psb"]);
     assert_eq!(ask(&mut app, &files, "file.save"), default, "the custom list doesn't apply to File › Save");

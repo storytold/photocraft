@@ -239,10 +239,8 @@ fn the_kept_header_is_shown_greyed_and_written_back_unchanged() {
     let mut file = vec![255u8; 100];
     file.extend((0..64u32).map(|i| (i * 4) as u8));
     for (case, retain) in [("ticked", true), ("unticked", false)] {
-        let dir = std::env::temp_dir().join(format!("photocraft-raw-save-options-{}-{case}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let source = dir.join("measured.bin").to_string_lossy().into_owned();
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("measured.bin").to_string_lossy().into_owned();
         std::fs::write(&source, &file).unwrap();
         let (mut h, files, written) = harness();
         let ctx = h.ctx.clone();

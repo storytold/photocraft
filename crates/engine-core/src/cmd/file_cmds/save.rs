@@ -230,9 +230,10 @@ impl RawSaveParams {
     }
 }
 
-/// Whether `path` names a raw pixel file (`.raw`), which only Save a Copy writes.
+/// Whether `path` names a raw pixel file: its file name ends in `.raw`, in any case. Only Save a Copy writes one.
 pub fn is_raw_pixels_path(path: &str) -> bool {
-    path.contains('.') && photocraft_io::extension(path) == "raw"
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("raw"))
 }
 
 /// The Targa bits per pixel in `p` (`"tgaBits": 24 | 32`; absent or null: the automatic choice).

@@ -3,11 +3,11 @@
 
 use super::*;
 
-fn folder(case: &str) -> String {
-    let dir = std::env::temp_dir().join(format!("photocraft-raw-pixels-save-{}-{case}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.to_string_lossy().into_owned()
+/// A fresh folder, removed when the guard is dropped, and its path.
+fn folder() -> (tempfile::TempDir, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_string_lossy().into_owned();
+    (dir, path)
 }
 
 /// A session whose document is `w` × `h` px in `mode` at `depth` bits, filled with `color`.
@@ -33,7 +33,7 @@ fn refused(s: &mut Session, out: &str, extra: Value) -> String {
 
 #[test]
 fn the_measured_rgb_document_with_a_32768_byte_header_is_41984_bytes() {
-    let dir = folder("measured");
+    let (_keep, dir) = folder();
     let mut s = rgb();
     let out = join(&dir, "copy.raw");
     s.execute("file.saveACopy", json!({"path": out, "rawHeader": 32768, "rawInterleaved": true})).unwrap();
@@ -44,7 +44,7 @@ fn the_measured_rgb_document_with_a_32768_byte_header_is_41984_bytes() {
 
 #[test]
 fn an_rgb_document_writes_9216_bytes_plus_the_header_in_both_orders() {
-    let dir = folder("orders");
+    let (_keep, dir) = folder();
     let mut s = rgb();
     for header in [0usize, 100] {
         let interleaved = join(&dir, &format!("interleaved-{header}.raw"));
@@ -66,7 +66,7 @@ fn an_rgb_document_writes_9216_bytes_plus_the_header_in_both_orders() {
 
 #[test]
 fn a_grayscale_document_comes_back_exactly_through_open_as_with_the_same_size_and_header() {
-    let dir = folder("gray");
+    let (_keep, dir) = folder();
     // 100 header bytes and 64 distinct gray values, opened as a Grayscale document at 8 bits.
     let pixels: Vec<u8> = (0..64u32).map(|i| (i * 4) as u8).collect();
     let source = join(&dir, "source.bin");
@@ -90,7 +90,7 @@ fn a_grayscale_document_comes_back_exactly_through_open_as_with_the_same_size_an
 
 #[test]
 fn a_header_outside_0_to_32768_or_a_wrong_type_is_refused_with_the_range() {
-    let dir = folder("range");
+    let (_keep, dir) = folder();
     let mut s = rgb();
     let out = join(&dir, "copy.raw");
     for header in [json!(32769), json!(99999999), json!(-1), json!(1.5), json!("12")] {
@@ -105,7 +105,7 @@ fn a_header_outside_0_to_32768_or_a_wrong_type_is_refused_with_the_range() {
 /// 32 bits (the byte order), the other modes, alpha channels and transparency.
 #[test]
 fn documents_the_writer_cannot_hold_yet_are_refused_and_no_file_is_written() {
-    let dir = folder("refused");
+    let (_keep, dir) = folder();
     let out = join(&dir, "copy.raw");
     for (mode, depth, expect) in
         [("rgb", 16, "8 bits"), ("grayscale", 16, "8 bits"), ("rgb", 32, "8 bits"), ("cmyk", 8, "Grayscale and RGB"), ("lab", 8, "Grayscale and RGB")]
@@ -127,7 +127,7 @@ fn documents_the_writer_cannot_hold_yet_are_refused_and_no_file_is_written() {
 /// The 8-bit documents the writer holds, beside the 16-bit ones it refuses.
 #[test]
 fn grayscale_and_rgb_at_8_bits_are_written() {
-    let dir = folder("held");
+    let (_keep, dir) = folder();
     for (mode, bytes_per_pixel) in [("grayscale", 1usize), ("rgb", 3)] {
         let mut s = filled(8, 8, mode, 8, [1.0, 1.0, 1.0]);
         let out = join(&dir, &format!("{mode}.raw"));
@@ -139,7 +139,7 @@ fn grayscale_and_rgb_at_8_bits_are_written() {
 /// A recorded Save a Copy names a folder and an extension instead of a path.
 #[test]
 fn a_folder_and_the_raw_extension_write_the_documents_own_name() {
-    let dir = folder("folder");
+    let (_keep, dir) = folder();
     let mut s = filled(4, 4, "grayscale", 8, [0.0, 0.0, 0.0]);
     let saved = s.execute("file.saveACopy", json!({"folder": dir, "extension": "raw", "rawHeader": 3})).unwrap();
     let path = saved["path"].as_str().unwrap();
@@ -150,11 +150,28 @@ fn a_folder_and_the_raw_extension_write_the_documents_own_name() {
 /// The two parameters change nothing for another format.
 #[test]
 fn the_raw_parameters_leave_other_formats_alone() {
-    let dir = folder("other");
+    let (_keep, dir) = folder();
     let mut s = rgb();
     let plain = join(&dir, "plain.png");
     let with = join(&dir, "with.png");
     s.execute("file.saveACopy", json!({"path": plain})).unwrap();
     s.execute("file.saveACopy", json!({"path": with, "rawHeader": 16, "rawInterleaved": false})).unwrap();
     assert_eq!(std::fs::read(&plain).unwrap(), std::fs::read(&with).unwrap());
+}
+
+/// The type is read from the file name, in any case, not from a folder that happens to be named like it.
+#[test]
+fn the_raw_type_is_the_file_names_extension() {
+    for (path, raw) in
+        [("a/copy.raw", true), ("copy.RAW", true), ("C:\\out\\copy.Raw", true), ("/tmp/v1.0/raw", false), ("raw", false), ("copy.raw.png", false)]
+    {
+        assert_eq!(is_raw_pixels_path(path), raw, "{path}");
+    }
+    let (_keep, dir) = folder();
+    let inside = join(&dir, "v1.0");
+    std::fs::create_dir_all(&inside).unwrap();
+    let out = join(&inside, "raw");
+    let mut s = rgb();
+    let err = refused(&mut s, &out, json!({}));
+    assert!(err.contains("unknown file format"), "{err}");
 }

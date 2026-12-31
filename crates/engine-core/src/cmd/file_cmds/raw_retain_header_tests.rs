@@ -11,15 +11,14 @@ fn measured_file() -> Vec<u8> {
     bytes
 }
 
-/// A fresh folder holding `bytes` as `measured.bin`; returns the folder and the file's path.
-fn folder_with(case: &str, bytes: &[u8]) -> (String, String) {
-    let dir = std::env::temp_dir().join(format!("photocraft-raw-retain-{}-{case}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let dir = dir.to_string_lossy().into_owned();
+/// A fresh folder holding `bytes` as `measured.bin`: its guard (the folder goes when it is dropped), the
+/// folder and the file's path.
+fn folder_with(bytes: &[u8]) -> (tempfile::TempDir, String, String) {
+    let keep = tempfile::tempdir().unwrap();
+    let dir = keep.path().to_string_lossy().into_owned();
     let path = join(&dir, "measured.bin");
     std::fs::write(&path, bytes).unwrap();
-    (dir, path)
+    (keep, dir, path)
 }
 
 /// Open As: 8 × 8, one channel, 8 bits, Header Size 100, with `extra` fields on top.
@@ -33,7 +32,7 @@ fn open_measured(s: &mut Session, path: &str, extra: Value) -> Result<Value> {
 fn opened_with_retain_the_164_byte_file_saves_back_to_164_identical_bytes() {
     let file = measured_file();
     assert_eq!(file.len(), 164);
-    let (dir, path) = folder_with("ticked", &file);
+    let (_keep, dir, path) = folder_with(&file);
     let mut s = crate::session();
     open_measured(&mut s, &path, json!({"retain": true})).unwrap();
     let out = join(&dir, "copy.raw");
@@ -47,7 +46,7 @@ fn opened_with_retain_the_164_byte_file_saves_back_to_164_identical_bytes() {
 fn opened_without_retain_it_saves_back_to_exactly_its_last_64_bytes() {
     let file = measured_file();
     for (case, extra) in [("unticked", json!({"retain": false})), ("absent", json!({}))] {
-        let (dir, path) = folder_with(case, &file);
+        let (_keep, dir, path) = folder_with(&file);
         let mut s = crate::session();
         open_measured(&mut s, &path, extra).unwrap();
         assert!(s.active().unwrap().raw_header.is_none(), "{case}");
@@ -64,7 +63,7 @@ fn after_an_edit_the_kept_header_is_written_unchanged_followed_by_the_new_pixels
     for (i, b) in file[..100].iter_mut().enumerate() {
         *b = (i as u8).wrapping_mul(7);
     }
-    let (dir, path) = folder_with("edited", &file);
+    let (_keep, dir, path) = folder_with(&file);
     let mut s = crate::session();
     open_measured(&mut s, &path, json!({"retain": true})).unwrap();
     s.execute("image.imageRotation.180", json!({})).unwrap();
@@ -80,7 +79,7 @@ fn after_an_edit_the_kept_header_is_written_unchanged_followed_by_the_new_pixels
 #[test]
 fn with_a_header_of_0_retain_has_no_effect() {
     let pixels = &measured_file()[100..];
-    let (dir, path) = folder_with("no-header", pixels);
+    let (_keep, dir, path) = folder_with(pixels);
     let mut s = crate::session();
     s.execute("file.openAs", json!({"path": path, "as": "raw", "width": 8, "height": 8, "header": 0, "retain": true})).unwrap();
     assert!(s.active().unwrap().raw_header.is_none());
@@ -91,7 +90,7 @@ fn with_a_header_of_0_retain_has_no_effect() {
 
 #[test]
 fn retain_must_be_true_or_false_and_alone_it_still_needs_a_size() {
-    let (_, path) = folder_with("bad", &measured_file());
+    let (_keep, _, path) = folder_with(&measured_file());
     let mut s = crate::session();
     let err = open_measured(&mut s, &path, json!({"retain": "yes"})).unwrap_err().to_string();
     assert!(err.contains("retain"), "{err}");
@@ -103,7 +102,7 @@ fn retain_must_be_true_or_false_and_alone_it_still_needs_a_size() {
 
 #[test]
 fn a_header_size_named_on_top_of_a_kept_header_is_refused_and_nothing_is_written() {
-    let (dir, path) = folder_with("both", &measured_file());
+    let (_keep, dir, path) = folder_with(&measured_file());
     let mut s = crate::session();
     open_measured(&mut s, &path, json!({"retain": true})).unwrap();
     let out = join(&dir, "copy.raw");
@@ -117,7 +116,7 @@ fn a_header_size_named_on_top_of_a_kept_header_is_refused_and_nothing_is_written
 #[test]
 fn the_document_keeps_no_path_so_save_never_writes_over_the_source() {
     let file = measured_file();
-    let (dir, path) = folder_with("source", &file);
+    let (_keep, dir, path) = folder_with(&file);
     let mut s = crate::session();
     open_measured(&mut s, &path, json!({"retain": true})).unwrap();
     let st = s.active().unwrap();
