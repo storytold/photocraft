@@ -1,6 +1,6 @@
 use super::manage::{fix_view_now, gray_document};
 use super::planes::{channel_format, edit_mode, plane_surface, read_plane, tone};
-use super::refs::{ChanRef, alpha_index, bad, gray_plane, native_pixels};
+use super::refs::{ChanRef, alpha_index, bad, gray_plane};
 use super::view::{ChannelTarget, ChannelView, color_names};
 use super::{AlphaChannel, ColorMode, DocState, Document, EngineError, LAST_CHANNEL, Layer, Result, Session, Value, from_rgba, is_last_channel, json};
 
@@ -74,7 +74,90 @@ pub(super) fn is_flat(doc: &Document) -> bool {
 
 pub(super) const NOT_FLAT: &str = "only a single-layer image can be split: flatten the image first";
 
-/// Split Channels: one grayscale document per colour and alpha channel; closes the original.
+/// Native white pixel in `mode`: zero ink for CMYK (which [`tone`] maps to 1.0), and sRGB white
+/// converted through [`from_rgba`] for all other modes.
+fn white_native(mode: ColorMode, fmt: &photocraft_color::PixelFormat) -> Vec<f32> {
+    if mode == ColorMode::Cmyk {
+        let mut out = vec![0.0; fmt.channels()];
+        if fmt.alpha
+            && let Some(a) = out.last_mut()
+        {
+            *a = 1.0;
+        }
+        out
+    } else {
+        from_rgba(fmt, [1.0, 1.0, 1.0, 1.0])
+    }
+}
+
+/// Render `doc` into native pixel samples (substituting white where `alpha <= 0` when
+/// `white_transparent` is true) and, when `want_alpha` is true, its coverage plane.
+fn render_split_pixels(doc: &Document, mode: ColorMode, white_transparent: bool, want_alpha: bool) -> Result<(Vec<f32>, usize, Option<Vec<f32>>)> {
+    let area = doc.bounds();
+    let fmt = doc.pixel_format();
+    let n = fmt.channels();
+    let out = (n as u64).saturating_mul(4);
+    let alpha_bytes = if want_alpha { 4u64 } else { 0u64 };
+    // A CMYK composite's channels are its inks: mixed on ink values where the stack allows, since
+    // a trip through RGB moves them by a few levels (#9236).
+    if mode == ColorMode::Cmyk {
+        crate::allocation::check_dense(area, 20u64.saturating_add(out).saturating_add(alpha_bytes), "reading this channel source")?;
+        if let Some(buf) = photocraft_compose::cmyk::render_cmyk(doc, area) {
+            let mut px = Vec::with_capacity(buf.px.len().saturating_mul(n));
+            let mut alpha = want_alpha.then(|| Vec::with_capacity(buf.px.len()));
+            for p in &buf.px {
+                let a = p[4];
+                if let Some(al) = alpha.as_mut() {
+                    al.push(a);
+                }
+                if white_transparent && a <= 0.0 {
+                    // Zero ink maps to white (1.0) under `tone(ColorMode::Cmyk, _)`.
+                    px.extend(std::iter::repeat_n(0.0, n));
+                } else {
+                    px.extend(p.iter().copied().take(n));
+                }
+            }
+            if px.len() != buf.px.len() * n {
+                return Err(EngineError::Other(format!("Split Channels: an ink pixel has fewer than {n} values")));
+            }
+            return Ok((px, n, alpha));
+        }
+    }
+    crate::allocation::check_dense(area, 16u64.saturating_add(out).saturating_add(alpha_bytes), "reading this channel source")?;
+    let buf = photocraft_compose::render(doc, area);
+    let white = white_native(mode, &fmt);
+    let mut px = Vec::with_capacity(buf.px.len().saturating_mul(n));
+    let mut alpha = want_alpha.then(|| Vec::with_capacity(buf.px.len()));
+    for &p in &buf.px {
+        let a = p[3];
+        if let Some(al) = alpha.as_mut() {
+            al.push(a);
+        }
+        if white_transparent && a <= 0.0 {
+            px.extend_from_slice(&white);
+        } else {
+            px.extend(from_rgba(&fmt, p));
+        }
+    }
+    Ok((px, n, alpha))
+}
+
+/// Render `doc`'s final coverage (alpha) plane, including layer opacity and masks.
+fn render_alpha_plane(doc: &Document, mode: ColorMode) -> Result<Vec<f32>> {
+    let area = doc.bounds();
+    if mode == ColorMode::Cmyk {
+        crate::allocation::check_dense(area, 24, "reading this channel source")?;
+        if let Some(buf) = photocraft_compose::cmyk::render_cmyk(doc, area) {
+            return Ok(buf.px.iter().map(|p| p[4]).collect());
+        }
+    }
+    crate::allocation::check_dense(area, 20, "reading this channel source")?;
+    let buf = photocraft_compose::render(doc, area);
+    Ok(buf.px.iter().map(|p| p[3]).collect())
+}
+
+/// Split Channels: one grayscale document per colour and alpha channel (plus a Transparency
+/// document for a single non-Background layer); closes the original.
 pub(super) fn split(s: &mut Session, p: &Value) -> Result<Value> {
     let idx = s.active_index().ok_or(EngineError::NoDocument)?;
     if !s.documents().get(idx).is_some_and(|d| is_flat(&d.doc)) {
@@ -83,19 +166,51 @@ pub(super) fn split(s: &mut Session, p: &Value) -> Result<Value> {
     let doc = s.documents()[idx].doc.clone();
     let area = doc.bounds();
     let mode = edit_mode(&doc);
-    // A CMYK composite's channels are its inks: mixed on ink values where the stack allows, since
-    // a trip through RGB moves them by a few levels (#9236).
-    let inks = if mode == ColorMode::Cmyk { photocraft_compose::cmyk::render_cmyk(&doc, doc.bounds()) } else { None };
-    let (px, n) = match inks {
-        Some(buf) => {
-            let n = doc.pixel_format().channels();
-            let px: Vec<f32> = buf.px.iter().flat_map(|p| p.iter().copied().take(n)).collect();
-            if px.len() != buf.px.len() * n {
-                return Err(EngineError::Other(format!("Split Channels: an ink pixel has fewer than {n} values")));
+    let transparency_layer = match doc.layers.as_slice() {
+        [layer] if !doc.is_background(layer.id) => Some(layer),
+        _ => None,
+    };
+    let (px, n, transparency) = match transparency_layer {
+        Some(layer) if !layer.visible => {
+            let fmt = doc.pixel_format();
+            let n = fmt.channels();
+            let npx = (area.width() as usize).saturating_mul(area.height() as usize);
+            crate::allocation::check_dense(area, ((n as u64).saturating_add(1)).saturating_mul(4), "reading this channel source")?;
+            let white = white_native(mode, &fmt);
+            let mut px = Vec::with_capacity(npx.saturating_mul(n));
+            for _ in 0..npx {
+                px.extend_from_slice(&white);
             }
-            (px, n)
+            (px, n, Some((layer.name.as_str(), vec![0.0; npx])))
         }
-        None => native_pixels(&doc, None)?,
+        Some(layer) => {
+            // Color documents hold the layer's own unmasked, unpremultiplied pixels (with white
+            // where the layer's own alpha is zero), while the Transparency document holds final
+            // coverage including opacity and masks (#32104).
+            let unmasked_differs = layer.mask.as_ref().is_some_and(|m| m.enabled)
+                || layer.vector_mask.as_ref().is_some_and(|m| m.enabled)
+                || layer.opacity < 1.0
+                || layer.fill_opacity < 1.0;
+            if unmasked_differs {
+                let mut color_doc = (*doc).clone();
+                if let Some(l) = color_doc.layers.first_mut() {
+                    l.mask = None;
+                    l.vector_mask = None;
+                    l.opacity = 1.0;
+                    l.fill_opacity = 1.0;
+                }
+                let (px, n, _) = render_split_pixels(&color_doc, mode, true, false)?;
+                let alpha = render_alpha_plane(&doc, mode)?;
+                (px, n, Some((layer.name.as_str(), alpha)))
+            } else {
+                let (px, n, alpha) = render_split_pixels(&doc, mode, true, true)?;
+                (px, n, alpha.map(|a| (layer.name.as_str(), a)))
+            }
+        }
+        None => {
+            let (px, n, _) = render_split_pixels(&doc, mode, false, false)?;
+            (px, n, None)
+        }
     };
     let names = color_names(mode);
     // Duotone was not measured (#27575): it keeps the first letter of its channel and the state "Open".
@@ -108,6 +223,9 @@ pub(super) fn split(s: &mut Session, p: &Value) -> Result<Value> {
     }
     for ch in &doc.channels {
         docs.push(gray_document(&format!("{}_{}", doc.name, ch.name), &doc, &read_plane(&ch.surface, area)));
+    }
+    if let Some((layer_name, alpha)) = transparency {
+        docs.push(gray_document(&format!("{}_{layer_name} Transparency", doc.name), &doc, &alpha));
     }
     if p.get("closeOriginal").and_then(Value::as_bool).unwrap_or(true) {
         s.close(idx);
@@ -247,3 +365,7 @@ mod merge_name_history_tests;
 #[cfg(test)]
 #[path = "merge_candidates_tests.rs"]
 mod merge_candidates_tests;
+
+#[cfg(test)]
+#[path = "split_transparency_tests.rs"]
+mod split_transparency_tests;
