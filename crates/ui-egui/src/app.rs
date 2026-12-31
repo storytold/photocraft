@@ -270,6 +270,7 @@ impl PhotocraftApp {
             color_picker_live: Vec::new(),
             after_transform_commit: None,
             raw_options_check: None,
+            raw_options_last: None,
             tone_hist: None,
             tone_hist_job: None,
             doc_hist: None,
