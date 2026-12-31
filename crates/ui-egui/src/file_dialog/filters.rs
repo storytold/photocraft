@@ -128,6 +128,7 @@ const OTHER_SAVE_FILTERS: &[(&str, &[&str])] = &[
     ("Custom toolbar", &["tbr"]),
     ("Menu Customization", &["mnu"]),
     ("Shadow Highlight Settings", &["shh"]),
+    ("Filter Preset", &["pcpreset"]),
 ];
 
 /// The extensions a Netpbm subtype's name carries; the save types offer only the neutral `.pnm`.

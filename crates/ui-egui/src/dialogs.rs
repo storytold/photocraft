@@ -301,6 +301,13 @@ pub(crate) mod params {
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(filter_dialog::offers_profile_load, filter_dialog::run)
         },
+        // Flame and Picture Frame report their Reset button (#30309, #31603).
+        ParamFamily {
+            check: Some(filter_dialog::check),
+            footer: Some(filter_dialog::render_layout::footer),
+            cancel: Some(filter_dialog::cancel),
+            ..ParamFamily::new(filter_dialog::render_layout::owns, filter_dialog::run)
+        },
         ParamFamily { check: Some(filter_dialog::check), cancel: Some(filter_dialog::cancel), ..ParamFamily::new(filter_dialog::owns, filter_dialog::run) },
     ];
 
@@ -812,6 +819,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::workspace_ui::answer_reset_par,
     crate::workspace_ui::answer_delete,
     crate::workspace_ui::answer_replace,
+    crate::filter_dialog::filter_presets::answer,
 ];
 
 /// [`prompts_take`] over the rows `rows`.
@@ -902,6 +910,8 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::filter_dialog::reconcile_color_settings(app, ctx);
     // Artboard from Layers' Preset fills the size and follows its edits (#14575).
     crate::filter_dialog::reconcile_artboard_preset(app);
+    // Flame's and Picture Frame's Preset menu follows each pick and edit (#30308, #31602).
+    crate::filter_dialog::reconcile_filter_presets(app, ctx);
     // Edit › Fade's Opacity typed past its range (#13811).
     fade_opacity::show_alert(app, ctx);
     // Emboss's Angle typed past its range (#29756).
@@ -948,7 +958,11 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     find_replace_ui::show(app, ui.ctx());
     match_font_ui::show(app, ui.ctx());
     image_processor_ui::feed_source_availability(app, ui.ctx());
-    history_copy::run_host(app, ui);
+    {
+        // Flame and Picture Frame hide the rows of their other tab while they are drawn (#30309, #31603).
+        let _drawing = crate::filter_dialog::render_layout::drawing();
+        history_copy::run_host(app, ui);
+    }
     take_results(app, &ui.ctx().clone());
 }
 

@@ -1,0 +1,580 @@
+//! The Preset menu of Filter › Render › Flame (#30308) and Picture Frame (#31602): one dropdown above the other rows
+//! with the current entry, Default, the saved presets, Load Preset…, Save Preset…, Delete Preset… and Custom.
+//!
+//! The menu is a custom row ([`row`]); [`reconcile`] does the rest after each pass of the dialog host and after each
+//! `ui.dialog.set`: Default and a saved preset load their values, any later change of a field shows Custom, and the
+//! three action entries open their picker or question and leave the menu on the entry it showed. The menu's keys all
+//! start with `__`, which `command_params` leaves out of what the command, the preview and a recorded step get.
+//!
+//! A preset holds the dialog's value rows but the ones bound to the document ([`NOT_KEPT`]). The saved list lives in
+//! the app's saved interface state, one list per filter, so it is the same on the desktop and on the web; a file is
+//! only what Load Preset… reads and Save Preset… writes ([`PresetFile`], our own versioned JSON, `.pcpreset`).
+//!
+//! The module is not tied to the two filters: a filter dialog opts in with an entry in [`COMMANDS`].
+
+use craft::ui::contract::{Bind, Entry, Show as _};
+use craft::ui::dialog::{Alert, DialogId, PromptAnswer, PromptChoice, StackDialog, StandardPrompt, dialog_id};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamKind};
+use craft::ui::pickers::Select;
+use craft::ui::runtime::env::Label;
+use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
+use photocraft_engine::render_cmds::PICTURE_FRAME;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::PhotocraftApp;
+
+const FLAME: &str = "filter.render.flame";
+/// The filter dialogs with a Preset menu.
+const COMMANDS: [&str; 2] = [FLAME, PICTURE_FRAME];
+static FLAME_LIST: SaveKey = SaveKey::new("photocraft.filterPresets.flame");
+static PICTURE_FRAME_LIST: SaveKey = SaveKey::new("photocraft.filterPresets.pictureFrame");
+
+/// The menu's row: its value is the entry the menu shows.
+pub(crate) const KEY: &str = "__preset";
+/// The entry the fields last took their values from.
+const APPLIED: &str = "__presetApplied";
+/// The fields' values at that moment: an edit makes them differ.
+const BASE: &str = "__presetBase";
+
+pub(crate) const CUSTOM: &str = "custom";
+pub(crate) const DEFAULT: &str = "default";
+const LOAD: &str = "load";
+const SAVE: &str = "save";
+const DELETE: &str = "delete";
+/// The menu's first entry repeats the current one, as in the reference application: it is the entry the closed menu
+/// shows and the open one starts on, and picking it changes nothing.
+const CURRENT: &str = "current";
+/// A saved preset's entry is this and its name.
+pub(crate) const USER: &str = "user:";
+
+/// Rows a preset leaves alone: the path a flame follows and the layer choice belong to the document.
+const NOT_KEPT: [&str; 2] = ["path", "newLayer"];
+/// The file type of a saved preset.
+pub(crate) const EXT: &str = "pcpreset";
+const TAG: &str = "filterPreset";
+const VERSION: u32 = 1;
+/// A preset file is a few hundred bytes; a larger file is refused before it is read.
+pub(crate) const MAX_FILE: u64 = 64 * 1024;
+/// The saved list's cap per filter.
+pub(crate) const MAX_PRESETS: usize = 200;
+const MAX_NAME_CHARS: usize = 64;
+
+/// A saved preset: its name and its values by parameter key, in the command's form (a colour is `#rrggbb`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Saved {
+    pub(crate) name: String,
+    pub(crate) values: Map<String, Value>,
+}
+
+/// A preset file: `{"photocraft":"filterPreset","version":1,"command":…,"name":…,"values":{…}}`.
+#[derive(Serialize, Deserialize)]
+struct PresetFile {
+    photocraft: String,
+    version: u32,
+    command: String,
+    #[serde(default)]
+    name: String,
+    values: Map<String, Value>,
+}
+
+/// Whether `command`'s dialog has the Preset menu.
+pub(crate) fn offers(command: &str) -> bool {
+    list_key(command).is_some()
+}
+
+/// The key of `command`'s saved list.
+fn list_key(command: &str) -> Option<&'static SaveKey> {
+    match command {
+        FLAME => Some(&FLAME_LIST),
+        PICTURE_FRAME => Some(&PICTURE_FRAME_LIST),
+        _ => None,
+    }
+}
+
+/// The saved presets of `command`, by name.
+pub(crate) fn saved(ctx: &egui::Context, command: &str) -> Vec<Saved> {
+    let Some(key) = list_key(command) else { return Vec::new() };
+    let mut list: Vec<Saved> = saved_value(ctx, key);
+    list.retain(|preset| name_refusal(&preset.name).is_none());
+    list.truncate(MAX_PRESETS);
+    list
+}
+
+/// Why `command`'s list can't take a preset called `name`: it is full, and none of that name would be replaced.
+fn list_refusal(ctx: &egui::Context, command: &str, name: &str) -> Option<String> {
+    let list = saved(ctx, command);
+    (list.len() >= MAX_PRESETS && !list.iter().any(|held| same_name(&held.name, name)))
+        .then(|| tl!("The preset list is full. Delete a preset first.").to_string())
+}
+
+/// Stores `preset` in `command`'s list, over one of the same name.
+fn store(ctx: &egui::Context, command: &str, preset: Saved) -> Result<(), String> {
+    let Some(key) = list_key(command) else { return Ok(()) };
+    if let Some(why) = list_refusal(ctx, command, &preset.name) {
+        return Err(why);
+    }
+    let mut list = saved(ctx, command);
+    list.retain(|held| !same_name(&held.name, &preset.name));
+    list.push(preset);
+    list.sort_by_key(|preset| preset.name.to_lowercase());
+    set_saved_value(ctx, key, list);
+    Ok(())
+}
+
+fn same_name(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
+/// Why `name` can't name a preset: empty, too long, or one of the menu's own entries.
+fn name_refusal(name: &str) -> Option<String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
+        return Some(crate::i18n::fmt(tl!("A preset name has 1 to {max} characters."), &[("max", &MAX_NAME_CHARS.to_string())]));
+    }
+    let taken = ["Default", "Custom", tl!("Default"), tl!("Custom")];
+    taken.iter().any(|entry| same_name(entry, name)).then(|| crate::i18n::fmt(tl!("A preset can't be named “{name}”."), &[("name", name)]))
+}
+
+/// The Preset row, which stands above the dialog's other rows.
+pub(crate) fn row(command: &str) -> Param {
+    let label = Label::from(tl!("Preset").to_string());
+    let (name, command) = (label.clone(), command.to_owned());
+    Param::custom(KEY, label, move |ui, fields, _| {
+        let presets = saved(ui.ctx(), &command);
+        let shown = fields.text(KEY).filter(|entry| is_state(entry, &presets)).unwrap_or(CUSTOM).to_owned();
+        let label_of = |entry: &str| match entry.strip_prefix(USER) {
+            Some(name) => Label::from(name.to_owned()),
+            None if entry == DEFAULT => Label::from(tl!("Default").to_string()),
+            None => Label::from(tl!("Custom").to_string()),
+        };
+        // Every entry is an action on the fields: only a pick in the open list runs one, never an arrow or the wheel
+        // over the closed menu.
+        let entry = |value: &str, label: Label| Entry::new(value.to_owned(), label).stepped(false);
+        let mut entries = vec![entry(CURRENT, label_of(&shown)).key(CURRENT), entry(DEFAULT, label_of(DEFAULT))];
+        entries.extend(presets.iter().map(|preset| entry(&format!("{USER}{}", preset.name), Label::from(preset.name.clone()))));
+        entries.push(Entry::separator());
+        entries.push(entry(LOAD, Label::from(tl!("Load Preset…").to_string())));
+        entries.push(entry(SAVE, Label::from(tl!("Save Preset…").to_string())));
+        entries.push(entry(DELETE, Label::from(tl!("Delete Preset…").to_string())).enabled(shown.starts_with(USER)));
+        entries.push(Entry::separator());
+        entries.push(entry(CUSTOM, label_of(CUSTOM)));
+        let out = Select::new(name.clone(), Bind::given(CURRENT.to_owned()), &entries).show(ui);
+        // The entries the keys pass in the open list are proposals; only the pick counts.
+        if let Some(picked) = out.events.committed().filter(|picked| picked.as_str() != CURRENT) {
+            fields.set(KEY, FieldValue::Text(picked.clone()));
+        }
+        out.response
+    })
+    .opens_with(FieldValue::Text(CUSTOM.to_owned()))
+}
+
+/// Whether `entry` is one the menu can show as current: Custom, Default or a saved preset.
+fn is_state(entry: &str, presets: &[Saved]) -> bool {
+    match entry.strip_prefix(USER) {
+        Some(name) => presets.iter().any(|preset| preset.name == name),
+        None => entry == CUSTOM || entry == DEFAULT,
+    }
+}
+
+/// After a pass or a set, for each open dialog with the menu: loads a newly picked Default or saved preset, runs a
+/// picked action, or shows Custom once a field differs from the values the shown entry gave.
+pub(crate) fn reconcile(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+    for command in COMMANDS {
+        reconcile_one(app, command);
+    }
+}
+
+fn reconcile_one(app: &mut PhotocraftApp, command: &str) {
+    let id = dialog_id(command);
+    let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id) else { return };
+    let f = fields_map(dialog.fields());
+    // Before its first pass the dialog holds no values yet.
+    if f.is_empty() {
+        return;
+    }
+    // A script can leave anything under the menu's key, or nothing: that is no entry, and the menu goes back to its own.
+    let shown = f.get(KEY).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let presets = saved(app.ctx(), command);
+    let applied = f.get(APPLIED).and_then(Value::as_str).filter(|entry| is_state(entry, &presets)).unwrap_or(CUSTOM).to_owned();
+    if f.get(APPLIED).and_then(Value::as_str) != Some(applied.as_str()) {
+        set_hidden(app, id, APPLIED, json!(applied));
+    }
+    if shown != applied {
+        match shown.as_str() {
+            CUSTOM => set_hidden(app, id, APPLIED, json!(CUSTOM)),
+            DEFAULT => apply_default(app, id, command),
+            LOAD | SAVE | DELETE => {
+                // An action is no state: the menu goes back to its entry before the picker or question opens.
+                set_hidden(app, id, KEY, json!(applied));
+                let outcome = match shown.as_str() {
+                    LOAD => load(app, id, command),
+                    SAVE => save(app, id, command, &applied),
+                    _ => ask_delete(app, id, command, &applied),
+                };
+                if let Err(error) = outcome
+                    && error != crate::file_dialog::CANCELLED
+                {
+                    tell(app, id, command, error);
+                }
+            }
+            entry => match entry.strip_prefix(USER).and_then(|name| presets.iter().find(|preset| preset.name == name)) {
+                Some(preset) => apply_saved(app, id, command, preset),
+                // The first entry, a deleted preset or a name the menu doesn't have.
+                None => set_hidden(app, id, KEY, json!(applied)),
+            },
+        }
+        return;
+    }
+    if applied == CUSTOM {
+        return;
+    }
+    let edited = match f.get(BASE) {
+        Some(Value::Object(base)) => base.iter().any(|(key, was)| f.get(key).is_none_or(|now| !same(was, now))),
+        // Without the values the entry gave, nothing says the fields still hold them.
+        _ => true,
+    };
+    if edited {
+        set_hidden(app, id, KEY, json!(CUSTOM));
+        set_hidden(app, id, APPLIED, json!(CUSTOM));
+    }
+}
+
+/// The rows of `command`'s dialog a preset holds: the plain value rows but the menu's own and [`NOT_KEPT`].
+fn kept_rows(app: &mut PhotocraftApp, command: &str) -> Vec<Param> {
+    let Some(spec) = photocraft_engine::commands::find(command) else { return Vec::new() };
+    let mut rows = super::params(app, command, spec.params);
+    rows.retain(|row| {
+        let plain = matches!(
+            row.kind,
+            ParamKind::Range { .. }
+                | ParamKind::Int { .. }
+                | ParamKind::Number { .. }
+                | ParamKind::Bool { .. }
+                | ParamKind::Choice { .. }
+                | ParamKind::Radio { .. }
+                | ParamKind::Angle { .. }
+                | ParamKind::Color { alpha: None, .. }
+                | ParamKind::OptionalNumber { .. }
+        );
+        plain && !row.key.starts_with("__") && !NOT_KEPT.contains(&row.key.as_str())
+    });
+    rows
+}
+
+/// Sets every field a preset holds to the value the dialog's Reset gives it (the default of the command's parameter
+/// text) and shows Default in the menu. `path` and `newLayer` keep their values.
+pub(crate) fn apply_default(app: &mut PhotocraftApp, id: DialogId, command: &str) {
+    if !offers(command) {
+        return;
+    }
+    let rows = kept_rows(app, command);
+    let opening = super::fields(app, command, &rows);
+    let values: Vec<(String, FieldValue)> =
+        rows.iter().filter_map(|row| opening.get(&row.key).cloned().or_else(|| row.kind.default_value()).map(|value| (row.key.clone(), value))).collect();
+    apply(app, id, &rows, values, DEFAULT);
+}
+
+/// Loads a saved preset's values and shows it in the menu. A value the row no longer takes (a range that changed
+/// since the preset was saved) keeps what the field shows.
+fn apply_saved(app: &mut PhotocraftApp, id: DialogId, command: &str, preset: &Saved) {
+    let rows = kept_rows(app, command);
+    let values = rows
+        .iter()
+        .filter_map(|row| preset.values.get(&row.key).and_then(|value| super::field_for(row, value)).map(|value| (row.key.clone(), value)))
+        .collect();
+    apply(app, id, &rows, values, &format!("{USER}{}", preset.name));
+}
+
+/// Writes `values` into the dialog `id` and makes `entry` the one the menu shows, with the fields' values as the
+/// ones an edit is measured against.
+fn apply(app: &mut PhotocraftApp, id: DialogId, rows: &[Param], values: Vec<(String, FieldValue)>, entry: &str) {
+    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return };
+    for (key, value) in values {
+        dialog.set_field(key, value);
+    }
+    let f = fields_map(dialog.fields());
+    let base: Map<String, Value> = rows.iter().filter_map(|row| f.get(&row.key).map(|value| (row.key.clone(), value.clone()))).collect();
+    dialog.set_field(KEY, FieldValue::Text(entry.to_owned()));
+    dialog.set_field(APPLIED, FieldValue::Text(entry.to_owned()));
+    dialog.set_field(BASE, FieldValue::Json(Value::Object(base)));
+}
+
+/// The values of the dialog `id` a preset holds, in the command's form.
+fn values_of(app: &mut PhotocraftApp, id: DialogId, command: &str) -> Option<Map<String, Value>> {
+    let rows = kept_rows(app, command);
+    let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(id)?.fields().clone();
+    Some(rows.iter().filter_map(|row| Some((row.key.clone(), value_json(fields.get(&row.key)?)?))).collect())
+}
+
+fn value_json(value: &FieldValue) -> Option<Value> {
+    match value {
+        FieldValue::Color(rgb) => Some(json!(crate::color_picker_ui::hex(*rgb))),
+        value => serde_json::to_value(value).ok(),
+    }
+}
+
+/// The filter's name as its dialog's title gives it.
+fn filter_name(command: &str) -> String {
+    photocraft_engine::commands::find(command).map(|spec| crate::i18n::t(spec.label).trim_end_matches('…').to_string()).unwrap_or_default()
+}
+
+/// Says `message` in an alert over the dialog, titled as the filter.
+fn tell(app: &mut PhotocraftApp, id: DialogId, command: &str, message: String) {
+    let parent = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).map(|_| id);
+    crate::dialogs::alerts::show_under(app, Alert::new(Label::from(filter_name(command)), message), parent);
+}
+
+/// Whether the dialog `id` is still the open of `command`'s dialog that asked: a picker or a question can answer
+/// after it closed, or after it closed and opened again under the same id.
+fn still_open(app: &PhotocraftApp, id: DialogId, serial: u64, command: &str) -> bool {
+    app.framework.dialogs.open_serial(id) == Some(serial)
+        && app.framework.dialogs.get_by_id::<HostedParamDialog>(id).and_then(StackDialog::key) == Some(command)
+}
+
+/// The preset the bytes of the file `name` hold for `command`'s dialog, or why they are refused. Every value must
+/// fit its row, so a file is taken whole or not at all; a key the dialog has no row for is ignored, and a row the
+/// file doesn't name keeps its value.
+fn read_file(app: &mut PhotocraftApp, command: &str, name: &str, bytes: &[u8]) -> Result<(Saved, Vec<(String, FieldValue)>), String> {
+    let file = crate::file_open::display_name(name);
+    let refuse = |why: &str, args: &[(&str, &str)]| Err(format!("{file}: {}", crate::i18n::fmt(why, args)));
+    let filter = filter_name(command);
+    let parsed = serde_json::from_slice::<PresetFile>(bytes).ok().filter(|parsed| parsed.photocraft == TAG && parsed.version >= 1);
+    let Some(parsed) = parsed else { return refuse(tl!("This is not a PhotoCraft filter preset."), &[]) };
+    if parsed.version > VERSION {
+        return refuse(tl!("This preset was saved by a newer version of PhotoCraft."), &[]);
+    }
+    if parsed.command != command {
+        return refuse(tl!("This is not a {filter} preset."), &[("filter", &filter)]);
+    }
+    let rows = kept_rows(app, command);
+    let mut values = Vec::new();
+    let mut kept = Map::new();
+    for row in &rows {
+        let Some(value) = parsed.values.get(&row.key) else { continue };
+        let Some(field) = super::field_for(row, value) else {
+            return refuse(tl!("The value of “{key}” does not fit {filter}."), &[("key", &row.key), ("filter", &filter)]);
+        };
+        values.push((row.key.clone(), field));
+        kept.insert(row.key.clone(), value.clone());
+    }
+    // A file saved without a name is called after the file.
+    let stem = std::path::Path::new(&file).file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = if parsed.name.trim().is_empty() { stem } else { parsed.name };
+    let name = name.trim().to_owned();
+    if let Some(why) = name_refusal(&name) {
+        return Err(format!("{file}: {why}"));
+    }
+    Ok((Saved { name, values: kept }, values))
+}
+
+/// What a question of this module asks about: the tag of its prompt.
+pub(crate) struct Ask {
+    command: String,
+    dialog: DialogId,
+    serial: u64,
+    kind: AskKind,
+}
+
+enum AskKind {
+    /// Replace the saved preset of the same name. `write` is the file Save Preset… writes once the answer is Replace;
+    /// `values` are set in the dialog when the preset was loaded from a file.
+    Replace {
+        preset: Saved,
+        write: Option<(String, Vec<u8>)>,
+        values: Option<Vec<(String, FieldValue)>>,
+    },
+    Delete {
+        name: String,
+    },
+}
+
+fn ask(app: &mut PhotocraftApp, id: DialogId, message: String, proceed: &str, ask: Ask) -> Result<Value, String> {
+    let prompt = StandardPrompt::custom(message)
+        .title(filter_name(&ask.command))
+        .button(PromptChoice::Proceed, proceed.to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .tag(ask);
+    match crate::dialogs::alerts::open_prompt_under(app, prompt, Some(id)) {
+        Ok(_) => Ok(Value::Null),
+        Err(_) => Err(tl!("Answer the open question first.").to_string()),
+    }
+}
+
+/// Load Preset…: reads the picked file, lists its preset and loads it. A file that is damaged, another filter's or
+/// has a value a row refuses changes nothing and says why.
+fn load(app: &mut PhotocraftApp, id: DialogId, command: &str) -> Result<Value, String> {
+    let Some(serial) = app.framework.dialogs.open_serial(id) else { return Ok(Value::Null) };
+    let command = command.to_owned();
+    app.pick_file_bytes_limited_titled(&[EXT, "json"], MAX_FILE, tl!("Load Preset"), tl!("Filter Presets"), move |app, file| {
+        if !still_open(app, id, serial, &command) {
+            return Ok(Value::Null);
+        }
+        let read = file.and_then(|(name, bytes)| read_file(app, &command, &name, &bytes));
+        let (preset, values) = match read {
+            Ok(read) => read,
+            Err(error) if error == crate::file_dialog::CANCELLED => return Err(error),
+            Err(error) => {
+                tell(app, id, &command, error);
+                return Ok(Value::Null);
+            }
+        };
+        let held = saved(app.ctx(), &command).into_iter().find(|held| same_name(&held.name, &preset.name));
+        if held.as_ref().is_some_and(|held| held.values != preset.values) {
+            let message = replace_question(&preset.name);
+            let kind = AskKind::Replace { preset, write: None, values: Some(values) };
+            return ask(app, id, message, tl!("Replace"), Ask { command, dialog: id, serial, kind });
+        }
+        // A preset already listed with the same values keeps the name it is listed under.
+        let preset = held.unwrap_or(preset);
+        finish_replace(app, id, &command, preset, None, Some(values)).or_else(|error| {
+            tell(app, id, &command, error);
+            Ok(Value::Null)
+        })
+    })
+}
+
+fn replace_question(name: &str) -> String {
+    crate::i18n::fmt(tl!("A preset named “{name}” already exists. Replace it?"), &[("name", name)])
+}
+
+/// Save Preset…: asks where to write the dialog's values, and lists them under the file's name. A name the list
+/// already has is asked about before anything is written.
+fn save(app: &mut PhotocraftApp, id: DialogId, command: &str, applied: &str) -> Result<Value, String> {
+    let Some(serial) = app.framework.dialogs.open_serial(id) else { return Ok(Value::Null) };
+    let suggested = applied.strip_prefix(USER).map(str::to_owned).unwrap_or_else(|| tl!("Untitled").to_string());
+    let command = command.to_owned();
+    app.pick_save(&format!("{suggested}.{EXT}"), move |app, path| {
+        if !still_open(app, id, serial, &command) {
+            return Ok(Value::Null);
+        }
+        let written = write_preset(app, id, &command, &path);
+        written.or_else(|error| {
+            tell(app, id, &command, error);
+            Ok(Value::Null)
+        })
+    })
+}
+
+/// [`save`] once the picker answered `path`.
+fn write_preset(app: &mut PhotocraftApp, id: DialogId, command: &str, path: &str) -> Result<Value, String> {
+    let Some(serial) = app.framework.dialogs.open_serial(id) else { return Ok(Value::Null) };
+    let name = std::path::Path::new(path).file_stem().map(|stem| stem.to_string_lossy().trim().to_owned()).unwrap_or_default();
+    if let Some(why) = name_refusal(&name) {
+        return Err(why);
+    }
+    let Some(values) = values_of(app, id, command) else { return Ok(Value::Null) };
+    let file = PresetFile { photocraft: TAG.to_owned(), version: VERSION, command: command.to_owned(), name: name.clone(), values: values.clone() };
+    let bytes = serde_json::to_vec_pretty(&file).map_err(|error| error.to_string())?;
+    let preset = Saved { name, values };
+    if saved(app.ctx(), command).iter().any(|held| same_name(&held.name, &preset.name)) {
+        let message = replace_question(&preset.name);
+        let kind = AskKind::Replace { preset, write: Some((path.to_owned(), bytes)), values: None };
+        return ask(app, id, message, tl!("Replace"), Ask { command: command.to_owned(), dialog: id, serial, kind });
+    }
+    finish_replace(app, id, command, preset, Some((path.to_owned(), bytes)), None)
+}
+
+/// Writes the file (Save Preset…), lists `preset`, sets `values` in the dialog (Load Preset…) and shows the preset in
+/// the menu. Nothing is listed when the file can't be written.
+fn finish_replace(
+    app: &mut PhotocraftApp,
+    id: DialogId,
+    command: &str,
+    preset: Saved,
+    write: Option<(String, Vec<u8>)>,
+    values: Option<Vec<(String, FieldValue)>>,
+) -> Result<Value, String> {
+    // A full list is refused before the file is written, so no file is left without its entry.
+    if let Some(why) = list_refusal(app.ctx(), command, &preset.name) {
+        return Err(why);
+    }
+    if let Some((path, bytes)) = &write {
+        let writer = app.services.write.as_mut().ok_or("no writer configured")?;
+        writer(path, bytes)?;
+    }
+    let entry = format!("{USER}{}", preset.name);
+    store(app.ctx(), command, preset)?;
+    let rows = kept_rows(app, command);
+    apply(app, id, &rows, values.unwrap_or_default(), &entry);
+    Ok(match write {
+        Some((path, _)) => json!({"path": path}),
+        None => Value::Null,
+    })
+}
+
+/// Delete Preset…: asks before the current saved preset leaves the list. Its file, if it has one, stays.
+fn ask_delete(app: &mut PhotocraftApp, id: DialogId, command: &str, applied: &str) -> Result<Value, String> {
+    // Greyed for Custom and Default: a script that sets it anyway deletes nothing.
+    let Some(name) = applied.strip_prefix(USER) else { return Ok(Value::Null) };
+    let Some(serial) = app.framework.dialogs.open_serial(id) else { return Ok(Value::Null) };
+    let message = crate::i18n::fmt(tl!("Delete the preset “{name}”? This cannot be undone."), &[("name", name)]);
+    let kind = AskKind::Delete { name: name.to_owned() };
+    ask(app, id, message, tl!("Delete"), Ask { command: command.to_owned(), dialog: id, serial, kind })
+}
+
+/// The `PROMPTS` row of the replace and delete questions. `false` for another family's answer.
+pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(Ask { command, dialog, serial, kind }) = answer.take_tag::<Ask>() else { return false };
+    if answer.choice != PromptChoice::Proceed || !still_open(app, dialog, serial, &command) {
+        return true;
+    }
+    match kind {
+        AskKind::Replace { preset, write, values } => {
+            if let Err(error) = finish_replace(app, dialog, &command, preset, write, values) {
+                tell(app, dialog, &command, error);
+            }
+        }
+        AskKind::Delete { name } => {
+            if let Some(key) = list_key(&command) {
+                let mut list = saved(app.ctx(), &command);
+                list.retain(|preset| preset.name != name);
+                set_saved_value(app.ctx(), key, list);
+            }
+            // The values stay; they are no longer a preset's.
+            set_hidden(app, dialog, KEY, json!(CUSTOM));
+            set_hidden(app, dialog, APPLIED, json!(CUSTOM));
+        }
+    }
+    true
+}
+
+/// Writes `value` under `key` of the open dialog `id`: an entry as text, the bookkeeping as JSON.
+fn set_hidden(app: &mut PhotocraftApp, id: DialogId, key: &str, value: Value) {
+    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return };
+    match value {
+        Value::String(text) => dialog.set_field(key, FieldValue::Text(text)),
+        value => dialog.set_field(key, FieldValue::Json(value)),
+    }
+}
+
+fn fields_map(fields: &DialogFields) -> Map<String, Value> {
+    match serde_json::to_value(fields) {
+        Ok(Value::Object(map)) => map,
+        _ => Map::new(),
+    }
+}
+
+/// Equal values; numbers, and the channels of a colour, within the controls' rounding.
+fn same(a: &Value, b: &Value) -> bool {
+    let near = |a: &Value, b: &Value| match (a.as_f64(), b.as_f64()) {
+        (Some(x), Some(y)) => (x - y).abs() <= 1e-4,
+        _ => a == b,
+    };
+    match (a, b) {
+        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| near(x, y)),
+        _ => near(a, b),
+    }
+}
+
+#[cfg(test)]
+#[path = "filter_presets_testing.rs"]
+mod testing;
+
+#[cfg(test)]
+#[path = "../flame_presets_tests.rs"]
+mod flame_presets_tests;
+
+#[cfg(test)]
+#[path = "../picture_frame_presets_tests.rs"]
+mod picture_frame_presets_tests;
