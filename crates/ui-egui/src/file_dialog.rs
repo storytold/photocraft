@@ -472,10 +472,9 @@ impl PhotocraftApp {
             Listed::Only(type_name) => save_request_of_type(purpose, &suggested.to_string_lossy(), type_name),
             _ => save_request(purpose, &suggested.to_string_lossy(), copy, formats.as_ref()),
         };
-        // The one-type request has its own purpose for the extension it keeps (`AS_IS_PURPOSE`). Without a folder of
-        // the document's, it still starts where this kind of dialog last saved, as it did before it had that purpose.
+        // The document folder is a fallback for an Export Contents request with no folder history.
         if request.purpose != purpose && request.directory.is_none() {
-            request.directory = self.services.files.as_ref().and_then(|files| files.last_folder(purpose));
+            request.directory = self.services.files.as_ref().and_then(|files| files.last_folder(&request.purpose).or_else(|| files.last_folder(purpose)));
         }
         if matches!(kind, SaveKind::Unnamed) && !cfg!(target_arch = "wasm32") {
             request.file_name = None;

@@ -132,9 +132,8 @@ fn rename_contents(app: &mut PhotocraftApp, file_name: &str) {
 }
 
 #[test]
-fn embedded_video_files_keep_the_full_list() {
-    // Containers from cameras and broadcast, beside the common ones.
-    for ext in ["mov", "mxf", "mts", "m2ts", "3gp"] {
+fn embedded_video_and_camera_raw_files_keep_the_full_list() {
+    for ext in ["mov", "mxf", "mts", "m2ts", "3gp", "srf"] {
         let (mut app, files, _, _) = app_embedding("png");
         rename_contents(&mut app, &format!("clip.{ext}"));
         let request = asked(&mut app, &files);
@@ -201,16 +200,24 @@ fn pending(files: &craft::dialogs::service::FileService) -> PickRequest {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn an_untitled_document_starts_in_the_last_document_save_folder() {
+fn an_untitled_document_prefers_the_contents_folder_to_the_document_folder() {
     let saved = tempfile::tempdir().unwrap();
-    let (files, panels) = craft::dialogs::service::FileService::new(craft::host::Wake::none());
-    let files = Arc::new(files.with_last_folders([("document".to_string(), saved.path().to_path_buf())].into()));
-    let services = Services { files: Some(files.clone()), file_panels: Some(panels), ..Default::default() };
-    // An untitled document that was never saved has no folder of its own to start in.
-    let (mut app, _, _) = app_embedding_with("png", services);
-    let ctx = app.ctx().clone();
-    menus::invoke(&mut app, &ctx, EXPORT_CONTENTS, json!({})).unwrap();
-    let request = pending(&files);
-    assert_eq!(request.filters.len(), 1, "the one-type dialog: {:?}", types(&request));
-    assert_eq!(request.directory.as_deref(), Some(saved.path()), "Export Contents starts in the remembered save folder");
+    let contents = tempfile::tempdir().unwrap();
+    for remembered in [false, true] {
+        let (files, panels) = craft::dialogs::service::FileService::new(craft::host::Wake::none());
+        let mut folders = vec![("document".to_string(), saved.path().to_path_buf())];
+        if remembered {
+            folders.push(("contents".to_string(), contents.path().to_path_buf()));
+        }
+        let files = Arc::new(files.with_last_folders(folders.into_iter().collect()));
+        let services = Services { files: Some(files.clone()), file_panels: Some(panels), ..Default::default() };
+        // An untitled document that was never saved has no folder of its own to start in.
+        let (mut app, _, _) = app_embedding_with("png", services);
+        let ctx = app.ctx().clone();
+        menus::invoke(&mut app, &ctx, EXPORT_CONTENTS, json!({})).unwrap();
+        let request = pending(&files);
+        assert_eq!(request.filters.len(), 1, "the one-type dialog: {:?}", types(&request));
+        let expected = if remembered { contents.path() } else { saved.path() };
+        assert_eq!(request.directory.as_deref(), Some(expected));
+    }
 }

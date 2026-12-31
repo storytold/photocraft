@@ -3155,7 +3155,7 @@ fn export_contents(app: &mut PhotocraftApp, params: &Value) -> Result<Value, Str
     let ext = std::path::Path::new(&name).extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
     let not_measured = photocraft_io::is_svg_input(&name, &bytes)
         || photocraft_io::raw::is_raw(&bytes)
-        || matches!(ext.as_str(), "dng" | "cr2" | "cr3" | "nef" | "nrw" | "arw" | "sr2" | "orf" | "rw2" | "raf" | "pef" | "srw" | "3fr" | "fff")
+        || matches!(ext.as_str(), "dng" | "cr2" | "cr3" | "nef" | "nrw" | "arw" | "srf" | "sr2" | "orf" | "rw2" | "raf" | "pef" | "srw" | "3fr" | "fff")
         || VIDEO_EXTENSIONS.contains(&ext.as_str());
     let suggested = name.clone();
     let then = move |app: &mut PhotocraftApp, path: String| {
