@@ -2579,7 +2579,17 @@ These events only have a string ID (no 4-character code). Steps recorded in newe
 - Event: `` / `focusMask`
 - PhotoCraft command: `select.focusArea`
 
-No parameters: the step carries an empty descriptor.
+| Key | String ID | Type | Unit | Default | Allowed |
+|---|---|---|---|---|---|
+| `` | focusMaskUseAutoInFocusRadius | boolean |  | true |  |
+| `` | focusMaskUseAutoImageNoiseLevel | boolean |  | true |  |
+| `` | focusMaskBinarySegLambda | double |  | 500 |  |
+| `` | focusMaskUseSoftMask | boolean |  | false |  |
+| `` | focusMaskUseAutoBinarySegSigma | boolean |  | true |  |
+| `` | focusMaskPowerLaw | double |  | 1 |  |
+| `` | focusMaskOutput | enumerated |  | selectionOutput.selectionOutputToSelection |  |
+
+An empty descriptor and the 7-key default descriptor both map to `select.focusArea {}` (accepting integer or double values for `focusMaskBinarySegLambda` and `focusMaskPowerLaw`). Non-default settings (`focusMaskInFocusRadius`, `focusMaskImageNoiseLevel`, `focusMaskUseSoftMask = true`, non-selection `focusMaskOutput`, partial key sets, or other non-default values) stay unsupported until #27010, #27011 and #27014 land.
 
 #### Remove Background (quick action)
 

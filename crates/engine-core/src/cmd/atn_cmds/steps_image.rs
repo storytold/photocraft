@@ -717,6 +717,81 @@ pub(super) fn empty_to(_: &str, p: &Value) -> Option<Descriptor> {
     sets_only(p, &[]).then(|| desc("null"))
 }
 
+/// The seven keys Photoshop records on a default Focus Area (`focusMask`) step, in recorded order.
+const FOCUS_AREA_KEYS: &[&str] = &[
+    "focusMaskUseAutoInFocusRadius",
+    "focusMaskUseAutoImageNoiseLevel",
+    "focusMaskBinarySegLambda",
+    "focusMaskUseSoftMask",
+    "focusMaskUseAutoBinarySegSigma",
+    "focusMaskPowerLaw",
+    "focusMaskOutput",
+];
+
+/// A plain number (integer or finite double, without a unit).
+fn plain_number(v: &D) -> Option<f64> {
+    match v {
+        D::Integer(i) => Some(f64::from(*i)),
+        D::LargeInteger(i) => Some(*i as f64),
+        D::Double(n) if n.is_finite() => Some(*n),
+        _ => None,
+    }
+}
+
+/// The step's `key` read by `read`, required to appear exactly once.
+fn required_setting<T>(d: &Descriptor, key: &str, read: impl Fn(&D) -> Option<T>) -> Option<T> {
+    let mut found = d.items.iter().filter(|(k, _)| trimmed(k) == key.trim_end());
+    match (found.next(), found.next()) {
+        (Some((_, v)), None) => read(v),
+        _ => None,
+    }
+}
+
+/// Focus Area (`focusMask`): an empty descriptor or Photoshop's 7-key default descriptor maps to
+/// `select.focusArea {}`. Any partial key set, unknown key, wrong type or non-default value stays
+/// an unsupported Photoshop step rather than silently dropping settings (#27020).
+pub(super) fn focus_area_from(d: &Descriptor) -> Mapped {
+    if d.items.is_empty() || focus_area_is_default(d) { step("select.focusArea", json!({})) } else { Mapped::Unsupported { harmless: false } }
+}
+
+fn focus_area_is_default(d: &Descriptor) -> bool {
+    let check = || -> Option<bool> {
+        if d.items.len() != FOCUS_AREA_KEYS.len() || !only_keys(d, FOCUS_AREA_KEYS) {
+            return Some(false);
+        }
+        Some(
+            required_setting(d, "focusMaskUseAutoInFocusRadius", boolean)?
+                && required_setting(d, "focusMaskUseAutoImageNoiseLevel", boolean)?
+                && required_setting(d, "focusMaskBinarySegLambda", plain_number)? == 500.0
+                && !required_setting(d, "focusMaskUseSoftMask", boolean)?
+                && required_setting(d, "focusMaskUseAutoBinarySegSigma", boolean)?
+                && required_setting(d, "focusMaskPowerLaw", plain_number)? == 1.0
+                && required_setting(d, "focusMaskOutput", enumerated)? == "selectionOutputToSelection",
+        )
+    };
+    check().unwrap_or(false)
+}
+
+/// Only a default Focus Area step (no settings, or `mode: "replace"` only) writes the 7 default
+/// keys in Photoshop's recorded order; any other setting has no mapped key on `main` yet and is
+/// refused rather than dropped (#27020).
+pub(super) fn focus_area_to(_: &str, p: &Value) -> Option<Descriptor> {
+    let replace = p.get("mode").is_none_or(|v| v.is_null() || v.as_str() == Some("replace"));
+    if !sets_only(p, &["mode"]) || !replace {
+        return None;
+    }
+    Some(
+        desc("null")
+            .with("focusMaskUseAutoInFocusRadius", D::Boolean(true))
+            .with("focusMaskUseAutoImageNoiseLevel", D::Boolean(true))
+            .with("focusMaskBinarySegLambda", D::Double(500.0))
+            .with("focusMaskUseSoftMask", D::Boolean(false))
+            .with("focusMaskUseAutoBinarySegSigma", D::Boolean(true))
+            .with("focusMaskPowerLaw", D::Double(1.0))
+            .with("focusMaskOutput", enm("selectionOutput", "selectionOutputToSelection")),
+    )
+}
+
 /// Select Sky (`selectSky`): `sampleAllLayers` only, false when the step leaves it out
 /// (the command's own default is true).
 pub(super) fn select_sky_from(d: &Descriptor) -> Mapped {
