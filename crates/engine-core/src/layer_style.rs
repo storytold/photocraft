@@ -913,6 +913,26 @@ fn overlay_shadow(s: &mut Shadow, p: &Value, inner: bool) {
     }
 }
 
+/// The colour of a gradient that is one colour fading from opaque to transparent (#14921, #14946): every colour stop
+/// shows the same 8-bit colour, and the transparency is exactly 100 % at the start and 0 % at the end with the midpoint
+/// halfway. Read from the editable stops (`source`) when the gradient records a method. `None` for any other gradient,
+/// which stays a gradient (reversed, three or more transparency stops, a moved midpoint: not measured).
+fn color_to_transparent(gradient: &Gradient, source: Option<&photocraft_doc::effects::GradientInterpolation>) -> Option<Color> {
+    let stops = source.map_or(&gradient.stops, |s| &s.stops);
+    let own_opacity = source.filter(|s| !s.opacity_stops.is_empty());
+    let opacity = own_opacity.map_or(&gradient.opacity_stops, |s| &s.opacity_stops);
+    let first = stops.first()?.1;
+    let shown = |c: &Color| {
+        let [r, g, b, _] = c.to_rgba8();
+        [r, g, b]
+    };
+    let one_colour = stops.iter().all(|s| shown(&s.1) == shown(&first));
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
+    let fades = matches!(opacity.as_slice(), [a, b] if near(a.0, 0.0) && near(a.1, 1.0) && near(b.0, 1.0) && near(b.1, 0.0));
+    let halfway = own_opacity.is_none_or(|s| s.opacity_midpoints.iter().all(|m| near(*m, 0.5)));
+    (one_colour && fades && halfway).then_some(first)
+}
+
 fn overlay_glow(g: &mut Glow, p: &Value, inner: bool) {
     overlay_common(&mut g.common, p);
     // The glow is a gradient (`stops`, `opacityStops`, #14946, #14921) or one colour, as Stroke is:
@@ -981,26 +1001,6 @@ fn overlay_glow(g: &mut Glow, p: &Value, inner: bool) {
     if inner && let Some(s) = p.get("source").and_then(Value::as_str) {
         g.source = if s == "center" { GlowSource::Center } else { GlowSource::Edge };
     }
-}
-
-/// The colour of a gradient that is one colour fading from opaque to transparent (#14921, #14946): every colour stop
-/// shows the same 8-bit colour, and the transparency is exactly 100 % at the start and 0 % at the end with the midpoint
-/// halfway. Read from the editable stops (`source`) when the gradient records a method. `None` for any other gradient,
-/// which stays a gradient (reversed, three or more transparency stops, a moved midpoint: not measured).
-fn color_to_transparent(gradient: &Gradient, source: Option<&photocraft_doc::effects::GradientInterpolation>) -> Option<Color> {
-    let stops = source.map_or(&gradient.stops, |s| &s.stops);
-    let own_opacity = source.filter(|s| !s.opacity_stops.is_empty());
-    let opacity = own_opacity.map_or(&gradient.opacity_stops, |s| &s.opacity_stops);
-    let first = stops.first()?.1;
-    let shown = |c: &Color| {
-        let [r, g, b, _] = c.to_rgba8();
-        [r, g, b]
-    };
-    let one_colour = stops.iter().all(|s| shown(&s.1) == shown(&first));
-    let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
-    let fades = matches!(opacity.as_slice(), [a, b] if near(a.0, 0.0) && near(a.1, 1.0) && near(b.0, 1.0) && near(b.1, 0.0));
-    let halfway = own_opacity.is_none_or(|s| s.opacity_midpoints.iter().all(|m| near(*m, 0.5)));
-    (one_colour && fades && halfway).then_some(first)
 }
 
 fn overlay_stroke(s: &mut StrokeFx, p: &Value) {
