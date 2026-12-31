@@ -84,6 +84,8 @@ fn the_tool_presets_are_changed_only_after_an_edit_since_the_last_load_or_save()
     assert!(!changed(&mut s, list), "the list a session starts with is unchanged");
     s.execute("tool.presets.new", json!({"name": "Mine", "tool": "crop", "options": {}})).unwrap();
     assert!(changed(&mut s, list), "a new preset changes it");
+    s.execute("tool.presets.save", json!({"path": path, "listOnly": true})).unwrap();
+    assert!(changed(&mut s, list), "listing a path does not save the current presets");
     s.execute("tool.presets.save", json!({"path": path})).unwrap();
     assert!(!changed(&mut s, list), "saving makes it the saved state");
     s.execute("tool.presets.edit", json!({"action": "rename", "preset": "Mine", "name": "Yours"})).unwrap();
@@ -115,7 +117,10 @@ fn the_user_contours_are_changed_only_after_an_edit_since_the_last_load_or_save(
     s.execute("layer.layerStyle.contours.new", json!({"contour": "Gaussian", "name": "Mine"})).unwrap();
     assert!(changed(&mut s, list), "a new contour changes it");
     let data = s.execute("layer.layerStyle.contours.save", json!({})).unwrap()["data"].clone();
-    assert!(!changed(&mut s, list), "saving the library makes it the saved state");
+    assert!(changed(&mut s, list), "returning bytes does not write a file");
+    let dir = tempfile::tempdir().unwrap();
+    s.execute("layer.layerStyle.contours.save", json!({"path": dir.path().join("Mine.shc")})).unwrap();
+    assert!(!changed(&mut s, list), "writing the whole library makes it the saved state");
     s.execute("layer.layerStyle.contours.delete", json!({"name": "Mine"})).unwrap();
     assert!(changed(&mut s, list), "a delete changes it");
     s.execute("layer.layerStyle.contours.load", json!({"data": data, "mode": "append"})).unwrap();

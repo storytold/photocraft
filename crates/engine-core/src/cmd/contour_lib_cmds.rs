@@ -139,7 +139,7 @@ pub(crate) fn manager_move(s: &mut Session, row: usize, to: usize, cmd: &str) ->
 struct LoadedContours(Option<Vec<Contour>>);
 
 /// Notes the user contours as they are now as loaded or saved: [`contours_changed`] is false until the next change.
-pub(crate) fn mark_contours_loaded(s: &mut Session) {
+pub fn mark_contours_loaded(s: &mut Session) {
     let now = s.presets().contours.clone();
     s.slot_or_default_mut::<LoadedContours>().0 = Some(now);
 }
@@ -314,13 +314,12 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     match str_param(p, "path") {
         Some(path) => {
             crate::file_cmds::write_file(path, &bytes)?;
+            if whole {
+                mark_contours_loaded(s);
+            }
             out["path"] = json!(path);
         }
         None => out["data"] = json!(photocraft_paint::tile::b64_encode(&bytes)),
-    }
-    // The whole library saved, to a path or as the bytes the shell writes, is the saved state (#26029).
-    if whole {
-        mark_contours_loaded(s);
     }
     Ok(out)
 }

@@ -67,8 +67,7 @@ pub enum FileDialogAnswer {
     Unavailable(String),
 }
 
-/// Hands a web dialog's answer to the app and wakes it, from any thread. Dropping it unanswered
-/// counts as Cancel.
+/// Sends the web dialog answer and wakes the app. An unanswered reply means the picker failed.
 #[cfg(target_arch = "wasm32")]
 pub struct FileDialogReply {
     tx: std::sync::mpsc::Sender<Option<FileDialogAnswer>>,
@@ -89,8 +88,7 @@ impl FileDialogReply {
 #[cfg(target_arch = "wasm32")]
 pub type FileDialogFn = Box<dyn FnMut(FileDialogRequest, Option<&eframe::Frame>, FileDialogReply)>;
 
-/// What to do with the answer. It runs with the user's files only: Cancel and an unavailable
-/// dialog end in `Err` before it.
+/// Receives the file service result after path validation.
 type Then = Box<dyn FnOnce(&mut PhotocraftApp, Picked) -> Result<Value, String>>;
 
 /// The file dialog in progress.
@@ -158,6 +156,19 @@ impl PhotocraftApp {
     /// [`Picked::Contents`]; Cancel ends the action with [`CANCELLED`] and an unavailable dialog
     /// with its reason, neither reaching `then`.
     pub(crate) fn ask_file(&mut self, request: PickRequest, then: impl FnOnce(&mut Self, Picked) -> Result<Value, String> + 'static) -> Result<Value, String> {
+        self.ask_file_choice(request, move |app, picked| match picked {
+            Picked::Cancelled | Picked::Downloaded(_) => Err(CANCELLED.into()),
+            Picked::Unavailable(why) | Picked::Failed(why) => Err(why),
+            picked => then(app, picked),
+        })
+    }
+
+    /// Keeps Cancel separate from picker and write failures for commands that act on Cancel.
+    pub(crate) fn ask_file_choice(
+        &mut self,
+        request: PickRequest,
+        then: impl FnOnce(&mut Self, Picked) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
         if self.file_dialog.is_some() {
             #[cfg(not(target_arch = "wasm32"))]
             if cfg!(target_os = "linux") && self.services.file_panels.is_some() {
@@ -172,8 +183,6 @@ impl PhotocraftApp {
         };
         let saving = request.kind == PickKind::Save;
         let then: Then = Box::new(move |app, picked| match picked {
-            Picked::Cancelled | Picked::Downloaded(_) => Err(CANCELLED.into()),
-            Picked::Unavailable(why) | Picked::Failed(why) => Err(why),
             Picked::Paths(paths) => {
                 // A lossy copy of a name that isn't valid Unicode would name another file (#6601).
                 for path in &paths {
@@ -185,7 +194,7 @@ impl PhotocraftApp {
                 path_text(&path, saving)?;
                 then(app, Picked::Saved { path, file_type })
             }
-            picked @ Picked::Contents(_) => then(app, picked),
+            picked => then(app, picked),
         });
         self.file_dialog = Some(self.start_pick(request, then)?);
         Ok(json!({ "fileDialog": kind }))
@@ -239,7 +248,7 @@ impl PhotocraftApp {
     #[cfg(target_arch = "wasm32")]
     fn start_pick(&mut self, request: PickRequest, then: Then) -> Result<Pending, String> {
         let ctx = self.ctx().clone();
-        let show = self.services.file_dialog.as_mut().ok_or(CANCELLED)?;
+        let show = self.services.file_dialog.as_mut().ok_or("no file picker configured")?;
         let (tx, answer) = std::sync::mpsc::channel();
         show(web_request(&request), None, FileDialogReply { tx, ctx });
         Ok(Pending { image_processor_source_owner: None, answer, then })
@@ -294,7 +303,7 @@ impl PhotocraftApp {
             Err(TryRecvError::Empty) => None,
             Ok(answer) => Some(web_picked(answer)),
             // The reply was dropped unanswered: the dialog couldn't be shown.
-            Err(TryRecvError::Disconnected) => Some(Picked::Cancelled),
+            Err(TryRecvError::Disconnected) => Some(Picked::Unavailable(tl!("The file picker closed without a reply.").to_owned())),
         }
     }
 

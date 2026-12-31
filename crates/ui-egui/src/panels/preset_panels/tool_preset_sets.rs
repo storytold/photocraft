@@ -168,7 +168,7 @@ pub(crate) fn listed_by(app: &PhotocraftApp, patience: Duration, read: impl FnOn
 
 /// Has the sets read again in the next frame that shows them, also when a reading is under way: it can have missed the
 /// file just written.
-fn read_again(ctx: &egui::Context) {
+pub(crate) fn read_again(ctx: &egui::Context) {
     ctx.data_mut(|data| {
         if let Some(mut reading) = data.get_temp::<Reading>(reading_id()) {
             (reading.until, reading.next) = (AT_ONCE, None);
@@ -376,6 +376,7 @@ pub(crate) fn load(app: &mut PhotocraftApp, mode: &'static str) {
 /// Save Tool Presets…: every tool preset into the file the save dialog names, which the menu then lists; `then` goes
 /// on once the file is written (Yes in the save question).
 pub(crate) fn save(app: &mut PhotocraftApp, then: Option<Then>) {
+    let snapshot = crate::prefs_ui::presets::List::Tools.snapshot(app);
     let bytes = match app.run("tool.presets.save", json!({})) {
         Ok(reply) => reply["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode),
         Err(error) => {
@@ -388,14 +389,7 @@ pub(crate) fn save(app: &mut PhotocraftApp, then: Option<Then>) {
         return;
     };
     let write_to = move |app: &mut PhotocraftApp, path: String| {
-        let write = app.services.write.as_mut().ok_or("no writer configured")?;
-        write(&path, &bytes)?;
-        // A browser download is no file the app can load again: only a file on disk is listed.
-        if !app.services.write_unconfirmed {
-            app.run("tool.presets.save", json!({"path": path, "listOnly": true}))?;
-            // The menu lists the new file at once.
-            read_again(app.ctx());
-        }
+        snapshot.write(app, &path, &bytes)?;
         app.ui.status_error = false;
         app.ui.status = crate::i18n::fmt(tl!("Saved tool presets to {file}"), &[("file", &crate::file_open::display_name(&path))]);
         if let Some(then) = then {

@@ -335,7 +335,7 @@ pub fn type_set() -> Vec<ToolPreset> {
 struct LoadedToolPresets(Option<Vec<ToolPreset>>);
 
 /// Notes the tool presets as they are now as loaded or saved: [`tool_presets_changed`] is false until the next change.
-pub(crate) fn mark_tool_presets_loaded(s: &mut Session) {
+pub fn mark_tool_presets_loaded(s: &mut Session) {
     let now = s.presets().tool_presets.clone();
     s.slot_or_default_mut::<LoadedToolPresets>().0 = Some(now);
 }
@@ -588,7 +588,6 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     if list_only {
         let path = path.ok_or_else(|| bad(CMD, "`listOnly` needs the `path` of the written file"))?;
         remember_set(s, &path);
-        mark_tool_presets_loaded(s);
         return Ok(json!({"count": count, "path": path, "name": saved_set_name(&path)}));
     }
     let file = crate::edit_menu_cmds::PresetFile {

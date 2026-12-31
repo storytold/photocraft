@@ -152,17 +152,19 @@ pub(super) fn library_action(app: &mut PhotocraftApp, action: ContourAction) {
                 Ok(r)
             })
         }
-        ContourAction::Save => app.run("layer.layerStyle.contours.save", json!({})).and_then(|r| {
-            let bytes = r["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode).ok_or("the export returned no data")?;
-            app.pick_save("Contours.shc", move |app, path| {
-                let write = app.services.write.as_mut().ok_or("no writer configured")?;
-                write(&path, &bytes)?;
-                let template = "Saved contours to {file}";
-                app.ui.status_error = false;
-                app.ui.status = crate::i18n::fmt(tl!(template), &[("file", &crate::file_open::display_name(&path))]);
-                Ok(json!({"path": path}))
+        ContourAction::Save => {
+            let snapshot = crate::prefs_ui::presets::List::Contours.snapshot(app);
+            app.run("layer.layerStyle.contours.save", json!({})).and_then(|r| {
+                let bytes = r["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode).ok_or("the export returned no data")?;
+                app.pick_save("Contours.shc", move |app, path| {
+                    snapshot.write(app, &path, &bytes)?;
+                    let template = "Saved contours to {file}";
+                    app.ui.status_error = false;
+                    app.ui.status = crate::i18n::fmt(tl!(template), &[("file", &crate::file_open::display_name(&path))]);
+                    Ok(json!({"path": path}))
+                })
             })
-        }),
+        }
         ContourAction::Delete(i) => match app.session.presets().contours.get(i).map(name_of) {
             Some(name) => app.run("layer.layerStyle.contours.delete", json!({"name": name})),
             None => Err("no such contour".into()),

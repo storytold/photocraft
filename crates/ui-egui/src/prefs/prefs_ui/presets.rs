@@ -3,10 +3,11 @@
 //! The Preset Manager's gear menu (#26029) resets, replaces or appends the contours and the tool presets: Reset and the
 //! named sets ask whether to replace the list (OK), leave it (Cancel) or add the set after it (Append); Replace… opens
 //! the Load dialog, whose file takes the list's place. When the list differs from when it was last loaded or saved, OK
-//! and Replace… first ask whether to save it (Yes, No, Cancel); Yes opens the save dialog, and after Reset or a set,
-//! cancelling that still replaces the list. Every change runs an engine command, so the control channel and MCP do the
+//! and Replace… first ask whether to save it (Yes, No, Cancel). A confirmed save or an explicit Cancel in Save As
+//! continues the requested replacement. Every change runs an engine command, so the control channel and MCP do the
 //! same without the questions.
 
+use craft::host::{PickRequest, Picked};
 use craft::ui::contract::{Bind, Entry};
 use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StackDialog as _, StandardPrompt};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
@@ -14,7 +15,7 @@ use craft::ui::patterns::presets::{HostedPresetManager, PresetEvent, PresetRow};
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::{Env, Label};
 use photocraft_engine::contour_lib_cmds::CONTOUR_SET;
-use photocraft_engine::presets::tools::{PRINT_SIZE_SET, SET_EXTENSION, TYPE_SET};
+use photocraft_engine::presets::tools::{PRINT_SIZE_SET, SET_EXTENSION, TYPE_SET, dialog_folder};
 use photocraft_engine::presets::{PresetsExt, tools::ToolPreset};
 use serde_json::{Value, json};
 
@@ -137,12 +138,56 @@ impl List {
         }
     }
 
+    pub(crate) fn snapshot(self, app: &PhotocraftApp) -> PresetSnapshot {
+        let presets = app.session.presets();
+        match self {
+            Self::Tools => PresetSnapshot::Tools(presets.tool_presets.clone()),
+            Self::Contours => PresetSnapshot::Contours(presets.contours.clone()),
+        }
+    }
+
     /// The questions' title.
     fn title(self) -> &'static str {
         match self {
             List::Tools => tl!("Tool Presets"),
             List::Contours => tl!("Contours"),
         }
+    }
+}
+
+/// The contents that the user agreed to save or replace.
+pub(crate) enum PresetSnapshot {
+    Tools(Vec<ToolPreset>),
+    Contours(Vec<photocraft_doc::Contour>),
+}
+
+impl PresetSnapshot {
+    fn check(&self, app: &PhotocraftApp) -> Result<(), String> {
+        let presets = app.session.presets();
+        let current = match self {
+            Self::Tools(rows) => *rows == presets.tool_presets,
+            Self::Contours(rows) => *rows == presets.contours,
+        };
+        if current { Ok(()) } else { Err(tl!("The presets changed. Try again.").to_owned()) }
+    }
+
+    pub(crate) fn write(&self, app: &mut PhotocraftApp, path: &str, bytes: &[u8]) -> Result<(), String> {
+        self.check(app)?;
+        let write = app.services.write.as_mut().ok_or("no writer configured")?;
+        write(path, bytes).map_err(|error| format!("{path}: {error}"))?;
+        if app.services.write_unconfirmed {
+            return Err(tl!("The download cannot be confirmed. The presets have not been marked as saved.").to_owned());
+        }
+        match self {
+            Self::Tools(_) => {
+                app.run("tool.presets.save", json!({"path": path, "listOnly": true}))?;
+                self.check(app)?;
+                photocraft_engine::presets::tools::mark_tool_presets_loaded(&mut app.session);
+                tool_preset_sets::read_again(app.ctx());
+            }
+            Self::Contours(_) => photocraft_engine::contour_lib_cmds::mark_contours_loaded(&mut app.session),
+        }
+        Ok(())
     }
 }
 
@@ -179,7 +224,7 @@ enum MenuAction {
 pub(crate) struct ManagerReplaceQuestion(pub(crate) List, pub(crate) SetSource);
 
 /// The tag of the Yes / No / Cancel save question.
-pub(crate) struct ManagerSaveQuestion(pub(crate) List, pub(crate) Then);
+pub(crate) struct ManagerSaveQuestion(List, Then, PresetSnapshot);
 
 /// The gear menu's rows for `list`, a separator as `None`: Reset… and Replace…, then the named sets, then (tool presets)
 /// the saved sets by name when there are any.
@@ -290,7 +335,7 @@ fn ask_save(app: &mut PhotocraftApp, list: List, then: Then) {
         .button(PromptChoice::Proceed, tl!("Yes").to_owned())
         .button(PromptChoice::Alternate, tl!("No").to_owned())
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
-        .tag(ManagerSaveQuestion(list, then));
+        .tag(ManagerSaveQuestion(list, then, list.snapshot(app)));
     ask(app, prompt);
 }
 
@@ -304,9 +349,13 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         }
         return true;
     }
-    if let Some(ManagerSaveQuestion(list, then)) = answer.take_tag::<ManagerSaveQuestion>() {
+    if let Some(ManagerSaveQuestion(list, then, snapshot)) = answer.take_tag::<ManagerSaveQuestion>() {
+        if answer.choice != PromptChoice::Cancel && let Err(error) = snapshot.check(app) {
+            alerts::report_error(app, error);
+            return true;
+        }
         match answer.choice {
-            PromptChoice::Proceed => save_then(app, list, then),
+            PromptChoice::Proceed => save_then(app, list, then, snapshot),
             PromptChoice::Alternate => go_on(app, list, then),
             _ => {}
         }
@@ -341,44 +390,56 @@ fn take_in(app: &mut PhotocraftApp, list: List, source: &SetSource, mode: &str) 
     }
 }
 
-/// Yes in the save question: the list as it is now goes into the file the save dialog names. A set or the defaults
-/// replace the list at once, so cancelling the save dialog still replaces it; Replace…'s Load dialog follows a written
-/// file. With nothing to save (no user contours) the list is replaced without a save dialog.
-fn save_then(app: &mut PhotocraftApp, list: List, then: Then) {
-    let (command, suggested) = match list {
-        List::Tools => ("tool.presets.save", tool_preset_sets::SUGGESTED_FILE),
-        List::Contours => ("layer.layerStyle.contours.save", "Contours.shc"),
-    };
-    let bytes = app.run(command, json!({})).ok().and_then(|reply| reply["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode));
-    let Some(bytes) = bytes else {
-        go_on(app, list, then);
+/// Yes in the save question. Only the user can cancel Save As and continue without a file.
+fn save_then(app: &mut PhotocraftApp, list: List, then: Then, snapshot: PresetSnapshot) {
+    // The native host without a configured picker answers every request with Cancel.
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.services.files.is_none() {
+        alerts::report_error(app, tl!("No file picker is available."));
         return;
+    }
+    let (command, suggested, extension, purpose) = match list {
+        List::Tools => ("tool.presets.save", tool_preset_sets::SUGGESTED_FILE, SET_EXTENSION, "toolPresets"),
+        List::Contours => ("layer.layerStyle.contours.save", "Contours.shc", "shc", "contours"),
     };
-    let load_after = match then {
-        Then::Replace(source) => {
-            take_in(app, list, &source, "replace");
-            false
+    let bytes = app.run(command, json!({})).and_then(|reply| {
+        reply["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode).ok_or_else(|| tl!("The preset export returned no data.").to_owned())
+    });
+    let bytes = match bytes {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            alerts::report_error(app, error);
+            return;
         }
-        Then::LoadInstead => true,
     };
-    let picked = app.pick_save(suggested, move |app, path| {
-        let write = app.services.write.as_mut().ok_or("no writer configured")?;
-        write(&path, &bytes)?;
-        // A browser download is no file the app can load again: only a file on disk is listed.
-        if list == List::Tools && !app.services.write_unconfirmed {
-            app.run("tool.presets.save", json!({"path": path, "listOnly": true}))?;
-            refresh_manager(app);
-        }
-        let template = match list {
-            List::Tools => tl!("Saved tool presets to {file}"),
-            List::Contours => tl!("Saved contours to {file}"),
+    let mut request = PickRequest::save(purpose).file_name(suggested).suggested_extension(extension).filter(list.title(), &[extension]);
+    if list == List::Tools && let Some(folder) = dialog_folder(&app.session) {
+        request = request.directory(folder);
+    }
+    let picked = app.ask_file_choice(request, move |app, picked| {
+        let result = match picked {
+            Picked::Cancelled => {
+                snapshot.check(app)?;
+                Value::Null
+            }
+            Picked::Failed(why) | Picked::Unavailable(why) => return Err(format!("{}: {why}", list.title())),
+            Picked::Downloaded(_) => return Err(tl!("The download cannot be confirmed.").to_owned()),
+            picked => {
+                let paths = crate::file_dialog::path_strings(&picked);
+                let [path] = paths.as_slice() else { return Err(crate::file_dialog::UNEXPECTED.into()) };
+                snapshot.write(app, path, &bytes)?;
+                let template = match list {
+                    List::Tools => tl!("Saved tool presets to {file}"),
+                    List::Contours => tl!("Saved contours to {file}"),
+                };
+                app.ui.status_error = false;
+                app.ui.status = crate::i18n::fmt(template, &[("file", &crate::file_open::display_name(path))]);
+                refresh_manager(app);
+                json!({"path": path})
+            }
         };
-        app.ui.status_error = false;
-        app.ui.status = crate::i18n::fmt(template, &[("file", &crate::file_open::display_name(&path))]);
-        if load_after {
-            load_replacing(app, list);
-        }
-        Ok(json!({"path": path}))
+        go_on(app, list, then);
+        Ok(result)
     });
     report_pick(app, picked);
 }
@@ -390,7 +451,9 @@ fn load_replacing(app: &mut PhotocraftApp, list: List) {
         List::Tools => ("tool.presets.load", SET_EXTENSION),
         List::Contours => ("layer.layerStyle.contours.load", "shc"),
     };
+    let snapshot = list.snapshot(app);
     let picked = app.pick_file_bytes_filtered(&[extension], move |app, name, bytes| {
+        snapshot.check(app)?;
         let data = photocraft_engine::paint::tile::b64_encode(&bytes);
         let file = crate::file_open::display_name(&name);
         match app.run(command, json!({"data": data, "mode": "replace"})) {

@@ -11,7 +11,7 @@ use photocraft_engine::presets::tools::{ToolPreset, builtin, print_size_set, typ
 use serde_json::json;
 use std::sync::Arc;
 
-use super::{ManagerReplaceQuestion, ManagerSaveQuestion, menu_entries, open_manager, take};
+use super::{List, ManagerReplaceQuestion, ManagerSaveQuestion, menu_entries, open_manager, take};
 use crate::dialogs::alerts;
 use crate::{PhotocraftApp, Services};
 
@@ -184,7 +184,16 @@ fn replace_loads_a_file_in_place_of_the_list() {
     app.run("layer.layerStyle.contours.new", json!({"contour": "Gaussian", "name": "Mine"})).unwrap();
     pick(&mut app, id, "contours", "Replace Contours…");
     assert!(alerts::prompt_tagged::<ManagerReplaceQuestion>(&app).is_none(), "Replace… asks no OK / Append question");
-    answer::<ManagerSaveQuestion>(&mut app, "alternate");
+    answer::<ManagerSaveQuestion>(&mut app, "proceed");
+    choose(&mut app, &files, Picked::Cancelled);
+    assert!(app.file_dialog_open(), "Cancel in Save As opens Load");
+    choose(&mut app, &files, Picked::Cancelled);
+    assert_eq!(user_contours(&mut app), ["Mine"]);
+    assert!(List::Contours.changed(&app), "Cancel in Load keeps the unsaved contour");
+
+    pick(&mut app, id, "contours", "Replace Contours…");
+    answer::<ManagerSaveQuestion>(&mut app, "proceed");
+    choose(&mut app, &files, Picked::Cancelled);
     assert_eq!(user_contours(&mut app), ["Mine"], "nothing changes before a file is chosen");
     choose(&mut app, &files, Picked::Contents(vec![("/sets/Set.shc".into(), shc)]));
     assert_eq!(user_contours(&mut app), set_contours(), "the file's contours take the list's place");
@@ -196,4 +205,93 @@ fn replace_loads_a_file_in_place_of_the_list() {
     assert!(no_save_question(&app), "unchanged tool presets go straight to the Load dialog");
     choose(&mut app, &files, Picked::Contents(vec![("/sets/Defaults.pcpresets".into(), bytes)]));
     assert_eq!(tools(&app), builtin(), "the file's presets take the list's place");
+}
+
+#[test]
+fn a_failed_write_keeps_the_edited_tools_and_contours() {
+    for (kind, list, reset) in [("tools", List::Tools, "Reset Tool Presets…"), ("contours", List::Contours, "Reset Contours…")] {
+        let files = Arc::new(ScriptedFiles::held());
+        let (mut app, id) = app(&files);
+        show(&mut app, id, kind);
+        new_tool_preset(&mut app, "Kept");
+        app.run("layer.layerStyle.contours.new", json!({"contour": "Cone", "name": "Kept"})).unwrap();
+        let before = (tools(&app), app.session.presets().contours.clone());
+        app.services.write = Some(Box::new(|_, _| Err("cancelled".into())));
+        pick(&mut app, id, kind, reset);
+        answer::<ManagerReplaceQuestion>(&mut app, "proceed");
+        answer::<ManagerSaveQuestion>(&mut app, "proceed");
+        choose(&mut app, &files, Picked::Paths(vec!["Kept".into()]));
+        assert!(app.ui.status_error);
+        assert_eq!(tools(&app), before.0);
+        assert_eq!(app.session.presets().contours, before.1);
+        assert!(list.changed(&app));
+        assert!(!app.file_dialog_open());
+    }
+}
+
+#[test]
+fn a_failed_picker_or_unconfirmed_download_does_not_open_load() {
+    for picked in [
+        Picked::Failed("cancelled".into()),
+        Picked::Unavailable("closed".into()),
+        Picked::Downloaded("Set".into()),
+        Picked::Paths(vec!["Set".into()]),
+    ] {
+        let files = Arc::new(ScriptedFiles::held());
+        let (mut app, id) = app(&files);
+        show(&mut app, id, "tools");
+        new_tool_preset(&mut app, "Kept");
+        let edited = tools(&app);
+        app.services.write = Some(Box::new(|_, _| Ok(())));
+        app.services.write_unconfirmed = true;
+        pick(&mut app, id, "tools", "Replace Tool Presets…");
+        answer::<ManagerSaveQuestion>(&mut app, "proceed");
+        choose(&mut app, &files, picked);
+        assert!(!app.file_dialog_open());
+        assert_eq!(tools(&app), edited);
+        assert!(List::Tools.changed(&app));
+    }
+}
+
+#[test]
+fn a_later_edit_survives_both_file_pickers() {
+    let files = Arc::new(ScriptedFiles::held());
+    let (mut app, id) = app(&files);
+    show(&mut app, id, "tools");
+    new_tool_preset(&mut app, "First");
+    pick(&mut app, id, "tools", "Text");
+    answer::<ManagerReplaceQuestion>(&mut app, "proceed");
+    answer::<ManagerSaveQuestion>(&mut app, "proceed");
+    new_tool_preset(&mut app, "Second");
+    let edited = tools(&app);
+    app.services.write = Some(Box::new(|_, _| panic!("the exported list is stale")));
+    choose(&mut app, &files, Picked::Paths(vec!["First.pcpresets".into()]));
+    assert_eq!(tools(&app), edited);
+    assert!(List::Tools.changed(&app));
+
+    pick(&mut app, id, "tools", "Replace Tool Presets…");
+    answer::<ManagerSaveQuestion>(&mut app, "alternate");
+    let file = app.run("tool.presets.save", json!({})).unwrap();
+    let bytes = photocraft_engine::paint::tile::b64_decode(file["data"].as_str().unwrap()).unwrap();
+    new_tool_preset(&mut app, "Third");
+    let edited = tools(&app);
+    choose(&mut app, &files, Picked::Contents(vec![("Earlier.pcpresets".into(), bytes)]));
+    assert_eq!(tools(&app), edited);
+    assert!(List::Tools.changed(&app));
+}
+
+#[test]
+fn an_empty_contour_export_does_not_install_the_replacement() {
+    let files = Arc::new(ScriptedFiles::held());
+    let (mut app, id) = app(&files);
+    app.run("layer.layerStyle.contours.new", json!({"contour": "Cone", "name": "One"})).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    app.run("layer.layerStyle.contours.save", json!({"path": dir.path().join("One.shc")})).unwrap();
+    app.run("layer.layerStyle.contours.delete", json!({"name": "One"})).unwrap();
+    pick(&mut app, id, "contours", "Contours");
+    answer::<ManagerReplaceQuestion>(&mut app, "proceed");
+    answer::<ManagerSaveQuestion>(&mut app, "proceed");
+    assert!(files.requests().is_empty());
+    assert!(user_contours(&mut app).is_empty());
+    assert!(List::Contours.changed(&app));
 }
