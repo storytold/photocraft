@@ -151,6 +151,8 @@ enum Body {
     Document,
     /// The active layer.
     Layer,
+    /// The mask page with no mask selected ([`Page::Mask`] while the layer is the target).
+    NoMask,
 }
 
 /// The two pages of an adjustment layer whose Properties have Adjustment and Mask tabs ([`tabbed_title`]).
@@ -294,9 +296,22 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     };
     // The shown layer keys the inspector too: it is not the active one on a live shape's page, and a value typed there must not carry over to another shape.
     let target = (doc.id, active, app.ui.mask_target, app.ui.vector_mask_target, app.ui.properties_layer, layer.map(|l| l.id));
+    // The page the header's buttons chose keys the inspector as well, so no body is replayed for the other page.
+    let pages = layer.filter(|l| page_buttons_for(&doc, l, selected)).map(|l| page_of(app, ui.ctx(), doc.id, l));
+    let target = (target, pages);
     // Photoshop shows the Document properties when nothing or the Background layer is selected,
     // with Align and Distribute above them when the Background is one of several (#4608).
     let shown = match layer {
+        // The header's buttons chose the page (#31686): the layer's while a mask is targeted, or the mask page with
+        // no mask targeted, which edits a vector mask that never lost its target (#31385) and else selects none.
+        Some(_) if pages.is_some_and(|p| p.page == Page::Layer) => Body::Layer,
+        Some(l) if pages.is_some_and(|p| p.page == Page::Mask) && !crate::mask_props_ui::targeted(app, l) && !crate::mask_props_ui::vector_targeted(app, l) => {
+            if pages.is_some_and(|p| p.fresh) && l.mask.is_none() {
+                Body::VectorMask
+            } else {
+                Body::NoMask
+            }
+        }
         Some(l) if crate::mask_props_ui::targeted(app, l) => Body::Mask,
         // New Invert and Posterize layers open on Adjustment even if creation supplied a vector mask.
         Some(l) if tabbed_title(&l.content).is_some() && app.ui.properties_layer == Some(l.id.0) => Body::Layer,
@@ -320,6 +335,14 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     if shown == Body::Layer && layer.is_some_and(|l| matches!(l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Invert))) {
         inspector = inspector.title_room(invert_tabs_room(ui)).title_control(move |ui, _, room| invert_tabs(ui, room, page_id));
     }
+    // A pixel, type or smart object layer's page buttons stand there too, and the header names the page shown (#31686).
+    if let (Some(l), Some(pages)) = (layer, pages) {
+        let tabs = PageTabs { layer: tl!(&kind_label(l)).to_string(), icon: kind_icon(l), mask: l.mask.is_some() || l.vector_mask.is_some() };
+        inspector = inspector.title_room(invert_tabs_room(ui)).title_control(move |ui, _, room| page_tabs(ui, room, &tabs, pages.page));
+        if pages.page == Page::Mask {
+            inspector = inspector.kind(tl!("Masks"));
+        }
+    }
     inspector.show(ui, |ui, _| {
         if combine && matches!(shown, Body::Document | Body::Layer) {
             crate::layer_props_ui::combine_shapes(app, ui);
@@ -337,6 +360,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
             Body::Mask if layer.frame.is_some() => crate::frame_tool::properties(app, ui, layer),
             Body::Mask => crate::mask_props_ui::properties(app, ui, layer),
             Body::VectorMask => crate::mask_props_ui::vector_properties(app, ui, layer),
+            Body::NoMask => crate::mask_props_ui::no_mask_properties(ui, layer),
             Body::Document => document_body(app, ui, selected),
             Body::Layer => {
                 let several = if page == MixedPage::Active { several_layers_box(app) } else { None };
@@ -559,6 +583,144 @@ fn adjustment_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, 
     super::adjustment_bottom_row::row(app, ui, id, adj);
 }
 
+/// The two pages of a pixel, type or smart object layer's Properties, which the header's buttons switch (#31686).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Page {
+    /// The layer's own controls.
+    Layer,
+    /// Its masks' controls.
+    Mask,
+}
+
+/// The page shown for a layer with page buttons, and whether its vector mask can be edited without its target.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+struct Pages {
+    page: Page,
+    /// The layer's vector mask has not lost its target since the layer became active: the mask page of a layer with
+    /// only a vector mask then edits it without the target (#31385).
+    fresh: bool,
+}
+
+/// What the panel showed last, kept in egui's temporary data as an Invert layer's page is: the page follows the mask
+/// targets until a header button picks one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct PageMemory {
+    doc: photocraft_doc::DocId,
+    layer: LayerId,
+    /// A mask of the layer was the target, and which.
+    pixel: bool,
+    vector: bool,
+    pages: Pages,
+}
+
+fn page_memory_id() -> egui::Id {
+    egui::Id::unique("properties-page-memory")
+}
+
+/// Whether `layer`'s Properties have the page buttons: one selected pixel, type or smart object layer that is no frame.
+/// Adjustment and fill layers, groups, artboards, shapes and several selected layers were not measured and keep the
+/// page of their target.
+fn page_buttons_for(doc: &photocraft_doc::Document, layer: &Layer, selected: usize) -> bool {
+    selected <= 1 && is_plain_kind(&layer.content) && layer.frame.is_none() && !crate::doc_props_ui::shows_document(doc, Some(layer.id))
+}
+
+/// The page of `layer`, a layer with page buttons, after what happened since the panel last ran:
+/// - a mask of the layer became the target: its mask page;
+/// - the pixel mask lost the target, or the layer has no mask any more: the layer page;
+/// - the vector mask lost the target on the mask page: that page stays, with no mask selected (#31385);
+/// - another layer became active: the mask page stays open for a pixel or smart object layer with a vector mask
+///   (#31385), else the page follows the target as before.
+///
+/// Running it again in the same frame changes nothing.
+fn page_of(app: &PhotocraftApp, ctx: &egui::Context, doc: photocraft_doc::DocId, layer: &Layer) -> Pages {
+    let (pixel, vector) = (crate::mask_props_ui::targeted(app, layer), crate::mask_props_ui::vector_targeted(app, layer));
+    let follows = if pixel || vector { Page::Mask } else { Page::Layer };
+    let memory = ctx.data(|data| data.get_temp::<PageMemory>(page_memory_id())).filter(|m| m.doc == doc);
+    let mut pages = match memory {
+        None => Pages { page: follows, fresh: true },
+        Some(m) if m.layer != layer.id => {
+            let stays = m.pages.page == Page::Mask && layer.vector_mask.is_some() && !matches!(layer.content, LayerContent::Text(_));
+            Pages { page: if stays { Page::Mask } else { follows }, fresh: true }
+        }
+        Some(m) if (pixel && !m.pixel) || (vector && !m.vector) => Pages { page: Page::Mask, fresh: m.pages.fresh },
+        Some(m) if m.vector && !vector && !pixel => Pages { page: m.pages.page, fresh: false },
+        Some(m) if m.pixel && !pixel && !vector => Pages { page: Page::Layer, fresh: m.pages.fresh },
+        Some(m) => m.pages,
+    };
+    if layer.mask.is_none() && layer.vector_mask.is_none() {
+        pages.page = Page::Layer;
+    }
+    ctx.data_mut(|data| data.insert_temp(page_memory_id(), PageMemory { doc, layer: layer.id, pixel, vector, pages }));
+    pages
+}
+
+/// A click on a mask thumbnail in the Layers panel opens the mask page, also when the mask is the target already and
+/// a header button had picked the layer page (#31686).
+pub(super) fn open_mask_page(ctx: &egui::Context) {
+    pick_page(ctx, Page::Mask);
+}
+
+/// Sets the page kept for the layer the panel last showed; nothing without one.
+fn pick_page(ctx: &egui::Context, page: Page) {
+    ctx.data_mut(|data| {
+        if let Some(mut memory) = data.get_temp::<PageMemory>(page_memory_id()) {
+            memory.pages.page = page;
+            data.insert_temp(page_memory_id(), memory);
+        }
+    });
+}
+
+/// The header's page buttons: the layer's, named by its kind, and the mask's while the layer has a mask.
+struct PageTabs {
+    layer: String,
+    icon: IconId,
+    mask: bool,
+}
+
+impl PageTabs {
+    fn face(&self, page: usize) -> (&str, IconId) {
+        if page == 0 { (&self.layer, self.icon.clone()) } else { (tl!("Masks"), IconId::new("layer_mask")) }
+    }
+}
+
+impl DisplayOrder<usize> for PageTabs {
+    fn len(&self) -> usize {
+        1 + usize::from(self.mask)
+    }
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        (*key < self.len()).then_some(*key)
+    }
+    fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+        Some(Cow::Borrowed(self.face(at).0))
+    }
+}
+
+impl ItemSource<usize> for PageTabs {}
+
+/// The page buttons as icon tabs in `room`, placed as an Invert layer's are ([`invert_tabs`]): the tab of the page
+/// shown is the selected one, and each keeps its name for assistive technology and as its tooltip. A click picks the
+/// page for the next frame; it changes no target and runs no command.
+fn page_tabs(ui: &mut egui::Ui, room: egui::Rect, tabs: &PageTabs, page: Page) {
+    let height = StyleCx::with_scoped(ui, &ThemeScope::new(), |cx| cx.control().height);
+    let rect = egui::Rect::from_center_size(room.center(), egui::vec2(room.width(), height));
+    let mut strip_ui = ui.new_child(egui::UiBuilder::new().id_salt(page_memory_id()).max_rect(rect));
+    let shown = usize::from(page == Page::Mask && tabs.mask);
+    let strip = TabStrip::new(Label::from(tl!("Properties pages"))).kind(TabKind::Icon).shown(shown).show_items(&mut strip_ui, tabs, &mut |key, _| {
+        let (label, icon) = tabs.face(*key);
+        Tab::new(Label::from(label.to_string())).icon(icon)
+    });
+    for event in strip.response.events {
+        if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
+            && let Some(key) = keys.into_iter().last()
+        {
+            pick_page(ui.ctx(), if key == 0 { Page::Layer } else { Page::Mask });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use egui::accesskit::Role;
@@ -624,3 +786,11 @@ mod tests {
         assert_eq!(b.y0, 30, "only horizontally");
     }
 }
+
+#[cfg(test)]
+#[path = "page_buttons_tests.rs"]
+mod page_buttons_tests;
+
+#[cfg(test)]
+#[path = "vector_mask_page_target_tests.rs"]
+mod vector_mask_page_target_tests;

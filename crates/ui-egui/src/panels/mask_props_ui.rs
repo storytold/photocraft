@@ -194,6 +194,25 @@ fn refine_row(ui: &mut egui::Ui, greyed: bool) {
     });
 }
 
+/// The mask page while the layer, not one of its masks, is targeted (#31686), and once a vector mask lost its target
+/// (#31385): it says that no mask is selected, Density and Feather are empty and greyed, and so is the Refine row.
+/// Nothing here runs a command.
+pub fn no_mask_properties(ui: &mut egui::Ui, layer: &Layer) {
+    with_env(
+        ui,
+        |set| set.id_salt = Some(egui::Id::unique((layer.id, "no-mask"))),
+        |ui| {
+            Section::new(tl!("Masks")).show(ui, |ui, _| {
+                craft::ui::display::Text::new(tl!("No mask selected")).shade(craft::ui::display::Shade::Muted).show(ui);
+                for (label, max, unit) in [(tl!("Density"), 100.0, UnitKind::Percent), (tl!("Feather"), 1000.0, UnitKind::Pixels)] {
+                    SliderField::new(label, Bind::given(0.0), 0.0..=max).unit_kind(unit).enabled(false).blank_when_disabled().show(ui);
+                }
+                refine_row(ui, true);
+            });
+        },
+    );
+}
+
 #[cfg(test)]
 #[path = "mask_refine_row_width_tests.rs"]
 mod mask_refine_row_width_tests;
