@@ -823,6 +823,8 @@ pub struct Opened {
     pub order: Vec<String>,
     /// Files that were skipped (corrupt, oversized, missing tips).
     pub warnings: Vec<String>,
+    /// The same for libraries, apart from the others: no brush, pattern or action depends on them.
+    pub library_problems: Vec<String>,
     /// Recorded actions (`actions.json`). Empty when the file is missing or unreadable.
     pub actions: ActionList,
     /// The stored action ids of a PhotoCraft file and the names loading gave them, for the
@@ -914,7 +916,7 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
     let actions_skipped = loaded_actions.is_none();
     let (actions, action_ids) = loaded_actions.unwrap_or_default();
     let (patterns, pattern_files) = patterns::load(backend.as_ref(), &mut warnings);
-    warnings.extend(libraries::check(backend.as_ref()));
+    let library_problems = libraries::check(backend.as_ref());
     let mut store = PresetStore {
         backend,
         synced_rev: None,
@@ -990,7 +992,7 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
     let hidden_builtins = index.as_ref().map(|i| i.hidden_builtins.clone()).unwrap_or_default();
     let order = index.as_ref().map(|i| i.order.clone()).unwrap_or_default();
     store.index = index;
-    Opened { store, presets, hidden_builtins, order, warnings, actions, action_ids, patterns }
+    Opened { store, presets, hidden_builtins, order, warnings, library_problems, actions, action_ids, patterns }
 }
 
 /// `actions.json`: a missing file is an empty list. Anything else unreadable is a warning.
@@ -1637,7 +1639,8 @@ impl PresetStoreExt for Session {
         if let Err(error) = self.slot::<Option<PresetStore>>() {
             return vec![format!("the preset store was not attached: {error}")];
         }
-        let Opened { store, presets, hidden_builtins, order, mut warnings, actions: disk, action_ids, patterns } = opened;
+        let Opened { store, presets, hidden_builtins, order, mut warnings, library_problems, actions: disk, action_ids, patterns } = opened;
+        warnings.extend(library_problems);
         let builtins = crate::pattern_cmds::builtin();
         let mut by_id: HashMap<String, usize> = HashMap::new();
         for (i, q) in self.patterns.items.iter().enumerate() {

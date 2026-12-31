@@ -132,6 +132,7 @@ struct State {
     error: Option<String>,
     rejected: BTreeMap<String, String>,
     preserve_tips: bool,
+    library_problems: Vec<String>,
 }
 
 #[derive(Clone, Default)]
@@ -139,13 +140,14 @@ pub struct Bridge(Arc<Mutex<State>>);
 
 pub fn session(backend: Bridge) -> (Session, Vec<String>) {
     let mut session = Session::new();
-    let opened = preset_store::open(Box::new(backend.clone()));
+    let mut opened = preset_store::open(Box::new(backend.clone()));
     if opened.store.actions_load_failed() {
         backend.quarantine_actions("Browser Actions definitions could not be loaded".into());
     }
     // An unreadable group may reference any tip, including one shared with a good group.
     // Keep all tips until the damaged library can be recovered; unrelated edits still save.
     backend.state().preserve_tips = !opened.warnings.is_empty();
+    backend.state().library_problems = std::mem::take(&mut opened.library_problems);
     let warnings = session.attach_preset_store(opened);
     (session, warnings)
 }
@@ -319,6 +321,11 @@ impl Bridge {
             .or_else(|| {
                 s.actions_unsynced.then(|| SaveWarning::Actions("Browser Actions definitions could not be staged".into(), Some(ActionRecovery::Preserve)))
             })
+    }
+
+    /// The libraries that could not be read when the session was made.
+    pub fn library_problems(&self) -> Vec<String> {
+        self.state().library_problems.clone()
     }
 
     pub fn unsaved(&self) -> bool {
@@ -639,6 +646,19 @@ mod tests {
         s.execute("brush.presets.delete", json!({"name":"Browser seam brush"})).unwrap();
         let (loaded, _) = session(b);
         assert_eq!(s.tools.presets, loaded.tools.presets);
+    }
+
+    #[test]
+    fn a_damaged_library_is_no_brush_problem_and_keeps_no_tips() {
+        for (name, keeps) in [("libraries/0123456789abcdef.json", false), ("bad.pcbrushes", true)] {
+            let b = Bridge::default();
+            b.load(name, b"corrupt".to_vec()).unwrap();
+            b.load("tips/a.pctip", vec![1]).unwrap();
+            let (_, warnings) = session(b.clone());
+            assert_eq!((warnings.is_empty(), b.library_problems().is_empty()), (!keeps, keeps), "{name}");
+            b.remove("tips/a.pctip").unwrap();
+            assert_eq!(b.read("tips/a.pctip", 100).is_ok(), keeps, "{name}");
+        }
     }
 
     #[test]

@@ -106,6 +106,7 @@ pub fn start() {
                     let served: Served = Arc::default();
                     load_font_manifest(served.clone(), cc.egui_ctx.clone());
                     let (session, warnings) = crate::preset_bridge::session(presets.clone());
+                    let library_problems = presets.library_problems();
                     let actions_revision = session.actions().list.revision();
                     preset_warnings.extend(warnings);
                     let drag = listen_drag(&pen_target);
@@ -120,14 +121,12 @@ pub fn start() {
                     services.load_prefs = Some(Box::new(move || initial.take().unwrap_or_else(stored_preferences)));
                     let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services);
                     find_bindings.set(active_find_bindings(&app));
-                    if !preset_warnings.is_empty() {
-                        photocraft_ui_egui::notices::post(
-                            &mut app,
-                            i18n::t("Some brush presets could not be loaded"),
-                            preset_warnings,
-                            photocraft_ui_egui::notices::Tone::Bad,
-                            None,
-                        );
+                    let notices = [
+                        (i18n::t("Some brush presets could not be loaded"), preset_warnings),
+                        (i18n::t("Some libraries could not be loaded"), library_problems),
+                    ];
+                    for (title, problems) in notices.into_iter().filter(|(_, problems)| !problems.is_empty()) {
+                        photocraft_ui_egui::notices::post(&mut app, title, problems, photocraft_ui_egui::notices::Tone::Bad, None);
                     }
                     listen_pen(&pen_target, app.stylus.feed.clone());
                     app.set_theme(&cc.egui_ctx, AppTheme::pro());
