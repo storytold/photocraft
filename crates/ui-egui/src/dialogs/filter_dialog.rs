@@ -36,6 +36,7 @@ pub(crate) mod emboss_angle;
 pub(crate) mod filter_presets;
 pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_preset;
 pub(crate) use filter_presets::reconcile as reconcile_filter_presets;
+pub(crate) mod render_layout;
 pub(crate) mod rows;
 pub(crate) mod warp_text_styles;
 pub(crate) use color_settings_presets::{
@@ -1767,6 +1768,8 @@ fn builder(
         }
         // A smart-filter edit stores seed 0 as it is and re-renders the fixed seed-0 clouds, so its preview stays.
         let previewing = preview && (smart_edit || !draws_new_clouds(&key, || command_params(&key, fields)));
+        // Flame and Picture Frame: the rows on a Basic and an Advanced tab, the Preset menu above them (#30309, #31603).
+        let params = render_layout::tabbed(&key, params, fields);
         let mut dialog = ParamDialog::command(key.clone(), title.clone(), params)
             .values(Bind::bound(fields))
             .reset_to(reset)
@@ -1811,6 +1814,9 @@ fn builder(
                 ("load".to_owned(), FooterButton::new(tl!("Load…").to_string(), DialogRole::Other).stays_open(true)),
                 ("save".to_owned(), FooterButton::new(tl!("Save…").to_string(), DialogRole::Other).stays_open(true)),
             ]);
+        }
+        if render_layout::owns(&key) {
+            dialog = dialog.extra_buttons(vec![render_layout::reset_button()]);
         }
         if !cfg!(target_arch = "wasm32") && offers_profile_load(&key) {
             dialog = dialog.extra_buttons(vec![("load".to_owned(), FooterButton::new(tl!("Load…").to_string(), DialogRole::Other).stays_open(true))]);
@@ -2007,14 +2013,17 @@ fn usable_working_rgb(app: &PhotocraftApp, id: DialogId, path: &str) -> bool {
 }
 
 /// How `command`'s dialog lays out: Edit › Fade has its buttons in a column right of its rows, OK above Cancel and the
-/// Preview box under them, as in the reference application (#13815), and so has Replace Color (#26058); every other
-/// dialog stacks its rows over the buttons.
+/// Preview box under them, as in the reference application (#13815), and so has Replace Color (#26058); Flame and
+/// Picture Frame have the preview beside their tabs (#30309, #31603); every other dialog stacks its rows over the
+/// buttons.
 fn layout_of(command: &str) -> ParamLayout {
     if command == super::fade_modes::COMMAND || command == REPLACE_COLOR {
         ParamLayout::Below
     } else if command == color_settings_presets::COMMAND {
         // Color Settings' option groups as groups, captions before their controls (#14227).
         ParamLayout::Document
+    } else if render_layout::owns(command) {
+        ParamLayout::Beside
     } else {
         ParamLayout::Stacked
     }

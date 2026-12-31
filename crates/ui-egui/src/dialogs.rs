@@ -301,6 +301,13 @@ pub(crate) mod params {
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(filter_dialog::offers_profile_load, filter_dialog::run)
         },
+        // Flame and Picture Frame report their Reset button (#30309, #31603).
+        ParamFamily {
+            check: Some(filter_dialog::check),
+            footer: Some(filter_dialog::render_layout::footer),
+            cancel: Some(filter_dialog::cancel),
+            ..ParamFamily::new(filter_dialog::render_layout::owns, filter_dialog::run)
+        },
         ParamFamily { check: Some(filter_dialog::check), cancel: Some(filter_dialog::cancel), ..ParamFamily::new(filter_dialog::owns, filter_dialog::run) },
     ];
 
@@ -951,7 +958,11 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     find_replace_ui::show(app, ui.ctx());
     match_font_ui::show(app, ui.ctx());
     image_processor_ui::feed_source_availability(app, ui.ctx());
-    history_copy::run_host(app, ui);
+    {
+        // Flame and Picture Frame hide the rows of their other tab while they are drawn (#30309, #31603).
+        let _drawing = crate::filter_dialog::render_layout::drawing();
+        history_copy::run_host(app, ui);
+    }
     take_results(app, &ui.ctx().clone());
 }
 
