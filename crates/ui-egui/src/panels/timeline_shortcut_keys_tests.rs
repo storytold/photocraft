@@ -253,3 +253,46 @@ fn shortcut_keys_step_playhead_only_when_enabled_and_timeline_focused() {
         "text field keys must not move the timeline playhead",
     );
 }
+
+#[test]
+fn shared_group_tab_strip_keeps_arrow_key_navigation_while_body_keeps_shortcuts() {
+    let files = Arc::new(MemoryFiles::default());
+    let mut h = launch(&files, |app| {
+        app.run("file.new", json!({ "width": 200, "height": 200 })).unwrap();
+        app.run("timeline.create", json!({ "duration": 150, "fps": 30.0 })).unwrap();
+        app.run("timeline.setFrame", json!({ "frame": 10 })).unwrap();
+    });
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.move", json!({ "panel": "history", "anchor": "timeline", "zone": "center" })).unwrap();
+    h.run_steps(6);
+    crate::panel_docking::show_panel(h.state_mut(), "timeline", Some(true)).unwrap();
+    set_shortcut_keys(h.state_mut(), &ctx, true);
+    h.run_steps(6);
+
+    assert!(crate::panel_docking::is_front(h.state(), "timeline"));
+    assert!(h.query_by_role_and_label(Role::Tab, "History").is_some(), "History must share Timeline's tab strip");
+    h.get_by_role_and_label(Role::Tab, "Timeline").focus();
+    h.run_steps(4);
+
+    // Arrow keys on the shared group's tab strip move the tab lead (Enter activates) instead of stepping the playhead.
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(4);
+    assert_eq!(current_frame(&h), 10, "Right on tab strip must not step the playhead");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(6);
+    assert!(crate::panel_docking::is_front(h.state(), "history"), "Right + Enter on tab strip must switch to History");
+
+    h.key_press(egui::Key::Home);
+    h.run_steps(4);
+    assert_eq!(current_frame(&h), 10, "Home on tab strip must not jump the playhead");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(6);
+    assert!(crate::panel_docking::is_front(h.state(), "timeline"), "Home + Enter on tab strip must return to Timeline");
+
+    // Once focus enters Timeline's body, shortcut keys step the playhead normally.
+    h.get_by_label("Playhead").focus();
+    h.run_steps(4);
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(4);
+    assert_eq!(current_frame(&h), 11, "Right inside Timeline body steps the playhead");
+}

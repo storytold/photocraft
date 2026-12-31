@@ -13,11 +13,10 @@ use craft::timeline::ui::{TransportBar, TransportButton};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{Bind, Gap, Props as _, Scroll, Show as _, ShowContainer as _, clicked};
 use craft::ui::display::{Shade, Text};
-use craft::ui::docking::DockCommands;
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::{Notice, NoticeLayout};
-use craft::ui::runtime::commands::{CommandScope, CommandSet as _, focus_within};
+use craft::ui::runtime::commands::{CommandScope, focus_within};
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::{focused_rec, keyboard_in_menu};
 use craft::ui::runtime::frame::request_repaint_after;
@@ -32,7 +31,7 @@ use crate::PhotocraftApp;
 /// Scope key under which the panel menu's "Enable Timeline Shortcut Keys" option is remembered across launches.
 const SHORTCUT_KEYS_SCOPE: &str = "photocraft.timeline.shortcutKeys";
 
-/// Command scope used when [`body`] is shown outside a dock group (such as standalone panel tests).
+/// Command scope wrapping [`body`]'s own controls so the dock group's tab strip stays outside shortcut-key capture.
 const PANEL_SCOPE: CommandScope = CommandScope::new("timelinePanel");
 
 /// Plain navigation keys that step the playhead while Timeline Shortcut Keys are enabled and focus sits in the panel.
@@ -106,10 +105,7 @@ fn shortcut_owner() -> egui::Id {
 }
 
 fn shortcut_scope_id(ui: &egui::Ui) -> Option<egui::Id> {
-    let env = Env::of(ui);
-    let view = env.view();
-    let chain = view.command_chain();
-    chain.innermost(DockCommands::SCOPE.name()).or_else(|| chain.innermost(PANEL_SCOPE.name()))
+    Env::of(ui).view().command_chain().innermost(PANEL_SCOPE.name())
 }
 
 fn menu_or_popup_open(ctx: &egui::Context) -> bool {
@@ -131,9 +127,8 @@ fn handle_shortcut_keys(app: &mut PhotocraftApp, ui: &egui::Ui, created: bool, h
     if !focused_here || menu_or_popup_open(&ctx) || text_or_recorder_focused(&ctx) {
         return None;
     }
-    let mut group_rect = ui.max_rect();
-    group_rect.min.y -= Env::of(ui).tokens.size.panel_header;
-    if pointer::press_state(&ctx).press.is_some_and(|press| press.button == PointerButton::Primary && !group_rect.contains(press.origin)) {
+    let body_rect = ui.max_rect();
+    if pointer::press_state(&ctx).press.is_some_and(|press| press.button == PointerButton::Primary && !body_rect.contains(press.origin)) {
         ctx.request_repaint();
         return None;
     }
@@ -229,7 +224,11 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if shortcut_scope_id(ui).is_some() {
         draw(app, ui);
     } else {
-        Stack::new().fill().gap(Gap::None).command_scope(PANEL_SCOPE).show(ui, |ui, _| draw(app, ui));
+        let spacing = ui.spacing().item_spacing;
+        Stack::new().fill().gap(Gap::None).command_scope(PANEL_SCOPE).show(ui, |ui, _| {
+            ui.spacing_mut().item_spacing = spacing;
+            draw(app, ui);
+        });
     }
 }
 
