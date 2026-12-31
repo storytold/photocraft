@@ -31,6 +31,8 @@ pub mod channel_noise;
 #[cfg(test)]
 mod clouds_tiling_tests;
 #[cfg(test)]
+mod color_halftone_grid_origin_tests;
+#[cfg(test)]
 mod color_halftone_lab_tests;
 pub mod color_to_alpha;
 pub mod content_aware;
@@ -50,9 +52,13 @@ mod dust_and_scratches_window_tests;
 pub mod erase;
 pub mod exif;
 pub mod faces;
+#[cfg(test)]
+mod facet_result_tests;
 pub mod features;
 #[cfg(test)]
 mod filter_gallery_diffuse_glow_tests;
+#[cfg(test)]
+mod filter_gallery_displacement_colors_tests;
 #[cfg(test)]
 mod filter_gallery_glass_tests;
 #[cfg(test)]
@@ -71,6 +77,8 @@ mod image;
 pub mod inpaint;
 pub mod lcp;
 pub mod lens;
+#[cfg(test)]
+mod lens_blur_noise_tests;
 mod lens_flare;
 #[cfg(test)]
 mod lens_flare_brightness_tests;
@@ -940,6 +948,53 @@ pub struct Ctx {
     pub alpha: bool,
 }
 
+/// Lens Blur for one tile. The full-range noise scaling was measured only for 8-bit RGB
+/// documents; every other mode and depth (16-bit, 32-bit, CMYK, Lab, Indexed, Multichannel, ...)
+/// keeps the earlier, weaker scaling when `legacy_noise` is set.
+fn lens_blur_kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx, legacy_noise: bool) -> Vec<f32> {
+    let FilterParams::LensBlur {
+        radius,
+        blades,
+        curvature,
+        rotation,
+        depth,
+        focal_distance,
+        invert_depth,
+        brightness,
+        threshold,
+        noise,
+        distribution,
+        monochromatic,
+        seed,
+        depth_map,
+    } = params
+    else {
+        return Vec::new();
+    };
+    blur2::lens_blur(
+        src,
+        out,
+        ctx,
+        &blur2::LensSpec {
+            radius: *radius,
+            blades: *blades,
+            curvature: *curvature,
+            rotation: *rotation,
+            depth: *depth,
+            focal: *focal_distance,
+            invert: *invert_depth,
+            brightness: *brightness,
+            threshold: *threshold,
+            noise: *noise,
+            distribution: *distribution,
+            mono: *monochromatic,
+            seed: *seed,
+            depth_map: depth_map.as_deref(),
+            legacy_noise,
+        },
+    )
+}
+
 /// Runs `f`, a filter applied to one of the document's colour channels alone, so that High Pass
 /// in a 16-bit Lab document keeps adding 0.5 to a and b (#30324).
 pub fn with_one_channel<R>(f: impl FnOnce() -> R) -> R {
@@ -1079,42 +1134,10 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
             },
         ),
         FilterParams::SmartBlur { radius, threshold, quality, mode } => blur2::smart_blur(src, out, ctx, *radius, *threshold, *quality, *mode),
-        FilterParams::LensBlur {
-            radius,
-            blades,
-            curvature,
-            rotation,
-            depth,
-            focal_distance,
-            invert_depth,
-            brightness,
-            threshold,
-            noise,
-            distribution,
-            monochromatic,
-            seed,
-            depth_map,
-        } => blur2::lens_blur(
-            src,
-            out,
-            ctx,
-            &blur2::LensSpec {
-                radius: *radius,
-                blades: *blades,
-                curvature: *curvature,
-                rotation: *rotation,
-                depth: *depth,
-                focal: *focal_distance,
-                invert: *invert_depth,
-                brightness: *brightness,
-                threshold: *threshold,
-                noise: *noise,
-                distribution: *distribution,
-                mono: *monochromatic,
-                seed: *seed,
-                depth_map: depth_map.as_deref(),
-            },
-        ),
+        // The context carries neither the sample depth nor the document's mode, so a direct call
+        // keeps the earlier noise scaling that is right for every depth; `apply_tiled_with_impl`
+        // picks the full scaling for 8-bit RGB documents.
+        FilterParams::LensBlur { .. } => lens_blur_kernel(params, src, out, ctx, true),
         FilterParams::ShapeBlur { radius, shape } => blur2::shape_blur(src, out, ctx, *radius, *shape),
         FilterParams::CustomShapeBlur { radius, kernel } => kernel
             .as_ref()
@@ -1845,6 +1868,15 @@ fn apply_tiled_with_impl(
                         .and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, radius, scale, ctl, sharpen::smart_combine(amount, reduce_noise)));
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
                 }
+                // A kernel is told neither the depth nor the document's mode (Indexed and Multichannel
+                // layers are RGB too), so the tile code picks Lens Blur's noise scaling.
+                FilterParams::LensBlur { .. } => Some(lens_blur_kernel(
+                    params,
+                    src,
+                    *t,
+                    &ctx,
+                    !rgb_document || fmt.mode != photocraft_color::ColorMode::Rgb || fmt.sample != photocraft_color::SampleType::U8,
+                )),
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
                 FilterParams::HsbHsl { input, output } if rgb_document => Some(other2::hsb_hsl(src, *t, &ctx, input, output, fmt.sample)),
                 FilterParams::TraceContour { level, upper } => Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample)),
@@ -2224,6 +2256,8 @@ mod extrude_grid_tests;
 #[cfg(test)]
 mod extrude_level_height_tests;
 #[cfg(test)]
+mod extrude_pyramid_tests;
+#[cfg(test)]
 mod extrude_side_shade_tests;
 #[cfg(test)]
 mod filter_gallery_glowing_edges_transparency_tests;
@@ -2244,6 +2278,8 @@ mod filter_gallery_patchwork_squares_tests;
 #[cfg(test)]
 mod filter_gallery_photocopy_tests;
 #[cfg(test)]
+mod filter_gallery_spatter_colors_tests;
+#[cfg(test)]
 mod filter_gallery_stained_glass_light_tests;
 #[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;
@@ -2251,6 +2287,8 @@ mod filter_gallery_texturizer_relief_tests;
 mod high_pass_lab16_neutral_tests;
 #[cfg(test)]
 mod high_pass_small_radius_tests;
+#[cfg(test)]
+mod mezzotint_strokes_tests;
 #[cfg(test)]
 mod minimum_maximum_transparency_tests;
 #[cfg(test)]
@@ -2276,6 +2314,8 @@ mod reduce_noise_jpeg_tests;
 #[cfg(test)]
 mod reduce_noise_sharpen_tests;
 #[cfg(test)]
+mod reduce_noise_strength_tests;
+#[cfg(test)]
 mod ripple_pattern_tests;
 #[cfg(test)]
 mod shear_curve_interpolation_tests;
@@ -2290,6 +2330,8 @@ mod tiles_grid_tests;
 mod clouds_cmyk_tests;
 #[cfg(test)]
 mod twirl_mapping_tests;
+#[cfg(test)]
+mod wind_streak_length_tests;
 
 #[cfg(test)]
 mod find_edges_transparency_tests;

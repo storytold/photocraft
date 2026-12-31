@@ -100,3 +100,22 @@ fn the_pixels_parameter_still_copies_the_text_as_pixels() {
     let copy = LayerId(s.execute(COPY, json!({"pixels": true})).unwrap()["layer"].as_u64().unwrap());
     assert!(matches!(s.active().unwrap().doc.layer(copy).unwrap().content, LayerContent::Raster(_)));
 }
+
+/// Several selected layers are copied whole (#30549), so neither the refusal nor the active layer's lock stops them.
+#[test]
+fn a_type_layer_among_several_selected_ones_is_copied_as_type() {
+    for locked in [false, true] {
+        let (mut s, first) = with_type();
+        s.execute("type.create", json!({"text": "Yo", "size": 30, "x": 10, "y": 55})).unwrap();
+        s.execute("layer.select", json!({"layer": first.0, "mode": "add"})).unwrap();
+        if locked {
+            s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+        }
+        select_all(&mut s);
+        assert_eq!(s.active().unwrap().selected_layers().len(), 2);
+        s.execute(COPY, json!({})).unwrap();
+        let layers = &s.active().unwrap().doc.layers;
+        assert_eq!(layers.len(), 5, "locked: {locked}");
+        assert!(layers.iter().skip(1).all(|l| matches!(l.content, LayerContent::Text(_))), "locked: {locked}");
+    }
+}

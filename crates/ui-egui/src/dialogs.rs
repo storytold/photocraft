@@ -783,6 +783,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     convert_layers_filters_prompt::answer,
     convert_smart_filters_info::answer,
     flatten_hidden_alert::answer,
+    merge_spot_prompt::answer,
     purge_prompt::answer,
     mode_change_vibrance::answer,
     grayscale_mode_prompt::answer,
@@ -1087,6 +1088,8 @@ pub fn open_command_dialog(app: &mut PhotocraftApp, command: &str, label: &str) 
 /// moved, it would replace what the dialog itself remembers.
 /// Conditional Mode Change keeps only the last converting dialog run here (#13680).
 /// Data Sets as Files keeps only completed exports here (#13765).
+/// Make Selection keeps its last Feather Radius and Anti-aliased here for its dialog, the Paths panel's load button and
+/// scripts (#29272).
 const ENGINE_READ: &[&str] = &[
     "ui.layersPanelOptions",
     "file.print",
@@ -1096,6 +1099,7 @@ const ENGINE_READ: &[&str] = &[
     photocraft_engine::fill_cmds::REMEMBERED_COLOR,
     crate::view_cmds::dialogs::LAYER_COMPS_TO_FILES,
     crate::view_cmds::dialogs::DATA_SETS,
+    photocraft_engine::vector_cmds::MAKE_SELECTION,
 ];
 
 /// Preference entries a panel saves and restores itself, by key: the Brushes panel's view (#23603).
@@ -1257,6 +1261,8 @@ pub(super) mod camera_raw_scope_ui;
 pub mod camera_raw_ui;
 pub(crate) mod canvas_input;
 pub mod channel_options_ui;
+#[cfg(test)]
+mod color_decontaminate_reset_tests;
 #[cfg(test)]
 mod color_lookup_dialog_tests;
 #[cfg(test)]
@@ -1518,6 +1524,7 @@ mod convert_smart_filters_info_tests;
 pub(crate) mod flatten_hidden_alert;
 #[cfg(test)]
 mod flatten_hidden_alert_tests;
+pub(crate) mod merge_spot_prompt;
 #[cfg(test)]
 mod mezzotint_last_type_tests;
 #[cfg(test)]

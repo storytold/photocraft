@@ -609,6 +609,8 @@ pub struct PathWalker {
     min_distance_step: f64,
     /// First point, emitted lazily once the initial direction is known.
     pending_first: Option<StrokePoint>,
+    /// Hold the first step until the path moves, so it has a direction (see `PathWalker::aim_first`).
+    aim_first: bool,
     initial_dir: Option<f32>,
     dir: f32,
     step: u64,
@@ -653,6 +655,7 @@ impl PathWalker {
             next_at: 0.0,
             min_distance_step: 0.25,
             pending_first: None,
+            aim_first: false,
             initial_dir: None,
             dir: 0.0,
             step: 0,
@@ -669,6 +672,14 @@ impl PathWalker {
             open_end: false,
             held: None,
         }
+    }
+
+    /// Wait with the first step while the path rests on its first point, for a tip that turns with the
+    /// stroke: Smoothing repeats the press point before it moves on, and a step taken there has no
+    /// direction (#35266). A stroke that never moves takes the step in [`PathWalker::finish`].
+    fn aim_first(mut self) -> Self {
+        self.aim_first = true;
+        self
     }
 
     /// Also step on the stroke's last point when spacing did not land on it, so the stroke ends
@@ -816,7 +827,8 @@ impl PathWalker {
         if len > 1e-9 {
             self.note_direction(dx, dy);
         }
-        if let Some(f) = self.pending_first.take() {
+        let aiming = self.aim_first && self.initial_dir.is_none();
+        if !aiming && let Some(f) = self.pending_first.take() {
             if let Some(g) = self.grid {
                 self.cell = Some(StrokePoint { x: grid_cell(f.x, g), y: grid_cell(f.y, g), ..f });
             }
@@ -1817,6 +1829,11 @@ impl DabGenerator {
         let interval = brush.build_up.then(|| 1000.0 / f64::from(brush.build_up_rate.clamp(0.1, 1000.0)));
         let dual_on = brush.dual_brush.enabled;
         let mut walker = if brush.spacing_enabled { PathWalker::new(interval) } else { PathWalker::new(interval).speed_spacing(SPEED_SPACING_MS) };
+        // Build-up lays dabs in time from the press on, before there is a direction, as in the reference.
+        let along_stroke = brush.shape_dynamics.enabled && matches!(brush.shape_dynamics.angle.control, Control::Direction | Control::InitialDirection);
+        if along_stroke && brush.smoothing.enabled && interval.is_none() {
+            walker = walker.aim_first();
+        }
         // A small aliased tip whose dabs are at most a pixel apart steps pixel by pixel (#2139).
         // The Block's square follows the pointer's sub-pixel position, so it steps on the line
         // itself and ends on its last point (#17667).
@@ -1845,6 +1862,16 @@ impl DabGenerator {
             stationary_airbrush: None,
             background_spacing: None,
         }
+    }
+
+    /// Lay the first dab at the press, before the path has a direction, as a stroke without
+    /// `PathWalker::aim_first` does. For a stroke whose live preview cannot show a held first dab:
+    /// the retouching tools, which have no finishing preview (their effect carries state from dab to
+    /// dab, so it cannot run on a copy at every sample).
+    #[must_use]
+    pub fn at_press(mut self) -> Self {
+        self.walker.aim_first = false;
+        self
     }
 
     pub(crate) fn use_stationary_airbrush(&mut self) {

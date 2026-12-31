@@ -158,10 +158,8 @@ impl Session {
         if id == "filter.render.tree" {
             crate::render_cmds::smart_object_refusal(self, &run_params)?;
         }
-        // An empty Box Blur target is refused before dispatch drops a floating selection (#27243).
-        if id == crate::filters::BOX_BLUR_ID && crate::float_cmds::drops_for(self, id) {
-            crate::filters::box_blur_empty_refusal(self, &run_params)?;
-        }
+        // An empty Box Blur / Minimum target is refused before dispatch drops a floating selection (#27243, #30898).
+        crate::filters::pre_drop_empty_refusal(self, id, &run_params)?;
         // An empty Black & White target stays enabled, but must refuse before dispatch drops a
         // floating selection: dropping it would move the selection and add a History step.
         // Shadows/Highlights likewise (#26564).
@@ -257,9 +255,9 @@ impl Session {
         if id == "image.trim" && crate::float_cmds::drops_for(self, id) {
             crate::image_cmds::trim_refusal(self, &run_params)?;
         }
-        // Bitmap with a seed that is no unsigned 32-bit integer likewise.
+        // Bitmap that the conversion refuses (a bad seed or method, an output or off-canvas pixels too large to resample) likewise.
         if id == "image.mode.bitmap" && crate::float_cmds::drops_for(self, id) {
-            crate::mode_cmds::bitmap_seed_refusal(params)?;
+            crate::mode_cmds::bitmap_refusal(self, params)?;
         }
         // Make Selection with a wrong `subpaths` list likewise (#29267).
         if crate::float_cmds::drops_for(self, id) {
@@ -772,6 +770,11 @@ impl Session {
         let mut doc = (*before).clone();
         let mut active = st.active_layer;
         let r = f(&mut doc, &mut active)?;
+        // Without an artboard there is no shown position to keep, so the first one made later counts from the
+        // canvas corner: growth with no board (Auto-Align Layers) or deleting the last one leaves no shift (#31362).
+        if !doc.has_artboards() {
+            doc.artboard_origin = [0, 0];
+        }
         if !prepared {
             Self::prepare_edit_document(&before, &mut doc, restrict, filter_mask_layer, &ctx)?;
         }

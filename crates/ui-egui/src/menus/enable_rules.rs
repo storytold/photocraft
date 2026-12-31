@@ -39,12 +39,10 @@ fn is_locked_drawing(id: &str) -> bool {
     matches!(id, "filter.render.flame" | "filter.render.pictureFrame" | "filter.render.tree")
 }
 
-/// Filter › Render › Tree… is greyed while a smart object is active (#32299) and anything but its
-/// layer mask is targeted (its pixels, a filter mask, an alpha channel or Quick Mask), the targets
-/// the engine refuses; a targeted layer mask was not measured and keeps today's state. Kept outside
-/// [`locked_layer_blocks`] so `shortcut_dispatch` does not report "the layer is locked".
-fn smart_object_blocks_tree(app: &crate::PhotocraftApp, id: &str) -> bool {
-    if id != "filter.render.tree" || crate::canvas::paint_target(app) == "mask" {
+/// Tree and Picture Frame are greyed on a smart object (#32299, #31617). A targeted layer mask keeps its
+/// previous state. Keep this separate from [`locked_layer_blocks`] so a shortcut does not report a lock.
+fn smart_object_blocks_drawing(app: &crate::PhotocraftApp, id: &str) -> bool {
+    if !matches!(id, "filter.render.tree" | photocraft_engine::render_cmds::PICTURE_FRAME) || crate::canvas::paint_target(app) == "mask" {
         return false;
     }
     let Some(st) = app.session.active() else { return false };
@@ -240,7 +238,18 @@ fn kind_blocks(id: &str, l: &Layer) -> bool {
                 && !matches!(c, LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Fill(_) | LayerContent::Smart(_))
         }
         "layer.rasterize.layerStyle" => !photocraft_engine::rasterize_style_cmds::can_bake(l),
-        "layer.layerStyle.copyLayerStyle" | "layer.layerStyle.clear" => l.effects.items.is_empty(),
+        // Clear restores blending only on non-group layers. A group's
+        // default Pass Through mode is not a style by itself.
+        "layer.layerStyle.copyLayerStyle" | "layer.layerStyle.clear" => {
+            l.effects.items.is_empty()
+                && (l.is_group()
+                    || (l.blend == photocraft_color::BlendMode::Normal
+                        && l.opacity == 1.0
+                        && l.fill_opacity == 1.0
+                        && l.advanced.is_default()
+                        && l.blend_if.is_default()
+                        && l.excluded_channels == 0))
+        }
         // The menu adds a vector mask only where there is none; it never replaces one (#30650).
         "layer.vectorMask.revealAll" | "layer.vectorMask.hideAll" | "layer.vectorMask.currentPath" | "layer.vectorMask.add" | "layer.vectorMask.fromPath" => {
             l.vector_mask.is_some()
@@ -582,12 +591,16 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
     if id == "edit.freeTransform" && free_transform_targets_one_artboard(app) {
         return Some(tl!("Free Transform is unavailable for an artboard. Select a layer inside it to transform its contents.").into());
     }
-    if smart_object_blocks_tree(app, id)
+    if smart_object_blocks_drawing(app, id)
         && params.get("newLayer").and_then(serde_json::Value::as_bool) != Some(true)
         && params.get("layer").is_none_or(serde_json::Value::is_null)
         && params.get("target").and_then(serde_json::Value::as_str) != Some("mask")
     {
-        return Some(tl!("Tree isn't available on a Smart Object.").into());
+        let reason = match id {
+            photocraft_engine::render_cmds::PICTURE_FRAME => tl!("Picture Frame isn't available on a Smart Object."),
+            _ => tl!("Tree isn't available on a Smart Object."),
+        };
+        return Some(reason.into());
     }
     let open = match id {
         "edit.puppetWarp" => app.distort.puppet.is_some(),
@@ -750,7 +763,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
             return true;
         }
     }
-    if smart_object_blocks_tree(app, id) {
+    if smart_object_blocks_drawing(app, id) {
         return true;
     }
     // Both convert commands remake the layer's text shape, which an open editing session holds the
@@ -1407,6 +1420,10 @@ mod combine_shapes_enabled_states_tests;
 mod layer_mask_existing_tests;
 
 #[cfg(test)]
+#[path = "picture_frame_enable_tests.rs"]
+mod picture_frame_enable_tests;
+
+#[cfg(test)]
 #[path = "tree_smart_object_tests.rs"]
 mod tree_smart_object_tests;
 
@@ -1417,6 +1434,10 @@ mod layer_mask_background_tests;
 #[cfg(test)]
 #[path = "layer_mask_locked_multi_tests.rs"]
 mod layer_mask_locked_multi_tests;
+
+#[cfg(test)]
+#[path = "layer_style_blending_only_tests.rs"]
+mod layer_style_blending_only_tests;
 
 #[cfg(test)]
 #[path = "rename_background_tests.rs"]

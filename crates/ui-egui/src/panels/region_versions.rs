@@ -110,7 +110,10 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
         app.ui.tool == Tool::Note && super::panel_docking::is_checked(app, "notes"),
         app.ui.tool_preset_picker,
     );
-    let sessions = (panels, transform, crate::puppet_ui::bar_key(app), crate::perspective_ui::bar_key(app), crate::crop_ui::bar::bar_key(app));
+    // The Note tool's Author and Color show the selected note's, or the defaults with none: a click on the canvas that
+    // selects or clears the selection runs no command, and with a press and release in one pass no gesture shows either.
+    let note = (app.ui.tool == Tool::Note).then(|| crate::analysis::selected_note(app));
+    let sessions = (panels, transform, crate::puppet_ui::bar_key(app), crate::perspective_ui::bar_key(app), crate::crop_ui::bar::bar_key(app), note);
     // Confirming a color already first in Recents changes the Frame stroke without changing preferences.
     let frame_stroke = (app.ui.tool == Tool::Frame).then(|| serialized(&app.ui.frame_tool.stroke));
     let shown = (app.ui.tool_options.revision(), super::options_bar::edit_key(app), text_target(app), crate::type_tool::families_key(), frame_stroke);
@@ -269,8 +272,9 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             // A transform box opens, changes and closes without a document edit; what it holds in the header still
             // changes (#17889, #20038).
             let transform_hold = super::layers::transform_hold(app);
-            // The new Pattern Fill layer an open dialog lists follows its values and leaves at Cancel (#25825).
-            let holds = (transform_hold, crate::pattern_fill_ui::panel_key(app));
+            // The new Pattern Fill layer an open dialog lists follows its values and leaves at Cancel (#25825). A new
+            // Solid Color fill's picker lists its layer while it is open (#26629).
+            let holds = (transform_hold, crate::pattern_fill_ui::panel_key(app), crate::solid_fill_ui::listed_key(app));
             version(app, (app.canvas_hover_layer, fonts, shown_edits(app).tracked, requests, crop, monitor, shut, holds, refusals(app)))
         }
         "info" => {
