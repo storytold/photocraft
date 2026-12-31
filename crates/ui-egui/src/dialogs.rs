@@ -787,6 +787,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     purge_prompt::answer,
     mode_change_vibrance::answer,
     grayscale_mode_prompt::answer,
+    cmyk_profile_notice::answer,
     convert_profile_smart_alert::answer,
     preset_group_prompt::answer,
     layer_style::pattern_field::answer_delete,
@@ -1261,6 +1262,9 @@ pub(super) mod camera_raw_scope_ui;
 pub mod camera_raw_ui;
 pub(crate) mod canvas_input;
 pub mod channel_options_ui;
+pub(crate) mod cmyk_profile_notice;
+#[cfg(test)]
+mod cmyk_profile_notice_tests;
 #[cfg(test)]
 mod color_lookup_dialog_tests;
 #[cfg(test)]
