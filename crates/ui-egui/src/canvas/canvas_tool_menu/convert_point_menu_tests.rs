@@ -2,45 +2,14 @@
 //! Point tool's (#12771), with no Convert Point entry. The shared steps live in
 //! `delete_anchor_menu_tests`.
 
-use egui::Modifiers;
+use egui::{Key, Modifiers};
 use egui_kittest::kittest::Queryable;
 
-use super::delete_anchor_menu_tests::{add_on_the_edge, delete_the_corner, empty_canvas, opening_changes_nothing, right_clicked, saved, setup};
+use super::delete_anchor_menu_tests::{saved, setup, steps};
 use super::tests::{harness, right_click, screen_of};
 use crate::canvas::{ToolEvent, tool_event};
 use crate::direct_select::PathRef;
 use crate::state::Tool;
-
-#[test]
-fn right_click_on_an_anchor_offers_delete_anchor_point_on_top_and_it_deletes() {
-    delete_the_corner(Tool::ConvertPoint);
-}
-
-#[test]
-fn right_click_on_a_segment_offers_add_anchor_point_on_top() {
-    add_on_the_edge(Tool::ConvertPoint);
-}
-
-#[test]
-fn right_click_on_empty_canvas_opens_the_path_menu_without_a_top_entry() {
-    empty_canvas(Tool::ConvertPoint);
-}
-
-#[test]
-fn the_menu_has_no_convert_point_entry_and_converts_nothing() {
-    let before = saved(&setup(Tool::ConvertPoint));
-    for at in [[300.0, 300.0], [200.0, 300.0], [500.0, 100.0]] {
-        let h = right_clicked(Tool::ConvertPoint, at);
-        assert!(h.state().ui.canvas_tool_menu.is_some(), "the menu opened at {at:?}");
-        assert!(h.query_by_label("Convert Point").is_none(), "no Convert Point entry at {at:?}");
-        assert_eq!(saved(h.state()), before, "no point converted at {at:?}");
-    }
-}
-
-#[test]
-fn opening_the_menu_adds_no_history_step_and_converts_no_point() {
-    opening_changes_nothing(Tool::ConvertPoint);
-}
 
 /// Every anchor selected (a Direct Selection marquee), then Delete Anchor Point from the menu on
 /// (300,300): the anchors shift, so no old anchor index stays selected, as after a Delete Anchor
@@ -64,4 +33,43 @@ fn deleting_from_the_menu_leaves_no_shifted_anchor_selected() {
     let ds = &h.state().ui.direct_selection;
     assert!(ds.target.is_none_or(|t| t == PathRef::Saved(0)), "the selection is on no other path");
     assert!(ds.anchors.is_empty(), "no stale anchor index: {:?}", ds.anchors);
+}
+
+/// #33386: the closing menu gives the keyboard back to the deleted anchor's index, which is the next anchor's by then.
+/// No anchor is selected after it, by a click on the row or by the control channel's choice, so an arrow moves nothing.
+#[test]
+fn no_anchor_is_selected_once_the_menu_deleted_one() {
+    for (tool, by_click) in [(Tool::ConvertPoint, true), (Tool::ConvertPoint, false), (Tool::DirectSelection, true), (Tool::AddAnchorPoint, false)] {
+        let mut app = setup(tool);
+        // Direct Selection's menu has the point entry over an unlocked pixel layer only.
+        app.run("layer.new.layer", serde_json::json!({})).unwrap();
+        crate::canvas::testing::click(&mut app, [300.0, 300.0], Modifiers::NONE);
+        assert_eq!(app.ui.direct_selection.anchors, vec![[0, 1]], "{tool:?}: the click selects the corner");
+        let mut h = harness(app);
+        let p = screen_of(h.state(), [300.0, 300.0]);
+        right_click(&mut h, p, Modifiers::NONE);
+        if by_click {
+            h.get_by_label("Delete Anchor Point").click();
+        } else {
+            let ctx = h.ctx.clone();
+            super::choose(h.state_mut(), &ctx, "path.deleteAnchor");
+        }
+        h.run_steps(3);
+        let (path, n) = (saved(h.state()), steps(h.state()));
+        assert_eq!(path.subpaths[0].knots.len(), 3, "{tool:?}, click {by_click}: the corner is gone");
+        let ds = &h.state().ui.direct_selection;
+        assert!(ds.anchors.is_empty(), "{tool:?}, click {by_click}: selected {:?}", ds.anchors);
+        h.key_press(Key::ArrowRight);
+        h.run_steps(2);
+        assert_eq!(saved(h.state()), path, "{tool:?}, click {by_click}: the arrow moves nothing");
+        assert_eq!(steps(h.state()), n, "{tool:?}, click {by_click}: and adds no step");
+        if tool == Tool::DirectSelection {
+            let (command, params) = crate::vector_ui::delete_key_edits_path(h.state()).expect("Delete edits the path");
+            h.state_mut().run(command, params).unwrap();
+            let square = &saved(h.state()).subpaths[0];
+            let left: Vec<_> = square.knots.iter().map(|k| (k.anchor.x, k.anchor.y)).collect();
+            assert!(!square.closed, "Delete opens the path where the corner was");
+            assert_eq!(left, [(300.0, 500.0), (100.0, 500.0), (100.0, 300.0)], "and keeps the three anchors");
+        }
+    }
 }

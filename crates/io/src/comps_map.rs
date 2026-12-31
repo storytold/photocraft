@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 use craft_psd::descriptor::{Descriptor, UnicodeString, Value, VersionedDescriptor};
 use craft_psd::metadata::{MetadataItem, parse_shmd, write_shmd};
-use photocraft_doc::comps::layer_position;
+use photocraft_doc::comps::{capture_states, comp_matches, layer_position, stands_in_for};
 use photocraft_doc::{Artboard, ArtboardBackground, CompLayerState, Document, Guides, Layer, LayerComp};
 use photocraft_geom::Rect;
 
@@ -230,6 +230,9 @@ pub(crate) fn decode_comps(resource: Option<&[u8]>, doc: &Document) -> (Vec<Laye
         // came before (#8093). Only comps that capture visibility take that inherited value; the
         // Last Document State entry (comp 0) and the others keep what the entry says.
         let mut inherited = true;
+        // Rejected offsets are counted and reported once per layer: a warning per setting, each
+        // carrying the layer's name, grew with name length × settings.
+        let mut out_of_range = 0usize;
         for s in settings {
             let resolved = s.visible.unwrap_or(inherited);
             if s.comps.iter().any(|id| *id != 0) {
@@ -239,10 +242,7 @@ pub(crate) fn decode_comps(resource: Option<&[u8]>, doc: &Document) -> (Vec<Laye
                 (Some(h), Some(o)) => {
                     let p = offset_position(h, o);
                     if p.is_none() {
-                        warnings.push(format!(
-                            "layer \"{}\": layer comp position offset ({}, {}) is out of range; that position was not imported",
-                            l.name, o.0, o.1
-                        ));
+                        out_of_range += 1;
                     }
                     p
                 }
@@ -258,9 +258,35 @@ pub(crate) fn decode_comps(resource: Option<&[u8]>, doc: &Document) -> (Vec<Laye
                 c.states.push(CompLayerState { layer: l.id, visible, position, appearance: None });
             }
         }
+        if out_of_range > 0 {
+            let name: String = l.name.chars().take(64).collect();
+            warnings.push(format!("layer \"{name}\": {out_of_range} layer comp position offset(s) are out of range; those positions were not imported"));
+        }
     }
     let last = (!last.states.is_empty()).then_some(last);
     (comps, last_applied, last, warnings)
+}
+
+/// The comp a PSD names as `lastAppliedComp`. A duplicated comp takes the apply marker without being
+/// applied, and PSD has no field for the comp the layers came from ([`Document::layout_comp`]).
+/// The file marks the marked comp where it equals that one, or where it stands in for that one as an
+/// apply would take it (the layout was saved into it, and it records what that one does:
+/// [`stands_in_for`]). Else it marks the comp the layers came from, so a reopened file still tells
+/// an edited layout from an unedited one.
+fn written_marker(doc: &Document) -> Option<u32> {
+    let Some(source) = doc.layout_comp else { return doc.last_applied_comp };
+    // 0: the layers are the document's own state, which no comp records.
+    let source = doc.comp(source).filter(|c| c.id != 0)?;
+    let marked = doc.last_applied_comp.and_then(|id| doc.comp(id));
+    let equal = marked.filter(|c| c.captured_info() == source.captured_info() && c.states == source.states);
+    if let Some(equal) = equal {
+        return Some(equal.id);
+    }
+    // Unequal: the marked comp is named only where the source does not hold the layout and it took
+    // the source's place.
+    let now = capture_states(doc);
+    let stands_in = !comp_matches(source, &now) && stands_in_for(marked, source, &now);
+    Some(if stands_in { marked.unwrap_or(source) } else { source }.id)
 }
 
 /// The 1065 resource data for `doc`'s comps (None when there are none).
@@ -280,18 +306,18 @@ pub fn write_comps_resource(doc: &Document) -> Option<Vec<u8>> {
         })
         .collect();
     let mut d = Descriptor::new("CompList").with("list", Value::List(list));
-    if let Some(id) = doc.last_applied_comp {
+    if let Some(id) = written_marker(doc) {
         d = d.with("lastAppliedComp", Value::Integer(id as i32));
     }
     Some(VersionedDescriptor::new(d).to_bytes())
 }
 
-fn setting_value(ids: &[u32], st: Option<&CompLayerState>, here: Option<(i32, i32)>) -> Value {
+fn setting_value(ids: &[u32], st: Option<&CompLayerState>, here: Option<(i32, i32)>, hide_uncaptured: bool) -> Value {
     let mut s = obj("null");
+    if let Some(v) = st.map_or_else(|| hide_uncaptured.then_some(false), |state| state.visible) {
+        s = s.with("enab", Value::Boolean(v));
+    }
     if let Some(st) = st {
-        if let Some(v) = st.visible {
-            s = s.with("enab", Value::Boolean(v));
-        }
         // A position whose offset from the layer does not fit an `i32` (e.g. from a `.pcraft`
         // file) is left out rather than wrapped: the comp then records no position (#1017).
         if let (Some((x, y)), Some((hx, hy))) = (st.position, here)
@@ -303,14 +329,17 @@ fn setting_value(ids: &[u32], st: Option<&CompLayerState>, here: Option<(i32, i3
     Value::Descriptor(s.with("compList", Value::List(ids.iter().map(|i| Value::Integer(*i as i32)).collect())))
 }
 
-/// The `cmls` item data for one layer (None when the document has no comps).
-pub fn write_cmls(comps: &[LayerComp], last: Option<&LayerComp>, l: &Layer, psd_id: u32) -> Option<Vec<u8>> {
+/// The `cmls` item data for one layer (None when the document has no comps). A visibility comp
+/// with no state for a document layer writes it as hidden. `in_document` is false for a layer
+/// only the export has (a frame's "Frame Image" group and "Frame Stroke" border): no comp can
+/// record it, and it shows and hides with the frame group above it.
+pub fn write_cmls(comps: &[LayerComp], last: Option<&LayerComp>, l: &Layer, psd_id: u32, in_document: bool) -> Option<Vec<u8>> {
     if comps.is_empty() {
         return None;
     }
     let here = layer_position(l);
-    let mut settings: Vec<Value> = comps.iter().map(|c| setting_value(&[c.id], c.state(l.id), here)).collect();
-    settings.push(setting_value(&[0], last.and_then(|c| c.state(l.id)), here));
+    let mut settings: Vec<Value> = comps.iter().map(|c| setting_value(&[c.id], c.state(l.id), here, c.apply_visibility && in_document)).collect();
+    settings.push(setting_value(&[0], last.and_then(|c| c.state(l.id)), here, false));
     let origin = obj("null").with("Hrzn", Value::Double(0.0)).with("Vrtc", Value::Double(0.0));
     let d = Descriptor::new("null")
         .with("origFXRefPoint", Value::Descriptor(origin))
@@ -324,7 +353,7 @@ pub fn write_cmls(comps: &[LayerComp], last: Option<&LayerComp>, l: &Layer, psd_
 pub fn comps_unchanged(doc: &Document) -> bool {
     let raw = doc.metadata.psd_resources.iter().find(|(id, _, _)| *id == LAYER_COMPS).map(|(_, _, d)| d.as_slice());
     let (comps, last_applied, last) = comps_from_psd(raw, doc);
-    comps == doc.layer_comps && last_applied == doc.last_applied_comp && last == doc.last_document_state
+    comps == doc.layer_comps && last_applied == written_marker(doc) && last == doc.last_document_state
 }
 
 /// Replaces (or removes, with `None`) the `cmls` item of a layer's `shmd` block among its raw
@@ -393,7 +422,7 @@ mod tests {
         // `list` is a length-4 string id, as Photoshop writes it, never a code.
         assert!(res.windows(8).any(|w| w == b"\0\0\0\x04list"));
         assert!(!res.windows(8).any(|w| w == b"\0\0\0\0list"));
-        let cm = write_cmls(&d.layer_comps, None, d.layer(lid).unwrap(), 3).unwrap();
+        let cm = write_cmls(&d.layer_comps, None, d.layer(lid).unwrap(), 3, true).unwrap();
         // Attach as Photoshop would: shmd with cmls plus another item.
         let mut raw = vec![(*b"shmd", write_shmd(&[MetadataItem::new(*b"cust", vec![1, 2])]))];
         set_cmls(&mut raw, Some(cm));
@@ -548,12 +577,12 @@ mod tests {
             states: vec![CompLayerState { layer: l.id, visible: Some(false), position, appearance: None }],
         };
         for p in [(i32::MIN, 0), (0, i32::MIN)] {
-            let cm = write_cmls(&[comp(Some(p))], None, &l, 1).unwrap();
+            let cm = write_cmls(&[comp(Some(p))], None, &l, 1, true).unwrap();
             let s = parse_cmls(&cm).unwrap();
             assert_eq!(s[0], Setting { comps: vec![1], visible: Some(false), offset: None }, "{p:?}");
         }
         // Control: an ordinary position is written as its offset from the layer origin.
-        let cm = write_cmls(&[comp(Some((10, 1)))], None, &l, 1).unwrap();
+        let cm = write_cmls(&[comp(Some((10, 1)))], None, &l, 1, true).unwrap();
         assert_eq!(parse_cmls(&cm).unwrap()[0].offset, Some((6, -3)));
     }
 }

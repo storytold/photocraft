@@ -13,6 +13,27 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use craft_cms::{Builtin, ColorSpace, Intent, Profile, Transform};
 
+/// Convert a stored colour value in `from` through the supplied document-mode transform.
+/// Other colour models and refused transforms leave the value untouched. Alpha is preserved;
+/// metadata stays floating point, with channel clamps, rather than being rounded to pixel depth.
+/// This is shared by Mode conversion and rendering its projected colour metadata.
+pub fn convert_color_with_transform(color: &mut crate::Color, from: crate::ColorMode, to: crate::ColorMode, transform: &Transform) {
+    if color.mode != from {
+        return;
+    }
+    let Some(input) = color.c.get(..from.color_channels()) else { return };
+    let mut output = [0.0; 16];
+    if transform.eval(input, &mut output).is_err() {
+        return;
+    }
+    let mut channels = [0.0; 4];
+    for (destination, value) in channels.iter_mut().zip(output).take(to.color_channels()) {
+        *destination = value.clamp(0.0, 1.0);
+    }
+    color.mode = to;
+    color.c = channels;
+}
+
 /// A document's own CMYK profile, linked to sRGB both ways (relative colorimetric + BPC, like
 /// the built-in defaults). While a space is active on a thread ([`with_cmyk_space`]),
 /// [`cmyk_to_rgb`] and [`rgb_to_cmyk`] (and so `Surface::rgba`, the compositor's reads of CMYK
@@ -42,7 +63,12 @@ impl CmykSpace {
             }
         }
         let space = Self::build(bytes);
-        cache.lock().unwrap_or_else(|e| e.into_inner()).push((Arc::downgrade(bytes), space.clone()));
+        let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+        // Another render may have cached this allocation while its transforms were built.
+        if let Some((_, cached)) = c.iter().find(|(w, _)| w.as_ptr() == Arc::as_ptr(bytes)) {
+            return cached.clone();
+        }
+        c.push((Arc::downgrade(bytes), space.clone()));
         space
     }
 
@@ -188,13 +214,18 @@ pub fn mat3_mul(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
 
 /// CIE L*a*b* (D50) → encoded sRGB (Bradford-adapted to D65).
 pub fn lab_to_srgb(lab: [f32; 3]) -> [f32; 3] {
+    lab_to_linear_srgb(lab).map(|lin| linear_to_srgb(lin.clamp(0.0, 1.0)))
+}
+
+/// CIE L*a*b* (D50) → linear sRGB, unclipped: values above 1 and below 0 stay (32-bit documents).
+pub fn lab_to_linear_srgb(lab: [f32; 3]) -> [f32; 3] {
     let [l, a, b] = lab;
     let fy = (l + 16.0) / 116.0;
     let fx = fy + a / 500.0;
     let fz = fy - b / 200.0;
     let finv = |t: f32| if t > 6.0 / 29.0 { t * t * t } else { 3.0 * (6.0f32 / 29.0).powi(2) * (t - 4.0 / 29.0) };
     let xyz = [finv(fx) * D50[0], finv(fy) * D50[1], finv(fz) * D50[2]];
-    mat3_mul(&XYZ_D50_TO_SRGB, xyz).map(|lin| linear_to_srgb(lin.clamp(0.0, 1.0)))
+    mat3_mul(&XYZ_D50_TO_SRGB, xyz)
 }
 
 /// Encoded sRGB → CIE L*a*b* (D50).
@@ -218,7 +249,9 @@ pub fn rgb_to_hsb_sextant(rgb: [f32; 3]) -> [f32; 3] {
     let h = if d <= 0.0 {
         0.0
     } else if mx == rgb[0] {
-        ((rgb[1] - rgb[2]) / d).rem_euclid(6.0)
+        let h = ((rgb[1] - rgb[2]) / d).rem_euclid(6.0);
+        // A tiny negative quotient rounds up to exactly 6.0, which is hue 0.
+        if h >= 6.0 { 0.0 } else { h }
     } else if mx == rgb[1] {
         (rgb[2] - rgb[0]) / d + 2.0
     } else {
@@ -256,6 +289,12 @@ pub fn rgb_to_hsb(rgb: [f32; 3]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hsb_hue_stays_below_360_for_reds_leaning_to_blue() {
+        let h = rgb_to_hsb([1.0, 0.0, 1e-9])[0];
+        assert!((0.0..360.0).contains(&h), "hue {h}");
+    }
 
     #[test]
     fn srgb_roundtrip() {
@@ -329,6 +368,32 @@ mod tests {
         });
     }
 
+    #[test]
+    fn concurrent_profile_requests_share_the_cached_space() {
+        const CALLERS: usize = 4;
+        let params = craft_cms::synth::CmykParams {
+            description: "Concurrent CMYK cache".into(),
+            tvi: [0.26, 0.26, 0.26, 0.3],
+            grid_a2b: 5,
+            grid_b2a: 9,
+            ..Default::default()
+        };
+        let bytes = craft_cms::synth::cmyk_profile(&params).unwrap().to_bytes();
+        let start = std::sync::Barrier::new(CALLERS);
+        let spaces = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..CALLERS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        CmykSpace::for_profile(Some(&bytes)).expect("a synthetic CMYK space")
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>()
+        });
+        assert!(spaces.iter().all(|space| Arc::ptr_eq(space, &spaces[0])), "parallel first callers must share one cached CMYK space");
+    }
+
     /// Lab round-trips sRGB and puts white at L 100 and black at L 0.
     #[test]
     fn lab_roundtrip_and_anchors() {
@@ -362,3 +427,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod metadata_color_tests;

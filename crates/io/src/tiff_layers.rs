@@ -27,9 +27,51 @@ use crate::{ExportOptions, ExportResult, ImportResult, IoError};
 /// `true` when saving `doc` as TIFF writes layer data: anything beyond a single Background
 /// layer (one plain, transparency-locked raster layer), which a flat TIFF already represents
 /// exactly. A lone unlocked layer keeps its layer data, as in Photoshop, so it reopens as that
-/// layer rather than as a Background.
+/// layer rather than as a Background. In an Indexed Color document with a transparent colour table
+/// entry, a lone layer whose transparency is locked still counts as a Background only while its
+/// pixels are opaque over the canvas: the Index layer holds clear pixels under that lock, and a flat
+/// TIFF would lose them. Any other document is not scanned.
 pub fn would_write_layers(doc: &Document) -> bool {
-    !(single_layer(doc).is_some() && doc.layers.first().is_some_and(|l| l.locks.transparency))
+    let background = single_layer(doc)
+        .is_some_and(|s| doc.layers.first().is_some_and(|l| l.locks.transparency) && !crate::palette_map::index_layer_has_transparency(doc, s));
+    !background
+}
+
+/// `true` when a TIFF of `doc` keeps all of its layers: it has none, or nothing beyond a
+/// Background ([`would_write_layers`]), or its colour mode is one a layered TIFF holds. A Lab or
+/// Multichannel document with layers is saved as a flat TIFF (see `export_layered`), so the TIFF
+/// can't be that document's own file.
+pub fn keeps_layers(doc: &Document) -> bool {
+    doc.layers.is_empty() || !would_write_layers(doc) || layered_mode(doc)
+}
+
+/// Save a Copy with Alpha Channels off (#19865): takes the alpha channels out of `doc` before
+/// it is written to `path`, so the PSD/PSB or layered TIFF writers leave them out. The Quick
+/// Mask counts as an alpha channel, so the copy opens out of Quick Mask with only its colour
+/// channels; spot channels have their own option and stay. Returns whether anything was
+/// dropped. Only measured for PSD, PSB and a TIFF that keeps its layers (`tiff_layers`); other
+/// files (flat TIFF, PDF and the rest) are left as they are.
+pub fn drop_alpha_channels_for_copy(doc: &mut Document, path: &str, tiff_layers: bool) -> bool {
+    let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    let measured = match ext.as_str() {
+        "psd" | "psb" => true,
+        "tif" | "tiff" => tiff_layers && would_write_layers(doc),
+        _ => false,
+    };
+    if !measured {
+        return false;
+    }
+    let before = doc.channels.len();
+    doc.channels.retain(|c| c.spot.is_some());
+    let had_quick_mask = doc.quick_mask.take().is_some();
+    doc.quick_mask_unselected = false;
+    had_quick_mask || doc.channels.len() != before
+}
+
+/// Whether a TIFF save with layers on writes `doc`'s layers, as [`export_layered`] does, rather
+/// than a flat TIFF.
+pub(crate) fn writes_layers(doc: &Document) -> bool {
+    would_write_layers(doc) && layered_mode(doc)
 }
 
 /// Documents a layered TIFF can hold: the TIFF composite must be in the document's model so
@@ -206,6 +248,10 @@ pub(crate) fn import_layered(name: &str, img: &Image, plan: LayeredPlan, ctl: &p
     let LayeredPlan { model, flatten_warning, mut warnings, required: _, tiles: _ } = plan;
     let Some(model) = model else {
         let mut r = image_to_document(name, img)?;
+        crate::annotations_map::import_analysis_resources(
+            &mut r.document,
+            crate::annotations_map::tiff_analysis_resources(img.meta.photoshop_resources.as_deref()),
+        );
         if let Some(warning) = flatten_warning {
             r.warnings.push(warning);
         }
@@ -368,21 +414,33 @@ pub(crate) fn export_layered(doc: &Document, opts: &ExportOptions, ctl: &photocr
         read_linked_files: opts.read_linked_files,
         // The layered TIFF reads the merged image's bytes directly: they stay in memory.
         stage_on_scratch_from: None,
+        embed_icc: opts.encode.embed_icc,
+        // The merged image's planes are read as raw samples below, and its extra channels are
+        // written from the document's own.
+        keep_opened_merged: false,
     };
     // TIFF has no palette, bitmap or duotone layout: the PSD model of an Indexed Color, Bitmap
     // or Duotone document is made in its pixel format (RGB or Grayscale), which the PSD exporter
     // otherwise writes in the document's own mode.
     let plain;
     let doc = if matches!(doc.mode, ColorMode::Indexed | ColorMode::Bitmap | ColorMode::Duotone) {
-        plain = Document { mode: doc.pixel_format().mode, ..doc.clone() };
+        let mut converted = Document { mode: doc.pixel_format().mode, ..doc.clone() };
+        // A layered TIFF writes the Index layer as RGB even if its pixels are opaque.
+        if crate::palette_map::has_transparent_entry(doc)
+            && let Some(layer) = converted.layers.first_mut()
+        {
+            layer.locks = crate::palette_map::index_layer_locks_for_rgb(layer.locks);
+        }
+        plain = converted;
         warnings.push(format!("{:?} document written as {:?}", doc.mode, plain.mode));
         &plain
     } else {
         doc
     };
-    let (mut file, w) = crate::with_span(ctl, 0.0, TIFF_MODEL_DONE, |ctl| crate::psd_export::document_to_psd_interruptible(doc, &psd_opts, ctl));
+    let (mut file, w) = crate::with_span(ctl, 0.0, TIFF_MODEL_DONE, |ctl| crate::psd_export::document_to_psd_interruptible(doc, &psd_opts, ctl))?;
     // A cancelled conversion stops early with an incomplete model: never encode it.
     ctl.check().map_err(|_| IoError::Cancelled)?;
+    let model_warnings_from = warnings.len();
     warnings.extend(w);
     let order = if codecs::tiff_writes_little_endian() { ByteOrder::Little } else { ByteOrder::Big };
     let mut has_alpha = file.layer_info.as_ref().is_some_and(|l| l.merged_alpha);
@@ -391,8 +449,10 @@ pub(crate) fn export_layered(doc: &Document, opts: &ExportOptions, ctl: &photocr
     let (layers, w) = match tiff_image_source(doc, &mut file, save_transparency && has_alpha).into_bytes(order) {
         Err(craft_psd::PsdError::LimitExceeded(_)) if !force_psb => {
             let psb_opts = PsdExportOptions { force_psb: true, ..psd_opts };
-            let (psb, w) = crate::with_span(ctl, 0.0, TIFF_MODEL_DONE, |ctl| crate::psd_export::document_to_psd_interruptible(doc, &psb_opts, ctl));
+            let (psb, w) = crate::with_span(ctl, 0.0, TIFF_MODEL_DONE, |ctl| crate::psd_export::document_to_psd_interruptible(doc, &psb_opts, ctl))?;
             ctl.check().map_err(|_| IoError::Cancelled)?;
+            // The PSB model makes every warning of the PSD model again: keep one set.
+            warnings.truncate(model_warnings_from);
             warnings.extend(w);
             warnings.push("layer data exceeds 4 GB; written with PSB-sized lengths, which some readers do not open".into());
             file = psb;
@@ -726,7 +786,7 @@ fn ne_f32(b: &[u8]) -> Option<f32> {
 /// A flat TIFF's composite under Save Transparency (`ExportOptions::tiff_transparency`), then
 /// its alpha and spot channels ([`stamp_flat_channels`]). Off, the image is matted over white
 /// and keeps no transparency; on, it keeps it next to the channels; unset, it keeps it only
-/// when there are no channels.
+/// when there are no channels. The measurement scale and the count groups go in beside them.
 pub(crate) fn flat_transparency_and_channels(
     doc: &Document,
     img: &mut Image,
@@ -741,6 +801,8 @@ pub(crate) fn flat_transparency_and_channels(
         }
     }
     warnings.extend(stamp_flat_channels(doc, img, save_transparency == Some(true), preserve_alpha)?);
+    crate::annotations_map::write_tiff_scale(doc, &mut img.meta.photoshop_resources)?;
+    crate::annotations_map::write_tiff_counts(doc, &mut img.meta.photoshop_resources, &mut warnings)?;
     Ok(warnings)
 }
 
@@ -955,6 +1017,10 @@ fn mask_from_plane(data: &[u8], w: u32, h: u32, n: usize, from: CSample, depth: 
     s.prune();
     Ok(s)
 }
+
+#[cfg(test)]
+#[path = "save_copy_alpha_quick_mask_tests.rs"]
+mod save_copy_alpha_quick_mask_tests;
 
 #[cfg(test)]
 mod tests {
