@@ -1249,8 +1249,6 @@ mod auto_update_tests;
 #[cfg(test)]
 mod dialog_order_tests;
 #[cfg(test)]
-mod headerless_raw_tests;
-#[cfg(test)]
 #[path = "place_multiple_files_tests.rs"]
 mod place_multiple_files_tests;
 #[cfg(test)]
@@ -1260,3 +1258,6 @@ mod web_drop_pane_tests;
 
 #[cfg(test)]
 mod unreadable_alert_tests;
+
+#[cfg(test)]
+mod headerless_raw_tests;
