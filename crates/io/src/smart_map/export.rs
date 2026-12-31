@@ -1,8 +1,8 @@
 use super::import::{
     AUTO_COMMANDS, CHANNELS, CUSTOM_CELL, CUSTOM_OFFSET, CUSTOM_SCALE, DIFFUSE_MODES, EXTRUDE_DEPTH, EXTRUDE_DEPTHS, EXTRUDE_SIZE, EXTRUDE_TYPES,
-    GALLERY_COMMAND, Known, LENSES, MEZZOTINT_TYPES, NO_OPTIONS, OFFSET_FILL, POLAR_MODE, RADIAL_METHOD, RADIAL_QUALITY, RIPPLE_SIZE, SMART_BLUR_MODE,
-    SMART_BLUR_QUALITY, SMART_SHARPEN, SPHERIZE_MODE, TILE_COUNT, TILE_FILLS, TILE_OFFSET, TRACE_EDGES, UNDEFINED_AREAS, WAVE_TYPE, WIND_DIRECTIONS,
-    WIND_METHODS, ZIGZAG_STYLE, colour_rgbc, enum_param, from_hex, gallery_item, known_by_command, pf_range, pi_range, seed_param,
+    GALLERY_COMMAND, Known, LENSES, MEZZOTINT_TYPES, NO_OPTIONS, OFFSET_FILL, OIL_PAINT, OIL_PAINT_SETTINGS, POLAR_MODE, RADIAL_METHOD, RADIAL_QUALITY,
+    RIPPLE_SIZE, SMART_BLUR_MODE, SMART_BLUR_QUALITY, SMART_SHARPEN, SPHERIZE_MODE, TILE_COUNT, TILE_FILLS, TILE_OFFSET, TRACE_EDGES, UNDEFINED_AREAS,
+    WAVE_TYPE, WIND_DIRECTIONS, WIND_METHODS, ZIGZAG_STYLE, colour_rgbc, enum_param, from_hex, gallery_item, known_by_command, pf_range, pi_range, seed_param,
 };
 use super::placed::enumv;
 use super::{
@@ -202,6 +202,20 @@ fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
                 .with("Rds ", unit(b"#Pxl", pf(p, "radius", 1.0).clamp(0.1, 64.0)))
                 .with("noiseReduction", unit(b"#Prc", pf(p, "reduceNoise", 10.0).clamp(0.0, 100.0)))
                 .with("blur", enumv("blurType", "GsnB"))
+        }
+        // In the recorded step's order; the light direction is a whole number of degrees (#31315).
+        OIL_PAINT => {
+            let defaults = [("stylization", 4.0), ("cleanliness", 5.0), ("scale", 1.0), ("bristleDetail", 5.0), ("shine", 1.0)];
+            let value = |ours: &str, lo: f64, hi: f64| {
+                let default = defaults.iter().find(|(k, _)| *k == ours).map_or(lo, |(_, v)| *v);
+                Value::Double(pf(p, ours, default).clamp(lo, hi))
+            };
+            let mut d = d.with("lightingOn", Value::Boolean(p.get("lighting").and_then(J::as_bool).unwrap_or(true)));
+            for (key, ours, lo, hi) in OIL_PAINT_SETTINGS.iter().take(4) {
+                d = d.with(key, value(ours, *lo, *hi));
+            }
+            let (key, ours, lo, hi) = OIL_PAINT_SETTINGS[4];
+            d.with("LghD", Value::Integer(pf(p, "angle", -60.0).round().clamp(-180.0, 180.0) as i32)).with(key, value(ours, lo, hi))
         }
         // Photoshop stores whole pixels and levels.
         "DstS" => {
