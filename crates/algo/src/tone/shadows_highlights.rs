@@ -48,59 +48,70 @@ struct Axis {
 }
 
 impl Axis {
-    /// `n` pixels in cells of `d`.
-    fn even(n: usize, d: usize) -> Self {
+    /// `n` pixels in cells of `d`, reserving buffers fallibly.
+    fn try_even<E>(n: usize, d: usize, on_oom: &impl Fn(usize) -> E) -> Result<Self, E> {
         let cells = n.div_ceil(d);
-        let between = (0..n)
-            .map(|x| {
-                let f = ((x as f32 + 0.5) / d as f32 - 0.5).clamp(0.0, (cells - 1) as f32);
-                (f.floor() as usize, (f.floor() as usize + 1).min(cells - 1), f.fract())
-            })
-            .collect();
-        Self { ends: (1..=cells).map(|k| (k * d).min(n)).collect(), between }
+        let mut ends = try_vec_with_capacity(cells, on_oom)?;
+        for k in 1..=cells {
+            ends.push((k * d).min(n));
+        }
+        let mut between = try_vec_with_capacity(n, on_oom)?;
+        for x in 0..n {
+            let f = ((x as f32 + 0.5) / d as f32 - 0.5).clamp(0.0, (cells - 1) as f32);
+            between.push((f.floor() as usize, (f.floor() as usize + 1).min(cells - 1), f.fract()));
+        }
+        Ok(Self { ends, between })
     }
 
     /// `n` pixels for a Gaussian of `sigma` that reaches far past the image: the first and the last pixel have a cell
-    /// of their own, because they stand for everything outside.
-    fn with_borders(n: usize, sigma: f32) -> Self {
+    /// of their own, because they stand for everything outside. Reserves buffers fallibly.
+    fn try_with_borders<E>(n: usize, sigma: f32, on_oom: &impl Fn(usize) -> E) -> Result<Self, E> {
         let d = (sigma as usize / 4).clamp(1, (n / 32).max(1));
-        let mut ends = vec![1];
+        let mut ends = try_vec_with_capacity(with_borders_len(n, sigma), on_oom)?;
+        ends.push(1);
         ends.extend((1..n.saturating_sub(1)).step_by(d).map(|x| (x + d).min(n - 1)));
         if n > 1 {
             ends.push(n);
         }
         let axis = Self { ends, between: Vec::new() };
-        let centres = axis.doubled_centres();
-        let last = centres.len() - 1;
+        let centres = axis.try_doubled_centres(on_oom)?;
+        let last = centres.len().saturating_sub(1);
         let mut k = 0;
-        let between = (0..n)
-            .map(|x| {
-                while k < last && centres[k + 1] <= 2 * x {
-                    k += 1;
-                }
-                let next = (k + 1).min(last);
-                let t = if next > k { (2 * x - centres[k]) as f32 / (centres[next] - centres[k]) as f32 } else { 0.0 };
-                (k, next, t)
-            })
-            .collect();
-        Self { between, ..axis }
+        let mut between = try_vec_with_capacity(n, on_oom)?;
+        for x in 0..n {
+            while k < last && centres[k + 1] <= 2 * x {
+                k += 1;
+            }
+            let next = (k + 1).min(last);
+            let t = if next > k { (2 * x - centres[k]) as f32 / (centres[next] - centres[k]) as f32 } else { 0.0 };
+            between.push((k, next, t));
+        }
+        Ok(Self { between, ..axis })
     }
 
     /// Twice each cell's centre, a whole number of pixels.
-    fn doubled_centres(&self) -> Vec<usize> {
+    fn try_doubled_centres<E>(&self, on_oom: &impl Fn(usize) -> E) -> Result<Vec<usize>, E> {
+        let mut centres = try_vec_with_capacity(self.ends.len(), on_oom)?;
         let starts = std::iter::once(0).chain(self.ends.iter().copied());
-        starts.zip(&self.ends).map(|(start, end)| start + end - 1).collect()
+        centres.extend(starts.zip(&self.ends).map(|(start, end)| start + end - 1));
+        Ok(centres)
     }
 
     /// For each cell, the first cell a Gaussian of `sigma` around it reaches and the weights from there on. The border
-    /// cells also weigh for the pixels beyond them, which repeat the border.
-    fn kernel(&self, sigma: f32) -> Vec<(usize, Vec<f32>)> {
-        let centres = self.doubled_centres();
+    /// cells also weigh for the pixels beyond them, which repeat the border. Reserves buffers fallibly.
+    fn try_kernel<E>(&self, sigma: f32, on_oom: &impl Fn(usize) -> E) -> Result<Vec<(usize, Vec<f32>)>, E> {
+        let centres = self.try_doubled_centres(on_oom)?;
+        let Some(&last_centre) = centres.last() else {
+            return Ok(Vec::new());
+        };
         let last = centres.len() - 1;
         let reach = (8.0 * sigma).ceil() as usize; // 4 σ, in half pixels
-        let gauss: Vec<f64> = (0..centres[last] + reach + 3).map(|i| (-0.125 * (i as f64 / sigma as f64).powi(2)).exp()).collect();
+        let gauss_len = last_centre.checked_add(reach).and_then(|v| v.checked_add(3)).ok_or_else(|| on_oom(usize::MAX))?;
+        let mut gauss = try_vec_with_capacity::<f64, E>(gauss_len, on_oom)?;
+        gauss.extend((0..gauss_len).map(|i| (-0.125 * (i as f64 / sigma as f64).powi(2)).exp()));
         // The sum of `gauss` from an entry on, in steps of a whole pixel.
-        let mut tail = gauss.clone();
+        let mut tail = try_vec_with_capacity::<f64, E>(gauss_len, on_oom)?;
+        tail.extend_from_slice(&gauss);
         for i in (0..tail.len().saturating_sub(2)).rev() {
             tail[i] += tail[i + 2];
         }
@@ -110,25 +121,27 @@ impl Axis {
                 weight += tail[o + 2];
             }
             if i == last {
-                weight += tail[centres[last] - o + 2];
+                weight += tail[last_centre - o + 2];
             }
             weight as f32
         };
-        centres
-            .iter()
-            .map(|&o| {
-                let first = centres.partition_point(|&c| c + reach < o);
-                let end = centres.partition_point(|&c| c <= o + reach);
-                (first, (first..end).map(|i| weigh(o, i)).collect())
-            })
-            .collect()
+        let mut out = try_vec_with_capacity(centres.len(), on_oom)?;
+        for &o in &centres {
+            let first = centres.partition_point(|&c| c + reach < o);
+            let end = centres.partition_point(|&c| c <= o + reach);
+            let mut weights = try_vec_with_capacity(end.saturating_sub(first), on_oom)?;
+            weights.extend((first..end).map(|i| weigh(o, i)));
+            out.push((first, weights));
+        }
+        Ok(out)
     }
 }
 
-/// Blurs the grid of (weighted brightness, weight) sums with the kernels of its columns and rows.
-fn blur_with_borders(grid: &mut [[f32; 2]], columns: &[(usize, Vec<f32>)], rows: &[(usize, Vec<f32>)]) {
+/// Blurs the grid of (weighted brightness, weight) sums with the kernels of its columns and rows,
+/// reusing the caller-supplied `across` scratch buffer (`across.len() == grid.len()`).
+fn blur_with_borders(grid: &mut [[f32; 2]], columns: &[(usize, Vec<f32>)], rows: &[(usize, Vec<f32>)], across: &mut [[f32; 2]]) {
     let width = columns.len();
-    let mut across = vec![[0.0f32; 2]; grid.len()];
+    across.fill([0.0; 2]);
     for (out, cells) in across.chunks_exact_mut(width).zip(grid.chunks_exact(width)) {
         for (o, (first, weights)) in out.iter_mut().zip(columns) {
             for (cell, weight) in cells[*first..].iter().zip(weights) {
@@ -210,18 +223,32 @@ fn edge_aware_average(lum: &[f32], guide: &[f32], w: usize, h: usize, sigma: f32
     // (Durand and Dorsey, "Fast bilateral filtering", 2002). The averages are smooth, so they are
     // taken on a grid `d` times coarser, with σ ≥ 4 cells there.
     let d = ((sigma / 4.0).floor() as usize).max(1);
-    let (columns, rows) = if borders { (Axis::with_borders(w, sigma), Axis::with_borders(h, sigma)) } else { (Axis::even(w, d), Axis::even(h, d)) };
-    let kernels = borders.then(|| (columns.kernel(sigma), rows.kernel(sigma)));
+    let no_oom = |_| ();
+    let (Ok(columns), Ok(rows)) = (
+        if borders { Axis::try_with_borders(w, sigma, &no_oom) } else { Axis::try_even(w, d, &no_oom) },
+        if borders { Axis::try_with_borders(h, sigma, &no_oom) } else { Axis::try_even(h, d, &no_oom) },
+    ) else {
+        return guide.to_vec();
+    };
+    let kernels = if borders {
+        let (Ok(across), Ok(down)) = (columns.try_kernel(sigma, &no_oom), rows.try_kernel(sigma, &no_oom)) else {
+            return guide.to_vec();
+        };
+        Some((across, down))
+    } else {
+        None
+    };
     let (rw, rh) = (columns.ends.len(), rows.ends.len());
     let cells = rw * rh;
     let step = 1.0 / (LEVELS - 1) as f32;
     let mut avg = vec![0.0f32; LEVELS * cells];
     let mut buf = vec![0.0f32; 2 * cells];
+    let mut across_buf = if borders { vec![[0.0f32; 2]; cells] } else { Vec::new() };
     for (k, out) in avg.chunks_exact_mut(cells).enumerate() {
         let g = k as f32 * step;
         reduce_level(lum, w, &columns.ends, &rows.ends, g, buf.as_chunks_mut::<2>().0);
         match &kernels {
-            Some((across, down)) => blur_with_borders(buf.as_chunks_mut::<2>().0, across, down),
+            Some((across, down)) => blur_with_borders(buf.as_chunks_mut::<2>().0, across, down, &mut across_buf),
             None => gauss_blur_n(&mut buf, rw, rh, 2, sigma / d as f32),
         }
         for (o, b) in out.iter_mut().zip(buf.as_chunks::<2>().0) {
@@ -284,7 +311,7 @@ fn tonal_mask(tone: f32) -> [f32; 256] {
     const SUB: usize = 16;
     let n = 255 * SUB;
     let dens = |x: f64| ((a - 1.0) * x.ln() + (b - 1.0) * (1.0 - x).ln()).exp();
-    let mut cum = vec![0.0f64; 256];
+    let mut cum = [0.0f64; 256];
     let mut acc = 0.0;
     for j in 0..n {
         acc += dens((j as f64 + 0.5) / n as f64);
@@ -381,7 +408,7 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
     if !amounts && p.midtone == 0.0 {
         return;
     }
-    let lum: Vec<f32> = px.iter().map(|q| (q[0].max(q[1]).max(q[2]) + luma([q[0], q[1], q[2]])) / 2.0).collect();
+    let lum: Vec<f32> = px.iter().map(|&q| pixel_lum(q)).collect();
     // The clips stretch the image the curves then lift; the neighbourhood above keeps the brightness it had (#26554).
     if amounts {
         clip_levels(px, p.black_clip, p.white_clip);
@@ -554,8 +581,13 @@ fn threshold_at_median(px: &mut [[f32; 4]]) {
 /// rather than re-reading halo `lum` rows per band (`136 * w / d <= 4 * d * w` at `d >= 6`).
 const RING_MIN_D: usize = 6;
 
+/// Finite, `[0.0, 1.0]`-bounded neighbourhood brightness of a straight RGBA pixel.
+/// Clamping non-finite and out-of-range float samples here keeps the box-blur running sums
+/// free of NaN/Inf poisoning and catastrophic cancellation, so whole-image and banded paths
+/// produce identical output regardless of band height.
 fn pixel_lum(q: [f32; 4]) -> f32 {
-    (q[0].max(q[1]).max(q[2]) + luma([q[0], q[1], q[2]])) / 2.0
+    let c = [clip_level(q[0]), clip_level(q[1]), clip_level(q[2])];
+    (c[0].max(c[1]).max(c[2]) + luma(c)) / 2.0
 }
 
 fn clip_level(v: f32) -> f32 {
@@ -634,8 +666,15 @@ pub fn shadows_highlights_working_bytes(w: usize, h: usize, band_h: usize, p: &S
             if wide > 0.0 {
                 let rw = with_borders_len(w, sigma) as u64;
                 let rh = with_borders_len(h, sigma) as u64;
-                // Pass 1 holds `acc` (8 B/cell * LEVELS) before blur, then `avg` (4 B/cell * LEVELS).
-                persistent = persistent.saturating_add(rw.saturating_mul(rh).saturating_mul(LEVELS as u64).saturating_mul(8));
+                let cells = rw.saturating_mul(rh);
+                // `BordersGrid::finish` holds `acc` (8 B/cell * LEVELS), `avg` (4 B/cell * LEVELS),
+                // and the `blur_with_borders` scratch buffer (8 B/cell) at once. A flat 12 B/cell
+                // per level also bounds two active grids whose `finish` phases run in sequence.
+                persistent = persistent.saturating_add(cells.saturating_mul((LEVELS as u64).saturating_mul(12).saturating_add(8)));
+                // `Axis::between` and `Axis::ends` stay live until the banded call ends.
+                persistent = persistent
+                    .saturating_add(w64.saturating_add(h as u64).saturating_mul(std::mem::size_of::<(usize, usize, f32)>() as u64))
+                    .saturating_add(rw.saturating_add(rh).saturating_mul(std::mem::size_of::<usize>() as u64));
             }
             if wide < 1.0 {
                 let d = ((sigma / 4.0).floor() as usize).max(1);
@@ -700,8 +739,13 @@ struct ClipHistogram {
 }
 
 impl ClipHistogram {
-    fn new() -> Self {
-        Self { count: vec![0; 4096], min: vec![f32::INFINITY; 4096], max: vec![f32::NEG_INFINITY; 4096], total: 0 }
+    fn try_new<E>(on_oom: &impl Fn(usize) -> E) -> Result<Self, E> {
+        Ok(Self {
+            count: try_vec_filled(4096, 0, on_oom)?,
+            min: try_vec_filled(4096, f32::INFINITY, on_oom)?,
+            max: try_vec_filled(4096, f32::NEG_INFINITY, on_oom)?,
+            total: 0,
+        })
     }
 
     fn feed(&mut self, px: &[[f32; 4]]) {
@@ -751,18 +795,18 @@ struct BitRefiner {
 }
 
 impl BitRefiner {
-    fn new(only_bin: Option<usize>, min_v: f32, max_v: f32, target_rank: u64, below: u64, above: u64) -> Self {
-        Self {
+    fn try_new<E>(only_bin: Option<usize>, min_v: f32, max_v: f32, target_rank: u64, below: u64, above: u64, on_oom: &impl Fn(usize) -> E) -> Result<Self, E> {
+        Ok(Self {
             only_bin,
             lo_bits: ordered_unit_bits(min_v),
             hi_bits: ordered_unit_bits(max_v),
             target_rank,
             below,
             above,
-            count: vec![0; 4096],
-            min: vec![f32::INFINITY; 4096],
-            max: vec![f32::NEG_INFINITY; 4096],
-        }
+            count: try_vec_filled(4096, 0, on_oom)?,
+            min: try_vec_filled(4096, f32::INFINITY, on_oom)?,
+            max: try_vec_filled(4096, f32::NEG_INFINITY, on_oom)?,
+        })
     }
 
     fn reset_bins(&mut self) {
@@ -829,12 +873,13 @@ impl BitRefiner {
 fn resolve_clip_mapping<E>(
     h: usize,
     band_h: usize,
-    black: f32,
-    white: f32,
+    p: &ShadowsHighlights,
     hist: &ClipHistogram,
     px_buf: &mut Vec<[f32; 4]>,
     read_rows: &mut impl FnMut(usize, usize, &mut Vec<[f32; 4]>) -> Result<(), E>,
+    on_oom: &impl Fn(usize) -> E,
 ) -> Result<ClipMapping, E> {
+    let (black, white) = (p.black_clip, p.white_clip);
     if (black <= 0.0 && white <= 0.0) || hist.total == 0 {
         return Ok(ClipMapping::Identity);
     }
@@ -849,7 +894,7 @@ fn resolve_clip_mapping<E>(
                 let (median, below, above) = if hist.min[b] == hist.max[b] {
                     (hist.min[b], below, above)
                 } else {
-                    let mut refiner = BitRefiner::new(None, hist.min[b], hist.max[b], middle - acc, below, above);
+                    let mut refiner = BitRefiner::try_new(None, hist.min[b], hist.max[b], middle - acc, below, above, on_oom)?;
                     loop {
                         for y0 in (0..h).step_by(band_h) {
                             let y1 = (y0 + band_h).min(h);
@@ -886,7 +931,7 @@ fn resolve_clip_mapping<E>(
     } else {
         None
     };
-    let mut lo_refiner = if lo.is_none() { Some(BitRefiner::new(Some(a.0), hist.min[a.0], hist.max[a.0], a.1, 0, 0)) } else { None };
+    let mut lo_refiner = if lo.is_none() { Some(BitRefiner::try_new(Some(a.0), hist.min[a.0], hist.max[a.0], a.1, 0, 0, on_oom)?) } else { None };
 
     let mut hi = if white <= 0.0 {
         Some(1.0)
@@ -899,7 +944,7 @@ fn resolve_clip_mapping<E>(
     };
     let mut hi_refiner = if hi.is_none() {
         let rank = hist.count[b.0].saturating_sub(b.1 + 1);
-        Some(BitRefiner::new(Some(b.0), hist.min[b.0], hist.max[b.0], rank, 0, 0))
+        Some(BitRefiner::try_new(Some(b.0), hist.min[b.0], hist.max[b.0], rank, 0, 0, on_oom)?)
     } else {
         None
     };
@@ -949,8 +994,8 @@ struct BordersGrid {
 
 impl BordersGrid {
     fn new<E>(w: usize, h: usize, sigma: f32, on_oom: &impl Fn(usize) -> E) -> Result<Self, E> {
-        let columns = Axis::with_borders(w, sigma);
-        let rows = Axis::with_borders(h, sigma);
+        let columns = Axis::try_with_borders(w, sigma, on_oom)?;
+        let rows = Axis::try_with_borders(h, sigma, on_oom)?;
         let cells = columns.ends.len().checked_mul(rows.ends.len()).ok_or_else(|| on_oom(usize::MAX))?;
         let total = LEVELS.checked_mul(cells).ok_or_else(|| on_oom(usize::MAX))?;
         let acc = try_vec_filled(total, [0.0f32; 2], on_oom)?;
@@ -987,15 +1032,17 @@ impl BordersGrid {
     fn finish<E>(&mut self, sigma: f32, on_oom: &impl Fn(usize) -> E) -> Result<(), E> {
         let rw = self.columns.ends.len();
         let rh = self.rows.ends.len();
-        let cells = rw * rh;
+        let cells = rw.checked_mul(rh).ok_or_else(|| on_oom(usize::MAX))?;
+        let total = LEVELS.checked_mul(cells).ok_or_else(|| on_oom(usize::MAX))?;
         let step = 1.0 / (LEVELS - 1) as f32;
-        let col_kernel = self.columns.kernel(sigma);
-        let row_kernel = self.rows.kernel(sigma);
-        let mut avg = try_vec_filled(LEVELS * cells, 0.0f32, on_oom)?;
+        let col_kernel = self.columns.try_kernel(sigma, on_oom)?;
+        let row_kernel = self.rows.try_kernel(sigma, on_oom)?;
+        let mut avg = try_vec_filled(total, 0.0f32, on_oom)?;
+        let mut across = try_vec_filled(cells, [0.0f32; 2], on_oom)?;
         for (k, out) in avg.chunks_exact_mut(cells).enumerate() {
             let g = k as f32 * step;
             let level_grid = &mut self.acc[k * cells..(k + 1) * cells];
-            blur_with_borders(level_grid, &col_kernel, &row_kernel);
+            blur_with_borders(level_grid, &col_kernel, &row_kernel, &mut across);
             for (o, b) in out.iter_mut().zip(level_grid.iter()) {
                 *o = if b[1] > 1e-6 { b[0] / b[1] } else { g };
             }
@@ -1058,8 +1105,8 @@ struct BandSlice<'a> {
 impl EvenNeighbourhood {
     fn new<E>(w: usize, h: usize, band_h: usize, sigma: f32, on_oom: &impl Fn(usize) -> E) -> Result<Self, E> {
         let d = ((sigma / 4.0).floor() as usize).max(1);
-        let columns = Axis::even(w, d);
-        let rows = Axis::even(h, d);
+        let columns = Axis::try_even(w, d, on_oom)?;
+        let rows = Axis::try_even(h, d, on_oom)?;
         let rw = columns.ends.len();
         let rh = rows.ends.len();
         let sigma_grid = sigma / d as f32;
@@ -1316,7 +1363,7 @@ where
 
     let mut px_buf = try_vec_with_capacity::<[f32; 4], E>(w.checked_mul(band_h).ok_or_else(|| on_oom(usize::MAX))?, &on_oom)?;
     let clip_map = if need_clip || need_borders {
-        let mut hist = need_clip.then(ClipHistogram::new);
+        let mut hist = if need_clip { Some(ClipHistogram::try_new(&on_oom)?) } else { None };
         let mut lum_strip = if need_borders { try_vec_with_capacity::<f32, E>(w * band_h, &on_oom)? } else { Vec::new() };
         for y0 in (0..h).step_by(band_h) {
             let y1 = (y0 + band_h).min(h);
@@ -1341,11 +1388,7 @@ where
         if let Some(nb) = &mut nb_h {
             nb.finish_global(&on_oom)?;
         }
-        if let Some(hist) = &hist {
-            resolve_clip_mapping(h, band_h, p.black_clip, p.white_clip, hist, &mut px_buf, &mut read_rows)?
-        } else {
-            ClipMapping::Identity
-        }
+        if let Some(hist) = &hist { resolve_clip_mapping(h, band_h, p, hist, &mut px_buf, &mut read_rows, &on_oom)? } else { ClipMapping::Identity }
     } else {
         ClipMapping::Identity
     };
@@ -1464,7 +1507,14 @@ mod tests {
                         expected[cell][1] += weight;
                     }
                     let mut actual = vec![[1.0_f32; 2]; cells];
-                    reduce_level(&lum, w, &Axis::even(w, scale).ends, &Axis::even(h, scale).ends, guide, &mut actual);
+                    reduce_level(
+                        &lum,
+                        w,
+                        &Axis::try_even(w, scale, &|_| ()).unwrap().ends,
+                        &Axis::try_even(h, scale, &|_| ()).unwrap().ends,
+                        guide,
+                        &mut actual,
+                    );
                     for (cell, (a, e)) in actual.iter().zip(&expected).enumerate() {
                         assert_eq!(a.map(f32::to_bits), e.map(f32::to_bits), "{w}x{h}, scale {scale}, guide {guide}, cell {cell}");
                     }
@@ -1741,6 +1791,72 @@ mod tests {
         // 40000 x 30000 (1.2 GP) in 64-row bands also stays well under 256 MiB.
         let bytes_gp = shadows_highlights_working_bytes(40_000, 30_000, 64, &p);
         assert!(bytes_gp < 256 << 20, "expected < 256 MiB, got {} MiB", bytes_gp >> 20);
+    }
+
+    #[test]
+    fn working_bytes_covers_wide_border_grid_finish_peak_and_axes() {
+        let p = ShadowsHighlights { shadow_amount: 35.0, shadow_radius: 6.9, highlight_amount: 0.0, black_clip: 0.0, white_clip: 0.0, ..Default::default() };
+        let (w, h) = (31, 300_000);
+        let sigma = SPATIAL * p.shadow_radius;
+        let rw = with_borders_len(w, sigma) as u64;
+        let rh = with_borders_len(h, sigma) as u64;
+        let cells = rw * rh;
+        let acc_plus_avg = cells * LEVELS as u64 * 12;
+        let blur_scratch = cells * 8;
+        let axis_between = (w as u64 + h as u64) * std::mem::size_of::<(usize, usize, f32)>() as u64;
+        let est = shadows_highlights_working_bytes(w, h, 1, &p);
+        assert!(
+            est >= acc_plus_avg + blur_scratch + axis_between,
+            "wide-grid estimate {est} must cover acc+avg ({acc_plus_avg}) + scratch ({blur_scratch}) + axes ({axis_between})"
+        );
+    }
+
+    #[test]
+    fn axis_and_neighbourhood_allocations_return_oom_error_instead_of_aborting() {
+        let huge = usize::MAX / 2;
+        let err = Axis::try_even(huge, 1, &|b| b).err();
+        assert!(err.is_some(), "Axis::try_even should return OOM on huge length");
+
+        let err = Axis::try_with_borders(huge, 30.0, &|b| b).err();
+        assert!(err.is_some(), "Axis::try_with_borders should return OOM on huge length");
+
+        let err = shadows_highlights_banded(1000, huge, 1, &ShadowsHighlights::default(), |_, _, _| Ok(()), |_, _, _| Ok(()), |bytes| bytes);
+        assert!(err.is_err(), "banded Shadows/Highlights should report OOM on impossible dimensions");
+    }
+
+    #[test]
+    fn banded_matches_whole_image_with_non_finite_and_extreme_f32_samples() {
+        let (w, h) = (16, 64);
+        for (label, bad) in [("NaN", f32::NAN), ("+inf", f32::INFINITY), ("-inf", f32::NEG_INFINITY), ("3e38", 3e38)] {
+            let mut src = vec![[0.2, 0.2, 0.2, 1.0]; w * h];
+            src[0] = [bad, bad, bad, 1.0];
+            for radius in [1.0, 30.0] {
+                let p = ShadowsHighlights {
+                    shadow_amount: 35.0,
+                    shadow_radius: radius,
+                    highlight_amount: 0.0,
+                    black_clip: 0.0,
+                    white_clip: 0.0,
+                    ..Default::default()
+                };
+                let mut whole = src.clone();
+                shadows_highlights(&mut whole, w, h, &p);
+                let last_whole = whole[w * h - 1];
+                assert!(last_whole.iter().all(|v| v.is_finite()), "{label} (r={radius}): whole-image final pixel non-finite: {last_whole:?}");
+                for band_h in [1, 7, 13, h] {
+                    let got = run_banded(&src, w, h, band_h, &p);
+                    // Compare all finite channels (ordinary pixels and any finite result on pixel 0).
+                    for (idx, (a, b)) in whole.iter().zip(&got).enumerate() {
+                        for c in 0..4 {
+                            if a[c].is_nan() && b[c].is_nan() {
+                                continue;
+                            }
+                            assert!((a[c] - b[c]).abs() < 1e-5, "{label} (r={radius}, band_h={band_h}) pixel {idx} ch {c}: whole={} vs banded={}", a[c], b[c]);
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -9,7 +9,6 @@ use photocraft_raster::{Surface, to_rgba};
 use serde_json::json;
 
 use super::process_shadows_highlights_surface_with;
-use crate::Session;
 
 fn paint_pattern(surf: &mut Surface, w: u32, h: u32) {
     let fmt = surf.format();
@@ -118,9 +117,13 @@ fn banded_surface_refuses_impossible_single_band_without_changing_pixels() {
 
 #[test]
 fn command_leaves_document_unchanged_on_mid_run_allocation_failure() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 64, "height": 64, "background": "white"})).unwrap();
-    s.execute("filter.noise.addNoise", json!({"amount": 15})).unwrap();
+    s.edit("paint pattern", |doc, active| {
+        paint_pattern(doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap(), 64, 64);
+        Ok(())
+    })
+    .unwrap();
     let before = s.active().unwrap().doc.layers[0].surface().unwrap().read_region(Rect::from_xywh(0, 0, 64, 64));
 
     crate::allocation::fail_after_for_test(1);
@@ -129,4 +132,11 @@ fn command_leaves_document_unchanged_on_mid_run_allocation_failure() {
 
     let after = s.active().unwrap().doc.layers[0].surface().unwrap().read_region(Rect::from_xywh(0, 0, 64, 64));
     assert_eq!(after, before, "document pixels must be untouched after allocation failure");
+}
+
+#[test]
+fn band_height_does_not_collapse_to_one_row_when_fixed_memory_exceeds_target() {
+    let sh = ShadowsHighlights { shadow_amount: 35.0, shadow_radius: 6.9, highlight_amount: 0.0, black_clip: 0.0, white_clip: 0.0, ..Default::default() };
+    let band_h = super::choose_shadows_highlights_band_height(31, 300_000, 32, &sh, 256 << 20, crate::allocation::MAX_DENSE_BYTES);
+    assert!(band_h > 1, "band height should stay > 1 when fixed memory exceeds target but fits in dense_limit (got {band_h})");
 }

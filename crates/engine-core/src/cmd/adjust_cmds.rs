@@ -1457,18 +1457,20 @@ pub(crate) fn shadows_highlights_refusal(s: &Session, p: &Value) -> Result<()> {
 /// Target working-memory budget per horizontal band of Shadows/Highlights (256 MiB).
 const SHADOWS_HIGHLIGHTS_BAND_BYTES: u64 = 256 << 20;
 
-fn choose_shadows_highlights_band_height(w: usize, h: usize, engine_bpp: u64, sh: &ShadowsHighlights, target_bytes: u64) -> usize {
+fn choose_shadows_highlights_band_height(w: usize, h: usize, engine_bpp: u64, sh: &ShadowsHighlights, target_bytes: u64, dense_limit: u64) -> usize {
     let total = |bh: usize| -> u64 {
         let engine = (w as u64).saturating_mul(bh as u64).saturating_mul(engine_bpp);
         tone::shadows_highlights_working_bytes(w, h, bh, sh).saturating_add(engine)
     };
-    if total(h) <= target_bytes {
+    let min_total = total(1);
+    let budget = if min_total > target_bytes { min_total.saturating_add(target_bytes).min(dense_limit) } else { target_bytes };
+    if total(h) <= budget {
         return h;
     }
     let (mut lo, mut hi) = (1usize, h);
     while lo < hi {
         let mid = lo + (hi - lo).div_ceil(2);
-        if total(mid) <= target_bytes {
+        if total(mid) <= budget {
             lo = mid;
         } else {
             hi = mid - 1;
@@ -1504,7 +1506,7 @@ fn process_shadows_highlights_surface_with(
     let (w, h) = (area.width() as usize, area.height() as usize);
     // Native read + encoded write (`n * 8`), plus `sel_raw_buf` (`n * 4`) and `orig` RGBA (`16`) when blending through a selection.
     let engine_bpp = if selection.is_some() { (n as u64).saturating_mul(12).saturating_add(16) } else { (n as u64).saturating_mul(8) };
-    let band_h = choose_shadows_highlights_band_height(w, h, engine_bpp, sh, target_band_bytes);
+    let band_h = choose_shadows_highlights_band_height(w, h, engine_bpp, sh, target_band_bytes, dense_limit);
     let band_rect = Rect::from_xywh(area.x0, area.y0, area.width(), band_h as u32);
     let algo_bytes = tone::shadows_highlights_working_bytes(w, h, band_h, sh);
     if dense_limit == crate::allocation::MAX_DENSE_BYTES {
@@ -1531,7 +1533,7 @@ fn process_shadows_highlights_surface_with(
     let mut orig_buf = Vec::new();
     let mut out_buf = Vec::new();
 
-    tone::shadows_highlights_banded(
+    let res = tone::shadows_highlights_banded(
         w,
         h,
         band_h,
@@ -1600,7 +1602,11 @@ fn process_shadows_highlights_surface_with(
             Ok(())
         },
         |bytes| crate::allocation::error("this adjustment", &format!("not enough memory for {bytes} bytes")),
-    )
+    );
+    if res.is_err() {
+        *surf = src;
+    }
+    res
 }
 
 fn shadows_highlights(s: &mut Session, p: &Value) -> Result<Value> {
