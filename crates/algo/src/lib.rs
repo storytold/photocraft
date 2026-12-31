@@ -53,6 +53,8 @@ mod distort;
 mod distort2;
 #[cfg(test)]
 mod dust_and_scratches_window_tests;
+#[cfg(test)]
+mod emboss_height_tests;
 pub mod erase;
 pub mod exif;
 pub mod faces;
@@ -1032,7 +1034,8 @@ pub fn with_one_channel<R>(f: impl FnOnce() -> R) -> R {
 /// Runs the filter kernel for `out` from `src` (which covers `out` grown by
 /// the halo, or the bounds for global filters). Returns interleaved samples.
 /// `ctx` has no sample depth, so High Pass adds 0.5 to a and b here also in 16-bit Lab, which the
-/// `apply` functions correct except inside [`with_one_channel`].
+/// `apply` functions correct except inside [`with_one_channel`]. Emboss likewise assumes 32-bit float
+/// (centre `0.5`); the tile code passes the real depth.
 pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     match params {
         FilterParams::Average => average::kernel(src, out, ctx),
@@ -1055,7 +1058,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::Maximum { radius, preserve } => min_max_ink(src, out, ctx, *radius, true, *preserve, None),
         FilterParams::Offset { horizontal, vertical, undefined } => other::offset(src, out, ctx, *horizontal, *vertical, *undefined),
         FilterParams::Mosaic { cell_size } => stylize::mosaic(src, out, ctx, *cell_size),
-        FilterParams::Emboss { angle, height, amount } => stylize::emboss(src, out, ctx, *angle, *height, *amount),
+        FilterParams::Emboss { angle, height, amount } => stylize::emboss(src, out, ctx, *angle, *height, *amount, photocraft_color::SampleType::F32),
         FilterParams::FindEdges => stylize::find_edges(src, out, ctx),
         FilterParams::Solarize => stylize::solarize(src, out, ctx),
         FilterParams::Invert => stylize::per_pixel(src, out, ctx, |v| 1.0 - v),
@@ -1923,6 +1926,7 @@ fn apply_tiled_with_impl(
                 )),
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
                 FilterParams::HsbHsl { input, output } if rgb_document => Some(other2::hsb_hsl(src, *t, &ctx, input, output, fmt.sample)),
+                FilterParams::Emboss { angle, height, amount } => Some(stylize::emboss(src, *t, &ctx, angle, height, amount, fmt.sample)),
                 FilterParams::TraceContour { level, upper } => Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample)),
                 FilterParams::Minimum { radius, preserve } => Some(min_max_ink(src, *t, &ctx, radius, false, preserve, Some(fmt.sample))),
                 _ => Some(kernel(params, src, *t, &ctx)),
