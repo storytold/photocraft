@@ -196,3 +196,21 @@ fn lock_all_keeps_the_vector_mask_section_header_usable() {
         assert!(greyed(&h, label), "{label}");
     }
 }
+
+#[test]
+fn lock_all_keeps_density_and_feather_usable_with_saved_path_components_selected() {
+    let mut h = harness();
+    run(&mut h, "layer.lockLayers", json!({"all": true}));
+    let square = json!({"closed": true, "knots": [[100, 70], [150, 70], [150, 110], [100, 110]]});
+    run(&mut h, "path.set", json!({"name": "Path 1", "path": {"subpaths": [square]}}));
+    let app = h.state_mut();
+    app.ui.selected_path = Some("Path 1".into());
+    app.ui.tool = crate::state::Tool::PathSelection;
+    crate::canvas::tool_event(app, crate::canvas::ToolEvent::Down { x: 125.0, y: 90.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    crate::canvas::tool_event(app, crate::canvas::ToolEvent::Up { x: 125.0, y: 90.0 }, egui::Modifiers::NONE);
+    h.run_steps(8);
+    assert!(crate::layer_props_ui::component_box(h.state()).is_some(), "the saved path's square is selected");
+    for label in MASK {
+        assert!(!greyed(&h, label), "{label} stays usable on the path-component page");
+    }
+}

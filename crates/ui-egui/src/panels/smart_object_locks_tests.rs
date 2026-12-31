@@ -79,3 +79,18 @@ fn unlocking_makes_the_controls_usable_at_once() {
         assert!(!greyed(&h, label), "{label}");
     }
 }
+
+#[test]
+fn a_group_lock_around_the_smart_object_greys_the_fields_too() {
+    let mut h = harness();
+    let smart = h.state().session.active().unwrap().active_layer.unwrap();
+    h.state_mut().run("layer.groupLayers", json!({})).unwrap();
+    assert_ne!(h.state().session.active().unwrap().active_layer, Some(smart), "the group is active");
+    lock(&mut h, json!({"position": true}));
+    h.state_mut().run("layer.select", json!({"layer": smart.0})).unwrap();
+    h.run_steps(4);
+    assert!(!h.state().session.active().unwrap().doc.layer(smart).unwrap().locks.position, "premise: the lock is the group's");
+    for label in FIELDS {
+        assert!(greyed(&h, label), "{label}");
+    }
+}
