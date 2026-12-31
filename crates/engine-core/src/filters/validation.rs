@@ -105,6 +105,11 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
                 let max = crate::lens_cmds::scale_limit(map.get(crate::lens_cmds::RESOLVED_SCALE));
                 (value.as_f64().is_some_and(|scale| (50.0..=max).contains(&scale)), format!("a number in 50..{max}"))
             }
+            // Adaptive Wide Angle journals a focal length taken from EXIF as it is, with its
+            // `_wideFocalFromExif` record: sent back, a lens longer than the dialog's range replays.
+            (Some(_), "focalLength") if id == crate::lens_cmds::WIDE && map.get(crate::lens_cmds::WIDE_FOCAL_FROM_EXIF) == Some(&Value::Bool(true)) => {
+                (value.as_f64().is_some_and(|focal| focal.is_finite() && focal >= 0.0), "a nonnegative number".into())
+            }
             (Some(_), "shapeId" | "shapeName") if id == "filter.blur.shapeBlur" => (value.as_str().is_some_and(|s| !s.is_empty()), "a nonempty string".into()),
             (Some(_), "shapePath") if id == "filter.blur.shapeBlur" => {
                 (crate::vector_cmds::parse_path(value).is_ok_and(|path| !path.is_empty() && path.control_bounds().is_some()), "a nonempty vector path".into())

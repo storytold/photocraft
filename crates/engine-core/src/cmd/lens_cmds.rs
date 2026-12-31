@@ -268,6 +268,13 @@ fn resolved_lens_params(p: &Value, lc: &LensCorrection, focal: Option<f64>) -> V
 /// A journaled zero focal length keeps the model's default on replay, even on a document with EXIF.
 const WIDE_FOCAL_RESOLVED: &str = "_wideFocalResolved";
 
+/// Marks a journaled focal length that came from EXIF. The dialog's 0..200 range does not apply to
+/// it, so the repeat of a first run on a longer lens passes validation with the same calibration.
+pub const WIDE_FOCAL_FROM_EXIF: &str = "_wideFocalFromExif";
+
+/// The largest focal length the command documents for a call; see [`WIDE_FOCAL_FROM_EXIF`].
+const WIDE_DIALOG_FOCAL_MAX: f64 = 200.0;
+
 /// Adaptive Wide Angle settings; a zero focal length is taken from EXIF when present on a fresh call.
 pub fn wide_params(cmd: &str, p: &Value, info: Option<&exif::CameraInfo>) -> Result<WideAngle> {
     let mut wa: WideAngle = serde_json::from_value(p.clone())
@@ -312,6 +319,8 @@ pub(crate) fn journal_wide_focal(s: &Session, id: &str, p: &mut Value) {
     p["cropFactor"] = json!(crop);
     if focal <= 0.0 {
         p[WIDE_FOCAL_RESOLVED] = Value::Bool(true);
+    } else if focal > WIDE_DIALOG_FOCAL_MAX {
+        p[WIDE_FOCAL_FROM_EXIF] = Value::Bool(true);
     }
 }
 

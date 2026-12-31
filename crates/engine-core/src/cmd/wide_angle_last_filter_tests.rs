@@ -175,6 +175,32 @@ fn a_repeat_keeps_the_focal_settings_in_another_document() {
 }
 
 #[test]
+fn a_repeat_replays_an_exif_focal_length_past_the_dialog_range() {
+    for focal in [200.0, 300.0] {
+        let mut s = picture();
+        s.edit("source metadata", |doc, _| {
+            doc.metadata.exif = Some(exif::build(&exif::CameraInfo { focal_length: Some(focal), ..Default::default() }).into());
+            Ok(())
+        })
+        .unwrap();
+        let mut params = settings();
+        let fields = params.as_object_mut().unwrap();
+        fields.remove("focalLength");
+        fields.remove("cropFactor");
+        let first = s.execute(WIDE, params.clone()).unwrap();
+        assert_eq!(first["params"]["focalLength"], focal, "{first}");
+        assert!(s.is_enabled(LAST));
+        let repeated = s.execute(LAST, json!({})).unwrap_or_else(|e| panic!("{focal} mm: {e}"));
+        assert_eq!(repeated["params"]["focalLength"], focal);
+        assert_eq!(repeated["focalPx"], first["focalPx"]);
+        // A call that names an out-of-range focal length is still refused.
+        let mut typed = settings();
+        typed["focalLength"] = json!(focal + 100.0);
+        assert!(s.execute(WIDE, typed).is_err());
+    }
+}
+
+#[test]
 fn a_mask_target_named_in_the_call_greys_the_repeat() {
     let mut s = picture();
     s.execute(WIDE, settings()).unwrap();
