@@ -221,6 +221,10 @@ fn pdf_encoding_jpeg_writes_a_jpeg_page_and_zip_the_lossless_one() {
     let (_, high) = export("pdf", json!({"encoding": "jpeg", "quality": 12}));
     assert!(contains(&low, b"/DCTDecode") && low.starts_with(b"%PDF-"));
     assert!(low.len() < high.len(), "the quality reaches the page");
+    // The rule that a JPEG file keeps its colour whole from quality 7 is not for a PDF page, which stays 4:2:0.
+    let page = pdf_jpeg(&high);
+    let frame = page.windows(2).position(|w| w[0] == 0xff && (0xc0..=0xc2).contains(&w[1])).expect("a frame header");
+    assert_eq!(page[frame + 11], 0x22, "the luma sampling factors");
 }
 
 #[test]

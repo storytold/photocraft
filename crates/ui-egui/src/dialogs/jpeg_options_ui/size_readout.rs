@@ -173,7 +173,12 @@ impl Source {
 
     /// The settings OK writes with for `quality` (0–12) and `format`.
     fn settings(&self, quality: u8, format: JpegFormat) -> ExportSettings {
-        ExportSettings { jpeg_quality: Some(self.encoder_quality(quality)), jpeg_format: format, ..self.base.clone() }
+        ExportSettings {
+            jpeg_quality: Some(self.encoder_quality(quality)),
+            jpeg_chroma_subsampling: Some(super::subsampled_at(quality)),
+            jpeg_format: format,
+            ..self.base.clone()
+        }
     }
 }
 

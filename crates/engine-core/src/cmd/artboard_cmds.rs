@@ -1852,7 +1852,8 @@ pub fn write_png8(one: &Document, path: &str, embed_icc: bool, cmd: &str) -> Res
 /// with artboards, to the PDF writer instead.
 pub fn write_jpeg_pdf(one: &Document, path: &str, quality: f64, embed_icc: bool, cmd: &str) -> Result<Vec<String>> {
     let guard = ScratchGuard::new(one)?;
-    let save = SaveOpts { quality: Some(quality), embed_icc: Some(false), ..SaveOpts::default() };
+    // A PDF page keeps the 2x2 chroma it has always had; the Save As rule is for JPEG files.
+    let save = SaveOpts { quality: Some(quality), embed_icc: Some(false), jpeg_chroma_subsampling: Some(true), ..SaveOpts::default() };
     let mut warnings = Vec::new();
     // The grey samples of a Duotone document take their ink colours from a display adjustment (the gray profile can't
     // add them back), so the page is flattened from an RGB copy that has it.
@@ -1893,7 +1894,9 @@ fn rgb_copy(one: &Document) -> Result<Document> {
 /// `one` flattened over white as a JPEG, for a PDF page. A board past the compositor's render
 /// limit is refused before it is flattened (the flatten would be empty).
 fn jpeg_page(one: &Document, quality: Option<f64>, cmd: &str) -> Result<Vec<u8>> {
-    Ok(jpeg_page_masked(one, quality.into(), PageColours::Jpeg, false, cmd)?.0)
+    // A PDF page keeps the 2x2 chroma it has always had; the Save As rule is for JPEG files.
+    let save = crate::file_cmds::SaveOpts { quality, jpeg_chroma_subsampling: Some(true), ..Default::default() };
+    Ok(jpeg_page_masked(one, save, PageColours::Jpeg, false, cmd)?.0)
 }
 
 /// What [`jpeg_page_masked`] writes and in which colours.
@@ -2171,8 +2174,9 @@ fn artboards_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let quality = f64_param(p, "quality").or(Some(8.0));
-    // Quality 12 writes the colour at full resolution; every other quality keeps the codec's 2x2 (#13652).
-    let save = crate::file_cmds::SaveOpts { quality, jpeg_chroma_subsampling: quality.is_some_and(|q| q >= 12.0).then_some(false), ..Default::default() };
+    // Quality 12 writes the colour at full resolution; every other quality keeps 2x2 (#13652):
+    // PDF pages have their own rule, not the one a JPEG file gets from Save As.
+    let save = crate::file_cmds::SaveOpts { quality, jpeg_chroma_subsampling: Some(!quality.is_some_and(|q| q >= 12.0)), ..Default::default() };
     let zip = match p.get("encoding") {
         None | Some(Value::Null) => false,
         Some(v) => match v.as_str() {

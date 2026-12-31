@@ -34,6 +34,13 @@ mod size_readout;
 /// The highest quality on Photoshop's JPEG scale.
 pub const MAX_QUALITY: u8 = 12;
 
+/// Whether a save at step `quality` (0–12) writes the colour subsampled: below 7. One that keeps an
+/// opened JPEG's own exact quality goes by the step that is shown for it
+/// ([`photocraft_engine::file_cmds::jpeg_own_chroma_subsampled`]).
+pub(crate) fn subsampled_at(quality: u8) -> bool {
+    photocraft_engine::file_cmds::jpeg_chroma_subsampled(photocraft_engine::file_cmds::jpeg_quality(f64::from(quality)))
+}
+
 /// A JPEG Options answer, from the prompt or from a command's `quality` and `jpegFormat`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JpegChoice {
@@ -48,6 +55,7 @@ impl JpegChoice {
     pub fn apply(self, settings: ExportSettings) -> ExportSettings {
         ExportSettings {
             jpeg_quality: self.quality.map(|q| photocraft_engine::file_cmds::jpeg_quality(f64::from(q))).or(settings.jpeg_quality),
+            jpeg_chroma_subsampling: self.quality.map(subsampled_at).or(settings.jpeg_chroma_subsampling),
             jpeg_format: self.format,
             ..settings
         }
@@ -108,8 +116,7 @@ pub fn recorded_choice(params: &Value, cmd: &str) -> Result<Option<JpegChoice>, 
 
 /// The 0–12 quality nearest an encoder quality (1–100), the inverse of the engine's mapping.
 pub fn quality_from_percent(q: u32) -> u8 {
-    let q = f64::from(q.clamp(1, 100));
-    ((q - 1.0) / 99.0 * f64::from(MAX_QUALITY)).round() as u8
+    photocraft_engine::file_cmds::jpeg_quality_step(u8::try_from(q).unwrap_or(100))
 }
 
 /// Where the prompt starts.
@@ -399,5 +406,43 @@ mod tests {
         let (base, prog) = (write(JpegFormat::Baseline), write(JpegFormat::Progressive));
         assert!(sof(&base, 0xC0) && !sof(&base, 0xC2), "baseline");
         assert!(sof(&prog, 0xC2) && !sof(&prog, 0xC0), "progressive");
+    }
+
+    /// The colour of an RGB JPEG is subsampled below quality 7 and kept at full resolution from 7
+    /// up, as the reference application's Save As writes it, whatever the Format Option. A save
+    /// at an exact encoder quality (`app.save`'s `qualityPercent`) takes the same switch, at 59, what
+    /// quality 7 maps to.
+    #[test]
+    fn quality_seven_keeps_the_colour_at_full_resolution() {
+        let doc = photocraft_doc::Document::with_background(
+            "x",
+            photocraft_doc::Size::new(16, 16),
+            photocraft_doc::ColorMode::Rgb,
+            photocraft_doc::SampleType::U8,
+            photocraft_doc::Color::WHITE,
+        );
+        // (horizontal, vertical) sampling of the luma and of the first chroma component, read from
+        // the frame header by walking the segments.
+        let sampling = |settings: ExportSettings| {
+            let b = photocraft_io::export(&doc, "a.jpg", &settings.io_options()).unwrap().bytes;
+            let mut i = 2;
+            loop {
+                let (marker, len) = (b[i + 1], usize::from(u16::from_be_bytes([b[i + 2], b[i + 3]])));
+                if (0xC0..=0xCF).contains(&marker) && ![0xC4, 0xC8, 0xCC].contains(&marker) {
+                    let hv = |c: usize| (b[i + 11 + 3 * c] >> 4, b[i + 11 + 3 * c] & 0x0F);
+                    return (hv(0), hv(1));
+                }
+                i += 2 + len;
+            }
+        };
+        for format in [JpegFormat::Baseline, JpegFormat::Optimized, JpegFormat::Progressive] {
+            for q in 0..=MAX_QUALITY {
+                let (luma, chroma) = sampling(JpegChoice { quality: Some(q), format }.apply(ExportSettings::default()));
+                assert_eq!(luma > chroma, q < 7, "{format:?} quality {q}: luma {luma:?}, chroma {chroma:?}");
+            }
+        }
+        let exact = |q| sampling(ExportSettings { jpeg_quality: Some(q), ..ExportSettings::default() });
+        let ((l58, c58), (l59, c59)) = (exact(58), exact(59));
+        assert!(l58 > c58 && l59 == c59, "58: {l58:?}/{c58:?}, 59: {l59:?}/{c59:?}");
     }
 }

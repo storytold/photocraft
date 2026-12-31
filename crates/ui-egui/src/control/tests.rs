@@ -1578,7 +1578,7 @@ fn automation_save_applies_exact_jpeg_and_webp_quality_percent() {
     let services = crate::Services {
         export: Some(Box::new(move |_: &photocraft_doc::Document, path: &str, settings: &crate::ExportSettings| {
             let encode = settings.io_options().encode;
-            captured.borrow_mut().push((path.to_owned(), encode.jpeg_quality, encode.webp_quality, encode.webp_lossless));
+            captured.borrow_mut().push((path.to_owned(), encode.jpeg_quality, encode.jpeg_chroma_subsampling, encode.webp_quality, encode.webp_lossless));
             Ok((b"out".to_vec(), Vec::new()))
         })),
         automation_write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
@@ -1587,13 +1587,15 @@ fn automation_save_applies_exact_jpeg_and_webp_quality_percent() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
     let ctx = app.ctx().clone();
     app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    // The percentage decides, not the quality of the JPEG that was opened: not its own number, nor its whole colour.
+    std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).file_encoding.jpeg_quality = Some(95);
 
     for (path, quality) in [("out.jpg", 38), ("out.webp", 73)] {
         let r = call(&mut app, &ctx, "app.save", json!({"path": path, "qualityPercent": quality}));
         assert_eq!(r["result"]["path"], path, "{r}");
         assert!(app.parked_save.is_none(), "automation saves never prompt");
     }
-    assert_eq!(*asked.borrow(), [(String::from("out.jpg"), 38, 38, false), (String::from("out.webp"), 73, 73, false)]);
+    assert_eq!(*asked.borrow(), [(String::from("out.jpg"), 38, true, 38, false), (String::from("out.webp"), 73, false, 73, false)]);
 
     for bad in [json!(0), json!(101), json!(50.5), json!("38")] {
         let r = call(&mut app, &ctx, "app.save", json!({"path": "refused.jpg", "qualityPercent": bad}));
