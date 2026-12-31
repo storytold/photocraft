@@ -15,10 +15,15 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// Properties and the app's dialogs over one selected 48 pt type layer, fully locked or not, with the Move tool.
 fn app(locked: bool) -> H {
+    app_of_size(locked, 48.0)
+}
+
+/// [`app`] with a type layer of `size` pt.
+fn app_of_size(locked: bool, size: f64) -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.use_en_us_number_region_in_raw_ui();
     app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
-    let layer = app.run("type.create", json!({"x": 100, "y": 100, "text": "Hello World", "size": 48})).unwrap()["layer"].clone();
+    let layer = app.run("type.create", json!({"x": 100, "y": 100, "text": "Hello World", "size": size})).unwrap()["layer"].clone();
     app.run("layer.select", json!({"layer": layer})).unwrap();
     if locked {
         app.run("layer.lockLayers", json!({"all": true})).unwrap();
@@ -34,7 +39,7 @@ fn app(locked: bool) -> H {
     );
     PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
     h.run_steps(4);
-    assert_eq!(shown_size(&h), 48.0);
+    assert_eq!(shown_size(&h), size);
     h
 }
 
@@ -115,6 +120,14 @@ fn a_size_typed_for_a_locked_layer_opens_one_alert() {
     refused(|h| type_size(h, "30"));
     // Out of range as well: the lock is what stops it.
     refused(|h| type_size(h, "5000"));
+}
+
+/// At the largest size an entry past it ends with the size there was, and the lock is still what stops it.
+#[test]
+fn a_size_past_the_largest_one_opens_the_locked_alert_too() {
+    let mut h = app_of_size(true, 1296.0);
+    type_size(&mut h, "5000");
+    assert_eq!(alerts(&h), [CONTROLS_LOCKED]);
 }
 
 #[test]

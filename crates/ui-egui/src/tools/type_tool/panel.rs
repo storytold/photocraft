@@ -149,7 +149,7 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
     }
     let mut out = controls.show(ui);
     fonts::finish_font_state(app, font_state);
-    let size_refused = !anti_alias && refuse_locked_size(app, &mut out.edits);
+    let size_refused = !anti_alias && refuse_locked_size(app, &mut out.edits, out.out_of_range.is_some());
     values::apply_character_events(app, &out.edits);
     // A typed value outside a field's range committed the closest limit (#17864); text that is not a valid number
     // kept the size (#17865). Either opens its alert once.
@@ -169,10 +169,11 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
 }
 
 /// Takes the size changes out of `edits` while the one selected layer is a fully locked type layer, and shows the
-/// locked-layer alert when a gesture ends with another size (#31539). Returns whether it showed the alert, so the caller
+/// locked-layer alert when a gesture ends with another size (#31539), or with an entry `out_of_range`, which at the largest
+/// size ends with the same one. Returns whether it showed the alert, so the caller
 /// shows no range alert for the same entry. Several layers, and a layer locked through its group, were not measured:
 /// `type.setStyle` refuses those as before, in the status bar.
-fn refuse_locked_size(app: &mut PhotocraftApp, edits: &mut Vec<EditEvent<CharacterChange>>) -> bool {
+fn refuse_locked_size(app: &mut PhotocraftApp, edits: &mut Vec<EditEvent<CharacterChange>>, out_of_range: bool) -> bool {
     let locked = app.ui.text_edit.is_none()
         && app.session.active().is_some_and(|st| {
             let [id] = st.selected_layers() else { return false };
@@ -186,12 +187,12 @@ fn refuse_locked_size(app: &mut PhotocraftApp, edits: &mut Vec<EditEvent<Charact
     edits.retain_mut(|event| match event {
         EditEvent::Update { value, .. } => !size(value),
         EditEvent::Set { before, after, .. } if size(after) => {
-            refused |= *before != Mixed::Same(after.clone());
+            refused |= out_of_range || *before != Mixed::Same(after.clone());
             false
         }
         // The gesture ends without a size, so nothing it began is kept.
         EditEvent::Commit { id, before, after, .. } if size(after) => {
-            refused |= *before != Mixed::Same(after.clone());
+            refused |= out_of_range || *before != Mixed::Same(after.clone());
             *event = EditEvent::cancel(*id, CancelReason::Refused, None);
             true
         }
