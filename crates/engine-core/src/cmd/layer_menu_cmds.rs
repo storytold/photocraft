@@ -1133,10 +1133,68 @@ fn effect_common_mut(e: &mut Effect) -> Option<&mut photocraft_doc::FxCommon> {
     }
 }
 
+struct EffectLayerSpec {
+    suffix: &'static str,
+    effect: Effect,
+    blend: BlendMode,
+    opacity: f32,
+    below: bool,
+}
+
+fn effect_layer_specs(e: &Effect) -> Vec<EffectLayerSpec> {
+    if let Effect::BevelEmboss(b) = e
+        && b.style == photocraft_doc::BevelStyle::InnerBevel
+    {
+        // Listed topmost-first to match `above`'s insertion at `at + 1`: Shadows ends up above
+        // Highlights, matching `paint_bevel`'s highlight-then-shadow paint order.
+        let mut shadows = b.clone();
+        shadows.highlight.blend = BlendMode::Normal;
+        shadows.highlight.opacity = 0.0;
+        shadows.shadow.blend = BlendMode::Normal;
+        shadows.shadow.opacity = 1.0;
+
+        let mut highlights = b.clone();
+        highlights.highlight.blend = BlendMode::Normal;
+        highlights.highlight.opacity = 1.0;
+        highlights.shadow.blend = BlendMode::Normal;
+        highlights.shadow.opacity = 0.0;
+
+        return vec![
+            EffectLayerSpec {
+                suffix: "Inner Bevel Shadows",
+                effect: Effect::BevelEmboss(shadows),
+                blend: b.shadow.blend,
+                opacity: b.shadow.opacity,
+                below: false,
+            },
+            EffectLayerSpec {
+                suffix: "Inner Bevel Highlights",
+                effect: Effect::BevelEmboss(highlights),
+                blend: b.highlight.blend,
+                opacity: b.highlight.opacity,
+                below: false,
+            },
+        ];
+    }
+    let mut e1 = e.clone();
+    let (blend, opacity) = match effect_common_mut(&mut e1) {
+        Some(c) => {
+            let r = (c.blend, c.opacity);
+            c.blend = BlendMode::Normal;
+            c.opacity = 1.0;
+            r
+        }
+        None => (BlendMode::Normal, 1.0),
+    };
+    vec![EffectLayerSpec { suffix: e.label(), effect: e1, blend, opacity, below: is_below(e) }]
+}
+
 /// Layer › Layer Style › Create Layer: each enabled effect is rendered on its own (normal blend,
 /// full opacity) into a pixel layer named like Photoshop's ("<layer>'s Drop Shadow"), carrying the
 /// effect's blend mode and opacity. Shadows/glows/outer strokes go below the layer; inner effects
-/// and overlays go above it, clipped to it. The layer keeps its pixels and loses its effects.
+/// and overlays go above it, clipped to it. An Inner Bevel splits into two clipped layers above
+/// the source: Shadows over Highlights, carrying each pass's blend mode and opacity. The layer
+/// keeps its pixels and loses its effects.
 fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
@@ -1157,47 +1215,39 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
         let mut below = Vec::new();
         let mut above = Vec::new();
         for e in effects {
-            let mut alone = l.clone();
-            alone.visible = true;
-            alone.opacity = 1.0;
-            alone.blend = BlendMode::Normal;
-            alone.clipped = false;
-            alone.mask = None;
-            // Fill opacity 0 hides the layer's own pixels; effects still draw.
-            alone.fill_opacity = 0.0;
-            let mut e1 = e.clone();
-            let (blend, opacity) = match effect_common_mut(&mut e1) {
-                Some(c) => {
-                    let r = (c.blend, c.opacity);
-                    c.blend = BlendMode::Normal;
-                    c.opacity = 1.0;
-                    r
+            for spec in effect_layer_specs(&e) {
+                let mut alone = l.clone();
+                alone.visible = true;
+                alone.opacity = 1.0;
+                alone.blend = BlendMode::Normal;
+                alone.clipped = false;
+                alone.mask = None;
+                // Fill opacity 0 hides the layer's own pixels; effects still draw.
+                alone.fill_opacity = 0.0;
+                alone.effects.items = vec![spec.effect];
+                alone.effects.psd_raw = None;
+                let mut tmp = Document::new("fx", doc.size, doc.mode, doc.depth);
+                tmp.global_light = light;
+                tmp.patterns = doc.patterns.clone();
+                tmp.layers = vec![alone].into();
+                tmp.mark_from_artboard(doc, [id]);
+                let buf = photocraft_compose::render(&tmp, area);
+                let mut surf = Surface::new(fmt);
+                let data: Vec<f32> = buf.px.iter().flat_map(|q| photocraft_raster::from_rgba(&fmt, *q)).collect();
+                // The buffer's own rect: the renderer gives an empty one past its cap.
+                if !buf.rect.is_empty() {
+                    surf.write_region(buf.rect, &data);
                 }
-                None => (BlendMode::Normal, 1.0),
-            };
-            alone.effects.items = vec![e1];
-            alone.effects.psd_raw = None;
-            let mut tmp = Document::new("fx", doc.size, doc.mode, doc.depth);
-            tmp.global_light = light;
-            tmp.patterns = doc.patterns.clone();
-            tmp.layers = vec![alone].into();
-            tmp.mark_from_artboard(doc, [id]);
-            let buf = photocraft_compose::render(&tmp, area);
-            let mut surf = Surface::new(fmt);
-            let data: Vec<f32> = buf.px.iter().flat_map(|q| photocraft_raster::from_rgba(&fmt, *q)).collect();
-            // The buffer's own rect: the renderer gives an empty one past its cap.
-            if !buf.rect.is_empty() {
-                surf.write_region(buf.rect, &data);
-            }
-            surf.prune();
-            let mut nl = Layer::new(format!("{}'s {}", l.name, e.label()), LayerContent::Raster(surf));
-            nl.blend = blend;
-            nl.opacity = opacity;
-            if is_below(&e) {
-                below.push(nl);
-            } else {
-                nl.clipped = true;
-                above.push(nl);
+                surf.prune();
+                let mut nl = Layer::new(format!("{}'s {}", l.name, spec.suffix), LayerContent::Raster(surf));
+                nl.blend = spec.blend;
+                nl.opacity = spec.opacity;
+                if spec.below {
+                    below.push(nl);
+                } else {
+                    nl.clipped = true;
+                    above.push(nl);
+                }
             }
         }
         let n = below.len() + above.len();
