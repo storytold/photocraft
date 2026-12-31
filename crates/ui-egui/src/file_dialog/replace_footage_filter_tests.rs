@@ -10,11 +10,12 @@ fn replace_footage_leaves_all_formats_open_and_omits_presets() {
     let services = Services { files: Some(files.clone()), ..Default::default() };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
     let dir = tempfile::tempdir().unwrap();
-    let frame = dir.path().join("frame.png");
+    // A lone still must have a digit in its name to become a video layer.
+    let frame = dir.path().join("frame1.png");
     app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
     app.run("file.saveACopy", json!({"path": frame})).unwrap();
     app.run("layer.videoLayers.newVideoLayerFromFile", json!({"path": frame})).unwrap();
-    *app.ui.recent_files = vec!["/project/frame.png".into()];
+    *app.ui.recent_files = vec!["/project/frame1.png".into()];
     let ctx = app.ctx().clone();
     menus::invoke(&mut app, &ctx, "layer.videoLayers.replaceFootage", json!({})).unwrap();
     let request = files.requests().pop().unwrap();
