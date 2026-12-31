@@ -107,9 +107,10 @@ use render::in_blend_space;
 use render::render_tiled_with;
 pub(crate) use render::visible_layers;
 pub use render::{
-    BAND_PIXELS, MAX_RENDER_PIXELS, MAX_SPATIAL_MARGIN, RenderBandsError, band_rows_for, cmyk_space, composite_to_surface, composite_to_surface_with_interrupt,
-    flatten, flatten_to_surface, forget_haze, render, render_bands, render_bands_cached, render_cached, render_layer, render_layer_in, render_tiled,
-    render_until, render_with_proxy_group_strokes, retain_haze, spatial_margin_in, spatial_reach_above, spatial_reach_in, try_render_bands,
+    BAND_PIXELS, MAX_RENDER_PIXELS, MAX_SPATIAL_MARGIN, RenderBandsError, RenderError, band_rows_for, cmyk_space, composite_to_surface,
+    composite_to_surface_with_interrupt, flatten, flatten_to_surface, forget_haze, render, render_bands, render_bands_cached, render_cached, render_layer,
+    render_layer_in, render_tiled, render_until, render_with_proxy_group_strokes, retain_haze, spatial_margin_in, spatial_reach_above, spatial_reach_in,
+    try_render, try_render_bands,
 };
 
 /// Straight-alpha RGBA float buffer covering a rectangle.
@@ -259,6 +260,11 @@ pub(crate) trait BufferAlloc {
     /// Asked before each piece of a long pass that takes no buffers: a render that may be told to
     /// stop gives up here.
     fn check(&self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    /// A filter layer's filter failed with `message`. Fallible allocators return `Err` so the
+    /// render fails rather than returning unfiltered pixels; infallible ones return `Ok(())`.
+    fn filter_failed(&self, _message: String) -> Result<(), Self::Error> {
         Ok(())
     }
     fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<Buffer, Self::Error>;

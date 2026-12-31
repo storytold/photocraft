@@ -75,17 +75,20 @@ impl FilterLayerRenderer for EngineFilters {
         }
     }
 
-    fn apply(&self, filter: &FilterLayer, input: &Buffer, canvas: Rect) -> Option<Buffer> {
+    fn apply(&self, filter: &FilterLayer, input: &Buffer, canvas: Rect) -> std::result::Result<Option<Buffer>, String> {
         if !offered(&filter.command) || input.rect.is_empty() {
-            return None;
+            return Ok(None);
         }
         let mut surface = Surface::new(PixelFormat::RGBA32F);
-        surface.write_region(input.rect, input.px.as_flattened());
+        surface.try_write_region(input.rect, input.px.as_flattened()).map_err(|e| e.to_string())?;
         // Repeating the canvas's edge pixels as a filter on a layer does; no selection.
-        let out = crate::filters::apply_filter_to_surface(&filter.command, &filter.params, &surface, canvas, None, canvas).ok()??;
-        let mut result = Buffer::transparent(input.rect);
+        let Some(out) = crate::filters::apply_filter_to_surface(&filter.command, &filter.params, &surface, canvas, None, canvas).map_err(|e| e.to_string())?
+        else {
+            return Ok(None);
+        };
+        let mut result = Buffer::try_transparent(input.rect).map_err(|e| e.to_string())?;
         out.read_rgba_into(input.rect, &mut result.px);
-        Some(result)
+        Ok(Some(result))
     }
 }
 

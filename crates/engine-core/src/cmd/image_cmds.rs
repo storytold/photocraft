@@ -1994,8 +1994,11 @@ fn render_merged_backdrop(doc: &Document, layers: &[Layer], isolated: bool) -> R
     // colours to linear light alongside the untouched layers.
     let mut pixels = Surface::new(PixelFormat::RGBA32F);
     photocraft_compose::try_render_bands(&source, area, 0, |band| pixels.try_write_region(band.rect, band.px.as_flattened())).map_err(|error| {
-        let (photocraft_compose::RenderBandsError::Allocation(error) | photocraft_compose::RenderBandsError::Sink(error)) = error;
-        EngineError::Other(format!("could not merge the backdrop of an adjustment layer: {error}"))
+        let message = match error {
+            photocraft_compose::RenderBandsError::Allocation(error) | photocraft_compose::RenderBandsError::Sink(error) => error.to_string(),
+            photocraft_compose::RenderBandsError::Filter(error) => error,
+        };
+        EngineError::Other(format!("could not merge the backdrop of an adjustment layer: {message}"))
     })?;
     pixels.prune();
     Ok(pixels)

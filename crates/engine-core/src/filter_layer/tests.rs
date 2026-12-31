@@ -533,3 +533,43 @@ fn smart_object_contents_match_the_picture_with_a_shape_past_the_canvas() {
     cold.rect = d.bounds();
     assert!(max_diff(&cold, &before) <= 1.0 / 255.0, "the contents render the converted picture");
 }
+
+/// A failing filter (such as an authorization refusal) surfaces its error through
+/// `EngineFilters::apply`, `try_render`, and `try_render_bands` instead of silently leaving the
+/// filter layer without effect; an unoffered filter still returns `Ok(None)`.
+#[test]
+fn a_failing_filter_surfaces_error_instead_of_unfiltered_pixels() {
+    use photocraft_compose::filter_layer::FilterLayerRenderer;
+    use photocraft_compose::{RenderBandsError, RenderError, try_render, try_render_bands};
+
+    install_renderer();
+    let d = doc(SampleType::U8, W, |d| vec![black(d, "Edge", Rect::new(0, 0, 32, H)), blur(3.0)]);
+    let filter = FilterLayer { command: "filter.blur.gaussianBlur".into(), params: json!({ "radius": 3.0 }) };
+    let input = Buffer::filled(Rect::new(0, 0, 8, 8), [1.0; 4]);
+
+    let _gate = crate::jobs::render_authorization_scope(Some(|id, _| Err(crate::EngineError::Other(format!("denied {id}")))));
+
+    let direct = super::ENGINE_FILTERS.apply(&filter, &input, d.bounds());
+    assert!(matches!(direct, Err(ref msg) if msg.contains("denied filter.blur.gaussianBlur")), "direct apply must surface error: {direct:?}");
+
+    let rendered = try_render(&d, d.bounds());
+    assert!(
+        matches!(rendered, Err(RenderError::Filter(ref msg)) if msg.contains("denied filter.blur.gaussianBlur")),
+        "try_render must surface error: {rendered:?}"
+    );
+
+    let mut delivered = 0usize;
+    let banded = try_render_bands(&d, d.bounds(), 0, |_| {
+        delivered += 1;
+        Ok::<(), ()>(())
+    });
+    assert!(
+        matches!(banded, Err(RenderBandsError::Filter(ref msg)) if msg.contains("denied filter.blur.gaussianBlur")),
+        "try_render_bands must surface error: {banded:?}"
+    );
+    assert_eq!(delivered, 0, "a failing filter must not deliver unfiltered bands");
+
+    // An unoffered filter is a non-error skip (`Ok(None)`), leaving the backdrop unchanged.
+    let unoffered = FilterLayer { command: "filter.distort.twirl".into(), params: json!({}) };
+    assert_eq!(super::ENGINE_FILTERS.apply(&unoffered, &input, d.bounds()), Ok(None));
+}

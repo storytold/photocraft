@@ -69,3 +69,34 @@ fn a_tile_does_not_inherit_the_nesting_of_its_thread() {
     let in_tile = crate::render::in_blend_space(false, false, false, nested);
     assert_eq!((in_tile, nested()), (0, super::MAX_NESTED));
 }
+
+/// A renderer error surfaces through a fallible allocator instead of silently leaving the
+/// backdrop unchanged, while `Ok(None)` still means "no effect".
+#[test]
+fn a_failing_filter_propagates_through_fallible_render() {
+    struct Stub(Result<(), &'static str>);
+    impl super::FilterLayerRenderer for Stub {
+        fn reach(&self, _filter: &FilterLayer, _canvas: Rect) -> Option<i32> {
+            Some(0)
+        }
+        fn apply(&self, _filter: &FilterLayer, _input: &crate::Buffer, _canvas: Rect) -> Result<Option<crate::Buffer>, String> {
+            self.0.map(|()| None).map_err(str::to_string)
+        }
+    }
+    let d = Document::with_background("err", Size::new(8, 8), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let patterns = crate::pattern::PreparedPatterns::new(&d.patterns, crate::pattern::PREPARED_PATTERN_BYTES).in_doc(&d);
+    let cx = crate::ctx::Ctx::for_doc(&d, &patterns);
+    let backdrop = crate::Buffer::filled(d.bounds(), [1.0; 4]);
+    let stack = super::Stack { below: &[], start: &backdrop, scope: crate::advanced::Scope::ROOT };
+    let filter = FilterLayer { command: "filter.blur.gaussianBlur".into(), params: Default::default() };
+
+    let failing = Stub(Err("filter denied"));
+    assert_eq!(
+        super::filtered_with(&filter, &failing, stack, &backdrop, &cx, &crate::render::FallibleRenderAlloc),
+        Err(crate::RenderError::Filter("filter denied".into()))
+    );
+    assert_eq!(super::filtered_with(&filter, &failing, stack, &backdrop, &cx, &crate::InfallibleBufferAlloc), Ok(None));
+
+    let skipped = Stub(Ok(()));
+    assert_eq!(super::filtered_with(&filter, &skipped, stack, &backdrop, &cx, &crate::render::FallibleRenderAlloc), Ok(None));
+}

@@ -38,10 +38,12 @@ pub trait FilterLayerRenderer: Send + Sync {
 
     /// `filter` applied to `input` (straight-alpha RGBA in the compositor's blend space, over
     /// `input.rect`), its neighbourhoods repeating the edge pixels of `canvas` as a filter on a
-    /// layer does. The result covers `input.rect`. `None` (a filter the renderer can't run, or one
-    /// that failed): the layer's result is its backdrop unchanged, which the layers clipped to it
-    /// are still composited onto, as onto an adjustment that changes nothing.
-    fn apply(&self, filter: &FilterLayer, input: &Buffer, canvas: photocraft_geom::Rect) -> Option<Buffer>;
+    /// layer does. The result covers `input.rect`. `Ok(None)` (a filter the renderer does not
+    /// offer, or an empty input): the layer's result is its backdrop unchanged, which the layers
+    /// clipped to it are still composited onto, as onto an adjustment that changes nothing.
+    /// `Err(message)`: the filter failed (for example out of memory or an authorization refusal);
+    /// fallible renders surface the error instead of returning unfiltered pixels.
+    fn apply(&self, filter: &FilterLayer, input: &Buffer, canvas: photocraft_geom::Rect) -> Result<Option<Buffer>, String>;
 }
 
 static RENDERER: OnceLock<&'static dyn FilterLayerRenderer> = OnceLock::new();
@@ -219,7 +221,14 @@ fn filtered_with<A: BufferAlloc>(
     alloc: &A,
 ) -> Result<Option<Buffer>, A::Error> {
     let input = input_with(filter, renderer, stack, backdrop, cx, alloc)?;
-    let Some(mut out) = renderer.apply(filter, &input, cx.canvas) else { return Ok(None) };
+    let mut out = match renderer.apply(filter, &input, cx.canvas) {
+        Ok(Some(out)) => out,
+        Ok(None) => return Ok(None),
+        Err(message) => {
+            alloc.filter_failed(message)?;
+            return Ok(None);
+        }
+    };
     // An integer document clips a filter's result as storing it on a layer would, before it is
     // mixed in; sharpening and noise go past 0..1.
     if adjustment_quantum(cx.depth).is_some() {

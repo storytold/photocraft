@@ -307,6 +307,9 @@ impl<E: Send> BufferAlloc for FillsEndAt<'_, E> {
     fn release_effect_bytes(&self, bytes: u64) {
         self.alloc.release_effect_bytes(bytes);
     }
+    fn filter_failed(&self, message: String) -> Result<(), Self::Error> {
+        self.alloc.filter_failed(message)
+    }
     fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<super::Buffer, Self::Error> {
         self.alloc.filled(rect, color)
     }
@@ -366,6 +369,9 @@ impl<E: Send> BufferAlloc for ForEffectShape<'_, E> {
     }
     fn release_effect_bytes(&self, bytes: u64) {
         self.alloc.release_effect_bytes(bytes);
+    }
+    fn filter_failed(&self, message: String) -> Result<(), Self::Error> {
+        self.alloc.filter_failed(message)
     }
     fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<super::Buffer, Self::Error> {
         self.alloc.filled(rect, color)

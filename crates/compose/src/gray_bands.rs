@@ -339,6 +339,9 @@ impl BufferAlloc for GrayAlloc<'_> {
     fn release_effect_bytes(&self, bytes: u64) {
         self.effect_bytes.fetch_sub(bytes, Ordering::Relaxed);
     }
+    fn filter_failed(&self, message: String) -> Result<(), Self::Error> {
+        Err(AllocError::Source(message))
+    }
     fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<Buffer, Self::Error> {
         FallibleBufferAlloc.filled(rect, color).map_err(AllocError::Allocation)
     }
