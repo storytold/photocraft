@@ -381,9 +381,84 @@ fn hide_selection(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// The most groups one Mask All Objects makes; past it the largest objects are kept.
+const MAX_OBJECTS: usize = 64;
+
+/// Splits a detected region into its objects: its 8-connected parts, each in its own box grown by
+/// one pixel, holding only its own coverage and a one-pixel soft ring, in reading order (by first
+/// pixel, top to bottom). Past `max` objects only the largest `max` are kept, still in reading order.
+fn split_objects(region: &Region, max: usize) -> Result<Vec<Region>> {
+    let (w, h) = (region.bbox.width() as usize, region.bbox.height() as usize);
+    if w.checked_mul(h) != Some(region.mask.len()) {
+        return Err(other("the detected objects don't match their bounds"));
+    }
+    let solid: Vec<bool> = region.mask.iter().map(|m| *m > 0).collect();
+    let (labels, sizes) = photocraft_algo::segment::components(&solid, w, h);
+    // Per label: (x0, y0, x1, y1) in the region's box, exclusive ends.
+    let mut boxes = vec![(usize::MAX, usize::MAX, 0usize, 0usize); sizes.len()];
+    for (i, l) in labels.iter().enumerate() {
+        if *l == 0 {
+            continue;
+        }
+        if let Some(b) = boxes.get_mut(*l as usize) {
+            let (x, y) = (i % w, i / w);
+            *b = (b.0.min(x), b.1.min(y), b.2.max(x + 1), b.3.max(y + 1));
+        }
+    }
+    let mut keep: Vec<usize> = (1..sizes.len()).collect();
+    if keep.len() > max {
+        keep.sort_by_key(|l| std::cmp::Reverse(sizes.get(*l).copied().unwrap_or(0)));
+        keep.truncate(max);
+        keep.sort_unstable();
+    }
+    let mut objects = Vec::with_capacity(keep.len());
+    for l in keep {
+        let Some(&(x0, y0, x1, y1)) = boxes.get(l) else { continue };
+        if x0 >= x1 || y0 >= y1 {
+            continue;
+        }
+        // The object's own coverage, read in the region's box; nothing outside it.
+        let own = |x: i64, y: i64| -> u8 {
+            let (Ok(x), Ok(y)) = (usize::try_from(x), usize::try_from(y)) else { return 0 };
+            if x >= w || y >= h {
+                return 0;
+            }
+            let i = y * w + x;
+            if labels.get(i).is_some_and(|v| *v as usize == l) { region.mask.get(i).copied().unwrap_or(0) } else { 0 }
+        };
+        // One pixel wider all round: the ring takes half the coverage of the object beside it, so
+        // the mask reaches just past the object, as Photoshop's do (#30557: 1–2 px larger).
+        let (x0, y0, x1, y1) = (x0 as i64 - 1, y0 as i64 - 1, x1 as i64 + 1, y1 as i64 + 1);
+        let area = usize::try_from((x1 - x0) * (y1 - y0)).map_err(|_| other("the detected objects are too large"))?;
+        let mut mask = crate::allocation::capacity(area, "masking all objects")?;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let v = own(x, y);
+                let ring = if v > 0 {
+                    0
+                } else {
+                    [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)].iter().map(|(dx, dy)| own(x + dx, y + dy)).max().unwrap_or(0) / 2
+                };
+                mask.push(v.max(ring));
+            }
+        }
+        let offset = |v: i64| i32::try_from(v).map_err(|_| other("the detected objects are too large"));
+        let bbox = Rect::new(
+            region.bbox.x0.saturating_add(offset(x0)?),
+            region.bbox.y0.saturating_add(offset(y0)?),
+            region.bbox.x0.saturating_add(offset(x1)?),
+            region.bbox.y0.saturating_add(offset(y1)?),
+        );
+        objects.push(Region { bbox, mask });
+    }
+    Ok(objects)
+}
+
 /// Layer › Mask All Objects: detects the main objects (the Select › Subject segmentation over the
-/// layer, or the composite for non-pixel layers) and masks the layer to them. Photoshop makes one
-/// group per object; here the objects share one mask.
+/// layer, or the composite for non-pixel layers), and adds one empty Pass Through group per object
+/// directly above the layer, named `<layer> Object N` and masked to that object, as Photoshop does
+/// (#30557). Objects are the detected region's separate parts. The layer itself does not change; the
+/// top new group becomes active, all in one history state. Finding nothing is an error.
 fn mask_all_objects(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -406,16 +481,31 @@ fn mask_all_objects(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let region = region.ok_or_else(|| other("no objects were found"))?;
     let bbox = region.bbox;
-    s.edit("Mask All Objects", |doc, _| {
-        let mut mask = crate::commands::mask_at_depth(LayerMask::hide_all(), doc.depth)?;
-        let v: Vec<f32> = region.mask.iter().map(|m| f32::from(*m) / 255.0).collect();
-        mask.surface.write_region(bbox, &v);
-        mask.surface.prune();
-        crate::extra_cmds::background_to_layer_for_mask(doc, id);
-        doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.mask = Some(mask);
-        Ok(())
+    let objects = split_objects(&region, MAX_OBJECTS)?;
+    if objects.is_empty() {
+        return Err(other("no objects were found"));
+    }
+    let name = layer.name.clone();
+    let groups = s.edit("Mask All Objects", |doc, active| {
+        let mut groups = Vec::with_capacity(objects.len());
+        let mut above = id;
+        for (n, object) in objects.iter().enumerate() {
+            let mut mask = crate::commands::mask_at_depth(LayerMask::hide_all(), doc.depth)?;
+            let v: Vec<f32> = object.mask.iter().map(|m| f32::from(*m) / 255.0).collect();
+            mask.surface.write_region(object.bbox, &v);
+            mask.surface.prune();
+            let mut group = Layer::group(format!("{name} Object {}", n + 1), vec![]);
+            group.mask = Some(mask);
+            above = crate::layer_place::insert_new(doc, Some(above), group, crate::layer_place::Place::Above);
+            groups.push(above);
+        }
+        *active = Some(above);
+        Ok(groups)
     })?;
-    Ok(json!({"bounds": [bbox.x0, bbox.y0, bbox.width(), bbox.height()]}))
+    let top = groups.last().copied();
+    crate::layer_multi_cmds::set_selection(s, top.into_iter().collect(), top, top)?;
+    let boxes: Vec<[i64; 4]> = objects.iter().map(|o| [o.bbox.x0.into(), o.bbox.y0.into(), o.bbox.width().into(), o.bbox.height().into()]).collect();
+    Ok(json!({"bounds": [bbox.x0, bbox.y0, bbox.width(), bbox.height()], "groups": groups, "objects": boxes}))
 }
 
 // ---------- matting ----------
@@ -1728,3 +1818,7 @@ mod layer_mask_from_transparency_locks_tests;
 #[cfg(test)]
 #[path = "remove_matte_cmyk_tests.rs"]
 mod remove_matte_cmyk_tests;
+
+#[cfg(test)]
+#[path = "mask_all_objects_groups_tests.rs"]
+mod mask_all_objects_groups_tests;
