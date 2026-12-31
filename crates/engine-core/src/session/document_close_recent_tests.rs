@@ -230,3 +230,32 @@ fn a_run_that_started_on_a_visited_tab_leaves_it_uncounted() {
     s.execute("file.close", json!({})).unwrap();
     assert_eq!(active_name(&s), "C");
 }
+
+/// `active_after_closing` names the document each close then leaves active: another document's close, the active one's
+/// back to the one used before, the neighbouring tab where closes keep it, and the last tab when it was the last.
+#[test]
+fn the_document_a_close_leaves_active_is_known_before_the_close() {
+    let mut s = opened();
+    // E, C, A, D, B
+    for index in [4, 2, 0, 3, 1] {
+        assert!(s.set_active(index));
+    }
+    let ids: Vec<_> = s.documents().iter().map(|st| st.doc.id).collect();
+    let name = |s: &Session, id| s.documents().iter().find(|st| st.doc.id == id).map(|st| st.doc.name.clone());
+    // E (not active), then B, A and D, each made active first; A and D in a window whose closes keep the neighbour.
+    for (close, neighbour, expected) in [("E", false, "B"), ("B", false, "D"), ("A", true, "C"), ("D", true, "C")] {
+        let index = s.documents().iter().position(|st| st.doc.name == close).unwrap();
+        if neighbour {
+            s.set_neighbour_close_documents(ids.clone());
+        }
+        if close != "E" {
+            assert!(s.set_active(index));
+        }
+        let predicted = s.active_after_closing(index).and_then(|id| name(&s, id));
+        assert!(s.close(index).is_some());
+        assert_eq!(predicted.as_deref(), Some(active_name(&s)), "closing {close}");
+        assert_eq!(active_name(&s), expected, "closing {close}");
+        s.set_neighbour_close_documents(Vec::new());
+    }
+    assert_eq!(s.active_after_closing(0).and_then(|id| name(&s, id)), None, "closing the only document leaves none");
+}

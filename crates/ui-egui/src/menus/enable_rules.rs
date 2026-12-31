@@ -240,7 +240,18 @@ fn kind_blocks(id: &str, l: &Layer) -> bool {
                 && !matches!(c, LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Fill(_) | LayerContent::Smart(_))
         }
         "layer.rasterize.layerStyle" => !photocraft_engine::rasterize_style_cmds::can_bake(l),
-        "layer.layerStyle.copyLayerStyle" | "layer.layerStyle.clear" => l.effects.items.is_empty(),
+        // Clear restores blending only on non-group layers. A group's
+        // default Pass Through mode is not a style by itself.
+        "layer.layerStyle.copyLayerStyle" | "layer.layerStyle.clear" => {
+            l.effects.items.is_empty()
+                && (l.is_group()
+                    || (l.blend == photocraft_color::BlendMode::Normal
+                        && l.opacity == 1.0
+                        && l.fill_opacity == 1.0
+                        && l.advanced.is_default()
+                        && l.blend_if.is_default()
+                        && l.excluded_channels == 0))
+        }
         // The menu adds a vector mask only where there is none; it never replaces one (#30650).
         "layer.vectorMask.revealAll" | "layer.vectorMask.hideAll" | "layer.vectorMask.currentPath" | "layer.vectorMask.add" | "layer.vectorMask.fromPath" => {
             l.vector_mask.is_some()
@@ -635,6 +646,28 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
     })
 }
 
+/// Layer › Delete › Layer over a selection that holds every top-level layer, or Hidden Layers when it would remove every
+/// top-level layer (each hidden, or clipped to a hidden base): no layer would remain, so the reference greys the entry (#30492), also for one group that holds
+/// everything, whose layers Ungroup Layers keeps. The commands keep their own refusal for scripts. Artboards, Quick
+/// Mask, an open transform box and a running type edit were not measured and keep their state.
+pub(crate) fn deletes_every_layer(app: &crate::PhotocraftApp, id: &str) -> bool {
+    if !matches!(id, "layer.delete" | "layer.delete.hiddenLayers") {
+        return false;
+    }
+    let Some(st) = app.session.active() else { return false };
+    if st.doc.quick_mask.is_some() || st.doc.has_artboards() || app.ui.transform.is_some() || editing_here(app) {
+        return false;
+    }
+    let layers = &st.doc.layers;
+    if id == "layer.delete.hiddenLayers" {
+        // The command's own list: hidden layers and the visible ones clipped to a hidden base.
+        let doomed: std::collections::HashSet<LayerId> = photocraft_engine::extra_cmds::hidden_layers(&st.doc).into_iter().collect();
+        return !layers.is_empty() && layers.iter().all(|l| doomed.contains(&l.id));
+    }
+    let selected: std::collections::HashSet<LayerId> = st.selected_layers().iter().copied().collect();
+    !layers.is_empty() && layers.iter().all(|l| selected.contains(&l.id))
+}
+
 /// Whether the Type tool's editing session is in the active document. A session records the
 /// document it was opened in (none: the active one), so an edit left open in one document does not
 /// grey commands in another.
@@ -759,7 +792,12 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         let sel = st.selected_layers();
         return sel.len() < 2 || !sel.iter().all(|lid| st.doc.layer(*lid).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))));
     }
-    if several_layers_block(&st.doc, st.selected_layers(), id) || hidden_layer_blocks(app, id) || arrange_blocks(app, id) || path_blocks(app, id) {
+    if several_layers_block(&st.doc, st.selected_layers(), id)
+        || hidden_layer_blocks(app, id)
+        || arrange_blocks(app, id)
+        || path_blocks(app, id)
+        || deletes_every_layer(app, id)
+    {
         return true;
     }
     if vector_mask_menu_blocks(st.selected_layers(), active, id) {
@@ -1392,5 +1430,13 @@ mod layer_mask_background_tests;
 mod layer_mask_locked_multi_tests;
 
 #[cfg(test)]
+#[path = "layer_style_blending_only_tests.rs"]
+mod layer_style_blending_only_tests;
+
+#[cfg(test)]
 #[path = "rename_background_tests.rs"]
 mod rename_background_tests;
+
+#[cfg(test)]
+#[path = "layer_delete_enabled_tests.rs"]
+mod layer_delete_enabled_tests;

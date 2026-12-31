@@ -166,7 +166,7 @@ fn new_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
         "mergedLayers" => {
             let fmt = st.doc.pixel_format();
             let mut merged = Layer::new("Merged Layers", LayerContent::Raster(crate::file_cmds::flattened(&st.doc, fmt)));
-            // The Index layer of an Exact-palette conversion with Transparency (#28573) is found by
+            // The Index layer of a conversion with a transparent entry (#28573, #29076) is found by
             // `background()` too, but it is no real Background: it stays an ordinary layer.
             let index_layer = st.doc.mode == photocraft_color::ColorMode::Indexed;
             if st.doc.background().is_some_and(|bg| bg.visible && !(index_layer && bg.locks.artboard)) {
@@ -204,11 +204,13 @@ fn select_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let snap = s.active().and_then(|st| st.snapshots().get(i).cloned()).ok_or(EngineError::NoDocument)?;
     s.edit(&snap.name, |doc, active| {
-        // Keep the identity (colour state, views and caches are keyed by it) and the tab name.
-        let (id, name) = (doc.id, doc.name.clone());
+        // Keep the identity (colour state, views and caches are keyed by it), the tab name and what
+        // the document's file holds (#28449).
+        let (id, name, merged) = (doc.id, doc.name.clone(), doc.file_encoding.psd_merged_image);
         *doc = (*snap.doc).clone();
         doc.id = id;
         doc.name = name;
+        doc.file_encoding.psd_merged_image = merged;
         *active = snap.layers.active.filter(|l| doc.layer(*l).is_some()).or_else(|| doc.top_layer());
         Ok(())
     })?;

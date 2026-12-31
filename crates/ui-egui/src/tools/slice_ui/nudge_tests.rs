@@ -79,7 +79,7 @@ fn with_no_slice_selected_the_arrows_change_nothing() {
 #[test]
 fn with_lock_slices_on_the_arrows_move_nothing() {
     let mut app = drawn();
-    app.session.file_menu.slices_locked = true;
+    app.run("view.lockSlices", json!({"on": true})).unwrap();
     let before = state(&app);
     for (key, mods) in [(Key::ArrowRight, Modifiers::NONE), (Key::ArrowLeft, Modifiers::SHIFT)] {
         testing::key(&mut app, key, mods);
@@ -123,10 +123,10 @@ fn a_held_arrow_moves_the_slice_at_most_once() {
     send(&mut app, vec![arrow(true), arrow(false)]);
     assert_ne!(state(&app), pressed, "a fresh press moves it again");
 
-    app.session.file_menu.slices_locked = true;
+    app.run("view.lockSlices", json!({"on": true})).unwrap();
     let locked = state(&app);
     send(&mut app, vec![arrow(true)]);
-    app.session.file_menu.slices_locked = false;
+    app.run("view.lockSlices", json!({"on": false})).unwrap();
     send(&mut app, vec![arrow(true)]);
     assert_eq!(state(&app), locked, "a key held since the slices were locked does not move them");
 }
