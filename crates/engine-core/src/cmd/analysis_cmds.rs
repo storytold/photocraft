@@ -1682,9 +1682,10 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
     // The new rows are the appended suffix: a fragmented selection makes many rows, and
     // matching each against the whole log by id was quadratic.
     let first_new = s.analysis.log.len();
+    let rgb = d.mode == ColorMode::Rgb;
     for m in rows {
         s.analysis.next_row += 1;
-        s.analysis.log.push(LogRow { id: s.analysis.next_row, values: m });
+        s.analysis.log.push(LogRow { id: s.analysis.next_row, values: m, rgb });
     }
     let new = &s.analysis.log[first_new..];
     Ok(json!({"source": source, "rows": new}))
@@ -1784,9 +1785,9 @@ fn local_time(utc: &str) -> String {
 }
 
 /// The log (or the given rows) as the reference application exports it (#30804): tab-delimited, a header line, every value in
-/// double quotes and nothing for an empty cell. Numbers have six decimals after `decimal`. A row's histogram of three
-/// channels is a file of its own, one line of 256 counts per channel; its cell holds the file's name. Histograms of another
-/// number of channels were not measured and stay in the cell, as [`log_csv`] writes them.
+/// double quotes and nothing for an empty cell. Numbers have six decimals after `decimal`. The histogram
+/// of an RGB document is a file of its own, one line of 256 counts per channel; its cell holds the file's name. Those of other
+/// documents were not measured and stay in the cell, as [`log_csv`] writes them.
 pub fn log_text(rows: &[LogRow], points: &DataPoints, decimal: char) -> LogText {
     let cols = log_columns(rows, points);
     let mark = |number: &str| number.replace('.', decimal.encode_utf8(&mut [0; 4]));
@@ -1805,7 +1806,7 @@ pub fn log_text(rows: &[LogRow], points: &DataPoints, decimal: char) -> LogText 
                         None => text_field(scale),
                     }
                 }
-                ("histogram", Value::Array(channels)) if channels.len() == 3 => {
+                ("histogram", Value::Array(channels)) if row.rgb => {
                     let line = |channel: &Value| channel.as_array().map_or_else(String::new, |c| c.iter().map(Value::to_string).collect::<Vec<_>>().join(","));
                     let name = format!("Histogram-{}.csv", histograms.len() + 1);
                     histograms.push((name.clone(), channels.iter().map(|channel| line(channel) + "\n").collect()));

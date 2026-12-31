@@ -268,6 +268,9 @@ pub struct LogRow {
     pub id: u64,
     /// Data point values by key (see [`COLUMNS`](crate::analysis_cmds::COLUMNS)).
     pub values: Map<String, Value>,
+    /// Whether an RGB document was measured, whose histogram the text export writes to a file of its own (#30804).
+    #[serde(skip)]
+    pub rgb: bool,
 }
 
 /// Session-wide analysis state (`Session::analysis`).

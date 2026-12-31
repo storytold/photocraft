@@ -8,7 +8,7 @@ use serde_json::json;
 use crate::tools::analysis::export_log;
 use crate::{PhotocraftApp, Services};
 
-/// An app with two measurements of a 100 x 50 px red selection, the first an RGB document's and the last a Grayscale one's,
+/// An app with three measurements of a 100 x 50 px red selection, of an RGB, a Grayscale and a Lab document,
 /// whose Export is answered with `path`.
 fn app(path: PathBuf) -> Box<PhotocraftApp> {
     let services = Services {
@@ -17,7 +17,7 @@ fn app(path: PathBuf) -> Box<PhotocraftApp> {
         ..Default::default()
     };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
-    for mode in ["rgb", "grayscale"] {
+    for mode in ["rgb", "grayscale", "lab"] {
         app.run("file.new", json!({"width": 120, "height": 60, "mode": mode, "name": format!("a \"{mode}\"")})).unwrap();
         app.run("select.rect", json!({"x": 0, "y": 0, "width": 100, "height": 50})).unwrap();
         app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
@@ -45,7 +45,7 @@ fn the_text_and_the_histogram_files_have_the_measured_form() {
     let units: Vec<u16> = bytes[2..].as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
     let text = String::from_utf16(&units).unwrap();
     let lines: Vec<Vec<&str>> = text.strip_suffix("\r\n").unwrap().split("\r\n").map(|line| line.split('\t').collect()).collect();
-    assert_eq!(lines.len(), 3, "{text}");
+    assert_eq!(lines.len(), 4, "{text}");
     let cell = |row: usize, name: &str| lines[row][lines[0].iter().position(|cell| *cell == format!("\"{name}\"")).unwrap()];
     let decimal = if crate::i18n::decimal_separator() == Some(',') { ',' } else { '.' };
     let number = |text: &str| text.replace('.', &decimal.to_string());
@@ -55,9 +55,11 @@ fn the_text_and_the_histogram_files_have_the_measured_form() {
     let time = chrono::DateTime::parse_from_str(cell(1, "Date and Time").trim_matches('"'), "%Y-%m-%dT%H:%M:%S%:z").unwrap();
     assert_eq!(time.offset(), time.with_timezone(&chrono::Local).offset(), "local time");
 
-    // The Grayscale histogram was not measured: it stays in its cell.
+    // Histograms of other modes were not measured: they stay in their cells.
     assert_eq!(cell(1, "Histogram"), "\"Histogram-1.csv\"");
-    assert!(cell(2, "Histogram").contains(" 5000 "), "{}", cell(2, "Histogram"));
+    for row in [2, 3] {
+        assert!(cell(row, "Histogram").contains(" 5000 "), "{}", cell(row, "Histogram"));
+    }
     let data = folder.path().join("Stones Data");
     assert_eq!(std::fs::read_dir(&data).unwrap().count(), 1);
     let histogram = std::fs::read_to_string(data.join("Histogram-1.csv")).unwrap();
@@ -66,6 +68,7 @@ fn the_text_and_the_histogram_files_have_the_measured_form() {
         assert_eq!((channel.len(), channel[level], channel.iter().sum()), (256, 5000, 5000));
     }
     assert_eq!(channels.len(), 3);
+    assert!(app.save_dirs.values().any(|remembered| remembered == folder.path()), "the next export starts there");
 }
 
 #[test]
