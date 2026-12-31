@@ -479,7 +479,9 @@ pub(crate) fn empty_layer_to_smart(doc: &Document, l: &Layer) -> Result<Layer> {
         let bytes = Arc::new(encode_source(&source)?);
         let source = SmartSource::Embedded { file_name: source.name, bytes };
         let cache = Surface::new(doc.pixel_format());
-        Ok(Layer::new(&l.name, LayerContent::Smart(SmartObject::new(source, Affine::IDENTITY, Some(cache)))))
+        let mut sm = SmartObject::new(source, Affine::IDENTITY, Some(cache));
+        sm.from_layers = true;
+        Ok(Layer::new(&l.name, LayerContent::Smart(sm)))
     })
 }
 
@@ -636,7 +638,9 @@ fn build_smart(doc: &Document, name: &str, layers: Vec<Layer>, empty_bounds: Opt
     );
 
     let source = SmartSource::Embedded { file_name: sub.name.clone(), bytes: Arc::new(bytes) };
-    Ok(Layer::new(name, LayerContent::Smart(SmartObject::new(source, Affine::translate(b.x0 as f64, b.y0 as f64), Some(cache)))))
+    let mut sm = SmartObject::new(source, Affine::translate(b.x0 as f64, b.y0 as f64), Some(cache));
+    sm.from_layers = true;
+    Ok(Layer::new(name, LayerContent::Smart(sm)))
 }
 
 /// The bounds of the pixels in `buf` (covering `region`) with any coverage.

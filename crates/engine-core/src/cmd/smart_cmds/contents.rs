@@ -132,6 +132,7 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
             let sm = smart_mut(doc, instance)?;
             sm.source = new.clone();
             sm.source_size = None;
+            sm.from_layers = false;
             if alone {
                 sm.contents_id = SmartContentsId::fresh();
             }
@@ -252,6 +253,7 @@ pub(super) fn convert_to_embedded_layers(s: &mut Session, ids: &[LayerId]) -> Re
             let sm = smart_mut(doc, instance)?;
             sm.source = new.clone();
             sm.source_size = None;
+            sm.from_layers = false;
             warnings.extend(unapplied_filters(smart(doc, instance)?).iter().map(|name| unapplied_filter_warning(name)));
             refresh_or_fail(doc, instance)?;
         }
@@ -701,6 +703,7 @@ pub(crate) fn replace_placed_contents(
     let sm = smart_mut(doc, id)?;
     sm.contents_id = SmartContentsId::fresh();
     sm.source = source;
+    sm.from_layers = false;
     sm.vector_preview = None;
     sm.transform = transform;
     sm.perspective = None;
@@ -713,6 +716,30 @@ pub(crate) fn replace_placed_contents(
 /// The file name and bytes of smart object `id`'s contents.
 pub fn contents_of(doc: &Document, id: LayerId) -> Result<(String, Arc<Vec<u8>>)> {
     source_bytes(&doc.metadata, &smart(doc, id)?.source).ok_or_else(|| other("the smart object's contents are unavailable"))
+}
+
+/// The file name suggested when writing smart object `id`'s contents to disk: `.psb` for a smart
+/// object made from layers (whose embedded contents are stored as `.pcraft`), and `file_name` for
+/// everything else (#26928).
+pub fn suggested_file_name(doc: &Document, id: LayerId, file_name: &str, bytes: &[u8]) -> String {
+    if smart(doc, id).is_ok_and(|sm| sm.from_layers) && photocraft_format::is_pcraft(bytes) {
+        let stem = file_name.rsplit_once('.').map_or(file_name, |(stem, _)| stem);
+        let stem = if stem.is_empty() { "layer" } else { stem };
+        return format!("{stem}.psb");
+    }
+    file_name.to_string()
+}
+
+/// Decodes smart-object contents `bytes` (named `name`), exports them in the format of `path`'s
+/// extension and writes the resulting file to `path`. Shared by Export Contents and Convert to
+/// Linked (#26928).
+fn export_source_to_path(s: &Session, name: &str, bytes: &[u8], path: &str) -> Result<(usize, Vec<String>)> {
+    let (contents, mut warnings) = decode_source_with_warnings(name, bytes)?;
+    let r = photocraft_io::export(&contents, path, &photocraft_io::ExportOptions { read_linked_files: s.authorize.is_none(), ..Default::default() })
+        .map_err(|e| other(format!("can't export the contents as {}: {e}", base_name(path))))?;
+    crate::file_cmds::write_file(path, &r.bytes)?;
+    warnings.extend(r.warnings);
+    Ok((r.bytes.len(), warnings))
 }
 
 /// Writes the smart object's file as it is. To a path with another extension (a `.png` for
@@ -733,12 +760,40 @@ pub(super) fn export_contents(s: &mut Session, p: &Value) -> Result<Value> {
         crate::file_cmds::write_file(path, &bytes)?;
         return Ok(json!({"path": path, "fileName": name, "bytes": bytes.len(), "converted": false}));
     }
-    let (contents, mut warnings) = decode_source_with_warnings(&name, &bytes)?;
-    let r = photocraft_io::export(&contents, path, &photocraft_io::ExportOptions { read_linked_files: s.authorize.is_none(), ..Default::default() })
-        .map_err(|e| other(format!("can't export the contents as {}: {e}", base_name(path))))?;
-    crate::file_cmds::write_file(path, &r.bytes)?;
-    warnings.extend(r.warnings);
-    Ok(json!({"path": path, "fileName": name, "bytes": r.bytes.len(), "converted": true, "warnings": warnings}))
+    let (written, warnings) = export_source_to_path(s, &name, &bytes, path)?;
+    Ok(json!({"path": path, "fileName": name, "bytes": written, "converted": true, "warnings": warnings}))
+}
+
+/// Layer › Smart Objects › Convert to Linked… (#26928): writes the smart object's contents to
+/// `path` and links that layer alone. PhotoCraft `.pcraft` contents written to a `.psb` path are
+/// exported as a real PSB (so a `.psb` file never holds PhotoCraft's own format), and any export
+/// warnings are returned in `warnings`. Every other combination writes the stored bytes as they
+/// are.
+pub(super) fn convert_to_linked(s: &mut Session, p: &Value) -> Result<Value> {
+    let path = path_param("layer.smartObjects.convertToLinked", p)?.to_string();
+    let id = layer_param(s, p)?;
+    let (name, bytes) = contents_of(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
+    let to_psb =
+        photocraft_format::is_pcraft(&bytes) && std::path::Path::new(&path).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("psb"));
+    let export_warnings = if to_psb {
+        export_source_to_path(s, &name, &bytes, &path)?.1
+    } else {
+        crate::file_cmds::write_file(&path, &bytes)?;
+        Vec::new()
+    };
+    // The reference names the History state "Convert Smart Object to Linked" (#26923).
+    let mut result = set_shared_source(s, id, "Convert Smart Object to Linked", false, SmartSource::Linked { path }, None, true)?;
+    if !export_warnings.is_empty()
+        && let Some(arr) = result.get_mut("warnings").and_then(Value::as_array_mut)
+    {
+        for warning in export_warnings {
+            let value = Value::String(warning);
+            if !arr.contains(&value) {
+                arr.push(value);
+            }
+        }
+    }
+    Ok(result)
 }
 
 /// The smart object Edit Contents opens: `layer`, else the top-most selected smart object.
