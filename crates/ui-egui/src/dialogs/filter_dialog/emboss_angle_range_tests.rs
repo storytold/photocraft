@@ -204,12 +204,12 @@ fn the_dial_shows_the_direction_emboss_draws() {
 fn a_click_on_the_dial_gives_an_angle_within_half_a_turn() {
     // From the opening 135, and from a typed angle past half a turn.
     for typed in [None, Some("200"), Some("-359")] {
-        dial_gives_half_a_turn(typed);
+        dial_gives_half_a_turn(CMD, typed);
     }
 }
 
-fn dial_gives_half_a_turn(typed: Option<&str>) {
-    let (mut h, id) = open(CMD);
+fn dial_gives_half_a_turn(command: &str, typed: Option<&str>) {
+    let (mut h, id) = open(command);
     if let Some(typed) = typed {
         type_angle(&mut h, typed);
     }
@@ -229,9 +229,31 @@ fn dial_gives_half_a_turn(typed: Option<&str>) {
 }
 
 #[test]
-fn motion_blurs_dial_keeps_its_range() {
-    let (mut h, id) = open("filter.blur.motionBlur");
+fn oil_paints_angle_keeps_its_range() {
+    let (mut h, id) = open("filter.stylize.oilPaint");
     let before = angle(&h, id);
     type_angle(&mut h, "200");
     assert_ne!(angle(&h, id), 200.0, "still one turn (it was {before})");
+}
+
+#[test]
+fn motion_blurs_field_accepts_a_full_turn_but_its_dial_keeps_its_range() {
+    for (typed, shown) in [("200", -160.0), ("360", 0.0), ("-360", 0.0)] {
+        let (mut h, id) = open(super::MOTION_BLUR);
+        type_angle(&mut h, typed);
+        assert!(alerts(&h).is_empty(), "{typed}");
+        assert_eq!(angle(&h, id), typed.parse::<f64>().unwrap());
+        assert_eq!(dial_value(&h), shown, "{typed}");
+        let ctx = h.ctx.clone();
+        crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+        h.run_steps(4);
+        let (mut scripted, _) = open(super::MOTION_BLUR);
+        let kept = if typed == "200" { 20.0 } else { 0.0 };
+        scripted.state_mut().run(super::MOTION_BLUR, json!({"angle": kept})).unwrap();
+        assert!(pixels(h.state()) == pixels(scripted.state()), "applied direction for {typed}");
+        let next = super::open(h.state_mut(), super::MOTION_BLUR).unwrap();
+        h.run_steps(4);
+        assert_eq!(angle(&h, next), kept);
+        dial_gives_half_a_turn(super::MOTION_BLUR, Some(typed));
+    }
 }

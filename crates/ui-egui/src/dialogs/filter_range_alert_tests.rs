@@ -19,7 +19,7 @@ const UNSHARP: &str = "filter.sharpen.unsharpMask";
 
 const FIELDS: [Field; 10] = [
     ("filter.blur.boxBlur", "Box Blur", "Radius", "radius", [1, 2000], "An integer"),
-    ("filter.blur.motionBlur", "Motion Blur", "Angle", "angle", [-180, 180], "An integer"),
+    ("filter.blur.motionBlur", "Motion Blur", "Angle", "angle", [-360, 360], "An integer"),
     ("filter.blur.motionBlur", "Motion Blur", "Distance", "distance", [1, 2000], "An integer"),
     ("filter.distort.pinch", "Pinch", "Amount", "amount", [-100, 100], "A value"),
     ("filter.distort.twirl", "Twirl", "Angle", "angle", [-999, 999], "A value"),
