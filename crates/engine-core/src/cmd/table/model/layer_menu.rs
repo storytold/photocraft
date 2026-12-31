@@ -662,7 +662,12 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
                     l.locks.artboard = false;
                 }
             }
+            let before = l.locks;
             apply_props(l, p, opacity, fill)?;
+            // The Background is known by its transparency lock, which taking its pixel lock off leaves on.
+            if background == Some(id) && before.pixels && !l.locks.pixels && p.pointer("/locks/transparency").is_none() {
+                l.locks.transparency = before.transparency;
+            }
         }
         Ok(())
     })?;

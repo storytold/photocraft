@@ -111,15 +111,15 @@ impl Locks {
     /// Set the lock a command names (`transparency`, `pixels`, `position`, `artboard`, `all`);
     /// false for an unknown name. Lock Image Pixels includes Lock Transparent Pixels, so, as in
     /// Photoshop, locking the pixels clears the transparency lock, and that one stays off while the
-    /// pixels are locked (#4892).
+    /// pixels are locked (#4892). Unlocking them clears the one the Lock Layers dialog stored with them (#30767).
     pub fn set(&mut self, key: &str, on: bool) -> bool {
         match key {
             "transparency" => self.transparency = on && !self.pixels,
             "pixels" => {
-                self.pixels = on;
-                if on {
+                if on || self.pixels {
                     self.transparency = false;
                 }
+                self.pixels = on;
             }
             "position" => self.position = on,
             "artboard" => self.artboard = on,

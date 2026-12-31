@@ -96,6 +96,30 @@ fn a_call_with_some_of_the_locks_sets_only_these() {
     }
 }
 
+/// The panel shows only the pixel lock after Image in the dialog, so taking it off there leaves no lock behind. The Background
+/// stays the Background.
+#[test]
+fn the_panels_pixel_lock_taken_off_leaves_no_lock_behind() {
+    for command in ["layer.setProps", "layer.lockLayers"] {
+        let off = if command == "layer.setProps" { json!({"locks": {"pixels": false}}) } else { json!({"pixels": false}) };
+        let (mut s, id) = session();
+        ok(&mut s, &["pixels"]);
+        s.execute(command, off.clone()).unwrap();
+        assert!(!s.active().unwrap().doc.layer(id).unwrap().locks.any(), "{command}");
+
+        s.edit("Lock", |doc, _| {
+            let background = doc.background().unwrap().id;
+            doc.layer_mut(background).unwrap().locks.pixels = true;
+            Ok(())
+        })
+        .unwrap();
+        let background = s.active().unwrap().doc.background().unwrap().id;
+        s.execute("layer.select", json!({"layer": background.0})).unwrap();
+        s.execute(command, off).unwrap();
+        assert!(s.active().unwrap().doc.background().is_some_and(|layer| !layer.locks.pixels), "{command}");
+    }
+}
+
 /// Image in the dialog still lets Apply Layer Mask through, as the panel's pixel lock does.
 #[test]
 fn a_mask_can_be_applied_with_the_dialogs_image_lock() {

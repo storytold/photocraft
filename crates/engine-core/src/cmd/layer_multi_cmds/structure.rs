@@ -114,13 +114,20 @@ pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
         let is_group = |id: &LayerId| doc.layer(*id).is_some_and(Layer::is_group);
         let position_skipped: HashSet<LayerId> =
             if roots.iter().any(|id| !is_group(id)) { roots.into_iter().filter(is_group).collect() } else { HashSet::new() };
+        let pixels_off_only = given.contains(&("pixels", false)) && !given.iter().any(|(k, _)| *k == "transparency");
+        let background_layer = crate::background_cmds::background_id(doc);
         for id in &sel {
             let skip_position = position_skipped.contains(id);
             let l = doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?;
+            let transparency = l.locks.transparency;
             for (k, v) in &given {
                 if !(skip_position && *k == "position" && *v) {
                     let _ = if dialog { l.locks.store(k, *v) } else { l.locks.set(k, *v) };
                 }
+            }
+            // The Background is known by its transparency lock, which taking its pixel lock off leaves on.
+            if pixels_off_only && background_layer == Some(*id) {
+                l.locks.transparency = transparency;
             }
         }
         // It stays an ordinary layer: only the locks that were ticked are stored.
