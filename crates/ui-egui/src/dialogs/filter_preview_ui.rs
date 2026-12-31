@@ -618,8 +618,9 @@ mod tests {
         crate::filter_dialog::command_params(LIGHTING_EFFECTS, app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields())
     }
 
-    /// Where the pane draws the middle of its picture, from the painted mesh of the pane's texture.
-    fn pane_rect(app: &mut PhotocraftApp, id: DialogId) -> egui::Rect {
+    /// Where the whole picture lies on the screen at 100 %, around the middle of the part the pane paints of it. Only
+    /// while the pane is centred on it.
+    fn picture_rect(app: &mut PhotocraftApp, id: DialogId) -> egui::Rect {
         let ctx = app.ctx().clone();
         let cache: Cache = ctx.data_mut(|d| d.get_temp(egui::Id::unique(("filter-preview-ui", id.value())))).expect("the pane has a picture");
         let shown: Vec<egui::TextureId> = [&cache.filtered, &cache.original].into_iter().flatten().map(|c| c.tex.id()).collect();
@@ -627,13 +628,15 @@ mod tests {
         let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| crate::dialogs::run(app, ui));
         out.textures_delta.clear();
         let painted = |shape: &egui::Shape| shown.contains(&shape.texture_id()).then(|| shape.visual_bounding_rect());
-        out.shapes.iter().find_map(|s| painted(&s.shape)).expect("the pane paints its picture")
+        let visible = out.shapes.iter().find_map(|s| painted(&s.shape)).expect("the pane paints its picture");
+        assert!(visible.width() < 400.0 && visible.height() < 300.0, "the picture is larger than the pane: {visible:?}");
+        egui::Rect::from_center_size(visible.center(), egui::vec2(400.0, 300.0))
     }
 
     #[test]
     fn a_click_in_the_lighting_effects_preview_moves_the_light() {
         let (mut app, id) = lighting_effects();
-        let rect = pane_rect(&mut app, id);
+        let rect = picture_rect(&mut app, id);
         let centre = |app: &PhotocraftApp| app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().preview_centre();
         let (before, view) = (values(&app, id), centre(&app));
         // The default spot keeps its direction: its aim and its source move by the same offset.
@@ -651,7 +654,7 @@ mod tests {
         app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id).unwrap().set_field("lightType", FieldValue::from("infinite"));
         pass(&mut app, Vec::new());
         let before = values(&app, id);
-        let rect = pane_rect(&mut app, id);
+        let rect = picture_rect(&mut app, id);
         click(&mut app, rect.lerp_inside(egui::vec2(0.6, 0.4)));
         assert_eq!(values(&app, id), before);
         let centred = centre(&app).expect("the pane has a picture");
