@@ -1,6 +1,6 @@
 //! Pixelate: Color Halftone, Crystallize, Facet, Fragment, Mezzotint, Pointillize.
 //!
-//! Cell layouts are anchored at the reference bounds' origin and random
+//! Cell layouts are anchored to the reference bounds and random
 //! choices hash document coordinates, so output is independent of tiling.
 
 use photocraft_geom::Rect;
@@ -17,7 +17,7 @@ mod screen;
 #[cfg(test)]
 mod tests;
 
-use crate::fxutil::{MAXC, cell_point, luma, native, ncol, rgba, set_rgba, subtractive, via_rgb, xy};
+use crate::fxutil::{MAXC, cell_point, native, ncol, rgba, set_rgba, subtractive, via_rgb, xy};
 use crate::image::Image;
 use crate::noise::hash01;
 use crate::{Ctx, MezzotintType};
@@ -34,8 +34,13 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
     let sub = subtractive(ctx);
     let mut res = src.crop(out);
     let b = ctx.bounds;
-    let (ox, oy) = (b.x0 as f32, b.y0 as f32);
-    let rot: Vec<(f32, f32)> = (0..cc.max(3)).map(|c| angles[c.min(3)].to_radians().sin_cos()).collect();
+    let (ox, oy) = (b.x0 as f32 + 0.5 * b.width() as f32, b.y0 as f32 + 0.5 * b.height() as f32);
+    // Each axis starts half a diagonal before the centre. Discard whole cells
+    // to keep the shift within half a cell of the unshifted grid.
+    let half = 0.5 * f64::from(b.width()).hypot(f64::from(b.height()));
+    let step = f64::from(cell);
+    let shift = (half - (half / step).round() * step) as f32;
+    let rot: Vec<(f32, f32)> = (0..cc.max(3)).map(|c| angles[c.min(3)].rem_euclid(360.0).to_radians().sin_cos()).collect();
     let clip = b.intersect(&src.rect);
     if clip.is_empty() {
         return res;
@@ -68,11 +73,11 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
             let (s, co) = rot[c];
             // Rotate into screen space.
             let (u, w2) = (fx * co + fy * s, -fx * s + fy * co);
-            let (cu, cv) = ((u / cell).floor(), (w2 / cell).floor());
+            let (cu, cv) = (((u + shift) / cell).round(), ((w2 + shift) / cell).round());
             let mut cov: f32 = 0.0;
             for dj in -1..=1 {
                 for di in -1..=1 {
-                    let (mu, mv) = ((cu + di as f32 + 0.5) * cell, (cv + dj as f32 + 0.5) * cell);
+                    let (mu, mv) = ((cu + di as f32) * cell - shift, (cv + dj as f32) * cell - shift);
                     let d = ((u - mu).powi(2) + (w2 - mv).powi(2)).sqrt();
                     if d >= rmax + 0.5 {
                         continue;
@@ -156,50 +161,38 @@ fn crystallize_direct(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u
     res
 }
 
-/// Facet: a Kuwahara filter (radius 2) — each pixel takes the mean of the
-/// least-varied of its four overlapping quadrants, clumping similar colours
-/// into flat facets while keeping edges.
+/// Facet: for each channel independently, takes the mean of the lowest-variance
+/// 3×3 window among the nine 3×3 windows containing the pixel (centred window
+/// wins ties; otherwise later in reading order).
 pub(crate) fn facet(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
-    facet::run(src, out, ctx).unwrap_or_else(|| facet_direct(src, out, ctx))
+    facet::run(src, out, ctx).unwrap_or_else(|| facet_direct(src, out))
 }
 
-fn facet_direct(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
+fn facet_direct(src: &Image, out: Rect) -> Vec<f32> {
     let n = src.ch;
-    let r = 2i32;
-    let mut res = src.crop(out);
-    let mut tmp = [0.0f32; MAXC];
-    for (i, px) in res.chunks_exact_mut(n).enumerate() {
-        let (x, y) = xy(out, i);
-        let mut best = (f32::MAX, [0.0f32; MAXC]);
-        for (qx, qy) in [(-r, -r), (0, -r), (-r, 0), (0, 0)] {
-            let mut sum = [0.0f32; MAXC];
-            let (mut s, mut s2) = (0.0f32, 0.0f32);
-            for yy in y + qy..=y + qy + r {
-                for xx in x + qx..=x + qx + r {
-                    for (c, t) in tmp.iter_mut().enumerate().take(n) {
-                        *t = src.get(xx, yy, c);
-                        sum[c] += *t;
+    let mut res = Vec::with_capacity(out.width() as usize * out.height() as usize * n);
+    for y in out.y0..out.y1 {
+        for x in out.x0..out.x1 {
+            for c in 0..n {
+                let stats = facet::WINDOW_OFFSETS.map(|(qx, qy)| {
+                    let mut samples = [0.0f32; 9];
+                    let mut k = 0;
+                    for yy in y + qy..=y + qy + 2 {
+                        for xx in x + qx..=x + qx + 2 {
+                            samples[k] = src.get(xx, yy, c);
+                            k += 1;
+                        }
                     }
-                    let l = luma(ctx, &tmp[..n]);
-                    s += l;
-                    s2 += l * l;
-                }
-            }
-            let cnt = ((r + 1) * (r + 1)) as f32;
-            let var = s2 / cnt - (s / cnt).powi(2);
-            if var < best.0 {
-                for v in sum.iter_mut() {
-                    *v /= cnt;
-                }
-                best = (var, sum);
+                    facet::window_stats(samples)
+                });
+                res.push(facet::pick_window(stats));
             }
         }
-        px.copy_from_slice(&best.1[..n]);
     }
     res
 }
 
-/// Fragment: the average of four copies offset by 4 px (left, right, up, down).
+/// Fragment: the average of four copies offset by 4 px on the diagonals; the pixel itself does not count.
 pub(crate) fn fragment(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     let n = src.ch;
     let mut res = Vec::with_capacity(out.width() as usize * out.height() as usize * n);
@@ -207,7 +200,7 @@ pub(crate) fn fragment(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     for y in out.y0..out.y1 {
         for x in out.x0..out.x1 {
             acc[..n].fill(0.0);
-            for (dx, dy) in [(-4, 0), (4, 0), (0, -4), (0, 4)] {
+            for (dx, dy) in [(-4, -4), (4, -4), (-4, 4), (4, 4)] {
                 let a = if ctx.alpha { src.get(x + dx, y + dy, n - 1) } else { 1.0 };
                 for (c, v) in acc.iter_mut().enumerate().take(n) {
                     let s = src.get(x + dx, y + dy, c);
@@ -222,15 +215,29 @@ pub(crate) fn fragment(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
 }
 
 /// Random threshold for Mezzotint pattern `kind` at a pixel.
-fn mezzo_threshold(kind: MezzotintType, x: i32, y: i32, c: u32, seed: u32) -> f32 {
+pub(crate) fn mezzo_threshold(kind: MezzotintType, x: i32, y: i32, c: u32, seed: u32) -> f32 {
     let lines = |len: i32| {
         let phase = (hash01(0, y, c + 40, seed) * len as f32) as i32;
         hash01((x + phase).div_euclid(len), y, c, seed)
     };
     let strokes = |len: i32| {
-        let d = x - y;
-        let phase = (hash01(d, 0, c + 50, seed) * len as f32) as i32;
-        hash01((x + y + phase).div_euclid(len), d, c + 60, seed)
+        let by = y.div_euclid(3);
+        let phase = (hash01(0, by, c + 50, seed) * len as f32) as i32;
+        // Widened so `x + phase` cannot overflow near the coordinate limit; `len >= 3`, so the cell index fits in `i32`.
+        let bx = (i64::from(x) + i64::from(phase)).div_euclid(i64::from(len)) as i32;
+        let cell = hash01(bx, by, c + 60, seed);
+        let row = hash01(bx, y, c + 70, seed);
+        // The blend of two uniforms is trapezoid-distributed; its CDF maps it back to a uniform threshold, so the
+        // tone response matches the other patterns while the cell/row correlation is kept.
+        let s = 0.6 * cell + 0.4 * row;
+        if s < 0.4 {
+            s * s / 0.48
+        } else if s < 0.6 {
+            (2.0 * s - 0.4) / 1.2
+        } else {
+            // Keep the threshold below 1.0 even when subtraction rounds up, so a pure-white channel stays white.
+            (1.0 - (1.0 - s) * (1.0 - s) / 0.48).min(1.0_f32.next_down())
+        }
     };
     match kind {
         MezzotintType::FineDots => hash01(x, y, c, seed),
@@ -240,9 +247,9 @@ fn mezzo_threshold(kind: MezzotintType, x: i32, y: i32, c: u32, seed: u32) -> f3
         MezzotintType::ShortLines => lines(6),
         MezzotintType::MediumLines => lines(14),
         MezzotintType::LongLines => lines(32),
-        MezzotintType::ShortStrokes => strokes(5),
-        MezzotintType::MediumStrokes => strokes(10),
-        MezzotintType::LongStrokes => strokes(20),
+        MezzotintType::ShortStrokes => strokes(3),
+        MezzotintType::MediumStrokes => strokes(5),
+        MezzotintType::LongStrokes => strokes(9),
     }
 }
 

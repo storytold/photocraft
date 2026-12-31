@@ -1621,6 +1621,33 @@ fn median_in_a_smart_filter_stack_keeps_the_existing_proxy_plan() {
     assert_eq!(crate::canvas::filter_preview::direct_filter_preview_factor(&app, &st.doc, "filter.noise.median", &direct), 4);
 }
 
+#[test]
+fn only_rendered_smart_filters_constrain_the_preview_size() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 48})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("edit.fill", json!({"contents": "black"})).unwrap();
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.pixelate.crystallize", json!({"cellSize": 18})).unwrap();
+    app.session.execute("filter.stylize.emboss", json!({})).unwrap();
+    let plan = |app: &PhotocraftApp, command: &str, index: usize| {
+        let st = app.session.active().unwrap();
+        let params = json!({"layer": st.active_layer.unwrap().0, "index": index, "params": {}});
+        smart_preview_factor(&st.doc, command, &params, 4, true)
+    };
+    let blend = "layer.smartFilter.blendingOptions";
+    let edit = "layer.smartFilter.setParams";
+    // Blending the lower filter leaves out Emboss. Editing its parameters still renders both.
+    let cells_only = preview_factor("filter.pixelate.crystallize", &json!({"cellSize": 18}), 4);
+    assert_eq!(plan(&app, blend, 0), cells_only);
+    assert!(plan(&app, blend, 1) < cells_only);
+    assert!(plan(&app, edit, 0) < cells_only);
+    app.session.execute("layer.smartFilter.setVisible", json!({"index": 1, "visible": false})).unwrap();
+    assert_eq!(plan(&app, edit, 0), cells_only);
+    app.session.execute("layer.smartFilter.disableSmartFilters", json!({"enabled": false})).unwrap();
+    assert!(plan(&app, edit, 0) > cells_only);
+}
+
 /// #27718: a later stage must not lower the factor to one that does not divide an earlier Crystallize's cells.
 #[test]
 fn a_smart_stack_keeps_the_divisor_of_every_cell_size() {
@@ -2911,4 +2938,35 @@ fn picture_frame_preview_measures_the_selection_on_the_reduced_copy() {
     doc.selection = Some(sel);
     let preview = preview_document(&doc, Some(bg), PICTURE_FRAME, &json!({"frame": 13}), 2).expect("a preview");
     assert_eq!(preview.size.width, 100);
+}
+
+const DE_INTERLACE: &str = "filter.video.deInterlace";
+const EMPTY_AREA_FRENCH: &str = "Impossible d'exécuter la commande car la zone sélectionnée est vide.";
+
+/// #28016: OK in the De-Interlace dialog on an empty layer shows the refusal in the interface language, in the status
+/// bar and in the notice, while the command's own error stays the stable English text.
+#[test]
+fn ok_on_an_empty_layer_shows_the_translated_deinterlace_refusal() {
+    let catalog = "\tCould not complete the command because the selected area is empty.\t\
+                   Impossible d'exécuter la commande car la zone sélectionnée est vide.\n";
+    let frame = |app: &mut PhotocraftApp| {
+        let ctx = app.ctx().clone();
+        crate::testing::run_ui(&ctx, Default::default(), |ui| crate::dialogs::run(app, ui));
+    };
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let steps = app.session.active().unwrap().history.past_len();
+    let language = crate::i18n::fixture_lang("fr", catalog);
+    let dialog = open(&mut app, DE_INTERLACE).expect("the dialog opens");
+    frame(&mut app);
+    frame(&mut app);
+    let ctx = app.ctx().clone();
+    crate::i18n::with_language(language, || {
+        crate::dialogs::confirm(&mut app, &ctx, dialog).ok();
+        frame(&mut app);
+    });
+    assert_eq!(app.ui.status, EMPTY_AREA_FRENCH);
+    assert!(app.ui.status_error);
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps, "no history step");
 }

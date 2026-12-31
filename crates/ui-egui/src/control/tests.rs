@@ -195,7 +195,7 @@ fn engine_execute_keeps_the_command_error_and_disable_reason() {
 
     app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
     let reply = call(&mut app, &ctx, "engine.execute", json!({"command": "edit.paste", "params": {"as": "text"}}));
-    assert_eq!(reply, json!({"ok": false, "error": "`as` must be pixels, path or shape", "errorCode": "invalid_parameters"}));
+    assert_eq!(reply, json!({"ok": false, "error": "`as` must be pixels, path, shape or smart", "errorCode": "invalid_parameters"}));
 }
 
 #[test]
@@ -1342,6 +1342,52 @@ fn preferences_apply_respects_the_automation_command_policy() {
     assert_eq!(r["error"], "preference changes denied");
     assert_eq!(app.session.prefs().to_json(), before);
     assert_eq!(call(&mut app, &ctx, "ui.dialog.cancel", json!({"dialog": id}))["ok"], true, "the window stays open after the refusal");
+}
+
+#[test]
+fn confirming_delete_styles_over_a_replaced_style_is_refused_and_keeps_the_question_open() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
+    app.run("type.paragraphStyle.new", json!({"name": "Plain", "attrs": {"size": 12}, "fromSelection": false})).unwrap();
+    let id = app.session.active().unwrap().doc.text_styles.paragraph[0].id;
+    crate::dialogs::delete_text_styles_prompt::request(&mut app, true, &[u64::from(id)]);
+    let dialog = top_dialog(&mut app, &ctx)["id"].clone();
+    // The highest id is free again, and the same name is taken by another style.
+    app.session.execute("type.paragraphStyle.delete", json!({"id": id})).unwrap();
+    app.session.execute("type.paragraphStyle.new", json!({"name": "Plain", "attrs": {"size": 40}, "fromSelection": false})).unwrap();
+    let replaced = app.session.active().unwrap().doc.text_styles.paragraph.clone();
+    assert_eq!(replaced[0].id, id, "the replacement has the id the question asked about");
+    let reply = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": dialog, "choice": "yes"}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"], "The document changed. Please request deletion again.");
+    assert_eq!(app.session.active().unwrap().doc.text_styles.paragraph, replaced, "the replacement is kept");
+    assert!(app.dialog_open(), "the question stays open");
+    assert!(!crate::dialogs::alerts::dismissed(&app, "type.paragraphStyle.delete.confirmation"));
+}
+
+#[test]
+fn confirming_delete_styles_that_the_automation_policy_denies_is_refused_and_keeps_the_question_open() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let services = crate::Services {
+        automation_command: Some(Box::new(|id, _| {
+            if id == "type.paragraphStyle.delete" { Err(photocraft_engine::EngineError::Other("style deletion denied".into())) } else { Ok(()) }
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
+    app.run("type.paragraphStyle.new", json!({"name": "Plain", "attrs": {"size": 12}, "fromSelection": false})).unwrap();
+    let styles = app.session.active().unwrap().doc.text_styles.paragraph.clone();
+    crate::dialogs::delete_text_styles_prompt::request(&mut app, true, &[u64::from(styles[0].id)]);
+    let dialog = top_dialog(&mut app, &ctx)["id"].clone();
+    let reply = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": dialog, "choice": "yes"}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"], "style deletion denied");
+    assert_eq!(app.session.active().unwrap().doc.text_styles.paragraph, styles, "nothing is deleted");
+    assert!(app.dialog_open(), "the question stays open");
 }
 
 #[test]
