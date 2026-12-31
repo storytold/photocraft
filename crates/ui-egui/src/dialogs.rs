@@ -570,6 +570,12 @@ pub(crate) mod params {
             {
                 range = Some(alert);
             }
+            // Offset's Horizontal and Vertical fields raise range and emptied-field alerts titled "Offset" (#31294).
+            if matches!(key.as_deref(), Some("filter.other.offset" | "layer.newFilterLayer.other.offset"))
+                && let Some(alert) = filter_dialog::take_offset_alert(ctx)
+            {
+                range = Some(alert);
+            }
             // Displace's scales have no unit: their range alert goes under the filter's name, with plain ends.
             if key.as_deref() == Some("filter.distort.displace") && range.is_some() {
                 let env = craft::ui::runtime::env::Env::of_root(ctx);
@@ -1525,6 +1531,8 @@ mod flatten_hidden_alert_tests;
 pub(crate) mod merge_spot_prompt;
 #[cfg(test)]
 mod mezzotint_last_type_tests;
+#[cfg(test)]
+mod offset_range_tests;
 #[cfg(test)]
 mod purge_confirmation_tests;
 pub(crate) mod purge_prompt;
