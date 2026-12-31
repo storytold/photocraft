@@ -375,10 +375,15 @@ fn read_sequence(ctx: &JobCtx, path: &str, fps: f32, opts: &photocraft_io::Impor
     let mut doc = Document::new(String::new(), model.size, model.mode, model.depth);
     doc.resolution_dpi = model.resolution_dpi;
     doc.icc_profile = model.icc_profile.clone();
+    // An Indexed or Duotone frame keeps its colour table or inks, as the single-file path keeps them.
+    doc.color_table = model.color_table.clone();
+    doc.duotone = model.duotone.clone();
     drop(model);
     let mut contents = Document::new(format!("{layer_name}.pcraft"), doc.size, doc.mode, doc.depth);
     contents.resolution_dpi = doc.resolution_dpi;
     contents.icc_profile = doc.icc_profile.clone();
+    contents.color_table = doc.color_table.clone();
+    contents.duotone = doc.duotone.clone();
     let mut layer = Layer::raster(contents.next_layer_name("Layer"), fmt);
     let mut video = photocraft_doc::VideoData::new(frames, fps);
     video.original_frames = Some(video.frames.clone());
