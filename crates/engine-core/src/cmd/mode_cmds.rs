@@ -428,16 +428,16 @@ fn with_released_movement_locks<R>(l: &mut Layer, f: impl FnOnce(&mut Layer) -> 
 
 /// The flattened image as straight RGBA, or `cmd`'s refusal of a
 /// canvas past the compositor's limit (whose flatten would be empty, not the canvas's size) or
-/// whose four floats a pixel are past the working-memory budget.
-fn composite(doc: &Document, cmd: &str) -> Result<Vec<[f32; 4]>> {
+/// whose four floats a pixel are past the working-memory budget. `marks`: the palette asks which pixels are selected.
+fn composite(doc: &Document, cmd: &str, marks: bool) -> Result<Vec<[f32; 4]>> {
     crate::file_cmds::check_flattenable(doc, cmd)?;
     // The flattened image (four floats a pixel), the layer's pixels made from it (its channels
     // as floats, up to four, reserved at once) while it is still held, and the palette index of
-    // each pixel, with a selection also its mark ([`favoured_pixels`]); beside them the 8-bit surface they are written
+    // each pixel, with `marks` and a selection also its mark ([`favoured_pixels`]); beside them the 8-bit surface they are written
     // to, charged by its whole tiles.
     let surface = photocraft_raster::tile_storage_bytes(doc.bounds(), &storage_format(ColorMode::Indexed));
-    let marks = 1 + u64::from(doc.selection.is_some());
-    crate::allocation::check_dense_with(doc.bounds(), 2 * std::mem::size_of::<[f32; 4]>() as u64 + marks, surface, "Indexed Color")?;
+    let bytes = 1 + u64::from(marks && doc.selection.is_some());
+    crate::allocation::check_dense_with(doc.bounds(), 2 * std::mem::size_of::<[f32; 4]>() as u64 + bytes, surface, "Indexed Color")?;
     Ok(crate::image_cmds::flatten_whole(doc, cmd)?.into_px())
 }
 
@@ -647,9 +647,9 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
     let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
         crate::channel_cmds::admit_mode(doc, ColorMode::Indexed)?;
         let mut matte = matte;
-        let mut px = composite(doc, CMD)?;
-        let favoured =
-            if matches!(kind, PaletteKind::Adaptive | PaletteKind::Perceptual | PaletteKind::Selective) { favoured_pixels(doc, &px)? } else { Vec::new() };
+        let favours = matches!(kind, PaletteKind::Adaptive | PaletteKind::Perceptual | PaletteKind::Selective);
+        let mut px = composite(doc, CMD, favours)?;
+        let favoured = if favours { favoured_pixels(doc, &px)? } else { Vec::new() };
         if !transparency && matte.is_none() {
             over_white(&mut px);
         }

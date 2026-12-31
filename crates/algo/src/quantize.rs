@@ -452,7 +452,8 @@ pub fn build_palette_favouring(px: &[[f32; 4]], selected: &[bool], kind: Palette
     } else {
         Vec::new()
     };
-    if kind != PaletteKind::Exact && !selected.is_empty() {
+    // Weights matter only where colours have to be left out.
+    if kind != PaletteKind::Exact && !selected.is_empty() && hist.len() > room {
         favour(&mut hist, px, selected);
     }
     let computed: Vec<Rgb8> = match kind {
