@@ -557,7 +557,7 @@ fn landing_canvas(dest: &Document, patterns: Vec<Pattern>) -> Document {
 /// whose rewritten size differs from it shows a local override), and a style `dest` lacks comes
 /// along (already scaled by [`crate::canvas_geom::retarget_type_resolution`]) under a fresh id.
 /// Afterwards `copies.text_styles` holds just the styles to add; [`land_text_styles`] adds them.
-fn adopt_text_styles(copies: &mut Document, dest: &TextStyles) -> Result<()> {
+pub(crate) fn adopt_text_styles(copies: &mut Document, dest: &TextStyles) -> Result<()> {
     let src = std::mem::take(&mut copies.text_styles);
     let mut used = (BTreeSet::new(), BTreeSet::new());
     crate::image_cmds::for_each_layer(&mut copies.layers, &mut |l| {
