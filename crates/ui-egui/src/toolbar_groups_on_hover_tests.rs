@@ -284,3 +284,23 @@ fn nothing_opens_with_the_preference_off_or_under_a_dialog() {
         }
     }
 }
+
+/// The toolbar uses the shell's cycle command. Its hint must follow the app's shortcut (#29085).
+#[test]
+fn screen_mode_tooltip_follows_the_effective_shortcut() {
+    // With hover flyouts on, the flyout takes the tooltip's place.
+    let mut h = harness(Some(false));
+    for (binding, expected) in [(None, "Cycle Screen Mode (F)"), (Some("F6"), "Cycle Screen Mode (F6)"), (Some(""), "Cycle Screen Mode")] {
+        if let Some(key) = binding {
+            h.state_mut().run("prefs.set", json!({"path": "shortcuts.view.screenMode.cycle", "value": key})).unwrap();
+            h.run_steps(3);
+        }
+        let button = slot(&h, "Screen Mode").center();
+        to(&mut h, button);
+        h.run_steps(TOOLTIP);
+        let hints: Vec<_> = texts(&h).into_iter().filter(|s| s.starts_with("Cycle Screen Mode")).collect();
+        assert_eq!(hints, [expected], "binding {binding:?}");
+        let away = canvas(&h);
+        to(&mut h, away);
+    }
+}
