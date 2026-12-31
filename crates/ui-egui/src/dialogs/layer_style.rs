@@ -98,6 +98,8 @@ mod opacity_alert_tests;
 #[cfg(test)]
 mod outer_glow_last_values_tests;
 #[cfg(test)]
+mod panel_effect_rows_tests;
+#[cfg(test)]
 mod panel_live_tests;
 #[cfg(test)]
 mod pattern_delete_confirm_tests;
@@ -1989,6 +1991,31 @@ pub(crate) fn live_document(app: &PhotocraftApp, doc: photocraft_doc::DocId) -> 
         Some((built, Ok(shown))) if *built == key => Some(Arc::clone(shown)),
         _ => None,
     }
+}
+
+/// The effects the Layers panel lists under the dialog's layer while the dialog is open on document `doc`, with Preview
+/// on or off (#30648): the draft's effects as OK sets them, built on a scratch layer ([`pending_style`]) once per draft,
+/// under the layer's own Effects switch, which the dialog leaves as it is. `None` with no dialog open or on another
+/// document, so after Cancel the panel lists the document's effects again. Opacity, Fill and the blending badge follow
+/// [`live_document`] instead, which keeps the values at opening with Preview off.
+pub(crate) fn panel_effects(app: &PhotocraftApp, doc: photocraft_doc::DocId) -> Option<(LayerId, Arc<photocraft_doc::Effects>)> {
+    let (id, target, layer) = app.layer_style_target?;
+    if target != doc {
+        return None;
+    }
+    let own = &app.session.documents().iter().find(|st| st.doc.id == doc)?.doc.layer(layer)?.effects;
+    let style = &app.framework.dialogs.get_by_id::<HostedLayerStyle>(id)?.draft().style;
+    let mut hasher = DefaultHasher::new();
+    (doc, layer, own.enabled, style.render_hash()).hash(&mut hasher);
+    let key = hasher.finish();
+    let effects = craft::ui::runtime::derived::derived(app.ctx(), egui::Id::unique("photocraft-layer-style-panel-effects"), &key, || {
+        let mut effects = own.clone();
+        if let Some(built) = pending_style(&app.session.patterns, style) {
+            effects.items = built.effects;
+        }
+        effects
+    });
+    Some((layer, effects))
 }
 
 /// The Layer Style step of `canvas::display_doc`: the preview for document `idx`, built once per

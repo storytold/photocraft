@@ -28,7 +28,7 @@ use photocraft_color::convert::{linear_to_srgb, srgb_to_linear};
 use photocraft_color::{BlendMode, ColorMode, SampleType};
 use photocraft_compose::Buffer;
 use photocraft_doc::text::Orientation;
-use photocraft_doc::{Adjustment, Document, Effect, Fill, LabelColor, Layer, LayerContent, LayerId, TextLayer};
+use photocraft_doc::{Adjustment, Document, Effect, Effects, Fill, LabelColor, Layer, LayerContent, LayerId, TextLayer};
 use photocraft_engine::DocState;
 use photocraft_engine::display_color::CanvasDisplay;
 use photocraft_geom::Rect;
@@ -153,6 +153,9 @@ struct LayersFacts<'a> {
     /// The Layer Style dialog's live preview document, by address (it is replaced, never changed in place): the
     /// panel's Opacity, Fill and blending badge follow it (#14861).
     live: Option<usize>,
+    /// The Layer Style dialog's effects for its layer, by address (they are replaced, never changed in place): the
+    /// layer's effect rows and effects badge follow them, Preview on or off (#30648).
+    draft_effects: Option<usize>,
     /// The new Pattern Fill layer's listing while its creation dialog is open, by address (it is replaced, never
     /// changed in place): the panel lists that document's rows (#25825).
     listed: Option<usize>,
@@ -202,6 +205,7 @@ pub(crate) fn model(
         no_thumbnails: no_thumbnails(app),
         pixel_stretch: app.ui.view.display_aspect().to_bits(),
         live: crate::layer_style::live_document(app, st.doc.id).map(|d| Arc::as_ptr(&d) as usize),
+        draft_effects: crate::layer_style::panel_effects(app, st.doc.id).map(|(_, fx)| Arc::as_ptr(&fx) as usize),
         listed: listed_fill(app, st).map(|(doc, _)| Arc::as_ptr(doc) as usize),
     };
     craft::ui::runtime::derived::derived(app.ctx(), model_id(), &facts, || Some(Tracked::new(PhotoLayers::new(app, st, filter, foreign_drag, picked))))
@@ -300,6 +304,10 @@ pub(crate) struct PhotoLayers {
     /// blending badge follow it before OK (#14861).
     #[plain_data(assume = "the document is replaced, never changed in place, while an Arc to it is shared")]
     live: Option<Arc<Document>>,
+    /// The Layer Style dialog's effects for its layer while it is open, Preview on or off: the layer's effect rows and
+    /// effects badge follow them before OK (#30648).
+    #[plain_data(assume = "the effects are replaced, never changed in place, while an Arc to them is shared")]
+    draft_effects: Option<(LayerId, Arc<Effects>)>,
 }
 
 impl PhotoLayers {
@@ -390,12 +398,21 @@ impl PhotoLayers {
             no_thumbnails: no_thumbnails(app),
             pixel_stretch: app.ui.view.display_aspect().to_bits(),
             live: crate::layer_style::live_document(app, st.doc.id),
+            draft_effects: crate::layer_style::panel_effects(app, st.doc.id),
         }
     }
 
     /// `l` as the Layer Style dialog's live preview has it while Preview is on, else `l` (#14861).
     fn live_layer<'a>(&'a self, l: &'a Layer) -> &'a Layer {
         self.live.as_deref().and_then(|d| d.layer(l.id)).unwrap_or(l)
+    }
+
+    /// `l`'s effects as the open Layer Style dialog has them, with Preview on or off, else `l`'s (#30648).
+    fn shown_effects<'a>(&'a self, l: &'a Layer) -> &'a Effects {
+        match &self.draft_effects {
+            Some((layer, effects)) if *layer == l.id => effects,
+            _ => &l.effects,
+        }
     }
 
     /// The document the rows list: the active one, or its preview with a new Pattern Fill layer (#25825).
@@ -622,7 +639,7 @@ impl LayerTree for PhotoLayers {
             let group = super::BlendGroup::of(l.blend);
             BlendIcon::new(group.icon(), group.name())
         });
-        info.effect_kinds = l.effects.items.iter().filter(|e| e.enabled()).filter_map(effect_kind).collect();
+        info.effect_kinds = self.shown_effects(l).items.iter().filter(|e| e.enabled()).filter_map(effect_kind).collect();
         let blended = self.live_layer(l);
         info.advanced_blending = blended.excluded_channels != 0 || blended.advanced != Default::default() || !blended.blend_if.is_default();
         if let LayerContent::Smart(sm) = &l.content {
@@ -656,7 +673,7 @@ impl LayerTree for PhotoLayers {
         if let Some(m) = l.vector_mask.as_ref().filter(|_| l.frame.is_none()) {
             info.masks.push(MaskInfo::new(LayerPart::VectorMask, m.enabled, m.linked));
         }
-        info.has_effects = !l.effects.items.is_empty();
+        info.has_effects = !self.shown_effects(l).items.is_empty();
         // The missing font's warning sits on the thumbnail, not at the row's end (#20410); with No Thumbnails there is
         // no thumbnail to carry it, so the row-end warning stays the visible sign there.
         info.warning = crate::layer_row_ui::unsupported_key(l)
@@ -718,13 +735,13 @@ impl LayerTree for PhotoLayers {
         let l = self.layer(id)?;
         match group {
             SubRowGroup::Effects => {
-                if l.effects.items.is_empty() {
+                let effects = self.shown_effects(l);
+                if effects.items.is_empty() {
                     return None;
                 }
                 let mut header = SubRow::new(tl!("Effects"));
-                header.on = l.effects.enabled;
-                let items = l
-                    .effects
+                header.on = effects.enabled;
+                let items = effects
                     .items
                     .iter()
                     .map(|e| {
