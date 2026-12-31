@@ -98,7 +98,9 @@ fn properties_combine_is_hidden_without_multiple_selected_layers() {
         }
         let h = harness(app, 1200.0, 1.0);
         for (_, label) in OPERATIONS {
-            assert!(h.query_by_label(label).is_none());
+            // One live shape's own Path Operations (#31386) has a Subtract Front Shape button of its own.
+            let own = usize::from(selection == "single" && label == "Subtract Front Shape");
+            assert_eq!(h.query_all_by_label(label).count(), own, "{selection}: {label}");
         }
     }
 }

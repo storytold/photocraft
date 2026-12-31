@@ -65,6 +65,12 @@ pub struct Rasterizer {
     bounds: Option<(f64, f64, f64, f64)>,
     /// Every component combines and none is inverted: inside = any component inside.
     union_only: bool,
+    /// A first component that subtracts cuts from the whole plane instead of combining (a shape
+    /// layer's fill, #31386); otherwise the first component always combines.
+    first_cuts: bool,
+    /// The combined area (before `inverted`) reaches past every edge: the first component cut
+    /// from the whole plane and no component since intersects.
+    open: bool,
 }
 
 impl Rasterizer {
@@ -72,6 +78,13 @@ impl Rasterizer {
     /// inverted).
     pub fn new(inverted: bool) -> Self {
         Rasterizer { inverted, union_only: true, ..Default::default() }
+    }
+
+    /// Lets a first component that subtracts cut from the whole plane, as a shape layer's lone
+    /// Subtract Front Shape fills the canvas around it (#31386). Set before adding components.
+    pub fn first_component_cuts(mut self) -> Self {
+        self.first_cuts = true;
+        self
     }
 
     /// Adds a component made of closed polygons (open input is closed implicitly).
@@ -97,9 +110,11 @@ impl Rasterizer {
         ctl.check().ok()?;
         let comp = self.comps.len() as u32;
         self.comps.push(Component { op, rule });
-        if op != PathOp::Combine && comp != 0 {
+        let cuts = comp == 0 && self.first_cuts && op == PathOp::Subtract;
+        if (op != PathOp::Combine && comp != 0) || cuts {
             self.union_only = false;
         }
+        self.open = if comp == 0 { cuts } else { self.open && op != PathOp::Intersect };
         for poly in polys {
             let n = poly.len();
             if n < 2 {
@@ -137,10 +152,10 @@ impl Rasterizer {
     }
 
     /// Pixel bounds of everything that may be covered (`None` = nothing; the whole plane
-    /// when inverted is reported as `None` too — callers clip to their own area). The upper
+    /// when the area covers the outside is reported as `None` too — callers clip to their own area). The upper
     /// edge is clipped to `i32::MAX`, the largest representable exclusive rectangle edge.
     pub fn pixel_bounds(&self) -> Option<Rect> {
-        if self.inverted {
+        if self.covers_outside() {
             return None;
         }
         let (x0, y0, x1, y1) = self.bounds?;
@@ -152,20 +167,28 @@ impl Rasterizer {
         self.inverted
     }
 
+    /// Whether the area reaches past every edge to the whole plane: an inverted path, or a
+    /// shape's whose first component cuts ([`Self::first_component_cuts`]), unless both.
+    pub fn covers_outside(&self) -> bool {
+        self.open ^ self.inverted
+    }
+
     /// Whether the combined shape is inside given per-component winding numbers.
     #[inline]
     fn inside(&self, wind: &[i32], union_count: i32) -> bool {
         if self.union_only {
             return (union_count > 0) ^ self.inverted;
         }
-        let mut acc = false;
+        let cuts = self.first_cuts && self.comps.first().is_some_and(|c| c.op == PathOp::Subtract);
+        // A first component that cuts takes its area out of the whole plane.
+        let mut acc = cuts;
         for (i, c) in self.comps.iter().enumerate() {
             let v = match c.rule {
                 FillRule::NonZero => wind[i] != 0,
                 FillRule::EvenOdd => wind[i] & 1 != 0,
             };
-            // Photoshop applies the first component as "combine".
-            let op = if i == 0 { PathOp::Combine } else { c.op };
+            // Photoshop applies the first component as "combine", unless it cuts (see above).
+            let op = if i == 0 && !cuts { PathOp::Combine } else { c.op };
             acc = match op {
                 // A joined component (only reachable when built by hand) combines.
                 PathOp::Combine | PathOp::Join => acc | v,
@@ -243,7 +266,7 @@ impl Rasterizer {
             let acc = &mut st.acc;
             acc.iter_mut().for_each(|v| *v = 0.0);
             if st.active.is_empty() {
-                if self.inverted {
+                if self.covers_outside() {
                     out[row * w..(row + 1) * w].iter_mut().for_each(|v| *v = 1.0);
                 } else {
                     out[row * w..(row + 1) * w].iter_mut().for_each(|v| *v = 0.0);
@@ -328,7 +351,7 @@ impl Rasterizer {
         }
         st.work = st.work.saturating_add(st.band.len());
         if st.band.is_empty() {
-            if self.inverted {
+            if self.covers_outside() {
                 add_full(&mut st.acc, b - a);
             }
             return;
@@ -354,7 +377,7 @@ impl Rasterizer {
         }
         st.wind.iter_mut().for_each(|w| *w = 0);
         let mut union_count = 0i32;
-        let mut inside = self.inverted;
+        let mut inside = self.covers_outside();
         if inside {
             add_full(&mut st.acc, b - a);
         }
