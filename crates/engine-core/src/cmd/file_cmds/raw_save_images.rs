@@ -2,21 +2,23 @@
 //! names from the Save Options, while RAW Develop stays open.
 //!
 //! Each raw is developed as RAW Develop's Open develops it (the raw-stage settings in the develop, the rest as one
-//! Camera Raw step), then converted to the chosen colour space and depth, fitted to the chosen size, given the chosen
-//! resolution and written with PhotoCraft's writer for the format. Output Sharpening is the develop's sharpening for the
-//! medium, as Preferences › Raw Defaults applies it on open. A file is never written over: a name that is taken is a
-//! per-file error and the other files are still written. The command runs as a background job where the session has
-//! workers; Stop Saving (a cancel) ends it after the file being written, and the reply still lists what was written.
+//! Camera Raw step), then fitted to the chosen size, converted to the chosen colour space, sharpened for the chosen
+//! output medium (when Output Sharpening is on), converted to the chosen depth, given the chosen resolution and written
+//! with PhotoCraft's writer for the format. A file is never written over: every save whose name is
+//! taken, whether the raw's own or one set in the Save Options, takes the next free `_1`, `_2`… name. The command runs
+//! as a background job where the session has workers; Stop Saving (a cancel) ends it after the file being written, and
+//! the reply still lists what was written.
 
 use std::sync::Arc;
 
 use craft::imaging::save_images::{NameInput, SaveDepth, SaveDestination, SaveFormat, SaveImagesOptions, SaveMetadata, SharpenAmount, SharpenFor};
 use photocraft_algo::camera_raw::CameraRaw;
+use photocraft_color::convert::{linear_to_srgb, srgb_to_linear};
 use photocraft_io::raw::{Demosaic, RawTuning};
 
 use super::{EngineError, Result, Session, Value, json};
 use crate::jobs::JobCtx;
-use crate::prefs::{Preferences, RawDefaults, RawSharpen, RawSharpenAmount};
+use crate::prefs::{Preferences, RawSharpen, RawSharpenAmount};
 
 /// The command id.
 pub const RAW_SAVE_IMAGES: &str = "file.rawSaveImages";
@@ -35,6 +37,8 @@ pub struct RawSaveInput {
     pub settings: CameraRaw,
     /// Its demosaic.
     pub demosaic: Demosaic,
+    /// The rendering used to open the raw in RAW Develop.
+    pub camera_matching: bool,
     /// Its sidecar's crop, which the develop applies as Open does.
     pub crop: Option<photocraft_io::camera_raw_xmp::Crop>,
 }
@@ -42,7 +46,7 @@ pub struct RawSaveInput {
 impl RawSaveInput {
     /// The raw named `name` at `path`, developed with `settings` and `demosaic`.
     pub fn new(name: impl Into<String>, path: Option<String>, settings: CameraRaw, demosaic: Demosaic) -> Self {
-        RawSaveInput { name: name.into(), path, bytes: None, settings, demosaic, crop: None }
+        RawSaveInput { name: name.into(), path, bytes: None, settings, demosaic, camera_matching: false, crop: None }
     }
 
     /// The raw's bytes, so it is not read again.
@@ -165,11 +169,10 @@ fn intent_id(intent: craft::imaging::save_images::SaveIntent) -> &'static str {
     }
 }
 
-/// `settings` with Output Sharpening applied as Raw Defaults applies it: the medium's sharpening, when the raw has no
-/// Detail sharpening of its own.
-fn sharpened(prefs: &Preferences, settings: &mut CameraRaw, options: &SaveImagesOptions) {
+/// Applies Save Images' Output Sharpening after any resize, in addition to the photo's own Detail sharpening (#28746).
+fn apply_output_sharpening(scratch: &mut Session, options: &SaveImagesOptions) -> Result<()> {
     if !options.sharpen {
-        return;
+        return Ok(());
     }
     let sharpen_for = match options.sharpen_for {
         SharpenFor::MattePaper => RawSharpen::Matte,
@@ -181,11 +184,12 @@ fn sharpened(prefs: &Preferences, settings: &mut CameraRaw, options: &SaveImages
         SharpenAmount::High => RawSharpenAmount::High,
         _ => RawSharpenAmount::Standard,
     };
-    RawDefaults { sharpen_for, sharpen_amount, ..prefs.raw_defaults.clone() }.apply_output_sharpening(settings);
+    sharpen_for.apply_output_sharpening(sharpen_amount, options.resolution as f32, scratch)?;
+    Ok(())
 }
 
 /// The developed raw `input`, converted, fitted and ready to encode, in a session of its own.
-fn develop(prefs: &Preferences, input: &RawSaveInput, bytes: &[u8], options: &SaveImagesOptions, ctx: &JobCtx) -> Result<Session> {
+fn develop(input: &RawSaveInput, bytes: &[u8], options: &SaveImagesOptions, ctx: &JobCtx) -> Result<Session> {
     let s = &input.settings;
     let tuning = RawTuning {
         temperature: s.temperature,
@@ -198,30 +202,64 @@ fn develop(prefs: &Preferences, input: &RawSaveInput, bytes: &[u8], options: &Sa
         texture: s.texture,
         dehaze: s.dehaze,
         crop: input.crop,
+        camera_matching: input.camera_matching,
     };
     let (developed, white_balance) =
         photocraft_io::raw::import_raw_tuned(&input.name, bytes, &tuning).map_err(|error| EngineError::Other(error.to_string()))?;
     ctx.check()?;
     let mut scratch = Session::new();
     scratch.add_document(developed.document, None);
-    let mut rest = after_develop(s, white_balance);
-    sharpened(prefs, &mut rest, options);
+    let rest = after_develop(s, white_balance);
     let params = camera_raw_params(&rest)?;
     if !params.is_empty() {
         scratch.execute("filter.cameraRaw", Value::Object(params))?;
     }
     ctx.check()?;
-    scratch.execute("edit.convertToProfile", json!({"profile": profile_id(options.space), "intent": intent_id(options.intent)}))?;
-    scratch.execute(if options.bits() == SaveDepth::Bits8 { "image.mode.bits8" } else { "image.mode.bits16" }, json!({}))?;
+    finish(&mut scratch, options)?;
+    Ok(scratch)
+}
+
+/// The developed photo in `scratch` fitted to the chosen size, converted to the chosen colour space, sharpened for the
+/// chosen output medium, and converted to the chosen depth. The size comes first, so neither the colour space nor 8
+/// bits per channel changes how pixels blend, and Output Sharpening runs on the resized picture.
+fn finish(scratch: &mut Session, options: &SaveImagesOptions) -> Result<()> {
     let size = scratch.active().map(|state| state.doc.size).ok_or(EngineError::NoDocument)?;
     let (width, height) = options.fitted(size.width, size.height);
     if (width, height) != (size.width, size.height) {
-        scratch.execute("image.imageSize", json!({"width": width, "height": height, "resample": "bicubic"}))?;
+        resize(scratch, width, height)?;
     }
+    scratch.execute("edit.convertToProfile", json!({"profile": profile_id(options.space), "intent": intent_id(options.intent)}))?;
+    apply_output_sharpening(scratch, options)?;
+    scratch.execute(if options.bits() == SaveDepth::Bits8 { "image.mode.bits8" } else { "image.mode.bits16" }, json!({}))?;
     if let Some(state) = scratch.active_mut() {
         Arc::make_mut(state.doc_mut()).resolution_dpi = options.resolution as f32;
     }
-    Ok(scratch)
+    Ok(())
+}
+
+/// The tone curve a photo is resized in, measured in the reference application (#28745). Blending the values as they
+/// are stored would darken fine detail, by an amount that depends on the document's profile.
+const RESIZE_GAMMA: f32 = 1.84;
+
+/// Resizes the photo in `scratch` by bicubic interpolation in the [`RESIZE_GAMMA`] curve, at 16 bits per channel.
+fn resize(scratch: &mut Session, width: u32, height: u32) -> Result<()> {
+    scratch.execute("image.mode.bits16", json!({}))?;
+    let gamma = scratch.active().map(|state| crate::lens_cmds::encoding_gamma(&state.doc)).ok_or(EngineError::NoDocument)?;
+    // 0 stands for the sRGB curve, which is not a plain power.
+    map_photo(scratch, |v| if gamma > 0.0 { v.powf(gamma / RESIZE_GAMMA) } else { srgb_to_linear(v).powf(1.0 / RESIZE_GAMMA) });
+    scratch.execute("image.imageSize", json!({"width": width, "height": height, "resample": "bicubic"}))?;
+    map_photo(scratch, |v| if gamma > 0.0 { v.powf(RESIZE_GAMMA / gamma) } else { linear_to_srgb(v.powf(RESIZE_GAMMA)) });
+    Ok(())
+}
+
+/// Applies `curve` to every colour sample of the photo in `scratch`; transparency stays as it is.
+fn map_photo(scratch: &mut Session, curve: impl Fn(f32) -> f32) {
+    let Some(state) = scratch.active_mut() else { return };
+    for layer in &mut Arc::make_mut(state.doc_mut()).layers {
+        if let Some(surface) = layer.surface_mut() {
+            surface.map_color(|v| curve(v.max(0.0)));
+        }
+    }
 }
 
 /// The file's bytes in the chosen format, and a note when Limit File Size could not be met (the smallest JPEG is
@@ -255,31 +293,81 @@ fn encode_jpeg_to_limit(quality: u8, limit_kb: u32, ctx: &JobCtx, mut at: impl F
     Ok((smallest, Some(format!("larger than {limit_kb} K even at quality 0"))))
 }
 
-/// Writes `bytes` to `path`, never over a file that is there. `Some` says the file is in place but its completion could
-/// not be confirmed (the folder could not be flushed).
+/// The message of a refused name that says more than "taken": `write_noreplace` wraps its error to name a staging file it
+/// could not remove, while a plain system error carries no message of its own.
 #[cfg(not(target_arch = "wasm32"))]
-fn publish(path: &str, bytes: &[u8]) -> Result<Option<String>> {
+fn leftover_stage(error: &std::io::Error) -> Option<String> {
+    error.get_ref().map(|_| error.to_string())
+}
+
+/// `note` followed by the staging files left by the names tried before it.
+#[cfg(not(target_arch = "wasm32"))]
+fn with_leftovers(note: String, leftovers: &[String]) -> String {
+    leftovers.iter().fold(note, |note, leftover| format!("{note}; {leftover}"))
+}
+
+/// Writes `bytes` to `path`, never over a file that is there: a taken name is retried as `name_1`, `name_2`…, the
+/// number put before `extension`, the extension of `path`. A name that is visibly taken is skipped without staging the
+/// bytes, so a folder full of earlier saves costs a lookup per number, not a write; the no-replace write still claims
+/// the name atomically, and a name another program takes meanwhile moves on to the next number. A cancel on `ctx` ends
+/// the search before the next try. Returns the path written; its `Some` says the file is in place but its completion
+/// could not be confirmed (the folder could not be flushed), or names a staging file a refused name left behind. Those
+/// staging files are also added to `leftovers`, so a caller can name them after a cancel too.
+#[cfg(not(target_arch = "wasm32"))]
+fn publish(path: &str, bytes: &[u8], extension: &str, leftovers: &mut Vec<String>, ctx: &JobCtx) -> Result<(String, Option<String>)> {
+    publish_with(path, extension, leftovers, ctx, |out| photocraft_format::write_noreplace(out, bytes))
+}
+
+/// [`publish`] with the no-replace write as `write`.
+#[cfg(not(target_arch = "wasm32"))]
+fn publish_with(
+    path: &str,
+    extension: &str,
+    leftovers: &mut Vec<String>,
+    ctx: &JobCtx,
+    mut write: impl FnMut(&std::path::Path) -> std::result::Result<(), photocraft_format::PublishNewError>,
+) -> Result<(String, Option<String>)> {
+    /// The last number tried for a taken name.
+    const LAST_TAKEN_NUMBER: u32 = 100_000;
     let target = std::path::Path::new(path);
     if let Some(dir) = target.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|error| EngineError::Other(format!("{}: {error}", dir.display())))?;
     }
-    match photocraft_format::write_noreplace(target, bytes) {
-        Ok(()) => Ok(None),
-        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
-            Err(EngineError::Other(format!("{path} already exists; Save Images never replaces a file")))
+    let mut out = path.to_owned();
+    let mut number = 0;
+    loop {
+        ctx.check()?;
+        // Directories and dangling symlinks count as taken too.
+        let taken = match std::fs::symlink_metadata(&out) {
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(EngineError::Other(with_leftovers(format!("{out}: {error}"), leftovers))),
+        };
+        if !taken {
+            match write(std::path::Path::new(&out)) {
+                Ok(()) => return Ok((out, (!leftovers.is_empty()).then(|| leftovers.join("; ")))),
+                Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => leftovers.extend(leftover_stage(&error.error)),
+                Err(error) if error.published => return Ok((out, Some(with_leftovers(error.to_string(), leftovers)))),
+                Err(error) => return Err(EngineError::Other(with_leftovers(format!("{out}: {error}"), leftovers))),
+            }
         }
-        Err(error) if error.published => Ok(Some(error.to_string())),
-        Err(error) => Err(EngineError::Other(format!("{path}: {error}"))),
+        if number >= LAST_TAKEN_NUMBER {
+            return Err(EngineError::Other(with_leftovers(format!("{out} already exists; Save Images never replaces a file"), leftovers)));
+        }
+        number += 1;
+        let suffix = format!(".{extension}");
+        out = format!("{}_{number}{suffix}", path.strip_suffix(&suffix).unwrap_or(path));
     }
 }
 
 #[cfg(target_arch = "wasm32")]
-fn publish(path: &str, _bytes: &[u8]) -> Result<Option<String>> {
+fn publish(path: &str, _bytes: &[u8], _extension: &str, _leftovers: &mut Vec<String>, _ctx: &JobCtx) -> Result<(String, Option<String>)> {
     Err(EngineError::Other(format!("cannot write {path}: no file system on the web")))
 }
 
-/// Saves raw `input`, the `index`th of the save: its path and a note when it has one.
-fn save_one(prefs: &Preferences, input: &RawSaveInput, index: usize, options: &SaveImagesOptions, ctx: &JobCtx) -> Result<(String, Option<String>)> {
+/// Saves raw `input`, the `index`th of the save: its path and a note when it has one. Staging files left behind are
+/// added to `leftovers`.
+fn save_one(input: &RawSaveInput, index: usize, options: &SaveImagesOptions, leftovers: &mut Vec<String>, ctx: &JobCtx) -> Result<(String, Option<String>)> {
     let (source_folder, folder_name) = input.path.as_deref().map(folder_of).unwrap_or_default();
     let folder = match options.destination {
         SaveDestination::NewLocation => options.folder.clone(),
@@ -294,7 +382,7 @@ fn save_one(prefs: &Preferences, input: &RawSaveInput, index: usize, options: &S
     ctx.check()?;
     // Each file's scratch pixels are checked on their own: an unreadable read fails this file, not the save.
     let generation = photocraft_raster::spill::read_error_generation();
-    let scratch = develop(prefs, input, &bytes, options, ctx)?;
+    let scratch = develop(input, &bytes, options, ctx)?;
     let mut naming = NameInput::new(input.name.clone());
     naming.folder = folder_name;
     naming.date = scratch.active().map(|state| capture_date(&state.doc)).unwrap_or_default();
@@ -305,7 +393,7 @@ fn save_one(prefs: &Preferences, input: &RawSaveInput, index: usize, options: &S
     photocraft_raster::spill::check_since(generation).map_err(EngineError::Other)?;
     // Past this point the file is written whole, or not at all.
     ctx.check()?;
-    let unconfirmed = publish(&out, &bytes)?;
+    let (out, unconfirmed) = publish(&out, &bytes, &options.extension_text(), leftovers, ctx)?;
     let note = match (note, unconfirmed) {
         (Some(note), Some(more)) => Some(format!("{note}; {more}")),
         (note, more) => note.or(more),
@@ -316,7 +404,7 @@ fn save_one(prefs: &Preferences, input: &RawSaveInput, index: usize, options: &S
 /// Saves `inputs` with `options`, one file after the other, reporting progress on `ctx`: `{files, errors: [{file,
 /// error}], warnings: [{file, warning}], nextBegin, stopped}`. A file that fails is reported and the others are still
 /// written; a cancel stops before the next file.
-pub fn save_raw_images(prefs: &Preferences, inputs: &[RawSaveInput], options: &SaveImagesOptions, ctx: &JobCtx) -> Value {
+pub fn save_raw_images(_prefs: &Preferences, inputs: &[RawSaveInput], options: &SaveImagesOptions, ctx: &JobCtx) -> Value {
     let count = inputs.len();
     ctx.checks_items();
     let (mut files, mut errors, mut warnings) = (Vec::new(), Vec::new(), Vec::new());
@@ -327,7 +415,8 @@ pub fn save_raw_images(prefs: &Preferences, inputs: &[RawSaveInput], options: &S
             break;
         }
         ctx.progress(index as f32 / count.max(1) as f32, &format!("Saving {} of {count}", index + 1));
-        match save_one(prefs, input, index, options, ctx) {
+        let mut leftovers = Vec::new();
+        match save_one(input, index, options, &mut leftovers, ctx) {
             Ok((path, note)) => {
                 if let Some(warning) = note {
                     warnings.push(json!({"file": path, "warning": warning}));
@@ -335,6 +424,10 @@ pub fn save_raw_images(prefs: &Preferences, inputs: &[RawSaveInput], options: &S
                 files.push(json!(path));
             }
             Err(EngineError::Cancelled) => {
+                // The other results carry these in their own text.
+                if !leftovers.is_empty() {
+                    warnings.push(json!({"file": input.name, "warning": leftovers.join("; ")}));
+                }
                 stopped = true;
                 break;
             }
@@ -388,3 +481,16 @@ pub(super) fn raw_save_images(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "raw_save_images_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "raw_save_images_resize_tests.rs"]
+mod resize_tests;
+
+#[cfg(test)]
+#[path = "raw_save_images_sharpen_tests.rs"]
+mod sharpen_tests;
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "raw_save_images_taken_name_tests.rs"]
+mod taken_name_tests;

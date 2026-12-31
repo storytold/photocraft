@@ -97,7 +97,7 @@ pub(super) fn path_operations_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// The Path alignment button of the Shape tools. Every entry is greyed: the engine has no
+/// The Path alignment button of the Shape tools, the Pen tools and Direct Selection. Every entry is greyed: the engine has no
 /// command that aligns or distributes the components of a path yet. The popover stays open while
 /// Align To is used.
 pub(super) fn path_alignment_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
@@ -134,7 +134,7 @@ pub(super) fn path_alignment_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     });
 }
 
-/// The Path arrangement button of the Shape tools. Its entries are greyed: the engine
+/// The Path arrangement button of the Shape tools, the Pen tools and Direct Selection. Its entries are greyed: the engine
 /// has no command that reorders the components of a path yet.
 pub(super) fn path_arrangement_menu(_app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let entries: Vec<Entry<usize>> = PATH_ARRANGE_ENTRIES.iter().enumerate().map(|(i, name)| Entry::new(i, label(tl!(name))).enabled(false)).collect();

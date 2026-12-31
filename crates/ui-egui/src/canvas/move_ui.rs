@@ -3,7 +3,7 @@
 //! recomposites only where they were and where they are. Releasing commits one `layer.translate`
 //! (one history step) whose damage rect refreshes the same area.
 //!
-//! With a selection, the Move tool drags the selected pixels instead (#578): they float
+//! Pressed inside a selection, the Move tool drags the selected pixels instead (#578): they float
 //! (`select.float`, the canvas shows the piece at the pointer) until ↩, Deselect or any other
 //! command drops them, as one "Move" history step.
 
@@ -21,7 +21,7 @@ use crate::state::Tool;
 /// rather than the whole layer, with `tool` in effect? With a selection, as in Photoshop; a layer
 /// whose pixels can't float (type, shape, Smart Object, group, position-locked), a hidden layer or
 /// several selected layers still move whole, as without one, and a targeted unlinked vector mask
-/// moves alone. The canvas cursor asks before the
+/// moves alone. A press moves them only [inside the selection](inside_selection). The canvas cursor asks before the
 /// press, and the ⌘ stand-in (the host's `StandInKey::Command`) runs the Move tool for a press made
 /// with ⌘ held, also when ⌘ comes with the event (#2768).
 pub(crate) fn moves_selected_pixels_with(app: &PhotocraftApp, tool: Tool) -> bool {
@@ -37,9 +37,29 @@ pub(crate) fn moves_selected_pixels_with(app: &PhotocraftApp, tool: Tool) -> boo
         && app.session.is_enabled_with("select.float", &app.with_mask_target("select.float", serde_json::Value::Null))
 }
 
+/// Is document point `p` inside the selection, where it is shown: moved along with a floating piece?
+pub(crate) fn inside_selection(app: &PhotocraftApp, p: [f64; 2]) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let Some(selection) = st.doc.selection.as_ref() else { return false };
+    let (outline, (dx, dy)) = match photocraft_engine::float_cmds::floating(st) {
+        Some(f) => (f.parts.outline().unwrap_or(selection), f.offset),
+        None => (selection, (0, 0)),
+    };
+    let mut v = [0.0f32];
+    outline.read_pixel((p[0].floor() as i32).saturating_sub(dx), (p[1].floor() as i32).saturating_sub(dy), &mut v);
+    v[0] > 0.0
+}
+
+/// Does a press at document point `p` count as inside the selection for Auto-Select's pick? Only with an active layer
+/// to keep: with none (after Deselect Layers) the press picks the layer under the pointer as outside a selection, and its
+/// selected pixels then float.
+pub(crate) fn press_inside_selection(app: &PhotocraftApp, p: [f64; 2]) -> bool {
+    app.session.active().is_some_and(|st| st.active_layer.is_some()) && inside_selection(app, p)
+}
+
 /// Floats the selected pixels and moves them by (dx, dy) (`select.float`): cuts them the first
 /// time, or with `copy` (⌥) floats a duplicate and leaves them; `copy` on a piece already floating
-/// drops it where it is and floats a copy of it. False when it failed (reported in the status bar).
+/// drops it where it is and floats a copy of it. False when it failed ([`report_float_error`]).
 pub(crate) fn float_selected(app: &mut PhotocraftApp, copy: bool, dx: f64, dy: f64) -> bool {
     float_selected_as(app, copy, dx, dy, None)
 }
@@ -56,10 +76,24 @@ fn float_selected_as(app: &mut PhotocraftApp, copy: bool, dx: f64, dy: f64, step
     match dropped.and_then(|_| app.run("select.float", json!({"dx": dx, "dy": dy, "copy": copy, "stepName": step_name}))) {
         Ok(_) => true,
         Err(e) => {
-            app.ui.status = e;
-            app.ui.status_error = true;
+            report_float_error(app, e);
             false
         }
+    }
+}
+
+/// Says why selected pixels could not float: an alert when the selected area is empty (#27188), at the press or the
+/// arrow key as in the reference application; the status bar for anything else.
+pub(crate) fn report_float_error(app: &mut PhotocraftApp, error: String) {
+    use photocraft_engine::float_cmds::EMPTY_AREA_ERROR;
+    if error == EMPTY_AREA_ERROR {
+        // The failed run put the error in the status bar; the alert that says it takes its place.
+        app.ui.status.clear();
+        app.ui.status_error = false;
+        crate::dialogs::alerts::alert(app, tl!(EMPTY_AREA_ERROR));
+    } else {
+        app.ui.status = error;
+        app.ui.status_error = true;
     }
 }
 
@@ -174,6 +208,8 @@ const AIM_STEP: u64 = 1 << 21;
 pub(crate) struct MovePreview {
     doc: DocId,
     revision: u64,
+    /// The document the preview was built from.
+    source: std::sync::Weak<Document>,
     /// Layers that move: `whole` and `alone` together.
     ids: Vec<LayerId>,
     /// Layers that move whole, and those whose targeted mask moves alone
@@ -193,18 +229,24 @@ pub(crate) struct MovePreview {
     shown: Option<Arc<Document>>,
     /// Shows a floating selection (`select.float`): offsets are the piece's, from where it was cut.
     floating: bool,
-    /// The moving layers hold more pixels than [`LIVE_LIMIT`]: they aren't copied for every frame
-    /// of the drag, which shows its outline and arrow alone (#6114, #6163).
+    /// The canvas doesn't redraw the moving layers at every step: the drag has a `snapshot`, or is
+    /// too costly to show live ([`costly_to_redraw`], [`LIVE_LIMIT`]) and, without one, shows its
+    /// outline and arrow alone (#6114, #6163).
     too_big: bool,
-    /// A drag too costly to show live ([`costly_to_redraw`], [`LIVE_LIMIT`]): a reduced picture
-    /// of the moving layers follows the pointer instead, over the canvas with them hidden.
+    /// A reduced picture of the moving layers that follows the pointer, over the canvas with them
+    /// hidden: of a drag too costly to show live, or one that is smoother that way.
     snapshot: Option<Snapshot>,
+    /// The drag has its snapshot only because it is smoother ([`smoother_as_snapshot`]): it goes on
+    /// live once a view ([`views_suit_snapshot`]) or a tone ([`tones_suit_snapshot`]) no longer suits it.
+    smoother: bool,
     /// View › Pattern Preview: pixels wrap, so a partial damage rect would leave the far edge stale.
     pattern: bool,
 }
 
-/// The reduced picture of the moving layers a costly drag shows at the pointer ([`snapshot_shapes`]).
+/// The reduced picture of the moving layers a drag shows at the pointer ([`snapshot_shapes`]).
 pub(crate) struct Snapshot {
+    /// The document area the drag asked for (`rect` is that, grown to the proxy grid).
+    asked: Rect,
     /// The document area it shows, at offset (0, 0).
     rect: Rect,
     /// Where it may show wherever it is dragged: the artboard holding the layers, or the canvas
@@ -214,10 +256,43 @@ pub(crate) struct Snapshot {
     rx: Option<std::sync::mpsc::Receiver<photocraft_compose::Buffer>>,
     /// The render once arrived, as composited: each display converts its own texture from it.
     picture: Option<photocraft_compose::Buffer>,
+    /// The arrived picture has see-through pixels beyond its soft edges ([`see_through`]).
+    see_through: bool,
     /// Its textures, by display (`CanvasDisplay::key`; 0 unconverted): two views on monitors
     /// with different profiles each show it in their own colours, and a profile changed
     /// mid-drag converts it again.
     textures: Vec<(u64, egui::TextureHandle)>,
+}
+
+/// The render of a drag that was a click, still running: the slot stays held until it ends, so a drag
+/// pressed on the same layers meanwhile would find none and stay live to its end. That drag takes the
+/// render over instead ([`adopt_spare`]).
+pub(crate) struct MoveSpare {
+    doc: DocId,
+    /// The document as the render took it. A press changes the revision (it selects) without changing a pixel, so
+    /// the snapshot of the document is what tells the same content, as for the Navigator's image.
+    source: std::sync::Weak<Document>,
+    /// The layers it shows ([`MovePreview::moving`]).
+    moving: Vec<LayerId>,
+    snapshot: Snapshot,
+}
+
+/// A Move drag that never left its press ends: its preview is dropped. A snapshot render that has
+/// not arrived yet is kept as the spare ([`adopt_spare`]) for a drag that follows soon.
+pub(crate) fn discard_preview(app: &mut PhotocraftApp) {
+    let Some(p) = app.move_preview.take() else { return };
+    if let Some(snapshot) = p.snapshot.filter(|s| s.rx.is_some()) {
+        app.move_spare = Some(MoveSpare { doc: p.doc, source: p.source, moving: p.moving, snapshot });
+    }
+}
+
+/// The spare render, if it is of what this drag would render: the same document content, the same layers
+/// over the same area, cut by the same edge. Whatever the spare is, it is spent: a later drag never takes an
+/// older one.
+fn adopt_spare(app: &mut PhotocraftApp, doc: &Arc<Document>, moving: &[LayerId], area: Rect, clip: Rect) -> Option<Snapshot> {
+    let spare = app.move_spare.take()?;
+    let same = spare.doc == doc.id && spare.source.ptr_eq(&Arc::downgrade(doc)) && spare.moving == moving;
+    (same && spare.snapshot.asked == area && spare.snapshot.clip == clip).then_some(spare.snapshot)
 }
 
 /// Displays a snapshot keeps textures for at once (the oldest is dropped past that).
@@ -227,9 +302,10 @@ const SNAPSHOT_DISPLAYS: usize = 2;
 const SNAPSHOT_SIDE: u32 = 2048;
 
 /// Starts rendering the layers `moving` of `doc` (and nothing else) over `rect`, reduced, on a
-/// thread. `None` (the drag shows its outline and arrow) when the area is empty, the thread can't
-/// start, another drag's render is still running ([`SnapshotSlot`]), or on the web, which has no
-/// thread to render it on without stopping the pointer.
+/// thread. `None` (the drag stays live, or shows its outline and arrow if that is too costly) when
+/// the area is empty, the thread can't start, another drag's render is still running
+/// ([`SnapshotSlot`]), or on the web, which has no thread to render it on without stopping the
+/// pointer.
 fn start_snapshot(doc: &Document, moving: &[LayerId], rect: Rect, clip: Rect) -> Option<Snapshot> {
     #[cfg(target_arch = "wasm32")]
     {
@@ -248,10 +324,11 @@ fn start_snapshot_thread(doc: &Document, moving: &[LayerId], rect: Rect, clip: R
     }
     let slot = SnapshotSlot::take()?;
     let only = snapshot_document(doc, moving);
+    let asked = rect;
     let (rect, w, h, proxy) = snapshot_plan(rect);
     let (tx, rx) = std::sync::mpsc::channel();
     let started = std::thread::Builder::new().name("photocraft-drag-snapshot".into()).spawn(move || {
-        // On a small pool of its own: in the shared one its tiles queued ahead of the redraw
+        // On a small pool apart: in the shared one its tiles queued ahead of the redraw
         // thread's uploads, and the canvas blocks drawn meanwhile took 100–260 ms each.
         let picture = match snapshot_pool() {
             Some(pool) => pool.install(|| snapshot_picture(&only, rect, (w, h), proxy)),
@@ -262,7 +339,7 @@ fn start_snapshot_thread(doc: &Document, moving: &[LayerId], rect: Rect, clip: R
         let _ = tx.send(picture);
     });
     started.ok()?;
-    Some(Snapshot { rect, clip, rx: Some(rx), picture: None, textures: Vec::new() })
+    Some(Snapshot { asked, rect, clip, rx: Some(rx), picture: None, see_through: false, textures: Vec::new() })
 }
 
 /// What a drag snapshot of the layers `moving` renders: `doc` with every other layer hidden (and
@@ -339,8 +416,8 @@ fn snapshot_picture(only: &Document, rect: Rect, (w, h): (u32, u32), proxy: u32)
 
 /// One drag snapshot renders at a time: a drag released before its picture arrived leaves the
 /// render running to its end, and repeated short drags would otherwise stack renders of the whole
-/// area nobody will see. A drag starting meanwhile shows its outline and arrow. Per UI thread
-/// (each test runs its own).
+/// area nobody will see. A drag starting meanwhile gets no snapshot ([`start_snapshot`]). Per UI
+/// thread (each test runs its own).
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) struct SnapshotSlot(Arc<std::sync::atomic::AtomicBool>);
 
@@ -362,47 +439,90 @@ impl Drop for SnapshotSlot {
     }
 }
 
-/// The thread pool drag snapshots render on: half the cores, so the redraw thread's work on the
-/// shared pool goes on meanwhile. `None` if it couldn't be built (the shared pool is used).
+/// The thread pool drag snapshots render on, and drag steps during a redraw: half the cores, so the
+/// redraw thread's work on the shared pool goes on meanwhile. `None` if it couldn't be built (the
+/// shared pool is used).
 #[cfg(not(target_arch = "wasm32"))]
 fn snapshot_pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
     POOL.get_or_init(|| {
         let n = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).max(1));
-        rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("photocraft-snapshot-{i}")).build().ok()
+        // The stack of the main thread, on which a drag step runs otherwise.
+        rayon::ThreadPoolBuilder::new().num_threads(n).stack_size(8 << 20).thread_name(|i| format!("photocraft-snapshot-{i}")).build().ok()
     })
     .as_ref()
 }
 
-/// A costly drag's snapshot at the pointer, once its render has arrived (taking it), as shapes for
-/// the picture slot of a canvas showing document `idx` (over the picture, under the controls):
-/// none unless the drag is in that document.
+/// Takes the finished render of a drag's snapshot, if it has arrived. Once per frame, before any
+/// view of the document is prepared (`document_area::each_pass`): the first view to be prepared
+/// with the picture hides the layers in the GPU texture all views share, so every view must see
+/// the picture in the same frame, or the others would paint the texture without the layers and
+/// without the picture.
+pub(crate) fn collect_snapshot(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    // A click's spare render ([`discard_preview`]) is kept only while it runs: once it ends nothing blocks a
+    // new render, and its picture would otherwise stay in memory until the next drag.
+    if let Some(spare) = &app.move_spare {
+        match spare.snapshot.rx.as_ref().map(std::sync::mpsc::Receiver::try_recv) {
+            Some(Err(std::sync::mpsc::TryRecvError::Empty)) => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
+            _ => app.move_spare = None,
+        }
+    }
+    let Some(s) = app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()) else { return };
+    let Some(rx) = &s.rx else { return };
+    match rx.try_recv() {
+        Ok(buf) => {
+            let size = [buf.rect.width() as usize, buf.rect.height() as usize];
+            if buf.px.len() == size[0] * size[1] {
+                s.see_through = see_through(&buf);
+                s.picture = Some(buf);
+                // This frame's views hide the layers under it (`display_doc`).
+                ctx.request_repaint();
+            }
+            s.rx = None;
+        }
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => s.rx = None,
+        // The render thread can't wake the UI: look again soon, even if the pointer rests.
+        Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
+    }
+}
+
+/// Whether `picture` has see-through pixels other than the thin edge the reduction softens: one whose
+/// eight neighbours are see-through too.
+fn see_through(picture: &photocraft_compose::Buffer) -> bool {
+    // Neither clear nor opaque once shown in 8 bits.
+    let soft = |p: &[f32; 4]| p[3] > 0.5 / 255.0 && p[3] < 254.5 / 255.0;
+    let w = picture.rect.width() as usize;
+    if w < 3 {
+        return false;
+    }
+    let rows: Vec<&[[f32; 4]]> = picture.px.chunks_exact(w).collect();
+    rows.windows(3).any(|three| (0..w - 2).any(|x| three.iter().all(|row| row.iter().skip(x).take(3).all(soft))))
+}
+
+/// A drag's snapshot at the pointer, as shapes for the picture slot of a canvas showing document
+/// `idx` (over the picture, under the controls): none unless the drag is in that document.
 pub(crate) fn snapshot_shapes(app: &mut PhotocraftApp, ctx: &egui::Context, view: &craft::behavior::CanvasView, idx: usize) -> Vec<egui::Shape> {
+    snapshot_mesh(app, ctx, idx, |p| view.to_screen(p)).into_iter().collect()
+}
+
+/// A drag's snapshot at the pointer as one mesh, its document points placed by `to_screen`, for
+/// whatever shows document `idx` (a canvas, or the Navigator) while the canvas's texture has the
+/// moving layers hidden: nothing until it does ([`collect_snapshot`] takes the render).
+pub(crate) fn snapshot_mesh(
+    app: &mut PhotocraftApp,
+    ctx: &egui::Context,
+    idx: usize,
+    to_screen: impl Fn(craft::behavior::kurbo::Point) -> egui::Pos2,
+) -> Option<egui::Shape> {
     if !app.move_preview.as_ref().is_some_and(|p| app.session.documents().get(idx).is_some_and(|st| st.doc.id == p.doc)) {
-        return Vec::new();
+        return None;
     }
     let offset = drag_offset(app);
     // Converted for the monitor the way the canvas is, so the layers keep their colours in the drag.
     let doc = app.move_preview.as_ref().and_then(|p| app.session.documents().iter().find(|st| st.doc.id == p.doc)).map(|st| st.doc.clone());
     let display = doc.and_then(|d| super::display::canvas_display(app, &d, crate::monitor_status::view_display(app, ctx)).0);
-    let Some(p) = app.move_preview.as_mut() else { return Vec::new() };
-    let Some(s) = p.snapshot.as_mut() else { return Vec::new() };
-    if let Some(rx) = &s.rx {
-        match rx.try_recv() {
-            Ok(buf) => {
-                let size = [buf.rect.width() as usize, buf.rect.height() as usize];
-                if buf.px.len() == size[0] * size[1] {
-                    s.picture = Some(buf);
-                    // The next frame hides the layers under it (`display_doc`), with or without input.
-                    ctx.request_repaint();
-                }
-                s.rx = None;
-            }
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => s.rx = None,
-            // The render thread can't wake the UI: look again soon, even if the pointer rests.
-            Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
-        }
-    }
+    let p = app.move_preview.as_mut()?;
+    let s = p.snapshot.as_mut()?;
     let key = display.as_ref().map_or(0, |d| d.key);
     if let Some(picture) = &s.picture
         && !s.textures.iter().any(|(k, _)| *k == key)
@@ -413,21 +533,40 @@ pub(crate) fn snapshot_shapes(app: &mut PhotocraftApp, ctx: &egui::Context, view
             drop(s.textures.remove(0));
         }
         s.textures.push((key, ctx.load_texture("move-drag-snapshot", image, egui::TextureOptions::LINEAR)));
+        // A panel that shows the picture (the Navigator) holds its texture in its version: it runs again with it.
+        ctx.request_repaint();
     }
-    let texture = s.textures.iter().find(|(k, _)| *k == key).map(|(_, t)| t);
-    let (Some(texture), Some((dx, dy))) = (texture, offset) else { return Vec::new() };
-    let Some((r, uvs)) = snapshot_quad(s.rect.translate(dx, dy), s.clip) else { return Vec::new() };
+    // Until the canvas hides the layers (`display_doc`: not while the pointer rests where it pressed),
+    // the picture would show them twice.
+    p.shown.as_ref()?;
+    let texture = s.textures.iter().find(|(k, _)| *k == key).map(|(_, t)| t)?;
+    let (r, uvs) = snapshot_quad(s.rect.translate(offset?.0, offset?.1), s.clip)?;
     let corners = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)];
     let mut mesh = egui::Mesh::with_texture(texture.id());
     for ((x, y), uv) in corners.into_iter().zip(uvs) {
         mesh.vertices.push(egui::epaint::Vertex {
-            pos: view.to_screen(craft::behavior::kurbo::Point::new(f64::from(x), f64::from(y))),
+            pos: to_screen(craft::behavior::kurbo::Point::new(f64::from(x), f64::from(y))),
             uv,
             color: egui::Color32::WHITE,
         });
     }
     mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
-    vec![egui::Shape::mesh(mesh)]
+    Some(egui::Shape::mesh(mesh))
+}
+
+/// What a panel that draws the drag's picture ([`snapshot_mesh`], the Navigator) shows of it, for the panel's version:
+/// the textures the picture has and the drag's offset it is drawn at. `None` unless the active document's drag has a
+/// picture that is shown, so a hover, or a drag with no picture, leaves the version as it is. It is shown once the canvas
+/// hides the layers (`display_doc`), which comes after the panels in a frame: the version must change then, not with the
+/// pointer move before it, or a panel that ran in between would keep a body without the picture.
+pub(crate) fn picture_key(app: &PhotocraftApp) -> Option<(Vec<egui::TextureId>, (i32, i32))> {
+    let p = app.move_preview.as_ref()?;
+    if !app.session.active().is_some_and(|st| st.doc.id == p.doc) {
+        return None;
+    }
+    let s = p.snapshot.as_ref().filter(|_| p.shown.is_some())?;
+    let offset = drag_offset(app)?;
+    Some((s.textures.iter().map(|(_, t)| t.id()).collect(), offset))
 }
 
 /// The part of a snapshot drawn at `full` that lies on `clip` (the canvas, or the artboard holding
@@ -477,7 +616,7 @@ impl MovePreview {
 
 /// `layer.translate` params, plus `"wrap": true` while View › Pattern Preview is on.
 pub(crate) fn pattern_wrap(app: &PhotocraftApp, mut args: serde_json::Value) -> serde_json::Value {
-    if app.ui.view.pattern_preview
+    if crate::view_cmds::pattern_preview_on(app)
         && let Some(obj) = args.as_object_mut()
     {
         obj.insert("wrap".into(), json!(true));
@@ -512,19 +651,43 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         return None;
     }
     let Some(offset) = drag_offset(app) else {
-        app.move_preview = None;
+        discard_preview(app);
         return None;
     };
-    let aim = if app.vector_mask_targeted() { MoveAim::VectorMask } else { MoveAim::from(app.layer_mask_targeted()) };
+    // An ⌥-drag's copy is made once the pointer has moved a little, which is a new revision: a
+    // preview (and a snapshot render holding the only slot) of the original layers would be
+    // discarded at once. The canvas shows the document until then.
+    if crate::move_mods::copy_pending(app) {
+        return None;
+    }
+    // The target the release's `layer.translate` gets.
+    let aim = match app.with_mask_target("layer.translate", json!({})).get("target").and_then(serde_json::Value::as_str) {
+        Some("vectorMask") => MoveAim::VectorMask,
+        Some("mask") => MoveAim::Mask,
+        _ => MoveAim::Layer,
+    };
     let st = app.session.documents().get(idx)?;
     let (doc_id, revision, doc) = (st.doc.id, st.revision, st.doc.clone());
-    let pattern = app.ui.view.pattern_preview;
+    let pattern = app.ui.view.pattern_preview_of(Some(doc_id));
     // A toggle of Pattern Preview (or of the targeted mask) mid-drag drops the old keys; `damage` is then `None` and the
     // canvas recomposites, so preview pixels and the release share the live mode.
     if app.move_preview.as_ref().is_some_and(|p| p.doc == doc_id && p.revision == revision && (p.pattern != pattern || p.aim != aim)) {
         app.move_preview = None;
     }
     let fresh = app.move_preview.as_ref().is_some_and(|p| p.doc == doc_id && p.revision == revision);
+    // Zoomed in, or shown another way, mid-drag, or a picture that arrives with see-through pixels over the
+    // checkerboard: the drag goes on live. Its offsets stay, so the canvas showing the layers hidden knows what to
+    // redraw.
+    if fresh
+        && app.move_preview.as_ref().is_some_and(|p| {
+            p.smoother
+                && !(p.bounds.is_some_and(|b| views_suit_snapshot(app, idx, &doc, b))
+                    && tones_suit_snapshot(app, &doc, &p.moving, p.snapshot.as_ref().is_some_and(|s| s.see_through)))
+        })
+        && let Some(p) = app.move_preview.as_mut()
+    {
+        (p.smoother, p.too_big, p.snapshot, p.shown) = (false, false, None, None);
+    }
     if !fresh {
         let (alone, whole) = photocraft_engine::layer_multi_cmds::split_move(&doc, st.selected_layers(), aim);
         let ids: Vec<LayerId> = whole.iter().chain(alone.iter().filter(|id| !whole.contains(id))).copied().collect();
@@ -559,7 +722,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         let inks = ids.iter().any(|id| photocraft_engine::layer_multi_cmds::moves_inks(&doc, *id));
         let bounds = if dependent || inks { None } else { bounds };
         let bounds = bounds.map(|b| if b.is_empty() { b } else { b.inflate(reach) });
-        let too_big = over_live_limit(&doc, &whole, &alone, aim, LIVE_LIMIT) || costly_to_redraw(&doc, bounds);
+        let too_costly = over_live_limit(&doc, &whole, &alone, aim, LIVE_LIMIT) || costly_to_redraw(&doc, bounds);
         // The drag's snapshot: the layers' area as they paint it, wherever it reaches. Pattern
         // Preview tiles the canvas, which one picture can't follow: those drags keep the outline.
         // A picture of the layers alone, drawn over the canvas with plain alpha, can't show them
@@ -574,18 +737,27 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         });
         let clip = if live_mockup { None } else { snapshot_clip(&doc, &ids, canvas) };
         let snapshot = match clip {
-            Some(clip) if too_big && aim == MoveAim::Layer && !pattern && snapshot_composites_alike(&doc, &ids, &moving) => {
-                bounds.and_then(|b| start_snapshot(&doc, &moving, b, clip))
+            Some(clip)
+                if (too_costly || smoother_as_snapshot(app, idx, &doc, bounds, &moving))
+                    && aim == MoveAim::Layer
+                    && !pattern
+                    && snapshot_composites_alike(&doc, &ids, &moving) =>
+            {
+                bounds.and_then(|b| adopt_spare(app, &doc, &moving, b, clip).or_else(|| start_snapshot(&doc, &moving, b, clip)))
             }
             _ => None,
         };
+        // Without a snapshot a drag that isn't too costly stays live.
+        let too_big = too_costly || snapshot.is_some();
         if too_big {
             let shown = if snapshot.is_some() { "as a snapshot of the layers" } else { "as an outline" };
-            log::info!("move: dragging {} layer(s) {shown} (too costly to redraw live), the release redraws once", ids.len());
+            let why = if too_costly { "too costly to redraw live" } else { "smoother than redrawing live" };
+            log::info!("move: dragging {} layer(s) {shown} ({why}), the release redraws once", ids.len());
         }
         app.move_preview = Some(MovePreview {
             doc: doc_id,
             revision,
+            source: Arc::downgrade(&doc),
             ids,
             whole,
             alone,
@@ -597,10 +769,13 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
             shown: None,
             floating: false,
             too_big,
+            smoother: snapshot.is_some() && !too_costly,
             snapshot,
             pattern,
         });
     }
+    // The size from which the canvas redraws a step in the background, while such a redraw has shown nothing yet.
+    let pending = app.gpu.as_ref().filter(|_| crate::background_redraw::view_pending(app, doc_id)).map(|gpu| gpu.defer_px());
     let p = app.move_preview.as_mut()?;
     if p.too_big {
         // Once its snapshot is ready (and the pointer has moved), the canvas shows the document
@@ -610,7 +785,8 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         if !ready || offset == (0, 0) && p.offsets.is_empty() {
             return None;
         }
-        if p.shown.is_none() {
+        let hides = p.shown.is_none();
+        if hides {
             let mut hidden = (*doc).clone();
             for id in &p.ids {
                 if let Some(l) = hidden.layer_mut(*id) {
@@ -622,21 +798,51 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
             // The key's offset is (0, 0): its damage is where the layers were.
             p.offsets = vec![(0, 0)];
         }
-        return Some((p.shown.clone()?, p.key()));
+        let view = (p.shown.clone()?, p.key());
+        if hides {
+            // The panels ran before the canvas in this frame: one more, so the Navigator draws the
+            // picture ([`picture_key`]) though the pointer may rest now.
+            app.ctx().request_repaint();
+        }
+        return Some(view);
     }
     if offset == (0, 0) && p.offsets.is_empty() {
         return None;
     }
+    // A step would start the running redraw over: faster than it draws, the drag showed nothing until it
+    // stopped. The canvas stays at the last step until its picture (or, with none to come, the blocks
+    // in view of its change) lands, which asks for the next frame. The wait is sized on what the canvas
+    // would redraw for the step, as `damage`, `damage_since` and the refresh size it: where the layers are
+    // shown and would be, widened by the effects' reach and cut at the canvas, not on one position alone.
+    if let (Some(limit), Some(shown), Some(&last)) = (pending, &p.shown, p.offsets.last())
+        && step_redraw(p, last, offset, crate::canvas::textures::effect_reach(&doc.layers)).is_none_or(|r| r.size().area() >= limit)
+    {
+        return Some((shown.clone(), p.key()));
+    }
     if p.offsets.last() != Some(&offset) {
         let t0 = crate::gpu_canvas::now_ms();
-        let wrap = app.ui.view.pattern_preview.then_some(doc.bounds());
+        let wrap = app.ui.view.pattern_preview_of(Some(doc_id)).then_some(doc.bounds());
         use photocraft_engine::layer_multi_cmds::moved_wrapping;
-        let moved = if p.whole.is_empty() {
-            moved_wrapping(&doc, &p.alone, offset.0, offset.1, aim, wrap)
-        } else {
-            moved_wrapping(&doc, &p.whole, offset.0, offset.1, MoveAim::Layer, wrap)
-                .and_then(|d| if p.alone.is_empty() { Ok(d) } else { moved_wrapping(&d, &p.alone, offset.0, offset.1, aim, wrap) })
+        let (whole, alone) = (&p.whole, &p.alone);
+        let shift = || {
+            if whole.is_empty() {
+                return moved_wrapping(&doc, alone, offset.0, offset.1, aim, wrap);
+            }
+            let d = moved_wrapping(&doc, whole, offset.0, offset.1, MoveAim::Layer, wrap)?;
+            if alone.is_empty() { Ok(d) } else { moved_wrapping(&d, alone, offset.0, offset.1, aim, wrap) }
         };
+        // A running redraw, of any document, keeps the shared pool full, and the UI thread would wait
+        // behind its blocks. The slot: nor may it wait behind a snapshot still rendering.
+        #[cfg(not(target_arch = "wasm32"))]
+        let moved = {
+            let slot = if app.redraws.is_empty() { None } else { SnapshotSlot::take() };
+            match slot.as_ref().and_then(|_| snapshot_pool()) {
+                Some(pool) => pool.install(shift),
+                None => shift(),
+            }
+        };
+        #[cfg(target_arch = "wasm32")]
+        let moved = shift();
         match moved {
             Ok(d) => {
                 // Duotone documents display through their inks.
@@ -672,13 +878,136 @@ fn costly_to_redraw(doc: &Document, bounds: Option<Rect>) -> bool {
     area >= LARGE_AREA_PX && doc.walk().len() >= MANY_LAYERS
 }
 
+/// Smallest area (pixels) the moving layers must cover on the canvas, and store there, for a drag to
+/// show a snapshot of them where that looks the same ([`smoother_as_snapshot`]).
+const SNAPSHOT_AREA_PX: u64 = 6_000_000;
+
+/// Whether a drag of the layers `moving` over `bounds` of document `idx` follows the pointer better
+/// as a snapshot than live, though few layers are redrawn: each live step cuts, converts and
+/// uploads all their tiles again. Stricter than for a drag too costly to show live, as this one can
+/// stay live: nothing that stays put shows above them (the snapshot covers it), nothing in them
+/// depends on what lies below or on a mask that stays put, no shape among them is drawn again at
+/// each offset ([`shape_renders_again`]), no fill among them is a gradient or pattern (laid out on
+/// the canvas, which stays put), no moving layer has a feathered mask (the picture is a reduced
+/// copy, and its mask is built over the canvas only), no group fades them together with layers
+/// that stay put, and the document's views ([`views_suit_snapshot`]) and the layers' tones
+/// ([`tones_suit_snapshot`]) suit it.
+fn smoother_as_snapshot(app: &PhotocraftApp, idx: usize, doc: &Document, bounds: Option<Rect>, moving: &[LayerId]) -> bool {
+    use photocraft_doc::{Layer, LayerContent};
+    let Some(b) = bounds else { return false };
+    let canvas = doc.bounds();
+    let area = |r: Rect| if r.is_empty() { 0 } else { r.size().area() };
+    if area(b.intersect(&canvas)) < SNAPSHOT_AREA_PX
+        || !matches!(doc.mode, photocraft_color::ColorMode::Rgb | photocraft_color::ColorMode::Grayscale)
+        || doc.depth == photocraft_color::SampleType::F32
+        || !views_suit_snapshot(app, idx, doc, b)
+        // Its pixels are looked at once the picture has arrived ([`display_doc`]).
+        || !tones_suit_snapshot(app, doc, moving, false)
+    {
+        return false;
+    }
+    let mut layers = Vec::new();
+    visible_layers(&doc.layers, &mut layers);
+    // Small layers far apart, or a mostly empty one, are redrawn live as fast as they are small:
+    // what counts is the tiles they store, not the box around them.
+    let stored = |l: &Layer| match l.surface() {
+        Some(s) => s.tiles().map(|(c, _)| area(c.rect().intersect(&canvas))).sum(),
+        None if l.is_group() => 0,
+        None => photocraft_compose::change_bounds(l, canvas).map_or(0, |r| area(r.intersect(&canvas))),
+    };
+    if layers.iter().filter(|l| moving.contains(&l.id)).map(|l| stored(l)).sum::<u64>() < SNAPSHOT_AREA_PX {
+        return false;
+    }
+    let mut above = false;
+    layers.into_iter().all(|l| {
+        let moves = moving.contains(&l.id);
+        above |= moves;
+        if !moves && !holds(l, moving) {
+            return !above || photocraft_compose::change_bounds(l, doc.bounds()).is_some_and(|r| r.is_empty());
+        }
+        !matches!(l.content, LayerContent::Adjustment(_) | LayerContent::Filter(_))
+            && !(moves && matches!(&l.content, LayerContent::Fill(f) if !matches!(f, photocraft_doc::Fill::Solid(_))))
+            && !(moves && shape_renders_again(l, canvas))
+            && (moves || l.opacity >= 1.0 && l.fill_opacity >= 1.0)
+            && l.excluded_channels == 0
+            && l.blend_if.is_default()
+            && l.advanced.is_default()
+            && !photocraft_compose::effects::has_effects(l)
+            && !photocraft_compose::masks::has_feather(l)
+            && l.mask.as_ref().is_none_or(|m| !m.enabled || moves && m.linked)
+            && l.vector_mask.as_ref().is_none_or(|m| !m.enabled || moves && m.linked)
+    })
+}
+
+/// Whether every view of document `idx` shows a snapshot of the layers over `bounds` as it would
+/// show them live: the plain composite (no Proof Colors or Gamut Warning, which the canvas applies
+/// through its display LUT and the snapshot's conversion lacks), its pixels averaged as the
+/// snapshot's are, no pixel of the snapshot drawn over more than two of the screen in either
+/// direction.
+fn views_suit_snapshot(app: &PhotocraftApp, idx: usize, doc: &Document, bounds: Rect) -> bool {
+    use super::document_windows::{view_of, views_of};
+    use photocraft_engine::color_cmds::ColorExt as _;
+    let front = app.ui.views.get(idx).map_or(1.0, |v| v.zoom);
+    let zoom = views_of(app, doc.id).into_iter().filter_map(|key| view_of(app, key)).fold(front, |z, v| z.max(v.zoom));
+    let reduction = bounds.width().max(bounds.height()).div_ceil(SNAPSHOT_SIDE) as f32;
+    let proof = app.session.color().proof(doc.id);
+    reduction * zoom * app.ui.view.display_aspect().max(1.0) <= 2.0
+        && !app.ui.view.pixel_art_preview
+        && !proof.enabled
+        && !proof.gamut_warning
+        && app.session.documents().get(idx).is_some_and(|st| st.channel_view.is_plain(doc))
+}
+
+/// The visible layers of `layers` and inside them, bottom to top; groups come before what they hold.
+fn visible_layers<'a>(layers: &'a [photocraft_doc::Layer], out: &mut Vec<&'a photocraft_doc::Layer>) {
+    for l in layers.iter().filter(|l| l.visible) {
+        out.push(l);
+        visible_layers(l.children().unwrap_or_default(), out);
+    }
+}
+
+/// Whether a snapshot of the layers `moving` of `doc`, rendered alone and drawn over the canvas, keeps
+/// their tones. Not with a type layer among them while the text blending gamma is on: it mixes type
+/// with what lies beneath, and the picture has nothing there. Nor where they are see-through over the
+/// transparency checkerboard, which the canvas mixes with them in linear light and the picture drawn
+/// over it can't: with reduced opacity, fill or mask density, or with `see_through` pixels in the
+/// picture. A visible opaque Background hides the checkerboard.
+fn tones_suit_snapshot(app: &PhotocraftApp, doc: &Document, moving: &[LayerId], see_through: bool) -> bool {
+    let mut layers = Vec::new();
+    visible_layers(&doc.layers, &mut layers);
+    layers.retain(|l| moving.contains(&l.id));
+    if layers.iter().any(|l| photocraft_compose::text_gamma(l) != 1.0) {
+        return false;
+    }
+    let backed = doc
+        .background()
+        .is_some_and(|b| b.visible && b.opacity >= 1.0 && b.fill_opacity >= 1.0 && b.mask.as_ref().is_none_or(|m| !m.enabled) && !moving.contains(&b.id));
+    if backed || super::document_display::checkerboard(app).is_none() {
+        return true;
+    }
+    !see_through
+        && !layers.iter().any(|l| {
+            l.opacity < 1.0
+                || l.fill_opacity < 1.0
+                || l.mask.as_ref().is_some_and(|m| m.enabled && m.density < 1.0)
+                || l.vector_mask.as_ref().is_some_and(|m| m.enabled && m.density < 1.0)
+        })
+}
+
+/// Whether one of `ids` lies inside `l`, at any depth.
+fn holds(l: &photocraft_doc::Layer, ids: &[LayerId]) -> bool {
+    l.children().into_iter().flatten().any(|c| ids.contains(&c.id) || holds(c, ids))
+}
+
 /// Whether a snapshot of the layers `moving` (the move targets `ids` and what they hold) of `doc`,
 /// rendered alone and drawn over the canvas with plain alpha, looks as they will after the drop
 /// (#16770). Not when a target, a group holding it or a layer blending through a pass-through
 /// target blends other than Normal (Multiply over grey darkens the grey; the snapshot can't); when
 /// a target or a group holding it is clipped to a base that stays put, or is the base of visible
-/// clipped layers that stay put; or when a visible adjustment layer, or a layer blending other
-/// than Normal, that stays put applies to a target from above.
+/// clipped layers that stay put; when a visible adjustment layer, or a layer blending other than
+/// Normal, that stays put applies to a target from above; or when a mask that stays put cuts
+/// them: that of a group holding a target (the group stays, so its mask does, linked or not), or
+/// a moving layer's unlinked mask.
 fn snapshot_composites_alike(doc: &Document, ids: &[LayerId], moving: &[LayerId]) -> bool {
     use photocraft_doc::BlendMode;
     fn blends_normally(l: &photocraft_doc::Layer) -> bool {
@@ -694,8 +1023,18 @@ fn snapshot_composites_alike(doc: &Document, ids: &[LayerId], moving: &[LayerId]
                 _ => false,
             }
     }
+    /// Whether `l` has an enabled mask, of pixels or a vector one, that stays put while the layers
+    /// in it move (`holder`: any) or while it moves itself (an unlinked one).
+    fn mask_stays(l: &photocraft_doc::Layer, holder: bool) -> bool {
+        l.mask.as_ref().is_some_and(|m| m.enabled && (holder || !m.linked)) || l.vector_mask.as_ref().is_some_and(|v| v.enabled && (holder || !v.linked))
+    }
     let walk = doc.walk();
     let moving: std::collections::HashSet<LayerId> = moving.iter().copied().collect();
+    // The drop leaves such a mask cutting the layers where it is; the snapshot, cut by it, would
+    // carry it along.
+    if walk.iter().any(|(_, _, l)| l.visible && moving.contains(&l.id) && mask_stays(l, false)) {
+        return false;
+    }
     let index: std::collections::HashMap<&[usize], usize> = walk.iter().enumerate().map(|(i, (p, _, _))| (p.as_slice(), i)).collect();
     let at = |path: &[usize]| index.get(path).map(|&i| walk[i].2);
     // Each clipped layer's clipping base (the nearest unclipped sibling below it), and whether a
@@ -720,6 +1059,10 @@ fn snapshot_composites_alike(doc: &Document, ids: &[LayerId], moving: &[LayerId]
         }
         // The groups holding it: one blending other than Normal blends the picture against nothing.
         if (1..path.len()).filter_map(|n| at(&path[..n])).any(|g| !matches!(g.blend, BlendMode::Normal | BlendMode::PassThrough)) {
+            return false;
+        }
+        // The groups holding it that stay put keep their masks where they are.
+        if (1..path.len()).filter_map(|n| at(&path[..n])).any(|g| !moving.contains(&g.id) && mask_stays(g, true)) {
             return false;
         }
         // It and the groups holding it: clipped to a base that stays put (the snapshot hides the
@@ -778,6 +1121,27 @@ fn shape_reach(l: &photocraft_doc::Layer, canvas: Rect) -> Option<Rect> {
     Some(photocraft_compose::effects::output_bounds(l, b))
 }
 
+/// Whether the live drag renders shape layer `l` again at every offset (`shift_shape`) instead of
+/// shifting the pixels it stores: it reaches the canvas edge or past it (the stored pixels are cut
+/// there, and a snapshot made from them would show a straight edge where the rest comes into
+/// view), or its fill or stroke is a pattern, or a gradient not aligned with the layer (an
+/// unlinked pattern and such a gradient stay where the canvas lays them out while the shape moves
+/// over them, and a linked pattern starts from the path's bounds cut at the canvas once the shape
+/// crosses its edge, which a snapshot carrying the paint along can't show). `false` for other layers.
+fn shape_renders_again(l: &photocraft_doc::Layer, canvas: Rect) -> bool {
+    let photocraft_doc::LayerContent::Shape(sh) = &l.content else { return false };
+    use photocraft_doc::Fill;
+    // Laid out on the canvas (a gradient not aligned with the layer), or from a start that the
+    // render cuts at the canvas (a pattern, linked or not).
+    let on_canvas = |f: &Fill| matches!(f, Fill::Gradient { align: false, .. } | Fill::Pattern { .. });
+    if sh.fill.as_ref().is_some_and(on_canvas) || sh.stroke.as_ref().is_some_and(|s| on_canvas(&s.paint)) {
+        return true;
+    }
+    let inside = |r: Rect| !r.is_empty() && r.x0 > canvas.x0 && r.y0 > canvas.y0 && r.x1 < canvas.x1 && r.y1 < canvas.y1;
+    // The stored pixels too: an empty cache can be an off-canvas shape moving back into view.
+    !shape_reach(l, canvas).is_some_and(inside) || !sh.cache.as_ref().is_some_and(|c| inside(photocraft_compose::bounds::content_bounds(c)))
+}
+
 /// `ids` and every layer inside them (groups move their contents), in document order. Only the
 /// subtrees of `ids` are visited.
 pub(crate) fn with_descendants(doc: &Document, ids: &[LayerId]) -> Vec<LayerId> {
@@ -832,6 +1196,7 @@ fn floating_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u
         app.move_preview = Some(MovePreview {
             doc: doc_id,
             revision,
+            source: std::sync::Weak::new(),
             ids: vec![f.layer],
             whole: vec![f.layer],
             alone: Vec::new(),
@@ -843,6 +1208,7 @@ fn floating_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u
             shown: None,
             floating: true,
             too_big: false,
+            smoother: false,
             snapshot: None,
             pattern: false,
         });
@@ -863,6 +1229,22 @@ fn floating_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u
     }
     let p = app.move_preview.as_ref()?;
     Some((p.shown.clone()?, p.key()))
+}
+
+/// The region the canvas redraws for a step of the drag from the layers at offset `from` to the ones at
+/// `to`: the union of where they are at both (an empty side skipped, as in [`damage`]), widened by
+/// `reach` unless empty (as `damage_since` does) and cut at the canvas (as `GpuCanvas::refresh_with` does).
+/// `None` when the area is not known.
+fn step_redraw(p: &MovePreview, from: (i32, i32), to: (i32, i32), reach: i32) -> Option<Rect> {
+    let (a, b) = (p.area(from)?, p.area(to)?);
+    let r = if a.is_empty() {
+        b
+    } else if b.is_empty() {
+        a
+    } else {
+        a.union(&b)
+    };
+    Some(if r.is_empty() { r } else { r.inflate(reach).intersect(&p.canvas) })
 }
 
 /// What changed between preview (or document) key `seen` and `now` of the current Move drag on
@@ -937,12 +1319,15 @@ pub(crate) fn is_preview_key(key: u64) -> bool {
 
 /// Does a Move drag of whole layers take the selection along? With several layers selected, as
 /// in Photoshop (#7538), or a lone layer that moves whole (a shape or type layer, #21860): their
-/// selected pixels can't float, so the layers move and the marching ants follow them.
+/// selected pixels can't float, so the layers move and the marching ants follow them. So does any
+/// layer dragged from outside the selection (#27053).
 pub(crate) fn carries_selection(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| {
         let selected = st.selected_layers();
         st.doc.selection.is_some()
-            && (selected.len() > 1 || selected.iter().filter_map(|&id| st.doc.layer(id)).any(photocraft_engine::transform_cmds::moves_whole))
+            && (app.move_mods.takes_selection()
+                || selected.len() > 1
+                || selected.iter().filter_map(|&id| st.doc.layer(id)).any(photocraft_engine::transform_cmds::moves_whole))
     })
 }
 
@@ -955,7 +1340,7 @@ pub(crate) fn finish(app: &mut PhotocraftApp, dx: f64, dy: f64) {
     // The raw drag, including a whole number of canvases. `layer.translate` drops that only
     // when every target is raster samples folding back onto themselves.
     let at = (dx as i32, dy as i32);
-    let pattern = app.ui.view.pattern_preview;
+    let pattern = crate::view_cmds::pattern_preview_on(app);
     let preview = app.move_preview.take();
     // A snapshot drag's canvas shows the layers hidden, drawn where they were: after the move it
     // differs only where they land, so that is all the drop redraws (not one rectangle around

@@ -2,7 +2,7 @@ use super::*;
 
 fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    app.session.execute("file.new", json!({"width": 90, "height": 60, "depth": 16})).unwrap();
+    app.session.execute("file.new", json!({"width": 90, "height": 60})).unwrap();
     app.session.execute("layer.new.layer", json!({})).unwrap();
     app.session
         .edit("paint", |doc, active| {
@@ -229,7 +229,7 @@ fn native_component_gallery_previews_match_commit_and_capture_the_target() {
 fn photo_app() -> Box<PhotocraftApp> {
     let (w, h) = (240, 160);
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    app.session.execute("file.new", json!({"width": w, "height": h, "depth": 16})).unwrap();
+    app.session.execute("file.new", json!({"width": w, "height": h})).unwrap();
     app.session.execute("layer.new.layer", json!({})).unwrap();
     app.session
         .edit("paint", |doc, active| {
@@ -297,7 +297,8 @@ fn zoomed_out_preview_matches_the_applied_result_scaled_down() {
     for f in ["graphicPen", "charcoal", "reticulation", "stainedGlass", "spatter", "chalkCharcoal"] {
         ui(&mut app, json!({"filter": f})).unwrap();
         let params = source.command_params(&effects_of(&app));
-        let reference = box_mean(&applied(&app, layer, &params), source.canvas, 4);
+        // The preview stores each 4×4 average in the 8-bit document format, so the reference is rounded the same way.
+        let reference: Vec<f32> = box_mean(&applied(&app, layer, &params), source.canvas, 4).iter().map(|v| (v * 255.0).round() / 255.0).collect();
         // A render request at 25 % shows the whole layer, averaged 4×4.
         let k = preview_factor(0.25);
         assert_eq!(k, 4, "{f}: at 25 % the preview averages 4×4");
@@ -331,7 +332,8 @@ fn a_region_renders_the_same_pixels_as_the_full_result() {
         let part = preview_pixels(&source.src, source.canvas, &params, region, 1, &Interrupt::NONE).unwrap();
         let part = part.read_region(Rect::new(0, 0, region.width() as i32, region.height() as i32));
         let worst = full.iter().zip(&part).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-        assert!(worst < 1e-3, "{}: region differs from the full result by {worst}", f.key());
+        // Both sides round to the 8-bit document, so a value on the edge may land one level apart.
+        assert!(worst < 1.5 / 255.0, "{}: region differs from the full result by {worst}", f.key());
     }
 }
 
@@ -587,6 +589,19 @@ fn gallery_paints_fixed_thumbnails_on_empty_and_painted_layers() {
     }
 }
 
+/// The window opens by the menu entry, a shortcut or `ui.menu.invoke` alike, so `open` itself refuses
+/// a document the command refuses: OK would be refused there and the work lost.
+#[test]
+fn the_gallery_does_not_open_in_a_document_it_refuses() {
+    let mut app = app();
+    open(&mut app).unwrap();
+    app.gallery = None;
+    app.run("image.mode.bits16", json!({})).unwrap();
+    let why = open(&mut app).unwrap_err();
+    assert!(why.contains("16-bit"), "{why}");
+    assert!(app.gallery.is_none());
+}
+
 #[test]
 fn a_new_gallery_picture_never_repeats_an_earlier_ones_revision() {
     // The workspace's display keeps its textures between sessions: a new session's first preview of a same-size
@@ -597,4 +612,62 @@ fn a_new_gallery_picture_never_repeats_an_earlier_ones_revision() {
     let b = SharedPicture::new(size);
     b.replace(egui::ColorImage::filled([4, 4], Color32::RED), 1, [0, 0]);
     assert_ne!(a.revision(), b.revision());
+}
+
+/// An adjustment layer has no pixels: the gallery shows its targeted mask in gray, and OK changes that mask alone,
+/// as previewed (#30210).
+#[test]
+fn the_gallery_edits_an_adjustment_layers_targeted_mask() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    // Half of the mask is painted; the white half stores nothing.
+    app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    app.run("channel.target.layerMask", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 45, "height": 60})).unwrap();
+    app.run("edit.fill", json!({"contents": "black"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    let target = json!({"target": "mask"});
+    assert!(!crate::menus::is_enabled(&app, "filter.blurGallery.fieldBlur"));
+    open(&mut app).unwrap();
+    ui(&mut app, json!({"filter": "grain"})).unwrap();
+    let source = source_of(&app);
+    let preview = preview_pixels(&source.src, source.canvas, &source.command_params(&effects_of(&app)), source.canvas, 1, &Interrupt::NONE).unwrap();
+    let shown = image(&preview, 90, 60);
+    assert!(shown.pixels.iter().all(|p| p.r() == p.g() && p.g() == p.b()), "gray preview");
+    let tone = |x0: usize| shown.pixels.iter().enumerate().filter(|(i, _)| i % 90 / 45 == x0).map(|(_, p)| u32::from(p.r())).sum::<u32>();
+    assert!(tone(0) < tone(1), "the painted half is darker");
+    let before = app.session.active().unwrap().doc.clone();
+    let steps = app.session.active().unwrap().history.past_len();
+    ui(&mut app, json!({"commit": true})).unwrap();
+    take(&mut app, &ctx);
+    let st = app.session.active().unwrap();
+    assert_eq!(st.history.past_len(), steps + 1);
+    let id = st.active_layer.unwrap();
+    let mask = crate::distort_ui::component_tests::plane(&app, &target);
+    assert_eq!(mask.read_region(source.canvas), preview.read_region(source.canvas), "OK applies what the preview shows");
+    assert_ne!(mask.read_region(source.canvas), source.src.read_region(source.canvas));
+    let mut rest = (*st.doc).clone();
+    rest.layer_mut(id).unwrap().mask = before.layer(id).unwrap().mask.clone();
+    assert!(rest.layers == before.layers && rest.channels == before.channels, "only the mask changed");
+    assert!(crate::menus::is_enabled(&app, "filter.lastFilter"));
+}
+
+/// A targeted alpha channel over an adjustment layer opens the same way: shown and edited itself (#30210).
+#[test]
+fn the_gallery_edits_an_alpha_channel_over_an_adjustment_layer() {
+    let (mut app, target) = crate::distort_ui::component_tests::gray_target("alpha");
+    let ctx = app.ctx().clone();
+    app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    app.run("channel.target", json!({"channel": "saved"})).unwrap();
+    open(&mut app).unwrap();
+    ui(&mut app, json!({"filter": "grain"})).unwrap();
+    let source = source_of(&app);
+    let plane = |app: &PhotocraftApp| crate::distort_ui::component_tests::plane(app, &target).read_region(source.canvas);
+    let before = plane(&app);
+    let layers = app.session.active().unwrap().doc.layers.clone();
+    assert_eq!(source.src.read_region(source.canvas), before, "the gallery shows the channel");
+    ui(&mut app, json!({"commit": true})).unwrap();
+    take(&mut app, &ctx);
+    assert_ne!(plane(&app), before);
+    assert!(app.session.active().unwrap().doc.layers == layers, "the layers are untouched");
 }
