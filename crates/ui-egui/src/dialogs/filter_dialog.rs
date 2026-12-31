@@ -135,6 +135,7 @@ fn filter_slider_scale(command: &str, p: &mut Param) {
     *scale = match (command, p.key.as_str()) {
         ("filter.blur.boxBlur", "radius") | ("filter.blur.motionBlur", "distance") => SliderScale::Table(LONG_BLUR_TRACK),
         ("filter.blur.gaussianBlur", "radius") => GAUSSIAN_BLUR_RADIUS,
+        ("filter.blur.smartBlur", "radius" | "threshold") => SliderScale::Linear,
         ("filter.noise.dustAndScratches", "radius") => SliderScale::Table(DUST_RADIUS_TRACK),
         ("filter.noise.dustAndScratches", "threshold") => SliderScale::Table(DUST_THRESHOLD_TRACK),
         ("filter.blurGallery.pathBlur", "taper") => {
