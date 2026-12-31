@@ -187,15 +187,12 @@ fn xywh(r: Rect) -> [i64; 4] {
     [i64::from(r.x0), i64::from(r.y0), i64::from(r.width()), i64::from(r.height())]
 }
 
-/// Layer › Duplicate on an artboard (#1531): Photoshop never stacks the copy on the original,
-/// it puts it right of the board, a [`GAP`] away, sliding further right past any board in the
-/// way. Moves the copy, layer `id` (just inserted on top of its original), there with its
-/// contents and grows the canvas to show it; anything that isn't an artboard is left alone.
-/// Returns [`fit_canvas`]'s shift (a board already past the origin, as a PSD can hold, re-bases the
-/// document), for [`follow_shift`].
-pub(crate) fn place_copy(doc: &mut Document, id: LayerId) -> Result<(i32, i32)> {
+/// Moves a fresh artboard copy (`id`, just inserted above its original) beside its board without
+/// fitting the canvas, so batch duplication can fit once after placing every copy (#30863).
+/// Returns `true` if `id` is an artboard, `false` for any other layer.
+pub(crate) fn place_copy_without_fit(doc: &mut Document, id: LayerId) -> Result<bool> {
     let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-    let Some(r) = l.artboard().map(|a| a.rect) else { return Ok((0, 0)) };
+    let Some(r) = l.artboard().map(|a| a.rect) else { return Ok(false) };
     let name = l.name.clone();
     let boards: Vec<Rect> = doc.artboards().iter().filter(|b| b.0 != id).map(|b| b.2.rect).collect();
     let (y0, y1, w) = (i64::from(r.y0), i64::from(r.y1), i64::from(r.width()));
@@ -218,6 +215,19 @@ pub(crate) fn place_copy(doc: &mut Document, id: LayerId) -> Result<(i32, i32)> 
     let copy = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
     crate::commands::translate_layer(&snapshot, copy, dx, 0);
     crate::vector_cmds::translate_vectors(&snapshot, copy, f64::from(dx), 0.0);
+    Ok(true)
+}
+
+/// Layer › Duplicate on an artboard (#1531): Photoshop never stacks the copy on the original,
+/// it puts it right of the board, a [`GAP`] away, sliding further right past any board in the
+/// way. Moves the copy, layer `id` (just inserted on top of its original), there with its
+/// contents and grows the canvas to show it; anything that isn't an artboard is left alone.
+/// Returns [`fit_canvas`]'s shift (a board already past the origin, as a PSD can hold, re-bases the
+/// document), for [`follow_shift`].
+pub(crate) fn place_copy(doc: &mut Document, id: LayerId) -> Result<(i32, i32)> {
+    if !place_copy_without_fit(doc, id)? {
+        return Ok((0, 0));
+    }
     Ok(fit_canvas_by_steps(doc))
 }
 
@@ -307,6 +317,14 @@ pub(crate) fn fit_canvas_for_duplicated_boards(doc: &mut Document) -> (i32, i32)
 /// artboards keeps its canvas.
 #[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
 pub(crate) fn fit_canvas_for_moved_layers(doc: &mut Document, ids: &[LayerId]) -> (i32, i32) {
+    fit_canvas_for_move(doc, ids, false)
+}
+
+/// [`fit_canvas_for_moved_layers`] combined with artboard fitting in a single pass, so moving a
+/// mixed selection of artboards and loose layers picks its growth step once from the pre-move
+/// canvas (#23473, #30863).
+#[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
+pub(crate) fn fit_canvas_for_move(doc: &mut Document, moved_whole: &[LayerId], moved_board: bool) -> (i32, i32) {
     if doc.artboards().is_empty() {
         return (0, 0);
     }
@@ -314,10 +332,10 @@ pub(crate) fn fit_canvas_for_moved_layers(doc: &mut Document, ids: &[LayerId]) -
     let loose: Vec<Rect> = doc
         .layers
         .iter()
-        .filter(|l| ids.contains(&l.id) && !doc.is_background(l.id) && matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_)))
+        .filter(|l| moved_whole.contains(&l.id) && !doc.is_background(l.id) && matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_)))
         .filter_map(crate::layer_multi_cmds::layer_bounds)
         .collect();
-    if loose.iter().all(|r| canvas.contains_rect(r)) {
+    if !moved_board && loose.iter().all(|r| canvas.contains_rect(r)) {
         return (0, 0);
     }
     grow_canvas_by_steps(doc, &loose, true)

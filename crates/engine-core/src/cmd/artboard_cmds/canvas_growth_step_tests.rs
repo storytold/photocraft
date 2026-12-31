@@ -225,3 +225,58 @@ fn growth_past_max_canvas_keeps_exact_fallback() {
     s.execute("layer.new.artboard", json!({"rect": [299_000, 0, 600, 100]})).unwrap();
     assert_eq!(size(&s), (299_600, 100));
 }
+
+#[test]
+fn batch_duplicate_artboards_fits_canvas_once_from_original_size() {
+    // 800x600 canvas with boards [0,0,300,300] and [400,0,400,300].
+    // Duplicating both places copies at 900..1200 and 1300..1700.
+    // One fit from the original 800x600 canvas uses S=800 -> width 2400 (not 3200 from two fits).
+    let mut s = doc_session(800, 600);
+    let b1 = LayerId(s.execute("layer.new.artboard", json!({"rect": [0, 0, 300, 300]})).unwrap()["layer"].as_u64().unwrap());
+    let b2 = LayerId(s.execute("layer.new.artboard", json!({"rect": [400, 0, 400, 300]})).unwrap()["layer"].as_u64().unwrap());
+    assert_eq!(size(&s), (800, 600));
+    s.execute("layer.select", json!({"layers": [b1.0, b2.0]})).unwrap();
+    let r = s.execute("layer.duplicate", json!({})).unwrap();
+    let copies: Vec<LayerId> = r["layers"].as_array().unwrap().iter().map(|v| LayerId(v.as_u64().unwrap())).collect();
+    assert_eq!(copies.len(), 2);
+    assert_eq!(size(&s), (2400, 600));
+    assert_eq!(board_rect(&s, copies[0]), Rect::new(900, 0, 1200, 300));
+    assert_eq!(board_rect(&s, copies[1]), Rect::new(1300, 0, 1700, 300));
+    assert!(s.undo());
+    assert_eq!(size(&s), (800, 600));
+}
+
+#[test]
+fn moving_mixed_board_and_loose_layer_fits_canvas_once_from_original_size() {
+    // 800x600 canvas, board [0,0,100,100], loose raster [700,200,100,100].
+    // Moving both by dx=+900 with nest=false puts board at 900..1000 and loose raster at 1600..1700.
+    // One fit from 800x600 uses S=800 -> width 2400 (not 3200 from two fits).
+    let mut s = doc_session(800, 600);
+    let board = LayerId(s.execute("layer.new.artboard", json!({"rect": [0, 0, 100, 100]})).unwrap()["layer"].as_u64().unwrap());
+    let loose = add_raster(&mut s, "Loose", Rect::new(700, 200, 800, 300));
+    assert_eq!(size(&s), (800, 600));
+    s.execute("layer.select", json!({"layers": [board.0, loose.0]})).unwrap();
+    s.execute("layer.translate", json!({"dx": 900, "dy": 0, "nest": false})).unwrap();
+    assert_eq!(size(&s), (2400, 600));
+    assert_eq!(board_rect(&s, board), Rect::new(900, 0, 1000, 100));
+    assert_eq!(raster_bounds(&s, loose), Rect::new(1600, 200, 1700, 300));
+    assert!(s.undo());
+    assert_eq!(size(&s), (800, 600));
+
+    // Left overhang on a mixed selection also fits once with S=800 and shifts color samplers once.
+    // Board [700,0,800,100] and loose raster [0,200,100,300] moved by dx=-900 -> board -200..-100,
+    // loose -900..-800 -> over_left=900, S=800 -> +1600 -> width 2400, single shift +1600.
+    let mut s = doc_session(800, 600);
+    let board = LayerId(s.execute("layer.new.artboard", json!({"rect": [700, 0, 100, 100]})).unwrap()["layer"].as_u64().unwrap());
+    let loose = add_raster(&mut s, "Loose", Rect::new(0, 200, 100, 300));
+    s.active_mut().unwrap().color_samplers.push([50.0, 60.0]);
+    s.execute("layer.select", json!({"layers": [board.0, loose.0]})).unwrap();
+    s.execute("layer.translate", json!({"dx": -900, "dy": 0, "nest": false})).unwrap();
+    assert_eq!(size(&s), (2400, 600));
+    assert_eq!(board_rect(&s, board), Rect::new(1400, 0, 1500, 100));
+    assert_eq!(raster_bounds(&s, loose), Rect::new(700, 200, 800, 300));
+    assert_eq!(s.active().unwrap().color_samplers, [[1650.0, 60.0]]);
+    assert!(s.undo());
+    assert_eq!(size(&s), (800, 600));
+    assert_eq!(s.active().unwrap().color_samplers, [[50.0, 60.0]]);
+}
