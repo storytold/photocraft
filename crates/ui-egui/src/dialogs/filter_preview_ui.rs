@@ -587,10 +587,10 @@ mod tests {
     /// Tall enough for all of Lighting Effects: on a shorter screen its pane is scrolled out of view.
     const SCREEN: egui::Rect = egui::Rect { min: Pos2::ZERO, max: Pos2::new(1000.0, 2000.0) };
 
-    /// Lighting Effects open over a white 64 x 48 document, its pane shown.
+    /// Lighting Effects open over a white 400 x 300 document, its pane shown: larger than the pane, so the pane can pan.
     fn lighting_effects() -> (Box<PhotocraftApp>, DialogId) {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", json!({"width": 64, "height": 48, "background": "white"})).unwrap();
+        app.run("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
         crate::filter_dialog::open(&mut app, LIGHTING_EFFECTS).expect("Lighting Effects opens a dialog");
         let id = top_dialog(&app);
         for _ in 0..3 {
@@ -599,11 +599,11 @@ mod tests {
         (app, id)
     }
 
-    /// One pass of `dialogs::run` with `events`.
+    /// One pass of `dialogs::run` with `events`, long enough after the last that two clicks are no double click.
     fn pass(app: &mut PhotocraftApp, events: Vec<egui::Event>) {
         let ctx = app.ctx().clone();
-        let screen_rect = Some(SCREEN);
-        ctx.run_ui(egui::RawInput { events, screen_rect, ..Default::default() }, |ui| crate::dialogs::run(app, ui)).textures_delta.clear();
+        let (screen_rect, time) = (Some(SCREEN), Some(ctx.input(|i| i.time) + 0.2));
+        ctx.run_ui(egui::RawInput { events, screen_rect, time, ..Default::default() }, |ui| crate::dialogs::run(app, ui)).textures_delta.clear();
     }
 
     /// A click at `at` on the screen.
@@ -651,9 +651,11 @@ mod tests {
         app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id).unwrap().set_field("lightType", FieldValue::from("infinite"));
         pass(&mut app, Vec::new());
         let before = values(&app, id);
+        let rect = pane_rect(&mut app, id);
         click(&mut app, rect.lerp_inside(egui::vec2(0.6, 0.4)));
         assert_eq!(values(&app, id), before);
-        assert_ne!(centre(&app), view, "the pane centres on the click");
+        let centred = centre(&app).expect("the pane has a picture");
+        assert!(centred.distance(Pos2::new(240.0, 120.0)) < 1.0, "the pane centres on the click: {centred:?}");
         assert_eq!(locator(&app), Some(id));
     }
 
