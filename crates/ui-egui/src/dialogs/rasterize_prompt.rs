@@ -457,20 +457,19 @@ pub fn intercept_filter(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
             return Some(app.run(id, json!({"rasterize": true})));
         }
     }
-    let mut prompt = StandardPrompt::custom(tl!(Kind::Type.message()).to_owned())
+    let prompt = if smart {
+        StandardPrompt::custom(tl!("To apply this filter and keep the text editable, convert the layer to a Smart Object. If you choose Rasterize, you can no longer edit the text.").to_owned())
+            .button(PromptChoice::Alternate, tl!("Convert to Smart Object").to_owned())
+            .default_choice(PromptChoice::Alternate)
+            .preserve_button_order(true)
+    } else {
+        StandardPrompt::custom(tl!(Kind::Type.message()).to_owned())
+    };
+    let prompt = prompt
         .title(tl!("PhotoCraft").to_owned())
-        .button(PromptChoice::Proceed, tl!("Rasterize").to_owned());
-    if smart {
-        prompt = prompt.button(PromptChoice::Alternate, tl!("Convert to Smart Object").to_owned());
-    }
-    let prompt = prompt.button(PromptChoice::Cancel, tl!("Cancel").to_owned()).tag(Rasterize {
-        kind: Kind::Type,
-        doc: active_doc(app),
-        layer: layer.0,
-        filter: Some((id.to_owned(), params.clone())),
-        patch: None,
-        cam: None,
-    });
+        .button(PromptChoice::Proceed, tl!("Rasterize").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .tag(Rasterize { kind: Kind::Type, doc: active_doc(app), layer: layer.0, filter: Some((id.to_owned(), params.clone())), patch: None, cam: None });
     let dialog = alerts::open_prompt(app, prompt).unwrap_or_else(|open| open);
     Some(Ok(json!({"dialog": dialog.value()})))
 }
@@ -782,3 +781,7 @@ mod gradient_smart_object_learn_more_tests;
 #[cfg(test)]
 #[path = "shape_rasterize_history_tests.rs"]
 mod shape_rasterize_history_tests;
+
+#[cfg(test)]
+#[path = "../filter_type_layer_prompt_tests.rs"]
+mod filter_type_layer_prompt_tests;

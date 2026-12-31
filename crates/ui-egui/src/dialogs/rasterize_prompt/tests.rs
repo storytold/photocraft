@@ -336,6 +336,7 @@ fn a_filter_on_a_type_layer_asks_then_opens_on_the_rasterized_layer() {
     assert_eq!(alerts::prompt_tag::<Rasterize>(&app).map(|tag| tag.kind), Some(Kind::Type));
     assert!(filter_dialog(&app, BLUR).is_none(), "the filter waits for the answer");
     assert_eq!((past(&app), active_content(&app)), (before, "Type"));
+    choose(&mut app, id, "proceed").unwrap();
     answer(&mut app, id);
     assert_eq!(active_content(&app), "Pixel");
     assert_eq!(past(&app), before + 1);
@@ -385,6 +386,7 @@ fn a_filter_without_a_dialog_runs_after_rasterizing() {
     let before = past(&app);
     menu(&mut app, "filter.blur.blurMore").unwrap();
     let id = prompt(&app).unwrap();
+    choose(&mut app, id, "proceed").unwrap();
     answer(&mut app, id);
     assert!(app.framework.dialogs.is_empty());
     assert_eq!(past(&app), before + 2);
@@ -534,6 +536,7 @@ fn every_filter_live_on_pixels_asks_on_a_type_layer() {
         assert!(crate::menus::is_enabled(&app, id), "{id}");
         menu(&mut app, id).unwrap();
         let d = prompt(&app).unwrap_or_else(|| panic!("{id}: no prompt"));
+        choose(&mut app, d, "proceed").unwrap();
         answer(&mut app, d);
         assert!(!app.ui.status_error, "{id}: {}", app.ui.status);
         assert_eq!(active_content(&app), "Pixel", "{id}");
