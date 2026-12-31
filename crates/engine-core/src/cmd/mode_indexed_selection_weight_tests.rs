@@ -85,10 +85,10 @@ fn other_cases_ignore_the_selection() {
 /// Clear pixels in the selection do not pull the table to the white they become without Transparency.
 #[test]
 fn clear_pixels_in_the_selection_are_not_favoured() {
-    let clear = Rect::new(0, 0, 64, 32);
+    let clear = Rect::new(0, 0, 64, 128);
     let table = |selected: Option<Rect>| {
         let mut s = session();
-        s.edit("clear corner", |doc, active| {
+        s.edit("clear strip", |doc, active| {
             let layer = doc.layer_mut(active.unwrap()).unwrap();
             let mut px = Vec::new();
             for y in AREA.y0..AREA.y1 {
@@ -114,6 +114,6 @@ fn clear_pixels_in_the_selection_are_not_favoured() {
     let plain = table(None);
     assert_eq!(table(Some(clear)), plain);
     assert_eq!(table(Some(AREA)), plain, "the whole picture");
-    // A selection of all but the clear corner and some of what is beside it still counts.
+    // A selection of every pixel but the clear ones still counts: they are in the table too, as white.
     assert_ne!(table(Some(Rect::new(64, 0, 256, 128))), plain);
 }
