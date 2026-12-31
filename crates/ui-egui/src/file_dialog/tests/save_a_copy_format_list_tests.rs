@@ -63,7 +63,10 @@ fn other_modes_and_depths_keep_every_format() {
     for (mode, depth) in [("rgb", 16), ("cmyk", 16), ("gray", 8), ("lab", 8)] {
         new_document(&mut app, mode, depth);
         menus::invoke(&mut app, &ctx, "file.saveACopy", json!({})).unwrap();
-        assert_eq!(formats(&files), catalogue(), "{mode}/{depth}");
+        // Raw pixels are offered only where the writer holds the document: Grayscale and RGB at 8 bits (#31049).
+        let mut expected = catalogue();
+        expected.retain(|ext| ext != "raw" || (mode, depth) == ("gray", 8));
+        assert_eq!(formats(&files), expected, "{mode}/{depth}");
         cancel(&files);
         app.poll_file_dialog();
     }

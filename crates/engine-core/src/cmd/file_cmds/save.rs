@@ -75,6 +75,9 @@ pub struct SaveOpts {
     /// A profile that didn't resolve is kept as its error, raised only when the target is a PDF:
     /// another format never reads these options.
     pub pdf: Option<std::result::Result<PdfRequest, String>>,
+    /// Raw pixels (`.raw`): the header and channel order Save a Copy writes ([`RawSaveParams`]).
+    /// Unset, a `.raw` name is an unknown format: only Save a Copy sets it.
+    pub raw: Option<photocraft_io::photoshop_raw::RawSaveOptions>,
 }
 
 impl Default for SaveOpts {
@@ -101,6 +104,7 @@ impl Default for SaveOpts {
             keep_merged_image: false,
             pcraft_full_composite: false,
             pdf: None,
+            raw: None,
         }
     }
 }
@@ -140,6 +144,7 @@ impl SaveOpts {
                 Some(pdf) => PdfRequest::resolve(s.color(), &pdf).map_err(|e| e.to_string()).transpose(),
                 None => None,
             },
+            raw: None,
         })
     }
 
@@ -162,6 +167,73 @@ pub fn pdf_spot_plates_param(p: &Value, cmd: &str) -> Result<bool> {
         None | Some(Value::Null) => Ok(true),
         Some(v) => v.as_bool().ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: format!("`pdfSpotPlates` must be true or false, got {v}") }),
     }
+}
+
+/// Save a Copy's raw pixel choices (#31049): `"rawHeader"` (0 to 32768 zero bytes before the
+/// pixels) and `"rawInterleaved"` (R, G, B per pixel, or plane after plane). `None` is a choice
+/// not made: no header, Interleaved Order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RawSaveParams {
+    pub header: Option<u64>,
+    pub interleaved: Option<bool>,
+}
+
+impl RawSaveParams {
+    /// The choices in `p`; a header that is not a whole number from 0 to 32768, or an order that
+    /// is not true or false, is a bad parameter of command `cmd`.
+    pub fn from_params(p: &Value, cmd: &str) -> Result<Self> {
+        let max = photocraft_io::photoshop_raw::MAX_SAVE_HEADER;
+        let header = match p.get("rawHeader") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_u64()
+                    .filter(|n| *n <= max)
+                    .ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: format!("`rawHeader` must be a whole number from 0 to {max}, got {v}") })?,
+            ),
+        };
+        let interleaved = match p.get("rawInterleaved") {
+            None | Some(Value::Null) => None,
+            Some(Value::Bool(b)) => Some(*b),
+            Some(v) => return Err(EngineError::BadParams { cmd: cmd.into(), msg: format!("`rawInterleaved` must be true or false, got {v}") }),
+        };
+        Ok(RawSaveParams { header, interleaved })
+    }
+
+    /// What the writer gets for a document that kept `kept` as its file's header (Raw Options'
+    /// Retain When Saving, #29377): the kept bytes, unchanged, or else `header` zero bytes. A
+    /// header size named for a document that kept one is refused: which of the two the reference
+    /// application writes has not been measured.
+    pub fn options_for(&self, kept: Option<&Arc<[u8]>>, cmd: &str) -> Result<photocraft_io::photoshop_raw::RawSaveOptions> {
+        let bad = |msg: String| EngineError::BadParams { cmd: cmd.into(), msg };
+        let header = match (kept, self.header) {
+            (Some(kept), Some(_)) => {
+                return Err(bad(format!(
+                    "the document kept its file's {}-byte header (Retain When Saving), which is written back unchanged: leave out `rawHeader`",
+                    kept.len()
+                )));
+            }
+            (Some(kept), None) => kept.clone(),
+            (None, header) => photocraft_io::photoshop_raw::RawSaveOptions::zero_header(header.unwrap_or(0))
+                .ok_or_else(|| bad(format!("`rawHeader` must be a whole number from 0 to {}", photocraft_io::photoshop_raw::MAX_SAVE_HEADER)))?,
+        };
+        Ok(photocraft_io::photoshop_raw::RawSaveOptions { header, interleaved: self.interleaved.unwrap_or(true) })
+    }
+
+    /// Adds the choices that were made to a recorded save step.
+    pub fn record(&self, step: &mut Value) {
+        if let Some(header) = self.header {
+            step["rawHeader"] = header.into();
+        }
+        if let Some(interleaved) = self.interleaved {
+            step["rawInterleaved"] = interleaved.into();
+        }
+    }
+}
+
+/// Whether `path` names a raw pixel file: its file name ends in `.raw`, in any case. Only Save a Copy writes one.
+pub fn is_raw_pixels_path(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("raw"))
 }
 
 /// The Targa bits per pixel in `p` (`"tgaBits": 24 | 32`; absent or null: the automatic choice).
@@ -598,6 +670,7 @@ pub(super) fn encode_with_interrupt(doc: &Document, path: &str, save: impl Into<
         image_previews: save.image_previews,
         psd_maximize_compatibility: doc.file_encoding.psd_merged_image.filter(|_| save.keep_merged_image).unwrap_or(save.psd_maximize_compatibility),
         pcraft_full_composite: save.pcraft_full_composite,
+        raw: save.raw.clone(),
         // Linked files a PSD embeds are resolved against the document being worked on.
         document_path: crate::doc_path::current(),
         // An untrusted session's stored paths are document data: embed none of them.
@@ -709,7 +782,12 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
         // "Layers" unchecked in Save a Copy: write the flattened image.
         flatten_copy(&mut doc)?;
     }
-    let opts = SaveOpts::from_params(s, p, "file.saveACopy")?;
+    let mut opts = SaveOpts::from_params(s, p, "file.saveACopy")?;
+    // Raw pixels: the header the document kept from its file, or the one asked for (#29377, #31049).
+    let raw = RawSaveParams::from_params(p, "file.saveACopy")?;
+    if is_raw_pixels_path(&path) {
+        opts.raw = Some(raw.options_for(d.raw_header.as_ref(), "file.saveACopy")?);
+    }
     // "Alpha Channels" unchecked: the copy leaves out the alpha channels, the Quick Mask with
     // them (#19865). Only the copy changes; the open document stays as it is.
     let alpha_channels = match p.get("alphaChannels") {

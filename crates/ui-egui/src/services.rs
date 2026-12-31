@@ -23,6 +23,9 @@ pub struct FormatChoices {
     pub pdf_spot_plates: Option<bool>,
     /// Resolved against the document saved by [`PhotocraftApp::with_pdf_choice`], not by [`Self::apply`].
     pub pdf: Option<photocraft_engine::file_cmds::PdfParams>,
+    /// Save a Copy's raw pixels (`"rawHeader"`, `"rawInterleaved"`). Applied where the copy is written
+    /// (`view_cmds::write_copy`), with the header the document kept from its file, not by [`Self::apply`].
+    pub raw: Option<photocraft_engine::file_cmds::RawSaveParams>,
 }
 
 impl FormatChoices {
@@ -36,6 +39,7 @@ impl FormatChoices {
             tiff: tiff_options_ui::choice_param(params, cmd)?,
             maximize_compatibility: maximize_param(params, cmd)?,
             pdf_spot_plates: pdf_spot_plates_param(params, cmd)?,
+            raw: crate::raw_save_options_ui::choice_param(params, cmd)?,
         })
     }
 
@@ -50,6 +54,7 @@ impl FormatChoices {
             tiff: tiff_options_ui::choice_param(params, cmd)?,
             maximize_compatibility: maximize_param(params, cmd)?,
             pdf_spot_plates: pdf_spot_plates_param(params, cmd)?,
+            raw: crate::raw_save_options_ui::choice_param(params, cmd)?,
         })
     }
 
@@ -94,6 +99,9 @@ impl FormatChoices {
         }
         if let Some(pdf) = &self.pdf {
             pdf.record(step);
+        }
+        if let Some(raw) = &self.raw {
+            raw.record(step);
         }
     }
 }
@@ -188,6 +196,9 @@ pub struct ExportSettings {
     /// never painted as white with a zero alpha, from the layer's own geometry (#14990). Off for
     /// whole-document exports, which keep their RGB file for an opaque composite.
     pub layer_alpha: bool,
+    /// Raw pixels (`.raw`): the header and channel order of a Save a Copy
+    /// ([`photocraft_io::ExportOptions::raw`]); unset, a `.raw` name is an unknown format.
+    pub raw: Option<photocraft_io::photoshop_raw::RawSaveOptions>,
 }
 
 impl Default for ExportSettings {
@@ -219,6 +230,7 @@ impl Default for ExportSettings {
             read_linked_files: true,
             document_save: false,
             layer_alpha: false,
+            raw: None,
         }
     }
 }
@@ -261,6 +273,7 @@ impl ExportSettings {
         opts.read_linked_files = self.read_linked_files;
         opts.document_save = self.document_save;
         opts.layer_alpha = self.layer_alpha;
+        opts.raw = self.raw.clone();
         opts
     }
 }

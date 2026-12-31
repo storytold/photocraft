@@ -184,6 +184,11 @@ pub(crate) mod params {
         },
         ParamFamily { check: Some(history_copy::check), document: Some(history_copy::document), ..ParamFamily::new(history_copy::owns, history_copy::run) },
         ParamFamily { check: Some(raw_options_ui::check), ..ParamFamily::new(raw_options_ui::owns, raw_options_ui::run) },
+        ParamFamily {
+            cancel: Some(super::raw_save_options_ui::cancel),
+            document: Some(super::raw_save_options_ui::document),
+            ..ParamFamily::new(super::raw_save_options_ui::owns, super::raw_save_options_ui::run)
+        },
         ParamFamily::new(history_options_ui::owns, history_options_ui::run),
         ParamFamily { check: Some(brush_preset_dialog::check), ..ParamFamily::new(brush_preset_dialog::owns, brush_preset_dialog::run) },
         ParamFamily::new(crate::panels::preset_panels::new_tool_preset::owns, crate::panels::preset_panels::new_tool_preset::run_ok),
@@ -1431,6 +1436,7 @@ mod proof_setup_absolute_tests;
 mod proof_setup_ok_tests;
 pub mod rasterize_prompt;
 pub(crate) mod raw_options_ui;
+pub mod raw_save_options_ui;
 #[cfg(test)]
 mod rename_layers_tests;
 pub(crate) mod rename_layers_ui;

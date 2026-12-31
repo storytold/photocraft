@@ -53,6 +53,10 @@ pub struct DocState {
     pub link_base: Option<String>,
     /// An Affinity document (or its preview) must not acquire the native source as its Save path.
     pub source_read_only: bool,
+    /// The header Raw Options kept from the file (Retain When Saving, #29377): Save a Copy writes it back,
+    /// unchanged, in front of raw pixels. It stays with the open document, is not part of its history and
+    /// is stored in no file.
+    pub raw_header: Option<Arc<[u8]>>,
     /// Counts the edit steps: save state ([`Self::is_dirty`]) and damage measure from it. Views key on the `Tracked`
     /// revision the session holds the state in, which also moves with view state.
     pub revision: u64,
@@ -381,6 +385,7 @@ impl DocState {
             opening_raw_source: None,
             link_base: None,
             source_read_only: false,
+            raw_header: None,
             revision: 1,
             saved_revision: 1,
             saved_channels,

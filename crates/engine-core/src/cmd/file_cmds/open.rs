@@ -350,12 +350,22 @@ pub(crate) fn is_open_as_format(ext: &str) -> bool {
 }
 
 /// The Raw Options fields `file.openAs` takes with `"as": "raw"` (#14051).
-pub const RAW_LAYOUT_KEYS: &[&str] = &["width", "height", "channels", "depth", "byteOrder", "interleaved", "header"];
+pub const RAW_LAYOUT_KEYS: &[&str] = &["width", "height", "channels", "depth", "byteOrder", "interleaved", "header", "retain"];
+
+/// Raw Options' Retain When Saving in `file.openAs`'s params (#29377): `"retain": bool`, false
+/// when absent or null. Anything else is a bad parameter.
+pub fn raw_retain_param(p: &Value) -> Result<bool> {
+    match p.get("retain") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(EngineError::BadParams { cmd: "file.openAs".into(), msg: "expected boolean for \"retain\"".into() }),
+    }
+}
 
 /// Photoshop Raw's layout from `file.openAs`'s params (#14051): `None` unless `as` is `raw` and
 /// at least one of [`RAW_LAYOUT_KEYS`] is given, so a bare `raw` stays the camera raw type it was.
 /// `width` and `height` are required; the rest start at Raw Options' values (1 interleaved
-/// channel at 8 bits, Mac byte order, no header). Only the value types are checked here: what a
+/// channel at 8 bits, Mac byte order, no header; `retain` is [`raw_retain_param`]'s). Only the value types are checked here: what a
 /// file can hold is [`photocraft_io::photoshop_raw::RawLayout::check`]'s to say.
 pub fn raw_layout_param(p: &Value) -> Result<Option<photocraft_io::photoshop_raw::RawLayout>> {
     use photocraft_io::photoshop_raw::{ByteOrder, RawLayout};
@@ -400,17 +410,22 @@ pub fn raw_layout_param(p: &Value) -> Result<Option<photocraft_io::photoshop_raw
 
 /// File › Open As › Photoshop Raw (#14051): the file at `path` read as the pixels `layout`
 /// describes, opened as a document named after the file. History starts with its snapshot and
-/// Open, as for any open. There is no Photoshop Raw writer, so the document keeps no path: Save
-/// asks where to save instead of writing over the source.
-fn open_photoshop_raw(s: &mut Session, path: &str, bytes: &[u8], layout: &photocraft_io::photoshop_raw::RawLayout) -> Result<Value> {
+/// Open, as for any open. Only Save a Copy writes raw pixels, so the document keeps no path: Save
+/// asks where to save instead of writing over the source. With `retain` and a header, the
+/// document keeps the header's bytes for Save a Copy to write back (#29377); without a header
+/// `retain` changes nothing.
+fn open_photoshop_raw(s: &mut Session, path: &str, bytes: &[u8], layout: &photocraft_io::photoshop_raw::RawLayout, retain: bool) -> Result<Value> {
     crate::allocation::checkpoint("importing document")?;
     let name = file_name(path);
     let r = photocraft_io::photoshop_raw::import(&name, bytes, layout).map_err(|e| crate::error::io_open_as_error(&name, "raw", e))?;
     let mut doc = r.document;
     doc.name = name.clone();
+    // The import proved the header fits in the file.
+    let header = usize::try_from(layout.header).ok().filter(|len| retain && *len > 0).and_then(|len| bytes.get(..len));
     let (i, color) = s.open_document(doc, None);
     if let Some(st) = s.active_mut() {
         st.source_read_only = r.source_read_only;
+        st.raw_header = header.map(std::sync::Arc::from);
     }
     batch_open_notice(s, &name, &r.warnings, &color);
     Ok(json!({"document": i, "color": color, "warnings": r.warnings}))
@@ -433,10 +448,11 @@ pub(super) fn open_as(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::BadParams { cmd: "file.openAs".into(), msg: format!("\"as\" names no format PhotoCraft reads: {ext:?}") });
     }
     let raw_layout = raw_layout_param(p)?;
+    let retain = raw_retain_param(p)?;
     let bytes = read_file(&path)?;
     let document_fonts = crate::document_fonts::activate(std::path::Path::new(&path));
     let mut result = match raw_layout {
-        Some(layout) => open_photoshop_raw(s, &path, &bytes, &layout)?,
+        Some(layout) => open_photoshop_raw(s, &path, &bytes, &layout, retain)?,
         None => open_bytes_as_with_options(s, &path, &bytes, as_ext, Some(path.clone()), approve_high_memory)?,
     };
     if let Some(r) = result.as_object_mut() {
