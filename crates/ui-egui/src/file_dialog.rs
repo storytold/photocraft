@@ -484,11 +484,15 @@ impl PhotocraftApp {
         // Save As dialog.
         let hands_off = matches!(kind, SaveKind::SaveAs) && cfg!(not(target_arch = "wasm32"));
         if hands_off {
-            let copy = crate::shortcuts::tip_label(self, "Save a Copy", "file.saveACopy");
-            let template = "File types that can't keep everything in the document, such as JPEG or PNG, are not listed here. Use {copy} to save in any file type: it writes a separate copy and leaves this document as it is.";
-            request = request
-                .action(PickAction::new(tl!("Save a Copy…")).tooltip(tl!("Close this dialog and save a copy of the document in any file type")))
-                .info(crate::i18n::fmt(tl!(template), &[("copy", &copy)]));
+            request = request.action(PickAction::new(tl!("Save a Copy…")).tooltip(tl!("Close this dialog and save a separate copy of the document")));
+            if matches!(listed, Listed::KeepingLayers)
+                && let Some(st) = self.session.active()
+                && let Some(format) = filters::extra_copy_format(&request, st.doc.mode, st.doc.depth, &self.session.prefs().save_formats)
+            {
+                let copy = crate::shortcuts::tip_label(self, "Save a Copy", "file.saveACopy");
+                let note = tl!("Some file types cannot keep all parts of this document. Use {copy} to save a separate file in a format such as {format}.");
+                request = request.info(crate::i18n::fmt(note, &[("copy", &copy), ("format", &format)]));
+            }
         }
         let asked = self.ask_file(request, move |app, picked| {
             let Some(path) = path_strings(&picked).into_iter().next() else { return Err(UNEXPECTED.into()) };
@@ -913,13 +917,12 @@ impl PhotocraftApp {
         // A press of one of the request's own buttons ends the pick as a Cancel; the file service tells which.
         #[cfg(not(target_arch = "wasm32"))]
         let pressed = if matches!(picked, Picked::Cancelled) && pending.on_action.is_some() { self.framework.files().take_action(pending.id) } else { None };
+        // On Cancel, ask_file skips the writer but after_file_dialog still notifies the original close request.
+        let r = (pending.then)(self, picked);
         #[cfg(not(target_arch = "wasm32"))]
-        let handed = pressed.zip(pending.on_action).map(|(action, on_action)| on_action(self, &pending.request, action));
-        #[cfg(target_arch = "wasm32")]
-        let handed: Option<Result<Value, String>> = None;
-        let r = match handed {
-            Some(r) => r,
-            None => (pending.then)(self, picked),
+        let r = match pressed.zip(pending.on_action) {
+            Some((action, on_action)) if r.as_ref().err().is_none_or(|error| error == CANCELLED) => on_action(self, &pending.request, action),
+            _ => r,
         };
         // A Save All save the answer just wrote leaves a recording before anything else runs.
         crate::dialogs::save_all::note_current_save(self);
@@ -940,21 +943,21 @@ fn save_a_copy_instead(app: &mut PhotocraftApp, request: &PickRequest, action: P
     crate::menus::view_cmds::dialogs::save_a_copy_as(app, Some(handed_name(request, &action)))
 }
 
-/// The name Save a Copy opens on after Save As's Save a Copy…: the name typed in Save As (or the one it proposed),
-/// with the picked type's extension when the name has none, in the folder Save As started in.
+/// Keep a suffix that names the selected format. Resolve a relative path from the Save As folder.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn handed_name(request: &PickRequest, action: &PickedAction) -> String {
     let typed = action.file_name.trim();
-    let name = if typed.is_empty() { request.file_name.clone().unwrap_or_default() } else { typed.to_string() };
-    let extension = action.file_type.and_then(|at| request.filters.get(at)).and_then(|filter| filter.extensions.first());
-    let name = match extension {
-        Some(extension) if Path::new(&name).extension().is_none() => format!("{name}.{extension}"),
-        _ => name,
-    };
-    match &request.directory {
-        Some(dir) if Path::new(&name).parent().is_none_or(|parent| parent.as_os_str().is_empty()) => path_string(&dir.join(&name)),
-        _ => name,
+    let mut name = PathBuf::from(if typed.is_empty() { request.file_name.as_deref().unwrap_or_default() } else { typed });
+    if let Some(preferred) = action.file_type.and_then(|at| request.filters.get(at)).and_then(|filter| filter.extensions.first()) {
+        let selected = filters::save_type(preferred);
+        let matches = name.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+            ext.eq_ignore_ascii_case(preferred) || selected.is_some() && filters::save_type(ext) == selected
+        });
+        if !matches {
+            name.set_extension(preferred);
+        }
     }
+    path_string(&request.directory.as_deref().unwrap_or(Path::new("")).join(name))
 }
 
 /// The web dialog request for `request`.

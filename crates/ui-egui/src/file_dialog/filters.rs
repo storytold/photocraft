@@ -218,6 +218,14 @@ fn save_filters(suggested: &Path, copy: Option<SaveCopyFormats>, formats: Option
     v
 }
 
+/// A format available in Save a Copy but absent from this Save As request.
+pub(super) fn extra_copy_format(request: &PickRequest, mode: ColorMode, depth: SampleType, formats: &SaveFormats) -> Option<String> {
+    save_filters(Path::new(""), SaveCopyFormats::for_document(mode, depth), Some(formats))
+        .into_iter()
+        .map(|(name, _)| name)
+        .find(|name| !request.filters.iter().any(|filter| &filter.name == name))
+}
+
 /// The Save picker for `purpose`, suggesting the file `suggested` (a name, or a path whose folder
 /// the picker starts in) with the types of [`save_filters`]. A name with an extension suggests it
 /// for an answer typed without one. A suggested type that `formats` does not enable becomes PSD,
@@ -226,7 +234,7 @@ pub(super) fn save_request(purpose: &str, suggested: &str, copy: Option<SaveCopy
     let suggested = netpbm_as_pnm(suggested);
     let mut path = PathBuf::from(suggested);
     if let Some(formats) = copy
-        && !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| formats.lists_extension(ext))
+        && !path.extension().and_then(|ext| ext.to_str()).and_then(save_type).is_some_and(|id| formats.includes(id))
     {
         path.set_extension("psd");
     }
