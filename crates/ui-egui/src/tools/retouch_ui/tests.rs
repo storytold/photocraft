@@ -64,7 +64,7 @@ fn clone_stamp_in_pattern_preview_wraps_a_dab_across_the_right_edge() {
         // A hard tip, so the wrapped part of the dab is fully painted.
         app.run("tools.setBrush", json!({"brush": {"size": 20, "hardness": 1}})).unwrap();
         set_source(&mut app, 10.0, 10.0);
-        app.ui.view.pattern_preview = pattern_preview;
+        app.run("view.patternPreview", json!({"on": pattern_preview})).unwrap();
         let modifiers = egui::Modifiers::NONE;
         tool_event(&mut app, ToolEvent::Down { x: 98.0, y: 30.0, pressure: 1.0 }, modifiers);
         tool_event(&mut app, ToolEvent::Up { x: 98.0, y: 30.0 }, modifiers);

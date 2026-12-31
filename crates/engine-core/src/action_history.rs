@@ -215,12 +215,13 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         // A sampler replaced by a new one at the same place is a change too.
         let samplers_changed = st.history.color_sampler_history_revision() != before.saved.history.color_sampler_history_revision()
             && (st.color_samplers != before.color_samplers || st.sampler_ids_held() != before.sampler_ids);
+        let pattern_preview_changed = st.history.pattern_preview() != before.saved.history.pattern_preview();
         // `first_ids` is unsaved bookkeeping, not content: a Background converted to a layer and back is no change.
         // A video layer's own equality is only its stack shape: frames changed behind an
         // unchanged display (Reload Frame keeping the edits) are still a change.
         let unchanged = *st.doc == Document { first_ids: st.doc.first_ids.clone(), ..before.doc.as_ref().clone() }
             && crate::damage::same_video_frames(&st.doc, &before.doc);
-        if unchanged && !symmetry_step && !samplers_changed {
+        if unchanged && !symmetry_step && !samplers_changed && !pattern_preview_changed {
             // Equal content can still have had its canvas turned (a blank one), which the before image follows.
             let canvas_state = st.doc.canvas_state;
             let mut doc = before.doc.clone();
@@ -241,6 +242,7 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             let change =
                 samplers_changed.then(|| ColorSamplerChange::new(&before.color_samplers, &st.color_samplers).with_ids(&before.sampler_ids, &sampler_ids));
             history.record_with_color_samplers(format!("Action: {}", group.name), before.doc.clone(), st.layer_target(), change);
+            history.set_pattern_preview(st.history.pattern_preview());
             history.add_current_visibility(&visibility);
             st.coalesce = None;
             // Undo and Redo of the one state bring the channel view back as those of the steps would, the first ones included

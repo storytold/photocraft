@@ -2576,7 +2576,40 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("view.resetRulerOrigin", "Reset Ruler Origin", &[], None, "{} (zero point back at the image's top-left)", has_doc, |s, _| ruler_origin_cmd(
             s, None
         )),
+        spec!(
+            "view.patternPreview",
+            "Pattern Preview",
+            &["View"],
+            None,
+            r##"{"on":bool? (default: toggle)} → bool. Toggles View › Pattern Preview on the active document and adds one "Pattern Preview" history state."##,
+            can_pattern_preview,
+            pattern_preview_cmd
+        ),
     ]
+}
+
+fn can_pattern_preview(s: &Session) -> std::result::Result<(), String> {
+    let st = s.active().ok_or_else(|| "no document open".to_string())?;
+    if !st.pattern_preview() && st.doc.has_artboards() {
+        return Err("Pattern Preview is not available in a document with artboards".into());
+    }
+    Ok(())
+}
+
+fn pattern_preview_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let was = st.pattern_preview();
+    let on = match p.get("on") {
+        None | Some(Value::Null) => !was,
+        Some(v) => v.as_bool().ok_or_else(|| EngineError::Other("view.patternPreview: `on` must be a boolean".into()))?,
+    };
+    if on && !was && st.doc.has_artboards() {
+        return Err(EngineError::Other("Pattern Preview is not available in a document with artboards".into()));
+    }
+    if on != was {
+        s.set_pattern_preview(on)?;
+    }
+    Ok(json!(on))
 }
 
 #[cfg(test)]

@@ -579,7 +579,7 @@ fn clone_healing_overlay_wraps_with_the_live_texture_at_source_edges() {
     app.run("cloneSource.set", json!({"source": [0,0]})).unwrap();
     app.run("file.new", json!({"width": 64, "height": 64, "background": "transparent"})).unwrap();
     assert_eq!(clone_source_image(&mut app).unwrap()(30, 32).a(), 0);
-    app.ui.view.pattern_preview = true;
+    app.run("view.patternPreview", json!({"on": true})).unwrap();
     assert_eq!(crate::retouch_ui::clone_params(&app).unwrap()["wrap"], true);
     assert_eq!(clone_source_image(&mut app).unwrap()(30, 32).a(), 255, "the repeated source is visible before painting");
     let live = photocraft_engine::retouch_cmds::LiveRetouch::begin(
@@ -590,7 +590,7 @@ fn clone_healing_overlay_wraps_with_the_live_texture_at_source_edges() {
     .unwrap();
     let st = app.session.active().unwrap();
     assert_eq!(live.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(30, 32), [1.0; 4]);
-    app.ui.view.pattern_preview = false;
+    app.run("view.patternPreview", json!({"on": false})).unwrap();
     assert_eq!(clone_source_image(&mut app).unwrap()(30, 32).a(), 0);
 }
 
