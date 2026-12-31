@@ -278,3 +278,59 @@ fn lab_grayscale_and_deep_bit_depths_preserve_depth_and_transparency_doc() {
         assert!((gray_f32(&s, 3, 6, 1) - 0.0).abs() < 0.002);
     }
 }
+
+#[test]
+fn single_non_background_grayscale_splits_without_saved_channel_while_background_only_is_refused() {
+    // Single non-Background Grayscale layer without saved channels splits into Gray + Transparency.
+    let mut s = new_doc("doc", 8, 4, "gray", 8, "transparent");
+    {
+        let doc = Arc::make_mut(s.active_mut().unwrap().doc_mut());
+        doc.layers[0].name = "Layer 0".into();
+        let sf = doc.layers[0].surface_mut().unwrap();
+        let left = [0.25, 0.5].repeat(4 * 4);
+        sf.write_region(Rect::from_xywh(0, 0, 4, 4), &left);
+    }
+    s.execute("channel.split", json!({})).unwrap();
+    assert_eq!(doc_names(&s), ["doc_Gray", "doc_Layer 0 Transparency"]);
+    assert_eq!(s.active_index(), Some(1));
+    assert!((gray_f32(&s, 0, 1, 1) - 0.25).abs() < 0.01);
+    assert_eq!(gray_u8(&s, 0, 6, 1), 255);
+    assert!((gray_f32(&s, 1, 1, 1) - 0.5).abs() < 0.01);
+    assert_eq!(gray_u8(&s, 1, 6, 1), 0);
+
+    // Background-only Grayscale without saved channels is still refused.
+    let mut bg = new_doc("doc", 8, 4, "gray", 8, "white");
+    let err = bg.execute("channel.split", json!({})).unwrap_err();
+    assert!(err.to_string().contains("only one channel to split"), "unexpected error: {err}");
+}
+
+#[test]
+fn coverage_render_budget_includes_retained_color_samples() {
+    // 16384 x 16384 RGB at 36 bytes/px exceeds the 8 GiB MAX_DENSE_BYTES budget, while 32 bytes/px
+    // fits. Both full-opacity and reduced-opacity single-layer documents must be refused before
+    // allocating dense buffers.
+    let mut s = new_doc("huge", 16_384, 16_384, "rgb", 8, "transparent");
+    Arc::make_mut(s.active_mut().unwrap().doc_mut()).layers[0].opacity = 0.5;
+    let err = s.execute("channel.split", json!({})).unwrap_err();
+    assert!(err.to_string().contains("working memory"), "unexpected error: {err}");
+
+    // Directly verify `render_alpha_plane` enforces the combined budget for RGB (36 B/px) and CMYK (60 B/px).
+    let rgb_doc = s.active().unwrap().doc.clone();
+    let rgb_err = super::render_alpha_plane(&rgb_doc, ColorMode::Rgb, 16).unwrap_err();
+    assert!(rgb_err.to_string().contains("working memory"), "unexpected RGB error: {rgb_err}");
+
+    // 12800 x 12800 CMYK at 60 B/px (20 retained + 40 in `render_cmyk`) exceeds 8 GiB, while 44 B/px fits.
+    let mut cmyk_s = new_doc("huge_cmyk", 12_800, 12_800, "cmyk", 8, "transparent");
+    Arc::make_mut(cmyk_s.active_mut().unwrap().doc_mut()).layers[0].opacity = 0.5;
+    let cmyk_split_err = cmyk_s.execute("channel.split", json!({})).unwrap_err();
+    assert!(cmyk_split_err.to_string().contains("working memory"), "unexpected CMYK split error: {cmyk_split_err}");
+    let cmyk_doc = cmyk_s.active().unwrap().doc.clone();
+    let cmyk_err = super::render_alpha_plane(&cmyk_doc, ColorMode::Cmyk, 20).unwrap_err();
+    assert!(cmyk_err.to_string().contains("working memory"), "unexpected CMYK error: {cmyk_err}");
+
+    // 18000 x 18000 hidden RGB layer at 32 B/px (px + transparency + plane + gray_document staging) exceeds 8 GiB.
+    let mut hidden_s = new_doc("huge_hidden", 18_000, 18_000, "rgb", 8, "transparent");
+    Arc::make_mut(hidden_s.active_mut().unwrap().doc_mut()).layers[0].visible = false;
+    let hidden_err = hidden_s.execute("channel.split", json!({})).unwrap_err();
+    assert!(hidden_err.to_string().contains("working memory"), "unexpected hidden-layer error: {hidden_err}");
+}

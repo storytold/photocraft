@@ -142,16 +142,19 @@ fn render_split_pixels(doc: &Document, mode: ColorMode, white_transparent: bool,
     Ok((px, n, alpha))
 }
 
-/// Render `doc`'s final coverage (alpha) plane, including layer opacity and masks.
-fn render_alpha_plane(doc: &Document, mode: ColorMode) -> Result<Vec<f32>> {
+/// Render `doc`'s final coverage (alpha) plane, including layer opacity and masks,
+/// accounting for `retained_bytes_per_px` already held by the caller.
+fn render_alpha_plane(doc: &Document, mode: ColorMode, retained_bytes_per_px: u64) -> Result<Vec<f32>> {
     let area = doc.bounds();
     if mode == ColorMode::Cmyk {
-        crate::allocation::check_dense(area, 24, "reading this channel source")?;
+        // `render_cmyk` holds both the output buffer (20 B/px) and rendered tile buffers (20 B/px)
+        // simultaneously while assembling the composite.
+        crate::allocation::check_dense(area, 40u64.saturating_add(retained_bytes_per_px), "reading this channel source")?;
         if let Some(buf) = photocraft_compose::cmyk::render_cmyk(doc, area) {
             return Ok(buf.px.iter().map(|p| p[4]).collect());
         }
     }
-    crate::allocation::check_dense(area, 20, "reading this channel source")?;
+    crate::allocation::check_dense(area, 20u64.saturating_add(retained_bytes_per_px), "reading this channel source")?;
     let buf = photocraft_compose::render(doc, area);
     Ok(buf.px.iter().map(|p| p[3]).collect())
 }
@@ -175,7 +178,9 @@ pub(super) fn split(s: &mut Session, p: &Value) -> Result<Value> {
             let fmt = doc.pixel_format();
             let n = fmt.channels();
             let npx = (area.width() as usize).saturating_mul(area.height() as usize);
-            crate::allocation::check_dense(area, ((n as u64).saturating_add(1)).saturating_mul(4), "reading this channel source")?;
+            // Account for `px` (n*4), transparency plane (4), extracted channel plane (4),
+            // and `gray_document`'s 2-channel staging buffer (8) held simultaneously.
+            crate::allocation::check_dense(area, ((n as u64).saturating_add(4)).saturating_mul(4), "reading this channel source")?;
             let white = white_native(mode, &fmt);
             let mut px = Vec::with_capacity(npx.saturating_mul(n));
             for _ in 0..npx {
@@ -192,6 +197,9 @@ pub(super) fn split(s: &mut Session, p: &Value) -> Result<Value> {
                 || layer.opacity < 1.0
                 || layer.fill_opacity < 1.0;
             if unmasked_differs {
+                let retained = (doc.pixel_format().channels() as u64).saturating_mul(4);
+                let peak = if mode == ColorMode::Cmyk { 40u64 } else { 20u64 }.saturating_add(retained);
+                crate::allocation::check_dense(area, peak, "reading this channel source")?;
                 let mut color_doc = (*doc).clone();
                 if let Some(l) = color_doc.layers.first_mut() {
                     l.mask = None;
@@ -200,7 +208,7 @@ pub(super) fn split(s: &mut Session, p: &Value) -> Result<Value> {
                     l.fill_opacity = 1.0;
                 }
                 let (px, n, _) = render_split_pixels(&color_doc, mode, true, false)?;
-                let alpha = render_alpha_plane(&doc, mode)?;
+                let alpha = render_alpha_plane(&doc, mode, (n as u64).saturating_mul(4))?;
                 (px, n, Some((layer.name.as_str(), alpha)))
             } else {
                 let (px, n, alpha) = render_split_pixels(&doc, mode, true, true)?;
