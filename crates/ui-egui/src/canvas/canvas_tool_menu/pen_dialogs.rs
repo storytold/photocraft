@@ -1,6 +1,6 @@
 //! The path dialogs of the Pen's canvas menu, the Paths panel and the Pen options bar: Make
-//! Selection, Stroke Path, Fill Path, Clipping Path, Transform Path, Define Custom Shape and Make
-//! Work Path. Each is a `ParamDialog` opened through `dialogs::params::open_param`, which gives it
+//! Selection, Stroke Path, Fill Path, Clipping Path, Transform Path, Define Custom Shape, New Path
+//! and Make Work Path. Each is a `ParamDialog` opened through `dialogs::params::open_param`, which gives it
 //! the remembered-values key `photocraft.<command>`. Fill Path remembers every row (#29250) and Stroke
 //! Path its Simulate Pressure (#10527). Make Selection's Feather Radius and Anti-aliased open with the
 //! values the engine keeps for `path.toSelection` (#29272) and Clipping Path's Flatness at the document's
@@ -22,8 +22,8 @@ use crate::dialogs::blend_options::{PRESERVE, forced_preserve_transparency, pres
 use crate::state::Tool;
 
 /// The commands this family's dialogs run.
-const COMMANDS: [&str; 7] =
-    ["edit.defineCustomShape", "path.toSelection", "path.fill", "path.stroke", "path.clippingPath.set", "path.transform", "select.toWorkPath"];
+const COMMANDS: [&str; 8] =
+    ["edit.defineCustomShape", "path.toSelection", "path.fill", "path.stroke", "path.clippingPath.set", "path.transform", "path.set", "select.toWorkPath"];
 
 /// The brush-based tools Stroke Path can stroke with: `path.stroke`'s `tool`, its label and the tool
 /// whose brush it paints with.
@@ -216,6 +216,12 @@ fn work_path_params(_: &PhotocraftApp) -> Vec<Param> {
     vec![number("tolerance", "Tolerance:", (0.5, 10.0), 2.0, 1)]
 }
 
+/// New Path dialog (Alt-click on the Paths panel's Create New Path button, #31553): one Name field,
+/// pre-filled with the next free saved-path name and selected on open.
+fn new_path_params(_: &PhotocraftApp) -> Vec<Param> {
+    vec![plain("name", "Name:", ParamKind::text("Path 1")).select_on_focus()]
+}
+
 /// Opens the dialog of `command` for the path `name` (the Paths panel menu, Alt-click on its Stroke
 /// button, the Pen's canvas menu). `name` is unused by Make Work Path, which acts on the selection.
 pub(crate) fn open(app: &mut PhotocraftApp, command: &str, name: &str) {
@@ -251,6 +257,7 @@ fn open_with(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: Optio
         "path.stroke" => stroke_params,
         "path.clippingPath.set" => clipping_params,
         "path.transform" => transform_params,
+        "path.set" => new_path_params,
         "select.toWorkPath" => work_path_params,
         _ => return,
     };
@@ -285,7 +292,9 @@ fn open_with(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: Optio
     let stroke_subpath = app.ui.tool == Tool::PathSelection && subpaths.is_some_and(|s| s.len() == 1);
     let title = title(command, subpaths, stroke_subpath);
     crate::dialogs::params::open_param(app, command, fields, Value::Null, move |fields: &mut DialogFields| {
-        ParamDialog::command(key.clone(), tl!(title).to_string(), rows.clone()).values(Bind::bound(fields)).opens_on_field(key == "edit.defineCustomShape")
+        ParamDialog::command(key.clone(), tl!(title).to_string(), rows.clone())
+            .values(Bind::bound(fields))
+            .opens_on_field(matches!(key.as_str(), "edit.defineCustomShape" | "path.set"))
     });
 }
 
@@ -302,6 +311,7 @@ fn title(command: &str, subpaths: Option<&[usize]>, stroke_subpath: bool) -> &'s
         "path.stroke" => "Stroke Path",
         "path.clippingPath.set" => "Clipping Path",
         "path.transform" => "Transform Path",
+        "path.set" => "New Path",
         _ => "Make Work Path",
     }
 }
@@ -320,6 +330,17 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
         }
         "path.fill" => remember_fill(app, ctx, &result),
         "path.stroke" => result.remember(ctx),
+        "path.set" => {
+            let name = result.fields.text("name").map(str::trim).unwrap_or_default();
+            if !name.is_empty() {
+                app.ui.selected_path_saved = name == "layer";
+                app.ui.selected_path = Some(name.to_owned());
+                app.ui.direct_selection.escape_hidden = None;
+                app.ui.freeform_enter_ready = None;
+                app.ui.direct_selection.escape_work = None;
+                crate::direct_select::clear_stale_escape(app);
+            }
+        }
         _ => {}
     }
 }
@@ -337,6 +358,15 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
         let message = tl!("You must specify a name for the shape.");
         crate::dialogs::alerts::show(app, Alert::new(tl!("Shape Name"), message));
         return Err(Label::from(message));
+    }
+    if result.key == "path.set" {
+        let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
+        if name.is_empty() || name.eq_ignore_ascii_case("work") || name == "Work Path" {
+            return Err(Label::from(tl!("Enter a name for the new path.")));
+        }
+        if app.session.active().is_some_and(|st| st.doc.paths.iter().any(|p| p.name == name)) {
+            return Err(Label::from(tl!("A path with that name already exists.")));
+        }
     }
     // A second shape of a taken name keys both shapes by group and position: the Shapes panel's selection and the
     // Custom Shape tool's shape get their shapes' new keys, as after a panel rename (#14291).
@@ -427,6 +457,14 @@ fn command_params(app: &PhotocraftApp, result: &ParamResult) -> Option<Value> {
             "scaleY": num("scaleY", 1.0),
             "angle": num("angle", 0.0),
         }),
+        "path.set" => {
+            let trimmed = name.trim();
+            let mut set = json!({"name": trimmed, "path": {"subpaths": []}, "historyName": "New Path"});
+            if trimmed == "layer" {
+                set["saved"] = json!(true);
+            }
+            set
+        }
         "select.toWorkPath" => json!({"tolerance": num("tolerance", 2.0)}),
         _ => return None,
     };
