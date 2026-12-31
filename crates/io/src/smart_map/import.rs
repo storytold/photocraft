@@ -21,7 +21,7 @@ pub(crate) const fn code(c: &[u8; 4]) -> i32 {
     i32::from_be_bytes(*c)
 }
 
-const KNOWN: [Known; 57] = [
+const KNOWN: [Known; 58] = [
     Known { class: "GsnB", filter_id: code(b"GsnB"), name: "Gaussian Blur...", command: "filter.blur.gaussianBlur" },
     Known { class: "boxblur", filter_id: 840, name: "Box Blur...", command: "filter.blur.boxBlur" },
     Known { class: "MtnB", filter_id: code(b"MtnB"), name: "Motion Blur...", command: "filter.blur.motionBlur" },
@@ -73,6 +73,7 @@ const KNOWN: [Known; 57] = [
     // Smart Sharpen has a numeric filterID and a stringID class, like Box Blur.
     Known { class: SMART_SHARPEN, filter_id: 1131, name: "Smart Sharpen...", command: "filter.sharpen.smartSharpen" },
     Known { class: "DstS", filter_id: code(b"DstS"), name: "Dust & Scratches...", command: "filter.noise.dustAndScratches" },
+    Known { class: REDUCE_NOISE, filter_id: 773, name: "Reduce Noise...", command: "filter.noise.reduceNoise" },
     // Distort (Photoshop 27, `corpus`-style check: one smart object per filter saved from Photoshop
     // and read back).
     Known { class: "Pnch", filter_id: code(b"Pnch"), name: "Pinch...", command: "filter.distort.pinch" },
@@ -148,6 +149,99 @@ fn smart_sharpen_params(f: &Descriptor) -> Option<J> {
         Some(_) => return None,
     }
     Some(J::Object(out))
+}
+
+// ---------- Reduce Noise ----------
+//
+// Measured in Photoshop (#31788):
+//
+// ```text
+// Reduce Noise (filterID 773): denoise { channelDenoise VlLs of channelDenoiseParams { Chnl obj (one
+//   enumerated Chnl item: Cmps | Rd   | Grn  | Bl  ), Amnt long, EdgF long (left out when Amnt is 0) }, ClNs UntF #Prc,
+//   Shrp UntF #Prc, removeJPEGArtifact bool, preset TEXT }
+// ```
+//
+// The `composite` entry is PhotoCraft's Strength and Preserve Details; a red, green or blue entry
+// above 0 is per-channel noise reduction, which PhotoCraft does not render yet (#30161), so such a
+// filter keeps its entry verbatim. `preset` names the dialog's preset only: accepted on open, not
+// kept, written as `Default`. A missing setting takes the value Photoshop's scripting gives it,
+// except Reduce Color Noise, which Photoshop requires.
+
+pub(super) const REDUCE_NOISE: &str = "denoise";
+
+const REDUCE_NOISE_KEYS: [&str; 5] = ["channelDenoise", "ClNs", "Shrp", "removeJPEGArtifact", "preset"];
+
+/// The channel of a `channelDenoiseParams` entry: a reference to one channel, as Levels and Curves
+/// write it, by its code or its long name.
+fn denoise_channel(v: &Value) -> Option<&'static str> {
+    let Value::Reference(items) = v else { return None };
+    let [ReferenceItem::Enumerated { class, type_id, value }] = items.as_slice() else { return None };
+    let channel = |id: &Id| id.is("Chnl") || id.is("channel");
+    if !channel(&class.class_id) || !channel(type_id) {
+        return None;
+    }
+    [("Cmps", "composite", "composite"), ("Rd  ", "red", "red"), ("Grn ", "grain", "green"), ("Bl  ", "blue", "blue")]
+        .into_iter()
+        .find(|(code, long, _)| value.is(code) || value.is(long))
+        .map(|(_, _, ours)| ours)
+}
+
+/// `filter.noise.reduceNoise` params; `None` for a setting PhotoCraft doesn't render or a value
+/// out of its range.
+fn reduce_noise_params(f: &Descriptor) -> Option<J> {
+    if !only_keys(f, &REDUCE_NOISE_KEYS) {
+        return None;
+    }
+    let (mut strength, mut preserve) = (6, 60);
+    match f.get("channelDenoise") {
+        None => {}
+        Some(Value::List(entries)) => {
+            let mut composite = false;
+            for entry in entries {
+                let Value::Descriptor(e) = entry else { return None };
+                if !e.class_id.is("channelDenoiseParams") || !only_keys(e, &["Chnl", "Amnt", "EdgF"]) {
+                    return None;
+                }
+                let amount = int_in(e, "Amnt", 0, 10)?;
+                let detail = match e.get("EdgF") {
+                    None => 60,
+                    Some(_) => int_in(e, "EdgF", 0, 100)?,
+                };
+                match denoise_channel(e.get("Chnl")?)? {
+                    "composite" if !composite => {
+                        composite = true;
+                        (strength, preserve) = (amount, detail);
+                    }
+                    // A second composite entry: which one counts is not known.
+                    "composite" => return None,
+                    // A red, green or blue entry at 0 renders as none at all.
+                    _ if amount == 0 => {}
+                    _ => return None,
+                }
+            }
+        }
+        Some(_) => return None,
+    }
+    let remove_jpeg = match f.get("removeJPEGArtifact") {
+        None => false,
+        Some(Value::Boolean(b)) => *b,
+        Some(_) => return None,
+    };
+    match f.get("preset") {
+        None | Some(Value::Text(_)) => {}
+        Some(_) => return None,
+    }
+    let sharpen = match f.get("Shrp") {
+        None => 25.0,
+        Some(_) => unit_in(f, "Shrp", b"#Prc", 0.0, 100.0)?,
+    };
+    Some(json!({
+        "strength": strength,
+        "preserveDetails": preserve,
+        "reduceColorNoise": unit_in(f, "ClNs", b"#Prc", 0.0, 100.0)?,
+        "sharpenDetails": sharpen,
+        "removeJpegArtifact": remove_jpeg,
+    }))
 }
 
 /// Photoshop enum codes ↔ PhotoCraft parameter values, per filter setting.
@@ -660,6 +754,7 @@ fn pixel_filter_params(class: &str, f: &Descriptor, item: &Descriptor) -> Option
         ("ClrH", Some(f)) => color_halftone_params(f)?,
         ("Embs", Some(f)) => json!({"angle": int(f, "Angl")?, "height": int(f, "Hght")?, "amount": int(f, "Amnt")?}),
         (SMART_SHARPEN, Some(f)) => smart_sharpen_params(f)?,
+        (REDUCE_NOISE, Some(f)) => reduce_noise_params(f)?,
         ("DstS", Some(f)) => {
             if f.items.iter().any(|(k, _)| !k.is("Rds ") && !k.is("Thsh")) {
                 return None;
