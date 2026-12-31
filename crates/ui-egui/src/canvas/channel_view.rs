@@ -8,10 +8,11 @@
 //! (opaque, through the canvas display transform); elsewhere the picture stays transparent, so the
 //! normal canvas shows. This is a screen approximation, not a press proof: each ink is its stored
 //! display colour blended by the Multichannel overprint formula (multiply at solidity 0, cover at
-//! solidity 1) over the sampled composite. With the colour channels hidden, or in a Multichannel
-//! document, the inks whose eyes are on are the picture: several print over white paper, and one
-//! alone shows as a grayscale picture, dark where the ink is solid. The canvas draws the view as a
-//! raster source (`raster_source::ChannelOverlay`), which redraws only the damage of each change.
+//! solidity 1) over the sampled composite. With the colour channels hidden, the inks whose eyes are
+//! on are the picture: several print over white paper, and one alone is a grayscale picture, dark
+//! where the ink is solid. So is the only ink of a Multichannel document, visible alone
+//! (`lone_ink_px`). The canvas draws the view as a raster source
+//! (`raster_source::ChannelOverlay`), which redraws only the damage of each change.
 
 use egui::Color32;
 use photocraft_color::PixelFormat;
@@ -269,37 +270,16 @@ fn is_spot_ink(doc: &Document, i: usize) -> bool {
         || photocraft_compose::multichannel::is_overprint_spot(doc, i)
 }
 
-/// The colour channels of `doc` that `v` shows. A Multichannel document has no colour channels of its
-/// own: once its inks have eyes, those alone say what shows (#15673), and the composite, which prints
-/// every channel, is the picture only while every one of them is on.
-fn visible_colors(doc: &Document, v: &ChannelView) -> usize {
-    let colors = color_count(doc);
-    let has_eye = |i: usize| v.alpha_shown(i) || v.alpha_eye_was_set(i);
-    if !(0..doc.channels.len()).any(|i| doc.mode == ColorMode::Multichannel && is_spot_ink(doc, i) && has_eye(i)) {
-        return v.visible_colors(colors);
-    }
-    if prints_every_channel(doc, v) { colors } else { 0 }
-}
-
-/// Whether every channel of the Multichannel document `doc` is an ink with its eye on: the composite
-/// is then the picture.
-fn prints_every_channel(doc: &Document, v: &ChannelView) -> bool {
-    doc.mode == ColorMode::Multichannel && !doc.channels.is_empty() && (0..doc.channels.len()).all(|i| is_spot_ink(doc, i) && v.alpha_shown(i))
-}
-
-/// Whether `v` shows inks over white paper: no colour channel shows, and an ink is not the only
-/// channel shown, which is a grayscale picture. With every ink of a Multichannel document switched
-/// off, the bare paper is left.
+/// Whether `v` shows inks over white paper: every colour channel is hidden, and an ink is not the
+/// only channel shown, which is a grayscale picture. With colour channels visible the composite
+/// stays the base, in Multichannel documents too.
 fn shows_spot_picture(doc: &Document, v: &ChannelView) -> bool {
-    if visible_colors(doc, v) > 0 {
+    if v.visible_colors(color_count(doc)) > 0 {
         return false;
     }
     let shown: Vec<usize> = (0..doc.channels.len()).filter(|&i| v.alpha_shown(i)).collect();
     let quick = doc.quick_mask.is_some() && !v.quick_mask_hidden;
     let masks = usize::from(quick) + usize::from(v.shown_layer_mask(doc).is_some());
-    if shown.is_empty() && masks == 0 {
-        return doc.mode == ColorMode::Multichannel && doc.channels.iter().any(|c| c.spot.is_some());
-    }
     shown.iter().any(|&i| is_spot_ink(doc, i)) && shown.len() + masks > 1
 }
 
@@ -338,13 +318,7 @@ pub(crate) fn proxy_matches(doc: &Document) -> bool {
 /// Whether `v` shows just the composite of `doc`. The only ink of a Multichannel document is the
 /// picture outside Quick Mask whatever its eye says, and one visible channel is grayscale.
 fn shows_composite(doc: &Document, v: &ChannelView) -> bool {
-    let plain = if prints_every_channel(doc, v) {
-        // The composite prints the inks: their eyes ask for nothing more while all of them are on.
-        (doc.quick_mask.is_none() || v.quick_mask_hidden) && v.shown_layer_mask(doc).is_none()
-    } else {
-        v.is_plain(doc) && !shows_spot_picture(doc, v)
-    };
-    plain && (doc.quick_mask.is_some() || lone_ink(doc).is_none())
+    v.is_plain(doc) && (doc.quick_mask.is_some() || lone_ink(doc).is_none())
 }
 
 /// The ink of a Multichannel document that has no other channel.
@@ -434,21 +408,18 @@ fn render_with_source(
         return Some(picture.px(r, factor));
     }
     let colors = color_count(doc);
-    let vis = visible_colors(doc, v);
+    let vis = v.visible_colors(colors);
     let (w, h) = (r.width().div_ceil(factor), r.height().div_ceil(factor));
     let n = (w * h) as usize;
-    // The composite below prints every ink of a Multichannel document already.
-    let printed = prints_every_channel(doc, v);
-    let mut overlays: Vec<usize> = (0..doc.channels.len()).filter(|i| !printed && v.alpha_shown(*i)).collect();
+    let mut overlays: Vec<usize> = (0..doc.channels.len()).filter(|i| v.alpha_shown(*i)).collect();
     let gray = |s: &Surface| sample(s, r, factor).into_iter().map(|g| [g, g, g, 1.0]).collect();
     // Spot inks preview with Color Settings › Spot's dot gain, as Photoshop shows them.
     let gain = photocraft_compose::multichannel::spot_dot_gain();
-    let quick_shown = doc.quick_mask.is_some() && !v.quick_mask_hidden;
     let spot_base = shows_spot_picture(doc, v);
     // Visible spot channels print as inks in panel order (over the composite when colour channels
     // are visible, or over white paper when spot channels are the picture), before alpha channel
     // and Quick Mask rubyliths.
-    let spots: Vec<(photocraft_compose::multichannel::Ink, Vec<f32>)> = if spot_base || vis > 0 {
+    let spots: Vec<(photocraft_compose::multichannel::Ink, Vec<f32>)> = if spot_base || (doc.mode != ColorMode::Multichannel && vis > 0) {
         let spot_ids: Vec<usize> = overlays.iter().copied().filter(|&i| is_spot_ink(doc, i)).collect();
         overlays.retain(|i| !spot_ids.contains(i));
         // The ink colours are converted once per render, and only when there are inks to print.
@@ -465,7 +436,7 @@ fn render_with_source(
     };
     // No ink, and no alpha channel, Quick Mask or layer mask shown over the composite: nothing to
     // draw, so no all-transparent texture either.
-    if vis == colors && inked.is_empty() && overlays.is_empty() && !quick_shown && shown_mask.is_none() {
+    if vis == colors && inked.is_empty() && overlays.is_empty() && (doc.quick_mask.is_none() || v.quick_mask_hidden) && shown_mask.is_none() {
         return None;
     }
     // Several alphas and masks with no colour channel left are tints over white, as they are over
@@ -596,8 +567,8 @@ fn render_with_source(
     for (k, ch) in overlays.into_iter().chain(quick).enumerate() {
         // Saved channels store the gray they show; the Quick Mask stores selection strength.
         let coverage = |x: f32| if k < saved { ch.saved_overlay_coverage(x) } else { ch.overlay_coverage(x) };
-        // The inks printed above are gone from the list; a spot channel left here is not one of them,
-        // as in an Indexed document. It shows more solid as solidity rises.
+        // Spot channels reach here only in Multichannel documents, whose composite already prints
+        // them: they show more solid as solidity rises.
         let (color, opacity) = match ch.spot {
             Some((ink, solidity)) => (ink, 0.5 + 0.5 * solidity),
             None => (ch.color, ch.opacity),

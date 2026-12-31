@@ -1,6 +1,5 @@
 use super::before_image_cmds::BeforeImage;
 use super::{Arc, Document, History, LayerId, LayerTarget, channel_cmds, float_cmds, history_cmds, symmetry_cmds};
-use photocraft_color::ColorMode;
 
 /// The ⌥-click solo state: the layer shown alone and every layer's visibility before.
 pub type ShowOnly = (LayerId, Vec<(LayerId, bool)>);
@@ -355,13 +354,10 @@ impl DocState {
         history.set_current_layers(target.clone());
         let saved_channels = channels_by_name(&doc);
         // Spot channels open visible, printing over the composite; alpha channels open hidden. The
-        // inks of a Multichannel document are its picture, so they open visible too (#15673).
-        let opens_visible = |i: usize| {
-            photocraft_compose::multichannel::is_overprint_spot(&doc, i)
-                || doc.mode == ColorMode::Multichannel && doc.channels.get(i).is_some_and(|c| c.spot.is_some())
-        };
+        // only ink of a Multichannel document is its picture, so it opens visible too.
+        let lone_ink = channel_cmds::is_lone_ink(&doc);
         let channel_view = channel_cmds::ChannelView {
-            alpha_visible: (0..doc.channels.len()).map(opens_visible).collect(),
+            alpha_visible: (0..doc.channels.len()).map(|i| lone_ink || photocraft_compose::multichannel::is_overprint_spot(&doc, i)).collect(),
             channels: doc.channel_ids(),
             ..Default::default()
         };

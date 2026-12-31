@@ -384,7 +384,7 @@ fn channel_after_delete(doc: &Document, i: usize) -> Option<usize> {
 pub use crate::state::QuickMaskOptions;
 
 /// Whether `doc` is a Multichannel document whose only channel is an ink.
-fn is_lone_ink(doc: &Document) -> bool {
+pub(crate) fn is_lone_ink(doc: &Document) -> bool {
     doc.mode == ColorMode::Multichannel && matches!(doc.channels.as_slice(), [ink] if ink.spot.is_some())
 }
 
