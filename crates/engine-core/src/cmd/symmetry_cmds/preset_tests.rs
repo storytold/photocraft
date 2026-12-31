@@ -141,3 +141,60 @@ fn saved_counts_drive_painting_without_changing_the_path_on_reactivation() {
         assert_eq!(s.active().unwrap().doc.paths[0].symmetry.as_ref().unwrap().stored_count, count);
     }
 }
+
+#[test]
+fn edits_and_transform_symmetry_keep_outline_when_stored_count_differs() {
+    let radial = symmetry::RADIAL_SEGMENTS;
+    let spoke_ends = |s: &Session| -> Vec<[f64; 2]> {
+        s.active().unwrap().doc.paths[0]
+            .path
+            .subpaths
+            .iter()
+            .map(|sub| {
+                let p = sub.knots.last().unwrap().anchor;
+                [p.x, p.y]
+            })
+            .collect()
+    };
+    for (mode, count, axes) in [
+        (SymmetryMode::Radial, Some(5), 5),
+        (SymmetryMode::Radial, Some(0), *radial.start()),
+        (SymmetryMode::Radial, Some(100), *radial.end()),
+        (SymmetryMode::Mandala, Some(4), 4),
+    ] {
+        let mut s = session(8, "rgb");
+        let outline = PresetSymmetry::new(mode, [40.0, 30.0], 0.0).unwrap().with_axes(7).unwrap();
+        let path = preset_path(&outline, [81, 61]).unwrap();
+        let symmetry = PathSymmetry { preset: Some(mode.id().into()), stored_count: count, active: true };
+        let mut doc = (*s.active().unwrap().doc).clone();
+        doc.paths.push(NamedPath { name: "Guide".into(), path, symmetry: Some(symmetry), psd_raw: None });
+        s.add_document(doc, None);
+
+        let before = spoke_ends(&s);
+        assert_eq!(before.len(), 7);
+
+        // Plain translation via Transform Symmetry moves the 7-spoke outline without replacing it.
+        s.execute("paint.transformSymmetry", json!({"matrix": [1, 0, 0, 1, 10, 5]})).unwrap();
+        let after_move = spoke_ends(&s);
+        assert_eq!(after_move.len(), 7, "{mode:?} {count:?}: translation kept 7 spokes");
+        for (a, b) in before.iter().zip(&after_move) {
+            assert!((b[0] - (a[0] + 10.0)).abs() < 1e-6 && (b[1] - (a[1] + 5.0)).abs() < 1e-6, "{a:?} -> {b:?}");
+        }
+        assert_eq!(s.active().unwrap().symmetry.as_ref().unwrap().preset().unwrap().axes, axes);
+        assert_eq!(s.active().unwrap().doc.paths[0].symmetry.as_ref().unwrap().stored_count, count);
+
+        // Canvas crop (redraw_bound_path) also keeps the moved 7-spoke outline.
+        s.execute("image.crop", json!({"x": 5, "y": 5, "width": 70, "height": 50})).unwrap();
+        let after_crop = spoke_ends(&s);
+        assert_eq!(after_crop.len(), 7, "{mode:?} {count:?}: crop kept 7 spokes");
+        for (a, b) in after_move.iter().zip(&after_crop) {
+            assert!((b[0] - (a[0] - 5.0)).abs() < 1e-6 && (b[1] - (a[1] - 5.0)).abs() < 1e-6, "{a:?} -> {b:?}");
+        }
+        assert_eq!(s.active().unwrap().symmetry.as_ref().unwrap().preset().unwrap().axes, axes);
+        assert_eq!(s.active().unwrap().doc.paths[0].symmetry.as_ref().unwrap().stored_count, count);
+
+        // Non-uniform stretch still squares up the axes when spokes leave even spacing.
+        s.execute("paint.transformSymmetry", json!({"matrix": [2, 0, 0, 1, 0, 0]})).unwrap();
+        assert_eq!(spoke_ends(&s).len(), usize::from(axes), "{mode:?} {count:?}: uneven stretch redraws at active axes");
+    }
+}

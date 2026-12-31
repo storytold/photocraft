@@ -290,12 +290,21 @@ pub(crate) fn draws(preset: &PresetSymmetry, named: &NamedPath) -> bool {
     // The axes are lines: a turn of half a circle draws the same ones. Radial's rays need a whole one.
     let period = if preset.mode == SymmetryMode::Radial { 360.0 } else { 180.0 };
     let turn = (preset.rotation - drawn.rotation).rem_euclid(period);
+    // A PSD path with a stored count keeps its own outline independently of that count (#25764, #35773),
+    // so check that the outline's spokes still match its own even spacing rather than `preset.axes`.
+    let outline_axes = if preset.has_axes() && named.symmetry.as_ref().is_some_and(|s| s.stored_count.is_some()) {
+        let Ok(axes) = u8::try_from(named.path.subpaths.len()) else { return false };
+        axes
+    } else {
+        preset.axes
+    };
+    let outline = PresetSymmetry { axes: outline_axes, ..*preset };
     preset.mode == drawn.mode
         && preset.axes == drawn.axes
         && close(preset.center[0], drawn.center[0])
         && close(preset.center[1], drawn.center[1])
         && (turn < 1e-6 || period - turn < 1e-6)
-        && draws_every_axis(preset, &named.path, period)
+        && draws_every_axis(&outline, &named.path, period)
 }
 
 /// Whether the subpaths of `path` run along the axes of `preset`, in any order (a reflection keeps
