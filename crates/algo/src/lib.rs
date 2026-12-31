@@ -24,6 +24,8 @@ mod add_noise_dither_tests;
 mod add_noise_strength_tests;
 pub mod art_history;
 mod artistic;
+#[cfg(test)]
+mod artistic_fresco_tests;
 mod artistic_fx;
 #[cfg(test)]
 mod artistic_poster_edges_tests;
