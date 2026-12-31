@@ -393,7 +393,10 @@ fn apply_item(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => v.as_bool().ok_or_else(|| bad(CMD, "`colorOverlay` must be true or false"))?,
     };
     let asset = s.libraries()?.asset(&library.id, item).map_err(EngineError::Other)?;
-    if p.get("range").is_some_and(|v| !v.is_null()) {
+    if let Some(range) = p.get("range") {
+        if !range.as_array().is_some_and(|ends| ends.len() == 2 && ends.iter().all(Value::is_u64)) {
+            return Err(bad(CMD, "`range` must be [start,end], two positions in the text"));
+        }
         let one_layer = p.get("layers").and_then(Value::as_array).is_some_and(|ids| ids.len() == 1);
         if overlay || !one_layer || !matches!(asset, Asset::Color { .. }) {
             return Err(bad(CMD, "`range` is for a color on the text of the one layer in `layers`"));
@@ -504,7 +507,7 @@ fn restyle(s: &mut Session, ids: &[LayerId], range: Option<&Value>, label: &str,
             end += run.len;
             let mut style = run.style.clone();
             change(&mut style);
-            style == run.style || (run.len > 0 && (end <= from || start >= to))
+            style == run.style || (run.len > 0 && (from == to || end <= from || start >= to))
         })
     };
     if ids.iter().all(has_it) {

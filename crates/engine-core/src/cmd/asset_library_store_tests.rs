@@ -532,17 +532,23 @@ fn a_color_on_some_characters_keeps_its_inks() {
     let library = create(&mut s, "Mine");
     let inks = json!({"model": "cmyk", "values": [100, 0, 50, 0]});
     let item = add(&mut s, &library, json!({"type": "color", "color": inks}));
-    let params = json!({"library": library, "item": item, "layers": [text], "range": [0, 2]});
+    let params = json!({"library": library, "item": item, "layers": [text]});
     let before = s.active().unwrap().history.past_len();
-    for _ in 0..2 {
-        run(&mut s, "library.applyItem", params.clone());
+    for range in [json!([1, 1]), json!([0, 2]), json!([0, 2])] {
+        let mut params = params.clone();
+        params["range"] = range;
+        run(&mut s, "library.applyItem", params);
     }
     let state = s.active().unwrap();
-    assert_eq!(state.history.past_len(), before + 1, "the second time nothing is left to change");
+    assert_eq!(state.history.past_len(), before + 1, "no characters, or none left to change, make no state");
     let Some(LayerContent::Text(type_layer)) = state.doc.layer(photocraft_doc::LayerId(text)).map(|l| &l.content) else { panic!("type") };
     let runs = type_layer.char_runs();
     assert_eq!((runs.len(), runs[0].len, runs[0].style.color.c), (2, 2, [1.0, 0.0, 0.5, 0.0]));
-    assert!(s.execute("library.applyItem", json!({"library": library, "item": item, "range": [0, 2]})).is_err());
+    for wrong in [json!({"range": [0, 2]}), json!({"layers": [text], "range": [0]}), json!({"layers": [text], "range": "all"})] {
+        let mut params = json!({"library": library, "item": item});
+        params.as_object_mut().unwrap().extend(wrong.as_object().unwrap().clone());
+        assert!(s.execute("library.applyItem", params).is_err());
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
