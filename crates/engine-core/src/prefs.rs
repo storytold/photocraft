@@ -2742,6 +2742,37 @@ impl std::ops::Deref for ToolColors {
     }
 }
 
+/// A brush preset a preference names: its name and how many presets of that name come before it. Stored as the name
+/// alone for the first one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "StoredBrushRef", into = "StoredBrushRef")]
+pub struct BrushRef {
+    pub name: String,
+    pub occurrence: usize,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum StoredBrushRef {
+    Name(String),
+    Later { name: String, occurrence: usize },
+}
+
+impl From<StoredBrushRef> for BrushRef {
+    fn from(stored: StoredBrushRef) -> Self {
+        match stored {
+            StoredBrushRef::Name(name) => Self { name, occurrence: 0 },
+            StoredBrushRef::Later { name, occurrence } => Self { name, occurrence },
+        }
+    }
+}
+
+impl From<BrushRef> for StoredBrushRef {
+    fn from(BrushRef { name, occurrence }: BrushRef) -> Self {
+        if occurrence == 0 { Self::Name(name) } else { Self::Later { name, occurrence } }
+    }
+}
+
 /// All preferences. JSON keys are the `edit.preferences.<section>` ids.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -2886,6 +2917,11 @@ pub struct Preferences {
     /// Recently Used Colors (`"#rrggbb"`, newest first), shown by the shape Fill and Stroke
     /// popovers and kept between sessions as in Photoshop. Owned by the shell.
     pub recent_colors: Vec<String>,
+    /// The brush presets used last (newest first), shown by Window › Recent Brushes. Owned by the shell.
+    pub recent_brushes: Vec<BrushRef>,
+    /// The brush presets pinned in Window › Recent Brushes (in the order they were pinned). A pinned brush is not in
+    /// `recent_brushes`. Owned by the shell.
+    pub pinned_brushes: Vec<BrushRef>,
     /// File › Scripts › Script Events Manager: event → script bindings.
     pub script_events: ScriptEvents,
     /// Layer Mask Display Options: the layer mask rubylith's colour and opacity.

@@ -84,6 +84,7 @@ impl PhotocraftApp {
         self.sync_views();
         if !shortcuts::measuring(self) {
             crate::brush_picker::note_recent(self);
+            crate::brush_panel::recent::note(self, ctx);
         }
         // A preset picked while Brush Settings is closed or on another page still scrolls its grid later (#28355).
         crate::brush_sections::note_preset_change(self);

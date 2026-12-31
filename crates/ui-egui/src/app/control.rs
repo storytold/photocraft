@@ -57,6 +57,10 @@ impl PhotocraftApp {
             crate::canvas::compare_split::settle(self);
             // No frame runs between two requests: a pattern this one replaced on the Brush is noted before the next.
             crate::paint_mouse::forget_replaced_reset_pattern(self);
+            // Nor does the frame's note see the brush this one picked if the next picks another.
+            if !crate::shortcuts::measuring(self) {
+                crate::brush_panel::recent::track(self);
+            }
         }
         self.control = Some(channel);
     }

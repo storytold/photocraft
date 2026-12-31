@@ -223,8 +223,8 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// Modifier Keys panel the latched keys, which their use releases, the Properties panel the colour its well's open
 /// Color Picker previews, the answer that picker left and whether a job holds the active document, the Histogram the adjustment preview it counts and the
 /// histograms its worker lands (`histogram_panel::update`, with no command). Brush
-/// Settings and Brushes show the brush and its presets; Color, Swatches, Gradients and the Gradient Editor show the
-/// colours, and so do Properties (a shape layer's fill and stroke swatches, a gradient fill's Foreground and
+/// Settings, Brushes and Recent Brushes show the brush and its presets; Color, Swatches, Gradients and the Gradient
+/// Editor show the colours, and so do Properties (a shape layer's fill and stroke swatches, a gradient fill's Foreground and
 /// Background stops, the adjustment editors' swatches) and Character (the colour of new type is the foreground, unless a tool preset set it).
 /// The Plugins panel shows the installed plug-ins and what greys them.
 /// Character and Paragraph show the type defaults, and they and Properties the values at the caret or selection of the
@@ -360,6 +360,7 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             let tool = (crate::paint_mouse::has_brush_picker(app.ui.tool), crate::paint_mouse::has_brush_preset(app));
             settings(app, (brush(app), tool, app.ui.brushes_panel.revision()))
         }
+        "recentBrushes" => settings(app, (brush(app), app.ui.recent_brushes_panel.revision())),
         // Its buttons grey with their commands.
         "adjustments" => version(app, refusals(app)),
         // Its rows are the installed plug-ins, which grey with their command.
