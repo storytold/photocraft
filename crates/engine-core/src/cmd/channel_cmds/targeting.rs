@@ -521,6 +521,11 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     if let Some(r) = crate::edit_cmds::auto_target_enabled(s, id, p) {
         return Some(r);
     }
+    if id == crate::adjust_cmds::VIBRANCE_ID
+        && let Some(r) = crate::adjust_cmds::vibrance_enabled_with(s, p)
+    {
+        return Some(r);
+    }
     // Threshold greys a 32-bit document and a hidden pixel layer; masks and channels keep their
     // own checks (#26665).
     if id == crate::adjust_cmds::THRESHOLD_ID
