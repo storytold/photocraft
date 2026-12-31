@@ -2079,7 +2079,7 @@ impl<'a> FlatSource<'a> {
         if let Some(r) = renderer {
             r.render_bands(doc, doc.bounds(), self.rows, ctl, &mut |band| render_one_band(band.rect, band.pixels))?;
         } else {
-            photocraft_compose::render_bands(doc, doc.bounds(), self.rows, |band| render_one_band(band.rect, band.into_px()))?;
+            crate::renderer::CpuRenderer.render_bands(doc, doc.bounds(), self.rows, ctl, &mut |band| render_one_band(band.rect, band.pixels))?;
         }
         if expected_y != h as i32 {
             return Err(IoError::Render(RenderError::Execution(format!("incomplete bands: covered up to y={expected_y}, expected canvas height {h}"))));
@@ -2969,7 +2969,7 @@ fn export_mode_specific(doc: &Document, format: Format, opts: &ExportOptions, ct
             // render, per band and before the encoder (#11861 review).
             ctl.check().map_err(|_| IoError::Cancelled)?;
             let mut idx = try_buffer(doc.size.area() as usize, 1)?;
-            photocraft_compose::render_bands(doc, doc.bounds(), 0, |band| -> Result<(), IoError> {
+            photocraft_compose::try_render_bands(doc, doc.bounds(), 0, |band| -> Result<(), IoError> {
                 ctl.check().map_err(|_| IoError::Cancelled)?;
                 for p in &band.px {
                     let i = match table.transparent {
@@ -2981,7 +2981,8 @@ fn export_mode_specific(doc: &Document, format: Format, opts: &ExportOptions, ct
                     idx.push(i);
                 }
                 Ok(())
-            })?;
+            })
+            .map_err(crate::renderer::render_bands_error_to_io)?;
             ctl.check().map_err(|_| IoError::Cancelled)?;
             if format == Format::Bmp {
                 // The resolution is a header field, not metadata: written whatever Metadata says.

@@ -569,6 +569,12 @@ fn a_failing_filter_surfaces_error_instead_of_unfiltered_pixels() {
     );
     assert_eq!(delivered, 0, "a failing filter must not deliver unfiltered bands");
 
+    let exported = photocraft_io::export_flat(&d, photocraft_codecs::Format::Png, &photocraft_io::ExportOptions::default());
+    assert!(
+        matches!(exported, Err(photocraft_io::IoError::Render(photocraft_io::RenderError::Execution(ref msg))) if msg.contains("denied filter.blur.gaussianBlur")),
+        "export_flat must surface filter error instead of exporting unfiltered pixels: {exported:?}"
+    );
+
     // An unoffered filter is a non-error skip (`Ok(None)`), leaving the backdrop unchanged.
     let unoffered = FilterLayer { command: "filter.distort.twirl".into(), params: json!({}) };
     assert_eq!(super::ENGINE_FILTERS.apply(&unoffered, &input, d.bounds()), Ok(None));

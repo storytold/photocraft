@@ -130,3 +130,12 @@ impl BandRenderer for CpuRenderer {
         photocraft_compose::forget_haze(doc);
     }
 }
+
+/// Convert a [`photocraft_compose::RenderBandsError<IoError>`] into [`IoError`].
+pub(crate) fn render_bands_error_to_io(err: photocraft_compose::RenderBandsError<IoError>) -> IoError {
+    match err {
+        photocraft_compose::RenderBandsError::Allocation(e) => IoError::Render(RenderError::Execution(e.to_string())),
+        photocraft_compose::RenderBandsError::Filter(e) => IoError::Render(RenderError::Execution(e)),
+        photocraft_compose::RenderBandsError::Sink(e) => e,
+    }
+}
