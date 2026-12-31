@@ -1,0 +1,303 @@
+//! Ink Outlines tone stretch and whole-layer black/white points (#28554).
+
+use photocraft_color::{ColorMode, PixelFormat, SampleType};
+use photocraft_geom::Rect;
+use photocraft_raster::Surface;
+
+use crate::{FilterParams, GalleryEffect, GalleryFilter, apply_tiled};
+
+/// The 256×256 RGB 8-bit reference test image from #28554:
+/// - rows 0..64: gray ramp (column x has value x)
+/// - rows 64..128: four 64 px flat patches (200,50,50; 50,200,50; 50,50,200; 255,128,0)
+/// - rows 128..192: black left half, white right half, 32×32 gray-128 square across the border
+/// - rows 192..256: 8 px black and white checker
+fn test_image_256() -> Surface {
+    let b = Rect::new(0, 0, 256, 256);
+    let mut data = vec![0.0f32; 256 * 256 * 4];
+    for y in 0..256usize {
+        for x in 0..256usize {
+            let [r, g, bl] = if y < 64 {
+                let v = x as f32 / 255.0;
+                [v, v, v]
+            } else if y < 128 {
+                match x / 64 {
+                    0 => [200.0 / 255.0, 50.0 / 255.0, 50.0 / 255.0],
+                    1 => [50.0 / 255.0, 200.0 / 255.0, 50.0 / 255.0],
+                    2 => [50.0 / 255.0, 50.0 / 255.0, 200.0 / 255.0],
+                    _ => [1.0, 128.0 / 255.0, 0.0],
+                }
+            } else if y < 192 {
+                if (112..144).contains(&x) && (144..176).contains(&y) {
+                    let v = 128.0 / 255.0;
+                    [v, v, v]
+                } else if x < 128 {
+                    [0.0, 0.0, 0.0]
+                } else {
+                    [1.0, 1.0, 1.0]
+                }
+            } else if ((x / 8) + (y / 8)) % 2 == 0 {
+                [0.0, 0.0, 0.0]
+            } else {
+                [1.0, 1.0, 1.0]
+            };
+            let o = (y * 256 + x) * 4;
+            data[o] = r;
+            data[o + 1] = g;
+            data[o + 2] = bl;
+            data[o + 3] = 1.0;
+        }
+    }
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+    s.write_region(b, &data);
+    s
+}
+
+fn ink_outlines(stroke: f32, dark: f32, light: f32) -> GalleryEffect {
+    let mut e = GalleryEffect::new(GalleryFilter::InkOutlines);
+    e.set("strokeLength", stroke);
+    e.set("darkIntensity", dark);
+    e.set("lightIntensity", light);
+    e
+}
+
+fn run_ink(src: &Surface, bounds: Rect, area: Rect, effect: GalleryEffect, tile: i32) -> Surface {
+    let fp = FilterParams::FilterGallery { effects: vec![effect] };
+    apply_tiled(src, &fp, area, bounds, None, tile, Some(bounds))
+}
+
+fn mean_rgb(s: &Surface, r: Rect) -> [f32; 3] {
+    let px = s.read_region(r);
+    let mut sum = [0.0f64; 3];
+    let mut count = 0usize;
+    for chunk in px.as_chunks::<4>().0 {
+        sum[0] += f64::from(chunk[0]);
+        sum[1] += f64::from(chunk[1]);
+        sum[2] += f64::from(chunk[2]);
+        count += 1;
+    }
+    let n = count.max(1) as f64;
+    [(sum[0] / n) as f32, (sum[1] / n) as f32, (sum[2] / n) as f32]
+}
+
+fn max_diff(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
+}
+
+fn patch_diff(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (a[0] - b[0]).abs().max((a[1] - b[1]).abs()).max((a[2] - b[2]).abs())
+}
+
+// Interior rectangles (inset from borders so outlines and stroke blur stay out).
+const RED_INNER: Rect = Rect::new(12, 76, 52, 116);
+const GREEN_INNER: Rect = Rect::new(76, 76, 116, 116);
+const BLUE_INNER: Rect = Rect::new(140, 76, 180, 116);
+const ORANGE_INNER: Rect = Rect::new(204, 76, 244, 116);
+const GRAY_INNER: Rect = Rect::new(120, 152, 136, 168);
+
+#[test]
+fn defaults_keep_flat_patches_unchanged_with_enough_black_and_white() {
+    let b = Rect::new(0, 0, 256, 256);
+    let src = test_image_256();
+    let out = run_ink(&src, b, b, GalleryEffect::new(GalleryFilter::InkOutlines), 256);
+
+    for (name, rect, expected) in [
+        ("red", RED_INNER, [200.0 / 255.0, 50.0 / 255.0, 50.0 / 255.0]),
+        ("green", GREEN_INNER, [50.0 / 255.0, 200.0 / 255.0, 50.0 / 255.0]),
+        ("blue", BLUE_INNER, [50.0 / 255.0, 50.0 / 255.0, 200.0 / 255.0]),
+        ("orange", ORANGE_INNER, [1.0, 128.0 / 255.0, 0.0]),
+        ("gray", GRAY_INNER, [128.0 / 255.0; 3]),
+    ] {
+        let got = mean_rgb(&out, rect);
+        let d = patch_diff(got, expected);
+        assert!(d < 0.01, "{name} changed at defaults: got {got:?}, expected {expected:?} (diff {d})");
+    }
+}
+
+#[test]
+fn dark_intensity_50_blacks_out_midtones_and_keeps_orange() {
+    let b = Rect::new(0, 0, 256, 256);
+    let src = test_image_256();
+    let out = run_ink(&src, b, b, ink_outlines(4.0, 50.0, 10.0), 256);
+
+    for (name, rect) in [("red", RED_INNER), ("green", GREEN_INNER), ("blue", BLUE_INNER), ("gray", GRAY_INNER)] {
+        let got = mean_rgb(&out, rect);
+        assert!(patch_diff(got, [0.0; 3]) < 0.01, "{name} should be black at Dark Intensity 50, got {got:?}");
+    }
+    let orange = mean_rgb(&out, ORANGE_INNER);
+    let expected_orange = [1.0, 128.0 / 255.0, 0.0];
+    assert!(patch_diff(orange, expected_orange) < 0.01, "orange should stay unchanged at Dark Intensity 50, got {orange:?}");
+
+    // Stronger Dark Intensity darkens midtones monotonically while keeping orange.
+    let out30 = run_ink(&src, b, b, ink_outlines(4.0, 30.0, 10.0), 256);
+    let out40 = run_ink(&src, b, b, ink_outlines(4.0, 40.0, 10.0), 256);
+    let g30 = mean_rgb(&out30, GRAY_INNER)[0];
+    let g40 = mean_rgb(&out40, GRAY_INNER)[0];
+    assert!(g30 < 128.0 / 255.0 && g40 < g30, "gray should darken monotonically: 30={g30}, 40={g40}");
+    assert!(patch_diff(mean_rgb(&out40, ORANGE_INNER), expected_orange) < 0.01);
+}
+
+#[test]
+fn light_intensity_50_brightens_patches_preserving_channel_proportions() {
+    let b = Rect::new(0, 0, 256, 256);
+    let src = test_image_256();
+    let out = run_ink(&src, b, b, ink_outlines(4.0, 20.0, 50.0), 256);
+
+    let gray = mean_rgb(&out, GRAY_INNER);
+    assert!(gray[0] > 150.0 / 255.0, "gray square should brighten at Light Intensity 50, got {gray:?}");
+
+    // Red, green, blue patches reach full brightness on their dominant channel and keep the 50/200 = 0.25 ratio.
+    let red = mean_rgb(&out, RED_INNER);
+    let green = mean_rgb(&out, GREEN_INNER);
+    let blue = mean_rgb(&out, BLUE_INNER);
+    assert!(red[0] > 0.98 && (red[1] / red[0] - 0.25).abs() < 0.02 && (red[2] / red[0] - 0.25).abs() < 0.02, "red: {red:?}");
+    assert!(green[1] > 0.98 && (green[0] / green[1] - 0.25).abs() < 0.02 && (green[2] / green[1] - 0.25).abs() < 0.02, "green: {green:?}");
+    assert!(blue[2] > 0.98 && (blue[0] / blue[2] - 0.25).abs() < 0.02 && (blue[1] / blue[2] - 0.25).abs() < 0.02, "blue: {blue:?}");
+
+    // Orange stays unchanged (does not become paler).
+    let orange = mean_rgb(&out, ORANGE_INNER);
+    let expected_orange = [1.0, 128.0 / 255.0, 0.0];
+    assert!(patch_diff(orange, expected_orange) < 0.01, "orange should not get paler at Light Intensity 50, got {orange:?}");
+}
+
+#[test]
+fn whole_layer_shares_darken_colours_when_canvas_gains_white_area() {
+    let b256 = Rect::new(0, 0, 256, 256);
+    let b512 = Rect::new(0, 0, 512, 512);
+    let small = test_image_256();
+    let mut big = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+    big.fill_rect(b512, &[1.0, 1.0, 1.0, 1.0]);
+    big.write_region(b256, &small.read_region(b256));
+
+    let out_small = run_ink(&small, b256, b256, GalleryEffect::new(GalleryFilter::InkOutlines), 256);
+    let out_big = run_ink(&big, b512, b512, GalleryEffect::new(GalleryFilter::InkOutlines), 256);
+
+    for (name, rect) in [("red", RED_INNER), ("green", GREEN_INNER), ("blue", BLUE_INNER), ("gray", GRAY_INNER)] {
+        let s = mean_rgb(&out_small, rect);
+        let l = mean_rgb(&out_big, rect);
+        let s_max = s[0].max(s[1]).max(s[2]);
+        let l_max = l[0].max(l[1]).max(l[2]);
+        assert!(l_max < 0.02 && l_max < s_max - 0.3, "{name} should darken on 512x512 white canvas: small={s:?}, big={l:?}");
+    }
+    let orange = mean_rgb(&out_big, ORANGE_INNER);
+    assert!(patch_diff(orange, [1.0, 128.0 / 255.0, 0.0]) < 0.01, "orange should stay unchanged on 512x512, got {orange:?}");
+}
+
+#[test]
+fn tile_independent_and_partial_preview_matches_full_render_alone_and_in_stack() {
+    use GalleryFilter as G;
+    let b = Rect::new(0, 0, 256, 256);
+    let src = test_image_256();
+    // Preview sub-window covering only the red/green/blue patches (no black or white area inside it).
+    let preview = Rect::new(16, 72, 180, 120);
+
+    let mut src_f32 = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    src_f32.write_region(b, &src.read_region(b));
+
+    let stacks = [
+        ("alone", &src, vec![ink_outlines(4.0, 40.0, 10.0)]),
+        ("after_and_before_others", &src, vec![GalleryEffect::new(G::Spatter), ink_outlines(4.0, 40.0, 10.0), GalleryEffect::new(G::GlowingEdges)]),
+        ("before_cutout", &src_f32, vec![ink_outlines(4.0, 40.0, 10.0), GalleryEffect::new(G::Cutout)]),
+        ("after_cutout", &src, vec![GalleryEffect::new(G::Cutout), ink_outlines(4.0, 40.0, 10.0)]),
+    ];
+
+    for (name, surface, effects) in stacks {
+        let fp = FilterParams::FilterGallery { effects };
+        let full_one_tile = apply_tiled(surface, &fp, b, b, None, 256, Some(b));
+        let full_small_tiles = apply_tiled(surface, &fp, b, b, None, 32, Some(b));
+        let tile_diff = max_diff(&full_one_tile.read_region(b), &full_small_tiles.read_region(b));
+        assert!(tile_diff < 1e-3, "{name}: differs across tile sizes by {tile_diff}");
+
+        let partial = apply_tiled(surface, &fp, preview, b, None, 32, Some(b));
+        let preview_diff = max_diff(&full_one_tile.read_region(preview), &partial.read_region(preview));
+        assert!(preview_diff < 1e-3, "{name}: partial preview differs from full render by {preview_diff}");
+    }
+}
+
+#[test]
+fn single_tone_and_meeting_or_crossing_shares_produce_valid_pixels() {
+    let b = Rect::new(0, 0, 64, 64);
+    for tone in [[0.0, 0.0, 0.0], [0.5, 0.5, 0.5], [1.0, 1.0, 1.0], [0.8, 0.2, 0.4]] {
+        let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+        s.fill_rect(b, &[tone[0], tone[1], tone[2], 1.0]);
+        for (dark, light) in [(20.0, 10.0), (50.0, 50.0), (0.0, 0.0), (80.0, 80.0)] {
+            let out = run_ink(&s, b, b, ink_outlines(4.0, dark, light), 32);
+            let px = out.read_region(b);
+            assert!(
+                px.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)),
+                "single-tone {tone:?} with dark={dark}, light={light} produced invalid sample"
+            );
+        }
+    }
+
+    // Shares that meet at level 200 on the 256x256 test image (Dark 50 + Light 50).
+    let b256 = Rect::new(0, 0, 256, 256);
+    let src = test_image_256();
+    let out = run_ink(&src, b256, b256, ink_outlines(4.0, 50.0, 50.0), 64);
+    let px = out.read_region(b256);
+    assert!(px.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)), "meeting shares produced invalid sample");
+    let orange = mean_rgb(&out, ORANGE_INNER);
+    assert!(patch_diff(orange, [1.0, 128.0 / 255.0, 0.0]) < 0.01, "orange changed when shares met: {orange:?}");
+}
+
+#[test]
+fn alpha_unchanged_and_grayscale_supported() {
+    // RGBA with varying alpha.
+    let b = Rect::new(0, 0, 64, 64);
+    let mut rgba_data = vec![0.0f32; 64 * 64 * 4];
+    for y in 0..64usize {
+        for x in 0..64usize {
+            let o = (y * 64 + x) * 4;
+            let v = x as f32 / 63.0;
+            rgba_data[o] = v;
+            rgba_data[o + 1] = v * 0.5;
+            rgba_data[o + 2] = 1.0 - v;
+            rgba_data[o + 3] = [0.0, 0.25, 0.5, 0.75, 1.0][(x + y) % 5];
+        }
+    }
+    let mut rgba_src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    rgba_src.write_region(b, &rgba_data);
+    let rgba_out = run_ink(&rgba_src, b, b, ink_outlines(4.0, 40.0, 30.0), 32).read_region(b);
+    for (i, (a_in, a_out)) in rgba_data.as_chunks::<4>().0.iter().zip(rgba_out.as_chunks::<4>().0).enumerate() {
+        assert!((a_in[3] - a_out[3]).abs() < 1e-6, "RGBA alpha changed at pixel {i}: {} -> {}", a_in[3], a_out[3]);
+    }
+
+    // Grayscale with alpha: >20% black, >10% white, plus mid-gray patch.
+    let mut gray_data = vec![0.0f32; 64 * 64 * 2];
+    for y in 0..64usize {
+        for x in 0..64usize {
+            let o = (y * 64 + x) * 2;
+            gray_data[o] = if y < 20 {
+                0.0
+            } else if y < 44 {
+                0.5
+            } else {
+                1.0
+            };
+            gray_data[o + 1] = if (x + y) % 2 == 0 { 1.0 } else { 0.4 };
+        }
+    }
+    let mut gray_src = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, true));
+    gray_src.write_region(b, &gray_data);
+    let mid = Rect::new(16, 26, 48, 38);
+
+    let out_def = run_ink(&gray_src, b, b, GalleryEffect::new(GalleryFilter::InkOutlines), 32);
+    let out_dark = run_ink(&gray_src, b, b, ink_outlines(4.0, 50.0, 10.0), 32);
+    let out_light = run_ink(&gray_src, b, b, ink_outlines(4.0, 20.0, 50.0), 32);
+
+    let mean_gray = |s: &Surface| {
+        let px = s.read_region(mid);
+        let sum: f32 = px.as_chunks::<2>().0.iter().map(|c| c[0]).sum();
+        sum / (px.len() / 2).max(1) as f32
+    };
+    let v_def = mean_gray(&out_def);
+    let v_dark = mean_gray(&out_dark);
+    let v_light = mean_gray(&out_light);
+    assert!((v_def - 0.5).abs() < 0.01, "grayscale mid-gray should stay ~0.5 at defaults, got {v_def}");
+    assert!(v_dark < 0.05, "grayscale mid-gray should darken at Dark Intensity 50, got {v_dark}");
+    assert!(v_light > 0.95, "grayscale mid-gray should brighten at Light Intensity 50, got {v_light}");
+
+    let gray_out_all = out_dark.read_region(b);
+    for (i, (g_in, g_out)) in gray_data.as_chunks::<2>().0.iter().zip(gray_out_all.as_chunks::<2>().0).enumerate() {
+        assert!((g_in[1] - g_out[1]).abs() < 1e-6, "Grayscale alpha changed at pixel {i}: {} -> {}", g_in[1], g_out[1]);
+    }
+}
