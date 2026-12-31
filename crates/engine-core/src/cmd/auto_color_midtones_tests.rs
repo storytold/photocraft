@@ -114,3 +114,19 @@ fn auto_color_32_bit_keeps_previous_median_gamma_behaviour() {
         assert_within_two(rgb8(&s, i as i32 * 50 + 25, 50), expected, &format!("32-bit band {}", i + 1));
     }
 }
+
+#[test]
+fn auto_color_32_bit_flat_channel_keeps_prior_adjacent_endpoints() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
+    s.execute("image.mode.bits32", json!({})).unwrap();
+    s.edit("flat 32-bit fill", |doc, _| {
+        let surf = doc.layers[0].surface_mut().unwrap();
+        let v = 100.0 / 255.0;
+        surf.fill_rect(Rect::new(0, 0, 32, 32), &[v, v, v, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.autoColor", json!({})).unwrap();
+    assert_eq!(rgb8(&s, 16, 16), [0, 0, 0], "uniform 32-bit fill maps to black under prior adjacent-endpoint clip_points");
+}
