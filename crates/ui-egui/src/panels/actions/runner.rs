@@ -321,6 +321,14 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
             }
         }
     }
+    // A Smart Sharpen step's fades belong to it while their section is closed, and its More Accurate whatever order the
+    // settings came in: a closed section's rows and a greyed More Accurate refuse the values above.
+    if id == crate::filter_dialog::smart_sharpen::COMMAND
+        && let Some(recorded) = values.as_object()
+        && let Some(form) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(dialog)
+    {
+        crate::filter_dialog::smart_sharpen::lay_stored(form, recorded);
+    }
     // A saved center belongs to the action even when the current method hides its row.
     if id == crate::filter_dialog::rows::RADIAL_BLUR
         && let Some(center) = values.as_object().and_then(crate::filter_dialog::radial_center_percent)

@@ -78,7 +78,7 @@ fn opens_and_writes_back(fltr: Descriptor) -> J {
     let opened = filter_from_item(&Descriptor::from_bytes(&item.to_bytes()).unwrap());
     assert_eq!(opened.command, COMMAND, "{:?}", get_desc(&item, "Fltr"));
     assert_eq!(item_for_filter(&opened).unwrap().to_bytes(), item.to_bytes(), "{}", opened.params);
-    assert_eq!(through_a_psd(SampleType::U8, std::slice::from_ref(&opened)), [opened.clone()]);
+    assert_eq!(through_a_psd(SampleType::U8, std::slice::from_ref(&opened)), std::slice::from_ref(&opened));
     opened.params
 }
 

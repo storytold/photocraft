@@ -906,7 +906,7 @@ fn by_either<'a>(d: &'a Descriptor, code: &str, name: &str) -> Result<Option<&'a
 /// Reads the fades a step records into `p` (`shadowFade`, `shadowWidth`, `shadowRadius` and the
 /// same for `highlight`). A half the step leaves out sets nothing; within a recorded half, a
 /// setting left out takes the dialog's start value. `None` for a half that is not such an object,
-/// holds another key, or a value of another type or outside the field's range.
+/// is of another class, holds another key, or a value of another type or outside the field's range.
 fn smart_sharpen_fades(d: &Descriptor, p: &mut Map<String, Value>) -> Option<()> {
     for (code, name, prefix) in SMART_SHARPEN_FADES {
         let tones = match by_either(d, code, name).ok()? {
@@ -914,7 +914,8 @@ fn smart_sharpen_fades(d: &Descriptor, p: &mut Map<String, Value>) -> Option<()>
             Some(D::Descriptor(tones)) => tones,
             Some(_) => return None,
         };
-        if !only_keys(tones, &["Amnt", "amount", "Wdth", "width", "Rds", "radius"]) {
+        // Another class is another object, which the export would rewrite as this one.
+        if !tones.class_id.is("adaptCorrectTones") || !only_keys(tones, &["Amnt", "amount", "Wdth", "width", "Rds", "radius"]) {
             return None;
         }
         for (code, name, ending, min, max, start) in SMART_SHARPEN_FADE {

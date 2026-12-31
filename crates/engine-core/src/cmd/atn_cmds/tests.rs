@@ -5728,6 +5728,7 @@ fn smart_sharpen_fade_steps_map_both_ways() {
     let with = |key: &str, value: D| desc("null").with("useLegacy", D::Boolean(false)).with(key, value);
     for bad in [
         with("sdwM", tones(101.0, 50.0, 1)),
+        with("sdwM", D::Descriptor(desc("Pnt ").with("Amnt", pct(35.0)).with("Wdth", pct(50.0)).with("Rds ", D::Integer(1)))),
         with("sdwM", tones(-1.0, 50.0, 1)),
         with("hglM", tones(0.0, 100.5, 1)),
         with("hglM", tones(0.0, 50.0, 0)),

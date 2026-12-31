@@ -263,8 +263,8 @@ fn the_tone_is_the_brightness_of_the_pixel() {
     let rect = Rect::new(0, 0, 24, 12);
     let ctx = Ctx { bounds: rect, mode: ColorMode::Rgb, alpha: false };
     let mut blue = Image::new(rect, 3);
-    for (i, px) in blue.data.chunks_exact_mut(3).enumerate() {
-        px.copy_from_slice(if i % 24 < 12 { &[0.0, 0.0, 0.6] } else { &[0.0, 0.0, 1.0] });
+    for (i, px) in blue.data.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+        *px = if i % 24 < 12 { [0.0, 0.0, 0.6] } else { [0.0, 0.0, 1.0] };
     }
     let change = |options: SharpenOptions| -> f32 { worst(&kernel(&lens(options), &blue, rect, &ctx), &blue.data) };
     assert!(change(SharpenOptions::default()) > 0.05);
@@ -303,8 +303,8 @@ fn every_colour_model_fades() {
     // CMYK counts ink: its dark tones are the high values, and a Shadows fade holds those back.
     let ctx = Ctx { bounds: rect, mode: ColorMode::Cmyk, alpha: false };
     let mut ink = Image::new(rect, 4);
-    for (i, px) in ink.data.chunks_exact_mut(4).enumerate() {
-        px.copy_from_slice(if i % 30 < 15 { &[0.0, 0.0, 0.0, 0.95] } else { &[0.0, 0.0, 0.0, 0.75] });
+    for (i, px) in ink.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        *px = if i % 30 < 15 { [0.0, 0.0, 0.0, 0.95] } else { [0.0, 0.0, 0.0, 0.75] };
     }
     let change = |options: SharpenOptions| worst(&kernel(&lens(options), &ink, rect, &ctx), &ink.data);
     assert!(change(shadows(100.0, 50.0)) < 0.75 * change(SharpenOptions::default()));

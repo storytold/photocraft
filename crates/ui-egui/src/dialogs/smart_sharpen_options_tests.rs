@@ -376,3 +376,32 @@ fn the_settings_are_remembered_and_stored_filters_open_on_their_own() {
     let opened = fields(&h, id);
     assert_eq!((opened.bool(USE_LEGACY), opened.bool(MORE_ACCURATE), opened.number("shadowFade")), (Some(true), Some(false), Some(25.0)));
 }
+
+/// A recorded step's editor shows the step's fades and both menu settings in a dialog that was never opened before:
+/// its section is closed and Use Legacy off, which would refuse the fades and More Accurate.
+#[test]
+fn a_recorded_step_opens_with_its_fades_and_both_settings_in_a_fresh_dialog() {
+    let mut h = app();
+    let step = json!({"amount": 200, "radius": 1, "remove": "lensBlur", "useLegacy": true, "moreAccurate": true, "shadowFade": 25, "highlightWidth": 80});
+    let id = crate::panels::actions::open_recorded_editor(h.state_mut(), SMART_SHARPEN, &step).unwrap();
+    h.run_steps(3);
+    let opened = fields(&h, id);
+    assert_eq!((opened.bool(USE_LEGACY), opened.bool(MORE_ACCURATE)), (Some(true), Some(true)));
+    assert_eq!((opened.number("shadowFade"), opened.number("highlightWidth"), opened.bool(TONES_OPEN)), (Some(25.0), Some(80.0), Some(true)));
+    let goes = sent(&h, id);
+    assert_eq!((goes[USE_LEGACY].as_bool(), goes[MORE_ACCURATE].as_bool(), goes["shadowFade"].as_f64()), (Some(true), Some(true), Some(25.0)));
+    cancel(&mut h, id);
+
+    // Fades the dialog used last, left in a closed section, do not reach a step that names none.
+    let mut h = app();
+    let id = dialog(&mut h);
+    set(&mut h, id, TONES_OPEN, json!(true)).unwrap();
+    set(&mut h, id, "shadowFade", json!(40)).unwrap();
+    set(&mut h, id, TONES_OPEN, json!(false)).unwrap();
+    confirm(&mut h, id);
+    let id = crate::panels::actions::open_recorded_editor(h.state_mut(), SMART_SHARPEN, &json!({"amount": 200, "radius": 1})).unwrap();
+    h.run_steps(3);
+    let opened = fields(&h, id);
+    assert_eq!((opened.number("shadowFade"), opened.bool(TONES_OPEN)), (Some(0.0), Some(false)), "a step without fades leaves the section closed");
+    assert_eq!(sent(&h, id)["shadowFade"].as_f64(), Some(0.0));
+}

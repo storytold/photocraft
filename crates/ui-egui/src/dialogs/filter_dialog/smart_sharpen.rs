@@ -19,7 +19,7 @@ use craft::ui::controls::disclosure::Disclosure;
 use craft::ui::display::Text;
 use craft::ui::layout_components::Row;
 use craft::ui::menu::Menu;
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param};
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::memory::{self, SaveKey};
 use serde_json::{Map, Value, json};
@@ -144,6 +144,28 @@ pub(crate) fn stored_defaults(command: &str, recorded: &Map<String, Value>) -> O
 /// Whether stored `values` hold a fade, so their editor opens with the section shown.
 pub(crate) fn carries_fades(values: &Map<String, Value>) -> bool {
     ["shadowFade", "highlightFade"].iter().any(|key| values.get(*key).and_then(Value::as_f64).is_some_and(|fade| fade > 0.0))
+}
+
+/// Lays the menu's two settings and the six fades of stored `values` into `form`, past the rules that refuse them one
+/// by one (a closed section's rows, a greyed More Accurate), and shows the section when they fade. A value a field
+/// cannot hold is left out.
+pub(crate) fn lay_stored(form: &mut HostedParamDialog, values: &Map<String, Value>) {
+    let legacy = values.get(USE_LEGACY).and_then(Value::as_bool);
+    if let Some(legacy) = legacy {
+        form.set_field(USE_LEGACY, FieldValue::Bool(legacy));
+    }
+    if let Some(accurate) = values.get(MORE_ACCURATE).and_then(Value::as_bool) {
+        form.set_field(MORE_ACCURATE, FieldValue::Bool(accurate && legacy.unwrap_or(false)));
+    }
+    for (key, _) in TONES {
+        let least = if key.ends_with("Radius") { 1.0 } else { 0.0 };
+        if let Some(value) = values.get(key).and_then(Value::as_f64).filter(|value| (least..=100.0).contains(value)) {
+            form.set_field(key, FieldValue::Number(value.round()));
+        }
+    }
+    if carries_fades(values) {
+        form.set_field(TONES_OPEN, FieldValue::Bool(true));
+    }
 }
 
 /// The command's params as the dialog sends them: the older variant has no Reduce Noise, so none is sent with it.

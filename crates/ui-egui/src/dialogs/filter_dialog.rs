@@ -1020,7 +1020,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         list = super::shadows_highlights_dialog::rows(list);
     }
     // Smart Sharpen: the settings menu and the Shadows / Highlights section (#32022, #32024).
-    if command == smart_sharpen::COMMAND {
+    if filter_of(command) == smart_sharpen::COMMAND {
         list = smart_sharpen::rows(list);
     }
     if command == CONVERT_PROFILE && convert_profile_option_state(app).is_some() {
