@@ -182,6 +182,15 @@ fn history_pattern_and_content_aware() {
     assert!(close(px(&s, 17, 12), [0x33 as f32 / 255.0, 0x66 as f32 / 255.0, 0x99 as f32 / 255.0, 1.0]), "{:?}", px(&s, 17, 12));
 }
 
+#[test]
+fn content_aware_fill_rejects_an_all_transparent_sampling_area() {
+    let mut s = session();
+    s.execute("select.rect", json!({"x": 15, "y": 10, "width": 6, "height": 6})).unwrap();
+
+    let error = s.execute(CMD, json!({"contents": "contentAware", "colorAdaptation": false})).unwrap_err().to_string();
+    assert!(error.contains("needs pixels outside the area to fill to sample from"), "{error}");
+}
+
 /// Whether the active layer has its pixels locked.
 fn pixel_lock(s: &Session) -> bool {
     let st = s.active().unwrap();

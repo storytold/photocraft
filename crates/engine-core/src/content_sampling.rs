@@ -20,8 +20,15 @@ pub fn content_aware(surf: &Surface, sel: &Surface, canvas: Rect, options: &Fill
         return Err(EngineError::Other("the selection is outside the canvas".into()));
     }
     let is_hole = |x: i32, y: i32| sel.sample_channel(x, y, 0) > 0.0;
-    let (window, filled) = content_aware_native_with_options(surf, hole_bounds, canvas, options, is_hole, |_, _| true)?;
     let fmt = surf.format();
+    let alpha = fmt.alpha.then_some(fmt.channels() - 1);
+    let usable = |x: i32, y: i32| {
+        alpha.is_none_or(|channel| {
+            let value = surf.sample_channel(x, y, channel);
+            value > 0.0 && value.is_finite()
+        })
+    };
+    let (window, filled) = content_aware_native_with_options(surf, hole_bounds, canvas, options, is_hole, usable)?;
     let px = filled.chunks_exact(fmt.channels().max(1)).map(|c| to_rgba(&fmt, c)).collect();
     Ok(Source::Pixels(window, px))
 }
