@@ -608,7 +608,8 @@ pub(crate) mod params {
                     });
                 }
             }
-            if let Some(alert) = range {
+            // Defringe has only Width. The form has already clamped it, so no alert needs dismissing (#30574).
+            if let Some(alert) = range.filter(|_| key.as_deref() != Some("layer.matting.defringe")) {
                 let alert = filter_dialog::reworded_range_alert(ctx, key.as_deref().unwrap_or_default(), alert);
                 let _ = alerts::show(app, alert);
             }

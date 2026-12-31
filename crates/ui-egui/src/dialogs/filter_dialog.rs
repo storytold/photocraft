@@ -4133,6 +4133,9 @@ mod defringe_width_tooltip_tests;
 #[cfg(test)]
 #[path = "defringe_width_memory_tests.rs"]
 mod defringe_width_memory_tests;
+#[cfg(test)]
+#[path = "defringe_width_range_tests.rs"]
+mod defringe_width_range_tests;
 
 #[cfg(test)]
 mod shadows_highlights_reopen_tests;
