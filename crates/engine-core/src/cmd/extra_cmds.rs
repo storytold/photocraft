@@ -1590,6 +1590,8 @@ pub fn shape_fill_refusal(doc: &Document, l: &Layer) -> Option<&'static str> {
         Some("the shape has a stroke, which its fill content would not keep: rasterize the shape instead")
     } else if shape.fill.is_none() {
         Some("the shape has no fill")
+    } else if shape.path.is_empty() {
+        Some("the shape's path is empty")
     } else if shape.path.subpaths.len() != 1 || l.vector_mask.is_some() {
         Some("Fill Content takes a shape of a single path only")
     } else if effects_need_the_shape(l) {
@@ -1617,7 +1619,8 @@ fn is_opaque(fill: &photocraft_doc::Fill) -> bool {
     match fill {
         photocraft_doc::Fill::Solid(color) => color.alpha >= 1.0,
         photocraft_doc::Fill::Gradient { stops, opacity_stops, .. } => {
-            stops.iter().all(|(_, color)| color.alpha >= 1.0) && opacity_stops.iter().all(|(_, opacity)| *opacity >= 1.0)
+            // A gradient without stops draws nothing.
+            !stops.is_empty() && stops.iter().all(|(_, color)| color.alpha >= 1.0) && opacity_stops.iter().all(|(_, opacity)| *opacity >= 1.0)
         }
         photocraft_doc::Fill::Pattern { .. } => false,
     }

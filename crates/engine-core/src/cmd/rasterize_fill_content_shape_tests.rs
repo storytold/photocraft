@@ -75,7 +75,30 @@ fn what_would_change_the_picture_is_refused_and_nothing_changes() {
             Ok(())
         })
         .unwrap();
-    let refused = [(stroked, "stroke"), (second, "single path"), (past, "effects"), (faded, "effects"), (overlay, "effects"), (shapeless, "effects")];
+    // No point to draw and no stop to colour with, as a damaged file can have.
+    let damage = |s: &mut Session, change: fn(&mut photocraft_doc::ShapeLayer)| {
+        s.edit("Damaged", |doc, active| {
+            let LayerContent::Shape(shape) = &mut doc.layer_mut(active.unwrap()).unwrap().content else { panic!("a shape") };
+            change(shape);
+            Ok(())
+        })
+        .unwrap();
+    };
+    let mut empty = session(json!({"fill": "#ff0000"}));
+    damage(&mut empty, |shape| shape.path.subpaths[0].knots.clear());
+    let mut blank = session(json!({"fill": "#ff0000"}));
+    blank.execute("layer.layerStyle.colorOverlay", json!({"color": "#0000ff"})).unwrap();
+    damage(&mut blank, |shape| shape.fill = Some(photocraft_doc::Fill::gradient(Vec::new(), 0.0, 1.0, Default::default(), false)));
+    let refused = [
+        (empty, "empty"),
+        (blank, "effects"),
+        (stroked, "stroke"),
+        (second, "single path"),
+        (past, "effects"),
+        (faded, "effects"),
+        (overlay, "effects"),
+        (shapeless, "effects"),
+    ];
     for (mut s, reason) in refused {
         let steps = s.active().unwrap().history.past_len();
         let error = s.execute(COMMAND, json!({})).unwrap_err().to_string();
