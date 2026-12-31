@@ -75,6 +75,11 @@ const STRAIGHT_RUN: f32 = 32.0;
 /// How far the fitted band can exceed the width of one pixel projected onto its normal.
 /// The small tolerance accounts for fitting a direction to a finite rasterized segment.
 const BENT: (f32, f32) = (0.15, 0.2);
+/// How far past each end of a straight piece the outline has to stay in its line (steps), or else leave it, as a corner does.
+const BEYOND: usize = 16;
+/// An outline that has left the line of a straight piece by this much (px) within [`BEYOND`] steps turns in a corner. A large
+/// circle, which also has a flat run along its top, is still within it there.
+const TURN: f32 = 4.0;
 /// How far the mask has to go on on both sides of a straight edge (px), and the share of the edge where it has to: under
 /// the first the edge belongs to a stripe or a gap, from the second on it does not.
 const DEEP: usize = 28;
@@ -83,6 +88,8 @@ const DEEP_SHARE: (f32, f32) = (0.5, 0.75);
 const NEAR_SOFT: usize = 26;
 /// The corner path follows the nearest outline for up to this many four-neighbour steps.
 const BESIDE: usize = 13;
+/// Two ends of outlines this close along a side of the buffer (px) are the tip of one shape, whichever outlines they belong to.
+const TIP: isize = 4;
 /// An outline can continue across a buffer side this many steps from its endpoint. The halo exceeds this reach plus
 /// [`BESIDE`], so a tile boundary cannot supply continuation evidence to an output pixel.
 const TO_BORDER: usize = 56;
@@ -456,16 +463,26 @@ struct Edge {
     straight: f32,
     /// The nearby buffer sides reached at each end of the outline.
     border_ends: [u8; 2],
-    /// Which outline is nearest, or None when different outlines are equally close.
+    /// Which outline is nearest, or None when different outlines are equally close, unless they end at a common side of the
+    /// buffer (see [`Edge::join`]).
     outline: Option<usize>,
 }
 
 impl Edge {
+    /// The buffer sides the nearby ends of the outline reach.
+    fn reached(&self) -> u8 {
+        self.border_ends[0] | self.border_ends[1]
+    }
     fn join(&mut self, other: Edge) {
         self.straight = self.straight.max(other.straight);
         if self.outline.is_some() && self.outline == other.outline {
             self.border_ends[0] |= other.border_ends[0];
             self.border_ends[1] |= other.border_ends[1];
+        } else if self.reached() & other.reached() != 0 {
+            // Two outlines that end at the same side of the buffer are the two branches of one apex there. A block can cut the
+            // outline between them in two, and its identity must not decide what the pixel between them is.
+            self.border_ends = [self.reached(), other.reached()];
+            self.outline = self.outline.min(other.outline);
         } else {
             self.outline = None;
             self.border_ends = [0; 2];
@@ -482,10 +499,18 @@ fn beside_straight_edges(m: &[f32], w: usize, h: usize) -> Option<Vec<Edge>> {
     let mut id = 0;
     walk_outlines(m, w, h, |outline| {
         let straight = outline.straightness(m, w, h);
-        let (first_border, last_border) = outline.borders(w, h);
+        let [(first_border, first_tip), (last_border, last_tip)] = outline.borders(m, w, h);
         for (k, step) in outline.steps.iter().enumerate() {
             let straight = straight.get(k).copied().unwrap_or(0.0);
-            let border_ends = [if k < TO_BORDER { first_border } else { 0 }, if outline.steps.len() - 1 - k < TO_BORDER { last_border } else { 0 }];
+            let (near_first, near_last) = (k < TO_BORDER, outline.steps.len() - 1 - k < TO_BORDER);
+            let mut border_ends = [if near_first { first_border } else { 0 }, if near_last { last_border } else { 0 }];
+            // The other branch of a tip ends right beside this end, so the outline cannot go on past the side there.
+            if near_first && first_tip {
+                border_ends[1] |= first_border;
+            }
+            if near_last && last_tip {
+                border_ends[0] |= last_border;
+            }
             let edge = Edge { straight, border_ends, outline: Some(id) };
             for side in [step.selected, step.other(w)] {
                 if ring[side] == 0 {
@@ -561,6 +586,21 @@ impl Step {
         let (x, y) = ((self.selected % w) as isize, (self.selected / w) as isize);
         [(x, y), (x + 1, y), (x + 1, y + 1), (x, y + 1)][usize::from(self.direction)]
     }
+}
+
+/// Whether the mask changes at the pixel corner `(x, y)` on the buffer `side` and again within [`TIP`] pixels along it.
+fn tip_at_border(m: &[f32], w: usize, h: usize, (x, y): (isize, isize), side: u8) -> bool {
+    // The first pixel along the side, the distance between neighbours along it, their number, and the corner's place.
+    let (base, stride, len, at) = match side {
+        0b0001 => (0, w, h, y),
+        0b0010 => (w - 1, w, h, y),
+        0b0100 => (0, 1, w, x),
+        0b1000 => ((h - 1) * w, 1, w, x),
+        _ => return false,
+    };
+    let selected = |k: isize| m[base + k as usize * stride] >= 0.5;
+    let changes = |k: isize| (1..len as isize).contains(&k) && selected(k - 1) != selected(k);
+    (1..=TIP).any(|d| changes(at + d) || changes(at - d))
 }
 
 /// A connected outline of the hard mask, split at diagonal contacts and at the buffer border.
@@ -642,30 +682,38 @@ fn walk_outlines(m: &[f32], w: usize, h: usize, mut visit: impl FnMut(&Outline))
 }
 
 impl Outline {
-    fn borders(&self, w: usize, h: usize) -> (u8, u8) {
+    /// The buffer sides at each end of the outline, and whether the end is the tip of a shape there: the mask changes again
+    /// within [`TIP`] pixels along that side.
+    fn borders(&self, m: &[f32], w: usize, h: usize) -> [(u8, bool); 2] {
         if self.closed {
-            return (0, 0);
+            return [(0, false); 2];
         }
         let border = |x, y| outside(x - 1, y - 1, w, h) | outside(x, y, w, h);
         let (x, y) = self.steps[0].start(w);
         let last = self.steps[self.steps.len() - 1];
         let ((end_x, end_y), (dx, dy)) = (last.start(w), last.delta());
-        (border(x, y), border(end_x + dx, end_y + dy))
+        let end = (end_x + dx, end_y + dy);
+        [((x, y), border(x, y)), (end, border(end.0, end.1))].map(|((x, y), sides)| (sides, tip_at_border(m, w, h, (x, y), sides)))
     }
 
-    /// How straight the outline is at each step: the best of the pieces of [`STRAIGHT_RUN`] length the step is in.
+    /// How straight the outline is at each step: the best of the pieces of [`STRAIGHT_RUN`] length the step is in, for those
+    /// that stay in their line for [`BEYOND`] steps on both sides, or end there, or turn away in a corner.
     fn straightness(&self, m: &[f32], w: usize, h: usize) -> Vec<f32> {
         let n = self.steps.len();
         if n < STRAIGHT_RUN as usize {
             return Vec::new();
         }
         let mut straight = vec![0.0f32; n];
-        let mut piece = Vec::new();
+        let (mut piece, mut beyond) = (Vec::new(), Vec::new());
         for first in 0..n {
             let Some(len) = self.piece(first, &mut piece) else { continue };
             let bend = bend(&piece);
-            let pixel_width = bend.along.0.abs() + bend.along.1.abs();
-            let mut score = 1.0 - between(BENT, bend.width - pixel_width);
+            let mut score = 1.0 - bend.excess_beyond(BENT);
+            for tail in [false, true] {
+                if score > 0.0 {
+                    score = score.min(self.goes_on(first, len, tail, &bend, &piece, &mut beyond));
+                }
+            }
             if score > 0.0 {
                 score *= between(DEEP_SHARE, self.deep_share(first, len, bend.along, m, w, h));
             }
@@ -704,6 +752,36 @@ impl Outline {
         None
     }
 
+    /// How far the outline stays in the line of the piece of `len` steps from `first` on, beyond its start (`tail` false) or its
+    /// end, for [`BEYOND`] steps: 1 where it does, where it ends, or where it turns away in a corner, 0 where it bends away
+    /// gradually, as the top of a large circle does. `corners` are those of the piece.
+    fn goes_on(&self, first: usize, len: usize, tail: bool, line: &Bend, corners: &[(f32, f32)], beyond: &mut Vec<(f32, f32)>) -> f32 {
+        let n = self.steps.len();
+        // A closed outline must not run into itself from both sides.
+        let reach = if self.closed { BEYOND.min((n - len) / 2) } else { BEYOND };
+        beyond.clear();
+        let (mut x, mut y) = if tail { corners[len] } else { corners[0] };
+        for k in 0..reach {
+            let at = if tail { (first + len + k) as isize } else { first as isize - 1 - k as isize };
+            let at = if self.closed { at.rem_euclid(n as isize) } else { at };
+            let Some(step) = usize::try_from(at).ok().and_then(|at| self.steps.get(at)) else { break };
+            let (dx, dy) = step.delta();
+            (x, y) = if tail { (x + dx as f32, y + dy as f32) } else { (x - dx as f32, y - dy as f32) };
+            beyond.push((x, y));
+        }
+        if beyond.is_empty() {
+            return 1.0;
+        }
+        let side = |(x, y): (f32, f32)| y * line.along.0 - x * line.along.1;
+        let left = beyond.iter().map(|c| (line.band.0 - side(*c)).max(side(*c) - line.band.1)).fold(0.0, f32::max);
+        if left >= TURN {
+            return 1.0;
+        }
+        let mut all = corners.to_vec();
+        all.extend_from_slice(beyond);
+        1.0 - bend(&all).excess_beyond(BENT)
+    }
+
     /// The share of the piece of `len` steps from `first` on whose two sides go on for [`DEEP`] pixels, straight away from its
     /// direction `along`. The border of the buffer ends nothing.
     fn deep_share(&self, first: usize, len: usize, along: (f32, f32), m: &[f32], w: usize, h: usize) -> f32 {
@@ -737,9 +815,48 @@ struct Bend {
     width: f32,
     /// The direction of the line, one pixel long, from the first corner to the last.
     along: (f32, f32),
+    /// Where the corners lie across the line: the lowest and the highest of `y * along.0 - x * along.1`.
+    band: (f32, f32),
 }
 
-/// The line that fits `corners` best, and the band around it.
+impl Bend {
+    /// How far the band is wider than one pixel projected across the line, as a share from 0 to 1 of the span of `ends`.
+    fn excess_beyond(&self, ends: (f32, f32)) -> f32 {
+        between(ends, self.width - (self.along.0.abs() + self.along.1.abs()))
+    }
+}
+
+/// The corners on the convex hull of `corners`, in order around it.
+fn hull(corners: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    let mut sorted = corners.to_vec();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    sorted.dedup();
+    if sorted.len() < 3 {
+        return sorted;
+    }
+    let turn = |o: (f32, f32), a: (f32, f32), b: (f32, f32)| (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0);
+    let mut hull: Vec<(f32, f32)> = Vec::with_capacity(sorted.len() + 1);
+    // The lower half from left to right, then the upper half back.
+    let half = |corner: (f32, f32), least: usize, hull: &mut Vec<(f32, f32)>| {
+        while hull.len() >= least && turn(hull[hull.len() - 2], hull[hull.len() - 1], corner) <= 0.0 {
+            hull.pop();
+        }
+        hull.push(corner);
+    };
+    for corner in &sorted {
+        half(*corner, 2, &mut hull);
+    }
+    let lower = hull.len() + 1;
+    for corner in sorted.iter().rev().skip(1) {
+        half(*corner, lower, &mut hull);
+    }
+    hull.pop();
+    hull
+}
+
+/// The line that fits `corners` best, and the band around it. The direction is the one in which the band is the narrowest next
+/// to the width of a pixel: the least squares line, or the direction of a side of the hull of the corners. A straight edge
+/// with few steps in a piece has its corners unevenly spread, and the least squares line then leaves its direction.
 fn bend(corners: &[(f32, f32)]) -> Bend {
     let n = corners.len() as f32;
     let sum = corners.iter().fold((0.0, 0.0), |sum, c| (sum.0 + c.0, sum.1 + c.1));
@@ -748,11 +865,28 @@ fn bend(corners: &[(f32, f32)]) -> Bend {
     for (x, y) in corners.iter().map(|c| (c.0 - mean.0, c.1 - mean.1)) {
         (xx, xy, yy) = (xx + x * x, xy + x * y, yy + y * y);
     }
-    let (sin, cos) = (0.5 * (2.0 * xy).atan2(xx - yy)).sin_cos();
     let (first, last) = (corners[0], corners[corners.len() - 1]);
-    let sign = if (last.0 - first.0) * cos + (last.1 - first.1) * sin < 0.0 { -1.0 } else { 1.0 };
-    let (lo, hi) = corners.iter().map(|(x, y)| y * cos - x * sin).fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
-    Bend { width: hi - lo, along: (cos * sign, sin * sign) }
+    let across =
+        |(sin, cos): (f32, f32)| corners.iter().map(|(x, y)| y * cos - x * sin).fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
+    let bend = |(sin, cos): (f32, f32)| {
+        let sign = if (last.0 - first.0) * cos + (last.1 - first.1) * sin < 0.0 { -1.0 } else { 1.0 };
+        let (lo, hi) = across((sin, cos));
+        Bend { width: hi - lo, along: (cos * sign, sin * sign), band: if sign > 0.0 { (lo, hi) } else { (-hi, -lo) } }
+    };
+    let excess = |bend: &Bend| bend.width - (bend.along.0.abs() + bend.along.1.abs());
+    let mut best = bend((0.5 * (2.0 * xy).atan2(xx - yy)).sin_cos());
+    let hull = hull(corners);
+    for (i, a) in hull.iter().enumerate() {
+        let b = hull[(i + 1) % hull.len()];
+        let length = (b.0 - a.0).hypot(b.1 - a.1);
+        if length > 0.0 {
+            let candidate = bend(((b.1 - a.1) / length, (b.0 - a.0) / length));
+            if excess(&candidate) < excess(&best) {
+                best = candidate;
+            }
+        }
+    }
+    best
 }
 
 /// Lines through a pixel in eight directions, weighted like a Gaussian from the pixel outwards.

@@ -1,6 +1,9 @@
 //! #31856: Smooth in Select and Mask rounds corners and leaves straight edges sharp. Values are 0 to 255.
 
-use super::{RefineParams, refine_buffer};
+use super::{RefineParams, refine_buffer, refine_surface};
+use photocraft_color::PixelFormat;
+use photocraft_geom::Rect;
+use photocraft_raster::Surface;
 
 const SIZE: usize = 220;
 /// The selected square goes from this pixel to `SIZE - FROM`.
@@ -134,6 +137,46 @@ fn a_tilted_edge_stays_hard() {
     }
 }
 
+/// An edge that rises one pixel every `run` pixels stays hard at every phase of its rasterization, also where the canvas
+/// cuts it, so the first piece of the outline is not judged on a bad fit.
+#[test]
+fn a_gently_tilted_edge_stays_hard_at_any_phase() {
+    for run in [20, 28, 40] {
+        for phase in (0..run).step_by(if run == 28 { 1 } else { 3 }) {
+            let mask = hard(|x, y| y >= 100 + (x + phase) / run);
+            for amount in [25.0, 100.0] {
+                assert!(close(&new_and_old(&mask, amount).0, &mask), "one pixel in {run}, phase {phase}, Smooth {amount}");
+            }
+        }
+    }
+}
+
+/// `mask` (`w` × `h`) refined with Smooth on its own, and as Smooth together with another refinement that does nothing.
+fn new_and_old_sized(mask: &[f32], (w, h): (usize, usize), amount: f32) -> (Vec<f32>, Vec<f32>) {
+    let params = smooth(amount);
+    let with_other = RefineParams { contrast: 1e-6, ..params };
+    (refine_buffer(None, mask, w, h, &params), refine_buffer(None, mask, w, h, &with_other))
+}
+
+/// A large circle has a run of pixels along its top that is as long as a straight piece, but the outline bends away at both
+/// ends of it, so it is smoothed as before.
+#[test]
+fn the_top_of_a_large_circle_is_smoothed_as_before() {
+    for radius in [100, 130, 160] {
+        let size = 2 * radius + 60;
+        let mask: Vec<f32> = (0..size * size)
+            .map(|i| {
+                let (x, y) = ((i % size) as i32 - size as i32 / 2, (i / size) as i32 - size as i32 / 2);
+                f32::from(x * x + y * y < (radius * radius) as i32)
+            })
+            .collect();
+        for amount in [25.0, 50.0, 100.0] {
+            let (new, old) = new_and_old_sized(&mask, (size, size), amount);
+            assert!(close(&new, &old), "radius {radius}, Smooth {amount}");
+        }
+    }
+}
+
 /// The mask of the pixels `inside` accepts.
 fn hard(inside: impl Fn(i32, i32) -> bool) -> Vec<f32> {
     (0..SIZE * SIZE).map(|i| f32::from(inside((i % SIZE) as i32, (i / SIZE) as i32))).collect()
@@ -253,6 +296,65 @@ fn a_wedge_apex_at_the_canvas_border_is_rounded() {
             }
             mask = turned(&mask);
             (x, y) = (SIZE - 1 - y, x);
+        }
+    }
+}
+
+/// A wedge whose tip at the border of the canvas is two pixels wide is rounded as one with a tip of one pixel is: the two
+/// branches meet there, so neither goes on past the border.
+#[test]
+fn a_wedge_tip_two_pixels_wide_at_the_canvas_border_is_rounded() {
+    for bottom in [90, SIZE as i32] {
+        let mut mask = hard(|x, y| 109 - y <= x && x <= 110 + y && y < bottom);
+        let mut tip = [(109, 0), (110, 0)];
+        for _ in 0..4 {
+            for inverted in [false, true] {
+                let input: Vec<_> = mask.iter().map(|&v| if inverted { 1.0 - v } else { v }).collect();
+                let (new, old) = new_and_old(&input, 100.0);
+                for (x, y) in tip {
+                    let i = y * SIZE + x;
+                    // Blurred and steepened, these pixels are all but gone, or all but filled.
+                    assert!((old[i] - f32::from(inverted)).abs() < 0.1, "tip ({x}, {y}), inverted {inverted}, bottom {bottom}: {}", old[i]);
+                    assert!((new[i] - f32::from(inverted)).abs() < 0.1, "tip ({x}, {y}), inverted {inverted}, bottom {bottom}: {}", new[i]);
+                }
+            }
+            mask = turned(&mask);
+            tip = tip.map(|(x, y)| (SIZE - 1 - y, x));
+        }
+    }
+}
+
+/// Refines `mask` (`w` × `h`) in blocks, the way a selection is, and quantizes it as that does.
+fn in_blocks(mask: &[f32], (w, h): (usize, usize), amount: f32) -> Vec<u8> {
+    let canvas = Rect::new(0, 0, w as i32, h as i32);
+    let bytes: Vec<u8> = mask.iter().map(|v| (v * 255.0).round() as u8).collect();
+    let selection = Surface::from_interleaved(PixelFormat::GRAY8, canvas, &bytes);
+    let source = Surface::new(PixelFormat::RGBA8);
+    let sampler = crate::segment::SurfaceSampler(&source);
+    refine_surface(&sampler, &selection, canvas, &smooth(amount), None).unwrap().expect("something is selected").to_interleaved(canvas)
+}
+
+/// Where a corner is rounded does not depend on how the canvas is cut into blocks. Another shape far away moves the origin of
+/// the blocks, and with it the part of an outline each block sees.
+#[test]
+fn rounding_does_not_depend_on_where_the_blocks_start() {
+    let (w, h) = (512, 220);
+    let mask = |inside: &dyn Fn(i32, i32) -> bool| -> Vec<f32> { (0..w * h).map(|i| f32::from(inside((i % w) as i32, (i / w) as i32))).collect() };
+    // The tip of the wedge is one pixel wide, or seven: wider than a tip, its two branches still meet at the border.
+    for (name, extra) in [("one pixel", 0), ("seven pixels", 3)] {
+        let wedge = |x: i32, y: i32| (x - 256).abs() <= y + extra && y < 100;
+        let alone = mask(&wedge);
+        let with_speck = mask(&|x, y| wedge(x, y) || (x, y) == (0, 200));
+        for amount in [50.0, 100.0] {
+            let whole: Vec<u8> = refine_buffer(None, &alone, w, h, &smooth(amount)).iter().map(|v| (v * 255.0).round() as u8).collect();
+            let (a, b) = (in_blocks(&alone, (w, h), amount), in_blocks(&with_speck, (w, h), amount));
+            for y in 0..110 {
+                for x in 150..362 {
+                    let i = y * w + x;
+                    assert!(a[i].abs_diff(whole[i]) <= 1, "{name}, Smooth {amount}, ({x}, {y}): blocks {}, whole {}", a[i], whole[i]);
+                    assert!(b[i].abs_diff(whole[i]) <= 1, "{name}, Smooth {amount}, ({x}, {y}), with a speck: blocks {}, whole {}", b[i], whole[i]);
+                }
+            }
         }
     }
 }
