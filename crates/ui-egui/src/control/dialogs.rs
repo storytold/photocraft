@@ -33,6 +33,7 @@ pub(crate) const KINDS: &[(&str, Opener)] = &[
         let label = photocraft_engine::commands::find(cmd).map(|c| c.label).unwrap_or(cmd);
         crate::dialogs::open_command_dialog(app, cmd, label)
     }),
+    ("justification", |app, _, _| crate::type_tool::justification_dialog::open(app)),
     ("hyphenation", |app, _, _| crate::type_tool::hyphenation_dialog::open(app)),
     ("newSnapshot", |app, _, _| crate::snapshot_dialog::open(app).ok_or_else(|| "no document is open".to_string())),
     ("newBrushPreset", |app, _, _| Ok(crate::brush_preset_dialog::open(app, None))),
@@ -359,6 +360,7 @@ pub(crate) fn map_request(app: &PhotocraftApp, id: DialogId, field: &str, value:
         let mapped = value.as_str().and_then(|v| row.values.iter().find(|(from, _)| *from == v)).map_or(value, |(_, to)| json!(to));
         return vec![(row.to.to_string(), mapped)];
     }
+    let value = if key.as_deref() == Some("layer.new.artboard") { crate::view_cmds::dialogs::new_artboard_size_write(field, value) } else { value };
     vec![(field.to_string(), hex_as_color(&current, field, value))]
 }
 
@@ -475,6 +477,10 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
     // Custom Grid Size is judged as the grid change its OK runs, with the columns and rows it gives.
     if crate::transform_tool::owns_custom_grid(&key) {
         return crate::transform_tool::custom_grid_command(fields_of(app, id));
+    }
+    // Justification is judged as the `type.setStyle` its OK runs, with the target it opened on and its values.
+    if crate::type_tool::justification_dialog::owns(&key) {
+        return crate::type_tool::justification_dialog::command(app, id);
     }
     // Character Style Options is judged as the style change its OK runs.
     if let Some(command) = crate::type_panels_ui::options_dialog::command(app, id) {
@@ -735,6 +741,9 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     // Load Default Type Styles asks about one kind after the other, then loads: the reply names the next question or gives
     // the load's refusal.
     let asks_styles = crate::dialogs::alerts::prompt_tagged::<crate::dialogs::type_styles_clash_prompt::StylesClash>(app) == Some(id);
+    // Justification's OK runs `type.setStyle` after the dialog closed: an error of the engine that the dialog's checks
+    // could not foresee (a value it rejects) is the reply's error, as for the styles question.
+    let reports = asks_styles || key_of(app, id).is_some_and(|key| crate::type_tool::justification_dialog::owns(&key));
     let declines_replace = is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id) && answers_cancel(app, id);
     // Yes on the replace or the delete question was judged above (`command_of`), so its answer is not judged again as
     // synthetic input.
@@ -756,7 +765,7 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
             crate::dialogs::confirm(app, ctx, id).map_err(photocraft_engine::EngineError::Other)?;
             return Ok(crate::dialogs::mode_change_vibrance::open_question(app).map_or(Value::Null, crate::menus::dialog_reply));
         }
-        if asks_styles {
+        if reports {
             app.ui.status_error = false;
         }
         let from_input = app.automation_input;
@@ -767,7 +776,7 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
         if let Some(outcome) = crate::dialogs::convert_profile_smart_alert::reply(app, asking) {
             return outcome.map_err(photocraft_engine::EngineError::Other);
         }
-        if asks_styles && app.ui.status_error {
+        if reports && app.ui.status_error {
             return Err(photocraft_engine::EngineError::Other(app.ui.status.clone()));
         }
         let opened = if asks_styles {
