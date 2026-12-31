@@ -99,7 +99,6 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: Kind) -> Result<DialogId, Stri
             let doc = app.session.active().ok_or_else(no_document)?.doc.clone();
             fields.set("length", suggested_length(&doc));
             publish_length_top(app);
-            app.ctx().data_mut(|data| data.remove::<LengthPast>(length_past_id()));
             fields.set("font", MARKER_FONT);
             fields.set("fontSize", MARKER_SIZE);
             fields.set("displayText", true);
@@ -373,88 +372,88 @@ pub(crate) fn publish_length_top(app: &PhotocraftApp) {
     }
 }
 
-/// The refusal a Length past its range left, with the closest end the form held then.
-type LengthPast = (String, f64);
-
-fn length_past_id() -> egui::Id {
-    egui::Id::unique("pc-scale-marker-length-past")
-}
-
-/// Why Place Scale Marker cannot be confirmed now (#25870): Length holds a typed number past its range that the field
-/// has not committed, so the form's value is the closest end and not what was typed. A confirm from outside the
-/// dialog (`ui.dialog.confirm`) is refused with this text instead of placing a marker of a length nobody asked for.
-/// `held` is the form's Length now: the refusal stands only while that is still the closest end the row put there, so
-/// a Length written since from outside the row (`ui.dialog.set`) confirms without waiting for a pass.
-pub(crate) fn length_refusal(ctx: &egui::Context, held: Option<f64>) -> Option<String> {
-    let (refusal, end) = ctx.data(|data| data.get_temp::<LengthPast>(length_past_id()))?;
-    (held == Some(end)).then_some(refusal)
+/// Why Place Scale Marker cannot be confirmed now (#25870): the form's Length (`held`) is past the top of the range, as
+/// it is while a number past it is still being typed (the form holds the number as typed until the field commits it
+/// under the alert) or after a Length set from outside the row. A confirm from outside the dialog (`ui.dialog.confirm`)
+/// is refused with this text instead of placing a marker of a length nobody asked for. The top is read from the active
+/// document now, so no pass has to run between a change and the confirm.
+pub(crate) fn length_refusal(app: &PhotocraftApp, held: Option<f64>) -> Option<String> {
+    let high = app.session.active().map_or(MAX_LENGTH, |open| length_max(&open.doc));
+    if !held.is_some_and(|length| length > high) {
+        return None;
+    }
+    let high = high.to_string();
+    Some(crate::i18n::fmt(tl!("Length: a value between {low} and {high} is required."), &[("low", "0"), ("high", high.as_str())]))
 }
 
 fn length_alert_id() -> egui::Id {
     egui::Id::unique("pc-scale-marker-length-alert")
 }
 
-/// Place Scale Marker's Length row (#25870): 0 to the top `publish_length_top` left. A number past the range takes the
-/// closest end and text that is no number puts the previous value back, each with the reference's alert, on Tab, a
-/// click elsewhere or Enter; the dialog stays open. Length 0 passes the row; OK then gets the engine's refusal on the
-/// status line. Whether the row checks while typing was not measured: it checks when the keyboard leaves it, as today.
+/// The most the Length field holds while text is typed into it: far past any top, so the form keeps the number as
+/// typed and the row checks it against the top (`length_row`), not the field.
+const MAX_TYPED_LENGTH: f64 = 1e300;
+
+/// Place Scale Marker's Length row (#25870): 0 to the top `publish_length_top` left. The form holds a number as it is
+/// typed, also past the top; when the edit ends (Tab, a click elsewhere or Enter) a number past the top takes the
+/// closest end and text that is no number puts the previous value back, each with the reference's alert, and the
+/// dialog stays open. An arrow step or the wheel never goes past the top. Length 0 passes the row; OK then gets the
+/// engine's refusal on the status line. Whether the row checks while typing was not measured: it checks when the
+/// keyboard leaves it, as today.
 fn length_row(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomContext) -> egui::Response {
     let high = ui.ctx().data(|data| data.get_temp::<f64>(length_top_id())).unwrap_or(MAX_LENGTH);
     let stored = fields.number("length").unwrap_or(0.0);
-    // Whether the text did not parse in the previous pass: leaving the field then puts the value back.
-    let state = ui.scope_id().with("pc-scale-marker-length");
-    let unparsed_before: bool = ui.data(|data| data.get_temp(state)).unwrap_or_default();
     let env = Env::of(ui);
     // Text the region's number format does not read is read as `other_number` does.
     let reader = env.units().reader(None);
     let decimal = reader.decimal_separator();
     let codec = NumberCodec::new(reader, 4).or_parse(move |text| other_number(text, decimal));
-    let mut field =
-        NumberField::new(tl!("Length:"), Bind::given(Some(stored))).range(0.0..=high).step(1.0).commit_decimals(4).codec(codec).cancel_rejected_submit();
+    let mut field = NumberField::new(tl!("Length:"), Bind::given(Some(stored)))
+        .range(0.0..=MAX_TYPED_LENGTH)
+        .step(1.0)
+        .commit_decimals(4)
+        .codec(codec)
+        .cancel_rejected_submit();
     if let Some(key) = cx.part_key("length") {
         field = field.automation_key(key);
     }
     let shown = field.show(ui);
-    if let Some(next) = shown.edit.events.landed().copied().flatten() {
+    let landed = shown.edit.events.landed().copied().flatten();
+    if let Some(next) = landed {
         fields.set("length", FieldValue::Number(next));
     }
-    // Whether the keyboard is still in the field: text that is no number then is still being typed.
+    // Whether the keyboard is still in the field: a number past the top is still being typed then.
     let rect = shown.edit.response.rect;
     let editing = ui.ctx().memory(|memory| memory.focused()).and_then(|id| ui.ctx().read_response(id)).is_some_and(|r| rect.intersects(r.rect));
-    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-    // `edit.rejected` is the field letting go of such text, also in the pass the text arrived (a paste and Enter).
-    let left = !editing || enter || shown.rejected;
+    // The edit ended in this pass: Enter, Tab, a click elsewhere, also in the pass the text arrived.
+    let ended = shown.edit.events.ended().is_some() || shown.edit.submitted || shown.edit.text_lost_focus;
+    let mut past = shown.out_of_range.is_some();
+    if fields.number("length").is_some_and(|length| length > high) {
+        if shown.stepped || (landed.is_some() && !editing && !ended) {
+            // A step or the wheel stops at the top, without an alert.
+            fields.set("length", FieldValue::Number(high));
+        } else if ended {
+            past = true;
+            fields.set("length", FieldValue::Number(high));
+        }
+    }
     let end = |n: f64| env.units().number_ungrouped(n, 0..=4);
-    // A number past the range that is still being typed: the form holds the closest end, which nobody asked for, until
-    // the field commits it under the alert. It ends with the edit or with a number inside the range.
-    let was_past = ui.ctx().data(|data| data.get_temp::<LengthPast>(length_past_id())).is_some();
-    let landed = shown.edit.events.landed().copied().flatten();
-    let past = !left && (shown.live_out_of_range.is_some() || (was_past && landed.is_none_or(|number| number <= 0.0 || number >= high)));
-    let (low, high) = (end(0.0), end(high));
-    let ends = [("low", low.as_str()), ("high", high.as_str())];
-    let message = if shown.out_of_range.is_some() {
+    let (low, high_text) = (end(0.0), end(high));
+    let ends = [("low", low.as_str()), ("high", high_text.as_str())];
+    let message = if past {
         Some(crate::i18n::fmt(tl!("A value between {low} and {high} is required. Closest value inserted."), &ends))
-    } else if shown.emptied.is_some() || shown.edit.rejected || (left && unparsed_before && !shown.edit.unparsed) {
+    } else if shown.emptied.is_some() || shown.edit.rejected {
         Some(crate::i18n::fmt(tl!("Invalid numeric entry. A value between {low} and {high} is required. Previous value inserted."), &ends))
     } else {
         None
     };
-    // The pass that inserts a value holds OK and Enter, so the dialog stays open under the alert.
-    cx.unparsed(shown.edit.unparsed || message.is_some() || past);
-    let refusal = past.then(|| crate::i18n::fmt(tl!("Length: a value between {low} and {high} is required."), &ends));
-    ui.ctx().data_mut(|data| {
-        data.remove::<LengthPast>(length_past_id());
-        if let Some(refusal) = refusal {
-            let held: LengthPast = (refusal, fields.number("length").unwrap_or(0.0));
-            data.insert_temp(length_past_id(), held);
-        }
-    });
-    ui.data_mut(|data| {
-        data.insert_temp(state, shown.edit.unparsed && message.is_none());
-        if let Some(message) = message {
-            data.insert_temp(length_alert_id(), message);
-        }
-    });
+    // The pass that inserts a value holds OK and Enter, so the dialog stays open under the alert; so does a number past
+    // the top that is still being typed.
+    let typing_past = editing && fields.number("length").is_some_and(|length| length > high);
+    cx.unparsed(shown.edit.unparsed || message.is_some() || typing_past);
+    if let Some(message) = message {
+        ui.data_mut(|data| data.insert_temp(length_alert_id(), message));
+    }
     shown.edit.response
 }
 

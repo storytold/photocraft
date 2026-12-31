@@ -276,3 +276,89 @@ fn a_length_set_from_outside_after_one_past_the_range_was_typed_confirms_without
     assert_eq!(marker_groups(&h), 1);
     assert!(!marker_open(&h));
 }
+
+/// Types `text` over Length's selected value, one character per pass, without leaving the field.
+fn type_digits(h: &mut H, text: &str) {
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    for digit in text.chars() {
+        h.event(egui::Event::Text(digit.to_string()));
+        h.run_steps(2);
+    }
+}
+
+fn confirm_marker(h: &mut H) -> Result<(), String> {
+    let id = h.state().framework.dialogs.open_dialogs().into_iter().find(|d| d.key.as_deref() == Some(COMMAND)).unwrap().id;
+    let ctx = h.ctx.clone();
+    let answer = crate::dialogs::confirm(h.state_mut(), &ctx, id);
+    h.run_steps(6);
+    answer
+}
+
+#[test]
+fn a_number_that_passes_through_the_exact_top_while_typed_is_refused_on_confirm() {
+    // 4, 0, 0, 0 one pass each: the field passes 400 on the way to 4000.
+    let mut h = open();
+    type_digits(&mut h, "4000");
+    assert!(confirm_marker(&mut h).is_err(), "the field reads 4000");
+    assert!(marker_open(&h), "the dialog stays open");
+    assert_eq!(marker_groups(&h), 0, "no 400 marker is placed");
+}
+
+#[test]
+fn a_length_set_from_outside_after_one_past_the_range_was_typed_confirms_after_passes_too() {
+    let mut h = open();
+    type_digits(&mut h, "500");
+    let id = h.state().framework.dialogs.open_dialogs().into_iter().find(|d| d.key.as_deref() == Some(COMMAND)).unwrap().id;
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "length", json!(50)).unwrap();
+    h.run_steps(6);
+    assert_eq!(confirm_marker(&mut h), Ok(()), "the form holds the 50 the client set");
+    assert_eq!(marker_groups(&h), 1);
+}
+
+#[test]
+fn a_typed_zero_over_a_past_range_entry_is_in_range() {
+    let mut h = open();
+    type_digits(&mut h, "500");
+    h.key_press(egui::Key::Backspace);
+    h.key_press(egui::Key::Backspace);
+    h.key_press(egui::Key::Backspace);
+    h.event(egui::Event::Text("0".into()));
+    h.run_steps(4);
+    assert_eq!(length(&h), Some(0.0));
+    h.key_press(egui::Key::Tab);
+    h.run_steps(6);
+    assert!(alerts(&h).is_empty(), "0 is in range: {:?}", alerts(&h));
+}
+
+#[test]
+fn an_arrow_step_stops_at_the_top() {
+    let mut h = open();
+    type_digits(&mut h, "400");
+    for _ in 0..3 {
+        h.key_press(egui::Key::ArrowUp);
+        h.run_steps(3);
+    }
+    assert_eq!(length(&h), Some(400.0));
+    assert!(alerts(&h).is_empty(), "{:?}", alerts(&h));
+}
+
+#[test]
+fn text_corrected_and_committed_in_one_pass_shows_no_alert() {
+    for key in [egui::Key::Enter, egui::Key::Tab] {
+        let mut h = open();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text("1e".into()));
+        h.run_steps(4);
+        let press = egui::Event::Key { key, pressed: true, modifiers: egui::Modifiers::default(), repeat: false, physical_key: None };
+        h.input_mut().events.extend([egui::Event::Text("2".into()), press]);
+        h.run_steps(6);
+        assert!(alerts(&h).is_empty(), "{key:?}: {:?}", alerts(&h));
+        if key == egui::Key::Tab {
+            assert_eq!(length(&h), Some(100.0));
+        } else {
+            // Enter commits the 100 and OK places it.
+            assert_eq!(marker_groups(&h), 1);
+        }
+    }
+}
