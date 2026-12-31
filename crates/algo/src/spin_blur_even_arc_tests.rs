@@ -96,7 +96,7 @@ fn an_ellipse_gives_every_pixel_the_average_of_its_arc() {
     }
     let mut layer = grey(bounds, 0.0);
     layer.write_region(bounds, &data);
-    let pin = SpinPin { x: 0.35, y: 0.4, radius_x: 0.8, radius_y: 0.3, angle: 25.0, blur_angle: 70.0 };
+    let pin = SpinPin { x: 0.35, y: 0.4, radius_x: 0.8, radius_y: 0.3, angle: 25.0, blur_angle: 70.0, ..SpinPin::default() };
     assert_average_of_arcs(&layer, bounds, pin, 2.0);
 }
 

@@ -16,6 +16,7 @@ use craft::imaging::ui::{BlurKind, BlurPin, BlurPins, BlurPinsOverlay, BlurPinsP
 use craft::ui::contract::{Bind, Show as _};
 use craft::ui::dialog::StackDialog as _;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param};
+use craft::ui::runtime::env::{Label, UnitKind};
 use serde_json::{Value, json};
 
 use photocraft_engine::smart_cmds::{PIN_SPACE, PIN_SPACE_OBJECT};
@@ -26,6 +27,72 @@ pub const COMMAND: &str = "filter.blurGallery.fieldBlur";
 pub const IRIS: &str = "filter.blurGallery.irisBlur";
 pub const SPIN: &str = "filter.blurGallery.spinBlur";
 pub const TILT: &str = "filter.blurGallery.tiltShift";
+
+const STROBE_STRENGTH: &str = "strobeStrength";
+const STROBE_FLASHES: &str = "strobeFlashes";
+const STROBE_DURATION: &str = "strobeFlashDuration";
+
+/// Per-spin strobe parameters (whole numbers), kept in `fields["pins"]` alongside the pin geometry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SpinStrobe {
+    strength: i64,
+    flashes: i64,
+    duration: i64,
+}
+
+impl Default for SpinStrobe {
+    fn default() -> Self {
+        Self { strength: 0, flashes: 4, duration: 1 }
+    }
+}
+
+impl SpinStrobe {
+    fn clean_whole(v: Option<f64>, lo: f64, hi: f64, default: i64) -> i64 {
+        v.filter(|x| x.is_finite()).map_or(default, |x| x.round().clamp(lo, hi) as i64)
+    }
+
+    fn from_json(v: &Value) -> Self {
+        let d = Self::default();
+        Self {
+            strength: Self::clean_whole(v.get(STROBE_STRENGTH).and_then(Value::as_f64), 0.0, 100.0, d.strength),
+            flashes: Self::clean_whole(v.get(STROBE_FLASHES).and_then(Value::as_f64), 1.0, 100.0, d.flashes),
+            duration: Self::clean_whole(v.get(STROBE_DURATION).and_then(Value::as_f64), 0.0, 20.0, d.duration),
+        }
+    }
+
+    fn from_fields(fields: &DialogFields, fallback: Self) -> Self {
+        Self {
+            strength: Self::clean_whole(fields.number(STROBE_STRENGTH), 0.0, 100.0, fallback.strength),
+            flashes: Self::clean_whole(fields.number(STROBE_FLASHES), 1.0, 100.0, fallback.flashes),
+            duration: Self::clean_whole(fields.number(STROBE_DURATION), 0.0, 20.0, fallback.duration),
+        }
+    }
+}
+
+/// Configures Spin Blur's strobe rows: whole numbers, units, defaults on reopen, and greyed blank without a selected spin.
+pub(crate) fn configure_rows(kind: BlurKind, params: &mut [Param]) {
+    if kind != BlurKind::Spin {
+        return;
+    }
+    for p in params {
+        let updated = match p.key.as_str() {
+            STROBE_STRENGTH => {
+                p.label = Label::from(tl!("Strobe Strength"));
+                p.clone().decimals(0).unit(UnitKind::Percent).not_remembered().enabled_above("selected", -0.5).blank_when_disabled()
+            }
+            STROBE_FLASHES => {
+                p.label = Label::from(tl!("Strobe Flashes"));
+                p.clone().decimals(0).not_remembered().enabled_above("selected", -0.5).blank_when_disabled()
+            }
+            STROBE_DURATION => {
+                p.label = Label::from(tl!("Strobe Flash Duration"));
+                p.clone().decimals(0).unit(UnitKind::Degrees).not_remembered().enabled_above("selected", -0.5).blank_when_disabled()
+            }
+            _ => continue,
+        };
+        *p = updated;
+    }
+}
 
 /// The Blur Gallery filters that open as this workspace.
 pub fn handles(command: &str) -> bool {
@@ -81,7 +148,7 @@ pub(crate) fn seed_saved_space(fields: &mut DialogFields, command: &str, recorde
 /// clicked), since the rows would move their values, or the schema's defaults for missing ones, onto the pin.
 fn saved_selection(kind: BlurKind, recorded: &serde_json::Map<String, Value>) -> Option<usize> {
     let pins = recorded.get("pins")?.as_array()?;
-    let full = pin_json(kind, &BlurPin::new(0.5, 0.5, DEFAULT_AMOUNT));
+    let full = pin_json(kind, &BlurPin::new(0.5, 0.5, DEFAULT_AMOUNT), SpinStrobe::default());
     let keys: Vec<&String> = full.as_object()?.keys().collect();
     pins.iter().position(|pin| {
         pin.as_object().is_some_and(|pin| {
@@ -225,7 +292,7 @@ fn pin_of(kind: BlurKind, v: &Value) -> BlurPin {
 }
 
 /// One pin as the command takes it.
-fn pin_json(kind: BlurKind, p: &BlurPin) -> Value {
+fn pin_json(kind: BlurKind, p: &BlurPin, strobe: SpinStrobe) -> Value {
     match kind {
         BlurKind::Iris => {
             let s = p.iris.unwrap_or_else(IrisShape::iris);
@@ -233,10 +300,55 @@ fn pin_json(kind: BlurKind, p: &BlurPin) -> Value {
         }
         BlurKind::Spin => {
             let s = p.iris.unwrap_or_else(IrisShape::spin);
-            json!({"x": p.x, "y": p.y, "blurAngle": p.amount, "radiusX": s.radius_x, "radiusY": s.radius_y, "angle": s.angle})
+            json!({
+                "x": p.x,
+                "y": p.y,
+                "blurAngle": p.amount,
+                "radiusX": s.radius_x,
+                "radiusY": s.radius_y,
+                "angle": s.angle,
+                STROBE_STRENGTH: strobe.strength,
+                STROBE_FLASHES: strobe.flashes,
+                STROBE_DURATION: strobe.duration,
+            })
         }
         _ => json!({"x": p.x, "y": p.y, "blur": p.amount}),
     }
+}
+
+/// Per-spin strobe values read from `fields["pins"]`, with any edits in the three strobe rows
+/// merged into the selected pin.
+fn strobes_of(fields: &DialogFields, pins: &BlurPins) -> Vec<SpinStrobe> {
+    if pins.kind != BlurKind::Spin {
+        return Vec::new();
+    }
+    let mut strobes: Vec<SpinStrobe> = json_pins(fields).iter().take(pins.pins.len()).map(SpinStrobe::from_json).collect();
+    strobes.resize(pins.pins.len(), SpinStrobe::default());
+    if let Some(index) = pins.selected
+        && let Some(strobe) = strobes.get_mut(index)
+    {
+        *strobe = SpinStrobe::from_fields(fields, *strobe);
+    }
+    strobes
+}
+
+/// Keeps `strobes` aligned with `after.pins` when the panel or overlay adds or removes a pin.
+fn reconcile_strobes(before: &BlurPins, after: &BlurPins, strobes: &mut Vec<SpinStrobe>) {
+    if after.kind != BlurKind::Spin {
+        return;
+    }
+    if after.pins.len() == before.pins.len() + 1 {
+        let copied = before.selected.and_then(|i| strobes.get(i).copied()).unwrap_or_default();
+        strobes.push(copied);
+    } else if after.pins.len() + 1 == before.pins.len() {
+        let removed = (0..before.pins.len()).find(|&i| after.pins.get(i) != before.pins.get(i)).or(before.selected);
+        if let Some(index) = removed.filter(|&i| i < strobes.len()) {
+            strobes.remove(index);
+        }
+    } else if after.pins.is_empty() {
+        strobes.clear();
+    }
+    strobes.resize(after.pins.len(), SpinStrobe::default());
 }
 
 /// The pins in `fields`, cleaned, over `bounds`. A missing or hostile value takes its default.
@@ -302,12 +414,22 @@ pub(crate) fn sync_selected_pin_payload(command: &str, fields: &DialogFields, ma
             set("roundness", fields.number("roundness"), pin);
             set("feather", fields.number("feather"), pin);
         }
+        if kind == BlurKind::Spin {
+            let strobe = SpinStrobe::from_fields(fields, SpinStrobe::from_json(&Value::Object(pin.clone())));
+            pin.insert(STROBE_STRENGTH.to_owned(), json!(strobe.strength));
+            pin.insert(STROBE_FLASHES.to_owned(), json!(strobe.flashes));
+            pin.insert(STROBE_DURATION.to_owned(), json!(strobe.duration));
+        }
     }
 }
 
 /// Gives `set` each field the pins map to: the command's keys, the selected pin's amount (remembered for the next
 /// opening) and `selected`. The row writes with `DialogFields::set`, the overlay with `HostedParamDialog::set_field`.
-pub(crate) fn write_pins(pins: &BlurPins, mut set: impl FnMut(&'static str, FieldValue)) {
+pub(crate) fn write_pins(pins: &BlurPins, set: impl FnMut(&'static str, FieldValue)) {
+    write_pins_with_strobes(pins, &[], set);
+}
+
+fn write_pins_with_strobes(pins: &BlurPins, strobes: &[SpinStrobe], mut set: impl FnMut(&'static str, FieldValue)) {
     if pins.kind == BlurKind::TiltShift {
         if let Some(p) = pins.pins.first() {
             let t = p.tilt.unwrap_or_else(TiltBand::default_band);
@@ -316,12 +438,28 @@ pub(crate) fn write_pins(pins: &BlurPins, mut set: impl FnMut(&'static str, Fiel
             }
         }
     } else {
-        set("pins", FieldValue::Json(Value::Array(pins.pins.iter().map(|p| pin_json(pins.kind, p)).collect())));
+        set(
+            "pins",
+            FieldValue::Json(Value::Array(
+                pins.pins.iter().enumerate().map(|(i, p)| pin_json(pins.kind, p, strobes.get(i).copied().unwrap_or_default())).collect(),
+            )),
+        );
         if let Some(p) = pins.selected.and_then(|i| pins.pins.get(i)) {
             set(amount_key(pins.kind), FieldValue::Number(p.amount));
         }
     }
     set("selected", FieldValue::Int(pins.selected.map_or(-1, |i| i as i64)));
+}
+
+fn write_selected_strobe(pins: &BlurPins, strobes: &[SpinStrobe], mut set: impl FnMut(&'static str, FieldValue)) {
+    if pins.kind != BlurKind::Spin {
+        return;
+    }
+    let Some(index) = pins.selected else { return };
+    let strobe = strobes.get(index).copied().unwrap_or_default();
+    set(STROBE_STRENGTH, FieldValue::Int(strobe.strength));
+    set(STROBE_FLASHES, FieldValue::Int(strobe.flashes));
+    set(STROBE_DURATION, FieldValue::Int(strobe.duration));
 }
 
 /// Gives `set` the selected pin's place and shape for the visible Geometry fields (Tilt-Shift's band writes its own in
@@ -359,12 +497,14 @@ pub(crate) fn blur_row(kind: BlurKind, bounds: [f64; 4], canvas: [f64; 4], on_ob
             let mut set = |k, v| fields.set(k, v);
             write_pins(&start, &mut set);
             write_selected_geometry(&start, &mut set);
+            write_selected_strobe(&start, &[], &mut set);
         }
         // A new filter on a Smart Object states that its pins are fractions of the object.
         if on_object && !fields.contains(PIN_SPACE) {
             fields.set(PIN_SPACE, FieldValue::Text(PIN_SPACE_OBJECT.to_owned()));
         }
         let mut pins = pins_of(fields, kind, bounds);
+        let mut strobes = strobes_of(fields, &pins);
         let before = pins.clone();
         let mut panel = BlurPinsPanel::new(&mut pins);
         if let Some(canvas) = cx.canvas() {
@@ -372,9 +512,11 @@ pub(crate) fn blur_row(kind: BlurKind, bounds: [f64; 4], canvas: [f64; 4], on_ob
         }
         let response = panel.show(ui).response;
         if pins != before {
+            reconcile_strobes(&before, &pins, &mut strobes);
             let mut set = |k, v| fields.set(k, v);
-            write_pins(&pins, &mut set);
+            write_pins_with_strobes(&pins, &strobes, &mut set);
             write_selected_geometry(&pins, &mut set);
+            write_selected_strobe(&pins, &strobes, &mut set);
         }
         response
     })
@@ -401,12 +543,15 @@ pub(crate) fn overlay(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect
     let Some(bounds) = document_bounds(app, object) else { return };
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedParamDialog>() else { return };
     let mut pins = pins_of(dialog.fields(), kind, bounds);
+    let mut strobes = strobes_of(dialog.fields(), &pins);
     let before = pins.clone();
     BlurPinsOverlay::new(tl!("Blur Pins"), Bind::bound(&mut pins)).show_at(ui, at);
     if pins != before {
+        reconcile_strobes(&before, &pins, &mut strobes);
         let mut set = |key, value| dialog.set_field(key, value);
-        write_pins(&pins, &mut set);
+        write_pins_with_strobes(&pins, &strobes, &mut set);
         write_selected_geometry(&pins, &mut set);
+        write_selected_strobe(&pins, &strobes, &mut set);
     }
 }
 
