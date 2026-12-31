@@ -988,6 +988,7 @@ fn a_linked_fifo_is_not_read() {
         drawn_interpolation: None,
         perspective: None,
         vector_preview: None,
+        pdf_page: None,
         svgz_as_vector: false,
     };
     doc.layers.push(Layer::new("Linked", LayerContent::Smart(smart)));

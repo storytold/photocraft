@@ -72,12 +72,12 @@ pub fn encode_source(doc: &Document) -> Result<Vec<u8>> {
 
 /// Decodes smart-object contents (a `.pcraft` bundle, PSD/PSB, or any flat image format).
 pub fn decode_source(file_name: &str, bytes: &[u8]) -> Result<Document> {
-    decode_source_with_warnings(file_name, bytes).map(|(document, _)| document)
+    decode_source_with_warnings(file_name, bytes, None).map(|(document, _)| document)
 }
 
 /// [`decode_source`] with what an SVG lost on the way in (shapes opened as pixels, say), for the
 /// commands that hand its layers to the user in place of the file.
-fn decode_source_with_warnings(file_name: &str, bytes: &[u8]) -> Result<(Document, Vec<String>)> {
+fn decode_source_with_warnings(file_name: &str, bytes: &[u8], pdf_page: Option<u32>) -> Result<(Document, Vec<String>)> {
     if let Some(imported) =
         photocraft_io::try_import_smart_object_svg(file_name, bytes, 24_000_000).map_err(|error| crate::error::io_open_error(file_name, error))?
     {
@@ -85,11 +85,13 @@ fn decode_source_with_warnings(file_name: &str, bytes: &[u8]) -> Result<(Documen
     }
     // Non-SVG sources must keep the common engine admission path, including its
     // allocation checkpoint, typed memory refusals and preview-only rejection.
-    crate::file_cmds::import_placed(file_name, bytes).map(|document| (document, Vec::new())).map_err(|e| vector_refusal(file_name, bytes).unwrap_or(e))
+    crate::file_cmds::import_placed_pdf_page(file_name, bytes, pdf_page)
+        .map(|document| (document, Vec::new()))
+        .map_err(|e| vector_refusal(file_name, bytes).unwrap_or(e))
 }
 
 /// Reuse the central format decision made by this render operation.
-fn decode_source_classified(file_name: &str, bytes: &[u8], svg: bool) -> Result<Document> {
+fn decode_source_classified(file_name: &str, bytes: &[u8], svg: bool, pdf_page: Option<u32>) -> Result<Document> {
     if svg {
         // This API has no warning channel. Stack/source caches and contents edits must not
         // turn a partial SVG import into silently complete smart-object contents.
@@ -97,7 +99,7 @@ fn decode_source_classified(file_name: &str, bytes: &[u8], svg: bool) -> Result<
             .map(|imported| imported.document)
             .map_err(|e| other(format!("can't read SVG smart object contents: {e}")));
     }
-    crate::file_cmds::import_placed(file_name, bytes).map_err(|e| match vector_refusal(file_name, bytes) {
+    crate::file_cmds::import_placed_pdf_page(file_name, bytes, pdf_page).map_err(|e| match vector_refusal(file_name, bytes) {
         Some(refusal) => refusal,
         None => other(format!("can't read smart object contents \"{file_name}\": {e}")),
     })

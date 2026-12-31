@@ -217,3 +217,54 @@ fn a_page_of_a_pdf_whose_header_is_not_first_places_that_page() {
     let r = place_bytes(&mut s, "image.pdf", png, None, &json!({"fit": false, "page": 2})).unwrap();
     assert!((aspect(&r) - 2.0).abs() < 0.05, "PNG contents named .pdf place as the image");
 }
+
+/// #26779: placing one page of a multi-page PDF as an embedded smart object keeps the native PDF
+/// source bytes (not a `.pcraft` bundle) and records `pdf_page`, so `.pcraft` round-trip,
+/// re-rendering, and Edit Contents still show only that page.
+#[test]
+fn a_placed_page_keeps_native_pdf_source_and_roundtrips_through_pcraft() {
+    let bytes = painted_pdf(&[(100, 60), (80, 80)]);
+    let mut s = session();
+    let r = place_bytes(&mut s, "pres.pdf", bytes.clone(), None, &json!({"fit": false, "page": 2})).unwrap();
+    let id = photocraft_doc::LayerId(r["layer"].as_u64().unwrap());
+    {
+        let doc = &s.active().unwrap().doc;
+        let photocraft_doc::LayerContent::Smart(sm) = &doc.layer(id).unwrap().content else { panic!("smart object") };
+        assert_eq!(sm.pdf_page, Some(2));
+        let photocraft_doc::SmartSource::Embedded { file_name, bytes: stored } = &sm.source else { panic!("embedded") };
+        assert_eq!(file_name, "pres.pdf");
+        assert_eq!(stored.as_slice(), bytes.as_slice(), "native PDF bytes are kept");
+    }
+    // Round-trip through `.pcraft` and verify `pdf_page` survives and re-renders only page 2.
+    let saved = photocraft_format::save_to_bytes(&s.active().unwrap().doc, &Default::default()).unwrap();
+    let reopened = photocraft_format::load_from_bytes(&saved).unwrap();
+    let mut s2 = crate::session();
+    s2.add_document(reopened, None);
+    let again = rendered_aspect(&s2, &r["layer"]);
+    assert!((again - 1.0).abs() < 0.05, "reopened `.pcraft` still renders square page 2: {again}");
+    s2.execute("layer.smartObjects.editContents", json!({"layer": id.0})).unwrap();
+    let size = s2.active().unwrap().doc.size;
+    let edited_aspect = f64::from(size.width) / f64::from(size.height);
+    assert!((edited_aspect - 1.0).abs() < 0.05, "Edit Contents after reload opens page 2 alone: {}x{}", size.width, size.height);
+}
+
+/// #26779: placing two different pages of the same multi-page PDF in one document keeps each
+/// layer's decoded page isolated in both the source and stage caches, and Replace Contents clears
+/// `pdf_page`.
+#[test]
+fn different_pages_of_same_pdf_do_not_collide_in_caches_and_replace_clears_page() {
+    let bytes = painted_pdf(&[(100, 60), (80, 80)]);
+    let mut s = session();
+    let r1 = place_bytes(&mut s, "pres.pdf", bytes.clone(), None, &json!({"fit": false, "page": 1})).unwrap();
+    let r2 = place_bytes(&mut s, "pres.pdf", bytes.clone(), None, &json!({"fit": false, "page": 2})).unwrap();
+    let a1 = rendered_aspect(&s, &r1["layer"]);
+    let a2 = rendered_aspect(&s, &r2["layer"]);
+    assert!((a1 - 100.0 / 60.0).abs() < 0.05, "layer 1 renders page 1: {a1}");
+    assert!((a2 - 1.0).abs() < 0.05, "layer 2 renders page 2: {a2}");
+
+    // Replacing contents with the whole PDF clears `pdf_page` so it renders all pages.
+    let id2 = photocraft_doc::LayerId(r2["layer"].as_u64().unwrap());
+    crate::smart_cmds::replace_contents_bytes(&mut s, id2, "pres.pdf", bytes).unwrap();
+    let photocraft_doc::LayerContent::Smart(sm) = &s.active().unwrap().doc.layer(id2).unwrap().content else { panic!("smart object") };
+    assert_eq!(sm.pdf_page, None, "Replace Contents clears pdf_page");
+}

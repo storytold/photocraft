@@ -727,3 +727,51 @@ fn native_save_keeps_the_frame_of_a_source_that_decodes_at_another_size() {
         assert_eq!(shown, Rect::new(4, 6, 22, 15), "preview {preview}, stored at {stored:?}, linked {linked}");
     }
 }
+
+/// #26779: a page placed from a multi-page PDF keeps its native PDF bytes, so external vector
+/// editing (`exportSvg` + `updateVectorSource`) succeeds instead of refusing it as non-PDF, and
+/// preserves `pdf_page`.
+#[test]
+fn multipage_pdf_placed_page_supports_external_vector_editing() {
+    let make_pdf = |pages: &[(u32, u32)]| -> Vec<u8> {
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        let mut object = |out: &mut Vec<u8>, n: usize, body: String| {
+            offsets.push((n, out.len()));
+            out.extend_from_slice(format!("{n} 0 obj\n{body}\nendobj\n").as_bytes());
+        };
+        object(&mut out, 1, "<< /Type /Catalog /Pages 2 0 R >>".into());
+        let kids: Vec<String> = (0..pages.len()).map(|i| format!("{} 0 R", 3 + i)).collect();
+        object(&mut out, 2, format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), pages.len()));
+        for (i, (w, h)) in pages.iter().enumerate() {
+            object(&mut out, 3 + i, format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Resources << >> >>"));
+        }
+        offsets.sort();
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).as_bytes());
+        for (_, at) in &offsets {
+            out.extend_from_slice(format!("{at:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offsets.len() + 1).as_bytes());
+        out
+    };
+    let original = make_pdf(&[(100, 60), (80, 80)]);
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 400, "depth": 8})).unwrap();
+    let placed = crate::file_cmds::place_bytes(&mut s, "deck.pdf", original.clone(), None, &json!({"smartObject": true, "page": 2})).unwrap();
+    let id = LayerId(placed["layer"].as_u64().unwrap());
+
+    let exported = s.execute(EXPORT, json!({"layer": id.0})).unwrap();
+    assert_eq!(exported["extension"], "pdf");
+    let decoded = base64::engine::general_purpose::STANDARD.decode(exported["sourceBase64"].as_str().unwrap()).unwrap();
+    assert_eq!(decoded, original);
+
+    let edited = [original.as_slice(), b"% edited\n"].concat();
+    let mut params = native_request(&mut s, id, "pdf", &edited);
+    params["previewSvg"] = json!(BLUE);
+    let updated = s.execute(UPDATE_VECTOR, params).unwrap();
+    assert_eq!(updated["updated"], true);
+    let sm = smart(&s.active().unwrap().doc, id).unwrap();
+    assert_eq!(sm.pdf_page, Some(2));
+    assert_eq!(source(&s, id), edited);
+}

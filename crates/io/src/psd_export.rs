@@ -1265,7 +1265,7 @@ impl Ex<'_> {
             SmartSource::Embedded { file_name, bytes } => {
                 let identity = std::sync::Arc::as_ptr(bytes).addr();
                 let hash = self.smart.embedded_hashes.entry(identity).or_insert_with(|| (bytes.clone(), embed_source_hash(bytes))).1;
-                self.embed_hashed(sm.contents_id, file_name, bytes, false, hash)
+                self.embed_hashed(sm.contents_id, file_name, bytes, false, sm.pdf_page, hash)
             }
         }?;
         if let Some((preview, frame)) = preview {
@@ -1320,21 +1320,29 @@ impl Ex<'_> {
     /// can open is embedded (a link to a text or settings file is written as pixels instead).
     #[cfg(not(target_arch = "wasm32"))]
     fn embed(&mut self, contents_id: SmartContentsId, file_name: &str, bytes: &[u8], linked: bool) -> Result<Source, String> {
-        self.embed_hashed(contents_id, file_name, bytes, linked, embed_source_hash(bytes))
+        self.embed_hashed(contents_id, file_name, bytes, linked, None, embed_source_hash(bytes))
     }
 
     /// Reuse conversion only for the same contents identity, actual-byte digest and linked-file policy.
-    fn embed_hashed(&mut self, contents_id: SmartContentsId, file_name: &str, bytes: &[u8], linked: bool, hash: [u8; 32]) -> Result<Source, String> {
-        let key = (contents_id, hash, linked);
+    fn embed_hashed(
+        &mut self,
+        contents_id: SmartContentsId,
+        file_name: &str,
+        bytes: &[u8],
+        linked: bool,
+        pdf_page: Option<u32>,
+        hash: [u8; 32],
+    ) -> Result<Source, String> {
+        let key = (contents_id, hash, linked, pdf_page);
         if let Some(r) = self.smart.converted.get(&key) {
             return r.clone();
         }
-        let r = self.convert_source(contents_id, file_name, bytes, linked);
+        let r = self.convert_source(contents_id, file_name, bytes, linked, pdf_page);
         self.smart.converted.insert(key, r.clone());
         r
     }
 
-    fn convert_source(&mut self, contents_id: SmartContentsId, file_name: &str, bytes: &[u8], linked: bool) -> Result<Source, String> {
+    fn convert_source(&mut self, contents_id: SmartContentsId, file_name: &str, bytes: &[u8], linked: bool, pdf_page: Option<u32>) -> Result<Source, String> {
         let (name, data, size, dpi, nested) = if photocraft_format::is_pcraft(bytes) {
             if self.smart.depth >= MAX_NESTING {
                 return Err(format!("smart objects nest more than {MAX_NESTING} deep"));
@@ -1355,7 +1363,7 @@ impl Ex<'_> {
         } else {
             // Embedded formats we can't decode (vector PDF/AI…) are kept; their size comes from the
             // layer. A linked file we can't decode is not embedded.
-            let (size, dpi) = match crate::linked::source_geometry(file_name, bytes, &photocraft_raster::Interrupt::NONE) {
+            let (size, dpi) = match crate::linked::source_geometry_for_page(file_name, bytes, pdf_page, &photocraft_raster::Interrupt::NONE) {
                 Ok(geometry) => geometry,
                 Err(e) if linked => return Err(format!("the linked file {file_name} is not an image PhotoCraft can open: {e}")),
                 Err(_) => ((0.0, 0.0), f64::from(self.dpi)),

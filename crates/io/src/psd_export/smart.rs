@@ -28,6 +28,8 @@ pub(super) fn embed_source_hash(bytes: &[u8]) -> [u8; 32] {
     *blake3::hash(bytes).as_bytes()
 }
 
+pub(super) type ConvertedKey = (SmartContentsId, [u8; 32], bool, Option<u32>);
+
 /// Smart-object state collected while emitting layers, written into the global blocks at the end.
 #[derive(Default)]
 pub(super) struct SmartOut {
@@ -45,7 +47,7 @@ pub(super) struct SmartOut {
     pub(super) add: Vec<crate::linked::LinkedFile>,
     /// Sources converted so far, by contents identity, bytes and whether they were read from a
     /// link (`Err` = can't be embedded).
-    pub(super) converted: std::collections::HashMap<(SmartContentsId, [u8; 32], bool), Result<Source, String>>,
+    pub(super) converted: std::collections::HashMap<ConvertedKey, Result<Source, String>>,
     /// Only immutable embedded owners are memoized for this export; pinning prevents address reuse.
     pub(super) embedded_hashes: std::collections::HashMap<usize, OwnedSourceHash>,
     /// Each placed layer has its own id, even when it duplicates an imported layer.

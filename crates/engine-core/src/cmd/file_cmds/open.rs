@@ -49,7 +49,12 @@ pub(crate) fn import(name: &str, bytes: &[u8]) -> Result<Document> {
 /// [`import`] for a file that becomes a smart object's contents, or pixels placed as one would be: an SVG keeps one
 /// pixel to each unit ([`photocraft_io::ImportOptions::svg_unit_pixels`]), the size smart objects render it at.
 pub(crate) fn import_placed(name: &str, bytes: &[u8]) -> Result<Document> {
-    import_with_options(name, bytes, &photocraft_io::ImportOptions { svg_unit_pixels: true, ..Default::default() })
+    import_placed_pdf_page(name, bytes, None)
+}
+
+/// [`import_placed`], reading only 1-based `pdf_page` when set on a placed PDF page (#26779).
+pub(crate) fn import_placed_pdf_page(name: &str, bytes: &[u8], pdf_page: Option<u32>) -> Result<Document> {
+    import_with_options(name, bytes, &photocraft_io::ImportOptions { svg_unit_pixels: true, pdf_pages: pdf_page.map(|p| (p, p)), ..Default::default() })
 }
 
 /// [`import`] with the caller's import settings. Footage passes its PSD/layered-TIFF memory limit,

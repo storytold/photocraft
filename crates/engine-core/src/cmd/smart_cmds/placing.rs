@@ -631,7 +631,7 @@ fn build_smart(doc: &Document, name: &str, layers: Vec<Layer>, empty_bounds: Opt
     }
     // The encoded native document is non-SVG; match the classified render/bounds path.
     cache_put(
-        in_profile(source_cache_key(&sub.name, &bytes, fmt, Some(false)), &raster_profile(doc)),
+        in_profile(source_cache_key(&sub.name, &bytes, fmt, Some(false), None), &raster_profile(doc)),
         SourceImage { surface: Arc::new(contents), bounds: sub.bounds() },
     );
 
