@@ -67,6 +67,8 @@ mod filter_gallery_ocean_ripple_magnitude_tests;
 mod filter_gallery_sketch_tone_tests;
 #[cfg(test)]
 mod filter_gallery_stained_glass_cells_tests;
+#[cfg(test)]
+mod filter_gallery_torn_edges_tests;
 mod fxutil;
 mod gallery;
 pub mod hdr;
@@ -137,6 +139,8 @@ mod stylize2;
 pub mod tone;
 pub mod transform;
 pub mod trap;
+#[cfg(test)]
+mod tree_tilt_tests;
 pub mod vanishing;
 pub mod vectorscope;
 mod video;

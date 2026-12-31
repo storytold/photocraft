@@ -2177,6 +2177,9 @@ mod view_pixel_aspect_check_tests;
 #[cfg(test)]
 mod guide_layout_preset_memory_tests;
 #[cfg(test)]
+mod pointillize_range_alert_tests;
+
+#[cfg(test)]
 mod pointillize_dialog_last_size_tests;
 #[cfg(test)]
 mod pointillize_mnemonic_tests;
