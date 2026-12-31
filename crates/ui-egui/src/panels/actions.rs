@@ -25,7 +25,7 @@ use crate::PhotocraftApp;
 use host::PhotoActions;
 
 pub(crate) mod dialogs;
-mod files;
+pub(crate) mod files;
 mod host;
 pub(crate) mod library;
 pub(crate) mod menu;

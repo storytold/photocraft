@@ -14,7 +14,7 @@ pub(super) const OPEN_EXTS: &[&str] = &[
     "tga", "ico", "qoi", "exr", "hdr", "pbm", "pgm", "ppm", "pnm", "pam", "pfm", "pcx", "dds", "xpm", "fits", "fit", "fts", "dpx", "cin", "dcm", "dicom",
     "dc3", "iff", "lbm", "ilbm", "heic", "heif", "hif", "dng", "cr2", "cr3", "nef", "nrw", "arw", "pef", "orf", "rw2", "raf", "abr", "grd", "asl", "svg",
     "svgz", "aco", "act", "ase", "kys", "af", "afdesign", "afphoto", "afpub", "raw", "eps", "apng", "jpe", "jfif", "icb", "vda", "vst", "sr2", "3fr", "fff",
-    "pat", "jp2", "j2k", "j2c", "jpf", "jpx", "jls", "pdf",
+    "pat", "jp2", "j2k", "j2c", "jpf", "jpx", "jls", "pdf", "atn",
 ];
 const SVG_EXTS: &[&str] = &["svg", "svgz"];
 
@@ -69,6 +69,7 @@ pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
     ("Patterns", &["pat"]),
     ("Swatches", &["aco", "act", "ase"]),
     ("Keyboard Shortcuts", &["kys"]),
+    ("Actions", &["atn"]),
 ];
 
 pub(super) use photocraft_engine::prefs::save_formats::SAVE_FILTERS;
