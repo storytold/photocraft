@@ -1,6 +1,9 @@
 //! Per-filter blending and shared target validation for Smart Filter editors.
 //! Preview and commit dispatch the existing engine commands against the captured filter.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use craft::behavior::{NumberCodec, Reader};
 use craft::i18n::Format;
 use craft::ui::contract::Bind;
@@ -72,15 +75,24 @@ pub(crate) fn validate_target(app: &PhotocraftApp, target: &Value) -> Result<(La
     Ok((layer, index))
 }
 
-/// The Opacity row's codec: whole percents, typed or pasted as digits, minus and the decimal mark of `format`, the
-/// app's own number format. The root env's `reader` alone is not enough: a dialog opened before the first frame reads
-/// the fallback env, which knows no region. The mark comes from the format's separators, as a region's own digits are
-/// no marks.
+/// The Opacity row's codec with no Opacity held yet: relative text is no value.
+#[cfg(test)]
 fn opacity_codec(reader: Reader, format: &Format) -> NumberCodec {
+    opacity_codec_from(reader, format, Arc::new(AtomicU64::new(f64::NAN.to_bits())))
+}
+
+/// The Opacity row's codec: whole percents, typed or pasted as digits, minus, the relative signs `+ * /` and the decimal
+/// mark of `format`, the app's own number format; letters are dropped. The root env's `reader` alone is not enough: a
+/// dialog opened before the first frame reads the fallback env, which knows no region. The mark comes from the
+/// format's separators, as a region's own digits are no marks. A leading `+`, `*` or `/` applies to the Opacity the
+/// dialog held (`+10` over 50 is 60), as the inline slider row's number field did: `start` holds that value as `f64`
+/// bits, which the dialog's builder refreshes each frame; while it is NaN, relative text is no value.
+fn opacity_codec_from(reader: Reader, format: &Format, start: Arc<AtomicU64>) -> NumberCodec {
     let read = NumberCodec::new(reader.decimal(format.separators().0), 0);
     // A fraction can only be pasted, which was not measured: inside the range it rounds without the alert, as before.
-    read.clone().numeric_only().parse_with(move |text| {
-        let number = read.parse_unrounded(text, None).ok()?.0?;
+    read.clone().refuse_letters().parse_with(move |text| {
+        let start = Some(f64::from_bits(start.load(Ordering::Relaxed))).filter(|start| start.is_finite());
+        let number = read.reader().read(text, start).ok()?;
         Some(if (0.0..=100.0).contains(&number) { number.round() } else { number })
     })
 }
@@ -106,12 +118,13 @@ pub fn open(app: &mut PhotocraftApp, layer: LayerId, index: usize) -> Result<Dia
     let name = crate::smart_ui::filter_label(filter).to_string();
     let title = Label::from(crate::i18n::fmt(tl!("Blending Options ({filter})"), &[("filter", name.as_str())]));
     let reader = Env::of_root(app.ctx()).units().reader(None);
-    let opacity_codec = opacity_codec(reader, &crate::i18n::framework_i18n().format());
+    let start = Arc::new(AtomicU64::new((f64::from(filter.opacity) * 100.0).to_bits()));
+    let opacity_codec = opacity_codec_from(reader, &crate::i18n::framework_i18n().format(), start.clone());
     let params = vec![
         blend_param("blend", tl!("Mode"), false, blend).disabled_options(greyed.iter().map(|m| m.key())),
         Param::read_only_text("blendNote", "", tl!("Dissolve is approximated: it blends without Photoshop's dither."))
             .visible_when("blend", BlendMode::Dissolve.key().to_string()),
-        // Whole percents (#26620): the field takes digits and minus only, so a typed `37.6` reads 376, and a value
+        // Whole percents (#26620): the field refuses a typed decimal mark, so a typed `37.6` reads 376, and a value
         // typed past 0..100 commits as the nearest end with the range alert, titled as this dialog, which stays open.
         Param::new("opacity", tl!("Opacity"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear))
             .popup_slider()
@@ -123,7 +136,12 @@ pub fn open(app: &mut PhotocraftApp, layer: LayerId, index: usize) -> Result<Dia
     fields.set("blend", blend.key().to_string());
     fields.set("opacity", f64::from(filter.opacity) * 100.0);
     app.filter_preview = None;
-    let id = open_param(app, COMMAND, fields, target, move |f| ParamDialog::new(COMMAND, title.clone(), params.clone()).values(Bind::bound(f)).previews(true));
+    let id = open_param(app, COMMAND, fields, target, move |f| {
+        // The value an edit of the Opacity field starts from, for a pasted relative value.
+        let held = f.number("opacity").unwrap_or(f64::NAN);
+        start.store(held.to_bits(), Ordering::Relaxed);
+        ParamDialog::new(COMMAND, title.clone(), params.clone()).values(Bind::bound(f)).previews(true)
+    });
     if stacked_under {
         // A child of the dialog: answered before the dialog's own OK, and closed with it.
         let _ = crate::dialogs::alerts::info_once_in(

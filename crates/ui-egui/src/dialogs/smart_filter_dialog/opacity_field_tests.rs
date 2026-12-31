@@ -189,3 +189,20 @@ fn arrow_steps_move_by_one_and_ten_and_stop_at_the_ends_without_an_alert() {
     assert_eq!(step(&mut h, Modifiers::NONE, Key::ArrowDown), 0.0);
     assert!(alerts(&h).is_empty(), "{:?}", alerts(&h));
 }
+
+/// A pasted value that begins with `+` or `/` applies to the value the edit started from, as it did in the inline
+/// slider row's number field before the whole-number rule.
+#[test]
+fn a_pasted_relative_value_applies_to_the_value_the_edit_started_from() {
+    for (pasted, expected) in [("+10", 60.0), ("/2", 25.0)] {
+        let (mut h, id, _) = dialog();
+        type_text(&mut h, "50");
+        leave(&mut h);
+        type_text(&mut h, "");
+        h.event(egui::Event::Paste(pasted.to_owned()));
+        h.run_steps(2);
+        leave(&mut h);
+        assert!(alerts(&h).is_empty(), "{pasted}: {:?}", alerts(&h));
+        assert_eq!(opacity(&h, id), Some(expected), "{pasted}");
+    }
+}
