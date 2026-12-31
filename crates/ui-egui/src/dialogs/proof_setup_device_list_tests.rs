@@ -193,7 +193,7 @@ fn a_setup_on_a_profile_file_that_is_gone_stays_listed_after_a_refresh_and_ok_ke
     // Load… while the dialog is open rebuilds the menu from the installed profiles.
     let spec = photocraft_engine::commands::find(PROOF).unwrap().params;
     let mut params = filter_dialog::params(&mut app, PROOF, spec);
-    rows::refresh_installed(PROOF, &mut params, Some(&path));
+    rows::refresh_installed(PROOF, &mut params, Some((&path, &Label::from(proofed.clone()))));
     let row = params.iter().find(|p| p.key == "profile").unwrap();
     assert_eq!(options(row).last().map(|(id, _)| id.as_str()), Some(path.as_str()), "the setup's file stays listed");
 
@@ -210,6 +210,30 @@ fn a_setup_on_a_profile_file_that_is_gone_stays_listed_after_a_refresh_and_ok_ke
     let setup = app.session.color().proof(doc).setup;
     assert_eq!((setup.name.as_str(), setup.profile.description.as_str()), (path.as_str(), proofed.as_str()), "the profile stays");
     assert_ne!(setup.intent, was, "the other settings change");
+}
+
+#[test]
+fn a_setup_on_a_profile_no_group_lists_is_named_by_the_profile_it_proofs_to() {
+    let mut app = app("rgb");
+    let doc = app.session.active().unwrap().doc.id;
+    let dir = std::env::temp_dir().join(format!("photocraft-proof-unlisted-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("press-v2.icc");
+    std::fs::write(&file, Builtin::CoatedFogra39.profile().to_bytes().as_slice()).unwrap();
+    let path = file.to_str().unwrap().to_owned();
+    let setups = [(path.as_str(), false), ("working-rgb", true), ("workingRgb", true)];
+    for (setup, working) in setups {
+        app.run(PROOF, json!({"profile": setup})).unwrap();
+        let proofed = app.session.color().proof(doc).setup.profile.description.clone();
+        let spec = photocraft_engine::commands::find(PROOF).unwrap().params;
+        let params = filter_dialog::params(&mut app, PROOF, spec);
+        let row = params.iter().find(|p| p.key == "profile").unwrap();
+        let (id, label) = options(row).pop().unwrap();
+        assert_eq!(id, setup, "the setup's own profile is listed last");
+        assert!(label.ends_with(&proofed) && label != setup, "{setup} reads {label}, not its id or path");
+        assert_eq!(label.contains("Working RGB"), working, "{label}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -230,7 +254,7 @@ fn a_refresh_keeps_the_setups_own_profile_and_drops_another_whose_file_is_gone()
     // Load… finds neither file in the Profiles folder any more.
     for (setup, kept) in [("/gone/press.icc", Some("/gone/press.icc")), ("srgb", None)] {
         let mut params = vec![opened.clone()];
-        rows::refresh_installed(PROOF, &mut params, Some(setup));
+        rows::refresh_installed(PROOF, &mut params, Some((setup, &Label::from("Press CMYK"))));
         let ids: Vec<String> = options(&params[0]).into_iter().map(|(id, _)| id).collect();
         assert!(!ids.iter().any(|id| id == "/gone/news.icc"), "on {setup}: another profile that is gone is dropped");
         assert_eq!(ids.iter().any(|id| id == "/gone/press.icc"), kept.is_some(), "on {setup}: the setup's own file stays listed");

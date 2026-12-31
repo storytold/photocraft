@@ -631,7 +631,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     if command == "view.proofSetup"
         && let Some(p) = list.iter_mut().find(|p| p.key == "profile")
     {
-        let kept = proof_setup_profile(app).and_then(|id| rows::proof_kept_entry(&id, &installed));
+        let kept = proof_setup_kept(app).and_then(|(id, label)| rows::proof_kept_entry(&id, &label, &installed));
         *p = rows::proof_profile_row(p.clone(), proof_leading(app, &installed), kept, &installed);
     }
     if command == crate::bitmap_dialog::COMMAND {
@@ -1037,7 +1037,7 @@ fn builder(
     // The rows with the installed profiles listed at open, and the Profiles folder change they list. This runs every
     // frame, so the folder is scanned again only after Load… (or another import) changed it.
     let listed = Mutex::new((photocraft_engine::installed_profiles::changes(), params));
-    let proof_kept = if command == "view.proofSetup" { proof_setup_profile(app) } else { None };
+    let proof_kept = if command == "view.proofSetup" { proof_setup_kept(app) } else { None };
     let fade_opened = (command == super::fade_modes::COMMAND).then(|| fade_opening(app, command, &reset));
     let fade_state = Arc::new(Mutex::new(FadeResetState::default()));
     move |fields: &mut DialogFields| {
@@ -1052,7 +1052,7 @@ fn builder(
             // restore installed profiles from other colour spaces; reopen it to refresh its list.
             if listed.0 != changes && key != "edit.assignProfile" {
                 listed.0 = changes;
-                rows::refresh_installed(&key, &mut listed.1, proof_kept.as_deref());
+                rows::refresh_installed(&key, &mut listed.1, proof_kept.as_ref().map(|(id, label)| (id.as_str(), label)));
             }
             listed.1.clone()
         };
@@ -1929,6 +1929,21 @@ fn proof_setup_profile(app: &PhotocraftApp) -> Option<String> {
         "workingGray" => "working-gray".to_owned(),
         other => craft::cms::Builtin::from_id(other).map_or(name.clone(), |b| b.id().to_owned()),
     })
+}
+
+/// The active document's proof setup profile as [`proof_setup_profile`] lists it, labelled with the description of
+/// the profile the setup proofs to, which it holds in memory: no file is read for it. A working RGB space reads
+/// "Working RGB - <profile>" like the leading entries.
+fn proof_setup_kept(app: &PhotocraftApp) -> Option<(String, Label)> {
+    let st = app.session.active()?;
+    let setup = app.session.color().proof(st.doc.id).setup;
+    let id = proof_setup_profile(app)?;
+    let description = if setup.profile.description.is_empty() { id.clone() } else { setup.profile.description.clone() };
+    let label = match setup.name.as_str() {
+        "working-rgb" | "workingRgb" => Label::from(crate::i18n::fmt(tl!("Working RGB - {profile}"), &[("profile", &description)])),
+        _ => Label::from(description),
+    };
+    Some((id, label))
 }
 
 /// Proof Setup's first entries, Working CMYK, Working Gray and Document Profile, each followed by

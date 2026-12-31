@@ -314,20 +314,19 @@ pub(crate) fn proof_profile_row(p: Param, leading: Vec<(String, Label)>, kept: O
     starts.into_iter().fold(row, Param::separated_at)
 }
 
-/// The entry for `id`, the profile of a stored proof setup, when [`proof_profile_row`]'s groups don't
-/// list it (Lab D50, or a file that is no longer installed): a built-in by its description, a path as
-/// it is.
-pub(crate) fn proof_kept_entry(id: &str, installed: &[InstalledProfile]) -> Option<(String, Label)> {
+/// The entry for `id`, the profile of a stored proof setup, named `label`, when [`proof_profile_row`]'s groups
+/// don't list it (Lab D50, a working RGB space, or a file that is no longer installed).
+pub(crate) fn proof_kept_entry(id: &str, label: &Label, installed: &[InstalledProfile]) -> Option<(String, Label)> {
     let listed = PROOF_LEADING.contains(&id)
         || [ColorSpace::Rgb, ColorSpace::Cmyk, ColorSpace::Gray].into_iter().flat_map(proof_builtins).any(|b| b.id() == id)
         || installed.iter().any(|i| i.is_destination() && i.path == id);
-    (!listed).then(|| (id.to_owned(), craft::cms::Builtin::from_id(id).map_or_else(|| Label::from(id.to_owned()), |b| Label::from(b.description()))))
+    (!listed).then(|| (id.to_owned(), label.clone()))
 }
 
 /// Rebuilds the installed-profile entries of `params` (listed at open). Safe to call again: the
 /// previous paths are dropped first, so a profile imported while the dialog is open appears on the next frame.
-/// `kept` is the profile of the setup Proof Setup opened on; it stays listed while no group lists it.
-pub(crate) fn refresh_installed(command: &str, params: &mut [Param], kept: Option<&str>) {
+/// `kept` is the profile of the setup Proof Setup opened on, with its label; it stays listed while no group lists it.
+pub(crate) fn refresh_installed(command: &str, params: &mut [Param], kept: Option<(&str, &Label)>) {
     if !params.iter().any(|p| installed_filter(command, &p.key).is_some()) {
         return;
     }
@@ -340,7 +339,7 @@ pub(crate) fn refresh_installed(command: &str, params: &mut [Param], kept: Optio
         {
             let leading = options.iter().filter(|(id, _)| PROOF_LEADING.contains(&id.as_str())).cloned().collect();
             // A path stays listed when its file is gone.
-            let kept = kept.and_then(|id| proof_kept_entry(id, &installed));
+            let kept = kept.and_then(|(id, label)| proof_kept_entry(id, label, &installed));
             *p = proof_profile_row(p.clone(), leading, kept, &installed);
             continue;
         }
