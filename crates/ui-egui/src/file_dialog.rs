@@ -879,7 +879,7 @@ impl PhotocraftApp {
         if self.session.active().is_some_and(|d| d.doc.id == id) {
             return run(self);
         }
-        let ui = self.ui.clone();
+        let mut ui = self.ui.clone();
         let path_document = self.path_document.clone();
         // What `run` itself would commit, end or drop on finding another document active.
         self.ui.pen = None;
@@ -890,6 +890,8 @@ impl PhotocraftApp {
         let puppet = self.distort.puppet.take();
         let perspective = self.distort.perspective.take();
         let result = self.with_document(id, run);
+        ui.status = std::mem::take(&mut self.ui.status);
+        ui.status_error = self.ui.status_error;
         self.ui = ui;
         self.path_document = path_document;
         self.distort.puppet = puppet;

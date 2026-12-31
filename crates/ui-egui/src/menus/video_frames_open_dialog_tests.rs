@@ -242,7 +242,10 @@ fn the_frames_go_to_the_document_the_item_was_chosen_in() {
     app.ui.direct_selection =
         crate::direct_select::DirectSelection { target: Some(crate::direct_select::PathRef::Work), anchors: vec![[0, 1]], owner, ..Default::default() };
     let other_before = state(&app);
+    app.ui.status = "Previous command failed".into();
+    app.ui.status_error = true;
     app.poll_file_dialog();
+    assert!(app.ui.status.is_empty());
     assert!(!app.ui.status_error, "{}", app.ui.status);
     assert_eq!(app.active_doc_id(), Ok(other), "the answer changed which document is active");
     assert_eq!(state(&app), other_before, "the frames went to the document that was active when the dialog was answered");
