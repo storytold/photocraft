@@ -589,6 +589,43 @@ impl ShellRunner<'_> {
         StepOutcome::Paused
     }
 
+    /// Opens the Crop or Perspective Crop tool on a recorded crop whose dialog toggle is on. `None`: the step has nothing
+    /// to show there and runs as recorded.
+    fn pause_for_crop(&mut self, action: &Action, i: usize, id: &str, p: &Value) -> Option<StepOutcome> {
+        // A Crop step opens the interactive Crop tool with the recorded frame and options so the user can adjust aspect
+        // ratio, crop size or angle before committing.
+        if id == "image.crop" {
+            return Some(match crate::crop_ui::open_for_action(self.app, p) {
+                Ok(crate::crop_ui::OpenedActionCrop { doc, frame, resample, rectless_frame }) => {
+                    let token = self.app.paused_playbacks.pause(PlayRef::of(action), i + 1, self.app.session.authorize);
+                    if let Some(entry) = self.app.paused_playbacks.paused.get_mut(&token) {
+                        entry.doc = Some(doc);
+                    }
+                    self.app.paused_playbacks.crop =
+                        Some(crate::crop_ui::PausedActionCrop { token, doc, initial_frame: Some(frame), resample, rectless_frame });
+                    self.pause(json!({"step": i, "id": id, "dialog": crate::crop_ui::ACTION_CROP}))
+                }
+                Err(error) => StepOutcome::Failed(error),
+            });
+        }
+        // A Perspective Crop step opens the tool's session on its stored quad and fields; ↵ crops and
+        // continues the action, Esc stops it (#18090). Agents play the stored settings.
+        if id != "image.perspectiveCrop" {
+            return None;
+        }
+        let stored = crate::perspective_crop_ui::playback_params(self.app, p)?;
+        if crate::perspective_crop_ui::playback_token(self.app).is_some() {
+            return Some(StepOutcome::Failed("Perspective Crop is already open for another action".into()));
+        }
+        let token = self.app.paused_playbacks.pause(PlayRef::of(action), i + 1, self.app.session.authorize);
+        let doc = self.app.session.active().map(|d| d.doc.id);
+        if let Some(entry) = self.app.paused_playbacks.paused.get_mut(&token) {
+            entry.doc = doc;
+        }
+        crate::perspective_crop_ui::open_playback(self.app, token, &stored);
+        Some(self.pause(json!({"step": i, "id": id, "dialog": crate::perspective_crop_ui::PLAYBACK_SESSION})))
+    }
+
     /// The outcome of a nested call's result, as [`called`] reads it.
     fn after_call(&mut self, action: &Action, i: usize, id: &str, result: EngineResult<Value>, target: Option<photocraft_doc::DocId>) -> StepOutcome {
         let value = match result {
@@ -690,39 +727,11 @@ impl ActionRunner for ShellRunner<'_> {
                 Err(error) => StepOutcome::Failed(error),
             };
         }
-        // A Crop step with its dialog toggle on opens the interactive Crop tool with the recorded
-        // frame and options so the user can adjust aspect ratio, crop size or angle before committing.
-        if show_dialog && interactive && id == "image.crop" {
-            return match crate::crop_ui::open_for_action(self.app, &p) {
-                Ok(crate::crop_ui::OpenedActionCrop { doc, frame, resample, rectless_frame }) => {
-                    let token = self.app.paused_playbacks.pause(PlayRef::of(action), i + 1, self.app.session.authorize);
-                    if let Some(entry) = self.app.paused_playbacks.paused.get_mut(&token) {
-                        entry.doc = Some(doc);
-                    }
-                    self.app.paused_playbacks.crop =
-                        Some(crate::crop_ui::PausedActionCrop { token, doc, initial_frame: Some(frame), resample, rectless_frame });
-                    self.pause(json!({"step": i, "id": id, "dialog": crate::crop_ui::ACTION_CROP}))
-                }
-                Err(error) => StepOutcome::Failed(error),
-            };
-        }
-        // A Perspective Crop step opens the tool's session on its stored quad and fields; ↵ crops and
-        // continues the action, Esc stops it (#18090). Agents play the stored settings.
         if show_dialog
             && interactive
-            && id == "image.perspectiveCrop"
-            && let Some(stored) = crate::perspective_crop_ui::playback_params(self.app, &p)
+            && let Some(outcome) = self.pause_for_crop(action, i, id, &p)
         {
-            if crate::perspective_crop_ui::playback_token(self.app).is_some() {
-                return StepOutcome::Failed("Perspective Crop is already open for another action".into());
-            }
-            let token = self.app.paused_playbacks.pause(PlayRef::of(action), i + 1, self.app.session.authorize);
-            let doc = self.app.session.active().map(|d| d.doc.id);
-            if let Some(entry) = self.app.paused_playbacks.paused.get_mut(&token) {
-                entry.doc = doc;
-            }
-            crate::perspective_crop_ui::open_playback(self.app, token, &stored);
-            return self.pause(json!({"step": i, "id": id, "dialog": crate::perspective_crop_ui::PLAYBACK_SESSION}));
+            return outcome;
         }
         // Check Spelling's dialog opens with Check All Layers as recorded; Done continues the action.
         // While the dialog is open (for another action or by hand), this step fails and the open
