@@ -290,6 +290,10 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     {
         object.remove("shape");
     }
+    // A Flame step recorded before #30294 names its fifth type `multipleFlamesVariousLength`, which the row no longer lists.
+    if let Some(object) = values.as_object_mut() {
+        photocraft_engine::render_cmds::current_flame_values(id, object);
+    }
     let seeded = crate::menus::seed_frame_size(app, id, &mut values);
     let dialog = crate::bitmap_dialog::opening_recorded_step(app, |app| open_step_editor(app, id, &values))?;
     if let Some(seeded) = seeded {

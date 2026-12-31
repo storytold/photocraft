@@ -748,6 +748,7 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
     }
     // Extrude draws with a size of 2 to 255 and a depth of 1 to 255 whatever a script passed: the dialog remembers what ran.
     let mut passed = passed.clone();
+    photocraft_engine::render_cmds::current_flame_values(command, &mut passed);
     if command == "filter.stylize.extrude"
         && let Some(photocraft_algo::FilterParams::Extrude { size, depth, .. }) =
             photocraft_engine::filters::params_for(command, &Value::Object(passed.clone()))
@@ -2529,6 +2530,12 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
         &as_rendered
     } else if command == photocraft_engine::lens_cmds::LENS {
         as_rendered = lens_scale_as_rendered(&mut params, recorded);
+        &as_rendered
+    } else if command == photocraft_engine::render_cmds::FLAME {
+        // A Flame filter recorded before #30294 names its fifth type `multipleFlamesVariousLength`.
+        let mut current = recorded.clone();
+        photocraft_engine::render_cmds::current_flame_values(command, &mut current);
+        as_rendered = current;
         &as_rendered
     } else {
         recorded

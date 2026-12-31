@@ -130,6 +130,8 @@ mod render2_flame_candle_tests;
 mod render2_flame_direction_tests;
 #[cfg(test)]
 mod render2_flame_strength_tests;
+#[cfg(test)]
+mod render2_flame_various_angle_tests;
 pub mod resample;
 pub mod resize_noise;
 pub mod retouch;
