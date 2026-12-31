@@ -146,6 +146,7 @@ fn filter_slider_scale(command: &str, p: &mut Param) {
         ("filter.sharpen.unsharpMask", "amount") => SliderScale::Table(UNSHARP_AMOUNT_TRACK),
         ("filter.sharpen.unsharpMask", "threshold") | ("filter.stylize.traceContour", "level") => SliderScale::Table(LEVEL_TRACK),
         ("filter.stylize.emboss", "amount") => SliderScale::Table(EMBOSS_AMOUNT_TRACK),
+        ("select.modify.feather", "radius") => SliderScale::Linear,
         _ => return,
     };
 }
