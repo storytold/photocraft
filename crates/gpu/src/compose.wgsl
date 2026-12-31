@@ -553,6 +553,11 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> vec3<f32> {
 
 fn posterize(v: f32, n: f32) -> f32 {
     let x = round_half_up(clamp(v, 0.0, 1.0) * 255.0);
+    // The byte path expands the five-bit bin by repeating its top bits (#25892).
+    if (n == 32.0 && (op.flags & F_HDR) == 0u) {
+        let k = u32(x) >> 3u;
+        return f32((k << 3u) | (k >> 2u)) / 255.0;
+    }
     let bin = min(floor(x * n / 256.0), n - 1.0);
     return floor(bin * 255.0 / (n - 1.0)) / 255.0;
 }
