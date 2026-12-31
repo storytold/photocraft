@@ -29,6 +29,10 @@ pub struct VideoData {
     /// pixel tiles with edited frames; blank video layers have no original source.
     pub original_frames: Option<Vec<Surface>>,
     pub source: VideoSource,
+    /// Whether `source` was imported by expanding a numbered image series from its folder (#31266).
+    /// When false (including documents saved before this field existed), Reload Frame reads only
+    /// the stored source path rather than scanning numbered siblings.
+    pub source_series: bool,
     pub fps: f32,
     /// Show the altered (painted) frames rather than the original footage.
     pub show_altered: bool,
@@ -38,7 +42,7 @@ pub struct VideoData {
 
 impl VideoData {
     pub fn new(frames: Vec<Surface>, fps: f32) -> Self {
-        VideoData { frames, original_frames: None, source: VideoSource::Blank, fps, show_altered: true, start: 0 }
+        VideoData { frames, original_frames: None, source: VideoSource::Blank, source_series: false, fps, show_altered: true, start: 0 }
     }
     pub fn len(&self) -> usize {
         self.frames.len()
@@ -60,6 +64,7 @@ impl PartialEq for VideoData {
         self.frames.len() == o.frames.len()
             && self.original_frames.as_ref().map(Vec::len) == o.original_frames.as_ref().map(Vec::len)
             && self.source == o.source
+            && self.source_series == o.source_series
             && self.fps == o.fps
             && self.show_altered == o.show_altered
             && self.start == o.start
