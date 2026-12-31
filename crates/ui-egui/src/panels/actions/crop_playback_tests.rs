@@ -75,10 +75,13 @@ fn crop_step_with_dialog_toggle_pauses_and_resumes_after_aspect_ratio_adjustment
     app.ui.tool_options.crop.ratio = CropRatio::sides(1.0, 1.0);
     crop_ui::refit(&mut app, &before, false);
     let adjusted = crop_ui::frame(&app).expect("refitted crop frame");
-    assert!((adjusted.rect.width() - adjusted.rect.height()).abs() < 1e-3, "1:1 square ratio: {adjusted:?}");
+    // A ratio keeps the recorded frame's width and centre as far as the 200 × 100 canvas allows.
+    let square = Rect::new(40.0, 0.0, 140.0, 100.0);
+    let off = [adjusted.rect.x0 - square.x0, adjusted.rect.y0 - square.y0, adjusted.rect.x1 - square.x1, adjusted.rect.y1 - square.y1];
+    assert!(off.iter().all(|d| d.abs() < 1e-3), "1:1 square ratio: {adjusted:?}");
 
     assert!(commit(&mut app));
-    assert_eq!(doc_size(&app), (80, 80), "commit applies the user-adjusted aspect ratio");
+    assert_eq!(doc_size(&app), (100, 100), "commit applies the user-adjusted aspect ratio");
     assert!(layer_names(&app).contains(&"AfterCrop".to_string()), "commit resumes remaining steps");
     assert!(app.paused_playbacks.paused.is_empty());
     assert!(app.paused_playbacks.crop.is_none());
