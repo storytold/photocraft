@@ -554,9 +554,24 @@ fn distort_filter_params(class: &str, f: &Descriptor) -> Option<J> {
     })
 }
 
+/// Minimum and Maximum: the radius, and `preserveShape` (`squareness` or `roundness`), which
+/// Photoshop leaves out for Squareness (#30885). Another value keeps the entry unsupported.
+fn min_max_params(f: &Descriptor) -> Option<J> {
+    let mut p = json!({"radius": px(f, "Rds ")?});
+    match f.get("preserveShape") {
+        None => {}
+        Some(Value::Enumerated { type_id, value }) if type_id.is("preserveShape") => {
+            p["preserve"] = json!(["squareness", "roundness"].into_iter().find(|shape| value.is(shape))?);
+        }
+        Some(_) => return None,
+    }
+    Some(p)
+}
+
 fn blur_filter_params(class: &str, f: &Descriptor) -> Option<J> {
     Some(match (class, Some(f)) {
-        ("GsnB" | "boxblur" | "Mdn " | "HghP" | "Mxm " | "Mnm ", Some(f)) => json!({"radius": px(f, "Rds ")?}),
+        ("GsnB" | "boxblur" | "Mdn " | "HghP", Some(f)) => json!({"radius": px(f, "Rds ")?}),
+        ("Mxm " | "Mnm ", Some(f)) => min_max_params(f)?,
         ("MtnB", Some(f)) => json!({"angle": int(f, "Angl")?, "distance": px(f, "Dstn")?}),
         ("UnsM", Some(f)) => json!({"amount": px(f, "Amnt")?, "radius": px(f, "Rds ")?, "threshold": int(f, "Thsh")?}),
         ("AdNs", Some(f)) => {
