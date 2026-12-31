@@ -2832,6 +2832,8 @@ mod filter_several_layers_tests;
 mod lens_correction_defaults_tests;
 #[path = "lens_labels_tests.rs"]
 mod lens_labels_tests;
+#[path = "lens_reopen_tests.rs"]
+mod lens_reopen_tests;
 
 #[test]
 fn trim_checkbox_drag_clears_then_checks_without_touching_the_fourth_side() {

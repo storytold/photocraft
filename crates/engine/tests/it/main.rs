@@ -232,6 +232,8 @@ mod pencil_grayscale_foreground;
 mod pencil_indexed_opacity_threshold;
 #[path = "../../src/photo_filter_layer_enabled_modes_tests.rs"]
 mod photo_filter_layer_enabled_modes_tests;
+#[path = "../../src/photo_filter_refusals_tests.rs"]
+mod photo_filter_refusals_tests;
 mod photoshop_oracles;
 mod pixel_lock_edits;
 mod place_steps_measure;
