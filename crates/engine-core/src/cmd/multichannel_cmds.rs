@@ -405,7 +405,7 @@ pub(crate) fn admit_n_colour(doc: &Document, dst: &craft_cms::Profile, intent: c
         return refuse("it needs tables in both directions (AToB and BToA)".into());
     }
     if doc.mode != ColorMode::Rgb || doc.depth != photocraft_color::SampleType::U8 {
-        return refuse(format!("only 8-bit RGB documents are converted for now (this one is {:?} {:?})", doc.depth, doc.mode));
+        return refuse(format!("only 8-bit RGB documents are converted for now (this one is {}-bit {:?})", doc.depth.bits(), doc.mode));
     }
     if !doc.channels.is_empty() || doc.quick_mask.is_some() {
         return refuse("the document has alpha or spot channels or a Quick Mask; delete them first".into());
