@@ -2110,11 +2110,14 @@ impl Session {
         // the canvas, which Trim then refuses (#26687).
         // Merge Channels too: it refuses its sources in the command, and closes nothing when it does (#32099).
         let requires_pixels = crate::filters::requires_pixels(id);
+        // Minimum too: a piece cut away can leave its layer empty only once placed, which it then refuses (#30898).
+        let minimum = id == crate::filters::MINIMUM_ID;
         // Posterize, Selective Color and Threshold: a piece dropped beside the canvas can leave its layer empty (#25893, #34355).
         let adjustment = matches!(id, crate::adjust_cmds::POSTERIZE_ID | crate::adjust_cmds::SELECTIVE_COLOR_ID | crate::adjust_cmds::THRESHOLD_ID);
         // Displace too, for its refusal of a map file that is not 8 bits per channel (#29512), which
         // leaves the document as it was. And the video frame commands that check pixels: the dropped piece can put the
         // frame back to its footage, which Duplicate and Restore then refuse, and Reload Frame refuses a file it can't read.
+        // New Video Layer from File too: it refuses an unnumbered still after the drop (#30185).
         let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
             || matches!(id, "edit.fill" | "path.fill")
             || crate::channel_cmds::FILL_KEY_IDS.contains(&id)
@@ -2122,13 +2125,17 @@ impl Session {
             || id == "edit.contentAwareScale"
             // Make Selection refuses a mask that does not fit in memory (#29268).
             || crate::cmd::vector_cmds::MAKE_SELECTION_IDS.contains(&id)
+            // Checked Contract can also refuse an enlarged mask after the piece drops.
+            || (id == "select.modify.contract" && params.get("applyAtCanvasBounds").and_then(Value::as_bool) == Some(true))
             || id == crate::adjust_cmds::REPLACE_COLOR_ID
             || id == "image.trim"
             || id == "channel.merge"
             || requires_pixels
+            || minimum
             || adjustment
             || id == "filter.distort.displace"
             || crate::video_cmds::PIXEL_CHECKED_IDS.contains(&id)
+            || id == "layer.videoLayers.newVideoLayerFromFile"
             // A Levels preset load or Levels Auto refuses a damaged preset file, an unknown algorithm or a canvas
             // too large to analyse.
             || id == "levels.presets.load"
@@ -2165,7 +2172,9 @@ impl Session {
                 Err(EngineError::Other(format!("`{id}` failed with an internal error (logged)")))
             });
         if let Err(error) = &result
-            && (!requires_pixels || matches!(error, EngineError::Other(why) if why == crate::filters::SELECTED_AREA_EMPTY))
+            && (!(requires_pixels || minimum)
+                || matches!(error, EngineError::Other(why) if (requires_pixels && why == crate::filters::SELECTED_AREA_EMPTY)
+                    || (minimum && why == crate::filters::MINIMUM_EMPTY)))
             && let Some((index, state, action_history)) = checkpoint
             && self.docs.get(index).is_some_and(|current| current.doc.id == state.doc.id)
         {
@@ -2446,7 +2455,7 @@ impl Session {
     /// turn, as one history step, and give back the last plate's result. A failure on any plate
     /// leaves the document as it was. Runs inline: a plate's filter or stroke finishes before the
     /// next starts, so a job-capable command is not started in the background here.
-    fn dispatch_on_each_ink(&mut self, id: &str, params: Value, inks: &[usize]) -> Result<Started> {
+    fn dispatch_on_each_ink(&mut self, id: &str, mut params: Value, inks: &[usize]) -> Result<Started> {
         let index = self.active.ok_or(EngineError::NoDocument)?;
         let checkpoint = self.docs.get(index).cloned().ok_or(EngineError::NoDocument)?;
         let action_history = self.action_history.clone();
@@ -2458,6 +2467,18 @@ impl Session {
         // One key for the plates, so their edits share a step; a key the caller gave stays theirs.
         let key =
             params.get("coalesce").and_then(Value::as_str).map_or_else(|| format!("inks:{id}:{:?}:{}", checkpoint.doc.id, checkpoint.revision), str::to_string);
+        // Clouds / Difference Clouds without an explicit seed draw one shared pattern across every ink (#30235),
+        // passed via `DRAWN_SEED` so the journal and recorded actions keep no seed.
+        if matches!(id, "filter.render.clouds" | "filter.render.differenceClouds")
+            && params.get("seed").and_then(Value::as_f64).is_none_or(|n| (n.round() as i64 as u32) == 0)
+            // A supplied seed the renderer would reject (zero, or past u32) is drawn over once for the whole run.
+            && params.get(crate::filters_ext::DRAWN_SEED).and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()).is_none_or(|v| v == 0)
+        {
+            if !params.is_object() {
+                params = json!({});
+            }
+            params[crate::filters_ext::DRAWN_SEED] = json!(crate::filters_ext::fresh_seed());
+        }
         let mut last = Value::Null;
         // Each plate is a single-channel target while its command runs, so it isn't fanned out again.
         if let Some(st) = self.active_mut() {

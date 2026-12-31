@@ -666,6 +666,29 @@ fn radial_intervals(path_length: f32, quality: RadialQuality) -> usize {
     path_length.ceil().clamp(1.0, max as f32) as usize
 }
 
+// Fit to the measured Zoom streaks (#30121): sample up to amount/500 of the radius
+// on each side. The interval count uses the full span, as it does for Spin.
+fn zoom_span(amount: f32) -> f32 {
+    amount / 250.0
+}
+
+fn zoom_scale(span: f32, i: usize, n: usize) -> f32 {
+    1.0 + (i as f32 / n as f32 - 0.5) * span
+}
+
+/// One coordinate of a Zoom sample: `center + offset * scale`. Scales above 1 can push the
+/// product of an extreme finite centre's offset past `f32::MAX`; that case is recomputed in `f64`
+/// (the true position is in range, as the scale is within 0.8..=1.2) so the sample isn't lost.
+/// Ordinary coordinates keep the plain `f32` result.
+#[inline]
+fn zoom_coord(center: f32, offset: f32, scale: f32) -> f32 {
+    let p = center + offset * scale;
+    if p.is_finite() || !center.is_finite() || !offset.is_finite() || !scale.is_finite() {
+        return p;
+    }
+    (f64::from(center) + f64::from(offset) * f64::from(scale)).clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32
+}
+
 pub(crate) fn radial(src: &Image, out: Rect, ctx: &Ctx, amount: f32, method: RadialMethod, quality: RadialQuality, center: (f32, f32)) -> Vec<f32> {
     let b = ctx.bounds;
     let (cx, cy) = (b.x0 as f32 + b.width() as f32 * center.0, b.y0 as f32 + b.height() as f32 * center.1);
@@ -688,12 +711,11 @@ pub(crate) fn radial(src: &Image, out: Rect, ctx: &Ctx, amount: f32, method: Rad
                 }
             }
             RadialMethod::Zoom => {
-                // Samples along the ray, up to amount/2 % closer to the centre.
-                let span = amount / 200.0;
+                let span = zoom_span(amount);
                 let n = radial_intervals(span * r, quality);
                 for i in 0..=n {
-                    let k = 1.0 - span * i as f32 / n as f32;
-                    pts.push((cx + dx * k, cy + dy * k));
+                    let k = zoom_scale(span, i, n);
+                    pts.push((zoom_coord(cx, dx, k), zoom_coord(cy, dy, k)));
                 }
             }
         }

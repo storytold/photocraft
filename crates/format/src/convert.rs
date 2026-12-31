@@ -880,6 +880,7 @@ impl Loader<'_> {
             channels,
             guides: m.guides.clone(),
             ruler_origin: m.ruler_origin,
+            artboard_origin: [0, 0],
             selection: self.opt_surface(&m.selection)?,
             metadata: md,
             global_light: m.global_light,

@@ -247,6 +247,7 @@ pub use dialogs::new_layer_ui;
 pub use dialogs::open_prompt;
 pub use dialogs::palette;
 pub use dialogs::paragraph_text_size;
+pub use dialogs::paste_vector_ui;
 pub(crate) use dialogs::pattern_fill_ui;
 pub use dialogs::pdf_options_ui;
 pub use dialogs::preset_group_prompt;
@@ -836,6 +837,10 @@ pub struct PhotocraftApp {
     os_clip_purged: Option<u64>,
     /// Last observed SVG bytes, to distinguish an unchanged OS source from a newer internal copy.
     os_clip_svg: Option<std::sync::Arc<Vec<u8>>>,
+    /// The session copy didn't replace the OS clipboard when it was made, and Copy doesn't read it, so
+    /// whether SVG there is older or newer than that copy is unknown until Paste's first read:
+    /// Paste doesn't offer it over the copy.
+    os_clip_svg_unknown: bool,
     /// The session copy, if any, need not track the OS clipboard. An older OS signature is kept
     /// to recognize unchanged system contents when exporting a newer copy failed or was disabled.
     clip_unmirrored: bool,
@@ -1216,6 +1221,8 @@ mod spherize_range_alert_tests;
 #[cfg(test)]
 mod sponge_bar_angle_pressure_tests;
 #[cfg(test)]
+mod surface_blur_threshold_unit_tests;
+#[cfg(test)]
 mod wand_no_pixels_warning_tests;
 #[cfg(test)]
 mod wave_script_values_tests;
@@ -1223,6 +1230,8 @@ mod wave_script_values_tests;
 mod wave_slider_scale_tests;
 #[cfg(test)]
 mod zigzag_last_values_tests;
+#[cfg(test)]
+mod zigzag_mnemonic_tests;
 
 #[cfg(test)]
 mod lifecycle_tests;
@@ -1420,6 +1429,8 @@ mod deinterlace_scripted_values_tests;
 mod dialog_title_ellipsis_tests;
 #[cfg(test)]
 mod displace_scripted_values_tests;
+#[cfg(test)]
+mod paragraph_styles_modifier_click_tests;
 
 #[cfg(test)]
 mod profile_open_tests;
@@ -1604,6 +1615,8 @@ mod psd_open_tests;
 mod save_identity_tests;
 #[cfg(test)]
 mod save_selection_channel_order_tests;
+#[cfg(test)]
+mod save_selection_name_field_tests;
 
 #[cfg(test)]
 mod move_shift_click_tests;
@@ -1890,6 +1903,8 @@ mod polygon_lasso_alt_freehand_cursor_tests;
 mod polygon_lasso_close_cursor_tests;
 
 #[cfg(test)]
+mod pinch_mnemonic_tests;
+#[cfg(test)]
 mod polygon_lasso_ctrl_click_close_tests;
 #[cfg(test)]
 mod polygon_lasso_first_click_modifier_tests;
@@ -1901,6 +1916,8 @@ mod polygon_lasso_shift_axis_snap_tests;
 mod polygon_lasso_tests;
 #[cfg(test)]
 mod polygon_sides_typed_text_tests;
+#[cfg(test)]
+mod twirl_mnemonic_tests;
 
 #[cfg(test)]
 mod window_frame_tests;
@@ -2005,6 +2022,8 @@ mod radial_blur_slider_integer_tests;
 #[cfg(test)]
 mod reset_tip_tests;
 #[cfg(test)]
+mod ripple_mnemonic_tests;
+#[cfg(test)]
 mod rotate_steps_tests;
 #[cfg(test)]
 mod window_options_toggle_tests;
@@ -2027,6 +2046,8 @@ mod red_eye_context_menu_tests;
 mod red_eye_cursor_tests;
 #[cfg(test)]
 mod red_eye_options_bar_tests;
+#[cfg(test)]
+mod reduce_noise_tooltips_tests;
 
 #[cfg(test)]
 mod clone_stamp_indexed_bar_tests;
@@ -2128,7 +2149,6 @@ mod view_compare_color_mode_tests;
 
 #[cfg(test)]
 mod character_style_options_dialog_tests;
-
 #[cfg(test)]
 mod character_style_options_preview_tests;
 
@@ -2149,6 +2169,8 @@ mod guide_layout_preset_memory_tests;
 #[cfg(test)]
 mod pointillize_dialog_last_size_tests;
 #[cfg(test)]
+mod tiles_radio_buttons_tests;
+#[cfg(test)]
 mod tiles_scripted_values_tests;
 #[cfg(test)]
 mod tiles_slider_whole_numbers_tests;
@@ -2161,3 +2183,6 @@ mod vanishing_point_settings_kept_tests;
 
 #[cfg(test)]
 mod guide_layout_preview_color_tests;
+
+#[cfg(test)]
+mod new_artboard_size_fields_tests;
