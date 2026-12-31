@@ -535,11 +535,25 @@ fn rollback_takes_the_last_record_back_exactly_in_both_modes() {
     // Redoing still walks the kept states.
     let (b, _) = h.redo(d).unwrap();
     assert_eq!(b.name, "b");
-    // Linear: the same as an undo whose redo state is dropped.
+    // Linear, with redo states: the discarded redo states come back too (#34841).
     let (mut h, mut cur) = stepped_back(false);
+    let a = cur.clone();
     edit(&mut h, &mut cur, "D", |d| d.name = "d".into());
-    assert_eq!(h.rollback().unwrap().0.name, "a");
+    assert!(!h.can_redo());
+    let (d, _) = h.rollback().unwrap();
+    assert!(Arc::ptr_eq(&d, &a));
     assert_eq!(h.entries(), ["Open", "A"]);
+    assert!(h.can_redo());
+    assert_eq!(h.redo_labels().collect::<Vec<_>>(), ["B", "C"]);
+    let (b, _) = h.redo(d).unwrap();
+    assert_eq!(b.name, "b");
+    let (c, _) = h.redo(b).unwrap();
+    assert_eq!(c.name, "c");
+    // Linear, without prior redo states: nothing is left to redo.
+    let mut h = History::new(50);
+    let mut cur = Arc::new(base());
+    edit(&mut h, &mut cur, "A", |d| d.name = "a".into());
+    assert_eq!(h.rollback().unwrap().0.name, "h");
     assert!(!h.can_redo());
     // Anything else since the record: no rollback (the caller undoes instead).
     let (mut h, mut cur) = stepped_back(true);
@@ -548,24 +562,140 @@ fn rollback_takes_the_last_record_back_exactly_in_both_modes() {
     assert!(h.recorded_before().is_none() && h.rollback().is_none());
     h.redo(cur).unwrap();
     assert!(h.rollback().is_none());
-    // The tile counter follows.
+    // The tile counter follows in both modes.
+    for non_linear in [true, false] {
+        let mut h = History::new(50);
+        h.non_linear = non_linear;
+        h.max_bytes = usize::MAX;
+        let mut cur = Arc::new(base());
+        for i in 0..3 {
+            edit(&mut h, &mut cur, "Paint", |d| {
+                d.layers[0].surface_mut().unwrap().write_pixel(1, 1, &[i as f32 / 8.0, 0.0, 0.0, 1.0]);
+            });
+            h.trim(&cur);
+        }
+        cur = h.undo(cur).unwrap().0;
+        cur = h.undo(cur).unwrap().0;
+        edit(&mut h, &mut cur, "Paint", |d| {
+            d.layers[0].surface_mut().unwrap().write_pixel(2, 2, &[1.0, 0.0, 0.0, 1.0]);
+        });
+        cur = h.rollback().unwrap().0;
+        assert_counter(&h, &cur);
+    }
+}
+
+/// Linear rollback restores a redo tail even when one of its states was kept as the History Brush
+/// source (undoing the spanned visibility and sampler merges), and respects a source that was
+/// already kept or released before the rollback (#34841).
+#[test]
+fn linear_rollback_restores_discarded_redo_with_brush_source_and_samplers() {
     let mut h = History::new(50);
-    h.non_linear = true;
     h.max_bytes = usize::MAX;
     let mut cur = Arc::new(base());
-    for i in 0..3 {
-        edit(&mut h, &mut cur, "Paint", |d| {
-            d.layers[0].surface_mut().unwrap().write_pixel(1, 1, &[i as f32 / 8.0, 0.0, 0.0, 1.0]);
-        });
+    let samplers: [&[[f64; 2]]; 4] = [&[], &[[1.0, 1.0]], &[[1.0, 1.0], [2.0, 2.0]], &[[1.0, 1.0], [3.0, 3.0]]];
+    for (i, label) in ["A", "B", "C"].into_iter().enumerate() {
+        let before = cur.clone();
+        let mut doc = (*cur).clone();
+        doc.name = label.to_lowercase();
+        doc.layers[0].surface_mut().unwrap().write_pixel(1, 1, &[i as f32 / 8.0, 0.0, 0.0, 1.0]);
+        cur = Arc::new(doc);
+        h.record_with_color_samplers(label, before, LayerTarget::default(), Some(ColorSamplerChange::new(samplers[i], samplers[i + 1])));
+        h.add_current_visibility(&[LayerId(i as u64 + 1)]);
         h.trim(&cur);
     }
     cur = h.undo(cur).unwrap().0;
     cur = h.undo(cur).unwrap().0;
-    edit(&mut h, &mut cur, "Paint", |d| {
-        d.layers[0].surface_mut().unwrap().write_pixel(2, 2, &[1.0, 0.0, 0.0, 1.0]);
-    });
+    // Pin C (the farthest redo state) as the History Brush source, then record D in linear mode.
+    assert!(h.set_brush_source(h.past_len() + 2));
+    let c_id = h.row_id(h.past_len() + 2).unwrap();
+    let before_d = cur.clone();
+    let mut doc = (*cur).clone();
+    doc.name = "d".into();
+    doc.layers[0].surface_mut().unwrap().write_pixel(2, 2, &[1.0, 0.0, 0.0, 1.0]);
+    cur = Arc::new(doc);
+    h.record_with_color_samplers("D", before_d, LayerTarget::default(), Some(ColorSamplerChange::new(samplers[1], &[[9.0, 9.0]])));
+    h.trim(&cur);
+    assert!(h.is_kept_source(c_id));
+    assert!(!h.can_redo());
+
     cur = h.rollback().unwrap().0;
+    assert_eq!(cur.name, "a");
+    assert!(!h.is_kept_source(c_id), "C is a normal redo state again");
+    assert_eq!(h.brush_source(), Some(h.past_len() + 2), "brush source still points to C");
+    assert_eq!(h.redo_labels().collect::<Vec<_>>(), ["B", "C"]);
     assert_counter(&h, &cur);
+    // Redoing B and C yields their original visibility and sampler changes, not D's merged ones.
+    cur = h.redo(cur).unwrap().0;
+    assert_eq!(cur.name, "b");
+    assert_eq!(h.current_visibility(), [LayerId(2)]);
+    assert_eq!(h.current_color_sampler_change().unwrap().before(), samplers[1]);
+    assert_eq!(h.current_color_sampler_change().unwrap().after(), samplers[2]);
+    cur = h.redo(cur).unwrap().0;
+    assert_eq!(cur.name, "c");
+    assert_eq!(h.current_visibility(), [LayerId(3)]);
+    assert_eq!(h.current_color_sampler_change().unwrap().before(), samplers[2]);
+    assert_eq!(h.current_color_sampler_change().unwrap().after(), samplers[3]);
+
+    // When C was already a kept source before E, rolling back E keeps it kept (not redoable),
+    // unless the brush source was reset in between.
+    cur = h.undo(cur).unwrap().0;
+    cur = h.undo(cur).unwrap().0;
+    edit(&mut h, &mut cur, "D", |d| d.name = "d".into());
+    assert!(h.is_kept_source(c_id));
+    assert!(!h.can_redo());
+    let mut with_reset = h.clone();
+    let mut cur_reset = cur.clone();
+    edit(&mut h, &mut cur, "E", |d| d.name = "e".into());
+    cur = h.rollback().unwrap().0;
+    assert_eq!(cur.name, "d");
+    assert!(h.is_kept_source(c_id));
+    assert!(!h.can_redo());
+    assert_counter(&h, &cur);
+
+    edit(&mut with_reset, &mut cur_reset, "E", |d| d.name = "e".into());
+    with_reset.reset_brush_source();
+    cur_reset = with_reset.rollback().unwrap().0;
+    assert_eq!(cur_reset.name, "d");
+    assert!(!with_reset.is_kept_source(c_id));
+    assert!(!with_reset.can_redo());
+    assert_eq!(with_reset.redo_labels().count(), 0);
+    assert_counter(&with_reset, &cur_reset);
+}
+
+/// Stashed linear redo states stay visible to `kept_ids` and `replace_documents` while rollback
+/// can restore them, and are dropped as soon as another change supersedes the record (#34841).
+#[test]
+fn linear_rollback_drops_stashed_redo_after_subsequent_change() {
+    let (mut h, mut cur) = stepped_back(false);
+    let b_id = h.row_id(h.past_len() + 1).unwrap();
+    let c_id = h.row_id(h.past_len() + 2).unwrap();
+    edit(&mut h, &mut cur, "D", |d| d.name = "d".into());
+    let kept: HashSet<u64> = h.kept_ids().collect();
+    assert!(kept.contains(&b_id) && kept.contains(&c_id));
+    // Non-step document replacement updates stashed redo states too.
+    h.replace_documents(|doc| {
+        let mut updated = (**doc).clone();
+        updated.name = format!("{}-tag", updated.name);
+        Some(Arc::new(updated))
+    });
+    let mut rolled = h.clone();
+    let a = rolled.rollback().unwrap().0;
+    assert_eq!(a.name, "a-tag");
+    assert_eq!(rolled.redo(a).unwrap().0.name, "b-tag");
+
+    // A second record drops the first record's stashed redo tail.
+    edit(&mut h, &mut cur, "E", |d| d.name = "e".into());
+    let kept_after_e: HashSet<u64> = h.kept_ids().collect();
+    assert!(!kept_after_e.contains(&b_id) && !kept_after_e.contains(&c_id));
+    assert_eq!(h.rollback().unwrap().0.name, "d");
+    assert!(!h.can_redo());
+
+    // Explicit clear_redo releases stashed redo states without breaking rollback of the step.
+    let (mut h, mut cur) = stepped_back(false);
+    edit(&mut h, &mut cur, "D", |d| d.name = "d".into());
+    h.clear_redo();
+    assert_eq!(h.rollback().unwrap().0.name, "a");
+    assert!(!h.can_redo());
 }
 
 /// A failed compound command whose first step moved more later states than the state limit
