@@ -28,7 +28,8 @@ pub fn luma(c: [f32; 3]) -> f32 {
 }
 
 /// The dodge/burn transfer for one value `v` (0..1) with strength `e` (0..1). Burn uses it with Protect
-/// Tones on only; with it off, each channel takes `burn_curve`.
+/// Tones on only; with it off, each channel takes `burn_curve`. An 8-bit RGB Dodge with Protect Tones
+/// off takes [`dodge_curve`] instead; every other Dodge takes this one.
 #[inline]
 pub fn tone_curve(v: f32, e: f32, range: ToneRange, burn: bool) -> f32 {
     let v = v.max(0.0);
@@ -50,6 +51,35 @@ pub fn tone_curve(v: f32, e: f32, range: ToneRange, burn: bool) -> f32 {
         (ToneRange::Highlights, false) => v + e * v.min(1.0).powi(2) * (1.0 - v.min(1.0)),
         (ToneRange::Highlights, true) => v - e * v.min(1.0).powi(2) * v,
     }
+}
+
+/// How strongly one Dodge dab with Protect Tones off tones at 100 % Exposure, as a share of the full
+/// curve; it grows linearly with Exposure.
+const DODGE_DAB_STRENGTH: f32 = 0.392;
+
+/// The per-channel curve of one Dodge dab with Protect Tones off, for one value `v` (0..1) at exposure
+/// `e` (0..1). With `d = 0.392·e` these are our own fits to the reference's 8-bit RGB results at 50 %
+/// and 100 % (#12679), each within 1 level of the measured greys:
+///
+/// - Shadows: `v + d/2·(1 − v)`, the only one that lifts black;
+/// - Midtones: `v + 0.612·d·v^0.42·(1 − v)^1.12`;
+/// - Highlights: `v / (1 − d/2)`, clipped at white.
+///
+/// White stays white and tones stay in order at every exposure. It was measured in 8-bit RGB only; the
+/// other formats keep [`tone_curve`].
+#[inline]
+pub fn dodge_curve(v: f32, e: f32, range: ToneRange) -> f32 {
+    let v = v.max(0.0);
+    if v >= 1.0 {
+        return v;
+    }
+    let d = DODGE_DAB_STRENGTH * e.clamp(0.0, 1.0);
+    let out = match range {
+        ToneRange::Shadows => v + d / 2.0 * (1.0 - v),
+        ToneRange::Midtones => v + 0.612 * d * v.powf(0.42) * (1.0 - v).powf(1.12),
+        ToneRange::Highlights => v / (1.0 - d / 2.0),
+    };
+    out.min(1.0)
 }
 
 /// How strongly one Burn dab with Protect Tones off tones at 100 % Exposure, as a share of the full
@@ -98,7 +128,8 @@ fn compress_gamut(c: [f32; 3], l: f32) -> [f32; 3] {
 ///
 /// With `protect_tones`, Dodge takes its measured curves ([`dodge_protected`]) and Burn its own
 /// ([`burn_protected`]); callers use [`dodge_burn_by_luma`] where those weren't measured. Without
-/// it, each channel goes through the curve, which for Burn is its own measured one.
+/// it, each channel goes through the curve, which for Burn is its own measured one and for Dodge the
+/// tool's own ([`tone_curve`]); an 8-bit RGB Dodge with Protect Tones off takes [`dodge_curve`] instead.
 pub fn dodge_burn(c: [f32; 3], e: f32, range: ToneRange, burn: bool, protect_tones: bool) -> [f32; 3] {
     if e <= 0.0 {
         return c;
@@ -198,22 +229,21 @@ fn burn_protected(c: [f32; 3], e: f32, range: ToneRange) -> [f32; 3] {
 /// 8-bit RGB results, each within 1 level of the measured greys and colour channels:
 ///
 /// - Dodge Shadows: `v + e/2·(1 − v)` (measured at 50 % and 100 %);
-/// - Dodge Midtones: `v + 0.298·v^0.4·(1 − v)^1.09` (50 %);
+/// - Dodge Midtones: `v + 0.596·e·v^0.4·(1 − v)^1.09` (50 %);
 /// - Dodge Highlights: `v / (1 − e/2)`, clipped at white (50 %);
 /// - Burn Midtones: `v − e·v·(1 − v)`;
 /// - Burn Shadows: `1 − (1 − v) / (1 − e/2)`, clipped at black.
 ///
-/// The last two are measured at 50 % and used at every exposure: the tool's own curves are so much
-/// weaker that a higher exposure would burn less.
+/// The Dodge curves and the last two Burn ones are used at every exposure: the tool's own curves
+/// (#12679) are so much weaker that a higher exposure would tone less.
 ///
-/// `None` for the ranges and exposures that weren't measured, which keep the tool's own curve.
+/// `None` for the ranges that weren't measured, which keep the tool's own curve.
 pub fn alt_swap_tone_curve(v: f32, e: f32, range: ToneRange, burn: bool) -> Option<f32> {
-    let at = |m: f32| (e - m).abs() < 1e-4;
     let v = v.clamp(0.0, 1.0);
     let out = match (range, burn) {
-        (ToneRange::Shadows, false) if at(0.5) || at(1.0) => v + e / 2.0 * (1.0 - v),
-        (ToneRange::Midtones, false) if at(0.5) => v + 0.298 * v.powf(0.4) * (1.0 - v).powf(1.09),
-        (ToneRange::Highlights, false) if at(0.5) => v / (1.0 - e / 2.0),
+        (ToneRange::Shadows, false) => v + e / 2.0 * (1.0 - v),
+        (ToneRange::Midtones, false) => v + 0.596 * e * v.powf(0.4) * (1.0 - v).powf(1.09),
+        (ToneRange::Highlights, false) => v / (1.0 - e / 2.0),
         (ToneRange::Midtones, true) => v - e * v * (1.0 - v),
         (ToneRange::Shadows, true) => 1.0 - (1.0 - v) / (1.0 - e / 2.0),
         _ => return None,
@@ -821,6 +851,10 @@ pub fn local_sharpen(
 #[cfg(test)]
 #[path = "retouch_burn_curves_tests.rs"]
 mod burn_curves_tests;
+
+#[cfg(test)]
+#[path = "retouch_dodge_curves_off_tests.rs"]
+mod dodge_curves_off_tests;
 
 #[cfg(test)]
 #[path = "retouch_sharpen_protect_detail_tests.rs"]

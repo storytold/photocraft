@@ -23,11 +23,6 @@ pub(crate) fn remap(src: &Image, out: Rect, ctx: &Ctx, edge: Edge, f: impl Fn(f3
     res
 }
 
-pub(crate) fn centre(b: Rect) -> (f32, f32, f32) {
-    let (w, h) = (b.width() as f32, b.height() as f32);
-    (b.x0 as f32 + w / 2.0, b.y0 as f32 + h / 2.0, w.min(h) / 2.0)
-}
-
 /// The bounds' centre and half width and height: Twirl, Pinch and Spherize act inside the ellipse
 /// inscribed in the bounds, as Photoshop's do, so on a wide or tall image the effect reaches all
 /// four edges instead of stopping at a circle fitted to the shorter side (#5643). A point maps to
@@ -37,22 +32,41 @@ fn ellipse(b: Rect) -> (f32, f32, f32, f32) {
     (b.x0 as f32 + w / 2.0, b.y0 as f32 + h / 2.0, w / 2.0, h / 2.0)
 }
 
+/// Twirl turns the picture clockwise for a positive `angle`: by all of it in the centre, by nothing at the edge of the
+/// ellipse, and in between by the share measured for #32296. The centre is the middle of the pixel in the middle of the
+/// bounds, and with an even size of the one right and below it, so that pixel stays in place.
 pub(crate) fn twirl(src: &Image, out: Rect, ctx: &Ctx, angle: f32) -> Vec<f32> {
-    let (cx, cy, hx, hy) = ellipse(ctx.bounds);
+    // Sampling every pixel at its own place would still round soft colours and drop the colour of clear pixels.
+    if angle == 0.0 {
+        return src.crop(out);
+    }
+    let (b, (_, _, hx, hy)) = (ctx.bounds, ellipse(ctx.bounds));
+    let middle = |start: i32, size: u32| start as f32 + (size / 2) as f32 + 0.5;
+    let (cx, cy) = (middle(b.x0, b.width()), middle(b.y0, b.height()));
     let a = angle.to_radians();
-    remap(src, out, ctx, Edge::Repeat, |x, y| {
-        if hx <= 0.0 || hy <= 0.0 {
-            return (x, y);
+    let n = src.ch;
+    let mut res = Vec::with_capacity(out.width() as usize * out.height() as usize * n);
+    let mut tmp = vec![0.0f32; n];
+    for y in out.y0..out.y1 {
+        for x in out.x0..out.x1 {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let (u, v) = if hx > 0.0 && hy > 0.0 { ((px - cx) / hx, (py - cy) / hy) } else { (0.0, 0.0) };
+            let r = (u * u + v * v).sqrt();
+            // The pixel in the middle and the ones from the edge of the ellipse on read from their own place:
+            // they are copied, as sampling would round soft colours and drop the colour of clear pixels. A pixel of the
+            // output area outside the bounds keeps its own colour too, as at angle 0, instead of the colour of the
+            // nearest pixel inside the bounds.
+            if r >= 1.0 || r <= 0.0 {
+                res.extend((0..n).map(|c| src.get(x, y, c)));
+                continue;
+            }
+            let (s, c) = (a * (1.0 - r).powi(2)).sin_cos();
+            let (sx, sy) = (cx + (u * c + v * s) * hx, cy + (v * c - u * s) * hy);
+            src.sample(sx, sy, Edge::Repeat, ctx.bounds, ctx.alpha, &mut tmp);
+            res.extend_from_slice(&tmp);
         }
-        let (u, v) = ((x - cx) / hx, (y - cy) / hy);
-        let r = (u * u + v * v).sqrt();
-        if r >= 1.0 {
-            return (x, y);
-        }
-        let t = a * (1.0 - r);
-        let (s, c) = t.sin_cos();
-        (cx + (u * c - v * s) * hx, cy + (u * s + v * c) * hy)
-    })
+    }
+    res
 }
 
 /// How far Pinch moves the place a pixel is read from, as a part of its distance `d` from the centre (1 on the edge of
@@ -166,7 +180,7 @@ fn shape(t: WaveType, position: f32, length: f32, phase: f32) -> f32 {
     }
 }
 
-/// Wave: displace `src` over `out` by the average of `w.generators` seeded waves (at most `MAX_WAVE_GENERATORS`) along each axis.
+/// Wave: displace `src` over `out` by the sum of `w.generators` seeded waves (at most `MAX_WAVE_GENERATORS`) along each axis.
 pub(crate) fn wave(src: &Image, out: Rect, ctx: &Ctx, w: WaveSpec) -> Vec<f32> {
     let n = w.generators.clamp(1, MAX_WAVE_GENERATORS);
     let lerp = |(a, b): (f32, f32), t: f32| a + (b - a).max(0.0) * t;
@@ -191,7 +205,7 @@ pub(crate) fn wave(src: &Image, out: Rect, ctx: &Ctx, w: WaveSpec) -> Vec<f32> {
             dx += amp * shape(w.wave_type, ly, len, p1);
             dy += amp * shape(w.wave_type, lx, len, p2);
         }
-        let (sx, sy) = (x + dx / n as f32, y + dy / n as f32);
+        let (sx, sy) = (x + dx, y + dy);
         if wrap { (wave_coordinate(sx, b.x0, b.width()), wave_coordinate(sy, b.y0, b.height())) } else { (sx, sy) }
     })
 }

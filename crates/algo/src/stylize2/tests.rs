@@ -3,6 +3,20 @@ use crate::{FilterParams, apply_tiled};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_raster::Surface;
 
+#[test]
+fn blast_keeps_a_uniform_dark_row_at_the_coordinate_limits() {
+    for (x, from_right) in [(i32::MAX - 50, true), (i32::MIN + 45, false), (i32::MAX - 45, true)] {
+        let bounds = Rect::new(x, 0, x + 1, 32);
+        let ctx = Ctx { bounds, mode: ColorMode::Grayscale, alpha: false };
+        let mut src = Image::new(bounds.inflate(50), 1);
+        src.data.fill(-1.0);
+        for seed in 0..4 {
+            assert_eq!(wind(&src, bounds, &ctx, WindMethod::Blast, from_right, seed), src.crop(bounds), "x={x}");
+            assert_eq!(wind_direct(&src, bounds, &ctx, WindMethod::Blast, from_right, seed), src.crop(bounds), "direct x={x}");
+        }
+    }
+}
+
 fn image(rect: Rect, n: usize, kind: usize) -> Image {
     let mut img = Image::new(rect, n);
     let mut s = 0x2545_f491u32;
@@ -209,7 +223,7 @@ fn storage_selection_and_tile_sizes_match_original_kernels() {
             for p in cases {
                 let halo = match p {
                     FilterParams::Extrude { .. } => 70,
-                    _ => 40,
+                    _ => 50, // Blast can read a source 50 pixels upwind (#32457).
                 };
                 let src = Image::read_clamped(&s, area.inflate(halo), bounds);
                 let mut raw = match p {

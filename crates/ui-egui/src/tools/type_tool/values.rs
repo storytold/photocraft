@@ -44,9 +44,11 @@ pub(crate) fn doc_unit(app: &PhotocraftApp) -> DocUnit {
     DocUnit::new(kind, f64::from(dpi)).stored_points(photocraft_engine::prefs::PointSize::PostScript.per_inch())
 }
 
-/// The Character controls' rows: the default set with Superscript and Subscript, which set the engine's `baseline`.
-pub(crate) fn character_rows() -> CharacterRows {
-    CharacterRows::default() | CharacterRows::SUPERSCRIPT
+/// The Character controls' rows: the default set with Superscript and Subscript, which set the engine's `baseline`. The
+/// Character panel (`panel`) has the Tsume row too while Type › Language Options is on East Asian Features (#32330).
+pub(crate) fn character_rows(app: &PhotocraftApp, panel: bool) -> CharacterRows {
+    let rows = CharacterRows::default() | CharacterRows::SUPERSCRIPT;
+    rows.with(CharacterRows::TSUME, panel && app.ui.view.language_features == "eastAsianFeatures")
 }
 
 /// Whether the Character panel's text is being edited (#17961): `true` with a caret or a range in a type layer's text,
@@ -88,6 +90,11 @@ fn target_styles(app: &PhotocraftApp) -> (Vec<CharStyle>, Vec<ParagraphStyle>) {
 fn target_styles_in(app: &PhotocraftApp, preview: Option<&Document>) -> (Vec<CharStyle>, Vec<ParagraphStyle>) {
     let (chars, paras, _) = runs_at_target(app, preview).unwrap_or_else(|| new_type_styles(app, default_styles(app)));
     (chars, paras)
+}
+
+/// The styles of the targeted paragraphs, never empty (see [`target_styles`]).
+pub(super) fn target_paragraphs(app: &PhotocraftApp) -> Vec<ParagraphStyle> {
+    target_styles(app).1
 }
 
 /// The target's character and paragraph styles, and whether the first vertical type among them turns its roman text
@@ -778,6 +785,7 @@ fn character_step(change: &CharacterChange) -> Option<Step> {
             }));
         }
         CharacterChange::Tracking(v) => json!({"tracking": v}),
+        CharacterChange::Tsume(v) => json!({"tsume": v.round()}),
         CharacterChange::VerticalScale(v) => json!({"verticalScale": v}),
         CharacterChange::HorizontalScale(v) => json!({"horizontalScale": v}),
         CharacterChange::BaselineShift(v) => json!({"baselineShift": v}),

@@ -4,6 +4,8 @@ use photocraft_color::SampleType;
 
 #[path = "calculations_new_channel_view_tests.rs"]
 mod calculations_new_channel_view_tests;
+#[path = "new_spot_order_tests.rs"]
+mod new_spot_order_tests;
 
 fn session_depth(depth: u32) -> Session {
     let mut s = crate::session();
@@ -445,32 +447,40 @@ fn channels_from_selections_preserve_soft_edges_and_clip_to_the_canvas() {
                 Ok(())
             })
             .unwrap();
-            for (command, params) in [("channel.newSpot", json!({})), ("channel.new", json!({"fill":"selection"}))] {
+            // New Spot Channel is not available in 32-bit documents (#32128).
+            let spot = depth != 32;
+            for (command, params) in [("channel.newSpot", json!({})), ("channel.new", json!({"fill":"selection"}))].into_iter().skip(usize::from(!spot)) {
+                let selected = doc(&s).selection.clone().unwrap();
                 s.execute(command, params).unwrap();
                 let channel = &doc(&s).channels.last().unwrap().surface;
                 assert!(channel == &expected, "all stored samples, depth {depth}, default {default}, {command}");
+                assert_eq!(doc(&s).selection.is_some(), command == "channel.new", "a spot channel takes the place of the selection");
                 if depth == 8 && default == 0.0 {
                     // #15980: a tile inside the canvas is shared with the selection, not converted through a plane the
                     // size of the canvas, which took a second on a large document.
                     let tile = |s: &Surface| s.tiles().find(|(c, _)| c.rect().contains(500, 252)).map(|(_, t)| t.clone()).unwrap();
-                    assert!(std::sync::Arc::ptr_eq(&tile(channel), &tile(doc(&s).selection.as_ref().unwrap())), "{command}");
-                    // Mutating the new channel must not change the selection it was made from.
+                    assert!(std::sync::Arc::ptr_eq(&tile(channel), &tile(&selected)), "{command}");
+                    // Mutating the new channel must not change the selection it was made from, which Undo brings back below.
                     let patch = Rect::new(500, 252, 501, 253);
                     s.edit("Edit channel", |doc, _| {
                         doc.channels[0].surface.fill_rect(patch, &[0.0]);
                         Ok(())
                     })
                     .unwrap();
-                    assert!(doc(&s).selection.as_ref().unwrap().pixel(500, 252)[0] > 0.0);
+                    let made_from = if command == "channel.new" { doc(&s).selection.as_ref().unwrap() } else { &selected };
+                    assert!(made_from.pixel(500, 252)[0] > 0.0, "{command}");
                     assert_eq!(doc(&s).channels[0].surface.pixel(500, 252), [0.0]);
                     assert!(s.undo());
                 }
                 assert!(s.undo());
                 assert!(doc(&s).channels.is_empty());
+                assert!(doc(&s).selection.as_ref() == Some(&selected), "the selection is as it was, depth {depth}, default {default}, {command}");
             }
-            s.execute("channel.newSpot", json!({"fromSelection": false})).unwrap();
-            assert_eq!(doc(&s).channels[0].surface.tile_count(), 0);
-            assert!(s.undo());
+            if spot {
+                s.execute("channel.newSpot", json!({"fromSelection": false})).unwrap();
+                assert_eq!(doc(&s).channels[0].surface.tile_count(), 0);
+                assert!(s.undo());
+            }
         }
     }
 }

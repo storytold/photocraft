@@ -24,7 +24,7 @@ pub(crate) fn panel_alias(id: &str) -> Option<&'static str> {
         "layers" => "window.toggle.layers",
         "history" => "window.toggle.history",
         "properties" | "adjustments" => "window.toggle.properties",
-        "color" | "swatches" => "window.toggle.color",
+        "color" => "window.toggle.color",
         "navigator" => "window.toggle.navigator",
         "tools" => "window.toggle.toolbar",
         "options" => "window.toggle.options",
@@ -83,7 +83,16 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Va
     invoke_typed(app, ctx, id, params).map_err(|error| error.to_string())
 }
 
-pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, mut params: Value) -> EngineResult<Value> {
+pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> EngineResult<Value> {
+    invoke_with_origin(app, ctx, id, params, false)
+}
+
+/// The Layers panel footer opens fill controls directly while retaining the menu's admission checks.
+pub(crate) fn invoke_from_layers_panel(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> Result<Value, String> {
+    invoke_with_origin(app, ctx, id, params, true).map_err(|error| error.to_string())
+}
+
+fn invoke_with_origin(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, mut params: Value, from_layers_panel: bool) -> EngineResult<Value> {
     let picked = crate::delete_layer_prompt::take_pick(&mut params);
     if crate::perspective_crop_ui::blocks_menu(app, id) || crate::discard_ui::kept_by_perspective_crop(app, id, &params) {
         return Err(EngineError::Automation {
@@ -162,7 +171,7 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
     }
     let revealed = crate::layer_reveal::mark(app);
     let history = crate::panels::history::mark(app);
-    let result = invoke_unguarded_typed(app, ctx, id, params);
+    let result = invoke_unguarded_typed(app, ctx, id, params, from_layers_panel);
     crate::layer_reveal::file(app, revealed);
     crate::panels::history::file(app, history);
     let r = result?;
@@ -582,7 +591,12 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                 _ => "intersect",
             };
             p.insert("mode".into(), json!(mode));
+            // As in the engine's commands, these leave Make Selection's remembered values alone (#29272).
+            p.insert("remember".into(), json!(false));
             crate::vector_ui::path_to_selection(app, Value::Object(p))
+        }
+        "image.duplicate" if params.as_object().is_none_or(|o| o.is_empty()) && !ctx.input(|i| i.modifiers.alt) => {
+            crate::duplicate_image_ui::open(app, false).map(dialog_reply)
         }
         "layer.duplicate" if params.as_object().is_none_or(|o| o.is_empty()) => crate::duplicate_layer_ui::open(app).map(dialog_reply),
         // Type › Manage Missing Fonts asks in a dialog; with no missing font it does nothing (#18322).
@@ -689,8 +703,7 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                         Some((true, path, d)) => {
                             // Another app changed the file since it was opened or saved: ask first (#6596).
                             let doc = d.doc.id;
-                            crate::disk_change_prompt::intercept(app, doc, &path, false, crate::FormatChoices::default())
-                                .unwrap_or_else(|| app.save_in_place(path, crate::FormatChoices::default()))
+                            crate::disk_change_prompt::intercept(app, doc, &path, false, choices.clone()).unwrap_or_else(|| app.save_in_place(path, choices))
                         }
                         Some((false, path, d)) if photocraft_engine::file_cmds::saves_in_place(&path) => {
                             // Its own file is layered but can't hold what the document has now.
@@ -796,7 +809,7 @@ pub(crate) fn wia_no_device_text(result: &Value) -> Option<(&'static str, &'stat
 
 /// Dispatch UI actions and dialogs, falling back to the engine for other commands.
 pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> Result<Value, String> {
-    invoke_unguarded_typed(app, ctx, id, params).map_err(|error| error.to_string())
+    invoke_unguarded_typed(app, ctx, id, params, false).map_err(|error| error.to_string())
 }
 
 fn no_document(message: &str) -> EngineError {
@@ -847,7 +860,8 @@ fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) ->
         "window.newWindowForDocument" => Some((|| {
             let doc = app.session.active_index().ok_or_else(|| no_document("no document"))?;
             let wid = app.ui.alloc_id();
-            let view = app.ui.views[doc].clone();
+            // As in Arrange › New Window, a new window starts unmirrored.
+            let view = crate::state::View { flip_horizontal: false, ..app.ui.views[doc].clone() };
             app.ui.windows.push(crate::state::DocWindow { id: wid, document: doc, view, open: true, floating: false, focused: false, position: None });
             Ok(json!({"window": wid}))
         })()),
@@ -933,7 +947,13 @@ pub(crate) fn draft_before_save(app: &mut PhotocraftApp, id: &str) -> Option<Res
     None
 }
 
-fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> EngineResult<Value> {
+/// A menu creation has a New Layer step; the panel footer starts at Pattern Fill.
+fn open_pattern_fill_dialog(app: &mut PhotocraftApp, from_layers_panel: bool) -> EngineResult<Value> {
+    let dialog = if from_layers_panel { crate::pattern_fill_ui::open_new(app) } else { crate::new_layer_ui::open_pattern(app) };
+    dialog.map(dialog_reply).map_err(EngineError::Other)
+}
+
+fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value, from_layers_panel: bool) -> EngineResult<Value> {
     #[cfg(test)]
     DISPATCHED.with(|log| log.borrow_mut().push(id.to_owned()));
     let disabled = |message| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message };
@@ -1032,6 +1052,9 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             crate::smart_filter_dialog::open(app, layer, index).map(dialog_reply).map_err(EngineError::Other)
         }
         "layer.layerStyle.blendingOptions" if params.as_object().is_none_or(|o| o.is_empty()) => {
+            if let Some(reason) = app.session.disabled_reason(id) {
+                return Err(disabled(reason));
+            }
             crate::layer_style::open(app, Some(crate::layer_style::BLENDING)).map(dialog_reply).ok_or_else(|| disabled(crate::layer_style::refusal(app)))
         }
         // Only interactive creation opens the Color Picker; it creates the layer on OK,
@@ -1107,8 +1130,10 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
         }
         // Channels › New Spot Channel… without params: its dialog (with params: the engine).
         crate::channel_options_ui::NEW_SPOT if params.as_object().is_none_or(|o| o.is_empty()) => {
-            let dialog = crate::channel_options_ui::open_new_spot(app).ok_or_else(|| no_document("no document is open"))?;
-            Ok(dialog_reply(dialog))
+            if app.session.active().is_none() {
+                return Err(no_document("no document is open"));
+            }
+            crate::channel_options_ui::open_new_spot(app).map(dialog_reply).map_err(disabled)
         }
         // Select › Find Layers: the Layers panel's Name filter (#10884).
         "select.findLayers" => crate::layer_filter_ui::find::invoke(app, params).map_err(EngineError::Other),
@@ -1133,11 +1158,8 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             }
             crate::color_range_ui::open(app).map(dialog_reply).map_err(EngineError::Other)
         }
-        // Layer › New Fill Layer › Pattern… from the menu: the Pattern Fill dialog (with params:
-        // the engine directly).
-        photocraft_engine::pattern_fill_cmds::CREATE if params.as_object().is_none_or(|o| o.is_empty()) => {
-            crate::pattern_fill_ui::open_new(app).map(dialog_reply).map_err(EngineError::Other)
-        }
+        // Explicit parameters continue straight to the engine.
+        photocraft_engine::pattern_fill_cmds::CREATE if params.as_object().is_none_or(|o| o.is_empty()) => open_pattern_fill_dialog(app, from_layers_panel),
         // Edit › Fill… from the menu or its shortcuts: the Fill dialog (with params: the engine).
         crate::fill_ui::COMMAND if params.as_object().is_none_or(|o| o.is_empty()) => {
             // Admission follows the effective mask/channel target, just like enablement and run.
@@ -1147,7 +1169,7 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             Ok(dialog_reply(crate::fill_ui::open(app)))
         }
         // Photoshop's workspace (select_mask_ui); `distort_ui::menu` routes it first.
-        "select.selectAndMask" => crate::select_mask_ui::open(app)
+        "select.selectAndMask" => crate::select_mask_ui::open_routed(app, &params)
             .map(|_| json!({"selectAndMask": crate::distort_ui::workspace_fields(app, "select.selectAndMask")}))
             .map_err(EngineError::Other),
         // Select › Transform Selection from the menu: the interactive box (with params: the engine).
@@ -1193,6 +1215,9 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
         ls if params.as_object().is_none_or(|o| o.is_empty())
             && ls.strip_prefix("layer.layerStyle.").is_some_and(|k| crate::layer_style::KINDS.iter().any(|(kind, _)| *kind == k)) =>
         {
+            if let Some(reason) = app.session.disabled_reason(ls) {
+                return Err(disabled(reason));
+            }
             let kind = &ls["layer.layerStyle.".len()..];
             crate::layer_style::open(app, Some(kind)).map(dialog_reply).ok_or_else(|| disabled(crate::layer_style::refusal(app)))
         }
@@ -1541,6 +1566,10 @@ fn paste_from_menu(app: &mut PhotocraftApp) -> EngineResult<Value> {
         return crate::path_components::paste(app);
     }
     read.map_err(EngineError::Other)?;
+    // Vector art copied in another app: the Paste dialog asks what to make of it (#11158).
+    if crate::paste_vector_ui::asks(app) {
+        return Ok(dialog_reply(crate::paste_vector_ui::open(app)));
+    }
     // The engine centres on an active selection first. Without one, a copy from this document
     // goes to the middle of the canvas while the whole canvas shows (#29661). In a view of a
     // part of it, such a copy keeps its origin while that is visible. What is not visible, or
@@ -1570,7 +1599,7 @@ fn paste_from_menu(app: &mut PhotocraftApp) -> EngineResult<Value> {
 fn drawn_view(app: &PhotocraftApp) -> Option<craft::behavior::CanvasView> {
     crate::canvas::active_view(app).or_else(|| {
         let view = app.session.active_index().and_then(|i| app.ui.views.get(i))?;
-        Some(view.canvas_view(app.last_canvas_rect, app.canvas_ppp(), app.ui.view.flip_horizontal, app.ui.view.display_aspect()))
+        Some(view.canvas_view(app.last_canvas_rect, app.canvas_ppp(), view.flip_horizontal, app.ui.view.display_aspect()))
     })
 }
 
@@ -1903,6 +1932,9 @@ fn invoke_window_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
                 id.strip_prefix(DOCUMENT_ITEM).ok_or("no such document")?.parse::<usize>().ok().filter(|index| *index < count).ok_or("no such document")?;
             let before = crate::view_cmds::BeforeActivation::capture(app);
             app.session.set_active(next);
+            // A file opened next, with no frame in between, starts with this document's Snap To targets and Pattern
+            // Preview (#19610, #32397).
+            crate::view_cmds::sync_snap_to(app);
             crate::view_cmds::limit_activated_tab(app, &before);
             // Switching back before the next frame must not bring the comparison back.
             crate::canvas::compare_split::settle(app);
