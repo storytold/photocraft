@@ -5,8 +5,15 @@
 //! layer drops to the bottom. While a document has a Background nothing reorders it and no layer
 //! can go below it (Layer › Arrange, Reverse, dragging in the Layers panel); Layer from Background
 //! (`layer.new.layerFromBackground`) turns it back into a normal layer that moves freely.
+//!
+//! Replace Background (`document.replaceBackground`) is the Fill control of Properties › Document: it fills a
+//! Background nobody painted on with one colour, or replaces it with an empty layer.
 
-use photocraft_doc::{BlendMode, Color, ColorMode, Document, Effect, Fill, Knockout, Layer, LayerContent, LayerId};
+use std::sync::{Mutex, PoisonError};
+
+use photocraft_doc::{BlendMode, Color, ColorMode, Document, Effect, Fill, Knockout, Layer, LayerContent, LayerId, SampleType};
+use photocraft_geom::{Rect, TILE_SIZE};
+use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
@@ -193,17 +200,239 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layer": new_id.0}))
 }
 
+/// Properties › Document › Fill as a command: fills the Background with one colour, or replaces it with an empty layer.
+pub const REPLACE: &str = "document.replaceBackground";
+
+/// The history state's name, as the reference shows it for every choice.
+const REPLACE_STEP: &str = "Replace Background";
+
+/// Why Replace Background is refused outside the one measured kind of document (#30104).
+const REPLACE_MODE: &str = "Replace Background works in 8-bit RGB Color documents only";
+
+/// Why Replace Background is refused once the Background holds more than one colour.
+const REPLACE_PAINTED: &str = "the Background has been painted on; Replace Background needs a Background of one colour";
+
+/// The colour of a Background nobody painted on: every canvas pixel of the document's Background holds this one opaque
+/// colour, as display RGBA. `None` without a Background, and for one that holds a second colour, a pixel that is not
+/// opaque, generative variations, or a tile that can't be read.
+///
+/// The answer is kept for the pixels it was read from ([`Surface::generation`]), so asking again while they are
+/// unchanged (a panel does, every frame) reads no pixel. A first read after a change compares whole tiles that share
+/// their storage by pointer, which is all of a new document's but the ones on its right and bottom edges, and stops
+/// at the first pixel of another colour.
+pub fn background_fill(doc: &Document) -> Option<[f32; 4]> {
+    /// An answer, with the pixels' generation and the canvas size it is for.
+    #[derive(Clone, Copy, PartialEq)]
+    struct Kept {
+        pixels: u64,
+        canvas: (u32, u32),
+        fill: Option<[f32; 4]>,
+    }
+    static LAST: Mutex<Option<Kept>> = Mutex::new(None);
+    let bg = doc.background().filter(|bg| bg.generative.is_none())?;
+    let LayerContent::Raster(surf) = &bg.content else { return None };
+    let (pixels, canvas) = (surf.generation(), (doc.size.width, doc.size.height));
+    if let Some(kept) = *LAST.lock().unwrap_or_else(PoisonError::into_inner)
+        && (kept.pixels, kept.canvas) == (pixels, canvas)
+    {
+        return kept.fill;
+    }
+    let fill = one_opaque_colour(surf, doc.bounds());
+    *LAST.lock().unwrap_or_else(PoisonError::into_inner) = Some(Kept { pixels, canvas, fill });
+    fill
+}
+
+/// The one opaque colour every pixel of `surf` inside `canvas` holds, as display RGBA.
+fn one_opaque_colour(surf: &Surface, canvas: Rect) -> Option<[f32; 4]> {
+    if canvas.is_empty() {
+        return None;
+    }
+    let fmt = surf.format();
+    let bpp = fmt.bytes_per_pixel();
+    let side = usize::try_from(TILE_SIZE).ok()?;
+    // One tile row of the colour, to compare whole rows with; made from the first pixel met.
+    let mut row: Option<Vec<u8>> = None;
+    // The storage full tiles of that colour share (`Surface::fill_rect`), once it was read.
+    let mut shared: Option<*const photocraft_raster::Tile> = None;
+    let mut stored: u64 = 0;
+    for (coord, tile) in surf.tiles() {
+        let whole = coord.rect();
+        let inside = whole.intersect(&canvas);
+        if inside.is_empty() {
+            continue;
+        }
+        stored += 1;
+        let full = inside == whole;
+        if full && shared == Some(std::sync::Arc::as_ptr(tile)) {
+            continue;
+        }
+        let bytes = tile.try_bytes().ok()?;
+        let (x0, x1) = (usize::try_from(inside.x0.checked_sub(whole.x0)?).ok()?, usize::try_from(inside.x1.checked_sub(whole.x0)?).ok()?);
+        let (y0, y1) = (usize::try_from(inside.y0.checked_sub(whole.y0)?).ok()?, usize::try_from(inside.y1.checked_sub(whole.y0)?).ok()?);
+        for y in y0..y1 {
+            let start = y.checked_mul(side)?.checked_add(x0)?.checked_mul(bpp)?;
+            let end = y.checked_mul(side)?.checked_add(x1)?.checked_mul(bpp)?;
+            let pixels = bytes.get(start..end)?;
+            let colour = row.get_or_insert_with(|| pixels.get(..bpp).unwrap_or_default().repeat(side));
+            if colour.get(..pixels.len()) != Some(pixels) {
+                return None;
+            }
+        }
+        if full {
+            shared = Some(std::sync::Arc::as_ptr(tile));
+        }
+    }
+    // Canvas tiles the surface does not store read as its default pixel.
+    let first = match &row {
+        Some(row) => row.get(..bpp)?,
+        None => surf.default_bytes(),
+    };
+    if stored < canvas.tile_count() && first != surf.default_bytes() {
+        return None;
+    }
+    let rgba = photocraft_raster::to_rgba(&fmt, &photocraft_raster::decode_pixel(&fmt, first));
+    (rgba[3] >= 1.0 && rgba.iter().all(|v| v.is_finite())).then_some(rgba)
+}
+
+/// What Replace Background puts in place of the Background.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Replacement {
+    /// One opaque colour, as display RGB; the layer stays the Background.
+    Colour([f32; 3]),
+    /// An empty normal layer.
+    Transparent,
+}
+
+/// The `fill` (and, for `custom`, the `color`) of Replace Background's params.
+fn replacement(s: &Session, p: &Value) -> Result<Replacement> {
+    let bad = |msg: &str| EngineError::BadParams { cmd: REPLACE.into(), msg: msg.into() };
+    let fill =
+        p.get("fill").and_then(Value::as_str).ok_or_else(|| bad("`fill` must be \"white\", \"black\", \"backgroundColor\", \"transparent\" or \"custom\""))?;
+    let color = p.get("color").filter(|v| !v.is_null());
+    if fill != "custom" && color.is_some() {
+        return Err(bad("`color` goes with \"fill\":\"custom\" only"));
+    }
+    Ok(match fill {
+        "white" => Replacement::Colour([1.0; 3]),
+        "black" => Replacement::Colour([0.0; 3]),
+        "backgroundColor" => {
+            let [r, g, b, _] = crate::color_cmds::swatch_in_doc(s, s.tools.background);
+            Replacement::Colour([r, g, b].map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 }))
+        }
+        "transparent" => Replacement::Transparent,
+        "custom" => {
+            let not_a_colour = || bad("`color` must be \"#rrggbb\" or [r, g, b] numbers 0..1 for \"fill\":\"custom\"");
+            match color.ok_or_else(not_a_colour)? {
+                Value::String(hex) => {
+                    let digits = hex.strip_prefix('#').unwrap_or(hex);
+                    let [r, g, b, _] = crate::cmd::parse_hex(digits).filter(|_| digits.len() == 6).ok_or_else(not_a_colour)?;
+                    Replacement::Colour([r, g, b])
+                }
+                Value::Array(parts) => {
+                    let channel = |v: &Value| v.as_f64().filter(|x| x.is_finite() && (0.0..=1.0).contains(x)).map(|x| x as f32);
+                    match parts.as_slice() {
+                        [r, g, b] => Replacement::Colour([
+                            channel(r).ok_or_else(not_a_colour)?,
+                            channel(g).ok_or_else(not_a_colour)?,
+                            channel(b).ok_or_else(not_a_colour)?,
+                        ]),
+                        _ => return Err(not_a_colour()),
+                    }
+                }
+                _ => return Err(not_a_colour()),
+            }
+        }
+        other => return Err(bad(&format!("unknown fill `{other}` (white|black|backgroundColor|transparent|custom)"))),
+    })
+}
+
+/// Whether `doc`'s Background can be replaced: it has one, in the one measured kind of document (8-bit RGB, #30104),
+/// and nobody painted on it ([`background_fill`]). The reason otherwise.
+fn replaceable(doc: &Document) -> std::result::Result<(), String> {
+    if background_id(doc).is_none() {
+        return Err("the document has no Background layer".into());
+    }
+    if doc.mode != ColorMode::Rgb || doc.depth != SampleType::U8 {
+        return Err(REPLACE_MODE.into());
+    }
+    background_fill(doc).map(|_| ()).ok_or_else(|| REPLACE_PAINTED.into())
+}
+
+/// Replace Background's precondition, which is also when Properties › Document enables its Fill control.
+pub fn can_replace(s: &Session) -> std::result::Result<(), String> {
+    replaceable(&s.active().ok_or("no document open")?.doc)
+}
+
+fn replace_background(s: &mut Session, p: &Value) -> Result<Value> {
+    // The params are checked before anything changes.
+    let with = replacement(s, p)?;
+    let fill = p.get("fill").and_then(Value::as_str).unwrap_or_default().to_string();
+    let selection_before = s.active().ok_or(EngineError::NoDocument)?.selection().to_vec();
+    let solo_before = crate::extra_cmds::solo_before_step(s);
+    let (old, new) = s.edit(REPLACE_STEP, |doc, active| {
+        replaceable(doc).map_err(|reason| EngineError::Disabled(REPLACE.into(), reason))?;
+        let old = background_id(doc).ok_or(EngineError::Other("the document has no Background layer".into()))?;
+        let fmt = doc.pixel_format();
+        let canvas = doc.bounds();
+        match with {
+            Replacement::Colour([r, g, b]) => {
+                // As File › New fills a Background: whole tiles share one tile's storage, whatever the canvas size.
+                let mut pixels = Surface::new(fmt);
+                pixels.fill_rect(canvas, &photocraft_raster::from_rgba(&fmt, [r, g, b, 1.0]));
+                let bg = doc.background_mut().ok_or(EngineError::NoLayer(old))?;
+                *crate::pixels_mut(bg)? = pixels;
+                Ok((old, old))
+            }
+            Replacement::Transparent => {
+                // The name is the next free "Layer N" among the layers that stay.
+                let was = doc.remove(old).ok_or(EngineError::NoLayer(old))?;
+                let mut layer = Layer::raster(doc.next_layer_name("Layer"), fmt);
+                layer.visible = was.visible;
+                let new = layer.id;
+                doc.layers.insert(0, layer);
+                // Comps, variables and slices that named the Background follow it to the layer, in this edit so undo
+                // restores them with it.
+                crate::extra_cmds::retarget_layer_refs(doc, old, new);
+                if *active == Some(old) {
+                    *active = Some(new);
+                }
+                Ok((old, new))
+            }
+        }
+    })?;
+    if old != new {
+        crate::extra_cmds::retarget_show_only_in_step(s, solo_before, old, new);
+        // The selection and the history state's target move to the new layer in the same step.
+        let ids = selection_before.iter().map(|&l| if l == old { new } else { l }).collect();
+        let active = s.active().and_then(|st| st.active_layer).filter(|a| *a == new);
+        crate::layer_multi_cmds::reselect(s, ids, active);
+    }
+    Ok(json!({"layer": new.0, "fill": fill}))
+}
+
 pub fn specs() -> Vec<CommandSpec> {
-    vec![CommandSpec {
-        id: CMD,
-        label: "Background from Layer",
-        menu: &["Layer", "New"],
-        shortcut: None,
-        params: r##"{"layer":id?} (the active layer by default; transparent pixels take the background colour and the layer drops to the bottom as the locked Background)"##,
-        enabled: can_convert,
-        journal: true,
-        run: background_from_layer,
-    }]
+    vec![
+        CommandSpec {
+            id: CMD,
+            label: "Background from Layer",
+            menu: &["Layer", "New"],
+            shortcut: None,
+            params: r##"{"layer":id?} (the active layer by default; transparent pixels take the background colour and the layer drops to the bottom as the locked Background)"##,
+            enabled: can_convert,
+            journal: true,
+            run: background_from_layer,
+        },
+        CommandSpec {
+            id: REPLACE,
+            label: REPLACE_STEP,
+            menu: &[],
+            shortcut: None,
+            params: r##"{"fill":"white|black|backgroundColor|transparent|custom","color":"#rrggbb"|[r,g,b]? (0..1; with custom, which needs it)} → {layer, fill} (Properties › Document › Fill: a colour fills the Background, which stays the Background; transparent replaces it with an empty layer named Layer 1 or the next free number. Refused when the document has no Background, is not 8-bit RGB Color, or something was painted on its Background)"##,
+            enabled: can_replace,
+            journal: true,
+            run: replace_background,
+        },
+    ]
 }
 
 #[cfg(test)]

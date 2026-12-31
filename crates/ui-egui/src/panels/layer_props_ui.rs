@@ -25,11 +25,11 @@ use crate::PhotocraftApp;
 use crate::prefs::unit_kind;
 
 /// The panel width, in points, from which Quick Actions take two columns.
-const TWO_COLUMNS_FROM: f32 = 360.0;
+pub(super) const TWO_COLUMNS_FROM: f32 = 360.0;
 /// Quick Actions in two columns that share the width.
-const TWO_COLUMNS: &[ColumnWidth] = &[ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
+pub(super) const TWO_COLUMNS: &[ColumnWidth] = &[ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
 /// Quick Actions in one column.
-const ONE_COLUMN: &[ColumnWidth] = &[ColumnWidth::fill(1.0)];
+pub(super) const ONE_COLUMN: &[ColumnWidth] = &[ColumnWidth::fill(1.0)];
 
 /// `edit.transform` params that scale the content box `b` = [x0, y0, x1, y1] to `w` x `h`, keeping
 /// the top-left corner (Photoshop's Properties W/H fields), or `layer.translate` params for X/Y.

@@ -69,7 +69,11 @@ fn units_depth_and_fill_explain_what_they_set() {
 #[test]
 fn the_fill_tooltip_also_shows_while_fill_is_greyed() {
     let mut h = harness(true);
-    assert!(h.get_by_role_and_label(Role::ComboBox, "Fill").accesskit_node().is_disabled(), "Fill is greyed with a Background layer");
+    // Since #30104 Fill is greyed once something was painted on the Background.
+    h.state_mut().run("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    h.state_mut().run("edit.fill", json!({"contents": "color", "color": "#0000ff"})).unwrap();
+    h.run_steps(4);
+    assert!(h.get_by_role_and_label(Role::ComboBox, "Fill").accesskit_node().is_disabled(), "Fill is greyed with a painted Background layer");
     let shown = hover(&mut h, Role::ComboBox, "Fill");
     assert_eq!(shown.len(), 1, "{shown:?}");
     assert!(shown[0].contains("Background layer"), "{:?}", shown[0]);

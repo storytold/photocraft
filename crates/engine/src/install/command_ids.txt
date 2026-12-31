@@ -519,6 +519,7 @@ layer.showLayers
 layer.toggleLockTransparency
 layer.showOnly
 layer.new.backgroundFromLayer
+document.replaceBackground
 file.closeAll
 file.closeOthers
 file.revealInFinder

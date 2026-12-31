@@ -1,14 +1,17 @@
 //! Properties panel › Document: what Photoshop shows when nothing (or the Background layer) is
-//! selected. Canvas size and orientation, resolution, colour mode and bit depth, and the
-//! Rulers & Grids and Guides controls. Every edit dispatches an engine or view command, so the panel stays thin.
+//! selected. Canvas size and orientation, resolution, colour mode, bit depth and the Background's fill, the
+//! Rulers & Grids and Guides controls, and Quick Actions. Every edit dispatches an engine or view command, so the panel
+//! stays thin.
 
 use craft::behavior::{IconId, Mixed};
 use craft::keymap::CommandRef;
-use craft::ui::buttons::{IconButton, ToggleButton};
+use craft::theme::Srgba;
+use craft::ui::buttons::{Button, IconButton, ToggleButton};
+use craft::ui::choice::Swatch;
 use craft::ui::contract::{Bind, Entry, Gap, GlyphLabel, LabelKind, LabelScheme, Props as _, Show, ShowContainer, SideLabel, Sizing};
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
-use craft::ui::layout_components::{Row, Stack};
+use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::ContentPainterCx;
 use craft::ui::runtime::env::{LengthUnits, UnitKind};
@@ -19,6 +22,7 @@ use serde_json::{Value, json};
 
 use photocraft_engine::prefs::GuideLineStyle;
 
+use super::layer_props_ui::{ONE_COLUMN, TWO_COLUMNS, TWO_COLUMNS_FROM};
 use crate::PhotocraftApp;
 
 /// The most a canvas side can be, in pixels.
@@ -85,6 +89,158 @@ fn canvas_size(width: f64, height: f64) -> (String, Value) {
     ("image.canvasSize".to_string(), json!({"width": width, "height": height, "anchor": "center"}))
 }
 
+/// The Fill dropdown's entries, in the reference's order. `Custom` follows a separator.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+enum FillChoice {
+    White,
+    Black,
+    Transparent,
+    #[default]
+    BackgroundColor,
+    Custom,
+}
+
+impl FillChoice {
+    /// The `fill` of `document.replaceBackground` this entry runs; `None` for Custom…, which asks for its colour first.
+    fn param(self) -> Option<&'static str> {
+        match self {
+            FillChoice::White => Some("white"),
+            FillChoice::Black => Some("black"),
+            FillChoice::Transparent => Some("transparent"),
+            FillChoice::BackgroundColor => Some("backgroundColor"),
+            FillChoice::Custom => None,
+        }
+    }
+
+    /// The entry the dropdown shows for a Background of `rgb`: White or Black for exactly those, else Custom….
+    fn of(rgb: [f32; 3]) -> Self {
+        match rgb {
+            [1.0, 1.0, 1.0] => FillChoice::White,
+            [0.0, 0.0, 0.0] => FillChoice::Black,
+            _ => FillChoice::Custom,
+        }
+    }
+}
+
+/// What the Fill row shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FillRow {
+    /// A Background nobody painted on, of this colour: the swatch and the dropdown replace it (#30104).
+    Unpainted([f32; 3]),
+    /// A Background that was painted on: both greyed, reading Background Color. The swatch shows that colour.
+    Painted([f32; 3]),
+    /// What was not measured keeps the row it had: the one entry Background Color and no swatch. Greyed with a
+    /// Background (a document that is not 8-bit RGB); without one it is enabled and runs nothing.
+    Unmeasured { enabled: bool },
+}
+
+impl FillRow {
+    fn of(app: &PhotocraftApp, doc: &Document) -> Self {
+        let has_background = doc.background().is_some();
+        if !has_background || doc.mode != ColorMode::Rgb || doc.depth != SampleType::U8 {
+            return FillRow::Unmeasured { enabled: !has_background };
+        }
+        // The engine keeps its answer for the pixels it read, so this reads no pixel while they are unchanged.
+        match photocraft_engine::background_cmds::background_fill(doc) {
+            Some([r, g, b, _]) => FillRow::Unpainted([r, g, b]),
+            None => {
+                let [r, g, b, _] = app.session.tools.background;
+                FillRow::Painted([r, g, b])
+            }
+        }
+    }
+}
+
+/// What the Fill row asks the page for after its sections are drawn: the colour picker, for Custom… or the swatch.
+#[derive(Default)]
+struct FillAsk {
+    custom: bool,
+}
+
+/// The Fill row: the Background's colour as a swatch that opens the colour picker, and the fills to replace it with.
+fn fill_row(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, ask: &mut FillAsk, row: FillRow) {
+    let (shown, enabled, rgb) = match row {
+        FillRow::Unmeasured { enabled } => {
+            let fills = [Entry::new(0u8, tl!("Background Color"))];
+            Field::new(tl!("Fill")).enabled(enabled).show(ui, |ui, _| {
+                Select::new(tl!("Fill"), Bind::given(0u8), &fills)
+                    .tooltip(tl!("Color of the document's Background layer").to_owned())
+                    .enabled(enabled)
+                    .show(ui);
+            });
+            return;
+        }
+        FillRow::Unpainted(rgb) => (FillChoice::of(rgb), true, rgb),
+        FillRow::Painted(rgb) => (FillChoice::BackgroundColor, false, rgb),
+    };
+    let fills = [
+        Entry::new(FillChoice::White, tl!("White")),
+        Entry::new(FillChoice::Black, tl!("Black")),
+        Entry::new(FillChoice::Transparent, tl!("Transparent")),
+        Entry::new(FillChoice::BackgroundColor, tl!("Background Color")),
+        Entry::separator(),
+        Entry::new(FillChoice::Custom, tl!("Custom…")),
+    ];
+    let picked = Field::new(tl!("Fill"))
+        .enabled(enabled)
+        .show(ui, |ui, _| {
+            Row::new()
+                .fill_width()
+                .show(ui, |ui, _| {
+                    let swatch = Swatch::new(tl!("Fill Color"), Srgba::from_rgb_array(rgb))
+                        .tooltip(tl!("Color of the document's Background layer"))
+                        .enabled(enabled)
+                        .show(ui);
+                    let picked = Select::new(tl!("Fill"), Bind::given(shown), &fills)
+                        .tooltip(tl!("Color of the document's Background layer").to_owned())
+                        .sizing(Sizing::FillWidth)
+                        .enabled(enabled)
+                        .show(ui)
+                        .events
+                        .committed()
+                        .copied();
+                    if swatch.clicked { Some(FillChoice::Custom) } else { picked }
+                })
+                .inner
+                .flatten()
+        })
+        .inner
+        .flatten();
+    match picked.filter(|_| enabled) {
+        Some(FillChoice::Custom) => ask.custom = true,
+        Some(choice) => {
+            if let Some(fill) = choice.param() {
+                run.push((photocraft_engine::background_cmds::REPLACE.to_string(), json!({"fill": fill})));
+            }
+        }
+        None => {}
+    }
+}
+
+/// The Quick Actions of the Document page, in the reference's order: label, the command a click fires, and the id whose
+/// menu rule says whether it can run. A tool command is asked about under its `tools.select.` id, the one the menu
+/// rules know.
+const QUICK_ACTIONS: [(&str, &str, &str); 4] = [
+    ("Image Size", "image.imageSize", "image.imageSize"),
+    ("Crop", "toolSelect.crop", "tools.select.crop"),
+    ("Trim", "image.trim", "image.trim"),
+    ("Rotate", "image.rotation.arbitrary", "image.rotation.arbitrary"),
+];
+
+/// The Quick Actions section: one command button per action, two columns when the panel is wide enough, as on the
+/// layer pages. A click fires the command, which the menus and the tool rail run: the dialogs open, Crop selects the
+/// Crop tool. `enabled` is each action's state, in order.
+fn quick_actions_section(ui: &mut egui::Ui, enabled: [bool; 4]) {
+    Section::new(tl!("Quick Actions")).show(ui, |ui, _| {
+        let columns = if ui.available_width() >= TWO_COLUMNS_FROM { TWO_COLUMNS } else { ONE_COLUMN };
+        Grid::new(columns).label(tl!("Quick Actions")).sizing(Sizing::FillWidth).show(ui, |ui, _| {
+            for ((label, command, _), enabled) in QUICK_ACTIONS.into_iter().zip(enabled) {
+                Button::command(CommandRef::new(command)).label(tl!(label)).tooltip(tl!(label)).sizing(Sizing::FillWidth).enabled(enabled).show(ui);
+            }
+        });
+    });
+}
+
 /// What the Canvas section shows of the document.
 struct Facts {
     width: u32,
@@ -93,7 +249,7 @@ struct Facts {
     depth: SampleType,
     ppi: f64,
     dpi_text: String,
-    has_background: bool,
+    fill: FillRow,
     has_artboards: bool,
     /// The modes that can be picked: all of them, except that an 8-bit RGB document greys Bitmap and Duotone when
     /// their Image › Mode commands are disabled. The current mode is always among them.
@@ -101,7 +257,7 @@ struct Facts {
 }
 
 /// The Canvas section's body: size in the ruler unit, orientation, resolution, mode, depth and fill.
-fn canvas_section(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, f: &Facts, kind: UnitKind) {
+fn canvas_section(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, ask: &mut FillAsk, f: &Facts, kind: UnitKind) {
     let extent = [f64::from(f.width), f64::from(f.height)];
     // The fields keep pixels and show the ruler unit, so showing commits nothing (#5661).
     let lengths = LengthUnits::new(UnitKind::Pixels, kind, f.ppi);
@@ -185,14 +341,7 @@ fn canvas_section(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, f: &Facts, 
     {
         run.push(((*id).to_string(), Value::Null));
     }
-    // The canvas fill is only editable for documents without a Background layer.
-    let fills = [Entry::new(0u8, tl!("Background Color"))];
-    Field::new(tl!("Fill")).enabled(!f.has_background).show(ui, |ui, _| {
-        Select::new(tl!("Fill"), Bind::given(0u8), &fills)
-            .tooltip(tl!("Color of the document's Background layer").to_owned())
-            .enabled(!f.has_background)
-            .show(ui);
-    });
+    fill_row(ui, run, ask, f.fill);
 }
 
 /// The guide style dropdown's entries: Preferences' names (`Lines`, `Dashed Lines`) are what the entries are called, a
@@ -254,7 +403,8 @@ fn command_toggles(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, toggles: &
 }
 
 /// The Properties panel for the document itself (no layer selected): the Canvas section (size,
-/// orientation, resolution, mode, depth, fill), then Rulers & Grids and Guides. Edits run as engine commands.
+/// orientation, resolution, mode, depth, fill), then Rulers & Grids, Guides and Quick Actions. Edits run as engine
+/// commands; the Fill's Custom… opens the colour picker, whose OK runs one.
 pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let Some(st) = app.session.active() else { return };
     let current = st.doc.mode;
@@ -272,7 +422,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         depth: st.doc.depth,
         ppi: f64::from(st.doc.resolution_dpi),
         dpi_text: st.doc.resolution_dpi.to_string(),
-        has_background: st.doc.layers.first().is_some_and(|l| is_background(&st.doc, l)),
+        fill: FillRow::of(app, &st.doc),
         has_artboards: st.doc.has_artboards(),
         modes_on,
     };
@@ -288,9 +438,11 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         ("view.show.smartGuides", "align_edge_hcenter", tl!("Smart Guides")),
     ]
     .map(|t| ViewToggle::of(app, t));
+    let quick_actions = QUICK_ACTIONS.map(|(_, _, rule)| crate::menus::is_enabled(app, rule));
     let mut run: Vec<(String, Value)> = Vec::new();
+    let mut ask = FillAsk::default();
     Section::new(tl!("Canvas")).show(ui, |ui, _| {
-        FieldGroup::new(tl!("Canvas")).labels(LabelScheme::Inspector).gap(Gap::Item).show(ui, |ui, _| canvas_section(ui, &mut run, &facts, kind));
+        FieldGroup::new(tl!("Canvas")).labels(LabelScheme::Inspector).gap(Gap::Item).show(ui, |ui, _| canvas_section(ui, &mut run, &mut ask, &facts, kind));
     });
     Section::new(tl!("Rulers & Grids")).show(ui, |ui, _| {
         let units: Vec<Entry<String>> = UNITS.iter().map(|(k, label)| Entry::new((*k).to_string(), crate::i18n::t(label))).collect();
@@ -319,6 +471,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             IconButton::command(IconId::new("trash"), CommandRef::new("view.clearGuides")).label(tl!("Clear Guides")).tooltip(tl!("Clear Guides")).show(ui);
         });
     });
+    quick_actions_section(ui, quick_actions);
     let ctx = ui.ctx().clone();
     for (id, params) in run {
         let params = if params.is_null() { json!({}) } else { params };
@@ -327,7 +480,17 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             app.ui.status_error = true;
         }
     }
+    // Custom… and the swatch: the picker opens on the Background's colour, and its OK runs the command with the picked
+    // one. Cancel runs nothing.
+    if let (true, FillRow::Unpainted(rgb)) = (ask.custom, facts.fill) {
+        let title = crate::color_picker_ui::title_for(tl!("Fill"));
+        crate::color_picker_ui::open_for_command(app, &title, rgb, photocraft_engine::background_cmds::REPLACE, json!({"fill": "custom"}));
+    }
 }
+
+#[cfg(test)]
+#[path = "document_fill_tests.rs"]
+mod document_fill_tests;
 
 #[cfg(test)]
 #[path = "document_mode_menu_tests.rs"]
@@ -336,6 +499,10 @@ mod document_mode_menu_tests;
 #[cfg(test)]
 #[path = "document_position_fields_tests.rs"]
 mod document_position_fields_tests;
+
+#[cfg(test)]
+#[path = "document_quick_actions_tests.rs"]
+mod document_quick_actions_tests;
 
 #[cfg(test)]
 #[path = "document_tooltips_tests.rs"]
@@ -381,14 +548,14 @@ mod tests {
 
     /// #20811: the Canvas rows share one control column and fill the row: Mode, the bit depth and
     /// Fill line up on both edges after the label column, the W and H fields start there too (#20808),
-    /// and the second column (X, Y) ends where they end.
+    /// and the second column (X, Y) ends where they end. Fill's row is its swatch, then its dropdown (#30104).
     #[test]
     fn canvas_rows_share_the_control_column_and_fill_the_row() {
         use egui::accesskit::Role;
         let h = harness(300.0);
         let mode = h.get_by_role_and_label(Role::ComboBox, "Color Mode").rect();
         let depth = h.get_by_role_and_label(Role::ComboBox, "Depth").rect();
-        let fill = h.get_by_role_and_label(Role::ComboBox, "Fill").rect();
+        let fill = h.get_by_role_and_label(Role::ColorWell, "Fill Color").rect().union(h.get_by_role_and_label(Role::ComboBox, "Fill").rect());
         for (name, r) in [("Depth", depth), ("Fill", fill)] {
             assert!((r.left() - mode.left()).abs() < 0.5, "{name} starts at {} but Mode at {}", r.left(), mode.left());
             assert!((r.right() - mode.right()).abs() < 0.5, "{name} ends at {} but Mode at {}", r.right(), mode.right());
@@ -408,13 +575,20 @@ mod tests {
     }
 
     /// #20811: orientation, rulers, grids and guides are icon buttons, not text buttons whose width follows their words.
+    /// The Quick Actions below them are text buttons (#30108).
     #[test]
     fn panel_buttons_are_icon_buttons() {
         use egui::accesskit::Role;
         let h = harness(300.0);
-        let sections = ["Canvas", "Rulers & Grids", "Guides"];
-        let buttons: Vec<_> =
-            h.query_all_by_role(Role::Button).filter(|n| !sections.contains(&n.accesskit_node().label().unwrap_or_default().as_str())).collect();
+        let sections = ["Canvas", "Rulers & Grids", "Guides", "Quick Actions"];
+        let quick_actions = QUICK_ACTIONS.map(|(label, _, _)| label);
+        let buttons: Vec<_> = h
+            .query_all_by_role(Role::Button)
+            .filter(|n| {
+                let name = n.accesskit_node().label().unwrap_or_default();
+                !sections.contains(&name.as_str()) && !quick_actions.contains(&name.as_str())
+            })
+            .collect();
         assert!(buttons.len() >= 9, "{} buttons", buttons.len());
         for b in buttons {
             let r = b.rect();
