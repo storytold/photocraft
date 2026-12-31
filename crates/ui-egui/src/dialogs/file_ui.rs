@@ -55,7 +55,7 @@ pub(crate) fn package_folder_name() -> photocraft_engine::PackageFolderName {
 
 /// File › Package (#14074): the platform folder picker, titled "Choose package destination" and starting in the
 /// document's folder every time (not the folder picked last). The chosen folder runs `file.package` with it as `dir`;
-/// Cancel writes nothing and says nothing. No other options are asked: the command's `format` stays for scripts.
+/// Cancel writes nothing. A TIFF source opens TIFF Options before writing the package.
 #[cfg(not(target_arch = "wasm32"))]
 fn package(app: &mut PhotocraftApp) -> Result<Value, String> {
     let mut request = craft::host::PickRequest::folder("package").title(tl!("Choose package destination").to_string());
@@ -66,7 +66,13 @@ fn package(app: &mut PhotocraftApp) -> Result<Value, String> {
     app.ask_file(request, |app, picked| {
         let path = picked.first_path().ok_or(crate::file_dialog::CANCELLED)?;
         let dir = crate::file_open::path_text(&path, false)?;
-        app.run("file.package", json!({"dir": dir}))
+        let params = json!({"dir": dir});
+        if let Some(dialog) = crate::tiff_options_ui::prompt_package(app, &params, None)? {
+            return Ok(opened(dialog));
+        }
+        let result = app.run("file.package", params)?;
+        crate::notices::io_result_warnings(app, &result, tl!("Package"));
+        Ok(result)
     })
 }
 

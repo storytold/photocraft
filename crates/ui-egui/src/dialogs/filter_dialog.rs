@@ -3235,6 +3235,12 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
         }
         return outcome;
     }
+    if command == "file.package"
+        && let Some(dialog) = crate::tiff_options_ui::prompt_package(app, &params, token).inspect_err(|_| abandon(app, token))?
+    {
+        result.remember(ctx);
+        return Ok(json!({"dialog": dialog.value().to_string()}));
+    }
     finish(app, ctx, command, params, &captured, &result, token)
 }
 
@@ -3373,6 +3379,9 @@ pub(super) fn finish(
             crate::paint_mouse::select_defined_brush(app, previous);
         }
         report_file_errors(app, command, r);
+        if command == "file.package" {
+            crate::notices::io_result_warnings(app, r, tl!("Package"));
+        }
         crate::view_cmds::dialogs::photomerge_landed(app, &cmd, r);
         if command == "file.openExrParts"
             && let Some(path) = params["path"].as_str()

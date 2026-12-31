@@ -297,3 +297,18 @@ fn script_events_manager_reopens_on_the_saved_enabled_state() {
     crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
     assert!(app.session.prefs().script_events.enabled, "an unchanged OK leaves them on");
 }
+
+#[test]
+fn package_surfaces_the_psd_fallback_warning() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    let root = tempfile::tempdir().unwrap();
+    app.session.saved_to(root.path().join("Artwork.psd").to_string_lossy().into_owned());
+
+    let id = open_package(&mut app);
+    set(&mut app, &ctx, id, "dir", json!(root.path().to_string_lossy()));
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+
+    assert!(root.path().join("Artwork Folder/Artwork.pcraft").is_file());
+    assert!(app.ui.status.contains("cannot preserve external links"), "{}", app.ui.status);
+}

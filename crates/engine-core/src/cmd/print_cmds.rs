@@ -2282,7 +2282,7 @@ fn package_folder_component(name: &str) -> String {
 /// document called "<name> Folder" the same).
 fn holds_package_of(folder: &str, name: &str) -> bool {
     let file = crate::file_cmds::sanitize(name);
-    ["pcraft", "psd", "psb"].iter().any(|ext| std::path::Path::new(&join(folder, &format!("{file}.{ext}"))).is_file())
+    ["pcraft", "psd", "psb", "tif", "tiff"].iter().any(|ext| std::path::Path::new(&join(folder, &format!("{file}.{ext}"))).is_file())
 }
 
 /// A sibling of `folder` that does not exist yet: `.<tag>`, numbered when taken. The name does not
@@ -2334,13 +2334,29 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
     // Relative links in an Edit Contents document resolve as they do when it renders (#12239).
     let document = d.link_path().map(str::to_string);
     let name = stem(&d.path.clone().unwrap_or_else(|| doc.name.clone()));
-    // The native format keeps external links; our PSD writer has no `lnkE` (external linked
-    // file) support yet, so a PSD package would embed or flatten them.
+    // The native format keeps external links. PSD/PSB currently cannot write the external-link
+    // resource (`lnkE`), so an inferred PSD/PSB package deliberately falls back to `.pcraft` and
+    // reports why. An explicit format remains an override, as it was before format inference.
+    let mut warnings = Vec::new();
     let ext = match p.get("format").and_then(Value::as_str) {
-        Some(f @ ("psd" | "psb" | "pcraft")) => f.to_string(),
-        Some(f) => return Err(bad(cmd, format!("unknown package format `{f}` (pcraft|psd|psb)"))),
-        None => "pcraft".into(),
+        Some(f @ ("psd" | "psb" | "pcraft" | "tif" | "tiff")) => f.to_string(),
+        Some(f) => return Err(bad(cmd, format!("unknown package format `{f}` (pcraft|psd|psb|tif|tiff)"))),
+        None => match d.path.as_deref().and_then(crate::file_cmds::extension).as_deref() {
+            Some(f @ ("tif" | "tiff")) => f.to_string(),
+            Some("psd" | "psb") => {
+                warnings.push("The source PSD/PSB format cannot preserve external links yet; the package was written as .pcraft.".to_string());
+                "pcraft".into()
+            }
+            _ => "pcraft".into(),
+        },
     };
+    let mut save_params = p.clone();
+    // A native TIFF package must preserve its document layers unless the caller explicitly
+    // requests flattening; the package's copied links are otherwise not useful to the output.
+    if matches!(ext.as_str(), "tif" | "tiff") {
+        save_params["tiffLayers"] = crate::file_cmds::tiff_bool_param(p, "tiffLayers", cmd)?.unwrap_or(true).into();
+    }
+    let save = crate::file_cmds::SaveOpts::from_params(s, &save_params, cmd)?;
     let overwrite = match p.get("overwrite") {
         None | Some(Value::Null) => false,
         Some(v) => v.as_bool().ok_or_else(|| bad(cmd, format!("`overwrite` must be true or false, got {v}")))?,
@@ -2370,7 +2386,12 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
         }
         gate.is_some_and(|gate| gate(cmd, &req).is_err() || gate("layer.smartObjects.updateModifiedContent", &json!({"path": link})).is_err())
     };
-    let packaged = build_package(doc, document.as_deref(), &name, &ext, &folder, &build, &refused);
+    let packaged = build_package(doc, document.as_deref(), &name, (&ext, save), &folder, &build, &refused).map(|mut result| {
+        if let Some(items) = result["warnings"].as_array_mut() {
+            items.extend(warnings.into_iter().map(Value::String));
+        }
+        result
+    });
     let result = packaged.and_then(|r| install_package(&build, &folder, existed).map(|()| r));
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&build);
@@ -2380,7 +2401,16 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Writes the package of `doc` into `build`, linked to the paths it will have once `build` is
 /// moved to `folder`.
-fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &str, folder: &str, build: &str, refused: &dyn Fn(&str) -> bool) -> Result<Value> {
+fn build_package(
+    mut doc: Document,
+    document: Option<&str>,
+    name: &str,
+    output: (&str, crate::file_cmds::SaveOpts),
+    folder: &str,
+    build: &str,
+    refused: &dyn Fn(&str) -> bool,
+) -> Result<Value> {
+    let (ext, save) = output;
     let links_dir = join(folder, "Links");
     let build_links = join(build, "Links");
     // Copy every linked file once; relink the copy of the document to the copies.
@@ -2497,7 +2527,7 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
     }
     let file = format!("{}.{ext}", crate::file_cmds::sanitize(name));
     let mut warnings = embedded_warnings;
-    warnings.extend(crate::file_cmds::save_doc(&pdoc, &join(build, &file), None)?);
+    warnings.extend(crate::file_cmds::save_doc(&pdoc, &join(build, &file), save)?);
     let out = join(folder, &file);
     Ok(json!({"folder": folder, "document": out, "links": copied.iter().map(|(_, t)| t).collect::<Vec<_>>(), "missing": missing, "warnings": warnings}))
 }
@@ -2745,7 +2775,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Package…",
             &["File"],
             None,
-            r##"{"dir":folder,"format":"pcraft|psd|psb"="pcraft","overwrite":bool=false} → {folder, document, links, missing} (copies the document and its linked files into <dir>/<name> Folder/ (" Folder" in the interface language in the app), relinked to Links/; an existing package folder is an error unless overwrite, which replaces that folder as a whole)"##,
+            r##"{"dir":folder,"format":"pcraft|psd|psb|tif|tiff"? (omit to use the document's native format; PSD/PSB fall back to .pcraft with a warning until linked-resource writing is supported),"tiffCompression":"none|lzw|zip"?,"tiffTransparency":bool?,"tiffPyramid":bool?,"tiffLayers":bool?,"overwrite":bool=false} → {folder, document, links, missing, warnings} (copies the document and its linked files into <dir>/<name> Folder/, relinked to Links/; overwrite replaces the existing package)"##,
             native_doc,
             package
         ),
@@ -2789,6 +2819,10 @@ mod package_folder_name_tests;
 #[cfg(test)]
 #[path = "print_cmds/package_layer_rename_tests.rs"]
 mod package_layer_rename_tests;
+
+#[cfg(test)]
+#[path = "print_cmds/package_format_tests.rs"]
+mod package_format_tests;
 
 #[cfg(test)]
 #[path = "print_cmds/package_nested_links_tests.rs"]

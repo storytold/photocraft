@@ -108,7 +108,19 @@ pub fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         DialogResult::Ok(FormatOptions::Tiff(options)) if matches!(save.format, ParkedFormat::Tiff(_)) => tiff_options_ui::finish(app, ctx, save, options),
         DialogResult::Ok(FormatOptions::Targa(options)) if matches!(save.format, ParkedFormat::Targa) => targa_options_ui::finish(app, ctx, save, options),
         DialogResult::Ok(FormatOptions::Dds(options)) if matches!(save.format, ParkedFormat::Dds) => dds_options_ui::finish(app, ctx, save, options),
-        _ => canceled(app),
+        _ => {
+            if let ParkedFormat::Tiff(parked) = &save.format
+                && let Some(token) = parked.package_token()
+            {
+                crate::actions::abandoned(app, token);
+            }
+            if save.record == "file.package" {
+                app.ui.status = tl!("Package canceled").into();
+                app.ui.status_error = false;
+            } else {
+                canceled(app);
+            }
+        }
     }
     // Save All's own turn came earlier in this pass: a save of its run that the answer just wrote
     // leaves a recording now, before anything else can save.
