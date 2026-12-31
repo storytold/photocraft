@@ -587,6 +587,8 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                 _ => "intersect",
             };
             p.insert("mode".into(), json!(mode));
+            // As in the engine's commands, these leave Make Selection's remembered values alone (#29272).
+            p.insert("remember".into(), json!(false));
             crate::vector_ui::path_to_selection(app, Value::Object(p))
         }
         "image.duplicate" if params.as_object().is_none_or(|o| o.is_empty()) && !ctx.input(|i| i.modifiers.alt) => {
@@ -1555,6 +1557,10 @@ fn paste_from_menu(app: &mut PhotocraftApp) -> EngineResult<Value> {
         return crate::path_components::paste(app);
     }
     read.map_err(EngineError::Other)?;
+    // Vector art copied in another app: the Paste dialog asks what to make of it (#11158).
+    if crate::paste_vector_ui::asks(app) {
+        return Ok(dialog_reply(crate::paste_vector_ui::open(app)));
+    }
     // The engine centres on an active selection first. Without one, a copy from this document
     // goes to the middle of the canvas while the whole canvas shows (#29661). In a view of a
     // part of it, such a copy keeps its origin while that is visible. What is not visible, or
