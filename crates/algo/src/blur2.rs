@@ -185,15 +185,52 @@ mod shape_tests;
 
 // ---------- smart blur ----------
 
-/// Smart Blur: averages only neighbours within `threshold` levels of the
-/// centre pixel (so edges stay crisp); Edge Only / Overlay Edge draw the
-/// edges ([`draw_edges`]) in white, on black or on the blurred image.
-/// Alpha weighs the colours and stays as it is (#31988).
+#[inline]
+pub(super) fn smart_range_weight(diff: f32, lo: f32, hi: f32, inv_span: f32) -> f32 {
+    if diff <= lo {
+        1.0
+    } else if diff < hi {
+        let u = (hi - diff) * inv_span;
+        u * u * u
+    } else {
+        0.0
+    }
+}
+
+/// 1D Smart Blur taps `(offset_px, spatial_weight, mean_weight)` for radius `r` and `quality`.
+pub(super) fn smart_taps(r: f32, quality: BlurQuality) -> Vec<(i32, f32, f32)> {
+    if r <= 1.0 {
+        // At small radii the neighbours gain weight gradually (#31992), while the local mean
+        // keeps uniform 3-tap weights so fine stripes still trigger smoothly around the threshold.
+        let mix = (r - 0.1) / 0.9;
+        let w1 = mix / (3.0 - 2.0 * mix);
+        return vec![(-1, w1, 1.0), (0, 1.0, 1.0), (1, w1, 1.0)];
+    }
+    let ri = r.ceil() as i32;
+    let target = match quality {
+        BlurQuality::Low => 4,
+        BlurQuality::Medium => 7,
+        BlurQuality::High => 12,
+    };
+    let stride = ((ri + target - 1) / target).max(1);
+    let sigma = (0.5 * r).max(0.95);
+    let inv_2s2 = 0.5 / (sigma * sigma);
+    (-ri..=ri)
+        .step_by(stride as usize)
+        .map(|d| {
+            let w = (-((d * d) as f32) * inv_2s2).exp();
+            (d, w, w)
+        })
+        .collect()
+}
+
+/// Smart Blur: separable local-mean soft-threshold blur (edges stay crisp while fine texture
+/// fades in smoothly around `threshold`, #31990); Edge Only / Overlay Edge draw the edges
+/// ([`draw_edges`]) in white, on black or on the blurred image. Alpha weighs the colours and
+/// stays as it is (#31988).
 ///
-/// Neighbours outside `src` read as zero, as [`Image::get`] does. Pixels whose whole
-/// kernel lies inside `src` (all of them, with the usual halo) read neighbours at
-/// precomputed offsets into the window instead of by coordinates, and for up to five
-/// channels go through [`smart_rows`] (#7921).
+/// Neighbours outside `src` read as zero, as [`Image::get`] does. Interior pixels go through
+/// [`smart_rows`] (or [`dense_rgba::blur_1d`] for opaque RGBA) (#7921).
 pub(crate) fn smart_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: f32, quality: BlurQuality, mode: SmartBlurMode) -> Vec<f32> {
     if mode != SmartBlurMode::Normal {
         let mut res = match mode {
@@ -203,60 +240,65 @@ pub(crate) fn smart_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, thresho
         draw_edges(src, out, ctx, threshold, mode == SmartBlurMode::EdgeOnly, &mut res);
         return res;
     }
-    let n = src.ch;
-    let cc = ncol(ctx, n);
+    if out.is_empty() {
+        return Vec::new();
+    }
     let r = radius.clamp(0.1, 100.0);
     let t = threshold.clamp(0.1, 100.0) / 255.0;
     let ri = r.ceil() as i32;
-    let target = match quality {
-        BlurQuality::Low => 4,
-        BlurQuality::Medium => 7,
-        BlurQuality::High => 12,
-    };
-    let stride = ((ri + target - 1) / target).max(1);
+    let taps = smart_taps(r, quality);
+
+    // Pass 1 (horizontal): covers `out` plus vertical halo `ri` so Pass 2 is tile-independent.
+    let tmp_rect = Rect::new(out.x0, out.y0.saturating_sub(ri), out.x1, out.y1.saturating_add(ri));
+    let tmp_data = smart_pass_1d(src, tmp_rect, ctx, &taps, ri, t, true);
+    let tmp = Image { rect: tmp_rect, ch: src.ch, data: tmp_data };
+
+    // Pass 2 (vertical): every vertical tap for `out` lies inside `tmp.rect`.
+    smart_pass_1d(&tmp, out, ctx, &taps, ri, t, false)
+}
+
+fn smart_pass_1d(src: &Image, out: Rect, ctx: &Ctx, taps: &[(i32, f32, f32)], ri: i32, t: f32, horizontal: bool) -> Vec<f32> {
+    let n = src.ch;
+    let cc = ncol(ctx, n);
     let win = src.rect;
     let ww = win.width() as isize;
-    // At small radii the eight neighbours gain weight gradually. The measured
-    // stripe response is about 3 levels at 0.5 px and 7 at 1 px (#31992).
-    // Interpolate between the centre alone and a uniform 3 × 3 average.
-    let mix = ((r - 0.1) / 0.9).min(1.0);
-    let neighbour_weight = mix / (9.0 - 8.0 * mix);
-    // Each offset with its distance in samples within the window.
-    let offs: Vec<(i32, i32, isize)> = (-ri..=ri)
-        .step_by(stride as usize)
-        .flat_map(|dy| (-ri..=ri).step_by(stride as usize).map(move |dx| (dx, dy)))
-        .filter(|(dx, dy)| (dx * dx + dy * dy) as f32 <= (r * r + 0.5).max(2.0))
-        .map(|(dx, dy)| (dx, dy, (dy as isize * ww + dx as isize) * n as isize))
-        .collect();
-    let at = |x: i32, y: i32| win.contains(x, y).then(|| ((y - win.y0) as usize * ww as usize + (x - win.x0) as usize) * n);
-    let zeros = [0.0f32; MAXC];
-    let data = &src.data[..];
-    // The pixel at sample `i`, or zeros outside the window.
-    let sample = |i: Option<usize>| i.and_then(|i| data.get(i..i + n)).unwrap_or(&zeros[..n]);
     let mut res = src.crop(out);
-    let inner = Rect::new(win.x0.saturating_add(ri), win.y0.saturating_add(ri), win.x1.saturating_sub(ri), win.y1.saturating_sub(ri)).intersect(&out);
-    let lin: Vec<isize> = offs.iter().map(|o| o.2).collect();
-    let rows = match (mode, n, ctx.alpha) {
-        (SmartBlurMode::Normal, _, _) if neighbour_weight < 1.0 => Rect::EMPTY,
-        (SmartBlurMode::Normal, 1, false) => smart_rows::<1, false>(src, out, inner, &lin, t, &mut res),
-        (SmartBlurMode::Normal, 1, true) => smart_rows::<1, true>(src, out, inner, &lin, t, &mut res),
-        (SmartBlurMode::Normal, 2, false) => smart_rows::<2, false>(src, out, inner, &lin, t, &mut res),
-        (SmartBlurMode::Normal, 2, true) => smart_rows::<2, true>(src, out, inner, &lin, t, &mut res),
-        (SmartBlurMode::Normal, 3, false) => smart_rows::<3, false>(src, out, inner, &lin, t, &mut res),
-        (SmartBlurMode::Normal, 3, true) => smart_rows::<3, true>(src, out, inner, &lin, t, &mut res),
-        (SmartBlurMode::Normal, 4, false) => smart_rows::<4, false>(src, out, inner, &lin, t, &mut res),
-        (SmartBlurMode::Normal, 4, true) if stride == 1 && lin.len() >= 64 && !inner.is_empty() && dense_rgba::eligible(src) => {
-            dense_rgba::blur(src, out, inner, &lin, t, &mut res);
+    let inner = if horizontal {
+        Rect::new(win.x0.saturating_add(ri), win.y0, win.x1.saturating_sub(ri), win.y1).intersect(&out)
+    } else {
+        Rect::new(win.x0, win.y0.saturating_add(ri), win.x1, win.y1.saturating_sub(ri)).intersect(&out)
+    };
+    let step = if horizontal { 1isize } else { ww };
+    let rows = match (n, ctx.alpha) {
+        (1, false) => smart_rows::<1, false>(src, out, inner, taps, step, t, &mut res),
+        (1, true) => smart_rows::<1, true>(src, out, inner, taps, step, t, &mut res),
+        (2, false) => smart_rows::<2, false>(src, out, inner, taps, step, t, &mut res),
+        (2, true) => smart_rows::<2, true>(src, out, inner, taps, step, t, &mut res),
+        (3, false) => smart_rows::<3, false>(src, out, inner, taps, step, t, &mut res),
+        (3, true) => smart_rows::<3, true>(src, out, inner, taps, step, t, &mut res),
+        (4, false) => smart_rows::<4, false>(src, out, inner, taps, step, t, &mut res),
+        (4, true) if !inner.is_empty() && dense_rgba::eligible(src) => {
+            dense_rgba::blur_1d(src, out, inner, taps, step, t, &mut res);
             inner
         }
-        (SmartBlurMode::Normal, 4, true) => smart_rows::<4, true>(src, out, inner, &lin, t, &mut res),
-        (SmartBlurMode::Normal, 5, false) => smart_rows::<5, false>(src, out, inner, &lin, t, &mut res),
-        (SmartBlurMode::Normal, 5, true) => smart_rows::<5, true>(src, out, inner, &lin, t, &mut res),
+        (4, true) => smart_rows::<4, true>(src, out, inner, taps, step, t, &mut res),
+        (5, false) => smart_rows::<5, false>(src, out, inner, taps, step, t, &mut res),
+        (5, true) => smart_rows::<5, true>(src, out, inner, taps, step, t, &mut res),
         _ => Rect::EMPTY,
     };
     if rows == out {
         return res;
     }
+    let at = |x: i32, y: i32| win.contains(x, y).then(|| ((y - win.y0) as usize * ww as usize + (x - win.x0) as usize) * n);
+    let zeros = [0.0f32; MAXC];
+    let data = &src.data[..];
+    let sample = |i: Option<usize>| i.and_then(|i| data.get(i..i + n)).unwrap_or(&zeros[..n]);
+    let pre_t = 1.5 * t;
+    let lo = 0.53 * t;
+    let hi = 0.60 * t;
+    let inv_span = 1.0 / (hi - lo);
+    let mut m_acc = [0.0f32; MAXC];
+    let mut mean = [0.0f32; MAXC];
     let mut acc = [0.0f32; MAXC];
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
@@ -264,43 +306,42 @@ pub(crate) fn smart_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, thresho
             continue;
         }
         let me: [f32; MAXC] = std::array::from_fn(|c| if c < n { px[c] } else { 0.0 });
-        let differs = |q: &[f32]| q[..cc].iter().zip(&me).any(|(q, m)| (q - m).abs() > t);
-        let interior = x - ri >= win.x0 && x + ri < win.x1 && y - ri >= win.y0 && y + ri < win.y1;
-        let centre = if interior { at(x, y) } else { None };
-        acc[..n].fill(0.0);
+        m_acc[..cc].fill(0.0);
+        let mut m_w = 0.0f32;
+        for &(d, _sw, mw) in taps {
+            let q = sample(if horizontal { at(x + d, y) } else { at(x, y + d) });
+            let far = q[..cc].iter().zip(&me).any(|(q, m)| (q - m).abs() > pre_t);
+            let w = if ctx.alpha { mw * q[n - 1] } else { mw };
+            for c in 0..cc {
+                m_acc[c] += if !far { q[c] * w } else { -0.0 };
+            }
+            m_w += if !far { w } else { 0.0 };
+        }
+        for c in 0..cc {
+            mean[c] = if m_w > 0.0 { m_acc[c] / m_w } else { me[c] };
+        }
+        acc[..cc].fill(0.0);
         let mut wsum = 0.0f32;
-        for &(dx, dy, d) in &offs {
-            let weight = if dx == 0 && dy == 0 { 1.0 } else { neighbour_weight };
-            if weight == 0.0 {
-                continue;
-            }
-            let q = sample(match centre {
-                Some(c) => c.checked_add_signed(d),
-                None => at(x + dx, y + dy),
-            });
-            if differs(q) {
-                continue;
-            }
-            if ctx.alpha {
-                let a = q[n - 1];
-                for (s, v) in acc.iter_mut().zip(&q[..cc]) {
-                    *s += v * a * weight;
-                }
-                acc[n - 1] += a * weight;
-            } else {
-                for (s, v) in acc.iter_mut().zip(q) {
-                    *s += v * weight;
+        for &(d, sw, _mw) in taps {
+            let q = sample(if horizontal { at(x + d, y) } else { at(x, y + d) });
+            let mut diff = 0.0f32;
+            for c in 0..cc {
+                let dc = (q[c] - mean[c]).abs();
+                if dc > diff {
+                    diff = dc;
                 }
             }
-            wsum += weight;
+            let rw = smart_range_weight(diff, lo, hi, inv_span);
+            let w = if ctx.alpha { sw * rw * q[n - 1] } else { sw * rw };
+            let keep = w > 0.0;
+            for c in 0..cc {
+                acc[c] += if keep { q[c] * w } else { -0.0 };
+            }
+            wsum += if keep { w } else { 0.0 };
         }
         if wsum > 0.0 {
-            for c in 0..n {
+            for c in 0..cc {
                 px[c] = acc[c] / wsum;
-            }
-            unpremul_px(px, ctx.alpha);
-            if ctx.alpha {
-                px[n - 1] = me[n - 1];
             }
         }
     }
@@ -324,13 +365,12 @@ fn draw_edges(src: &Image, out: Rect, ctx: &Ctx, threshold: f32, only: bool, res
     }
 }
 
-/// Smart Blur's normal mode over `inner` (pixels whose whole kernel lies in `src`) for `N`
-/// channels, the last alpha if `A`; `lin` are the neighbours as sample offsets in the window.
-/// Each offset sweeps a whole row, so neighbours load contiguously and a rejected one adds
-/// `-0.0` (an exact identity) instead of branching: every pixel sums its neighbours in the same
-/// order as [`smart_blur`]'s per-pixel loop, giving the same bits. Returns the area written: the
-/// rows finished, empty if the layout doesn't match.
-fn smart_rows<const N: usize, const A: bool>(src: &Image, out: Rect, inner: Rect, lin: &[isize], t: f32, res: &mut [f32]) -> Rect {
+/// Smart Blur's normal mode 1D pass over `inner` (pixels whose whole 1D kernel lies in `src`)
+/// for `N` channels, the last alpha if `A`; `step` is the pixel stride (`1` for horizontal,
+/// `src.rect.width()` for vertical). Each tap sweeps a whole row, so neighbours load contiguously
+/// and rejected ones add `-0.0` (an exact identity) instead of branching: every pixel sums its
+/// neighbours in the same order as [`smart_pass_1d`]'s scalar loop, giving the same bits.
+fn smart_rows<const N: usize, const A: bool>(src: &Image, out: Rect, inner: Rect, taps: &[(i32, f32, f32)], step: isize, t: f32, res: &mut [f32]) -> Rect {
     let win = src.rect;
     if src.ch != N || inner.is_empty() || !win.contains_rect(&inner) || !out.contains_rect(&inner) {
         return Rect::EMPTY;
@@ -338,6 +378,13 @@ fn smart_rows<const N: usize, const A: bool>(src: &Image, out: Rect, inner: Rect
     let cc = if A { N - 1 } else { N };
     let (ww, ow, len) = (win.width() as usize, out.width() as usize, inner.width() as usize);
     let pixels = len * N;
+    let pre_t = 1.5 * t;
+    let lo = 0.53 * t;
+    let hi = 0.60 * t;
+    let inv_span = 1.0 / (hi - lo);
+    let mut m_acc = vec![[0.0f32; N]; len];
+    let mut m_w = vec![0.0f32; len];
+    let mut mean = vec![[0.0f32; N]; len];
     let mut acc = vec![[0.0f32; N]; len];
     let mut wsum = vec![0.0f32; len];
     // Rows before `y` are done; a row is written only once all its neighbours were read.
@@ -348,31 +395,57 @@ fn smart_rows<const N: usize, const A: bool>(src: &Image, out: Rect, inner: Rect
             return done(y);
         };
         let me = me.as_chunks::<N>().0;
-        acc.fill([0.0; N]);
-        wsum.fill(0.0);
-        for &d in lin {
-            let Some(q) = centre.checked_add_signed(d).and_then(|i| src.data.get(i..i + pixels)) else {
+        m_acc.fill([0.0; N]);
+        m_w.fill(0.0);
+        for &(d, _sw, mw) in taps {
+            let off = d as isize * step * N as isize;
+            let Some(q) = centre.checked_add_signed(off).and_then(|i| src.data.get(i..i + pixels)) else {
                 return done(y);
             };
-            for (((s, w), q), m) in acc.iter_mut().zip(wsum.iter_mut()).zip(q.as_chunks::<N>().0).zip(me) {
-                // As `differs`: a NaN difference is not over the threshold.
+            for (((s, ws), q), m) in m_acc.iter_mut().zip(m_w.iter_mut()).zip(q.as_chunks::<N>().0).zip(me) {
                 let mut far = false;
                 for c in 0..cc {
-                    far |= (q[c] - m[c]).abs() > t;
+                    far |= (q[c] - m[c]).abs() > pre_t;
                 }
                 let keep = !far;
-                if A {
-                    let a = q[N - 1];
-                    for c in 0..N - 1 {
-                        s[c] += if keep { q[c] * a } else { -0.0 };
-                    }
-                    s[N - 1] += if keep { a } else { -0.0 };
-                } else {
-                    for c in 0..N {
-                        s[c] += if keep { q[c] } else { -0.0 };
+                let w = if A { mw * q[N - 1] } else { mw };
+                for c in 0..cc {
+                    s[c] += if keep { q[c] * w } else { -0.0 };
+                }
+                *ws += if keep { w } else { 0.0 };
+            }
+        }
+        for (((dst_m, s), &ws), m) in mean.iter_mut().zip(&m_acc).zip(&m_w).zip(me) {
+            if ws > 0.0 {
+                for c in 0..cc {
+                    dst_m[c] = s[c] / ws;
+                }
+            } else {
+                dst_m[..cc].copy_from_slice(&m[..cc]);
+            }
+        }
+        acc.fill([0.0; N]);
+        wsum.fill(0.0);
+        for &(d, sw, _mw) in taps {
+            let off = d as isize * step * N as isize;
+            let Some(q) = centre.checked_add_signed(off).and_then(|i| src.data.get(i..i + pixels)) else {
+                return done(y);
+            };
+            for (((s, ws), q), m) in acc.iter_mut().zip(wsum.iter_mut()).zip(q.as_chunks::<N>().0).zip(&mean) {
+                let mut diff = 0.0f32;
+                for c in 0..cc {
+                    let dc = (q[c] - m[c]).abs();
+                    if dc > diff {
+                        diff = dc;
                     }
                 }
-                *w += if keep { 1.0 } else { 0.0 };
+                let rw = smart_range_weight(diff, lo, hi, inv_span);
+                let w = if A { sw * rw * q[N - 1] } else { sw * rw };
+                let keep = w > 0.0;
+                for c in 0..cc {
+                    s[c] += if keep { q[c] * w } else { -0.0 };
+                }
+                *ws += if keep { w } else { 0.0 };
             }
         }
         let o = ((y - out.y0) as usize * ow + (inner.x0 - out.x0) as usize) * N;
@@ -381,13 +454,8 @@ fn smart_rows<const N: usize, const A: bool>(src: &Image, out: Rect, inner: Rect
         };
         for ((px, s), &w) in dst.as_chunks_mut::<N>().0.iter_mut().zip(&acc).zip(&wsum) {
             if w > 0.0 {
-                let own = px[N - 1];
-                for c in 0..N {
+                for c in 0..cc {
                     px[c] = s[c] / w;
-                }
-                unpremul_px(px, A);
-                if A {
-                    px[N - 1] = own;
                 }
             }
         }
@@ -406,6 +474,8 @@ mod smart_tests;
 
 #[cfg(test)]
 mod smart_small_radius_tests;
+#[cfg(test)]
+mod smart_threshold_tests;
 
 // ---------- lens blur ----------
 

@@ -1,6 +1,6 @@
 //! The pre-#7921 Smart Blur (every neighbour read per channel through `Image::get`) stays as an
 //! exact oracle: the offset fast path must give the same bits for every mode, depth and layout.
-use super::{BlurQuality, Ctx, Image, MAXC, Rect, SmartBlurMode, native, ncol, smart_blur, unpremul_px, xy};
+use super::{BlurQuality, Ctx, Image, MAXC, Rect, SmartBlurMode, native, ncol, smart_blur, smart_range_weight, smart_taps, xy};
 use photocraft_color::ColorMode;
 
 #[allow(clippy::too_many_arguments)]
@@ -33,56 +33,74 @@ fn smart_blur_oracle(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: 
         }
         return res;
     }
-    let ri = r.ceil() as i32;
-    let target = match quality {
-        BlurQuality::Low => 4,
-        BlurQuality::Medium => 7,
-        BlurQuality::High => 12,
-    };
-    let stride = ((ri + target - 1) / target).max(1);
-    let offs: Vec<(i32, i32)> = (-ri..=ri)
-        .step_by(stride as usize)
-        .flat_map(|dy| (-ri..=ri).step_by(stride as usize).map(move |dx| (dx, dy)))
-        .filter(|(dx, dy)| (dx * dx + dy * dy) as f32 <= (r * r + 0.5).max(2.0))
-        .collect();
-    let mut res = src.crop(out);
-    let mut q = [0.0f32; MAXC];
-    let mut acc = [0.0f32; MAXC];
-    for (i, px) in res.chunks_exact_mut(n).enumerate() {
-        let (x, y) = xy(out, i);
-        let me: [f32; MAXC] = std::array::from_fn(|c| if c < n { px[c] } else { 0.0 });
-        let differs = |q: &[f32]| (0..cc).any(|c| (q[c] - me[c]).abs() > t);
-        acc[..n].fill(0.0);
-        let mut wsum = 0.0f32;
-        for &(dx, dy) in &offs {
-            let mix = ((r - 0.1) / 0.9).min(1.0);
-            let weight = if dx == 0 && dy == 0 { 1.0 } else { mix / (9.0 - 8.0 * mix) };
-            if weight == 0.0 {
-                continue;
-            }
-            for (c, v) in q.iter_mut().enumerate().take(n) {
-                *v = src.get(x + dx, y + dy, c);
-            }
-            if differs(&q[..n]) {
-                continue;
-            }
-            let a = if ctx.alpha { q[n - 1] } else { 1.0 };
-            for c in 0..n {
-                acc[c] += if ctx.alpha && c < n - 1 { q[c] * a * weight } else { q[c] * weight };
-            }
-            wsum += weight;
-        }
-        if wsum > 0.0 {
-            for c in 0..n {
-                px[c] = acc[c] / wsum;
-            }
-            unpremul_px(px, ctx.alpha);
-            if ctx.alpha {
-                px[n - 1] = me[n - 1];
-            }
-        }
+    if out.is_empty() {
+        return Vec::new();
     }
-    res
+    let ri = r.ceil() as i32;
+    let taps = smart_taps(r, quality);
+    let pass = |input: &Image, rect: Rect, horizontal: bool| -> Vec<f32> {
+        let pre_t = 1.5 * t;
+        let lo = 0.53 * t;
+        let hi = 0.60 * t;
+        let inv_span = 1.0 / (hi - lo);
+        let mut res = input.crop(rect);
+        let mut q = [0.0f32; MAXC];
+        let mut m_acc = [0.0f32; MAXC];
+        let mut mean = [0.0f32; MAXC];
+        let mut acc = [0.0f32; MAXC];
+        for (i, px) in res.chunks_exact_mut(n).enumerate() {
+            let (x, y) = xy(rect, i);
+            let me: [f32; MAXC] = std::array::from_fn(|c| if c < n { px[c] } else { 0.0 });
+            m_acc[..cc].fill(0.0);
+            let mut m_w = 0.0f32;
+            for &(d, _sw, mw) in &taps {
+                let (nx, ny) = if horizontal { (x + d, y) } else { (x, y + d) };
+                for (c, v) in q.iter_mut().enumerate().take(n) {
+                    *v = input.get(nx, ny, c);
+                }
+                let far = (0..cc).any(|c| (q[c] - me[c]).abs() > pre_t);
+                let w = if ctx.alpha { mw * q[n - 1] } else { mw };
+                for c in 0..cc {
+                    m_acc[c] += if !far { q[c] * w } else { -0.0 };
+                }
+                m_w += if !far { w } else { 0.0 };
+            }
+            for c in 0..cc {
+                mean[c] = if m_w > 0.0 { m_acc[c] / m_w } else { me[c] };
+            }
+            acc[..cc].fill(0.0);
+            let mut wsum = 0.0f32;
+            for &(d, sw, _mw) in &taps {
+                let (nx, ny) = if horizontal { (x + d, y) } else { (x, y + d) };
+                for (c, v) in q.iter_mut().enumerate().take(n) {
+                    *v = input.get(nx, ny, c);
+                }
+                let mut diff = 0.0f32;
+                for c in 0..cc {
+                    let dc = (q[c] - mean[c]).abs();
+                    if dc > diff {
+                        diff = dc;
+                    }
+                }
+                let rw = smart_range_weight(diff, lo, hi, inv_span);
+                let w = if ctx.alpha { sw * rw * q[n - 1] } else { sw * rw };
+                let keep = w > 0.0;
+                for c in 0..cc {
+                    acc[c] += if keep { q[c] * w } else { -0.0 };
+                }
+                wsum += if keep { w } else { 0.0 };
+            }
+            if wsum > 0.0 {
+                for c in 0..cc {
+                    px[c] = acc[c] / wsum;
+                }
+            }
+        }
+        res
+    };
+    let tmp_rect = Rect::new(out.x0, out.y0.saturating_sub(ri), out.x1, out.y1.saturating_add(ri));
+    let tmp = Image { rect: tmp_rect, ch: n, data: pass(src, tmp_rect, true) };
+    pass(&tmp, out, false)
 }
 
 /// Flat blocks with small noise, so some neighbours fall within the threshold and some don't.
