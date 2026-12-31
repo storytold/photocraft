@@ -1759,6 +1759,9 @@ fn builder(
                 title.clone()
             } else if key == "filter.stylize.traceContour" {
                 Label::from(tl!("Trace Contour"))
+            } else if key == "layer.matting.colorDecontaminate" {
+                // Color Decontaminate's range alert goes under the command's name, as in the reference application (#30540).
+                title.clone()
             } else {
                 Label::from(tl!("PhotoCraft"))
             });
