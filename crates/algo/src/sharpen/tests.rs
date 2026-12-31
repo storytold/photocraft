@@ -222,17 +222,18 @@ fn smart_sharpen_keeps_selected_pixels_identical_to_the_original_kernel() {
         let ctx = Ctx { bounds: area, mode: format.mode, alpha: format.alpha };
         for (radius, reduce_noise) in [(0.1, 0.0), (1.0, 10.0), (64.0, 100.0)] {
             let original = Image::read_clamped(&surface, area.inflate((radius * 3.0_f32).ceil() as i32), area);
-            let kernel = reference::gaussian_kernel(smart_radius(radius, false));
+            let kernel = reference::gaussian_kernel(radius);
             let blurred = reference::conv_sep(&original, area, &kernel, &kernel, format.alpha);
             let mut expected = original.crop(area);
             let channels = format.channels();
-            let combine = smart_combine(500.0, reduce_noise);
             for (pixel, blurred) in expected.chunks_exact_mut(channels).zip(blurred.chunks_exact(channels)) {
                 if format.alpha && pixel[channels - 1] <= 0.0 {
                     continue;
                 }
                 for (original, blurred) in pixel.iter_mut().zip(blurred).take(format.mode.color_channels()) {
-                    *original = combine(*original, *blurred);
+                    let delta = *original - blurred;
+                    let keep = 1.0 - reduce_noise / 100.0 * (-(delta.abs() * 40.0)).exp();
+                    *original += 5.0 * delta * keep;
                 }
             }
             same_bits(&smart(&original, area, &ctx, 500.0, radius, reduce_noise), &expected);
@@ -560,7 +561,7 @@ fn wide_sharpening_stripes_reuse_the_same_exact_rows_at_clamped_edges() {
     for rect in [Rect::new(-73, -51, -54, 271), Rect::new(211, 198, 237, 551), Rect::new(932, 590, 951, 973)] {
         let src = Image::read_clamped(&surface, rect.inflate(reach), extent);
         let expected = smart_with(&src, rect, &ctx, 435.0, radius, 67.0, &Interrupt::NONE).unwrap();
-        let (originals, actual) = plan.run(&surface, rect, &Interrupt::NONE, smart_combine(435.0, 67.0)).unwrap();
+        let (originals, actual) = plan.run(&surface, rect, &Interrupt::NONE, smart_combine(435.0, radius, 67.0)).unwrap();
         same_bits(&originals.data, &src.crop(rect));
         same_bits(&actual, &expected);
     }
@@ -577,7 +578,7 @@ fn preview_tiles_share_the_same_blur_across_partial_cells_and_clamped_image_edge
         for rect in [Rect::new(-73, -51, -38, -24), Rect::new(77, 195, 108, 247), Rect::new(927, 958, 951, 973)] {
             let reach = exact::halo(radius) + preview::halo(scale);
             let src = Image::read_clamped(&surface, rect.inflate(reach), extent);
-            let combine = smart_combine(435.0, 67.0);
+            let combine = smart_combine(435.0, radius, 67.0);
             let expected = preview::run(&src, rect, true, radius, scale, &Interrupt::NONE, &combine).unwrap();
             let actual = plan.render(&Image::read(&surface, rect), rect, true, &Interrupt::NONE, combine).unwrap();
             same_bits(&actual, &expected);
@@ -624,7 +625,7 @@ fn large_smart_sharpen_areas_match_the_per_tile_kernels_across_stripe_and_tile_s
         let quick = crate::try_apply_preview_in_with(&surface, &params(radius), extent, extent, Some(&selection), extent, &Interrupt::NONE).unwrap();
         for rect in seams {
             let src = Image::read_clamped(&surface, rect.inflate(exact::halo(radius) + preview::halo(scale)), extent);
-            let combine = smart_combine(435.0, 67.0);
+            let combine = smart_combine(435.0, radius, 67.0);
             let expected = mixed(preview::run(&src, rect, true, radius, scale, &Interrupt::NONE, &combine).unwrap(), rect, &src);
             same_bits(&quick.read_region(rect), &expected);
         }

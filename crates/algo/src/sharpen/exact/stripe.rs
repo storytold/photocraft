@@ -19,7 +19,7 @@ impl Plan {
         if !(16.0..=64.0).contains(&radius) || !super::valid_area(extent) || !extent.contains_rect(&area) || area.width().min(area.height()) < 1024 {
             return None;
         }
-        let kernel = crate::blur::gaussian_kernel(super::super::smart_radius(radius, false));
+        let kernel = crate::blur::gaussian_kernel(radius);
         // The sequential f32 sum of the normalized weights can differ from 1.
         let horizontal_one = kernel.iter().sum::<f32>();
         let vertical_one = kernel.iter().fold(0.0, |sum, &weight| sum + horizontal_one * weight);

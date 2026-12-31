@@ -1770,8 +1770,9 @@ fn apply_tiled_with_impl(
     let sharpen = match (params, extent) {
         (FilterParams::SmartSharpen { amount, radius, reduce_noise }, Some(extent)) => {
             let exact_auto_tiles = quality == ApplyQuality::Exact && tile == auto_tile(params, bounds);
-            sharpen::prepared::Prepared::new(surface, area, extent, *radius, preview_scale, exact_auto_tiles, ctl)
-                .map(|plan| (plan, sharpen::smart_combine(*amount, *reduce_noise)))
+            let sigma = sharpen::smart_radius(*radius, *reduce_noise, false);
+            sharpen::prepared::Prepared::new(surface, area, extent, sigma, preview_scale, exact_auto_tiles, ctl)
+                .map(|plan| (plan, sharpen::smart_combine(*amount, *radius, *reduce_noise)))
         }
         _ => None,
     };
@@ -1864,8 +1865,9 @@ fn apply_tiled_with_impl(
                     Some(other2::custom_8bit(src, *t, &ctx, weights, scale, offset))
                 }
                 FilterParams::SmartSharpen { amount, radius, reduce_noise } => {
+                    let sigma = sharpen::smart_radius(radius, reduce_noise, false);
                     let fast = preview_scale
-                        .and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, radius, scale, ctl, sharpen::smart_combine(amount, reduce_noise)));
+                        .and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, sigma, scale, ctl, sharpen::smart_combine(amount, radius, reduce_noise)));
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
                 }
                 // A kernel is told neither the depth nor the document's mode (Indexed and Multichannel

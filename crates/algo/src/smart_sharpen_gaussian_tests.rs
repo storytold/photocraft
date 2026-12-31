@@ -182,3 +182,38 @@ fn smart_sharpen_legacy_variant_keeps_older_halo() {
         }
     }
 }
+
+#[test]
+fn smart_sharpen_unmeasured_settings_preserve_previous_output() {
+    let (width, height, split, mid_y) = (64, 32, 32, 16);
+    let bounds = Rect::new(0, 0, width, height);
+    let src = vertical_edge(PixelFormat::RGBA8, width, height, split, 64, 192);
+    let ctx = Ctx { bounds, mode: photocraft_color::ColorMode::Rgb, alpha: true };
+
+    // Command defaults (Amount 100%, Radius 1 px, Reduce Noise 10%) were not measured
+    // and must keep the previous unsharp-style Gaussian output (adjacent pixels [26, 230]).
+    let default_params = FilterParams::SmartSharpen { amount: 100.0, radius: 1.0, reduce_noise: 10.0 };
+    let default_out = apply_in(&src, &default_params, bounds, bounds, None, bounds);
+    assert_eq!([channel_u8(&default_out, split - 1, mid_y), channel_u8(&default_out, split, mid_y)], [26, 230]);
+
+    // Unmeasured radii and Reduce Noise > 0% (including at Radius 3 px) must match the
+    // uncalibrated baseline exactly.
+    for (radius, reduce_noise) in [(1.0, 0.0), (1.0, 10.0), (2.0, 0.0), (3.0, 10.0), (5.0, 0.0)] {
+        let params = FilterParams::SmartSharpen { amount: 100.0, radius, reduce_noise };
+        let actual = apply_in(&src, &params, bounds, bounds, None, bounds);
+
+        let halo = sharpen::exact::halo(radius);
+        let img = Image::read_clamped(&src, bounds.inflate(halo), bounds);
+        let legacy_data =
+            sharpen::smart_with_gaussian(&img, bounds, &ctx, sharpen::SmartGaussian { amount: 100.0, radius, reduce_noise, legacy: true }, &Interrupt::NONE)
+                .unwrap();
+        let mut expected = Surface::new(PixelFormat::RGBA8);
+        expected.write_region(bounds, &legacy_data);
+
+        assert_eq!(
+            actual.to_interleaved(bounds),
+            expected.to_interleaved(bounds),
+            "unmeasured (radius={radius}, reduce_noise={reduce_noise}) diverged from baseline"
+        );
+    }
+}

@@ -51,8 +51,15 @@ const SMART_GAUSSIAN_RADIUS_SCALE: f32 = 0.72;
 const SMART_GAUSSIAN_POS_GAIN: f32 = 0.94;
 const SMART_GAUSSIAN_NEG_GAIN: f32 = 0.83;
 
-pub(crate) fn smart_radius(radius: f32, legacy: bool) -> f32 {
-    if legacy { radius } else { radius * SMART_GAUSSIAN_RADIUS_SCALE }
+/// Whether the current Gaussian calibration applies for these Smart Sharpen parameters.
+/// Only Radius 3 px with Reduce Noise 0% was measured (#32020); other radii and
+/// Reduce Noise above 0% keep the previous unsharp-style Gaussian behavior.
+pub(crate) fn use_calibrated_gaussian(radius: f32, reduce_noise: f32, legacy: bool) -> bool {
+    !legacy && radius == 3.0 && reduce_noise == 0.0
+}
+
+pub(crate) fn smart_radius(radius: f32, reduce_noise: f32, legacy: bool) -> f32 {
+    if use_calibrated_gaussian(radius, reduce_noise, legacy) { radius * SMART_GAUSSIAN_RADIUS_SCALE } else { radius }
 }
 
 #[derive(Clone, Copy)]
@@ -75,23 +82,34 @@ pub(crate) fn smart_with_gaussian(src: &Image, out: Rect, ctx: &Ctx, params: Sma
     if params.radius.is_nan() || params.radius > exact::MAX_RADIUS {
         return None;
     }
-    exact::run_with(src, out, ctx, smart_radius(params.radius, params.legacy), ctl, smart_combine_for(params.amount, params.reduce_noise, params.legacy))
+    exact::run_with(
+        src,
+        out,
+        ctx,
+        smart_radius(params.radius, params.reduce_noise, params.legacy),
+        ctl,
+        smart_combine_for(params.amount, params.radius, params.reduce_noise, params.legacy),
+    )
 }
 
-pub(crate) fn smart_combine(amount: f32, reduce_noise: f32) -> impl Fn(f32, f32) -> f32 {
-    smart_combine_for(amount, reduce_noise, false)
+pub(crate) fn smart_combine(amount: f32, radius: f32, reduce_noise: f32) -> impl Fn(f32, f32) -> f32 {
+    smart_combine_for(amount, radius, reduce_noise, false)
 }
 
-pub(crate) fn smart_combine_for(amount: f32, reduce_noise: f32, legacy: bool) -> impl Fn(f32, f32) -> f32 {
+pub(crate) fn smart_combine_for(amount: f32, radius: f32, reduce_noise: f32, legacy: bool) -> impl Fn(f32, f32) -> f32 {
     let k = amount / 100.0;
     let nr = (reduce_noise / 100.0).clamp(0.0, 1.0);
-    let (pos_gain, neg_gain) = if legacy { (1.0, 1.0) } else { (SMART_GAUSSIAN_POS_GAIN, SMART_GAUSSIAN_NEG_GAIN) };
+    let calibrated = use_calibrated_gaussian(radius, reduce_noise, legacy);
     move |o, b| {
         let d = o - b;
         // Suppress small (noise-level) differences.
         let keep = 1.0 - nr * (-(d.abs() * 40.0)).exp();
-        let gain = if d >= 0.0 { pos_gain } else { neg_gain };
-        o + k * gain * d * keep
+        if calibrated {
+            let gain = if d >= 0.0 { SMART_GAUSSIAN_POS_GAIN } else { SMART_GAUSSIAN_NEG_GAIN };
+            o + k * gain * d * keep
+        } else {
+            o + k * d * keep
+        }
     }
 }
 

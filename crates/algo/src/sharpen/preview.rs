@@ -84,9 +84,8 @@ fn kernel(radius: f32, scale: i32) -> Vec<f32> {
     // Cell averaging and interpolation widen the Gaussian slightly. Subtract their
     // average variance before evaluating the same kernel on the coarser grid.
     let scale_f = scale as f32;
-    let sigma = super::smart_radius(radius, false);
     let variance = (scale_f * scale_f) / 4.0 - 1.0 / 12.0;
-    crate::blur::gaussian_kernel((sigma * sigma - variance).max(0.0).sqrt() / scale_f)
+    crate::blur::gaussian_kernel((radius * radius - variance).max(0.0).sqrt() / scale_f)
 }
 
 pub(crate) fn run(src: &Image, out: Rect, alpha: bool, radius: f32, scale: i32, ctl: &Interrupt, combine: impl Fn(f32, f32) -> f32) -> Option<Vec<f32>> {
