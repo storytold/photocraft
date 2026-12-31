@@ -458,7 +458,9 @@ fn step(s: &mut Session, p: &Value, delta: i64) -> Result<Value> {
 /// The comps `"selected"` lists by id or name, in the order of the panel.
 fn selected_comps(doc: &Document, p: &Value, cmd: &str) -> Result<Vec<u32>> {
     let Some(selected) = p.get("selected").filter(|selected| !selected.is_null()) else { return Ok(Vec::new()) };
-    let list = selected.as_array().ok_or_else(|| bad(cmd, "\"selected\" must be a list of comp ids or names"))?;
+    let names = |comp: &Value| comp.is_u64() || comp.is_string();
+    let list = selected.as_array().filter(|list| list.iter().all(names));
+    let list = list.ok_or_else(|| bad(cmd, "\"selected\" must be a list of comp ids or names"))?;
     let ids = list.iter().map(|comp| comp_param(doc, &json!({ "comp": comp }), cmd)).collect::<Result<Vec<u32>>>()?;
     Ok(doc.layer_comps.iter().map(|comp| comp.id).filter(|id| ids.contains(id)).collect())
 }
@@ -906,7 +908,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layerComp.previous",
             "Apply Previous Layer Comp",
             &[],
-            r##"{"selected":[id|name]? (the comps selected in the panel: a single one that is not applied is applied, several are cycled)} → {comp, missingLayers}"##,
+            r##"{"selected":[id|name]? (the comps selected in the panel: a single one that is not applied is applied; several, the applied one among them, are cycled; else all comps are)} → {comp, missingLayers}"##,
             has_comps,
             |s, p| step(s, p, -1)
         ),
@@ -914,7 +916,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layerComp.next",
             "Apply Next Layer Comp",
             &[],
-            r##"{"selected":[id|name]? (the comps selected in the panel: a single one that is not applied is applied, several are cycled)} → {comp, missingLayers}"##,
+            r##"{"selected":[id|name]? (the comps selected in the panel: a single one that is not applied is applied; several, the applied one among them, are cycled; else all comps are)} → {comp, missingLayers}"##,
             has_comps,
             |s, p| step(s, p, 1)
         ),
