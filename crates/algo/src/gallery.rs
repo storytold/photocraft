@@ -419,16 +419,23 @@ pub(crate) fn path(src: &Image, out: Rect, ctx: &Ctx, paths: &[BlurPath]) -> Vec
 /// the two chords. At either end reflect the other tangent in the chord, so three points on
 /// a circle at equal spacing give its tangents. Use document pixels for angles on a non-square image.
 /// What the rounding of fractions to pixels leaves over neither makes a point of its own nor turns a straight line.
-fn path_segments<'a>(p: &'a BlurPath, bounds: Rect, segs: &mut Vec<MotionSegment<'a>>) -> bool {
+/// A path of two points is a line whatever their distance, so its ends are never merged.
+///
+/// The pieces of a curved span weigh as one chord: the span counts `1 / (d² + 1)` for its closest piece. A path
+/// without a straight span keeps one blend of the directions of all its pieces, as its spans share their tangents. Each
+/// span of a path with a straight one has the mean direction of its own pieces.
+fn path_segments<'a>(p: &'a BlurPath, bounds: Rect, units: &mut Vec<MotionUnit<'a>>) -> bool {
     let (bw, bh) = (bounds.width() as f32, bounds.height() as f32);
     // Measured from the corner of the bounds: far from the origin, adding it first would round the shape away.
     let mut pts: Vec<_> = p.points.iter().map(|q| (q[0] * bw, q[1] * bh)).collect();
     // How far rounding can move a point, given the largest coordinate that went into it.
     let noise = |q: &[(f32, f32)]| 4.0 * f32::EPSILON * q.iter().fold(bw.max(bh), |m, q| m.max(q.0.abs()).max(q.1.abs()));
-    pts.dedup_by(|a, b| {
-        let near = noise(&[*a, *b]);
-        (a.0 - b.0).abs() <= near && (a.1 - b.1).abs() <= near
-    });
+    if pts.len() > 2 {
+        pts.dedup_by(|a, b| {
+            let near = noise(&[*a, *b]);
+            (a.0 - b.0).abs() <= near && (a.1 - b.1).abs() <= near
+        });
+    }
     let turn = |i: usize| {
         let (a, b, c) = (pts[i - 1], pts[i], pts[i + 1]);
         let (x, y) = (b.0 - a.0, b.1 - a.1);
@@ -437,6 +444,9 @@ fn path_segments<'a>(p: &'a BlurPath, bounds: Rect, segs: &mut Vec<MotionSegment
         // A path that goes straight on, or back over itself, must not make a loop.
         if cross.abs() <= noise(&[a, b, c]) * (x.abs() + y.abs() + u.abs() + v.abs()) { 0.0 } else { 0.5 * cross.atan2(x * u + y * v) }
     };
+    // Each span of the path as its pieces: one for a straight span, else `PIECES`.
+    let mut spans: Vec<Vec<MotionPiece>> = Vec::new();
+    let mut straight = false;
     let mut curved = false;
     for (i, pair) in pts.windows(2).enumerate() {
         let [a, b] = [pair[0], pair[1]].map(|q| (bounds.x0 as f32 + q.0, bounds.y0 as f32 + q.1));
@@ -444,7 +454,8 @@ fn path_segments<'a>(p: &'a BlurPath, bounds: Rect, segs: &mut Vec<MotionSegment
         let end = (i + 2 < pts.len()).then(|| turn(i + 1));
         let (left, right) = (-start.or(end).unwrap_or_default(), end.or(start).unwrap_or_default());
         if left == 0.0 && right == 0.0 {
-            segs.push(MotionSegment { a, b, path: p, weight: 1.0 });
+            spans.push(vec![(a, b)]);
+            straight = true;
             continue;
         }
         curved = true;
@@ -454,58 +465,83 @@ fn path_segments<'a>(p: &'a BlurPath, bounds: Rect, segs: &mut Vec<MotionSegment
             (c * x - s * y, s * x + c * y)
         };
         let (u, v) = (tangent(left), tangent(right));
-        // Bound the work per input chord, giving the pieces together the weight of one chord.
+        // Bound the work per input chord.
         const PIECES: usize = 8;
+        let mut span = Vec::with_capacity(PIECES);
         let mut from = a;
         for j in 1..=PIECES {
             let t = j as f32 / PIECES as f32;
             let h = t * t * (3.0 - 2.0 * t);
             let (f, g) = (t * (1.0 - t) * (1.0 - t), -t * t * (1.0 - t));
             let to = ((1.0 - h) * a.0 + h * b.0 + f * u.0 + g * v.0, (1.0 - h) * a.1 + h * b.1 + f * u.1 + g * v.1);
-            segs.push(MotionSegment { a: from, b: to, path: p, weight: 1.0 / PIECES as f32 });
+            span.push((from, to));
             from = to;
         }
+        spans.push(span);
+    }
+    if curved && !straight {
+        units.push(MotionUnit { path: p, spans });
+    } else {
+        units.extend(spans.into_iter().map(|span| MotionUnit { path: p, spans: vec![span] }));
     }
     curved
 }
 
-struct MotionSegment<'a> {
-    a: (f32, f32),
-    b: (f32, f32),
+/// A part of a path with its own weight among the parts of all paths.
+struct MotionUnit<'a> {
     path: &'a BlurPath,
-    weight: f32,
+    /// Its spans, each as the pieces it is cut into.
+    spans: Vec<Vec<MotionPiece>>,
 }
+
+/// The start and end of a straight piece of a span.
+type MotionPiece = ((f32, f32), (f32, f32));
 
 fn path_impl<const N: usize>(src: &Image, out: Rect, ctx: &Ctx, paths: &[BlurPath]) -> Vec<f32> {
     let n = if N == 0 { src.ch } else { N };
     let b = ctx.bounds;
-    let mut segs = Vec::new();
+    let mut units = Vec::new();
     let mut curved = false;
     for p in paths {
-        curved |= path_segments(p, b, &mut segs);
+        curved |= path_segments(p, b, &mut units);
     }
     let mut res = src.crop(out);
     let clip = b.intersect(&src.rect);
-    if segs.is_empty() || clip.is_empty() {
+    if units.is_empty() || clip.is_empty() {
         return res;
     }
     let source = streak::Source { image: src, clip, alpha: ctx.alpha };
     let motion = |fx: f32, fy: f32| {
         let (mut dx, mut dy, mut len, mut taper, mut ws) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
-        for &MotionSegment { a: (ax, ay), b: (bx, by), path: p, weight } in &segs {
-            let (sx, sy) = (bx - ax, by - ay);
-            let l2 = (sx * sx + sy * sy).max(1e-6);
-            let t = (((fx - ax) * sx + (fy - ay) * sy) / l2).clamp(0.0, 1.0);
-            let d2 = (fx - ax - sx * t).powi(2) + (fy - ay - sy * t).powi(2);
-            let w = weight / (d2 + 1.0);
-            let l = l2.sqrt();
-            dx += w * sx / l;
-            dy += w * sy / l;
+        for MotionUnit { path: p, spans } in &units {
+            // The directions of the pieces by their own inverse distances, and the weight of the spans by their closest piece.
+            let (mut ux, mut uy, mut sum, mut count, mut w) = (0.0f32, 0.0f32, 0.0f32, 0usize, 0.0f32);
+            for span in spans {
+                let mut nearest = f32::INFINITY;
+                for &((ax, ay), (bx, by)) in span {
+                    let (sx, sy) = (bx - ax, by - ay);
+                    let l2 = (sx * sx + sy * sy).max(1e-6);
+                    let t = (((fx - ax) * sx + (fy - ay) * sy) / l2).clamp(0.0, 1.0);
+                    let d2 = (fx - ax - sx * t).powi(2) + (fy - ay - sy * t).powi(2);
+                    let near = 1.0 / (d2 + 1.0);
+                    let l = l2.sqrt();
+                    ux += near * sx / l;
+                    uy += near * sy / l;
+                    sum += near;
+                    count += 1;
+                    nearest = nearest.min(d2);
+                }
+                w += 1.0 / (nearest + 1.0);
+            }
+            // A straight span is one piece: its direction is not a mean.
+            let share = if count == 1 { 1.0 } else { w / sum };
+            dx += ux * share;
+            dy += uy * share;
             len += w * p.speed.abs();
             taper += w * p.taper.clamp(0.0, 100.0) / 100.0;
             ws += w;
         }
-        // Curves give the mean direction, of length 1 at most: cutting a chord into pieces and weighing each must not
+        // Curves give the mean direction, of length 1 at most: weighing the pieces of a chord must not
         // make the sum look cancelled far from the path. Straight paths keep the sum.
         let scale = if curved { ws } else { 1.0 };
         ((dx / scale, dy / scale), len / ws, taper / ws)

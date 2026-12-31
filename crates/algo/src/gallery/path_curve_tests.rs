@@ -126,3 +126,40 @@ fn the_bend_does_not_jump() {
         assert!((p.0 - q.0).abs() < 0.2 && (p.1 - q.1).abs() < 0.2, "{at:?}: {p:?} {q:?}");
     }
 }
+
+/// How far a pixel's streak reaches along a horizontal row: the mean distance of what it reads from the pixel.
+fn reach(paths: &[(&[[f32; 2]], f32)], (x, y): (i32, i32)) -> f32 {
+    let bounds = Rect::new(0, 0, 400, 300);
+    let ctx = Ctx { bounds, mode: ColorMode::Grayscale, alpha: false };
+    let blurs: Vec<_> = paths
+        .iter()
+        .map(|(points, speed)| BlurPath { points: points.iter().map(|[a, b]| [a / 400.0, b / 300.0]).collect(), speed: *speed, taper: 0.0 })
+        .collect();
+    let data = (0..400 * 300).map(|i| ((i % 400) as f32 - x as f32).abs()).collect();
+    let src = Image { rect: bounds, ch: 1, data };
+    path(&src, Rect::new(x, y, x + 1, y + 1), &ctx, &blurs)[0]
+}
+
+/// A span cut into pieces weighs as the one chord it was: next to a straight path of another speed, a pixel much
+/// closer to a gently curved path blurs about as far as when the same path is straight.
+#[test]
+fn a_gently_curved_path_weighs_as_much_as_a_straight_one() {
+    let straight: [[f32; 2]; 3] = [[50.0, 100.0], [150.0, 100.0], [250.0, 100.0]];
+    let curved: [[f32; 2]; 3] = [[50.0, 100.0], [150.0, 99.0], [250.0, 100.0]];
+    let beside: (&[[f32; 2]], f32) = (&[[50.0, 145.0], [250.0, 145.0]], 0.0);
+    for at in [(100, 115), (106, 115), (112, 115), (200, 115)] {
+        let line = reach(&[(&straight, 100.0), beside], at);
+        let bent = reach(&[(&curved, 100.0), beside], at);
+        assert!(line > 10.0, "the straight path blurs {at:?}: {line}");
+        assert!(bent > 0.9 * line && bent < 1.1 * line, "{at:?}: {bent} against {line}");
+    }
+}
+
+/// A path of two points is a line whatever their distance: ends that differ by less than rounding stay two points.
+#[test]
+fn the_ends_of_a_two_point_path_stay_apart() {
+    let out = Rect::new(180, 145, 220, 155);
+    let image = streaks(&[[0.5, 0.5], [0.500_000_1, 0.5]], out);
+    let at = (150 - out.y0) as usize * out.width() as usize + (200 - out.x0) as usize;
+    assert!(image.data[at] < 0.5, "the white pixel is streaked: {}", image.data[at]);
+}
