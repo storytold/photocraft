@@ -963,6 +963,19 @@ pub fn physical_page_unit_size(bytes: &[u8]) -> Result<Option<Size>, IoError> {
     })
 }
 
+/// The page's width and height at 72 pixels to the inch, as File › Open sizes it but before any fit to [`MAX_SIDE`] and
+/// without rounding: one unit of a page without a physical size is one pixel, and a page given in inches or another
+/// physical unit keeps its physical size. File › Open as Smart Object's size dialog starts from it (#28429). Parsed as
+/// [`import_svg`] parses it; no pixels are rendered.
+pub fn page_points(bytes: &[u8]) -> Result<(f64, f64), IoError> {
+    on_svg_stack(|| {
+        let parsed = parse(bytes)?;
+        let size = parsed.tree.size();
+        let scale = f64::from(parsed.page_scale);
+        Ok((f64::from(size.width()) * scale, f64::from(size.height()) * scale))
+    })
+}
+
 /// Opens an SVG with a conservative budget for eagerly rendered layer caches. A canvas above
 /// the budget (or the rasterisation limit) is rejected before any layer cache is allocated.
 /// When the canvas fits but its elements' combined caches would exceed the budget, the whole

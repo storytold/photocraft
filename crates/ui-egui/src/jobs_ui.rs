@@ -549,9 +549,18 @@ fn track_open(app: &mut PhotocraftApp, tab: OpenTab) {
 /// Camera Raw open dialog for a raw, the import warnings). The document is untitled, so
 /// Open Recent is untouched. Inline (background jobs off, or the web) it finishes at once.
 pub(crate) fn start_open_as_smart_object(app: &mut PhotocraftApp, path: &str, order: Option<OpenOrder>) -> Result<(), String> {
+    start_open_as_smart_object_with(app, path, order, &json!({}))
+}
+
+/// [`start_open_as_smart_object`] with the members of `extra` added to the command's params: the size, resolution and
+/// mode an SVG's dialog chose (#28429).
+pub(crate) fn start_open_as_smart_object_with(app: &mut PhotocraftApp, path: &str, order: Option<OpenOrder>, extra: &Value) -> Result<(), String> {
     let name = crate::file_open::display_name(path);
     // `confirmDamage`: a damaged PSD waits for the user's answer, as in File › Open.
-    let params = json!({"path": path, "confirmDamage": true});
+    let mut params = json!({"path": path, "confirmDamage": true});
+    if let (Some(params), Some(extra)) = (params.as_object_mut(), extra.as_object()) {
+        params.extend(extra.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
     let started = if app.background_jobs {
         app.session.start("file.openAsSmartObject", params).map_err(|e| e.to_string())?
     } else {

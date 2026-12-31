@@ -184,6 +184,7 @@ pub(crate) mod params {
         },
         ParamFamily { check: Some(history_copy::check), document: Some(history_copy::document), ..ParamFamily::new(history_copy::owns, history_copy::run) },
         ParamFamily { check: Some(raw_options_ui::check), ..ParamFamily::new(raw_options_ui::owns, raw_options_ui::run) },
+        ParamFamily::new(super::svg_smart_object_ui::owns, super::svg_smart_object_ui::run),
         ParamFamily::new(history_options_ui::owns, history_options_ui::run),
         ParamFamily { check: Some(brush_preset_dialog::check), ..ParamFamily::new(brush_preset_dialog::owns, brush_preset_dialog::run) },
         ParamFamily::new(crate::panels::preset_panels::new_tool_preset::owns, crate::panels::preset_panels::new_tool_preset::run_ok),
@@ -1447,6 +1448,7 @@ pub mod save_all;
 pub(crate) mod save_formats_customize;
 #[cfg(test)]
 mod scale_effects_layout_tests;
+pub(crate) mod svg_smart_object_ui;
 
 #[cfg(test)]
 mod auto_align_no_match_tests;

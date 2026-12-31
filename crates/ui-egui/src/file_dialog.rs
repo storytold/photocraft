@@ -765,6 +765,13 @@ impl PhotocraftApp {
             // active (#28779, as File › Open since #14056). No `show_if_open`: the file opens as another document even
             // when it is already open.
             let paths: Vec<String> = path_strings(&picked).iter().map(|p| crate::file_open::absolute(p)).collect();
+            // One SVG asks for the document's size, resolution and mode first (#28429).
+            if let [path] = paths.as_slice()
+                && let Some(points) = crate::dialogs::svg_smart_object_ui::page_points(path)
+            {
+                crate::dialogs::svg_smart_object_ui::open(app, path, points);
+                return Ok(Value::Null);
+            }
             let batch = crate::jobs_ui::begin_batch(app);
             for (seq, path) in paths.iter().enumerate() {
                 let order = crate::jobs_ui::OpenOrder { batch, seq };
