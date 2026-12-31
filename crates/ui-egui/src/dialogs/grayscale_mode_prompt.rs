@@ -14,7 +14,7 @@ use std::cell::Cell;
 
 use craft::behavior::IconId;
 use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
-use photocraft_doc::{ColorMode, DocId, Document};
+use photocraft_doc::{ColorMode, DocId, Document, SampleType};
 use serde_json::{Value, json};
 
 use super::{alerts, mode_change_vibrance};
@@ -27,6 +27,7 @@ pub const PREF: &str = "image.mode.grayscale.discard";
 pub const CHANNELS_PREF: &str = "image.mode.grayscale.discardChannels";
 
 pub(super) const COMMAND: &str = "image.mode.grayscale";
+const BITS32_COMMAND: &str = "image.mode.bits32";
 
 /// PhotoCraft's own wording of the reference application's questions.
 const FLATTEN_QUESTION: &str = "Changing the mode can change how the layers look. Flatten the image before changing the mode?";
@@ -56,6 +57,8 @@ enum Step {
     ChannelDiscard {
         flatten: bool,
     },
+    /// RGB 8 to 32 Bits/Channel: flatten or keep the layers, then convert at once (#30425).
+    Bits32Flatten,
 }
 
 /// Whether converting `doc` to Grayscale throws colour away: it is in a colour mode.
@@ -67,6 +70,24 @@ fn discards_colour(doc: &Document) -> bool {
 /// converted as it is.
 fn layered(doc: &Document) -> bool {
     doc.layers.len() > 1
+}
+
+/// The shared flatten question (Flatten, Cancel, Don't Flatten) for Grayscale and RGB 8→32 Bits/Channel.
+fn flatten_prompt(document: DocId, revision: u64, step: Step) -> StandardPrompt {
+    StandardPrompt::custom(tl!(FLATTEN_QUESTION))
+        .title(tl!("PhotoCraft"))
+        .icon(IconId::new("warning"))
+        .button(PromptChoice::Proceed, tl!("Flatten"))
+        .button(PromptChoice::Cancel, tl!("Cancel"))
+        .button(PromptChoice::Alternate, tl!("Don't Flatten"))
+        .tag(GrayscaleAsk { document, revision: Cell::new(revision), step, conditional: None })
+}
+
+/// The params of 32 Bits/Channel after the flatten question: Flatten runs it with `flatten: true`, Don't Flatten with
+/// none, which converts the same way on the documents that reach the question and stays a plain step an Actions file can
+/// hold (`Dpth 32`).
+fn bits32_params(flatten: bool) -> Value {
+    if flatten { json!({"flatten": true}) } else { json!({}) }
 }
 
 /// Opens the first question the menu's Grayscale asks for the active document; `None` when it asks nothing and the
@@ -81,16 +102,20 @@ pub(crate) fn ask(app: &mut PhotocraftApp) -> Option<Result<DialogId, String>> {
         return ask_channel(app, None);
     }
     if layered(&state.doc) {
-        let prompt = StandardPrompt::custom(tl!(FLATTEN_QUESTION))
-            .title(tl!("PhotoCraft"))
-            .icon(IconId::new("warning"))
-            .button(PromptChoice::Proceed, tl!("Flatten"))
-            .button(PromptChoice::Cancel, tl!("Cancel"))
-            .button(PromptChoice::Alternate, tl!("Don't Flatten"))
-            .tag(GrayscaleAsk { document, revision: Cell::new(revision), step: Step::Flatten, conditional: None });
-        return Some(open(app, prompt));
+        return Some(open(app, flatten_prompt(document, revision, Step::Flatten)));
     }
     ask_discard(app, document, revision, false)
+}
+
+/// Opens the flatten question for Image › Mode › 32 Bits/Channel on a layered RGB 8-bit document (#30425), one with
+/// more than one layer counting those nested in groups, so a lone group holding layers asks; `None` for a flat document
+/// or unmeasured sources (16-bit, Grayscale).
+pub(crate) fn ask_bits32(app: &mut PhotocraftApp) -> Option<Result<DialogId, String>> {
+    let state = app.session.active()?;
+    if state.doc.mode != ColorMode::Rgb || state.doc.depth != SampleType::U8 || state.doc.layer_count() <= 1 {
+        return None;
+    }
+    Some(open(app, flatten_prompt(state.doc.id, state.revision, Step::Bits32Flatten)))
 }
 
 /// The first question about the one active channel, asked by Conditional Mode Change with its params in `conditional`;
@@ -161,7 +186,7 @@ pub(crate) fn after_vibrance(app: &mut PhotocraftApp, document: DocId, revision:
     match ask_discard(app, document, revision, flatten) {
         Some(Err(error)) => alerts::report_error(app, error),
         Some(Ok(_)) => {}
-        None => run(app, flatten, None, None),
+        None => run(app, COMMAND, flatten, None, None),
     }
 }
 
@@ -175,9 +200,11 @@ pub(super) fn accepted(app: &PhotocraftApp, id: DialogId, choice: PromptChoice, 
         Step::ChannelFlatten if choice != PromptChoice::Proceed => return None,
         Step::ChannelFlatten => (true, !alerts::dismissed(app, CHANNELS_PREF), None),
         Step::ChannelDiscard { flatten } => (flatten, false, skip.then_some(CHANNELS_PREF)),
+        Step::Bits32Flatten => (choice == PromptChoice::Proceed, false, None),
     };
     let (command, params) = match &ask.conditional {
         Some(params) => (super::conditional_mode_change_dialog::COMMAND, params.clone()),
+        None if matches!(ask.step, Step::Bits32Flatten) => (BITS32_COMMAND, bits32_params(flatten)),
         None => (COMMAND, json!({"flatten": flatten})),
     };
     let (document, revision) = (ask.document, ask.revision.get());
@@ -199,7 +226,7 @@ pub(super) fn question(app: &PhotocraftApp) -> Option<DialogId> {
 /// The open question and whether it is the flatten one.
 #[cfg(test)]
 pub(crate) fn open_question(app: &PhotocraftApp) -> Option<(DialogId, bool)> {
-    let flatten = matches!(alerts::prompt_tag::<GrayscaleAsk>(app)?.step, Step::Flatten | Step::ChannelFlatten);
+    let flatten = matches!(alerts::prompt_tag::<GrayscaleAsk>(app)?.step, Step::Flatten | Step::ChannelFlatten | Step::Bits32Flatten);
     Some((alerts::prompt_tagged::<GrayscaleAsk>(app)?, flatten))
 }
 
@@ -214,8 +241,8 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     // the question in place.
     let mut remember = None;
     let flatten = match (ask.step, answer.choice) {
-        (Step::Flatten | Step::ChannelFlatten, PromptChoice::Proceed) => true,
-        (Step::Flatten, PromptChoice::Alternate) => false,
+        (Step::Flatten | Step::ChannelFlatten | Step::Bits32Flatten, PromptChoice::Proceed) => true,
+        (Step::Flatten | Step::Bits32Flatten, PromptChoice::Alternate) => false,
         (Step::Discard { flatten }, PromptChoice::Proceed) => {
             remember = answer.skip.then_some(PREF);
             flatten
@@ -234,7 +261,7 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     let next = match ask.step {
         Step::Flatten => ask_discard(app, ask.document, revision, flatten),
         Step::ChannelFlatten => ask_discard_channels(app, ask.document, revision, flatten, ask.conditional.clone()),
-        Step::Discard { .. } | Step::ChannelDiscard { .. } => None,
+        Step::Discard { .. } | Step::ChannelDiscard { .. } | Step::Bits32Flatten => None,
     };
     if let Some(opened) = next {
         if let Err(error) = opened {
@@ -242,17 +269,19 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         }
         return true;
     }
-    run(app, flatten, remember, ask.conditional);
+    let command = if matches!(ask.step, Step::Bits32Flatten) { BITS32_COMMAND } else { COMMAND };
+    run(app, command, flatten, remember, ask.conditional);
     true
 }
 
 /// Converts the active document, flattened first when `flatten`, as one history step. With `remember`, the preference
 /// of a ticked "Don't show again", the tick is kept once it has converted: now, or when its background job is done. With
 /// `conditional` the Conditional Mode Change that asked runs instead.
-fn run(app: &mut PhotocraftApp, flatten: bool, remember: Option<&'static str>, conditional: Option<Value>) {
+fn run(app: &mut PhotocraftApp, command: &str, flatten: bool, remember: Option<&'static str>, conditional: Option<Value>) {
     let (command, params) = match conditional {
         Some(params) => (super::conditional_mode_change_dialog::COMMAND, params),
-        None => (COMMAND, json!({"flatten": flatten})),
+        None if command == BITS32_COMMAND => (command, bits32_params(flatten)),
+        None => (command, json!({"flatten": flatten})),
     };
     let result = mode_change_vibrance::convert(app, command, params.clone());
     if let Ok(reply) = &result {
@@ -274,3 +303,7 @@ pub(super) fn converted(app: &mut PhotocraftApp, command: &str, params: &Value, 
         }
     }
 }
+
+#[cfg(test)]
+#[path = "bits32_flatten_prompt_tests.rs"]
+mod bits32_flatten_prompt_tests;
