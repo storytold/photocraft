@@ -293,12 +293,25 @@ fn edge_lines(
     })
 }
 
-/// Finds the photos on a scan given as straight RGBA rows (`w × h`). Photos are returned by
-/// their highest corner, the highest photo first, and at the same height from left to right (#29947).
+/// Minimum printed short side of a photo in inches (#29942). Applied to the short side of the
+/// fitted rectangle; only 4:3 photos were measured (between 0.42 and 0.45 inches on the short side).
+pub const MIN_PHOTO_SHORT_SIDE_INCHES: f64 = 0.435;
+
+/// Finds the photos on a scan given as straight RGBA rows (`w × h`), using the default 72 ppi
+/// minimum printed photo size ([`MIN_PHOTO_SHORT_SIDE_INCHES`]). Photos are returned by their
+/// highest corner, the highest photo first, and at the same height from left to right (#29947).
 pub fn find_photos(w: usize, h: usize, rgba: &[[f32; 4]]) -> Vec<FoundPhoto> {
+    find_photos_with_min_short_side(w, h, rgba, MIN_PHOTO_SHORT_SIDE_INCHES * 72.0)
+}
+
+/// Finds the photos on a scan given as straight RGBA rows (`w × h`), keeping only photos whose
+/// short side is at least `min_short_side` pixels. Photos are returned by their highest corner,
+/// the highest photo first, and at the same height from left to right (#29947).
+pub fn find_photos_with_min_short_side(w: usize, h: usize, rgba: &[[f32; 4]], min_short_side: f64) -> Vec<FoundPhoto> {
     if w < 8 || h < 8 {
         return Vec::new();
     }
+    let min_short_side = if min_short_side.is_nan() { 0.0 } else { min_short_side.max(0.0) };
     // Work on ≤ 800 px.
     let k = (w.max(h)).div_ceil(800).max(1);
     let (sw, sh) = (w.div_ceil(k), h.div_ceil(k));
@@ -392,17 +405,38 @@ pub fn find_photos(w: usize, h: usize, rgba: &[[f32; 4]]) -> Vec<FoundPhoto> {
             .flatten()
             .any(|deepest| *deepest < strip)
     };
+    // For any oriented rectangle, both axis-aligned bounding-box sides are at least its short side
+    // (`|cos θ| + |sin θ| >= 1`). `edge_pixels` may expand by at most 1 working cell on each side,
+    // so a component whose padded bounding box is narrower than `min_short_side` cannot pass.
+    let could_fit = |c: &[usize]| {
+        let (mut x0, mut x1, mut y0, mut y1) = (usize::MAX, 0usize, usize::MAX, 0usize);
+        for &i in c {
+            let (x, y) = (i % sw, i / sw);
+            x0 = x0.min(x);
+            x1 = x1.max(x);
+            y0 = y0.min(y);
+            y1 = y1.max(y);
+        }
+        x0 <= x1 && ((x1 - x0 + 3) as f64) * (k as f64) >= min_short_side && ((y1 - y0 + 3) as f64) * (k as f64) >= min_short_side
+    };
     let mut out: Vec<FoundPhoto> = comps
         .iter()
-        .filter(|c| c.len() as f64 > total * 0.01 && !is_shadow(c))
-        .map(|c| {
+        .filter(|c| could_fit(c) && !is_shadow(c))
+        .filter_map(|c| {
             let is_photo = |x: usize, y: usize| !cut_off(x, y) && distance(&scanned(x, y)) > thr;
             // Without what was only filled in between the photo and the edge of the scan, or a speck.
             let shown = c.iter().copied().filter(|&i| dist[i] > thr);
             let hull = convex_hull(edge_pixels(shown, sw, k, [w, h], is_photo));
+            if hull.is_empty() {
+                return None;
+            }
             let (center, wd, ht, ang) = min_rect(&hull);
             // From the centres of the outermost pixels to their edges.
-            FoundPhoto { center, width: wd + 1.0, height: ht + 1.0, angle: ang, area: c.len() as f64 / total }
+            let (width, height) = (wd + 1.0, ht + 1.0);
+            if width.min(height) < min_short_side {
+                return None;
+            }
+            Some(FoundPhoto { center, width, height, angle: ang, area: c.len() as f64 / total })
         })
         .collect();
     // Two photos are at the same height when the measurement can't tell them apart: within a pixel of the working copy.
