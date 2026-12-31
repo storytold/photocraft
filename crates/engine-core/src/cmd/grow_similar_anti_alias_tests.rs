@@ -1,6 +1,47 @@
 use photocraft_geom::Rect;
 use serde_json::json;
 
+fn compare_masks(s: &mut crate::Session, tolerance: u8) {
+    let mask = |s: &crate::Session| super::current_mask(&s.active().unwrap().doc).1;
+    for (cmd, contiguous) in [("select.grow", true), ("select.similar", false)] {
+        s.execute("select.magicWand", json!({"x": 0, "y": 0, "tolerance": tolerance, "contiguous": contiguous, "antiAlias": true})).unwrap();
+        let expected = mask(s);
+        assert!(expected.iter().any(|&v| v > 0.0 && v < 1.0));
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 1, "height": 1})).unwrap();
+        s.execute(cmd, json!({"tolerance": tolerance, "antiAlias": true})).unwrap();
+        assert_eq!(mask(s), expected, "{cmd}");
+    }
+}
+
+#[test]
+fn hidden_channels_do_not_block_the_edge_from_reaching_the_next_column() {
+    let mut s = strip(8, &[[0.4; 3], [0.4, 1.0, 1.0], [0.4, 1.0, 1.0], [0.5, 1.0, 1.0]]);
+    s.execute("channel.target", json!({"channel":"red"})).unwrap();
+    compare_masks(&mut s, 0);
+}
+
+#[test]
+fn the_native_fringe_uses_the_document_channels_target_and_exclusive_bound() {
+    use photocraft_doc::{ColorMode, Document, Layer, SampleType};
+    use photocraft_geom::Size;
+    for (mode, a, b, target) in
+        [(ColorMode::Lab, [0.0, 0.5, 0.5, 1.0, 0.0], [0.5, 0.5, 0.5, 1.0, 0.0], 0), (ColorMode::Cmyk, [0.0, 0.0, 0.0, 0.0, 1.0], [0.6, 0.0, 0.0, 0.3, 1.0], 3)]
+    {
+        let mut doc = Document::new("Edge", Size::new(2, 1), mode, SampleType::U8);
+        let mut layer = Layer::raster("Inks", doc.pixel_format());
+        let surface = layer.surface_mut().unwrap();
+        let channels = surface.channels();
+        surface.write_pixel(0, 0, &a[..channels]);
+        surface.write_pixel(1, 0, &b[..channels]);
+        doc.layers.push(layer);
+        let mut s = crate::session();
+        s.add_document(doc, None);
+        compare_masks(&mut s, 0);
+        s.execute("channel.target", json!({"colors":[target]})).unwrap();
+        compare_masks(&mut s, 10);
+    }
+}
+
 fn strip(depth: u32, colours: &[[f32; 3]]) -> crate::Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 5, "height": 1, "depth": depth, "background": "transparent"})).unwrap();

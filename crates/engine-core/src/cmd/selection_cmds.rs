@@ -187,11 +187,11 @@ fn selected_wand_rgb(s: &Session) -> Option<crate::color_channels::ColorChannels
 
 /// Zero every colour component of interleaved `pixels` (`stride` values each, the colour
 /// components first) that is not in `colors`, so only the targeted ones can tell pixels apart.
-fn keep_wand_colors(pixels: &mut [u8], stride: usize, components: usize, colors: crate::color_channels::ColorChannels) {
+fn keep_wand_colors<T: Default>(pixels: &mut [T], stride: usize, components: usize, colors: crate::color_channels::ColorChannels) {
     for pixel in pixels.chunks_exact_mut(stride) {
         for (c, value) in pixel.iter_mut().enumerate().take(components) {
             if !colors.contains(c) {
-                *value = 0;
+                *value = T::default();
             }
         }
     }
@@ -207,6 +207,17 @@ struct DocumentChannels {
 }
 
 impl DocumentChannels {
+    fn fringe_sample(&self, i: usize) -> [u8; 5] {
+        let start = i * self.channels;
+        let components = self.alpha.unwrap_or(self.channels);
+        let mut sample = [0, 0, 0, 0, 255];
+        sample[..components].copy_from_slice(&self.levels[start..start + components]);
+        if let Some(alpha) = self.alpha {
+            sample[4] = self.levels[start + alpha];
+        }
+        sample
+    }
+
     fn pixels(&self) -> sel::WandPixels<'_> {
         sel::WandPixels { area: self.area, data: &self.levels, channels: self.channels, alpha: self.alpha }
     }
@@ -247,7 +258,13 @@ fn wand_document_channels(s: &Session, all_layers: bool) -> Option<DocumentChann
         return None;
     }
     let area = d.doc.bounds();
-    Some(DocumentChannels { area, levels: sel::stored_levels_planes(surf, area), channels: fmt.channels(), alpha: fmt.alpha.then_some(fmt.channels() - 1) })
+    let mut d =
+        DocumentChannels { area, levels: sel::stored_levels_planes(surf, area), channels: fmt.channels(), alpha: fmt.alpha.then_some(fmt.channels() - 1) };
+    if let Some(colors) = selected_wand_colors(s) {
+        let components = d.alpha.unwrap_or(d.channels);
+        keep_wand_colors(&mut d.levels, d.channels, components, colors);
+    }
+    Some(d)
 }
 
 /// The Magic Wand's `sampleSize` param: 1 (Point Sample, the default) or the side of the
@@ -371,14 +388,7 @@ fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(EngineError::Other(WAND_GROUP_TARGET_ERROR.into()));
             }
             match wand_document_channels(s, all_layers) {
-                Some(mut d) => {
-                    // A Lab or CMYK document compares only the targeted components of its own channels.
-                    if let Some(colors) = selected_wand_colors(s) {
-                        let components = d.alpha.unwrap_or(d.channels);
-                        keep_wand_colors(&mut d.levels, d.channels, components, colors);
-                    }
-                    WandPicture::Channels(d)
-                }
+                Some(d) => WandPicture::Channels(d),
                 None => {
                     let (area, mut img) = sample_rgba8(s, all_layers)?;
                     if let Some(colors) = selected_wand_rgb(s) {
@@ -881,8 +891,16 @@ fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
             return set_selection(s, "Grow", area, whole, SelectionMode::Replace);
         }
     }
-    let tol = f(p, "tolerance", 32.0) / 255.0;
-    let (area, px) = sample_pixels(s, b(p, "sampleAllLayers", false), None)?;
+    let tolerance = f(p, "tolerance", 32.0);
+    let tol = tolerance / 255.0;
+    let all_layers = b(p, "sampleAllLayers", false);
+    let anti_alias = b(p, "antiAlias", false);
+    let (area, mut px) = sample_pixels(s, all_layers, None)?;
+    // A hidden RGB channel must not stop the region before the visible edge. The default
+    // non-antialiased commands keep comparing the full picture.
+    if anti_alias && let Some(colors) = selected_wand_rgb(s) {
+        keep_wand_colors(px.as_flattened_mut(), 4, 3, colors);
+    }
     let (_, mut m) = current_mask(&s.active().ok_or(EngineError::NoDocument)?.doc);
     let matcher =
         sel::ColorMatcher::new(px.iter().zip(&m).filter_map(|(q, v)| (*v >= 0.5).then_some(*q)), tol).map_err(|message| EngineError::Other(message.into()))?;
@@ -940,12 +958,21 @@ fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
             }
         }
     }
-    if b(p, "antiAlias", false) {
+    if anti_alias {
         let distance = wand_distance(s);
-        let any_opacity =
-            !b(p, "sampleAllLayers", false) && s.active().is_some_and(|d| d.active_layer.and_then(|id| d.doc.layer(id)).and_then(|l| l.surface()).is_some());
-        let colors = selected_wand_rgb(s);
-        let fringe = matcher.wand_fringe(distance, any_opacity, std::array::from_fn(|i| colors.is_none_or(|c| c.contains(i))));
+        let any_opacity = !all_layers && s.active().is_some_and(|d| d.active_layer.and_then(|id| d.doc.layer(id)).and_then(|l| l.surface()).is_some());
+        drop(matcher);
+        let native = wand_document_channels(s, all_layers);
+        let bound = if native.is_some() { sel::WandBound::Below } else { sel::WandBound::AtMost };
+        let sample = |i: usize| {
+            if let Some(d) = &native {
+                return d.fringe_sample(i);
+            }
+            let [r, g, b, a] = px[i].map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+            [r, g, b, 0, a]
+        };
+        let seeds = m.iter().enumerate().filter(|(_, v)| **v >= 0.5).map(|(i, _)| sample(i));
+        let fringe = sel::WandFringe::new(seeds, distance, any_opacity, tolerance, bound);
         // Read only the hard mask so a fringe can never grow another fringe. Reuse the
         // original selection buffer instead of allocating another canvas-sized mask.
         for (i, value) in m.iter_mut().enumerate() {
@@ -957,8 +984,8 @@ fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
             let neighbours = (y.saturating_sub(1)..=(y + 1).min(h - 1))
                 .flat_map(|row| (x.saturating_sub(1)..=(x + 1).min(w - 1)).map(move |col| row * w + col))
                 .filter(|&j| out[j] != 0.0)
-                .map(|j| px[j]);
-            *value = fringe.coverage(px[i], neighbours);
+                .map(sample);
+            *value = fringe.coverage(sample(i), neighbours);
         }
         out = m;
     }
