@@ -66,3 +66,20 @@ fn a_refused_division_keeps_the_selection() {
     assert!(app.ui.status_error);
     assert_eq!(app.ui.slices.selected, Some(number));
 }
+
+#[test]
+fn layer_based_slice_refuses_open_divide_and_disables_divide_command() {
+    let mut app = app();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#3366ff"})).unwrap();
+    let slice_id = app.run("layer.newLayerBasedSlice", json!({})).unwrap()["slice"].as_u64().unwrap() as u32;
+    let number = number_of(&app, slice_id).unwrap();
+    app.ui.slices.selected = Some(number);
+
+    assert_eq!(divide_state(&app), CommandState::new().enabled(false));
+    assert!(!row_enabled(&app, Some(number as u32), "slice.divide"));
+    let err = open_divide(&mut app).unwrap_err();
+    assert!(err.contains("layer-based"), "{err}");
+    assert_eq!(app.ui.slices.divide, None);
+    assert_eq!(app.ui.slices.selected, Some(number));
+}
