@@ -423,7 +423,7 @@ pub(crate) fn channel_index(v: &Value, names: &[String]) -> Option<usize> {
 
 /// Lens Blur's Depth Map Source lists the document's alpha channels after None, Transparency
 /// and Layer Mask, as in Photoshop (#7400).
-fn lens_blur(app: &PhotocraftApp, params: &mut [Param]) {
+fn lens_blur(app: &PhotocraftApp, params: &mut Vec<Param>) {
     // The Iris Shape menu as the reference lists it: by side count, each name with its count; Hexagon stays the default.
     relist(params, "shape", lens_blur_shapes(), &[]);
     if let Some(shape) = row(params, "shape")
@@ -441,6 +441,33 @@ fn lens_blur(app: &PhotocraftApp, params: &mut [Param]) {
         }
         *depth_map = depth_map.clone().not_remembered();
     }
+
+    add_noise(params);
+    for p in params.iter_mut() {
+        p.label = Label::from(match p.key.as_str() {
+            "depthMap" => tl!("Source"),
+            "focalDistance" => tl!("Blur Focal Distance"),
+            "noise" => tl!("Amount"),
+            _ => continue,
+        });
+    }
+
+    // Move the configured rows together, keeping Seed and any other command fields at the end.
+    let mut rows = std::mem::take(params);
+    for (heading, keys) in [
+        (tl!("Depth Map"), &["depthMap", "focalDistance", "invert"][..]),
+        (tl!("Iris"), &["shape", "radius", "bladeCurvature", "rotation"]),
+        (tl!("Specular Highlights"), &["brightness", "threshold"]),
+        (tl!("Noise"), &["noise", "distribution", "monochromatic"]),
+    ] {
+        params.push(Param::section(Label::from(heading)));
+        for &key in keys {
+            if let Some(i) = rows.iter().position(|p| p.key == key) {
+                params.push(rows.remove(i));
+            }
+        }
+    }
+    params.append(&mut rows);
 }
 
 /// Lens Blur's Shape menu entries, from Triangle (3) to Octagon (8).

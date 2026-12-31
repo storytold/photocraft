@@ -2127,6 +2127,9 @@ mod view_pixel_aspect_correction_note_tests;
 mod pattern_stamp_reset_defaults_tests;
 
 #[cfg(test)]
+mod lens_blur_layout_tests;
+
+#[cfg(test)]
 mod lens_blur_shape_menu_tests;
 
 #[cfg(test)]
