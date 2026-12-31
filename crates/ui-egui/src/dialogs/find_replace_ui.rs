@@ -898,13 +898,13 @@ fn show_warning(app: &mut PhotocraftApp, ctx: &egui::Context, accepts_submit: bo
         });
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            if ui.add_sized([82.0, 24.0], egui::Button::new(tl!("Skip"))).clicked() {
+            if clicked(&Button::new(tl!("Skip")).least_width(LeastWidth::DialogButton).show(ui)) {
                 choice = Some(WarningChoice::Skip);
             }
-            if ui.add_sized([82.0, 24.0], egui::Button::new(tl!("Cancel"))).clicked() {
+            if clicked(&Button::new(tl!("Cancel")).least_width(LeastWidth::DialogButton).show(ui)) {
                 choice = Some(WarningChoice::Cancel);
             }
-            if ui.add_sized([82.0, 24.0], egui::Button::new(tl!("Skip All"))).clicked() {
+            if clicked(&Button::new(tl!("Skip All")).least_width(LeastWidth::DialogButton).show(ui)) {
                 choice = Some(WarningChoice::SkipAll);
             }
         });
@@ -946,7 +946,7 @@ fn show_end(app: &mut PhotocraftApp, ctx: &egui::Context, accepts_submit: bool) 
         ui.horizontal(|ui| {
             ui.checkbox(&mut end.dont_show_again, tl!("Don't show again"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ok = ui.add_sized([82.0, 24.0], egui::Button::new(tl!("OK"))).clicked();
+                ok = clicked(&Button::new(tl!("OK")).least_width(LeastWidth::DialogButton).show(ui));
             });
         });
     });
@@ -1006,3 +1006,7 @@ mod remember_tests;
 #[cfg(test)]
 #[path = "find_replace_field_length_tests.rs"]
 mod field_length_tests;
+
+#[cfg(test)]
+#[path = "find_replace_prompt_keys_tests.rs"]
+mod prompt_keys_tests;
