@@ -316,3 +316,76 @@ fn series_past_frame_limit_returns_error_and_leaves_document_unchanged() {
         assert_eq!(out["frames"], 3);
     }
 }
+
+#[test]
+fn series_files_propagates_directory_read_errors_instead_of_falling_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing_dir_file = dir.path().join("no_such_dir").join("seq_001.png");
+    let err = series_files(&missing_dir_file, "seq_", "png", 10).unwrap_err().to_string();
+    assert!(err.contains("read dir"), "{err}");
+
+    // A successful directory read with no matching files still falls back to the picked file.
+    let unmatched = dir.path().join("seq_001.png");
+    let files = series_files(&unmatched, "seq_", "png", 10).unwrap();
+    assert_eq!(files, vec![unmatched]);
+}
+
+#[cfg(unix)]
+#[test]
+fn replace_footage_fails_when_series_directory_cannot_be_listed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let seq1 = dir.path().join("seq_001.png");
+    write_solid_png(&seq1, 8, 8, [80, 0, 0]);
+    write_solid_png(&dir.path().join("seq_002.png"), 8, 8, [160, 0, 0]);
+
+    let original_mode = std::fs::metadata(dir.path()).unwrap().permissions().mode();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o111)).unwrap();
+
+    // Root ignores 0o111; only assert when read_dir actually fails.
+    if std::fs::read_dir(dir.path()).is_err() {
+        let (mut s, id) = video_layer_session(8, 8);
+        let doc_before = s.active().unwrap().doc.clone();
+        let err = s.execute("layer.videoLayers.replaceFootage", json!({"path": &seq1})).unwrap_err().to_string();
+        assert!(err.contains("read dir"), "{err}");
+        assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &doc_before));
+        assert_eq!(s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().frames.len(), 1);
+    }
+
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(original_mode)).unwrap();
+}
+
+#[test]
+fn reload_frame_on_shortened_animated_gif_errors_instead_of_loading_sibling() {
+    let dir = tempfile::tempdir().unwrap();
+    let gif1 = dir.path().join("anim_001.gif");
+    let gif2 = dir.path().join("anim_002.gif");
+    write_gif(&gif1, 8, 8, &[([255, 0, 0], 4), ([0, 255, 0], 4)]);
+    write_gif(&gif2, 8, 8, &[([0, 0, 255], 4)]);
+
+    // Case 1: layer loaded via New Video Layer from File.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let r = s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": &gif1})).unwrap();
+    assert_eq!(r["frames"], 2);
+    let id1 = LayerId(r["layer"].as_u64().unwrap());
+
+    // Case 2: layer loaded via Replace Footage (multi-frame GIF keeps SingleFile mode).
+    let (mut t, id2) = video_layer_session(8, 8);
+    let r2 = t.execute("layer.videoLayers.replaceFootage", json!({"path": &gif1})).unwrap();
+    assert_eq!(r2["frames"], 2);
+
+    // Rewrite anim_001.gif as a single-frame GIF; anim_002.gif remains beside it.
+    write_gif(&gif1, 8, 8, &[([10, 20, 30], 4)]);
+
+    for (session, id) in [(&mut s, id1), (&mut t, id2)] {
+        session.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
+        let before = pixel_u8(session.active().unwrap().doc.layer(id).unwrap().surface().unwrap(), 0, 0);
+        assert_eq!(before, [0, 255, 0]);
+        let err = session.execute("layer.videoLayers.reloadFrame", json!({})).unwrap_err().to_string();
+        assert!(err.contains("now has 1 frames"), "{err}");
+        let after = pixel_u8(session.active().unwrap().doc.layer(id).unwrap().surface().unwrap(), 0, 0);
+        assert_eq!(after, [0, 255, 0]);
+    }
+}

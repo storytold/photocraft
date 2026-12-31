@@ -13,8 +13,10 @@ use crate::{Document, Layer, LayerId};
 pub enum VideoSource {
     /// Created blank (Layer › Video Layers › New Blank Video Layer).
     Blank,
-    /// Loaded from a file or image sequence.
+    /// Loaded from a file or folder of images.
     File { path: String },
+    /// Loaded as a numbered still image sequence discovered from `path` (#31791).
+    ImageSequence { path: String },
 }
 
 /// A video layer's frame stack (Layer › Video Layers). The layer's displayed content surface is a
@@ -204,6 +206,10 @@ mod tests {
         let t = Timeline::new(48, 25.0);
         let j = serde_json::to_string(&t).unwrap();
         assert_eq!(serde_json::from_str::<Timeline>(&j).unwrap(), t);
+        for src in [VideoSource::Blank, VideoSource::File { path: "clip.gif".into() }, VideoSource::ImageSequence { path: "seq_001.png".into() }] {
+            let j = serde_json::to_string(&src).unwrap();
+            assert_eq!(serde_json::from_str::<VideoSource>(&j).unwrap(), src);
+        }
     }
 
     /// Whatever start a file stores, the end of the clip can be counted.

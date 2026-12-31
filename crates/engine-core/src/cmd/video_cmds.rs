@@ -207,7 +207,7 @@ struct Stack<'a> {
 
 impl Stack<'_> {
     fn is_footage(&self) -> bool {
-        matches!(self.video.source, photocraft_doc::VideoSource::File { .. })
+        matches!(self.video.source, photocraft_doc::VideoSource::File { .. } | photocraft_doc::VideoSource::ImageSequence { .. })
     }
 
     /// The frame shown as it is once the piece floating over it drops: only the piece's surface is placed, not the
@@ -782,11 +782,10 @@ fn series_files(path: &std::path::Path, prefix: &str, ext: &str, max_frames: usi
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => std::path::Path::new("."),
     };
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Ok(vec![path.to_path_buf()]);
-    };
+    let entries = std::fs::read_dir(dir).map_err(|e| EngineError::Other(format!("read dir `{}`: {e}", dir.display())))?;
     let mut matches: Vec<(usize, String, std::path::PathBuf)> = Vec::new();
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = entry.map_err(|e| EngineError::Other(format!("read dir `{}`: {e}", dir.display())))?;
         let candidate = entry.path();
         let Some((cand_prefix, cand_ext, cand_digits)) = series_parts(&candidate) else {
             continue;
@@ -1047,7 +1046,8 @@ fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
         }
         v.original_frames = Some(frames.clone());
         v.frames = frames;
-        v.source = photocraft_doc::VideoSource::File { path: path.clone() };
+        v.source =
+            if series { photocraft_doc::VideoSource::ImageSequence { path: path.clone() } } else { photocraft_doc::VideoSource::File { path: path.clone() } };
         Ok(())
     })?;
     if !warnings.is_empty() {
@@ -1073,7 +1073,7 @@ fn interpret_footage(s: &mut Session, p: &Value) -> Result<Value> {
 /// were stored, the frame shown stays, as it may be painted. Every other frame keeps its footage and
 /// its edits. A file that no longer reaches the frame is an error and changes nothing.
 fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
-    let (src, fmt, multi_frame) = {
+    let (src, fmt) = {
         let st = s.active().ok_or(EngineError::NoDocument)?;
         let id = st.active_layer.ok_or(EngineError::NoDocument)?;
         let v = st
@@ -1082,14 +1082,17 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
             .and_then(|l| l.video.as_ref())
             .ok_or_else(|| EngineError::BadParams { cmd: "layer.videoLayers.reloadFrame".into(), msg: "not a video layer".into() })?;
         shown_frame(v, v.frame_at(st.doc.timeline.as_ref()))?;
-        (v.source.clone(), st.doc.pixel_format(), v.frames.len() > 1)
+        (v.source.clone(), st.doc.pixel_format())
     };
-    let photocraft_doc::VideoSource::File { path } = src else {
-        return Err(EngineError::BadParams { cmd: "layer.videoLayers.reloadFrame".into(), msg: "this layer has no file source to reload".into() });
+    let (path, series_mode) = match src {
+        photocraft_doc::VideoSource::File { path } => (path, SeriesMode::SingleFile),
+        photocraft_doc::VideoSource::ImageSequence { path } => (path, SeriesMode::NumberedSeries),
+        photocraft_doc::VideoSource::Blank => {
+            return Err(EngineError::BadParams { cmd: "layer.videoLayers.reloadFrame".into(), msg: "this layer has no file source to reload".into() });
+        }
     };
     // The footage path is stored in the document.
     let file = crate::doc_path::resolve(&path).map_err(|why| crate::doc_path::refusal("the footage", &path, why))?;
-    let series_mode = if multi_frame { SeriesMode::NumberedSeries } else { SeriesMode::SingleFile };
     let Footage { mut frames, warnings, .. } = load_frames_with(&file.to_string_lossy(), fmt, &footage_import_options(s), series_mode)?;
     let mut out = edit_frame(s, "Reload Frame", move |v, at| {
         if at >= frames.len() {
