@@ -7,13 +7,13 @@ use craft::ui::patterns::form_dialogs::{WebFormat, WebPane};
 use super::tests::{app, pass, set_option};
 use super::*;
 
-/// The document "web" (120 x 80), red on its left half and blue on its right, with Save for Web open on it as PNG-24
+/// The document "web" (120 x 80), red through column 62 and blue from column 63, with Save for Web open on it as PNG-24
 /// and its panes encoded. Returns the app and the document's id.
 fn split_document() -> (Box<PhotocraftApp>, u64) {
     let mut app = app();
-    app.run("select.rect", json!({"x": 0, "y": 0, "width": 60, "height": 80})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 63, "height": 80})).unwrap();
     app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
-    app.run("select.rect", json!({"x": 60, "y": 0, "width": 60, "height": 80})).unwrap();
+    app.run("select.rect", json!({"x": 63, "y": 0, "width": 57, "height": 80})).unwrap();
     app.run("edit.fill", json!({"color": "#0000ff"})).unwrap();
     app.run("select.deselect", json!({})).unwrap();
     let id = open_web(&mut app).expect("an open document");
@@ -47,6 +47,16 @@ fn the_eyedropper_reads_the_encoded_pixel_under_the_click() {
     // A point past the picture's edge reads the nearest pixel instead of nothing.
     let outside = web::sampled(app.ctx(), doc, WebPane::Encoded(0), egui::pos2(500.0, 40.0)).expect("a point past the edge reads the edge");
     assert!(!reddish(outside), "{outside:?}");
+}
+
+#[test]
+fn integer_coordinates_select_the_pixel_on_the_color_boundary() {
+    let (app, doc) = split_document();
+    for pane in [WebPane::Original, WebPane::Encoded(0)] {
+        let sample = |x| web::sampled(app.ctx(), doc, pane, egui::pos2(x, 40.0)).unwrap();
+        let (left, right) = (sample(62.0), sample(63.0));
+        assert!(left[0] > left[2] && right[2] > right[0], "{left:?}, {right:?}");
+    }
 }
 
 #[test]

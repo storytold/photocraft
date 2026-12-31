@@ -315,7 +315,10 @@ pub(super) fn sampled(ctx: &egui::Context, doc_id: u64, pane: WebPane, at: egui:
     let (image, shown) = ctx.data(|d| d.get_temp::<(Arc<egui::ColorImage>, egui::Vec2)>(key))?;
     let [w, h] = image.size;
     // The picture may be a reduced proxy of the size it is shown at.
-    let cell = |v: f32, shown: f32, n: usize| ((v / shown.max(1.0)) * n as f32).floor().clamp(0.0, n.saturating_sub(1) as f32) as usize;
+    let cell = |v: f32, shown: f32, n: usize| {
+        let position = f64::from(v) * n as f64 / f64::from(shown.max(1.0));
+        position.floor().clamp(0.0, n.saturating_sub(1) as f64) as usize
+    };
     let pixel = image.pixels.get(cell(at.y, shown.y, h) * w + cell(at.x, shown.x, w))?;
     let [r, g, b, _] = pixel.to_srgba_unmultiplied();
     Some([r, g, b])
