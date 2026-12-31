@@ -69,7 +69,7 @@ fn ink_that_already_reaches_the_ends_stays() {
     assert!(after[2][1] > stored[2][1] && after[1][1] > stored[1][1], "magenta is stretched: {after:?}");
 }
 
-/// As in Multichannel, which keeps the inks' relation.
+/// As in Multichannel, which keeps the inks' relation, and a layer of one color as it is.
 #[test]
 fn auto_contrast_moves_a_flat_ink_with_the_others() {
     let mut s = bands(8, &[[20.0, 40.0, 60.0, 70.0], [30.0, 40.0, 50.0, 60.0]], 1.0);
@@ -77,6 +77,29 @@ fn auto_contrast_moves_a_flat_ink_with_the_others() {
     let after = inks(&s);
     let want = (40.0 - 20.0) / (70.0 - 20.0) * 99.2;
     assert!(after.iter().all(|band| (band[1] - want).abs() <= 1.0), "{after:?}, not {want}");
+
+    let mut s = bands(8, &[[30.0, 40.0, 50.0, 60.0]; 2], 1.0);
+    let before = inks(&s);
+    s.execute(CONTRAST, json!({})).unwrap();
+    assert_eq!(inks(&s), before);
+}
+
+/// The other histograms of so large a picture leave out every second row and column.
+#[test]
+fn a_detail_of_a_large_picture_counts() {
+    for id in [TONE, CONTRAST] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 4000, "height": 4000, "mode": "cmyk", "background": "white"})).unwrap();
+        s.edit("detail", |doc, _| {
+            doc.layers[0].surface_mut().unwrap().write_pixel(1, 1, &[0.5, 0.0, 0.0, 0.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute(id, json!({})).unwrap();
+        let doc = &s.active().unwrap().doc;
+        let detail = doc.layers[0].surface().unwrap().read_region(Rect::new(1, 1, 2, 2));
+        assert!(detail[0] > 0.9, "{id}: {detail:?}");
+    }
 }
 
 /// Not measured, so the stretch of the RGB values stays: 16 bits, a selection and a layer with transparency, also with soft
