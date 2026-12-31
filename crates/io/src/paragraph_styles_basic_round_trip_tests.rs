@@ -158,3 +158,41 @@ fn values_round_back_so_a_following_text_has_no_override_after_reopen() {
     let eleven = twice.text_styles.paragraph.iter().find(|d| d.name == "Eleven").expect("the named style");
     assert_eq!(eleven.char_attrs, attrs(json!({"size_pt": 11.0})), "the named style stays 11 pt: {:?}", eleven.char_attrs);
 }
+
+#[test]
+fn unscaled_keys_keep_their_stored_precision_after_reopen() {
+    let mut styles = TextStyles::default();
+    styles.basic.char_attrs = attrs(json!({"font_family": "Georgia", "size_pt": 48.0, "horizontal_scale": 0.33333, "vertical_scale": 1.23456}));
+    styles.basic.para_attrs = attrs(json!({"auto_leading": 1.23456}));
+    let once = reopened(&document(styles, None));
+    let LayerContent::Text(back) = &once.layers[0].content else { panic!("a type layer") };
+    assert_eq!(back.runs[0].style.horizontal_scale, 0.33333_f32);
+    assert_eq!(back.runs[0].style.vertical_scale, 1.23456_f32);
+    assert_eq!(back.paragraphs[0].style.auto_leading, 1.23456_f32);
+    let mut run = back.runs[0].style.clone();
+    run.postscript_name = None;
+    let chr = once.text_styles.char_overrides(&run, None, "Inter");
+    assert!(chr.is_empty(), "no character override: {chr:?}");
+    let para = once.text_styles.para_overrides(&back.paragraphs[0].style);
+    assert!(para.is_empty(), "no paragraph override: {para:?}");
+}
+
+#[test]
+fn a_four_decimal_size_at_72_ppi_keeps_its_precision_after_reopen() {
+    let mut doc = document(TextStyles::default(), None);
+    doc.resolution_dpi = 72.0;
+    doc.text_styles.basic.char_attrs = attrs(json!({"size_pt": 512.0004}));
+    let base = doc.text_styles.resolve_char(None, None, "Inter");
+    let para = doc.text_styles.resolve_para(None);
+    let LayerContent::Text(t) = &mut doc.layers[0].content else { panic!("a type layer") };
+    t.runs[0].style = base;
+    t.paragraphs[0].style = para;
+    t.sync_summary();
+    let once = reopened(&doc);
+    let LayerContent::Text(back) = &once.layers[0].content else { panic!("a type layer") };
+    assert_eq!(back.runs[0].style.size_pt, 512.0004_f32);
+    let mut run = back.runs[0].style.clone();
+    run.postscript_name = None;
+    let chr = once.text_styles.char_overrides(&run, None, "Inter");
+    assert!(chr.is_empty(), "no character override: {chr:?}");
+}

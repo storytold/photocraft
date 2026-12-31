@@ -220,6 +220,23 @@ mod nonfinite_tests {
         assert_eq!(char_style(&[], &d, &[], 1.0).size_pt, 24.0);
     }
 
+    #[test]
+    fn only_scaled_stored_values_are_rounded() {
+        let d = parse(b"<< /FontSize 45.83333 /HorizontalScale 0.33333 /VerticalScale 1.23456 /AutoLeading 1.23456 /SpaceAfter 27.08333 >>").unwrap();
+        let s = char_style(&[], &d, &[], 0.24);
+        assert_eq!(s.size_pt, 11.0);
+        assert_eq!(s.horizontal_scale, 0.33333_f32);
+        assert_eq!(s.vertical_scale, 1.23456_f32);
+        let p = para_style(&[], &d, 0.24);
+        assert_eq!(p.space_after_pt, 6.5);
+        assert_eq!(p.auto_leading, 1.23456_f32);
+        // At 72 ppi (k = 1) four-decimal values are not rounded at all.
+        let d = parse(b"<< /FontSize 512.0004 /HorizontalScale 512.0004 >>").unwrap();
+        let s = char_style(&[], &d, &[], 1.0);
+        assert_eq!(s.size_pt, 512.0004_f32);
+        assert_eq!(s.horizontal_scale, 512.0004_f32);
+    }
+
     /// #9470: `BaselineDirection` sets vertical type's roman text upright (1, what Photoshop's
     /// Vertical Type tool writes in the run) or rotated (2); a run without one takes the style
     /// sheet's (Photoshop's default sheet says 2). It is written back.
