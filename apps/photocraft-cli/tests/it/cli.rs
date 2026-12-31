@@ -663,6 +663,36 @@ fn run_rejects_invalid_filter_parameters_without_exporting() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// #31164: a droplet's steps keep an older Motion Blur step's values through `batch --actions`, as the `droplet`
+/// subcommand does; a command typed with `run` takes the new limits.
+#[test]
+fn batch_actions_keep_older_motion_blur_values_like_the_droplet_subcommand() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in");
+    std::fs::create_dir_all(&input).unwrap();
+    write_png(&input.join("a.png"), 16, 16, 7);
+    let params = json!({"angle": 135, "distance": 7.5});
+    let droplet = dir.path().join("blur.pcdroplet");
+    let steps = json!([["filter.blur.motionBlur", params]]);
+    let body = json!({"photocraftDroplet": 1, "action": {"steps": steps}, "options": {"destination": "folder", "format": "png"}});
+    std::fs::write(&droplet, body.to_string()).unwrap();
+    let from_droplet = dir.path().join("droplet-out");
+    ok(bin().arg("droplet").arg(&droplet).arg(input.join("a.png")).arg("--out").arg(&from_droplet));
+    let from_batch = dir.path().join("batch-out");
+    ok(bin().args(["batch", "--actions"]).arg(&droplet).arg("--in").arg(&input).arg("--out").arg(&from_batch).args(["--format", "png"]));
+    let from_list = dir.path().join("list-out");
+    let list = dir.path().join("steps.json");
+    std::fs::write(&list, steps.to_string()).unwrap();
+    ok(bin().args(["batch", "--actions"]).arg(&list).arg("--in").arg(&input).arg("--out").arg(&from_list).args(["--format", "png"]));
+    let from_run = dir.path().join("run-out.png");
+    ok(bin().arg("run").arg(input.join("a.png")).args(["--cmd", "filter.blur.motionBlur", "--params", &params.to_string(), "--out"]).arg(&from_run));
+
+    let droplet_bytes = std::fs::read(from_droplet.join("a.png")).unwrap();
+    assert_eq!(std::fs::read(from_batch.join("a.png")).unwrap(), droplet_bytes, "a droplet through batch");
+    assert_eq!(std::fs::read(from_list.join("a.png")).unwrap(), droplet_bytes, "a list of steps through batch");
+    assert_ne!(std::fs::read(&from_run).unwrap(), droplet_bytes, "a new command takes the new limits");
+}
+
 #[test]
 fn run_omits_only_the_generic_notice_for_deliberate_jpeg_output() {
     let d = tmp("run-jpeg-notice");
