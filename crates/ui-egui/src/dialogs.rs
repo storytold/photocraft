@@ -868,6 +868,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     file_ui::take,
     format_prompts::take,
     pdf_options_ui::take,
+    webp_options_ui::take,
     pattern_fill_ui::take,
     fill_script_ui::take,
     crate::workspace_ui::take,
@@ -1481,6 +1482,7 @@ mod vector_mask_trash_skip_tests;
 pub(crate) mod video_transform_prompt;
 pub mod vp_ui;
 pub(crate) mod warp_grid_prompt;
+pub mod webp_options_ui;
 pub mod wide_angle_ui;
 #[cfg(test)]
 mod workspace_undo_keys_tests;

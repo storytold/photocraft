@@ -230,6 +230,12 @@ pub struct SaveParams {
     /// JPEG or WebP quality 1..100. A WebP saved with a quality is lossy; without one it is lossless.
     #[serde(default)]
     pub quality: Option<u8>,
+    /// WebP: lossless (VP8L) when true, lossy (VP8) when false. Takes precedence over `quality`.
+    #[serde(default, rename = "webpLossless")]
+    pub webp_lossless: Option<bool>,
+    /// WebP: lossy quality 0..100 (including 0). Implies lossy unless `webpLossless` is true.
+    #[serde(default, rename = "webpQuality")]
+    pub webp_quality: Option<u8>,
     /// TIFF: keep the layers (Photoshop layer data). Off by default: a flat TIFF.
     #[serde(default, rename = "tiffLayers")]
     pub tiff_layers: bool,
@@ -1436,6 +1442,9 @@ impl PhotocraftMcp {
         if let Some(q) = p.quality.filter(|q| !(1..=100).contains(q)) {
             return Ok(invalid_parameters(format!("`quality` must be a whole number from 1 to 100, got {q}")));
         }
+        if let Some(q) = p.webp_quality.filter(|q| *q > 100) {
+            return Ok(invalid_parameters(format!("`webpQuality` must be a number from 0 to 100, got {q}")));
+        }
         let dds_compression = match p.dds_compression.as_deref().map(|c| (c, photocraft_io::dds_compression(c))) {
             None => None,
             Some((_, Some(c))) => Some(c),
@@ -1464,6 +1473,12 @@ impl PhotocraftMcp {
             }
             if let Some(quality) = p.quality {
                 params["qualityPercent"] = json!(quality);
+            }
+            if let Some(lossless) = p.webp_lossless {
+                params["webpLossless"] = json!(lossless);
+            }
+            if let Some(quality) = p.webp_quality {
+                params["webpQuality"] = json!(quality);
             }
             if let Some(bits) = tga_bits {
                 params["tgaBits"] = json!(bits.bits());
@@ -1519,6 +1534,15 @@ impl PhotocraftMcp {
                     opts.encode.jpeg_quality = q;
                     opts.encode.webp_quality = q;
                     opts.encode.webp_lossless = false;
+                }
+                if let Some(q) = p.webp_quality {
+                    opts.encode.webp_quality = q;
+                    if p.webp_lossless.is_none() {
+                        opts.encode.webp_lossless = false;
+                    }
+                }
+                if let Some(lossless) = p.webp_lossless {
+                    opts.encode.webp_lossless = lossless;
                 }
                 let path = p.path.map(PathBuf::from);
                 let res = h.save(p.index, path.as_deref(), p.format.as_deref(), &opts);
@@ -2017,5 +2041,47 @@ mod tests {
             assert!(t.elapsed().as_secs() < 60, "doc_inspect never saw the finished job: {inspected}");
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
+    }
+
+    /// #35748: MCP `doc_save` and `doc_export` expose `webpLossless` and `webpQuality` (0..=100,
+    /// including 0) in schema and headless execution, and reject out-of-range `webpQuality`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mcp_doc_save_supports_webp_lossless_and_webp_quality_including_zero() {
+        let schema = &PhotocraftMcp::tool_router().map["doc_save"].attr.input_schema;
+        assert!(schema["properties"].get("webpLossless").is_some(), "webpLossless in doc_save schema");
+        assert!(schema["properties"].get("webpQuality").is_some(), "webpQuality in doc_save schema");
+
+        let dir = std::env::temp_dir().join(format!("pc-mcp-save-webp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mcp = PhotocraftMcp::with_headless(Headless::trusted_local());
+        mcp.headless_op(|h| h.command_run("file.new", json!({"width": 32, "height": 32}))).await.unwrap().unwrap();
+
+        let low = dir.join("low.webp");
+        let lossless = dir.join("lossless.webp");
+        let res_low =
+            mcp.doc_save(Parameters(SaveParams { path: Some(low.to_string_lossy().into_owned()), webp_quality: Some(0), ..Default::default() })).await.unwrap();
+        assert_ne!(res_low.is_error, Some(true), "webpQuality: 0 succeeds: {res_low:?}");
+        assert!(std::fs::read(&low).unwrap().windows(4).any(|c| c == b"VP8 "), "webpQuality: 0 writes lossy VP8");
+
+        let res_lossless = mcp
+            .doc_export(Parameters(SaveParams {
+                path: Some(lossless.to_string_lossy().into_owned()),
+                quality: Some(50),
+                webp_lossless: Some(true),
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+        assert_ne!(res_lossless.is_error, Some(true), "webpLossless: true succeeds: {res_lossless:?}");
+        assert!(std::fs::read(&lossless).unwrap().windows(4).any(|c| c == b"VP8L"), "webpLossless: true writes VP8L");
+
+        let bad = dir.join("bad.webp");
+        let res_bad = mcp
+            .doc_save(Parameters(SaveParams { path: Some(bad.to_string_lossy().into_owned()), webp_quality: Some(101), ..Default::default() }))
+            .await
+            .unwrap();
+        assert_eq!(res_bad.is_error, Some(true), "webpQuality: 101 is refused");
+        assert!(!bad.exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -215,6 +215,17 @@ impl Headless {
                         opts.encode.webp_lossless = false;
                     }
                 }
+                let webp_lossless = photocraft_engine::file_cmds::webp_lossless_param(&p, "doc.save").map_err(|e| bad(e.to_string()))?;
+                let webp_quality = photocraft_engine::file_cmds::webp_quality_param(&p, "doc.save").map_err(|e| bad(e.to_string()))?;
+                if let Some(q) = webp_quality {
+                    opts.encode.webp_quality = q.min(100);
+                    if webp_lossless.is_none() {
+                        opts.encode.webp_lossless = false;
+                    }
+                }
+                if let Some(lossless) = webp_lossless {
+                    opts.encode.webp_lossless = lossless;
+                }
                 let index = index_of(&p)?;
                 let path = str_of(&p, "path").map(PathBuf::from);
                 let format = str_of(&p, "format");

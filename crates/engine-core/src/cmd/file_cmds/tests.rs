@@ -5763,3 +5763,43 @@ fn recording_a_pdf_choice_replaces_the_old_one() {
     x1a.record(&mut step);
     assert_eq!(step, json!({"pdfStandard": "x1a2001"}));
 }
+
+/// `file.saveACopy` honours `webpLossless` and `webpQuality` (0–100, including 0) and rejects
+/// out-of-range or wrong-type values.
+#[test]
+fn webp_options_save_a_copy_params() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().to_string_lossy().into_owned();
+    let mut s = session(32, 32, 8);
+    if let Some(surface) = s.active_mut().and_then(|st| std::sync::Arc::make_mut(st.doc_mut()).layers.first_mut()).and_then(|l| l.surface_mut()) {
+        for y in 0..32i32 {
+            for x in 0..32i32 {
+                let r = ((x * 7 + y * 3) & 0xFF) as f32 / 255.0;
+                let g = ((x * 11 + y * 13) & 0xFF) as f32 / 255.0;
+                let b = ((x * 17 + y * 5) & 0xFF) as f32 / 255.0;
+                surface.write_pixel(x, y, &[r, g, b, 1.0]);
+            }
+        }
+    }
+    let low = join(&dir, "low.webp");
+    let high = join(&dir, "high.webp");
+    let lossless = join(&dir, "lossless.webp");
+    s.execute("file.saveACopy", json!({"path": low, "webpQuality": 0})).unwrap();
+    s.execute("file.saveACopy", json!({"path": high, "webpLossless": false, "webpQuality": 100})).unwrap();
+    s.execute("file.saveACopy", json!({"path": lossless, "webpLossless": true})).unwrap();
+    let low_bytes = std::fs::read(&low).unwrap();
+    let high_bytes = std::fs::read(&high).unwrap();
+    let lossless_bytes = std::fs::read(&lossless).unwrap();
+    assert!(low_bytes.windows(4).any(|w| w == b"VP8 "), "quality 0 writes lossy VP8");
+    assert!(high_bytes.windows(4).any(|w| w == b"VP8 "), "quality 100 writes lossy VP8");
+    assert!(lossless_bytes.windows(4).any(|w| w == b"VP8L"), "webpLossless: true writes VP8L");
+    assert!(low_bytes.len() < high_bytes.len(), "quality 0 should be smaller than quality 100");
+    for bad in [
+        json!({"path": join(&dir, "bad.webp"), "webpQuality": -1}),
+        json!({"path": join(&dir, "bad.webp"), "webpQuality": 101}),
+        json!({"path": join(&dir, "bad.webp"), "webpQuality": "50"}),
+        json!({"path": join(&dir, "bad.webp"), "webpLossless": "yes"}),
+    ] {
+        assert!(s.execute("file.saveACopy", bad.clone()).is_err(), "{bad}");
+    }
+}

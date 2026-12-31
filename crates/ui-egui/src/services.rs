@@ -1,14 +1,14 @@
 #[cfg(target_arch = "wasm32")]
 use super::FileDialogFn;
-use super::{Document, OsEvent, Value, dds_options_ui, jobs_ui, jpeg_options_ui, monitor_status, targa_options_ui, tiff_options_ui};
+use super::{Document, OsEvent, Value, dds_options_ui, jobs_ui, jpeg_options_ui, monitor_status, targa_options_ui, tiff_options_ui, webp_options_ui};
 
 /// The error a save gets while another save waits on its format prompt.
-pub(crate) const SAVE_OPTIONS_OPEN: &str = "Answer the TIFF, Targa, DDS, JPEG or PDF options before starting another save";
+pub(crate) const SAVE_OPTIONS_OPEN: &str = "Answer the TIFF, Targa, DDS, JPEG, WebP or PDF options before starting another save";
 
 /// The format answers a save takes instead of asking: PDF spot plates (`"pdfSpotPlates"`),
 /// the Targa bits per pixel (`"tgaBits"`),
 /// the DDS options (`"ddsCompression"`, `"ddsMipmaps"`), JPEG Options (`"quality"` 0–12,
-/// `"jpegFormat"`), TIFF Options (`"tiffCompression"`, `"tiffTransparency"`, `"tiffPyramid"`,
+/// `"jpegFormat"`), WebP Options (`"webpLossless"`, `"webpQuality"` 0–100), TIFF Options (`"tiffCompression"`, `"tiffTransparency"`, `"tiffPyramid"`,
 /// `"tiffLayers"`), the PDF standard, output condition and bleed (`"pdfStandard"`,
 /// `"pdfOutputProfile"`, `"pdfBleedMm"`, `"pdfConvert"`) and a PSD/PSB's Maximize Compatibility (`"maximizeCompatibility"`). `None`
 /// asks in Save As and takes the default in automation saves, which never prompt (Maximize
@@ -18,6 +18,7 @@ pub struct FormatChoices {
     pub tga_bits: Option<photocraft_io::TgaBits>,
     pub dds: Option<photocraft_io::DdsOptions>,
     pub jpeg: Option<jpeg_options_ui::JpegChoice>,
+    pub webp: Option<webp_options_ui::WebpChoice>,
     pub tiff: Option<tiff_options_ui::TiffChoice>,
     pub maximize_compatibility: Option<bool>,
     pub pdf_spot_plates: Option<bool>,
@@ -32,6 +33,7 @@ impl FormatChoices {
             tga_bits: targa_options_ui::bits_param(params, cmd)?,
             dds: dds_options_ui::options_param(params, cmd)?,
             jpeg: jpeg_options_ui::choice_param(params, cmd)?,
+            webp: webp_options_ui::choice_param(params, cmd)?,
             pdf: crate::pdf_options_ui::choice_param(params, cmd)?,
             tiff: tiff_options_ui::choice_param(params, cmd)?,
             maximize_compatibility: maximize_param(params, cmd)?,
@@ -46,6 +48,7 @@ impl FormatChoices {
             tga_bits: targa_options_ui::bits_param(params, cmd)?,
             dds: dds_options_ui::options_param(params, cmd)?,
             jpeg: jpeg_options_ui::recorded_choice(params, cmd)?,
+            webp: webp_options_ui::recorded_choice(params, cmd)?,
             pdf: crate::pdf_options_ui::choice_param(params, cmd)?,
             tiff: tiff_options_ui::choice_param(params, cmd)?,
             maximize_compatibility: maximize_param(params, cmd)?,
@@ -66,9 +69,16 @@ impl FormatChoices {
             Some(t) => t.apply(settings),
             None => settings,
         };
-        match self.jpeg {
+        let settings = match self.jpeg {
             Some(j) => j.apply(settings),
             None => settings,
+        };
+        match self.webp {
+            Some(w) => w.apply(settings),
+            None => match self.jpeg.and_then(|j| j.quality) {
+                Some(q) => ExportSettings { webp_quality: Some(photocraft_engine::file_cmds::jpeg_quality(f64::from(q))), webp_lossless: false, ..settings },
+                None => settings,
+            },
         }
     }
 
@@ -82,6 +92,9 @@ impl FormatChoices {
         }
         if let Some(j) = self.jpeg {
             j.record(step);
+        }
+        if let Some(w) = self.webp {
+            w.record(step);
         }
         if let Some(t) = self.tiff {
             t.record(step);

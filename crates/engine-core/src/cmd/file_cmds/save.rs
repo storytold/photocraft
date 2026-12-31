@@ -26,6 +26,12 @@ pub struct SaveOpts {
     /// JPEG chroma subsampling: `Some(false)` writes full-resolution colour (1x1 sampling);
     /// unset, the codec's default (2x2).
     pub jpeg_chroma_subsampling: Option<bool>,
+    /// WebP: lossless (VP8L) vs lossy (VP8) (`"webpLossless": bool`); unset, the document's own
+    /// encoding or the exporter's default (lossless unless a quality is given).
+    pub webp_lossless: Option<bool>,
+    /// WebP: lossy quality 0–100 (`"webpQuality": 0..100`); unset, the document's own quality or
+    /// the exporter's default.
+    pub webp_quality: Option<u8>,
     /// TIFF: keep the layers. Off unless a command's params ask (`"tiffLayers": true`).
     pub tiff_layers: bool,
     /// Targa: 24 or 32 bits per pixel (`"tgaBits"`); unset, 32 with an alpha channel or
@@ -83,6 +89,8 @@ impl Default for SaveOpts {
             quality: None,
             jpeg_format: None,
             jpeg_chroma_subsampling: None,
+            webp_lossless: None,
+            webp_quality: None,
             tiff_layers: false,
             tga_bits: None,
             bmp_bits: None,
@@ -106,8 +114,9 @@ impl Default for SaveOpts {
 }
 
 impl SaveOpts {
-    /// `quality`, `jpegFormat`, `tiffLayers` and `tgaBits` from command `cmd`'s params (a
-    /// `jpegFormat` it doesn't name or a `tgaBits` other than 24 or 32 is an error); the image
+    /// `quality`, `jpegFormat`, `webpLossless`, `webpQuality`, `tiffLayers` and `tgaBits` from
+    /// command `cmd`'s params (a `jpegFormat` it doesn't name or a `tgaBits` other than 24 or 32
+    /// is an error); the image
     /// previews and the PSD merged image from the session's File Handling preferences (Ask When
     /// Saving has no dialog here, so it saves them, as Photoshop's Save As checkbox and its
     /// Maximize Compatibility checkbox both start on); `maximizeCompatibility` decides the merged
@@ -119,6 +128,8 @@ impl SaveOpts {
             quality: f64_param(p, "quality"),
             jpeg_format: jpeg_format_param(p, cmd)?,
             jpeg_chroma_subsampling: None,
+            webp_lossless: webp_lossless_param(p, cmd)?,
+            webp_quality: webp_quality_param(p, cmd)?,
             tiff_layers: p.get("tiffLayers").and_then(Value::as_bool).unwrap_or(false),
             tga_bits: tga_bits_param(p, cmd)?,
             bmp_bits: None,
@@ -240,6 +251,29 @@ pub fn jpeg_format_param(p: &Value, cmd: &str) -> Result<Option<photocraft_codec
             cmd: cmd.into(),
             msg: format!("`jpegFormat` must be \"baseline\", \"optimized\" or \"progressive\", got {v}"),
         }),
+    }
+}
+
+/// WebP compression mode in `p` (`"webpLossless": true | false`; absent or null: unset).
+/// Anything else is a bad parameter of command `cmd`.
+pub fn webp_lossless_param(p: &Value, cmd: &str) -> Result<Option<bool>> {
+    match p.get("webpLossless") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(v) => Err(EngineError::BadParams { cmd: cmd.into(), msg: format!("`webpLossless` must be true or false, got {v}") }),
+    }
+}
+
+/// WebP lossy quality in `p` (`"webpQuality": 0..100`; absent or null: unset).
+/// Anything else is a bad parameter of command `cmd`.
+pub fn webp_quality_param(p: &Value, cmd: &str) -> Result<Option<u8>> {
+    match p.get("webpQuality") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_f64()
+            .filter(|q| q.is_finite() && (0.0..=100.0).contains(q))
+            .map(|q| Some(q.round() as u8))
+            .ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: format!("`webpQuality` must be a number from 0 to 100, got {v}") }),
     }
 }
 
@@ -633,6 +667,15 @@ pub(super) fn encode_with_interrupt(doc: &Document, path: &str, save: impl Into<
         // A quality on a WebP save asks for the lossy encoder; the default WebP stays lossless.
         opts.encode.webp_quality = q;
         opts.encode.webp_lossless = false;
+    }
+    if let Some(q) = save.webp_quality {
+        opts.encode.webp_quality = q.min(100);
+        if save.webp_lossless.is_none() {
+            opts.encode.webp_lossless = false;
+        }
+    }
+    if let Some(lossless) = save.webp_lossless {
+        opts.encode.webp_lossless = lossless;
     }
     if let Some(f) = save.jpeg_format {
         opts.encode.jpeg_format = f;

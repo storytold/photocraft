@@ -11,7 +11,7 @@ use craft::ui::patterns::form_dialogs::{FormatOptions, HostedFormatOptions};
 use photocraft_doc::DocId;
 use serde_json::{Value, json};
 
-use super::{dds_options_ui, jpeg_options_ui, pdf_options_ui, targa_options_ui, tiff_options_ui};
+use super::{dds_options_ui, jpeg_options_ui, pdf_options_ui, targa_options_ui, tiff_options_ui, webp_options_ui};
 use crate::{ExportSettings, PhotocraftApp};
 
 /// A save waiting on a format's options.
@@ -45,6 +45,8 @@ pub enum ParkedFormat {
     Dds,
     /// Save as PDF, a dialog of its own ([`pdf_options_ui`]).
     Pdf(Box<pdf_options_ui::Parked>),
+    /// WebP Options, a dialog of its own ([`webp_options_ui`]).
+    Webp(webp_options_ui::Parked),
 }
 
 impl ParkedSave {
@@ -95,7 +97,7 @@ pub fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(result) = app.framework.dialogs.take::<HostedFormatOptions>() else { return };
     let Some(save) = app.parked_save.take() else { return };
     if matches!(result, DialogResult::Ok(_))
-        && let Some(refused) = refused(app, &save)
+        && let Some(refused) = refused_own_file(app, &save)
     {
         crate::dialogs::save_all::failed(app, save.doc, &refused);
         app.ui.status = crate::i18n::fmt(tl!("Save failed: {error}"), &[("error", &refused)]);
@@ -117,7 +119,7 @@ pub fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 
 /// Why `save` may not write the document's file any more: the document's file is no longer the one parked (another document
 /// was saved over it, or it was given another file), or another document may have been saved over it while the options were open.
-fn refused(app: &PhotocraftApp, save: &ParkedSave) -> Option<String> {
+pub(super) fn refused_own_file(app: &PhotocraftApp, save: &ParkedSave) -> Option<String> {
     let st = app.session.documents().iter().find(|st| st.doc.id == save.doc).filter(|_| !save.picked)?;
     if st.path.as_deref() != Some(save.path.as_str()) {
         return Some(tl!("the file being saved is no longer this document's file; save the document again").into());
@@ -133,7 +135,7 @@ pub(super) fn canceled(app: &mut PhotocraftApp) {
 
 /// The `formatOptions` dialog of the control API: parks a save of `params.path` as Save As
 /// does (no copy, recorded as `file.saveAs`) behind the options of `params.format` (`jpeg`,
-/// `tiff`, `targa` or `dds`). The request opens the prompt for the format it names, whatever the
+/// `tiff`, `targa`, `dds` or `webp`). The request opens the prompt for the format it names, whatever the
 /// path's extension. Save as PDF isn't offered: it reads and embeds profile files with the user's
 /// authority, and `app.save` takes its choices within the client's own. The path being drawn goes
 /// into the document first, as for Save As (#33131).
@@ -146,6 +148,7 @@ pub fn open(app: &mut PhotocraftApp, _ctx: &egui::Context, params: &Value) -> Re
         "tiff" => tiff_options_ui::park_dialog,
         "targa" => targa_options_ui::park_dialog,
         "dds" => dds_options_ui::park_dialog,
+        "webp" => webp_options_ui::park_dialog,
         "pdf" => return Err("formatOptions: save a PDF with `app.save`, which takes `pdfStandard` and the other PDF choices".into()),
         other => return Err(format!("unknown format options `{other}`")),
     };

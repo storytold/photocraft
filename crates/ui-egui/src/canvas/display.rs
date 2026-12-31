@@ -281,6 +281,9 @@ pub(crate) fn display_doc_previews(app: &mut PhotocraftApp, idx: usize, live: Li
         let snapshot = app.session.documents()[idx].doc.clone();
         return committed_display(app, snapshot);
     }
+    if let Some(shown) = crate::webp_options_ui::display_doc(app, idx) {
+        return shown;
+    }
     if let Some(shown) = crate::frame_tool::display_doc(app, idx) {
         return shown;
     }
