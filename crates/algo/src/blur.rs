@@ -588,19 +588,50 @@ fn average_samples(src: &Image, out: Rect, ctx: &Ctx, (edge, area): (Edge, Rect)
 }
 
 /// Sample offsets of a motion blur of `distance` at `angle`, relative to the pixel centre.
+///
+/// A fractional distance keeps the samples evenly spread and centred on the pixel. An integer
+/// distance uses whole-pixel steps along a direction with x >= 0 (or y >= 0 when |sin| > |cos|), at
+/// offsets `-floor(d/2) ..= +ceil(d/2)` steps. An odd integer distance is therefore off-centre by
+/// half a pixel along the line at every angle, not only the axis angles: the extra sample lies on
+/// the +x side (or the +y, downward side when |sin| > |cos|). Because the direction is picked per
+/// quadrant, the extra sample changes sides at 45° and 225° (the streak moves about one pixel along
+/// the line there); the -45°/135° diagonal stays continuous. Even integer distances stay centred.
 fn motion_offsets(angle: f32, distance: f32) -> Vec<(f32, f32)> {
     let d = distance.abs();
-    let (s, c) = angle.to_radians().sin_cos();
     let steps = d.ceil() as i32;
-    (0..=steps)
-        .map(|i| {
-            let t = i as f32 / steps as f32 - 0.5;
-            (c * d * t, -s * d * t)
-        })
-        .collect()
+    if steps == 0 {
+        return vec![(0.0, 0.0)];
+    }
+    let (s, c) = angle.to_radians().sin_cos();
+    if d.fract() == 0.0 {
+        let (ux, uy) = if c.abs() >= s.abs() {
+            if c < 0.0 { (-c, s) } else { (c, -s) }
+        } else if -s < 0.0 {
+            (-c, s)
+        } else {
+            (c, -s)
+        };
+        let step = d / steps as f32;
+        let half = steps / 2;
+        (0..=steps)
+            .map(|i| {
+                let offset = (i - half) as f32 * step;
+                (ux * offset, uy * offset)
+            })
+            .collect()
+    } else {
+        (0..=steps)
+            .map(|i| {
+                let t = i as f32 / steps as f32 - 0.5;
+                (c * d * t, -s * d * t)
+            })
+            .collect()
+    }
 }
 
-/// Motion blur: the mean of bilinear samples along a line centred on the pixel. The offsets are the
+/// Motion blur: the mean of bilinear samples along a line through the pixel. The line is centred on
+/// the pixel for even or fractional distances; for an odd integer distance it extends one more pixel
+/// on one side (`-floor(d/2) ..= +ceil(d/2)` along the direction; see `motion_offsets`). The offsets are the
 /// same for every pixel, so their bilinear taps are merged once into a fixed kernel, which is
 /// applied tap by tap to whole rows of a premultiplied window (the same premultiplied mean the
 /// per-sample loop takes, summed in another order).
