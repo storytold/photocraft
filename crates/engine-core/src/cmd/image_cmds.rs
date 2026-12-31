@@ -1924,6 +1924,13 @@ fn discard_layers(doc: &mut Document, active: &mut Option<LayerId>, groups: bool
     }
 }
 
+/// The `merge` param of 8 and 16 Bits/Channel; `false` without it.
+fn depth_merge(p: &Value, depth: SampleType) -> Result<bool> {
+    p.get("merge").map_or(Ok(false), |value| {
+        value.as_bool().ok_or_else(|| EngineError::BadParams { cmd: format!("image.mode.bits{}", depth.bits()), msg: "`merge` must be true or false".into() })
+    })
+}
+
 pub(crate) fn mode_change_flatten(p: &Value, command: &str) -> Result<bool> {
     p.get("flatten")
         .map_or(Ok(false), |value| value.as_bool().ok_or_else(|| EngineError::BadParams { cmd: command.into(), msg: "`flatten` must be true or false".into() }))
@@ -2046,6 +2053,8 @@ fn convert_depth(s: &mut Session, depth: SampleType, p: &Value) -> Result<Value>
         (d.depth, d.mode)
     };
     let working = crate::color_cmds::ColorExt::color(s).working(mode);
+    // Merge in the menu's question of a layered 32-bit document (#30427).
+    let merge = depth_merge(p, depth)?;
     if current == depth {
         // History::record clears redo even when an edit closure leaves the document unchanged.
         return Ok(Value::Null);
@@ -2070,6 +2079,9 @@ fn convert_depth(s: &mut Session, depth: SampleType, p: &Value) -> Result<Value>
                 doc.layers = layers.into();
                 discard_layers(doc, active, true, |layer, in_group| merged_for_float(layer, in_group, discarded));
             }
+        }
+        if merge && current == SampleType::F32 && doc.layer_count() > 1 {
+            crate::color_cmds::flatten_for_conversion(doc, active, &format!("image.mode.bits{}", depth.bits()))?;
         }
         change_depth_with(doc, depth, &working);
         Ok(merged)
@@ -2559,8 +2571,22 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             |s, p| convert_mode(s, ColorMode::Lab, p)
         ),
-        spec!("image.mode.bits8", "8 Bits/Channel", ["Image", "Mode"], "{}", has_doc, |s, p| convert_depth(s, SampleType::U8, p)),
-        spec!("image.mode.bits16", "16 Bits/Channel", ["Image", "Mode"], "{}", bit_depth_enabled, |s, p| convert_depth(s, SampleType::U16, p)),
+        spec!(
+            "image.mode.bits8",
+            "8 Bits/Channel",
+            ["Image", "Mode"],
+            r##"{"merge":bool=false (32-bit documents with more than one layer: true merges the layers into one before the conversion, as Merge in the menu's question; false converts each layer)}"##,
+            has_doc,
+            |s, p| convert_depth(s, SampleType::U8, p)
+        ),
+        spec!(
+            "image.mode.bits16",
+            "16 Bits/Channel",
+            ["Image", "Mode"],
+            r##"{"merge":bool=false (32-bit documents with more than one layer: true merges the layers into one before the conversion, as Merge in the menu's question; false converts each layer)}"##,
+            bit_depth_enabled,
+            |s, p| convert_depth(s, SampleType::U16, p)
+        ),
         spec!(
             "image.mode.bits32",
             "32 Bits/Channel",

@@ -787,6 +787,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     purge_prompt::answer,
     mode_change_vibrance::answer,
     grayscale_mode_prompt::answer,
+    depth_merge_prompt::answer,
     convert_profile_smart_alert::answer,
     preset_group_prompt::answer,
     layer_style::pattern_field::answer_delete,
@@ -1307,6 +1308,9 @@ pub mod delete_group_alert;
 pub(crate) mod delete_layer_comp_prompt;
 pub mod delete_layer_prompt;
 pub(crate) mod delete_text_styles_prompt;
+pub(crate) mod depth_merge_prompt;
+#[cfg(test)]
+mod depth_merge_prompt_tests;
 #[cfg(test)]
 mod diffuse_mode_tests;
 #[cfg(test)]
