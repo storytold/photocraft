@@ -1351,8 +1351,6 @@ pub(crate) mod find_replace_ui;
 #[cfg(test)]
 mod flame_color_default_tests;
 #[cfg(test)]
-mod flame_presets_tests;
-#[cfg(test)]
 mod flame_type_order_tests;
 pub(crate) mod format_prompts;
 pub(crate) mod full_screen_notice;
@@ -1427,8 +1425,6 @@ mod paths_export_default_tests;
 #[cfg(test)]
 mod paths_export_document_bounds_tests;
 pub(crate) mod pattern_fill_ui;
-#[cfg(test)]
-mod picture_frame_presets_tests;
 #[cfg(test)]
 mod picture_frame_swatches_tests;
 pub mod preset_group_prompt;

@@ -569,4 +569,12 @@ fn same(a: &Value, b: &Value) -> bool {
 
 #[cfg(test)]
 #[path = "filter_presets_testing.rs"]
-pub(crate) mod testing;
+mod testing;
+
+#[cfg(test)]
+#[path = "../flame_presets_tests.rs"]
+mod flame_presets_tests;
+
+#[cfg(test)]
+#[path = "../picture_frame_presets_tests.rs"]
+mod picture_frame_presets_tests;

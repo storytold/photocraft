@@ -7,7 +7,7 @@
 
 use serde_json::json;
 
-use super::filter_dialog::filter_presets::testing::{self, Case};
+use super::testing::{self, Case};
 
 fn case() -> Case {
     Case {
