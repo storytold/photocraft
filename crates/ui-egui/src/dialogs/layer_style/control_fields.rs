@@ -109,6 +109,8 @@ fn set_effect(app: &mut PhotocraftApp, id: DialogId, page: &str, value: &Value) 
     for (key, v) in typed {
         d.set_param(fx, &key, v);
     }
+    // A pattern chosen here replaces the recalled one, even when a later request names the shown pattern again.
+    super::drop_changed_recalled_patterns(&mut d.style);
     Ok(())
 }
 

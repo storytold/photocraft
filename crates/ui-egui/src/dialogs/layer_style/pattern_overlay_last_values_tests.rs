@@ -186,6 +186,29 @@ fn a_remembered_pattern_id_does_not_find_a_pattern_of_that_name() {
     assert_eq!(id, &first);
 }
 
+#[test]
+fn choosing_the_shown_fallback_again_does_not_bring_back_the_missing_pattern() {
+    let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    let (pattern, _) = commit_custom_overlay(&mut app);
+    let [first, other] = [0, 1].map(|index| app.session.patterns.items[index].id.clone());
+    let saved_pattern = app.session.patterns.items.iter().find(|item| item.id == pattern).unwrap().clone();
+    app.run("pattern.delete", json!({"pattern": pattern})).unwrap();
+    new_document(&mut app);
+    let dialog = open_pattern_overlay(&mut app);
+    let fx = first_of(&app, dialog, PATTERN);
+    assert_eq!(params(&app, dialog)["pattern"], json!(first));
+
+    // The pattern comes back (Import Patterns), then the user picks another pattern and the shown one again.
+    app.session.patterns.upsert(saved_pattern);
+    for choice in [&other, &first] {
+        edit_on_pass(&mut app, dialog, |draft| draft.set_param(fx, "pattern", StyleValue::Text(choice.clone())));
+    }
+    ok(&mut app, dialog);
+    let applied = layer_effects(&app.session);
+    let [Effect::PatternOverlay { id, .. }] = applied.as_slice() else { panic!("committed Pattern Overlay") };
+    assert_eq!(id, &first);
+}
+
 /// A file can hold a pattern without an id, which only its name finds.
 #[test]
 fn a_pattern_without_an_id_is_remembered_by_name() {

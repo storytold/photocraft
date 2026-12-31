@@ -857,6 +857,17 @@ fn recalled_pattern_choice(params: &StyleParams) -> Option<Value> {
     (identity["shown"].as_str() == Some(shown.as_str())).then(|| identity["pattern"].take())
 }
 
+/// Drops the recalled identity of each instance whose Pattern field no longer shows what the recall showed. Choosing
+/// the shown pattern again afterwards is a choice of that pattern, not of the remembered one, which a pattern imported
+/// since could make findable.
+fn drop_changed_recalled_patterns(style: &mut LayerStyle) {
+    for effect in &mut style.effects {
+        if effect.params.get(RECALLED_PATTERN).is_some() && recalled_pattern_choice(&effect.params).is_none() {
+            effect.params.0.remove(RECALLED_PATTERN);
+        }
+    }
+}
+
 /// The values an applied Pattern Overlay leaves for new ones ([`recall_pattern`] reads its pattern back).
 fn remembered_pattern_overlay(effect: &Effect, light: f32) -> Value {
     let mut values = values_of(effect, light);
@@ -1699,7 +1710,8 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         discard_child(app, id);
         let loaded = std::mem::take(&mut app.layer_style_loaded);
         let opened_name = std::mem::take(&mut app.layer_style_opened_name);
-        if let DialogResult::Ok(answer) = result {
+        if let DialogResult::Ok(mut answer) = result {
+            drop_changed_recalled_patterns(&mut answer.style);
             let name = answer.name.as_deref().filter(|text| *text != opened_name);
             app.layer_style_pattern_edits.observe(&answer.style);
             finish(app, doc, layer, &answer.style, name, &loaded);
@@ -1783,7 +1795,8 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     contour::answered(app, id);
     gradient_field::answered(app, id);
     gradient_field::picked(app, id);
-    if let Some(dialog) = app.framework.dialogs.get_by_id::<HostedLayerStyle>(id) {
+    if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(id) {
+        drop_changed_recalled_patterns(&mut dialog.draft_mut().style);
         app.layer_style_pattern_edits.observe(&dialog.draft().style);
     }
 }
