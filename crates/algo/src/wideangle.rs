@@ -124,6 +124,56 @@ impl Camera {
             })
             .collect()
     }
+
+    /// Base radial projection for `Fisheye` and `Perspective` before constraints are applied.
+    /// `Auto` and `FullSpherical` keep the unmoved frame.
+    pub fn base_project(&self, requested: WideModel, p: [f64; 2]) -> [f64; 2] {
+        if !matches!(requested, WideModel::Fisheye | WideModel::Perspective) || !self.f.is_finite() || self.f <= 1e-9 {
+            return p;
+        }
+        let (dx, dy) = (p[0] - self.c[0], p[1] - self.c[1]);
+        let r = dx.hypot(dy);
+        if r < 1e-12 {
+            return self.c;
+        }
+        let f = self.f;
+        let ro = match requested {
+            WideModel::Fisheye => {
+                // Pincushion-like radial expansion: stretches towards the edges and shrinks the
+                // centre so the frame remains filled at Scale 100.
+                const C: f64 = 0.70;
+                const REF_FRAC: f64 = 0.925;
+                let r_raw = |rr: f64| f * safe_tan(C * (rr / f)) / C;
+                let r_ref = (REF_FRAC * 0.5 * self.size[0].min(self.size[1])).max(1e-9);
+                let s = r_ref / r_raw(r_ref);
+                s * r_raw(r)
+            }
+            WideModel::Perspective => {
+                // Barrel-like radial compression: enlarges the centre and squeezes towards the
+                // corners, leaving the four corners transparent at Scale 100.
+                const C: f64 = 0.60;
+                const REF_FRAC: f64 = 0.935;
+                let r_raw = |rr: f64| f * (C * (rr / f).atan()).tan() / C;
+                let r_ref = (REF_FRAC * 0.5 * self.size[0].hypot(self.size[1])).max(1e-9);
+                let s = r_ref / r_raw(r_ref);
+                s * r_raw(r)
+            }
+            _ => return p,
+        };
+        [self.c[0] + dx / r * ro, self.c[1] + dy / r * ro]
+    }
+}
+
+/// `tan(u)` up to `U_MAX`, continued C¹-smoothly linearly above it so ultra-wide focal lengths
+/// never invert or blow up at extreme corners.
+fn safe_tan(u: f64) -> f64 {
+    const U_MAX: f64 = 1.00;
+    if u <= U_MAX {
+        u.tan()
+    } else {
+        let c = U_MAX.cos();
+        U_MAX.tan() + (u - U_MAX) / (c * c)
+    }
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -202,10 +252,12 @@ struct Grid {
     nv: usize,
     /// Source position of each vertex.
     src: Vec<[f64; 2]>,
+    /// Base-projected rest position of each vertex (equals `src` for `Auto` and `FullSpherical`).
+    rest: Vec<[f64; 2]>,
 }
 
 impl Grid {
-    fn new(frame: Rect, cells: f64) -> Grid {
+    fn new(frame: Rect, cells: f64, cam: &Camera, requested: WideModel) -> Grid {
         let (fw, fh) = (frame.width().max(1) as f64, frame.height().max(1) as f64);
         let cell = fw.max(fh) / cells;
         let nx = ((fw / cell).round() as usize).clamp(2, 96);
@@ -213,8 +265,9 @@ impl Grid {
         let (cw, ch) = (fw / nx as f64, fh / ny as f64);
         let w1 = nx + 1;
         let nv = w1 * (ny + 1);
-        let src = (0..nv).map(|k| [frame.x0 as f64 + (k % w1) as f64 * cw, frame.y0 as f64 + (k / w1) as f64 * ch]).collect();
-        Grid { frame, nx, ny, cw, ch, w1, nv, src }
+        let src: Vec<[f64; 2]> = (0..nv).map(|k| [frame.x0 as f64 + (k % w1) as f64 * cw, frame.y0 as f64 + (k / w1) as f64 * ch]).collect();
+        let rest = src.iter().map(|&s| cam.base_project(requested, s)).collect();
+        Grid { frame, nx, ny, cw, ch, w1, nv, src, rest }
     }
 
     /// Bilinear weights of a source point in the grid.
@@ -227,18 +280,18 @@ impl Grid {
         [(a, (1.0 - tx) * (1.0 - ty)), (a + 1, tx * (1.0 - ty)), (a + self.w1, (1.0 - tx) * ty), (a + self.w1 + 1, tx * ty)]
     }
 
-    /// The anchoring right-hand side `ANCHOR_WEIGHT² · src`, interleaved.
+    /// The anchoring right-hand side `ANCHOR_WEIGHT² · rest`, interleaved.
     fn anchor_rhs(&self) -> Vec<f64> {
-        self.src.iter().flat_map(|s| [ANCHOR_WEIGHT * ANCHOR_WEIGHT * s[0], ANCHOR_WEIGHT * ANCHOR_WEIGHT * s[1]]).collect()
+        self.rest.iter().flat_map(|r| [ANCHOR_WEIGHT * ANCHOR_WEIGHT * r[0], ANCHOR_WEIGHT * ANCHOR_WEIGHT * r[1]]).collect()
     }
 }
 
 /// The two shape rows (x then y) that pin vertex `i0` to `v1 + u (v2 − v1) + v R90 (v2 − v1)`,
-/// with `(u, v)` taken from the source positions. Vertex ids are whatever the caller numbers its
+/// with `(u, v)` taken from the rest positions. Vertex ids are whatever the caller numbers its
 /// unknowns by; the rows' right-hand sides are zero.
 fn shape_rows(i: [usize; 3], p: [[f64; 2]; 3]) -> [[(usize, f64); 5]; 2] {
     let (e, d) = ([p[2][0] - p[1][0], p[2][1] - p[1][1]], [p[0][0] - p[1][0], p[0][1] - p[1][1]]);
-    let l2 = e[0] * e[0] + e[1] * e[1];
+    let l2 = (e[0] * e[0] + e[1] * e[1]).max(1e-12);
     let u = (d[0] * e[0] + d[1] * e[1]) / l2;
     let v = (d[0] * -e[1] + d[1] * e[0]) / l2;
     let (i0, i1, i2) = (i[0], i[1], i[2]);
@@ -265,7 +318,7 @@ fn all_shape_rows(g: &Grid) -> Vec<Row> {
             for t in CELL_TRIS {
                 for rot in 0..3 {
                     let ids = [corner[t[rot]], corner[t[(rot + 1) % 3]], corner[t[(rot + 2) % 3]]];
-                    for row in shape_rows(ids, ids.map(|k| g.src[k])) {
+                    for row in shape_rows(ids, ids.map(|k| g.rest[k])) {
                         out.push(row.to_vec());
                     }
                 }
@@ -332,7 +385,7 @@ impl StaticSystem {
                 for t in CELL_TRIS {
                     for rot in 0..3 {
                         let local = [t[rot], t[(rot + 1) % 3], t[(rot + 2) % 3]];
-                        for row in shape_rows(local, local.map(|c| g.src[corner[c]])) {
+                        for row in shape_rows(local, local.map(|c| g.rest[corner[c]])) {
                             for &(si, ca) in &row {
                                 for &(sj, cb) in &row {
                                     m[si][sj] += ca * cb;
@@ -454,10 +507,10 @@ pub fn solve(p: &WideAngle, frame: Rect) -> WideMesh {
 /// current line rows and a warm start) chosen by the caller.
 fn solve_with(p: &WideAngle, frame: Rect, cells: f64, linsolve: &mut LinSolve<'_>) -> WideMesh {
     let cam = Camera::new(p, frame);
-    let g = Grid::new(frame, cells);
+    let g = Grid::new(frame, cells, &cam, p.model);
     let (nx, ny, nv, src) = (g.nx, g.ny, g.nv, &g.src);
     let curves: Vec<Vec<[f64; 2]>> = p.constraints.iter().map(|c| cam.arc(c.a, c.b, 24)).collect();
-    let mut x: Vec<f64> = src.iter().flat_map(|s| [s[0], s[1]]).collect();
+    let mut x: Vec<f64> = g.rest.iter().flat_map(|r| [r[0], r[1]]).collect();
     let active: Vec<usize> = (0..curves.len()).filter(|&k| curves[k].len() >= 3).collect();
     if !active.is_empty() {
         let mut normals: Vec<[f64; 2]> = active.iter().map(|_| [0.0, 1.0]).collect();
@@ -589,7 +642,7 @@ mod tests {
             ne.add(&row, 0.0, 1.0);
         }
         for k in 0..2 * g.nv {
-            ne.add(&[(k, 1.0)], g.src[k / 2][k % 2], ANCHOR_WEIGHT);
+            ne.add(&[(k, 1.0)], g.rest[k / 2][k % 2], ANCHOR_WEIGHT);
         }
         for row in lines {
             ne.add(row, 0.0, 1.0);
@@ -713,3 +766,7 @@ mod tile_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "wideangle_projection_tests.rs"]
+mod wideangle_projection_tests;
