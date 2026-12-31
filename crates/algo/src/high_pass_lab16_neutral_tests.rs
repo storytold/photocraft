@@ -39,7 +39,7 @@ const BLACK: [f32; 3] = [0.0, NEUTRAL, NEUTRAL];
 #[test]
 fn flat_black_lab16_stays_neutral_at_every_radius() {
     let s = lab(SampleType::U16, |_| BLACK);
-    // 3 and 10 take the exact kernel; 64 and above take the box-blur path.
+    // 0.5 and 3 take the exact kernel; 10 and above take the box-blur path.
     for radius in [0.5, 3.0, 10.0, 63.0, 64.0, 200.0, 1000.0] {
         assert_flat(&high_pass(&s, radius), [0.5, NEUTRAL, NEUTRAL], &format!("radius {radius}"));
     }

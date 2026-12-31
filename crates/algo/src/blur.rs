@@ -225,10 +225,9 @@ const MAX_BOX_RADIUS: f32 = 16384.0;
 /// direct kernel (small radii, where the kernel is quicker).
 pub(crate) fn box_widths(params: &FilterParams) -> Option<Vec<usize>> {
     match *params {
-        // High Pass uses the same wide Gaussian approximation as Gaussian Blur.
-        // Keep its existing direct kernel for ordinary sharpening radii.
-        FilterParams::HighPass { radius } if (64.0..=1000.0).contains(&radius) => Some(boxes_for_gauss(radius, 3)),
-        FilterParams::GaussianBlur { radius } if radius > 4.0 => Some(boxes_for_gauss(radius, 3)),
+        // High Pass uses the same three-box Gaussian approximation as Gaussian Blur above radius 4.
+        // Capped at MAX_BOX_RADIUS so extreme or infinite radii cannot overflow `wl * wl` in `boxes_for_gauss`.
+        FilterParams::GaussianBlur { radius } | FilterParams::HighPass { radius } if radius > 4.0 => Some(boxes_for_gauss(radius.min(MAX_BOX_RADIUS), 3)),
         FilterParams::BoxBlur { radius } => {
             // Capped: the line scratch grows with the radius, and `2 * r + 1` must not overflow
             // (Photoshop's largest Box Blur radius is 999).

@@ -462,6 +462,76 @@ fn wide_high_pass_stays_close_to_the_gaussian_residual_at_an_edge() {
 }
 
 #[test]
+fn high_pass_box_widths_match_gaussian_blur_threshold() {
+    for radius in [0.1, 1.0, 3.0, 4.0, f32::NAN] {
+        assert!(blur::box_widths(&FilterParams::HighPass { radius }).is_none(), "radius {radius} should use direct kernel");
+    }
+    for radius in [4.1, 4.5, 10.0, 12.0, 30.0, 64.0, 1000.0, 25_000.0, f32::INFINITY] {
+        let params = FilterParams::HighPass { radius };
+        let got = blur::box_widths(&params);
+        let want = blur::box_widths(&FilterParams::GaussianBlur { radius });
+        assert!(got.is_some(), "radius {radius} should use box passes");
+        assert_eq!(got, want, "radius {radius} should match GaussianBlur box widths");
+        assert!(working_bytes(&params, R, R, 4) > 0, "radius {radius} should compute working bytes without overflowing");
+    }
+}
+
+#[test]
+fn high_pass_box_path_matches_exact_gaussian_and_has_no_tile_seams() {
+    let area = Rect::new(0, 0, 160, 160);
+    let mut src = Surface::new(PixelFormat::RGBA32F);
+    let mut data = Vec::with_capacity(area.width() as usize * area.height() as usize * 4);
+    let mut state = 0x1234_5678u32;
+    for y in area.y0..area.y1 {
+        for x in area.x0..area.x1 {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = (state >> 8) as f32 / ((1u32 << 24) as f32);
+            let r = if x < 80 { 0.2 } else { 0.8 };
+            let g = x as f32 / 159.0;
+            let b = 0.25 + 0.5 * noise;
+            let a = if y < 20 && x < 20 {
+                0.0
+            } else if y < 40 {
+                0.5
+            } else {
+                1.0
+            };
+            data.extend_from_slice(&[r, g, b, a]);
+        }
+    }
+    src.write_region(area, &data);
+
+    for radius in [4.5, 10.0, 12.0, 30.0] {
+        let high = apply_in(&src, &FilterParams::HighPass { radius }, area, area, None, area);
+        let k = blur::gaussian_kernel(radius);
+        let reach = (k.len() / 2) as i32;
+        let img = crate::image::Image::read_clamped(&src, area.inflate(reach), area);
+        let mut exact = blur::conv_sep(&img, area, &k, &k, true);
+        let orig = src.read_region(area);
+        sharpen::high_pass_residual(&mut exact, &orig, 4, true, None);
+        let got = high.read_region(area);
+
+        let mut max_diff = 0.0f32;
+        for ((g, e), o) in got.as_chunks::<4>().0.iter().zip(exact.as_chunks::<4>().0).zip(orig.as_chunks::<4>().0) {
+            assert_eq!(g[3], o[3], "radius {radius}: alpha must be preserved");
+            if o[3] == 0.0 {
+                assert_eq!(g, o, "radius {radius}: transparent pixels must be untouched");
+                continue;
+            }
+            for c in 0..3 {
+                max_diff = max_diff.max((g[c] - e[c]).abs());
+            }
+        }
+        assert!(max_diff < 0.01, "radius {radius}: max_diff {max_diff} exceeded 0.01");
+
+        // Multi-tile seam check: compare two tile sizes on a 160x160 surface spanning multiple tiles.
+        let a = apply_tiled(&src, &FilterParams::HighPass { radius }, area, area, None, 16, Some(area));
+        let b = apply_tiled(&src, &FilterParams::HighPass { radius }, area, area, None, 64, Some(area));
+        assert_eq!(a.read_region(area), b.read_region(area), "radius {radius} should be tile-independent");
+    }
+}
+
+#[test]
 fn wide_high_pass_discards_the_last_band_on_cancel() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
