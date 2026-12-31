@@ -1129,3 +1129,47 @@ fn embed_all_linked_reports_copies_with_an_unreadable_psd_warp() {
     assert_one_warp_line_per_copy(&out, &folds);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Under a filter mask the PSD keeps the pixels from before the filters: of a tiled object these are its copies, at the spacing
+/// they have on the canvas also where the source is not a whole number of pixels wide.
+#[test]
+fn a_tiled_drawing_under_a_filter_mask_reopens_as_it_was() {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8.3" height="5.7"><rect width="100%" height="100%" fill="blue"/><rect width="3" height="3" fill="yellow"/></svg>"#;
+    for (scale, turn) in [(2.0, 0.0f64), (1.3, 0.0), (2.0, 0.4)] {
+        let mut s = Session::new();
+        s.execute("file.new", json!({"width": 300, "height": 90})).unwrap();
+        let (sin, cos) = turn.sin_cos();
+        let place = photocraft_geom::Affine { m: [scale * cos, scale * sin, -scale * sin, scale * cos, 40.0, 30.0] };
+        let id = s
+            .edit("place", |doc, active| {
+                let source = SmartSource::Embedded { file_name: "tile.svg".into(), bytes: std::sync::Arc::new(svg.as_bytes().to_vec()) };
+                let layer = photocraft_doc::Layer::new("tile", LayerContent::Smart(SmartObject::new(source, place, None)));
+                let id = layer.id;
+                doc.layers.push(layer);
+                *active = Some(id);
+                Ok(id)
+            })
+            .unwrap();
+        s.execute("layer.smartObjects.setTiling", json!({"across": "repeat", "down": "mirror"})).unwrap();
+        s.execute("image.adjustments.invert", json!({})).unwrap();
+        // The filter shows on the left only.
+        s.edit("mask", |doc, _| {
+            let LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("a smart object") };
+            assert_eq!(sm.smart_filters.len(), 1);
+            let mut mask = photocraft_doc::LayerMask::reveal_all();
+            mask.surface.fill_rect(Rect::new(100, 0, 300, 90), &[0.0]);
+            sm.filter_mask = Some(mask);
+            photocraft_engine::smart_cmds::refresh(doc, id)
+        })
+        .unwrap();
+        let before = s.active().unwrap().doc.clone();
+        let file = photocraft_io::export(&before, "psd", &Default::default()).unwrap();
+        assert!(file.warnings.iter().all(|w| !w.contains("mask")), "{:?}", file.warnings);
+        let after = photocraft_io::import("tile.psd", &file.bytes).unwrap().document;
+        assert!(smart(&after).1.tiling.is_some());
+        let area = Rect::new(0, 0, 300, 90);
+        let [a, b] = [&before, &after].map(|d| smart(d).1.cache.unwrap().to_interleaved(area));
+        let off = a.iter().zip(&b).filter(|(a, b)| a.abs_diff(**b) > 3).count();
+        assert_eq!(off, 0, "scaled by {scale}, turned by {turn}");
+    }
+}

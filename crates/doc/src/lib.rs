@@ -734,6 +734,17 @@ impl SmartObject {
         self.tiling.filter(|_| !bent)
     }
 
+    /// The scale a vector source is rasterised at for its placement: the larger axis scale of the transform in 1/16 steps
+    /// (so nudges reuse the cache), between 1/16 and 64.
+    pub fn vector_scale(&self) -> f64 {
+        let [a, b, c, d, ..] = self.transform.m;
+        let k = (a * a + b * b).sqrt().max((c * c + d * d).sqrt());
+        if !k.is_finite() {
+            return 1.0;
+        }
+        ((k * 16.0).ceil() / 16.0).clamp(1.0 / 16.0, 64.0)
+    }
+
     /// The corners the placement puts the contents of a tiled object at: top left, top right, bottom right, bottom left.
     pub fn tiled_corners(&self) -> Option<[photocraft_geom::Point; 4]> {
         Some(self.placed_corners(self.tiling?.contents?))

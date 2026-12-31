@@ -1035,13 +1035,10 @@ impl Ex<'_> {
         // Photoshop's placed-layer data does not record the sampler (ours is in [`crate::smart_map::METHOD_KEY`]). An
         // explicit choice (including Bicubic), or a placement drawn anew with the Image Interpolation preference, here
         // or before the file was saved, supersedes the imported cache when we can resample the source. Missing links still need that cache and mask.
-        let resample_source = if unchanged && !stack.filters.is_empty() && sm.interpolation.or(sm.drawn_interpolation).is_some() && sm.stack_mode.is_none() {
-            self.source_composite(&src.uuid)
-        } else {
-            None
-        };
+        let resample = unchanged && !stack.filters.is_empty() && sm.interpolation.or(sm.drawn_interpolation).is_some() && sm.stack_mode.is_none();
+        let drawn = if resample { self.unfiltered_pixels(sm, &src.uuid) } else { None };
         // Placed before the imported cache and mask are given up: a placement that fails keeps them.
-        let resampled = resample_source.and_then(|(img, bounds)| match place_unfiltered(sm, &img, bounds, self.canvas) {
+        let resampled = drawn.and_then(|drawn| match drawn {
             Ok(unfiltered) => Some(unfiltered),
             Err(e) => {
                 self.warnings.push(format!("layer \"{}\": the smart object was not drawn anew for PSD export, its imported pixels were kept ({e})", l.name));
@@ -1129,7 +1126,7 @@ impl Ex<'_> {
             } else {
                 let unfiltered = match (sm.stack_mode, resampled) {
                     (None, Some(unfiltered)) => Some(Ok(unfiltered)),
-                    (None, None) => self.source_composite(&src.uuid).map(|(img, bounds)| place_unfiltered(sm, &img, bounds, self.canvas)),
+                    (None, None) => self.unfiltered_pixels(sm, &src.uuid),
                     _ => None,
                 };
                 match unfiltered {
@@ -1291,6 +1288,49 @@ impl Ex<'_> {
         Ok(source)
     }
 
+    /// The contents of `sm`, the source `uuid`, placed in the document before any smart filter. `None` when they can't be read.
+    fn unfiltered_pixels(&mut self, sm: &photocraft_doc::SmartObject, uuid: &str) -> Option<Result<Surface, photocraft_raster::AllocationError>> {
+        self.tiled_drawing(sm, uuid).or_else(|| self.source_composite(uuid).map(|(img, bounds)| place_unfiltered(sm, &img, bounds, self.canvas)))
+    }
+
+    /// [`Self::unfiltered_pixels`] of a tiled vector drawing (or the preview of a native one), which repeats at its own size
+    /// as on the canvas: that can be a fraction of a pixel, where [`Self::source_composite`] has whole ones.
+    fn tiled_drawing(&self, sm: &photocraft_doc::SmartObject, uuid: &str) -> Option<Result<Surface, photocraft_raster::AllocationError>> {
+        let tiling = sm.tiled()?;
+        let file = self.source_file(uuid)?;
+        let preview = sm.vector_preview.as_ref().filter(|preview| crate::vector_preview::validate(preview, &file.bytes).is_some());
+        let drawing = preview.map_or(file.bytes.as_slice(), |preview| preview.svg.as_slice());
+        if !crate::svg::is_svg(drawing) && !(sm.svgz_as_vector && crate::is_svg_input(&file.file_name, drawing)) {
+            return None;
+        }
+        let tile = crate::svg::rasterize_tile(drawing, sm.vector_scale() as f32, 24_000_000, true).ok()?;
+        let (rect, [w, h]) = (tile.pixels.rect, tile.size);
+        let mut img = Surface::new(self.fmt);
+        let mut vals = Vec::with_capacity(tile.pixels.px.len() * self.fmt.channels());
+        let mut v = [0.0f32; 5];
+        for p in &tile.pixels.px {
+            let n = photocraft_raster::from_rgba_into(&self.fmt, *p, &mut v);
+            vals.extend_from_slice(&v[..n]);
+        }
+        img.write_region(rect, &vals);
+        let (x, y) = (w / f64::from(rect.width()), h / f64::from(rect.height()));
+        let [a, b, c, d, e, f] = sm.transform.m;
+        let placed = photocraft_geom::Affine { m: [a * x, b * x, c * y, d * y, e, f] };
+        Some(photocraft_algo::smart_tile::tile(&img, rect, &placed, [tiling.across, tiling.down], sm.sampling(), self.canvas))
+    }
+
+    /// The file of the source `uuid`: embedded by this export or in the imported document.
+    fn source_file(&self, uuid: &str) -> Option<crate::linked::LinkedFile> {
+        if let Some(f) = self.smart.add.iter().find(|f| f.uuid == uuid) {
+            return Some(f.clone());
+        }
+        let meta = photocraft_doc::Metadata {
+            psd_global_blocks: self.smart.globals.iter().chain(self.smart.linked_copies.values()).cloned().collect(),
+            ..Default::default()
+        };
+        crate::linked::find_linked_file(&meta, uuid)
+    }
+
     /// The composite of the source `uuid` (an embedded file of this export or of the imported
     /// document) in the document's pixel format, its top-left at the origin; decoded once.
     fn source_composite(&mut self, uuid: &str) -> Option<(std::sync::Arc<Surface>, photocraft_geom::Rect)> {
@@ -1299,16 +1339,10 @@ impl Ex<'_> {
         }
         let doc = match self.smart.docs.get(uuid) {
             Some(d) => Some(d.clone()),
-            None => {
-                let file = self.smart.add.iter().find(|f| f.uuid == uuid).cloned().or_else(|| {
-                    let meta = photocraft_doc::Metadata {
-                        psd_global_blocks: self.smart.globals.iter().chain(self.smart.linked_copies.values()).cloned().collect(),
-                        ..Default::default()
-                    };
-                    crate::linked::find_linked_file(&meta, uuid)
-                });
-                file.and_then(|f| crate::import_contents(&f.file_name, &f.bytes, &photocraft_raster::Interrupt::NONE).ok()).map(|r| r.document)
-            }
+            None => self
+                .source_file(uuid)
+                .and_then(|f| crate::import_contents(&f.file_name, &f.bytes, &photocraft_raster::Interrupt::NONE).ok())
+                .map(|r| r.document),
         };
         let c = doc.map(|d| {
             let mut s = Surface::new(self.fmt);
