@@ -472,6 +472,13 @@ impl Libraries<'_> {
         self.write_item(&FileName::item(library, item, RECORD), &record.encode()?)
     }
 
+    /// Puts `asset` in the place of what an item is, under `name`. For assets without a document.
+    pub fn change_item(&self, library: &str, item: &str, name: &str, asset: &Asset) -> Outcome<()> {
+        let asset = serde_json::to_value(asset).map_err(|e| e.to_string())?;
+        let record = Record { name: name.into(), modified: now(), asset, ..self.item(library, item)? };
+        self.write_item(&FileName::item(library, item, RECORD), &record.encode()?)
+    }
+
     /// A copy with the same name, as a new item. Returns its id.
     pub fn duplicate_item(&self, library: &str, item: &str) -> Outcome<String> {
         let now = now();

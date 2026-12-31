@@ -17,8 +17,13 @@ pub(super) type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// The app with its store in `files`, the panel in front and, with `document`, a small document open.
 pub(super) fn harness(files: &MemBackend, document: bool) -> H {
+    harness_at(files, document, 0.25)
+}
+
+/// [`harness`] with `seconds` from one pass to the next.
+pub(super) fn harness_at(files: &MemBackend, document: bool, seconds: f32) -> H {
     let files = files.clone();
-    let mut h = Harness::builder().with_size(vec2(1600.0, 1140.0)).with_max_steps(64).build_eframe(move |cc| {
+    let mut h = Harness::builder().with_size(vec2(1600.0, 1140.0)).with_max_steps(64).with_step_dt(seconds).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut session = photocraft_engine::Session::new();
         session.attach_preset_store(open(Box::new(files)));
@@ -171,16 +176,18 @@ fn filled(files: &MemBackend) -> H {
     h
 }
 
+/// Where the asset called `name` stands.
+pub(super) fn tile(h: &H, name: &str) -> egui::Rect {
+    let named = |node: &egui_kittest::Node<'_>| node.accesskit_node().label().is_some_and(|label| label.split(", ").any(|part| part == name));
+    let panel = h.get_by_role_and_label(Role::TabPanel, "Libraries");
+    panel.query_all_by_role(Role::ListItem).find(named).unwrap_or_else(|| panic!("no tile {name}")).rect()
+}
+
 #[test]
-fn assets_stand_in_their_sections_and_a_click_only_selects_them() {
+fn assets_stand_in_their_sections_and_a_selected_one_is_deleted() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = filled(&MemBackend::default());
     let panel = |h: &H, label: &str| h.get_by_role_and_label(Role::TabPanel, "Libraries").get_by_label(label).rect();
-    let tile = |h: &H, name: &str| {
-        let named = |node: &egui_kittest::Node<'_>| node.accesskit_node().label().is_some_and(|label| label.split(", ").any(|part| part == name));
-        let panel = h.get_by_role_and_label(Role::TabPanel, "Libraries");
-        panel.query_all_by_role(Role::ListItem).find(named).unwrap_or_else(|| panic!("no tile {name}")).rect()
-    };
     let order = [tile(&h, "Sea"), tile(&h, "Title"), tile(&h, "Outline"), tile(&h, "Badge")];
     assert!(order.windows(2).all(|pair| pair[0].bottom() < pair[1].top()), "colors, character styles, layer styles, graphics: {order:?}");
     assert!(tile(&h, "Title").width() > tile(&h, "Outline").width(), "a character style is a wide card");
@@ -194,7 +201,7 @@ fn assets_stand_in_their_sections_and_a_click_only_selects_them() {
     h.drop_at(badge);
     h.run_steps(4);
     assert!(enabled(&h, "Delete"));
-    assert_eq!(steps(&h), before, "the document is as it was");
+    assert_eq!(steps(&h), before, "a click on a graphic leaves the document as it was");
     let below = panel(&h, "Delete").center_top() - vec2(0.0, 12.0);
     h.drag_at(below);
     h.drop_at(below);

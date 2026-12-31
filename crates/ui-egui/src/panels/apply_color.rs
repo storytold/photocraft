@@ -52,6 +52,15 @@ pub fn swatch_picked(app: &mut PhotocraftApp) {
     recolour(app, None, true);
 }
 
+/// A colour of the Libraries panel just became the foreground, and the colour of the selected type (`library.applyItem`). Type that
+/// is being edited is recoloured as a swatch does it.
+pub(crate) fn library_color_picked(app: &mut PhotocraftApp) {
+    crate::type_tool::forget_new_type_color(app);
+    if app.ui.text_edit.is_some() {
+        crate::type_tool::foreground_changed(app);
+    }
+}
+
 fn recolour(app: &mut PhotocraftApp, gesture: Option<String>, any_tool: bool) {
     // A picked colour is the colour of new type too, also when it is the foreground's own (#31825).
     crate::type_tool::forget_new_type_color(app);

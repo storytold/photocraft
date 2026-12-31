@@ -509,7 +509,7 @@ pub fn drop_floating(s: &mut Session) -> Result<Value> {
 }
 
 /// Commands that leave a floating piece floating: its own, and ones that don't touch documents, such as the libraries', which
-/// add no History step (#31322).
+/// add no History step (#31322). `library.applyItem` drops the piece itself when it is about to change the document (#31325).
 fn keeps_floating(id: &str) -> bool {
     matches!(
         id,

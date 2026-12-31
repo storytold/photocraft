@@ -14,8 +14,8 @@ use craft::theme::Variant;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{
-    ActivateOn, Bind, CollectionEvent, CommandSet, MemoProps, PopupKind, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
-    Trigger, clicked,
+    ActivateOn, Bind, CollectionEvent, CommandSet, LeadSource, MemoProps, PopupKind, Props as _, SelectMode, Show as _, ShowCollection as _,
+    ShowContainer as _, Sizing, Trigger, clicked,
 };
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::layout_components::Row;
@@ -148,7 +148,27 @@ enum Act {
     Submit(NameForm),
     /// The `type` of `library.add`, for the open library.
     Add(String, &'static str),
+    /// An item of the open library, and what becomes of it.
+    Use(String, LibraryItem, Use),
     Delete(DeleteAsk),
+}
+
+/// What a click, a double click or the menu of an item does with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Use {
+    Apply,
+    ColorOverlay,
+    /// A color's.
+    Edit,
+}
+
+/// What the items of a section were asked for in this pass.
+#[derive(Default)]
+struct Asked {
+    /// The item selected now, when that changed.
+    selected: Option<Option<String>>,
+    delete: Option<String>,
+    used: Option<(String, Use)>,
 }
 
 /// What the open question deletes: the library, or one item of it.
@@ -267,6 +287,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut Ui) {
     match act {
         Some(Act::Submit(form)) => submit(app, form),
         Some(Act::Add(library, what)) => add(app, &library, what),
+        Some(Act::Use(library, item, what)) => use_item(app, library, item, what),
         Some(Act::Delete(ask)) => ask_delete(app, ask),
         None => {}
     }
@@ -402,7 +423,7 @@ impl LibrariesUi {
     fn show_library(&mut self, app: &PhotocraftApp, ui: &mut Ui, focusable: &mut Option<egui::Id>) -> Option<Act> {
         let asks = self.asks(ui, Focus::Back);
         let library = self.library()?.clone();
-        let (mut back, mut trash, mut picked, mut delete) = (false, false, None, None);
+        let (mut back, mut trash, mut asked) = (false, false, Asked::default());
         let has_selected = self.selected.is_some();
         let document = app.session.active();
         let layer = document.and_then(|d| d.doc.layer(d.active_layer?));
@@ -423,7 +444,7 @@ impl LibrariesUi {
             })
             .show(ui, |ui, cx| {
                 if cx.surface_pressed() {
-                    picked = Some(None);
+                    asked.selected = Some(None);
                 }
                 let mut link = Button::new(Label::from(library.name.clone()))
                     .icon(IconSpec::svg(IconId::new("chevron_left")))
@@ -449,9 +470,7 @@ impl LibrariesUi {
                     }
                     let mut open = !closed.contains(&kind);
                     let _ = Section::new(kind.title()).open(Bind::bound(&mut open)).show(ui, |ui, _| {
-                        if let Some(change) = self.tiles(app, ui, kind, &items, &mut delete) {
-                            picked = Some(change);
-                        }
+                        self.tiles(app, ui, kind, &items, &mut asked);
                     });
                     if open {
                         closed.remove(&kind);
@@ -461,7 +480,7 @@ impl LibrariesUi {
                 }
             });
         self.closed = closed;
-        if let Some(selected) = picked {
+        if let Some(selected) = asked.selected {
             self.selected = selected;
         }
         if back {
@@ -471,13 +490,17 @@ impl LibrariesUi {
         if let Some(what) = chosen {
             return Some(Act::Add(library.id, what));
         }
-        let item = delete.or_else(|| self.selected.clone().filter(|_| trash))?;
+        if let Some((id, what)) = asked.used {
+            let item = self.contents.items.iter().find(|item| item.id == id)?.clone();
+            return Some(Act::Use(library.id, item, what));
+        }
+        let item = asked.delete.or_else(|| self.selected.clone().filter(|_| trash))?;
         Some(Act::Delete(DeleteAsk { library: library.id, item: Some(item) }))
     }
 
-    /// The items of one section. → the item selected now, when that changed. The Delete key is the panel's while the focus is
-    /// on an item, or it would reach the document's layer: `delete` gets the item.
-    fn tiles(&self, app: &PhotocraftApp, ui: &mut Ui, kind: Kind, items: &[&LibraryItem], delete: &mut Option<String>) -> Option<Option<String>> {
+    /// The items of one section. A click uses an item, the arrow keys only select it: Space, Enter or its menu use it then. The
+    /// Delete key is the panel's while the focus is on an item, or it would reach the document's layer.
+    fn tiles(&self, app: &PhotocraftApp, ui: &mut Ui, kind: Kind, items: &[&LibraryItem], asked: &mut Asked) {
         let source = Keyed(items.iter().map(|item| (item.id.as_str(), item.name.as_str())).collect());
         let selected = self.selected.clone().filter(|id| items.iter().any(|item| item.id == *id));
         let conv = SwatchConv::new(&app.session);
@@ -504,22 +527,61 @@ impl LibrariesUi {
             Some(item) => tile(app, &conv, item),
             None => Tile::new(Label::default()),
         });
-        let mut picked = None;
-        for event in out.response.events {
+        // The click of a screen reader, and of `ui.click`, counts as a key there.
+        let by_access = ui.input(|i| {
+            let click = |event: &egui::Event| matches!(event, egui::Event::AccessKitActionRequest(request) if request.action == egui::accesskit::Action::Click);
+            i.events.iter().any(click)
+        });
+        for event in &out.response.events {
             match event {
-                CollectionEvent::Selection { change, .. } => {
-                    picked = Some(match change {
-                        SelectionChange::Set(keys) => keys.into_iter().next_back(),
-                        SelectionChange::Toggle(key) => Some(key).filter(|key| self.selected.as_ref() != Some(key)),
-                        _ => None,
-                    });
-                }
-                CollectionEvent::Delete(keys) => *delete = keys.into_iter().next(),
+                CollectionEvent::Selection { change, by, .. } => match change {
+                    SelectionChange::Set(keys) => {
+                        let key = keys.last().cloned();
+                        if *by == LeadSource::Pointer || by_access {
+                            asked.used = key.clone().map(|key| (key, Use::Apply));
+                        }
+                        asked.selected = Some(key);
+                    }
+                    SelectionChange::Toggle(key) => asked.selected = Some(Some(key.clone()).filter(|key| self.selected.as_ref() != Some(key))),
+                    _ => asked.selected = Some(None),
+                },
+                // The second click of a double click is one as well: the color's dialog goes before it.
+                CollectionEvent::Picked { key, .. } if !matches!(asked.used, Some((_, Use::Edit))) => asked.used = Some((key.clone(), Use::Apply)),
+                CollectionEvent::Activate(key) => asked.used = Some((key.clone(), if kind == Kind::Color { Use::Edit } else { Use::Apply })),
+                CollectionEvent::ContextMenu(request) => asked.selected = Some(Some(request.key.clone())),
+                CollectionEvent::Delete(keys) => asked.delete = keys.first().cloned(),
                 _ => {}
             }
         }
-        picked
+        // A right click opens the menu and uses nothing itself.
+        if out.response.events.iter().any(|event| matches!(event, CollectionEvent::ContextMenu(_))) {
+            asked.used = None;
+        }
+        let Some(item) = out.response.menu.as_ref().map(|request| request.key.clone()) else { return };
+        let chosen = Menu::context(kind.title(), &out.response.response).show(ui, |ui, _| use_rows(ui, &app.session, kind)).inner.flatten();
+        if let Some(what) = chosen {
+            asked.used = Some((item, what));
+        }
     }
+}
+
+/// The rows of an item's menu. → what the one that ran does.
+fn use_rows(ui: &mut Ui, session: &Session, kind: Kind) -> Option<Use> {
+    let selected = || session.active().into_iter().flat_map(|d| d.selected_layers().iter().filter_map(|id| d.doc.layer(*id)));
+    let (layer, text) = (selected().next().is_some(), selected().any(|layer| matches!(layer.content, photocraft_doc::LayerContent::Text(_))));
+    let rows: &[_] = match kind {
+        Kind::Color => &[(tl!("Set color"), true, Use::Apply), (tl!("Apply color overlay"), layer, Use::ColorOverlay), (tl!("Edit"), true, Use::Edit)],
+        Kind::LayerStyle => &[(tl!("Apply layer style"), layer, Use::Apply)],
+        Kind::CharacterStyle => &[(tl!("Apply character style"), text, Use::Apply)],
+        Kind::Graphic => &[],
+    };
+    let mut ran = None;
+    for (label, enabled, what) in rows {
+        if MenuItem::new(*label).enabled(*enabled).show(ui).ran {
+            ran = Some(*what);
+        }
+    }
+    ran
 }
 
 /// The rows of the + button's menu: what the active layer has. → the `type` of `library.add` of the one that ran.
@@ -744,6 +806,41 @@ fn add(app: &mut PhotocraftApp, library: &str, what: &'static str) {
         Ok(_) => announce(app.ctx(), tl!("Added to the library").to_owned(), Politeness::Polite),
         Err(e) => {
             alerts::report_error(app, e);
+        }
+    }
+}
+
+/// Uses an item of `library`. A graphic is only selected.
+fn use_item(app: &mut PhotocraftApp, library: String, item: LibraryItem, what: Use) {
+    let color = match &item.asset {
+        Asset::Color { color } => Some(*color),
+        Asset::Graphic { .. } => return,
+        _ => None,
+    };
+    if let (Some(color), Use::Edit) = (&color, what) {
+        crate::color_picker_ui::open_library_color(app, library, item.id, color);
+        return;
+    }
+    let mut params = json!({"library": library, "item": item.id, "colorOverlay": what == Use::ColorOverlay});
+    let set_color = color.is_some() && what == Use::Apply;
+    if app.ui.text_edit.is_some() {
+        if set_color {
+            // It goes to the selected characters below, in the edit's own step.
+            params["layers"] = json!([]);
+        } else if matches!(item.asset, Asset::CharacterStyle { .. }) {
+            // The style goes to all the text of the layer, so what was typed is finished first.
+            type_tool::commit(app);
+        }
+    }
+    match app.run("library.applyItem", params) {
+        Ok(_) if set_color => {
+            crate::apply_color::library_color_picked(app);
+            announce(app.ctx(), tl!("Foreground color set").to_owned(), Politeness::Polite);
+        }
+        Ok(_) => announce(app.ctx(), tl!("Applied to the layer").to_owned(), Politeness::Polite),
+        Err(e) => {
+            app.ui.status = e;
+            app.ui.status_error = true;
         }
     }
 }

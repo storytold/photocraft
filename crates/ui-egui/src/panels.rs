@@ -92,6 +92,8 @@ mod layers_row_click_channel_tests;
 pub(crate) mod layers_tree;
 #[cfg(test)]
 mod libraries_add_menu_tests;
+#[cfg(test)]
+mod libraries_apply_tests;
 pub(crate) mod libraries_panel;
 #[cfg(test)]
 mod libraries_panel_tests;

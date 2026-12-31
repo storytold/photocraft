@@ -1145,3 +1145,5 @@ library.add
 library.renameItem
 library.duplicateItem
 library.removeItem
+library.applyItem
+library.setColor

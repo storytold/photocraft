@@ -500,6 +500,16 @@ fn a_layer_style_brings_the_pattern_it_paints_with() {
     let (style, patterns) = item_layer_style(&s, &library, &item).unwrap();
     assert_eq!((style.effects.len(), patterns.len()), (1, 1));
     assert!(used.iter().any(|p| p.surface == patterns[0].surface), "the same tile");
+
+    // On a layer of another document the pattern comes along.
+    let mut s = s;
+    run(&mut s, "file.new", json!({"width": 40, "height": 40}));
+    run(&mut s, "layer.new.layer", json!({"name": "Plain"}));
+    let plain = layer(&s, "Plain");
+    run(&mut s, "library.applyItem", json!({"library": library, "item": item}));
+    let doc = &s.active().unwrap().doc;
+    assert_eq!(doc.layer(photocraft_doc::LayerId(plain)).unwrap().effects.items.len(), 1);
+    assert!(doc.patterns.iter().any(|p| p.surface == patterns[0].surface));
 }
 
 #[cfg(not(target_arch = "wasm32"))]

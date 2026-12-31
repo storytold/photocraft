@@ -417,7 +417,8 @@ the preferences.
 
 Libraries keep colors, character styles, layer styles and graphics for use in every document. The
 `library.*` commands list, create, rename and delete libraries and their items without a document
-open, and add nothing to a document's history. The files are in the same folder under `libraries/`,
+open, and add nothing to a document's history. `library.applyItem` is the one that changes a document:
+it puts a style on the selected layers, or a color on the selected type, as one history state. The files are in the same folder under `libraries/`,
 one per library and one per item, read and written at each command: two running windows see each
 other's changes, and a change to one library or item overwrites none to another. Of two changes to the
 same one the later stays. A file that can't be read is left alone and named in `problems`. A session without a store answers `"stored": false`; its libraries end with it.

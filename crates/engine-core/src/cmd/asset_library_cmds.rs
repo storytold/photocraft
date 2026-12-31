@@ -4,8 +4,10 @@
 //! `stored: false`.
 
 use photocraft_color::ColorMode;
+use photocraft_doc::effects::FxCommon;
 use photocraft_doc::text::CharStyle;
-use photocraft_doc::{Document, Effect, FxPaint, Layer, LayerContent, Pattern, StrokeFx};
+use photocraft_doc::text_styles::{StyleAttrs, apply_attrs};
+use photocraft_doc::{BlendMode, Color, Document, Effect, FxPaint, Layer, LayerContent, LayerId, Pattern, StrokeFx};
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
@@ -298,14 +300,8 @@ fn layer_style(s: &Session, p: &Value) -> Result<NewAsset> {
         return Err(EngineError::Other("the layer has no layer effects".into()));
     }
     // A layer with these effects alone, to find and bind the patterns as a copied layer's are.
-    let mut holder = Document::new("Patterns", photocraft_geom::Size::new(1, 1), ColorMode::Rgb, doc.depth);
-    let empty = holder.clone();
-    let mut wearer = Layer::raster("", holder.pixel_format());
-    wearer.effects.items.clone_from(&layer.effects.items);
-    holder.layers.push(wearer);
-    holder.patterns.clone_from(&doc.patterns);
-    crate::layer_copy_cmds::bind_copied_patterns(&mut holder, &empty);
-    let effects = holder.layers.pop().map(|l| l.effects.items).unwrap_or_default();
+    let empty = Document::new("Patterns", photocraft_geom::Size::new(1, 1), ColorMode::Rgb, doc.depth);
+    let (effects, holder) = bound_effects(empty.clone(), layer.effects.items.clone(), doc.patterns.clone(), &empty);
     let style = StylePreset { name: String::new(), effects, blend: None, fill_opacity: None, opacity: None, builtin_reset: false };
     // Drawn with its own patterns, as it will be used.
     let mut scratch = Session::new();
@@ -313,6 +309,17 @@ fn layer_style(s: &Session, p: &Value) -> Result<NewAsset> {
     let preview = png(STYLE_PREVIEW_SIDE, STYLE_PREVIEW_SIDE, crate::presets::styles::thumbnail(&scratch, &style, STYLE_PREVIEW_SIDE))?;
     let patterns = (!holder.patterns.is_empty()).then_some(holder);
     Ok((usable_name(&layer.name, "Layer Style"), Asset::LayerStyle { style, patterns: patterns.is_some(), preview }, patterns))
+}
+
+/// `effects` with their patterns out of `patterns` under ids that are theirs in `dest`, and `holder` with the patterns they use.
+fn bound_effects(mut holder: Document, effects: Vec<Effect>, patterns: Vec<Pattern>, dest: &Document) -> (Vec<Effect>, Document) {
+    let mut wearer = Layer::raster("", holder.pixel_format());
+    wearer.effects.items = effects;
+    holder.layers.push(wearer);
+    holder.patterns = patterns;
+    crate::layer_copy_cmds::bind_copied_patterns(&mut holder, dest);
+    let effects = holder.layers.pop().map(|l| l.effects.items).unwrap_or_default();
+    (effects, holder)
 }
 
 /// Layers, cropped to what they show: the ones given, else the selected ones. The graphic is called as the topmost.
@@ -324,16 +331,10 @@ fn graphic(s: &Session, p: &Value, cmd: &str) -> Result<NewAsset> {
     if !crate::layer_copy_cmds::layered(doc.mode) {
         return Err(EngineError::Other(format!("a {:?} document has no layers to keep in a library", doc.mode)));
     }
-    let ids = match p.get("layers") {
-        None | Some(Value::Null) => crate::commands::explicit_layer(s, p)?.map_or_else(|| crate::layer_multi_cmds::selected(s), |id| vec![id]),
-        Some(v) => v
-            .as_array()
-            .and_then(|ids| ids.iter().map(|id| id.as_u64().map(photocraft_doc::LayerId)).collect::<Option<Vec<_>>>())
-            .ok_or_else(|| bad(cmd, "`layers` must be a list of layer ids"))?,
+    let ids = match layers_param(s, p, cmd)? {
+        Some(ids) => ids,
+        None => crate::commands::explicit_layer(s, p)?.map_or_else(|| crate::layer_multi_cmds::selected(s), |id| vec![id]),
     };
-    if let Some(missing) = ids.iter().find(|id| doc.layer(**id).is_none()) {
-        return Err(EngineError::NoLayer(*missing));
-    }
     let ids = crate::layer_multi_cmds::top_level(doc, &ids);
     let top = ids.last().and_then(|id| doc.layer(*id)).ok_or_else(|| EngineError::Other("no layer is selected".into()))?;
     let name = usable_name(&top.name, "Graphic");
@@ -383,6 +384,213 @@ fn duplicate_item(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"library": library.id, "item": copy}))
 }
 
+/// Uses an item as a click on it in the panel does (#31325).
+fn apply_item(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "library.applyItem";
+    let (library, item) = (library_param(s, p, CMD)?, item_param(p, CMD)?);
+    let overlay = match p.get("colorOverlay") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad(CMD, "`colorOverlay` must be true or false"))?,
+    };
+    let layers = match s.libraries()?.asset(&library.id, item).map_err(EngineError::Other)? {
+        Asset::Color { color } if overlay => overlay_color(s, p, CMD, &color)?,
+        _ if overlay => return Err(bad(CMD, "only a color goes on a layer as a Color Overlay")),
+        Asset::Color { color } => use_color(s, p, CMD, color)?,
+        Asset::CharacterStyle { attrs } => restyle_text(s, p, CMD, &attrs)?,
+        Asset::LayerStyle { .. } => {
+            let (style, patterns) = item_layer_style(s, &library.id, item)?;
+            replace_style(s, p, CMD, &style, patterns)?
+        }
+        Asset::Graphic { .. } => return Err(EngineError::Other("a graphic is not something a layer can take".into())),
+    };
+    Ok(json!({"library": library.id, "item": item, "layers": layers.into_iter().map(|id| id.0).collect::<Vec<_>>()}))
+}
+
+/// The layers of the document that `layers` lists.
+fn layers_param(s: &Session, p: &Value, cmd: &str) -> Result<Option<Vec<LayerId>>> {
+    let Some(value) = p.get("layers").filter(|v| !v.is_null()) else { return Ok(None) };
+    let ids: Option<Vec<LayerId>> = value.as_array().and_then(|ids| ids.iter().map(|id| id.as_u64().map(LayerId)).collect());
+    let ids = ids.ok_or_else(|| bad(cmd, "`layers` must be a list of layer ids"))?;
+    match ids.iter().find(|id| s.active().is_none_or(|d| d.doc.layer(**id).is_none())) {
+        Some(missing) => Err(EngineError::NoLayer(*missing)),
+        None => Ok(Some(ids)),
+    }
+}
+
+/// The layers `p` lists, else the selected ones.
+fn wanted_layers(s: &Session, p: &Value, cmd: &str) -> Result<Vec<LayerId>> {
+    Ok(layers_param(s, p, cmd)?.unwrap_or_else(|| crate::layer_multi_cmds::selected(s)))
+}
+
+/// Those of `ids` that are type.
+fn type_layers(s: &Session, mut ids: Vec<LayerId>) -> Vec<LayerId> {
+    ids.retain(|id| s.active().is_some_and(|d| matches!(d.doc.layer(*id).map(|l| &l.content), Some(LayerContent::Text(_)))));
+    ids
+}
+
+/// `color` as a document of `mode` keeps it: with its own inks or Lab values where the document has them, else in RGB.
+fn color_in(s: &Session, mode: ColorMode, color: &SwatchColor) -> Color {
+    let own = |c: [f32; 4]| Color { mode, c: c.map(|v| v.clamp(0.0, 1.0)), alpha: 1.0 };
+    match (mode, *color) {
+        (ColorMode::Cmyk, SwatchColor::Cmyk(inks)) => own(inks),
+        (ColorMode::Lab, SwatchColor::Lab([l, a, b])) => own([l / 100.0, (a + 128.0) / 255.0, (b + 128.0) / 255.0, 0.0]),
+        _ => {
+            let [r, g, b] = SwatchConv::new(s).rgb(color);
+            Color::rgb(r, g, b)
+        }
+    }
+}
+
+/// A selection that is being moved lands before its document changes, in a step of its own. Not before a refusal, and not for what
+/// changes no document: `float_cmds` leaves both to the libraries' commands.
+fn land_selection(s: &mut Session) -> Result<()> {
+    if s.active().is_some_and(|d| crate::float_cmds::floating(d).is_some()) {
+        crate::float_cmds::drop_floating(s)?;
+    }
+    Ok(())
+}
+
+/// The foreground colour, and the colour of the type among the layers. Locked type keeps its own.
+fn use_color(s: &mut Session, p: &Value, cmd: &str, color: SwatchColor) -> Result<Vec<LayerId>> {
+    let mut ids = type_layers(s, wanted_layers(s, p, cmd)?);
+    if let Some(d) = s.active() {
+        ids.retain(|id| crate::type_cmds::check_text_unlocked(&d.doc, *id).is_ok());
+        let ink = color_in(s, d.doc.mode, &color);
+        restyle(s, &ids, "Set color", &|style| style.color = ink)?;
+    }
+    crate::swatch_cmds::pick(s, 0, color);
+    Ok(ids)
+}
+
+/// The type among the layers gets the whole style: also what the style leaves at its default.
+fn restyle_text(s: &mut Session, p: &Value, cmd: &str, attrs: &StyleAttrs) -> Result<Vec<LayerId>> {
+    let unusable = |e: String| EngineError::Other(format!("can't use the character style: {e}"));
+    let style = apply_attrs(&CharStyle::default(), attrs).map_err(unusable)?;
+    if !crate::type_cmds::type_size_in_range(f64::from(style.size_pt)) {
+        return Err(unusable(format!("no type can have a size of {} pt", style.size_pt)));
+    }
+    let ids = type_layers(s, wanted_layers(s, p, cmd)?);
+    if ids.is_empty() {
+        return Err(EngineError::Other("select a type layer".into()));
+    }
+    // The document's named style the text had is not this one.
+    restyle(s, &ids, "Apply character style", &|style| {
+        *style = CharStyle { style_sheet: None, ..apply_attrs(style, attrs).unwrap_or_else(|_| style.clone()) };
+    })?;
+    Ok(ids)
+}
+
+/// Changes all the text of the type layers `ids`, as one history state; none when it is so already.
+fn restyle(s: &mut Session, ids: &[LayerId], label: &str, change: &dyn Fn(&mut CharStyle)) -> Result<()> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let has_it = |id: &LayerId| {
+        let Some(LayerContent::Text(text)) = doc.layer(*id).map(|l| &l.content) else { return true };
+        text.char_runs().into_iter().all(|run| {
+            let mut style = run.style.clone();
+            change(&mut style);
+            style == run.style
+        })
+    };
+    if ids.iter().all(has_it) {
+        return Ok(());
+    }
+    for id in ids {
+        crate::type_cmds::check_text_unlocked(doc, *id)?;
+    }
+    land_selection(s)?;
+    crate::type_cmds::with_text_targets(s, &json!({"layers": ids.iter().map(|id| id.0).collect::<Vec<_>>()}), label, |text, (a, b)| {
+        crate::type_cmds::style_range(text, a, b, change);
+        Ok(())
+    })?;
+    Ok(())
+}
+
+/// The layers effects can go to, as the Styles panel's.
+fn style_layers(s: &Session, p: &Value, cmd: &str) -> Result<Vec<LayerId>> {
+    let ids = wanted_layers(s, p, cmd)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    if !crate::layer_copy_cmds::layered(doc.mode) {
+        return Err(EngineError::Other(format!("a {:?} document has no layer effects", doc.mode)));
+    }
+    if ids.is_empty() {
+        return Err(EngineError::Other("select a layer".into()));
+    }
+    crate::presets::styles::check_background(s, &ids, cmd)?;
+    crate::presets::styles::check_locks(s, &ids)?;
+    Ok(ids)
+}
+
+/// Changes the effects of the layers `ids`, as one history state; none when they are so already.
+fn change_effects(s: &mut Session, ids: &[LayerId], label: &str, patterns: Vec<Pattern>, change: &dyn Fn(&mut Layer)) -> Result<()> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let has_it = |id: &LayerId| {
+        doc.layer(*id).is_some_and(|layer| {
+            let mut changed = layer.clone();
+            change(&mut changed);
+            changed.effects.items == layer.effects.items && layer.effects.enabled
+        })
+    };
+    if ids.iter().all(has_it) {
+        return Ok(());
+    }
+    land_selection(s)?;
+    s.edit(label, |doc, _| {
+        crate::layer_copy_cmds::add_landed_patterns(doc, patterns);
+        for id in ids {
+            crate::extra_cmds::background_to_layer(doc, *id);
+            change(doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?);
+        }
+        Ok(())
+    })
+}
+
+/// A Color Overlay in the colour. One the layer has already takes it, its other effects stay.
+fn overlay_color(s: &mut Session, p: &Value, cmd: &str, color: &SwatchColor) -> Result<Vec<LayerId>> {
+    let ids = style_layers(s, p, cmd)?;
+    let mode = s.active().ok_or(EngineError::NoDocument)?.doc.mode;
+    let overlay = Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), color: color_in(s, mode, color) }.in_mode(mode);
+    change_effects(s, &ids, "Apply color overlay", Vec::new(), &|layer| {
+        match layer.effects.items.iter_mut().find(|effect| matches!(effect, Effect::ColorOverlay { .. })) {
+            Some(own) => *own = overlay.clone(),
+            None => layer.effects.items.push(overlay.clone()),
+        }
+        photocraft_doc::sort_effects_canonical(&mut layer.effects.items);
+        layer.effects.enabled = true;
+        crate::layer_style::discard_preserved_style_blocks(layer);
+    })?;
+    Ok(ids)
+}
+
+/// The effects of the style in the place of the layers' own.
+fn replace_style(s: &mut Session, p: &Value, cmd: &str, style: &StylePreset, patterns: Vec<Pattern>) -> Result<Vec<LayerId>> {
+    let ids = style_layers(s, p, cmd)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let holder = Document::new("Patterns", photocraft_geom::Size::new(1, 1), ColorMode::Rgb, doc.depth);
+    let (effects, holder) = bound_effects(holder, style.effects.clone(), patterns, doc);
+    let effects: Vec<Effect> = effects.into_iter().map(|effect| effect.in_mode(doc.mode)).collect();
+    let new = holder.patterns.into_iter().filter(|pattern| !doc.patterns.iter().any(|held| held.id == pattern.id)).collect();
+    change_effects(s, &ids, "Apply Style", new, &|layer| crate::presets::styles::apply_to_layer(layer, style, &effects, false))?;
+    Ok(ids)
+}
+
+/// Another colour for a colour item. A name that was only the colour's hex value goes with it.
+fn set_color(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "library.setColor";
+    let (library, item) = (library_param(s, p, CMD)?, item_param(p, CMD)?);
+    let color = color_from_param(p.get("color").ok_or_else(|| bad(CMD, "pass `color`"))?).map_err(|e| bad(CMD, e))?;
+    let libraries = s.libraries()?;
+    let found = libraries.items(&library.id).map_err(EngineError::Other)?.found;
+    let Some(LibraryItem { name, asset, .. }) = found.into_iter().find(|entry| entry.id == item) else {
+        return Err(bad(CMD, format!("there is no item `{item}` in this library")));
+    };
+    let Asset::Color { color: old } = asset else { return Err(EngineError::Other("the library item is not a color".into())) };
+    let (old_name, ..) = color_asset(s, old);
+    let (new_name, asset, _) = color_asset(s, color);
+    let name = if name == old_name { new_name } else { name };
+    libraries.change_item(&library.id, item, &name, &asset).map_err(EngineError::Other)?;
+    Ok(json!({"library": library.id, "item": item, "name": name}))
+}
+
 fn remove_item(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "library.removeItem";
     let (library, item) = (library_param(s, p, CMD)?, item_param(p, CMD)?);
@@ -430,6 +638,21 @@ pub fn specs() -> Vec<CommandSpec> {
         spec("library.renameItem", "Rename Library Item", r##"{"library":id|name,"item":id,"name":str}"##, rename_item),
         spec("library.duplicateItem", "Duplicate Library Item", r##"{"library":id|name,"item":id} → item (the copy, with the same name)"##, duplicate_item),
         spec("library.removeItem", "Delete Library Item", r##"{"library":id|name,"item":id}"##, remove_item),
+        CommandSpec {
+            journal: true,
+            ..spec(
+                "library.applyItem",
+                "Apply Library Item",
+                r##"{"library":id|name,"item":id,"layers":[ids]? (default: the selected layers),"colorOverlay":bool=false (a color as a Color Overlay effect)} → layers (those it went to). A color becomes the foreground color, also without a document, and the color of the type among the layers; a character style restyles that type; a layer style replaces the layers' effects"##,
+                apply_item,
+            )
+        },
+        spec(
+            "library.setColor",
+            "Edit Library Color",
+            r##"{"library":id|name,"item":id (a color),"color":"#rrggbb"|{"model","values"}} → name (a name that was the color's hex value follows)"##,
+            set_color,
+        ),
     ]
 }
 
