@@ -185,12 +185,13 @@ impl PhotocraftApp {
 }
 
 /// The control methods that cannot land in a painting stroke: they answer while the person holds one. They read, or
-/// (`jobs.cancel`) only stop a job that would change the document.
-const READS: &[&str] = &["engine.commands", "jobs.cancel", "jobs.list", "ui.inspect", "ui.menu.list", "ui.screenshot"];
+/// (`jobs.cancel`) only stop a job that would change the document, or (`host.events`) only take the host menu's choices.
+const READS: &[&str] = &["engine.commands", "host.events", "jobs.cancel", "jobs.list", "ui.inspect", "ui.menu.list", "ui.screenshot"];
 
-/// The id prefix of the UI commands from the menu catalog (`window.panel.info`): they are not engine queries even
-/// when the id ends in a query word, so `engine.execute` does not run them while the person holds a stroke.
-const UI_COMMAND_PREFIX: &str = "window.";
+/// The id prefixes of the UI commands from the menu catalog (`window.panel.info`) and of the host menu's rows, whose
+/// ids the host chooses (`host.menu.publish.list`): they are not engine queries even when the id ends in a query word,
+/// so `engine.execute` does not run them while the person holds a stroke.
+const NOT_QUERIES: &[&str] = &["window.", crate::menus::host_menu::PREFIX];
 
 /// The last part of the ids of the engine's query commands (`document.inspect`, `path.info`, `notes.list`,
 /// `actions.get`): `engine.execute` runs them while the person holds a painting stroke.
@@ -227,7 +228,7 @@ fn command_of(req: &ControlRequest) -> Option<&str> {
 
 /// Whether `req` changes no document and drives no pointer.
 fn only_reads(req: &ControlRequest) -> bool {
-    let is_query = |id: &str| !id.starts_with(UI_COMMAND_PREFIX) && id.rsplit('.').next().is_some_and(|verb| QUERY_VERBS.contains(&verb));
+    let is_query = |id: &str| !NOT_QUERIES.iter().any(|prefix| id.starts_with(prefix)) && id.rsplit('.').next().is_some_and(|verb| QUERY_VERBS.contains(&verb));
     READS.contains(&req.method.as_str()) || (req.method == "engine.execute" && command_of(req).is_some_and(is_query))
 }
 
@@ -235,6 +236,16 @@ fn only_reads(req: &ControlRequest) -> bool {
 mod tests {
     use super::*;
     use craft::automation::screenshot::{CaptureGeometry, ScreenshotRequest};
+
+    /// The host chooses the ids of its rows: one that ends in a query word is still a choice, not a read.
+    #[test]
+    fn a_host_row_is_no_read_whatever_its_id_ends_in() {
+        let reads = |id: &str| only_reads(&ControlRequest::new("engine.execute", serde_json::json!({"command": id})).0);
+        for verb in QUERY_VERBS {
+            assert!(!reads(&format!("{}publish.{verb}", crate::menus::host_menu::PREFIX)), "{verb}");
+            assert!(reads(&format!("document.{verb}")), "{verb}: an engine query still reads");
+        }
+    }
 
     #[test]
     fn closing_control_replies_to_a_pending_capture_as_cancelled() {

@@ -501,7 +501,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         "help.checkForUpdates" => app.updates_rt.available(),
         crate::agent_panel::COMMAND => crate::agent_panel::offered(app),
         i if i.starts_with("file.openRecent.") => true,
-        i if i.starts_with(DOCUMENT_ITEM) => true,
+        i if i.starts_with(DOCUMENT_ITEM) || i.starts_with(super::host_menu::PREFIX) => true,
         i if i.starts_with(super::SHOW_ALL_ITEM) => true,
         i if crate::links::url_for(i).is_some() => true,
         // Interface brightness works with or without a document, as in Photoshop.
