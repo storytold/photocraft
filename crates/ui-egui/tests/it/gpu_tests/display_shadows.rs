@@ -199,6 +199,67 @@ fn gpu_display_shadows_match_independent_icc_reference_at_all_depths() {
     }
     assert!(failures.is_empty(), "GPU display differs by more than one RGB8 code:\n{}", failures.join("\n"));
 }
+
+#[test]
+fn gpu_display_shadows_desaturated_keep_matrix_shaper_accuracy() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Ok(rs) =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| egui_kittest::wgpu::create_render_state(gpu_canvas::wgpu_setup(), Default::default())))
+    else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    if !gpu_canvas::supports_f16_canvas(&rs.adapter) || std::env::var("PHOTOCRAFT_CANVAS_F16").as_deref() == Ok("0") {
+        eprintln!("skipping: adapter can't render/filter Rgba16Float");
+        return;
+    }
+    let (source, monitor) = profiles();
+    let renderer = egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs);
+    let mut harness =
+        egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 700.0)).with_pixels_per_point(1.0).with_max_steps(64).renderer(renderer).build_eframe(
+            move |cc| {
+                PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+                crate::longer_scratch_wait();
+                let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
+                app.set_wgpu(cc.wgpu_render_state.as_ref().expect("render state").clone());
+                app.session.color_mut().set_displays(Ok(vec![Display {
+                    id: 1,
+                    name: "Synthetic display".into(),
+                    frame: [0.0, 0.0, 1000.0, 700.0],
+                    profile_name: None,
+                    icc: Some(monitor),
+                }]));
+                app.session.color_mut().settings.desaturate_monitor_colors_on = true;
+                app.session.color_mut().settings.desaturate_monitor_colors = 50;
+                app
+            },
+        );
+    let doc = chart(SampleType::U8, source);
+    harness.state_mut().session.open_document(doc.clone(), None);
+    harness.state_mut().sync_views();
+    harness.run_steps(6);
+    assert!(harness.state().gpu_active(), "the regression must exercise the GPU canvas");
+    assert!(
+        harness.state().session.color().gpu_canvas_matrix_shaper_for(&harness.state().session.active().unwrap().doc, Some(1)).unwrap().is_some(),
+        "desaturation keeps the matrix/shaper path"
+    );
+    let xform = photocraft_ui_egui::canvas::active_view(harness.state()).expect("canvas mapping");
+    let image = harness.render().expect("render GPU canvas");
+    let mut failures = Vec::new();
+    for (i, rgb) in RGB.iter().enumerate() {
+        let x = (i % COLS) as f32 * PATCH as f32 + PATCH as f32 / 2.0;
+        let y = (i / COLS) as f32 * PATCH as f32 + PATCH as f32 / 2.0;
+        let point = xform.to_screen(craft::behavior::kurbo::Point::new(f64::from(x), f64::from(y)));
+        let got = image.get_pixel(point.x.round() as u32, point.y.round() as u32).0;
+        let raw = reference(*rgb).map(f64::from);
+        let y_luma = 0.2126 * raw[0] + 0.7152 * raw[1] + 0.0722 * raw[2];
+        let want: [u8; 3] = raw.map(|v| (v + (y_luma - v) * 0.5).round().clamp(0.0, 255.0) as u8);
+        if (0..3).any(|c| got[c].abs_diff(want[c]) > 1) {
+            failures.push(format!("input {rgb:?}: GPU {got:?}, ICC desaturated {want:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "GPU desaturated display differs by more than one RGB8 code:\n{}", failures.join("\n"));
+}
 /// Release-only manual evidence, not a noisy CI performance threshold. Both paths render
 /// the same 24 MP texture at 100%; timings include identical framebuffer allocation/readback
 /// and wait for GPU completion. Profile/texture uploads are outside the measured frames.
@@ -241,7 +302,7 @@ fn compare_display_paths_24mp() {
     gpu.upload_full(1, SIZE, &rgba);
     drop(rgba);
     gpu.set_display_lut(1, 1, 33, Some(&lut));
-    gpu.set_display_matrix_shaper(1, 2, &shaper);
+    gpu.set_display_matrix_shaper(1, 2, &shaper, 0.0);
     assert!(gpu.has(1, SIZE), "24 MP texture uploaded");
     let renderer = egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs);
     let params = ViewParams {

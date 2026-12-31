@@ -208,3 +208,14 @@ fn document_pixels_are_unchanged() {
     let [r, g, b, _] = shown(&d, [200, 30, 30]);
     assert!(r == g && g == b, "while the display shows them gray");
 }
+
+#[test]
+fn non_identity_display_keeps_matrix_shaper_when_desaturating() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8, "profile": "display-p3"})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    assert!(s.color().gpu_canvas_matrix_shaper_for(&doc, None).unwrap().is_some(), "off: uses matrix/shaper");
+
+    s.execute(CMD, json!({"desaturateMonitorColors": 50})).unwrap();
+    assert!(s.color().gpu_canvas_matrix_shaper_for(&doc, None).unwrap().is_some(), "desaturation keeps the matrix/shaper path");
+}
