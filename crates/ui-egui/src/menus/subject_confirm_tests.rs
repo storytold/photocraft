@@ -198,12 +198,10 @@ fn params_that_are_not_an_object_open_no_question() {
     }
 }
 
-/// A held Type box handle drag is not applied before the question: Cancel leaves the box, the drag and History as
-/// they were.
-#[test]
-fn cancel_leaves_a_held_type_box_drag_unapplied() {
+/// A document with a selection and a Type box whose bottom-edge handle is being dragged in the background, held: the
+/// box it reached is not in the document yet.
+fn held_type_box_drag() -> (Box<PhotocraftApp>, photocraft_doc::LayerId) {
     use crate::canvas::{ToolEvent, tool_event};
-    use photocraft_doc::{LayerContent, text::TextShape};
     let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 1600, "height": 900})).unwrap();
     app.sync_views();
@@ -211,30 +209,55 @@ fn cancel_leaves_a_held_type_box_drag_unapplied() {
     app.ui.tool = crate::state::Tool::Type;
     let layer =
         app.run("type.create", json!({"text": "Hello", "size": 32, "x": 300, "y": 420, "box": [300, 300, 240, 180]})).unwrap()["layer"].as_u64().unwrap();
-    let id = photocraft_doc::LayerId(layer);
     app.run("type.edit", json!({"layer": layer, "transform": [1.0, 0.0, 0.0, 1.0, 300.0, 300.0]})).unwrap();
     let ctx = app.ctx().clone();
     crate::type_tool::edit_active(&mut app, &ctx).unwrap();
-    // A background drag of the bottom-edge handle, held: the box it reached is not in the document yet.
     app.background_jobs = true;
     tool_event(&mut app, ToolEvent::Down { x: 420.0, y: 480.0, pressure: 1.0 }, egui::Modifiers::NONE);
     tool_event(&mut app, ToolEvent::Move { x: 420.0, y: 560.0, pressure: 1.0 }, egui::Modifiers::NONE);
     assert!(crate::type_box_preview::holds_drag(&app), "the drag is held");
     assert!(app.session.active().unwrap().doc.selection.is_some(), "premise: a selection to discard");
-    let height = |app: &PhotocraftApp| match &app.session.active().unwrap().doc.layer(id).unwrap().content {
+    (app, photocraft_doc::LayerId(layer))
+}
+
+fn box_height(app: &PhotocraftApp, id: photocraft_doc::LayerId) -> f64 {
+    use photocraft_doc::{LayerContent, text::TextShape};
+    match &app.session.active().unwrap().doc.layer(id).unwrap().content {
         LayerContent::Text(text) => match text.shape {
-            TextShape::Box { height, .. } => height,
+            TextShape::Box { height, .. } => f64::from(height),
             ref shape => panic!("not a box: {shape:?}"),
         },
         _ => panic!("not a text layer"),
-    };
-    let (box_height, before) = (height(&app), app.session.active().unwrap().history.past_len());
+    }
+}
 
+/// A held Type box handle drag is not applied before the question: Cancel leaves the box, the drag and History as
+/// they were.
+#[test]
+fn cancel_leaves_a_held_type_box_drag_unapplied() {
+    let (mut app, id) = held_type_box_drag();
+    let ctx = app.ctx().clone();
+    let (height, before) = (box_height(&app, id), app.session.active().unwrap().history.past_len());
     crate::menus::invoke(&mut app, &ctx, "select.subject", json!({})).unwrap();
     let prompt = app.framework.dialogs.get::<StandardPrompt>().expect("the question opens").id();
     crate::dialogs::cancel(&mut app, &ctx, prompt).unwrap();
     crate::dialogs::prompts_take(&mut app, &ctx);
-    assert_eq!(height(&app), box_height, "the drag's box was not applied");
+    assert_eq!(box_height(&app, id), height, "the drag's box was not applied");
     assert_eq!(app.session.active().unwrap().history.past_len(), before, "no history step was added");
     assert!(crate::type_box_preview::holds_drag(&app), "the drag is still held");
+}
+
+/// OK applies the held drag's box first, as the menu does without the question, so Select Subject does not make it
+/// stale and lose it.
+#[test]
+fn ok_applies_a_held_type_box_drag_first() {
+    let (mut app, id) = held_type_box_drag();
+    let ctx = app.ctx().clone();
+    let height = box_height(&app, id);
+    crate::menus::invoke(&mut app, &ctx, "select.subject", json!({})).unwrap();
+    let prompt = app.framework.dialogs.get::<StandardPrompt>().expect("the question opens").id();
+    crate::dialogs::confirm(&mut app, &ctx, prompt).unwrap();
+    crate::dialogs::prompts_take(&mut app, &ctx);
+    assert!(!crate::type_box_preview::holds_drag(&app), "the drag ended");
+    assert!(box_height(&app, id) > height + 40.0, "the resized box was kept: {} from {height}", box_height(&app, id));
 }

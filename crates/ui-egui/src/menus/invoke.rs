@@ -1364,6 +1364,9 @@ pub(crate) fn answer_subject(app: &mut PhotocraftApp, _ctx: &egui::Context, answ
         crate::dialogs::alerts::report_error(app, tl!("The document changed. Choose Select > Subject again."));
         return true;
     }
+    // As from the menu without the question: a held Type box drag is applied first, so Select Subject doesn't make it
+    // stale. Checked after the revision, which applying it changes.
+    crate::type_box_preview::end_drag(app);
     // The History panel scrolls to the new state, as for the menu run without the question.
     let history = crate::panels::history::mark(app);
     let result = app.run_typed("select.subject", json!({}));
