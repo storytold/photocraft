@@ -788,7 +788,10 @@ fn content_aware_scale_keeps_locked_background_reason() {
         assert!(st.doc.is_background(st.active_layer.unwrap()));
         assert_eq!(st.revision, revision, "the shortcut must not change the locked document");
 
-        app.session.execute("layer.lockLayers", json!({"pixels": false, "all": false})).unwrap();
+        app.session.execute("layer.setProps", json!({"locks": {"pixels": false, "all": false}})).unwrap();
+        let st = app.session.active().unwrap();
+        let locks = st.doc.layer(st.active_layer.unwrap()).unwrap().locks;
+        assert!(!locks.pixels && !locks.all, "the locks are off");
         super::dispatch(&mut app, &ctx, id);
         assert!(app.ui.status.contains("Layer from Background"), "{}", app.ui.status);
     }

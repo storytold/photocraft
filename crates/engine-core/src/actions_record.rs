@@ -472,6 +472,15 @@ pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
             "gamma": h.gamma,
         });
     }
+    // A vector paste's view centre belongs to the canvas where it was confirmed. Replay uses the
+    // destination's selection or canvas centre, as when the action is saved and loaded again.
+    if s.recording.target.is_some()
+        && id == "edit.paste"
+        && p.get("as").is_some()
+        && let Some(object) = p.as_object_mut()
+    {
+        object.remove("viewportCenter");
+    }
     if s.recording.target.is_none() || id != "layer.setProps" || p.get("visible").is_none() {
         return p;
     }

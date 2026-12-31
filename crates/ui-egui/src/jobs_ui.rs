@@ -253,6 +253,9 @@ pub struct JobsUi {
     pub place: Option<PlaceJob>,
     /// Content-Aware Fill settings waiting for their background fill: remembered when it is applied (#14254).
     pub(crate) caf_settings: Vec<(JobId, Value)>,
+    /// The Paste dialog's answers waiting for their background smart object paste: remembered when it lands
+    /// (`paste_vector_ui::on_job_event`, #11158).
+    pub(crate) paste_choices: Vec<(JobId, craft::ui::patterns::form_dialogs::ParamResult)>,
     /// The Preview box of a confirmed Diffuse dialog waiting for its background run: stored when the run is applied (#29475).
     /// Each carries the number of its confirmation (see `diffuse_confirmed`).
     pub(crate) diffuse_previews: Vec<(JobId, bool, u64)>,
@@ -1213,6 +1216,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     // A Vanishing Point commit's session comes back when its job fails or is cancelled.
     crate::vp_ui::on_job_event(app, &e);
     crate::caf_ui::on_job_event(app, &e);
+    crate::paste_vector_ui::on_job_event(app, ctx, &e);
     crate::filter_dialog::on_diffuse_job_event(app, &e);
     crate::liquify_ui::on_job_event(app, &e);
     healing_ended(app, &e);

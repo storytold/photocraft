@@ -544,6 +544,14 @@ pub(super) const EVENTS: &[Event] = &[
     ev!("Mdn ", "median", "Median", "filter.noise.median", &[F("Rds ", "radius", Kind::Px)]),
     ev!("DstS", "dustAndScratches", "Dust & Scratches", "filter.noise.dustAndScratches", &[F("Rds ", "radius", Kind::Px), F("Thsh", "threshold", Kind::Long)]),
     ev!("Dspc", "despeckle", "Despeckle", "filter.noise.despeckle", &[]),
+    Event {
+        code: "",
+        name: "denoise",
+        label: "Reduce Noise",
+        ids: &[super::steps_reduce_noise::COMMAND],
+        from: super::steps_reduce_noise::from,
+        to: super::steps_reduce_noise::to,
+    },
     // Photoshop records Emboss's angle, height and amount as plain integers (#7946).
     ev!(
         "Embs",
