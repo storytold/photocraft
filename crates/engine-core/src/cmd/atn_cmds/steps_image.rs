@@ -754,6 +754,14 @@ pub(super) fn focus_area_from(d: &Descriptor) -> Mapped {
     if d.items.is_empty() || focus_area_is_default(d) { step("select.focusArea", json!({})) } else { Mapped::Unsupported { harmless: false } }
 }
 
+/// A `selectionOutput` enumeration's value (`enumerated` alone does not check the type).
+fn selection_output(v: &D) -> Option<String> {
+    match v {
+        D::Enumerated { type_id, .. } if trimmed(type_id) == "selectionOutput" => enumerated(v),
+        _ => None,
+    }
+}
+
 fn focus_area_is_default(d: &Descriptor) -> bool {
     let check = || -> Option<bool> {
         if d.items.len() != FOCUS_AREA_KEYS.len() || !only_keys(d, FOCUS_AREA_KEYS) {
@@ -766,7 +774,7 @@ fn focus_area_is_default(d: &Descriptor) -> bool {
                 && !required_setting(d, "focusMaskUseSoftMask", boolean)?
                 && required_setting(d, "focusMaskUseAutoBinarySegSigma", boolean)?
                 && required_setting(d, "focusMaskPowerLaw", plain_number)? == 1.0
-                && required_setting(d, "focusMaskOutput", enumerated)? == "selectionOutputToSelection",
+                && required_setting(d, "focusMaskOutput", selection_output)? == "selectionOutputToSelection",
         )
     };
     check().unwrap_or(false)

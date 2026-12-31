@@ -178,6 +178,7 @@ fn non_default_and_invalid_focus_mask_steps_stay_unsupported() {
     assert!(is_unsupported(&default_with_override("focusMaskPowerLaw", pct(1.0))));
     assert!(is_unsupported(&default_with_override("focusMaskPowerLaw", D::Double(f64::INFINITY))));
     assert!(is_unsupported(&default_with_override("focusMaskOutput", text("selectionOutputToSelection"))));
+    assert!(is_unsupported(&default_with_override("focusMaskOutput", enm("Ordn", "selectionOutputToSelection"))));
 }
 
 #[test]
