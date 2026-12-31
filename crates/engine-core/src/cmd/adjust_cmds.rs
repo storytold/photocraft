@@ -1382,9 +1382,8 @@ pub(crate) fn adjust_as_filter(
     } else {
         let mode = surf.format().mode;
         let Ok(adj) = crate::adjust_params::from_params(kind, p, None, mode).map(crate::adjust_params::image_adjustment) else { return Ok(None) };
-        // Legacy Brightness/Contrast keeps its fixed pivot here, like an adjustment layer, so saved
-        // documents do not re-render differently. The mean luma pivot of #14346 applies to the
-        // destructive command only.
+        // Legacy Brightness/Contrast keeps its fixed pivot here so that saved documents keep
+        // rendering the same.
         if crate::pixels::adjust_surface_with_profile(&mut out, &adj, None, mode, icc).is_err() {
             return Ok(None);
         }
