@@ -1575,12 +1575,112 @@ fn rasterize_content(s: &mut Session, id: LayerId, only: Option<&str>, key: &str
 /// rasterize"), every selected layer the command applies to, in one history step.
 pub(crate) fn rasterize(s: &mut Session, p: &Value, only: Option<&'static str>) -> Result<Value> {
     let ids = crate::layer_multi_cmds::targets(s, p)?;
+    if only == Some("fill")
+        && let [id] = ids[..]
+        && s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)))
+    {
+        return rasterize_shape_fill(s, id);
+    }
     if only == Some("smart") {
         // Refused before a step starts: a smart object under Lock All keeps its contents, as in
         // the reference application (#18460). Rasterize > Layer and All Layers were not measured.
         crate::smart_cmds::lock_all(s, &crate::smart_cmds::rasterize_targets(s, p)?)?;
     }
     rasterize_layers(s, ids, only, rasterize_one)
+}
+
+/// Why Rasterize › Fill Content doesn't take the shape layer `l` of `doc` (#30586); `None` when it does. It takes a shape of
+/// one path with a fill and no stroke. Several paths were not measured, and a stroke would be lost. A feather too large for
+/// the shape renderer's blur budget is refused, as the shape is drawn hard-edged and a vector mask would not be. So is a layer with
+/// Transparency Shapes Layer off and one of the special blend modes ([`photocraft_compose::psblend::fill_is_special`]), which
+/// treat the shape's edge alpha as Fill, where a vector mask's coverage is not. With layer effects the
+/// picture must stay too: they follow the pixels, which end at the canvas and can be transparent, and no longer the path
+/// ([`effects_need_the_shape`]).
+pub fn shape_fill_refusal(doc: &Document, l: &Layer) -> Option<&'static str> {
+    let LayerContent::Shape(shape) = &l.content else { return Some("the layer is not a shape layer") };
+    if shape.stroke.as_ref().is_some_and(|stroke| stroke.width > 0.0 && stroke.opacity > 0.0) {
+        Some("the shape has a stroke, which its fill content would not keep: rasterize the shape instead")
+    } else if shape.fill.is_none() {
+        Some("the shape has no fill")
+    } else if shape.path.is_empty() {
+        Some("the shape's path is empty")
+    } else if shape.path.subpaths.len() != 1 || l.vector_mask.is_some() {
+        Some("Fill Content takes a shape of a single path only")
+    } else if !feather_fits(shape, doc.bounds()) {
+        Some("the shape's feather is too large to blur at once: it is drawn hard-edged, and its vector mask would be soft")
+    } else if !l.advanced.transparency_shapes && photocraft_compose::psblend::fill_is_special(l.blend) {
+        Some("with Transparency Shapes Layer off, this blend mode treats the shape's edge as Fill, and its vector mask would blend it differently")
+    } else if effects_need_the_shape(l) {
+        Some("the layer's effects would change: they are laid out over the shape or ignore its outline")
+    } else if photocraft_compose::effects::has_effects(l) && (leaves_canvas(&shape.path, doc.bounds()) || !shape.fill.as_ref().is_some_and(is_opaque)) {
+        Some("the layer's effects would change: the shape reaches past the canvas, or its fill is not opaque")
+    } else {
+        None
+    }
+}
+
+/// Whether the effects of the shape layer `l` depend on its content being the shape: a Gradient Overlay, say, spans the
+/// shape's bounds, and with Transparency Shapes Layer off the effects cover the whole layer, which a vector mask would limit.
+fn effects_need_the_shape(l: &Layer) -> bool {
+    photocraft_compose::effects::spans_frame(l) || photocraft_compose::advanced::shapeless(l)
+}
+
+/// Whether the shape's feather is blurred as it is for a vector mask. The shape renderer keeps a feathered fill's edge hard
+/// when the blur's region on the canvas is over the feather budget, while a vector mask is blurred in blocks and stays soft.
+fn feather_fits(shape: &photocraft_doc::ShapeLayer, canvas: photocraft_geom::Rect) -> bool {
+    let sigma = photocraft_vector::feather::feather_sigma(shape.feather);
+    if sigma <= 0.0 {
+        return true;
+    }
+    let region = photocraft_vector::feather::path_area(&shape.path, sigma).intersect(&canvas);
+    photocraft_vector::fits_feather_budget(region.width() as usize, region.height() as usize)
+}
+
+fn leaves_canvas(path: &photocraft_doc::Path, canvas: photocraft_geom::Rect) -> bool {
+    let (left, top, right, bottom) = (f64::from(canvas.x0), f64::from(canvas.y0), f64::from(canvas.x1), f64::from(canvas.y1));
+    path.inverted || path.control_bounds().is_some_and(|(x0, y0, x1, y1)| x0 < left || y0 < top || x1 > right || y1 > bottom)
+}
+
+/// Whether `fill` covers what it is drawn on everywhere. A pattern can have holes, so it doesn't count.
+fn is_opaque(fill: &photocraft_doc::Fill) -> bool {
+    match fill {
+        photocraft_doc::Fill::Solid(color) => color.alpha >= 1.0,
+        photocraft_doc::Fill::Gradient { stops, opacity_stops, .. } => {
+            // A gradient without stops draws nothing.
+            !stops.is_empty() && stops.iter().all(|(_, color)| color.alpha >= 1.0) && opacity_stops.iter().all(|(_, opacity)| *opacity >= 1.0)
+        }
+        photocraft_doc::Fill::Pattern { .. } => false,
+    }
+}
+
+/// Rasterize › Fill Content on a shape layer (#30586): its fill as pixels over the whole canvas, and its path as the vector
+/// mask that shows them where the shape was. Layer effects stay live.
+fn rasterize_shape_fill(s: &mut Session, id: LayerId) -> Result<Value> {
+    s.edit(rasterize_label(Some("fill")), |doc, _| {
+        let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+        if let Some(reason) = shape_fill_refusal(doc, l) {
+            return Err(EngineError::Other(reason.into()));
+        }
+        let LayerContent::Shape(shape) = &l.content else { return Err(nothing_to_rasterize(Some("fill"), false)) };
+        let canvas = doc.bounds();
+        check_content_area(canvas)?;
+        // With no density the path hides nothing, while the fill is still laid out on it.
+        let bare = photocraft_doc::ShapeLayer { density: 0.0, feather: 0.0, stroke: None, cache: None, psd_raw: None, ..shape.clone() };
+        let pixels = photocraft_compose::shape_paint::render_shape(doc, &bare, doc.pixel_format(), canvas);
+        // Align Edges moves the path a shape is drawn with; a vector mask has no such setting.
+        let path = photocraft_vector::align_edges::aligned_path(shape, photocraft_vector::DEFAULT_TOLERANCE).unwrap_or_else(|| shape.path.clone());
+        let mask = photocraft_doc::VectorMask { density: shape.density, feather: shape.feather, ..photocraft_doc::VectorMask::new(path) };
+        let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+        l.content = LayerContent::Raster(pixels);
+        l.vector_mask = Some(mask);
+        // It did nothing on the shape, and would now cut the effects off at the path.
+        l.advanced.vector_mask_hides_effects = false;
+        l.fill_cache = None;
+        // They describe a shape layer, and would reopen this one as such.
+        l.psd_blocks.retain(|(k, _)| !crate::vector_cmds::SHAPE_BLOCKS.contains(&k));
+        Ok(())
+    })?;
+    Ok(json!({"layer": id.0, "layers": [id.0]}))
 }
 
 /// The history label of a Rasterize step: the kind it was limited to, or plain "Rasterize".
