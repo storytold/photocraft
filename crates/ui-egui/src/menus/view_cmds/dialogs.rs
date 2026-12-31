@@ -3121,6 +3121,9 @@ pub(crate) fn write_copy_with(app: &mut PhotocraftApp, doc: &photocraft_doc::Doc
     // Over the document's own file, its later plain Saves keep what this copy holds (#28449).
     let merged = PhotocraftApp::written_merged_image(settings, doc);
     app.note_merged_image(doc.id, path, None, merged, true, false);
+    let live_doc = app.session.documents().iter().find(|st| st.doc.id == doc.id).map_or(doc, |st| &st.doc);
+    let g4_drops_data = PhotocraftApp::written_g4_drops_data(settings, live_doc, path);
+    app.note_lossy_g4_overwrite(doc.id, path, None, g4_drops_data, false);
     app.detach_others_from_file(path, doc.id);
     app.restamp_own_file(doc.id, path);
     if let Some(st) = app.session.document_mut(doc.id) {

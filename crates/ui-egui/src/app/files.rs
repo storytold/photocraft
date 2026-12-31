@@ -741,6 +741,33 @@ impl PhotocraftApp {
         settings.psd_maximize_compatibility || photocraft_io::psd_always_has_merged_image(doc)
     }
 
+    /// Whether exporting `doc` to `path` with `settings` uses CCITT Group 4 TIFF compression in a
+    /// way that discards layers or extra channels.
+    pub(crate) fn written_g4_drops_data(settings: &ExportSettings, doc: &photocraft_engine::doc::Document, path: &str) -> bool {
+        is_tiff_path(path) && settings.tiff_ccitt_g4 && doc_has_g4_dropped_data(doc)
+    }
+
+    /// After a lossy CCITT Group 4 copy succeeds, if it replaced `doc`'s own backing file on disk,
+    /// invalidate `saved_revision` so the document is marked unsaved: the file on disk no longer
+    /// holds the layers or extra channels that remain in memory. Saving a G4 copy to a different
+    /// path leaves the document's bound file and clean/dirty state untouched.
+    pub(crate) fn note_lossy_g4_overwrite(&mut self, doc: DocId, path: &str, location: Option<&str>, g4_drops_data: bool, automation: bool) {
+        if !g4_drops_data {
+            return;
+        }
+        let confirmed = automation || !self.services.write_unconfirmed;
+        if !confirmed {
+            return;
+        }
+        let file = if automation { location } else { Some(path) };
+        let Some(st) = self.session.document_mut(doc) else { return };
+        let replaces_own = file.is_some_and(|file| st.path.as_deref().is_some_and(|own| photocraft_engine::file_cmds::same_file(own, file)));
+        if replaces_own {
+            // No revision ever equals `u64::MAX`, so the document reads as unsaved until saved again.
+            st.saved_revision = u64::MAX;
+        }
+    }
+
     /// What a save writes by default under the preferences: File Handling › Image Previews
     /// decides whether a PSD/PSB gets its thumbnail, and Maximize PSD and PSB File Compatibility
     /// whether it gets its real merged image (a plain Save keeps what the file has:
@@ -807,7 +834,7 @@ impl PhotocraftApp {
     /// (`None`: 32 with an alpha channel or transparency, else 24), the DDS options and the JPEG
     /// Options.
     fn write_save(&mut self, path: String, tiff_layers: Option<bool>, choices: &FormatChoices) -> Result<Value, String> {
-        let g4_drops_data = self.session.active().is_some_and(|st| g4_loses_document_data(&st.doc, choices));
+        let g4_drops_data = self.session.active().is_some_and(|st| g4_loses_document_data(&st.doc, &path, choices));
         let copy = self.saves_copy(&path, tiff_layers)? || g4_drops_data;
         let settings = choices.apply(ExportSettings { tiff_layers: tiff_layers.unwrap_or(ExportSettings::default().tiff_layers), ..self.save_settings() });
         let settings = self.with_pdf_choice(choices, &self.session.active().ok_or("no document")?.doc, &path, settings, false)?;
@@ -846,7 +873,10 @@ impl PhotocraftApp {
         let state = self.session.active().ok_or("no document")?;
         // Asked at the write, not only when a format prompt parked the save: the setting may have
         // changed since (#16838).
-        let copy = copy || mockup_export_loses_editability(&state.doc, &path) || loses_content_credentials(&state.doc, &path);
+        let copy = copy
+            || mockup_export_loses_editability(&state.doc, &path)
+            || loses_content_credentials(&state.doc, &path)
+            || Self::written_g4_drops_data(settings, &state.doc, &path);
         self.check_mockup_export(&state.doc, &path, false)?;
         if let Some(doc) = self.session.active().map(|st| st.doc.id) {
             if copy {
@@ -869,12 +899,14 @@ impl PhotocraftApp {
         ensure_memory_to_save(&st.doc, &path, settings)?;
         let (doc, written, previous) = (st.doc.id, st.revision, st.saved_revision);
         let merged = Self::written_merged_image(settings, &st.doc);
+        let g4_drops_data = Self::written_g4_drops_data(settings, &st.doc, &path);
         let export = self.services.export.as_ref().ok_or("no exporter configured")?;
         let (bytes, warnings) = export(&st.doc, &path, settings)?;
         let write = self.services.write.as_mut().ok_or("no writer configured")?;
         write(&path, &bytes)?;
         let revision = saved_revision_after_write(!self.services.write_unconfirmed, written, previous);
         self.note_merged_image(doc, &path, None, merged, copy, false);
+        self.note_lossy_g4_overwrite(doc, &path, None, g4_drops_data, false);
         self.saved(doc, revision, &path, &warnings, copy);
         Ok(Some((path, warnings)))
     }
@@ -1306,7 +1338,7 @@ impl PhotocraftApp {
             .map_err(|message| EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message })?;
         let copy = mockup_export_loses_editability(&state.doc, &target)
             || loses_content_credentials(&state.doc, &target)
-            || g4_loses_document_data(&state.doc, &choices);
+            || g4_loses_document_data(&state.doc, &target, &choices);
         let reply = |path: &str, warnings: &[String]| json!({"path": path, "warnings": warnings});
         // The document's file is where the write lands, not the request path: File › Save writes the
         // recorded path itself, and a root-relative one names a file in the working directory (#21863).
@@ -1346,6 +1378,7 @@ impl PhotocraftApp {
             .map_err(|message| EngineError::Automation { code: AutomationErrorCode::BudgetExceeded, message })?;
         let (doc, revision) = (state.doc.id, state.revision);
         let merged = Self::written_merged_image(&settings, &state.doc);
+        let g4_drops_data = Self::written_g4_drops_data(&settings, &state.doc, &target);
         let export = self.services.export.as_ref().ok_or_else(|| EngineError::Other("no exporter configured".into()))?;
         let (bytes, warnings) = export(&state.doc, &target, &settings).map_err(EngineError::Other)?;
         let write = self.services.automation_write.as_mut().ok_or_else(|| EngineError::Automation {
@@ -1354,16 +1387,24 @@ impl PhotocraftApp {
         })?;
         write(&target, &bytes)?;
         self.note_merged_image(doc, &target, location.as_deref(), merged, copy, true);
+        self.note_lossy_g4_overwrite(doc, &target, location.as_deref(), g4_drops_data, true);
         self.saved_automation(doc, revision, &target, location.as_deref(), &warnings, copy);
         Ok(reply(&target, &warnings))
     }
 }
 
-/// Whether saving `doc` with CCITT Group 4 TIFF compression discards layers or extra channels
-/// (1-bit bilevel TIFF cannot store layers, named alpha/spot channels, or a Quick Mask).
-fn g4_loses_document_data(doc: &photocraft_doc::Document, choices: &FormatChoices) -> bool {
-    choices.tiff.is_some_and(|t| t.ccitt_g4)
-        && (photocraft_engine::file_cmds::tiff_would_write_layers(doc) || !doc.channels.is_empty() || doc.quick_mask.is_some())
+fn is_tiff_path(path: &str) -> bool {
+    matches!(photocraft_engine::file_cmds::extension(path).as_deref(), Some("tif" | "tiff"))
+}
+
+fn doc_has_g4_dropped_data(doc: &photocraft_doc::Document) -> bool {
+    photocraft_engine::file_cmds::tiff_would_write_layers(doc) || !doc.channels.is_empty() || doc.quick_mask.is_some()
+}
+
+/// Whether saving `doc` to `path` with CCITT Group 4 TIFF compression discards layers or extra
+/// channels (1-bit bilevel TIFF cannot store layers, named alpha/spot channels, or a Quick Mask).
+fn g4_loses_document_data(doc: &photocraft_doc::Document, path: &str, choices: &FormatChoices) -> bool {
+    is_tiff_path(path) && choices.tiff.is_some_and(|t| t.ccitt_g4) && doc_has_g4_dropped_data(doc)
 }
 
 /// The document's own file, when it holds the whole document: what a save without a path writes back to (#416).
@@ -2365,5 +2406,119 @@ mod tests {
         let st = app.session.active().unwrap();
         assert_eq!(st.path, None, "automation G4 save with alpha channel must be a copy");
         assert_ne!(st.saved_revision, st.revision, "automation G4 save with alpha channel must leave revision unsaved");
+    }
+
+    #[test]
+    fn g4_save_overwriting_clean_own_file_marks_document_dirty() {
+        use std::sync::Arc;
+
+        let make_bitmap_bg_with_alpha = || {
+            let mut doc =
+                photocraft_doc::Document::new("bm", photocraft_geom::Size::new(4, 4), photocraft_color::ColorMode::Bitmap, photocraft_color::SampleType::U8);
+            let mut surface = photocraft_raster::Surface::new(doc.pixel_format());
+            surface.fill_rect(photocraft_geom::Rect::new(0, 0, 4, 4), &[1.0, 1.0]);
+            let mut bg = photocraft_doc::Layer::new("Background", photocraft_doc::LayerContent::Raster(surface));
+            bg.locks.transparency = true;
+            bg.locks.position = true;
+            doc.layers.push(bg);
+            doc.channels.push(photocraft_doc::AlphaChannel::new("Alpha 1", photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8)));
+            doc
+        };
+
+        let make_app = |background: bool, fail_write: bool| {
+            let services = crate::Services {
+                export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &ExportSettings| Ok((b"saved".to_vec(), Vec::new())))),
+                write: Some(Box::new(move |_: &str, _: &[u8]| if fail_write { Err("disk full".into()) } else { Ok(()) })),
+                automation_write: Some(Box::new(
+                    move |_: &str, _: &[u8]| {
+                        if fail_write { Err(photocraft_engine::EngineError::Other("disk full".into())) } else { Ok(()) }
+                    },
+                )),
+                save_file: Some(Arc::new(
+                    move |_: &photocraft_doc::Document, _: &str, _: &ExportSettings, _: &jobs_ui::SaveCtl| {
+                        if fail_write { Err("disk full".into()) } else { Ok(Vec::new()) }
+                    },
+                )),
+                automation_save: Some(Arc::new(
+                    move |_: &photocraft_doc::Document, _: &str, _: &ExportSettings, _: &jobs_ui::SaveCtl| {
+                        if fail_write { Err(photocraft_engine::EngineError::Other("disk full".into())) } else { Ok(Vec::new()) }
+                    },
+                )),
+                ..Default::default()
+            };
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+            app.background_jobs = background;
+            app
+        };
+
+        let drain_saves = |app: &mut PhotocraftApp| {
+            let ctx = app.ctx().clone();
+            for _ in 0..200 {
+                if !app.saving() {
+                    break;
+                }
+                jobs_ui::tick(app, &ctx);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(!app.saving(), "background save should complete");
+        };
+
+        let g4_choices =
+            FormatChoices { tiff: Some(crate::dialogs::tiff_options_ui::TiffChoice { ccitt_g4: true, ..Default::default() }), ..Default::default() };
+
+        for background in [false, true] {
+            // 1. User save (`write_save`): clean Bitmap + alpha bound to `x.tif`.
+            let mut app = make_app(background, false);
+            app.session.open_document(make_bitmap_bg_with_alpha(), Some("x.tif".into()));
+            assert!(!app.session.active().unwrap().is_dirty(), "document starts clean (background={background})");
+
+            // Saving G4 to a DIFFERENT path `y.tif` leaves `x.tif` bound and clean.
+            app.write_save("y.tif".into(), Some(true), &g4_choices).unwrap();
+            drain_saves(&mut app);
+            let st = app.session.active().unwrap();
+            assert_eq!(st.path.as_deref(), Some("x.tif"), "G4 copy to different path keeps bound path (background={background})");
+            assert!(!st.is_dirty(), "G4 copy to different path keeps clean document clean (background={background})");
+
+            // Saving G4 to the SAME path `x.tif` replaces the channel-preserving file -> must become dirty.
+            app.write_save("x.tif".into(), Some(true), &g4_choices).unwrap();
+            drain_saves(&mut app);
+            let st = app.session.active().unwrap();
+            assert_eq!(st.path.as_deref(), Some("x.tif"), "G4 copy over own file keeps bound path (background={background})");
+            assert!(st.is_dirty(), "G4 copy replacing own file must mark clean document dirty (background={background})");
+
+            // 2. Automation save (`save_automation_typed`): clean Bitmap + alpha bound to `x.tif`.
+            let mut app = make_app(background, false);
+            app.session.open_document(make_bitmap_bg_with_alpha(), Some("x.tif".into()));
+            assert!(!app.session.active().unwrap().is_dirty());
+
+            app.save_automation_typed(Some("y.tif".into()), g4_choices.clone(), None, true).unwrap();
+            drain_saves(&mut app);
+            let st = app.session.active().unwrap();
+            assert_eq!(st.path.as_deref(), Some("x.tif"), "automation G4 copy to different path keeps bound path (background={background})");
+            assert!(!st.is_dirty(), "automation G4 copy to different path keeps clean document clean (background={background})");
+
+            app.save_automation_typed(Some("x.tif".into()), g4_choices.clone(), None, true).unwrap();
+            drain_saves(&mut app);
+            let st = app.session.active().unwrap();
+            assert_eq!(st.path.as_deref(), Some("x.tif"), "automation G4 copy over own file keeps bound path (background={background})");
+            assert!(st.is_dirty(), "automation G4 copy replacing own file must mark clean document dirty (background={background})");
+        }
+
+        // 3. Failed write over `x.tif` must leave the clean document clean.
+        let mut app = make_app(false, true);
+        app.session.open_document(make_bitmap_bg_with_alpha(), Some("x.tif".into()));
+        assert!(app.write_save("x.tif".into(), Some(true), &g4_choices).is_err());
+        let st = app.session.active().unwrap();
+        assert_eq!(st.path.as_deref(), Some("x.tif"));
+        assert!(!st.is_dirty(), "failed G4 write must not mark clean document dirty");
+
+        // 4. Save a Copy (`write_copy`) with G4 over `x.tif` vs `y.tif`.
+        let mut app = make_app(false, false);
+        app.session.open_document(make_bitmap_bg_with_alpha(), Some("x.tif".into()));
+        let snapshot = app.session.active().unwrap().doc.clone();
+        crate::view_cmds::write_copy(&mut app, &snapshot, "y.tif", g4_choices.clone()).unwrap();
+        assert!(!app.session.active().unwrap().is_dirty(), "Save a Copy G4 to different path keeps clean document clean");
+        crate::view_cmds::write_copy(&mut app, &snapshot, "x.tif", g4_choices).unwrap();
+        assert!(app.session.active().unwrap().is_dirty(), "Save a Copy G4 replacing own file must mark clean document dirty");
     }
 }

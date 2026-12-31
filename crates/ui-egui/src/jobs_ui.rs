@@ -221,6 +221,9 @@ pub struct SaveJob {
     pub copy: bool,
     /// Whether it writes a PSD's real merged image ([`PhotocraftApp::note_merged_image`]).
     merged_image: bool,
+    /// Whether this CCITT Group 4 TIFF save discards layers or extra channels
+    /// ([`PhotocraftApp::note_lossy_g4_overwrite`]).
+    g4_drops_data: bool,
     /// An automation save records without firing user-configured hooks.
     pub automation: bool,
     /// Where an automation save's file is on disk, recorded instead of `path` (its request path,
@@ -867,6 +870,7 @@ fn start_save_typed(
     let result_path = path.clone();
     // Judged from the snapshot the worker writes: the live document may change while it runs.
     let merged_image = PhotocraftApp::written_merged_image(&settings, &snapshot);
+    let g4_drops_data = PhotocraftApp::written_g4_drops_data(&settings, &snapshot, &path);
     let state = Arc::new(SaveState::default());
     let worker = Arc::clone(&state);
     #[cfg(not(target_arch = "wasm32"))]
@@ -893,6 +897,7 @@ fn start_save_typed(
         Started::Done(v) => {
             let warnings = warnings_of(&v);
             app.note_merged_image(doc, &path, location.as_deref(), merged_image, copy, automation);
+            app.note_lossy_g4_overwrite(doc, &path, location.as_deref(), g4_drops_data, automation);
             if automation {
                 app.saved_automation(doc, revision, &path, location.as_deref(), &warnings, copy);
             } else {
@@ -911,6 +916,7 @@ fn start_save_typed(
                 path,
                 copy,
                 merged_image,
+                g4_drops_data,
                 automation,
                 location,
                 written,
@@ -949,6 +955,7 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, labe
             #[cfg(not(target_arch = "wasm32"))]
             app.doc_watch.wrote(save.state.version.get().copied());
             app.note_merged_image(save.doc, &save.path, save.location.as_deref(), save.merged_image, save.copy, save.automation);
+            app.note_lossy_g4_overwrite(save.doc, &save.path, save.location.as_deref(), save.g4_drops_data, save.automation);
             if save.automation {
                 // The control session's write root stores the bytes, as for an inline automation save.
                 app.saved_automation(save.doc, save.revision, &save.path, save.location.as_deref(), &warnings_of(&v), save.copy);
