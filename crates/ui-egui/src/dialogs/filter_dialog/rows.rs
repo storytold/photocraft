@@ -1123,6 +1123,8 @@ fn mezzotint(params: &mut [Param]) {
     let Some(p) = row(params, "type") else { return };
     let ParamKind::Choice { options, .. } = &p.kind else { return };
     let starts: Vec<usize> = options.iter().enumerate().filter(|(_, (id, _))| MEZZOTINT_GROUP_STARTS.contains(&id.as_str())).map(|(i, _)| i).collect();
+    // Type has initial focus. Enter on the closed list still applies the dialog (#30874).
+    *p = p.clone().choice_submits_on_enter(true);
     for index in starts {
         *p = p.clone().separated_at(index);
     }
