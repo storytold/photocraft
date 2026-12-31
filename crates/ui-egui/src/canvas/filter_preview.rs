@@ -65,7 +65,7 @@ fn filter_preview_view_limit(app: &PhotocraftApp, doc: &Document, k: u32) -> u32
 /// would run (`adjust_dialog::confirmed_command`). A plain dialog previews through `adjust_preview`'s layer path where
 /// that matches the command (checked before this); every other target (a mask, the Quick Mask, a channel, a mode or
 /// layer the layer path refuses) runs the command here. A compare hold shows the original, as on the layer path.
-fn adjust_request(app: &PhotocraftApp) -> Option<(craft::ui::dialog::DialogId, String, serde_json::Value)> {
+pub(crate) fn adjust_request(app: &PhotocraftApp) -> Option<(craft::ui::dialog::DialogId, String, serde_json::Value)> {
     let open = crate::adjust_dialog::open_value(app)?;
     let hosted = crate::adjust_dialog::hosted(app, open.id)?;
     if !hosted.is_previewing() || hosted.is_comparing() {
@@ -108,6 +108,8 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         return None;
     }
     if crate::adjust_preview::on_layer(app, idx) {
+        #[cfg(not(target_arch = "wasm32"))]
+        app.filter_preview_worker.cancel_and_drain();
         return None;
     }
     // The open dialog with its Preview box on, whichever family hosts it; its key is the command.

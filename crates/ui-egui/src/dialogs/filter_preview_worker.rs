@@ -160,25 +160,37 @@ impl Worker {
         }
         Some((running.key, result))
     }
+
+    /// Cancel any running preview job and discard its result if it has already finished.
+    pub(crate) fn cancel_and_drain(&mut self) {
+        if let Some(r) = &self.running {
+            r.job.cancel();
+        }
+        let _ = self.poll();
+    }
 }
 
 /// Stop and release previews of closed dialogs even when their canvas is no longer being drawn.
 pub(crate) fn discard_closed(app: &mut crate::PhotocraftApp) {
     use craft::ui::dialog::StackDialog as _;
     use craft::ui::patterns::form_dialogs::HostedParamDialog;
-    // An open parameter dialog with its Preview box on keeps the preview alive; a smart filter edit also needs
-    // its target, read from the value the open captured.
-    let visible = app.framework.dialogs.stack().ids().any(|id| {
-        let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id) else { return false };
-        let Some(key) = dialog.key() else { return false };
-        let captured = crate::dialogs::params::captured(app, key);
-        dialog.is_previewing() && (!crate::smart_filter_dialog::is_target(&captured) || crate::smart_filter_dialog::validate_target(app, &captured).is_ok())
-    });
+    if !app.filter_preview_worker.busy() {
+        return;
+    }
+    // An open parameter or adjustment dialog with its Preview box on keeps the preview alive unless
+    // the adjustment previews through the layer path; a smart filter edit also needs its target,
+    // read from the value the open captured.
+    let adjust_on_cpu = crate::canvas::filter_preview::adjust_request(app).is_some()
+        && app.session.active_index().is_some_and(|idx| !crate::adjust_preview::on_layer(app, idx));
+    let visible = adjust_on_cpu
+        || app.framework.dialogs.stack().ids().any(|id| {
+            let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id) else { return false };
+            let Some(key) = dialog.key() else { return false };
+            let captured = crate::dialogs::params::captured(app, key);
+            dialog.is_previewing() && (!crate::smart_filter_dialog::is_target(&captured) || crate::smart_filter_dialog::validate_target(app, &captured).is_ok())
+        });
     if !visible {
-        if let Some(r) = &app.filter_preview_worker.running {
-            r.job.cancel();
-        }
-        let _ = app.filter_preview_worker.poll();
+        app.filter_preview_worker.cancel_and_drain();
     }
 }
 
