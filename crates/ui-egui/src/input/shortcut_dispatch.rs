@@ -1240,8 +1240,9 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
         if let Some(tool) = crate::tool_shortcuts::tool(id).or_else(|| keyed_tool().map(crate::panels::tool_commands::tool_of)) {
             match f.phase {
                 // A key the user gave this tool alone selects exactly it (#4086); a letter tools share picks
-                // within them (#14208, #21295).
-                FirePhase::Press => match crate::tool_shortcuts::fired_letter(app, tool) {
+                // within them (#14208, #21295). A pick from Edit › Search or a menu names one tool, so it
+                // selects exactly that tool (#32777).
+                FirePhase::Press if f.source == FireSource::Key => match crate::tool_shortcuts::fired_letter(app, tool) {
                     Some(letter) => {
                         let step = tool_step(app, f);
                         pick_tool(app, letter, step, true, f.time);
@@ -1249,6 +1250,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
                     }
                     None => crate::tool_memory::select(app, tool),
                 },
+                FirePhase::Press => crate::tool_memory::select(app, tool),
                 FirePhase::Release => {
                     crate::spring_tools::command_released(app, id, crate::tool_shortcuts::fired_letter(app, tool).unwrap_or(tool.key()), f.time)
                 }

@@ -246,6 +246,8 @@ impl PhotocraftApp {
                 warnings: warnings.clone(),
                 // Even an inline open can wait behind a prompt while the file or opening preferences change.
                 bytes: developed.then(|| std::sync::Arc::new(bytes.to_vec())),
+                // Decoded from `bytes`: nothing says the file at `path` is what they were read from.
+                file: None,
                 slot,
                 order,
                 question,
