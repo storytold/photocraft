@@ -20,7 +20,10 @@ fn export_as_lists_the_flat_save_formats() {
         assert!(FORMATS.iter().any(|(id, _)| *id == format), "Export As does not list .{format}");
         assert!(dialog_formats().iter().any(|entry| entry.id == format), "Export As has no dialog entry for .{format}");
         let fields = Map::from_iter([(String::from("format"), json!(format)), (String::from("scale"), json!(100))]);
-        assert!(default_export_document(&app.session.active().unwrap().doc, &fields, None).is_ok(), "Export As cannot encode .{format}");
+        let document = default_export_document(&app.session.active().unwrap().doc, &fields, None).unwrap();
+        let encoded = photocraft_io::export(&document, &format!("out.{format}"), &settings(&fields).io_options())
+            .unwrap_or_else(|error| panic!("Export As cannot encode .{format}: {error}"));
+        assert!(!encoded.bytes.is_empty(), "Export As produced an empty .{format} file");
     }
 }
 
