@@ -584,6 +584,11 @@ type.openType.numerals.proportionalLining
 type.openType.numerals.tabularLining
 type.openType.numerals.proportionalOldstyle
 type.openType.numerals.tabularOldstyle
+type.openType.position.default
+type.openType.position.superior
+type.openType.position.inferior
+type.openType.position.numerator
+type.openType.position.denominator
 type.createWorkPath
 type.convertToShape
 type.rasterizeTypeLayer

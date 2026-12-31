@@ -1229,6 +1229,65 @@ impl NumeralsStyle {
     }
 }
 
+/// OpenType tags of the Position list (Properties › Type Options): each position turns its own tags on and the others off.
+/// Subscript/Inferior asks for the font's subscripts (`subs`) and, for a font that has only those, its scientific inferiors
+/// (`sinf`); a glyph the first replaced is not replaced again.
+pub const POSITION_FEATURE_TAGS: [&str; 5] = ["sups", "subs", "sinf", "numr", "dnom"];
+
+/// One entry of the Position list: the default position or one of the font's own raised, lowered or fraction forms. The
+/// scaled superscript and subscript of the Character panel (`FontBaseline`) are a separate setting and stay as they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenTypePosition {
+    Default,
+    Superior,
+    Inferior,
+    Numerator,
+    Denominator,
+}
+
+impl OpenTypePosition {
+    /// Every entry, in the list's order.
+    pub const ALL: [Self; 5] = [Self::Default, Self::Superior, Self::Inferior, Self::Numerator, Self::Denominator];
+
+    /// Command-id suffix after `type.openType.position.`.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Superior => "superior",
+            Self::Inferior => "inferior",
+            Self::Numerator => "numerator",
+            Self::Denominator => "denominator",
+        }
+    }
+
+    /// The entry's label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Default Position",
+            Self::Superior => "Superscript/Superior",
+            Self::Inferior => "Subscript/Inferior",
+            Self::Numerator => "Numerator",
+            Self::Denominator => "Denominator",
+        }
+    }
+
+    /// Parse a `type.openType.position.*` suffix.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|position| position.id() == id)
+    }
+
+    /// OpenType tags this position turns on (the other [`POSITION_FEATURE_TAGS`] are cleared).
+    pub const fn tags(self) -> &'static [&'static str] {
+        match self {
+            Self::Default => &[],
+            Self::Superior => &["sups"],
+            Self::Inferior => &["subs", "sinf"],
+            Self::Numerator => &["numr"],
+            Self::Denominator => &["dnom"],
+        }
+    }
+}
+
 /// OpenType tags of Type › OpenType's Japanese glyph forms (`jp78`, `expt`, `trad`): at most one
 /// is on per run.
 pub const JAPANESE_FORM_TAGS: [&str; 3] = ["jp78", "expt", "trad"];
@@ -1387,6 +1446,32 @@ fn set_numerals(s: &mut Session, p: &Value, style: NumeralsStyle) -> Result<Valu
         Ok(())
     })?;
     Ok(json!({"numerals": style.id()}))
+}
+
+/// Which Position entry matches `st`'s position tags? `None` when the mix is not an entry (tags set another way).
+pub fn position_of(st: &photocraft_doc::text::CharStyle) -> Option<OpenTypePosition> {
+    OpenTypePosition::ALL.into_iter().find(|position| POSITION_FEATURE_TAGS.iter().all(|tag| feature_on(st, tag) == position.tags().contains(tag)))
+}
+
+/// Position at character `ci` of `t` (same run pick as [`feature_on_at`]).
+pub fn position_at(t: &TextLayer, ci: usize) -> Option<OpenTypePosition> {
+    style_at(t, ci).and_then(|st| position_of(&st))
+}
+
+fn apply_position(st: &mut photocraft_doc::text::CharStyle, position: OpenTypePosition) {
+    let on = position.tags();
+    for tag in POSITION_FEATURE_TAGS {
+        set_feature(st, tag, on.contains(&tag));
+    }
+}
+
+/// The Position list's entries: one either-or value per run, set on every target as one history step.
+fn set_position(s: &mut Session, p: &Value, position: OpenTypePosition) -> Result<Value> {
+    with_opentype_targets(s, p, |t, (a, b)| {
+        style_range(t, a.min(b), a.max(b), &|st| apply_position(st, position));
+        Ok(())
+    })?;
+    Ok(json!({"position": position.id()}))
 }
 
 /// The type layer and character a toggle's default direction reads: the active layer among the
@@ -2559,6 +2644,11 @@ pub fn specs() -> Vec<CommandSpec> {
             p,
             NumeralsStyle::TabularOldstyle
         )),
+        spec!("type.openType.position.default", "Default Position", &[], NP, has_format_target, |s, p| set_position(s, p, OpenTypePosition::Default)),
+        spec!("type.openType.position.superior", "Superscript/Superior", &[], NP, has_format_target, |s, p| set_position(s, p, OpenTypePosition::Superior)),
+        spec!("type.openType.position.inferior", "Subscript/Inferior", &[], NP, has_format_target, |s, p| set_position(s, p, OpenTypePosition::Inferior)),
+        spec!("type.openType.position.numerator", "Numerator", &[], NP, has_format_target, |s, p| set_position(s, p, OpenTypePosition::Numerator)),
+        spec!("type.openType.position.denominator", "Denominator", &[], NP, has_format_target, |s, p| set_position(s, p, OpenTypePosition::Denominator)),
         spec!("type.createWorkPath", "Create Work Path", &["Type"], LP, |s| work_path_target(s, &Value::Null).map(|_| ()), create_work_path),
         spec!("type.convertToShape", "Convert to Shape", &["Type"], CP, |s| selected_convert_enabled(s, "type.convertToShape"), convert_to_shape),
         spec!(

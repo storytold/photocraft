@@ -3,19 +3,20 @@ use craft::text::ui::DocUnit;
 use craft::text::ui::character::{CharacterControls, OpenTypeRow, ParagraphControls};
 use craft::text::ui::type_bar::TypeBarChange;
 use craft::text::ui::type_options::{TextAntiAlias, TextOrientation, TypeOptionWords};
-use craft::ui::buttons::ToggleButton;
+use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::Segmented;
-use craft::ui::contract::{Bind, Entry, GlyphLabel, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
+use craft::ui::contract::{Bind, Entry, GlyphLabel, LabelKind, PopupKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, Trigger};
 use craft::ui::display::Text;
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
+use craft::ui::menu::Menu;
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::{Env, UnitKind};
 use craft::ui::sections::Section;
 use craft::ui::style::TypeRole;
-use photocraft_engine::type_extra_cmds::{KANA_FEATURE_TAG, PROPORTIONAL_METRICS_COMMAND, ROMAN_ITALIC_FEATURE_TAG};
+use photocraft_engine::type_extra_cmds::{KANA_FEATURE_TAG, NumeralsStyle, OpenTypePosition, PROPORTIONAL_METRICS_COMMAND, ROMAN_ITALIC_FEATURE_TAG};
 
-use super::defaults::{apply, apply_defaults, formatting_params, opentype_props, target, target_text};
+use super::defaults::{apply, apply_defaults, formatting_params, formatting_targets, opentype_props, remember_opentype_result, target, target_text};
 use super::editing::{edit_home, name_edit_history};
 use super::{PhotocraftApp, fonts, json, values};
 
@@ -283,7 +284,155 @@ fn type_options(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let orientation = Segmented::new(words.orientation.clone(), Bind::given(Mixed::Same(values::orientation(app))), &orientation_entries).show(ui);
         edits.extend(orientation.events.map(TypeBarChange::Orientation));
         values::apply_bar_events(app, &edits);
+        opentype_lists(app, ui);
     });
+}
+
+/// The Figure list's styles in the reference application's order (#31509); `Default` reads "Default Figure" there.
+pub(crate) const FIGURE_STYLES: [NumeralsStyle; 5] = [
+    NumeralsStyle::Default,
+    NumeralsStyle::TabularLining,
+    NumeralsStyle::ProportionalOldstyle,
+    NumeralsStyle::ProportionalLining,
+    NumeralsStyle::TabularOldstyle,
+];
+
+/// The Figure list's word for a style.
+fn figure_label(style: NumeralsStyle) -> &'static str {
+    if style == NumeralsStyle::Default { tl!("Default Figure") } else { tl!(style.label()) }
+}
+
+/// The character styles the Type Options lists describe and their commands format: the runs of the edited layer's
+/// selected characters (else all its runs), else every run of every selected type layer (`formatting_targets`).
+fn formatted_styles(app: &PhotocraftApp) -> Vec<photocraft_doc::text::CharStyle> {
+    let mut styles = Vec::new();
+    for (text, range) in formatting_targets(app) {
+        let byte = |ci: usize| text.text.char_indices().nth(ci).map_or(text.text.len(), |(at, _)| at);
+        let bytes = range.map(|[a, b]| (byte(a), byte(b)));
+        let mut at = 0usize;
+        for run in text.char_runs() {
+            let end = at.saturating_add(run.len);
+            if bytes.is_none_or(|(a, b)| at < b && end > a) {
+                styles.push(run.style);
+            }
+            at = end;
+        }
+    }
+    styles
+}
+
+/// The one value every style has, `None` where they differ or one of them has none (the lists' mixed row). No style at
+/// all, an empty layer, reads as `empty`.
+fn shared_value<T: PartialEq>(styles: &[photocraft_doc::text::CharStyle], empty: T, of: impl Fn(&photocraft_doc::text::CharStyle) -> Option<T>) -> Option<T> {
+    let mut values = styles.iter().map(of);
+    let Some(first) = values.next() else { return Some(empty) };
+    let first = first?;
+    values.all(|value| value.as_ref() == Some(&first)).then_some(first)
+}
+
+/// The figure style the Figure list shows: the one all formatted runs have, `None` (the mixed row) where they differ, or
+/// have one of the Type › OpenType › Numerals styles the list does not offer.
+pub(crate) fn shown_figure(app: &PhotocraftApp) -> Option<NumeralsStyle> {
+    shared_value(&formatted_styles(app), NumeralsStyle::Default, photocraft_engine::type_extra_cmds::numerals_style_of)
+        .filter(|style| FIGURE_STYLES.contains(style))
+}
+
+/// The position the Position list shows: the one all formatted runs have, `None` (the mixed row) where they differ.
+pub(crate) fn shown_position(app: &PhotocraftApp) -> Option<OpenTypePosition> {
+    shared_value(&formatted_styles(app), OpenTypePosition::Default, photocraft_engine::type_extra_cmds::position_of)
+}
+
+/// The command of stylistic set `n` (1 to 20).
+fn stylistic_set_command(n: usize) -> String {
+    format!("type.openType.stylisticSets.set{n}")
+}
+
+/// The Stylistic Sets menu's entries, Set 1 to Set 20: checked and greyed as the Type › OpenType › Stylistic Sets rows
+/// are, so a set the font lacks is greyed. Several can be checked at once.
+pub(crate) fn stylistic_set_entries(app: &PhotocraftApp) -> Vec<Entry<usize>> {
+    (1..=photocraft_engine::type_extra_cmds::STYLISTIC_SET_TAGS.len())
+        .map(|n| {
+            let id = stylistic_set_command(n);
+            let on = crate::view_cmds::checked(app, &id).unwrap_or(false);
+            Entry::new(n, format!("{} {n}", tl!("Set"))).checked(on).enabled(crate::menus::is_enabled_after_transform(app, &id))
+        })
+        .collect()
+}
+
+/// Runs a Type › OpenType command of the lists on the Type Options scope (`formatting_params`): one history step on the
+/// edited layer's selected characters, else on every selected type layer. New type takes the choice too.
+fn run_opentype_choice(app: &mut PhotocraftApp, id: &str, extra: serde_json::Value) -> Option<serde_json::Value> {
+    let mut params = formatting_params(app)?;
+    if let (Some(params), Some(extra)) = (params.as_object_mut(), extra.as_object()) {
+        params.extend(extra.clone());
+    }
+    match app.run(id, params) {
+        Ok(result) => Some(result),
+        Err(e) => {
+            app.ui.status = e;
+            app.ui.status_error = true;
+            None
+        }
+    }
+}
+
+/// A click on Set `n` of the Stylistic Sets menu: the set goes on where the menu showed it off, and off where on.
+pub(crate) fn pick_stylistic_set(app: &mut PhotocraftApp, n: usize) {
+    let id = stylistic_set_command(n);
+    if !crate::menus::is_enabled_after_transform(app, &id) {
+        return;
+    }
+    let on = crate::view_cmds::checked(app, &id).unwrap_or(false);
+    if let Some(result) = run_opentype_choice(app, &id, json!({"on": !on})) {
+        remember_opentype_result(app, &result);
+    }
+}
+
+/// A pick in the Figure list.
+pub(crate) fn pick_figure(app: &mut PhotocraftApp, style: NumeralsStyle) {
+    if let Some(result) = run_opentype_choice(app, &format!("type.openType.numerals.{}", style.id()), json!({})) {
+        remember_opentype_result(app, &result);
+    }
+}
+
+/// A pick in the Position list: the position's own font feature goes on and the other positions' go off.
+pub(crate) fn pick_position(app: &mut PhotocraftApp, position: OpenTypePosition) {
+    if run_opentype_choice(app, &format!("type.openType.position.{}", position.id()), json!({})).is_some() {
+        let features: serde_json::Map<String, serde_json::Value> =
+            photocraft_engine::type_extra_cmds::POSITION_FEATURE_TAGS.into_iter().map(|tag| (tag.into(), json!(position.tags().contains(&tag)))).collect();
+        apply_defaults(app, &json!({"features": features}));
+    }
+}
+
+/// A list of Type Options whose first row, greyed, stands for mixed values (`None`): the list shows it where the
+/// formatted text has no single value.
+fn list_with_mixed_row<T: Copy + PartialEq + Send + Sync + 'static>(
+    ui: &mut egui::Ui,
+    name: &'static str,
+    shown: Option<T>,
+    rows: &[(T, &'static str)],
+) -> Option<T> {
+    let mut entries = vec![Entry::new(None, tl!("Mixed")).enabled(false)];
+    entries.extend(rows.iter().map(|&(value, label)| Entry::new(Some(value), label)));
+    let out = Field::new(name).show(ui, |ui, _| Select::new(name, Bind::given(Mixed::Same(shown)), &entries).sizing(Sizing::FillWidth).show(ui).events);
+    out.inner.unwrap_or_default().committed().copied().flatten()
+}
+
+/// Type Options' OpenType rows (#31509): the Stylistic Sets menu, the Figure list and the Position list.
+fn opentype_lists(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let sets = stylistic_set_entries(app);
+    let button = Button::new(tl!("Stylistic Sets")).tooltip(tl!("Choose the font's stylistic sets")).popup(PopupKind::Menu).show(ui).response;
+    if let Some(n) = Menu::new(tl!("Stylistic Sets")).opened_by(&button, Trigger::Click).pick(ui, &sets).picked {
+        pick_stylistic_set(app, n);
+    }
+    let figures: Vec<(NumeralsStyle, &'static str)> = FIGURE_STYLES.iter().map(|&style| (style, figure_label(style))).collect();
+    if let Some(style) = list_with_mixed_row(ui, tl!("Figure"), shown_figure(app), &figures) {
+        pick_figure(app, style);
+    }
+    let positions: Vec<(OpenTypePosition, &'static str)> = OpenTypePosition::ALL.iter().map(|&position| (position, tl!(position.label()))).collect();
+    if let Some(position) = list_with_mixed_row(ui, tl!("Position"), shown_position(app), &positions) {
+        pick_position(app, position);
+    }
 }
 
 #[cfg(test)]
@@ -333,3 +482,7 @@ mod character_panel_east_asian_opentype_tests;
 #[cfg(test)]
 #[path = "paragraph_panel_entry_alert_tests.rs"]
 mod paragraph_panel_entry_alert_tests;
+
+#[cfg(test)]
+#[path = "../../panels/type_opentype_lists_tests.rs"]
+mod type_opentype_lists_tests;
