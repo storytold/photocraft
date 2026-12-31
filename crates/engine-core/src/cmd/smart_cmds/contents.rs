@@ -261,11 +261,13 @@ pub(super) fn convert_to_embedded_layers(s: &mut Session, ids: &[LayerId]) -> Re
     Ok(json!({"layer": first.0, "instances": changed.iter().map(|(l, _)| l.0).collect::<Vec<_>>(), "warnings": warnings}))
 }
 
-/// The longest file name component `convert_to_linked_folder` writes, leaving room for the
-/// atomic writer's temporary suffix within a 255-byte file name limit.
+/// The longest file name component `convert_to_linked_folder` writes, leaving room within a
+/// 255-byte file name limit.
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_LINKED_FILE_NAME_BYTES: usize = 240;
 
 /// Extension of an embedded smart object's file name (`.xcf.gz` counts as one extension).
+#[cfg(not(target_arch = "wasm32"))]
 fn embedded_extension(embedded_name: &str) -> Option<&str> {
     let tail = embedded_name.len().checked_sub(".xcf.gz".len());
     if tail.is_some_and(|at| embedded_name.as_bytes()[at..].eq_ignore_ascii_case(b".xcf.gz")) {
@@ -279,6 +281,7 @@ fn embedded_extension(embedded_name: &str) -> Option<&str> {
 
 /// Validates that `layer_name` can be used as a file name inside a chosen folder without path
 /// traversal or invalid file-name characters.
+#[cfg(not(target_arch = "wasm32"))]
 fn validate_linked_file_name(layer_name: &str) -> Result<()> {
     let invalid = || other(format!("Cannot convert layer \"{layer_name}\" to linked: its name is not a valid file name"));
     if layer_name.is_empty()
@@ -296,6 +299,7 @@ fn validate_linked_file_name(layer_name: &str) -> Result<()> {
 
 /// Validates a finished file-name component and verifies that joining it onto `folder_path` stays
 /// strictly inside `folder_path`.
+#[cfg(not(target_arch = "wasm32"))]
 fn checked_folder_child(folder_path: &std::path::Path, layer_name: &str, candidate: &str) -> Result<std::path::PathBuf> {
     let invalid = || other(format!("Cannot convert layer \"{layer_name}\" to linked: its name is not a valid file name"));
     if candidate.is_empty()
@@ -320,8 +324,9 @@ fn checked_folder_child(folder_path: &std::path::Path, layer_name: &str, candida
 
 /// Convert to Linked for several embedded smart objects into `folder` in one history step (#26919).
 /// Validates every selected layer's name and reads its contents before writing any file; existing
-/// files are never overwritten (duplicates receive `-1`, `-2`, ...). Each converted layer gets its
-/// own file and a fresh `contents_id`, even when copies previously shared contents.
+/// files are never overwritten (duplicates receive `-1`, `-2`, ... via atomic exclusive creation).
+/// Each converted layer gets its own file and a fresh `contents_id`, even when copies previously
+/// shared contents.
 pub(super) fn convert_to_linked_folder(s: &mut Session, ids: &[LayerId], folder: &str) -> Result<Value> {
     let first = *ids.first().ok_or_else(|| other("no embedded smart object selected"))?;
     let folder_path = std::path::Path::new(folder);
@@ -340,17 +345,26 @@ pub(super) fn convert_to_linked_folder(s: &mut Session, ids: &[LayerId], folder:
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-        let mut used_names = std::collections::HashSet::<String>::new();
-        let mut plan: Vec<(LayerId, std::path::PathBuf, String, Arc<Vec<u8>>)> = Vec::with_capacity(ids.len());
+        use std::io::Write as _;
 
+        struct ValidatedLinkedLayer {
+            id: LayerId,
+            layer_name: String,
+            stem: String,
+            ext: Option<String>,
+            bytes: Arc<Vec<u8>>,
+        }
+
+        // Phase 1: validate every layer name and read all embedded contents before touching disk.
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let mut validated: Vec<ValidatedLinkedLayer> = Vec::with_capacity(ids.len());
         for &id in ids {
             let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
             let layer_name = layer.name.as_str();
             validate_linked_file_name(layer_name)?;
             let (embedded_name, bytes) = contents_of(doc, id)?;
-            let ext = embedded_extension(&embedded_name);
-            let stem = match ext {
+            let ext = embedded_extension(&embedded_name).map(str::to_owned);
+            let stem = match ext.as_deref() {
                 Some(ext) => {
                     let dot_ext = format!(".{ext}");
                     if layer_name.len() > dot_ext.len()
@@ -370,47 +384,78 @@ pub(super) fn convert_to_linked_folder(s: &mut Session, ids: &[LayerId], folder:
                 }
                 None => layer_name,
             };
-
-            let mut suffix: Option<usize> = None;
-            let (candidate, full_path) = loop {
-                let candidate = match (suffix, ext) {
-                    (None, Some(ext)) => format!("{stem}.{ext}"),
-                    (Some(n), Some(ext)) => format!("{stem}-{n}.{ext}"),
-                    (None, None) => stem.to_string(),
-                    (Some(n), None) => format!("{stem}-{n}"),
-                };
-                let full_path = checked_folder_child(folder_path, layer_name, &candidate)?;
-                let key = candidate.to_lowercase();
-                if !used_names.contains(&key) && std::fs::symlink_metadata(&full_path).is_err() {
-                    break (candidate, full_path);
-                }
-                suffix = Some(match suffix {
-                    None => 1,
-                    Some(n) => n.checked_add(1).ok_or_else(|| other(format!("Cannot find a free file name for layer \"{layer_name}\"")))?,
-                });
+            let base_candidate = match ext.as_deref() {
+                Some(ext) => format!("{stem}.{ext}"),
+                None => stem.to_string(),
             };
-            used_names.insert(candidate.to_lowercase());
-            let path_str = full_path.to_string_lossy().into_owned();
-            plan.push((id, full_path, path_str, bytes));
+            checked_folder_child(folder_path, layer_name, &base_candidate)?;
+            validated.push(ValidatedLinkedLayer { id, layer_name: layer_name.to_string(), stem: stem.to_string(), ext, bytes });
         }
 
-        // Write every file before mutating the document; remove any files written so far on error.
-        let mut written_files: Vec<std::path::PathBuf> = Vec::with_capacity(plan.len());
-        for (_, full_path, path_str, bytes) in &plan {
-            if let Err(err) = crate::file_cmds::write_file(path_str, bytes) {
-                for p in &written_files {
-                    let _ = std::fs::remove_file(p);
-                }
-                return Err(err);
+        // Phase 2: atomically create each file with O_CREAT|O_EXCL so existing files are never
+        // overwritten, retrying with -1, -2, ... only on AlreadyExists.
+        let mut used_names = std::collections::HashSet::<String>::new();
+        let mut written_files: Vec<std::path::PathBuf> = Vec::with_capacity(validated.len());
+        let mut plan: Vec<(LayerId, String)> = Vec::with_capacity(validated.len());
+        let cleanup = |files: &[std::path::PathBuf]| {
+            for p in files {
+                let _ = std::fs::remove_file(p);
             }
+        };
+
+        for ValidatedLinkedLayer { id, layer_name, stem, ext, bytes } in validated {
+            let mut suffix: Option<usize> = None;
+            let (candidate, full_path, mut file) = loop {
+                let candidate = match (suffix, ext.as_deref()) {
+                    (None, Some(ext)) => format!("{stem}.{ext}"),
+                    (Some(n), Some(ext)) => format!("{stem}-{n}.{ext}"),
+                    (None, None) => stem.clone(),
+                    (Some(n), None) => format!("{stem}-{n}"),
+                };
+                let full_path = match checked_folder_child(folder_path, &layer_name, &candidate) {
+                    Ok(p) => p,
+                    Err(err) => {
+                        cleanup(&written_files);
+                        return Err(err);
+                    }
+                };
+                let key = candidate.to_lowercase();
+                if !used_names.contains(&key) {
+                    match std::fs::OpenOptions::new().write(true).create_new(true).open(&full_path) {
+                        Ok(file) => break (candidate, full_path, file),
+                        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                        Err(err) => {
+                            cleanup(&written_files);
+                            return Err(other(format!("{}: {err}", full_path.display())));
+                        }
+                    }
+                }
+                suffix = match suffix {
+                    None => Some(1),
+                    Some(n) => match n.checked_add(1) {
+                        Some(next) => Some(next),
+                        None => {
+                            cleanup(&written_files);
+                            return Err(other(format!("Cannot find a free file name for layer \"{layer_name}\"")));
+                        }
+                    },
+                };
+            };
             written_files.push(full_path.clone());
+            if let Err(err) = file.write_all(&bytes).and_then(|()| file.flush()) {
+                drop(file);
+                cleanup(&written_files);
+                return Err(other(format!("{}: {err}", full_path.display())));
+            }
+            used_names.insert(candidate.to_lowercase());
+            plan.push((id, full_path.to_string_lossy().into_owned()));
         }
 
         let ctx = s.inline_edit_ctx();
         let edit_result = s.edit("Convert Smart Object to Linked", |doc, _| {
             let mut warnings = std::collections::BTreeSet::new();
             let mut old_contents = Vec::with_capacity(plan.len());
-            for (id, _, path_str, _) in &plan {
+            for (id, path_str) in &plan {
                 let cid = smart(doc, *id)?.contents_id;
                 if !old_contents.contains(&cid) {
                     old_contents.push(cid);
@@ -432,14 +477,12 @@ pub(super) fn convert_to_linked_folder(s: &mut Session, ids: &[LayerId], folder:
         let (parent, remaining, warnings) = match edit_result {
             Ok(ok) => ok,
             Err(err) => {
-                for p in &written_files {
-                    let _ = std::fs::remove_file(p);
-                }
+                cleanup(&written_files);
                 return Err(err);
             }
         };
 
-        let converted_layers: Vec<LayerId> = plan.iter().map(|(id, _, _, _)| *id).collect();
+        let converted_layers: Vec<LayerId> = plan.iter().map(|(id, _)| *id).collect();
         for (contents_id, left) in remaining {
             if let Some(&keeper) = left.first() {
                 for l in s.smart_links.iter_mut().filter(|l| l.parent == parent && l.contents_id == contents_id && converted_layers.contains(&l.layer)) {
@@ -450,8 +493,8 @@ pub(super) fn convert_to_linked_folder(s: &mut Session, ids: &[LayerId], folder:
             }
         }
 
-        let instances: Vec<u64> = plan.iter().map(|(id, _, _, _)| id.0).collect();
-        let paths: Vec<String> = plan.iter().map(|(_, _, path_str, _)| crate::file_cmds::forward_slashes(path_str.clone())).collect();
+        let instances: Vec<u64> = plan.iter().map(|(id, _)| id.0).collect();
+        let paths: Vec<String> = plan.iter().map(|(_, path_str)| crate::file_cmds::forward_slashes(path_str.clone())).collect();
         Ok(json!({"layer": first.0, "instances": instances, "paths": paths, "warnings": warnings}))
     }
 }
