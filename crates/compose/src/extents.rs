@@ -9,6 +9,16 @@ use super::{
 /// Bounds of a layer's own pixels (union over group children; the canvas
 /// for fill layers; an artboard's board).
 pub fn layer_bounds(layer: &Layer, canvas: Rect) -> Rect {
+    layer_bounds_with(layer, canvas, bounds::content_bounds)
+}
+
+/// Like [`layer_bounds`], measuring pixel surfaces by opacity (`painted_bounds`) so erased
+/// clear pixels that keep their colour do not expand the bounds (#29295).
+pub fn painted_layer_bounds(layer: &Layer, canvas: Rect) -> Rect {
+    layer_bounds_with(layer, canvas, bounds::painted_bounds)
+}
+
+fn layer_bounds_with(layer: &Layer, canvas: Rect, surface_bounds: fn(&photocraft_raster::Surface) -> Rect) -> Rect {
     if let Some(f) = &layer.frame {
         // Empty placeholders are shell overlays, so they must not schedule a full frame-sized
         // mask/composite on either renderer (particularly on 24+ MP documents).
@@ -29,7 +39,7 @@ pub fn layer_bounds(layer: &Layer, canvas: Rect) -> Rect {
     match &layer.content {
         LayerContent::Group(g) if g.artboard.is_some() => g.artboard.as_ref().map_or(Rect::EMPTY, |a| a.rect),
         LayerContent::Group(g) => g.children.iter().filter(|c| c.visible).fold(frame_stroke_bounds(layer, canvas), |acc, c| {
-            let b = layer_bounds(c, canvas);
+            let b = layer_bounds_with(c, canvas, surface_bounds);
             if b.is_empty() {
                 acc
             } else if acc.is_empty() {
@@ -41,7 +51,7 @@ pub fn layer_bounds(layer: &Layer, canvas: Rect) -> Rect {
         // A filter layer changes what is beneath it anywhere on the canvas, and spreads it.
         LayerContent::Fill(_) | LayerContent::Filter(_) => canvas,
         _ => {
-            let b = layer.surface().map_or(Rect::EMPTY, bounds::content_bounds);
+            let b = layer.surface().map_or(Rect::EMPTY, surface_bounds);
             let b = match &layer.content {
                 LayerContent::Shape(sh) => {
                     let p = shape_bounds(sh).map(|r| r.intersect(&canvas)).unwrap_or(Rect::EMPTY);

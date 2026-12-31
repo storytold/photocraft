@@ -129,3 +129,74 @@ fn layer_edges_frame_only_the_visible_half_after_erasing() {
         assert!(super::transform_controls::layer_edges(&app, 0).is_none(), "{depth}-bit: fully erased layer has no Layer Edges");
     }
 }
+
+#[test]
+fn layer_edges_preserve_group_frame_stroke_shape_effects_and_shapeless_children() {
+    use photocraft_color::blend::BlendMode;
+    use photocraft_color::{Color, PixelFormat};
+    use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath, VectorMask};
+    use photocraft_doc::{Effect, Fill, FxCommon, FxPaint, Layer, StrokeFx, StrokePosition};
+    use photocraft_raster::Surface;
+
+    let mut app = app(8);
+    let ctx = context(1.0);
+    let canvas = DRect::new(0, 0, 600, 400);
+
+    // 1. Empty imported Photoshop Frame (`Group::frame_stroke` with `Layer::frame == None`).
+    let mut frame = Layer::group("Imported Frame", vec![]);
+    frame.vector_mask = Some(VectorMask::new(Path::new(vec![Subpath::polygon(&[(120.0, 80.0), (220.0, 80.0), (220.0, 160.0), (120.0, 160.0)])])));
+    if let LayerContent::Group(g) = &mut frame.content {
+        g.frame_stroke = Some(ShapeStroke { width: 4.0, align: StrokeAlign::Outside, paint: Fill::Solid(Color::rgb(0.0, 0.0, 1.0)), ..Default::default() });
+    }
+    let frame_expected = photocraft_compose::layer_bounds(&frame, canvas);
+    assert!(!frame_expected.is_empty(), "empty stroked frame should have non-empty bounds");
+
+    // 2. Group containing a cached shape with a transparent fill (empty `painted_bounds`) and a Stroke effect.
+    let shape_rect = DRect::new(50, 60, 150, 140);
+    let mut shape = Layer::new(
+        "Transparent Shape",
+        LayerContent::Shape(ShapeLayer {
+            path: Path::new(vec![Subpath::polygon(&[(50.0, 60.0), (150.0, 60.0), (150.0, 140.0), (50.0, 140.0)])]),
+            fill: Some(Fill::Solid(Color::rgba(1.0, 0.0, 0.0, 0.0))),
+            cache: Some(Surface::new(PixelFormat::RGBA8)),
+            ..Default::default()
+        }),
+    );
+    shape.effects.items = vec![Effect::Stroke(StrokeFx {
+        common: FxCommon::new(BlendMode::Normal, 1.0),
+        size: 4.0,
+        position: StrokePosition::Outside,
+        paint: FxPaint::Color(Color::rgb(1.0, 0.0, 0.0)),
+        overprint: false,
+        fill: Default::default(),
+    })];
+    assert!(photocraft_compose::bounds::painted_bounds(shape.surface().unwrap()).is_empty());
+    let shape_group = Layer::group("Shape Group", vec![shape]);
+
+    // 3. Group containing a shapeless raster child (Transparency Shapes Layer off + Color Overlay).
+    let mut shapeless_child = Layer::new("Shapeless Raster", LayerContent::Raster(Surface::new(PixelFormat::RGBA8)));
+    shapeless_child.advanced.transparency_shapes = false;
+    shapeless_child.effects.items = vec![Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), color: Color::rgb(1.0, 0.0, 0.0) }];
+    let shapeless_child_id = shapeless_child.id;
+    let shapeless_group = Layer::group("Shapeless Group", vec![shapeless_child]);
+
+    let (frame_id, shape_group_id, shapeless_group_id) = (frame.id, shape_group.id, shapeless_group.id);
+    {
+        let doc = std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
+        doc.layers.push(frame);
+        doc.layers.push(shape_group);
+        doc.layers.push(shapeless_group);
+    }
+
+    app.run("layer.select", json!({"layer": frame_id.0})).unwrap();
+    assert_edges(&mut app, &ctx, 0, true, frame_expected);
+
+    app.run("layer.select", json!({"layer": shape_group_id.0})).unwrap();
+    assert_edges(&mut app, &ctx, 0, true, shape_rect);
+
+    app.run("layer.select", json!({"layer": shapeless_group_id.0})).unwrap();
+    assert_edges(&mut app, &ctx, 0, true, canvas);
+
+    app.run("layer.select", json!({"layer": shapeless_child_id.0})).unwrap();
+    assert_edges(&mut app, &ctx, 0, true, canvas);
+}
