@@ -770,6 +770,11 @@ impl Session {
         let mut doc = (*before).clone();
         let mut active = st.active_layer;
         let r = f(&mut doc, &mut active)?;
+        // Without an artboard there is no shown position to keep, so the first one made later counts from the
+        // canvas corner: growth with no board (Auto-Align Layers) or deleting the last one leaves no shift (#31362).
+        if !doc.has_artboards() {
+            doc.artboard_origin = [0, 0];
+        }
         if !prepared {
             Self::prepare_edit_document(&before, &mut doc, restrict, filter_mask_layer, &ctx)?;
         }
