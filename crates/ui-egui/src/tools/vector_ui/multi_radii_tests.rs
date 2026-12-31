@@ -103,6 +103,39 @@ fn the_shown_rectangles_own_radius_typed_again_reaches_the_others() {
 }
 
 #[test]
+fn a_corners_field_sets_one_corner_also_to_the_radius_the_others_have() {
+    // "5" is also the first key of "50".
+    for (label, i) in [("Top Left", 0), ("Top Right", 1), ("Bottom Right", 2), ("Bottom Left", 3)] {
+        for text in ["5", "50"] {
+            let (mut h, ids) = panel(&[("rect", [5.0; 4]), ("rect", [1.0, 2.0, 3.0, 4.0])], 2);
+            type_into(&mut h, label, text);
+            let mut want = [[5.0; 4], [1.0, 2.0, 3.0, 4.0]];
+            for corners in &mut want {
+                corners[i] = text.parse().unwrap();
+            }
+            assert_eq!(radii(&h, &ids), want, "{label}: {text}");
+        }
+    }
+}
+
+#[test]
+fn the_corner_radius_field_sets_all_corners_also_to_the_radius_three_have() {
+    let (mut h, ids) = panel(&[("rect", [8.0, 8.0, 8.0, 0.0]), ("rect", [1.0, 2.0, 3.0, 4.0])], 2);
+    type_into(&mut h, "Corner radius", "8");
+    assert_eq!(radii(&h, &ids), [[8.0; 4], [8.0; 4]]);
+}
+
+#[test]
+fn an_arrow_step_leaves_whole_radii() {
+    let (mut h, ids) = panel(&[("rect", [0.0; 4]), ("rect", [1.0, 2.0, 3.0, 4.0])], 2);
+    h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().as_deref() == Some("Top Right")).unwrap().click();
+    h.run_steps(1);
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(3);
+    assert_eq!(radii(&h, &ids), [[0.0, 1.0, 0.0, 0.0], [1.0, 1.0, 3.0, 4.0]]);
+}
+
+#[test]
 fn a_locked_rectangle_keeps_its_radius() {
     let (mut h, ids) = panel(&[("rect", [0.0; 4]), ("rect", [0.0; 4])], 2);
     h.state_mut().run("layer.setProps", json!({"layer": ids[1].0, "locks": {"all": true}})).unwrap();

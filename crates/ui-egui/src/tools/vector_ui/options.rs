@@ -592,14 +592,22 @@ fn rect_with_ellipse(st: &photocraft_engine::DocState) -> bool {
     any(|live| matches!(live, Doc::Rect { .. })) && any(|live| matches!(live, Doc::Ellipse { .. }))
 }
 
-/// The corners an edit to `new` sets, for the other selected rectangles. A corner's own field changes one corner; the
-/// Corner radius field sets all four, also to the radius the shown rectangle already has, unless `running`: then the
-/// gesture has applied that radius and only commits it.
-fn edited_corners(shown: [f64; 4], new: [f64; 4], running: bool) -> [Option<f64>; 4] {
-    let differs = |i: usize| (new[i] - shown[i]).abs() > f64::EPSILON;
-    let count = (0..4).filter(|i| differs(*i)).count();
-    let all = count > 1 || (count == 0 && !running && new.iter().all(|r| (r - new[0]).abs() <= f64::EPSILON));
-    std::array::from_fn(|i| (all || differs(i)).then(|| f64::from((new[i] as f32).max(0.0))))
+/// How far off each corner's radius is given to the panel while an edit also reaches other rectangles. The panel reports the
+/// four radii and not the field: a corner's own field hands the other three back as given, Corner radius hands back none.
+/// Far below the decimals the fields show.
+const CORNER_MARKS: [f64; 4] = [1e-9, 2e-9, 3e-9, 4e-9];
+
+/// `radii` as the panel gets them, see [`CORNER_MARKS`].
+fn marked(radii: [f64; 4]) -> [f64; 4] {
+    std::array::from_fn(|i| radii[i] + CORNER_MARKS[i])
+}
+
+/// The corners the edit to `new` sets, without their marks: one for a corner's own field, all four for Corner radius.
+fn edited_corners(shown: [f64; 4], new: [f64; 4]) -> [Option<f64>; 4] {
+    let given = marked(shown);
+    let kept = |i: usize| (new[i] - given[i]).abs() < CORNER_MARKS[0] / 2.0;
+    let all = (0..4).filter(|i| kept(*i)).count() < 3;
+    std::array::from_fn(|i| (all || !kept(i)).then(|| f64::from(((new[i] * 1e6).round() / 1e6) as f32).max(0.0)))
 }
 
 /// The framework's live shape for the layer's.
@@ -762,9 +770,12 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
     };
     let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
     let appearance = crate::shape_paint_ui::appearance_of(&sh, locked);
-    let shown = sh.live.as_ref().map_or_else(|| fw::LiveShape::line(1.0), live_of);
     let own_fields = sh.live.is_some() && !rect_with_ellipse(st);
     let rects = selected_rects(st, id);
+    let shown = match sh.live.as_ref() {
+        Some(photocraft_doc::vector::LiveShape::Rect { rect, radii }) if !rects.is_empty() => fw::LiveShape::rect(rect[2], rect[3], marked(*radii)),
+        live => live.map_or_else(|| fw::LiveShape::line(1.0), live_of),
+    };
     let target = (doc.0, id.0);
     let was_linked = app.ui.arrow_default == Some(target);
     let mut linked = was_linked;
@@ -818,12 +829,13 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
             && !rects.is_empty()
         {
             if patch.get("coalesce").is_none() {
-                patch["coalesce"] = json!(format!("{}:{}", prefix(edit.field), app.ui.alloc_id()));
+                patch["coalesce"] = json!(format!("{}:set-{}", prefix(edit.field), app.ui.alloc_id()));
             }
-            let running = app.session.active().is_some_and(|st| st.coalesce.as_deref() == patch["coalesce"].as_str());
-            let corners = edited_corners(*radii, *new, running);
+            let corners = edited_corners(*radii, *new);
+            let with = |own: &[f64; 4]| -> [f64; 4] { std::array::from_fn(|i| corners[i].unwrap_or(own[i])) };
+            patch["radii"] = json!(with(radii));
             for (layer, own) in &rects {
-                let next: [f64; 4] = std::array::from_fn(|i| corners[i].unwrap_or(own[i]));
+                let next = with(own);
                 if next != *own {
                     others.push(json!({"layer": layer.0, "radii": next, "coalesce": patch["coalesce"]}));
                 }
