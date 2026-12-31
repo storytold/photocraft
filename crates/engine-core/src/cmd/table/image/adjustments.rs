@@ -351,6 +351,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 "hueSaturation" => crate::adjust_cmds::hue_saturation_target_enabled,
                 // Selective Color works only in RGB and CMYK, on a visible pixel layer or a smart object (#26545).
                 "selectiveColor" => crate::adjust_cmds::selective_color_enabled,
+                "vibrance" => crate::adjust_cmds::vibrance_enabled,
                 // Threshold is refused in 32-bit documents and on a hidden pixel layer (#26665).
                 "threshold" => crate::adjust_cmds::threshold_enabled,
                 _ => crate::adjust_cmds::has_adjustable,
@@ -369,14 +370,12 @@ pub fn specs() -> Vec<CommandSpec> {
                 if kind == "channelMixer" {
                     crate::adjust_cmds::channel_mixer_refusal(s, p)?;
                 }
-                if kind == "hueSaturation" {
-                    crate::adjust_cmds::hue_saturation_refusal(s, p)?;
-                }
-                if kind == "selectiveColor" {
-                    crate::adjust_cmds::selective_color_refusal(s, p)?;
-                }
-                if kind == "threshold" {
-                    crate::adjust_cmds::threshold_refusal(s, p)?;
+                match kind.as_str() {
+                    "hueSaturation" => crate::adjust_cmds::hue_saturation_refusal(s, p)?,
+                    "selectiveColor" => crate::adjust_cmds::selective_color_refusal(s, p)?,
+                    "threshold" => crate::adjust_cmds::threshold_refusal(s, p)?,
+                    "vibrance" => crate::adjust_cmds::vibrance_empty_refusal(s, p)?,
+                    _ => {}
                 }
                 let filled;
                 let p = if kind == "colorLookup" {

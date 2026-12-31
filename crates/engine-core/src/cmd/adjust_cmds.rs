@@ -1055,6 +1055,52 @@ pub(crate) fn selective_color_refusal(s: &Session, p: &Value) -> Result<()> {
     Ok(())
 }
 
+pub(crate) const VIBRANCE_ID: &str = "image.adjustments.vibrance";
+
+pub(crate) fn vibrance_enabled(s: &Session) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, VIBRANCE_ID, Value::Null);
+    vibrance_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Judge the addressed pixels, including an explicit layer. Channels keep their usual checks (#26732, #26733).
+pub(crate) fn vibrance_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    use photocraft_color::{ColorMode, SampleType};
+    const UNAVAILABLE: &str = "The command \"Vibrance\" is not currently available.";
+    let st = s.active()?;
+    match crate::channel_cmds::target_of(p) {
+        Target::FilterMask => return None,
+        Target::Alpha(_) | Target::QuickMask => return Some(has_adjustable(s)),
+        Target::Mask => return Some(Err(UNAVAILABLE.into())),
+        Target::Pixels => {}
+    }
+    let layer = crate::commands::layer_param(s, p).ok();
+    if st.doc.depth == SampleType::F32
+        || matches!(st.doc.mode, ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab | ColorMode::Indexed | ColorMode::Multichannel | ColorMode::Bitmap)
+        || layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_)))
+    {
+        return Some(Err(UNAVAILABLE.into()));
+    }
+    Some(adjustable_layer_ok(s, layer))
+}
+
+/// Only executing the adjustment needs the pixel scan. An empty layer can also appear when a floating piece drops.
+pub(crate) fn vibrance_empty_refusal(s: &Session, p: &Value) -> Result<()> {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if let LayerContent::Raster(surface) = &layer.content
+        && !has_visible_pixels_in(surface, doc.bounds(), true)?
+    {
+        crate::commands::check_pixels_unlocked(doc, id)?;
+        return Err(EngineError::Other("Could not complete the Vibrance command because the active layer is empty.".into()));
+    }
+    Ok(())
+}
+
 /// Image › Adjustments › Threshold's id.
 pub(crate) const THRESHOLD_ID: &str = "image.adjustments.threshold";
 /// The reference application's alert for Threshold on a document or target it refuses.
@@ -2079,3 +2125,8 @@ mod adjust_match_color_ignore_selection_tests;
 #[cfg(test)]
 #[path = "threshold_refusals_tests.rs"]
 mod threshold_refusals_tests;
+
+#[cfg(test)]
+mod vibrance_modes_tests;
+#[cfg(test)]
+mod vibrance_targets_tests;
