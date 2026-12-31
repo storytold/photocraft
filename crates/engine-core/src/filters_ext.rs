@@ -36,9 +36,9 @@ fn s<'a>(p: &'a Value, k: &str, d: &'a str) -> &'a str {
 fn seed(p: &Value) -> u32 {
     i(p, "seed", 0) as u32
 }
-/// The filters that draw a new pattern on every run with no `seed`, or seed 0, as in the reference
-/// application: Clouds and Difference Clouds (#11338), Crystallize (#27685). Other seeded filters
-/// keep seed 0 as a seed.
+/// The filters outside the gallery that draw a new pattern on every run with no `seed`, or seed 0, as in
+/// the reference application: Clouds and Difference Clouds (#11338), Crystallize (#27685). The gallery's
+/// are in [`crate::gallery_cmds::seeded_params`]. Other seeded filters keep seed 0 as a seed.
 fn draws_new_pattern(id: &str) -> bool {
     matches!(id, "filter.render.clouds" | "filter.render.differenceClouds" | "filter.pixelate.crystallize")
 }

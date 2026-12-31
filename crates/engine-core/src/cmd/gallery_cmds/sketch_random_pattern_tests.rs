@@ -129,6 +129,22 @@ fn the_other_sketch_filters_stay_repeatable() {
     }
 }
 
+/// A script that names a pattern gets that one or an error, never a random one.
+#[test]
+fn a_seed_that_is_none_is_refused() {
+    let mut s = session("rgb");
+    let id = GalleryFilter::NotePaper.command_id();
+    for seed in [json!("7"), json!(true), json!(-1), json!(0.5), json!(4_294_967_296_u64)] {
+        let params = json!({"seed": seed});
+        for (command, params) in [(id, params.clone()), (GALLERY, stack(GalleryFilter::NotePaper, params))] {
+            let error = s.execute(command, params.clone()).expect_err(&format!("{command} {params}")).to_string();
+            assert!(error.contains("seed"), "{command} {params}: {error}");
+        }
+    }
+    let largest = json!({"seed": u32::MAX});
+    assert_eq!(drawn(&mut s, id, largest.clone()).1, drawn(&mut s, id, largest).1);
+}
+
 /// Every effect of a stack has a seed of its own.
 #[test]
 fn a_smart_filter_keeps_the_patterns_it_was_drawn_with() {

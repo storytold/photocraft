@@ -109,7 +109,7 @@ pub fn params_for(id: &str, p: &Value) -> Option<FilterParams> {
     Some(FilterParams::FilterGallery { effects: vec![effect_from_json(f, p, &Value::Null)] })
 }
 
-/// An unknown choice name or a wrong-typed choice is a bad-params error, for one gallery filter
+/// An unknown choice name, a wrong-typed choice or a seed that is none is a bad-params error, for one gallery filter
 /// or each effect of a `filter.filterGallery` stack. Checked only for new invocations (via
 /// `filters::validate_params`); stored smart filters keep decoding tolerantly.
 pub(crate) fn validate_params(id: &str, p: &Value) -> Result<()> {
@@ -118,17 +118,22 @@ pub(crate) fn validate_params(id: &str, p: &Value) -> Result<()> {
         for (k, item) in p.get("effects").and_then(Value::as_array).into_iter().flatten().enumerate() {
             let Some(f) = item.get("filter").and_then(Value::as_str).and_then(GalleryFilter::from_key) else { continue };
             let params = item.get("params").filter(|v| v.is_object()).unwrap_or(item);
-            check_choices(f, params).map_err(|m| bad(format!("effect {k}: {m}")))?;
+            check_values(f, params).map_err(|m| bad(format!("effect {k}: {m}")))?;
         }
         return Ok(());
     }
     match id.strip_prefix("filter.gallery.").and_then(GalleryFilter::from_key) {
-        Some(f) => check_choices(f, p).map_err(bad),
+        Some(f) => check_values(f, p).map_err(bad),
         None => Ok(()),
     }
 }
 
-fn check_choices(f: GalleryFilter, p: &Value) -> std::result::Result<(), String> {
+fn check_values(f: GalleryFilter, p: &Value) -> std::result::Result<(), String> {
+    // As the parameter schema checks the seeds of the other filters; null is no seed.
+    let is_seed = |v: &Value| v.is_null() || v.as_f64().is_some_and(|n| n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&n));
+    if f.draws_new_pattern() && p.get("seed").is_some_and(|v| !is_seed(v)) {
+        return Err(format!("`seed` must be an integer in 0..{}", u32::MAX));
+    }
     for prm in f.params() {
         let (Some(v), GalleryParamKind::Choice(names)) = (p.get(prm.key), &prm.kind) else { continue };
         let ok = match v {

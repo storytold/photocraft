@@ -9,7 +9,6 @@
 //! smart filter on a smart object). Automation drives the open workspace through
 //! `control::dialogs::workspace_ui`.
 
-use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -145,6 +144,13 @@ impl FilterCatalog for PcCatalog {
     }
 }
 
+/// The pattern an effect of a smart filter had when the window opened.
+struct KeptSeed {
+    layer: EffectId,
+    filter: String,
+    seed: FieldValue,
+}
+
 /// The layer under the effects for the live preview, and the separate browser sample.
 pub(crate) struct PcGallerySource {
     src: Arc<Surface>,
@@ -160,22 +166,15 @@ pub(crate) struct PcGallerySource {
     preview: SharedPicture,
     /// The seed of the random patterns, drawn when the window opens, so that OK applies the previewed ones.
     drawn_seed: u32,
-    /// The filters and seeds of the effects a smart filter had when the window opened.
-    kept_seeds: HashMap<EffectId, (String, FieldValue)>,
+    /// The effects a smart filter had when the window opened, in their order.
+    kept_seeds: Vec<KeptSeed>,
     /// The param it goes into: a smart filter keeps its patterns, a new run is recorded without them.
     seed_key: &'static str,
 }
 
 impl PcGallerySource {
     /// `kept_seeds` for a smart filter, `None` for a new run.
-    fn new(
-        src: Surface,
-        canvas: Rect,
-        target: Value,
-        colours: [[f32; 4]; 2],
-        thumb_revision: Revision,
-        kept_seeds: Option<HashMap<EffectId, (String, FieldValue)>>,
-    ) -> Self {
+    fn new(src: Surface, canvas: Rect, target: Value, colours: [[f32; 4]; 2], thumb_revision: Revision, kept_seeds: Option<Vec<KeptSeed>>) -> Self {
         let preview = SharedPicture::new(PixelSize::new(canvas.width().max(1), canvas.height().max(1)));
         PcGallerySource {
             src: Arc::new(src),
@@ -209,17 +208,28 @@ impl PcGallerySource {
     /// Gives every effect that draws a random pattern a seed: the one it had in the smart filter, else one drawn for this window
     /// and this effect layer, so that a layer added as a copy draws its own pattern. A seed set by a script stays.
     fn seed_patterns(&self, effects: &mut Value, layers: &[EffectLayer]) {
-        for (effect, layer) in effects.as_array_mut().into_iter().flatten().zip(layers) {
+        for (at, (effect, layer)) in effects.as_array_mut().into_iter().flatten().zip(layers).enumerate() {
             if !photocraft_engine::gallery_cmds::draws_new_pattern(&layer.filter) {
                 continue;
             }
             if let Some(params) = effect["params"].as_object_mut() {
-                params.entry(self.seed_key).or_insert_with(|| match self.kept_seeds.get(&layer.id) {
-                    Some((filter, seed)) if *filter == layer.filter => json!(seed),
-                    _ => json!(self.seed_of(layer.id)),
-                });
+                params.entry(self.seed_key).or_insert_with(|| self.kept_seed(layers, at).map_or_else(|| json!(self.seed_of(layer.id)), |seed| json!(seed)));
             }
         }
+    }
+
+    /// The seed the smart filter had for the effect `layers[at]`. A script that sends the whole stack gives every layer a new id:
+    /// then the first effect with a filter is the first one that had it, the second the second, and so on.
+    fn kept_seed(&self, layers: &[EffectLayer], at: usize) -> Option<&FieldValue> {
+        let layer = layers.get(at)?;
+        let mut same_filter = self.kept_seeds.iter().filter(|kept| kept.filter == layer.filter);
+        let known = |layer: &EffectLayer| self.kept_seeds.iter().any(|kept| kept.layer == layer.id);
+        let kept = if layers.iter().any(known) {
+            same_filter.find(|kept| kept.layer == layer.id)
+        } else {
+            same_filter.nth(layers.iter().take(at).filter(|below| below.filter == layer.filter).count())
+        };
+        kept.map(|kept| &kept.seed)
     }
 
     fn seed_of(&self, layer: EffectId) -> u32 {
@@ -609,15 +619,14 @@ fn open_on(
     for _ in 1..effects.len() {
         session.apply(EffectChange::Add, &PcCatalog, &mut 0);
     }
-    let mut kept_seeds = HashMap::new();
+    let mut kept_seeds = Vec::new();
     for (layer, effect) in session.effects.iter_mut().zip(effects) {
         (layer.filter, layer.fields, layer.visible) = (effect.filter, effect.fields, effect.visible);
         // The seed goes by the layer, not in its settings, which an added layer copies. A smart filter from before the patterns
         // were random has none: with seed 0 it keeps its look. The seed of an earlier run is not for this one.
-        if photocraft_engine::gallery_cmds::draws_new_pattern(&layer.filter) {
-            let seed = layer.fields.remove("seed").unwrap_or(FieldValue::Json(json!(0)));
-            kept_seeds.insert(layer.id, (layer.filter.clone(), seed));
-        }
+        let random = photocraft_engine::gallery_cmds::draws_new_pattern(&layer.filter);
+        let seed = if random { layer.fields.remove("seed") } else { None };
+        kept_seeds.push(KeptSeed { layer: layer.id, filter: layer.filter.clone(), seed: seed.unwrap_or(FieldValue::Json(json!(0))) });
     }
     let size = PixelSize::new(canvas.width().max(1), canvas.height().max(1));
     let thumb_revision = Revision::new(app.texture_serials.mint());

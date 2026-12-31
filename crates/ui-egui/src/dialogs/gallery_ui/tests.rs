@@ -754,6 +754,29 @@ fn a_smart_filter_opened_again_keeps_its_random_patterns() {
     }
 }
 
+/// A script can only send the whole stack to change it at once, and the window shows it no seeds to send along.
+#[test]
+fn a_script_that_sends_the_whole_stack_keeps_the_patterns_of_a_smart_filter() {
+    let mut app = app();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let pen = |seed: u32| json!({"filter": "graphicPen", "params": {"seed": seed}});
+    app.run(KEY, json!({"effects": [pen(5), {"filter": "grain", "params": {"seed": 6}}, pen(7)]})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    open_smart_filter(&mut app, layer, 0).unwrap();
+    let seeds = |app: &PhotocraftApp| -> Vec<Option<f64>> {
+        let params = source_of(app).command_params(&effects_of(app));
+        params["effects"].as_array().unwrap().iter().map(|effect| effect["params"]["seed"].as_f64()).collect()
+    };
+    let mut stack = serde_json::to_value(effects_of(&app)).unwrap();
+    stack[1]["params"]["contrast"] = json!(80);
+    ui(&mut app, json!({"effects": stack})).unwrap();
+    assert_eq!(seeds(&app), [Some(5.0), Some(6.0), Some(7.0)], "one value changed");
+    stack.as_array_mut().unwrap().insert(0, json!({"filter": "chrome", "params": {}, "visible": true}));
+    ui(&mut app, json!({"effects": stack})).unwrap();
+    assert_eq!(seeds(&app), [None, Some(5.0), Some(6.0), Some(7.0)], "an effect put on top");
+    close(&mut app, "cancel");
+}
+
 /// The window has no control for a seed, so it does not take one over from a script's run either.
 #[test]
 fn the_seed_of_a_script_is_not_carried_over_into_the_window() {
