@@ -610,6 +610,10 @@ pub(crate) mod params {
                     let env = craft::ui::runtime::env::Env::of_root(ctx);
                     range = filter_dialog::range_alert(&env, command, dialog.fields(), &edited).or(range);
                 }
+            } else if matches!(key.as_deref(), Some(filter_dialog::rows::RADIAL_BLUR | "layer.newFilterLayer.blur.radialBlur"))
+                && let Some(alert) = range.take()
+            {
+                radial_blur_alert(app, ctx, id, alert);
             } else if matches!(key.as_deref(), Some("filter.blur.surfaceBlur" | "layer.newFilterLayer.blur.surfaceBlur"))
                 && let Some(alert) = range.take()
             {
@@ -630,12 +634,8 @@ pub(crate) mod params {
                 }
             }
             if let Some(alert) = range {
-                if matches!(key.as_deref(), Some(filter_dialog::rows::RADIAL_BLUR | "layer.newFilterLayer.blur.radialBlur")) {
-                    radial_blur_alert(app, ctx, id, alert);
-                } else {
-                    let alert = filter_dialog::reworded_range_alert(ctx, key.as_deref().unwrap_or_default(), alert);
-                    let _ = alerts::show(app, alert);
-                }
+                let alert = filter_dialog::reworded_range_alert(ctx, key.as_deref().unwrap_or_default(), alert);
+                let _ = alerts::show(app, alert);
             }
             if let Some(request) = colour {
                 color_picker_ui::open_for_request(app, id, request);
