@@ -732,19 +732,39 @@ fn split_numbered_stem(stem: &[u8]) -> Option<(&[u8], &[u8])> {
     Some((&stem[..start], &stem[start..]))
 }
 
+fn strip_leading_zeros(s: &[u8]) -> &[u8] {
+    let i = s.iter().position(|&c| c != b'0').unwrap_or(s.len());
+    &s[i..]
+}
+
 /// Compare two non-empty ASCII digit slices numerically without integer overflow.
 fn cmp_ascii_digits(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
-    fn strip(s: &[u8]) -> &[u8] {
-        let i = s.iter().position(|&c| c != b'0').unwrap_or(s.len());
-        &s[i..]
-    }
-    let (a, b) = (strip(a), strip(b));
+    let (a, b) = (strip_leading_zeros(a), strip_leading_zeros(b));
     a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+}
+
+/// Whether `next` represents the decimal integer `prev + 1`, for arbitrary-length ASCII digits.
+fn is_next_decimal(prev: &[u8], next: &[u8]) -> bool {
+    let prev = strip_leading_zeros(prev);
+    let next = strip_leading_zeros(next);
+    if prev.is_empty() {
+        return next == b"1";
+    }
+    let trailing_nines = prev.iter().rev().take_while(|&&b| b == b'9').count();
+    if trailing_nines == prev.len() {
+        return next.len() == prev.len() + 1 && next[0] == b'1' && next[1..].iter().all(|&b| b == b'0');
+    }
+    if next.len() != prev.len() {
+        return false;
+    }
+    let carry_idx = prev.len() - trailing_nines - 1;
+    next[..carry_idx] == prev[..carry_idx] && next[carry_idx] == prev[carry_idx] + 1 && next[carry_idx + 1..].iter().all(|&b| b == b'0')
 }
 
 /// Find every regular file in `picked`'s folder belonging to the same numbered series (same prefix
 /// before trailing ASCII digits, same extension case-insensitively), sorted in numeric order.
-/// Fails before reading any pixels when the series exceeds `max_frames`.
+/// Fails before reading any pixels when the series exceeds `max_frames`, has duplicate frame
+/// numbers, or has gaps in numbering.
 fn series_files(picked: &std::path::Path, max_frames: usize) -> Result<Vec<std::path::PathBuf>> {
     let Some(stem) = picked.file_stem() else {
         return Ok(vec![picked.to_path_buf()]);
@@ -794,6 +814,23 @@ fn series_files(picked: &std::path::Path, max_frames: usize) -> Result<Vec<std::
         return Ok(vec![picked.to_path_buf()]);
     }
     matched.sort_by(|a, b| cmp_ascii_digits(&a.0, &b.0).then_with(|| a.1.cmp(&b.1)));
+    for pair in matched.windows(2) {
+        if cmp_ascii_digits(&pair[0].0, &pair[1].0) == std::cmp::Ordering::Equal {
+            return Err(EngineError::Other(format!(
+                "the image sequence has duplicate frame number {}: `{}` and `{}`",
+                String::from_utf8_lossy(&pair[0].0),
+                pair[0].1.to_string_lossy(),
+                pair[1].1.to_string_lossy(),
+            )));
+        }
+        if !is_next_decimal(&pair[0].0, &pair[1].0) {
+            return Err(EngineError::Other(format!(
+                "the image sequence has a gap between `{}` and `{}`",
+                pair[0].1.to_string_lossy(),
+                pair[1].1.to_string_lossy(),
+            )));
+        }
+    }
     Ok(matched.into_iter().map(|(_, _, path)| path).collect())
 }
 

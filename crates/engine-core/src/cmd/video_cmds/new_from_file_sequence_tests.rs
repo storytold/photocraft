@@ -176,14 +176,14 @@ fn picking_any_file_of_a_numbered_series_loads_all_frames_in_numeric_order_and_u
 }
 
 #[test]
-fn numeric_order_puts_2_before_10_and_matches_extension_case_insensitively() {
+fn numeric_order_puts_9_before_10_and_matches_extension_case_insensitively() {
     let dir = tempfile::tempdir().unwrap();
-    let f2 = dir.path().join("seq_2.png");
+    let f9 = dir.path().join("seq_9.png");
     let f10 = dir.path().join("seq_10.PNG");
-    let fhuge = dir.path().join("seq_99999999999999999999999999999.png");
-    write_png(&f2, 8, 8, "#ff0000");
+    let f11 = dir.path().join("seq_11.png");
+    write_png(&f9, 8, 8, "#ff0000");
     write_png(&f10, 8, 8, "#00ff00");
-    write_png(&fhuge, 8, 8, "#0000ff");
+    write_png(&f11, 8, 8, "#0000ff");
 
     let mut s = session(8, 8);
     let r = s.execute(NEW, json!({"path": &f10, "fps": 24.0})).unwrap();
@@ -191,9 +191,46 @@ fn numeric_order_puts_2_before_10_and_matches_extension_case_insensitively() {
     let id = LayerId(r["layer"].as_u64().unwrap());
     let video = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
     assert_eq!(video.fps, 24.0, "explicit fps is honored");
-    assert_eq!(dominant_channel(video.frames[0].pixel(0, 0)), 0, "seq_2 before seq_10");
+    assert_eq!(dominant_channel(video.frames[0].pixel(0, 0)), 0, "seq_9 before seq_10");
     assert_eq!(dominant_channel(video.frames[1].pixel(0, 0)), 1, "seq_10 in the middle");
-    assert_eq!(dominant_channel(video.frames[2].pixel(0, 0)), 2, "huge number last without overflow");
+    assert_eq!(dominant_channel(video.frames[2].pixel(0, 0)), 2, "seq_11 last");
+
+    // Arbitrary-length contiguous numbers past u128::MAX also sort and step without overflow.
+    let huge = tempfile::tempdir().unwrap();
+    let h1 = huge.path().join("big_9999999999999999999999999999999999999999.png");
+    let h2 = huge.path().join("big_10000000000000000000000000000000000000000.png");
+    write_png(&h1, 8, 8, "#ff0000");
+    write_png(&h2, 8, 8, "#0000ff");
+    let mut s2 = session(8, 8);
+    let r2 = s2.execute(NEW, json!({"path": &h2})).unwrap();
+    assert_eq!(r2["frames"], 2);
+    let id2 = LayerId(r2["layer"].as_u64().unwrap());
+    let v2 = s2.active().unwrap().doc.layer(id2).unwrap().video.as_ref().unwrap();
+    assert_eq!(dominant_channel(v2.frames[0].pixel(0, 0)), 0);
+    assert_eq!(dominant_channel(v2.frames[1].pixel(0, 0)), 2);
+}
+
+#[test]
+fn gaps_and_duplicate_frame_numbers_return_errors_without_editing_the_document() {
+    // Gap: seq_001.png and seq_003.png (missing seq_002.png).
+    let gap_dir = tempfile::tempdir().unwrap();
+    write_png(&gap_dir.path().join("seq_001.png"), 8, 8, "#ff0000");
+    write_png(&gap_dir.path().join("seq_003.png"), 8, 8, "#0000ff");
+    let mut s = session(8, 8);
+    let before = (s.active().unwrap().doc.layers.len(), s.active().unwrap().history.past_len());
+    let err = s.execute(NEW, json!({"path": gap_dir.path().join("seq_001.png")})).unwrap_err().to_string();
+    assert!(err.contains("gap"), "{err}");
+    assert_eq!((s.active().unwrap().doc.layers.len(), s.active().unwrap().history.past_len()), before);
+    assert!(s.active().unwrap().doc.timeline.is_none());
+
+    // Duplicate frame number: seq_1.png and seq_01.png.
+    let dup_dir = tempfile::tempdir().unwrap();
+    write_png(&dup_dir.path().join("seq_1.png"), 8, 8, "#ff0000");
+    write_png(&dup_dir.path().join("seq_01.png"), 8, 8, "#00ff00");
+    let err = s.execute(NEW, json!({"path": dup_dir.path().join("seq_1.png")})).unwrap_err().to_string();
+    assert!(err.contains("duplicate"), "{err}");
+    assert_eq!((s.active().unwrap().doc.layers.len(), s.active().unwrap().history.past_len()), before);
+    assert!(s.active().unwrap().doc.timeline.is_none());
 }
 
 #[test]
