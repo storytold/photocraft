@@ -8,6 +8,7 @@
 
 use crate::{PhotocraftApp, notices};
 use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, HostedAlert, StackDialog};
+use craft::ui::runtime::commands;
 use craft::ui::runtime::drag::OsFile;
 use craft::ui::runtime::windows::{WindowAction, WindowHost};
 use photocraft_doc::DocId;
@@ -37,6 +38,8 @@ pub(crate) enum DropTo {
     },
     /// The tab strip: opened with their tabs from this document position.
     Slot(usize),
+    /// A tool's button in the Tools panel: refused, as in the reference application (#30962).
+    Tool,
     /// Anywhere else (panels, a dialog, no document): opened like File › Open.
     Window,
 }
@@ -71,6 +74,12 @@ pub(crate) fn target_at(at: Option<egui::Pos2>, uncovered: bool, canvas: Option<
         return DropTo::Canvas { at: None };
     }
     DropTo::Window
+}
+
+/// Whether a button of the Tools panel that shows a tool is at `p`, with no window over it.
+fn on_tool_button(ctx: &egui::Context, p: egui::Pos2) -> bool {
+    let shown = |tool: crate::state::Tool| commands::shown_all(ctx, &crate::panels::tool_commands::command_of(tool).into());
+    crate::state::Tool::ALL.into_iter().flat_map(shown).any(|place| !place.holder && place.rect.contains(p))
 }
 
 /// Why a dropped `path` can't be opened or placed when it is a folder, for a clear message in
@@ -647,6 +656,9 @@ impl PhotocraftApp {
     /// order however long each takes to open in the background (#12806). Files dropped on the
     /// canvas are placed in the order they arrive.
     pub(crate) fn open_dropped(&mut self, ctx: &egui::Context, files: Vec<OsFile>, to: DropTo) {
+        if to == DropTo::Tool {
+            return;
+        }
         // Files dragged in from another app's window bring PhotoCraft to the front and give it the keyboard, as
         // Photoshop does, instead of leaving it behind the source (#5687). A drop on a floating panel's window
         // brings the main window.
@@ -661,7 +673,7 @@ impl PhotocraftApp {
         let target = self.canvas_drop_target(to);
         let mut slot = match to {
             DropTo::Slot(slot) => Some(slot),
-            DropTo::Canvas { .. } | DropTo::Window => None,
+            DropTo::Canvas { .. } | DropTo::Tool | DropTo::Window => None,
         };
         // A box still open from an earlier drop (or any Free Transform) is applied first (#4833):
         // the queue below places the next file only once no box is open, so a separate drop
@@ -764,9 +776,13 @@ impl PhotocraftApp {
 
     /// Whether a drop at the pointer ([`cursor_pos`](Self::cursor_pos)) lands on the document tab strip, as of the last
     /// frame. The strip alone knows the slot between two tabs a drop opens in (`DocumentTabsEvent::FilesDropped`), so a
-    /// shell that reads dropped files itself leaves those for the framework to deliver.
+    /// shell that reads dropped files itself leaves those for the framework to deliver. True on a tool's button too:
+    /// there the framework refuses them (`canvas::window_drop`).
     pub fn dropped_on_tab_strip(&mut self, ctx: &egui::Context) -> bool {
         let at = self.cursor_pos(ctx);
+        if self.drop_to(ctx, at) == DropTo::Tool {
+            return true;
+        }
         at.zip(self.dock_drop_rect).is_some_and(|(p, strip)| strip.contains(p))
     }
 
@@ -791,6 +807,10 @@ impl PhotocraftApp {
     /// Where a web-build or window-wide drop at `at` lands (`canvas::window_drop`). Over a
     /// window or dialog it's not the canvas. On the canvas it carries the document point under `at`.
     pub(crate) fn drop_to(&self, ctx: &egui::Context, at: Option<egui::Pos2>) -> DropTo {
+        // Without a document this was not measured, and the file opens.
+        if self.session.active().is_some() && at.is_some_and(|p| on_tool_button(ctx, p)) {
+            return DropTo::Tool;
+        }
         let uncovered = at.is_some_and(|p| {
             ctx.layer_id_at(p).is_none_or(|l| l.order == egui::Order::Background)
                 && (self.ui.document_windows.arrangement != Some(craft::behavior::dock::Arrangement::Tile)
@@ -1248,6 +1268,9 @@ fn same_file(p: &str, path: &str, canon: Option<&std::path::Path>) -> bool {
 mod auto_update_tests;
 #[cfg(test)]
 mod dialog_order_tests;
+#[cfg(test)]
+#[path = "file_drop_tools_panel_tests.rs"]
+mod file_drop_tools_panel_tests;
 #[cfg(test)]
 #[path = "place_multiple_files_tests.rs"]
 mod place_multiple_files_tests;
