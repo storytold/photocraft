@@ -13,8 +13,8 @@ pub(super) const OPEN_EXTS: &[&str] = &[
     "pcraft", "pdn", "ora", "xcf", "xcfgz", "gz", "kra", "krz", "psd", "psb", "psdt", "png", "jpg", "jpeg", "tif", "tiff", "tx", "webp", "gif", "bmp", "dib",
     "tga", "ico", "qoi", "exr", "hdr", "pbm", "pgm", "ppm", "pnm", "pam", "pfm", "pcx", "dds", "xpm", "fits", "fit", "fts", "dpx", "cin", "dcm", "dicom",
     "dc3", "iff", "lbm", "ilbm", "heic", "heif", "hif", "dng", "cr2", "cr3", "nef", "nrw", "arw", "pef", "orf", "rw2", "raf", "abr", "grd", "asl", "svg",
-    "svgz", "aco", "act", "ase", "kys", "af", "afdesign", "afphoto", "afpub", "raw", "eps", "apng", "jpe", "jfif", "icb", "vda", "vst", "sr2", "3fr", "fff",
-    "pat", "jp2", "j2k", "j2c", "jpf", "jpx", "jls", "pdf",
+    "svgz", "aco", "act", "ase", "kys", "af", "afdesign", "afphoto", "afpub", "raw", "eps", "ps", "apng", "jpe", "jfif", "icb", "vda", "vst", "sr2", "3fr",
+    "fff", "pat", "jp2", "j2k", "j2c", "jpf", "jpx", "jls", "pdf",
 ];
 const SVG_EXTS: &[&str] = &["svg", "svgz"];
 
@@ -33,7 +33,7 @@ pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
     ("DDS", &["dds"]),
     ("DICOM", &["dcm", "dicom", "dc3"]),
     ("DPX and Cineon", &["dpx", "cin"]),
-    ("EPS", &["eps"]),
+    ("EPS", &["eps", "ps"]),
     ("FITS", &["fits", "fit", "fts"]),
     ("GIF", &["gif"]),
     ("GIMP", &["xcf", "xcfgz", "gz"]),
