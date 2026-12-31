@@ -1815,6 +1815,10 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             let command = crate::dialogs::purge_prompt::asks(app, id, params)?;
             Some(crate::dialogs::purge_prompt::open(app, command).map(dialog_reply))
         }
+        // Restore All Frames asks before it discards the paint on every frame (#30677).
+        restore if crate::dialogs::restore_all_frames_prompt::asks(app, restore, params) => {
+            crate::dialogs::restore_all_frames_prompt::open(app).map(|opened| opened.map(dialog_reply))
+        }
         // Convert to Layers on a smart object with smart filters asks whether to keep them (#18469).
         "layer.smartObjects.convertToLayers" if params.as_object().is_none_or(|object| object.is_empty()) => {
             use crate::dialogs::convert_layers_filters_prompt::{Before, before};
