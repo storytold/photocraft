@@ -200,7 +200,10 @@ pub(super) fn transform(doc: &Document, doc_profile: &Profile, dst: &Profile, ta
 }
 
 /// Runs every colour of `doc` through `t`: the pixels of every layer, hidden ones too, and the
-/// colours the model holds (fill, type, shape and effect colours). Mode, depth and profile stay.
+/// colours the model holds in the document's mode (fill, type, shape and effect colours). Mode,
+/// depth and profile stay. A colour the model holds in another mode stays as it is, as in a
+/// conversion between two profiles of one mode: in a CMYK document those are the RGB stops of
+/// gradients, which a CMYK link therefore does not reach (not measured).
 pub(super) fn apply(doc: &mut Document, t: &Transform, dither: bool) -> Result<()> {
     if dither {
         return profile_dither::convert_through(doc, t);

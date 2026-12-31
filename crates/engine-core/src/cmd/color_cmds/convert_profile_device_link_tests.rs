@@ -347,6 +347,8 @@ fn installed_links_that_fit_a_document_are_listed() {
         std::fs::write(dir.join("d-another.icc"), icc(b"link", b"RGB ", b"RGB ", "Another RGB link", Some(&identity(3)))).unwrap();
         std::fs::write(dir.join("srgb.icc"), Builtin::Srgb.profile().to_bytes().as_slice()).unwrap();
         std::fs::write(dir.join("abstract.icc"), icc(b"abst", b"Lab ", b"Lab ", "An abstract profile", Some(&identity(3)))).unwrap();
+        // The listing is cached: have it read the folder again now that the files are there.
+        installed_profiles::set_user_dir(Some(dir.to_path_buf()));
         let found = installed_profiles::scan(&[dir.to_path_buf()]);
         assert_eq!(found.len(), 6);
         let names = |mode| installed_profiles::links_for(&found, mode).into_iter().map(|p| p.description).collect::<Vec<_>>();
@@ -423,6 +425,7 @@ fn convert_step(profile: &str, shadow_mode: Option<i32>) -> String {
 fn an_action_step_naming_an_installed_link_runs_it() {
     with_user_dir("action-27657", |dir| {
         std::fs::write(dir.join("swap.icc"), swap_link()).unwrap();
+        installed_profiles::set_user_dir(Some(dir.to_path_buf()));
         // As recorded (6), and as it also replays: with -1, and without the value.
         for shadow_mode in [Some(6), Some(-1), None] {
             let mut s = patches(8);
@@ -465,6 +468,55 @@ fn an_action_step_naming_an_installed_link_runs_it() {
         assert_eq!(loaded["unsupported"], json!([]), "{loaded}");
         replayed.execute("actions.play", json!({"action": loaded["actions"][0]})).unwrap();
         assert_eq!(levels(&replayed, "Patch 2", 15), [200, 60, 30]);
+    });
+}
+
+/// Two installed links can share a description, and a link can be named like a built-in profile:
+/// a saved step never replays as another profile than the one it was recorded with. (A step that
+/// cannot be saved by name is refused by Save Actions, as a step with any other profile file is.)
+#[test]
+fn a_saved_step_replays_the_link_it_was_recorded_with() {
+    with_user_dir("action-names-27657", |dir| {
+        // Listed by description, then by path: the identity link comes first.
+        std::fs::write(dir.join("a.icc"), icc(b"link", b"RGB ", b"RGB ", "Twins", Some(&identity(3)))).unwrap();
+        std::fs::write(dir.join("b.icc"), icc(b"link", b"RGB ", b"RGB ", "Twins", Some(&lut16(3, 3, |at| vec![full(at[2]), full(at[1]), full(at[0])]))))
+            .unwrap();
+        installed_profiles::set_user_dir(Some(dir.to_path_buf()));
+        let record = |file: &str| {
+            let mut s = patches(8);
+            s.execute("actions.record", json!({"name": "Twin"})).unwrap();
+            s.execute("edit.convertToProfile", json!({"profile": dir.join(file).to_string_lossy()})).unwrap();
+            s.execute("actions.stop", json!({})).unwrap();
+            s.execute("actions.save", json!({"action": "Twin"})).map(|saved| saved["data"].as_str().unwrap().to_string())
+        };
+        let replay = |data: &str| {
+            let mut s = patches(8);
+            let loaded = s.execute("actions.load", json!({"data": data})).unwrap();
+            assert_eq!(loaded["unsupported"], json!([]), "{loaded}");
+            s.execute("actions.play", json!({"action": loaded["actions"][0]})).unwrap();
+            levels(&s, "Patch 1", 5)
+        };
+        // The name would lead to the identity link, so the swap link's step is not saved under it.
+        let err = record("b.icc").unwrap_err().to_string();
+        assert!(err.contains("has no Photoshop equivalent"), "{err}");
+        assert_eq!(replay(&record("a.icc").unwrap()), [200, 30, 30], "the identity link");
+
+        // A link named like a built-in profile: `sdwM` 6 says it is the link.
+        std::fs::write(dir.join("p3.icc"), icc(b"link", b"RGB ", b"RGB ", "Display P3", Some(&lut16(3, 3, |at| vec![full(at[2]), full(at[1]), full(at[0])]))))
+            .unwrap();
+        installed_profiles::set_user_dir(Some(dir.to_path_buf()));
+        let run = |shadow_mode: Option<i32>| {
+            let mut s = patches(8);
+            let tag = doc(&s).icc_profile.clone();
+            let loaded = s.execute("actions.load", json!({"data": convert_step("Display P3", shadow_mode)})).unwrap();
+            assert_eq!(loaded["unsupported"], json!([]), "{loaded}");
+            s.execute("actions.play", json!({"action": loaded["actions"][0]})).unwrap();
+            (levels(&s, "Patch 1", 5), doc(&s).icc_profile == tag)
+        };
+        assert_eq!(run(Some(6)), (vec![30, 30, 200], true), "the link: swapped, and still sRGB");
+        let (converted, same_tag) = run(Some(-1));
+        assert!(!same_tag && converted != [30, 30, 200], "the built-in profile: converted to Display P3, {converted:?}");
+        assert_eq!(replay(&record("p3.icc").unwrap()), [30, 30, 200], "recorded with the link, it replays the link");
     });
 }
 

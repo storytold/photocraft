@@ -905,9 +905,11 @@ pub(super) fn reset_to(_: &str, _: &Value) -> Option<Descriptor> {
 /// Import represented RGB targets and strict profile flags; keep other destination modes intact.
 pub(super) fn profile_from(d: &Descriptor, id: &str) -> Mapped {
     let name = get_text(d, "T   ").or_else(|| get_text(d, "profile"));
-    let builtin = name.as_deref().and_then(|n| lookup(PROFILES, n));
     // A Convert to Profile step can also name an installed device link by its description; the
     // step then runs the link's file (#27657). A link that is not installed here stays unsupported.
+    // Recorded with `sdwM` 6 the name is a link's, also when a built-in profile has the same one.
+    let recorded_link = id == "edit.convertToProfile" && matches!(d.get("sdwM"), Some(D::Integer(6)));
+    let builtin = name.as_deref().filter(|_| !recorded_link).and_then(|n| lookup(PROFILES, n));
     let link = match builtin {
         None if id == "edit.convertToProfile" => name.as_deref().and_then(crate::installed_profiles::device_link_named),
         _ => None,
@@ -949,9 +951,12 @@ pub(super) fn profile_from(d: &Descriptor, id: &str) -> Mapped {
 /// Export effective native flags explicitly, with the `sdwM` value recorded for RGB targets.
 pub(super) fn profile_to(id: &str, p: &Value) -> Option<Descriptor> {
     let profile = jstr(p, "profile")?;
-    // A Convert to Profile step with a device link's file names the link by its description.
+    // A Convert to Profile step with a device link's file names the link by its description, when
+    // that name leads back to the same file here: a link that is not installed, or that shares
+    // its description with one listed before it, would replay as another profile or not at all.
     let link = match lookup_back(PROFILES, profile) {
-        None if id == "edit.convertToProfile" => crate::installed_profiles::device_link_description(std::path::Path::new(profile)),
+        None if id == "edit.convertToProfile" => crate::installed_profiles::device_link_description(std::path::Path::new(profile))
+            .filter(|description| crate::installed_profiles::device_link_named(description).as_deref() == Some(profile)),
         _ => None,
     };
     let name = lookup_back(PROFILES, profile).or(link.as_deref())?;

@@ -48,9 +48,10 @@ pub mod gradient_projection;
 #[cfg(test)]
 mod gray32_to_rgb_fill_tests;
 mod profile_dither;
-mod profile_effect;
 #[cfg(test)]
 mod working_profile_file_tests;
+
+mod profile_effect;
 
 // ------------------------------------------------------------------ state
 
