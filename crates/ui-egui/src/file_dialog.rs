@@ -518,7 +518,9 @@ impl PhotocraftApp {
             && asked.is_ok()
             && let Some(pending) = &mut self.file_dialog
         {
-            pending.on_action = Some(Box::new(save_a_copy_instead));
+            pending.on_action = Some(Box::new(move |app, request, action| {
+                app.with_document(doc.ok_or("no document")?, |app| save_a_copy_instead(app, request, action))
+            }));
         }
         asked
     }
@@ -949,12 +951,14 @@ pub(crate) fn handed_name(request: &PickRequest, action: &PickedAction) -> Strin
     let typed = action.file_name.trim();
     let mut name = PathBuf::from(if typed.is_empty() { request.file_name.as_deref().unwrap_or_default() } else { typed });
     if let Some(preferred) = action.file_type.and_then(|at| request.filters.get(at)).and_then(|filter| filter.extensions.first()) {
-        let selected = filters::save_type(preferred);
-        let matches = name.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
-            ext.eq_ignore_ascii_case(preferred) || selected.is_some() && filters::save_type(ext) == selected
-        });
-        if !matches {
-            name.set_extension(preferred);
+        let ext = name.extension().and_then(|ext| ext.to_str()).unwrap_or_default();
+        let current = filters::save_type(ext);
+        if !ext.eq_ignore_ascii_case(preferred) && (current.is_none() || current != filters::save_type(preferred)) {
+            if !ext.is_empty() && current.is_none() && filters::format_name(ext).is_none() {
+                name.add_extension(preferred);
+            } else {
+                name.set_extension(preferred);
+            }
         }
     }
     path_string(&request.directory.as_deref().unwrap_or(Path::new("")).join(name))

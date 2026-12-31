@@ -122,6 +122,8 @@ fn the_copy_picker_keeps_the_selected_type_without_changing_the_original_file() 
     let absolute = std::env::temp_dir().join("elsewhere").join("scan.TiFF");
     for (selected, typed, expected) in [
         ("TIFF", PathBuf::from("sub.dir/art.v2.psd"), start.join("sub.dir/art.v2.tif")),
+        ("TIFF", PathBuf::from("report.v2"), start.join("report.v2.tif")),
+        ("TIFF", PathBuf::from("photo.NEF"), start.join("photo.tif")),
         ("TIFF", absolute.clone(), absolute),
         ("FITS", PathBuf::from("sky.FTS"), start.join("sky.FTS")),
         ("PSD Document", PathBuf::from("large.PSB"), start.join("large.psd")),
@@ -141,6 +143,48 @@ fn the_copy_picker_keeps_the_selected_type_without_changing_the_original_file() 
         assert_eq!(document(&app), before);
         assert_eq!(app.session.active().unwrap().doc, contents);
     }
+}
+
+#[test]
+fn the_copy_uses_the_requesting_document_after_a_tab_switch() {
+    let (mut app, files) = app();
+    let owner = app.active_doc_id().unwrap();
+    let copied = std::rc::Rc::new(std::cell::Cell::new(None));
+    let captured = copied.clone();
+    app.services.export = Some(Box::new(move |doc, _, _| {
+        captured.set(Some(doc.id));
+        Ok((Vec::new(), Vec::new()))
+    }));
+    app.services.write = Some(Box::new(|_, _| Ok(())));
+    invoke(&mut app, "file.saveAs");
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let other = app.active_doc_id().unwrap();
+    assert_ne!(owner, other);
+    files.press_action(PickedAction::new(0, "copy.png", None)).unwrap();
+    app.poll_file_dialog();
+    assert_eq!(app.active_doc_id().unwrap(), other);
+    files.answer(Picked::Paths(vec![PathBuf::from("copy.png")])).unwrap();
+    app.poll_file_dialog();
+    assert_eq!(copied.get(), Some(owner));
+    assert_eq!(app.active_doc_id().unwrap(), other);
+    assert!(!app.ui.status_error);
+}
+
+#[test]
+fn closing_the_requesting_document_does_not_open_a_copy_of_another_tab() {
+    let (mut app, files) = app();
+    invoke(&mut app, "file.saveAs");
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let other = app.active_doc_id().unwrap();
+    app.run("file.close", json!({"document": 0})).unwrap();
+    let asked = files.requests().len();
+    files.press_action(PickedAction::new(0, "copy.png", None)).unwrap();
+    app.poll_file_dialog();
+    assert_eq!(files.requests().len(), asked);
+    assert!(!app.file_dialog_open());
+    assert_eq!(app.active_doc_id().unwrap(), other);
+    assert!(app.ui.status_error);
+    assert_eq!(app.ui.status, "no document");
 }
 
 #[test]
