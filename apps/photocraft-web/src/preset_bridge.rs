@@ -748,6 +748,55 @@ impl PresetBackend for Bridge {
         s.rejected.remove(name);
         Ok(())
     }
+
+    fn remove_tips_if_groups_unchanged(
+        &self,
+        expected_groups: &std::collections::HashMap<String, preset_store::RecordHash>,
+        tip_files: &[String],
+    ) -> Result<Option<Vec<Result<(), String>>>, String> {
+        for name in tip_files {
+            record_limit(name)?;
+        }
+        let mut s = self.state();
+        for (name, bytes) in s.files.iter() {
+            if name.contains('/') || !name.ends_with(".pcbrushes") {
+                continue;
+            }
+            if bytes.len() as u64 > MAX_GROUP_BYTES {
+                return Ok(None);
+            }
+            let Some(&expected_hash) = expected_groups.get(name) else {
+                return Ok(None);
+            };
+            if preset_store::record_hash(bytes) != expected_hash {
+                return Ok(None);
+            }
+        }
+        let mut results = Vec::with_capacity(tip_files.len());
+        for name in tip_files {
+            if s.preserve_tips && name.starts_with("tips/") {
+                s.rejected.remove(name);
+                results.push(Ok(()));
+                continue;
+            }
+            if !s.dirty.contains(name) && s.dirty.len() >= MAX_RECORDS {
+                let e = "too many pending preset records".to_string();
+                s.rejected.insert(name.to_string(), e.clone());
+                results.push(Err(e));
+                continue;
+            }
+            if let Some(bytes) = s.files.remove(name) {
+                if name != ACTIONS_FILE && !s.committed_base.contains_key(name) {
+                    s.committed_base.insert(name.to_string(), Some(bytes.clone()));
+                }
+                s.bytes = s.bytes.saturating_sub(bytes.len() as u64);
+                s.dirty.insert(name.to_string());
+            }
+            s.rejected.remove(name);
+            results.push(Ok(()));
+        }
+        Ok(Some(results))
+    }
 }
 
 #[cfg(test)]

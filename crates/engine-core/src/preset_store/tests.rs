@@ -1495,6 +1495,21 @@ impl PresetBackend for FlakyGroups {
         }
         self.mem.remove(name)
     }
+    fn remove_tips_if_groups_unchanged(
+        &self,
+        expected_groups: &HashMap<String, RecordHash>,
+        tip_files: &[String],
+    ) -> Result<Option<Vec<Result<(), String>>>, String> {
+        let res = self.mem.remove_tips_if_groups_unchanged(expected_groups, tip_files)?;
+        if let Some(outcomes) = &res {
+            for (name, outcome) in tip_files.iter().zip(outcomes) {
+                if outcome.is_ok() && name.starts_with("tips/") {
+                    self.tip_removes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        }
+        Ok(res)
+    }
 }
 
 /// A group write that can never succeed (a group name over the limit) is not tried again after
@@ -2251,6 +2266,163 @@ fn tip_cleanup_skips_deletion_when_known_group_changed_remotely() {
     tab_b.sync_preset_store();
 
     assert!(mem.read(&tip_file(&shared_hash), MAX_TIP_BYTES).is_ok(), "tip referenced by remotely modified known group GroupB must not be deleted");
+}
+
+#[test]
+fn tip_cleanup_defers_when_remote_group_updates_between_check_and_delete() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
+    /// Backend without atomic group-check + tip-removal coordination: it injects a remote update
+    /// to `GroupB` (adding a reference to `shared_tip`) immediately after `list()` or `read()`
+    /// observes the old `GroupB`, placing the remote update right between a non-atomic check and
+    /// a subsequent `remove()`.
+    #[derive(Clone)]
+    struct RacyBetweenCheckAndRemove {
+        inner: MemBackend,
+        group_b_file: String,
+        updated_group_b: Vec<u8>,
+        armed: Arc<AtomicBool>,
+        injected: Arc<AtomicBool>,
+    }
+
+    impl PresetBackend for RacyBetweenCheckAndRemove {
+        fn list(&self) -> Result<Vec<(String, u64)>, String> {
+            let listed = self.inner.list()?;
+            if self.armed.load(SeqCst) && !self.injected.swap(true, SeqCst) {
+                self.inner.write(&self.group_b_file, &self.updated_group_b)?;
+            }
+            Ok(listed)
+        }
+        fn read(&self, name: &str, max: u64) -> Result<Vec<u8>, String> {
+            let bytes = self.inner.read(name, max)?;
+            if name == self.group_b_file && self.armed.load(SeqCst) && !self.injected.swap(true, SeqCst) {
+                self.inner.write(&self.group_b_file, &self.updated_group_b)?;
+            }
+            Ok(bytes)
+        }
+        fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
+            self.inner.write(name, bytes)
+        }
+        fn remove(&self, name: &str) -> Result<(), String> {
+            self.inner.remove(name)
+        }
+        // Intentionally uses the default `remove_tips_if_groups_unchanged` (no store-wide lock).
+    }
+
+    let mem = MemBackend::default();
+    let shared_tip = tip8(8, 8, 91);
+    let shared_hash = tip_hash(&shared_tip);
+    let (mut seed, _) = mem_session(&mem);
+    std::sync::Arc::make_mut(&mut *seed.tools.presets).push(sampled("InA", "GroupA", shared_tip.clone()));
+    std::sync::Arc::make_mut(&mut *seed.tools.presets).push(sampled("Other", "GroupB", tip8(8, 8, 3)));
+    seed.brush_presets_changed();
+    seed.sync_preset_store();
+    drop(seed);
+
+    // Prepare the remote GroupB bytes that reference `shared_tip`, without committing them yet.
+    let scratch = MemBackend::default();
+    *scratch.files.lock().unwrap() = mem.files.lock().unwrap().clone();
+    let (mut remote_tab, _) = mem_session(&scratch);
+    std::sync::Arc::make_mut(&mut *remote_tab.tools.presets).push(sampled("UsesShared", "GroupB", shared_tip));
+    remote_tab.brush_presets_changed();
+    remote_tab.sync_preset_store();
+    let group_b_file = group_file_name("GroupB");
+    let updated_group_b = scratch.read(&group_b_file, MAX_GROUP_BYTES).unwrap();
+    drop(remote_tab);
+
+    let racy = RacyBetweenCheckAndRemove {
+        inner: mem.clone(),
+        group_b_file: group_b_file.clone(),
+        updated_group_b: updated_group_b.clone(),
+        armed: Arc::new(AtomicBool::new(false)),
+        injected: Arc::new(AtomicBool::new(false)),
+    };
+
+    let mut tab_b = crate::session();
+    let warnings = tab_b.attach_preset_store(open(Box::new(racy.clone())));
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    // Arm the race injector right before Tab B removes "InA" from GroupA and syncs.
+    racy.armed.store(true, SeqCst);
+    std::sync::Arc::make_mut(&mut *tab_b.tools.presets).retain(|p| p.name != "InA");
+    tab_b.brush_presets_changed();
+    tab_b.sync_preset_store();
+
+    // Even if the remote GroupB update lands immediately after the check, uncoordinated tip
+    // cleanup is deferred so `shared_tip` survives and GroupB opens cleanly with its tip intact.
+    if !racy.injected.load(SeqCst) {
+        mem.write(&group_b_file, &updated_group_b).unwrap();
+    }
+    assert!(
+        mem.read(&tip_file(&shared_hash), MAX_TIP_BYTES).is_ok(),
+        "uncoordinated backend must defer tip deletion instead of racing with remote group updates"
+    );
+    let opened = open(Box::new(mem));
+    assert!(opened.warnings.is_empty(), "{:?}", opened.warnings);
+    assert!(opened.presets.iter().any(|p| p.name == "UsesShared"), "GroupB preset referencing shared tip must still load cleanly");
+}
+
+#[test]
+fn dir_backend_tip_cleanup_coordinates_with_concurrent_group_commit() {
+    let dir = TempDir::new("dir-tip-cleanup-lock");
+    let shared_tip = tip8(8, 8, 92);
+    let shared_hash = tip_hash(&shared_tip);
+    let (mut seed, _) = session(&dir);
+    std::sync::Arc::make_mut(&mut *seed.tools.presets).push(sampled("InA", "GroupA", shared_tip.clone()));
+    std::sync::Arc::make_mut(&mut *seed.tools.presets).push(sampled("Other", "GroupB", tip8(8, 8, 4)));
+    seed.brush_presets_changed();
+    seed.sync_preset_store();
+    drop(seed);
+
+    // Prepare updated GroupB referencing `shared_tip` in a separate dir so we can commit it
+    // atomically under DirBackend::lock_store() while another thread attempts tip cleanup.
+    let group_b_file = group_file_name("GroupB");
+    let group_a_file = group_file_name("GroupA");
+    let be = DirBackend::new(&dir.0);
+    let old_a_hash = be.hash(&group_a_file, MAX_GROUP_BYTES).unwrap();
+    let old_b_hash = be.hash(&group_b_file, MAX_GROUP_BYTES).unwrap();
+
+    let staging = TempDir::new("dir-tip-cleanup-staging");
+    for (name, _) in be.list().unwrap() {
+        let bytes = be.read(&name, MAX_TIP_BYTES).unwrap();
+        DirBackend::new(&staging.0).write(&name, &bytes).unwrap();
+    }
+    let (mut remote, _) = session(&staging);
+    std::sync::Arc::make_mut(&mut *remote.tools.presets).push(sampled("UsesShared", "GroupB", shared_tip));
+    remote.brush_presets_changed();
+    remote.sync_preset_store();
+    let updated_group_b = DirBackend::new(&staging.0).read(&group_b_file, MAX_GROUP_BYTES).unwrap();
+    drop(remote);
+
+    // Hold DirBackend's store lock while spawning tip cleanup with the pre-update expected hashes.
+    // Commit the updated GroupB before releasing the lock: tip cleanup must block on the lock,
+    // observe the new GroupB hash, and defer deleting `shared_tip`.
+    let lock = be.lock_store().unwrap();
+    let root = dir.0.clone();
+    let tip_name = tip_file(&shared_hash);
+    let expected: HashMap<String, RecordHash> = HashMap::from([(group_a_file.clone(), old_a_hash), (group_b_file.clone(), old_b_hash)]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let worker = DirBackend::new(root);
+        let _ = tx.send(());
+        worker.remove_tips_if_groups_unchanged(&expected, &[tip_name])
+    });
+    rx.recv().unwrap();
+    be.write_unlocked(&group_b_file, &updated_group_b).unwrap();
+    drop(lock);
+
+    let outcome = handle.join().unwrap().unwrap();
+    assert!(outcome.is_none(), "DirBackend tip cleanup must abort once the concurrent GroupB commit updates its hash");
+    assert!(be.read(&tip_file(&shared_hash), MAX_TIP_BYTES).is_ok(), "shared tip must survive concurrent GroupB commit");
+
+    // When all group hashes match, DirBackend deletes the genuinely orphaned tip cleanly.
+    let new_b_hash = be.hash(&group_b_file, MAX_GROUP_BYTES).unwrap();
+    let orphan_tip = tip_file(&tip_hash(&tip8(8, 8, 99)));
+    be.write(&orphan_tip, &encode_tip(&tip8(8, 8, 99))).unwrap();
+    let current_expected: HashMap<String, RecordHash> = HashMap::from([(group_a_file, old_a_hash), (group_b_file, new_b_hash)]);
+    let cleaned = be.remove_tips_if_groups_unchanged(&current_expected, std::slice::from_ref(&orphan_tip)).unwrap();
+    assert!(matches!(cleaned, Some(ref v) if v.len() == 1 && v[0].is_ok()), "matching group hashes must allow orphan tip deletion");
+    assert!(be.read(&orphan_tip, MAX_TIP_BYTES).is_err(), "orphan tip should be removed from DirBackend");
 }
 
 #[test]

@@ -251,6 +251,23 @@ pub trait PresetBackend: Send {
         }
         self.remove(name).map_err(CasError::Failed)
     }
+    /// Atomically verify that every top-level `.pcbrushes` group file currently in the backend is
+    /// present in `expected_groups` with a matching content hash, and if so remove each file in
+    /// `tip_files` while holding the same lock that guards group commits.
+    ///
+    /// Returns `Ok(Some(results))` with one result per entry in `tip_files` (in order) when
+    /// verification succeeded and deletion was attempted, `Ok(None)` when cleanup is deferred
+    /// (because a group changed remotely, an unknown or unreadable group exists, or the backend
+    /// cannot coordinate group commits and tip removals under one lock), or `Err(e)` if acquiring
+    /// the lock or listing the store failed.
+    fn remove_tips_if_groups_unchanged(
+        &self,
+        expected_groups: &HashMap<String, RecordHash>,
+        tip_files: &[String],
+    ) -> Result<Option<Vec<Result<(), String>>>, String> {
+        let _ = (expected_groups, tip_files);
+        Ok(None)
+    }
 }
 
 /// Store file names are generated (`[A-Za-z0-9 _.-]`, optionally under `tips/`); anything else
@@ -382,6 +399,41 @@ impl PresetBackend for MemBackend {
         }
         files.remove(name);
         Ok(())
+    }
+    fn remove_tips_if_groups_unchanged(
+        &self,
+        expected_groups: &HashMap<String, RecordHash>,
+        tip_files: &[String],
+    ) -> Result<Option<Vec<Result<(), String>>>, String> {
+        for name in tip_files {
+            if !valid_name(name) {
+                return Err(format!("invalid store file name `{name}`"));
+            }
+        }
+        let mut files = self.lock()?;
+        let suffix = format!(".{GROUP_EXT}");
+        for (name, bytes) in files.iter() {
+            if name.contains('/') || !name.ends_with(&suffix) {
+                continue;
+            }
+            if bytes.len() as u64 > MAX_GROUP_BYTES {
+                return Ok(None);
+            }
+            let Some(&expected_hash) = expected_groups.get(name) else {
+                return Ok(None);
+            };
+            if record_hash(bytes) != expected_hash {
+                return Ok(None);
+            }
+        }
+        let results = tip_files
+            .iter()
+            .map(|name| {
+                files.remove(name);
+                Ok(())
+            })
+            .collect();
+        Ok(Some(results))
     }
 }
 
@@ -604,6 +656,38 @@ impl PresetBackend for DirBackend {
             return Err(CasError::Stale(Some(current)));
         }
         self.remove_unlocked(name).map_err(CasError::Failed)
+    }
+    fn remove_tips_if_groups_unchanged(
+        &self,
+        expected_groups: &HashMap<String, RecordHash>,
+        tip_files: &[String],
+    ) -> Result<Option<Vec<Result<(), String>>>, String> {
+        for name in tip_files {
+            let _ = self.path(name)?;
+        }
+        if !self.root.exists() {
+            return Ok(Some(tip_files.iter().map(|_| Ok(())).collect()));
+        }
+        let _lock = self.lock_store()?;
+        let mut listed = Vec::new();
+        self.list_dir("", &mut listed)?;
+        let suffix = format!(".{GROUP_EXT}");
+        for (name, _) in listed {
+            if name.contains('/') || !name.ends_with(&suffix) {
+                continue;
+            }
+            let Some(&expected_hash) = expected_groups.get(&name) else {
+                return Ok(None);
+            };
+            let Ok(actual_hash) = self.hash(&name, MAX_GROUP_BYTES) else {
+                return Ok(None);
+            };
+            if actual_hash != expected_hash {
+                return Ok(None);
+            }
+        }
+        let results = tip_files.iter().map(|name| self.remove_unlocked(name)).collect();
+        Ok(Some(results))
     }
 }
 
@@ -1649,15 +1733,23 @@ impl PresetStore {
         let used: HashSet<&String> = self.groups.values().flat_map(|g| g.tips.iter()).collect();
         let unused: Vec<String> =
             self.tips.keys().filter(|h| !used.contains(h) && !pending_tips.contains(*h) && !self.fresh_tips.contains(*h)).cloned().collect();
-        if !unused.is_empty() && !saw_group_conflict && self.remote_groups_unchanged() {
-            for h in unused {
-                match self.backend.remove(&tip_file(&h)) {
-                    Ok(()) => {
-                        self.tips.remove(&h);
-                        self.retry_wanted |= full;
+        if !unused.is_empty() && !saw_group_conflict {
+            let expected_groups: HashMap<String, RecordHash> = self.groups.iter().filter_map(|(name, synced)| synced.hash.map(|h| (name.clone(), h))).collect();
+            let tip_files: Vec<String> = unused.iter().map(|h| tip_file(h)).collect();
+            match self.backend.remove_tips_if_groups_unchanged(&expected_groups, &tip_files) {
+                Ok(Some(results)) => {
+                    for (h, res) in unused.into_iter().zip(results) {
+                        match res {
+                            Ok(()) => {
+                                self.tips.remove(&h);
+                                self.retry_wanted |= full;
+                            }
+                            Err(e) => self.warnings.push(format!("Couldn't delete brush tip: {e}")),
+                        }
                     }
-                    Err(e) => self.warnings.push(format!("Couldn't delete brush tip: {e}")),
                 }
+                Ok(None) => {}
+                Err(e) => self.warnings.push(format!("Couldn't delete brush tip: {e}")),
             }
         }
         if any_merged {
@@ -1708,31 +1800,6 @@ impl PresetStore {
             }
         }
         saw_group_conflict
-    }
-
-    /// Verify that no unknown group file appeared in the backend and every known group file still
-    /// matches our last synced hash. Returns `false` if any group changed remotely or cannot be
-    /// verified, so orphan tip cleanup never deletes a tip newly referenced by another session.
-    fn remote_groups_unchanged(&self) -> bool {
-        let Ok(listed) = self.backend.list() else {
-            return false;
-        };
-        let suffix = format!(".{GROUP_EXT}");
-        for (name, _) in listed {
-            if name.contains('/') || !name.ends_with(&suffix) || self.skipped.contains(&name) {
-                continue;
-            }
-            let Some(synced) = self.groups.get(&name) else {
-                return false;
-            };
-            let Ok(bytes) = self.backend.read(&name, MAX_GROUP_BYTES) else {
-                return false;
-            };
-            if Some(record_hash(&bytes)) != synced.hash {
-                return false;
-            }
-        }
-        true
     }
 
     /// Compare-and-swap `index.json`, three-way merging with another session's index when stale.
