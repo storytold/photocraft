@@ -2204,6 +2204,8 @@ mod pointillize_mnemonic_tests;
 #[cfg(test)]
 mod tiles_radio_buttons_tests;
 #[cfg(test)]
+mod tiles_range_alert_tests;
+#[cfg(test)]
 mod tiles_scripted_values_tests;
 #[cfg(test)]
 mod tiles_slider_whole_numbers_tests;
