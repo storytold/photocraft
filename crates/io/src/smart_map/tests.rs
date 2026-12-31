@@ -291,15 +291,14 @@ fn smart_sharpen_lens_and_motion_blur_open_and_write_back() {
     }
 }
 
-/// Legacy mode renders differently from PhotoCraft's Smart Sharpen, and an angle outside the
-/// dialog's range, of another type or on a blur without one isn't a shape Photoshop writes, so
-/// those entries stay verbatim.
+/// More Accurate on the newer filter, a `useLegacy` that is no boolean, and an angle outside the
+/// dialog's range, of another type or on a blur without one aren't shapes Photoshop writes, so
+/// those entries stay verbatim. (The older filter opens since #32024.)
 #[test]
 fn smart_sharpen_settings_we_dont_render_stay_verbatim() {
-    let mut legacy = smart_sharpen(100.0, 1.0, 10.0, "GsnB");
-    set(&mut legacy, "useLegacy", Value::Boolean(true));
+    let legacy = smart_sharpen(100.0, 1.0, 10.0, "GsnB").with("moreAccurate", Value::Boolean(false));
     let mut legacy_lens = smart_sharpen(100.0, 1.0, 10.0, "lensBlur");
-    set(&mut legacy_lens, "useLegacy", Value::Boolean(true));
+    set(&mut legacy_lens, "useLegacy", Value::Integer(1));
     let motion_without_angle = smart_sharpen(80.0, 1.5, 0.0, "MtnB");
     let motion_too_far = smart_sharpen(80.0, 1.5, 0.0, "MtnB").with("Angl", Value::Integer(400));
     let motion_in_part_degrees = smart_sharpen(80.0, 1.5, 0.0, "MtnB").with("Angl", Value::Double(30.5));

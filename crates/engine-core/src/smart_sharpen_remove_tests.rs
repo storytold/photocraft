@@ -180,7 +180,7 @@ fn unknown_values_are_errors() {
         json!({"angle": []}),
         json!({"remove": "lensBlur", "radius": 1e9}),
         json!({"remove": "lensBlur", "amount": 0}),
-        json!({"moreAccurate": true}),
+        json!({"moreAccurate": "yes"}),
         json!({"blur": "lensBlur"}),
     ] {
         let mut s = session(8);

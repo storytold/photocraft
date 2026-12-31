@@ -14,7 +14,7 @@ const CANVAS: Rect = Rect::new(0, 0, 48, 12);
 const EDGE: i32 = 24;
 
 fn remove(blur: SharpenBlur, amount: f32, radius: f32, reduce_noise: f32, angle: f32) -> FilterParams {
-    FilterParams::SmartSharpenRemove { amount, radius, reduce_noise, blur, angle }
+    FilterParams::SmartSharpenRemove { amount, radius, reduce_noise, blur, angle, options: Default::default() }
 }
 
 /// A canvas with `low` left of a vertical edge and `high` right of it, in levels of 255, in every colour channel.

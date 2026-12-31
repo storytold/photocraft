@@ -1,7 +1,7 @@
 use super::import::{
     AUTO_COMMANDS, CHANNELS, CUSTOM_CELL, CUSTOM_OFFSET, CUSTOM_SCALE, DIFFUSE_MODES, EXTRUDE_DEPTH, EXTRUDE_DEPTHS, EXTRUDE_SIZE, EXTRUDE_TYPES,
     GALLERY_COMMAND, Known, LENSES, MEZZOTINT_TYPES, NO_OPTIONS, OFFSET_FILL, POLAR_MODE, RADIAL_METHOD, RADIAL_QUALITY, RIPPLE_SIZE, SMART_BLUR_MODE,
-    SMART_BLUR_QUALITY, SMART_SHARPEN, SMART_SHARPEN_BLUR, SPHERIZE_MODE, TILE_COUNT, TILE_FILLS, TILE_OFFSET, TRACE_EDGES, UNDEFINED_AREAS, WAVE_TYPE,
+    SMART_BLUR_QUALITY, SMART_SHARPEN, SMART_SHARPEN_BLUR, SMART_SHARPEN_FADES, SMART_SHARPEN_TONES, SPHERIZE_MODE, TILE_COUNT, TILE_FILLS, TILE_OFFSET, TRACE_EDGES, UNDEFINED_AREAS, WAVE_TYPE,
     WIND_DIRECTIONS, WIND_METHODS, ZIGZAG_STYLE, colour_rgbc, enum_param, from_hex, gallery_item, known_by_command, pf_range, pi_range, seed_param,
 };
 use super::placed::enumv;
@@ -200,14 +200,37 @@ fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
             // `remove` it doesn't know as Gaussian Blur).
             let remove = p.get("remove").and_then(J::as_str).unwrap_or("gaussianBlur");
             let (code, remove) = SMART_SHARPEN_BLUR.iter().find(|(_, r)| *r == remove).copied().unwrap_or(("GsnB", "gaussianBlur"));
-            let d = d
-                .with("useLegacy", Value::Boolean(false))
+            // The older filter (#32024) has no noise reduction and the newer one no More Accurate:
+            // each is written only where the filter has it, or the params of an opened entry carry it.
+            let legacy = p.get("useLegacy").and_then(J::as_bool).unwrap_or(false);
+            let mut d = d
+                .with("useLegacy", Value::Boolean(legacy))
                 .with("Amnt", unit(b"#Prc", pf(p, "amount", 100.0).clamp(1.0, 500.0)))
-                .with("Rds ", unit(b"#Pxl", pf(p, "radius", 1.0).clamp(0.1, 64.0)))
-                .with("noiseReduction", unit(b"#Prc", pf(p, "reduceNoise", 10.0).clamp(0.0, 100.0)))
-                .with("blur", enumv("blurType", code));
+                .with("Rds ", unit(b"#Pxl", pf(p, "radius", 1.0).clamp(0.1, 64.0)));
+            if !legacy || p.get("reduceNoise").is_some_and(J::is_number) {
+                d = d.with("noiseReduction", unit(b"#Prc", pf(p, "reduceNoise", 10.0).clamp(0.0, 100.0)));
+            }
+            if legacy && p.get("moreAccurate").is_some_and(J::is_boolean) {
+                d = d.with("moreAccurate", bool_param(p, "moreAccurate"));
+            }
+            d = d.with("blur", enumv("blurType", code));
             // Motion Blur's direction is stored in whole degrees, and only for Motion Blur.
-            if remove == "motionBlur" { d.with("Angl", pi_in(p, "angle", 0.0, -360, 360)) } else { d }
+            if remove == "motionBlur" {
+                d = d.with("Angl", pi_in(p, "angle", 0.0, -360, 360));
+            }
+            // The fades of the Shadows / Highlights section (#32022): a half the params set anything of.
+            for (key, half) in SMART_SHARPEN_FADES {
+                let (fade, width, radius) = (format!("{half}Fade"), format!("{half}Width"), format!("{half}Radius"));
+                if ![&fade, &width, &radius].iter().any(|k| p.get(k.as_str()).is_some_and(J::is_number)) {
+                    continue;
+                }
+                let tones = Descriptor::new(SMART_SHARPEN_TONES)
+                    .with("Amnt", unit(b"#Prc", pf(p, &fade, 0.0).clamp(0.0, 100.0)))
+                    .with("Wdth", unit(b"#Prc", pf(p, &width, 50.0).clamp(0.0, 100.0)))
+                    .with("Rds ", pi_in(p, &radius, 1.0, 1, 100));
+                d = d.with(key, Value::Descriptor(tones));
+            }
+            d
         }
         // Photoshop stores whole pixels and levels.
         "DstS" => {

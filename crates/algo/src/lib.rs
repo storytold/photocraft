@@ -162,7 +162,7 @@ pub enum Halo {
     Bounds,
 }
 
-/// The blur Smart Sharpen's Remove takes away, other than Gaussian Blur.
+/// The blur Smart Sharpen's Remove takes away, in [`FilterParams::SmartSharpenRemove`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum SharpenBlur {
@@ -171,6 +171,50 @@ pub enum SharpenBlur {
     Lens,
     /// Motion along a line at an angle.
     Motion,
+    /// A Gaussian blur, with a fade in the shadows or the highlights ([`SharpenOptions`]). Without one it is
+    /// [`FilterParams::SmartSharpen`], which gives the same pixels.
+    Gaussian,
+}
+
+/// One half of Smart Sharpen's Shadows / Highlights section (#32022): how much of the sharpening is held back at that
+/// end of the tonal range, and how far from the end the fade reaches.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SharpenFade {
+    /// Fade Amount, 0 to 100 %.
+    pub amount: f32,
+    /// Tonal Width, 0 to 100 %.
+    pub width: f32,
+    /// Radius, 1 to 100 px. Kept with the filter; it does not change the pixels.
+    pub radius: f32,
+}
+
+impl Default for SharpenFade {
+    fn default() -> Self {
+        SharpenFade { amount: 0.0, width: 50.0, radius: 1.0 }
+    }
+}
+
+/// Smart Sharpen's settings beside its blur: the older variant of the filter (#32024) and the fades in the shadows
+/// and the highlights (#32022).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SharpenOptions {
+    /// Use Legacy: the older variant, which has no Reduce Noise.
+    pub legacy: bool,
+    /// More Accurate, a setting of the older variant: Lens Blur takes a second step of its blur away.
+    pub more_accurate: bool,
+    /// The fade in the dark tones.
+    pub shadows: SharpenFade,
+    /// The fade in the light tones.
+    pub highlights: SharpenFade,
+}
+
+impl SharpenOptions {
+    /// Whether these are the settings of a filter stored before it had any.
+    pub fn is_plain(&self) -> bool {
+        *self == SharpenOptions::default()
+    }
 }
 
 /// Radial blur method.
@@ -312,8 +356,9 @@ pub enum FilterParams {
     HighPass {
         radius: f32,
     },
-    /// Smart Sharpen with Remove set to Lens Blur or Motion Blur: amount %, radius px, noise reduction %, and Motion
-    /// Blur's direction in degrees (counter-clockwise from three o'clock). Gaussian Blur is [`FilterParams::SmartSharpen`].
+    /// Smart Sharpen with Remove set to Lens Blur or Motion Blur, with Use Legacy, or with a fade in the shadows or the
+    /// highlights: amount %, radius px, noise reduction %, and Motion Blur's direction in degrees (counter-clockwise
+    /// from three o'clock). Gaussian Blur without those settings is [`FilterParams::SmartSharpen`].
     SmartSharpenRemove {
         amount: f32,
         radius: f32,
@@ -321,6 +366,8 @@ pub enum FilterParams {
         blur: SharpenBlur,
         #[serde(default)]
         angle: f32,
+        #[serde(default, skip_serializing_if = "SharpenOptions::is_plain")]
+        options: SharpenOptions,
     },
     /// Amount 0–400 %.
     AddNoise {
@@ -720,7 +767,8 @@ impl FilterParams {
             | FilterParams::Minimum { radius, .. }
             | FilterParams::Maximum { radius, .. } => Halo::Radius((radius.max(0.0).ceil() as i32).saturating_add(1)),
             FilterParams::MotionBlur { distance, .. } => Halo::Radius(((distance.abs() / 2.0).ceil() as i32).saturating_add(2)),
-            FilterParams::SmartSharpenRemove { radius, blur, .. } => Halo::Radius(sharpen::remove::halo(*blur, *radius)),
+            FilterParams::SmartSharpenRemove { radius, blur: SharpenBlur::Gaussian, .. } => g(*radius),
+            FilterParams::SmartSharpenRemove { radius, blur, options, .. } => Halo::Radius(sharpen::remove::halo(*blur, *radius, options)),
             FilterParams::Mosaic { cell_size } => Halo::Radius((cell_size.max(1.0).ceil() as i32).saturating_add(1)),
             FilterParams::Emboss { height, .. } => Halo::Radius((height.abs().ceil() as i32).saturating_add(2)),
             FilterParams::Blur { .. } | FilterParams::FindEdges => Halo::Radius(1),
@@ -1038,8 +1086,8 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::UnsharpMask { amount, radius, threshold } => sharpen::unsharp(src, out, ctx, *amount, *radius, *threshold),
         FilterParams::SmartSharpen { amount, radius, reduce_noise } => sharpen::smart(src, out, ctx, *amount, *radius, *reduce_noise),
         FilterParams::HighPass { radius } => sharpen::high_pass(src, out, ctx, *radius),
-        FilterParams::SmartSharpenRemove { amount, radius, reduce_noise, blur, angle } => {
-            sharpen::remove::run(src, out, ctx, *amount, *radius, *reduce_noise, *blur, *angle)
+        FilterParams::SmartSharpenRemove { amount, radius, reduce_noise, blur, angle, options } => {
+            sharpen::remove::run(src, out, ctx, *amount, *radius, *reduce_noise, *blur, *angle, options)
         }
         FilterParams::AddNoise { amount, distribution, monochromatic, seed } => noise::add(src, out, ctx, *amount, *distribution, *monochromatic, *seed),
         FilterParams::Median { radius } => noise::median(src, out, *radius, None),
@@ -2359,3 +2407,9 @@ mod find_edges_transparency_tests;
 
 #[cfg(test)]
 mod smart_sharpen_remove_tests;
+
+#[cfg(test)]
+mod smart_sharpen_tones_tests;
+
+#[cfg(test)]
+mod smart_sharpen_legacy_tests;

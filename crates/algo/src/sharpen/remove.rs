@@ -12,6 +12,10 @@
 //! reproduce: the reference sharpens the two sides of an edge by different amounts. Other radii and angles follow the
 //! same rules and were not measured.
 //!
+//! The older variant of the filter (Use Legacy, #32024) has a point spread and weights of its own for Lens Blur
+//! ([`legacy`]), and the Shadows and Highlights fades (#32022) hold the sharpening of every blur back by the tone of
+//! the pixel ([`Fades`]); with them Gaussian Blur runs here too, through the Gaussian filter.
+//!
 //! Every sum is taken over whole pixels in a fixed order, the long rows of a point spread from exact running sums of
 //! fixed-point samples, so a pixel gets the same value whichever tile computes it.
 
@@ -19,8 +23,10 @@ use std::collections::BTreeMap;
 
 use photocraft_geom::Rect;
 
+use super::legacy;
+use super::tones::Fades;
 use crate::image::Image;
-use crate::{Ctx, SharpenBlur};
+use crate::{Ctx, SharpenBlur, SharpenOptions};
 
 /// Smart Sharpen's radius range.
 const RADIUS: (f32, f32) = (0.1, 64.0);
@@ -56,20 +62,24 @@ fn usable_radius(radius: f32) -> Option<f64> {
     radius.is_finite().then(|| f64::from(radius.clamp(RADIUS.0, RADIUS.1)))
 }
 
-/// Pixels one blur by the point spread reads around a pixel, at most.
-fn reach(blur: SharpenBlur, radius: f32) -> i32 {
+/// Pixels one blur by the point spread reads around a pixel, at most. `older` is the older variant's Lens Blur
+/// ([`legacy`]).
+fn reach(blur: SharpenBlur, radius: f32, older: bool) -> i32 {
     let Some(radius) = usable_radius(radius) else { return 0 };
     let far = match blur {
+        SharpenBlur::Lens if older => legacy::disc_radius(radius),
         SharpenBlur::Lens => disc_radius(radius) + LENS_OFFSET.abs(),
         SharpenBlur::Motion => line_length(radius) / 2.0 + MOTION_OFFSET,
+        // The Gaussian filter has its own halo.
+        SharpenBlur::Gaussian => return 0,
     };
     // The pixel that holds the far end, or the second of the two pixels a line passes between.
     (far + 0.5).ceil() as i32
 }
 
 /// Pixels read outside an output tile: the picture is blurred twice.
-pub(crate) fn halo(blur: SharpenBlur, radius: f32) -> i32 {
-    reach(blur, radius).saturating_mul(2)
+pub(crate) fn halo(blur: SharpenBlur, radius: f32, options: &SharpenOptions) -> i32 {
+    reach(blur, radius, legacy::has_own_recipe(blur, options)).saturating_mul(2)
 }
 
 /// Weights by `(row, column)` offset, so they are walked row by row from the left.
@@ -119,14 +129,20 @@ impl Kernel {
         Some(kernel)
     }
 
-    /// The point spread of `blur`; `None` for a radius that is no number.
-    fn new(blur: SharpenBlur, radius: f32, angle: f32) -> Option<Self> {
+    /// The point spread of `blur`, the older variant's Lens Blur for `older`; `None` for a radius that is no number
+    /// and for Gaussian Blur, which is not sharpened here.
+    fn new(blur: SharpenBlur, radius: f32, angle: f32, older: bool) -> Option<Self> {
         let radius = usable_radius(radius)?;
         let mut cells = Cells::new();
+        if older && blur == SharpenBlur::Lens {
+            add_disc(&mut cells, legacy::disc_radius(radius), 1.0, 0.0);
+            return Self::from_cells(cells);
+        }
         for (share, size) in [(1.0 - CORE.0, 1.0), (CORE.0, CORE.1)] {
             match blur {
-                SharpenBlur::Lens => add_disc(&mut cells, disc_radius(radius) * size, share),
+                SharpenBlur::Lens => add_disc(&mut cells, disc_radius(radius) * size, share, LENS_OFFSET),
                 SharpenBlur::Motion => add_line(&mut cells, line_length(radius) * size, direction(angle), share),
+                SharpenBlur::Gaussian => return None,
             }
         }
         Self::from_cells(cells)
@@ -146,24 +162,24 @@ fn direction(angle: f32) -> (f64, f64) {
     (snap(cos), snap(-sin))
 }
 
-/// Adds `share` of a filled disc of radius `r` around ([`LENS_OFFSET`], [`LENS_OFFSET`]): each pixel by the part of
-/// it the disc covers, taken on a few lines through every pixel row.
-fn add_disc(cells: &mut Cells, r: f64, share: f64) {
+/// Adds `share` of a filled disc of radius `r` around (`offset`, `offset`): each pixel by the part of it the disc
+/// covers, taken on a few lines through every pixel row.
+fn add_disc(cells: &mut Cells, r: f64, share: f64, offset: f64) {
     if !(r.is_finite() && r > 0.0) {
         return;
     }
     let lines = ((16.0 / r).ceil() as i32).clamp(1, 8);
-    let edge = (r + LENS_OFFSET.abs()).ceil() as i32 + 1;
+    let edge = (r + offset.abs()).ceil() as i32 + 1;
     let mut own = Cells::new();
     let mut total = 0.0;
     for dy in -edge..=edge {
         for line in 0..lines {
-            let y = f64::from(dy) + (f64::from(line) + 0.5) / f64::from(lines) - 0.5 - LENS_OFFSET;
+            let y = f64::from(dy) + (f64::from(line) + 0.5) / f64::from(lines) - 0.5 - offset;
             if y.abs() >= r {
                 continue;
             }
             let half = (r * r - y * y).sqrt();
-            let (left, right) = (LENS_OFFSET - half, LENS_OFFSET + half);
+            let (left, right) = (offset - half, offset + half);
             for dx in -edge..=edge {
                 let covered = right.min(f64::from(dx) + 0.5) - left.max(f64::from(dx) - 0.5);
                 if covered > 0.0 {
@@ -306,28 +322,87 @@ impl Plane {
 
 /// Smart Sharpen removing `blur` from the pixels of `out`. `src` covers `out` grown by [`halo`]; beyond it, its
 /// nearest pixel counts. Colour is weighted by coverage, coverage itself stays, and a pixel without coverage stays as
-/// it is. Reduce Noise holds back small corrections as it does for Gaussian Blur.
+/// it is. Reduce Noise holds back small corrections as it does for Gaussian Blur. `options` choose the older variant
+/// ([`legacy`]) and hold the sharpening back in the shadows and the highlights ([`Fades`]).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn run(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, reduce_noise: f32, blur: SharpenBlur, angle: f32) -> Vec<f32> {
+pub(crate) fn run(
+    src: &Image,
+    out: Rect,
+    ctx: &Ctx,
+    amount: f32,
+    radius: f32,
+    reduce_noise: f32,
+    blur: SharpenBlur,
+    angle: f32,
+    options: &SharpenOptions,
+) -> Vec<f32> {
     let original = src.crop(out);
+    let fades = Fades::new(options);
+    let reduce_noise = legacy::reduce_noise(reduce_noise, options);
+    if blur == SharpenBlur::Gaussian {
+        return gaussian(src, out, ctx, amount, radius, reduce_noise, fades.as_ref(), original);
+    }
     let mut result = original.clone();
+    let recipe = Recipe { older: legacy::has_own_recipe(blur, options), more_accurate: options.more_accurate, fades };
     // All channels or none: a tile that runs out of memory part-way stays as it was.
-    if sharpen(&mut result, src, out, ctx, amount, radius, reduce_noise, blur, angle).is_some() { result } else { original }
+    if sharpen(&mut result, src, out, ctx, amount, radius, reduce_noise, blur, angle, &recipe).is_some() { result } else { original }
+}
+
+/// The Gaussian filter ([`super::smart`]) with `fades`: `original` when the settings are no numbers or the filter
+/// gives no picture.
+#[allow(clippy::too_many_arguments)]
+fn gaussian(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, reduce_noise: f32, fades: Option<&Fades>, original: Vec<f32>) -> Vec<f32> {
+    let Some(radius) = usable_radius(radius) else { return original };
+    if !amount.is_finite() || amount <= 0.0 {
+        return original;
+    }
+    let noise = if reduce_noise.is_finite() { reduce_noise.clamp(0.0, 100.0) } else { 0.0 };
+    let mut result = super::smart(src, out, ctx, amount.min(500.0), radius as f32, noise);
+    if result.len() != original.len() {
+        return original;
+    }
+    if let Some(fades) = fades {
+        fades.hold_back(&mut result, &original, ctx, src.ch);
+    }
+    result
+}
+
+/// What [`sharpen`] takes from the filter's settings beside its numbers.
+struct Recipe {
+    /// The older variant's Lens Blur.
+    older: bool,
+    /// The older variant's More Accurate.
+    more_accurate: bool,
+    /// The fades in the shadows and the highlights.
+    fades: Option<Fades>,
 }
 
 /// [`run`] onto `result`, the pixels of `out` as they are; `None` when there is nothing to do or no memory for it,
 /// and `result` may then hold only some of its channels sharpened.
 #[allow(clippy::too_many_arguments)]
-fn sharpen(result: &mut [f32], src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, reduce_noise: f32, blur: SharpenBlur, angle: f32) -> Option<()> {
+fn sharpen(
+    result: &mut [f32],
+    src: &Image,
+    out: Rect,
+    ctx: &Ctx,
+    amount: f32,
+    radius: f32,
+    reduce_noise: f32,
+    blur: SharpenBlur,
+    angle: f32,
+    recipe: &Recipe,
+) -> Option<()> {
     let n = src.ch;
     let colours = n.checked_sub(usize::from(ctx.alpha)).filter(|c| *c > 0)?;
     let (sw, sh) = (src.rect.width() as usize, src.rect.height() as usize);
     if out.is_empty() || sw == 0 || sh == 0 || src.data.len() != sw.checked_mul(sh)?.checked_mul(n)? || !amount.is_finite() || amount <= 0.0 {
         return None;
     }
-    let kernel = Kernel::new(blur, radius, angle)?;
+    let kernel = Kernel::new(blur, radius, angle, recipe.older)?;
     let amount = f64::from(amount.min(500.0)) / 100.0;
-    let (first, second) = (FIRST * amount, SECOND * amount * amount);
+    let (first, second) = if recipe.older { legacy::weights(amount, recipe.more_accurate) } else { (FIRST * amount, SECOND * amount * amount) };
+    // The share of its sharpening each pixel of `out` keeps, by its tone.
+    let kept = recipe.fades.as_ref().map(|fades| fades.keep_all(ctx, result, n));
     let noise = if reduce_noise.is_finite() { f64::from(reduce_noise.clamp(0.0, 100.0)) / 100.0 } else { 0.0 };
     let near = out.inflate(kernel.reach);
     let far = near.inflate(kernel.reach);
@@ -356,11 +431,16 @@ fn sharpen(result: &mut [f32], src: &Image, out: Rect, ctx: &Ctx, amount: f32, r
                 *v = if *cover > 1e-9 { *v / *cover } else { at(x, y, c) };
             }
         }
-        let twice = Plane::new(near, |x, y| {
-            let i = (y - near.y0) as usize * near_width + (x - near.x0) as usize;
-            once.get(i).copied().unwrap_or(0.0) * covered(x, y)
-        })?
-        .blur(&kernel, out)?;
+        // Without a second step (the older variant without More Accurate) the second blur is not read.
+        let twice = if second == 0.0 {
+            zeroed::<f64>(result.len() / n)?
+        } else {
+            Plane::new(near, |x, y| {
+                let i = (y - near.y0) as usize * near_width + (x - near.x0) as usize;
+                once.get(i).copied().unwrap_or(0.0) * covered(x, y)
+            })?
+            .blur(&kernel, out)?
+        };
         for ((px, twice), i) in result.chunks_exact_mut(n).zip(&twice).zip(0usize..) {
             let (x, y) = (out.x0 + (i % out_width) as i32, out.y0 + (i / out_width) as i32);
             if ctx.alpha && px.last().is_none_or(|a| *a <= 0.0) {
@@ -383,8 +463,15 @@ fn sharpen(result: &mut [f32], src: &Image, out: Rect, ctx: &Ctx, amount: f32, r
             let correction = first * detail + second * (detail - (once - twice));
             // Reduce Noise: small (noise-level) corrections are held back.
             let keep = 1.0 - noise * (-(correction.abs() * 40.0)).exp();
+            let faded = match &kept {
+                Some(kept) => f64::from(kept.get(i).copied().unwrap_or(1.0)),
+                None => 1.0,
+            };
+            if faded <= 0.0 {
+                continue;
+            }
             if let Some(v) = px.get_mut(c) {
-                let sharpened = (original + correction * keep) as f32;
+                let sharpened = (original + correction * keep * faded) as f32;
                 if sharpened.is_finite() {
                     *v = sharpened;
                 }
@@ -401,7 +488,7 @@ pub(crate) mod probe {
 
     /// The weight a pixel gives each offset `(dx, dy)`, and the reach of the point spread.
     pub(crate) fn weights(blur: SharpenBlur, radius: f32, angle: f32) -> (Vec<(i32, i32, f64)>, i32) {
-        let Some(kernel) = Kernel::new(blur, radius, angle) else { return (Vec::new(), 0) };
+        let Some(kernel) = Kernel::new(blur, radius, angle, false) else { return (Vec::new(), 0) };
         let mut cells = kernel.taps.clone();
         for &(dy, first, end, w) in &kernel.runs {
             cells.extend((first..end).map(|dx| (dx, dy, w)));
@@ -410,6 +497,6 @@ pub(crate) mod probe {
     }
 
     pub(crate) fn reach(blur: SharpenBlur, radius: f32) -> i32 {
-        super::reach(blur, radius)
+        super::reach(blur, radius, false)
     }
 }
