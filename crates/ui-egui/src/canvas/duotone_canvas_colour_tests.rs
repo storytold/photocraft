@@ -214,3 +214,28 @@ fn grayscale_and_bitmap_documents_stay_neutral_and_unchanged() {
         }
     }
 }
+
+#[test]
+fn active_layer_only_isolates_layer_on_duotone_with_adjustment_layer() {
+    let mut app = ramp_app();
+    let bg_id = app.session.documents()[0].doc.layers[0].id;
+    app.run("layer.newAdjustmentLayer.exposure", json!({"exposure": 1.0, "offset": 0.0, "gamma": 1.0})).unwrap();
+    app.run("image.mode.duotone", json!({"type": "monotone", "inks": [{"name": "Orange", "color": "#ff8000", "curve": [[0, 0], [100, 100]]}]})).unwrap();
+    app.run("edit.colorSettings", json!({"monitorProfile": "display-p3", "workingRgb": "adobe-rgb"})).unwrap();
+
+    let with_exposure = canvas_rgb_pixels(&mut app);
+
+    // Select the Background layer and enable View › Show Active Layer Only: the Exposure adjustment
+    // layer above it must be hidden, showing only the unadjusted Background through the inks.
+    app.run("layer.select", json!({"layer": bg_id.0})).unwrap();
+    app.run("view.showActiveLayerOnly", json!({})).unwrap();
+    let isolated = canvas_rgb_pixels(&mut app);
+
+    // Expected: Background alone (without Exposure) rendered through the #ff8000 ink onto Display P3.
+    let mut bg_only = ramp_app();
+    bg_only.run("image.mode.duotone", json!({"type": "monotone", "inks": [{"name": "Orange", "color": "#ff8000", "curve": [[0, 0], [100, 100]]}]})).unwrap();
+    let want_p3 = srgb_to_p3(&png_rgb_pixels(&bg_only.session.documents()[0].doc));
+
+    assert_ne!(with_exposure[2], want_p3[2], "Exposure changes mid-grey when not isolated");
+    assert_rgb_close(&isolated, &want_p3, 1, "active_only hides Exposure on Duotone with adjustment layer");
+}

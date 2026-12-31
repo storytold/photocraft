@@ -265,7 +265,15 @@ pub(crate) fn active_only(app: &mut PhotocraftApp, idx: usize, doc: std::sync::A
     if let Some((_, _, shown)) = slot.iter().find(|(from, shown_layer, _)| *shown_layer == layer && from.ptr_eq(&std::sync::Arc::downgrade(&doc))) {
         return shown.clone();
     }
-    let Some(shown) = photocraft_engine::select_extra_cmds::active_layer_only(&doc, &session_doc, layer).map(std::sync::Arc::new) else {
+    let Some(shown) = photocraft_engine::select_extra_cmds::active_layer_only(&doc, &session_doc, layer)
+        .or_else(|| {
+            (session_doc.mode == photocraft_color::ColorMode::Duotone)
+                .then(|| photocraft_engine::select_extra_cmds::active_layer_only(&session_doc, &session_doc, layer))
+                .flatten()
+                .and_then(|filtered| photocraft_engine::mode_cmds::display_document(&filtered))
+        })
+        .map(std::sync::Arc::new)
+    else {
         return doc;
     };
     // One copy per live document or preview the callers show (the canvas's and the Navigator's differ while a gradient
@@ -522,6 +530,7 @@ fn gamut_mode(app: &PhotocraftApp, doc: &photocraft_doc::Document, display: Opti
 /// Whether [`gamut_mode`]'s rule mixes the gamut warning over `doc` on `display` in linear light.
 fn warns_in_linear_light(app: &PhotocraftApp, doc: &photocraft_doc::Document, display: Option<u32>) -> bool {
     doc.mode == photocraft_color::ColorMode::Rgb
+        && doc.duotone.is_none()
         && doc.depth == photocraft_doc::SampleType::U8
         && app.session.color().canvas_display_for(doc, display).is_ok_and(|d| d.monitor_is_srgb)
 }

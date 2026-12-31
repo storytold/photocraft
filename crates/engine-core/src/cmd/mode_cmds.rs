@@ -1281,13 +1281,21 @@ pub fn duotone_display_layer(d: &Duotone) -> Layer {
 }
 
 /// Whether any visible layer in `layers` (or inside a group) composites differently in RGB mode
-/// than in a gray/Duotone mode (`Transfer::for_document`, Blend If, patterns).
+/// than in a gray/Duotone mode (`Transfer::for_document`, Blend If, excluded channels, patterns).
 fn has_gray_mode_layers(layers: &[Layer]) -> bool {
+    let is_pattern = |fill: &photocraft_doc::Fill| matches!(fill, photocraft_doc::Fill::Pattern { .. });
     layers.iter().any(|l| {
         if !l.visible {
             return false;
         }
-        matches!(l.content, LayerContent::Adjustment(_) | LayerContent::Fill(photocraft_doc::Fill::Pattern { .. }))
+        let pattern_content = match &l.content {
+            LayerContent::Fill(fill) => is_pattern(fill),
+            LayerContent::Shape(s) => s.fill.as_ref().is_some_and(is_pattern) || s.stroke.as_ref().is_some_and(|st| is_pattern(&st.paint)),
+            _ => false,
+        };
+        matches!(l.content, LayerContent::Adjustment(_))
+            || pattern_content
+            || l.excluded_channels != 0
             || !l.blend_if.is_default()
             || (l.effects.enabled && l.effects.items.iter().any(|e| matches!(e, photocraft_doc::Effect::PatternOverlay { .. })))
             || l.children().is_some_and(has_gray_mode_layers)
