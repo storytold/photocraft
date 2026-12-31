@@ -3795,6 +3795,12 @@ pub(crate) fn preview_document_for_target(
     {
         o.remove("resolution");
     }
+    // Save Mask to Channels adds its channel on OK; the preview shows only the blur, also on a Smart Object (#29925).
+    if crate::blur_pins::handles(command)
+        && let Some(o) = p.as_object_mut()
+    {
+        o.remove(rows::SAVE_MASK);
+    }
     add_source_documents(&mut s, doc_id, command, &mut p, documents, run_k);
     if let Some(id) = active {
         s.select_layer(id).ok()?;

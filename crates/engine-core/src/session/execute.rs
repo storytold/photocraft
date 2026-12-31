@@ -177,6 +177,10 @@ impl Session {
         if id == crate::adjust_cmds::SHADOWS_HIGHLIGHTS_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::shadows_highlights_refusal(self, &run_params)?;
         }
+        // Field Blur's Save Mask on a target or a Smart Object it refuses likewise (#29925).
+        if crate::float_cmds::drops_for(self, id) {
+            crate::filters::admit_save_mask(self, id, &run_params)?;
+        }
         // Diffuse on an empty pixel layer likewise (#29484).
         if id == crate::filters::DIFFUSE_ID && crate::float_cmds::drops_for(self, id) {
             crate::filters::diffuse_empty_refusal(self, &run_params)?;

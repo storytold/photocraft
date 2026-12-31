@@ -368,6 +368,11 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
         super::lock_all(s, &[id])?;
         let sm = smart(doc, id)?;
         let f = sm.smart_filters.get(filter_index(CMD, p, sm)?).ok_or_else(|| bad(CMD, "no smart filter at this index"))?;
+        // A stored Field Blur keeps no channel, so Save Mask is refused here as on a new one (#29925).
+        if f.command == crate::filters::FIELD_BLUR {
+            let merged = new.get(crate::filters::SAVE_MASK).or(if replace { None } else { f.params.get(crate::filters::SAVE_MASK) });
+            crate::filters::stored_save_mask_refusal(merged)?;
+        }
         if f.command == DISPLACE {
             super::mockup::validate_filter_edit(&f.params, &new, replace)?;
             super::mockup::strip_legacy_settings(&mut new);

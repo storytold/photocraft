@@ -838,6 +838,10 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     }
     let colors = crate::color_channels::target(s, p)?;
     let one_channel = colors.is_some_and(|c| c.len() == 1);
+    let save_mask = id == FIELD_BLUR && p.get(SAVE_MASK).and_then(Value::as_bool).unwrap_or(false);
+    if save_mask {
+        save_mask_refusal(s, p, layer, colors)?;
+    }
     if id == DIFFUSE_ID {
         diffuse_empty_refusal(s, p)?;
     }
@@ -929,6 +933,10 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                     *surf = filter(surf, &fp, area, frame, selection.as_ref(), extent)?;
                 }
                 return Ok(fp.clone());
+            }
+            // In the same history step as the blur: one undo takes both back.
+            if save_mask {
+                add_blur_mask(doc, &fp, bounds, ctx)?;
             }
             // Filters that make pixels transparent (Color to Alpha) turn the Background into a
             // normal layer first, as the erasers do: it can't hold transparency.
@@ -1090,6 +1098,75 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         },
         move |fp| json!({ "layer": layer_id, "filter": serde_json::to_value(&fp).unwrap_or(Value::Null) }),
     )
+}
+
+pub(crate) const FIELD_BLUR: &str = "filter.blurGallery.fieldBlur";
+/// Field Blur's Save Mask to Channels (#29925): off unless a call passes `true`.
+pub(crate) const SAVE_MASK: &str = "saveMask";
+/// The name of the channel Save Mask to Channels adds.
+pub const BLUR_MASK: &str = "Blur Mask";
+/// Rows of the Blur Mask worked out at a time.
+const BLUR_MASK_ROWS: i32 = 256;
+
+/// Save Mask to Channels adds a channel of the document beside the blurred pixels of a pixel layer. A smart filter
+/// re-renders from its params alone and keeps no channel, and a mask from filtering some of the colour channels or a layer
+/// mask was not measured: both are refused with a message rather than run without the channel (#29925). A target that
+/// names every colour channel is the composite's.
+fn save_mask_refusal(s: &Session, p: &Value, layer: photocraft_doc::LayerId, colors: Option<crate::color_channels::ColorChannels>) -> Result<()> {
+    let count = s.active().map_or(0, |d| crate::channel_cmds::color_count(&d.doc));
+    if colors.is_some_and(|c| c.len() < count) || crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Err(EngineError::Other(
+            "Save Mask to Channels works on all the channels of a pixel layer, not on a single channel or a mask: target the composite or turn it off".into(),
+        ));
+    }
+    if s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| matches!(l.content, LayerContent::Smart(_))) {
+        return Err(EngineError::Other(SAVE_MASK_ON_SMART.into()));
+    }
+    Ok(())
+}
+
+/// Why a Smart Object refuses Save Mask to Channels.
+const SAVE_MASK_ON_SMART: &str = "Save Mask to Channels can't be used on a Smart Object: its smart filter keeps no channel. Rasterize the layer or turn it off";
+
+/// [`save_mask_refusal`] before a floating selection drops, so a refused call changes nothing: Field Blur with `saveMask`
+/// on, on the layer and target the call runs with.
+pub(crate) fn admit_save_mask(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != FIELD_BLUR || p.get(SAVE_MASK).and_then(Value::as_bool) != Some(true) {
+        return Ok(());
+    }
+    let layer = crate::commands::layer_param(s, p)?;
+    let colors = crate::color_channels::target(s, p)?;
+    save_mask_refusal(s, p, layer, colors)
+}
+
+/// An edit of a stored Field Blur's settings (`layer.smartFilter.setParams`) with Save Mask to Channels: the smart filter
+/// keeps no channel, so `true` is refused as on a new one, and a value that is no boolean is refused too. Off or left out
+/// edits as before. `merged` is the value the edit leaves stored.
+pub(crate) fn stored_save_mask_refusal(merged: Option<&Value>) -> Result<()> {
+    match merged {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => Ok(()),
+        Some(Value::Bool(true)) => Err(EngineError::Other(SAVE_MASK_ON_SMART.into())),
+        Some(other) => Err(EngineError::BadParams { cmd: "layer.smartFilter.setParams".into(), msg: format!("`saveMask` is true or false, got {other}") }),
+    }
+}
+
+/// Adds the alpha channel "Blur Mask" after the others: over the whole canvas, 1 where Field Blur `fp` blurs the most and 0
+/// where it does not blur, from the σ map the blur runs with (pins as fractions of `bounds`, the selection's or the canvas).
+fn add_blur_mask(doc: &mut photocraft_doc::Document, fp: &FilterParams, bounds: Rect, ctx: &crate::jobs::JobCtx) -> Result<()> {
+    let FilterParams::FieldBlur { pins } = fp else { return Ok(()) };
+    crate::channel_cmds::admit_channel(doc)?;
+    let canvas = doc.bounds();
+    let mut surface = Surface::new(crate::channel_cmds::channel_format(doc));
+    let mut y = canvas.y0;
+    while y < canvas.y1 {
+        ctx.check()?;
+        let rows = Rect::new(canvas.x0, y, canvas.x1, y.saturating_add(BLUR_MASK_ROWS).min(canvas.y1));
+        surface.try_write_region(rows, &algo::field_blur_mask(pins, bounds, rows))?;
+        y = rows.y1;
+    }
+    surface.prune();
+    doc.channels.push(photocraft_doc::AlphaChannel::new(BLUR_MASK, surface));
+    Ok(())
 }
 
 /// The parts of `frame` that Offset moves no pixel onto and leaves clear: a column at one side, and what is left of a row
