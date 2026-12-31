@@ -166,6 +166,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let grid = TileGrid::<usize>::new(tl!("Adjustment presets"))
         .thumb_size(ThumbSize::Custom(ThumbPoints::new(TILE_SIDE)))
         .caption(CaptionPlace::Below)
+        .name_lines(2)
         .select(SelectMode::Single)
         .activate(ActivateOn::Click)
         .groups(&groups)

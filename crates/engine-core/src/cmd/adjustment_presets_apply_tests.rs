@@ -322,7 +322,7 @@ fn each_tile_picture_shows_its_preset_on_the_sample() {
     let side = 48;
     let sample = thumbnail(None, side).unwrap();
     assert_eq!(sample.len(), (side * side * 4) as usize);
-    assert!(sample.chunks_exact(4).all(|px| px[3] == 255), "the sample is opaque");
+    assert!(sample.as_chunks::<4>().0.iter().all(|px| px[3] == 255), "the sample is opaque");
     let mut pictures = vec![sample];
     for preset in PRESETS {
         let picture = thumbnail(Some(preset), side).unwrap();
