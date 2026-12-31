@@ -2532,7 +2532,7 @@ fn wave_slider_row(command: &str, p: Param) -> Param {
 
 /// Crystallize's cell size is a whole number (#27711).
 fn crystallize_size_row(command: &str, p: Param) -> Param {
-    if command == "filter.pixelate.crystallize" && p.key == "cellSize" { p.decimals(0) } else { p }
+    if command == "filter.pixelate.crystallize" && p.key == "cellSize" { p.decimals(0).access_key('C') } else { p }
 }
 
 /// Radial Blur's Amount is a whole number from the slider too (#30142).
