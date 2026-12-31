@@ -974,6 +974,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     if command == "image.mode.colorTable" {
         list.extend(crate::color_table_ui::rows(app));
     }
+    // Duotone Options: the four ink rows and the gradient bar (#29009).
+    if command == DUOTONE {
+        list.extend(super::duotone_dialog::rows());
+    }
     // Convert to Shape offers only Tolerance; the remaining options are for command callers.
     if command == "select.convertToShape" {
         list.retain(|p| p.key == "tolerance");
@@ -1141,6 +1145,9 @@ pub(crate) fn fields(app: &PhotocraftApp, command: &str, params: &[Param]) -> Di
     }
     if command == super::shadows_highlights_dialog::COMMAND {
         super::shadows_highlights_dialog::open_values(app.ctx(), &mut fields);
+    }
+    if command == DUOTONE {
+        super::duotone_dialog::open_values(app, &mut fields);
     }
     fields
 }
@@ -1688,6 +1695,9 @@ fn dialog_title(command: &str, label: &str) -> Label {
     }
     if command == "select.modify.contract" {
         return Label::from(tl!("Contract Selection"));
+    }
+    if command == DUOTONE {
+        return Label::from(tl!("Duotone Options"));
     }
     if command == super::rotate_canvas_ui::COMMAND { super::rotate_canvas_ui::title() } else { title_of(label) }
 }
@@ -2680,6 +2690,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         super::auto_align_ui::command_params(&mut map, fields);
     }
     adapt_calculations_sources(command, &mut map);
+    super::duotone_dialog::command_params(command, fields, &mut map);
     // After dialog keys have been reshaped into command keys (Image Processor's jpeg/width
     // becomes jpeg.width, and so on). Doing this earlier dropped those rows.
     // Drop display-only and other keys a closed schema does not take (Bitmap's Input row is

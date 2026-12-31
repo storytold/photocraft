@@ -1116,8 +1116,9 @@ fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32, grain_seed: u32) 
 // ---------- Duotone ----------
 
 /// Default inks per type: black first, then warm brown, gold and slate blue (generic names;
-/// Photoshop ships Pantone presets, which we don't reproduce).
-fn default_inks(n: usize) -> Vec<DuotoneInk> {
+/// Photoshop ships Pantone presets, which we don't reproduce). The Duotone Options dialog opens a Grayscale document's
+/// rows with them, so OK there gives what the command gives without `inks`.
+pub fn default_inks(n: usize) -> Vec<DuotoneInk> {
     let all = [("Black", [0.0, 0.0, 0.0]), ("Warm Brown", [0.62, 0.38, 0.18]), ("Gold", [0.86, 0.68, 0.18]), ("Slate Blue", [0.27, 0.38, 0.58])];
     all.iter().take(n).map(|(name, c)| DuotoneInk::new(*name, *c)).collect()
 }

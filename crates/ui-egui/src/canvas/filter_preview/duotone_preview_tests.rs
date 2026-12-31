@@ -20,6 +20,11 @@ fn duotone_preview_shows_the_inks_ok_shows() {
     crate::dialogs::testing::show(&mut app);
     let ctx = app.ctx().clone();
     app.framework.dialogs.set_json_field(&ctx, id, "type", json!("quadtone")).unwrap();
+    // The rows Quadtone adds start empty (#29009): give them their inks.
+    for (i, color) in [(3, "#c0a030"), (4, "#405880")] {
+        app.framework.dialogs.set_json_field(&ctx, id, &format!("ink{i}Color"), json!(color)).unwrap();
+        app.framework.dialogs.set_json_field(&ctx, id, &format!("ink{i}Name"), json!(format!("Ink {i}"))).unwrap();
+    }
 
     // The background worker: the buffer it hands to the canvas.
     app.background_jobs = true;

@@ -220,6 +220,14 @@ pub(crate) mod params {
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(|key| key == "image.mode.colorTable", filter_dialog::run)
         },
+        // Duotone Options: the ink rows' swatches and curve thumbnails, and the check that every ink has a colour and a
+        // name (#29009).
+        ParamFamily {
+            check: Some(super::duotone_dialog::check),
+            footer: Some(super::duotone_dialog::footer),
+            cancel: Some(filter_dialog::cancel),
+            ..ParamFamily::new(|key| key == super::duotone_dialog::COMMAND, super::duotone_dialog::run)
+        },
         ParamFamily {
             check: Some(contact_sheet_ui::check),
             footer: Some(contact_sheet_ui::footer),
@@ -837,6 +845,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     // First: a system colour dialog's answer confirms or cancels its picker, which the takers below then take.
     system_color_picker::pump,
     alerts::take,
+    duotone_curve_dialog::take,
     crate::mask_thumbs_ui::take_double_click_answer,
     crate::file_open::take_open_alerts,
     discard_ui::take,
@@ -1320,6 +1329,8 @@ pub mod disk_change_prompt;
 pub mod distort_ui;
 #[cfg(test)]
 mod droplet_ok_validation_tests;
+pub(crate) mod duotone_curve_dialog;
+pub(crate) mod duotone_dialog;
 pub mod duplicate_image_ui;
 #[cfg(test)]
 mod duplicate_layer_layout_tests;
