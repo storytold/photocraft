@@ -128,8 +128,12 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
     }
     // A held Type box handle applies its box before any command that may read or edit the
     // document runs; a command that edits it first would make the drag's box stale and lose it.
-    // Flatten Image's and Purge's questions come first, so that their Cancel leaves the box alone.
-    if !keeps_box_drag(id) && !crate::dialogs::flatten_hidden_alert::asks(app, id, &params) && crate::dialogs::purge_prompt::asks(app, id, &params).is_none() {
+    // Flatten Image's, Purge's and Select › Subject's questions come first, so that their Cancel leaves the box alone.
+    if !keeps_box_drag(id)
+        && !crate::dialogs::flatten_hidden_alert::asks(app, id, &params)
+        && crate::dialogs::purge_prompt::asks(app, id, &params).is_none()
+        && !(id == "select.subject" && subject_asks(app, &params))
+    {
         crate::type_box_preview::end_drag(app);
     }
     // An item the menu greys for the layer selection opens nothing when invoked anyway (#18501).
@@ -1110,7 +1114,7 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
         "select.findLayers" => crate::layer_filter_ui::find::invoke(app, params).map_err(EngineError::Other),
         // Select › Subject from the menu replaces a selection only after the question (#31850); the options bar, the
         // task bar, scripts and actions run the command as before.
-        "select.subject" if params.as_object().is_none_or(|o| o.is_empty()) && ask_before_subject(app) => {
+        "select.subject" if subject_asks(app, &params) => {
             if let Some(why) = app.session.disabled_reason(id) {
                 return Err(disabled(why));
             }
@@ -1346,6 +1350,12 @@ fn ask_before_subject(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| st.doc.selection.is_some()) && !crate::dialogs::alerts::dismissed(app, SUBJECT_PREF)
 }
 
+/// Whether the menu's Select › Subject with `params` asks first: no params or empty ones (as the mode-change guard
+/// takes them; other params run the command, which judges them) and [`ask_before_subject`].
+fn subject_asks(app: &PhotocraftApp, params: &Value) -> bool {
+    (params.is_null() || params.as_object().is_some_and(|o| o.is_empty())) && ask_before_subject(app)
+}
+
 /// Opens the question; the engine runs `select.subject` only on OK.
 fn ask_subject(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     use craft::behavior::IconId;
@@ -1374,7 +1384,14 @@ pub(crate) fn answer_subject(app: &mut PhotocraftApp, _ctx: &egui::Context, answ
         crate::dialogs::alerts::report_error(app, tl!("The document changed. Choose Select > Subject again."));
         return true;
     }
-    match app.run_typed("select.subject", json!({})) {
+    // As from the menu without the question: a held Type box drag is applied first, so Select Subject doesn't make it
+    // stale. Checked after the revision, which applying it changes.
+    crate::type_box_preview::end_drag(app);
+    // The History panel scrolls to the new state, as for the menu run without the question.
+    let history = crate::panels::history::mark(app);
+    let result = app.run_typed("select.subject", json!({}));
+    crate::panels::history::file(app, history);
+    match result {
         Ok(_) if answer.skip => crate::dialogs::alerts::remember_skip(app, SUBJECT_PREF),
         Ok(_) => {}
         Err(error) => crate::dialogs::alerts::report_error(app, error.to_string()),

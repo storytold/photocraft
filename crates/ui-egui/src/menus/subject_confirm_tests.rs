@@ -154,3 +154,110 @@ fn ok_after_the_document_changed_selects_nothing() {
     answer(&mut h, false, true);
     assert_eq!((selection(&h), steps(&h)), before);
 }
+
+/// The Properties panel's Quick Actions button keeps running the command at once (#31850 leaves the buttons alone).
+#[test]
+fn the_properties_quick_action_asks_nothing() {
+    use craft::ui::runtime::commands::{FirePhase, FireSource, Fired};
+    let mut h = harness(true);
+    let (old, before) = (selection(&h), steps(&h));
+    let ctx = h.ctx.clone();
+    let fired = Fired::new(crate::panels::layer_props_ui::quick_action_command("select.subject"), FireSource::Pointer, FirePhase::Press, 0.0);
+    crate::shortcut_dispatch::run_fired(h.state_mut(), &ctx, &[fired]);
+    h.run_steps(3);
+    assert!(!asking(&h), "no question");
+    assert_ne!(selection(&h), old, "the subject replaced the corner selection");
+    assert_eq!(steps(&h), before + 1, "one history state");
+}
+
+/// OK on the question scrolls the History panel to the new state, as the menu run without the question does.
+#[test]
+fn ok_reveals_the_new_history_state() {
+    let mut h = harness(true);
+    menu(&mut h).unwrap();
+    h.state_mut().ui.history_reveal = None;
+    let ctx = h.ctx.clone();
+    let id = h.state().framework.dialogs.get::<StandardPrompt>().expect("the prompt").id();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    assert!(h.state().ui.history_reveal.is_some(), "History scrolls to the Select Subject state");
+}
+
+/// Params other than none or an empty object run the command, which judges them, instead of opening the question and
+/// then running it with `{}` on OK.
+#[test]
+fn params_that_are_not_an_object_open_no_question() {
+    let mut h = harness(true);
+    let before = steps(&h);
+    let ctx = h.ctx.clone();
+    for params in [json!(5), json!("replace"), json!([])] {
+        let r = crate::menus::invoke(h.state_mut(), &ctx, "select.subject", params.clone());
+        h.run_steps(3);
+        assert!(!asking(&h), "{params}: no question");
+        assert!(r.is_err(), "{params}: the command refuses them: {r:?}");
+        assert_eq!(steps(&h), before, "{params}");
+    }
+}
+
+/// A document with a selection and a Type box whose bottom-edge handle is being dragged in the background, held: the
+/// box it reached is not in the document yet.
+fn held_type_box_drag() -> (Box<PhotocraftApp>, photocraft_doc::LayerId) {
+    use crate::canvas::{ToolEvent, tool_event};
+    let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 1600, "height": 900})).unwrap();
+    app.sync_views();
+    app.run("select.rect", json!({"x": 2, "y": 2, "width": 10, "height": 10})).unwrap();
+    app.ui.tool = crate::state::Tool::Type;
+    let layer =
+        app.run("type.create", json!({"text": "Hello", "size": 32, "x": 300, "y": 420, "box": [300, 300, 240, 180]})).unwrap()["layer"].as_u64().unwrap();
+    app.run("type.edit", json!({"layer": layer, "transform": [1.0, 0.0, 0.0, 1.0, 300.0, 300.0]})).unwrap();
+    let ctx = app.ctx().clone();
+    crate::type_tool::edit_active(&mut app, &ctx).unwrap();
+    app.background_jobs = true;
+    tool_event(&mut app, ToolEvent::Down { x: 420.0, y: 480.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Move { x: 420.0, y: 560.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    assert!(crate::type_box_preview::holds_drag(&app), "the drag is held");
+    assert!(app.session.active().unwrap().doc.selection.is_some(), "premise: a selection to discard");
+    (app, photocraft_doc::LayerId(layer))
+}
+
+fn box_height(app: &PhotocraftApp, id: photocraft_doc::LayerId) -> f64 {
+    use photocraft_doc::{LayerContent, text::TextShape};
+    match &app.session.active().unwrap().doc.layer(id).unwrap().content {
+        LayerContent::Text(text) => match text.shape {
+            TextShape::Box { height, .. } => f64::from(height),
+            ref shape => panic!("not a box: {shape:?}"),
+        },
+        _ => panic!("not a text layer"),
+    }
+}
+
+/// A held Type box handle drag is not applied before the question: Cancel leaves the box, the drag and History as
+/// they were.
+#[test]
+fn cancel_leaves_a_held_type_box_drag_unapplied() {
+    let (mut app, id) = held_type_box_drag();
+    let ctx = app.ctx().clone();
+    let (height, before) = (box_height(&app, id), app.session.active().unwrap().history.past_len());
+    crate::menus::invoke(&mut app, &ctx, "select.subject", json!({})).unwrap();
+    let prompt = app.framework.dialogs.get::<StandardPrompt>().expect("the question opens").id();
+    crate::dialogs::cancel(&mut app, &ctx, prompt).unwrap();
+    crate::dialogs::prompts_take(&mut app, &ctx);
+    assert_eq!(box_height(&app, id), height, "the drag's box was not applied");
+    assert_eq!(app.session.active().unwrap().history.past_len(), before, "no history step was added");
+    assert!(crate::type_box_preview::holds_drag(&app), "the drag is still held");
+}
+
+/// OK applies the held drag's box first, as the menu does without the question, so Select Subject does not make it
+/// stale and lose it.
+#[test]
+fn ok_applies_a_held_type_box_drag_first() {
+    let (mut app, id) = held_type_box_drag();
+    let ctx = app.ctx().clone();
+    let height = box_height(&app, id);
+    crate::menus::invoke(&mut app, &ctx, "select.subject", json!({})).unwrap();
+    let prompt = app.framework.dialogs.get::<StandardPrompt>().expect("the question opens").id();
+    crate::dialogs::confirm(&mut app, &ctx, prompt).unwrap();
+    crate::dialogs::prompts_take(&mut app, &ctx);
+    assert!(!crate::type_box_preview::holds_drag(&app), "the drag ended");
+    assert!(box_height(&app, id) > height + 40.0, "the resized box was kept: {} from {height}", box_height(&app, id));
+}

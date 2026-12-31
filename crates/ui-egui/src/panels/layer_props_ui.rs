@@ -970,10 +970,16 @@ fn quick_actions_section(app: &PhotocraftApp, ui: &mut egui::Ui, content: &Layer
         let columns = if ui.available_width() >= TWO_COLUMNS_FROM { TWO_COLUMNS } else { ONE_COLUMN };
         Grid::new(columns).label(tl!("Quick Actions")).sizing(Sizing::FillWidth).show(ui, |ui, _| {
             for &(label, id) in &actions {
-                Button::command(CommandRef::new(id)).label(tl!(label)).sizing(Sizing::FillWidth).show(ui);
+                Button::command(quick_action_command(id)).label(tl!(label)).sizing(Sizing::FillWidth).show(ui);
             }
         });
     });
+}
+
+/// The command a Quick Actions button fires. Select Subject names its default mode, so it runs at once like the
+/// options bar's button and not the menu's question about discarding the selection (#31850).
+pub(crate) fn quick_action_command(id: &str) -> CommandRef {
+    if id == "select.subject" { CommandRef::with_params(id, json!({"mode": "replace"})) } else { CommandRef::new(id) }
 }
 
 #[cfg(test)]
