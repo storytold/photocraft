@@ -160,7 +160,9 @@ pub(crate) fn params_command(app: &PhotocraftApp, target: &Value, command: &str,
             }),
         ));
     }
-    let replace = command.starts_with("image.adjustments.");
+    // Shape Blur's dialog holds the whole shape as well: merged, the built-in `shape` of the stored filter would stay
+    // beside the library shape picked in its place (#31908).
+    let replace = command.starts_with("image.adjustments.") || command == crate::filter_dialog::rows::SHAPE_BLUR;
     // A plug-in filter records `{"id", "params"}` while its dialog holds the plug-in's parameters at the top level:
     // nest them as a run records them, all of them, so they replace the recorded ones.
     // Nested explicitly, so a plug-in parameter named `params` is not read as the nested object.

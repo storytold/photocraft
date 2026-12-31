@@ -35,6 +35,7 @@ mod color_settings_presets;
 pub(crate) mod emboss_angle;
 pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_preset;
 pub(crate) mod rows;
+pub(crate) mod shape_blur_picker;
 pub(crate) mod warp_text_styles;
 pub(crate) use color_settings_presets::{
     COMMAND as COLOR_SETTINGS_COMMAND, gamma_alert_id as color_settings_alert_id, reconcile as reconcile_color_settings, row as color_settings_preset_row,
@@ -831,6 +832,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             ) && matches!(p.key.as_str(), "reference" | "path"))
         })
         .map(|mut p| {
+            // Shape Blur's Shape picks from the custom shape library (#31908).
+            p = shape_blur_picker::row_of(app, command, p);
             // Edit › Fade's Mode is the blend list with the modes the document can't fade with greyed (#13852).
             if command == super::fade_modes::COMMAND && p.key == "mode" {
                 return super::fade_modes::param(app, p.label);
@@ -1430,6 +1433,10 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     if command == CUSTOM_FILTER {
         remember_custom_kernel(ctx, &result.fields);
     }
+    // The shape of the menu's dialog; a smart filter's or a step's own dialog does not carry the mark (#31908).
+    if command == rows::SHAPE_BLUR && result.fields.bool(shape_blur_picker::REMEMBERED) == Some(true) {
+        shape_blur_picker::remember(ctx, &result.fields);
+    }
     if command == "file.automate.batch" {
         crate::menus::view_cmds::dialogs::batch_format_confirmed(ctx, &result.fields);
     }
@@ -1438,13 +1445,14 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
 /// A recorded Shape Blur step opens through [`open_smart_edit`], on its own values and with no remember key, so that
 /// Reset gives those values back (#31918). Its OK is a use of the dialog all the same: the menu dialog opens on it
 /// next, as it does after any other recorded step. The values are saved as the dialog would, through the rows of the
-/// menu dialog: the library shape's entry has no row there and is not kept.
+/// menu dialog, and the step's shape beside them as the menu dialog's is (#31908).
 fn remember_recorded_shape_blur(app: &mut PhotocraftApp, ctx: &egui::Context, result: &ParamResult) {
     use craft::ui::runtime::memory::set_saved_value;
     let Some(spec) = photocraft_engine::commands::find(rows::SHAPE_BLUR) else { return };
     let params = params(app, rows::SHAPE_BLUR, spec.params);
     let key = SaveKey::named(super::params::memory_scope(rows::SHAPE_BLUR));
     set_saved_value::<Option<DialogFields>>(ctx, &key, Some(ParamDialog::remembered(&params, &result.fields)));
+    shape_blur_picker::remember(ctx, &result.fields);
 }
 
 pub(crate) const DIFFUSE: &str = "filter.stylize.diffuse";
@@ -2124,7 +2132,8 @@ fn open_as(
     if command == "layer.frame.convert" && layer.is_some() {
         params = params.into_iter().map(|p| crate::menus::frame_convert_row(app, layer, &p.key).unwrap_or(p)).collect();
     }
-    let mut fields = fields(app, command, &params);
+    // Shape Blur opens on the last confirmed shape, or the library's first one (#31908).
+    let mut fields = shape_blur_picker::opened(app, command, fields(app, command, &params));
     // Auto Options… keeps the Levels layer whose menu opened it, whichever layer is active at OK (#25709).
     let levels_layer = layer.filter(|_| command == photocraft_engine::presets::levels::AUTO);
     if let Some(layer) = levels_layer {
@@ -2402,7 +2411,7 @@ pub(crate) fn color_halftone_raw_angles<'a>(values: impl IntoIterator<Item = (&'
 pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<String, Value>, target: Value) -> Result<DialogId, String> {
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
     let mut params = params(app, command, spec.params);
-    let library_shape = command == rows::SHAPE_BLUR && rows::offer_library_shape(&mut params, recorded);
+    let shape_blur = (command == rows::SHAPE_BLUR).then_some(recorded);
     let base = fields(app, command, &params);
     let reset = reset_values(command, &params, &base);
     let mut opening = base;
@@ -2446,8 +2455,8 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     {
         opening.set("center", FieldValue::Point(center));
     }
-    if library_shape {
-        opening.set("shape", rows::LIBRARY_SHAPE);
+    if let Some(recorded) = shape_blur {
+        shape_blur_picker::recorded_values(app, recorded, &mut opening);
     }
     crate::blur_pins::seed_saved_space(&mut opening, command, recorded);
     let build = builder(app, command, dialog_title(command, spec.label), params, reset, previews(command), true);

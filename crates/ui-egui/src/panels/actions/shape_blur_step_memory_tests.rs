@@ -46,7 +46,11 @@ fn confirming_a_recorded_shape_blur_step_is_the_last_ok() {
     confirm_step(&mut app, &json!({"radius": 30, "shape": "star"}));
     assert_eq!(menu_dialog(&mut app), (Some(30.0), Some("star".into())), "the later step replaces it");
 
-    // A library shape has no entry in the menu dialog, so only its radius is kept.
+    // A library shape is kept too (#31908).
     confirm_step(&mut app, &json!({"radius": 8, "shapeId": "test-wedge", "shapeName": "Wedge"}));
-    assert_eq!(menu_dialog(&mut app), (Some(8.0), Some("circle".into())), "a library shape");
+    assert_eq!(menu_dialog(&mut app), (Some(8.0), None), "a library shape");
+    let id = crate::filter_dialog::open(&mut app, COMMAND).unwrap();
+    crate::dialogs::testing::show(&mut app);
+    let dialog = app.framework.dialogs.get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).expect("the dialog is open");
+    assert_eq!(crate::filter_dialog::command_params(COMMAND, dialog.fields())["shapeName"], "Wedge");
 }

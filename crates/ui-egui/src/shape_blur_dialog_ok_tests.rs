@@ -1,5 +1,6 @@
 //! #31907: the Shape Blur dialog shows and sends only a radius and a shape, so OK and the preview blur. A library shape that
-//! a smart filter or a recorded step holds stays until another one is chosen.
+//! a smart filter or a recorded step holds stays until another one is chosen. Since #31908 the dialog opens on a
+//! library shape, so the tests of the built-in shapes set one first.
 
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
@@ -83,18 +84,18 @@ fn smart(h: &App) -> (u64, SmartObject) {
     (layer.id.0, smart.clone())
 }
 
-fn smart_filter(h: &App) -> Map<String, Value> {
+pub(crate) fn smart_filter(h: &App) -> Map<String, Value> {
     let (_, smart) = smart(h);
     assert_eq!((smart.smart_filters.len(), smart.smart_filters[0].command.as_str()), (1, COMMAND));
     smart.smart_filters[0].params.as_object().cloned().unwrap()
 }
 
-fn picture(h: &App) -> Vec<[f32; 4]> {
+pub(crate) fn picture(h: &App) -> Vec<[f32; 4]> {
     photocraft_compose::flatten(&h.state().session.active().unwrap().doc).into_px()
 }
 
 /// What the canvas shows while the dialog is open.
-fn preview(h: &mut App) -> Vec<[f32; 4]> {
+pub(crate) fn preview(h: &mut App) -> Vec<[f32; 4]> {
     let ctx = h.ctx.clone();
     crate::canvas::ensure_filter_preview(h.state_mut(), 0, &ctx).expect("a preview");
     let result = h.state().filter_preview.as_ref().and_then(|preview| preview.result.clone()).expect("the filter ran");
@@ -108,7 +109,11 @@ fn the_dialog_shows_and_sends_only_a_radius_and_a_shape() {
     let numbers: Vec<String> = h.get_all_by_role(Role::SpinButton).filter_map(|node| node.accesskit_node().label()).collect();
     assert!(numbers.iter().any(|name| name == "Radius") && !numbers.iter().any(|name| name.starts_with("Shape")), "{numbers:?}");
     let sent = sent(&h, id);
-    assert!(sent["radius"] == 10.0 && sent["shape"] == "circle" && sent.len() == 2, "{sent:?}");
+    let shape = ["shapeId", "shapeName", "shapePath"];
+    assert!(sent.get("radius") == Some(&json!(10.0)) && sent.contains_key("shapePath"), "{sent:?}");
+    assert!(sent.keys().all(|key| key == "radius" || shape.contains(&key.as_str())), "{sent:?}");
+    set(&mut h, id, &json!({"shape": "circle"}));
+    assert_eq!(Value::Object(self::sent(&h, id)), json!({"radius": 10.0, "shape": "circle"}));
 }
 
 #[test]
@@ -116,7 +121,7 @@ fn ok_applies_what_the_command_and_the_preview_give() {
     let (mut h, mut command) = (app(false), app(false));
     let mut seen = vec![picture(&h)];
     for (values, params) in [
-        (json!({}), json!({"radius": 10, "shape": "circle"})),
+        (json!({"shape": "circle"}), json!({"radius": 10, "shape": "circle"})),
         (json!({"radius": 6}), json!({"radius": 6, "shape": "circle"})),
         (json!({"shape": "star"}), json!({"radius": 6, "shape": "star"})),
     ] {
@@ -140,7 +145,8 @@ fn ok_applies_what_the_command_and_the_preview_give() {
 fn ok_on_a_smart_object_adds_a_smart_filter() {
     let mut h = app(true);
     let before = picture(&h);
-    open(&mut h);
+    let id = open(&mut h);
+    set(&mut h, id, &json!({"shape": "circle"}));
     click(&mut h, "OK", egui::Modifiers::NONE);
     let stored = smart_filter(&h);
     assert!(stored["radius"] == 10.0 && stored["shape"] == "circle", "{stored:?}");
