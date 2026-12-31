@@ -3069,6 +3069,116 @@ fn warp_on_a_moved_box_after_leaving_a_masked_stored_warp_shows_the_mask() {
     assert_eq!(texels(&app), of_box, "leaving shows the box's texels, not the unwarped source");
 }
 
+/// #29635: Undoing past an ordinary Warp on a moved box back into an earlier stored warp brings the
+/// unwarped source back into `textures` instead of keeping the box's already-warped render, and
+/// redoing forward returns to the ordinary Warp's texels.
+#[test]
+fn undo_back_into_a_stored_warp_after_an_ordinary_warp_restores_unwarped_source() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 32, 32));
+    let ctx = app.ctx().clone();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("layer.smartObjects.warp", json!({"style": "cylinder", "values": [8, 32, 32, 8, 0.5, 0.5, 0.85], "rect": [8, 8, 32, 32]})).unwrap();
+    app.sync_views();
+    begin(&mut app, &ctx).unwrap();
+    let texels = |app: &PhotocraftApp| app.transform_preview.as_ref().unwrap().textures.level_image(0).unwrap().0;
+    let of_box = texels(&app);
+    assert!(of_box.size[1] > 24, "box opens on warped render: {:?}", of_box.size);
+    enter_warp(&mut app, &ctx).unwrap();
+    settle(&mut app);
+    assert_eq!(texels(&app).size, [24, 24], "stored warp starts from unwarped source");
+    leave_warp(&mut app);
+    settle(&mut app);
+    assert_eq!(texels(&app), of_box);
+    move_box(&mut app, 4.0, 0.0);
+    settle(&mut app);
+    enter_warp(&mut app, &ctx).unwrap();
+    settle(&mut app);
+    assert!(open(&app).session.warp().is_some_and(|w| !w.replaces_stored), "in ordinary Warp");
+    assert_eq!(texels(&app), of_box);
+
+    let mut undos = 0;
+    loop {
+        let _ = intercept(&mut app, "edit.undo", &json!({}));
+        undos += 1;
+        if open(&app).session.warp().is_some() {
+            break;
+        }
+        assert_eq!(texels(&app), of_box, "intermediate box undo #{undos} shows box render");
+        assert!(undos < 5, "should reach stored warp in history");
+    }
+    assert!(open(&app).session.warp().is_some_and(|w| w.replaces_stored), "back inside the stored warp");
+    assert_eq!(texels(&app).size, [24, 24], "stored warp previews the unwarped source, not the box render");
+
+    for step in 0..undos {
+        let _ = intercept(&mut app, "edit.redo", &json!({}));
+        if step + 1 < undos {
+            assert!(open(&app).session.warp().is_none());
+            assert_eq!(texels(&app), of_box, "redo step {} back out shows warped render", step + 1);
+        }
+    }
+    assert!(open(&app).session.warp().is_some_and(|w| !w.replaces_stored), "redo back into ordinary Warp");
+    assert_eq!(texels(&app), of_box);
+}
+
+/// #29635 with an unlinked mask: the ordinary Warp replaces `other_texels` with the masked pair, so
+/// undoing back into the stored warp must restore the unwarped source and redoing must restore the
+/// masked texels.
+#[test]
+fn undo_back_into_a_masked_stored_warp_after_an_ordinary_warp_keeps_both_pairs() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 32, 32));
+    let ctx = app.ctx().clone();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("layer.smartObjects.warp", json!({"style": "cylinder", "values": [8, 32, 32, 8, 0.5, 0.5, 0.85], "rect": [8, 8, 32, 32]})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("mask", |doc, _| {
+            let mut mask = photocraft_doc::LayerMask::reveal_all();
+            mask.linked = false;
+            mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 20, 64), &[0.0]);
+            doc.layer_mut(id).unwrap().mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+    app.sync_views();
+    begin(&mut app, &ctx).unwrap();
+    let texels = |app: &PhotocraftApp| app.transform_preview.as_ref().unwrap().textures.level_image(0).unwrap().0;
+    let of_box = texels(&app);
+    enter_warp(&mut app, &ctx).unwrap();
+    settle(&mut app);
+    assert_eq!(texels(&app).size, [24, 24], "stored warp edits unwarped source");
+    leave_warp(&mut app);
+    settle(&mut app);
+    assert_eq!(texels(&app), of_box);
+    move_box(&mut app, 4.0, 0.0);
+    settle(&mut app);
+    enter_warp(&mut app, &ctx).unwrap();
+    settle(&mut app);
+    let masked = texels(&app);
+    assert!(masked.pixels.iter().zip(&of_box.pixels).any(|(m, b)| b.a() > 0 && m.a() == 0), "ordinary Warp carries mask");
+
+    let mut undos = 0;
+    loop {
+        let _ = intercept(&mut app, "edit.undo", &json!({}));
+        undos += 1;
+        if open(&app).session.warp().is_some() {
+            break;
+        }
+        assert_eq!(texels(&app), of_box, "intermediate box undo #{undos} shows box render");
+        assert!(undos < 5, "should reach stored warp in history");
+    }
+    assert!(open(&app).session.warp().is_some_and(|w| w.replaces_stored), "back inside the stored warp");
+    assert_eq!(texels(&app).size, [24, 24], "stored warp previews the unwarped source, not the masked render");
+
+    for step in 0..undos {
+        let _ = intercept(&mut app, "edit.redo", &json!({}));
+        if step + 1 < undos {
+            assert_eq!(texels(&app), of_box, "redo step {} to box", step + 1);
+        }
+    }
+    assert!(open(&app).session.warp().is_some_and(|w| !w.replaces_stored), "redo back to ordinary Warp");
+    assert_eq!(texels(&app), masked, "ordinary Warp keeps its masked texels");
+}
+
 /// Warp switched off by the options bar's toggle or the box's menu (an edit through the session, not
 /// [`leave_warp`]) brings the box's texels back too: they leave the unlinked mask to the composite, and a
 /// second Warp shows the mask again.

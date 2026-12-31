@@ -8,7 +8,7 @@ use super::begin::{fold_made, moving_layers, rect_to_quad_affine, take_back_made
 use super::preview::Preparation;
 use super::{
     Arc, DocId, FreeTransform, JobEvent, JobId, JobOutcome, LayerContent, LayerId, MadeLayer, OpenPreview, PhotocraftApp, SessionWarp, Several, Warp, json,
-    preset_for_command, swap_mode_texels,
+    preset_for_command,
 };
 
 /// What Undo, Redo and Warp on type answer while the commit runs in the background (Free Transform, or Warp).
@@ -962,6 +962,7 @@ fn reread_texels(
     // Warp, and a warp held under a box mode, can draw texels of their own, made as Warp made them; the box's are
     // then kept for leaving it, and the other way around in a box mode.
     let stored_warp = pv.other_texels.as_ref().is_some_and(|o| o.stored_warp);
+    let saved_stored = pv.saved_stored_warp.is_some();
     let masks = super::begin::warp_masks(&doc, id);
     let warp_text = matches!(doc.layer(id).map(|l| &l.content), Some(LayerContent::Text(text)) if text.warp.is_some());
     // Warp Text is paired also after Warp was left: a Redo into it swaps the texels back.
@@ -979,16 +980,30 @@ fn reread_texels(
         super::preview::Texels { view, ..super::preview::Texels::flat(flat) },
         &pv.unfiltered,
     );
+    let mut stored_unwarped = (stored_warp || saved_stored)
+        .then(|| {
+            // The source without the stored warp, over the warp's bounds. One that can't be rendered again keeps
+            // the texels it has.
+            let bounds = doc.layer(id).and_then(photocraft_engine::warp_cmds::smart_warp_doc_space).map(|w| w.bounds);
+            bounds.zip(super::begin::without_smart_warp(&doc, id, st.link_path(), authorize)).and_then(|(r, plain)| {
+                let area = photocraft_geom::Rect::new(r[0].round() as i32, r[1].round() as i32, r[2].round() as i32, r[3].round() as i32);
+                (!area.is_empty()).then(|| super::preview::warp_preview_image(&super::preview::drawn_in(&plain, view), id, area, max_side, bare_now))
+            })
+        })
+        .flatten();
+    let saved_ordinary_read = if pv.saved_ordinary_warp.is_some() && !masks.is_empty() {
+        let mut masked = image.clone();
+        for mask in &masks {
+            mask.clip_image(&mut masked, uv, bounds);
+        }
+        Some((masked, uv))
+    } else {
+        None
+    };
     let warp_read = if !(in_warp || paired) {
         None
     } else if stored_warp {
-        // The source without the stored warp, over the warp's bounds. One that can't be rendered again keeps
-        // the texels it has.
-        let bounds = doc.layer(id).and_then(photocraft_engine::warp_cmds::smart_warp_doc_space).map(|w| w.bounds);
-        bounds.zip(super::begin::without_smart_warp(&doc, id, st.link_path(), authorize)).and_then(|(r, plain)| {
-            let area = photocraft_geom::Rect::new(r[0].round() as i32, r[1].round() as i32, r[2].round() as i32, r[3].round() as i32);
-            (!area.is_empty()).then(|| super::preview::warp_preview_image(&super::preview::drawn_in(&plain, view), id, area, max_side, bare_now))
-        })
+        stored_unwarped.take()
     } else if let Some(LayerContent::Text(text)) = doc.layer(id).map(|l| &l.content) {
         // Type without its Warp Text, over the bounds that one bends.
         let plain = super::begin::without_type_warp(&doc, id);
@@ -1007,6 +1022,26 @@ fn reread_texels(
     let mut textures = |name: String, image, uv| PreviewTextures::new(serials, name, craft::imaging::ui::transform_preview::PreviewPixels::new(image, uv));
     let boxed = textures(format!("transform-{session}"), image, uv);
     let warped = warp_read.map(|(image, uv)| textures(format!("transform-{session}-warp"), image, uv));
+    if let Some(o) = pv.saved_stored_warp.as_mut() {
+        match stored_unwarped {
+            Some((image, uv)) => {
+                o.texture = textures(format!("transform-{session}-unwarped"), image, uv);
+                o.stale = false;
+            }
+            None => o.stale = true,
+        }
+    }
+    if pv.saved_ordinary_warp.is_some() {
+        match saved_ordinary_read {
+            Some((image, uv)) => {
+                if let Some(o) = pv.saved_ordinary_warp.as_mut() {
+                    o.texture = textures(format!("transform-{session}-warp"), image, uv);
+                    o.stale = false;
+                }
+            }
+            None => pv.saved_ordinary_warp = None,
+        }
+    }
     // The session's mode takes `textures`, the other mode's are kept.
     let (shown, kept) = if in_warp { (warped, paired.then_some(boxed)) } else { (Some(boxed), warped) };
     if stored_warp && !in_warp && kept.is_none() {
@@ -1308,7 +1343,8 @@ fn step(app: &mut PhotocraftApp, redo: bool) -> serde_json::Value {
         return serde_json::Value::Null;
     }
     let Some(t) = app.ui.transform.as_mut() else { return serde_json::Value::Null };
-    let had_warp = t.session.warp().is_some();
+    let had_kind = super::warp_kind(t.session.warp());
+    let had_warp = had_kind != super::WarpKind::Box;
     // The warp a step out of Warp mode leaves: a Redo's may be a hold (a box mode picked in Warp mode, #12493), an
     // Undo's the warp a held one went on as.
     let leaving = t.session.warp().map(|w| (w.applied(), w.flat_grid()));
@@ -1317,13 +1353,12 @@ fn step(app: &mut PhotocraftApp, redo: bool) -> serde_json::Value {
     if !moved {
         return serde_json::Value::Null;
     }
-    let (now_warp, start, can_redo) = (t.session.warp().is_some(), t.quad_array(), t.session.can_redo());
+    let (now_kind, start, can_redo) = (super::warp_kind(t.session.warp()), t.quad_array(), t.session.can_redo());
+    let now_warp = now_kind != super::WarpKind::Box;
     if let Some(pv) = app.transform_preview.as_mut() {
-        // Across the Warp boundary, a stored warp's edit shows other texels (begin.rs): the step
-        // brings its own box, so only the texels swap.
-        if had_warp != now_warp {
-            swap_mode_texels(pv);
-        }
+        // Across the Warp boundary, swap between the box's texels and the matching Warp mode's
+        // pair while keeping any earlier stored warp or later ordinary Warp intact (#29635).
+        super::transition_mode_texels(pv, had_kind, now_kind);
         // A hold lives beside the session: an Undo back into Warp mode takes the warp back from it and notes whether
         // it undid one, and the Redo of that step holds the warp again, as `hold_warp` does, instead of dropping it.
         if !redo && !had_warp && now_warp {

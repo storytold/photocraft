@@ -200,6 +200,12 @@ pub struct OpenPreview {
     /// warp, Free Transform the layer's render with it; leaving or re-entering Warp mode, and
     /// Undo across it, swap them.
     other_texels: Option<OtherTexels>,
+    /// Stored-warp preview pair set aside while editing a later ordinary Warp (`keep_placed_masks_in_warp`),
+    /// restored when Undo steps back into that stored warp (`commit.rs`).
+    saved_stored_warp: Option<OtherTexels>,
+    /// Ordinary-warp preview pair set aside when Undo steps back into an earlier stored warp,
+    /// restored on Redo forward into the ordinary Warp (`commit.rs`).
+    saved_ordinary_warp: Option<OtherTexels>,
     /// A box over several layers (#6501): their composite, which `textures` holds.
     several: Option<Several>,
     /// The moving layer's clipping group (#6700), composited through `styled`.
@@ -274,6 +280,8 @@ impl OpenPreview {
             committing: None,
             content_aware: None,
             other_texels: None,
+            saved_stored_warp: None,
+            saved_ordinary_warp: None,
             several: None,
             clip: None,
             texture_rect: None,
@@ -464,6 +472,23 @@ struct OtherTexels {
     stale: bool,
 }
 
+/// What Warp mode the session is in: Free Transform's box, a smart object's stored warp, or an
+/// ordinary Warp (including Warp Text and unstored meshes).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WarpKind {
+    Box,
+    Ordinary,
+    Stored,
+}
+
+fn warp_kind(warp: Option<&SessionWarp>) -> WarpKind {
+    match warp {
+        None => WarpKind::Box,
+        Some(w) if !w.on_type && (w.replaces_stored || w.flat_over_stored.is_some()) => WarpKind::Stored,
+        Some(_) => WarpKind::Ordinary,
+    }
+}
+
 /// Swaps the session's texels with the other mode's, when there are any: the stored warp's edit
 /// shows the source without the warp, the box the render with it.
 fn swap_mode_texels(pv: &mut OpenPreview) {
@@ -472,6 +497,45 @@ fn swap_mode_texels(pv: &mut OpenPreview) {
         std::mem::swap(&mut pv.texture_rect, &mut o.texture_rect);
         // What is kept now are the texels the session had, read after the last edit.
         o.stale = false;
+    }
+}
+
+/// Swaps `pv.textures` across a Warp boundary between `had` and `now` without letting an ordinary
+/// Warp overwrite or stand in for a stored warp's unwarped pair (#29635).
+fn transition_mode_texels(pv: &mut OpenPreview, had: WarpKind, now: WarpKind) {
+    if had == now {
+        return;
+    }
+    match had {
+        WarpKind::Box => {}
+        WarpKind::Stored if pv.other_texels.as_ref().is_some_and(|o| o.stored_warp) => swap_mode_texels(pv),
+        WarpKind::Ordinary if pv.other_texels.as_ref().is_some_and(|o| !o.stored_warp) => swap_mode_texels(pv),
+        WarpKind::Stored | WarpKind::Ordinary => {}
+    }
+    match now {
+        WarpKind::Box => {}
+        WarpKind::Stored => {
+            if !pv.other_texels.as_ref().is_some_and(|o| o.stored_warp) {
+                if pv.other_texels.is_some() {
+                    pv.saved_ordinary_warp = pv.other_texels.take();
+                }
+                pv.other_texels = pv.saved_stored_warp.take();
+            }
+            if pv.other_texels.as_ref().is_some_and(|o| o.stored_warp) {
+                swap_mode_texels(pv);
+            }
+        }
+        WarpKind::Ordinary => {
+            if pv.other_texels.as_ref().is_some_and(|o| o.stored_warp) {
+                pv.saved_stored_warp = pv.other_texels.take();
+            }
+            if pv.other_texels.is_none() {
+                pv.other_texels = pv.saved_ordinary_warp.take();
+            }
+            if pv.other_texels.as_ref().is_some_and(|o| !o.stored_warp) {
+                swap_mode_texels(pv);
+            }
+        }
     }
 }
 
