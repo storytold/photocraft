@@ -23,11 +23,6 @@ pub(crate) fn remap(src: &Image, out: Rect, ctx: &Ctx, edge: Edge, f: impl Fn(f3
     res
 }
 
-pub(crate) fn centre(b: Rect) -> (f32, f32, f32) {
-    let (w, h) = (b.width() as f32, b.height() as f32);
-    (b.x0 as f32 + w / 2.0, b.y0 as f32 + h / 2.0, w.min(h) / 2.0)
-}
-
 /// The bounds' centre and half width and height: Twirl, Pinch and Spherize act inside the ellipse
 /// inscribed in the bounds, as Photoshop's do, so on a wide or tall image the effect reaches all
 /// four edges instead of stopping at a circle fitted to the shorter side (#5643). A point maps to
@@ -185,7 +180,7 @@ fn shape(t: WaveType, position: f32, length: f32, phase: f32) -> f32 {
     }
 }
 
-/// Wave: displace `src` over `out` by the average of `w.generators` seeded waves (at most `MAX_WAVE_GENERATORS`) along each axis.
+/// Wave: displace `src` over `out` by the sum of `w.generators` seeded waves (at most `MAX_WAVE_GENERATORS`) along each axis.
 pub(crate) fn wave(src: &Image, out: Rect, ctx: &Ctx, w: WaveSpec) -> Vec<f32> {
     let n = w.generators.clamp(1, MAX_WAVE_GENERATORS);
     let lerp = |(a, b): (f32, f32), t: f32| a + (b - a).max(0.0) * t;
@@ -210,7 +205,7 @@ pub(crate) fn wave(src: &Image, out: Rect, ctx: &Ctx, w: WaveSpec) -> Vec<f32> {
             dx += amp * shape(w.wave_type, ly, len, p1);
             dy += amp * shape(w.wave_type, lx, len, p2);
         }
-        let (sx, sy) = (x + dx / n as f32, y + dy / n as f32);
+        let (sx, sy) = (x + dx, y + dy);
         if wrap { (wave_coordinate(sx, b.x0, b.width()), wave_coordinate(sy, b.y0, b.height())) } else { (sx, sy) }
     })
 }

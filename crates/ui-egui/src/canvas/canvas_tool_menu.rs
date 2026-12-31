@@ -2379,7 +2379,14 @@ pub fn engine_call(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) ->
         let selected = crate::guide_select::selected(app);
         return match command {
             GUIDE_EDIT => ("view.editGuide".into(), json!({})),
-            GUIDE_CLEAR => ("view.deleteGuide".into(), selected.map_or(json!({}), |(v, i)| crate::guide_select::delete_params(v, i))),
+            GUIDE_CLEAR => {
+                let params = selected.map_or(json!({}), |(v, i)| {
+                    let mut params = crate::guide_select::delete_params(v, i);
+                    params["selected"] = json!(true);
+                    params
+                });
+                ("view.deleteGuide".into(), params)
+            }
             _ => (command.into(), json!({})),
         };
     }
@@ -3090,7 +3097,7 @@ fn take_slice(app: &mut PhotocraftApp, menu: &mut CanvasToolMenu, tool: Tool, do
     if !matches!(tool, Tool::Slice | Tool::SliceSelect) {
         return true;
     }
-    if app.session.file_menu.slices_locked {
+    if app.session.slices_locked() {
         return false;
     }
     let Some(number) = crate::slice_ui::slice_at(app, doc) else { return false };
@@ -3306,6 +3313,7 @@ fn pasted_char_style_json(style: &photocraft_doc::text::CharStyle) -> serde_json
         "size": style.size_pt,
         "color": [rgb[0], rgb[1], rgb[2], style.color.alpha],
         "tracking": style.tracking,
+        "tsume": f64::from(style.tsume) * 100.0,
         "baselineShift": style.baseline_shift_pt,
         "horizontalScale": style.horizontal_scale * 100.0,
         "verticalScale": style.vertical_scale * 100.0,
@@ -3345,7 +3353,7 @@ fn pasted_char_style_json(style: &photocraft_doc::text::CharStyle) -> serde_json
         FontBaseline::Subscript => "subscript",
         FontBaseline::Normal => "normal",
     });
-    for key in ["size", "tracking", "leading", "baselineShift", "horizontalScale", "verticalScale", "kerning"] {
+    for key in ["size", "tracking", "tsume", "leading", "baselineShift", "horizontalScale", "verticalScale", "kerning"] {
         let Some(value) = obj.get(key).cloned() else { continue };
         let probe = json!({ key: value });
         let refused = photocraft_engine::type_cmds::check_size_tracking(&probe).is_err() || photocraft_engine::type_cmds::check_kerning(&probe).is_err();
@@ -3823,6 +3831,9 @@ mod clipping_path_reopen_tests;
 
 #[cfg(test)]
 mod fill_path_anti_alias_tests;
+
+#[cfg(test)]
+mod make_selection_remembered_tests;
 
 #[cfg(test)]
 mod fill_path_remembered_tests;

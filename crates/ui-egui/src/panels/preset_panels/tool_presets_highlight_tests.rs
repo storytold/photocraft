@@ -71,6 +71,66 @@ fn picking_a_different_tip_clears_the_shared_highlight_but_option_edits_keep_it(
     assert!(!app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id));
 }
 
+/// #32217
+#[test]
+fn a_reset_clears_the_highlight_only_when_it_removes_the_preset() {
+    let mut app = app(false);
+    pick(&mut app);
+    app.run("tool.presets.reset", json!({"mode": "append"})).unwrap();
+    assert_eq!(app.ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some(BRUSH), "an append keeps the preset");
+    app.run("tool.presets.reset", json!({"mode": "replace"})).unwrap();
+    assert!(!app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id));
+
+    tool_presets::pick(&mut app, "Radial Gradient");
+    app.run("tool.presets.reset", json!({"mode": "replace"})).unwrap();
+    assert_eq!(app.ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some("Radial Gradient"), "a default preset is still there");
+}
+
+/// #32217: a Preset Manager rename of the selected tool preset leaves the selection to its caller, which moves it to the
+/// new name, as the panel's own rename does; a Preset Manager delete of it clears it.
+#[test]
+fn a_preset_manager_rename_leaves_the_selection_to_its_caller() {
+    let mut renamed = app(false);
+    pick(&mut renamed);
+    renamed.run("edit.presets.presetManager", json!({"action": "rename", "kind": "tools", "name": BRUSH, "newName": "Renamed"})).unwrap();
+    assert_eq!(renamed.ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some(BRUSH), "the command does not clear it");
+
+    let mut deleted = app(false);
+    pick(&mut deleted);
+    deleted.run("edit.presets.presetManager", json!({"action": "delete", "kind": "tools", "name": BRUSH})).unwrap();
+    assert!(!deleted.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id));
+}
+
+/// How many times `action` announces that the tool preset selection was cleared. The announcements of earlier frames
+/// are drained first, and a frame between two actions lets the same text be announced again.
+fn clearing_announcements(h: &mut egui_kittest::Harness<'_, Box<PhotocraftApp>>, action: impl FnOnce(&mut PhotocraftApp)) -> usize {
+    h.run_steps(2);
+    craft::ui::runtime::frame::take_output(&h.ctx);
+    action(h.state_mut());
+    craft::ui::runtime::frame::take_output(&h.ctx).announcements.iter().filter(|text| text.as_str() == "Tool preset selection cleared.").count()
+}
+
+/// Picking a preset of another tool switches the tool inside the command, which drops the old selection by itself; no
+/// preset left the library, so nothing is announced as cleared. A reset that takes the selected preset out is.
+#[test]
+fn a_pick_of_another_tools_preset_does_not_announce_a_cleared_selection() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut app = app(false);
+    pick(&mut app);
+    let mut h = app_harness(app);
+
+    assert_eq!(clearing_announcements(&mut h, |app| tool_presets::pick(app, "Radial Gradient")), 0);
+    assert_eq!(h.state().ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some("Radial Gradient"), "the new preset is selected");
+
+    let reset = |app: &mut PhotocraftApp| {
+        app.run("tool.presets.reset", json!({"mode": "replace"})).unwrap();
+    };
+    assert_eq!(clearing_announcements(&mut h, reset), 0, "a default preset is still there");
+    h.state_mut().run("tool.presets.new", json!({"name": BRUSH, "tool": "brush", "options": {}})).unwrap();
+    tool_presets::pick(h.state_mut(), BRUSH);
+    assert_eq!(clearing_announcements(&mut h, reset), 1, "a reset that removes the selected preset announces it");
+}
+
 #[test]
 fn stepping_importing_or_defining_a_brush_clears_the_highlight() {
     let image = photocraft_codecs::Image::from_u8(8, 8, photocraft_codecs::ChannelLayout::Rgba, [0, 0, 0, 255].repeat(64)).unwrap();

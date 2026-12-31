@@ -23,6 +23,7 @@
 
 pub mod align_edges;
 pub mod corners;
+mod curvature;
 pub mod edit;
 pub mod feather;
 pub mod flatten;

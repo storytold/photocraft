@@ -7,7 +7,7 @@ use craft_psd::{
     BlendMode as PsdBlend, ColorMode as PsdMode, Compression, Header, ImageData, LayerRecord, PsdFile, Rect as PsdRect, SectionType, TaggedBlock, Version,
 };
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{Document, Layer, LayerContent, LayerMask, SmartContentsId};
+use photocraft_doc::{Document, Layer, LayerContent, LayerMask, Locks, SmartContentsId};
 use photocraft_raster::{Interrupt, Surface};
 
 use crate::adjust_map;
@@ -27,7 +27,7 @@ pub(crate) use stage::STAGE_DOCUMENTS_FROM;
 pub(crate) use document::document_to_psd_interruptible;
 #[cfg(test)]
 use document::document_to_psd_sized;
-pub use document::{document_to_psd, document_to_psd_with};
+pub use document::{document_to_psd, document_to_psd_with, psd_always_has_merged_image};
 use document::{document_to_psd_nested, mask_parameters};
 pub(crate) use estimate::{fit_psd_size, psd_version, sign_global_blocks};
 pub(crate) use resources::{
@@ -135,6 +135,27 @@ impl Default for PsdExportOptions {
     }
 }
 
+/// The PSD ids of the layers a save writes, and which of those layers are not in the document.
+#[derive(Default)]
+struct LayerIds {
+    ids: std::collections::HashMap<photocraft_doc::LayerId, u32>,
+    /// Layers [`Ex::emit`] adds that are not in the document (the parts of a frame).
+    export_only: std::collections::HashSet<photocraft_doc::LayerId>,
+}
+
+impl std::ops::Deref for LayerIds {
+    type Target = std::collections::HashMap<photocraft_doc::LayerId, u32>;
+    fn deref(&self) -> &Self::Target {
+        &self.ids
+    }
+}
+
+impl std::ops::DerefMut for LayerIds {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.ids
+    }
+}
+
 struct Ex<'c> {
     /// The save's interrupt: a layer saved in bands checks it between bands and channels, so a
     /// cancelled save stops within a band (#5333).
@@ -156,7 +177,7 @@ struct Ex<'c> {
     /// Reserved imported layer and generated divider IDs.
     used_ids: std::collections::HashSet<u32>,
     /// PSD ids assigned to document layers (kept from `psd_id` when unique).
-    layer_ids: std::collections::HashMap<photocraft_doc::LayerId, u32>,
+    layer_ids: LayerIds,
     /// The generated `Txt2` object number of each type layer (a preserved `TySh` keeps its own
     /// `TextIndex`, others get the next free number; see `photocraft_text::psd::build_txt2`),
     /// written into the `TySh` data this export re-serializes.
@@ -180,6 +201,8 @@ struct Ex<'c> {
     pattern_space: photocraft_compose::pattern::PatternSpace,
     /// The layer written as Photoshop's Background (see [`psd_background`]).
     background: Option<photocraft_doc::LayerId>,
+    /// The transparent Index layer's locks when its record is written as RGB.
+    index_layer_locks: Option<(photocraft_doc::LayerId, Locks)>,
     /// Where encoded channels go instead of memory ([`PsdExportOptions::stage_on_scratch_from`]).
     stage: Option<std::sync::Arc<stage::Stage>>,
 }
@@ -249,6 +272,21 @@ pub(crate) fn shows_default(s: &Surface, fmt: PixelFormat) -> bool {
 /// written layer reopens with its pixels).
 fn within_psd_limit(r: photocraft_geom::Rect) -> bool {
     r.width() <= craft_psd::header::MAX_DIMENSION && r.height() <= craft_psd::header::MAX_DIMENSION
+}
+
+/// The contents `img` of `sm` placed in the document, before any smart filter.
+fn place_unfiltered(
+    sm: &photocraft_doc::SmartObject,
+    img: &Surface,
+    bounds: photocraft_geom::Rect,
+) -> std::result::Result<Surface, photocraft_raster::AllocationError> {
+    match &sm.perspective {
+        Some(p) => {
+            let h = photocraft_algo::transform::Homography(*p);
+            photocraft_algo::warp::place_source_projective_sampled(img, bounds, &h, sm.warp.as_ref(), sm.sampling())
+        }
+        None => photocraft_algo::warp::place_source_sampled(img, bounds, &sm.transform, sm.warp.as_ref(), sm.sampling()),
+    }
 }
 
 impl Ex<'_> {
@@ -500,10 +538,11 @@ impl Ex<'_> {
         if matches!(l.content, LayerContent::Adjustment(_) | LayerContent::Shape(_)) {
             flags.0 |= LayerFlags::PIXEL_DATA_IRRELEVANT;
         }
+        let locks = self.index_layer_locks.filter(|(id, _)| *id == l.id).map_or(l.locks, |(_, locks)| locks);
         flags.set_hidden(!l.visible);
-        flags.set_transparency_protected(l.locks.transparency);
+        flags.set_transparency_protected(locks.transparency);
         let mut blocks = vec![TaggedBlock::unicode_name(&l.name), TaggedBlock::layer_id(id)];
-        let lspf = blocks::lspf_from_locks(&l.locks);
+        let lspf = blocks::lspf_from_locks(&locks);
         if lspf != 0 {
             blocks.push(TaggedBlock::protection(lspf));
         }
@@ -737,6 +776,13 @@ impl Ex<'_> {
         raw.retain(|(key, data)| {
             key != &crate::vector_preview::PSD_KEY && (key != &crate::svg::PSD_VECTOR_SVGZ || (smart && data.as_slice() != crate::svg::PSD_VECTOR_SVGZ_V1))
         });
+        // The method a Smart Object is drawn with is written from the object below, under the same rule as that
+        // marker: a payload this version does not know stays with a Smart Object that has no method to write.
+        let method = match &l.content {
+            LayerContent::Smart(sm) => crate::smart_map::method_block(sm),
+            _ => None,
+        };
+        raw.retain(|(key, data)| key != &crate::smart_map::METHOD_KEY || (smart && method.is_none() && crate::smart_map::read_method(data).is_none()));
         let mut regenerated: Vec<([u8; 4], Vec<u8>)> = Vec::new();
         // `keys` is in the importer's priority order (`psd_raw` came from the first key present),
         // not file order: Photoshop writes `PlLd` before `SoLd`, and overwriting the first match
@@ -807,6 +853,9 @@ impl Ex<'_> {
             LayerContent::Smart(sm) => {
                 if sm.svgz_as_vector {
                     raw.push((crate::svg::PSD_VECTOR_SVGZ, crate::svg::PSD_VECTOR_SVGZ_V1.to_vec()));
+                }
+                if let Some(data) = method {
+                    raw.push((crate::smart_map::METHOD_KEY, data.to_vec()));
                 }
                 if let Some(preview) = self.smart.vector_preview(sm) {
                     raw.push((crate::vector_preview::PSD_KEY, preview.block.clone()));
@@ -902,7 +951,8 @@ impl Ex<'_> {
         if let Some((comps, last)) = &self.comps {
             // Ids are assigned to every layer before emitting.
             let id = self.layer_ids.get(&l.id).copied().unwrap_or(0);
-            crate::comps_map::set_cmls(&mut raw, crate::comps_map::write_cmls(comps, last.as_ref(), l, id));
+            let in_document = !self.layer_ids.export_only.contains(&l.id);
+            crate::comps_map::set_cmls(&mut raw, crate::comps_map::write_cmls(comps, last.as_ref(), l, id, in_document));
         }
         if self.timeline_deleted {
             crate::timeline_map::strip_layer_timeline(&mut raw);
@@ -966,14 +1016,23 @@ impl Ex<'_> {
         };
         let same_source = template.as_ref().filter(|t| t.idnt == src.uuid);
         let unchanged = same_source.zip(sm.psd_raw.as_ref()).is_some_and(|(t, data)| self.placed_unchanged(t, data, sm, &stack));
-        // PSD does not record the sampler. An explicit choice (including Bicubic), or a placement drawn anew here
-        // with the Image Interpolation preference, supersedes the imported cache when we can resample the source. Missing links still need that cache and mask.
+        // Photoshop's placed-layer data does not record the sampler (ours is in [`crate::smart_map::METHOD_KEY`]). An
+        // explicit choice (including Bicubic), or a placement drawn anew with the Image Interpolation preference, here
+        // or before the file was saved, supersedes the imported cache when we can resample the source. Missing links still need that cache and mask.
         let resample_source = if unchanged && !stack.filters.is_empty() && sm.interpolation.or(sm.drawn_interpolation).is_some() && sm.stack_mode.is_none() {
             self.source_composite(&src.uuid)
         } else {
             None
         };
-        let reuse_cache = unchanged && resample_source.is_none();
+        // Placed before the imported cache and mask are given up: a placement that fails keeps them.
+        let resampled = resample_source.and_then(|(img, bounds)| match place_unfiltered(sm, &img, bounds) {
+            Ok(unfiltered) => Some(unfiltered),
+            Err(e) => {
+                self.warnings.push(format!("layer \"{}\": the smart object was not drawn anew for PSD export, its imported pixels were kept ({e})", l.name));
+                None
+            }
+        });
+        let reuse_cache = unchanged && resampled.is_none();
         let placed = match same_source {
             Some(t) if t.placed.is_empty() && unchanged && self.smart.unplaced_owners.get(&sm.contents_id) == Some(&l.id) => String::new(),
             Some(t) if self.smart.placed_owners.get(&t.placed) == Some(&l.id) && self.smart.placed_used.insert(t.placed.clone()) => t.placed.clone(),
@@ -1052,41 +1111,36 @@ impl Ex<'_> {
                 }
                 Some(item)
             } else {
-                match (sm.stack_mode, resample_source.or_else(|| self.source_composite(&src.uuid))) {
-                    (None, Some((img, img_bounds))) => {
-                        let unfiltered = match &sm.perspective {
-                            Some(p) => photocraft_algo::warp::place_source_projective_sampled(
-                                &img,
-                                img_bounds,
-                                &photocraft_algo::transform::Homography(*p),
-                                sm.warp.as_ref(),
-                                sm.sampling(),
-                            ),
-                            None => photocraft_algo::warp::place_source_sampled(&img, img_bounds, &sm.transform, sm.warp.as_ref(), sm.sampling()),
-                        };
-                        match unfiltered {
-                            Ok(unfiltered) => {
-                                let item = crate::smart_map::feid_item(&placed, &unfiltered, sm.filter_mask.as_ref(), bounds, self.fmt);
-                                if item.is_some() && masked(sm) {
-                                    let u = if unfiltered.format() == self.fmt { unfiltered } else { unfiltered.convert(self.fmt) };
-                                    self.smart.unfiltered.insert(l.id, u);
-                                }
-                                item
-                            }
-                            Err(e) => {
-                                warnings.push(format!("smart filter mask was not re-rendered for PSD export ({e})"));
-                                None
-                            }
-                        }
-                    }
+                let unfiltered = match (sm.stack_mode, resampled) {
+                    (None, Some(unfiltered)) => Some(Ok(unfiltered)),
+                    (None, None) => self.source_composite(&src.uuid).map(|(img, bounds)| place_unfiltered(sm, &img, bounds)),
                     _ => None,
+                };
+                match unfiltered {
+                    Some(Ok(unfiltered)) => {
+                        let item = crate::smart_map::feid_item(&placed, &unfiltered, sm.filter_mask.as_ref(), bounds, self.fmt);
+                        if item.is_some() && masked(sm) {
+                            let u = if unfiltered.format() == self.fmt { unfiltered } else { unfiltered.convert(self.fmt) };
+                            self.smart.unfiltered.insert(l.id, u);
+                        }
+                        item
+                    }
+                    Some(Err(e)) => {
+                        warnings.push(format!("smart filter mask was not re-rendered for PSD export ({e})"));
+                        None
+                    }
+                    None => None,
                 }
             };
             match item {
                 Some(i) => self.smart.new_fx.push(i),
                 // Without the unfiltered pixels Photoshop re-renders from the source itself; only
-                // the filter mask has nowhere to go.
-                None if sm.filter_mask.is_some() => self.warnings.push(format!("layer \"{}\": the smart filter mask was not written to PSD", l.name)),
+                // the filter mask has nowhere to go. An all-white mask with no tiles loses
+                // nothing: the reader makes it again from the stack's switches (enabled and
+                // unlinked, it reads as no mask, as a stored white one does).
+                None if sm.filter_mask.as_ref().is_some_and(|m| m.surface.tile_count() != 0 || m.surface.default_pixel().first() != Some(&1.0)) => {
+                    self.warnings.push(format!("layer \"{}\": the smart filter mask was not written to PSD", l.name));
+                }
                 None => {}
             }
         }
@@ -1237,7 +1291,7 @@ impl Ex<'_> {
                     };
                     crate::linked::find_linked_file(&meta, uuid)
                 });
-                file.and_then(|f| crate::import(&f.file_name, &f.bytes).ok()).map(|r| r.document)
+                file.and_then(|f| crate::import_contents(&f.file_name, &f.bytes, &photocraft_raster::Interrupt::NONE).ok()).map(|r| r.document)
             }
         };
         let c = doc.map(|d| {
@@ -1386,6 +1440,7 @@ impl Ex<'_> {
                 clip.psd_blocks.push((*b"pcFc", std::sync::Arc::new(vec![1])));
                 let cid = self.fresh_id();
                 self.layer_ids.insert(clip.id, cid);
+                self.layer_ids.export_only.insert(clip.id);
                 let mut outer = l.clone();
                 outer.mask = None;
                 outer.vector_mask = None;
@@ -1397,6 +1452,7 @@ impl Ex<'_> {
                     border.psd_blocks.push((*b"pcFs", std::sync::Arc::new(vec![1])));
                     let bid = self.fresh_id();
                     self.layer_ids.insert(border.id, bid);
+                    self.layer_ids.export_only.insert(border.id);
                     parts.push(border);
                 }
                 if let Some(target) = outer.children_mut() {
@@ -1470,6 +1526,8 @@ impl Ex<'_> {
     }
 }
 
+#[cfg(test)]
+mod merged_image_flag_tests;
 #[cfg(test)]
 mod tests;
 

@@ -90,6 +90,56 @@ pub fn is_multichannel_ink(doc: &Document, p: &Value) -> bool {
     doc.mode == ColorMode::Multichannel && is_spot_target(doc, p)
 }
 
+/// The reference flat 8-bit grey level for an RGB colour painted onto a mask or channel of an 8-
+/// or 16-bit RGB document (#17704): `0.30 R + 0.59 G + 0.11 B` rounded ties-to-even onto an 8-bit
+/// level, so green `0,200,0` writes flat 118, blue `0,0,255` writes 28, red `255,0,0` writes 76,
+/// and every neutral grey stays unchanged at the document's precision (and 8-bit stroke
+/// dithering preserves exact 8-bit levels).
+pub fn mask_rgb_gray(c: [f32; 4]) -> [f32; 4] {
+    if c[0] == c[1] && c[1] == c[2] {
+        return c;
+    }
+    let level = ((0.30 * f64::from(c[0]) + 0.59 * f64::from(c[1]) + 0.11 * f64::from(c[2])) * 255.0).round_ties_even();
+    let g = (level / 255.0).clamp(0.0, 1.0) as f32;
+    [g, g, g, c[3]]
+}
+
+/// The grey level the Pencil writes for `c` onto a 16- or 32-bit mask or channel of an RGB document
+/// (#28555): the weights of [`mask_rgb_gray`] without its 8-bit rounding (blue 0,0,255 writes 7208 of 65535
+/// and 0.1100) and without a gamma step. Neutral greys stay as they are.
+pub fn mask_rgb_gray_deep(c: [f32; 4]) -> [f32; 4] {
+    if c[0] == c[1] && c[1] == c[2] {
+        return c;
+    }
+    let g = (0.30 * f64::from(c[0]) + 0.59 * f64::from(c[1]) + 0.11 * f64::from(c[2])).clamp(0.0, 1.0) as f32;
+    [g, g, g, c[3]]
+}
+
+/// Whether the grey a colour paints on the spot channel or ink that `p` targets is known ([`ink_grey`]). A spot channel
+/// of a Duotone, a 16-bit CMYK or Lab, or a 32-bit Grayscale, CMYK, Lab or Multichannel document was not measured.
+pub fn paints_ink_grey(doc: &Document, p: &Value) -> bool {
+    use photocraft_color::SampleType;
+    is_spot_target(doc, p)
+        && match doc.mode {
+            ColorMode::Rgb | ColorMode::Indexed => true,
+            ColorMode::Grayscale | ColorMode::Multichannel => doc.depth != SampleType::F32,
+            ColorMode::Cmyk | ColorMode::Lab => doc.depth == SampleType::U8,
+            _ => false,
+        }
+}
+
+/// The one grey the colour `c`, as picked, paints on the spot channel or ink that `p` targets (#28466, #28467): the RGB
+/// weights in an RGB or Indexed document and the working gray in the others. `None`, the colour stays, on other
+/// targets and where [`paints_ink_grey`] says it was not measured.
+pub fn ink_grey(s: &Session, p: &Value, c: [f32; 4]) -> Option<[f32; 4]> {
+    let doc = &s.active().filter(|st| paints_ink_grey(&st.doc, p))?.doc;
+    Some(match doc.mode {
+        ColorMode::Rgb | ColorMode::Indexed if doc.depth == photocraft_color::SampleType::U8 => mask_rgb_gray(c),
+        ColorMode::Rgb => mask_rgb_gray_deep(c),
+        _ => multichannel_grey(s, c),
+    })
+}
+
 /// Inverts `r` of a channel surface (ink to tone and back).
 pub fn invert_region(s: &mut Surface, r: Rect) -> Result<()> {
     let mut v = crate::allocation::read_region(s, r, "inverting a channel")?;
@@ -517,8 +567,16 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
                 _ => None,
             }
         }
-        // The INK_FILTERS outside that table (Shape Blur, Displace, Shear, ZigZag).
-        Target::Alpha(i) if INK_FILTERS.contains(&id) && s.active().is_some_and(|st| st.channel_view.all_inks && i < st.doc.channels.len()) => Some(Ok(())),
+        // The INK_FILTERS outside that table (Shape Blur, Displace, Shear, ZigZag, Facet, Fragment, Trace Contour).
+        // The runner resolves a layer before it reaches the channel, so a call that resolves to none of the document's
+        // layers stays refused.
+        Target::Alpha(i)
+            if INK_FILTERS.contains(&id)
+                && s.active().is_some_and(|st| st.channel_view.all_inks && i < st.doc.channels.len())
+                && addressed_layer(s, p).is_ok() =>
+        {
+            Some(Ok(()))
+        }
         _ => None,
     }
 }
@@ -620,6 +678,7 @@ pub(crate) fn routed(id: &str) -> bool {
         || FILL_KEY_IDS.contains(&id)
         || PAINT_IDS.contains(&id)
         // Pasting into a targeted mask or channel (#1035); Copy takes a targeted mask (#2928).
+        // Whole layers pass it by ([`whole_layers_pass_mask`]).
         || id == "edit.copy"
         || PASTE_IDS.contains(&id)
         // Edit › Transform › Rotate/Flip turn a targeted mask or channel (#2835).
@@ -640,6 +699,21 @@ pub(crate) fn routed(id: &str) -> bool {
 pub fn remove_fills_pixels(s: &Session, params: &Value) -> bool {
     s.active().is_some_and(|st| crate::mask_view_cmds::current(st).is_none())
         && addressed_layer(s, params).is_ok_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_)))
+}
+
+/// Whether Copy or Paste acts on whole layers although the active layer's mask is targeted (#22344): Copy without a
+/// selection takes the layer with its mask, and Paste and Paste in Place add a clip of whole layers as layers.
+/// A new adjustment layer targets its mask, so Copy and Paste there made a white pixel layer. A mask in the mask view
+/// (⌥-click, or as an overlay) stays the target, and so does any mask in a document without ordinary layers. The UI
+/// also keeps a mask that is the picture only because every colour channel is off as the target (`with_mask_target`).
+pub fn whole_layers_pass_mask(s: &Session, id: &str) -> bool {
+    let whole_layers = |st: &&crate::DocState| crate::layer_copy_cmds::layered(st.doc.mode) && crate::mask_view_cmds::current(st).is_none();
+    let Some(st) = s.active().filter(whole_layers) else { return false };
+    match id {
+        "edit.copy" => crate::edit_cmds::copies_whole_layers(st),
+        "edit.paste" | "edit.pasteSpecial.pasteInPlace" => s.clipboard.as_ref().is_some_and(|clip| clip.layers.is_some()),
+        _ => false,
+    }
 }
 
 /// Fill in `"target"` from the targeted channel (or Quick Mask mode) when the caller gave none.
@@ -670,6 +744,7 @@ pub fn inject_target(s: &Session, id: &str, mut params: Value) -> Value {
         ChannelTarget::Alpha(i) if i < st.doc.channels.len() => json!({ "channel": i }),
         ChannelTarget::Composite if st.channel_view.quick_mask_takes_composite(&st.doc) => json!("quickMask"),
         ChannelTarget::LayerMask if id == "paint.remove" && remove_fills_pixels(s, &params) => return params,
+        ChannelTarget::LayerMask if whole_layers_pass_mask(s, id) => return params,
         ChannelTarget::LayerMask => json!("mask"),
         ChannelTarget::Color(_) if crate::mask_view_cmds::current(st).is_some_and(|v| v.filter) => {
             if !follows_filter_mask(id) {
@@ -715,9 +790,11 @@ fn fans_out_over_inks(s: &Session, id: &str, params: &Value) -> bool {
     PAINT_IDS.contains(&id) && id != "paint.artHistoryBrush" && !erases_every_ink(id, params) || filters_every_ink(s, id, params)
 }
 
-/// The filters that run on every ink of a Multichannel document without a channel picked first (#27246, and for the
-/// distort filters #32320 #31824 #31940 #32058 #32489 #32488).
-pub const INK_FILTERS: [&str; 14] = [
+/// The filters that run on every ink of a Multichannel document without a channel picked first (#27246; the distort
+/// filters #32320 #31824 #31940 #32058 #32489 #32488; Trace Contour, Emboss, Unsharp Mask, Offset, Mosaic, Facet and
+/// Fragment #32294 #29783 #32391 #31299 #31133 #30224; Minimum, Maximum, Median and Dust & Scratches #30897 #30779
+/// #30823 #29597; Wind #32467; Clouds and Difference Clouds #30235).
+pub const INK_FILTERS: [&str; 28] = [
     "filter.blur.boxBlur",
     "filter.blur.gaussianBlur",
     "filter.blur.motionBlur",
@@ -732,14 +809,31 @@ pub const INK_FILTERS: [&str; 14] = [
     "filter.distort.twirl",
     "filter.distort.wave",
     "filter.distort.zigZag",
+    "filter.other.offset",
+    "filter.pixelate.facet",
+    "filter.pixelate.fragment",
+    "filter.pixelate.mosaic",
+    "filter.render.clouds",
+    "filter.render.differenceClouds",
+    "filter.sharpen.unsharpMask",
+    "filter.stylize.emboss",
+    "filter.stylize.traceContour",
+    "filter.stylize.wind",
+    "filter.noise.dustAndScratches",
+    "filter.noise.median",
+    "filter.other.maximum",
+    "filter.other.minimum",
 ];
 
 /// Whether filter `id` runs on every ink of the active document: one of [`INK_FILTERS`] while every
 /// ink is targeted and the image is in the inks alone (a layer with pixels is filtered itself). Not
-/// Displace with the document as its own map, which each ink would change for the next.
+/// Displace with the document as its own map, which each ink would change for the next, and not when
+/// `params` resolve to no layer of the document (a Multichannel PSD has none, and a `"layer"` id may name a
+/// layer that isn't there), where the filter runner has no layer to start from.
 pub(crate) fn filters_every_ink(s: &Session, id: &str, params: &Value) -> bool {
     INK_FILTERS.contains(&id)
         && s.active().is_some_and(|st| st.channel_view.all_inks && st.doc.is_multichannel_inks_only())
+        && addressed_layer(s, params).is_ok()
         && !crate::filters_ext::maps_by_active_document(s, params)
 }
 

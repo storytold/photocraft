@@ -14,7 +14,7 @@ use crate::{EngineError, Result, Session};
 /// The paste commands' `"target"` param (for `concat!` into their params docs).
 macro_rules! paste_target {
     () => {
-        r#""target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target (not pixels: the luminosity pasted into that mask or channel)"#
+        r#""target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target (not pixels: the luminosity pasted into that mask or channel; Paste and Paste in Place add layers copied whole as layers unless the mask is shown or named here)"#
     };
 }
 pub(crate) use paste_target;
@@ -24,6 +24,27 @@ pub use crate::state::Clip;
 /// A clipboard of `bytes`, an SVG: the bounded original and its raster mirror.
 pub fn clip_from_svg(bytes: &[u8]) -> Result<Clip> {
     super::vector_clipboard::from_svg(bytes)
+}
+
+/// Whether Paste with `as` (pixels, path, shape or smart) can paste into the active document now:
+/// a layered document with its layer composite targeted (no layer mask, Quick Mask or channel), no
+/// background job on it, and no lock on the group the new layer would go into. Where it can't,
+/// Edit › Paste keeps its ordinary route, which pastes the bitmap into the targeted mask or channel,
+/// or as an editable layer past a locked group (#11158).
+pub fn explicit_paste_target(s: &Session) -> bool {
+    super::vector_clipboard::validate_target(s).is_ok() && super::vector_clipboard::layer_target(s).is_ok()
+}
+
+/// Why Paste with `as` = `mode` would be refused now, or `Ok`: what [`explicit_paste_target`] checks
+/// for the mode itself (a locked group refuses every mode but Path). For a dialog to judge its
+/// choice before it closes.
+pub fn explicit_paste_refusal(s: &Session, mode: &str) -> Result<()> {
+    let Some(mode) = super::vector_clipboard::mode(&json!({ "as": mode }))? else { return Ok(()) };
+    super::vector_clipboard::validate_target(s)?;
+    if mode != super::vector_clipboard::Mode::Path {
+        super::vector_clipboard::layer_target(s)?;
+    }
+    Ok(())
 }
 
 /// Photoshop's layer-based copy (CC 2018 on): with no selection, Copy takes the active layer
@@ -135,6 +156,11 @@ fn multi_copy_ids(d: &crate::DocState) -> Vec<LayerId> {
         return Vec::new();
     }
     crate::layer_multi_cmds::top_level(&d.doc, selected)
+}
+
+/// Whether Copy takes layers whole, one ([`takes_whole`]) or several ([`multi_copy_ids`]), not selected pixels.
+pub(crate) fn copies_whole_layers(d: &crate::DocState) -> bool {
+    !multi_copy_ids(d).is_empty() || d.active_layer.is_some_and(|id| takes_whole(d, id))
 }
 
 /// Every selected layer, whole ([`multi_copy_ids`]), in a scratch document: Paste recreates them
@@ -826,9 +852,9 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     }
     let mode = super::vector_clipboard::mode(p)?;
     if let Some(mode) = mode {
-        super::vector_clipboard::validate(s, p, in_place)?;
+        let center = super::vector_clipboard::validate(s, p, in_place)?;
         if mode != super::vector_clipboard::Mode::Pixels || s.clipboard.as_ref().is_some_and(|clip| clip.svg.is_some()) {
-            return super::vector_clipboard::paste(s, p, mode);
+            return super::vector_clipboard::paste(s, mode, center);
         }
         super::vector_clipboard::layer_target(s)?;
     }
@@ -856,7 +882,7 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     let fmt = d.doc.pixel_format();
     let shift = board_shift(&clip, &d.doc, d.active_layer, p, true);
     let board = shift.map(|(_, _, b)| b);
-    let selection = if !in_place && mode.is_none() && !placed_as_layers(&clip) && clip.svg.is_none() {
+    let selection = if !in_place && !placed_as_layers(&clip) && clip.svg.is_none() {
         d.doc.selection.as_ref().map(Surface::content_bounds).filter(|bounds| !bounds.is_empty())
     } else {
         None
@@ -995,7 +1021,21 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
     if pasted.len() > 1 {
         crate::layer_multi_cmds::reselect(s, pasted.into_iter().map(|(id, _)| id).collect(), Some(id));
     }
+    leave_mask_target(s);
     Ok(json!({"layer": id.0, "offset": [dx, dy]}))
+}
+
+/// Pasted layers take the edit target off a mask: it belonged to the layer that was active before. A pasted layer
+/// with a mask of its own would keep the Channels panel on it, and the next edit would write into that mask (#22344).
+fn leave_mask_target(s: &mut Session) {
+    use crate::channel_cmds::ChannelTarget;
+    if !s.active().is_some_and(|d| matches!(d.channel_view.target, ChannelTarget::LayerMask | ChannelTarget::VectorMask)) {
+        return;
+    }
+    if let Some(d) = s.active_mut() {
+        d.channel_view.target = ChannelTarget::Composite;
+    }
+    s.sync_tools_mask_target();
 }
 
 /// [`paste_offset`] for a paste into a channel, a mask or the Quick Mask of `doc`: the painted
@@ -1064,10 +1104,21 @@ pub fn paste_centres_on_canvas(s: &Session, p: &Value) -> bool {
     canvas_centre_offset(clip, &d.doc, p).is_some()
 }
 
+fn paste_point(p: &Value, key: &str) -> Option<[f64; 2]> {
+    let a = p.get(key)?.as_array()?;
+    Some([a.first()?.as_f64().unwrap_or(0.0), a.get(1)?.as_f64().unwrap_or(0.0)])
+}
+
+/// The centre for both ordinary and explicit pastes when the caller supplied no `center`.
+pub(super) fn paste_default_center(canvas: Rect, p: &Value, selection: Option<Rect>) -> [f64; 2] {
+    let center = |b: Rect| [mid(b.x0, b.x1), mid(b.y0, b.y1)];
+    selection.map(center).or_else(|| paste_point(p, "viewportCenter")).unwrap_or_else(|| center(canvas))
+}
+
 /// How far a paste that [`canvas_centre_offset`] does not place moves the clipboard pixels: not at
 /// all in place (a mask or channel; layers go through [`in_place_offset`]), or when they lie on the
-/// canvas and no `center` is given, else onto `center` (the view centre from the UI) or the
-/// canvas centre, then kept on the canvas as Photoshop keeps it: pixels that fit stay wholly
+/// canvas and no placement is given. Otherwise it uses `center` or [`paste_default_center`], then
+/// keeps pixels on the canvas as Photoshop keeps them: pixels that fit stay wholly
 /// inside, larger ones start at the canvas's top-left corner (#6759). `"clampToCanvas": false`
 /// skips that, for Paste Into / Outside a selection with a mask or channel targeted, around an
 /// explicit `center` or in a document with artboards.
@@ -1080,9 +1131,7 @@ fn paste_offset(clip: &Clip, doc: DocId, canvas: Rect, p: &Value, in_place: bool
     if in_place || (home && clip.bounds.intersect(&canvas) == clip.bounds && unplaced) {
         return (0, 0);
     }
-    let point = |key| p.get(key).and_then(Value::as_array).filter(|a| a.len() >= 2).map(|a| (a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0)));
-    let center = |bounds: Rect| (mid(bounds.x0, bounds.x1), mid(bounds.y0, bounds.y1));
-    let (cx, cy) = point("center").or_else(|| selection.map(center)).or_else(|| point("viewportCenter")).unwrap_or_else(|| center(canvas));
+    let [cx, cy] = paste_point(p, "center").unwrap_or_else(|| paste_default_center(canvas, p, selection));
     // A selection in the source document centres the painted pixels (#21540),
     // even when the clipboard image includes a transparent border.
     let clamp = p.get("clampToCanvas").and_then(Value::as_bool) != Some(false);
@@ -1393,7 +1442,8 @@ fn layer_via(s: &mut Session, cut: bool, pixels: bool) -> Result<Value> {
 }
 
 fn merge_visible(s: &mut Session) -> Result<Value> {
-    s.edit("Merge Visible", |doc, active| {
+    let selected = crate::layer_multi_cmds::selected(s);
+    let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
         let visible: Vec<usize> = doc.layers.iter().enumerate().filter(|(_, l)| l.visible).map(|(i, _)| i).collect();
         // With hidden siblings and a single visible non-group layer, record the step
         // without flattening the remaining layer or replacing its identity (#30583).
@@ -1409,12 +1459,29 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         let lowest = visible[0];
         let base = doc.layers[lowest].clone();
         let is_background = lowest == 0 && doc.is_background(base.id);
+        let mut position = lowest;
+        let mut name = base.name.clone();
+        if !is_background {
+            let top = *visible.last().ok_or_else(|| EngineError::Other("no visible layers".into()))?;
+            let shown = active.and_then(|id| doc.path_of(id)).filter(|path| doc.shown_at(path));
+            if active.is_none() || (shown.is_some() && selected.len() > 1 && selected.contains(&doc.layers[top].id)) {
+                position = top;
+                name = doc.layers[top].name.clone();
+            } else if selected.len() <= 1
+                && let Some(path) = shown
+                && let (Some(&root), Some(layer)) = (path.first(), doc.layer_at(&path))
+            {
+                // A child contributes its name, but the result replaces its root group.
+                position = root;
+                name = layer.name.clone();
+            }
+        }
         // Composite of visible layers only (hidden ones stay where they are).
         let mut solo = doc.clone();
         solo.layers.retain(|l| l.visible);
         let fmt = doc.pixel_format();
         let fmt = if is_background { fmt } else { PixelFormat::new(fmt.mode, fmt.sample, true) };
-        let mut merged = Layer::raster(base.name.clone(), fmt);
+        let mut merged = Layer::raster(name, fmt);
         merged.locks = base.locks;
         // When the visible stack becomes a single Background, its history source is the original Background.
         if is_background && visible.len() == doc.layers.len() {
@@ -1424,7 +1491,7 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         let mid = merged.id;
         let mut out = Vec::with_capacity(doc.layers.len());
         for (i, l) in doc.layers.drain(..).enumerate() {
-            if i == lowest {
+            if i == position {
                 out.push(merged.clone());
             } else if !l.visible {
                 out.push(l);
@@ -1433,8 +1500,8 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         doc.layers = out.into();
         *active = Some(mid);
         Ok(())
-    })?;
-    Ok(Value::Null)
+    };
+    crate::jobs::edit_job(s, "Merge Visible", edit, |()| Value::Null)
 }
 
 /// Histogram of a pixel layer (8-bit bins per channel: R, G, B) inside the selection.
@@ -1479,8 +1546,13 @@ fn component_histogram(surf: &Surface, k: usize, area: Rect) -> Result<[u64; 256
     Ok(h)
 }
 
+/// Whether a histogram has samples in two bins or more.
+fn several_bins(h: &[u64; 256]) -> bool {
+    h.iter().filter(|count| **count > 0).take(2).count() == 2
+}
+
 /// Black and white points with `clip` (fraction) clipped at each end.
-fn clip_points(h: &[u64; 256], clip: f64) -> (f32, f32) {
+pub(crate) fn clip_points(h: &[u64; 256], clip: f64) -> (f32, f32) {
     let total: u64 = h.iter().sum();
     if total == 0 {
         return (0.0, 1.0);
@@ -1525,7 +1597,7 @@ fn auto_layer_enabled(s: &Session) -> std::result::Result<(), String> {
     if d.selected_layers().len() > 1 {
         return Err("select one layer for an automatic adjustment".into());
     }
-    has_pixels(s)?;
+    has_auto_pixels(s)?;
     let layer = active_layer(s)?;
     if !layer.visible {
         return Err("the active layer is hidden".into());
@@ -1602,7 +1674,7 @@ fn auto_adjust_gray(s: &mut Session, label: &str, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let surf = crate::channel_cmds::read_target_surface(&d.doc, d.active_layer, p)?;
     let [gray, ..] = histograms(surf, auto_area(&d.doc));
-    crate::cmd::destructive_adjust(s, label, stretch(clip_points(&gray, AUTO_CLIP)), p)
+    crate::cmd::destructive_adjust(s, label, stretch(clip_points(&gray, AUTO_CLIP)), p, Vec::new(), None)
 }
 
 /// Auto Tone and Auto Contrast on some colour channels of layer `id`: Auto Tone stretches each of them to its own ends,
@@ -1634,6 +1706,71 @@ fn auto_area(doc: &Document) -> Rect {
     doc.selection.as_ref().map_or(doc.bounds(), |m| m.content_bounds()).intersect(&doc.bounds())
 }
 
+/// The smallest and largest of a set of samples, reversed while the set is empty.
+type Span = (f32, f32);
+
+/// The [`Span`] of no samples.
+const NO_SPAN: Span = (f32::INFINITY, f32::NEG_INFINITY);
+
+/// The span covering all of `spans`.
+fn covering(spans: &[Span]) -> Span {
+    spans.iter().fold(NO_SPAN, |(low, high), (own_low, own_high)| (low.min(*own_low), high.max(*own_high)))
+}
+
+/// The histogram of a grayscale ink over `area` in 8-bit bins, and each bin's span of finite samples at the ink's own depth.
+/// Every pixel counts: sampling can miss all the variation of a fine pattern.
+fn ink_statistics(surface: &Surface, area: Rect) -> Result<([u64; 256], [Span; 256])> {
+    let mut h = [0u64; 256];
+    let mut spans = [NO_SPAN; 256];
+    for y in area.y0..area.y1 {
+        let row = crate::allocation::read_region(surface, Rect::new(area.x0, y, area.x1, y + 1), "measuring an ink")?;
+        for value in row.chunks_exact(surface.channels()).filter_map(|px| px.first()) {
+            let bin = (value.clamp(0.0, 1.0) * 255.0).round() as usize;
+            if let (Some(count), Some(span)) = (h.get_mut(bin), spans.get_mut(bin)) {
+                *count += 1;
+                if value.is_finite() {
+                    *span = covering(&[*span, (*value, *value)]);
+                }
+            }
+        }
+    }
+    Ok((h, spans))
+}
+
+/// The samples Auto Tone and Auto Contrast take to black and white in an ink: the outermost ones in the bins from the
+/// histogram's black point to its white point, at the ink's own depth, since a bin's position can't stand for a deeper
+/// sample. Where those bins hold one value only, it goes to the end its bin is at and the other point stays where the
+/// histogram put it, apart from what was clipped.
+fn ink_ends(histogram: &[u64; 256], spans: &[Span; 256]) -> Span {
+    let (black, white) = clip_points(histogram, AUTO_CLIP);
+    let bin = |point: f32| (point * 255.0).round() as usize;
+    let kept = spans.get(bin(black)..=bin(white)).unwrap_or_default();
+    let (low, high) = covering(kept);
+    if low < high {
+        return (low, high);
+    }
+    let low = kept.first().map(|span| span.0).filter(|v| v.is_finite()).unwrap_or(black);
+    let high = kept.last().map(|span| span.1).filter(|v| v.is_finite()).unwrap_or(white);
+    (low, high)
+}
+
+/// Auto adjustments can change an embedded object's rendered pixels without editing its source.
+fn has_auto_pixels(s: &Session) -> std::result::Result<(), String> {
+    let layer = active_layer(s)?;
+    let d = s.active().ok_or("no document open")?;
+    if let LayerContent::Smart(sm) = &layer.content
+        && photocraft_io::linked::is_embedded(&d.doc.metadata, &sm.source)
+        && sm.smart_filters.is_empty()
+        && sm.cache.is_some()
+    {
+        if !d.doc.path_of(layer.id).is_some_and(|path| d.doc.shown_at(&path)) {
+            return Err("the smart object is hidden".into());
+        }
+        return crate::cmd::check_pixels_unlocked(&d.doc, layer.id).map_err(|e| e.to_string());
+    }
+    has_pixels(s)
+}
+
 /// Image › Auto Tone / Auto Contrast / Auto Color (0.1% clipping, Photoshop's defaults), on the target of `p`.
 fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
     let label = match kind {
@@ -1641,6 +1778,79 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
         "color" => "Auto Color",
         _ => "Auto Tone",
     };
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    if kind != "color" && d.doc.is_multichannel_inks_only() {
+        use crate::channel_cmds::Target;
+        let target = crate::channel_cmds::target_of(p);
+        let area = auto_area(&d.doc);
+        let colors = crate::color_channels::ink_target(s, p)?;
+        let generation = photocraft_raster::spill::read_error_generation();
+        let mut planes = Vec::new();
+        let mut combined = [0u64; 256];
+        let mut combined_spans = [NO_SPAN; 256];
+        let mut ink = 0;
+        for (index, channel) in d.doc.channels.iter().enumerate() {
+            if channel.spot.is_none() {
+                continue;
+            }
+            let selected = match target {
+                Target::Pixels => colors.is_none_or(|c| c.indices().any(|i| i == ink)),
+                Target::Alpha(i) => i == index,
+                _ => false,
+            };
+            ink += 1;
+            if !selected {
+                continue;
+            }
+            let (gray, spans) = ink_statistics(&channel.surface, area)?;
+            combined.iter_mut().zip(gray).for_each(|(a, count)| *a += count);
+            combined_spans.iter_mut().zip(spans).for_each(|(all, own)| *all = covering(&[*all, own]));
+            // A deeper ink may have distinct values in a single bin: its own samples decide.
+            let (low, high) = covering(&spans);
+            let varies = several_bins(&gray) || low < high;
+            planes.push((index, gray, spans, varies));
+        }
+        let any_varies = planes.iter().any(|(.., varies)| *varies);
+        let mut changed = Vec::new();
+        for (index, gray, spans, varies) in planes {
+            let channel = &d.doc.channels[index];
+            // Auto Tone leaves a flat ink alone. Auto Contrast moves it with the others, which keeps their relation,
+            // unless every ink is flat.
+            let (histogram, spans, stretches) = if kind == "contrast" { (&combined, &combined_spans, any_varies) } else { (&gray, &spans, varies) };
+            if !stretches {
+                continue;
+            }
+            let (low, high) = ink_ends(histogram, spans);
+            if (low, high) == (0.0, 1.0) {
+                continue;
+            }
+            let mut adjusted = channel.surface.clone();
+            // As Levels does, integer depths clip and 32 bit doesn't. The samples themselves are mapped: the Levels
+            // table blends the ends of a narrow range.
+            let float = adjusted.format().sample == photocraft_color::SampleType::F32;
+            crate::pixels::map_mask(&mut adjusted, d.doc.selection.as_ref(), |v| {
+                let mapped = (v - low) / (high - low);
+                if float { mapped } else { mapped.clamp(0.0, 1.0) }
+            })
+            .map_err(EngineError::Other)?;
+            if adjusted != channel.surface {
+                changed.push((index, adjusted));
+            }
+        }
+        // Unreadable scratch pixels read as blank ones, which look flat: refuse them before reporting success.
+        photocraft_raster::spill::check_since(generation).and_then(|()| d.doc.scratch_health()).map_err(EngineError::Other)?;
+        if target == Target::Pixels || matches!(target, Target::Alpha(i) if d.doc.channels.get(i).is_some_and(|c| c.spot.is_some())) {
+            if changed.is_empty() {
+                return Ok(Value::Null);
+            }
+            return s.edit(label, |doc, _| {
+                for (index, surface) in changed {
+                    doc.channels[index].surface = surface;
+                }
+                Ok(Value::Null)
+            });
+        }
+    }
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
         return auto_adjust_gray(s, label, p);
     }
@@ -1696,7 +1906,14 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
     s.edit(label, |doc, _| {
         let sel = doc.selection.clone();
         let mode = doc.mode;
-        let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
+        let surf = if matches!(doc.layer(id).map(|l| &l.content), Some(LayerContent::Smart(_))) {
+            crate::cmd::check_pixels_unlocked(doc, id)?;
+            let layer = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+            let LayerContent::Smart(sm) = &mut layer.content else { return Err(EngineError::NoLayer(id)) };
+            sm.cache.as_mut().ok_or_else(|| EngineError::Other("the active layer has no pixels".into()))?
+        } else {
+            crate::commands::paint_surface(doc, id, &Value::Null)?
+        };
         crate::pixels::adjust_surface(surf, &adj, sel.as_ref(), mode).map_err(EngineError::Other)?;
         Ok(())
     })?;
@@ -1704,7 +1921,8 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
 }
 
 /// The [`auto_adjust`] kind of the algorithm `p` names for Image › Auto Tone: `perChannel`, its own, or `darkLight`,
-/// Find Dark & Light Colors (#28043), which the reference application greys in CMYK documents. Also run before a
+/// Find Dark & Light Colors (#28043), which the reference application greys in CMYK documents. It compares whole
+/// colours, so a Multichannel image made only of inks refuses it too. Also run before a
 /// floating selection is dropped (`Session::admit`), so a refusal leaves the float in place.
 pub(crate) fn auto_tone_kind(s: &Session, p: &Value) -> Result<&'static str> {
     let bad = || EngineError::BadParams { cmd: "image.autoTone".into(), msg: "`algorithm` is \"perChannel\" or \"darkLight\"".into() };
@@ -1714,6 +1932,9 @@ pub(crate) fn auto_tone_kind(s: &Session, p: &Value) -> Result<&'static str> {
             "perChannel" => Ok("tone"),
             "darkLight" if s.active().is_some_and(|d| d.doc.mode == ColorMode::Cmyk) => {
                 Err(EngineError::Other("Find Dark & Light Colors is not available in CMYK documents".into()))
+            }
+            "darkLight" if s.active().is_some_and(|d| d.doc.is_multichannel_inks_only()) => {
+                Err(EngineError::Other("Find Dark & Light Colors is not available in a Multichannel document made only of inks".into()))
             }
             "darkLight" => Ok("darkLight"),
             _ => Err(bad()),
@@ -2084,8 +2305,10 @@ fn guide_cmd(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let label = match op {
         "new" => "New Guide",
         "move" => "Drag Guide",
+        // View › Guides › Clear Selected Guides deletes this way too, under its own name (#30843).
+        "delete" if p.get("selected").and_then(Value::as_bool) == Some(true) => "Clear Selected Guides",
         "delete" => "Delete Guide",
-        _ => "Clear Guides",
+        _ => "Clear All Guides",
     };
     s.edit(label, |doc, _| {
         let guides = &mut doc.guides;
@@ -2227,7 +2450,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Copy",
             &["Edit"],
             Some("Cmd+C"),
-            r##"{"target":"mask|filterMask"|{"color":i}|{"colors":[i,…]}?=Channels panel target,"layer":id|name?=active (colour targets only)} (a targeted mask, colour or alpha channel copies that channel as grayscale; a colour set copies its selected components)"##,
+            r##"{"target":"mask|filterMask"|{"color":i}|{"colors":[i,…]}?=Channels panel target,"layer":id|name?=active (colour targets only)} (a targeted mask, colour or alpha channel copies that channel as grayscale, but without a selection a layer mask that is targeted and not shown copies the whole layer; a colour set copies its selected components)"##,
             can_copy,
             |s, p| {
                 if crate::commands::is_mask_target(p) {
@@ -2246,7 +2469,7 @@ pub fn specs() -> Vec<CommandSpec> {
             &["Edit"],
             Some("Cmd+V"),
             concat!(
-                r#"{"as":"pixels|path|shape"? (explicit mode: active layered document/composite only; SVG canvas is centred, Path/Shape require retained vector source),"center":[x,y]? (finite explicit coordinates within ±10 million; default centres on the active selection, else on the canvas; copied in the same document, a paste into a mask or channel, a whole layer or an explicit mode pasted with a selection and a paste in a document with artboards keep the original position when it fits; content larger than the canvas is not centred),"keepPosition":bool=false (without a selection, center or viewportCenter, content copied in the same document keeps its original position when it fits),"viewportCenter":[x,y]? (fallback view center if there is no selection placement),"clampToCanvas":bool=true (legacy mode only; keep the paste on the canvas, or at its top-left when larger),"#,
+                r#"{"as":"pixels|path|shape|smart"? (explicit mode: active layered document/composite only; SVG canvas is centred, Path/Shape/Smart require retained vector source; Smart embeds the SVG as a smart object layer named "Vector Smart Object"),"center":[x,y]? (finite explicit coordinates within ±10 million; explicit SVG modes default to the active selection, then viewportCenter, then the canvas; ordinary placement also accounts for same-document copies, masks, channels, whole layers, artboards and oversized content),"keepPosition":bool=false (without a selection, center or viewportCenter, content copied in the same document keeps its original position when it fits),"viewportCenter":[x,y]? (fallback view center if there is no selection placement),"clampToCanvas":bool=true (legacy mode only; keep the paste on the canvas, or at its top-left when larger),"#,
                 paste_target!(),
                 "}"
             ),
@@ -2287,7 +2510,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Auto Tone",
             &["Image"],
             Some("Cmd+Shift+L"),
-            r##"{"algorithm":"perChannel|darkLight"="perChannel"} (perChannel stretches each channel to its own ends; darkLight is Find Dark & Light Colors, which makes the darkest and the lightest colour neutral: only on the composite, not in CMYK)"##,
+            r##"{"algorithm":"perChannel|darkLight"="perChannel"} (perChannel stretches each channel to its own ends; darkLight is Find Dark & Light Colors, which makes the darkest and the lightest colour neutral: only on the composite, not in CMYK or in a Multichannel document made only of inks)"##,
             auto_layer_enabled,
             auto_tone
         ),
@@ -2331,7 +2554,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             edit_guide
         ),
-        spec!("view.deleteGuide", "Delete Guide", &[], None, r##"{"orientation":"horizontal|vertical","index":n}"##, has_doc, |s, p| guide_cmd(s, p, "delete")),
+        spec!(
+            "view.deleteGuide",
+            "Delete Guide",
+            &[],
+            None,
+            r##"{"orientation":"horizontal|vertical","index":n,"selected":bool?=false} (selected: name the step Clear Selected Guides)"##,
+            has_doc,
+            |s, p| guide_cmd(s, p, "delete")
+        ),
         spec!("view.clearGuides", "Clear Guides", &["View"], None, "{}", crate::guide_layout::has_guide, |s, p| guide_cmd(s, p, "clear")),
         spec!(
             "view.setRulerOrigin",
@@ -2412,8 +2643,20 @@ mod transform_again_after_presets_tests;
 mod merge_visible_single_tests;
 
 #[cfg(test)]
+#[path = "merge_visible_name_tests.rs"]
+mod merge_visible_name_tests;
+
+#[cfg(test)]
 #[path = "image_auto_channel_target_tests.rs"]
 mod image_auto_channel_target_tests;
+
+#[cfg(test)]
+#[path = "image_auto_multichannel_tests.rs"]
+mod image_auto_multichannel_tests;
+
+#[cfg(test)]
+#[path = "image_auto_smart_object_tests.rs"]
+mod image_auto_smart_object_tests;
 
 #[cfg(test)]
 #[path = "image_auto_enabled_tests.rs"]

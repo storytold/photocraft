@@ -98,8 +98,8 @@ pub(crate) fn deselect(picks: &mut FilterPicks, doc: photocraft_doc::DocId) {
     picks.remove(&doc);
 }
 
-/// The command for dropping the smart filters of `from` on the smart object `target`: they move
-/// there, or with ⌥ held on release are copied (Photoshop).
+/// The command for dropping the smart filters of `from` on `target`, a smart object or a layer the
+/// command converts to one: they move there, or with ⌥ held on release are copied (Photoshop).
 pub(crate) fn drop_action(from: u64, filter: Option<usize>, target: LayerId, copy: bool) -> (String, Value) {
     let mut payload = json!({"from": from, "to": target.0, "copy": copy});
     if let (Some(i), Some(o)) = (filter, payload.as_object_mut()) {
@@ -298,7 +298,7 @@ mod tests {
         let (l, _) = smart(&app);
         let actions = super::filter_mask_click(&l, egui::Modifiers::NONE);
         assert_eq!(actions.last().unwrap().0, "ui.filterMaskTarget");
-        assert!(super::filter_mask_click(&l, egui::Modifiers::ALT).is_empty(), "nothing to view yet");
+        assert_eq!(super::filter_mask_click(&l, egui::Modifiers::ALT)[0].1["mask"], "filter", "the first filter already brought a mask to view");
         app.ui.filter_mask_target = Some(l.id.0);
         app.sync_views();
         assert!(app.filter_mask_targeted());

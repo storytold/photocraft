@@ -46,6 +46,8 @@ pub struct DocState {
     /// Original filename supplied when this document was admitted from bytes, when it has no path.
     /// Transient session metadata, not part of the document or its history.
     pub source_filename: Option<String>,
+    /// Original native RAW file buffer, taken once by interactive open completion before development.
+    pub opening_raw_source: Option<Arc<Vec<u8>>>,
     /// The file an Edit Contents document's contents were embedded from, when it has no `path` of
     /// its own: relative links inside resolve against it (#12239). It is not a Save path.
     pub link_base: Option<String>,
@@ -55,6 +57,8 @@ pub struct DocState {
     /// revision the session holds the state in, which also moves with view state.
     pub revision: u64,
     pub saved_revision: u64,
+    /// The saved and spot channels in the file, by name: File › Revert reads the same channels again.
+    pub(crate) saved_channels: Vec<(String, photocraft_doc::ChannelId)>,
     /// How many saves and copies have written the document's own file. Who compares it across a span learns whether
     /// the file was rewritten meanwhile, also by a copy, which leaves [`Self::saved_revision`] alone.
     pub own_file_writes: u64,
@@ -117,6 +121,9 @@ pub struct DocState {
     /// ⌥-click on a layer's eye (`layer.showOnly`): the layer shown alone and every layer's
     /// visibility before, so the next ⌥-click restores it (view state, not history).
     pub show_only: Option<ShowOnly>,
+    /// The Layer Comps panel's trash button left no comp selected; applying or selecting one ends it (#30484).
+    /// View state, not history.
+    pub no_comp_selected: bool,
     /// The saved solo state undo and redo bring back across a conversion that renames the layer it names
     /// (`extra_cmds::retarget_show_only_in_step`): the ids of the history states the step started from and made, the
     /// state before it and the one it left, and the layer id it renamed. View state, not history.
@@ -220,16 +227,26 @@ impl std::ops::Deref for DocState {
     }
 }
 
+/// The saved and spot channels of `doc` by name, as its file holds them.
+pub(crate) fn channels_by_name(doc: &Document) -> Vec<(String, photocraft_doc::ChannelId)> {
+    doc.channels.iter().map(|channel| (channel.name.clone(), channel.id.clone())).collect()
+}
+
 impl DocState {
+    /// The id layer `id` was first made under, when Layer > New > Layer from Background (#12621) or Background from
+    /// Layer (#17804) has since put it under `id` ([`Document::first_ids`]). Undo and redo bring it back with the layer.
+    pub fn first_id(&self, id: LayerId) -> Option<LayerId> {
+        self.doc.first_ids.get(&id).copied()
+    }
+
     /// The file stored paths resolve against: the document's own, else [`Self::link_base`].
     pub fn link_path(&self) -> Option<&str> {
         self.path.as_deref().or(self.link_base.as_deref())
     }
 
-    /// The id layer `id` had as the Background, when Layer > New > Layer from Background gave it its
-    /// id (#12621) and no layer holds the old id now.
+    /// The old id of the layer the latest Layer from Background converted, while no layer holds that id.
     pub fn id_before_layer_from_background(&self, id: LayerId) -> Option<LayerId> {
-        self.former_background.filter(|old| self.layer_from_background == Some(id) && self.doc.layer(*old).is_none())
+        self.former_background.filter(|_| self.layer_from_background == Some(id)).filter(|old| self.doc.layer(*old).is_none())
     }
 
     /// The mode or selected-channel text a document tab shows, with the sample depth when applicable.
@@ -338,11 +355,13 @@ impl DocState {
         let mut history = History::default();
         let target = LayerTarget { active: active_layer, selected: active_layer.into_iter().collect() };
         history.set_current_layers(target.clone());
+        let saved_channels = channels_by_name(&doc);
         // Spot channels open visible, printing over the composite; alpha channels open hidden. The
         // only ink of a Multichannel document is its picture, so it opens visible too.
         let lone_ink = channel_cmds::is_lone_ink(&doc);
         let channel_view = channel_cmds::ChannelView {
             alpha_visible: (0..doc.channels.len()).map(|i| lone_ink || photocraft_compose::multichannel::is_overprint_spot(&doc, i)).collect(),
+            channels: doc.channel_ids(),
             ..Default::default()
         };
         let mask_overlay = doc.mask_overlay.unwrap_or_default();
@@ -362,10 +381,12 @@ impl DocState {
             layer_anchor: active_layer,
             path,
             source_filename: None,
+            opening_raw_source: None,
             link_base: None,
             source_read_only: false,
             revision: 1,
             saved_revision: 1,
+            saved_channels,
             own_file_writes: 0,
             file_in_question: false,
             view_revision: 0,
@@ -386,6 +407,7 @@ impl DocState {
             symmetry_hidden: false,
             fx_collapsed: Vec::new(),
             show_only: None,
+            no_comp_selected: false,
             undo_show_only: Vec::new(),
             floating: None,
             color_samplers: Vec::new(),

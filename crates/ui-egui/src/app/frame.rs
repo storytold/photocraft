@@ -85,6 +85,8 @@ impl PhotocraftApp {
         if !shortcuts::measuring(self) {
             crate::brush_picker::note_recent(self);
         }
+        // A preset picked while Brush Settings is closed or on another page still scrolls its grid later (#28355).
+        crate::brush_sections::note_preset_change(self);
         crate::canvas::compare_split::settle(self);
         // A selection gone by any route puts the Selection Brush's bar back on Add (#16848).
         crate::retouch_ui::settle_selection_brush_mode(self);
@@ -278,6 +280,8 @@ impl PhotocraftApp {
         // The shell binds a copy of the mode, since `show` takes the app too; the copy goes back
         // to the view after the pass.
         let mut mode = self.ui.view.screen_mode;
+        // The dock records in each pass whether it asks for the Properties panel (`panels::properties_shown`).
+        panels::properties_frame_start(&ctx);
         // Read before the shell can leave Standard this pass: a maximized window is restored before it goes full screen.
         if mode == craft::ui::shell::ScreenMode::Standard {
             let (full_screen, maximized) = ctx.input(|i| (i.viewport().fullscreen, i.viewport().maximized));
@@ -338,9 +342,14 @@ impl PhotocraftApp {
         crate::dialogs::full_screen_notice::finish_cycle(self, &ctx);
         // The Properties Reset session starts anew once the panel was not shown (`properties_hidden`).
         // Home shows no dock, so no Properties panel either.
-        if home || !crate::panel_docking::is_front(self, "properties") {
+        let not_front = home || !crate::panel_docking::is_front(self, "properties");
+        if not_front {
             self.properties_hidden = self.properties_hidden.saturating_add(2);
         }
+        // No selection made while the panel is out of sight is Auto-Select Parameter's to answer later: a tab behind
+        // another, Home, and every dock the shell hides (Tab, Shift+Tab, Full Screen) leave the dock layout's front panel
+        // as it was, so the frame's own record of what the dock asked for decides.
+        panels::properties_frame_end(self, &ctx);
         if home || !crate::blend_preview::layers_shown(self) {
             crate::blend_preview::clear(self);
         }
