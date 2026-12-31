@@ -192,6 +192,8 @@ impl PhotocraftApp {
         // A developed raw has no embedded profile to ask about.
         let developed = warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE));
         let question = self.session.color().open_question(&doc).filter(|_| !developed);
+        // Even an inline open can wait behind a prompt while the file or opening preferences change.
+        let raw = developed.then(|| crate::camera_raw_ui::given_raw(self, path, std::sync::Arc::new(bytes.to_vec())));
         open_prompt::arrive(
             self,
             open_prompt::Held {
@@ -201,8 +203,7 @@ impl PhotocraftApp {
                 name: name.to_string(),
                 path: path.map(str::to_string),
                 warnings: warnings.clone(),
-                // Even an inline open can wait behind a prompt while the file or opening preferences change.
-                bytes: developed.then(|| std::sync::Arc::new(bytes.to_vec())),
+                raw,
                 slot,
                 order,
                 question,

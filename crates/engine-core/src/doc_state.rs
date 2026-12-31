@@ -33,6 +33,17 @@ impl Opening {
     }
 }
 
+/// The native RAW file an interactive open read.
+#[derive(Clone, Debug)]
+pub struct OpeningRaw {
+    pub bytes: Arc<Vec<u8>>,
+    /// The file behind the handle the bytes were read from.
+    pub file: Option<photocraft_io::FileIdentity>,
+}
+
+// Plain values; the file identity belongs to a crate below the marker trait's.
+impl craft_tracked::PlainData for OpeningRaw {}
+
 /// Per-document editing state. Plain data: the session holds each in a `Tracked`, whose revision moves with every
 /// write, view state included.
 #[derive(Clone, Debug, craft_ui_macros::PlainData)]
@@ -46,8 +57,8 @@ pub struct DocState {
     /// Original filename supplied when this document was admitted from bytes, when it has no path.
     /// Transient session metadata, not part of the document or its history.
     pub source_filename: Option<String>,
-    /// Original native RAW file buffer, taken once by interactive open completion before development.
-    pub opening_raw_source: Option<Arc<Vec<u8>>>,
+    /// Original native RAW file, taken once by interactive open completion before development.
+    pub opening_raw_source: Option<OpeningRaw>,
     /// The file an Edit Contents document's contents were embedded from, when it has no `path` of
     /// its own: relative links inside resolve against it (#12239). It is not a Save path.
     pub link_base: Option<String>,

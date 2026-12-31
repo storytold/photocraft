@@ -6,7 +6,6 @@
 //! Files that finish reading while a prompt is up wait their turn.
 
 use photocraft_engine::color_cmds::ColorExt;
-use std::sync::Arc;
 
 use craft::color_ui::ui::{ProfileAction, ProfileMismatchDialog, ProfileMode, ProfileQuestion};
 use craft::ui::dialog::{DialogResult, PromptAnswer, PromptChoice, StandardPrompt};
@@ -38,8 +37,8 @@ pub struct Held {
     pub name: String,
     pub path: Option<String>,
     pub warnings: Vec<String>,
-    /// The file's bytes, for Camera Raw to develop from when there is no path.
-    pub bytes: Option<Arc<Vec<u8>>>,
+    /// The raw file as it was read, for Camera Raw to develop from and Done to know again.
+    pub raw: Option<photocraft_engine::OpeningRaw>,
     /// The tab position a reopened file keeps.
     pub slot: Option<usize>,
     /// The file's place in a set opened together, when it is one of several
@@ -401,7 +400,7 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
     }
     app.sync_document_snap();
     app.sync_document_show();
-    let Held { mut doc, read_only, damage_pending: _, name, path, warnings, bytes, slot, order, question, policy_applied, smart_object, smart_origins } = held;
+    let Held { mut doc, read_only, damage_pending: _, name, path, warnings, raw, slot, order, question, policy_applied, smart_object, smart_origins } = held;
     let modified = action.is_some_and(|action| marks_modified(question.as_ref(), action));
     let index = if question.is_some() || policy_applied {
         if let Some(action) = action
@@ -442,7 +441,7 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
         None => index,
     };
     app.session.set_active(index);
-    crate::jobs_ui::after_open(app, document, &name, path.as_deref(), &warnings, bytes.as_ref())?;
+    crate::jobs_ui::after_open(app, document, &name, path.as_deref(), &warnings, raw)?;
     crate::jobs_ui::keep_last_active(app, order);
     Ok(json!({"document": index, "action": action}))
 }

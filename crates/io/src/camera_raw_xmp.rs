@@ -173,20 +173,22 @@ pub struct LoadReport {
     pub marks: Marks,
 }
 
-/// A photo's star rating (`xmp:Rating`) and colour label (`xmp:Label`), which a raw file's
-/// sidecar carries beside its settings (RAW Develop's Done writes them).
+/// A photo's star rating or rejection (`xmp:Rating`) and colour label (`xmp:Label`), which a raw
+/// file's sidecar carries beside its settings (RAW Develop's Done writes them).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Marks {
-    /// The stars, 0 to 5 (a reject rating other applications write reads as none).
+    /// The stars, 0 to 5.
     pub rating: u8,
+    /// Set as rejected: `xmp:Rating` is then -1, so the file holds no stars beside it.
+    pub rejected: bool,
     /// The label's name as written (`Select`, `Second`, …).
     pub label: Option<String>,
 }
 
 impl Marks {
-    /// No rating and no label.
+    /// No rating, not rejected and no label.
     pub fn is_empty(&self) -> bool {
-        self.rating == 0 && self.label.is_none()
+        self.rating == 0 && !self.rejected && self.label.is_none()
     }
 }
 
@@ -308,7 +310,11 @@ pub fn load(params: &mut CameraRaw, bytes: &[u8]) -> Result<LoadReport, String> 
         }
     }
     drop_idle_parts(&mut report, &settings, &next);
-    report.marks = Marks { rating: settings.rating.and_then(|r| u8::try_from(r).ok()).unwrap_or(0), label: settings.label.clone() };
+    report.marks = Marks {
+        rating: settings.rating.and_then(|r| u8::try_from(r).ok()).unwrap_or(0),
+        rejected: settings.rating == Some(REJECTED),
+        label: settings.label.clone(),
+    };
     match settings.crop() {
         CropState::None => {}
         CropState::Crop(c) => {
@@ -322,6 +328,9 @@ pub fn load(params: &mut CameraRaw, bytes: &[u8]) -> Result<LoadReport, String> 
     *params = next;
     Ok(report)
 }
+
+/// The `xmp:Rating` of a rejected photo.
+const REJECTED: i8 = -1;
 
 /// The XMP toolkit [`save`] names on `x:xmpmeta`.
 const TOOLKIT: &str = "PhotoCraft";
@@ -344,12 +353,13 @@ pub fn save_with_crop(params: &CameraRaw, crop: Option<Crop>) -> String {
 }
 
 /// [`save_with_crop`] with the photo's rating and label: a raw file's sidecar as RAW Develop's
-/// Done writes it. A rating of 0 and no label write neither.
+/// Done writes it. A rating of 0 and no label write neither; a rejected photo writes -1 in place of
+/// its stars.
 pub fn save_sidecar(params: &CameraRaw, crop: Option<Crop>, marks: &Marks) -> String {
     let mut p = params.clone();
     let wb = if p.temperature != 0.0 || p.tint != 0.0 { "Custom" } else { "As Shot" };
     let mut settings = Settings {
-        rating: (marks.rating > 0).then(|| marks.rating.min(5) as i8),
+        rating: if marks.rejected { Some(REJECTED) } else { (marks.rating > 0).then(|| marks.rating.min(5) as i8) },
         label: marks.label.clone().filter(|label| !label.trim().is_empty()),
         ..Settings::default()
     };

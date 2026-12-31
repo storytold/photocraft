@@ -58,7 +58,7 @@ pub(super) fn read_configured_sidecar(
 /// Keep the develop settings beside the raw file (RAW Defaults › Sidecars):
 /// written when the settings aren't the defaults or PhotoCraft's own sidecar is there, so a
 /// file reopens as it was developed. `loaded` are the settings the open started from: nothing
-/// is written when they didn't change, nor the rating and label the open read. Not for DNGs, never over a sidecar another application
+/// is written when they didn't change, nor the rating and label the open read, unless this dialog wrote it before. Not for DNGs, never over a sidecar another application
 /// wrote (Lightroom's and Bridge's hold crops, masks, ratings and keywords PhotoCraft can't keep),
 /// never for a control or MCP request (it has no authority to write beside the user's files), and
 /// never fatal: a folder that can't be written to is reported in a notice.
@@ -70,18 +70,23 @@ pub(super) fn write_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
     // A rating or label given in the dialog is kept even when no setting moved. The marks the
     // open read are compared as the dialog's tile shows them, so a label it has no colour for isn't
     // a change, and a sidecar saved elsewhere since the open isn't overwritten.
-    if loaded == Some(params) && shown_marks(&raw.marks) == shown_marks(&raw.read_marks) {
+    if loaded == Some(params) && !marks_changed(raw) && !super::filmstrip::sidecar_saved(app, raw.document) {
         return;
     }
-    store_sidecar(app, raw, params);
+    store_sidecar(app, raw, params, true);
 }
 
-/// `marks` as the dialog's tile holds them (`filmstrip::film_item`): a label is one of its colours
-/// or none.
-fn shown_marks(marks: &photocraft_io::camera_raw_xmp::Marks) -> photocraft_io::camera_raw_xmp::Marks {
+/// Whether the dialog changed the rating or label the open read, as its tile shows them.
+fn marks_changed(raw: &RawOpen) -> bool {
+    shown_marks(&raw.marks) != shown_marks(&raw.read_marks)
+}
+
+/// `marks` as the dialog's tile holds them (`filmstrip::film_item`) and the sidecar can keep them: a
+/// label is one of its colours or none, and a rejected photo has no stars.
+pub(super) fn shown_marks(marks: &photocraft_io::camera_raw_xmp::Marks) -> photocraft_io::camera_raw_xmp::Marks {
     use craft::imaging::ui::raw_develop::RawLabel;
     let label = marks.label.as_deref().and_then(RawLabel::from_xmp).map(|label| label.xmp_name().to_owned());
-    photocraft_io::camera_raw_xmp::Marks { rating: marks.rating.min(5), label }
+    photocraft_io::camera_raw_xmp::Marks { rating: if marks.rejected { 0 } else { marks.rating.min(5) }, rejected: marks.rejected, label }
 }
 
 /// What [`store_sidecar`] did.
@@ -89,7 +94,9 @@ fn shown_marks(marks: &photocraft_io::camera_raw_xmp::Marks) -> photocraft_io::c
 pub(super) enum Stored {
     /// Written: the sidecar's name.
     Written(String),
-    /// Nothing to keep: default settings, no rating or label, and no sidecar of ours to update.
+    /// Nothing changed in the dialog: PhotoCraft's sidecar stays as it is on disk.
+    Unchanged,
+    /// Nothing to keep: default settings, no rating, rejection or label, and no sidecar of ours to update.
     Defaults,
     /// This raw can't keep a sidecar here: an automation request, a DNG or a raw without a path,
     /// another application's sidecar, or no file writer.
@@ -98,8 +105,9 @@ pub(super) enum Stored {
     Failed,
 }
 
-/// Writes `params`, with `raw`'s rating and label, to `raw`'s sidecar for Open or Done when sidecars are in use.
-pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &CameraRaw) -> Stored {
+/// Writes `params`, with `raw`'s rating and label, to `raw`'s sidecar for Open or Done when sidecars are in use. Unless
+/// they were `changed` in the dialog, a sidecar PhotoCraft wrote before is left alone.
+pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &CameraRaw, changed: bool) -> Stored {
     if app.automation_input || app.session.authorize.is_some() {
         log::info!("{}: sidecar not written for an automation request", raw.name);
         return Stored::Skipped;
@@ -112,12 +120,21 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
     let sidecar = sidecar_path(path);
     let name = crate::file_open::display_name(&sidecar);
     match existing_sidecar_is_ours(&sidecar) {
-        Some(false) => {
+        Err(error) if !changed => {
+            log::info!("{name}: nothing to save, and not looked at: {error}");
+            return Stored::Skipped;
+        }
+        Err(error) => {
+            crate::notices::error(app, crate::i18n::fmt(tl!("Could not write {name}: {error}"), &[("name", &name), ("error", &error.to_string())]));
+            return Stored::Failed;
+        }
+        Ok(Some(false)) => {
             let kept = crate::i18n::fmt(tl!("Kept {name}: written by another application"), &[("name", &name)]);
             crate::notices::post(app, kept, Vec::new(), craft::theme::variant::Tone::Neutral, None);
             return Stored::Skipped;
         }
-        None if params.is_identity() && raw.marks.is_empty() => return Stored::Defaults,
+        Ok(Some(true)) if !changed => return Stored::Unchanged,
+        Ok(None) if params.is_identity() && raw.marks.is_empty() => return Stored::Defaults,
         _ => {}
     }
     // The crop it opened with stays in the file, though the dialog has no control for it; the rating and label go
@@ -128,15 +145,23 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
         crate::notices::error(app, crate::i18n::fmt(tl!("Could not write {name}: {error}"), &[("name", &name), ("error", &e)]));
         return Stored::Failed;
     }
+    if let Some(held) = app.raw_shelf.iter_mut().find(|held| held.raw.document == raw.document) {
+        held.saved = true;
+    }
     Stored::Written(name)
 }
 
-/// `None` when there is no sidecar at `sidecar`, else whether PhotoCraft wrote it. One that
-/// can't be read or is too large to be ours counts as another application's.
+/// `Ok(None)` when there is no sidecar at `sidecar`, else whether PhotoCraft wrote it. One that
+/// can't be read or is too large to be ours counts as another application's. A lookup that fails
+/// for any reason but "not found" is an error: what is at the path is unknown.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn existing_sidecar_is_ours(sidecar: &str) -> Option<bool> {
-    std::fs::symlink_metadata(sidecar).ok()?;
-    Some(read_bounded(sidecar).is_some_and(|b| photocraft_io::camera_raw_xmp::is_photocraft_xmp(&b)))
+pub(super) fn existing_sidecar_is_ours(sidecar: &str) -> std::io::Result<Option<bool>> {
+    match std::fs::symlink_metadata(sidecar) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    Ok(Some(read_bounded(sidecar).is_some_and(|b| photocraft_io::camera_raw_xmp::is_photocraft_xmp(&b))))
 }
 
 /// The bytes of the regular file at `path` when it holds at most
@@ -151,8 +176,8 @@ pub(super) fn read_bounded(path: &str) -> Option<Vec<u8>> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn existing_sidecar_is_ours(_: &str) -> Option<bool> {
-    None
+fn existing_sidecar_is_ours(_: &str) -> std::io::Result<Option<bool>> {
+    Ok(None)
 }
 
 const DEFAULT_SETTINGS_FILE: &str = "RAW Develop Settings.xmp";

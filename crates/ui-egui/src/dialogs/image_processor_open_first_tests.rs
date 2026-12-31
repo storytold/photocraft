@@ -633,7 +633,7 @@ fn gated_preview_hides_the_sidecar_from_its_own_document_only() {
     let other = app.session.documents()[other["document"].as_u64().unwrap() as usize].doc.id;
     assert_ne!(other, preview);
     let warnings = vec![photocraft_io::raw::DEVELOPED_NOTE.to_string()];
-    camera_raw_ui::queue_open_dialog(&mut app, other, "a.dng", a.to_str(), None, &warnings).unwrap();
+    camera_raw_ui::queue_open_dialog(&mut app, other, "a.dng", a.to_str(), (None, None), &warnings).unwrap();
     let held = app.raw_shelf.iter().find(|held| held.raw.document == other).unwrap();
     assert!(held.raw.crop.is_some(), "another document of the file reads its sidecar");
     app.raw_shelf.retain(|held| held.raw.document != other);
