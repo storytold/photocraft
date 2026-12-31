@@ -5,6 +5,7 @@
 //! bright band appears along the image edge (#29871).
 //!
 //! The work for a pixel grows with the radius, so a large disc is taken over cells of 2, 4, 8 … pixels and read between them.
+//! Its edge is as many cells wide, so it grows with the disc.
 
 use std::ops::Range;
 
@@ -13,8 +14,8 @@ use photocraft_raster::Interrupt;
 
 use crate::photo_util::par_rows;
 
-/// How far inside and outside the radius the edge falls from full to nothing, in pixels. With these two numbers the disc
-/// meets every value measured for 1 to 50 px within 2 of 255 levels (#29869).
+/// How far inside and outside the radius the edge falls from full to nothing, in cells, which are pixels up to a radius of
+/// [`MAX_CELLS`]. With these two numbers the disc meets every value measured for 1 to 50 px within 2 of 255 levels (#29869).
 const EDGE_INSIDE: f32 = 1.5;
 const EDGE_OUTSIDE: f32 = 0.4;
 
