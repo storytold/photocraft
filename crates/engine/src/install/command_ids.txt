@@ -861,6 +861,7 @@ layer.layerContentOptions
 layer.quickExportAsPng
 layer.exportAs
 layer.setLabelColor
+layer.cleanup
 layer.copyCSS
 layer.copySvg
 layer.copyShapeAttributes
