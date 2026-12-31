@@ -840,8 +840,11 @@ pub(crate) fn char_style(base: &[Option<&E>], d: &E, fonts: &[String], k: f32) -
     s.ligatures = flag("Ligatures").unwrap_or(true);
     s.discretionary_ligatures = flag("DLigatures").unwrap_or(false);
     for (key, tag) in OPENTYPE_KEYS {
-        if flag(key) == Some(true) {
-            s.features.push(photocraft_doc::text::FontFeature { tag: tag.to_string(), value: 1 });
+        match flag(key) {
+            Some(true) => s.features.push(photocraft_doc::text::FontFeature { tag: tag.to_string(), value: 1 }),
+            // Contextual Alternates are on without an entry; an explicit false turns them off (#34484).
+            Some(false) if tag == "calt" => s.features.push(photocraft_doc::text::FontFeature { tag: tag.to_string(), value: 0 }),
+            _ => {}
         }
     }
     s.kerning = if flag("AutoKerning") == Some(false) { Kerning::Off } else { Kerning::Metrics };

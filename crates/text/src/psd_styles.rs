@@ -539,6 +539,40 @@ mod tests {
         assert!(read_style_sheets(&plain, 72.0).unwrap().run_char.iter().all(Option::is_none));
     }
 
+    /// #34484: a named character style with Contextual Alternates off keeps that in a PSD; a style
+    /// that never set the row leaves Contextual Alternates at their default (on).
+    #[test]
+    fn a_named_style_with_contextual_alternates_off_keeps_them_off() {
+        use photocraft_doc::text::FontFeature;
+        let mut styles = TextStyles::default();
+        styles.character.push(CharacterStyleDef {
+            id: 4,
+            name: "Plain Forms".into(),
+            attrs: diff_attrs(&CharStyle { features: vec![FontFeature { tag: "calt".into(), value: 0 }], ..Default::default() }, &CharStyle::default()),
+        });
+        let base = CharStyle { font_family: crate::fonts::DEFAULT_FAMILY.into(), ..Default::default() };
+        let styled = styles.resolve_char(None, Some(4), crate::fonts::DEFAULT_FAMILY);
+        let mut layer = TextLayer {
+            text: "plain".into(),
+            runs: vec![TextRun { len: 5, style: styled }],
+            paragraphs: vec![photocraft_doc::text::ParagraphRun { len: 5, style: styles.resolve_para(None) }],
+            ..Default::default()
+        };
+        layer.sync_summary();
+        let tysh = crate::psd::build_tysh(&layer, 72.0, None).unwrap();
+        let out = write_style_sheets(&tysh, &layer, &styles, 72.0).unwrap();
+        let r = read_style_sheets(&out, 72.0).unwrap();
+        assert_eq!(r.char_sheets.len(), 1);
+        let calt = |s: &CharStyle| s.features.iter().find(|f| f.tag == "calt").map(|f| f.value);
+        assert_eq!(calt(&r.char_sheets[0].2), Some(0), "the off is kept in the style sheet: {:?}", r.char_sheets[0].2.features);
+        // A file that never sets the key still leaves Contextual Alternates at their default (on).
+        let absent = crate::engine_data::parse(b"<< /FontSize 24.0 >>").unwrap();
+        let off = crate::engine_data::parse(b"<< /ContextualLigatures false >>").unwrap();
+        assert_eq!(calt(&char_style(&[], &absent, &[], 1.0)), None, "an absent key reads as on");
+        assert_eq!(calt(&char_style(&[], &off, &[], 1.0)), Some(0), "an explicit false reads as off");
+        let _ = base;
+    }
+
     #[test]
     fn malformed_input() {
         assert!(read_style_sheets(&[], 72.0).is_none());

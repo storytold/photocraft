@@ -35,8 +35,16 @@ fn flag_feature(s: &CharStyle, tag: &str) -> Option<bool> {
 
 pub(crate) fn style_sheet_data(s: &CharStyle, font: usize, k: f32) -> E {
     let (color_type, values) = fill_color(&s.color);
-    let mut opentype: Vec<(String, E)> =
-        OPENTYPE_KEYS.iter().filter(|(_, tag)| flag_feature(s, tag) == Some(true)).map(|(key, _)| (key.to_string(), E::Bool(true))).collect();
+    // Contextual Alternates are drawn on without an entry, so an explicit off needs its key
+    // written as false (#34484). Other flags are off when absent.
+    let mut opentype: Vec<(String, E)> = OPENTYPE_KEYS
+        .iter()
+        .filter_map(|(key, tag)| match flag_feature(s, tag) {
+            Some(true) => Some((key.to_string(), E::Bool(true))),
+            Some(false) if *tag == "calt" => Some((key.to_string(), E::Bool(false))),
+            _ => None,
+        })
+        .collect();
     let mut dict = vec![
         ("Font".into(), E::Int(font as i64)),
         ("FontSize".into(), real(s.size_pt / k)),
