@@ -121,3 +121,60 @@ fn ok_after_a_switch_to_another_layer_or_document_rasterizes_nothing() {
         assert!(app.ui.status_error && app.distort.perspective.is_none(), "other document {other_document}");
     }
 }
+
+use egui_kittest::kittest::Queryable as _;
+
+type H = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
+
+/// The whole app in a kittest harness, with a type layer active, so key presses travel the real dialog and canvas paths.
+fn harness() -> H {
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).with_max_steps(64).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 240, "height": 160})).unwrap();
+        app.run("type.create", json!({"x": 20, "y": 90, "text": "Hello", "size": 60})).unwrap();
+        app
+    });
+    h.run_steps(6);
+    h
+}
+
+fn choose(h: &mut H) {
+    let ctx = h.state().ctx().clone();
+    crate::menus::invoke(h.state_mut(), &ctx, PERSPECTIVE, json!({})).unwrap();
+    h.run_steps(4);
+}
+
+/// Escape pressed in the question goes through the dialog's own key handling (not the Cancel answer): the layer, the
+/// document and its history stay as they were and no session opens.
+#[test]
+fn escape_in_the_question_leaves_everything_unchanged_and_opens_no_session() {
+    let mut h = harness();
+    let (before, revision) = (past(h.state()), h.state().session.active().unwrap().revision);
+    choose(&mut h);
+    assert!(prompt(h.state()).is_some(), "the question is open");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    let app = h.state();
+    assert!(prompt(app).is_none(), "Escape closes the question");
+    assert_eq!((active_content(app), past(app), app.session.active().unwrap().revision), ("Type", before, revision));
+    assert!(app.distort.perspective.is_none() && !app.ui.status_error, "{}", app.ui.status);
+}
+
+/// OK, then the open session's own Cancel button in the options bar: the "Rasterize Type" step stays and the layer stays pixels.
+#[test]
+fn cancelling_the_session_with_its_cancel_button_keeps_the_rasterize_step() {
+    let mut h = harness();
+    let before = past(h.state());
+    choose(&mut h);
+    let id = prompt(h.state()).expect("the question opens");
+    answer(h.state_mut(), id);
+    h.run_steps(4);
+    assert!(h.state().distort.perspective.is_some(), "the session is open: {}", h.state().ui.status);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel Perspective Warp").click();
+    h.run_steps(4);
+    let app = h.state();
+    assert!(app.distort.perspective.is_none(), "Cancel ends the session");
+    assert_eq!((active_content(app), past(app)), ("Pixel", before + 1));
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Rasterize Type"));
+}
