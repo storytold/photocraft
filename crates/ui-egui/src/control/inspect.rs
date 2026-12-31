@@ -370,6 +370,8 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     // The active document's Layers panel filter (#10877) and its switch (#18186).
     out["layerFilter"] = json!(app.ui.layer_filter);
     out["layerFilter"]["on"] = json!(!app.ui.layer_filter_off);
+    // The Adjustments panel menu's Add Mask by Default and Clip to Layer (#27423).
+    out["adjustmentsPanel"] = json!(app.ui.adjustments_panel);
     out["panelMenus"] = panel_menus(app);
     out
 }

@@ -89,12 +89,12 @@ pub fn specs() -> Vec<CommandSpec> {
     /// around each pixel, which the tile-by-tile destructive path does not give it, and Filter › Noise
     /// adds grain to pixels.
     const LAYER_ONLY: &[&str] = &["light", "clarityDehaze", "grain"];
-    /// Composed layer options (`path`, `opacity`, `name`, `mode`, `clipToPrevious`, `layerColor`) belong immediately
+    /// Composed layer options (`path`, `opacity`, `name`, `mode`, `clipToPrevious`, `defaultMask`, `layerColor`) belong immediately
     /// after the adjustment's input object. Notes after that object (`(stops …)`) must not come first:
     /// the schema reader would treat the options as prose and reject `opacity` as unknown (#15255).
     fn with_new_layer_options(params: &'static str) -> &'static str {
         let composed = format!(
-            r#" + {{{NEW_LAYER_PATH},"opacity":0..1=1,"name":str?=the adjustment's name + number,"mode":blend mode name="normal" (not Pass Through),"clipToPrevious":bool=false,"layerColor":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none"}}"#
+            r#" + {{{NEW_LAYER_PATH},"opacity":0..1=1,"name":str?=the adjustment's name + number,"mode":blend mode name="normal" (not Pass Through),"clipToPrevious":bool=false,"defaultMask":bool=true (false: no white mask when neither a path nor the selection gives the layer one),"layerColor":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none"}}"#
         );
         Box::leak(insert_composed_params(params, &composed).into_boxed_str())
     }

@@ -4,7 +4,8 @@ use super::enabled::{check_all_unlocked, is_mask_target, paint_surface};
 use super::layer_params::{layer_param, mask_new_layer};
 use super::{Adjustment, ColorMode, EngineError, Layer, LayerContent, Result, Session, Value, json, pixels};
 
-/// Add an adjustment layer above the active one; it takes the mask `mask_new_layer` builds from `p` (a path, the selection, or the default white mask).
+/// Add an adjustment layer above the active one; it takes the mask `mask_new_layer` builds from `p` (a path, the selection, or the default white mask
+/// unless `defaultMask` is false).
 /// Optional opacity is a 0..1 fraction, validated before the creation edit.
 /// `kind_label` names the layer and the history state.
 pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, kind_label: &str, p: &Value, cmd: &str) -> Result<Value> {
@@ -32,6 +33,12 @@ pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, kind_label: &str,
         None | Some(Value::Null) => false,
         Some(v) => v.as_bool().ok_or_else(|| bad("`clipToPrevious` must be true or false".into()))?,
     };
+    // Without a path or a selection the layer gets a white mask unless the call asks for none (the Adjustments panel's
+    // Add Mask by Default off, #27423).
+    let default_mask = match p.get("defaultMask") {
+        None | Some(Value::Null) => true,
+        Some(v) => v.as_bool().ok_or_else(|| bad("`defaultMask` must be true or false".into()))?,
+    };
     // The layer's colour tag reads like New Layer's `color`, under its own key because Photo Filter's `color` is the
     // filter's RGB; the New Layer step's result replays headless (#25572).
     let color = match p.get("layerColor") {
@@ -54,7 +61,7 @@ pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, kind_label: &str,
         l.opacity = opacity;
         l.blend = mode;
         l.label = color;
-        mask_new_layer(doc, &mut l, p, cmd, true)?;
+        mask_new_layer(doc, &mut l, p, cmd, default_mask)?;
         let id = crate::layer_place::insert_new(doc, *active, l, place);
         crate::clip_group::settle(doc, &[id], &Default::default(), clip);
         *active = Some(id);

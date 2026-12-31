@@ -40,6 +40,8 @@ fn groups(app: &PhotocraftApp) -> Vec<Vec<String>> {
         match row {
             craft::ui::menu::PanelRow::Separator => groups.push(Vec::new()),
             craft::ui::menu::PanelRow::Labelled(label, _) => groups.last_mut().unwrap().push(label.as_str().to_owned()),
+            // Add Mask by Default and Clip to Layer, the group after the adjustments (#27423).
+            craft::ui::menu::PanelRow::Command(command) => groups.last_mut().unwrap().push(command.id.clone()),
             other => panic!("unexpected row {other:?}"),
         }
     }
@@ -51,7 +53,13 @@ fn the_registry_lists_the_adjustments_in_four_groups_without_dots() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let app = app(true);
     let expected: Vec<Vec<String>> = GROUPS.iter().map(|g| g.iter().map(|s| s.to_string()).collect()).collect();
-    assert_eq!(groups(&app), expected);
+    let groups = groups(&app);
+    assert_eq!(groups[..4], expected[..]);
+    assert_eq!(
+        groups[4..],
+        [vec!["adjustmentsPanel.add_mask_by_default".to_owned(), "adjustmentsPanel.clip_to_layer".to_owned()]],
+        "the checks follow (#27423)"
+    );
 }
 
 #[test]
