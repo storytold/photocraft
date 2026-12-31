@@ -703,6 +703,9 @@ fn a_jpx_image_within_its_dictionary_opens() {
     assert!(passes(&bytes));
     let r = import_pdf("jpx.pdf", &bytes, &PdfOpenOptions::default(), &Interrupt::NONE).expect("not refused");
     assert_eq!(r.document.layers[0].name, "Layer 1");
+    assert!(r.warnings.iter().any(|w| w == "PDF page 1: an image could not be decoded and is missing"), "{:?}", r.warnings);
+    let quiet = PdfOpenOptions { suppress_warnings: true, ..Default::default() };
+    assert!(import_pdf("jpx.pdf", &bytes, &quiet, &Interrupt::NONE).unwrap().warnings.is_empty());
     // An inline JPX image of the right size opens too.
     let bytes = xobject_pdf(&[], 0, &inline("/W 2 /H 2 /CS /G /BPC 8 /F /JPXDecode", &J2K_GRAY_2X2));
     let r = import_pdf("jpx.pdf", &bytes, &PdfOpenOptions::default(), &Interrupt::NONE).expect("opens");

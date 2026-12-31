@@ -271,6 +271,8 @@ pub struct JobsUi {
     pub opens: Vec<OpenTab>,
     /// Supplied RAW buffers kept until their background open jobs finish (#12415).
     pub(crate) open_bytes: std::collections::HashMap<JobId, Arc<Vec<u8>>>,
+    /// A path job can return a PDF snapshot instead of a decoded document.
+    pub(crate) pdf_reads: std::collections::HashMap<JobId, std::sync::mpsc::Receiver<photocraft_io::pdf_import::PdfSnapshot>>,
     /// Sets of files opened together that still have members opening (see [`OpenOrder`]).
     pub(crate) batches: Vec<OpenBatch>,
     /// Batch file opens refused at the background job limit, in the order given: started as
@@ -542,11 +544,24 @@ pub fn start_open(
         OpenSource::Bytes(b) if photocraft_io::raw::is_raw(b) => Some(b.clone()),
         _ => None,
     };
-    match app.session.start_open_for_user_with_background(name, source, app.background_jobs).map_err(|e| e.to_string())? {
+    let mut pdf_read = None;
+    let started = match source {
+        OpenSource::Path(path) if app.background_jobs => {
+            let (tx, rx) = std::sync::mpsc::channel();
+            pdf_read = Some(rx);
+            app.session.start_open_path_for_dialog(name, path, tx)
+        }
+        source => app.session.start_open_for_user_with_background(name, source, app.background_jobs),
+    };
+    match started.map_err(|e| e.to_string())? {
+        Started::Done(v) if v["pdfDialog"] == true => open_pdf_snapshot(app, pdf_read, name, path.as_deref(), slot, order),
         // Inline (wasm, or background jobs off): finish now, like a background open that ended at
         // once. A preflight keeps the slot and set order in its memory prompt.
         Started::Done(v) => finish_open_bytes(app, name, path.as_deref(), error_source.as_deref(), slot, order, OpenCompletion { value: &v, bytes: kept }),
         Started::Job(job) => {
+            if let Some(rx) = pdf_read {
+                app.jobs.pdf_reads.insert(job, rx);
+            }
             if let Some(kept) = kept {
                 app.jobs.open_bytes.insert(job, kept);
             }
@@ -554,6 +569,20 @@ pub fn start_open(
             Ok(())
         }
     }
+}
+
+/// The worker has already parsed the page tree. Never wait on a worker from the UI.
+fn open_pdf_snapshot(
+    app: &mut PhotocraftApp,
+    read: Option<std::sync::mpsc::Receiver<photocraft_io::pdf_import::PdfSnapshot>>,
+    name: &str,
+    path: Option<&str>,
+    slot: Option<usize>,
+    order: Option<OpenOrder>,
+) -> Result<(), String> {
+    let file = read.and_then(|rx| rx.try_recv().ok()).ok_or_else(|| tl!("The PDF is no longer available.").to_string())?;
+    crate::pdf_import_ui::open_snapshot(app, name, path, file, slot, order);
+    Ok(())
 }
 
 /// A file opening in the background gets its tab: focused, with the status line naming it.
@@ -624,6 +653,11 @@ pub(crate) fn begin_batch_at(app: &mut PhotocraftApp, slot: Option<usize>) -> u6
     let base = slot.map_or(end, |s| s.min(end));
     app.jobs.batches.push(OpenBatch { id, base, opened: Vec::new(), raw_held: false, failures: Vec::new() });
     id
+}
+
+/// A profile cancellation may have ended the original set while a PDF dialog was open.
+pub(crate) fn batch_base(app: &PhotocraftApp, order: OpenOrder) -> Option<usize> {
+    app.jobs.batches.iter().find(|b| b.id == order.batch).map(|b| b.base)
 }
 
 /// Record one member's failure message on its set, for the grouped alert at [`end_batch`].
@@ -1331,6 +1365,37 @@ fn job_warnings(app: &mut PhotocraftApp, command: &str, result: &Value) {
     }
 }
 
+fn finish_open_job(app: &mut PhotocraftApp, e: JobEvent) {
+    // Free both kinds of retained source even when a cancelled prompt already cleared the tab.
+    let kept = app.jobs.open_bytes.remove(&e.id);
+    let pdf_read = app.jobs.pdf_reads.remove(&e.id);
+    let Some(i) = app.jobs.opens.iter().position(|o| o.job == e.id) else { return };
+    let tab = app.jobs.opens.remove(i);
+    let source = tab.path.as_deref().or(tab.error_source.as_deref()).unwrap_or(&tab.name);
+    match e.outcome {
+        JobOutcome::Done(v) => {
+            let result = if v["pdfDialog"] == true {
+                open_pdf_snapshot(app, pdf_read, &tab.name, tab.path.as_deref(), tab.slot, tab.order)
+            } else {
+                finish_open_tab_with(app, &tab, &v, kept)
+            };
+            if let Err(err) = result {
+                app.open_failed_in_batch(source, &err, tab.order);
+            }
+        }
+        JobOutcome::Failed(err) => {
+            // A template's worker name is Untitled-N, while its alert names the read source.
+            let reason = if tab.name != crate::file_open::display_name(source) { err.strip_prefix(&format!("{}: ", tab.name)).unwrap_or(&err) } else { &err };
+            app.open_failed_in_batch(source, reason, tab.order);
+        }
+        JobOutcome::Cancelled => {
+            app.ui.status = crate::i18n::fmt(tl!("Canceled opening {name}"), &[("name", &tab.name)]);
+            app.ui.status_error = false;
+        }
+    }
+    end_batch(app);
+}
+
 /// Handles one finished job: optional completion beep, waiting control replies, and the
 /// command-specific open, save, transform and recovery paths.
 fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
@@ -1402,33 +1467,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
         return;
     }
     if e.command == OPEN_JOB || app.jobs.opens.iter().any(|o| o.job == e.id) {
-        // Every end of the job frees its kept bytes, even when the tab is already gone (a cancelled
-        // open prompt clears the tabs).
-        let kept = app.jobs.open_bytes.remove(&e.id);
-        let Some(i) = app.jobs.opens.iter().position(|o| o.job == e.id) else {
-            return;
-        };
-        let tab = app.jobs.opens.remove(i);
-        let source = tab.path.as_deref().or(tab.error_source.as_deref()).unwrap_or(&tab.name);
-        match e.outcome {
-            JobOutcome::Done(v) => {
-                if let Err(err) = finish_open_tab_with(app, &tab, &v, kept) {
-                    app.open_failed_in_batch(source, &err, tab.order);
-                }
-            }
-            JobOutcome::Failed(err) => {
-                // A template's worker name is Untitled-N, while its alert names the read source.
-                let reason =
-                    if tab.name != crate::file_open::display_name(source) { err.strip_prefix(&format!("{}: ", tab.name)).unwrap_or(&err) } else { &err };
-                app.open_failed_in_batch(source, reason, tab.order);
-            }
-            JobOutcome::Cancelled => {
-                app.ui.status = crate::i18n::fmt(tl!("Canceled opening {name}"), &[("name", &tab.name)]);
-                app.ui.status_error = false;
-            }
-        }
-        end_batch(app);
-        return;
+        return finish_open_job(app, e);
     }
     // A removal that wrote its fill to a new layer above a Smart Object explains that layer when the
     // job ends (#12555): the engine's result says which removal it was, which is the only thing the

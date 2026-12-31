@@ -59,7 +59,8 @@ fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt,
 
     ctl.check().map_err(|_| IoError::Cancelled)?;
     let requested = if opts.pdf_dpi.is_finite() && opts.pdf_dpi > 0.0 { f64::from(opts.pdf_dpi) } else { 300.0 };
-    let pdf = craft_pdf::open_slice_with_options(bytes, None, &craft_pdf::OpenOptions::default()).map_err(open_error)?;
+    // Placement without page options must report the same password request as a page open.
+    let pdf = super::load(bytes, None)?;
     let total = pdf.pages().len();
     if total == 0 {
         return Err(IoError::Unsupported("PDF has no pages".into()));
@@ -192,17 +193,7 @@ fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt,
             hard_edges: false,
         };
         let rendered = render_page(page, &cache, &options, ctl).map_err(|error| render_error(page_number, dpi, error))?;
-        if rendered.diagnostics.image_decode_failed {
-            warnings.push(format!("PDF page {page_number}: an image could not be decoded and is missing"));
-        }
-        // craft-pdf's hayro backend does not emit this flag yet (its README says so); keep the
-        // warning ready so a backend that starts reporting font substitution needs no change here.
-        if rendered.diagnostics.unsupported_font {
-            warnings.push(format!("PDF page {page_number}: a font could not be used and was substituted, so text may look different"));
-        }
-        if rendered.diagnostics.content_truncated {
-            warnings.push(format!("PDF page {page_number}: some content was omitted (a decode or memory limit)"));
-        }
+        super::render_warnings(&mut warnings, page_number, rendered.diagnostics);
         ctl.check().map_err(|_| IoError::Cancelled)?;
 
         let mut surface = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
@@ -308,18 +299,6 @@ fn effective_dpi(requested: f64, sizes: &[(f64, f64)], max_side: u64, max_page_p
         // The strip's gaps contribute a constant width, so a geometric step converges without
         // needing a closed form per page.
         dpi = (dpi * 0.9).max(1.0);
-    }
-}
-
-/// Maps a craft-pdf open failure to the importer's error.
-#[cfg(not(target_arch = "wasm32"))]
-fn open_error(error: craft_pdf::OpenError) -> IoError {
-    use craft_pdf::OpenError;
-    match error {
-        OpenError::InputLimit { limit } => IoError::Unsupported(format!("PDF is larger than the {limit}-byte input limit")),
-        OpenError::Allocation => IoError::Unsupported("PDF needs more memory than is available".into()),
-        OpenError::BackendPanic => IoError::Unsupported("PDF reader failed on this file; it may be damaged".into()),
-        OpenError::Load(error) => IoError::Unsupported(format!("PDF: {error:?}")),
     }
 }
 

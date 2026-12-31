@@ -309,6 +309,7 @@ pub fn answer(app: &mut PhotocraftApp, action: Option<&str>) -> Result<Value, St
         }
         app.jobs.opens.clear();
         app.jobs.open_bytes.clear();
+        app.jobs.pdf_reads.clear();
         app.jobs.batches.clear();
         // Files still queued behind the job limit (#23908) belong to the cancelled request too.
         app.jobs.pending_opens.clear();

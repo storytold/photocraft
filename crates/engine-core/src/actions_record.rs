@@ -458,14 +458,90 @@ pub(crate) fn tool_stroke(id: &str) -> bool {
     )
 }
 
-/// `params` without the PDF password a step opened or placed a file with. The journal feeds
-/// recorded actions and scripts, which are saved to disk and shared: a step that needs the
-/// password asks for it again on replay.
+/// The retained parameters, without PDF passwords in import steps or a Batch's inline and
+/// captured actions. Execution has already used its parameters; the journal, recorded actions,
+/// saved scripts and history logs must not retain their passwords.
 pub(crate) fn without_secrets(id: &str, mut params: Value) -> Value {
-    if matches!(id, "file.openAs" | "file.placeEmbedded" | "file.placeLinked")
-        && let Some(object) = params.as_object_mut()
-    {
-        object.remove("password");
+    enum Container {
+        Import,
+        Batch,
+        Steps { pairs_only: bool },
+        CalledActions,
+    }
+    impl Container {
+        fn command(id: &str) -> Option<Self> {
+            match id {
+                "file.openAs" | "file.placeEmbedded" | "file.placeLinked" => Some(Self::Import),
+                "file.automate.batch" => Some(Self::Batch),
+                _ => None,
+            }
+        }
+    }
+    let Some(container) = Container::command(id) else { return params };
+    if matches!(container, Container::Import) {
+        if let Some(object) = params.as_object_mut() {
+            object.remove("password");
+        }
+        return params;
+    }
+    // Work on borrowed values: neither cloning nor recursive traversal is safe for deeply
+    // nested batches. Only visit containers and step forms their respective parsers read.
+    let mut pending = vec![(container, &mut params)];
+    while let Some((container, value)) = pending.pop() {
+        match container {
+            Container::Import => {
+                if let Some(object) = value.as_object_mut() {
+                    object.remove("password");
+                }
+            }
+            Container::Batch => {
+                let Some(object) = value.as_object_mut() else { continue };
+                let has_steps = object.contains_key("steps");
+                for (key, value) in object {
+                    match key.as_str() {
+                        "steps" => pending.push((Container::Steps { pairs_only: false }, value)),
+                        "action" if !has_steps && value.is_array() => pending.push((Container::Steps { pairs_only: false }, value)),
+                        "calledActions" => pending.push((Container::CalledActions, value)),
+                        _ => {}
+                    }
+                }
+            }
+            Container::CalledActions => {
+                let Some(actions) = value.as_array_mut() else { continue };
+                for action in actions {
+                    if let Some(steps) = action.get_mut("steps") {
+                        // ActionStep deserializes as a (String, Value), unlike Batch's
+                        // parser, which also accepts object steps and trailing pair fields.
+                        pending.push((Container::Steps { pairs_only: true }, steps));
+                    }
+                }
+            }
+            Container::Steps { pairs_only } => {
+                let Some(steps) = value.as_array_mut() else { continue };
+                for step in steps {
+                    match step {
+                        Value::Array(pair) if !pairs_only || pair.len() == 2 => {
+                            let Some((id, rest)) = pair.split_first_mut() else { continue };
+                            if let Some(container) = id.as_str().and_then(Container::command)
+                                && let Some(params) = rest.first_mut()
+                            {
+                                pending.push((container, params));
+                            }
+                        }
+                        Value::Object(object) if !pairs_only => {
+                            let container = object.get("command").or_else(|| object.get("id")).and_then(Value::as_str).and_then(Container::command);
+                            if let Some(container) = container
+                                && let Some(params) = object.get_mut("params")
+                            {
+                                pending.push((container, params));
+                            }
+                        }
+                        // Bare ids and omitted parameters cannot contain a password.
+                        _ => {}
+                    }
+                }
+            }
+        }
     }
     params
 }
@@ -519,3 +595,6 @@ pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod secrets_tests;

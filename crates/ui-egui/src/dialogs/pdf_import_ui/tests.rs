@@ -267,6 +267,17 @@ fn a_one_image_pdf_opens_like_an_image_without_asking() {
     assert_eq!((st.doc.name.as_str(), st.doc.size.width, st.doc.size.height, st.doc.resolution_dpi), ("scan.pdf", 100, 50, 36.0));
     assert_eq!(st.doc.layers[0].name, "Background");
     assert!(!st.source_read_only && st.path.as_deref() == Some("/tmp/pc-test/scan.pdf"), "like any image file");
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("photo.pdf");
+    std::fs::write(&path, image_pdf(32, 16, 100.0)).unwrap();
+    app.background_jobs = true;
+    app.open_path(path.to_str().unwrap()).unwrap();
+    finish_opens(&mut app);
+    assert!(dialog(&app).is_none());
+    let st = app.session.active().unwrap();
+    assert_eq!((st.doc.size.width, st.doc.size.height), (32, 16));
+    assert_eq!(st.path.as_deref(), path.to_str());
 }
 
 /// Two pages: the second draws an 8 × 4 image beside a rectangle, so the file isn't image-only.
@@ -309,24 +320,18 @@ fn what_import_pdf_opens_from_a_file_stays_untitled() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("pair.pdf").to_string_lossy().into_owned();
     std::fs::write(&path, pair_pdf()).unwrap();
-    let ctx = egui::Context::default();
     // Opened here, then on a worker: the image (Images mode), then page 2.
     for background in [false, true] {
         let mut app = app();
         app.background_jobs = background;
         for (select, key) in [("images", "images"), ("pages", "pages")] {
             app.open_path(&path).expect("open");
+            finish_opens(&mut app);
             let id = dialog(&app).expect("Import PDF asks every time").0;
             set(&mut app, "select", json!(select));
             set(&mut app, key, json!([if select == "images" { 1 } else { 2 }]));
             confirm(&mut app, id).expect("OK");
-            for _ in 0..400 {
-                crate::jobs_ui::tick(&mut app, &ctx);
-                if app.jobs.opens.is_empty() && !app.session.has_jobs() {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
+            finish_opens(&mut app);
             let st = app.session.active().expect("the opened document");
             assert!(st.path.is_none() && st.source_read_only, "{select} (background {background}): Save must not write into the PDF");
             assert!(app.ui.recent_files.iter().any(|p| p.ends_with("pair.pdf")), "the PDF goes to Open Recent");
@@ -460,7 +465,10 @@ fn an_encrypted_pdf_asks_for_its_password() {
     app.open_bytes("locked.pdf", &bytes).expect("open");
     let (id, key, _) = dialog(&app).expect("the password dialog");
     assert!(owns_password(&key), "{key}");
-    set(&mut app, "password", json!("wrong"));
+    set(&mut app, "password", json!("private-wrong-passphrase"));
+    let inspected = crate::control::inspect(&app, app.ctx());
+    assert_eq!(inspected["dialogs"][0]["key"], key);
+    assert!(!inspected.to_string().contains("private-wrong-passphrase"));
     assert_eq!(confirm(&mut app, id), Err("That isn't the PDF's password.".to_string()));
     assert_eq!(dialog(&app).map(|d| d.0), Some(id), "the prompt stays up");
     assert!(lock(&held(&app)).info.is_none(), "nothing was read");
@@ -534,6 +542,55 @@ fn finish_opens(app: &mut PhotocraftApp) {
 }
 
 #[test]
+fn background_paths_offer_import_pdf_by_content_and_keep_stronger_signatures() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["art.ai", "art.bin", "art"] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, pair_pdf()).unwrap();
+        let mut app = app();
+        app.background_jobs = true;
+        app.open_path(path.to_str().unwrap()).unwrap();
+        finish_opens(&mut app);
+        assert!(owns_import(&dialog(&app).expect(name).1));
+        assert!(app.session.documents().is_empty());
+    }
+    let path = dir.path().join("drawing.pdf");
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="6"><!-- %PDF-1.4 --><rect width="9" height="6"/></svg>"#;
+    std::fs::write(&path, svg).unwrap();
+    let mut app = app();
+    app.background_jobs = true;
+    app.open_path(path.to_str().unwrap()).unwrap();
+    finish_opens(&mut app);
+    assert!(dialog(&app).is_none());
+    assert_eq!(app.session.active().unwrap().doc.size.width, 9);
+    let png = photocraft_io::export(&app.session.active().unwrap().doc, "drawing.png", &Default::default()).unwrap().bytes;
+    let path = dir.path().join("raster.pdf");
+    std::fs::write(&path, png).unwrap();
+    app.open_path(path.to_str().unwrap()).unwrap();
+    finish_opens(&mut app);
+    assert!(dialog(&app).is_none());
+    assert_eq!(app.session.documents().len(), 2);
+}
+
+#[test]
+fn cancelled_pdf_read_never_opens_a_dialog() {
+    let mut app = app();
+    app.background_jobs = true;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("locked.pdf");
+    std::fs::write(&path, encrypted_pdf()).unwrap();
+    app.open_path(path.to_str().unwrap()).unwrap();
+    let job = app.jobs.opens[0].job;
+    crate::jobs_ui::cancel(&mut app, job);
+    finish_opens(&mut app);
+    assert!(app.pdf_import.is_empty() && dialog(&app).is_none());
+    assert!(app.jobs.pdf_reads.is_empty());
+    app.open_path(path.to_str().unwrap()).unwrap();
+    finish_opens(&mut app);
+    assert!(owns_password(&dialog(&app).expect("password").1));
+}
+
+#[test]
 fn pages_past_the_job_limit_share_the_snapshot_and_open_in_order() {
     let mut app = app();
     app.background_jobs = true;
@@ -542,6 +599,9 @@ fn pages_past_the_job_limit_share_the_snapshot_and_open_in_order() {
     let path = dir.path().join("many.pdf");
     std::fs::write(&path, bytes).unwrap();
     app.open_path(path.to_str().unwrap()).unwrap();
+    assert_eq!(app.jobs.opens.len(), 1);
+    assert!(dialog(&app).is_none(), "the snapshot must be read by the worker");
+    finish_opens(&mut app);
     let source = Arc::downgrade(&lock(&held(&app)).bytes);
     std::fs::remove_file(path).unwrap();
     let dialog = id(&app);
@@ -612,6 +672,25 @@ fn a_mixed_drop_keeps_its_slot_when_one_pdf_is_cancelled() {
     crate::dialogs::testing::cancel(&mut app, second).unwrap();
     let names: Vec<_> = app.session.documents().iter().map(|d| d.doc.name.as_str()).collect();
     assert_eq!(names, ["a-2.pdf", "a-1.pdf", "c.svg", "original.svg"]);
+    assert!(app.jobs.batches.is_empty());
+}
+
+#[test]
+fn profile_cancellation_preserves_the_drop_slot_for_remaining_pdf_choices() {
+    let mut app = app();
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4"/></svg>"#;
+    app.open_bytes("original.svg", svg).unwrap();
+    let batch = crate::jobs_ui::begin_batch_at(&mut app, Some(0));
+    let order = crate::jobs_ui::OpenOrder::file(batch, 1);
+    app.open_bytes_placed("pair.pdf", &pdf(&[(8.0, 6.0, "0 0 8 6 re f"); 2]), None, None, Some(order)).unwrap();
+    crate::dialogs::open_prompt::answer(&mut app, None).unwrap();
+    app.background_jobs = true;
+    let dialog = id(&app);
+    set(&mut app, "pages", json!([1, 2]));
+    confirm(&mut app, dialog).unwrap();
+    finish_opens(&mut app);
+    let names: Vec<_> = app.session.documents().iter().map(|d| d.doc.name.as_str()).collect();
+    assert_eq!(names, ["pair-2.pdf", "pair-1.pdf", "original.svg"]);
     assert!(app.jobs.batches.is_empty());
 }
 

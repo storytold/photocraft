@@ -216,9 +216,10 @@ Change the UI language without restarting with `prefs.set`:
 are documented in [UI localisation](localization.md). `prefs.get` and the existing preference
 store expose and persist the same setting; scripts keep using canonical command IDs.
 
-In native engine sessions, `file.openAs` with `"as":"pdf"` or `"as":"ai"` forces PDF decoding
-while retaining Import PDF's `page`, `resolution`, `crop`, `mode` and `depth` answers.
-A non-PDF input fails instead of falling back to its detected raster format. This does not
+In native engine sessions, `file.openAs` with `"as":"pdf"` forces PDF decoding, retaining
+Import PDF's `page`, `resolution`, `crop`, `mode` and `depth` answers. `"as":"ai"` does the
+same for PDF-based Illustrator files; legacy PostScript AI files use the EPS importer and
+ignore PDF options. Neither mode falls back to a detected raster format. This does not
 grant ambient-path Open As to automation: desktop control still uses `app.open`, and headless
 automation uses `doc.open` beneath its read roots.
 

@@ -310,10 +310,40 @@ pub fn pixel_size(pt: (f32, f32), ppi: f32) -> (u32, u32) {
     (px(pt.0), px(pt.1))
 }
 
+/// A verified file waiting for the user's Import PDF choices. No page info until unlocked.
+pub struct PdfSnapshot {
+    pub bytes: Vec<u8>,
+    pub info: Option<PdfInfo>,
+}
+
+impl std::fmt::Debug for PdfSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PdfSnapshot").field("length", &self.bytes.len()).finish_non_exhaustive()
+    }
+}
+
+/// Transfer the verified buffer to Import PDF unless this is a plain scan, which opens directly.
+#[cfg(any(unix, windows))]
+pub(crate) fn dialog_snapshot(bytes: &mut Vec<u8>, ctl: &Interrupt) -> Result<Option<PdfSnapshot>, IoError> {
+    let info = match load(bytes, None) {
+        Ok(pdf) if is_scan(&pdf, ctl) => return Ok(None),
+        Ok(pdf) => {
+            ctl.check().map_err(|_| IoError::Cancelled)?;
+            Some(PdfInfo { pages: pdf.pages().iter().map(page_info).collect() })
+        }
+        Err(IoError::Pdf(message)) if message == PASSWORD_REQUIRED => None,
+        Err(e) => return Err(e),
+    };
+    Ok(Some(PdfSnapshot { bytes: std::mem::take(bytes), info }))
+}
+
 /// Would `bytes` open as a plain image (a one-page PDF drawing nothing but one raster image)?
 /// Photoshop opens such a file like an image, without its Import PDF dialog.
 pub fn opens_as_image(bytes: &[u8], password: Option<&str>) -> bool {
-    let Ok(pdf) = load(bytes, password) else { return false };
+    load(bytes, password).is_ok_and(|pdf| is_scan(&pdf, &Interrupt::NONE))
+}
+
+fn is_scan(pdf: &Pdf, ctl: &Interrupt) -> bool {
     if pdf.pages().len() != 1 {
         return false;
     }
@@ -322,7 +352,7 @@ pub fn opens_as_image(bytes: &[u8], password: Option<&str>) -> bool {
     if codec_check(page).is_err() {
         return false;
     }
-    let Ok(m) = marks(page, None, &Interrupt::NONE) else { return false };
+    let Ok(m) = marks(page, None, ctl) else { return false };
     m.paths == 0 && m.glyphs == 0 && m.stencils == 0 && m.images.len() == 1
 }
 
@@ -360,7 +390,7 @@ pub fn thumbnail(bytes: &[u8], page: usize, max_side: u32, password: Option<&str
     let (w, h) = (side(dw), side(dh));
     // A small thumbnail still decodes the page's images at their own size: within budget first.
     preflight(p, &Interrupt::NONE)?;
-    let rgba = render_page(p, info.crop, (w, h), true, &Interrupt::NONE)?;
+    let (rgba, _) = render_page(p, info.crop, (w, h), true, &Interrupt::NONE)?;
     Ok(Thumbnail { width: w, height: h, rgba })
 }
 
@@ -411,7 +441,10 @@ pub(super) fn import_pdf_inner(name: &str, bytes: &[u8], opts: &PdfOpenOptions, 
         w = ((f64::from(w) * fit).floor() as u32).max(1);
         h = ((f64::from(h) * fit).floor() as u32).max(1);
     }
-    let rgba = render_page(page, bx, (w, h), opts.anti_alias, ctl)?;
+    let (rgba, diagnostics) = render_page(page, bx, (w, h), opts.anti_alias, ctl)?;
+    if !opts.suppress_warnings {
+        render_warnings(&mut warnings, opts.page, diagnostics);
+    }
     ctl.check().map_err(|_| IoError::Cancelled)?;
     ctl.progress(0.8);
     let mode = match opts.mode {
@@ -642,6 +675,19 @@ pub(crate) fn watched<R>(_: &Interrupt, f: impl FnOnce(&InterpreterSettings) -> 
 
 // ---------------------------------------------------------------------------------- rendering
 
+/// Report the same fidelity losses for an individual page and an artboard.
+fn render_warnings(warnings: &mut Vec<String>, page: usize, diagnostics: raster::Diagnostics) {
+    if diagnostics.image_decode_failed {
+        warnings.push(format!("PDF page {page}: an image could not be decoded and is missing"));
+    }
+    if diagnostics.unsupported_font {
+        warnings.push(format!("PDF page {page}: a font could not be used and was substituted, so text may look different"));
+    }
+    if diagnostics.content_truncated {
+        warnings.push(format!("PDF page {page}: some content was omitted (a decode or memory limit)"));
+    }
+}
+
 /// Box `bx` of `page` rendered into `w × h` pixels, straight-alpha RGBA, transparent where the
 /// page paints nothing. Callers run [`preflight`] first: rendering decodes the page's images at
 /// the size the file declares, whatever `w × h`.
@@ -650,7 +696,7 @@ pub(crate) fn watched<R>(_: &Interrupt, f: impl FnOnce(&InterpreterSettings) -> 
 /// applied), clipped to the crop box: the box is placed in that space by the page's own initial
 /// transform, then scaled and offset into `w × h`. A media or bleed box larger than the crop box
 /// is transparent outside the crop box.
-fn render_page(page: &Page, bx: [f32; 4], (w, h): (u32, u32), anti_alias: bool, ctl: &Interrupt) -> Result<Vec<u8>, IoError> {
+fn render_page(page: &Page, bx: [f32; 4], (w, h): (u32, u32), anti_alias: bool, ctl: &Interrupt) -> Result<(Vec<u8>, raster::Diagnostics), IoError> {
     let (w, h) = (w.clamp(1, MAX_SIDE), h.clamp(1, MAX_SIDE));
     let shown =
         page.initial_transform(true).to_kurbo().transform_rect_bbox(PtRect::new(f64::from(bx[0]), f64::from(bx[1]), f64::from(bx[2]), f64::from(bx[3])));
@@ -662,7 +708,7 @@ fn render_page(page: &Page, bx: [f32; 4], (w, h): (u32, u32), anti_alias: bool, 
     rgba.try_reserve_exact((w as usize) * (h as usize) * 4).map_err(|_| IoError::Pdf("there isn't enough memory to render the page".to_string()))?;
     rgba.resize((w as usize) * (h as usize) * 4, 0);
     // The page renders on this thread; PhotoCraft's own parallelism runs around it.
-    watched(ctl, |settings| raster::render_into(page, &RenderCache::new(), settings, &viewport, &mut rgba)).map_err(|e| match e {
+    let diagnostics = watched(ctl, |settings| raster::render_into(page, &RenderCache::new(), settings, &viewport, &mut rgba)).map_err(|e| match e {
         raster::Error::Cancelled => IoError::Cancelled,
         e => IoError::Pdf(format!("PDF: the page can't be rendered ({e})")),
     })?;
@@ -684,7 +730,7 @@ fn render_page(page: &Page, bx: [f32; 4], (w, h): (u32, u32), anti_alias: bool, 
             px[3] = 255;
         }
     }
-    Ok(rgba)
+    Ok((rgba, diagnostics))
 }
 
 /// Straight-alpha sRGB bytes → the document's interleaved normalised channels: sRGB as is, and
@@ -904,9 +950,8 @@ fn filter_chain<'a>(dict: &Dict<'a>) -> Vec<(Filter, Dict<'a>)> {
 }
 
 /// Refuses a content stream whose Deflate data would inflate past [`MAX_CONTENT_BYTES`], measured
-/// by inflating into nothing (no buffer is kept) before anything decodes it for real. `hayro` has
-/// no decode limit of its own. Streams whose first filter isn't FlateDecode are left to it: the
-/// ASCII filters shrink their input, and LZW and run-length content is rare.
+/// by inflating into nothing (no buffer is kept) before anything decodes it for real. This avoids
+/// allocating up to hayro-syntax's per-filter output limit, which also covers LZW and run-length.
 fn content_bounded(stream: &Stream<'_>, what: &str) -> Result<(), IoError> {
     let chain: Vec<Filter> = filter_chain(stream.dict()).into_iter().map(|(f, _)| f).collect();
     let Some(flate) = chain.iter().position(|f| *f == Filter::FlateDecode) else { return Ok(()) };

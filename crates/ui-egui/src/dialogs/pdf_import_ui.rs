@@ -163,7 +163,7 @@ fn lock(held: &Mutex<Held>) -> MutexGuard<'_, Held> {
 /// Whether `bytes` should open through this dialog: a PDF, unless it is the one-image kind
 /// Photoshop opens like a picture without asking.
 pub fn wants_dialog(name: &str, bytes: &[u8]) -> bool {
-    photocraft_io::is_pdf_input(name, bytes) && (pdf_import::needs_password(bytes) || !pdf_import::opens_as_image(bytes, None))
+    photocraft_io::imports_as_pdf(name, bytes) && !pdf_import::opens_as_image(bytes, None)
 }
 
 /// Whether the hosted dialog `key` is an Import PDF dialog.
@@ -202,16 +202,28 @@ pub fn open_placed(
     slot: Option<usize>,
     order: Option<crate::jobs_ui::OpenOrder>,
 ) -> Result<DialogId, String> {
-    let bytes = Arc::new(bytes.to_vec());
-    let info = match pdf_import::info(&bytes, None) {
+    let info = match pdf_import::info(bytes, None) {
         Ok(i) => Some(i),
-        Err(e) if e.to_string().contains(pdf_import::PASSWORD_REQUIRED) => None,
+        Err(photocraft_io::IoError::Pdf(message)) if message == pdf_import::PASSWORD_REQUIRED => None,
         Err(e) => return Err(e.to_string()),
     };
+    Ok(open_snapshot(app, name, path, pdf_import::PdfSnapshot { bytes: bytes.to_vec(), info }, slot, order))
+}
+
+/// Hand the worker's verified bytes directly to the dialog and its selected page jobs.
+pub(crate) fn open_snapshot(
+    app: &mut PhotocraftApp,
+    name: &str,
+    path: Option<&str>,
+    file: pdf_import::PdfSnapshot,
+    slot: Option<usize>,
+    order: Option<crate::jobs_ui::OpenOrder>,
+) -> DialogId {
+    let pdf_import::PdfSnapshot { bytes, info } = file;
     let mut held = Held {
         file_name: name.to_string(),
         path: path.map(str::to_string),
-        bytes,
+        bytes: Arc::new(bytes),
         info: None,
         images: None,
         images_error: None,
@@ -221,7 +233,7 @@ pub fn open_placed(
         thumb_key: String::new(),
         bounds: Vec::new(),
         anchor: None,
-        slot,
+        slot: slot.or_else(|| order.and_then(|o| crate::jobs_ui::batch_base(app, o))),
     };
     let locked = info.is_none();
     if let Some(info) = info {
@@ -230,15 +242,19 @@ pub fn open_placed(
     let number = NEXT.fetch_add(1, Ordering::Relaxed);
     let held = Arc::new(Mutex::new(held));
     app.pdf_import.push(PdfImport { number, held: Arc::clone(&held), order });
-    Ok(if locked { open_password(app, number) } else { open_import(app, number, held) })
+    if locked { open_password(app, number) } else { open_import(app, number, held) }
 }
 
 /// The password dialog of PDF `number`.
 fn open_password(app: &mut PhotocraftApp, number: u64) -> DialogId {
-    let key = format!("{PASSWORD}{number}");
+    open_password_prompt(app, &format!("{PASSWORD}{number}"))
+}
+
+/// A masked, unsaved password form, also used by a protected PDF action step.
+pub(crate) fn open_password_prompt(app: &mut PhotocraftApp, key: &str) -> DialogId {
     let fields = DialogFields::from_pairs([("password", FieldValue::Text(String::new()))]);
-    let dialog_key = key.clone();
-    params::open_param_unsaved(app, &key, fields, Value::Null, move |fields| {
+    let dialog_key = key.to_owned();
+    params::open_param_unsaved(app, key, fields, Value::Null, move |fields| {
         let rows = vec![
             Param::read_only_text("message", Label::Empty, Label::from(tl!("The PDF is protected by a password."))).full_width(),
             Param::custom("password", tl!("Password"), |ui, fields, _| {
@@ -864,7 +880,7 @@ pub(crate) fn check_import(_app: &mut PhotocraftApp, result: &ParamResult) -> Re
 pub(crate) fn run_import(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let Some(number) = number_of(&result.key) else { return };
     let Some(import) = app.pdf_import.iter().find(|p| p.number == number) else { return };
-    let parent = import.order;
+    let parent = import.order.filter(|&o| crate::jobs_ui::batch_base(app, o).is_some());
     let f = &result.fields;
     let (file_name, bytes, path, password, slot) = {
         let st = lock(&import.held);

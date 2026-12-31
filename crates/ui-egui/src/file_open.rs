@@ -434,8 +434,8 @@ impl PhotocraftApp {
         {
             return result.map(|()| Vec::new());
         }
-        // A PDF is read here: its Import PDF dialog needs the file before anything opens.
-        if self.background_jobs && !crate::preset_files_ui::PRESET_EXTS.contains(&ext.as_str()) && ext != "pdf" {
+        // The worker identifies PDFs by content and returns the same snapshot to Import PDF.
+        if self.background_jobs && !crate::preset_files_ui::PRESET_EXTS.contains(&ext.as_str()) {
             crate::jobs_ui::start_open(
                 self,
                 &display_name(path),

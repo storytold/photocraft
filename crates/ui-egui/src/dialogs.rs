@@ -146,6 +146,7 @@ pub(crate) mod params {
 
     /// Every family of parameter dialogs, first match wins; the generic filter family owns what is left.
     pub(crate) const PARAM_FAMILIES: &[ParamFamily] = &[
+        crate::actions::pdf_password::FAMILY,
         ParamFamily {
             check: Some(pdf_import_ui::check_password),
             cancel: Some(pdf_import_ui::cancel),
