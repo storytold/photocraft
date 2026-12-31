@@ -104,14 +104,29 @@ fn the_document_is_never_saved_back_over_the_raw_file() {
     assert_eq!(std::fs::read(&path).unwrap(), NOTES);
 }
 
+/// #29370: an image smaller than the file takes its first bytes after the header and says how many are left over.
+#[test]
+fn an_image_smaller_than_the_file_opens_from_its_first_bytes_with_a_warning() {
+    let path = notes_file("smaller", NOTES);
+    for (header, unused) in [(0, 7), (4, 3)] {
+        let mut s = crate::session();
+        let opened = open_raw(&mut s, &path, json!({"width": 3, "height": 3, "header": header})).unwrap();
+        assert_eq!(gray_bytes(&s), &NOTES[header..header + 9]);
+        let warnings = opened["warnings"].to_string();
+        assert!(warnings.contains(&format!("{unused} of its 16 bytes were not used")), "{warnings}");
+    }
+    let mut s = crate::session();
+    let exact = open_raw(&mut s, &path, json!({"width": 4, "height": 4})).unwrap();
+    assert!(!exact["warnings"].to_string().contains("not used"), "an exact fit has no such warning: {exact}");
+}
+
 #[test]
 fn sizes_the_file_cannot_fill_are_refused_without_a_document() {
     let path = notes_file("misfit", NOTES);
     let mut s = crate::session();
     for (fields, says) in [
-        // More bytes than the file has, and fewer.
+        // More bytes than the file has.
         (json!({"width": 5, "height": 4}), "take 20 bytes, but the file has 16"),
-        (json!({"width": 2, "height": 2}), "take 4 bytes, but the file has 16"),
         // Zero and huge dimensions.
         (json!({"width": 0, "height": 4}), "width and height must be 1 to 300000 pixels"),
         (json!({"width": 4, "height": 0}), "width and height must be 1 to 300000 pixels"),
