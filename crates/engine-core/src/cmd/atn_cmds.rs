@@ -255,6 +255,9 @@ mod reduce_noise_step_tests;
 mod render_tests;
 
 #[cfg(test)]
+mod radial_blur_centre_tests;
+
+#[cfg(test)]
 mod frame_section_tests;
 
 #[cfg(test)]
@@ -296,3 +299,5 @@ mod canvas_size_default_anchor_tests;
 
 #[cfg(test)]
 mod flame_tests;
+#[cfg(test)]
+mod save_selection_step_tests;
