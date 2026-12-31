@@ -34,7 +34,7 @@ pub fn proxy_resample(p: &Value, scale: f64) -> &str {
 /// holds the palette the preview showed. Only palette-affecting options shape it; the table is built from a
 /// proxy of at most 2048 px. Returns how many proxy pixels use each generated entry (none when nothing was added),
 /// for Sort by Popularity.
-pub fn prepare_table(app: &PhotocraftApp, p: &mut Value) -> Result<Vec<usize>, String> {
+pub fn prepare_table(app: &PhotocraftApp, p: &mut Value, frame: Option<usize>) -> Result<Vec<usize>, String> {
     if !matches!(p.get("format").and_then(Value::as_str).unwrap_or("jpeg"), "gif" | "png8") || p.get("colorTable").is_some() {
         return Ok(Vec::new());
     }
@@ -49,7 +49,13 @@ pub fn prepare_table(app: &PhotocraftApp, p: &mut Value) -> Result<Vec<usize>, S
         )
     });
     let settings = WebSettings::from_params(&source, "preview").map_err(|e| e.to_string())?;
-    let (w, h) = dimensions(&st.doc, &source)?;
+    let selected = frame
+        .filter(|_| st.doc.timeline.as_ref().is_some_and(|t| t.duration >= 2))
+        .map(|at| super::web::web_frame_document(&st.doc, Some(at)))
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let doc = selected.as_ref().unwrap_or(&st.doc);
+    let (w, h) = dimensions(doc, &source)?;
     let scale = (2048.0 / w.max(h)).min(1.0);
     let mut proxy = source.clone();
     if let Some(m) = proxy.as_object_mut() {
@@ -58,7 +64,7 @@ pub fn prepare_table(app: &PhotocraftApp, p: &mut Value) -> Result<Vec<usize>, S
         m.insert("height".into(), json!((h * scale).round().max(1.0)));
         m.insert("resample".into(), json!(proxy_resample(&source, scale)));
     }
-    let (doc, _, _) = web_cmds::web_document(&st.doc, &proxy, &settings).map_err(|e| e.to_string())?;
+    let (doc, _, _) = web_cmds::web_document(doc, &proxy, &settings).map_err(|e| e.to_string())?;
     let buf = photocraft_compose::flatten(&doc);
     let mut optimized =
         web_cmds::optimize(&buf.px, doc.size.width as usize, doc.bounds(), &settings, None, None, None, doc.resolution_dpi, true).map_err(|e| e.to_string())?;
@@ -195,7 +201,7 @@ mod tests {
         app.run("file.new", json!({"width": 32, "height": 32, "background": "#191919"})).unwrap();
         let counts = |dither: &str, amount: u8| {
             let mut p = json!({"format": "gif", "palette": "restrictive", "dither": dither, "ditherAmount": amount, "convertToSrgb": false});
-            prepare_table(&app, &mut p).unwrap()
+            prepare_table(&app, &mut p, None).unwrap()
         };
         let plain = counts("none", 100);
         assert_eq!(plain.iter().filter(|count| **count != 0).count(), 1);

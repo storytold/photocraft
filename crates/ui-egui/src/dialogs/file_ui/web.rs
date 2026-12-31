@@ -674,12 +674,13 @@ fn pick_save(app: &mut PhotocraftApp, id: DialogId, source: DocId, key: String, 
 /// Save Color Table… or Load Color Table… was chosen in dialog `id`: Save writes the table the current options show as
 /// an `.act` file; Load makes an `.act` file's colours the table.
 fn table_file(app: &mut PhotocraftApp, id: DialogId, source: DocId, edit: &ColorTableEdit) {
-    let Some(current) = app.framework.dialogs.get_by_id::<HostedSaveForWeb>(id).map(|dialog| dialog.current().clone()) else { return };
+    let Some(dialog) = app.framework.dialogs.get_by_id::<HostedSaveForWeb>(id) else { return };
+    let (current, frame) = (dialog.current().clone(), dialog.frame() as usize);
     let asked = match edit {
         ColorTableEdit::Save => {
             let table = app.ui.web_table.clone();
             app.with_document(source, |app| {
-                let colors = shown_table(app, &current, &table)?;
+                let colors = shown_table(app, &current, &table, frame)?;
                 if colors.is_empty() {
                     return Err(tl!("The color table is empty: only GIF and PNG-8 have one.").to_string());
                 }
@@ -707,9 +708,9 @@ fn table_file(app: &mut PhotocraftApp, id: DialogId, source: DocId, edit: &Color
 
 /// The table the options `current` show with the edits of `table`: the generated palette, reshaped. Empty for a
 /// format without a palette.
-fn shown_table(app: &PhotocraftApp, current: &SaveForWebOptions, table: &WebTable) -> Result<Vec<[u8; 3]>, String> {
+pub(super) fn shown_table(app: &PhotocraftApp, current: &SaveForWebOptions, table: &WebTable, frame: usize) -> Result<Vec<[u8; 3]>, String> {
     let mut p = params_of(current, false);
-    let uses = web_preview::prepare_table(app, &mut p)?;
+    let uses = web_preview::prepare_table(app, &mut p, Some(frame))?;
     let generated = palette_of(&p).unwrap_or_default();
     Ok(if generated.is_empty() || !table.reshapes() { generated } else { table.table(&generated, &uses, table.room(current.transparency)) })
 }
@@ -769,7 +770,7 @@ fn authorize_web(app: &PhotocraftApp, p: &Value) -> Result<(), String> {
 fn checked_params(app: &PhotocraftApp, p: &Value, table: &WebTable) -> Result<Value, String> {
     authorize_web(app, p)?;
     let mut prepared = p.clone();
-    let uses = web_preview::prepare_table(app, &mut prepared)?;
+    let uses = web_preview::prepare_table(app, &mut prepared, None)?;
     if let Some(palette) = palette_of(&prepared).filter(|_| prepared.get("colorTableEdits").is_none()) {
         let palette = if table.reshapes() {
             let transparency = prepared.get("transparency").and_then(Value::as_bool).unwrap_or(true);

@@ -91,3 +91,22 @@ fn a_transparent_edit_outside_the_table_or_misspelled_is_refused() {
         assert!(WebSettings::from_params(&p, "test").is_err(), "{p}");
     }
 }
+
+#[test]
+fn palette_edits_must_have_distinct_numeric_indices() {
+    let mut p = json!({"format": "gif", "colorTable": ["#ff0000", "#0000ff"]});
+    for edits in [
+        json!({"0": "#ffffff", "00": "transparent"}),
+        json!({"0": "transparent", "00": "#ffffff"}),
+        json!({"0": "#ffffff", "00": "#000000"}),
+        json!({"0": "transparent", "00": "transparent"}),
+    ] {
+        p["colorTableEdits"] = edits;
+        assert!(WebSettings::from_params(&p, "test").is_err(), "{p}");
+    }
+    p["colorTableEdits"] = json!({"00": "#ffffff", "1": "transparent"});
+    let settings = WebSettings::from_params(&p, "test").unwrap();
+    let saved = settings.to_params();
+    assert_eq!(saved["colorTableEdits"], json!({"0": "#ffffff", "1": "transparent"}));
+    assert_eq!(WebSettings::from_params(&saved, "test").unwrap(), settings);
+}

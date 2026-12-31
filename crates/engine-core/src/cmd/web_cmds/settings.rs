@@ -218,6 +218,9 @@ impl WebSettings {
             let table = st.color_table.as_ref().ok_or_else(|| bad(cmd, "colorTableEdits requires colorTable"))?;
             for (index, value) in edits {
                 let index = index.parse::<usize>().ok().filter(|i| *i < table.len()).ok_or_else(|| bad(cmd, "colorTableEdits index is outside colorTable"))?;
+                if st.color_table_edits.contains_key(&index) || st.color_table_transparent.contains(&index) {
+                    return Err(bad(cmd, "colorTableEdits contains more than one edit for the same palette index"));
+                }
                 // "transparent" maps the entry to transparent; a colour replaces it.
                 if value.as_str() == Some("transparent") {
                     st.color_table_transparent.insert(index);

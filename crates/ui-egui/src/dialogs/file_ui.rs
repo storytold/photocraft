@@ -234,6 +234,25 @@ mod web_playback_tests {
         }
     }
 
+    #[test]
+    fn the_saved_palette_uses_the_dialog_frame_without_moving_the_playhead() {
+        let mut app = animated_app(8);
+        let id = open_web(&mut app).unwrap();
+        set_option(&mut app, id, "format", json!(WebFormat::Gif));
+        set_option(&mut app, id, "view", json!(WebView::Optimized));
+        let source = app.session.active().unwrap().doc.clone();
+        for (frame, expected) in [(1, [0, 255, 0, 255]), (2, [0, 0, 255, 255])] {
+            set_frame(&mut app, id, frame);
+            let dialog = app.framework.dialogs.get_by_id::<craft::ui::patterns::form_dialogs::HostedSaveForWeb>(id).unwrap();
+            let colors = web::shown_table(&app, dialog.current(), &app.ui.web_table, dialog.frame() as usize).unwrap();
+            let pane = encoded(&app, 0);
+            assert_eq!(&pane.preview[..4], &expected);
+            assert_eq!(colors, pane.color_table);
+            assert!(Arc::ptr_eq(&source, &app.session.active().unwrap().doc));
+            assert_eq!(source.timeline.as_ref().unwrap().current, 0);
+        }
+    }
+
     /// Every pane of 4-Up is encoded from the frame the dialog reports.
     #[test]
     fn four_up_caches_follow_the_local_frame() {
