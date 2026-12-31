@@ -127,6 +127,25 @@ fn the_dialog_suggests_the_renamed_layers_name() {
     assert_eq!(request.suggested_extension.as_deref(), Some("png"));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn convert_to_linked_completes_only_bare_names() {
+    use craft::dialogs::service::FilePanels;
+    use std::path::Path;
+
+    let (mut app, files) = app_with_smart_object("Picture");
+    let ctx = app.ctx().clone();
+    menus::invoke(&mut app, &ctx, "layer.smartObjects.convertToLinked", json!({})).unwrap();
+    let request = files.requests().pop().unwrap();
+    let settle = |name: &str| FilePanels::settled_save_path(app.save_extension_policy(), Path::new(name), &request, Some(0));
+    assert_eq!(settle("Picture"), Path::new("Picture.png"));
+    assert_eq!(settle("Picture.jpg"), Path::new("Picture.jpg"));
+    files.answer(Picked::Cancelled).unwrap();
+    app.poll_file_dialog();
+    app.pick_save("Picture.png", |_, _| Ok(json!({}))).unwrap();
+    assert!(app.save_extension_policy().picked_type);
+}
+
 #[test]
 fn convert_to_linked_offers_only_the_embedded_extension_even_for_a_layer() {
     let (mut app, files) = app_with_smart_object("Picture");
