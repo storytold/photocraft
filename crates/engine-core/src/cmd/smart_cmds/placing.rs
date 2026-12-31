@@ -5,7 +5,7 @@ use super::{
     SmartObject, SmartSource, Surface, Value, encode_source, json, layer_param, other, source_box, translate_surface,
 };
 use photocraft_algo::transform::Interp;
-use photocraft_doc::Fill;
+use photocraft_doc::{Effect, Fill, FxPaint};
 
 /// Rounds float noise off a composed transform (scale 0.1 then 10 should be exactly 1), so
 /// repeated transforms land back on exact, lossless placements.
@@ -440,6 +440,15 @@ fn holds_canvas_laid_fill(layers: &[Layer]) -> bool {
 /// or move it.
 fn painted_over_canvas(l: &Layer) -> bool {
     let over_canvas = |fill: &Fill| matches!(fill, Fill::Gradient { align: false, .. } | Fill::Pattern { link: false, .. });
+    let pattern_over_canvas = |effect: &Effect| match effect {
+        Effect::PatternOverlay { link, .. } => !link,
+        Effect::Stroke(stroke) => matches!(stroke.paint, FxPaint::Pattern { .. }) && !stroke.fill.link,
+        Effect::BevelEmboss(bevel) => bevel.texture.as_ref().is_some_and(|texture| !texture.link),
+        _ => false,
+    };
+    if l.effects.enabled && l.effects.items.iter().any(|effect| effect.enabled() && pattern_over_canvas(effect)) {
+        return true;
+    }
     match &l.content {
         LayerContent::Fill(fill) => over_canvas(fill),
         LayerContent::Shape(shape) => shape.fill.as_ref().is_some_and(over_canvas) || shape.stroke.as_ref().is_some_and(|stroke| over_canvas(&stroke.paint)),

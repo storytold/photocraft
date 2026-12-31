@@ -472,10 +472,15 @@ impl Libraries<'_> {
         self.write_item(&FileName::item(library, item, RECORD), &record.encode()?)
     }
 
-    /// Puts `asset` in the place of what an item is, under `name`. For assets without a document.
+    /// Puts `asset` in the place of what an item is, under `name`. For another asset of the same type, and one without a document.
     pub fn change_item(&self, library: &str, item: &str, name: &str, asset: &Asset) -> Outcome<()> {
         let asset = serde_json::to_value(asset).map_err(|e| e.to_string())?;
-        let record = Record { name: name.into(), modified: now(), asset, ..self.item(library, item)? };
+        let mut record = Record { name: name.into(), modified: now(), ..self.item(library, item)? };
+        // Key by key, for those this version does not know.
+        match (&mut record.asset, asset) {
+            (Value::Object(old), Value::Object(new)) => old.extend(new),
+            (old, new) => *old = new,
+        }
         self.write_item(&FileName::item(library, item, RECORD), &record.encode()?)
     }
 

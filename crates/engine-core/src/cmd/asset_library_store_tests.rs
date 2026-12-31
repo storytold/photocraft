@@ -459,10 +459,17 @@ fn a_rename_keeps_what_a_newer_version_wrote() {
     for name in [format!("{LIBRARIES_DIR}/{library}.json"), format!("{LIBRARIES_DIR}/{library}.{item}.json")] {
         let mut record: Value = serde_json::from_slice(&files.read(&name, u64::MAX).unwrap()).unwrap();
         record["description"] = json!("for the poster");
+        if name.contains(&item) {
+            record["asset"]["note"] = json!("dark");
+        }
         files.write(&name, record.to_string().as_bytes()).unwrap();
     }
     run(&mut s, "library.rename", json!({"library": library, "name": "Poster"}));
     run(&mut s, "library.renameItem", json!({"library": library, "item": item, "name": "Sky"}));
+    run(&mut s, "library.setColor", json!({"library": library, "item": item, "color": "#102030"}));
+    assert_eq!((each(&items(&mut s, &library), "hex"), each(&items(&mut s, &library), "name")), (vec!["#102030".into()], vec!["Sky".into()]));
+    let record = files.read(&format!("{LIBRARIES_DIR}/{library}.{item}.json"), u64::MAX).unwrap();
+    assert!(String::from_utf8(record).unwrap().contains("dark"));
     for (name, _) in files.list().unwrap() {
         let text = String::from_utf8(files.read(&name, u64::MAX).unwrap()).unwrap();
         assert!(text.contains("for the poster") && (text.contains("Poster") || text.contains("Sky")), "{text}");
@@ -510,6 +517,32 @@ fn a_layer_style_brings_the_pattern_it_paints_with() {
     let doc = &s.active().unwrap().doc;
     assert_eq!(doc.layer(photocraft_doc::LayerId(plain)).unwrap().effects.items.len(), 1);
     assert!(doc.patterns.iter().any(|p| p.surface == patterns[0].surface));
+
+    files.remove(&format!("{LIBRARIES_DIR}/{library}.{item}.pcraft")).unwrap();
+    assert!(s.execute("library.applyItem", json!({"library": library, "item": item})).is_err(), "not without its pattern");
+}
+
+/// While type is edited, the color goes to the selected characters.
+#[test]
+fn a_color_on_some_characters_keeps_its_inks() {
+    let (mut s, _) = start(&MemBackend::default());
+    run(&mut s, "file.new", json!({"width": 80, "height": 60, "mode": "cmyk"}));
+    run(&mut s, "type.create", json!({"text": "Hello", "x": 5, "y": 40, "size": 20}));
+    let text = layer(&s, "Hello");
+    let library = create(&mut s, "Mine");
+    let inks = json!({"model": "cmyk", "values": [100, 0, 50, 0]});
+    let item = add(&mut s, &library, json!({"type": "color", "color": inks}));
+    let params = json!({"library": library, "item": item, "layers": [text], "range": [0, 2]});
+    let before = s.active().unwrap().history.past_len();
+    for _ in 0..2 {
+        run(&mut s, "library.applyItem", params.clone());
+    }
+    let state = s.active().unwrap();
+    assert_eq!(state.history.past_len(), before + 1, "the second time nothing is left to change");
+    let Some(LayerContent::Text(type_layer)) = state.doc.layer(photocraft_doc::LayerId(text)).map(|l| &l.content) else { panic!("type") };
+    let runs = type_layer.char_runs();
+    assert_eq!((runs.len(), runs[0].len, runs[0].style.color.c), (2, 2, [1.0, 0.0, 0.5, 0.0]));
+    assert!(s.execute("library.applyItem", json!({"library": library, "item": item, "range": [0, 2]})).is_err());
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -565,5 +598,30 @@ fn a_part_of_a_gradient_over_the_canvas_keeps_its_colors() {
     let [shown, kept] = [&**doc, &graphic].map(|doc| photocraft_compose::render(doc, doc.bounds()));
     for x in [42, 57] {
         assert_eq!(kept.get(x, 5), shown.get(x, 5));
+    }
+}
+
+/// So does a pattern that is laid out from the canvas and not from the layer.
+#[test]
+fn a_pattern_over_the_canvas_does_not_move() {
+    let (mut s, _) = start(&MemBackend::default());
+    run(&mut s, "file.new", json!({"width": 60, "height": 60}));
+    run(&mut s, "layer.new.layer", json!({"name": "Box"}));
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(13, 7, 43, 37), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    run(&mut s, "layer.layerStyle.patternOverlay", json!({"link": false}));
+    let library = create(&mut s, "Mine");
+    let item = add(&mut s, &library, json!({"type": "graphic"}));
+    let doc = &s.active().unwrap().doc;
+    let graphic = graphic_document(&s, &library, &item).unwrap();
+    let [shown, kept] = [&**doc, &graphic].map(|doc| photocraft_compose::render(doc, doc.bounds()));
+    // Where the box is in the graphic, whatever that was cropped to.
+    let found = (0..graphic.size.width as i32).find(|x| kept.get(*x, graphic.size.height as i32 / 2)[3] > 0.5).unwrap();
+    let top = (0..graphic.size.height as i32).find(|y| kept.get(found, *y)[3] > 0.5).unwrap();
+    for (x, y) in [(0, 0), (5, 9), (20, 3), (11, 22)] {
+        assert_eq!(kept.get(found + x, top + y), shown.get(13 + x, 7 + y), "{x} {y}");
     }
 }

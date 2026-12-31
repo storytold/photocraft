@@ -498,7 +498,8 @@ impl LibrariesUi {
         Some(Act::Delete(DeleteAsk { library: library.id, item: Some(item) }))
     }
 
-    /// The items of one section. A click uses an item, the arrow keys only select it: Space, Enter or its menu use it then. The
+    /// The items of one section. A click uses an item, the arrow keys only select it: Space or its menu use it then, and Enter does
+    /// what a double click does, which for a color is Edit. The
     /// Delete key is the panel's while the focus is on an item, or it would reach the document's layer.
     fn tiles(&self, app: &PhotocraftApp, ui: &mut Ui, kind: Kind, items: &[&LibraryItem], asked: &mut Asked) {
         let source = Keyed(items.iter().map(|item| (item.id.as_str(), item.name.as_str())).collect());
@@ -823,10 +824,15 @@ fn use_item(app: &mut PhotocraftApp, library: String, item: LibraryItem, what: U
     }
     let mut params = json!({"library": library, "item": item.id, "colorOverlay": what == Use::ColorOverlay});
     let set_color = color.is_some() && what == Use::Apply;
-    if app.ui.text_edit.is_some() {
+    if let Some(edit) = &app.ui.text_edit {
         if set_color {
-            // It goes to the selected characters below, in the edit's own step.
+            // To the selected characters, in the edit's own step. The text of a Type Mask has no color.
             params["layers"] = json!([]);
+            if let Some((layer, Some(range))) = type_tool::target(app).filter(|_| !edit.mask) {
+                params["layers"] = json!([layer]);
+                params["range"] = json!(range);
+                params["coalesce"] = json!(edit.session);
+            }
         } else if matches!(item.asset, Asset::CharacterStyle { .. }) {
             // The style goes to all the text of the layer, so what was typed is finished first.
             type_tool::commit(app);
@@ -834,7 +840,7 @@ fn use_item(app: &mut PhotocraftApp, library: String, item: LibraryItem, what: U
     }
     match app.run("library.applyItem", params) {
         Ok(_) if set_color => {
-            crate::apply_color::library_color_picked(app);
+            type_tool::forget_new_type_color(app);
             announce(app.ctx(), tl!("Foreground color set").to_owned(), Politeness::Polite);
         }
         Ok(_) => announce(app.ctx(), tl!("Applied to the layer").to_owned(), Politeness::Polite),
@@ -898,12 +904,9 @@ enum LibrariesCommand {
     Delete,
 }
 
-/// The menu's own rows. Rename and Delete are of the open library.
-pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
-    let mut rows = vec![LibrariesCommand::Create];
-    if app.ui.libraries.library().is_some() {
-        rows.extend([LibrariesCommand::Rename, LibrariesCommand::Delete]);
-    }
+/// The menu's own rows. Rename and Delete are of the open library and grey without one, so that they can be given a shortcut then too.
+pub(crate) fn panel_rows(_: &PhotocraftApp) -> Vec<PanelRow> {
+    let rows = [LibrariesCommand::Create, LibrariesCommand::Rename, LibrariesCommand::Delete];
     rows.into_iter().map(|command| PanelRow::Command(CommandRef::from(command))).collect()
 }
 

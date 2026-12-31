@@ -392,7 +392,14 @@ fn apply_item(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) => false,
         Some(v) => v.as_bool().ok_or_else(|| bad(CMD, "`colorOverlay` must be true or false"))?,
     };
-    let layers = match s.libraries()?.asset(&library.id, item).map_err(EngineError::Other)? {
+    let asset = s.libraries()?.asset(&library.id, item).map_err(EngineError::Other)?;
+    if p.get("range").is_some_and(|v| !v.is_null()) {
+        let one_layer = p.get("layers").and_then(Value::as_array).is_some_and(|ids| ids.len() == 1);
+        if overlay || !one_layer || !matches!(asset, Asset::Color { .. }) {
+            return Err(bad(CMD, "`range` is for a color on the text of the one layer in `layers`"));
+        }
+    }
+    let layers = match asset {
         Asset::Color { color } if overlay => overlay_color(s, p, CMD, &color)?,
         _ if overlay => return Err(bad(CMD, "only a color goes on a layer as a Color Overlay")),
         Asset::Color { color } => use_color(s, p, CMD, color)?,
@@ -456,7 +463,7 @@ fn use_color(s: &mut Session, p: &Value, cmd: &str, color: SwatchColor) -> Resul
     if let Some(d) = s.active() {
         ids.retain(|id| crate::type_cmds::check_text_unlocked(&d.doc, *id).is_ok());
         let ink = color_in(s, d.doc.mode, &color);
-        restyle(s, &ids, "Set color", &|style| style.color = ink)?;
+        restyle(s, &ids, p.get("range"), "Set color", &|style| style.color = ink)?;
     }
     crate::swatch_cmds::pick(s, 0, color);
     Ok(ids)
@@ -474,21 +481,30 @@ fn restyle_text(s: &mut Session, p: &Value, cmd: &str, attrs: &StyleAttrs) -> Re
         return Err(EngineError::Other("select a type layer".into()));
     }
     // The document's named style the text had is not this one.
-    restyle(s, &ids, "Apply character style", &|style| {
+    restyle(s, &ids, None, "Apply character style", &|style| {
         *style = CharStyle { style_sheet: None, ..apply_attrs(style, attrs).unwrap_or_else(|_| style.clone()) };
     })?;
     Ok(ids)
 }
 
-/// Changes all the text of the type layers `ids`, as one history state; none when it is so already.
-fn restyle(s: &mut Session, ids: &[LayerId], label: &str, change: &dyn Fn(&mut CharStyle)) -> Result<()> {
+/// Changes all the text of the type layers `ids`, or the characters `range` of the only one, as one history state; none when it is
+/// so already.
+fn restyle(s: &mut Session, ids: &[LayerId], range: Option<&Value>, label: &str, change: &dyn Fn(&mut CharStyle)) -> Result<()> {
+    let target = match (range, ids) {
+        (Some(range), [only]) => json!({"layer": only.0, "range": range}),
+        _ => json!({"layers": ids.iter().map(|id| id.0).collect::<Vec<_>>()}),
+    };
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let has_it = |id: &LayerId| {
         let Some(LayerContent::Text(text)) = doc.layer(*id).map(|l| &l.content) else { return true };
+        let (from, to) = crate::type_cmds::range_param(&text.text, &target);
+        let mut end = 0;
         text.char_runs().into_iter().all(|run| {
+            let start = end;
+            end += run.len;
             let mut style = run.style.clone();
             change(&mut style);
-            style == run.style
+            style == run.style || (run.len > 0 && (end <= from || start >= to))
         })
     };
     if ids.iter().all(has_it) {
@@ -498,7 +514,7 @@ fn restyle(s: &mut Session, ids: &[LayerId], label: &str, change: &dyn Fn(&mut C
         crate::type_cmds::check_text_unlocked(doc, *id)?;
     }
     land_selection(s)?;
-    crate::type_cmds::with_text_targets(s, &json!({"layers": ids.iter().map(|id| id.0).collect::<Vec<_>>()}), label, |text, (a, b)| {
+    crate::type_cmds::with_text_targets(s, &target, label, |text, (a, b)| {
         crate::type_cmds::style_range(text, a, b, change);
         Ok(())
     })?;
@@ -611,7 +627,10 @@ pub fn graphic_document(s: &Session, library: &str, item: &str) -> Result<Docume
 /// A layer style, by the ids of its library and itself, with the patterns its effects paint with.
 pub fn item_layer_style(s: &Session, library: &str, item: &str) -> Result<(StylePreset, Vec<Pattern>)> {
     match s.libraries()?.asset(library, item).map_err(EngineError::Other)? {
-        Asset::LayerStyle { style, .. } => Ok((style, document(s, library, item)?.map(|d| d.patterns).unwrap_or_default())),
+        Asset::LayerStyle { style, patterns, .. } => match document(s, library, item)? {
+            None if patterns => Err(EngineError::Other("the patterns of the layer style are missing".into())),
+            document => Ok((style, document.map(|d| d.patterns).unwrap_or_default())),
+        },
         _ => Err(EngineError::Other("the library item is not a layer style".into())),
     }
 }
@@ -643,7 +662,7 @@ pub fn specs() -> Vec<CommandSpec> {
             ..spec(
                 "library.applyItem",
                 "Apply Library Item",
-                r##"{"library":id|name,"item":id,"layers":[ids]? (default: the selected layers),"colorOverlay":bool=false (a color as a Color Overlay effect)} → layers (those it went to). A color becomes the foreground color, also without a document, and the color of the type among the layers; a character style restyles that type; a layer style replaces the layers' effects"##,
+                r##"{"library":id|name,"item":id,"layers":[ids]? (default: the selected layers),"range":[start,end]? (characters: a color on a part of the text of the one layer in "layers"),"colorOverlay":bool=false (a color as a Color Overlay effect)} → layers (those it went to). A color becomes the foreground color, also without a document, and the color of the type among the layers; a character style restyles that type; a layer style replaces the layers' effects"##,
                 apply_item,
             )
         },

@@ -780,6 +780,15 @@ fn close(app: &mut PhotocraftApp, id: DialogId, picked: Option<PickedColor>) {
 }
 
 fn set_tool_color(app: &mut PhotocraftApp, which: &str, picked: &PickedColor, profile: Option<CmykConverter>) -> Result<Value, String> {
+    let r = store_tool_color(app, which, picked, profile)?;
+    if which == "foreground" {
+        crate::apply_color::foreground_changed(app, None);
+    }
+    Ok(r)
+}
+
+/// Makes `picked` the foreground or background colour and recolours nothing with it.
+fn store_tool_color(app: &mut PhotocraftApp, which: &str, picked: &PickedColor, profile: Option<CmykConverter>) -> Result<Value, String> {
     let mut params = json!({ which: picked.color.to_rgb_array() });
     if app.session.active().is_some_and(|state| PickerDomain::for_document(&state.doc) == PickerDomain::Float32) {
         params["exactRgb"] = Value::Bool(true);
@@ -801,9 +810,6 @@ fn set_tool_color(app: &mut PhotocraftApp, which: &str, picked: &PickedColor, pr
     let r = app.run("tools.setColors", params)?;
     if let Some(entered_through) = profile.filter(|_| inks_of(picked).is_some()) {
         remember_ink_converter(app, &target, entered_through);
-    }
-    if which == "foreground" {
-        crate::apply_color::foreground_changed(app, None);
     }
     Ok(r)
 }
@@ -846,7 +852,9 @@ fn commit(app: &mut PhotocraftApp, profile: Option<CmykConverter>, target: PickT
             };
             // First, as this can fail: the foreground is not another colour than the library's then.
             app.run("library.setColor", json!({ "library": library, "item": item, "color": color }))?;
-            set_tool_color(app, "foreground", picked, profile)
+            let r = store_tool_color(app, "foreground", picked, profile)?;
+            crate::type_tool::forget_new_type_color(app);
+            Ok(r)
         }
         PickTarget::Shape(t) => crate::shape_fill_ui::confirm(app, t, picked),
         PickTarget::ShapeGradientStop(t) => crate::shape_fill_ui::confirm_gradient_stop(app, t, picked),

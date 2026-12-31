@@ -151,7 +151,11 @@ fn a_double_click_edits_the_color_here_and_in_the_library() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     // Fast enough for two clicks to be a double click.
     let mut h = library_at(true, 1.0 / 60.0);
-    select(&mut h, "Box");
+    // The foreground's own picker would fill it.
+    run(&mut h, "shape.create", json!({"kind": "rect", "rect": [50, 40, 20, 10], "fill": "#ff0000"}));
+    h.state_mut().ui.tool = crate::state::Tool::Rectangle;
+    let shape = |h: &H| h.state().session.active().unwrap().doc.layers.last().unwrap().content.clone();
+    let filled = shape(&h);
     let stored = |h: &mut H| run(h, "library.get", json!({"library": "Mine"}))["items"][0]["hex"].as_str().unwrap().to_owned();
     for (button, hex) in [("Cancel", "#2980b9"), ("OK", "#102030")] {
         press(&mut h, "Sea", PointerButton::Primary, Modifiers::NONE);
@@ -164,6 +168,7 @@ fn a_double_click_edits_the_color_here_and_in_the_library() {
         assert_eq!(stored(&mut h), hex, "{button}");
     }
     assert_eq!(colors(&h), [[0x10, 0x20, 0x30], YELLOW]);
+    assert!(filled == shape(&h));
 }
 
 #[test]
