@@ -123,6 +123,23 @@ fn every_layer_that_becomes_a_smart_object_loses_its_variables() {
 }
 
 #[test]
+fn framing_with_one_undo_slot_restores_the_painted_layer_and_its_variables() {
+    let (mut s, id) = art();
+    s.edit_prefs(|p| p.performance.history_states = 2);
+    let before = s.active().unwrap().doc.clone();
+    let frame = s.execute("layer.new.frameFromLayers", json!({"layer": id.0})).unwrap();
+    let framed = s.active().unwrap().doc.clone();
+    assert!(framed.layer(LayerId(frame["layer"].as_u64().unwrap())).unwrap().frame.is_some());
+    assert!(framed.layer(id).is_none());
+    assert_eq!(variables(&s).1, ["kept"]);
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("Add Frame to Layers"));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc, before);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc, framed);
+}
+
+#[test]
 fn a_comp_does_not_put_the_converted_layers_style_on_the_smart_object() {
     let (mut s, _) = art();
     s.execute("layer.layerStyle.dropShadow", json!({})).unwrap();

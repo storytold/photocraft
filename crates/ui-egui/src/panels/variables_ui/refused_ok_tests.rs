@@ -26,8 +26,9 @@ fn a_refused_ok_brings_the_dialog_back_with_every_entry() {
     app.framework.dialogs.set_json_field(&ctx, id, "dataSets", sets).unwrap();
     let entered = app.framework.dialogs.get::<VariablesDialog>().unwrap().state.clone();
 
-    crate::dialogs::testing::confirm(&mut app, id).unwrap();
-    assert!(app.ui.status.contains("the Pixel layer `Badge` can't have a Text Replacement variable"), "{}", app.ui.status);
+    let reason = crate::dialogs::testing::confirm(&mut app, id).unwrap_err();
+    assert!(reason.contains("the Pixel layer `Badge` can't have a Text Replacement variable"), "{reason}");
+    assert_eq!(app.ui.status, reason);
     assert!(app.session.active().unwrap().doc.variables.defs.is_empty(), "nothing is stored");
     let again = app.framework.dialogs.get::<VariablesDialog>().expect("the dialog is open again");
     assert_eq!(again.state, entered);

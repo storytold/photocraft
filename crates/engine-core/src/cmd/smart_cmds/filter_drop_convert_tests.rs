@@ -269,17 +269,26 @@ fn a_type_layer_with_a_text_variable_is_refused() {
     let define = |s: &mut Session, kind: &str| {
         s.execute("image.variables.define", json!({"defs": [{"name": "headline", "layer": target.0, "type": kind}]})).unwrap();
     };
-    let drop = json!({"from": a.0, "to": target.0, "copy": true});
+    let drop = |copy: bool| json!({"from": a.0, "to": target.0, "copy": copy});
 
     define(&mut s, "textReplacement");
     let steps_before = steps(&s);
-    let err = s.execute("layer.smartFilter.transfer", drop.clone()).unwrap_err();
+    let err = s.execute("layer.smartFilter.transfer", drop(true)).unwrap_err();
     assert!(err.to_string().contains("headline"), "the refusal names the variable: {err}");
     assert!(matches!(s.active().unwrap().doc.layer(target).unwrap().content, LayerContent::Text(_)), "not converted");
     assert_eq!(steps(&s), steps_before, "no undo step");
 
     define(&mut s, "visibility");
-    let r = s.execute("layer.smartFilter.transfer", drop).unwrap();
-    assert_eq!(r["converted"], json!(true));
-    assert_eq!(s.active().unwrap().doc.variables.defs[0].layer.0, r["to"].as_u64().unwrap(), "the variable follows");
+    let values = json!([{"variable": "headline", "kind": "visibility", "value": false}]);
+    s.execute("image.variables.dataSets", json!({"dataSets": [{"name": "Hidden", "values": values}]})).unwrap();
+    let before = s.active().unwrap().doc.variables.clone();
+    for copy in [true, false] {
+        let r = s.execute("layer.smartFilter.transfer", drop(copy)).unwrap();
+        assert_eq!(r["converted"], json!(true));
+        let mut expected = before.clone();
+        expected.defs[0].layer = LayerId(r["to"].as_u64().unwrap());
+        assert_eq!(s.active().unwrap().doc.variables, expected);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.active().unwrap().doc.variables, before);
+    }
 }

@@ -168,6 +168,32 @@ fn variables_editor_ok_only_saves_configuration() {
     }
 }
 
+#[test]
+fn control_confirm_returns_the_variables_refusal_and_accepts_the_correction() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), photocraft_ui_egui::Services::default());
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let layer = app.run("layer.new.layer", json!({"name": "Badge"})).unwrap()["layer"].clone();
+    let mut h = harness(app);
+    let id = open(&mut h, "image.variables.define");
+    let defs = |ty: &str| json!([{"name": "v", "layer": layer, "type": ty}]);
+    assert!(!refused(&set(&mut h, &id, "defs", defs("textReplacement"))));
+    let draft = inspect(&mut h, &id);
+    let steps = history(&h);
+    let reply = control(&mut h, "ui.dialog.confirm", json!({"dialog": id}));
+    assert_eq!(reply["ok"], false);
+    let error = reply["error"].as_str().unwrap();
+    assert!(error.contains("Badge") && error.contains("Text Replacement"), "{error}");
+    assert_eq!(inspect(&mut h, &id), draft);
+    assert_eq!(history(&h), steps);
+    assert!(h.state().session.active().unwrap().doc.variables.defs.is_empty());
+
+    assert!(!refused(&set(&mut h, &id, "defs", defs("visibility"))));
+    confirm(&mut h, &id);
+    assert!(!h.state().dialog_open());
+    assert_eq!(h.state().session.active().unwrap().doc.variables.defs[0].name, "v");
+    assert_eq!(history(&h)[steps.len()..], ["Edit Variables"]);
+}
+
 /// Apply saves pending edits as their own state, so Undo can take them back; with none it adds only its own.
 #[test]
 fn apply_adds_an_edit_state_only_for_pending_edits() {

@@ -603,6 +603,9 @@ fn place_filters(
 ) -> Result<LayerId> {
     let to = if t.convert {
         let smart = super::placing::convert_layer(doc, t.to)?;
+        for def in doc.variables.defs.iter_mut().filter(|def| def.layer == t.to) {
+            def.layer = smart;
+        }
         if *active == Some(t.to) {
             *active = Some(smart);
         }

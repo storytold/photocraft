@@ -436,7 +436,8 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let journal = s.journal.len();
     let grouped = s.execute("layer.new.groupFromLayers", grouping)?;
     let id = LayerId(grouped.get("layer").and_then(Value::as_u64).ok_or_else(|| bad("grouping returned no layer"))?);
-    let r = s.edit("Add Frame to Layers", |doc, _| {
+    // Grouping already recorded the original layers. A second state can evict the only Undo step.
+    let r = s.edit_with("Add Frame to Layers", false, |doc, _| {
         let bound = crate::variables_cmds::bound_layers(doc);
         let group = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         let mut children = group.children().ok_or_else(|| bad("not a group"))?.to_vec();
@@ -482,7 +483,7 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
     match r {
         Ok(()) => {
             if let Some(st) = s.active_mut() {
-                st.history.purge_last();
+                st.history.set_current_label("Add Frame to Layers");
             }
             Ok(json!({"layer":id.0,"frame":[frame_bounds.x0,frame_bounds.y0,frame_bounds.width(),frame_bounds.height()]}))
         }

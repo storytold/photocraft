@@ -673,6 +673,7 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     refuse_open_contents(s, &ids)?;
     let new_id = s.edit("Convert to Smart Object", |doc, active| {
         let ids = crate::layer_multi_cmds::top_level(doc, &ids);
+        drop_converted_variables(doc, &ids);
         let new_id = if let [only] = ids[..] {
             convert_layer(doc, only)?
         } else {
@@ -688,7 +689,6 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
             let mut so = converted_layers(doc, &l.name, children)?;
             so.clipped = clipped;
             let new_id = so.id;
-            drop_converted_variables(doc, &ids);
             // As with Group Layers, place the result in the top selected root's parent. Insert
             // before removal so paths shifting in other parents cannot discard unselected content.
             doc.insert_above(Some(top), so);
@@ -720,7 +720,6 @@ pub(crate) fn convert_layer(doc: &mut Document, id: LayerId) -> Result<LayerId> 
         single_layer_to_smart(doc, l, false, |inner| converted_layers(doc, &l.name, vec![inner]))?
     };
     let new_id = so.id;
-    drop_converted_variables(doc, &[id]);
     doc.insert_above(Some(id), so);
     doc.remove(id).ok_or(EngineError::NoLayer(id))?;
     retarget_layer_refs(doc, id, new_id, source_opacity);
@@ -752,9 +751,8 @@ fn comp_saves_higher_opacity(doc: &Document, layer: LayerId, opacity: f32) -> bo
         .any(|comp| comp.states.iter().any(|st| st.layer == layer && st.appearance.as_ref().is_some_and(|a| a.opacity > opacity + 1e-6)))
 }
 
-/// Points comps and slices at the smart object that replaced layer `from`. Its variables don't
-/// follow: the callers drop them with [`drop_converted_variables`]. The
-/// layer's opacity now lives inside the contents (#18463), so a comp's saved opacity is rebased
+/// Points comps and slices at the smart object that replaced layer `from`. Each command handles its variable bindings.
+/// The layer's opacity now lives inside the contents (#18463), so a comp's saved opacity is rebased
 /// against it: applying the comp keeps the opacity it recorded (as far as 100 % on the smart
 /// object allows) instead of multiplying it in twice.
 pub(super) fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId, source_opacity: f32) {

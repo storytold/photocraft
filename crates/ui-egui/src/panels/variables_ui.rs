@@ -785,6 +785,11 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
             Err(error) => app.ui.status = error,
         }
     }
+    let _ = take_ok(app);
+}
+
+/// Take this answer once so the control caller receives the same refusal as the dialog.
+pub(crate) fn take_ok(app: &mut PhotocraftApp) -> Result<(), String> {
     if let Some(DialogResult::Ok(answer)) = app.framework.dialogs.take::<VariablesDialog>()
         && let Err(error) = finish(app, &answer)
     {
@@ -795,8 +800,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
             again.state = answer.state;
             app.framework.dialogs.open(again);
         }
-        app.ui.status = error;
+        app.ui.status.clone_from(&error);
+        return Err(error);
     }
+    Ok(())
 }
 
 #[cfg(test)]
