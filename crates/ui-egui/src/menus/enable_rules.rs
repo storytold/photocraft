@@ -240,7 +240,18 @@ fn kind_blocks(id: &str, l: &Layer) -> bool {
                 && !matches!(c, LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Fill(_) | LayerContent::Smart(_))
         }
         "layer.rasterize.layerStyle" => !photocraft_engine::rasterize_style_cmds::can_bake(l),
-        "layer.layerStyle.copyLayerStyle" | "layer.layerStyle.clear" => l.effects.items.is_empty(),
+        // Clear restores blending only on non-group layers. A group's
+        // default Pass Through mode is not a style by itself.
+        "layer.layerStyle.copyLayerStyle" | "layer.layerStyle.clear" => {
+            l.effects.items.is_empty()
+                && (l.is_group()
+                    || (l.blend == photocraft_color::BlendMode::Normal
+                        && l.opacity == 1.0
+                        && l.fill_opacity == 1.0
+                        && l.advanced.is_default()
+                        && l.blend_if.is_default()
+                        && l.excluded_channels == 0))
+        }
         // The menu adds a vector mask only where there is none; it never replaces one (#30650).
         "layer.vectorMask.revealAll" | "layer.vectorMask.hideAll" | "layer.vectorMask.currentPath" | "layer.vectorMask.add" | "layer.vectorMask.fromPath" => {
             l.vector_mask.is_some()
@@ -1417,6 +1428,10 @@ mod layer_mask_background_tests;
 #[cfg(test)]
 #[path = "layer_mask_locked_multi_tests.rs"]
 mod layer_mask_locked_multi_tests;
+
+#[cfg(test)]
+#[path = "layer_style_blending_only_tests.rs"]
+mod layer_style_blending_only_tests;
 
 #[cfg(test)]
 #[path = "rename_background_tests.rs"]
