@@ -180,6 +180,33 @@ fn out_of_range_and_invalid_values_return_errors_without_clamping() {
 }
 
 #[test]
+fn empty_layer_stays_noop_at_max_range_unless_sampling_all_layers() {
+    for (params, expected_range, expected_noise) in [(json!({"range": 7.5}), 7.5, 0.005), (json!({"range": 5.25, "noise": 0.05}), 5.25, 0.05)] {
+        let mut s = test_document();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let before_steps = s.active().unwrap().history.past_len();
+        let res = s.execute("select.focusArea", params.clone()).unwrap();
+        assert_eq!(res["selected"], json!(false), "{params}");
+        assert_eq!(res["changed"], json!(false), "{params}");
+        assert_eq!(res["range"].as_f64(), Some(expected_range), "{params}");
+        assert_eq!(res["noise"].as_f64(), Some(expected_noise), "{params}");
+        assert_eq!(selection_stats(&s), (None, 0), "{params}: selection unchanged");
+        assert_eq!(s.active().unwrap().history.past_len(), before_steps, "{params}: history unchanged");
+    }
+
+    // With sampleAllLayers: true, composite sampling is preserved at max range.
+    let mut s = test_document();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let before_steps = s.active().unwrap().history.past_len();
+    let res = s.execute("select.focusArea", json!({"range": 7.5, "sampleAllLayers": true})).unwrap();
+    assert_eq!(res["selected"], json!(true));
+    assert_eq!(res["changed"], json!(true));
+    assert_eq!(res["range"].as_f64(), Some(7.5));
+    assert_eq!(selection_stats(&s), (Some(Rect::new(0, 0, W, H)), (W * H) as usize));
+    assert_eq!(s.active().unwrap().history.past_len(), before_steps + 1);
+}
+
+#[test]
 fn command_spec_documents_new_scales_and_auto_defaults() {
     let spec = specs().into_iter().find(|s| s.id == "select.focusArea").expect("select.focusArea spec");
     assert!(spec.params.contains("0..=7.5"), "params: {}", spec.params);

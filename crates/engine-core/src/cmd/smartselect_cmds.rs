@@ -1288,10 +1288,10 @@ fn focus_area(s: &mut Session, p: &Value) -> Result<Value> {
     let noise_in = parse_opt("noise", 0.002, 0.1)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let selected = d.doc.selection.is_some();
-    let empty = || d.active_layer.and_then(|id| d.doc.layer(id)).and_then(Layer::surface).is_some_and(|surf| surf.content_bounds().is_empty());
+    let empty_layer = d.active_layer.and_then(|id| d.doc.layer(id)).and_then(Layer::surface).is_some_and(|surf| surf.content_bounds().is_empty());
     // The active layer's own pixels decide, hidden or not (#27012). A targeted layer mask or channel, and an empty layer
     // with a selection, were not measured and keep the composite unless `sampleAllLayers` says otherwise.
-    let all_layers = b(p, "sampleAllLayers", !pixels_targeted(s) || (selected && empty()));
+    let all_layers = b(p, "sampleAllLayers", !pixels_targeted(s) || (selected && empty_layer));
     let round2 = |v: f32| (f64::from(v) * 100.0).round() / 100.0;
     let round3 = |v: f32| (f64::from(v) * 1000.0).round() / 1000.0;
     if plain_group_active(s, all_layers) && !selected {
@@ -1300,6 +1300,16 @@ fn focus_area(s: &mut Session, p: &Value) -> Result<Value> {
         s.edit("Focus Area", |_, _| Ok(()))?;
         return Ok(json!({
             "selected": false,
+            "changed": false,
+            "range": range_in.unwrap_or_else(|| round2(focus::EMPTY_AUTO_RANGE)),
+            "noise": noise_in.unwrap_or_else(|| round3(focus::EMPTY_AUTO_NOISE)),
+        }));
+    }
+    if !all_layers && empty_layer {
+        // An empty raster layer has no pixels to select, even when `range`/`noise` would otherwise
+        // yield a zero threshold: leave selection and history unchanged and report the used values.
+        return Ok(json!({
+            "selected": selected,
             "changed": false,
             "range": range_in.unwrap_or_else(|| round2(focus::EMPTY_AUTO_RANGE)),
             "noise": noise_in.unwrap_or_else(|| round3(focus::EMPTY_AUTO_NOISE)),
