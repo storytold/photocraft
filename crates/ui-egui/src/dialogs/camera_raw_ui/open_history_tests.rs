@@ -693,3 +693,39 @@ fn intervening_edit_after_background_filter_preserves_undo_history() {
     assert_eq!(st.doc.resolution_dpi, 300.0);
     assert!(profile_name(&app).to_lowercase().contains("srgb"));
 }
+
+#[test]
+fn non_undoable_visibility_edit_after_background_filter_leaves_document_modified() {
+    let (mut app, dng) = default_raw_app();
+    let ctx = app.ctx().clone();
+    app.run("history.options", json!({"makeLayerVisibilityChangesUndoable": false})).unwrap();
+    app.open_bytes("IMG_0073.dng", &dng).unwrap();
+    let raw = take_queued(&mut app).expect("raw open queues dialog");
+    open_raw(&mut app, &ctx, raw).unwrap();
+    app.background_jobs = true;
+
+    let reply = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 30}, "commit": true}})).unwrap().unwrap();
+    let filter_job = photocraft_engine::jobs::JobId(reply["filter"]["job"].as_u64().expect("background filter job"));
+    let doc_id = app.session.active().unwrap().doc.id;
+    let layer_id = app.session.active().unwrap().active_layer.expect("active layer");
+
+    let result = app.session.wait_job(filter_job).unwrap();
+    // A same-poll callback hides a layer after the filter unlocks the document: with visibility
+    // changes not undoable the document changes but its history does not advance.
+    let past = app.session.active().unwrap().history.entries().len();
+    app.session.execute("layer.hideLayers", json!({"layer": layer_id.0})).unwrap();
+    assert_eq!(app.session.active().unwrap().history.entries().len(), past, "the visibility edit adds no history state");
+
+    let event = photocraft_engine::jobs::JobEvent {
+        id: filter_job,
+        command: "filter.cameraRaw".into(),
+        label: "RAW Develop Filter".into(),
+        document: Some(doc_id),
+        outcome: photocraft_engine::jobs::JobOutcome::Done(result),
+        error: None,
+    };
+    on_redevelop_event(&mut app, &event);
+
+    let st = app.session.active().unwrap();
+    assert!(st.is_dirty(), "the script's content change must leave the document modified");
+}

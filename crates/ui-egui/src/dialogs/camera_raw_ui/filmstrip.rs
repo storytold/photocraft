@@ -545,10 +545,18 @@ fn tag_document(app: &PhotocraftApp, reply: Value) -> (Value, Option<photocraft_
     (reply, id)
 }
 
-/// The reply of [`tag_document`] with its document's index as it is now.
+/// The reply of [`tag_document`] with its document's index as it is now, or without one when that
+/// document has been closed since (an Open Document script of a later raw can close it).
 fn untag_document(app: &PhotocraftApp, (mut reply, id): (Value, Option<photocraft_doc::DocId>)) -> Value {
-    if let Some(index) = id.and_then(|id| super::open::document_index(app, id)) {
-        reply["document"] = json!(index);
+    if let Some(id) = id {
+        match super::open::document_index(app, id) {
+            Some(index) => reply["document"] = json!(index),
+            None => {
+                if let Some(obj) = reply.as_object_mut() {
+                    obj.remove("document");
+                }
+            }
+        }
     }
     reply
 }

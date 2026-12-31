@@ -278,6 +278,10 @@ pub struct Redevelop {
     /// revision bumps leave history untouched; `None` when the document was already edited before
     /// `filter_step` started.
     expected_history_id: Option<u64>,
+    /// `unrecorded_edits` the document had when `filter_step` started: an edit that adds no history
+    /// state (layer visibility with Make Layer Visibility Changes Undoable off) lands in neither
+    /// the history id nor a revision guard, so it is counted on its own.
+    expected_unrecorded_edits: u64,
     /// Already finalized by [`prepare_open_events`] before other events in the same poll ran.
     prepared: Option<Result<(), String>>,
 }
@@ -375,6 +379,7 @@ pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: 
                 remember: false,
                 notify_open: raw.notify_open,
                 expected_history_id: None,
+                expected_unrecorded_edits: 0,
                 prepared: None,
             });
             app.ui.status = label;
@@ -493,10 +498,11 @@ fn finish_open_raw(
     app.session.set_active(index);
     app.sync_views();
     let pre_history_id = app.session.documents().get(index).map_or(0, |st| st.history.current_id());
+    let pre_unrecorded_edits = app.session.documents().get(index).map_or(0, |st| st.unrecorded_edits);
     // A freshly replaced RAW starts at its initial history state with no past/redo/cleared
     // states; any recorded edit (e.g. a script fired during `poll_jobs`) must keep its Undo
     // history and dirty flag, while view-only or selection-only revision bumps do not count.
-    let untouched = redeveloped != Some(true) || app.session.documents().get(index).is_some_and(|st| st.history.past_len() == 0 && history_untouched(st, 0));
+    let untouched = redeveloped != Some(true) || app.session.documents().get(index).is_some_and(|st| st.history.past_len() == 0 && history_untouched(st, 0, 0));
     let mut result = json!({"document": index, "redeveloped": redeveloped.unwrap_or(false)});
     let mut applied = output_sharpening(d, &mut rest);
     applied.extend(raw_conversions(d));
@@ -525,6 +531,7 @@ fn finish_open_raw(
                 remember: false,
                 notify_open: raw.notify_open,
                 expected_history_id: untouched.then(|| pre_history_id.saturating_add(1)),
+                expected_unrecorded_edits: pre_unrecorded_edits,
                 prepared: None,
             });
             result["filter"] = r;
@@ -724,10 +731,15 @@ fn fire_document_opened(app: &mut PhotocraftApp, document: photocraft_doc::DocId
 }
 
 /// Whether a document's history has not advanced past `max_id` and has no undone/cleared states
-/// from an intervening edit or history move (view-only and selection-only revision bumps leave
-/// history unchanged).
-fn history_untouched(st: &photocraft_engine::DocState, max_id: u64) -> bool {
-    st.history.current_id() <= max_id && st.history.redo_label().is_none() && !st.history.is_cleared() && st.history.held_id().is_none()
+/// from an intervening edit or history move, and no edit without a history state changed it since
+/// it had `unrecorded_edits` of them (view-only and selection-only revision bumps leave both
+/// unchanged).
+fn history_untouched(st: &photocraft_engine::DocState, max_id: u64, unrecorded_edits: u64) -> bool {
+    st.history.current_id() <= max_id
+        && st.history.redo_label().is_none()
+        && !st.history.is_cleared()
+        && st.history.held_id().is_none()
+        && st.unrecorded_edits == unrecorded_edits
 }
 
 /// Apply workflow conversions and finalize open history for a finished background `filter.cameraRaw`
@@ -739,7 +751,9 @@ fn finalize_filter_step(app: &mut PhotocraftApp, pending: &Redevelop, e: &photoc
     if let Some(index) = e.document.and_then(|id| document_index(app, id)) {
         let active = app.session.active_index();
         let used = app.session.use_order();
-        let untouched = pending.expected_history_id.is_some_and(|max_id| app.session.documents().get(index).is_some_and(|st| history_untouched(st, max_id)));
+        let untouched = pending
+            .expected_history_id
+            .is_some_and(|max_id| app.session.documents().get(index).is_some_and(|st| history_untouched(st, max_id, pending.expected_unrecorded_edits)));
         if let Err(err) = apply_raw_conversions(app, index, &pending.defaults) {
             crate::notices::error(app, format!("{}: {err}", pending.raw.name));
         }

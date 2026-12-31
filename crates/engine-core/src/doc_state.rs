@@ -64,6 +64,10 @@ pub struct DocState {
     pub file_in_question: bool,
     /// How much of `revision` came from view-only changes (channel eyes, targeting): pixel caches can ignore those.
     pub view_revision: u64,
+    /// How many edits changed the document without making a history state (layer visibility while History Options ›
+    /// Make Layer Visibility Changes Undoable is off, a pattern rename): such an edit leaves the history as it was, so
+    /// the history alone cannot tell that the document changed.
+    pub unrecorded_edits: u64,
     /// Area changed since revision [`DocState::damage_from`] (None = assume everything changed):
     /// the latest revision's, or a whole command's when it made several.
     pub last_damage: Option<photocraft_geom::Rect>,
@@ -386,6 +390,7 @@ impl DocState {
             saved_channels,
             file_in_question: false,
             view_revision: 0,
+            unrecorded_edits: 0,
             last_damage: None,
             damage_span: None,
             damage_log: Default::default(),
