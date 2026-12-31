@@ -6,7 +6,6 @@ use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, LabelScheme, Props as _, Show as _, ShowContainer as _};
 use craft::ui::form::{Field, FieldGroup};
-use craft::ui::sections::Section;
 use craft::ui::text::{NumberField, RangeAlert};
 use photocraft_doc::text::{DynamicLayout, DynamicText};
 
@@ -74,7 +73,7 @@ pub(super) fn section(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let mut alert: Option<RangeAlert> = None;
     let mut changes = Vec::new();
     let mut switched = false;
-    Section::new(tl!("Dynamic Text")).show(ui, |ui, _| {
+    super::panel::page_section(ui, "dynamic_text", tl!("Dynamic Text"), |ui| {
         let fit = Checkbox::new(Bind::given(now.is_some())).label(tl!("Dynamic fit")).enabled(enabled).show(ui);
         switched = fit.events.committed().is_some();
         let Some(d) = now.filter(|d| d.layout == DynamicLayout::Block) else { return };

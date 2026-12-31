@@ -301,9 +301,17 @@ fn data_sets(s: &mut Session, p: &Value) -> Result<Value> {
     list(s)
 }
 
+/// The values of a data set that take effect: the first entry for each variable, as `DataSet::get` and the
+/// Data Sets table read it. A later entry for the same variable is kept in the document but never applied,
+/// previewed, exported or checked, so it cannot override an edit or fail an apply the user can't see.
+fn effective_values(set: &DataSet) -> impl Iterator<Item = &DataValue> {
+    let mut seen = HashSet::new();
+    set.values.iter().filter(move |dv| seen.insert(dv.variable.as_str()))
+}
+
 /// Apply one data set's values to the document (visibility, text, pixels). A history step.
 fn apply_to_doc(doc: &mut Document, vars: &Variables, set: &DataSet, ctx: &crate::jobs::JobCtx) -> Result<()> {
-    for dv in &set.values {
+    for dv in effective_values(set) {
         let Some(def) = vars.def(&dv.variable) else { continue };
         match (&def.kind, &dv.value) {
             (VarKind::Visibility, VarValue::Visibility(show)) => {
@@ -451,7 +459,7 @@ fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelM
 /// set would read: whether it is applied or exported, the path is document data.
 fn authorize_pixel_paths(s: &Session, set: &DataSet) -> Result<()> {
     if let Some(auth) = s.authorize {
-        for dv in &set.values {
+        for dv in effective_values(set) {
             if let VarValue::Pixels(path) = &dv.value {
                 auth("image.applyDataSet", &json!({"path": path}))?;
             }
@@ -517,7 +525,7 @@ pub const DATA_SET_FILE_MISSING: &str = "Could not apply data set because the re
 /// Replacement values still apply to locked layers, as in the reference application; partial
 /// locks and a locked group were not measured and keep applying (#14499).
 fn replaces_locked_text(doc: &Document, vars: &Variables, set: &DataSet) -> bool {
-    set.values.iter().any(|dv| {
+    effective_values(set).any(|dv| {
         matches!(dv.value, VarValue::Text(_))
             && vars.def(&dv.variable).is_some_and(|def| {
                 matches!(def.kind, VarKind::TextReplacement) && doc.layer(def.layer).is_some_and(|l| l.locks.all && matches!(l.content, LayerContent::Text(_)))
@@ -553,7 +561,7 @@ fn import_data_sets(s: &mut Session, p: &Value) -> Result<Value> {
 /// A boolean parameter that is `default` when absent; any other type is an error (#13927).
 fn bool_param(p: &Value, key: &str, default: bool) -> Result<bool> {
     match p.get(key) {
-        None | Some(Value::Null) => Ok(default),
+        None => Ok(default),
         Some(Value::Bool(b)) => Ok(*b),
         Some(_) => Err(bad("file.import.variableDataSets", format!("`{key}` must be a boolean"))),
     }
@@ -613,7 +621,8 @@ pub fn decode_data_sets(bytes: &[u8], p: &Value) -> Result<String> {
 /// tab-separated and anything else comma-separated (#13932). `replace` (default true) swaps the
 /// document's data sets for the file's, false appends them (#13927). `useFirstColumnForNames`
 /// (default false) names each set after its first column, which still feeds its variable; a name
-/// the document already has falls back to "Data Set N" (#13928).
+/// the document already has, or an earlier row of the file used, falls back to the next free
+/// "Data Set N" (#13928).
 pub fn import_data_sets_text(s: &mut Session, text: &str, p: &Value) -> Result<Value> {
     let replace = bool_param(p, "replace", true)?;
     let vars = s.active().ok_or(EngineError::NoDocument)?.doc.variables.clone();
@@ -688,7 +697,11 @@ fn read_data_sets(vars: &Variables, text: &str, p: &Value) -> std::result::Resul
     let Some(header_line) = records.by_ref().find(|r| !r.trim().is_empty()) else {
         return Err(ImportProblem::EmptyFile.into());
     };
-    let delim = p.get("delimiter").and_then(Value::as_str).and_then(|d| d.bytes().next()).unwrap_or(if header_line.contains('\t') { b'\t' } else { b',' });
+    let delim = p
+        .get("delimiter")
+        .and_then(Value::as_str)
+        .and_then(|d| d.bytes().next())
+        .unwrap_or(if header_line.split('"').step_by(2).any(|outside| outside.contains('\t')) { b'\t' } else { b',' });
     // A line of only whitespace is blank, but one that holds a delimiter is a row of empty values (a
     // tab is whitespace too), which the row checks refuse.
     let records = records.filter(|r| !r.trim().is_empty() || r.as_bytes().contains(&delim));
@@ -718,8 +731,8 @@ fn read_data_sets(vars: &Variables, text: &str, p: &Value) -> std::result::Resul
         return Err(ImportProblem::DuplicateName(name.clone()).into());
     }
     let kept: &[DataSet] = if replace { &[] } else { &vars.data_sets };
-    // The names an appended set cannot reuse are the document's own; a repeat within the file stays as it is.
-    let taken: std::collections::HashSet<&str> = kept.iter().map(|d| d.name.as_str()).collect();
+    let mut occupied: HashSet<String> = kept.iter().map(|d| d.name.clone()).collect();
+    let mut next_number = kept.len() + 1;
     let mut sets = Vec::new();
     for (row, record) in records.enumerate() {
         let cells = split_csv(record, delim);
@@ -730,12 +743,25 @@ fn read_data_sets(vars: &Variables, text: &str, p: &Value) -> std::result::Resul
         if cells.len() < header.len() || cells.iter().skip(start).any(String::is_empty) {
             return Err(ImportProblem::MissingValue(place).into());
         }
-        // "Data Set N" counts places in the list after the import, so appended sets continue it.
-        let numbered = || format!("Data Set {}", kept.len() + row + 1);
-        let name = if first_column_names {
-            cells.first().filter(|c| !c.trim().is_empty() && !taken.contains(c.as_str())).cloned().unwrap_or_else(numbered)
+        // "Data Set N" counts places in the list after the import, so appended sets continue it;
+        // when that number is in use (an explicit name can take it) the next free one is used.
+        // Occupied names never become free during an import, so `next_number` only moves forward.
+        let mut numbered = |pos: usize, occupied: &mut HashSet<String>| {
+            let mut n = next_number.max(pos);
+            loop {
+                let candidate = format!("Data Set {n}");
+                n += 1;
+                if occupied.insert(candidate.clone()) {
+                    next_number = n;
+                    return candidate;
+                }
+            }
+        };
+        let pos = kept.len() + sets.len() + 1;
+        let name = if first_column_names && let Some(first) = cells.first().filter(|c| !c.trim().is_empty()) {
+            if occupied.insert(first.clone()) { first.clone() } else { numbered(pos, &mut occupied) }
         } else {
-            numbered()
+            numbered(pos, &mut occupied)
         };
         let mut values = Vec::new();
         for (var, cell) in named.iter().zip(cells.iter().skip(start)) {
