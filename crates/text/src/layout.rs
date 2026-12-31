@@ -52,7 +52,7 @@ use paragraphs::next_tab_stop;
 pub use paragraphs::{DEFAULT_TAB_STOP_PT, split_paragraphs};
 pub(crate) use shaping::adopt_postscript_face;
 pub use shaping::list_item_hangs;
-use shaping::{Para, resolve_run_styles, running_starts, small_caps_modes, synthetic_bold_runs};
+use shaping::{Para, resolve_run_styles, running_starts, small_caps_modes, synthetic_faux_runs};
 use style::SmallCapsMode;
 #[cfg(test)]
 use style::{SMCP_PROBES, feature_list, small_caps_mode, variation_list};
@@ -419,14 +419,14 @@ impl Layouter {
             _ => None,
         };
         let small_caps = small_caps_modes(fonts, &styles);
-        let synth_bold = synthetic_bold_runs(fonts, &runs);
+        let synth_faux = synthetic_faux_runs(fonts, &runs);
         let env = Env {
             text: &t.text,
             runs: &runs,
             styles: &styles,
             run_starts: &run_starts,
             small_caps: &small_caps,
-            synth_bold: &synth_bold,
+            synth_faux: &synth_faux,
             k,
             vertical,
             is_box,
@@ -554,7 +554,7 @@ struct Env<'a> {
     small_caps: &'a [SmallCapsMode],
     /// Whether each run's primary face synthesizes bold (`embolden`), so horizontal spacing matches
     /// the `FauxBold` flag exported to PSD without forcing outline emboldening onto bold fallbacks.
-    synth_bold: &'a [bool],
+    synth_faux: &'a [(bool, bool)],
     /// The width of each run's space (px), which paragraph word and letter spacing are shares of; empty when no
     /// paragraph sets either or is justified.
     space_px: &'a [f32],

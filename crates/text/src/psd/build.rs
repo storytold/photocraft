@@ -3,8 +3,8 @@ use super::edit::{
     with_modes,
 };
 use super::import::{
-    DYNAMIC_LAYOUTS, DYNAMIC_POSITIONS, DYNAMIC_PREFIX, OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, TXT2_TSUME, dynamic_text,
-    export_font_and_faux_bold, kern_units, manual, object_frame, pair_runs, parse_txt2, real,
+    DYNAMIC_LAYOUTS, DYNAMIC_POSITIONS, DYNAMIC_PREFIX, OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, TXT2_TSUME, dynamic_text, export_font_and_faux,
+    kern_units, manual, object_frame, pair_runs, parse_txt2, real,
 };
 use super::{
     AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, Orientation, ParagraphStyle, TextAlign, TextLayer, TextShape,
@@ -34,10 +34,10 @@ fn flag_feature(s: &CharStyle, tag: &str) -> Option<bool> {
 }
 
 pub(crate) fn style_sheet_data(s: &CharStyle, font: usize, k: f32) -> E {
-    style_sheet_data_with_faux_bold(s, font, s.faux_bold, k)
+    style_sheet_data_with_faux(s, font, s.faux_bold, s.faux_italic, k)
 }
 
-pub(crate) fn style_sheet_data_with_faux_bold(s: &CharStyle, font: usize, faux_bold: bool, k: f32) -> E {
+pub(crate) fn style_sheet_data_with_faux(s: &CharStyle, font: usize, faux_bold: bool, faux_italic: bool, k: f32) -> E {
     let (color_type, values) = fill_color(&s.color);
     let mut opentype: Vec<(String, E)> =
         OPENTYPE_KEYS.iter().filter(|(_, tag)| flag_feature(s, tag) == Some(true)).map(|(key, _)| (key.to_string(), E::Bool(true))).collect();
@@ -45,7 +45,7 @@ pub(crate) fn style_sheet_data_with_faux_bold(s: &CharStyle, font: usize, faux_b
         ("Font".into(), E::Int(font as i64)),
         ("FontSize".into(), real(s.size_pt / k)),
         ("FauxBold".into(), E::Bool(faux_bold)),
-        ("FauxItalic".into(), E::Bool(s.faux_italic)),
+        ("FauxItalic".into(), E::Bool(faux_italic)),
         ("AutoLeading".into(), E::Bool(s.leading_pt.is_none())),
         ("Leading".into(), real(s.leading_pt.unwrap_or(0.0) / k)),
         ("HorizontalScale".into(), real(s.horizontal_scale)),
@@ -264,7 +264,7 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
     let mut looked_up = std::collections::HashMap::new();
     for (ri, n) in spans {
         let s = runs.get(ri).map_or(&default, |r| &r.style);
-        let (ps, faux_bold) = export_font_and_faux_bold(s);
+        let (ps, faux_bold, faux_italic) = export_font_and_faux(s);
         let font = *looked_up.entry(ps).or_insert_with_key(|name| txt2_font(fonts, name, seed_empty));
         let mut run = base.clone();
         let Some(style) = run.get_mut("0").and_then(|r| r.get_mut("0")).and_then(|r| r.get_mut("6")) else { return Ok(None) };
@@ -273,7 +273,7 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
         }
         style.set("1", real(s.size_pt * k));
         style.set("2", E::Bool(faux_bold));
-        style.set("3", E::Bool(s.faux_italic));
+        style.set("3", E::Bool(faux_italic));
         style.set("4", E::Bool(s.leading_pt.is_none()));
         style.set("5", real(s.leading_pt.unwrap_or(0.0) * k));
         style.set("6", real(s.horizontal_scale));
@@ -387,12 +387,12 @@ fn txt2_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
     let number = |key: &str, want: f32| style.get(key).and_then(E::as_f64).is_none_or(|v| close(v, f64::from(want)));
     let flag = |key: &str, want: bool| style.get(key).and_then(E::as_bool).is_none_or(|v| v == want);
     let font = style.get("0").and_then(E::as_i64).and_then(|i| usize::try_from(i).ok()).and_then(|i| fonts.get(i)).and_then(|f| f.path(&["0", "0", "0"]));
-    let (ps, faux_bold) = export_font_and_faux_bold(s);
+    let (ps, faux_bold, faux_italic) = export_font_and_faux(s);
     if font.and_then(E::as_str).is_some_and(|name| name != ps) {
         return false;
     }
     let auto_leading = s.leading_pt.is_none();
-    if !(number("1", s.size_pt * k) && flag("2", faux_bold) && flag("3", s.faux_italic) && flag("4", auto_leading)) {
+    if !(number("1", s.size_pt * k) && flag("2", faux_bold) && flag("3", faux_italic) && flag("4", auto_leading)) {
         return false;
     }
     // An automatic leading's value is Photoshop's own; only a set one is ours to compare.
@@ -505,12 +505,12 @@ fn td_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
     let close = |a: f64, b: f64| (a - b).abs() <= 1e-3 * a.abs().max(b.abs()).max(1.0);
     let number = |key: &str, want: f32| style.get(key).and_then(E::as_f64).is_none_or(|v| close(v, f64::from(want)));
     let flag = |key: &str, want: bool| style.get(key).and_then(E::as_bool).is_none_or(|v| v == want);
-    let (ps, faux_bold) = export_font_and_faux_bold(s);
+    let (ps, faux_bold, faux_italic) = export_font_and_faux(s);
     if style.get("Font").and_then(E::as_i64).and_then(|i| td_font_name(fonts, i)).is_some_and(|name| name != ps) {
         return false;
     }
     let auto_leading = s.leading_pt.is_none();
-    if !(number("FontSize", s.size_pt * k) && flag("FauxBold", faux_bold) && flag("FauxItalic", s.faux_italic) && flag("AutoLeading", auto_leading)) {
+    if !(number("FontSize", s.size_pt * k) && flag("FauxBold", faux_bold) && flag("FauxItalic", faux_italic) && flag("AutoLeading", auto_leading)) {
         return false;
     }
     if style.get("AutoLeading").and_then(E::as_bool) == Some(false) && !auto_leading && !number("Leading", s.leading_pt.unwrap_or(0.0) * k) {
@@ -611,13 +611,13 @@ fn td_restyled(entry: &E, layer: &TextLayer, fonts: &mut Vec<E>, dpi: f32) -> Op
         let s = runs.get(ri).map_or(&default, |r| &r.style);
         let mut run = base.clone();
         let features = run.get_mut("RunData")?.get_mut("StyleSheet")?.get_mut("Features")?;
-        let (ps, faux_bold) = export_font_and_faux_bold(s);
+        let (ps, faux_bold, faux_italic) = export_font_and_faux(s);
         if let Some(font) = td_font(fonts, &ps) {
             features.set("Font", E::Int(font));
         }
         features.set("FontSize", real(s.size_pt * k));
         features.set("FauxBold", E::Bool(faux_bold));
-        features.set("FauxItalic", E::Bool(s.faux_italic));
+        features.set("FauxItalic", E::Bool(faux_italic));
         features.set("AutoLeading", E::Bool(s.leading_pt.is_none()));
         // An automatic leading's value is Photoshop's own (`.01` in the files seen): kept.
         if let Some(leading) = s.leading_pt {
@@ -1506,9 +1506,9 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
     let mut at16 = 0i64;
     for (ri, pair, n) in pair_runs(&ed_text, &runs) {
         let Some(r) = runs.get(ri) else { continue };
-        let (ps, faux_bold) = export_font_and_faux_bold(&r.style);
+        let (ps, faux_bold, faux_italic) = export_font_and_faux(&r.style);
         let fi = font_index(ps);
-        let mut data = style_sheet_data_with_faux_bold(&r.style, fi, faux_bold, k);
+        let mut data = style_sheet_data_with_faux(&r.style, fi, faux_bold, faux_italic, k);
         data.set("AutoKerning", E::Bool(pair.0));
         data.set("Kerning", E::Int(pair.1));
         // Keys the model doesn't hold (language, stroke, no-break, ...) stay as the run at the
@@ -1659,13 +1659,13 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
         rd.set("FontSet", fontset);
         if rd.get("StyleSheetSet").is_none() {
             let base = runs.first().map(|r| r.style.clone()).unwrap_or_default();
-            let (base_ps, base_faux_bold) = export_font_and_faux_bold(&base);
+            let (base_ps, base_faux_bold, base_faux_italic) = export_font_and_faux(&base);
             let base_fi = fonts.iter().position(|f| *f == base_ps).unwrap_or(0);
             rd.set(
                 "StyleSheetSet",
                 E::Array(vec![E::Dict(vec![
                     ("Name".into(), E::String("Normal RGB".into())),
-                    ("StyleSheetData".into(), style_sheet_data_with_faux_bold(&base, base_fi, base_faux_bold, k)),
+                    ("StyleSheetData".into(), style_sheet_data_with_faux(&base, base_fi, base_faux_bold, base_faux_italic, k)),
                 ])]),
             );
         }

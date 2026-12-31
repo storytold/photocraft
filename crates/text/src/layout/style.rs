@@ -140,14 +140,14 @@ pub(super) fn faux_bold_spacing_em(faux_bold: bool, faux_italic: bool) -> f32 {
 /// tracking, plus faux bold's widening in horizontal type (including when layout synthesizes bold
 /// on the run's primary face, matching the `FauxBold` exported to PSD). Vertical type keeps
 /// tracking alone: there is no Photoshop reference for faux bold along a column.
-pub(super) fn letter_spacing(st: &CharStyle, synth_bold: bool, px: f32, vertical: bool) -> f32 {
-    let bold = if vertical { 0.0 } else { faux_bold_spacing_em(st.faux_bold || synth_bold, st.faux_italic) * px };
+pub(super) fn letter_spacing(st: &CharStyle, synth_faux: (bool, bool), px: f32, vertical: bool) -> f32 {
+    let bold = if vertical { 0.0 } else { faux_bold_spacing_em(st.faux_bold || synth_faux.0, st.faux_italic || synth_faux.1) * px };
     st.tracking / 1000.0 * px + bold
 }
 
 pub(super) fn style_props(
     st: &CharStyle,
-    synth_bold: bool,
+    synth_faux: (bool, bool),
     k: f32,
     fallback: &[String],
     idx: u32,
@@ -175,7 +175,7 @@ pub(super) fn style_props(
         StyleProperty::FontStyle(if st.italic { FontStyle::Italic } else { FontStyle::Normal }),
         StyleProperty::FontFeatures(FontFeatures::Source(Cow::Owned(feats.join(", ")))),
         StyleProperty::FontVariations(FontVariations::Source(Cow::Owned(vars.join(", ")))),
-        StyleProperty::LetterSpacing(letter_spacing(st, synth_bold, px, vertical)),
+        StyleProperty::LetterSpacing(letter_spacing(st, synth_faux, px, vertical)),
         StyleProperty::Underline(st.underline),
         StyleProperty::Strikethrough(st.strikethrough),
         StyleProperty::Brush(RunBrush(idx, 0)),

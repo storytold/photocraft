@@ -205,10 +205,17 @@ pub struct FaceInfo {
 }
 
 impl FaceInfo {
-    /// Whether the face has this weight and slant: as its own, or on a variable face's weight axis.
+    /// Whether the face supplies this slant: as its own, or on a variable face's `ital` or `slnt`
+    /// axis.
+    fn spans_slant(&self, italic: bool) -> bool {
+        self.italic == italic
+            || (italic && self.axes.iter().any(|(tag, min, _, max)| (tag == "ital" && *max >= 0.5) || (tag == "slnt" && (*min < 0.0 || *max > 0.0))))
+    }
+
+    /// Whether the face has this weight and slant: as its own, or on a variable face's axes.
     fn spans(&self, weight: u16, italic: bool) -> bool {
         let on_axis = || self.axes.iter().any(|(tag, min, _, max)| tag == "wght" && (*min..=*max).contains(&f32::from(weight)));
-        self.italic == italic && (self.weight.round() as u16 == weight || on_axis())
+        self.spans_slant(italic) && (self.weight.round() as u16 == weight || on_axis())
     }
 
     /// Whether `ps` is the face's own PostScript name or that of one of its named instances.
@@ -1048,8 +1055,9 @@ impl FontDb {
     }
 
     /// Resolves the installed face that layout draws for `style` and whether layout synthesizes
-    /// bold (`embolden`) for it. Returns `None` when the family is not installed.
-    fn resolve_drawn_face(&mut self, style: &photocraft_doc::text::CharStyle) -> Option<(FaceInfo, bool)> {
+    /// bold (`embolden`) and italic (`skew`) for it. Returns `None` when the family is not
+    /// installed.
+    fn resolve_drawn_face(&mut self, style: &photocraft_doc::text::CharStyle) -> Option<(FaceInfo, bool, bool)> {
         let family = if style.font_family.is_empty() { DEFAULT_FAMILY } else { &style.font_family };
         let mut faces = self.known_faces(family);
         let complete = family == DEFAULT_FAMILY && style.postscript_name.is_none();
@@ -1084,50 +1092,66 @@ impl FontDb {
             && variable.is_none()
             && !spans_weight
             && crate::layout::synthetic_bold(f32::from(style.weight) > face.weight, style.weight, face.weight);
-        Some((face, synthesizes_bold))
+        // Layout synthesizes oblique skew when italic was requested without an exact face match
+        // and the drawn face neither is italic nor supplies italic through `ital`/`slnt`.
+        let synthesizes_italic = index.is_none() && style.italic && !face.spans_slant(true);
+        Some((face, synthesizes_bold, synthesizes_italic))
     }
 
     /// The PostScript name of the installed face that layout draws for `style` (the exact named or
-    /// style-matched face, a variable face that supplies its weight/width, or CSS matching's
-    /// nearest face), together with whether layout synthesizes bold (`embolden`) for that face.
+    /// style-matched face, a variable face that supplies its weight/width/slant, or CSS matching's
+    /// nearest face), together with whether layout synthesizes bold (`embolden`) and italic
+    /// (`skew`) for that face.
     ///
     /// For a variable face whose weight axis spans `style.weight`:
     /// - returns a matching named instance's PostScript name if one matches `style`'s weight,
-    ///   slant (falling back to the drawn face's slant when the requested slant is unavailable),
-    ///   and width (comparing against the face's default `wdth` when `style` sets none);
-    /// - otherwise, for a non-default spanned weight, returns a synthetic name using the drawn
-    ///   face's slant (or `None` when the slant matches so the caller falls back to
-    ///   `synthetic_postscript_for`) so reopen preserves the weight without a missing-font warning;
+    ///   effective slant (falling back to the drawn face's slant only when the face cannot supply
+    ///   the requested slant), and width (comparing against the face's default `wdth` when `style`
+    ///   sets none);
+    /// - when the face supplies the requested slant (via `face.italic`, `ital`, or `slnt`) and no
+    ///   named instance matches a non-default weight or slant, returns `None` so the caller falls
+    ///   back to `synthetic_postscript_for` (preserving the weight and slant on reopen without a
+    ///   missing-font warning);
+    /// - otherwise, for a non-default spanned weight whose requested slant is unavailable, returns
+    ///   a synthetic name using the drawn face's slant alongside `synthesizes_italic`;
     /// - for the default weight, returns the base face's PostScript name.
     ///
-    /// Returns `None` when the family is not installed or the drawn face has no PostScript name.
-    pub fn drawn_postscript_and_embolden(&mut self, style: &photocraft_doc::text::CharStyle) -> Option<(String, bool)> {
-        let (face, synthesizes_bold) = self.resolve_drawn_face(style)?;
-        if !face.axes.is_empty() && face.spans(style.weight, face.italic) {
+    /// Returns `None` when the family is not installed, the drawn face has no PostScript name, or
+    /// a variable face should fall back to `synthetic_postscript_for`.
+    pub fn drawn_postscript_and_faux(&mut self, style: &photocraft_doc::text::CharStyle) -> Option<(String, bool, bool)> {
+        let (face, synthesizes_bold, synthesizes_italic) = self.resolve_drawn_face(style)?;
+        let effective_weight = style.variations.iter().find(|v| v.axis == "wght").map_or(style.weight, |v| v.value.clamp(1.0, 1000.0).round() as u16);
+        if !face.axes.is_empty() && face.spans(effective_weight, face.italic) {
+            let supplies_slant = face.spans_slant(style.italic);
             if let Some(ps) = matching_instance_postscript(&face, style, style.italic)
-                .or_else(|| (face.italic != style.italic).then(|| matching_instance_postscript(&face, style, face.italic)).flatten())
+                .or_else(|| (!supplies_slant && face.italic != style.italic).then(|| matching_instance_postscript(&face, style, face.italic)).flatten())
             {
-                return Some((ps, false));
+                return Some((ps, false, synthesizes_italic));
             }
-            if face.weight.round() as u16 != style.weight {
-                if face.italic == style.italic {
-                    return None;
-                }
-                let ps = crate::psd::synthetic_postscript_for(&photocraft_doc::text::CharStyle { italic: face.italic, postscript_name: None, ..style.clone() });
-                return Some((ps, false));
+            if supplies_slant && (face.weight.round() as u16 != effective_weight || face.italic != style.italic) {
+                return None;
+            }
+            if face.weight.round() as u16 != effective_weight {
+                let ps = crate::psd::synthetic_postscript_for(&photocraft_doc::text::CharStyle {
+                    weight: effective_weight,
+                    italic: face.italic,
+                    postscript_name: None,
+                    ..style.clone()
+                });
+                return Some((ps, false, synthesizes_italic));
             }
         }
-        Some((face.postscript_name?, synthesizes_bold))
+        Some((face.postscript_name?, synthesizes_bold, synthesizes_italic))
     }
 
     /// The PostScript name of the installed face that layout draws for `style`.
     pub fn drawn_postscript(&mut self, style: &photocraft_doc::text::CharStyle) -> Option<String> {
-        self.drawn_postscript_and_embolden(style).map(|(ps, _)| ps)
+        self.drawn_postscript_and_faux(style).map(|(ps, _, _)| ps)
     }
 
-    /// Whether layout synthesizes bold (`embolden`) for `style`'s drawn face.
-    pub(crate) fn synthesizes_bold(&mut self, style: &photocraft_doc::text::CharStyle) -> bool {
-        self.resolve_drawn_face(style).is_some_and(|(_, bold)| bold)
+    /// Whether layout synthesizes bold (`embolden`) and italic (`skew`) for `style`'s drawn face.
+    pub(crate) fn synthesizes_faux(&mut self, style: &photocraft_doc::text::CharStyle) -> (bool, bool) {
+        self.resolve_drawn_face(style).map_or((false, false), |(_, bold, italic)| (bold, italic))
     }
 
     /// Resolve a menu style to its actual metadata instead of guessing from its spelling.
@@ -1765,15 +1789,29 @@ fn holds_face(faces: &[FaceInfo], style: &photocraft_doc::text::CharStyle) -> bo
 }
 
 /// The PostScript name of a named instance on variable `face` that matches `style`'s weight,
-/// `want_italic` slant and `wdth` axis (falling back to the face's default `wdth` when `style`
-/// sets none), preferring an instance whose name matches `style.font_style`.
+/// slant (comparing each instance's numeric `slnt` against the effective slant layout will draw
+/// when `face` has a `slnt` axis), and `wdth` axis (falling back to the face's default `wdth` when
+/// `style` sets none), preferring an instance whose name matches `style.font_style`.
 fn matching_instance_postscript(face: &FaceInfo, style: &photocraft_doc::text::CharStyle, want_italic: bool) -> Option<String> {
+    let want_weight = style.variations.iter().find(|v| v.axis == "wght").map_or(style.weight, |v| v.value.clamp(1.0, 1000.0).round() as u16);
     let want_width = style
         .variations
         .iter()
         .find(|v| v.axis == "wdth")
         .map(|v| v.value)
         .or_else(|| face.axes.iter().find(|(tag, ..)| tag == "wdth").map(|(_, _, default, _)| *default));
+    let has_ital = face.axes.iter().any(|(tag, ..)| tag == "ital");
+    let slnt_axis = face.axes.iter().find(|(tag, ..)| tag == "slnt").map(|(_, min, def, max)| (*min, *def, *max));
+    let explicit_slnt = style.variations.iter().find(|v| v.axis == "slnt").map(|v| v.value);
+    let want_slnt = slnt_axis.and_then(|(min, def, max)| {
+        if let Some(v) = explicit_slnt {
+            Some(v.clamp(min, max))
+        } else if !face.italic && !has_ital {
+            if want_italic { Some(if min < 0.0 { min.max(-14.0) } else { max.min(14.0) }) } else { Some(def) }
+        } else {
+            None
+        }
+    });
     face.instances
         .iter()
         .zip(&face.instance_postscript_names)
@@ -1781,9 +1819,25 @@ fn matching_instance_postscript(face: &FaceInfo, style: &photocraft_doc::text::C
             let ps = ps.as_deref()?;
             let axis = |tag: &[u8; 4]| inst.coordinates.iter().find(|(t, _)| t == tag).map(|(_, v)| *v);
             let weight = axis(b"wght").unwrap_or(face.weight).clamp(1.0, 1000.0).round() as u16;
-            let italic = face.italic || axis(b"ital").is_some_and(|v| v >= 0.5) || axis(b"slnt").is_some_and(|v| v != 0.0);
-            if weight != style.weight || italic != want_italic {
+            if weight != want_weight {
                 return None;
+            }
+            if let Some(ws) = want_slnt {
+                let inst_slnt = axis(b"slnt").unwrap_or_else(|| slnt_axis.map_or(0.0, |(_, def, _)| def));
+                if (inst_slnt - ws).abs() >= 0.5 {
+                    return None;
+                }
+            }
+            if face.italic || has_ital {
+                let italic = face.italic || axis(b"ital").is_some_and(|v| v >= 0.5);
+                if italic != want_italic {
+                    return None;
+                }
+            } else if slnt_axis.is_none() {
+                let italic = axis(b"slnt").is_some_and(|v| v != 0.0);
+                if italic != want_italic {
+                    return None;
+                }
             }
             if let Some(w) = want_width
                 && axis(b"wdth").is_some_and(|iw| (iw - w).abs() >= 0.5)

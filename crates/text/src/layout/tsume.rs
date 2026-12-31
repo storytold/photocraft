@@ -252,7 +252,7 @@ impl Para<'_> {
         let style = |t: &Tightened| env.styles.get(run(t));
         let base = |t: &Tightened| {
             let ri = run(t);
-            env.styles.get(ri).map(|st| letter_spacing(st, env.synth_bold[ri], (st.size_pt * env.k).max(0.001), env.vertical) + self.added_spacing(ri).0)
+            env.styles.get(ri).map(|st| letter_spacing(st, env.synth_faux[ri], (st.size_pt * env.k).max(0.001), env.vertical) + self.added_spacing(ri).0)
         };
         let tsume = |t: &Tightened| style(t).map(|st| st.tsume);
         let own = |t: &Tightened| self.roman_at(t.range.start).is_some();

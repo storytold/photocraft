@@ -606,14 +606,20 @@ fn psd_export_writes_installed_face_postscript_name_when_requested_style_is_abse
     use photocraft_doc::{TextLayer, text::TextRun};
 
     // Bundled JetBrains Mono is Regular-only: weight 700 + italic must write JetBrainsMono-Regular.
-    // Because layout synthesizes bold for weight 700 on a Regular-only face, PSD export sets
-    // `FauxBold = true` even when in-memory `faux_bold` was false (without mutating the in-memory
-    // style), so reopened text still renders bold with matching advances.
+    // Because layout synthesizes bold and slant for missing styles on a Regular-only face, PSD
+    // export sets `FauxBold` and `FauxItalic` even when in-memory faux flags were false (without
+    // mutating the in-memory style), so reopened text renders with the exact same bold, slant, and
+    // advances.
+    let drawn_skew = |l: &crate::TextLayout| {
+        let st = &l.styles[0];
+        let face_skew = l.faces.first().map_or(0.0, |f| f.skew_deg);
+        face_skew + if st.faux_italic { crate::render::FAUX_ITALIC_DEG } else { 0.0 }
+    };
     let mut engine = crate::TextEngine::new();
-    for (faux_bold, faux_italic) in [(true, true), (false, false)] {
+    for (weight, faux_bold, faux_italic, want_faux_bold) in [(700, true, true, true), (700, false, false, true), (400, false, false, false)] {
         let style = CharStyle {
             font_family: crate::fonts::MONO_FAMILY.into(),
-            weight: 700,
+            weight,
             italic: true,
             faux_bold,
             faux_italic,
@@ -624,18 +630,26 @@ fn psd_export_writes_installed_face_postscript_name_when_requested_style_is_abse
         let layer = TextLayer { text: "Hello".into(), runs: vec![TextRun { len: 5, style }], ..Default::default() };
         let before_layout = engine.layout(&layer, 72.0);
         assert_eq!(before_layout.styles[0].faux_bold, faux_bold, "automatic embolden must not force faux_bold onto fallback faces");
+        assert_eq!(before_layout.styles[0].faux_italic, faux_italic, "automatic skew must not force faux_italic onto fallback faces");
         let tysh = crate::psd::build_tysh(&layer, 72.0, None).unwrap();
         assert_eq!(layer.runs[0].style.faux_bold, faux_bold, "in-memory faux_bold must not be mutated");
+        assert_eq!(layer.runs[0].style.faux_italic, faux_italic, "in-memory faux_italic must not be mutated");
         let reopened = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
         let run = &reopened.char_runs()[0].style;
-        assert_eq!(run.postscript_name.as_deref(), Some("JetBrainsMono-Regular"), "faux=({faux_bold},{faux_italic})");
-        assert_eq!((run.faux_bold, run.faux_italic), (true, faux_italic), "faux=({faux_bold},{faux_italic})");
+        assert_eq!(run.postscript_name.as_deref(), Some("JetBrainsMono-Regular"), "w={weight}, faux=({faux_bold},{faux_italic})");
+        assert_eq!((run.faux_bold, run.faux_italic), (want_faux_bold, true), "w={weight}, faux=({faux_bold},{faux_italic})");
 
         let after_layout = engine.layout(&reopened, 72.0);
         let before_w = before_layout.lines[0].x1 - before_layout.lines[0].x0;
         let after_w = after_layout.lines[0].x1 - after_layout.lines[0].x0;
-        assert!((before_w - after_w).abs() < 0.01, "faux=({faux_bold},{faux_italic}): pre-save width {before_w} vs reopened {after_w}");
-        assert!(after_layout.styles[0].faux_bold || after_layout.faces.iter().any(|f| f.embolden), "reopened text must still render bold");
+        assert!((before_w - after_w).abs() < 0.01, "w={weight}, faux=({faux_bold},{faux_italic}): pre-save width {before_w} vs reopened {after_w}");
+        if want_faux_bold {
+            assert!(after_layout.styles[0].faux_bold || after_layout.faces.iter().any(|f| f.embolden), "reopened text must still render bold");
+        }
+        let before_skew = drawn_skew(&before_layout);
+        let after_skew = drawn_skew(&after_layout);
+        assert_eq!(before_skew, crate::render::FAUX_ITALIC_DEG, "w={weight}, faux=({faux_bold},{faux_italic}): pre-save drawn skew");
+        assert_eq!(before_skew, after_skew, "w={weight}, faux=({faux_bold},{faux_italic}): drawn skew before save ({before_skew}) vs reopened ({after_skew})");
 
         let mut db = FontDb::new();
         assert!(db.family_draws_face(crate::fonts::MONO_FAMILY, "JetBrainsMono-Regular", run.weight, run.italic));
@@ -701,10 +715,19 @@ fn variable_font_psd_export_preserves_spanned_weight_and_instances_without_missi
         reopened.char_runs()[0].style.clone()
     };
 
-    // 1. Named instance with explicit PostScript name ("Heavy" -> "InstanceTest-Black").
+    // 1. Named instance with explicit PostScript name ("Heavy" -> "InstanceTest-Black"), both via
+    //    `weight: 900` and via an explicit `wght` variation override on `weight: 400`.
     let heavy = round_trip(CharStyle { font_family: FAMILY.into(), font_style: "Heavy".into(), weight: 900, ..Default::default() });
     assert_eq!(heavy.postscript_name.as_deref(), Some("InstanceTest-Black"));
     assert_eq!(heavy.weight, 900);
+    let heavy_var = round_trip(CharStyle {
+        font_family: FAMILY.into(),
+        weight: 400,
+        variations: vec![FontVariation { axis: "wght".into(), value: 900.0 }],
+        ..Default::default()
+    });
+    assert_eq!(heavy_var.postscript_name.as_deref(), Some("InstanceTest-Black"));
+    assert_eq!(heavy_var.weight, 900);
 
     // 2. Named instance with derived PostScript name ("Light Condensed" -> "VarExportProbe-LightCondensed")
     //    when `wdth` matches the condensed instance's width (75).
@@ -757,4 +780,165 @@ fn variable_font_psd_export_preserves_spanned_weight_and_instances_without_missi
         let ps = run.postscript_name.as_deref().unwrap();
         assert!(engine.fonts.family_draws_face(FAMILY, ps, run.weight, run.italic), "{label}: {ps} must be drawn by {FAMILY}");
     }
+}
+
+/// Builds an upright variable font with `wght` (100–900, default 400) and `slnt` (-20–0, default 0)
+/// axes and three named instances:
+/// - "Regular" (wght=400, slnt=0) -> `<prefix>-Regular`
+/// - "Oblique" (wght=400, slnt=-10) -> `<prefix>-Oblique`
+/// - "Bold Italic" (wght=700, slnt=-14) -> `<prefix>-BoldItalic`
+fn slnt_variable_font(source: &[u8], family: &str, prefix: &str) -> Vec<u8> {
+    let reg_ps = format!("{prefix}-Regular");
+    let obl_ps = format!("{prefix}-Oblique");
+    let bi_ps = format!("{prefix}-BoldItalic");
+    let names: Vec<(u16, &str)> = vec![
+        (1, family),
+        (2, "Regular"),
+        (6, &reg_ps),
+        (16, family),
+        (25, prefix),
+        (256, "Weight"),
+        (257, "Slant"),
+        (258, "Regular"),
+        (259, &reg_ps),
+        (260, "Oblique"),
+        (261, &obl_ps),
+        (262, "Bold Italic"),
+        (263, &bi_ps),
+    ];
+    let mut name = Vec::new();
+    let mut strings = Vec::new();
+    for value in [0u16, names.len() as u16, (6 + names.len() * 12) as u16] {
+        name.extend(value.to_be_bytes());
+    }
+    for (id, value) in names {
+        let encoded: Vec<_> = value.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        for n in [3, 1, 0x409, id, encoded.len() as u16, strings.len() as u16] {
+            name.extend(n.to_be_bytes());
+        }
+        strings.extend(encoded);
+    }
+    name.extend(strings);
+    // Two axes (wght, slnt) of 20 bytes, three instances of 14 bytes (4 + 2*4 + 2).
+    let mut fvar = Vec::new();
+    for n in [1u16, 0, 16, 2, 2, 20, 3, 14] {
+        fvar.extend(n.to_be_bytes());
+    }
+    for (tag, min, default, max, name_id) in [(b"wght", 100.0, 400.0, 900.0, 256u16), (b"slnt", -20.0, 0.0, 0.0, 257)] {
+        fvar.extend(tag);
+        for v in [min, default, max] {
+            fvar.extend(fixed(v));
+        }
+        fvar.extend([0, 0]);
+        fvar.extend(name_id.to_be_bytes());
+    }
+    for (subfamily, coords, ps) in [(258u16, [400.0, 0.0], 259u16), (260, [400.0, -10.0], 261), (262, [700.0, -14.0], 263)] {
+        fvar.extend(subfamily.to_be_bytes());
+        fvar.extend([0, 0]);
+        for v in coords {
+            fvar.extend(fixed(v));
+        }
+        fvar.extend(ps.to_be_bytes());
+    }
+    let count = u16::from_be_bytes(source[4..6].try_into().unwrap()) as usize;
+    let mut tables: Vec<([u8; 4], Vec<u8>)> = (0..count)
+        .map(|i| {
+            let r = 12 + i * 16;
+            let at = u32::from_be_bytes(source[r + 8..r + 12].try_into().unwrap()) as usize;
+            let len = u32::from_be_bytes(source[r + 12..r + 16].try_into().unwrap()) as usize;
+            (source[r..r + 4].try_into().unwrap(), source[at..at + len].to_vec())
+        })
+        .filter(|(tag, _)| tag != b"name")
+        .collect();
+    tables.push((*b"name", name));
+    tables.push((*b"fvar", fvar));
+    tables.sort_by_key(|(tag, _)| *tag);
+    let mut out = source[0..4].to_vec();
+    for n in [tables.len() as u16, 0, 0, 0] {
+        out.extend(n.to_be_bytes());
+    }
+    let mut at = 12 + 16 * tables.len();
+    for (tag, data) in &tables {
+        out.extend(tag);
+        out.extend(0u32.to_be_bytes());
+        out.extend((at as u32).to_be_bytes());
+        out.extend((data.len() as u32).to_be_bytes());
+        at += data.len().next_multiple_of(4);
+    }
+    for (_, data) in &tables {
+        out.extend(data);
+        out.resize(out.len().next_multiple_of(4), 0);
+    }
+    out
+}
+
+/// #35372: an upright variable face with a `slnt` axis must preserve its effective slant across
+/// PSD export/reopen without a missing-font warning, and `matching_instance_postscript` must
+/// compare numeric `slnt` coordinates so a less-slanted named instance (e.g. `-10` vs `-14`) is
+/// not selected for an italic request or a mismatched explicit `slnt`.
+#[test]
+fn slnt_variable_font_psd_export_preserves_slant_and_rejects_mismatched_instances() {
+    use photocraft_doc::{
+        TextLayer,
+        text::{FontVariation, TextRun},
+    };
+
+    const FAMILY: &str = "Var Slant Probe";
+    const PREFIX: &str = "VarSlantProbe";
+    let font_bytes = slnt_variable_font(&INTER_REGULAR, FAMILY, PREFIX);
+    {
+        let mut shared = crate::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !shared.has_family(FAMILY) {
+            shared.register_font_data(font_bytes.clone());
+        }
+    }
+    let mut engine = crate::TextEngine::new();
+    engine.fonts.register_font_data(font_bytes);
+
+    // 1. Implicit italic at weight 400 draws slnt=-14. The only slanted instance at 400 is
+    //    "Oblique" at slnt=-10, which must be rejected; export must also not fall back to the
+    //    upright "VarSlantProbe-Regular". Reopening must keep slnt=-14 with no missing-font warning.
+    let italic_400 = CharStyle { font_family: FAMILY.into(), weight: 400, italic: true, size_pt: 24.0, ..Default::default() };
+    let layer_400 = TextLayer { text: "Hello".into(), runs: vec![TextRun { len: 5, style: italic_400 }], ..Default::default() };
+    let before_400 = engine.layout(&layer_400, 72.0);
+    let tysh_400 = crate::psd::build_tysh(&layer_400, 72.0, None).unwrap();
+    let reopened_400 = crate::psd::text_layer_from_tysh(&tysh_400, 72.0).unwrap();
+    let run_400 = &reopened_400.char_runs()[0].style;
+    assert_eq!(run_400.postscript_name.as_deref(), Some("VarSlantProbe-Italic"));
+    assert!(run_400.italic && !run_400.faux_italic);
+    assert!(engine.fonts.family_draws_face(FAMILY, "VarSlantProbe-Italic", run_400.weight, run_400.italic));
+    let after_400 = engine.layout(&reopened_400, 72.0);
+    assert_eq!(before_400.faces[0].coords, after_400.faces[0].coords, "reopened slnt coords must match pre-save (-14)");
+    assert!(before_400.faces[0].coords[1] < 0, "pre-save layout must apply negative slnt axis");
+
+    // 2. Implicit italic at weight 700 matches the "Bold Italic" instance (wght=700, slnt=-14).
+    let italic_700 = CharStyle { font_family: FAMILY.into(), weight: 700, italic: true, size_pt: 24.0, ..Default::default() };
+    let layer_700 = TextLayer { text: "Hello".into(), runs: vec![TextRun { len: 5, style: italic_700 }], ..Default::default() };
+    let before_700 = engine.layout(&layer_700, 72.0);
+    let tysh_700 = crate::psd::build_tysh(&layer_700, 72.0, None).unwrap();
+    let reopened_700 = crate::psd::text_layer_from_tysh(&tysh_700, 72.0).unwrap();
+    let run_700 = &reopened_700.char_runs()[0].style;
+    assert_eq!(run_700.postscript_name.as_deref(), Some("VarSlantProbe-BoldItalic"));
+    assert!(!run_700.faux_italic);
+    assert!(engine.fonts.family_draws_face(FAMILY, "VarSlantProbe-BoldItalic", run_700.weight, run_700.italic));
+    let after_700 = engine.layout(&reopened_700, 72.0);
+    assert_eq!(before_700.faces[0].coords, after_700.faces[0].coords, "reopened Bold Italic slnt coords must match pre-save");
+
+    // 3. Explicit slnt=-10 selects "VarSlantProbe-Oblique", whereas explicit slnt=-14 rejects it.
+    let explicit_10 = CharStyle {
+        font_family: FAMILY.into(),
+        weight: 400,
+        italic: false,
+        variations: vec![FontVariation { axis: "slnt".into(), value: -10.0 }],
+        ..Default::default()
+    };
+    assert_eq!(engine.fonts.drawn_postscript(&explicit_10).as_deref(), Some("VarSlantProbe-Oblique"));
+    let explicit_14 = CharStyle {
+        font_family: FAMILY.into(),
+        weight: 400,
+        italic: true,
+        variations: vec![FontVariation { axis: "slnt".into(), value: -14.0 }],
+        ..Default::default()
+    };
+    assert_eq!(engine.fonts.drawn_postscript(&explicit_14), None);
 }
