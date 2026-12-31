@@ -79,7 +79,7 @@ impl Plan {
         }
         let extent = match method {
             RadialMethod::Spin => amount.to_radians(),
-            RadialMethod::Zoom => amount / 200.0,
+            RadialMethod::Zoom => super::zoom_span(amount),
         };
         // Only prepare interval counts reachable in the requested output. This
         // avoids preparing all Best tables (64MiB) for a tiny image/selection.
@@ -106,7 +106,7 @@ impl Plan {
             for i in 0..=n {
                 tables.push(match method {
                     RadialMethod::Spin => ((i as f32 / n as f32 - 0.5) * extent).sin_cos(),
-                    RadialMethod::Zoom => (0.0, 1.0 - extent * i as f32 / n as f32),
+                    RadialMethod::Zoom => (0.0, super::zoom_scale(extent, i, n)),
                 });
             }
         }
@@ -213,7 +213,11 @@ impl Plan {
 
     #[inline]
     fn position<const SPIN: bool>(&self, dx: f32, dy: f32, (s, c): (f32, f32)) -> (f32, f32) {
-        if SPIN { (self.center.0 + dx * c - dy * s, self.center.1 + dx * s + dy * c) } else { (self.center.0 + dx * c, self.center.1 + dy * c) }
+        if SPIN {
+            (self.center.0 + dx * c - dy * s, self.center.1 + dx * s + dy * c)
+        } else {
+            (super::zoom_coord(self.center.0, dx, c), super::zoom_coord(self.center.1, dy, c))
+        }
     }
 }
 
