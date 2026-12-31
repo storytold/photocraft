@@ -637,12 +637,14 @@ fn minimum_roundness_disc_rows_match_reference() {
 #[test]
 fn minimum_maximum_roundness_match_brute_force() {
     // Exhaustive disc search on a textured image, both operators, a few radii (incl. fractional).
-    let s = pattern(SampleType::F32, R);
-    let img = s.read_region(R);
-    let at = |x: i32, y: i32, c: usize| -> Option<f32> { R.contains(x, y).then(|| img[((y * 40 + x) * 4) as usize + c]) };
-    for radius in [1.0f32, 1.5, 2.9, 4.0] {
-        let ri = radius.floor() as i32;
-        for max in [false, true] {
+    // In 32-bit Minimum uses the square for Roundness too (#30890), so check Minimum on 16-bit
+    // and Maximum on 32-bit.
+    for (max, depth) in [(false, SampleType::U16), (true, SampleType::F32)] {
+        let s = pattern(depth, R);
+        let img = s.read_region(R);
+        let at = |x: i32, y: i32, c: usize| -> Option<f32> { R.contains(x, y).then(|| img[((y * 40 + x) * 4) as usize + c]) };
+        for radius in [1.0f32, 1.5, 2.9, 4.0] {
+            let ri = radius.floor() as i32;
             let p = if max {
                 FilterParams::Maximum { radius, preserve: Preserve::Roundness }
             } else {
@@ -662,7 +664,7 @@ fn minimum_maximum_roundness_match_brute_force() {
                                 }
                             }
                         }
-                        assert!((got.pixel(x, y)[c] - want).abs() < 1e-6, "r {radius} max {max} at {x},{y} c{c}");
+                        assert!((got.pixel(x, y)[c] - want).abs() < 1e-6, "{depth:?} r {radius} max {max} at {x},{y} c{c}");
                     }
                 }
             }
