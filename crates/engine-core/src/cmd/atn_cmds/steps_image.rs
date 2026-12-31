@@ -856,18 +856,23 @@ fn in_unit(unit: [u8; 4]) -> impl Fn(&D) -> Option<f64> {
 /// plays, so the import clamps it too; export refuses one, as the dialog cannot hold it.
 const SMART_SHARPEN_LIMITS: &[(&str, f64, f64)] = &[("amount", 1.0, 500.0), ("radius", 0.1, 64.0), ("reduceNoise", 0.0, 100.0)];
 
-/// Smart Sharpen (`smartSharpen`) in the one form the command plays, the same form PSD smart
+/// Smart Sharpen (`smartSharpen`) in the forms the command plays, the same forms PSD smart
 /// filters map (`photocraft-io`'s `smart_map`): the newer filter (`useLegacy` false) removing a
-/// Gaussian blur (`blur` `GsnB`), both recorded. The legacy filter (Photoshop's default, which
-/// removes Lens Blur), Lens Blur, Motion Blur, a preset other than Custom or any other key, or an
-/// amount, radius or noise reduction in another unit, keeps it as a Photoshop step. A missing
-/// amount, radius or noise reduction takes Photoshop's default (200 %, 1 px, 10 %).
+/// Gaussian blur (`blur` `GsnB`), a Lens Blur (`lensBlur`, also when no blur is recorded) or a Motion
+/// Blur (`MtnB`, with its direction `Angl` in whole degrees, 0 when left out) (#32018). The legacy
+/// filter (Photoshop's default), a preset other than Custom or any other key, an angle outside
+/// -360..360 or on another blur, or an amount, radius or noise reduction in another unit, keeps it
+/// as a Photoshop step. A missing amount, radius or noise reduction takes Photoshop's default
+/// (200 %, 1 px, 10 %).
 pub(super) fn smart_sharpen_from(d: &Descriptor) -> Mapped {
     match smart_sharpen_params(d) {
         Some(p) => step("filter.sharpen.smartSharpen", Value::Object(p)),
         None => Mapped::Unsupported { harmless: false },
     }
 }
+
+/// Smart Sharpen's `blurType` codes and the command's `remove` values.
+const SMART_SHARPEN_BLURS: [(&str, &str); 3] = [("GsnB", "gaussianBlur"), ("lensBlur", "lensBlur"), ("MtnB", "motionBlur")];
 
 /// A `blurType` enumeration's value (`enumerated` alone does not check the type).
 fn blur_type(v: &D) -> Option<String> {
@@ -878,19 +883,33 @@ fn blur_type(v: &D) -> Option<String> {
 }
 
 fn smart_sharpen_params(d: &Descriptor) -> Option<Map<String, Value>> {
-    let keys = ["presetKind", "useLegacy", "Amnt", "Rds", "noiseReduction", "blur"];
-    let gaussian = only_keys(d, &keys)
+    let keys = ["presetKind", "useLegacy", "Amnt", "Rds", "noiseReduction", "blur", "Angl"];
+    let newer = only_keys(d, &keys)
         && setting(d, "presetKind", enumerated, "presetKindCustom".into())? == "presetKindCustom"
-        && !setting(d, "useLegacy", boolean, true)?
-        && setting(d, "blur", blur_type, "lensBlur".into())? == "GsnB";
-    if !gaussian {
+        && !setting(d, "useLegacy", boolean, true)?;
+    if !newer {
         return None;
     }
+    let blur = setting(d, "blur", blur_type, "lensBlur".into())?;
+    let remove = SMART_SHARPEN_BLURS.iter().find(|(code, _)| *code == blur)?.1;
+    // Only Motion Blur has a direction.
+    let angle = match remove {
+        "motionBlur" => Some(setting(d, "Angl", integer, 0)?).filter(|a| (-360..=360).contains(a))?,
+        _ if d.items.iter().any(|(k, _)| trimmed(k) == "Angl") => return None,
+        _ => 0,
+    };
     let mut p = Map::new();
     let read = [("Amnt", *b"#Prc", 200.0), ("Rds", PX, 1.0), ("noiseReduction", *b"#Prc", 10.0)];
     for ((key, unit, default), (param, min, max)) in read.into_iter().zip(SMART_SHARPEN_LIMITS) {
         let n = setting(d, key, in_unit(unit), default)?.clamp(*min, *max);
         p.insert((*param).into(), n.into());
+    }
+    // A Gaussian step stays as it was mapped before the command had `remove`.
+    if remove != "gaussianBlur" {
+        p.insert("remove".into(), remove.into());
+    }
+    if remove == "motionBlur" {
+        p.insert("angle".into(), angle.into());
     }
     Some(p)
 }
@@ -899,20 +918,29 @@ fn smart_sharpen_params(d: &Descriptor) -> Option<Map<String, Value>> {
 /// recorded steps carry them, `presetKind` Custom first). The command's defaults fill what the
 /// step leaves out.
 pub(super) fn smart_sharpen_to(_: &str, p: &Value) -> Option<Descriptor> {
-    if !pixel_target(p) || !sets_only(p, &["target", "amount", "radius", "reduceNoise"]) {
+    if !pixel_target(p) || !sets_only(p, &["target", "amount", "radius", "reduceNoise", "remove", "angle"]) {
         return None;
     }
+    let remove = match p.get("remove") {
+        None | Some(Value::Null) => "gaussianBlur",
+        Some(v) => v.as_str()?,
+    };
+    let code = SMART_SHARPEN_BLURS.iter().find(|(_, name)| *name == remove)?.0;
+    // The step holds Motion Blur's direction in whole degrees; the other blurs have none, whatever the command was given.
+    let angle = match p.get("angle").filter(|_| remove == "motionBlur") {
+        None | Some(Value::Null) => 0.0,
+        Some(v) => v.as_f64().filter(|a| a.fract() == 0.0 && (-360.0..=360.0).contains(a))?,
+    };
     let num = |k: &str, default: f64| match p.get(k) {
         None | Some(Value::Null) => Some(default),
         Some(v) => v.as_f64().filter(|n| SMART_SHARPEN_LIMITS.iter().any(|(param, min, max)| *param == k && (*min..=*max).contains(n))),
     };
-    Some(
-        desc("null")
-            .with("presetKind", enm("presetKindType", "presetKindCustom"))
-            .with("useLegacy", D::Boolean(false))
-            .with("Amnt", pct(num("amount", 100.0)?))
-            .with("Rds ", px(num("radius", 1.0)?))
-            .with("noiseReduction", pct(num("reduceNoise", 10.0)?))
-            .with("blur", enm("blurType", "GsnB")),
-    )
+    let d = desc("null")
+        .with("presetKind", enm("presetKindType", "presetKindCustom"))
+        .with("useLegacy", D::Boolean(false))
+        .with("Amnt", pct(num("amount", 100.0)?))
+        .with("Rds ", px(num("radius", 1.0)?))
+        .with("noiseReduction", pct(num("reduceNoise", 10.0)?))
+        .with("blur", enm("blurType", code));
+    Some(if remove == "motionBlur" { d.with("Angl", D::Integer(angle as i32)) } else { d })
 }

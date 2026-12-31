@@ -186,11 +186,24 @@ fn plain_params(id: &str, p: &Value) -> Option<FilterParams> {
             radius: f(p, "radius", 1.0).clamp(0.1, 1000.0),
             threshold: f(p, "threshold", 0.0).clamp(0.0, 255.0),
         },
-        "filter.sharpen.smartSharpen" => FilterParams::SmartSharpen {
-            amount: f(p, "amount", 100.0).clamp(1.0, 500.0),
-            radius: f(p, "radius", 1.0).clamp(0.1, 64.0),
-            reduce_noise: f(p, "reduceNoise", 10.0).clamp(0.0, 100.0),
-        },
+        "filter.sharpen.smartSharpen" => {
+            let amount = f(p, "amount", 100.0).clamp(1.0, 500.0);
+            let radius = f(p, "radius", 1.0).clamp(0.1, 64.0);
+            let reduce_noise = f(p, "reduceNoise", 10.0).clamp(0.0, 100.0);
+            // Remove (#32018). A filter stored without it, or with a value this version does not know, is the Gaussian
+            // filter it always was; the angle counts for Motion Blur alone.
+            match s(p, "remove", "gaussianBlur") {
+                "lensBlur" => FilterParams::SmartSharpenRemove { amount, radius, reduce_noise, blur: photocraft_algo::SharpenBlur::Lens, angle: 0.0 },
+                "motionBlur" => FilterParams::SmartSharpenRemove {
+                    amount,
+                    radius,
+                    reduce_noise,
+                    blur: photocraft_algo::SharpenBlur::Motion,
+                    angle: f(p, "angle", 0.0).clamp(-360.0, 360.0),
+                },
+                _ => FilterParams::SmartSharpen { amount, radius, reduce_noise },
+            }
+        }
         "filter.other.highPass" => FilterParams::HighPass { radius: f(p, "radius", 10.0).clamp(0.1, 1000.0) },
         "filter.noise.addNoise" => FilterParams::AddNoise {
             amount: f(p, "amount", 12.5).clamp(0.1, 400.0),
@@ -1279,7 +1292,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "filter.sharpen.smartSharpen",
             "Smart Sharpen…",
             ["Filter", "Sharpen"],
-            r##"{"amount":1..500=100,"radius":0.1..64=1,"reduceNoise":0..100=10}"##
+            r##"{"amount":1..500=100,"radius":0.1..64=1,"reduceNoise":0..100=10,"remove":"gaussianBlur|lensBlur|motionBlur"="gaussianBlur","angle":-360..360=0}"##
         ),
         filter_cmd!(
             "filter.noise.addNoise",

@@ -421,4 +421,6 @@ mod levels_auto_flag_tests;
 #[cfg(test)]
 mod radial_blur_centre_tests;
 #[cfg(test)]
+mod smart_sharpen_remove_tests;
+#[cfg(test)]
 mod tests;

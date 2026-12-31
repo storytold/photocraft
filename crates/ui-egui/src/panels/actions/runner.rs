@@ -270,6 +270,15 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     if id == "filter.other.custom" {
         add_custom_defaults(&mut values);
     }
+    // A Smart Sharpen step recorded without Remove plays as Gaussian Blur, so its editor shows that (#32018).
+    if crate::filter_dialog::smart_sharpen_stored_remove(id, values.as_object().unwrap_or(&serde_json::Map::new())).is_some() {
+        if values.is_null() {
+            values = json!({});
+        }
+        if let Some(object) = values.as_object_mut() {
+            object.insert("remove".into(), json!("gaussianBlur"));
+        }
+    }
     // A step with values for the rows Shadows/Highlights' compact form hides opens expanded, or those rows would refuse
     // them and OK would apply their defaults.
     if id == crate::dialogs::shadows_highlights_dialog::COMMAND && crate::dialogs::shadows_highlights_dialog::carries_hidden_rows(&values) {
