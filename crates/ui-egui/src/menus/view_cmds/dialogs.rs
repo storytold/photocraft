@@ -3063,6 +3063,7 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 Ok(c) => c,
                 Err(e) => return Some(Err(e.to_string())),
             };
+            let name = photocraft_engine::smart_cmds::suggested_file_name(&st.doc, layer, &name, &bytes);
             let layer_name = st.doc.layer(layer).map(|l| l.name.clone()).unwrap_or_default();
             let (suggested, extension) = convert_to_linked_suggestion(&layer_name, &name, &bytes);
             Some(app.pick_save_embedded(&suggested, extension, move |app, path| {

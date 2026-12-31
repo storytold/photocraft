@@ -664,6 +664,9 @@ pub struct SmartObject {
     pub vector_preview: Option<VectorPreview>,
     /// Newly placed compressed SVGs re-render as vectors. Legacy objects keep native-size raster placement.
     pub svgz_as_vector: bool,
+    /// Built from layers inside PhotoCraft (Convert to Smart Object), whose embedded contents are
+    /// stored as `.pcraft` rather than placed from a `.pcraft` file.
+    pub from_layers: bool,
     pub transform: Affine,
     pub smart_filters: Vec<SmartFilter>,
     /// Rendered appearance.
@@ -710,6 +713,7 @@ impl SmartObject {
             source_size: None,
             vector_preview: None,
             svgz_as_vector: false,
+            from_layers: false,
             transform,
             smart_filters: Vec::new(),
             cache,
