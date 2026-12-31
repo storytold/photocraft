@@ -67,12 +67,19 @@ fn flatten_removes_hidden_effects_without_changing_pixels_and_undo_restores_them
 fn a_style_added_after_flattening_visible_effects_shows() {
     let (mut s, id) = painted(false);
     s.edit("show stroke", |doc, _| {
-        doc.layer_mut(id).unwrap().effects.items[0].set_enabled(true);
+        let l = doc.layer_mut(id).unwrap();
+        l.effects.items[0].set_enabled(true);
+        // A legacy block that parses to no effects would otherwise stay and apply a second time.
+        l.psd_blocks.push((*b"lrFX", std::sync::Arc::new(vec![0, 0, 0, 0])));
+        l.psd_blocks.push((*b"abcd", std::sync::Arc::new(vec![1, 2, 3])));
         Ok(())
     })
     .unwrap();
     assert_eq!(s.execute(FLATTEN, json!({})).unwrap()["flattened"], 1);
     let st = s.active().unwrap();
+    let layer = st.doc.layer(id).unwrap();
+    assert!(!layer.psd_blocks.iter().any(|(k, _)| k == b"lrFX"));
+    assert!(layer.psd_blocks.iter().any(|(k, _)| k == b"abcd"));
     let flat = photocraft_compose::render(&st.doc, st.doc.bounds());
     s.execute("layer.layerStyle.stroke", json!({"size": 3, "position": "outside", "color": "#00ff00"})).unwrap();
     let st = s.active().unwrap();

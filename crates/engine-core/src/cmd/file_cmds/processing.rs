@@ -720,6 +720,8 @@ pub(super) fn flatten_all_effects(s: &mut Session) -> Result<Value> {
             l.generative = None;
             // The master switch stays on, as on a new layer, so a style added later shows.
             l.effects = photocraft_doc::Effects { enabled: true, ..Default::default() };
+            // Preserved Photoshop style data would bring the baked style back on export.
+            crate::layer_style::discard_preserved_style_blocks(l);
             l.fill_opacity = 1.0;
             l.fill_cache = None;
             l.psd_blocks.retain(|(k, _)| !matches!(k, b"TySh" | b"SoLd" | b"PlLd" | b"SoLE" | b"vmsk" | b"vsms" | b"vogk" | b"vscg" | b"vstk"));
