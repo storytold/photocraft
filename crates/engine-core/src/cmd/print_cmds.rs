@@ -2162,11 +2162,20 @@ impl Links<'_> {
         // (layer, the link's old base name, the base name its copy got), for copies renamed by a clash.
         let mut renames: Vec<(photocraft_doc::LayerId, String, String)> = Vec::new();
         let mut nested: Vec<(photocraft_doc::LayerId, String, std::sync::Arc<Vec<u8>>)> = Vec::new();
+        let mut resident_updates: Vec<(String, String, Vec<u8>)> = Vec::new();
+        let mut seen_residents: HashSet<String> = HashSet::new();
         for (_, _, l) in inner.walk() {
             let LayerContent::Smart(so) = &l.content else { continue };
             match &so.source {
                 SmartSource::Linked { path } => {
-                    if photocraft_io::linked::embedded_payload(&inner.metadata, path).is_some() {
+                    if let Some((file_name, payload)) = photocraft_io::linked::embedded_payload(&inner.metadata, path) {
+                        if seen_residents.insert(path.clone()) {
+                            let (new, inside) = self.relink_embedded_once(&file_name, payload, depth + 1)?;
+                            if let Some(new) = new {
+                                resident_updates.push((path.clone(), file_name, new));
+                            }
+                            used.extend(inside);
+                        }
                         continue;
                     }
                     if let Some(target) = self.copy(path)? {
@@ -2186,9 +2195,10 @@ impl Links<'_> {
             }
         }
         used.extend(relinks.iter().map(|(_, _, src)| src.clone()));
-        if relinks.is_empty() && nested.is_empty() {
+        if relinks.is_empty() && nested.is_empty() && resident_updates.is_empty() {
             return Ok((None, used));
         }
+        replace_resident_payloads(&mut inner.metadata, resident_updates);
         for (id, file_name, new) in nested {
             if let Some(layer) = inner.layer_mut(id)
                 && let LayerContent::Smart(so) = &mut layer.content
@@ -2230,7 +2240,7 @@ impl Links<'_> {
                         }
                     }
                 }
-                crate::file_cmds::encode(&doc, name, None).ok()
+                crate::file_cmds::encode(&doc, "contents.pcraft", None).ok()
             })
         } else {
             None
@@ -2247,6 +2257,37 @@ impl Links<'_> {
                 }
                 Ok((None, used))
             }
+        }
+    }
+}
+
+/// Replaces the resident `liFD` payloads named in `updates` (`(uuid, file_name, bytes)`) inside
+/// `meta.psd_global_blocks`, leaving unrelated blocks and records untouched.
+fn replace_resident_payloads(meta: &mut photocraft_doc::Metadata, updates: Vec<(String, String, Vec<u8>)>) {
+    if updates.is_empty() {
+        return;
+    }
+    let mut pending: HashMap<String, photocraft_io::linked::LinkedFile> =
+        updates.into_iter().map(|(uuid, file_name, bytes)| (uuid.clone(), photocraft_io::linked::LinkedFile { uuid, file_name, bytes })).collect();
+    let updated_ids: HashSet<String> = pending.keys().cloned().collect();
+    for (_, key, data) in &mut meta.psd_global_blocks {
+        if !matches!(&*key, b"lnk2" | b"lnk3" | b"lnkD") {
+            continue;
+        }
+        let mut matched: Vec<String> = pending
+            .keys()
+            .filter(|uuid| photocraft_io::linked::embedded_payload_in_blocks(std::iter::once((&*key, data.as_slice())), uuid).is_some())
+            .cloned()
+            .collect();
+        matched.sort();
+        let mut add = Vec::with_capacity(matched.len());
+        for uuid in matched {
+            if let Some(file) = pending.remove(&uuid) {
+                add.push(file);
+            }
+        }
+        if let Some(rebuilt) = photocraft_io::linked::rebuild_block(data.as_slice(), &|u| !updated_ids.contains(u), &add) {
+            *data = std::sync::Arc::new(rebuilt);
         }
     }
 }
@@ -2389,6 +2430,9 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
     let mut renames: Vec<(photocraft_doc::LayerId, String, String)> = Vec::new();
     // Embedded smart objects whose contents hold links of their own (#14081): the layer and its new contents.
     let mut embedded: Vec<(photocraft_doc::LayerId, String, std::sync::Arc<Vec<u8>>)> = Vec::new();
+    // PSD-resident embedded payloads whose contents hold links of their own (#22250): (uuid, file_name, new bytes).
+    let mut resident_updates: Vec<(String, String, Vec<u8>)> = Vec::new();
+    let mut seen_residents: HashSet<String> = HashSet::new();
     // Packaged into the open package's own folder, a link already in its `Links` keeps its name:
     // the open document's link then still finds the same file once the folder is replaced, and a
     // different file with that name takes a numbered one instead. (lower-case name, file)
@@ -2398,7 +2442,9 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
         .iter()
         .filter_map(|(_, _, l)| match &l.content {
             LayerContent::Smart(so) => match &so.source {
-                SmartSource::Linked { path } => crate::doc_path::resolve_in(path, document.map(std::path::Path::new)).ok(),
+                SmartSource::Linked { path } if photocraft_io::linked::embedded_payload(&doc.metadata, path).is_none() => {
+                    crate::doc_path::resolve_in(path, document.map(std::path::Path::new)).ok()
+                }
                 _ => None,
             },
             _ => None,
@@ -2442,8 +2488,14 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
             }
         };
         // PSD stores embedded placed files as Linked sources keyed by their UUID. Their payload
-        // remains in the document's global blocks, so they are not filesystem links to collect.
-        if photocraft_io::linked::embedded_payload(&doc.metadata, path).is_some() {
+        // remains in the document's global blocks, so they are not filesystem links to collect,
+        // but their contents can still hold links of their own (#22250).
+        if let Some((file_name, payload)) = photocraft_io::linked::embedded_payload(&doc.metadata, path) {
+            if seen_residents.insert(path.clone())
+                && let (Some(new), _) = links.relink_embedded_once(&file_name, payload, 0)?
+            {
+                resident_updates.push((path.clone(), file_name, new));
+            }
             continue;
         }
         let Some(target) = links.copy(path)? else { continue };
@@ -2453,6 +2505,7 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
         relinks.push((l.id, target));
     }
     let Links { copied, missing, warnings: embedded_warnings, .. } = links;
+    replace_resident_payloads(&mut doc.metadata, resident_updates);
     for (id, name, bytes) in embedded {
         if let Some(layer) = doc.layer_mut(id)
             && let LayerContent::Smart(so) = &mut layer.content
