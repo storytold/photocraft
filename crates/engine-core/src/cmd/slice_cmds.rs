@@ -90,12 +90,18 @@ fn layer_bounds_with_light(l: &Layer, light: &photocraft_doc::GlobalLight) -> Re
     let mut enabled = l.effects.items.iter().filter(|e| e.enabled());
     if let (Some(photocraft_doc::Effect::DropShadow(shadow)), None) = (enabled.next(), enabled.next())
         && shadow.spread == 0.0
+        // The frame stroke and shapeless effects can extend beyond the content.
+        && l.frame.is_none()
+        && photocraft_compose::shape_split::frame_shape(l).is_none()
+        && !photocraft_compose::advanced::shapeless(l)
         && shadow.distance.abs() < i32::MAX as f32
         // If zero coverage itself paints, the whole compositor window can be visible.
         && photocraft_compose::effects::ranged_lut(&shadow.contour, 1.0).is_none_or(|lut| lut.first()==Some(&0.0))
         && let Some(offset) = photocraft_compose::effects::DropShadowOffset::new(shadow, light)
     {
         use photocraft_compose::effects::{aa_shift, bounded_distant_shadow, spread_split};
+        // Effects on a filled shape follow its path even where the fill is transparent.
+        let own = photocraft_compose::effect_outline(l).and_then(|_| photocraft_compose::paint_bounds(l)).map_or(own, |p| own.union(&p));
         let s = bounded_distant_shadow(shadow);
         let radius = s.size.ceil() as i32;
         let mut bounds = own.inflate(radius);
@@ -110,7 +116,11 @@ fn layer_bounds_with_light(l: &Layer, light: &photocraft_doc::GlobalLight) -> Re
                 bounds.y0 = own.y0.saturating_sub(reach);
             }
         }
-        return own.union(&offset.destination(bounds));
+        let mut fitted = offset.destination(bounds);
+        if !photocraft_compose::effects::distant_drop_shadow(shadow) {
+            fitted = fitted.intersect(&own.inflate(photocraft_compose::effects::local_margin(l)));
+        }
+        return own.union(&fitted);
     }
     own.inflate(photocraft_compose::effects::margin(l))
 }

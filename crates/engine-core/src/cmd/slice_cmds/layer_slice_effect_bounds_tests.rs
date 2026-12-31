@@ -1,6 +1,53 @@
 use super::*;
 use photocraft_doc::Effect;
 
+fn shadow_layer(distance: f32, size: f32) -> (Layer, Rect) {
+    let mut layer = Layer::raster("shadow", photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8, true));
+    let pixels = Rect::new(450, 40, 530, 120);
+    layer.surface_mut().unwrap().fill_rect(pixels, &[1.0, 0.0, 0.0, 1.0]);
+    layer.effects.enabled = true;
+    let mut fx = Effect::default_drop_shadow();
+    if let Effect::DropShadow(s) = &mut fx {
+        s.use_global_light = false;
+        s.angle = 90.0;
+        s.distance = distance;
+        s.spread = 0.0;
+        s.size = size;
+    }
+    layer.effects.items.push(fx);
+    (layer, pixels)
+}
+
+#[test]
+fn local_shadows_do_not_reach_past_the_compositor_window() {
+    for (distance, size) in [(400.0, 250.0), (-100.0, 5.0)] {
+        let (layer, pixels) = shadow_layer(distance, size);
+        let window = pixels.inflate(photocraft_compose::effects::local_margin(&layer));
+        let slice = layer_bounds(&layer);
+        assert_eq!(slice.intersect(&window), slice);
+        assert_eq!(slice.intersect(&pixels), pixels);
+    }
+}
+
+#[test]
+fn frames_and_shapeless_layers_keep_the_full_margin() {
+    use photocraft_doc::vector::{Path, ShapeStroke, Subpath};
+    let (mut layer, pixels) = shadow_layer(10.0, 5.0);
+    let mut child = layer.clone();
+    child.effects.enabled = false;
+    let mut frame = Layer::group("Frame", vec![child]);
+    frame.frame = Some(Box::new(photocraft_doc::Frame {
+        path: Path::new(vec![Subpath::polygon(&[(450.0, 40.0), (530.0, 40.0), (530.0, 120.0), (450.0, 120.0)])]),
+        transform: Default::default(),
+        stroke: Some(ShapeStroke { width: 8.0, ..Default::default() }),
+    }));
+    frame.effects = layer.effects.clone();
+    layer.advanced.transparency_shapes = false;
+    for l in [&frame, &layer] {
+        assert_eq!(layer_bounds(l), pixels.inflate(photocraft_compose::effects::margin(l)));
+    }
+}
+
 #[test]
 fn a_contour_that_paints_zero_coverage_keeps_the_whole_map_window() {
     use photocraft_doc::adjust::CurvePoint;
