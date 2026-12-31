@@ -648,6 +648,18 @@ const REMEMBERED: &[(&str, &[(&str, Remembered)])] = &[
 /// schema's default when there was none. A played step without them keeps running with the defaults. Also a
 /// `run_params` hook, so the journal and a recorded step hold the values that ran.
 pub(crate) fn supply_last_values(s: &Session, id: &str, p: &mut Value) {
+    // This path prepares both a new run and its recorded values. Rounding in params_for would
+    // also change how a saved ZigZag smart filter renders before it is edited (#32476).
+    if id == "filter.distort.zigZag" {
+        for key in ["amount", "ridges"] {
+            if let Some(value) = p.get_mut(key)
+                && let Some(n) = value.as_f64().filter(|n| n.fract() != 0.0)
+            {
+                *value = json!(n.round());
+            }
+        }
+        return;
+    }
     let Some((_, keys)) = REMEMBERED.iter().find(|(filter, _)| *filter == id) else { return };
     if p.is_null() {
         *p = json!({});
