@@ -142,6 +142,7 @@ fn filter_slider_scale(command: &str, p: &mut Param) {
         }
         ("filter.distort.wave", "generators" | "wavelengthMin" | "wavelengthMax" | "amplitudeMin" | "amplitudeMax") => SliderScale::Linear,
         ("filter.noise.median", "radius") => SliderScale::Table(MEDIAN_RADIUS_TRACK),
+        ("filter.noise.addNoise", "amount") => SliderScale::Linear,
         ("filter.other.highPass" | "filter.sharpen.unsharpMask", "radius") => SliderScale::Table(RADIUS_TRACK),
         ("filter.sharpen.unsharpMask", "amount") => SliderScale::Table(UNSHARP_AMOUNT_TRACK),
         ("filter.sharpen.unsharpMask", "threshold") | ("filter.stylize.traceContour", "level") => SliderScale::Table(LEVEL_TRACK),

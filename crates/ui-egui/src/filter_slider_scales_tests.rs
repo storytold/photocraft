@@ -118,3 +118,14 @@ fn gaussian_blur_drags_in_whole_pixels_above_ten() {
     let field = h.get_all_by_role(Role::SpinButton).find(|n| is_radius(n.accesskit_node().label())).expect("the Radius field");
     assert!(field.accesskit_node().value().is_some_and(|text| text.starts_with("25.3")));
 }
+
+#[test]
+fn add_noise_amount_uses_the_whole_track_evenly() {
+    let (range, scale) = slider("filter.noise.addNoise", "amount");
+    for (place, amount) in [(0.0, 0.1), (0.25, 100.0), (0.5, 200.0), (0.75, 300.0), (1.0, 400.0)] {
+        let value = scale.value_at(&range, place);
+        assert!((value - amount).abs() < 0.1, "at {place} the slider gives {value}");
+        let position = scale.position(&range, amount);
+        assert!((position - place).abs() < 0.001, "{amount} sits at {position}");
+    }
+}
