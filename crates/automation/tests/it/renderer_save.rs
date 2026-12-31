@@ -259,6 +259,34 @@ fn failed_local_write_keeps_export_warnings_with_a_drain_only_renderer() {
 }
 
 #[test]
+fn refused_render_write_keeps_preview_warnings_for_the_caller() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    fs::create_dir(&root).unwrap();
+    let mut h = Headless::with_workspace(AuthorizedWorkspace::new(Some(&root), Some(&root)).expect("authorized workspace"));
+    h.session.open_document(Document::with_background("preview", Size::new(64, 48), ColorMode::Rgb, SampleType::U8, Color::WHITE), None);
+    h.set_renderer(Some(Box::new(DrainOnlyRenderer)));
+
+    // The CPU preview succeeds, but the subsequent workspace write is refused.
+    let outside = dir.path().join("outside.png");
+    let res = h.handle("doc.render", serde_json::json!({"maxSide": 16, "path": outside.to_str().unwrap()}));
+    assert!(matches!(&res, Err(photocraft_automation::AutomationError::PathNotAuthorized(_))), "the outside write must fail: {res:?}");
+    assert!(!outside.exists());
+    let diagnostics = h.drain_diagnostics();
+    assert_eq!(diagnostics.len(), 1, "the failed render's warning must survive the refused write: {diagnostics:?}");
+    assert!(diagnostics[0].contains("scaled previews"), "{diagnostics:?}");
+    assert!(h.drain_diagnostics().is_empty(), "diagnostics must drain exactly once");
+
+    // A successful write puts its own warning in the reply instead.
+    let reply = h.handle("doc.render", serde_json::json!({"maxSide": 16, "path": "ok.png"})).expect("authorized render");
+    let warnings = reply.get("warnings").and_then(|w| w.as_array()).expect("warnings array");
+    assert_eq!(warnings.len(), 1, "{reply}");
+    assert!(warnings[0].as_str().is_some_and(|w| w.contains("scaled previews")), "{reply}");
+    assert!(fs::read(root.join("ok.png")).unwrap().starts_with(b"\x89PNG"));
+    assert!(h.drain_diagnostics().is_empty(), "the reply consumed the warning");
+}
+
+#[test]
 fn scaled_preview_fallback_warning_is_drained_and_the_rpc_reply_carries_it() {
     let mut h = Headless::trusted_local();
     h.session.open_document(Document::with_background("preview", Size::new(64, 48), ColorMode::Rgb, SampleType::U8, Color::WHITE), None);
