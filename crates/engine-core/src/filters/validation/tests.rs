@@ -526,7 +526,15 @@ fn the_run_path_never_clamps_inside_a_documented_range() {
             continue;
         }
         let step = ((max - min) / 100.0).min(1.0);
-        let run = |v: f64| format!("{:?}", crate::filters::params_for(id, &json!({ key.clone(): v })));
+        // Smart Sharpen's angle is Motion Blur's direction; the other blurs have none (#32018).
+        let motion = (id, key.as_str()) == ("filter.sharpen.smartSharpen", "angle");
+        let run = |v: f64| {
+            let mut params = json!({ key.clone(): v });
+            if motion {
+                params["remove"] = json!("motionBlur");
+            }
+            format!("{:?}", crate::filters::params_for(id, &params))
+        };
         if run(min) == run(min + step) || run(max) == run(max - step) {
             narrower.push(format!("{id}.{key} {min}..{max}"));
         }

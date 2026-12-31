@@ -846,6 +846,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             p = angle_row(command, p);
             p = oil_paint_lighting_row(command, p);
+            p = smart_sharpen_remove_row(command, p);
             // Convert to Frame's rows in Record Again: the menu dialog's Name text (#29647) and its
             // 4 to 32000 px fields that read `in`, `cm` and `%` (#17323, #17324, #20578).
             if command == "layer.frame.convert"
@@ -2419,6 +2420,9 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     if command == "filter.blur.smartBlur" && !recorded.contains_key("quality") {
         opening.set("quality", FieldValue::Text("high".into()));
     }
+    if let Some(gaussian) = smart_sharpen_stored_remove(command, recorded) {
+        opening.set("remove", gaussian);
+    }
     overlay(&params, recorded, &mut opening);
     if command == COLOR_HALFTONE {
         // Preserve recorded screen angles that fit the command's wider range when confirming untouched (#27322).
@@ -3064,7 +3068,36 @@ fn proof_setup_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
 const ANGLE_DIAL: &[&str] = &[MOTION_BLUR, "filter.stylize.oilPaint", "filter.render.lightingEffects", "filter.render.relight", "layer.layerStyle.globalLight"];
 
 fn uses_angle_dial(command: &str, key: &str) -> bool {
-    key == "angle" && ANGLE_DIAL.contains(&command)
+    key == "angle" && (ANGLE_DIAL.contains(&command) || filter_of(command) == SMART_SHARPEN)
+}
+
+const SMART_SHARPEN: &str = "filter.sharpen.smartSharpen";
+
+/// Smart Sharpen's Remove (#32018): the menu opens on Lens Blur, as in the reference application, while the command
+/// and stored filters without the setting stay Gaussian Blur. The Angle below it, a dial and a field, takes input for
+/// Motion Blur alone and is greyed otherwise.
+fn smart_sharpen_remove_row(command: &str, mut p: Param) -> Param {
+    if filter_of(command) != SMART_SHARPEN {
+        return p;
+    }
+    match p.key.as_str() {
+        "remove" => {
+            if let ParamKind::Choice { default, .. } = &mut p.kind {
+                *default = Some("lensBlur".into());
+            }
+            p
+        }
+        "angle" => p.enabled_when("remove", FieldValue::Text("motionBlur".into())),
+        _ => p,
+    }
+}
+
+/// A stored Smart Sharpen (a smart filter, a filter layer or a recorded step) without `remove`, or with one that is
+/// neither Lens Blur nor Motion Blur, renders as Gaussian Blur, so its editor opens on that and not on the dialog's
+/// Lens Blur or the blur used last (#32018).
+pub(crate) fn smart_sharpen_stored_remove(command: &str, recorded: &Map<String, Value>) -> Option<FieldValue> {
+    let other_blur = matches!(recorded.get("remove").and_then(Value::as_str), Some("lensBlur" | "motionBlur"));
+    (filter_of(command) == SMART_SHARPEN && !other_blur).then(|| FieldValue::Text("gaussianBlur".into()))
 }
 
 /// `p` with its dial when it is a direction angle.
@@ -3076,8 +3109,9 @@ fn angle_row(command: &str, p: Param) -> Param {
     if !uses_angle_dial(command, &p.key) {
         return p;
     }
-    // Global Light's angle runs -360 to 360 in whole degrees; every other dial is one turn.
-    let kind = if command == "layer.layerStyle.globalLight" { ParamKind::angle_in(min, max, default, 0) } else { ParamKind::angle(default) };
+    // Global Light's and Smart Sharpen's angles run -360 to 360 in whole degrees; every other dial is one turn.
+    let whole_degrees = command == "layer.layerStyle.globalLight" || filter_of(command) == SMART_SHARPEN;
+    let kind = if whole_degrees { ParamKind::angle_in(min, max, default, 0) } else { ParamKind::angle(default) };
     Param::new(p.key, p.label, kind)
 }
 
@@ -4195,6 +4229,9 @@ mod assign_profile_32bit_tests;
 #[cfg(test)]
 #[path = "expand_selection_slider_tests.rs"]
 mod expand_selection_slider_tests;
+#[cfg(test)]
+#[path = "smart_sharpen_remove_tests.rs"]
+mod smart_sharpen_remove_tests;
 
 #[cfg(test)]
 #[path = "../define_custom_shape_thumbnail_tests.rs"]

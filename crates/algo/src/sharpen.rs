@@ -22,6 +22,8 @@ mod tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod fft_bench;
 
+pub(crate) mod remove;
+
 fn with_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, mut f: impl FnMut(f32, f32) -> f32) -> Vec<f32> {
     let k = measured_kernel(radius);
     let blurred = conv_sep(src, out, &k, &k, ctx.alpha);
