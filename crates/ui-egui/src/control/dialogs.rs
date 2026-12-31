@@ -297,6 +297,7 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     prompt!(crate::dialogs::delete_layer_comp_prompt::DeleteComp, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_prompt::PendingDelete, &[("delete", "proceed"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_prompt::MenuDelete, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
+    prompt!(crate::vector_ui::paths_panel::DeletePaths, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::delete_text_styles_prompt::DeleteStyles, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::convert_layers_prompt::RetainTransforms, &[("yes", "proceed"), ("no", "alternate"), CANCEL]),
     prompt!(crate::dialogs::type_styles_clash_prompt::StylesClash, &[("replace", "proceed"), ("skip", "alternate"), CANCEL]),
@@ -711,9 +712,9 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     {
         return err(refusal);
     }
-    // ... and the delete command it runs is judged as when sent directly, so a denied deletion is the reply's error too.
+    // Check each style or path deletion before confirming, as for the same commands sent directly.
     if !answers_cancel(app, id)
-        && let Err(error) = crate::dialogs::delete_text_styles_prompt::authorize(app, id)
+        && let Err(error) = crate::dialogs::delete_text_styles_prompt::authorize(app, id).and_then(|_| crate::vector_ui::paths_panel::authorize_delete(app, id))
     {
         return super::control_error(error);
     }

@@ -2,10 +2,12 @@ use craft::behavior::geometry::SelectionOperation;
 use craft::behavior::kurbo;
 use craft::draw::ui::paths::{PathKind, PathRow as FwRow, PathsCommands, PathsEvent, PathsFooterButton, PathsPanel};
 use craft::ui::contract::Entry;
+use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::menu::MenuRow;
 
 use super::shapes::hex;
 use super::{Document, LayerContent, Path, PhotocraftApp, Value, json};
+use crate::dialogs::alerts;
 use crate::direct_select::PathRef;
 use crate::theme::Tokens;
 
@@ -400,7 +402,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                 }
                 PathsFooterButton::Delete => {
                     let targets = if rows.is_empty() { vec![selected] } else { rows };
-                    delete_rows(app, &targets);
+                    trash_paths(app, &targets, mods.alt);
                 }
                 _ => {}
             }
@@ -422,6 +424,91 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
         },
         _ => {}
     }
+}
+
+/// Capture commands while the row indices still refer to the displayed paths. A name can be reused after deletion.
+pub(crate) struct DeletePaths {
+    document: photocraft_doc::DocId,
+    opening: Option<u64>,
+    revision: u64,
+    active: Option<photocraft_doc::LayerId>,
+    commands: Vec<(&'static str, Value)>,
+}
+
+fn trash_paths(app: &mut PhotocraftApp, rows: &[PathRef], skip: bool) {
+    let Some(st) = app.session.active() else { return };
+    let Some(commands) = rows.iter().map(|key| delete_command(app, key, false)).collect::<Option<Vec<_>>>() else { return };
+    // A bare "layer" would delete a saved path of that name. A shape path belongs to its layer.
+    if commands.iter().any(|(cmd, params)| *cmd == "path.delete" && params["name"] == "layer" && params["saved"] != true) {
+        alerts::report_error(app, tl!("A shape path cannot be deleted separately from its layer.").to_string());
+        return;
+    }
+    let asked = DeletePaths { document: st.doc.id, opening: app.session.document_serial(st.doc.id), revision: st.revision, active: st.active_layer, commands };
+    if skip {
+        return asked.delete(app);
+    }
+    let message = match rows {
+        [] => return,
+        [key] => {
+            let Some((_, entry)) = keyed_rows(&st.doc, st.active_layer).into_iter().find(|(k, _)| k == key) else { return };
+            let name = if entry.kind == PathRow::Work { tl!("Work Path").to_string() } else { entry.name };
+            crate::i18n::fmt(tl!("Delete the path \"{name}\"?"), &[("name", &name)])
+        }
+        _ => tl!("Delete the selected paths?").to_string(),
+    };
+    let prompt = StandardPrompt::custom(message)
+        .title(tl!("PhotoCraft").to_owned())
+        .icon(craft::behavior::IconId::new("info"))
+        .button(PromptChoice::Proceed, tl!("Yes").to_owned())
+        .button(PromptChoice::Cancel, tl!("No").to_owned())
+        .tag(asked);
+    let _ = alerts::open_prompt(app, prompt);
+}
+
+impl DeletePaths {
+    fn delete(self, app: &mut PhotocraftApp) {
+        if let Some(reason) = self.refusal(app) {
+            return alerts::report_error(app, reason);
+        }
+        for (cmd, params) in self.commands {
+            if run(app, cmd, params).is_none() {
+                return;
+            }
+        }
+        apply(app, PathsEvent::Select(None));
+    }
+
+    fn refusal(&self, app: &PhotocraftApp) -> Option<String> {
+        if !app.session.active().is_some_and(|st| {
+            (st.doc.id, st.revision, st.active_layer) == (self.document, self.revision, self.active) && app.session.document_serial(st.doc.id) == self.opening
+        }) {
+            return Some(tl!("The document changed before the path could be deleted.").to_string());
+        }
+        self.commands.iter().find_map(|(cmd, _)| app.session.job_conflict_reason(cmd))
+    }
+}
+
+/// Check the whole selection before an automated Yes closes the question or deletes any path.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn authorize_delete(app: &PhotocraftApp, id: craft::ui::dialog::DialogId) -> Result<(), photocraft_engine::EngineError> {
+    let Some(asked) = alerts::prompt_tag::<DeletePaths>(app).filter(|_| alerts::prompt_tagged::<DeletePaths>(app) == Some(id)) else { return Ok(()) };
+    if let Some(reason) = asked.refusal(app) {
+        return Err(photocraft_engine::EngineError::Other(reason));
+    }
+    if let Some(authorize) = &app.services.automation_command {
+        for (command, params) in &asked.commands {
+            authorize(command, params)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn answer_delete(app: &mut PhotocraftApp, _: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(asked) = answer.take_tag::<DeletePaths>() else { return false };
+    if answer.choice == PromptChoice::Proceed {
+        asked.delete(app);
+    }
+    true
 }
 
 /// Deletes `rows`. Every row becomes a command by name (or layer id) before the first runs: a saved path's key is its

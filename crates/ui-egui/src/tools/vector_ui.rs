@@ -23,7 +23,7 @@ mod options;
 pub(crate) mod overlay;
 mod path_menus;
 mod path_ops;
-mod paths_panel;
+pub(crate) mod paths_panel;
 mod pen;
 mod pen_resume;
 pub(crate) mod shapes;
@@ -204,6 +204,9 @@ mod paths_saved_layer_stroke_dialog_tests;
 
 #[cfg(test)]
 mod paths_new_path_tests;
+
+#[cfg(test)]
+mod paths_delete_confirm_tests;
 
 #[cfg(test)]
 mod paths_stroke_subpath_tests;
