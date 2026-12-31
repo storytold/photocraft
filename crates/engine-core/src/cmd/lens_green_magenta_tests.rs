@@ -25,6 +25,7 @@ fn active_px(s: &Session, x: i32, y: i32) -> [f32; 4] {
 
 #[test]
 fn green_magenta_param_sits_between_red_cyan_and_blue_yellow() {
+    let _s = crate::session();
     let spec = specs().into_iter().find(|c| c.id == LENS).expect("lens correction spec");
     let red = spec.params.find("\"redCyan\":-100..100=0").expect("redCyan param");
     let green = spec.params.find("\"greenMagenta\":-100..100=0").expect("greenMagenta param");
