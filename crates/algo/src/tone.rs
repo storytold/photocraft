@@ -423,7 +423,9 @@ fn match_color_with(px: &mut [[f32; 4]], target: &LabStats, source: Option<&LabS
         }
         return;
     }
-    let scale = |k: usize| spread_ratio(target.std[k], src.std[k], NEAR_FLAT_LAB_SOURCE);
+    // 高亮度对比的灰度源仍应传递低色度方差，只有整体接近平坦时才保留目标细节。
+    let source_guard = if src.std.iter().all(|&spread| spread < NEAR_FLAT_LAB_SOURCE) { NEAR_FLAT_LAB_SOURCE } else { LOW_SPREAD };
+    let scale = |k: usize| spread_ratio(target.std[k], src.std[k], source_guard);
     // With a source, Color Intensity adds to the colour contrast taken from the source.
     let chroma = |k: usize| if measured_source { intensity_gain(scale(k), o.intensity) } else { scale(k) };
     let mut dst_mean = src.mean;

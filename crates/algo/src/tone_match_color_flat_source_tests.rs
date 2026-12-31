@@ -1,6 +1,6 @@
 //! #25755: a flat Match Color source must not erase target detail.
 
-use super::{LabStats, MatchColor, lab_stats, match_color};
+use super::{LabStats, MatchColor, lab_stats, match_color, match_color_unmeasured};
 use std::collections::BTreeSet;
 
 const FLAT: [u8; 3] = [40, 60, 160];
@@ -138,6 +138,24 @@ fn low_but_measurable_source_uses_its_full_contrast_ratio() {
     match_color(&mut target_strips, &target_strip_stats, Some(&near_neutral), &MatchColor::default());
     let matched_strips = lab_stats(&target_strips, None).unwrap();
     assert!(matched_strips.std[2] < 1.0, "near-neutral source should neutralize target chroma, got {}", matched_strips.std[2]);
+}
+
+#[test]
+fn high_contrast_near_gray_source_reduces_target_chroma() {
+    let mut pixels: Vec<_> = (0..64_u32)
+        .map(|i| {
+            let level = (80 + 100 * i / 63) as u8;
+            pixel([level, level, level])
+        })
+        .collect();
+    pixels[63] = pixel([180, 181, 180]);
+    let source = lab_stats(&pixels, None).unwrap();
+    assert!(source.std[0] > 10.0 && source.std[1] < 0.1 && source.std[2] < 0.1, "{:?}", source.std);
+    let mut target = COLOR_STRIPS.map(pixel).to_vec();
+    let target_stats = lab_stats(&target, None).unwrap();
+    match_color_unmeasured(&mut target, &target_stats, Some(&source), &MatchColor::default());
+    let result = lab_stats(&target, None).unwrap();
+    assert!(result.std[1] < 1.0 && result.std[2] < 1.0, "{:?}", result.std);
 }
 
 #[test]
