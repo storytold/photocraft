@@ -166,7 +166,13 @@ impl Element {
     }
 }
 
-/// The elements of `layer`, with their colours, and the foreground colour. An adjustment has no picture of its own.
+/// Whether nothing was ever painted on the layer, as on a new one. Quick to tell, for a menu asks in every pass.
+fn is_blank(layer: &Layer) -> bool {
+    matches!(&layer.content, LayerContent::Raster(surface) if surface.tile_count() == 0 && surface.format().alpha && surface.default_pixel().last() == Some(&0.0))
+}
+
+/// The elements of `layer`, with their colours, and the foreground colour. An adjustment and a blank layer have no picture of their
+/// own.
 pub fn elements(s: &Session, layer: Option<&Layer>) -> Vec<(Element, Option<SwatchColor>)> {
     let has_layers = s.active().is_some_and(|d| crate::layer_copy_cmds::layered(d.doc.mode));
     let offered = |element: Element| match element {
@@ -174,7 +180,10 @@ pub fn elements(s: &Session, layer: Option<&Layer>) -> Vec<(Element, Option<Swat
         Element::StrokeColor | Element::TextColor => layer_color(element, layer?).map(Some),
         Element::LayerStyle => (!layer?.effects.items.is_empty()).then_some(None),
         Element::CharacterStyle => matches!(layer?.content, LayerContent::Text(_)).then_some(None),
-        Element::Graphic => (has_layers && !matches!(layer?.content, LayerContent::Adjustment(_) | LayerContent::Filter(_))).then_some(None),
+        Element::Graphic => {
+            let layer = layer?;
+            (has_layers && !is_blank(layer) && !matches!(layer.content, LayerContent::Adjustment(_) | LayerContent::Filter(_))).then_some(None)
+        }
     };
     Element::ALL.into_iter().filter_map(|element| offered(element).map(|color| (element, color))).collect()
 }

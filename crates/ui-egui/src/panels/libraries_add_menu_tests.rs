@@ -67,6 +67,22 @@ fn the_menu_offers_what_the_layer_has() {
     h.run_steps(4);
     run(&mut h, "layer.layerStyle.stroke", json!({"size": 3, "color": "#00ff00"}));
     assert_eq!(rows(&mut h), ["Layer effect stroke color", "Foreground color", "Layer style", "Graphic", "Add all"]);
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+    run(&mut h, "layer.new.layer", json!({"name": "Blank"}));
+    assert_eq!(rows(&mut h), ["Foreground color"], "it has no picture yet");
+}
+
+/// The library takes assets while the picture is compared with the original, as nothing of that changes the picture.
+#[test]
+fn it_adds_while_the_picture_is_compared_with_the_original() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = library(true);
+    crate::canvas::compare_split::command(h.state_mut(), &json!({"on": true})).unwrap();
+    h.run_steps(4);
+    pick(&mut h, "Foreground color");
+    assert!(crate::canvas::compare_split::on(h.state()));
+    assert_eq!(names(&mut h), ["#FF8000"]);
 }
 
 #[test]
@@ -110,11 +126,11 @@ fn the_stroke_color_is_that_of_a_visible_stroke() {
     assert_eq!(names(&mut h), ["#0000FF", "#00FF00"]);
 }
 
-/// An empty layer has no picture: Add all says so and adds none of the others.
+/// An empty group has no picture: Add all says so and adds none of the others.
 #[test]
 fn add_all_adds_everything_or_nothing() {
     let mut h = library(true);
-    run(&mut h, "layer.new.layer", json!({"name": "Empty"}));
+    run(&mut h, "layer.new.group", json!({"name": "Empty"}));
     let refused = h.state_mut().run("library.add", json!({"library": "Mine", "type": "all"}));
     assert!(refused.is_err());
     assert_eq!(names(&mut h), Vec::<String>::new());
