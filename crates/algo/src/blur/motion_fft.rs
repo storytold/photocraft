@@ -79,6 +79,7 @@ fn taps(angle: f32, distance: f32, clip: Option<(Rect, Rect)>) -> Option<Vec<Tap
     }
     let steps = distance.ceil() as i32;
     let (sin, cos) = angle.to_radians().sin_cos();
+    let integral = distance.fract() == 0.0;
     let (ux, uy) = if cos.abs() >= sin.abs() {
         if cos < 0.0 { (-cos, sin) } else { (cos, -sin) }
     } else if -sin < 0.0 {
@@ -96,8 +97,13 @@ fn taps(angle: f32, distance: f32, clip: Option<(Rect, Rect)>) -> Option<Vec<Tap
     slots.try_reserve(capacity).ok()?;
     for i in 0..=steps {
         // Match blur::motion_offsets's f32 geometry, normalized weights and first-seen merge order.
-        let offset = (i - half) as f32 * step;
-        let (x, y) = (ux * offset, uy * offset);
+        let (x, y) = if integral {
+            let offset = (i - half) as f32 * step;
+            (ux * offset, uy * offset)
+        } else {
+            let t = i as f32 / steps as f32 - 0.5;
+            (cos * distance * t, -sin * distance * t)
+        };
         let (ix, iy) = (x.floor() as i32, y.floor() as i32);
         let (fx, fy) = (x - ix as f32, y - iy as f32);
         for (x, y, weight) in [(ix, iy, (1.0 - fx) * (1.0 - fy)), (ix + 1, iy, fx * (1.0 - fy)), (ix, iy + 1, (1.0 - fx) * fy), (ix + 1, iy + 1, fx * fy)] {

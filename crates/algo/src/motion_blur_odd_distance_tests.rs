@@ -195,3 +195,21 @@ fn motion_blur_odd_distance_preserves_depths_transparency_selection_and_borders(
     assert!((selected.pixel(14, 8)[3] - 0.125).abs() < 1e-6, "selection should halve alpha at x=14");
     assert!((selected.pixel(16, 8)[3] - 0.625).abs() < 1e-6, "selection should mix original and blurred alpha at x=16");
 }
+
+#[test]
+fn motion_blur_fractional_distance_keeps_symmetric_geometry() {
+    // Angle 0, distance 2.4 -> steps = 3, symmetric offsets [-1.2, -0.4, 0.4, 1.2].
+    // An isolated unit pixel at (16, 8) spreads symmetrically to [0.05, 0.30, 0.30, 0.30, 0.05]
+    // across x = 14..=18, with 0 outside.
+    let bounds = Rect::new(0, 0, 32, 16);
+    let mut source = Surface::new(PixelFormat::RGBA32F);
+    source.fill_rect(bounds, &[0.0, 0.0, 0.0, 1.0]);
+    source.write_pixel(16, 8, &[1.0, 1.0, 1.0, 1.0]);
+
+    let out = apply_in(&source, &FilterParams::MotionBlur { angle: 0.0, distance: 2.4 }, bounds, bounds, None, bounds);
+    let expected = [(13, 0.0_f32), (14, 0.05), (15, 0.30), (16, 0.30), (17, 0.30), (18, 0.05), (19, 0.0)];
+    for (x, want) in expected {
+        let got = out.sample_channel(x, 8, 0);
+        assert!((got - want).abs() < 1e-5, "distance=2.4 at x={x}: got {got}, expected {want}");
+    }
+}

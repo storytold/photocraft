@@ -577,26 +577,35 @@ fn average_samples(src: &Image, out: Rect, ctx: &Ctx, (edge, area): (Edge, Rect)
 /// Sample offsets of a motion blur of `distance` at `angle`, relative to the pixel centre.
 fn motion_offsets(angle: f32, distance: f32) -> Vec<(f32, f32)> {
     let d = distance.abs();
-    let (s, c) = angle.to_radians().sin_cos();
-    let (ux, uy) = if c.abs() >= s.abs() {
-        if c < 0.0 { (-c, s) } else { (c, -s) }
-    } else if -s < 0.0 {
-        (-c, s)
-    } else {
-        (c, -s)
-    };
     let steps = d.ceil() as i32;
     if steps == 0 {
         return vec![(0.0, 0.0)];
     }
-    let step = d / steps as f32;
-    let half = steps / 2;
-    (0..=steps)
-        .map(|i| {
-            let offset = (i - half) as f32 * step;
-            (ux * offset, uy * offset)
-        })
-        .collect()
+    let (s, c) = angle.to_radians().sin_cos();
+    if d.fract() == 0.0 {
+        let (ux, uy) = if c.abs() >= s.abs() {
+            if c < 0.0 { (-c, s) } else { (c, -s) }
+        } else if -s < 0.0 {
+            (-c, s)
+        } else {
+            (c, -s)
+        };
+        let step = d / steps as f32;
+        let half = steps / 2;
+        (0..=steps)
+            .map(|i| {
+                let offset = (i - half) as f32 * step;
+                (ux * offset, uy * offset)
+            })
+            .collect()
+    } else {
+        (0..=steps)
+            .map(|i| {
+                let t = i as f32 / steps as f32 - 0.5;
+                (c * d * t, -s * d * t)
+            })
+            .collect()
+    }
 }
 
 /// Motion blur: the mean of bilinear samples along a line centred on the pixel. The offsets are the

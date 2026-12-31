@@ -11,21 +11,30 @@ fn offsets(angle: f32, distance: f32) -> Vec<(f64, f64)> {
     let distance = distance.abs();
     let steps = distance.ceil() as i32;
     let (sin, cos) = angle.to_radians().sin_cos();
-    let (ux, uy) = if cos.abs() >= sin.abs() {
-        if cos < 0.0 { (-cos, sin) } else { (cos, -sin) }
-    } else if -sin < 0.0 {
-        (-cos, sin)
+    if distance.fract() == 0.0 {
+        let (ux, uy) = if cos.abs() >= sin.abs() {
+            if cos < 0.0 { (-cos, sin) } else { (cos, -sin) }
+        } else if -sin < 0.0 {
+            (-cos, sin)
+        } else {
+            (cos, -sin)
+        };
+        let step = distance / steps as f32;
+        let half = steps / 2;
+        (0..=steps)
+            .map(|i| {
+                let offset = (i - half) as f32 * step;
+                (f64::from(ux * offset), f64::from(uy * offset))
+            })
+            .collect()
     } else {
-        (cos, -sin)
-    };
-    let step = distance / steps as f32;
-    let half = steps / 2;
-    (0..=steps)
-        .map(|i| {
-            let offset = (i - half) as f32 * step;
-            (f64::from(ux * offset), f64::from(uy * offset))
-        })
-        .collect()
+        (0..=steps)
+            .map(|i| {
+                let t = i as f32 / steps as f32 - 0.5;
+                (f64::from(cos * distance * t), -f64::from(sin * distance * t))
+            })
+            .collect()
+    }
 }
 
 fn merged_taps(angle: f32, distance: f32) -> BTreeMap<(i32, i32), f32> {
@@ -594,5 +603,37 @@ fn motion_fft_wide_odd_distance_501_matches_even_integer_spread_and_rows() {
     let rows_v = motion_rows(&src_v, bounds_v, &Ctx { bounds: bounds_v, mode: ColorMode::Rgb, alpha: true }, 90.0, distance);
     for (i, (&a, &b)) in out_v.read_region(bounds_v).iter().zip(&rows_v).enumerate() {
         assert!((a - b).abs() < 1e-5, "FFT vs rows angle=90 sample {i}: {a} vs {b}");
+    }
+}
+
+#[test]
+fn motion_fft_fractional_distance_64_4_keeps_symmetric_geometry() {
+    // Angle 0, distance 64.4 -> steps = 65 (odd), symmetric offsets spanning [-32.2, +32.2].
+    // Endpoints at +/-33 receive bilinear weight 0.2 / 66 from +/-32.2, and the kernel stays symmetric.
+    let distance = 64.4_f32;
+    let bounds = Rect::new(0, 0, 256, 16);
+    let mut source = Surface::new(PixelFormat::RGBA32F);
+    source.fill_rect(bounds, &[0.0, 0.0, 0.0, 1.0]);
+    source.write_pixel(128, 8, &[1.0, 1.0, 1.0, 1.0]);
+
+    let params = FilterParams::MotionBlur { angle: 0.0, distance };
+    let out = super::motion_apply::apply_for_bench(&source, &params, bounds, bounds, None, Some(bounds), 64, &Interrupt::NONE)
+        .expect("FFT specialization must run for distance 64.4 at angle 0")
+        .expect("not cancelled");
+
+    let endpoint = 0.2_f32 / 66.0;
+    assert!((out.sample_channel(95, 8, 0) - endpoint).abs() < 1e-5, "left endpoint at x=95: got {}", out.sample_channel(95, 8, 0));
+    assert!((out.sample_channel(161, 8, 0) - endpoint).abs() < 1e-5, "right endpoint at x=161: got {}", out.sample_channel(161, 8, 0));
+    for k in 1..=34 {
+        let left = out.sample_channel(128 - k, 8, 0);
+        let right = out.sample_channel(128 + k, 8, 0);
+        assert!((left - right).abs() < 1e-5, "asymmetry at offset +/-{k}: left={left}, right={right}");
+    }
+
+    let crate::Halo::Radius(reach) = params.halo() else { panic!("local motion halo") };
+    let src = Image::read_clamped(&source, bounds.inflate(reach), bounds);
+    let rows = motion_rows(&src, bounds, &Ctx { bounds, mode: ColorMode::Rgb, alpha: true }, 0.0, distance);
+    for (i, (&a, &b)) in out.read_region(bounds).iter().zip(&rows).enumerate() {
+        assert!((a - b).abs() < 1e-5, "FFT vs rows distance=64.4 sample {i}: {a} vs {b}");
     }
 }
