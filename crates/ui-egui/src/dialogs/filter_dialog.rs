@@ -958,7 +958,18 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             p = reduce_noise_tooltip(command, p);
             p = distort_access_key(command, p);
             name_feather_row(command, &mut p);
-            if p.key == "seed" && matches!(p.kind, ParamKind::Int { .. }) {
+            if p.key == "seed"
+                && let ParamKind::Int { min, max, .. } = &mut p.kind
+            {
+                use photocraft_engine::param_schema::{Kind, Ty, of};
+                // Fibers also accepts signed seeds recorded by actions.
+                if command.starts_with("filter.")
+                    && let Some(seed) = photocraft_engine::commands::find(command).and_then(of).and_then(|schema| schema.param("seed"))
+                    && matches!(seed.kinds.as_slice(), [Kind::Type { ty: Ty::U32, .. }])
+                {
+                    *min = Some(0);
+                    *max = Some(i64::from(u32::MAX));
+                }
                 p = p.randomize();
             }
             // Install Plug-in…: pick the .wasm file instead of typing its path (#7531).
