@@ -92,8 +92,12 @@ fn every_exposed_color_field_uses_the_shared_picker_and_only_updates_its_target(
             expected.set_param(effect, &field.key, StyleValue::Color(got));
             if matches!(kind, EffectKind::OuterGlow | EffectKind::InnerGlow) {
                 // A Color glow's gradient row shows its colour fading to transparent, so it follows the swatch (#14946, #14921).
-                let follows = now.effect(effect).and_then(|e| e.params.get("stops").cloned()).expect("the glow's gradient row");
-                expected.set_param(effect, "stops", follows);
+                let stop = |at| crate::dialogs::layer_style::tests::ColorStop::new(at, got);
+                let fade = crate::dialogs::layer_style::tests::GradientStops::with_opacity(
+                    vec![stop(0.0), stop(1.0)],
+                    vec![craft::color_ui::gradient::OpacityStop::new(0.0, 1.0), craft::color_ui::gradient::OpacityStop::new(1.0, 0.0)],
+                );
+                expected.set_param(effect, "stops", StyleValue::Gradient(fade));
             }
             assert_eq!(now, expected.style, "{key}.{}: only the target changes", field.key);
             assert!(Arc::ptr_eq(&app.session.active().unwrap().doc, &doc));

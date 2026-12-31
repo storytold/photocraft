@@ -76,9 +76,8 @@ fn fade_values(values: &mut Value) {
     values[gradient_field::OPACITY_KEY] = opacity;
     values[gradient_field::MIDPOINTS_KEY] = gradient_field::midpoints_to_json(&fade);
     values["method"] = json!("smooth");
-    if let Some(o) = values.as_object_mut() {
-        o.remove("smoothness");
-    }
+    // Set, not left out: a gradient glow reset to this keeps no Smoothness of its own.
+    values["smoothness"] = json!(photocraft_engine::layer_style::DEFAULT_SMOOTHNESS);
 }
 
 /// The page's factory values of the choice and the gradient rows, added to the engine's glow defaults in `values`:
@@ -221,13 +220,16 @@ pub(super) fn sync(app: &mut PhotocraftApp, parent: DialogId) {
         if !gradient_chosen(&params) {
             // The first pass only records what the dialog opened with.
             let before = seen.as_ref().and_then(|seen| seen.iter().find(|(seen_id, _)| *seen_id == id)).map(|(_, stops)| stops);
-            let picked = before.zip(stops.as_ref()).is_some_and(|(before, stops)| before != stops);
+            let is_fade =
+                |stops: &GradientStops| fade.as_ref().is_some_and(|fade| gradient_field::same(stops, fade) && gradient_field::same_midpoints(stops, fade));
+            // A gradient that only follows a new colour (a style preset applied, values set as a whole) is no pick.
+            let picked = before.zip(stops.as_ref()).is_some_and(|(before, stops)| before != stops && !is_fade(stops));
             if picked {
                 let chosen = StyleValue::Text(GRADIENT.to_owned());
                 params.0.insert(KEY.into(), chosen.clone());
                 draft.set_param(id, KEY, chosen);
-            } else if let Some(fade) = fade
-                && stops.as_ref().is_none_or(|stops| !(gradient_field::same(stops, &fade) && gradient_field::same_midpoints(stops, &fade)))
+            } else if let Some(fade) = fade.clone()
+                && stops.as_ref().is_none_or(|stops| !is_fade(stops))
             {
                 params.0.insert(gradient_field::KEY.into(), StyleValue::Gradient(fade.clone()));
                 draft.set_param(id, gradient_field::KEY, StyleValue::Gradient(fade));
@@ -294,6 +296,25 @@ pub(super) fn command_params(params: &mut Value, shown: Option<&Value>) {
             o.remove("color");
         }
     }
+}
+
+/// For a loaded Color glow (`shown`: what the page showed) whose page values `params` now choose Gradient: the
+/// gradient as a whole when the page changed it, since the glow holds none to edit in place, and no gradient at all
+/// while it is still the untouched "Color to Transparent" (the glow keeps its exact colour). Gives whether that was the
+/// case; a loaded gradient glow's values are left to the rule for unedited stops.
+pub(super) fn chosen_on_a_color_glow(params: &mut Value, shown: &Value) -> bool {
+    if !is_gradient(params) || is_gradient(shown) {
+        return false;
+    }
+    let untouched = gradient_field::stops_from_json(params)
+        .zip(gradient_field::stops_from_json(shown))
+        .is_some_and(|(edited, opened)| gradient_field::same(&edited, &opened) && gradient_field::same_midpoints(&edited, &opened));
+    if untouched && let Some(o) = params.as_object_mut() {
+        for key in GRADIENT_ONLY {
+            o.remove(key);
+        }
+    }
+    true
 }
 
 /// Whether the page values `params` (before [`command_params`]) choose Gradient.

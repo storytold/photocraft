@@ -965,7 +965,9 @@ fn overlay_glow(g: &mut Glow, p: &Value, inner: bool) {
             }
             // One colour fading from opaque to transparent is the colour glow (Photoshop stores "Color to
             // Transparent" as the colour).
-            if let Some(c) = color_to_transparent(existing, g.interpolation.as_ref()) {
+            // Midpoints given off the middle keep the gradient, so the command can refuse the ones it cannot bake.
+            let moved_midpoints = midpoints_param(p, "layer.layerStyle").ok().flatten().is_some_and(|m| !m.is_empty());
+            if !moved_midpoints && let Some(c) = color_to_transparent(existing, g.interpolation.as_ref()) {
                 g.paint = FxPaint::Color(c);
                 g.interpolation = None;
             }

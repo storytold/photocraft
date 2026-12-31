@@ -175,6 +175,30 @@ fn method_is_not_offered_while_color_is_selected() {
     }
 }
 
+/// A Color glow whose colour and gradient row change together (a style preset applied, values set as a whole) stays a
+/// Color glow: only a gradient that is not its colour fading out counts as a pick.
+#[test]
+fn a_gradient_row_that_follows_a_new_colour_is_no_pick() {
+    for kind in KINDS {
+        let mut app = app_with_layer(32);
+        let id = open(&mut app, Some(kind.key())).unwrap();
+        let glow = first_of(&app, id, kind);
+        pass(&mut app);
+        let red = Srgba::from_rgb_array([1.0, 0.0, 0.0]);
+        let fade = super::gradient_field::stops_from_json(&json!({"stops": [[0, "#ff0000"], [1, "#ff0000"]], "opacityStops": [[0, 100], [1, 0]]})).unwrap();
+        edit(&mut app, id, |d| {
+            d.set_param(glow, "color", StyleValue::Color(red));
+            d.set_param(glow, "stops", StyleValue::Gradient(fade));
+        });
+        pass(&mut app);
+        assert_eq!(text(&app, id, glow, glow_fill::KEY).as_deref(), Some("color"), "{kind:?}: still a Color glow");
+        // A gradient that is not the colour fading out is a pick.
+        edit(&mut app, id, |d| d.set_param(glow, "stops", black_to_white()));
+        pass(&mut app);
+        assert_eq!(text(&app, id, glow, glow_fill::KEY).as_deref(), Some("gradient"), "{kind:?}: a pick selects Gradient");
+    }
+}
+
 /// Done when: picking black to white in the picker selects Gradient with Method Smooth, OK stores a gradient glow,
 /// and reopening shows it.
 #[test]
@@ -343,6 +367,32 @@ fn an_unchanged_ok_keeps_every_glow_exactly() {
             ok(&mut app, id);
             assert_eq!(glow(&app, kind), before, "{kind:?} {params}: OK without edits changes nothing");
         }
+    }
+}
+
+/// Gradient chosen on a loaded Color glow sends the whole gradient: an edit of the transparency alone, with the colour
+/// stops as the page opened them, still makes a gradient glow.
+#[test]
+fn a_transparency_edit_on_a_colour_glow_switched_to_gradient_reaches_the_document() {
+    for kind in KINDS {
+        let mut app = app_with_layer(32);
+        app.run(&format!("layer.layerStyle.{}", kind.key()), json!({"color": "#ff0000"})).unwrap();
+        let id = open(&mut app, Some(kind.key())).unwrap();
+        let glow_id = first_of(&app, id, kind);
+        pass(&mut app);
+        let half = super::gradient_field::stops_from_json(&json!({"stops": [[0, "#ff0000"], [1, "#ff0000"]], "opacityStops": [[0, 100], [1, 50]]})).unwrap();
+        edit(&mut app, id, |d| {
+            d.set_param(glow_id, glow_fill::KEY, StyleValue::Text("gradient".into()));
+            d.set_param(glow_id, "stops", StyleValue::Gradient(half));
+        });
+        pass(&mut app);
+        ok(&mut app, id);
+        assert!(app.framework.dialogs.get_by_id::<HostedLayerStyle>(id).is_none(), "{kind:?}: OK is not refused");
+        let stored = glow(&app, kind);
+        let FxPaint::Gradient(_) = &stored.paint else { panic!("{kind:?}: a gradient glow, not {:?}", stored.paint) };
+        assert_eq!(rgb(&stored), [[255, 0, 0, 255], [255, 0, 0, 255]], "{kind:?}: red to red");
+        let opacity = stored.interpolation.as_ref().map(|s| s.opacity_stops.clone()).unwrap_or_default();
+        assert!(opacity.len() == 2 && (opacity[1].1 - 0.5).abs() < 1e-4, "{kind:?}: fading to 50 %: {opacity:?}");
     }
 }
 

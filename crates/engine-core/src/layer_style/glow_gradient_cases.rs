@@ -167,6 +167,10 @@ pub(super) fn bad_method_or_midpoints_are_refused_and_change_nothing(kind: &str)
     // A midpoint off the middle needs a method to bake it: refused on a glow without one.
     assert!(s.execute(&cmd(kind), json!({"stops": [[0, "#000000"], [1, "#ffffff"]], "midpoints": [0.3]})).is_err(), "{kind}: midpoints without a method");
     assert_eq!(glow_of(&s, kind), before, "{kind}: the refused midpoints changed nothing");
+    // Also when the gradient is one colour fading out, which would otherwise be stored as the colour.
+    let fade = json!({"stops": [[0, "#ff0000"], [1, "#ff0000"]], "opacityStops": [[0, 100], [1, 0]], "midpoints": [0.3]});
+    assert!(s.execute(&cmd(kind), fade).is_err(), "{kind}: midpoints without a method on a fade");
+    assert_eq!(glow_of(&s, kind), before, "{kind}: the refused fade changed nothing");
     // A method that is not a string or not a known name is no method, as for a Gradient Overlay: no panic, no record
     // change on an edit.
     for method in [json!(3), json!(null), json!(["smooth"]), json!("zigzag"), json!("")] {

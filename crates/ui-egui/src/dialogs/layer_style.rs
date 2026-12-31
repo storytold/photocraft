@@ -1303,7 +1303,7 @@ fn effect_entry(fx: Option<&Value>, kind: &str, mut params: Value, initial_light
     }
     // A Gradient glow's stops are edited as a Gradient Overlay's (#14946, #14921).
     let glow = glow_fill::is_glow_key(kind);
-    let glow_gradient = glow && glow_fill::is_gradient(&params);
+    let mut glow_gradient = glow && glow_fill::is_gradient(&params);
     if glow && fx.is_none() {
         // A new glow is built from the page's whole set.
         params = with_defaults(kind, &params);
@@ -1355,6 +1355,10 @@ fn effect_entry(fx: Option<&Value>, kind: &str, mut params: Value, initial_light
             }
             if glow {
                 let shown = serde_json::from_value::<Effect>(fx.clone()).ok().map(|original| values_of(&original, initial_light_angle.unwrap_or(120.0) as f32));
+                // A Color glow has no gradient whose unedited stops could stay out: it gets the whole gradient.
+                if shown.as_ref().is_some_and(|shown| glow_fill::chosen_on_a_color_glow(&mut params, shown)) {
+                    glow_gradient = false;
+                }
                 glow_fill::command_params(&mut params, shown.as_ref());
             }
             if (kind == "gradientOverlay" || glow_gradient)
