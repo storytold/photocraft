@@ -889,6 +889,8 @@ struct TreeCtx<'a> {
     light: (f32, f32),
     centre: (f32, f32),
     leaf_px: f32,
+    /// The y of the foot of the trunk, before the tree is scaled and stood.
+    foot: f32,
 }
 
 fn shade(c: [f32; 3], k: f32) -> [f32; 4] {
@@ -951,6 +953,10 @@ impl TreeCtx<'_> {
 
     /// One leaf of the Oak's full crown, drawn only if `shown`.
     fn crown_leaf(&mut self, p: (f32, f32), dir: f32, shown: bool) {
+        // A leaf that would hang below the foot of the trunk is mirrored upwards: no random draw, so it keeps its place at
+        // every amount. The margin is the reach of a round leaf, so the whole leaf stays above the foot.
+        let ceil = self.foot - self.leaf_px * 1.2;
+        let p = if p.1 > ceil { (p.0, 2.0 * ceil - p.1) } else { p };
         let from = self.leaves.len();
         self.add_leaf(p, dir);
         if !shown {
@@ -1086,6 +1092,7 @@ pub fn tree(spec: &TreeSpec, area: Rect) -> Vec<Prim> {
         light: (la.cos(), la.sin()),
         centre: (base.0, base.1 - h * 0.65),
         leaf_px: (h * 0.012 * spec.leaves_size.clamp(0.0, 200.0) / 100.0).max(0.6),
+        foot: base.1,
     };
     let up = -std::f32::consts::FRAC_PI_2;
     let r0 = (h * kind.thick * thick).max(0.8);

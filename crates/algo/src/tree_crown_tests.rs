@@ -117,6 +117,25 @@ fn a_higher_leaves_amount_only_adds_leaves_and_moves_nothing() {
     }
 }
 
+#[test]
+fn a_low_oak_has_no_leaves_below_its_trunk() {
+    let area = Rect::new(0, 0, 400, 300);
+    let low = |p: &Prim| match p.shape {
+        Shape::Capsule { a, b, ra, rb } => (a.1 + ra).max(b.1 + rb),
+        Shape::Ellipse { c, rx, ry, .. } => c.1 + rx.max(ry),
+    };
+    for seed in 0..40 {
+        for leaves_amount in [0.0, 50.0, 100.0] {
+            let prims = tree(&TreeSpec { base_tree_type: 1, branches_height: 50.0, leaves_amount, seed, ..Default::default() }, area);
+            let trunk = prims.iter().filter(|p| matches!(p.shape, Shape::Capsule { .. })).map(low).fold(f32::MIN, f32::max);
+            let leaves = prims.iter().filter(|p| matches!(p.shape, Shape::Ellipse { .. })).map(low).fold(f32::MIN, f32::max);
+            assert!(leaves <= trunk + 0.01, "seed {seed} at {leaves_amount}: a leaf reaches {leaves}, below the trunk's {trunk}");
+            // The tree stands where it was asked to: on y = 0.95 of the area.
+            assert!((trunk - 285.0).abs() < 0.5, "seed {seed} at {leaves_amount}: the tree stands at {trunk}");
+        }
+    }
+}
+
 /// Where a tree's primitives lie, in px, over all of them: the mean middle (x, y), its root mean square (x, y), the mean
 /// reach of the long axis (x, y) and the mean width.
 fn layout(prims: &[Prim]) -> [f64; 7] {
