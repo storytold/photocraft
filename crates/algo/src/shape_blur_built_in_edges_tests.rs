@@ -116,6 +116,30 @@ fn bright_pixels_out_of_reach_leave_no_trace() {
     }
 }
 
+/// Samples the faster sums are used for (at most 16, alpha at least 1/70000) out of the kernel's reach leave no trace in a
+/// nearly transparent black pixel, wherever the tile it is read from starts.
+#[test]
+fn samples_below_the_limits_leave_no_trace_from_any_tile_origin() {
+    let alpha = 1.0 / 70_000.0;
+    let mut pixels = vec![[16.0, 0.0, 0.0, 1.0]; 128];
+    pixels.extend(vec![[11.0, 0.0, 0.0, 1.0]; 64]);
+    pixels.push([0.5f32.powi(24), 0.0, 0.0, 1.0]);
+    pixels.extend([[0.0; 4], [0.0; 4], [0.0, 0.0, 0.0, alpha], [0.0; 4]]);
+    let target = 195;
+    for shape in SHAPES {
+        for origin in [0, 1, 7, 64, 128, 190, 192, 193] {
+            let tile = &pixels[origin..];
+            let rect = Rect::new(origin as i32, 0, pixels.len() as i32, 1);
+            let mut src = Image::new(rect, 4);
+            src.data = tile.concat();
+            let ctx = Ctx { bounds: rect, mode: ColorMode::Rgb, alpha: true };
+            let out = Rect::new(target, 0, target + 1, 1);
+            let red = shape_blur(&src, out, &ctx, 1.0, shape)[0];
+            assert!(red.abs() < 1e-5, "{shape:?}, tile from {origin}: {red}");
+        }
+    }
+}
+
 /// A square sums its rows in the order it always did: values that cancel each other out leave the same rest.
 #[test]
 fn a_square_is_the_one_it_was() {

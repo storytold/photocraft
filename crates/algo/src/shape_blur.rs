@@ -43,9 +43,10 @@ pub(crate) fn coverage(r: f32, inside: impl Fn(f32, f32) -> bool) -> Option<Imag
     corners.try_reserve_exact((size + 1).checked_mul(size + 1)?).ok()?;
     corners.extend((0..=size).flat_map(|y| (0..=size).map(move |x| (x, y))).map(|(x, y)| inside(at(x as f32), at(y as f32))));
     let steps: [f32; SAMPLES] = std::array::from_fn(|i| (i as f32 + 0.5) / SAMPLES as f32);
-    let mut data: Vec<f32> = Vec::new();
-    data.try_reserve_exact(size.checked_mul(size)?).ok()?;
-    data.extend((0..size).flat_map(|y| (0..size).map(move |x| (x, y))).map(|(x, y)| {
+    // From the scratch pool, as an `Image` gives its samples back to it; it also frees pooled memory before it gives up.
+    let mut data = photocraft_raster::scratch::try_take_exact(size.checked_mul(size)?, 0.0f32)?;
+    for (i, cover) in data.iter_mut().enumerate() {
+        let (x, y) = (i % size, i / size);
         // The pixel's corners and those of its neighbours: where they agree there is no outline.
         let near = x.saturating_sub(1)..=(x + 2).min(size);
         let mut rows = (y.saturating_sub(1)..=(y + 2).min(size)).filter_map(|cy| corners.get(cy * (size + 1) + near.start()..=cy * (size + 1) + near.end()));
@@ -53,11 +54,12 @@ pub(crate) fn coverage(r: f32, inside: impl Fn(f32, f32) -> bool) -> Option<Imag
         // The heart's cleft ends between the corners of the middle column.
         let middle = x.abs_diff(size / 2) <= 1;
         if size > SMALL && !middle && rows.all(|row| row.iter().all(|corner| *corner == hit)) {
-            return f32::from(hit);
+            *cover = f32::from(hit);
+            continue;
         }
         let hits = steps.iter().flat_map(|sy| steps.iter().map(move |sx| (sx, sy))).filter(|(sx, sy)| inside(at(x as f32 + **sx), at(y as f32 + **sy))).count();
-        hits as f32 / (SAMPLES * SAMPLES) as f32
-    }));
+        *cover = hits as f32 / (SAMPLES * SAMPLES) as f32;
+    }
     Some(Image { rect: Rect::new(0, 0, side, side), ch: 1, data })
 }
 
