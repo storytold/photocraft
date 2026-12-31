@@ -339,7 +339,7 @@ pub(super) fn convert_to_linked_folder(s: &mut Session, ids: &[LayerId], folder:
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (first, folder_path);
+        let _ = (s, first, folder_path);
         return Err(other(format!("cannot write to {folder}: no file system on the web")));
     }
 
