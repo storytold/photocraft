@@ -33,7 +33,22 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .collect();
     let shown = AdjustmentsPanel::new(tl!("Adjustments")).glyphs(GlyphRole::ToolRail).disabled(&disabled).show(ui);
     let Some(kind) = shown.picked else { return };
-    let _ = app.run(&command(kind), json!({}));
+    // Only an Alt-click asks for layer options. Keyboard activation, even with Alt, stays immediate.
+    let alt_click = ui.input(|input| {
+        input.raw.events.iter().any(|event| {
+            matches!(event, egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers }
+                if modifiers.alt && shown.response.rect.contains(*pos))
+        })
+    });
+    let id = command(kind);
+    if alt_click {
+        if let Err(why) = crate::new_layer_ui::open_adjustment(app, &id) {
+            app.ui.status = why;
+            app.ui.status_error = true;
+        }
+    } else {
+        let _ = app.run(&id, json!({}));
+    }
 }
 
 /// The command that adds an adjustment layer of `kind`.
