@@ -818,6 +818,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if command == CONVERT_PROFILE && p.key == "adjustmentLayers" {
                 return false;
             }
+            // Keep scripted byte budgets out of the values remembered for the Auto-Blend dialog.
+            if command == "edit.autoBlendLayers" && p.key == "memoryBudget" {
+                return false;
+            }
             // These optional profile sources belong to scripting and the batch chooser. The
             // generic form cannot express an absent path/XML/boolean and would send invalid defaults.
             if command == photocraft_engine::lens_cmds::LENS && matches!(p.key.as_str(), "profilePath" | "profileXml" | "matchBestProfile") {
