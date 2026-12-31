@@ -21,7 +21,7 @@ pub(crate) const fn code(c: &[u8; 4]) -> i32 {
     i32::from_be_bytes(*c)
 }
 
-const KNOWN: [Known; 58] = [
+const KNOWN: [Known; 59] = [
     Known { class: "GsnB", filter_id: code(b"GsnB"), name: "Gaussian Blur...", command: "filter.blur.gaussianBlur" },
     Known { class: "boxblur", filter_id: 840, name: "Box Blur...", command: "filter.blur.boxBlur" },
     Known { class: "MtnB", filter_id: code(b"MtnB"), name: "Motion Blur...", command: "filter.blur.motionBlur" },
@@ -73,6 +73,7 @@ const KNOWN: [Known; 58] = [
     // Smart Sharpen has a numeric filterID and a stringID class, like Box Blur.
     Known { class: SMART_SHARPEN, filter_id: 1131, name: "Smart Sharpen...", command: "filter.sharpen.smartSharpen" },
     Known { class: "DstS", filter_id: code(b"DstS"), name: "Dust & Scratches...", command: "filter.noise.dustAndScratches" },
+    Known { class: OIL_PAINT, filter_id: 875, name: "Oil Paint...", command: "filter.stylize.oilPaint" },
     Known { class: REDUCE_NOISE, filter_id: 773, name: "Reduce Noise...", command: "filter.noise.reduceNoise" },
     // Distort (Photoshop 27, `corpus`-style check: one smart object per filter saved from Photoshop
     // and read back).
@@ -148,6 +149,41 @@ fn smart_sharpen_params(f: &Descriptor) -> Option<J> {
         Some(Value::Enumerated { type_id, .. }) if type_id.is("presetKindType") => {}
         Some(_) => return None,
     }
+    Some(J::Object(out))
+}
+
+// ---------- Oil Paint ----------
+//
+// Oil Paint (filterID 875): oilPaint { lightingOn bool, stylization doub, cleanliness doub, brushScale doub,
+// microBrush doub, LghD long (the light direction), specularity doub }. The keys and their types are those of the
+// step recorded in an .atn file (#31315); the filter id and this layout have not been checked against a PSD that the
+// reference application saved. Every setting is read; a missing one (what it means in a PSD is not
+// measured), another type or a value outside the dialog's range keeps the entry verbatim.
+
+pub(super) const OIL_PAINT: &str = "oilPaint";
+
+/// The settings as Photoshop writes them, with their PhotoCraft names and the dialog's ranges.
+pub(super) const OIL_PAINT_SETTINGS: [(&str, &str, f64, f64); 5] = [
+    ("stylization", "stylization", 0.1, 10.0),
+    ("cleanliness", "cleanliness", 0.0, 10.0),
+    ("brushScale", "scale", 0.1, 10.0),
+    ("microBrush", "bristleDetail", 0.0, 10.0),
+    ("specularity", "shine", 0.0, 10.0),
+];
+
+/// `filter.stylize.oilPaint` params; `None` for a missing, unknown or out-of-range setting.
+fn oil_paint_params(f: &Descriptor) -> Option<J> {
+    let keys = ["lightingOn", "stylization", "cleanliness", "brushScale", "microBrush", "LghD", "specularity"];
+    if !exact_keys(f, &keys) {
+        return None;
+    }
+    let Some(Value::Boolean(lighting)) = f.get("lightingOn") else { return None };
+    let mut out = Map::new();
+    for (key, ours, lo, hi) in OIL_PAINT_SETTINGS {
+        out.insert(ours.into(), json!(in_range(double(f, key)?, lo, hi)?));
+    }
+    out.insert("lighting".into(), json!(*lighting));
+    out.insert("angle".into(), json!(int_in(f, "LghD", -180, 180)?));
     Some(J::Object(out))
 }
 
@@ -754,6 +790,7 @@ fn pixel_filter_params(class: &str, f: &Descriptor, item: &Descriptor) -> Option
         ("ClrH", Some(f)) => color_halftone_params(f)?,
         ("Embs", Some(f)) => json!({"angle": int(f, "Angl")?, "height": int(f, "Hght")?, "amount": int(f, "Amnt")?}),
         (SMART_SHARPEN, Some(f)) => smart_sharpen_params(f)?,
+        (OIL_PAINT, Some(f)) => oil_paint_params(f)?,
         (REDUCE_NOISE, Some(f)) => reduce_noise_params(f)?,
         ("DstS", Some(f)) => {
             if f.items.iter().any(|(k, _)| !k.is("Rds ") && !k.is("Thsh")) {
