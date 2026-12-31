@@ -1860,6 +1860,7 @@ pub(crate) fn several_layers_refusal(s: &Session) -> Result<()> {
 fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
     crop_ready(s)?;
     several_layers_refusal(s)?;
+    let source = s.active_index().ok_or(EngineError::NoDocument)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = st.doc.clone();
     let fmt = doc.pixel_format();
@@ -1896,44 +1897,45 @@ fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
     }
     let first = s.documents().len();
     let mut out = Vec::new();
-    let mut copies = Vec::new();
-    for (k, f) in found.iter().enumerate() {
-        let (pw, ph) = (f.width.round().max(1.0) as u32, f.height.round().max(1.0) as u32);
-        let corners = f.corners();
-        let hq = Homography::rect_to_quad([0.0, 0.0, pw as f64, ph as f64], corners).and_then(|h| h.inverse());
-        let Some(hm) = hq else { continue };
-        let warped = warp_surface(&flat, canvas, &hm, Interp::Bicubic)?;
-        let keep = Rect::new(0, 0, pw as i32, ph as i32);
-        let mut px = Surface::new(fmt);
-        px.write_region(keep, &warped.read_region(keep));
-        // Opaque, like a scanned print.
-        let n = fmt.channels();
-        let mut data = px.read_region(keep);
-        for q in data.chunks_exact_mut(n) {
-            q[n - 1] = 1.0;
+    let build = (|| -> Result<()> {
+        for (k, f) in found.iter().enumerate() {
+            let (pw, ph) = (f.width.round().max(1.0) as u32, f.height.round().max(1.0) as u32);
+            let x = (f.center[0] - f64::from(pw) / 2.0).round() as i32;
+            let y = (f.center[1] - f64::from(ph) / 2.0).round() as i32;
+            s.set_active(source);
+            let dup = crate::image_cmds::duplicate_with_source(s, &json!({"name": copy_name(&doc.name, k + 1)}))?;
+            let idx = dup["document"].as_u64().map_or(first + k, |i| i as usize);
+            crate::image_cmds::crop_with(
+                s,
+                &json!({
+                    "x": x,
+                    "y": y,
+                    "width": pw,
+                    "height": ph,
+                    "angle": f.angle,
+                    "deleteCroppedPixels": true,
+                }),
+                false,
+            )?;
+            out.push(json!({"document": idx, "width": pw, "height": ph, "angle": f.angle, "center": f.center}));
         }
-        px.write_region(keep, &data);
-        let mut nd = Document::new(copy_name(&doc.name, k + 1), Size::new(pw, ph), doc.mode, doc.depth);
-        nd.icc_profile = doc.icc_profile.clone();
-        nd.resolution_dpi = doc.resolution_dpi;
-        nd.duotone = doc.duotone.clone();
-        let mut bg = Layer::new("Background", LayerContent::Raster(px));
-        bg.locks.transparency = true;
-        bg.locks.position = true;
-        nd.layers.push(bg);
-        copies.push((nd, pw, ph, f));
+        Ok(())
+    })();
+    if let Err(err) = build {
+        while s.documents().len() > first {
+            s.close(s.documents().len() - 1);
+        }
+        s.set_active(source);
+        return Err(err);
     }
-    // The run uses up the selection (#29955). Every copy is ready, so a failure above kept it, and the scan is still
-    // the active document until the first copy is added.
-    if doc.selection.is_some() && !copies.is_empty() {
+    // The run uses up the selection (#29955). Every copy is ready, so a failure above kept it, and we switch back to
+    // the scan to drop its selection in one undoable step.
+    if doc.selection.is_some() && !out.is_empty() {
+        s.set_active(source);
         s.edit("Crop and Straighten Photos", |doc, _| {
             doc.selection = None;
             Ok(())
         })?;
-    }
-    for (nd, pw, ph, f) in copies {
-        let idx = s.add_unsaved_document(nd);
-        out.push(json!({"document": idx, "width": pw, "height": ph, "angle": f.angle, "center": f.center}));
     }
     // The first copy is in front afterwards, not the last one (#29950).
     if s.documents().len() > first {
@@ -1999,6 +2001,8 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod crop_straighten_active_document_tests;
+#[cfg(test)]
+mod crop_straighten_layers_tests;
 #[cfg(test)]
 mod crop_straighten_names_tests;
 #[cfg(test)]

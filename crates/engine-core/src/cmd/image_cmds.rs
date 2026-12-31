@@ -1317,7 +1317,7 @@ pub fn crop_deletes_always(mode: ColorMode) -> bool {
     matches!(mode, ColorMode::Indexed | ColorMode::Bitmap | ColorMode::Multichannel)
 }
 
-fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value> {
+pub(crate) fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value> {
     let delete = match p.get("deleteCroppedPixels") {
         None | Some(Value::Null) => true,
         Some(Value::Bool(value)) => *value,
@@ -2471,7 +2471,7 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
 /// document in [`crate::DocState`].
 /// A wrapper, so the pin stays out of `duplicate`: main's #14680 fix ends that function, and a line
 /// inside it would conflict when main is merged in.
-fn duplicate_with_source(s: &mut Session, p: &Value) -> Result<Value> {
+pub(crate) fn duplicate_with_source(s: &mut Session, p: &Value) -> Result<Value> {
     let samplers = s.active().map(|d| d.color_samplers.clone()).unwrap_or_default();
     let slices_locked = s.slices_locked();
     let out = duplicate(s, p)?;
