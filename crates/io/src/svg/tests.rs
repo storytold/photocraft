@@ -1809,3 +1809,15 @@ fn every_raster_refusal_reason_is_reported_once() {
     assert_eq!(dropped("rasterising limit"), 1, "{:?}", result.warnings);
     assert_eq!(dropped("too much memory"), 1, "{:?}", result.warnings);
 }
+
+/// Reading a drawing's canvas bounds allocates no pixels, so canvases past the 24 MP raster
+/// limit still measure cleanly while parse-time XML and byte budgets remain in force (#29941).
+#[test]
+fn canvas_bounds_measures_past_24mp_while_keeping_parse_limits() {
+    let huge = format!("<svg {NS} width=\"5120\" height=\"5120\"><rect width=\"5120\" height=\"5120\" fill=\"red\"/></svg>");
+    assert_eq!(canvas_bounds(huge.as_bytes(), MAX_RASTER_PIXELS).unwrap(), Rect::new(0, 0, 5120, 5120));
+    assert!(bounded_canvas_bounds(huge.as_bytes(), MAX_RASTER_PIXELS).is_err());
+
+    let deep = format!("<svg {NS} width=\"10\" height=\"10\">{}{}</svg>", "<g>".repeat(MAX_XML_DEPTH + 2), "</g>".repeat(MAX_XML_DEPTH + 2));
+    assert!(canvas_bounds(deep.as_bytes(), MAX_RASTER_PIXELS).is_err());
+}

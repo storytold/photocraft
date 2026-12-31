@@ -1101,6 +1101,20 @@ pub fn bounded_canvas_bounds(bytes: &[u8], max_cached_pixels: u64) -> Result<Rec
     })
 }
 
+/// The canvas bounds [`rasterize_bounded`] measures the drawing against, found without allocating
+/// any pixels. It applies the same bounded parse (source byte limit, XML depth, decoded-image and
+/// nested-SVG budgets) as [`rasterize_bounded`], without rejecting a canvas whose area exceeds
+/// `max_decoded_pixels`: [`rasterize_bounded`] enforces the pixel budget on the scaled render
+/// result, so a drawing with a canvas over 24 MP can still be placed and rendered at a smaller
+/// scale, and its bounds are needed for Free Transform, Warp and PSD placement restatement.
+pub fn canvas_bounds(bytes: &[u8], max_decoded_pixels: u64) -> Result<Rect, IoError> {
+    on_svg_stack(|| {
+        let (parsed, _) = parse_bounded_inner(bytes, max_decoded_pixels)?;
+        let cv = canvas(&parsed.tree, &mut Vec::new());
+        Ok(Rect::from_size(cv.size))
+    })
+}
+
 /// Parse (bounded when `max_cached_pixels` is set) and convert to layers; see [`import_parsed_with_limits`].
 fn import_svg_inner(
     name: &str,
