@@ -1568,6 +1568,38 @@ fn equalize_step_naming_a_shown_layer_opens_its_dialog_over_a_hidden_active_laye
     assert!(gray(&app, 12, 1) < 0.05, "OK equalized the named layer");
 }
 
+/// OK on a step naming a pixel layer equalizes that layer's pixels while an adjustment layer with a mask is active: the
+/// active layer's mask target doesn't carry over to the named layer, so OK does what the step does without its dialog.
+#[test]
+fn equalize_step_naming_a_pixel_layer_ignores_the_active_adjustment_layers_mask() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("layer.new.layer", json!({"name": "A"})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 8})).unwrap();
+    app.run("edit.fill", json!({"color": [0.4, 0.4, 0.4]})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 8, "width": 16, "height": 8})).unwrap();
+    app.run("edit.fill", json!({"color": [0.5, 0.5, 0.5]})).unwrap();
+    let a = app.session.active().unwrap().active_layer.unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    let adjustment = app.session.active().unwrap().active_layer.unwrap();
+    assert!(app.session.active().unwrap().doc.layer(adjustment).unwrap().mask.is_some(), "the adjustment layer has a mask");
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
+    let mut action = new_action("Equalize", vec![(crate::equalize_ui::COMMAND.into(), json!({"selectedAreaOnly": false, "layer": "A"}))]);
+    action.dialogs.insert(0);
+    add_action(&mut app, action);
+    let gray = |app: &PhotocraftApp, x: i32, y: i32| app.session.active().unwrap().doc.layer(a).unwrap().surface().unwrap().pixel(x, y)[0];
+    let mask = |app: &PhotocraftApp| app.session.active().unwrap().doc.layer(adjustment).unwrap().mask.clone();
+    let mask_before = mask(&app);
+
+    let result = play(&mut app, &json!({"action": "Equalize"})).unwrap();
+    let id = result["paused"]["dialog"].as_u64().expect("the step waits at its dialog");
+    answer_ok(&mut app, id).unwrap();
+    assert!(gray(&app, 12, 1) < 0.05, "OK equalized the named layer's pixels");
+    assert!(app.session.active().unwrap().doc.layer(a).unwrap().mask.is_none(), "the named layer got no mask");
+    assert!(mask(&app) == mask_before, "the active adjustment layer's mask is unchanged");
+}
+
 /// Without a selection Record Again shows the command's plain form: OK unchanged keeps the recorded setting (#30381).
 #[test]
 fn record_again_on_an_equalize_step_without_a_selection_keeps_its_setting() {
