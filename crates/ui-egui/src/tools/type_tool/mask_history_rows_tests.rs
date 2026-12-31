@@ -84,7 +84,9 @@ fn the_history_copy_picker_follows_the_panel_while_a_mask_is_typed() {
     type_mask(&mut app);
     let key = current_key(&app).unwrap();
     let HistoryKey::State(current) = key else { panic!("the current row is a state") };
+    ctx.input_mut(|i| i.modifiers.alt = true);
     crate::panels::history::apply(&mut app, HistoryEvent::NewDocument);
+    ctx.input_mut(|i| i.modifiers.alt = false);
     let dialog = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.key.as_deref().is_some_and(crate::dialogs::history_copy::owns));
     let dialog = dialog.expect("the picker is open");
     assert_eq!(dialog.fields.unwrap().get("historyState").and_then(|v| v.as_str()), Some(current.to_string().as_str()), "the panel's current row");

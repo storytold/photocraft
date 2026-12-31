@@ -80,7 +80,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
     if !ITEMS.iter().flatten().any(|&id| id == command.id) {
         return false;
     }
-    // New Document is the footer button's action: both choose the state in the picker (outside a recording).
+    // New Document shares the footer button's action, including the local input check.
     if command.id == "history.newDocument" {
         crate::panels::history::apply(app, craft::ui::patterns::panels::HistoryEvent::NewDocument);
         return true;

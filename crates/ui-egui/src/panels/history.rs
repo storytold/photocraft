@@ -258,20 +258,14 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
             ("history.newSnapshot", json!({}))
         }
         HistoryEvent::NewDocument => {
-            // Held before its picker opens, not only when the picked state runs.
             if waits || crate::retouch_ui::wait::blocks(app, "history.newDocument") {
                 return;
             }
-            // Keep the existing recordable command while Actions is recording. A picker
-            // choice refers to this document's retained history and requires local confirmation.
-            if app.session.recording.target.is_none() {
-                if let Err(reason) = crate::dialogs::history_copy::open(app) {
-                    app.ui.status = reason.as_str().to_owned();
-                    app.ui.status_error = true;
-                }
-                return;
+            if let Err(reason) = crate::dialogs::history_copy::open(app) {
+                app.ui.status = reason.as_str().to_owned();
+                app.ui.status_error = true;
             }
-            ("history.newDocument", json!({}))
+            return;
         }
         _ => return,
     };
@@ -356,3 +350,7 @@ fn forget_stale_selection(app: &mut PhotocraftApp) {
 #[cfg(test)]
 #[path = "layers_opacity_history_name_tests.rs"]
 mod layers_opacity_history_name_tests;
+
+#[cfg(test)]
+#[path = "history_new_document_tests.rs"]
+mod history_new_document_tests;
