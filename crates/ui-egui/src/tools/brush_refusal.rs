@@ -404,7 +404,9 @@ fn named_group_alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<St
         Tool::Eraser => (GROUP, tl!("eraser")),
         // Measured with a sampled source and Sample: Current Layer. Pattern mode reads no source, and the source is the
         // active Clone Source slot's, the one the stroke reads.
-        Tool::Healing if options.healing_source == "sampled" && options.clone_sample == "current" && app.session.presets().clone.active().source.is_some() => {
+        Tool::Healing
+            if options.healing_source == "sampled" && options.healing_sample == "current" && app.session.presets().clone.active().source.is_some() =>
+        {
             (CLONE_STAMP_GROUP, tl!("healing brush"))
         }
         _ => return None,

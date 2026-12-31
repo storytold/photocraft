@@ -503,7 +503,7 @@ fn click_tool(app: &mut PhotocraftApp, tool: Tool, at: [f64; 2]) -> bool {
                 "contiguous": o.bucket_contiguous,
                 "antiAlias": o.bucket_anti_alias,
                 "sampleAllLayers": o.sample_all.paint_bucket,
-                "opacity": o.fill_opacity,
+                "opacity": o.bucket_opacity,
                 "contents": contents,
                 "mode": mode,
                 "target": paint_target(app),

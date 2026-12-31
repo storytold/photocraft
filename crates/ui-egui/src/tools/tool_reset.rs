@@ -356,6 +356,14 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         (strength) => {
             "blur_strength"
         };
+        // Gradient's, by its stored name; [`ToolOptions::fill_opacity`] says why.
+        (fill_opacity) => {
+            "gradient_opacity"
+        };
+        // Clone Stamp's, by its stored name; [`ToolOptions::clone_sample`] says why.
+        (clone_sample) => {
+            "clone_stamp_sample"
+        };
         ($f:ident) => {
             stringify!($f)
         };
@@ -430,7 +438,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             fill_opacity
         ),
         Tool::PaintBucket => {
-            reset!(bucket_fill_pattern, bucket_blend_mode, bucket_clear, bucket_behind, fill_opacity, bucket_tolerance, bucket_anti_alias, bucket_contiguous)
+            reset!(bucket_fill_pattern, bucket_blend_mode, bucket_clear, bucket_behind, bucket_opacity, bucket_tolerance, bucket_anti_alias, bucket_contiguous)
         }
         Tool::OutlineFill => reset!(
             outline_fill_blend_mode,
@@ -454,7 +462,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::Hand => reset!(hand_scroll_all),
         Tool::RotateView => reset!(rotate_all_windows),
         Tool::SpotHealing => reset!(spot_type, spot_mode),
-        Tool::Healing => reset!(healing_aligned, clone_sample, healing_ignore_adjustments, healing_replace, healing_source, healing_pattern),
+        Tool::Healing => reset!(healing_aligned, healing_sample, healing_ignore_adjustments, healing_replace, healing_source, healing_pattern),
         Tool::Patch => reset!(patch_mode, patch_transparent, patch_diffusion, patch_content_aware, patch_structure, patch_color),
         Tool::ContentAwareMove => reset!(cam_mode, cam_structure, cam_color, cam_transform_on_drop),
         Tool::RedEye => reset!(red_eye_pupil_size, red_eye_darken),

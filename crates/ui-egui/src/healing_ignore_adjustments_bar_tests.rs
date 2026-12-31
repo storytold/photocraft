@@ -26,7 +26,7 @@ fn ignore_adjustments_toggle_follows_sample_and_supports_keyboard_activation() {
     }
     assert!(!h.state().ui.tool_options.healing_ignore_adjustments);
 
-    h.state_mut().ui.tool_options.clone_sample = "currentAndBelow".into();
+    h.state_mut().ui.tool_options.healing_sample = "currentAndBelow".into();
     h.run_steps(3);
     let toggle = h.get_by_role_and_label(Role::Button, TOGGLE);
     assert!(!toggle.accesskit_node().is_disabled());
@@ -37,7 +37,7 @@ fn ignore_adjustments_toggle_follows_sample_and_supports_keyboard_activation() {
     assert_eq!(h.get_by_role_and_label(Role::Button, TOGGLE).accesskit_node().toggled(), Some(Toggled::True));
     assert_eq!(super::clone_params(h.state()).unwrap()["ignoreAdjustments"], true);
 
-    h.state_mut().ui.tool_options.clone_sample = "all".into();
+    h.state_mut().ui.tool_options.healing_sample = "all".into();
     h.run_steps(3);
     assert!(!h.get_by_role_and_label(Role::Button, TOGGLE).accesskit_node().is_disabled());
     h.state_mut().ui.tool = Tool::CloneStamp;
@@ -73,7 +73,7 @@ fn ignoring_adjustments_refreshes_the_source_overlay_at_the_same_pointer_positio
     app.run("cloneSource.set", json!({"source": [16, 16]})).unwrap();
     app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
-    app.ui.tool_options.clone_sample = "all".into();
+    app.ui.tool_options.healing_sample = "all".into();
     let preview = |app: &mut crate::PhotocraftApp| {
         let source = crate::canvas::strokes::clone_source(app, [32.0, 32.0]).unwrap();
         let size = source.size();

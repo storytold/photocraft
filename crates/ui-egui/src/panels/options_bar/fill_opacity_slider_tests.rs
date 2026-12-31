@@ -30,7 +30,7 @@ fn the_opacity_arrow_opens_a_slider_that_sets_the_field_without_a_history_step()
     h.run_steps(4);
     assert_eq!(h.query_all_by_role(Role::Slider).count(), sliders + 1, "the arrow opens the slider");
     let past = h.state().session.active().unwrap().history.past_len();
-    let before = h.state().ui.tool_options.fill_opacity;
+    let before = h.state().ui.tool_options.bucket_opacity;
     let track = h.query_all_by_role(Role::Slider).map(|n| n.rect()).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
     let at = egui::pos2(track.left() + track.width() * 0.25, track.center().y);
     h.hover_at(at);
@@ -38,7 +38,7 @@ fn the_opacity_arrow_opens_a_slider_that_sets_the_field_without_a_history_step()
     h.run_steps(2);
     h.drop_at(at);
     h.run_steps(2);
-    let after = h.state().ui.tool_options.fill_opacity;
+    let after = h.state().ui.tool_options.bucket_opacity;
     assert!(after < before && (1.0..=100.0).contains(&after), "dragging left lowers the field from {before}, got {after}");
     assert_eq!(h.state().session.active().unwrap().history.past_len(), past, "no history state");
 }

@@ -27,12 +27,13 @@ fn typed(tool: Tool, digits: &[usize]) -> f32 {
     app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
     app.ui.tool = tool;
     app.ui.tool_options.fill_opacity = 50.0;
+    app.ui.tool_options.bucket_opacity = 50.0;
     for (i, d) in digits.iter().enumerate() {
         let mut f = test_fired(DIGITS[*d].into());
         f.time = i as f64 * 0.1;
         assert!(fired(&mut app, &f), "{tool:?} takes digit {d}");
     }
-    app.ui.tool_options.fill_opacity
+    if tool == Tool::PaintBucket { app.ui.tool_options.bucket_opacity } else { app.ui.tool_options.fill_opacity }
 }
 
 #[test]

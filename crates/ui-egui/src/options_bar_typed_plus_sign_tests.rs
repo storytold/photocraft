@@ -19,6 +19,7 @@ fn bar(tool: Tool) -> H {
     app.ui.tool_options.set_feather(Tool::RectMarquee, 10.0);
     app.ui.tool_options.bucket_tolerance = 10.0;
     app.ui.tool_options.fill_opacity = 50.0;
+    app.ui.tool_options.bucket_opacity = 50.0;
     app.session.tools.brush.opacity = 0.5;
     app.session.tools.brush.flow = 0.5;
     crate::theme::install_fonts(app.ctx());
@@ -87,7 +88,7 @@ fn leading_plus_sets_feather_and_opacity_instead_of_adding() {
         let mut h = bar(tool);
         type_into(&mut h, "Opacity", "+4");
         assert_eq!(field(&h, "Opacity").accesskit_node().numeric_value(), Some(4.0));
-        let stored = if tool == Tool::PaintBucket { h.state().ui.tool_options.fill_opacity } else { h.state().session.tools.brush.opacity * 100.0 };
+        let stored = if tool == Tool::PaintBucket { h.state().ui.tool_options.bucket_opacity } else { h.state().session.tools.brush.opacity * 100.0 };
         assert!((stored - 4.0).abs() < 1e-5);
     }
 }
