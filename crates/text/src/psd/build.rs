@@ -33,23 +33,27 @@ fn flag_feature(s: &CharStyle, tag: &str) -> Option<bool> {
     s.features.iter().find(|f| f.tag == tag).map(|f| f.value == 1 || (tag == "calt" && f.value > 0))
 }
 
+fn scaled(v: f32, k: f32) -> E {
+    E::Real(f64::from(v) / f64::from(k))
+}
+
 pub(crate) fn style_sheet_data(s: &CharStyle, font: usize, k: f32) -> E {
     let (color_type, values) = fill_color(&s.color);
     let mut opentype: Vec<(String, E)> =
         OPENTYPE_KEYS.iter().filter(|(_, tag)| flag_feature(s, tag) == Some(true)).map(|(key, _)| (key.to_string(), E::Bool(true))).collect();
     let mut dict = vec![
         ("Font".into(), E::Int(font as i64)),
-        ("FontSize".into(), real(s.size_pt / k)),
+        ("FontSize".into(), scaled(s.size_pt, k)),
         ("FauxBold".into(), E::Bool(s.faux_bold)),
         ("FauxItalic".into(), E::Bool(s.faux_italic)),
         ("AutoLeading".into(), E::Bool(s.leading_pt.is_none())),
-        ("Leading".into(), real(s.leading_pt.unwrap_or(0.0) / k)),
+        ("Leading".into(), scaled(s.leading_pt.unwrap_or(0.0), k)),
         ("HorizontalScale".into(), real(s.horizontal_scale)),
         ("VerticalScale".into(), real(s.vertical_scale)),
         ("Tracking".into(), E::Int(s.tracking.round() as i64)),
         ("AutoKerning".into(), E::Bool(s.kerning != Kerning::Off)),
         ("Kerning".into(), E::Int(kern_units(s.kern))),
-        ("BaselineShift".into(), real(s.baseline_shift_pt / k)),
+        ("BaselineShift".into(), scaled(s.baseline_shift_pt, k)),
         (
             "FontCaps".into(),
             E::Int(match s.caps {
@@ -91,11 +95,11 @@ pub(crate) fn paragraph_properties(p: &ParagraphStyle, k: f32) -> E {
     };
     let mut items = vec![
         ("Justification".into(), E::Int(j)),
-        ("FirstLineIndent".into(), real(p.first_line_indent_pt / k)),
-        ("StartIndent".into(), real(p.start_indent_pt / k)),
-        ("EndIndent".into(), real(p.end_indent_pt / k)),
-        ("SpaceBefore".into(), real(p.space_before_pt / k)),
-        ("SpaceAfter".into(), real(p.space_after_pt / k)),
+        ("FirstLineIndent".into(), scaled(p.first_line_indent_pt, k)),
+        ("StartIndent".into(), scaled(p.start_indent_pt, k)),
+        ("EndIndent".into(), scaled(p.end_indent_pt, k)),
+        ("SpaceBefore".into(), scaled(p.space_before_pt, k)),
+        ("SpaceAfter".into(), scaled(p.space_after_pt, k)),
         ("AutoHyphenate".into(), E::Bool(p.hyphenate)),
         ("HyphenatedWordSize".into(), E::Int(i64::from(p.hyphenate_word_size))),
         ("PreHyphen".into(), E::Int(i64::from(p.hyphenate_after_first))),

@@ -196,3 +196,22 @@ fn a_four_decimal_size_at_72_ppi_keeps_its_precision_after_reopen() {
     let chr = once.text_styles.char_overrides(&run, None, "Inter");
     assert!(chr.is_empty(), "no character override: {chr:?}");
 }
+
+#[test]
+fn a_four_decimal_size_at_300_ppi_keeps_its_precision_after_reopen() {
+    let mut doc = document(TextStyles::default(), None);
+    doc.text_styles.basic.char_attrs = attrs(json!({"size_pt": 512.0015}));
+    let base = doc.text_styles.resolve_char(None, None, "Inter");
+    let para = doc.text_styles.resolve_para(None);
+    let LayerContent::Text(t) = &mut doc.layers[0].content else { panic!("a type layer") };
+    t.runs[0].style = base;
+    t.paragraphs[0].style = para;
+    t.sync_summary();
+    let once = reopened(&doc);
+    let LayerContent::Text(back) = &once.layers[0].content else { panic!("a type layer") };
+    assert_eq!(back.runs[0].style.size_pt, 512.0015_f32);
+    let mut run = back.runs[0].style.clone();
+    run.postscript_name = None;
+    let chr = once.text_styles.char_overrides(&run, None, "Inter");
+    assert!(chr.is_empty(), "no character override: {chr:?}");
+}
