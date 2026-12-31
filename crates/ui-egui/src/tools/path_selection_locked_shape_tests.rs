@@ -48,15 +48,15 @@ fn selected(app: &PhotocraftApp) -> Vec<LayerId> {
 
 #[test]
 fn a_click_on_a_lock_all_shape_deselects_the_layers_like_empty_canvas() {
-    // Inside the shape, then on its outline.
-    for x in [200.0, 100.0] {
+    // Inside the shape, then on its outline, off the scale box's handles (they keep the press with this tool).
+    for (x, y) in [(200.0, 150.0), (100.0, 128.0)] {
         let (mut app, locked, _, red) = setup(json!({"all": true}), json!(null));
         for active in [red, locked] {
             app.run("layer.select", json!({"layer": active.0})).unwrap();
             let before = steps(&app);
-            click(&mut app, x, 150.0);
-            assert!(selected(&app).is_empty(), "x {x}, {active:?} active: the click deselects every layer: {:?}", selected(&app));
-            assert_eq!(steps(&app), before, "x {x}: no History step");
+            click(&mut app, x, y);
+            assert!(selected(&app).is_empty(), "at {x},{y}, {active:?} active: the click deselects every layer: {:?}", selected(&app));
+            assert_eq!(steps(&app), before, "at {x},{y}: no History step");
         }
     }
 }
