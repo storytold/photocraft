@@ -584,6 +584,9 @@ mod tests {
         assert!(!centre_on(&mut app, [20.0, 20.0]));
     }
 
+    /// Tall enough for all of Lighting Effects: on a shorter screen its pane is scrolled out of view.
+    const SCREEN: egui::Rect = egui::Rect { min: Pos2::ZERO, max: Pos2::new(1000.0, 2000.0) };
+
     /// Lighting Effects open over a white 64 x 48 document, its pane shown.
     fn lighting_effects() -> (Box<PhotocraftApp>, DialogId) {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -599,7 +602,7 @@ mod tests {
     /// One pass of `dialogs::run` with `events`.
     fn pass(app: &mut PhotocraftApp, events: Vec<egui::Event>) {
         let ctx = app.ctx().clone();
-        let screen_rect = Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 900.0)));
+        let screen_rect = Some(SCREEN);
         ctx.run_ui(egui::RawInput { events, screen_rect, ..Default::default() }, |ui| crate::dialogs::run(app, ui)).textures_delta.clear();
     }
 
@@ -620,7 +623,7 @@ mod tests {
         let ctx = app.ctx().clone();
         let cache: Cache = ctx.data_mut(|d| d.get_temp(egui::Id::unique(("filter-preview-ui", id.value())))).expect("the pane has a picture");
         let shown: Vec<egui::TextureId> = [&cache.filtered, &cache.original].into_iter().flatten().map(|c| c.tex.id()).collect();
-        let screen_rect = Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 900.0)));
+        let screen_rect = Some(SCREEN);
         let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| crate::dialogs::run(app, ui));
         out.textures_delta.clear();
         let painted = |shape: &egui::Shape| shown.contains(&shape.texture_id()).then(|| shape.visual_bounding_rect());
