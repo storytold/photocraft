@@ -110,16 +110,31 @@ fn click_effect(s: &Session) -> Option<(LayerId, Drop)> {
 
 const SELECT: &str = "pattern.presets.select";
 
-fn applies(p: &Value) -> bool {
-    p.get("applyToLayer").and_then(Value::as_bool).unwrap_or(true)
+fn applies(p: &Value) -> Result<bool> {
+    match p.get("applyToLayer") {
+        None | Some(Value::Null) => Ok(true),
+        Some(Value::Bool(apply)) => Ok(*apply),
+        Some(_) => Err(bad(SELECT, "\"applyToLayer\" must be true or false")),
+    }
+}
+
+/// The pattern `pattern.presets.select` with `p` names: the library pattern with that id, which is what the panel sends,
+/// whatever the document calls its own patterns; else one found by id or name as everywhere.
+fn clicked(s: &Session, p: &Value) -> Result<Pattern> {
+    let key = str_param(p, "pattern").ok_or_else(|| bad(SELECT, "\"pattern\" must be the id or name of a pattern"))?;
+    match s.patterns.items.iter().find(|pattern| pattern.id == key) {
+        Some(saved) => crate::pattern_cmds::full(s, saved).map_err(|e| bad(SELECT, e)),
+        None => pattern_key(s, p, SELECT),
+    }
 }
 
 /// The edit `pattern.presets.select` with `p` makes, with the pattern it uses, once nothing speaks against it: a pattern too
 /// large to paint is refused, as for a drop, and the session's authorization hook is asked for the command that makes the
-/// same edit. A Pattern Fill layer takes any pattern, as before.
+/// same edit. A Pattern Fill layer takes any pattern, as before. A pattern whose id another one of the document has is copied
+/// in under an id of its own.
 fn click(s: &Session, p: &Value) -> Result<Option<(LayerId, Drop, Pattern)>> {
-    let Some((id, effect)) = click_effect(s).filter(|_| applies(p)) else { return Ok(None) };
-    let pat = pattern_key(s, p, SELECT)?;
+    let Some((id, effect)) = click_effect(s).filter(|_| matches!(applies(p), Ok(true))) else { return Ok(None) };
+    let pat = crate::pattern_cmds::own_id(s, clicked(s, p)?).map_err(|e| bad(SELECT, e))?;
     let pat = if matches!(effect, Drop::Replace) { pat } else { crate::pattern_cmds::paintable(SELECT, pat)? };
     if let Some(gate) = s.authorize {
         gate(effect.command(), &json!({"pattern": pat.id, "layer": id.0}))?;
@@ -135,26 +150,39 @@ pub(crate) fn authorize_click(s: &Session, id: &str, p: &Value) -> Result<()> {
 
 /// Whether `pattern.presets.select` with `p` changes no layer and only selects the pattern: a floating selection stays then.
 pub(crate) fn only_selects(s: &Session, id: &str, p: &Value) -> bool {
-    id == SELECT && (!applies(p) || click_effect(s).is_none() && active_pattern_fill(s).is_none())
+    id == SELECT && (!matches!(applies(p), Ok(true)) || click_effect(s).is_none() && active_pattern_fill(s).is_none())
 }
 
 fn select(s: &mut Session, p: &Value) -> Result<Value> {
-    let pat = pattern_key(s, p, SELECT)?;
+    let pat = clicked(s, p)?;
+    let apply = applies(p)?;
     let mut out = json!({"pattern": pat.id, "name": pat.display_name()});
+    // The pattern is the selected one only once the layer has it.
     if let Some((id, effect, painted)) = click(s, p)? {
+        let first_effect = matches!(effect, Drop::Overlay) && s.active().and_then(|st| st.doc.layer(id)).is_some_and(|l| l.effects.items.is_empty());
         out["layer"] = json!(drop_on(s, id, &effect, &painted, &json!({}))?.0);
-        s.presets_mut().pattern = Some(pat.id);
-        return Ok(out);
-    }
-    s.presets_mut().pattern = Some(pat.id.clone());
-    if applies(p)
-        && let Some(id) = active_pattern_fill(s)
-    {
+        if first_effect {
+            show_first_effect(s, id);
+        }
+    } else if apply && let Some(id) = active_pattern_fill(s) {
         // A locked fill layer, or a colour mode, that was not measured.
-        s.edit("Change Pattern Fill", |doc, _| replace_pattern(doc, id, &pat))?;
+        let painted = crate::pattern_cmds::own_id(s, pat.clone()).map_err(|e| bad(SELECT, e))?;
+        s.edit("Change Pattern Fill", |doc, _| replace_pattern(doc, id, &painted))?;
         out["layer"] = json!(id.0);
     }
+    s.presets_mut().pattern = Some(pat.id);
     Ok(out)
+}
+
+/// Opens or closes the effects list of layer `id`, which just got its first effect, as the Layers panel's Expand New
+/// Effects says and the Layer Style commands do.
+fn show_first_effect(s: &mut Session, id: LayerId) {
+    let expand = crate::commands::layer_panel_option(s, "expandNewEffects", true);
+    let Some(st) = s.active_mut() else { return };
+    st.fx_collapsed.retain(|layer| *layer != id);
+    if !expand {
+        st.fx_collapsed.push(id);
+    }
 }
 
 /// Gives the Pattern Fill layer `id` the pattern `pat`, placed as the old one.
@@ -453,7 +481,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Select Pattern",
             menu: &[],
             shortcut: None,
-            params: r##"{"pattern":id|name,"applyToLayer":bool=true (also applies it to the active layer, as a click in the Patterns panel: a pixel layer, smart object, group or adjustment layer gets a clipped Pattern Fill layer above it, a Pattern Fill layer and a shape take the pattern, a type layer gets a Pattern Overlay; the Background and a fully locked layer stay as they are)} → {pattern,name,layer?} (Fill and new Pattern Fill layers default to it)"##,
+            params: r##"{"pattern":id|name,"applyToLayer":bool=true (also applies it to the active layer, as a click in the Patterns panel: a pixel layer, smart object, group or adjustment layer gets a clipped Pattern Fill layer above it, a Pattern Fill layer and a shape take the pattern, a type layer gets a Pattern Overlay; the Background and a fully locked layer stay as they are, but a locked Pattern Fill layer still takes the pattern, also in colour modes where the others only select it)} → {pattern,name,layer?} (Fill defaults to it; a new Pattern Fill layer starts from the library's first pattern)"##,
             enabled: always,
             run: select,
             journal: true,

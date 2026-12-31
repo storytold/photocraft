@@ -176,7 +176,7 @@ pub fn ensure_in_doc(doc: &mut Document, pat: &Pattern) {
 /// own); copied in under that id it would be skipped, and the effect would draw the document's
 /// pattern (#9805). Such a pattern takes the id of a document pattern with the same pixels, else
 /// a new one made from its name and pixels; an error when even that id is taken.
-fn own_id(s: &Session, pat: Pattern) -> std::result::Result<Pattern, String> {
+pub(crate) fn own_id(s: &Session, pat: Pattern) -> std::result::Result<Pattern, String> {
     let Some(d) = s.active() else { return Ok(pat) };
     let same = |p: &Pattern| (p.width, p.height, &p.surface) == (pat.width, pat.height, &pat.surface);
     if d.doc.patterns.iter().all(|p| p.id != pat.id || same(p)) {

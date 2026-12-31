@@ -1,6 +1,6 @@
 //! #31571: a click on a pattern in the Patterns panel applies it to the active layer, in one history step.
 
-use photocraft_doc::{BlendMode, Document, Effect, Fill, LayerContent, LayerId};
+use photocraft_doc::{BlendMode, Document, Effect, Fill, LayerContent, LayerId, Pattern};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -239,5 +239,82 @@ fn choosing_a_pattern_leaves_a_floating_selection_floating() {
         s.execute("pattern.presets.select", params).unwrap();
         assert!(s.active().unwrap().floating.is_some(), "{what}");
         assert_eq!(history(&s), steps, "{what}");
+    }
+}
+
+/// The library pattern `name`.
+fn library(s: &Session, name: &str) -> Pattern {
+    s.patterns.items.iter().find(|pattern| pattern.name == name).unwrap().clone()
+}
+
+/// The pattern the Pattern Fill layer `id` paints.
+fn painted(s: &Session, id: LayerId) -> Pattern {
+    let LayerContent::Fill(Fill::Pattern { id, .. }) = &doc(s).layer(id).unwrap().content else { panic!("no pattern fill") };
+    doc(s).patterns.iter().find(|pattern| pattern.id == *id).unwrap().clone()
+}
+
+/// The panel sends the library's id. A pattern of the document that has it as its name, or as its id, is another one.
+#[test]
+fn the_library_pattern_clicked_wins_over_the_documents() {
+    for same_id in [false, true] {
+        let mut s = session(json!({}));
+        new_layer(&mut s);
+        let (bricks, dots) = (library(&s, "Bricks"), library(&s, "Dots"));
+        let other = if same_id { Pattern { id: bricks.id.clone(), ..dots } } else { Pattern { id: "own".into(), name: bricks.id.clone(), ..dots } };
+        s.edit("Pattern", |doc, _| {
+            doc.patterns.push(other.clone());
+            Ok(())
+        })
+        .unwrap();
+        let fill = click(&mut s, &bricks.id, "New Pattern Fill Layer");
+        assert!(painted(&s, fill).surface == bricks.surface, "same id: {same_id}");
+        assert!(doc(&s).patterns.contains(&other), "the document keeps its own");
+        assert_eq!(super::current(&s).unwrap().id, bricks.id);
+    }
+}
+
+/// A locked Pattern Fill layer that cannot take the pattern leaves the one selected before.
+#[test]
+fn a_failed_change_keeps_the_selected_pattern() {
+    let mut s = session(json!({}));
+    s.execute("layer.newFillLayer.pattern", json!({"pattern": "Dots"})).unwrap();
+    s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+    s.execute("pattern.presets.select", json!({"pattern": "Dots", "applyToLayer": false})).unwrap();
+    let (bricks, dots) = (library(&s, "Bricks"), library(&s, "Dots"));
+    // Both ids the pattern could be copied in under are taken.
+    let copy = Pattern::new(format!("{}\u{0}copy", bricks.name), bricks.surface.clone(), bricks.width, bricks.height).id;
+    s.edit("Patterns", |doc, _| {
+        doc.patterns.extend([bricks.id.clone(), copy].map(|id| Pattern { id, ..dots.clone() }));
+        Ok(())
+    })
+    .unwrap();
+    let steps = history(&s);
+    s.execute("pattern.presets.select", json!({"pattern": bricks.id})).unwrap_err();
+    assert_eq!(history(&s), steps);
+    assert_eq!(super::current(&s).unwrap().display_name(), "Dots");
+}
+
+#[test]
+fn a_wrong_pattern_or_flag_is_refused() {
+    let mut s = session(json!({}));
+    new_layer(&mut s);
+    let steps = history(&s);
+    for params in [json!({}), json!({"pattern": " "}), json!({"pattern": 7}), json!({"pattern": "Bricks", "applyToLayer": "false"})] {
+        assert!(s.execute("pattern.presets.select", params.clone()).is_err(), "{params}");
+    }
+    assert_eq!(history(&s), steps);
+}
+
+/// The effects list of a layer that gets its first effect follows Expand New Effects.
+#[test]
+fn a_first_effect_opens_or_closes_its_list_as_the_option_says() {
+    for expand in [true, false] {
+        let mut s = session(json!({}));
+        s.prefs.edit(|prefs| {
+            prefs.dialogs.insert("ui.layersPanelOptions".into(), json!({"expandNewEffects": expand}));
+        });
+        s.execute("type.create", json!({"x": 5, "y": 30, "text": "Hi", "size": 20})).unwrap();
+        let text = click(&mut s, "Bricks", "Pattern Overlay");
+        assert_eq!(s.active().unwrap().fx_collapsed.contains(&text), !expand);
     }
 }
