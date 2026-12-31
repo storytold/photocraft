@@ -945,22 +945,7 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
         }
         return Ok(result);
     }
-    let format = match opts.get("format").and_then(Value::as_str) {
-        Some("tiff") => "tif",
-        Some(value) => value,
-        None => "same",
-    };
-    let mut bp = json!({"steps": steps, "input": inputs, "format": format});
-    let recorded_steps = parse_steps(&steps, cmd)?;
-    if let Some((_, save_params)) = recorded_steps.iter().rev().find(|(id, _)| crate::file_cmds::batch_save_point(id)) {
-        for key in
-            ["quality", "jpegFormat", "tiffLayers", "tiffCompression", "tiffTransparency", "tiffPyramid", "tgaBits", "dpxBits", "ddsCompression", "ddsMipmaps"]
-        {
-            if let Some(value) = save_params.get(key) {
-                bp[key] = value.clone();
-            }
-        }
-    }
+    let mut bp = json!({"steps": steps, "input": inputs, "format": opts.get("format").cloned().unwrap_or(json!("same"))});
     let output = if destination == "saveAndClose" {
         // Batch's Save and Close (#13659) uses each source's own format and path. A stored output
         // folder has no effect, and an explicit output folder was refused before finding inputs.
