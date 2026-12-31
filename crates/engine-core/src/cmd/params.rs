@@ -9,7 +9,12 @@ pub(super) fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
 
 /// Integer parameter that also accepts JSON floats (UIs send `12.0`); rounds.
 pub(crate) fn int(p: &Value, key: &str) -> Option<i64> {
-    p.get(key).and_then(|v| v.as_i64().or_else(|| v.as_f64().filter(|f| f.is_finite()).map(|f| f.round() as i64)))
+    p.get(key).and_then(int_value)
+}
+
+/// The same integer conversion as [`int`] for a value that has already been looked up.
+pub(super) fn int_value(v: &Value) -> Option<i64> {
+    v.as_i64().or_else(|| v.as_f64().filter(|f| f.is_finite()).map(|f| f.round() as i64))
 }
 
 /// [`int`] narrowed to `i32` for geometry: `None` when absent, and a bad-params error when the

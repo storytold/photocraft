@@ -795,9 +795,10 @@ pub(crate) fn menu_call(app: &PhotocraftApp, number: u32, row: &str) -> (String,
 }
 
 /// Whether a slice-menu row is live for display number `number`, by the options bar's predicate: Promote for an auto
-/// or layer-based slice, Delete for a stored slice, Options and Divide whenever one is selected. Combine Slices asks the
-/// engine about the selected slice, and a stacking row is live for a user slice with another one on that side. Lock Slices
-/// greys every row. A number that does not resolve, or a command this menu does not offer, is off.
+/// or layer-based slice, Delete for a stored slice, Options whenever one is selected, and Divide for a user or auto
+/// slice. Combine Slices asks the engine about the selected slice, and a stacking row is live for a user slice with
+/// another one on that side. Lock Slices greys every row. A number that does not resolve, or a command this menu does
+/// not offer, is off.
 pub(crate) fn row_enabled(app: &PhotocraftApp, number: Option<u32>, row: &str) -> bool {
     let Some(number) = number else { return false };
     let Some(slice) = usize::try_from(number).ok().and_then(|n| resolved(app, n)) else { return false };
@@ -819,7 +820,11 @@ pub(crate) fn row_enabled(app: &PhotocraftApp, number: Option<u32>, row: &str) -
         "slice.delete" => SliceCommand::Delete,
         _ => return false,
     };
-    command.enabled(Some(origin_of(slice.origin)), locked, app.session.active().is_some())
+    slice_command_enabled(command, Some(origin_of(slice.origin)), locked, app.session.active().is_some())
+}
+
+fn slice_command_enabled(command: SliceCommand, origin: Option<ItemOrigin>, locked: bool, has_doc: bool) -> bool {
+    command.enabled(origin, locked, has_doc) && !(matches!(command, SliceCommand::Divide) && matches!(origin, Some(ItemOrigin::Layer)))
 }
 
 /// Runs a slice command of the bar, the keyboard or a double click.
@@ -851,7 +856,7 @@ pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandSta
     let has_doc = app.session.active().is_some();
     [SliceCommand::Delete, SliceCommand::Options, SliceCommand::Promote, SliceCommand::Divide, SliceCommand::FromGuides]
         .into_iter()
-        .map(|c| (CommandRef::from(c), CommandState::new().enabled(c.enabled(origin, locked, has_doc))))
+        .map(|c| (CommandRef::from(c), CommandState::new().enabled(slice_command_enabled(c, origin, locked, has_doc))))
         .collect()
 }
 
@@ -943,7 +948,12 @@ pub(crate) fn open_options(app: &mut PhotocraftApp) -> Result<DialogId, String> 
 
 /// Opens Divide Slice for the selected slice. A refusal is the `Err` text.
 pub(crate) fn open_divide(app: &mut PhotocraftApp) -> Result<DialogId, String> {
-    let target = selected_target(app).ok_or("select a slice first")?;
+    let n = app.ui.slices.selected.ok_or("select a slice first")?;
+    let r = resolved(app, n).ok_or("select a slice first")?;
+    if r.origin == SliceOrigin::Layer {
+        return Err("layer-based slices can't be divided".into());
+    }
+    let target = r.id.map_or(SliceTarget::Auto(n), SliceTarget::Stored);
     let id = app.framework.dialogs.open(DivideSlicesDialog::new(DivideSlices::new(Some(DivideBy::Count(2)), None)));
     app.ui.slices.divide = Some((id, target));
     Ok(id)
