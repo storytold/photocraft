@@ -2026,6 +2026,9 @@ mod mixer_reset_transfer_flow_tests;
 #[path = "tools/quick_selection_reset_tests.rs"]
 mod quick_selection_reset_tests;
 #[cfg(test)]
+mod radial_blur_range_alert_tests;
+
+#[cfg(test)]
 mod radial_blur_slider_integer_tests;
 #[cfg(test)]
 mod reset_tip_tests;

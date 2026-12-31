@@ -535,6 +535,27 @@ pub(crate) mod params {
         egui::Id::unique("pc-param-picks")
     }
 
+    /// Only Amount has these limits. Center X and Y keep their own alert even when Amount is at an end (#30137).
+    fn radial_blur_alert(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, alert: craft::ui::dialog::Alert<'static>) {
+        use craft::behavior::IconId;
+        use craft::ui::dialog::{Alert, HostedAlert, PromptChoice, StandardPrompt};
+
+        let env = craft::ui::runtime::env::Env::of_root(ctx);
+        let mut amount = craft::ui::text::RangeAlert::new(0.0, 1.0, 1.0..=100.0);
+        amount.whole = true;
+        let original = HostedAlert::new(alert);
+        let expected = HostedAlert::new(Alert::range(tl!("PhotoCraft"), &amount, &env));
+        if original.json_fields() != expected.json_fields() {
+            alerts::show_hosted(app, original, None);
+            return;
+        }
+        let text = contact_sheet_ui::value_message(&env, &amount.range);
+        let prompt = StandardPrompt::custom(text.clone()).title(tl!("Radial Blur")).icon(IconId::new("error")).button(PromptChoice::Proceed, tl!("OK"));
+        if alerts::open_prompt_under(app, prompt, Some(id)).is_err() {
+            alerts::show_under(app, Alert::new(tl!("Radial Blur"), text), Some(id));
+        }
+    }
+
     /// Answers the dialogs' requests of this pass: colours through a Color Picker child, paths through the host's file
     /// service, the eyedropper through the canvas, listings and footer buttons through the family. Each request is filed
     /// by the pass that took the input, so a second pass of the frame answers nothing twice.
@@ -632,6 +653,10 @@ pub(crate) mod params {
                     let env = craft::ui::runtime::env::Env::of_root(ctx);
                     range = filter_dialog::range_alert(&env, command, dialog.fields(), &edited).or(range);
                 }
+            } else if matches!(key.as_deref(), Some(filter_dialog::rows::RADIAL_BLUR | "layer.newFilterLayer.blur.radialBlur"))
+                && let Some(alert) = range.take()
+            {
+                radial_blur_alert(app, ctx, id, alert);
             } else if matches!(key.as_deref(), Some("filter.blur.surfaceBlur" | "layer.newFilterLayer.blur.surfaceBlur"))
                 && let Some(alert) = range.take()
             {
