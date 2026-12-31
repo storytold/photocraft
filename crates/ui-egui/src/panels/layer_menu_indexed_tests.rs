@@ -77,3 +77,56 @@ fn a_group_never_gets_the_short_menu() {
     assert!(super::short_background_menu(ColorMode::Indexed, false, false, false));
     assert!(!super::short_background_menu(ColorMode::Indexed, false, false, true));
 }
+
+/// An opaque Background that Color Table cleared (no artboard lock) is the Index layer for the panel as for the engine.
+fn color_table_cleared_background() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    app.run("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": false})).unwrap();
+    app.run("image.mode.colorTable", json!({"transparent": 0})).unwrap();
+    app
+}
+
+#[test]
+fn color_table_cleared_background_is_the_index_layer_in_the_panel() {
+    let app = color_table_cleared_background();
+    let st = app.session.active().unwrap();
+    let id = st.doc.background().unwrap().id;
+    assert!(!st.doc.background().unwrap().locks.artboard, "Color Table sets no artboard lock");
+    assert!(photocraft_engine::extra_cmds::is_transparent_index(&st.doc));
+    assert!(!super::menu_background(&st.doc, id, app.doc_queries.transparent_index(&app.session, st)));
+    let tree = PhotoLayers::new(&app, st, &Default::default(), false, None);
+    let entries = row_menu(&app, &tree, &MenuTarget::new(Some(LayerRowKey::Layer(id))));
+    let ids: Vec<_> = entries.iter().map(|entry| entry.value().map(String::as_str)).collect();
+    assert_eq!(ids, ROW);
+    let rows = crate::panels::layers_panel_ui::panel_rows(&app);
+    assert!(!rows.iter().any(|row| matches!(row, PanelRow::Command(command) if command.id == "layer.new.layerFromBackground")));
+}
+
+#[test]
+fn opaque_background_with_an_unused_transparent_entry_keeps_background_menus_in_the_panel() {
+    let app = app(false);
+    let st = app.session.active().unwrap();
+    assert!(st.doc.color_table.as_ref().unwrap().transparent.is_some());
+    assert!(super::menu_background(&st.doc, st.doc.background().unwrap().id, app.doc_queries.transparent_index(&app.session, st)));
+}
+
+/// The pixel scan of an opaque Background runs once per document revision, not once per frame, and follows a change
+/// of the document (Color Table clearing pixels, then undo).
+#[test]
+fn index_layer_scan_is_cached_per_revision() {
+    let mut app = app(false);
+    let builds = |app: &PhotocraftApp| app.doc_queries.builds();
+    let first = crate::panels::layers_panel_ui::panel_rows(&app);
+    let after_first = builds(&app);
+    for _ in 0..5 {
+        assert_eq!(crate::panels::layers_panel_ui::panel_rows(&app).len(), first.len());
+    }
+    assert_eq!(builds(&app), after_first, "repeated reads of one revision scan nothing");
+    let index = |app: &PhotocraftApp| app.doc_queries.transparent_index(&app.session, app.session.active().unwrap());
+    assert!(!index(&app));
+    app.run("image.mode.colorTable", json!({"transparent": 0})).unwrap();
+    assert!(index(&app), "a new revision is read again");
+    app.run("edit.undo", json!({})).unwrap();
+    assert!(!index(&app), "undo is another revision");
+}

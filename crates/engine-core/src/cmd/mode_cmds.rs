@@ -220,13 +220,13 @@ pub(crate) fn turn_document(doc: &mut Document, deg: f64, seat: Seat, interp: In
     let (cx, cy) = (f64::from(old.width) / 2.0, f64::from(old.height) / 2.0);
     let a = rotation_affine(old, new, deg, seat.flush, seat.shift);
     let h = Homography([a.m[0], a.m[2], a.m[4], a.m[1], a.m[3], a.m[5], 0.0, 0.0, 1.0]);
+    let transparent_index = crate::extra_cmds::is_transparent_index(doc);
     doc.size = new;
     super::image_cmds::clear_psd_rects(&mut doc.layers);
     let canvas = doc.bounds();
     let fmt = doc.pixel_format();
     let dpi = doc.resolution_dpi;
     let background_id = doc.background().map(|l| l.id);
-    let transparent_index = doc.mode == ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some());
     // Type in a font that isn't installed turns its own pixels, as it can't re-render (#8860): transform_layer
     // warps them with the layer (#7278).
     for l in doc.layers.iter_mut() {
@@ -705,22 +705,41 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         let has_clear = transparency && px.iter().any(|q| q[3] < 0.5);
-        // With no clear pixel there is no transparent entry, and every pixel is on the solid side
-        // of the half-way split: make it solid, as it would be next to a clear one (#29062).
+        let opaque = px.iter().all(|q| q[3] >= 1.0);
+        // With no pixel below half, every pixel is on the solid side of the half-way split:
+        // make it solid, as it would be next to a clear one (#29062).
         // Only measured for 8-bit images; other depths keep their alpha.
         if transparency && !has_clear && doc.depth == SampleType::U8 {
             for pixel in &mut px {
                 pixel[3] = 1.0;
             }
         }
-        let room = if has_clear { colors.saturating_sub(1).max(2) } else { colors };
-        let mut pal = quantize::build_palette_favouring(&px, &favoured, kind, room, forced).map_err(|e| bad(CMD, e))?;
+        // Ticking Transparency adds a transparent entry on opaque 8-bit images too (#29073),
+        // except for Uniform and the fixed 256-entry System palettes (not measured: keep today's table).
+        let opaque_transparent_entry = transparency
+            && opaque
+            && doc.depth == SampleType::U8
+            && matches!(kind, PaletteKind::Exact | PaletteKind::Web | PaletteKind::Perceptual | PaletteKind::Selective | PaletteKind::Adaptive);
+        // The transparent entry counts toward Colors. An image with clear pixels keeps its budget of at least two
+        // opaque entries; only the new opaque-image entry can take the whole count but one.
+        let opaque_budget = if has_clear {
+            colors.saturating_sub(1).max(2)
+        } else if opaque_transparent_entry {
+            colors.saturating_sub(1).max(1)
+        } else {
+            colors
+        };
+        let mut pal = quantize::build_palette_favouring(&px, &favoured, kind, opaque_budget, forced).map_err(|e| bad(CMD, e))?;
         drop(favoured);
         // Exact must reserve one palette slot for clear pixels.
         if kind == PaletteKind::Exact && has_clear && pal.len() >= 256 {
             return Err(bad(CMD, "Exact with transparency needs 255 or fewer opaque palette colours plus one transparent entry"));
         }
-        let transparent = (has_clear && pal.len() < 256).then_some(pal.len());
+        // Forced colours are never cut: when they already fill Colors, a computed palette of an opaque image has no
+        // room left for the entry and keeps today's table, rather than going past Colors.
+        let room_for_entry = !matches!(kind, PaletteKind::Perceptual | PaletteKind::Selective | PaletteKind::Adaptive) || pal.len() < colors;
+        let reserve_transparent = has_clear || (opaque_transparent_entry && room_for_entry);
+        let transparent = (reserve_transparent && pal.len() < 256).then_some(pal.len());
         let w = doc.size.width as usize;
         // The transparent entry joins the table after mapping, so no opaque pixel can take it.
         let cube_step = quantize::measured_dither_step(kind, colors, pal.len());
@@ -745,11 +764,11 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
             // It holds the matte colour, which shows wherever transparency is ignored.
             pal.push(matte.map_or([255; 3], |m| m.map(|v| (v * 255.0).round() as u8)));
         }
-        // With or without a transparent entry, the one layer has the Background traits.
-        single_layer(doc, active, ColorMode::Indexed, &px, if transparent.is_some() { "Index" } else { "Background" }, true);
-        if transparent.is_some()
-            && let Some(layer) = doc.layers.first_mut()
-        {
+        // Only an image with transparent pixels gets the "Index" layer and its artboard lock;
+        // an opaque image stays "Background" even when its colour table has a transparent entry (#29073).
+        let index_layer = has_clear && transparent.is_some();
+        single_layer(doc, active, ColorMode::Indexed, &px, if index_layer { "Index" } else { "Background" }, true);
+        if index_layer && let Some(layer) = doc.layers.first_mut() {
             layer.locks.artboard = true;
         }
         doc.color_table = Some(ColorTable { colors: pal.clone(), transparent: transparent.map(|t| t as u8) });
@@ -1400,6 +1419,10 @@ mod gray_to_indexed_brightness_tests;
 #[cfg(test)]
 #[path = "mode_indexed_index_layer_palettes_tests.rs"]
 mod mode_indexed_index_layer_palettes_tests;
+
+#[cfg(test)]
+#[path = "mode_indexed_opaque_transparency_tests.rs"]
+mod mode_indexed_opaque_transparency_tests;
 
 #[cfg(test)]
 #[path = "mode_indexed_selection_weight_tests.rs"]
