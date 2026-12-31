@@ -967,6 +967,167 @@ pub fn tree_type_names() -> Vec<&'static str> {
     TREES.iter().map(|t| t.name).collect()
 }
 
+/// Number of selectable leaf shapes for `TreeSpec::leaves_type` (1-based: `1..=LEAF_TYPES`).
+pub const LEAF_TYPES: u32 = 16;
+
+/// Rotates a local `(x, y)` offset by `ang` radians around `p`.
+fn leaf_pt(p: (f32, f32), ang: f32, lx: f32, ly: f32) -> (f32, f32) {
+    let (sn, cs) = ang.sin_cos();
+    (p.0 + lx * cs - ly * sn, p.1 + lx * sn + ly * cs)
+}
+
+/// Builds a radiating fan of tapered leaf lobes around `p`.
+fn leaf_fan(p: (f32, f32), s: f32, ang: f32, lobes: &[(f32, f32, f32, f32)], colors: ([f32; 4], [f32; 4])) -> Vec<Prim> {
+    lobes
+        .iter()
+        .map(|&(da, dist, rx, ry)| {
+            let a = ang + da;
+            let c = (p.0 + a.cos() * dist * s, p.1 + a.sin() * dist * s);
+            Prim::ellipse(c, rx * s, ry * s, a, colors.0, colors.1)
+        })
+        .collect()
+}
+
+/// Builds leaf shapes `1..=8` (round cluster, lance, maple, heart, needle tuft, clover, pinnate fern, ginkgo fan).
+fn leaf_type_low(kind: u32, p: (f32, f32), s: f32, ang: f32, c0: [f32; 4], c1: [f32; 4]) -> Vec<Prim> {
+    match kind {
+        // 1: Dense, rounder cluster (visibly fuller and rounder than Oak's default single ellipse).
+        1 => vec![
+            Prim::ellipse(leaf_pt(p, ang, -0.35 * s, -0.45 * s), s * 0.85, s * 0.82, ang, c1, c1),
+            Prim::ellipse(leaf_pt(p, ang, 0.35 * s, 0.45 * s), s * 0.85, s * 0.82, ang, c0, c1),
+            Prim::ellipse(p, s * 0.98, s * 0.96, ang, c0, c1),
+        ],
+        // 2: Pointed lance blade with midrib tip.
+        2 => vec![
+            Prim::ellipse(p, s * 1.45, s * 0.42, ang, c0, c1),
+            Prim::capsule(leaf_pt(p, ang, -1.2 * s, 0.0), leaf_pt(p, ang, 1.65 * s, 0.0), (s * 0.14).max(0.4), (s * 0.06).max(0.3), c1, c0),
+        ],
+        // 3: Palmate five-lobe maple leaf.
+        3 => leaf_fan(
+            p,
+            s,
+            ang,
+            &[(-1.3, 0.45, 0.68, 0.24), (-0.65, 0.65, 0.88, 0.28), (0.0, 0.8, 1.0, 0.32), (0.65, 0.65, 0.88, 0.28), (1.3, 0.45, 0.68, 0.24)],
+            (c0, c1),
+        ),
+        // 4: Cordate heart leaf.
+        4 => vec![
+            Prim::ellipse(leaf_pt(p, ang, -0.32 * s, -0.44 * s), s * 0.66, s * 0.56, ang - 0.3, c0, c1),
+            Prim::ellipse(leaf_pt(p, ang, -0.32 * s, 0.44 * s), s * 0.66, s * 0.56, ang + 0.3, c0, c1),
+            Prim::ellipse(leaf_pt(p, ang, 0.35 * s, 0.0), s * 0.95, s * 0.52, ang, c0, c1),
+        ],
+        // 5: Radiating conifer needle tuft.
+        5 => (-3i32..=3)
+            .map(|j| {
+                let a = ang + j as f32 * 0.38;
+                let len = s * (1.55 - (j.unsigned_abs() as f32) * 0.1);
+                let q = (p.0 + a.cos() * len, p.1 + a.sin() * len);
+                Prim::capsule(p, q, (s * 0.11).max(0.45), (s * 0.05).max(0.3), c1, c0)
+            })
+            .collect(),
+        // 6: Trifoliate clover.
+        6 => leaf_fan(p, s, ang, &[(-1.05, 0.62, 0.66, 0.52), (0.0, 0.72, 0.7, 0.54), (1.05, 0.62, 0.66, 0.52)], (c0, c1)),
+        // 7: Pinnate fern frond.
+        7 => {
+            let mut out = vec![Prim::capsule(leaf_pt(p, ang, -1.1 * s, 0.0), leaf_pt(p, ang, 1.35 * s, 0.0), (s * 0.1).max(0.4), (s * 0.05).max(0.3), c1, c1)];
+            for i in 0..3 {
+                let x = (-0.6 + i as f32 * 0.65) * s;
+                let scale = 1.0 - i as f32 * 0.15;
+                for side in [-1.0f32, 1.0] {
+                    out.push(Prim::ellipse(leaf_pt(p, ang, x, side * 0.52 * s * scale), s * 0.52 * scale, s * 0.2 * scale, ang + side * 0.85, c0, c1));
+                }
+            }
+            out.push(Prim::ellipse(leaf_pt(p, ang, 1.35 * s, 0.0), s * 0.45, s * 0.22, ang, c0, c1));
+            out
+        }
+        // 8: Split ginkgo fan.
+        _ => vec![
+            Prim::capsule(leaf_pt(p, ang, -1.05 * s, 0.0), leaf_pt(p, ang, -0.1 * s, 0.0), (s * 0.09).max(0.35), (s * 0.12).max(0.4), c1, c1),
+            Prim::ellipse(leaf_pt(p, ang, 0.42 * s, -0.45 * s), s * 0.88, s * 0.52, ang - 0.48, c0, c1),
+            Prim::ellipse(leaf_pt(p, ang, 0.42 * s, 0.45 * s), s * 0.88, s * 0.52, ang + 0.48, c0, c1),
+        ],
+    }
+}
+
+/// Builds leaf shapes `9..=16` (blossom, slender willow, lobed oak, diamond, sickle arc, berry cluster, starburst, broad ribbed).
+fn leaf_type_high(kind: u32, p: (f32, f32), s: f32, ang: f32, c0: [f32; 4], c1: [f32; 4]) -> Vec<Prim> {
+    match kind {
+        // 9: Five-petal rosette blossom.
+        9 => {
+            let mut out: Vec<Prim> = (0..5)
+                .map(|j| {
+                    let a = ang + j as f32 * std::f32::consts::TAU / 5.0;
+                    Prim::ellipse((p.0 + a.cos() * 0.62 * s, p.1 + a.sin() * 0.62 * s), s * 0.54, s * 0.36, a, c0, c1)
+                })
+                .collect();
+            out.push(Prim::disc(p, (s * 0.28).max(0.5), c1));
+            out
+        }
+        // 10: Slender twin willow blades.
+        10 => vec![
+            Prim::ellipse(leaf_pt(p, ang, 0.15 * s, -0.22 * s), s * 1.85, s * 0.21, ang - 0.14, c0, c1),
+            Prim::ellipse(leaf_pt(p, ang, -0.1 * s, 0.24 * s), s * 1.65, s * 0.19, ang + 0.18, c0, c1),
+        ],
+        // 11: Lobed oak silhouette.
+        11 => {
+            let mut out = vec![Prim::ellipse(p, s * 1.35, s * 0.34, ang, c0, c1)];
+            for (x, y, r) in [(-0.55, 0.44, 0.38), (0.05, 0.56, 0.44), (0.65, 0.42, 0.36)] {
+                for side in [-1.0f32, 1.0] {
+                    out.push(Prim::ellipse(leaf_pt(p, ang, x * s, side * y * s), s * r, s * r * 0.78, ang + side * 0.5, c0, c1));
+                }
+            }
+            out.push(Prim::ellipse(leaf_pt(p, ang, 1.15 * s, 0.0), s * 0.42, s * 0.32, ang, c0, c1));
+            out
+        }
+        // 12: Crisp diamond / poplar leaf.
+        12 => vec![
+            Prim::ellipse(leaf_pt(p, ang, 0.0, 0.0), s * 1.25, s * 0.65, ang, c0, c1),
+            Prim::ellipse(leaf_pt(p, ang, 0.25 * s, 0.0), s * 0.55, s * 1.05, ang, c0, c1),
+        ],
+        // 13: Curved sickle / eucalyptus arc.
+        13 => {
+            let p0 = leaf_pt(p, ang, -1.15 * s, -0.35 * s);
+            let p1 = leaf_pt(p, ang, -0.15 * s, 0.35 * s);
+            let p2 = leaf_pt(p, ang, 0.85 * s, 0.22 * s);
+            let p3 = leaf_pt(p, ang, 1.45 * s, -0.42 * s);
+            vec![
+                Prim::capsule(p0, p1, (s * 0.14).max(0.4), (s * 0.36).max(0.5), c1, c0),
+                Prim::capsule(p1, p2, (s * 0.36).max(0.5), (s * 0.28).max(0.45), c0, c0),
+                Prim::capsule(p2, p3, (s * 0.28).max(0.45), (s * 0.07).max(0.3), c0, c1),
+            ]
+        }
+        // 14: Berry / bud spray along a short twig.
+        14 => vec![
+            Prim::capsule(leaf_pt(p, ang, -s, 0.0), leaf_pt(p, ang, s, 0.0), (s * 0.09).max(0.35), (s * 0.07).max(0.3), c1, c1),
+            Prim::disc(leaf_pt(p, ang, -0.45 * s, -0.48 * s), (s * 0.36).max(0.6), c0),
+            Prim::disc(leaf_pt(p, ang, 0.15 * s, 0.5 * s), (s * 0.38).max(0.6), c0),
+            Prim::disc(leaf_pt(p, ang, 0.65 * s, -0.36 * s), (s * 0.34).max(0.6), c0),
+            Prim::disc(leaf_pt(p, ang, 1.05 * s, 0.12 * s), (s * 0.32).max(0.6), c0),
+        ],
+        // 15: Narrow palm starburst fan.
+        15 => leaf_fan(
+            p,
+            s,
+            ang,
+            &[(-1.05, 0.72, 0.95, 0.13), (-0.52, 0.85, 1.1, 0.14), (0.0, 0.92, 1.18, 0.15), (0.52, 0.85, 1.1, 0.14), (1.05, 0.72, 0.95, 0.13)],
+            (c0, c1),
+        ),
+        // 16: Broad ribbed tropical leaf.
+        _ => vec![
+            Prim::ellipse(leaf_pt(p, ang, 0.0, -0.45 * s), s * 1.15, s * 0.58, ang - 0.22, c0, c1),
+            Prim::ellipse(leaf_pt(p, ang, 0.0, 0.45 * s), s * 1.15, s * 0.58, ang + 0.22, c0, c1),
+            Prim::capsule(leaf_pt(p, ang, -1.25 * s, 0.0), leaf_pt(p, ang, 1.25 * s, 0.0), (s * 0.14).max(0.4), (s * 0.08).max(0.3), c1, c0),
+        ],
+    }
+}
+
+/// Primitives for one selectable leaf shape (`leaves_type` in `1..=LEAF_TYPES`, clamped).
+/// Used both by [`tree`] when `default_leaves` is off and by the Tree dialog's `Leaves Type` previews.
+pub fn leaf_type_prims(leaves_type: u32, p: (f32, f32), s: f32, ang: f32, c0: [f32; 4], c1: [f32; 4]) -> Vec<Prim> {
+    let kind = leaves_type.clamp(1, LEAF_TYPES);
+    if kind <= 8 { leaf_type_low(kind, p, s, ang, c0, c1) } else { leaf_type_high(kind, p, s, ang, c0, c1) }
+}
+
 /// Tree options (Photoshop's Tree dialog).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -983,8 +1144,10 @@ pub struct TreeSpec {
     pub branches_height: f32,
     /// 50–200 %.
     pub branches_thickness: f32,
-    /// Use the type's leaf colour; otherwise `leaves_color`.
+    /// Use the type's own leaf shape and colour; otherwise `leaves_type` (if given) and `leaves_color`.
     pub default_leaves: bool,
+    /// 1–16 when `default_leaves` is off; `None` keeps the tree type's own leaf shape.
+    pub leaves_type: Option<u32>,
     pub leaves_color: [f32; 4],
     /// Use `branches_color` instead of the type's bark.
     pub custom_branch_color: bool,
@@ -1009,6 +1172,7 @@ impl Default for TreeSpec {
             branches_height: 100.0,
             branches_thickness: 100.0,
             default_leaves: true,
+            leaves_type: None,
             leaves_color: [0.24, 0.52, 0.16, 1.0],
             custom_branch_color: false,
             branches_color: [0.36, 0.25, 0.16, 1.0],
@@ -1049,12 +1213,35 @@ impl TreeCtx<'_> {
         0.78 + 0.32 * ((dx * self.light.0 + dy * self.light.1) / l) + 0.12 * self.rng.sym()
     }
 
+    fn add_accent(&mut self, p: (f32, f32), s: f32, k: f32) {
+        if let Some(acc) = self.kind.accent
+            && self.rng.f() < 0.12
+        {
+            let q = (p.0 + self.rng.sym() * s, p.1 + self.rng.sym() * s);
+            let r = (s * 0.45).max(1.0);
+            self.leaves.push((k + 1.0, Prim::ellipse(q, r, r, 0.0, shade(acc, k * 1.15), shade(acc, k * 0.75))));
+        }
+    }
+
     fn add_leaf(&mut self, p: (f32, f32), dir: f32) {
+        if self.kind.leaf == Leaf::None {
+            return;
+        }
         let r = &mut self.rng;
         let s = self.leaf_px * r.range(0.7, 1.2);
         let ang = dir + r.sym() * 1.2;
         let k = self.light_at(p);
         let col = self.leaf;
+        if !self.spec.default_leaves
+            && let Some(leaves_type) = self.spec.leaves_type
+        {
+            let order = k + self.rng.f() * 0.05;
+            for prim in leaf_type_prims(leaves_type, p, s, ang, shade(col, k * 1.1), shade(col, k * 0.8)) {
+                self.leaves.push((order, prim));
+            }
+            self.add_accent(p, s, k);
+            return;
+        }
         let prim = match self.kind.leaf {
             Leaf::None => return,
             Leaf::Round => Prim::ellipse(p, s, s * 0.85, ang, shade(col, k * 1.1), shade(col, k * 0.8)),
@@ -1078,13 +1265,7 @@ impl TreeCtx<'_> {
         };
         let order = k + self.rng.f() * 0.05;
         self.leaves.push((order, prim));
-        if let Some(acc) = self.kind.accent
-            && self.rng.f() < 0.12
-        {
-            let q = (p.0 + self.rng.sym() * s, p.1 + self.rng.sym() * s);
-            let r = (s * 0.45).max(1.0);
-            self.leaves.push((k + 1.0, Prim::ellipse(q, r, r, 0.0, shade(acc, k * 1.15), shade(acc, k * 0.75))));
-        }
+        self.add_accent(p, s, k);
     }
 
     /// A curved branch from `p` heading `ang` (radians, 0 = right, y down).

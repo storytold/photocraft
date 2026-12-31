@@ -769,6 +769,14 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         if command == "filter.stylize.oilPaint" && matches!(p.key.as_str(), "angle" | "shine") { p.enabled_when("lighting", true) } else { p }
     }
 
+    fn tree_leaves_type_row(command: &str, p: Param) -> Param {
+        if command == "filter.render.tree" && p.key == "leavesType" {
+            p.enabled_when("defaultLeaves", false).lists_every_option().option_pictures(craft::ui::list::ThumbAspect::SQUARE, paint_tree_leaf_option)
+        } else {
+            p
+        }
+    }
+
     fn wave_limit_row(command: &str, p: Param) -> Param {
         if command != "filter.distort.wave" {
             return p;
@@ -846,6 +854,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             p = angle_row(command, p);
             p = oil_paint_lighting_row(command, p);
+            p = tree_leaves_type_row(command, p);
             // Convert to Frame's rows in Record Again: the menu dialog's Name text (#29647) and its
             // 4 to 32000 px fields that read `in`, `cm` and `%` (#17323, #17324, #20578).
             if command == "layer.frame.convert"
@@ -4240,6 +4249,99 @@ mod match_color_use_selection_state_tests;
 #[cfg(test)]
 #[path = "trace_contour_edge_tests.rs"]
 mod trace_contour_edge_tests;
+
+/// Bounding box of one [`photocraft_algo::render2::Shape`] in its local coordinate space.
+fn shape_extent(shape: photocraft_algo::render2::Shape) -> (f32, f32, f32, f32) {
+    match shape {
+        photocraft_algo::render2::Shape::Capsule { a, b, ra, rb } => {
+            let r = ra.max(rb);
+            (a.0.min(b.0) - r, a.1.min(b.1) - r, a.0.max(b.0) + r, a.1.max(b.1) + r)
+        }
+        photocraft_algo::render2::Shape::Ellipse { c, rx, ry, angle } => {
+            let (sn, cs) = angle.sin_cos();
+            let ex = (rx * cs).hypot(ry * sn);
+            let ey = (rx * sn).hypot(ry * cs);
+            (c.0 - ex, c.1 - ey, c.0 + ex, c.1 + ey)
+        }
+    }
+}
+
+/// Paints one leaf silhouette thumbnail (1–16) for Filter › Render › Tree's `Leaves Type` dropdown (#32279).
+fn paint_tree_leaf_option(id: &str, cx: &craft::ui::primitives::ContentPainterCx, rect: egui::Rect) {
+    let Ok(kind) = id.parse::<u32>() else { return };
+    if !(1..=photocraft_algo::render2::LEAF_TYPES).contains(&kind) {
+        return;
+    }
+    let prims = photocraft_algo::render2::leaf_type_prims(kind, (0.0, 0.0), 10.0, -std::f32::consts::FRAC_PI_2, [1.0; 4], [1.0; 4]);
+    let Some((x0, y0, x1, y1)) = prims.iter().map(|prim| shape_extent(prim.shape)).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+    else {
+        return;
+    };
+    let span = (x1 - x0).max(y1 - y0).max(1e-3);
+    let inner = rect.shrink(rect.width().min(rect.height()) * 0.14);
+    let scale = inner.width().min(inner.height()) / span;
+    let mid = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+    let to_pos = |pt: (f32, f32)| egui::pos2(inner.center().x + (pt.0 - mid.0) * scale, inner.center().y + (pt.1 - mid.1) * scale);
+    let ink = cx.ink();
+    let mut shapes = Vec::with_capacity(prims.len() * 3);
+    for prim in prims {
+        match prim.shape {
+            photocraft_algo::render2::Shape::Ellipse { c, rx, ry, angle } => {
+                let (sn, cs) = angle.sin_cos();
+                let axes = [egui::vec2(rx * scale * cs, rx * scale * sn), egui::vec2(-ry * scale * sn, ry * scale * cs)];
+                shapes.push(egui::Shape::convex_polygon(craft::ui::primitives::ellipse(to_pos(c), axes), ink, egui::Stroke::NONE));
+            }
+            photocraft_algo::render2::Shape::Capsule { a, b, ra, rb } => {
+                let (pa, pb) = (to_pos(a), to_pos(b));
+                shapes.push(egui::Shape::line_segment([pa, pb], egui::Stroke::new(((ra + rb) * scale).max(1.0), ink)));
+                shapes.push(egui::Shape::circle_filled(pa, (ra * scale).max(0.5), ink));
+                shapes.push(egui::Shape::circle_filled(pb, (rb * scale).max(0.5), ink));
+            }
+        }
+    }
+    cx.data_shapes(shapes);
+}
+
+#[cfg(test)]
+#[test]
+fn tree_leaves_type_row_has_sixteen_choices_and_greys_with_default_leaves() {
+    use egui::accesskit::Role;
+    use egui_kittest::{Harness, kittest::NodeT as _, kittest::Queryable as _};
+
+    let _lang = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 120, "height": 120})).unwrap();
+    let spec = photocraft_engine::commands::find("filter.render.tree").unwrap();
+    let rows = params(&mut app, "filter.render.tree", spec.params);
+    let leaves_type = rows.iter().find(|p| p.key == "leavesType").expect("Leaves Type row");
+    assert_eq!(leaves_type.label.as_str(), "Leaves Type");
+    let ParamKind::Choice { options, default, .. } = &leaves_type.kind else { panic!("expected choice param") };
+    let expected: Vec<String> = (1..=photocraft_algo::render2::LEAF_TYPES).map(|i| i.to_string()).collect();
+    let ids: Vec<String> = options.iter().map(|(id, _)| id.clone()).collect();
+    assert_eq!(ids, expected);
+    assert_eq!(default.as_deref(), Some("1"));
+
+    // In the real Tree dialog, Leaves Type starts disabled while Default Leaves is checked, enables when unchecked,
+    // and exposes all 16 choices ("1".."16") in the popup without scrolling.
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(900.0, 1400.0))
+        .with_max_steps(32)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    open(h.state_mut(), "filter.render.tree").unwrap();
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::ComboBox, "Leaves Type").accesskit_node().is_disabled(), "greyed while Default Leaves is on");
+    h.get_by_role_and_label(Role::CheckBox, "Default Leaves").click();
+    h.run_steps(3);
+    let combo = h.get_by_role_and_label(Role::ComboBox, "Leaves Type");
+    assert!(!combo.accesskit_node().is_disabled(), "enabled when Default Leaves is off");
+    combo.click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ListBoxOption, "1");
+    h.get_by_role_and_label(Role::ListBoxOption, "16");
+}
 
 #[cfg(test)]
 #[test]
