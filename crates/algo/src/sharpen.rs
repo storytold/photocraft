@@ -51,8 +51,13 @@ pub(crate) fn smart(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32,
     smart_with(src, out, ctx, amount, radius, reduce_noise, &Interrupt::NONE).unwrap_or_default()
 }
 
+pub(crate) fn smart_is_identity(amount: f32, radius: f32) -> bool {
+    (amount == 0.0 || radius == 0.0) && exact::valid_params(amount, radius, 0.0)
+}
+
 pub(crate) fn smart_with(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, reduce_noise: f32, ctl: &Interrupt) -> Option<Vec<f32>> {
-    exact::run_with(src, out, ctx, radius, ctl, smart_combine(amount, reduce_noise))
+    let combine = (!smart_is_identity(amount, radius)).then(|| smart_combine(amount, reduce_noise));
+    exact::run_with(src, out, ctx, radius, ctl, combine)
 }
 
 pub(crate) fn smart_combine(amount: f32, reduce_noise: f32) -> impl Fn(f32, f32) -> f32 {
