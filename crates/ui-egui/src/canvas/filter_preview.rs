@@ -165,7 +165,9 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     // While every ink is targeted the view's target names the first alone, but these filters run on all of them, or on
     // a layer with pixels (#27246). The one ink of a document without another channel is that target.
     let only_ink = st.doc.is_multichannel_inks_only() && !photocraft_engine::channel_cmds::uses_multichannel_shortcuts(&st.doc);
-    let every_ink = st.channel_view.all_inks && !only_ink && photocraft_engine::channel_cmds::INK_FILTERS.contains(&cmd.as_str());
+    let every_ink = st.channel_view.all_inks
+        && photocraft_engine::channel_cmds::is_ink_filter(&cmd)
+        && (!only_ink || photocraft_engine::channel_cmds::ink_tone_filter(&cmd));
     let request = crate::filter_dialog::FilterPreviewKey {
         doc: st.doc.id,
         revision: st.revision,
