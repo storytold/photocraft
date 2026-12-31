@@ -121,6 +121,20 @@ impl BakedChecker {
     }
 }
 
+/// A Duotone document's canvas composite is rendered through its sRGB ink layer, so colour
+/// management (monitor transform, GPU display LUT) must treat it as sRGB even when a caller hands
+/// over the stored Duotone document rather than `display_document`'s copy (#29004).
+fn duotone_display_profile_doc(doc: &Document) -> std::borrow::Cow<'_, Document> {
+    if doc.mode == photocraft_color::ColorMode::Duotone && doc.duotone.is_some() {
+        let mut shell = Document::new("", doc.size, photocraft_color::ColorMode::Rgb, doc.depth);
+        shell.id = doc.id;
+        shell.icc_profile = Some(craft::cms::Builtin::Srgb.profile().to_bytes());
+        std::borrow::Cow::Owned(shell)
+    } else {
+        std::borrow::Cow::Borrowed(doc)
+    }
+}
+
 /// The canvas display of `doc` on `display` (`None`: the main window's) and a key that changes
 /// with it (folded into the canvas caches' preview keys, so a monitor or profile change
 /// re-renders).
@@ -129,7 +143,8 @@ pub(crate) fn canvas_display(
     doc: &Document,
     display: Option<u32>,
 ) -> (Option<std::sync::Arc<photocraft_engine::display_color::CanvasDisplay>>, u64) {
-    match app.session.color().canvas_display_for(doc, display.or(app.session.color().main_display)) {
+    let color_doc = duotone_display_profile_doc(doc);
+    match app.session.color().canvas_display_for(&color_doc, display.or(app.session.color().main_display)) {
         Ok(d) => {
             let k = d.key ^ ink_preview_key(doc) ^ active_only_key(app, doc);
             (Some(d), k)
@@ -461,8 +476,9 @@ const DISPLAY_LUT: usize = 33;
 pub(super) fn sync_display_lut(app: &mut PhotocraftApp, doc: &photocraft_doc::Document, key: u64, display: Option<u32>) -> u8 {
     let Some(gpu) = app.gpu.clone() else { return 0 };
     let output = display.unwrap_or(0);
+    let color_doc = duotone_display_profile_doc(doc);
     // Rebuild only when anything feeding the LUT changes.
-    let sig = app.session.color().display_signature_for(doc, display);
+    let sig = app.session.color().display_signature_for(&color_doc, display);
     if let Some((s, mode)) = gpu.display_lut_signature(key, output)
         && s == sig
     {
@@ -470,13 +486,13 @@ pub(super) fn sync_display_lut(app: &mut PhotocraftApp, doc: &photocraft_doc::Do
     }
     // Keep the curve/matrix/curve stages separate: interpolating a finished display
     // transform on a 33³ lattice crushes shadows when the monitor curve is steep near zero.
-    if let Ok(Some(shaper)) = app.session.color().gpu_canvas_matrix_shaper_for(doc, display) {
+    if let Ok(Some(shaper)) = app.session.color().gpu_canvas_matrix_shaper_for(&color_doc, display) {
         gpu.set_display_matrix_shaper(key, output, &shaper);
         gpu.cache_display_lut_signature(key, output, sig, 3);
         return 3;
     }
     let gamut = app.session.color().proof(doc.id).gamut_warning;
-    let mode = match app.session.color().gpu_canvas_lut_for(doc, DISPLAY_LUT, display) {
+    let mode = match app.session.color().gpu_canvas_lut_for(&color_doc, DISPLAY_LUT, display) {
         Ok(Some(bytes)) => {
             gpu.set_display_lut(key, output, DISPLAY_LUT as u32, Some(&bytes));
             if gamut { 2 } else { 1 }
@@ -559,18 +575,19 @@ impl ShaderLook {
         // The signature leaves out the bit depth, which picks the warning's mix.
         let linear_warning = warns && warns_in_linear_light(app, current, display);
         let looks = (hdr.map(|hdr| hdr.map(f32::to_bits)), bits, linear_warning);
-        let key = egui::Id::unique((doc.id.0, color.display_signature_for(doc, display), looks)).value();
+        let color_doc = duotone_display_profile_doc(doc);
+        let key = egui::Id::unique((doc.id.0, color.display_signature_for(&color_doc, display), looks)).value();
         let slot = egui::Id::unique("pc-shader-look");
         if let Some(kept) = app.ctx().data(|data| data.get_temp::<std::sync::Arc<ShaderLook>>(slot)).filter(|kept| kept.key == key) {
             return Some(kept);
         }
-        let encode_srgb = color.canvas_display_for(doc, display).is_ok_and(|shown| shown.encode_srgb);
+        let encode_srgb = color.canvas_display_for(&color_doc, display).is_ok_and(|shown| shown.encode_srgb);
         let hdr = hdr.map(|[exposure, gamma]| [exposure.exp2(), 1.0 / gamma]);
         let (mut table, mut warning) = (LookTable::None, None);
         // The order `sync_display_lut` asks in.
-        if let Ok(Some(_)) = color.gpu_canvas_matrix_shaper_for(doc, display) {
-            table = color.display_transform_for(doc, display).map_or(LookTable::None, LookTable::Transform);
-        } else if let Ok(Some(bytes)) = color.gpu_canvas_lut_for(doc, DISPLAY_LUT, display) {
+        if let Ok(Some(_)) = color.gpu_canvas_matrix_shaper_for(&color_doc, display) {
+            table = color.display_transform_for(&color_doc, display).map_or(LookTable::None, LookTable::Transform);
+        } else if let Ok(Some(bytes)) = color.gpu_canvas_lut_for(&color_doc, DISPLAY_LUT, display) {
             let texels = bytes.as_chunks::<4>().0;
             let at = |rgb: [f32; 3]| {
                 let [r, g, b] = rgb.map(|v| (v * (DISPLAY_LUT - 1) as f32).round() as usize);
@@ -651,3 +668,7 @@ mod tests {
         assert!(!baked(1.0005, 0.0), "cells of 8.004 device pixels");
     }
 }
+
+#[cfg(test)]
+#[path = "duotone_canvas_colour_tests.rs"]
+mod duotone_canvas_colour_tests;
