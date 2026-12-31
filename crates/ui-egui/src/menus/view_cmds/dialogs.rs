@@ -3053,8 +3053,27 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             }))
         }
         "layer.smartObjects.convertToLinked" => {
+            if let Some(why) = app.session.disabled_reason_with(id, params) {
+                return Some(Err(why));
+            }
             let st = app.session.active()?;
-            let (doc, layer) = (st.doc.id, st.active_layer?);
+            let doc = st.doc.id;
+            if st.selected_layers().len() > 1 {
+                let title = tl!("Choose a folder for the linked Smart Objects").to_string();
+                return Some(app.ask_folder_titled(title, move |app, folder| {
+                    app.with_document(doc, |app| match app.run("layer.smartObjects.convertToLinked", json!({"folder": folder})) {
+                        Ok(value) => {
+                            crate::notices::io_result_warnings(app, &value, tl!("Converted to linked Smart Objects"));
+                            Ok(value)
+                        }
+                        Err(err) => {
+                            crate::dialogs::alerts::alert(app, &err);
+                            Err(err)
+                        }
+                    })
+                }));
+            }
+            let layer = st.active_layer?;
             let (name, bytes) = match photocraft_engine::smart_cmds::contents_of(&st.doc, layer) {
                 Ok(c) => c,
                 Err(e) => return Some(Err(e.to_string())),

@@ -373,6 +373,31 @@ fn selected_linked(s: &Session, p: &Value) -> Option<Vec<LayerId>> {
     let ids: Vec<LayerId> = layers.iter().rev().filter(|l| is_linked_outside(meta, l)).map(|l| l.id).collect();
     (layers.len() > 1 && !ids.is_empty()).then_some(ids)
 }
+/// Whether `l` is an embedded smart object (including a PSD placed layer whose file is embedded
+/// in the PSD's `liFD` block).
+fn is_embedded_smart(meta: &Metadata, l: &Layer) -> bool {
+    matches!(&l.content, LayerContent::Smart(sm) if photocraft_io::linked::is_embedded(meta, &sm.source))
+}
+/// Convert to Linked into a folder: `layer` when explicitly given (must be an embedded smart
+/// object), otherwise every selected embedded smart object, top-most first, skipping pixel layers
+/// and already-linked smart objects (#26919).
+fn selected_embedded(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let meta = &d.doc.metadata;
+    if p.get("layer").is_some_and(|v| !v.is_null()) {
+        let id = layer_param(s, p)?;
+        let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+        return if is_embedded_smart(meta, layer) { Ok(vec![id]) } else { Err(other("the layer is not an embedded smart object")) };
+    }
+    let ids: Vec<LayerId> = match selected_layers(s).map_err(other)? {
+        Some(layers) => layers.iter().rev().filter(|l| is_embedded_smart(meta, l)).map(|l| l.id).collect(),
+        None => d.active_layer.and_then(|id| d.doc.layer(id)).filter(|l| is_embedded_smart(meta, l)).map(|l| vec![l.id]).unwrap_or_default(),
+    };
+    if ids.is_empty() {
+        return Err(other("no embedded smart object selected"));
+    }
+    Ok(ids)
+}
 /// Embed Linked's one layer when `layer` is not given (see `selected_target`): a smart object
 /// linked to a file outside the document.
 fn selected_linked_target(s: &Session, p: &Value) -> Value {
@@ -703,7 +728,8 @@ pub use contents::{
     Fit, commit_child, contents_of, detach_psd_in_frame, detach_psd_in_pixels, replace_contents_bytes, replace_contents_fit, replace_contents_from_bytes,
 };
 use contents::{
-    convert_to_embedded, convert_to_embedded_layers, edit_contents, export_contents, is_smart_child, path_param, replace_contents, set_source, update_all,
+    convert_to_embedded, convert_to_embedded_layers, convert_to_linked_folder, edit_contents, export_contents, is_smart_child, path_param, replace_contents,
+    set_source, update_all,
 };
 pub use filters::filter_mask_paintable;
 #[cfg(test)]
@@ -902,10 +928,21 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartObjects.convertToLinked",
             "Convert to Linked…",
             SO,
-            r##"{"layer":id?,"path":str} (writes the contents there and links that layer alone: copies that shared its contents stay as they are; default: the active layer when it is a smart object, else the top-most selected one)"##,
+            r##"{"layer":id?,"path":str?,"folder":str?} (with `path`: writes the contents there and links that layer alone, leaving copies that shared its contents embedded; with `folder`: writes each selected embedded smart object to its own `<layer name>.<ext>` file in that folder in one history step without overwriting existing files, skipping pixel layers and already-linked smart objects; default target: active smart object or top-most selected smart object for `path`, all selected embedded smart objects for `folder`)"##,
             |s| if mixed_selection(s) { Ok(()) } else { has_smart(s) },
             |s, p| {
-                let path = path_param("layer.smartObjects.convertToLinked", p)?.to_string();
+                const CMD: &str = "layer.smartObjects.convertToLinked";
+                let has_folder = p.get("folder").is_some_and(|v| !v.is_null());
+                let has_path = p.get("path").is_some_and(|v| !v.is_null());
+                if has_folder && has_path {
+                    return Err(bad(CMD, "pass either `path` or `folder`, not both"));
+                }
+                if has_folder {
+                    let folder = p.get("folder").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| bad(CMD, "pass a non-empty `folder`"))?;
+                    let ids = selected_embedded(s, p)?;
+                    return convert_to_linked_folder(s, &ids, folder);
+                }
+                let path = p.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| bad(CMD, "pass `path` or `folder`"))?.to_string();
                 let p = &selected_target(s, p, is_smart);
                 // The reference names the History state "Convert Smart Object to Linked" (#26923).
                 set_source(s, p, "Convert Smart Object to Linked", false, true, |meta, src| {
@@ -1036,6 +1073,8 @@ mod convert_generative_shift_tests;
 mod convert_opacity_tests;
 #[cfg(test)]
 mod convert_to_linked_copies_tests;
+#[cfg(test)]
+mod convert_to_linked_folder_tests;
 #[cfg(test)]
 mod default_filter_mask_tests;
 #[cfg(test)]

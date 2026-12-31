@@ -311,6 +311,22 @@ impl PhotocraftApp {
         })
     }
 
+    /// [`Self::ask_folder`] with a picker title shown on platforms that display one.
+    pub(crate) fn ask_folder_titled(
+        &mut self,
+        title: String,
+        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let mut request = PickRequest::folder("folder").title(title);
+        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
+            request = request.directory(dir);
+        }
+        self.ask_file(request, move |app, picked| match path_strings(&picked).into_iter().next() {
+            Some(path) => then(app, path),
+            None => Err(UNEXPECTED.into()),
+        })
+    }
+
     /// Ask where to save: `then` gets the chosen path as the file service settled it: with a
     /// lowercase extension when Preferences ▸ File Handling › Lowercase Extension is on (its
     /// default), and the suggested extension added to a bare name. The service asks whether to
