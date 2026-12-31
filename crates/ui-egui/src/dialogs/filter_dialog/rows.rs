@@ -44,6 +44,7 @@ pub(crate) const REPLACE_COLOR: &str = "image.adjustments.replaceColor";
 pub(crate) const RADIAL_BLUR: &str = "filter.blur.radialBlur";
 const MEZZOTINT: &str = "filter.pixelate.mezzotint";
 const HDR_TONING: &str = "image.adjustments.hdrToning";
+pub(crate) const HSB_HSL: &str = "filter.other.hsbHsl";
 const DIFFUSE: &str = "filter.stylize.diffuse";
 const EXTRUDE: &str = "filter.stylize.extrude";
 const TRACE_CONTOUR: &str = "filter.stylize.traceContour";
@@ -77,6 +78,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         REPLACE_COLOR => replace_color(app, params),
         RADIAL_BLUR => radial_blur(params),
         HDR_TONING => hdr_toning(params),
+        HSB_HSL => hsb_hsl(params),
         DIFFUSE => diffuse(params),
         EXTRUDE => extrude(params),
         DE_INTERLACE => de_interlace(params),
@@ -213,6 +215,17 @@ fn trace_contour(params: &mut [Param]) {
     };
     let options = vec![("lower".to_owned(), Label::from(tl!("Lower"))), ("upper".to_owned(), Label::from(tl!("Upper")))];
     *p = Param::new("edge", Label::from(tl!("Edge")), ParamKind::radio(options, default));
+}
+
+/// Both groups show RGB first, but the initial output order is HSB (#30241).
+fn hsb_hsl(params: &mut [Param]) {
+    for (key, label, default) in [("inputMode", tl!("Input mode"), "rgb"), ("rowOrder", tl!("Row order"), "hsb")] {
+        if let Some(p) = row(params, key) {
+            let options =
+                vec![("rgb".to_owned(), Label::from(tl!("RGB"))), ("hsb".to_owned(), Label::from(tl!("HSB"))), ("hsl".to_owned(), Label::from(tl!("HSL")))];
+            *p = Param::new(key, Label::from(label), ParamKind::radio(options, Some(default.to_owned())));
+        }
+    }
 }
 
 // --- Diffuse ---------------------------------------------------------------------------------------------------

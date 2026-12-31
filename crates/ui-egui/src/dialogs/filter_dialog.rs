@@ -1694,6 +1694,9 @@ fn name_feather_row(command: &str, p: &mut Param) {
 /// The title of `command`'s dialog: [`title_of`] its label, or the dialog's own name where the reference application
 /// gives it one (Arbitrary opens "Rotate Canvas", #14462).
 fn dialog_title(command: &str, label: &str) -> Label {
+    if command == rows::HSB_HSL {
+        return Label::from(tl!("HSB/HSL Parameters"));
+    }
     if command == "edit.defineCustomShape" {
         return Label::from(tl!("Shape Name"));
     }
