@@ -12,6 +12,18 @@ fn ico_export_is_available_and_rejects_oversize_output() {
     assert_eq!((resized.size.width, resized.size.height), (150, 100));
 }
 
+#[test]
+fn export_as_lists_the_flat_save_formats() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 4, "height": 4})).unwrap();
+    for format in ["bmp", "cin", "dds", "dpx", "fits", "gif", "iff", "pdf", "pnm", "exr", "hdr"] {
+        assert!(FORMATS.iter().any(|(id, _)| *id == format), "Export As does not list .{format}");
+        assert!(dialog_formats().iter().any(|entry| entry.id == format), "Export As has no dialog entry for .{format}");
+        let fields = Map::from_iter([(String::from("format"), json!(format)), (String::from("scale"), json!(100))]);
+        assert!(default_export_document(&app.session.active().unwrap().doc, &fields, None).is_ok(), "Export As cannot encode .{format}");
+    }
+}
+
 use super::*;
 use photocraft_engine::color_cmds::ColorExt;
 
@@ -158,8 +170,8 @@ fn a_replayed_export_needs_a_path_and_a_known_format() {
     for bad in [json!({}), json!({"path": ""}), json!("nope"), json!({"path": 3})] {
         assert!(replay(&mut app, &bad).unwrap_err().contains("path"), "{bad}");
     }
-    for format in [json!("bmp"), json!(7)] {
-        assert!(replay(&mut app, &json!({"path": "/x.bmp", "format": format})).unwrap_err().contains("format"), "{format}");
+    for format in [json!("qoi"), json!(7)] {
+        assert!(replay(&mut app, &json!({"path": "/x.qoi", "format": format})).unwrap_err().contains("format"), "{format}");
     }
     // A setting of the wrong type or out of the dialog's range is an error, not its default.
     for (key, v) in [

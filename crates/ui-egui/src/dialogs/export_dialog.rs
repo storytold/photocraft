@@ -32,7 +32,26 @@ mod legacy;
 #[cfg(test)]
 mod legacy_layout_tests;
 
-const FORMATS: [(&str, &str); 7] = [("png", "PNG"), ("jpg", "JPG"), ("webp", "WebP"), ("tif", "TIFF"), ("tga", "TGA"), ("ico", "ICO"), ("jxl", "JPEG XL")];
+const FORMATS: [(&str, &str); 18] = [
+    ("png", "PNG"),
+    ("jpg", "JPG"),
+    ("webp", "WebP"),
+    ("tif", "TIFF"),
+    ("tga", "TGA"),
+    ("ico", "ICO"),
+    ("jxl", "JPEG XL"),
+    ("bmp", "BMP"),
+    ("cin", "Cineon"),
+    ("dds", "DDS"),
+    ("dpx", "DPX"),
+    ("fits", "FITS"),
+    ("gif", "GIF"),
+    ("iff", "Amiga IFF"),
+    ("pdf", "PDF"),
+    ("pnm", "Netpbm"),
+    ("exr", "OpenEXR"),
+    ("hdr", "Radiance HDR"),
+];
 
 /// The command id Export As records its automation step under (#7207) and replays from.
 pub(crate) const COMMAND: &str = "file.export.exportAs";
@@ -321,6 +340,19 @@ fn dialog_formats() -> Vec<ExportFormat> {
         .into_iter()
         .map(|format| if format.id == "jpg" { format.quality_scale(JPG_QUALITY_MIN..=JPG_QUALITY_MAX) } else { format })
         .collect();
+    formats.extend([
+        ExportFormat::new("bmp", "BMP"),
+        ExportFormat::new("cin", "Cineon"),
+        ExportFormat::new("dds", "DDS"),
+        ExportFormat::new("dpx", "DPX"),
+        ExportFormat::new("fits", "FITS"),
+        ExportFormat::new("gif", "GIF"),
+        ExportFormat::new("iff", "Amiga IFF"),
+        ExportFormat::new("pdf", "PDF"),
+        ExportFormat::new("pnm", "Netpbm"),
+        ExportFormat::new("exr", "OpenEXR"),
+        ExportFormat::new("hdr", "Radiance HDR"),
+    ]);
     formats.push(ExportFormat::new("jxl", "JPEG XL").transparency(true));
     formats
 }
