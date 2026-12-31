@@ -371,6 +371,16 @@ fn edited_flame_steps_rewrite_only_the_changed_values() {
     assert_eq!((q["flameType"].clone(), q["length"].clone(), q["color"].clone()), (json!("candleLight"), json!(250), json!("#0080ff")));
 }
 
+#[test]
+fn various_angle_exports_as_flame_type_four() {
+    let loaded = import(&file(flame(PATH, DEFAULT_TEXT))).unwrap();
+    let mut p = loaded.actions[0].steps[0].params.clone();
+    p["flameType"] = json!("multipleFlamesVariousAngle");
+    let item = export_item("filter.render.flame", &p, "S").unwrap();
+    assert_eq!(item.event, AtnEvent::name("decoRenderFlame"));
+    assert_eq!(script_of(&item.descriptor.unwrap()), with(&[("mFlameType", "4")]));
+}
+
 /// The settings dialog also sends the seed, new layer and path rows with their defaults: those change
 /// nothing when the step runs, so an edited step still saves as `decoRenderFlame`.
 #[test]

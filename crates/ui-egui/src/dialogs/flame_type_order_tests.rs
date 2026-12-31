@@ -12,14 +12,8 @@ use crate::PhotocraftApp;
 const CMD: &str = "filter.render.flame";
 
 /// The reference order, as command values.
-const ORDER: [&str; 6] = [
-    "oneFlameAlongPath",
-    "multipleFlamesAlongPath",
-    "multipleFlamesOneDirection",
-    "multipleFlamesPathDirections",
-    "multipleFlamesVariousLength",
-    "candleLight",
-];
+const ORDER: [&str; 6] =
+    ["oneFlameAlongPath", "multipleFlamesAlongPath", "multipleFlamesOneDirection", "multipleFlamesPathDirections", "multipleFlamesVariousAngle", "candleLight"];
 
 fn new_app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -73,6 +67,8 @@ fn pixel_hash(app: &PhotocraftApp) -> u64 {
 /// and Path Directions were measured again after #30290 swapped their directions: Path Directions
 /// now rises from the path as Along Path did, and Along Path follows the path, which on this small
 /// canvas is one flame over the whole default path, the same pixels as One Flame Along Path.
+/// Various Angle was renamed from Various Length and measured again after #30294 made it lean its
+/// flames at different angles with uniform length instead of scaling their height.
 #[test]
 fn every_value_still_draws_its_own_type() {
     let mut got = Vec::new();
@@ -90,7 +86,7 @@ const WANT: [(&str, u64, u64); 6] = [
     ("multipleFlamesAlongPath", 246, 4057486162109434106),
     ("multipleFlamesOneDirection", 246, 17597321982407985855),
     ("multipleFlamesPathDirections", 246, 12477667100909580927),
-    ("multipleFlamesVariousLength", 246, 9669151396126221426),
+    ("multipleFlamesVariousAngle", 246, 6401354368370152704),
     ("candleLight", 20, 9081063195701634116),
 ];
 
