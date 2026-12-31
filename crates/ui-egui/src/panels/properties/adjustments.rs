@@ -159,22 +159,20 @@ pub(crate) fn shortcut_rows() -> Vec<PanelRow> {
     .collect()
 }
 
-/// The states of the menu's entries, after the mask entries' (`mask_states`), while a Vibrance, a Photo Filter, a
-/// Posterize or a Threshold layer shows: Auto-Select Parameter is checked while on; Reset Vibrance is greyed while the
-/// layer holds its kind's defaults, as the engine command is; Reset Photo Filters is never greyed; Reset Posterize is
-/// greyed at the default Levels and Reset Threshold at the default level. Derived under the panel's `name` from what
-/// they read.
-pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str, mask_states: impl FnOnce() -> Arc<SourceStates>) -> Arc<SourceStates> {
-    let mask = app.session.active().and_then(|s| s.doc.layer(s.active_layer?)).is_some_and(|l| crate::mask_props_ui::targeted(app, l));
+/// The Properties menu's command states, derived together so the key includes the current mask and adjustment facts.
+pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
+    let mask = super::masks_flyout::mask_layer(app).is_some();
+    let levels = super::masks_flyout::levels_layer(app);
     let vibrance = vibrance_layer(app).map(|(id, adj)| (id.0, adj.label().to_string()));
     let vibrance_resettable = vibrance.is_some() && app.session.is_enabled(RESET);
     let photo_filter = photo_filter_layer(app).is_some();
     let posterize = posterize_layer(app).map(|(_, current)| differs_from_default(app, current));
     let threshold = threshold_layer(app).map(|(_, current)| differs_from_default(app, current));
     let auto = auto_select(app.ctx());
-    let facts = (mask, vibrance.clone(), vibrance_resettable, photo_filter, posterize, threshold, auto, crate::i18n::current().code());
+    let mask_and_levels = (mask, levels.map(|facts| (facts.at_defaults, facts.auto)));
+    let facts = (mask_and_levels, vibrance.clone(), vibrance_resettable, photo_filter, posterize, threshold, auto, crate::i18n::current().code());
     derived_states(app, name, &facts, || {
-        let mut states = (*mask_states()).clone();
+        let mut states = super::masks_flyout::command_states(mask, levels);
         if vibrance.is_some() || photo_filter || posterize.is_some() || threshold.is_some() {
             states.push((CommandRef::from(PropertiesCommand::AutoSelectParameter), CommandState::new().checked(auto).title(tl!("Auto-Select Parameter"))));
         }

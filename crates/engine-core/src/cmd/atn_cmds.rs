@@ -65,6 +65,7 @@ mod steps_perspective_warp;
 mod steps_type_path;
 
 mod steps_other;
+mod steps_reduce_noise;
 mod steps_render;
 mod steps_selection;
 mod steps_shape_blur;
@@ -248,7 +249,13 @@ mod selection_tests;
 mod select_mask_output_tests;
 
 #[cfg(test)]
+mod reduce_noise_step_tests;
+
+#[cfg(test)]
 mod render_tests;
+
+#[cfg(test)]
+mod radial_blur_centre_tests;
 
 #[cfg(test)]
 mod frame_section_tests;
@@ -292,3 +299,5 @@ mod canvas_size_default_anchor_tests;
 
 #[cfg(test)]
 mod flame_tests;
+#[cfg(test)]
+mod save_selection_step_tests;
