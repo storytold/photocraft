@@ -663,6 +663,9 @@ pub(super) fn make_from(d: &Descriptor) -> Mapped {
     if let Some(mapped) = mask_from_descriptor(d) {
         return mapped;
     }
+    if let Some(mapped) = super::steps_channels::channel_new_from(d) {
+        return mapped;
+    }
     if let Some(mapped) = super::steps_channels::spot_make_from(d) {
         return mapped;
     }
@@ -826,6 +829,9 @@ fn recorded_percent(opacity: f64) -> Option<f64> {
 /// Write a creation step, refusing native options the target descriptor cannot carry; Type to
 /// Shape exports only without native options.
 pub(super) fn make_to(id: &str, p: &Value) -> Option<Descriptor> {
+    if id == "channel.new" {
+        return super::steps_channels::channel_new_to(p);
+    }
     if id == "image.calculations" {
         return super::steps_calculations::to_descriptor(p);
     }
@@ -1461,7 +1467,7 @@ pub(super) fn save_selection_to(p: &Value, expected_op: &str) -> Option<Descript
 fn channel_set_from(d: &Descriptor, r: &[ReferenceItem]) -> Mapped {
     match target(r) {
         Target::Property(p) if p == "fsel" => selection_from(d),
-        Target::Ordinal(o) if o == "Trgt" => super::steps_channels::spot_set_from(d, r),
+        Target::Ordinal(o) if o == "Trgt" => super::steps_channels::options_from(d, r),
         Target::Name(_) if r.len() == 1 && get_ref(d, "T   ").is_some_and(is_fsel) => save_selection_replace_from(d, r),
         _ => Mapped::Unsupported { harmless: false },
     }
@@ -1584,7 +1590,7 @@ pub(super) fn set_to(id: &str, p: &Value) -> Option<Descriptor> {
     let sel = |t: D| desc("null").with("null", fsel.clone()).with("T   ", t);
     Some(match id {
         "path.set" => return super::steps_path::to(p),
-        "channel.options" => return super::steps_channels::spot_set_to(p),
+        "channel.options" => return super::steps_channels::options_to(p),
         super::steps_measurement::SET_SCALE => return super::steps_measurement::to(p),
         super::steps_layer_style::REPLACE => return super::steps_layer_style::effects_set_to(p),
         "select.all" => sel(enm("Ordn", "Al  ")),

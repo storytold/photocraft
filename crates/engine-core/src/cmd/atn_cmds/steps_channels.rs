@@ -1,11 +1,11 @@
 //! Photoshop's channel and colour steps (#10609): Split Channels, Merge Spot Channel, Trap and
 //! Match Color, with the keys Photoshop records.
 
-use super::descriptors::{PCT, PX, boolean, color_desc, desc, pct, px, target_ref, text, trimmed};
+use super::descriptors::{PCT, PX, boolean, color_desc, desc, enm, get_obj, num, pct, px, target_ref, text, trimmed};
 use super::events::pixel_target;
 use super::fields::{Mapped, step};
 use super::steps_make::strict_name;
-use super::{D, Descriptor, Map, ReferenceItem, Value, json};
+use super::{D, Descriptor, Map, ReferenceItem, UnicodeString, Value, json};
 use std::ops::RangeInclusive;
 
 /// Whether every key of `d` is one of `keys` (codes compare without their space padding).
@@ -406,4 +406,197 @@ pub(super) fn spot_set_to(p: &Value) -> Option<Descriptor> {
         to = to.with("Opct", spot_solidity_value(v)?);
     }
     (!to.items.is_empty()).then(|| desc("null").with("null", target_ref("Chnl")).with("T   ", D::Descriptor(to)))
+}
+
+/// A `Nm  ` text that saves back unchanged and isn't empty.
+fn exact_channel_name(v: &D) -> Option<String> {
+    let D::Text(original) = v else { return None };
+    let name = original.to_string_lossy();
+    (!name.is_empty() && (*original == UnicodeString::new_nul(&name) || *original == UnicodeString::new(&name))).then_some(name)
+}
+
+fn channel_indicates_from(v: &D) -> Option<&'static str> {
+    match v {
+        D::Enumerated { type_id, value } if type_id.is("MskI") => match trimmed(value).as_str() {
+            "MskA" => Some("masked"),
+            "SlcA" => Some("selected"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn channel_indicates_to(v: &Value) -> Option<&'static str> {
+    match v.as_str()? {
+        "masked" | "maskedAreas" => Some("MskA"),
+        "selected" | "selectedAreas" => Some("SlcA"),
+        _ => None,
+    }
+}
+
+/// An `RGBC` colour holding exactly one whole 0..255 value per component: the form the step saves
+/// back unchanged. Other colour classes, repeated or extra keys and out-of-range values stay kept steps.
+fn channel_color_from(v: &D) -> Option<String> {
+    let (D::Descriptor(c) | D::GlobalObject(c)) = v else { return None };
+    if !c.class_id.is("RGBC") || !only_keys(c, &["Rd", "Grn", "Bl"]) {
+        return None;
+    }
+    let component = |key: &str| setting(c, key, |v| num(v).filter(|n| n.fract() == 0.0 && (0.0..=255.0).contains(n)).map(Some), None)?;
+    Some(format!("#{:02x}{:02x}{:02x}", component("Rd")? as u8, component("Grn")? as u8, component("Bl")? as u8))
+}
+
+fn channel_opacity_from(v: &D) -> Option<Value> {
+    match v {
+        D::Integer(n) if (0..=100).contains(n) => Some(Value::from(*n)),
+        D::UnitFloat { unit, value } if *unit == PCT && value.is_finite() && (0.0..=100.0).contains(value) => Some(Value::from(*value)),
+        _ => None,
+    }
+}
+
+fn channel_opacity_to(v: &Value) -> Option<i32> {
+    let n = v.as_f64()?;
+    (n.is_finite() && n.fract() == 0.0 && (0.0..=100.0).contains(&n)).then_some(n as i32)
+}
+
+fn channel_attrs_from(ch: &Descriptor) -> Option<Map<String, Value>> {
+    if !ch.class_id.is("Chnl") || !only_keys(ch, &["Nm", "ClrI", "Clr", "Opct"]) {
+        return None;
+    }
+    let mut p = Map::new();
+    if let Some(name) = setting(ch, "Nm", |v| exact_channel_name(v).map(Some), None)? {
+        p.insert("name".into(), Value::String(name));
+    }
+    if let Some(indicates) = setting(ch, "ClrI", |v| channel_indicates_from(v).map(Some), None)? {
+        p.insert("indicates".into(), Value::String(indicates.into()));
+    }
+    if let Some(color) = setting(ch, "Clr", |v| channel_color_from(v).map(Some), None)? {
+        p.insert("color".into(), Value::String(color));
+    }
+    if let Some(opacity) = setting(ch, "Opct", |v| channel_opacity_from(v).map(Some), None)? {
+        p.insert("opacity".into(), opacity);
+    }
+    Some(p)
+}
+
+fn is_target_channel_ref(v: &D) -> Option<()> {
+    let D::Reference(r) = v else { return None };
+    match r.as_slice() {
+        [ReferenceItem::Enumerated { class, type_id, value }] if class.class_id.is("Chnl") && type_id.is("Ordn") && value.is("Trgt") => Some(()),
+        _ => None,
+    }
+}
+
+/// New Channel (`Mk  ` with `Nw  ` = a `Chnl` object, #31193). Returns `None` when `Nw  ` is not a
+/// `Chnl` object so other Make shapes (layer mask, Calculations, New Document) stay untouched.
+pub(super) fn channel_new_from(d: &Descriptor) -> Option<Mapped> {
+    let nw = get_obj(d, "Nw  ")?;
+    if !nw.class_id.is("Chnl") {
+        return None;
+    }
+    let params = (only_keys(d, &["Nw"]) && setting(d, "Nw", |v| matches!(v, D::Descriptor(_) | D::GlobalObject(_)).then_some(()), ()).is_some())
+        .then(|| channel_attrs_from(nw))
+        .flatten();
+    Some(match params {
+        Some(p) => step("channel.new", Value::Object(p)),
+        None => Mapped::Unsupported { harmless: false },
+    })
+}
+
+/// New Channel as `Mk  ` with `Nw  ` = a `Chnl` object (#31193). Steps with parameters the standard
+/// form has no key for (such as `fill`) return `None` so they stay native library events.
+pub(super) fn channel_new_to(p: &Value) -> Option<Descriptor> {
+    if !(p.is_object() || p.is_null()) || !sets_only(p, &["name", "indicates", "color", "opacity"]) {
+        return None;
+    }
+    let mut ch = desc("Chnl");
+    if let Some(v) = p.get("name").filter(|v| !v.is_null()) {
+        // A trailing NUL would be stripped on import, so keep such names in native form.
+        let name = v.as_str().filter(|s| !s.is_empty() && !s.ends_with('\0'))?;
+        ch = ch.with("Nm  ", text(name));
+    }
+    let indicates = match p.get("indicates").filter(|v| !v.is_null()) {
+        Some(v) => channel_indicates_to(v)?,
+        None => "MskA",
+    };
+    ch = ch.with("ClrI", enm("MskI", indicates));
+    let color = match p.get("color").filter(|v| !v.is_null()) {
+        Some(v) => color_desc(v.as_str()?)?,
+        None => color_desc("#ff0000")?,
+    };
+    ch = ch.with("Clr ", D::Descriptor(color));
+    let opacity = match p.get("opacity").filter(|v| !v.is_null()) {
+        Some(v) => channel_opacity_to(v)?,
+        None => 50,
+    };
+    ch = ch.with("Opct", D::Integer(opacity));
+    Some(desc("null").with("Nw  ", D::Descriptor(ch)))
+}
+
+/// Channel Options (`setd` on the current channel with `T   ` = a `Chnl` object, #31193).
+pub(super) fn channel_options_from(d: &Descriptor) -> Mapped {
+    let params = (|| {
+        if !only_keys(d, &["null", "T"]) {
+            return None;
+        }
+        setting(d, "null", |v| is_target_channel_ref(v).map(Some), None)??;
+        let p = setting(
+            d,
+            "T",
+            |v| match v {
+                // `channel.options` trims a name (and drops one left empty), so only a name that is
+                // its own trim plays as the name the step records.
+                D::Descriptor(o) | D::GlobalObject(o) => {
+                    channel_attrs_from(o).filter(|p| p.get("name").and_then(Value::as_str).is_none_or(|n| n == n.trim())).map(Some)
+                }
+                _ => None,
+            },
+            None,
+        )??;
+        (!p.is_empty()).then_some(p)
+    })();
+    match params {
+        Some(p) => step("channel.options", Value::Object(p)),
+        None => Mapped::Unsupported { harmless: false },
+    }
+}
+
+/// Channel Options as `setd` on the current channel with `T   ` = a `Chnl` object holding only the
+/// changed keys (#31193). Steps that name a specific channel (by index, name, `"quickMask"`,
+/// `"mask"`), convert to a spot channel, or set parameters the standard form has no key for return
+/// `None` so they stay native library events.
+pub(super) fn channel_options_to(p: &Value) -> Option<Descriptor> {
+    // A null `color` plays as red (`channel.options` resets it), which no absent key can record.
+    if !p.is_object() || !sets_only(p, &["name", "indicates", "color", "opacity"]) || p.get("color").is_some_and(Value::is_null) {
+        return None;
+    }
+    let mut ch = desc("Chnl");
+    if let Some(v) = p.get("name").filter(|v| !v.is_null()) {
+        // The command trims the name, and a trailing NUL would be stripped on import.
+        let name = v.as_str().filter(|s| !s.is_empty() && *s == s.trim() && !s.ends_with('\0'))?;
+        ch = ch.with("Nm  ", text(name));
+    }
+    if let Some(v) = p.get("indicates").filter(|v| !v.is_null()) {
+        ch = ch.with("ClrI", enm("MskI", channel_indicates_to(v)?));
+    }
+    if let Some(v) = p.get("color").filter(|v| !v.is_null()) {
+        ch = ch.with("Clr ", D::Descriptor(color_desc(v.as_str()?)?));
+    }
+    if let Some(v) = p.get("opacity").filter(|v| !v.is_null()) {
+        ch = ch.with("Opct", D::Integer(channel_opacity_to(v)?));
+    }
+    if ch.items.is_empty() {
+        return None;
+    }
+    Some(desc("null").with("null", target_ref("Chnl")).with("T   ", D::Descriptor(ch)))
+}
+
+/// Channel Options on the current channel: a spot channel (`T   ` = `SCch`, #32131) or an alpha
+/// channel (`T   ` = `Chnl`, #31193).
+pub(super) fn options_from(d: &Descriptor, r: &[ReferenceItem]) -> Mapped {
+    if spot_object(d, "T").is_some() { spot_set_from(d, r) } else { channel_options_from(d) }
+}
+
+/// Channel Options to `setd`: the spot form for `spotOnly` steps, else the alpha channel form.
+pub(super) fn options_to(p: &Value) -> Option<Descriptor> {
+    spot_set_to(p).or_else(|| channel_options_to(p))
 }

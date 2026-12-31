@@ -1049,6 +1049,7 @@ pub(super) const EVENTS: &[Event] = &[
             "file.new",
             "file.newFromClipboard",
             "history.newSnapshot",
+            "channel.new",
             "channel.newSpot",
         ],
         from: make_from,
