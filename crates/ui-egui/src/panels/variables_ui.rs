@@ -704,11 +704,20 @@ fn data_sets_page(
         if Button::new(label(tl!("New"))).show(ui).clicked() {
             let name = default_data_set_name(&state.data_sets);
             // The first set starts from the document; a later one copies the current set's values that fit a variable
-            // as it is now (a value of another kind, left by a type change, starts from the document instead).
+            // as it is now (a value of another kind, left by a type change, starts from the document instead). Of two
+            // cells for one variable only the first is in effect, so only that one is judged.
             let values = state
                 .data_sets
                 .get(state.cur)
-                .map(|set| set.values.iter().filter(|v| state.defs.iter().any(|d| d.name == v.variable && v.kind == kind_of(&d.ty))).cloned().collect())
+                .map(|set| {
+                    let mut seen = HashSet::new();
+                    set.values
+                        .iter()
+                        .filter(|v| seen.insert(v.variable.as_str()))
+                        .filter(|v| state.defs.iter().any(|d| d.name == v.variable && v.kind == kind_of(&d.ty)))
+                        .cloned()
+                        .collect()
+                })
                 .unwrap_or_default();
             state.data_sets.push(DataSetRow { name, values });
             state.cur = state.data_sets.len() - 1;

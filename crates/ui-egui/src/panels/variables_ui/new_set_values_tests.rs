@@ -151,6 +151,24 @@ fn later_new_after_a_type_change_starts_the_variable_from_the_document() {
     assert_eq!(values(&mut h, 0), [("V".into(), flag(true))], "the current set is unchanged");
 }
 
+/// A set may hold two cells for one variable (a loaded or scripted set); the first is the one in effect. After a type
+/// change New judges that one: a later cell of the new kind isn't carried over in its place.
+#[test]
+fn later_new_judges_the_first_of_duplicate_cells() {
+    let (mut app, [_, _, title]) = app("Hello", true);
+    define(&mut app, vec![def("V", title, "visibility")]);
+    let mut h = open(app);
+    click_new(&mut h);
+    state(&mut h).data_sets[0].values = vec![
+        SetValue { variable: "V".into(), kind: kind_of("visibility").into(), value: flag(false) },
+        SetValue { variable: "V".into(), kind: kind_of("textReplacement").into(), value: text("Shadow") },
+    ];
+    state(&mut h).defs[0].ty = "textReplacement".into();
+    h.run_steps(2);
+    click_new(&mut h);
+    assert_eq!(values(&mut h, 1), [("V".into(), text("Hello"))], "the layer's text, not the inactive duplicate");
+}
+
 // Not measured: these keep today's fixed defaults, on the old and the new code.
 
 #[test]
