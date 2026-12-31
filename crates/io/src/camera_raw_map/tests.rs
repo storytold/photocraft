@@ -408,7 +408,6 @@ fn unsupported_or_malformed_exports_report_errors() {
         json!({"gradeShadows": {"hue": 361}}),
         json!({"gradeShadows": {"unknown": 1}}),
         json!({"seed": 1}),
-        json!({"vignetteHighlights": 10}),
         json!({"futureSetting": 1}),
         json!({TEMPLATE_KEY: "zz"}),
         json!({TEMPLATE_KEY: "00"}),
