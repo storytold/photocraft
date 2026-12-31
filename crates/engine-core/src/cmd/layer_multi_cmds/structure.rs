@@ -686,7 +686,7 @@ pub fn delete_selected(s: &mut Session) -> Result<Value> {
     let sel = selected(s);
     // Keep the existing name for a selection made entirely of groups (#30495).
     let groups_only = s.active().is_some_and(|st| sel.iter().all(|id| st.doc.layer(*id).is_some_and(Layer::is_group)));
-    s.edit(if groups_only { "Delete Layers" } else { "Delete Layer" }, |doc, active| {
+    let shift = s.edit(if groups_only { "Delete Layers" } else { "Delete Layer" }, |doc, active| {
         let ids = top_level(doc, &sel);
         // The roots are in bottom-to-top stack order, independent of the last click.
         let neighbours = ids.last().map(|&id| deletion_neighbours(doc, id)).unwrap_or_default();
@@ -701,8 +701,9 @@ pub fn delete_selected(s: &mut Session) -> Result<Value> {
         }
         crate::variables_cmds::drop_unbound(doc, &bound);
         *active = neighbours.into_iter().find(|candidate| doc.layer(*candidate).is_some());
-        Ok(())
+        Ok(crate::artboard_cmds::trim_canvas(doc))
     })?;
+    crate::artboard_cmds::follow_shift(s, shift);
     Ok(json!({"deleted": sel.len()}))
 }
 

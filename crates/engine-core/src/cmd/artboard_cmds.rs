@@ -277,40 +277,110 @@ pub(crate) fn recorded_duplicate(s: &Session, mut p: Value) -> Value {
     p
 }
 
+/// Empty margin step Photoshop trims off each canvas edge of an artboard document (#30864).
+const TRIM_STEP: i64 = 1024;
+
+/// The bounding box of everything that holds an artboard document's canvas against trimming
+/// (#30864): every artboard's rect (ignoring children that reach past their board) and every
+/// top-level layer outside the artboards (including hidden layers, type, shapes, smart objects
+/// and plain groups) except the Background.
+fn content_bounds(doc: &Document) -> Rect {
+    let mut paints = None;
+    let sample = doc.pixel_format().sample;
+    let mut bounds = Rect::EMPTY;
+    for l in &doc.layers {
+        if let Some(ab) = l.artboard() {
+            bounds = bounds.union(&ab.rect);
+        } else if !doc.is_background(l.id) {
+            let p = paints.get_or_insert_with(|| photocraft_compose::shape_paint::ShapePaints::new(doc));
+            if let Some(r) = crate::damage::align_bounds_with(l, doc, p, sample) {
+                bounds = bounds.union(&r);
+            }
+        }
+    }
+    bounds
+}
+
+/// In a document with artboards, trims each canvas edge in [`TRIM_STEP`] (1024 px) increments
+/// while the empty margin between [`content_bounds`] and that edge is at least 1024 px (#30864).
+/// Right and bottom trims only shrink the canvas; left and top trims also shift the document by
+/// the trimmed amount and return that shift for [`follow_shift`]. Documents without artboards are
+/// left unchanged.
+#[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
+pub(crate) fn trim_canvas(doc: &mut Document) -> (i32, i32) {
+    if doc.artboards().is_empty() {
+        return (0, 0);
+    }
+    let content = content_bounds(doc);
+    if content.is_empty() {
+        return (0, 0);
+    }
+    let trim_axis = |lo: i32, hi: i32, len: u32| -> (i64, i64) {
+        let (lo, hi, len) = (i64::from(lo), i64::from(hi), i64::from(len));
+        if lo >= len || hi <= 0 {
+            return (0, 0);
+        }
+        let step = |margin: i64| if margin >= TRIM_STEP { (margin / TRIM_STEP) * TRIM_STEP } else { 0 };
+        (step(lo), step(len - hi))
+    };
+    let (mut trim_left, trim_right) = trim_axis(content.x0, content.x1, doc.size.width);
+    let (mut trim_top, trim_bottom) = trim_axis(content.y0, content.y1, doc.size.height);
+    if (trim_left, trim_right, trim_top, trim_bottom) == (0, 0, 0, 0) {
+        return (0, 0);
+    }
+    let (mut dx, mut dy) = (i32::try_from(-trim_left).unwrap_or(0), i32::try_from(-trim_top).unwrap_or(0));
+    // `translate_doc` checks before moving anything, so a refusal leaves left/top untrimmed.
+    if (dx, dy) != (0, 0) && crate::image_cmds::translate_doc(doc, "artboard", dx, dy).is_err() {
+        (dx, dy) = (0, 0);
+        (trim_left, trim_top) = (0, 0);
+    }
+    let size =
+        Size::new((i64::from(doc.size.width) - trim_left - trim_right).max(1) as u32, (i64::from(doc.size.height) - trim_top - trim_bottom).max(1) as u32);
+    if size != doc.size {
+        doc.size = size;
+        crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
+    }
+    move_origin(doc, (dx, dy));
+    (dx, dy)
+}
+
 /// [`fit_canvas`] for New Artboard and Artboard from Group, as the reference application grows
-/// the canvas for them (#14565): a board past an
-/// edge grows the canvas on that side by the whole old canvas width or height, and one past the
-/// left or top edge shifts the document by that growth (800 x 600 with a board at -100,-50 gives
-/// 1600 x 1200, everything shifted +800,+600). A board more than one canvas past an edge (not
-/// measured) grows it as far as the board reaches, so the board still fits. Falls back to
-/// [`fit_canvas`] when that growth would pass the largest canvas. Artboard from Layers, and moving
-/// or resizing a board, keep [`fit_canvas`]'s exact growth (not measured), and so do boards the
-/// Artboard tool draws or places (`layer.new.artboard` with `exactFit`).
+/// the canvas for them (#14565): empty margins of at least 1024 px are trimmed first (#30864),
+/// then a board past an edge grows the canvas on that side by the whole old canvas width or
+/// height, and one past the left or top edge shifts the document by that growth (800 x 600 with
+/// a board at -100,-50 gives 1600 x 1200, everything shifted +800,+600). A board more than one
+/// canvas past an edge (not measured) grows it as far as the board reaches, so the board still
+/// fits. Falls back to [`fit_canvas_over`] when that growth would pass the largest canvas.
+/// Artboard from Layers, and moving or resizing a board, keep [`fit_canvas`]'s exact growth (not
+/// measured), and so do boards the Artboard tool draws or places (`layer.new.artboard` with
+/// `exactFit`).
 #[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
 pub(crate) fn fit_canvas_for_new_board(doc: &mut Document) -> (i32, i32) {
     grow_canvas_by_steps(doc, &[], false)
 }
 
-/// [`fit_canvas`] for artboards duplicated from another document (#28103): past an edge the canvas grows by whole old
-/// canvas widths or heights until the board is on it, one more when the board ends exactly on such a step (400 wide with
-/// a board ending at 710 gives 800, at 800 gives 1200, at 1500 gives 1600).
+/// [`fit_canvas`] for artboards duplicated from another document (#28103): empty margins of at
+/// least 1024 px are trimmed first (#30864), then past an edge the canvas grows by whole old
+/// canvas widths or heights until the board is on it, one more when the board ends exactly on such
+/// a step (400 wide with a board ending at 710 gives 800, at 800 gives 1200, at 1500 gives 1600).
 #[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
 pub(crate) fn fit_canvas_for_duplicated_boards(doc: &mut Document) -> (i32, i32) {
     grow_canvas_by_steps(doc, &[], true)
 }
 
-/// After a move in a document with artboards, grow the canvas over the moved top-level pixel
-/// layers (pixel layers and smart objects outside every board), as the reference application's
-/// Auto-size Canvas does (#23473): a layer moved past an edge grows the canvas the way
-/// [`fit_canvas_for_new_board`] does for a board (800 x 600, a layer moved to 1100-1300 gives
-/// 1600 x 600), so it is not cut off at the old edge. Moving it back keeps the larger canvas.
-/// Layers inside a board are clipped by it and never grow the canvas; a document without
-/// artboards keeps its canvas.
+/// After a move in a document with artboards, trims empty margins of at least 1024 px (#30864)
+/// and then grows the canvas over the moved top-level pixel layers (pixel layers and smart
+/// objects outside every board), as the reference application's Auto-size Canvas does (#23473): a
+/// layer moved past an edge grows the canvas the way [`fit_canvas_for_new_board`] does for a
+/// board (800 x 600, a layer moved to 1100-1300 gives 1600 x 600), so it is not cut off at the
+/// old edge. Layers inside a board are clipped by it and never grow the canvas; a document
+/// without artboards keeps its canvas.
 #[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
 pub(crate) fn fit_canvas_for_moved_layers(doc: &mut Document, ids: &[LayerId]) -> (i32, i32) {
-    if doc.artboards().is_empty() {
+    if ids.is_empty() || doc.artboards().is_empty() {
         return (0, 0);
     }
+    let (tx, ty) = trim_canvas(doc);
     let canvas = doc.bounds();
     let loose: Vec<Rect> = doc
         .layers
@@ -319,14 +389,22 @@ pub(crate) fn fit_canvas_for_moved_layers(doc: &mut Document, ids: &[LayerId]) -
         .filter_map(crate::layer_multi_cmds::layer_bounds)
         .collect();
     if loose.iter().all(|r| canvas.contains_rect(r)) {
-        return (0, 0);
+        return (tx, ty);
     }
-    grow_canvas_by_steps(doc, &loose, false)
+    let (gx, gy) = grow_canvas_by_steps_after_trim(doc, &loose, false);
+    (tx.saturating_add(gx), ty.saturating_add(gy))
+}
+
+/// Trims empty 1024 px margins first (#30864), then runs [`grow_canvas_by_steps_after_trim`].
+fn grow_canvas_by_steps(doc: &mut Document, extra: &[Rect], whole_steps: bool) -> (i32, i32) {
+    let (tx, ty) = trim_canvas(doc);
+    let (gx, gy) = grow_canvas_by_steps_after_trim(doc, extra, whole_steps);
+    (tx.saturating_add(gx), ty.saturating_add(gy))
 }
 
 /// [`fit_canvas_for_new_board`]'s growth over every board and the `extra` rects; with `whole_steps`,
-/// [`fit_canvas_for_duplicated_boards`]'s.
-fn grow_canvas_by_steps(doc: &mut Document, extra: &[Rect], whole_steps: bool) -> (i32, i32) {
+/// [`fit_canvas_for_duplicated_boards`]'s. Caller has already run [`trim_canvas`].
+fn grow_canvas_by_steps_after_trim(doc: &mut Document, extra: &[Rect], whole_steps: bool) -> (i32, i32) {
     let max = i64::from(crate::document_preset_cmds::MAX_DIMENSION);
     let boards: Vec<Rect> = doc.artboards().iter().map(|b| b.2.rect).chain(extra.iter().copied()).collect();
     // How far the canvas grows before and after its `len` on one axis, or `None` past the limit.
@@ -364,17 +442,23 @@ fn grow_canvas_by_steps(doc: &mut Document, extra: &[Rect], whole_steps: bool) -
 #[path = "artboard_cmds/from_group_canvas_growth_tests.rs"]
 mod from_group_canvas_growth_tests;
 
-/// Grow the canvas so every artboard fits. Photoshop's artboard documents grow in every
-/// direction: a board left of or above the origin shifts the whole document (boards, their
-/// contents, guides, paths…) right/down by its overhang, then the canvas grows to show it. An
-/// axis whose boards span more than the largest canvas, or a shift that would push pixels past
-/// the 32-bit range, stays unshifted: the board stays partly off-canvas, as one past the size
-/// limit does. Returns the shift, for [`follow_shift`]: `translate_doc` moves the document's own
-/// geometry, but the session's Color Sampler points and painting symmetry stay behind unless the
-/// caller passes it on.
+#[cfg(test)]
+#[path = "artboard_cmds/canvas_shrink_tests.rs"]
+mod canvas_shrink_tests;
+
+/// Fit the canvas to every artboard: trims empty margins of at least 1024 px first (#30864),
+/// then grows in any direction a board extends past the canvas. A board left of or above the
+/// origin shifts the whole document (boards, their contents, guides, paths…) right/down by its
+/// overhang, then the canvas grows to show it. An axis whose boards span more than the largest
+/// canvas, or a shift that would push pixels past the 32-bit range, stays unshifted: the board
+/// stays partly off-canvas, as one past the size limit does. Returns the net shift, for
+/// [`follow_shift`]: `translate_doc` moves the document's own geometry, but the session's Color
+/// Sampler points and painting symmetry stay behind unless the caller passes it on.
 #[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
 pub(crate) fn fit_canvas(doc: &mut Document) -> (i32, i32) {
-    fit_canvas_over(doc, &[])
+    let (tx, ty) = trim_canvas(doc);
+    let (gx, gy) = fit_canvas_over(doc, &[]);
+    (tx.saturating_add(gx), ty.saturating_add(gy))
 }
 
 /// [`fit_canvas`]'s exact growth over every board and the `extra` rects (moved loose layers,
@@ -413,24 +497,53 @@ pub fn move_origin(doc: &mut Document, (dx, dy): (i32, i32)) {
 }
 
 /// Keep the Color Sampler points and the painting symmetry on their pixels after an edit shifted
-/// the document by `(dx, dy)` to show a board past the origin ([`fit_canvas`]), as Canvas Size's
-/// sampler map does (#9302). Both move with the edit's step, so Undo puts them back. The canvas only grew, so every point stays on it. Call
-/// right after the edit that shifted the document.
-pub(crate) fn follow_shift(s: &mut Session, (dx, dy): (i32, i32)) {
+/// the document by `(dx, dy)` (growth past the origin or a left/top trim, #9302, #30864). Both
+/// move with the edit's step, so Undo puts them back. Call right after the edit that shifted the
+/// document.
+pub(crate) fn follow_shift(s: &mut Session, shift: (i32, i32)) {
+    follow_shift_from(s, (0, 0), shift);
+}
+
+/// [`follow_shift`] when the edit itself also supplied a sampler/symmetry translation `base`
+/// (such as Canvas Size's anchor offset) before `trim_canvas` shifted by `(dx, dy)`.
+pub(crate) fn follow_shift_from(s: &mut Session, (base_dx, base_dy): (i32, i32), (dx, dy): (i32, i32)) {
     let Some(st) = s.active_mut().filter(|_| (dx, dy) != (0, 0)) else { return };
     let mut doc = st.doc.clone();
     st.before.note(std::sync::Arc::make_mut(&mut doc), None, (dx, dy));
     *st.doc_mut() = doc;
-    let samplers = st.color_samplers.clone();
-    for p in &mut st.color_samplers {
-        *p = [p[0] + f64::from(dx), p[1] + f64::from(dy)];
+    let bounds = st.doc.bounds();
+    let (now_pts, now_ids) = (st.color_samplers.clone(), st.sampler_ids());
+    if let Some(prev) = st.history.current_color_sampler_change() {
+        // `Session::edit` already filtered samplers against the trimmed canvas before this
+        // shift ran; replay from the pre-edit list with the combined shift so samplers on
+        // the kept content stay on their pixels instead of being dropped.
+        let (orig_pts, orig_ids) = (prev.before().to_vec(), prev.before_ids().to_vec());
+        st.set_samplers(orig_pts, orig_ids);
+        let (sx, sy) = (f64::from(base_dx) + f64::from(dx), f64::from(base_dy) + f64::from(dy));
+        st.retain_samplers(|p| {
+            *p = [p[0] + sx, p[1] + sy];
+            bounds.contains(p[0].floor() as i32, p[1].floor() as i32)
+        });
+        st.note_dropped_samplers(&now_pts, &now_ids);
+    } else {
+        let dropped = st.retain_samplers(|p| {
+            *p = [p[0] + f64::from(dx), p[1] + f64::from(dy)];
+            bounds.contains(p[0].floor() as i32, p[1].floor() as i32)
+        });
+        if dropped == 0 {
+            st.note_moved_samplers(&now_pts);
+        } else {
+            st.note_dropped_samplers(&now_pts, &now_ids);
+        }
     }
-    st.note_moved_samplers(&samplers);
     let a = photocraft_geom::Affine::translate(f64::from(dx), f64::from(dy));
-    let before = st.symmetry.clone();
+    // Preserve the pre-edit symmetry recorded for `edit_from` when `Session::edit` already
+    // shifted symmetry by `base` (Canvas Size), so Undo restores the original symmetry.
+    let before =
+        st.edit_from.and_then(|id| st.state_symmetry.iter().find(|(k, _)| *k == id).map(|(_, sym)| sym.clone())).unwrap_or_else(|| st.symmetry.clone());
     st.symmetry = st.symmetry.take().and_then(|sym| sym.transform(&a));
     st.last_symmetry = st.last_symmetry.take().and_then(|sym| sym.transform(&a));
-    crate::symmetry_cmds::edit_moved(st, before);
+    crate::symmetry_cmds::state_made(st, st.edit_from, before);
 }
 
 fn next_artboard_name(doc: &Document) -> String {

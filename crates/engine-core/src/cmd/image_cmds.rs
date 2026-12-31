@@ -1239,7 +1239,7 @@ fn canvas_size(s: &mut Session, p: &Value) -> Result<Value> {
     s.set_sampler_map(photocraft_geom::Affine::translate(f64::from(dx), f64::from(dy)));
     let cuts_background = s.active().is_some_and(|d| cuts_background(&d.doc, nw, nh));
     s.set_canvas_step(CanvasStep::Canvas { offset: (dx, dy), size: Size::new(nw, nh), cut_background: cuts_background });
-    s.edit("Canvas Size", |doc, _| {
+    let (final_size, trim_shift) = s.edit("Canvas Size", |doc, _| {
         crate::canvas_geom::keeping_count_points(doc, |doc| translate_doc(doc, "image.canvasSize", dx, dy))?;
         artboards_count_from_the_corner(doc, (dx, dy));
         // The reference application drops the selection when the canvas size changes (#14539);
@@ -1282,9 +1282,15 @@ fn canvas_size(s: &mut Session, p: &Value) -> Result<Value> {
                 fill_background_extension(surf, canvas, old, &px);
             }
         }
-        Ok(())
+        let trim_shift = crate::artboard_cmds::trim_canvas(doc);
+        Ok((doc.size, trim_shift))
     })?;
-    Ok(json!({ "width": nw, "height": nh, "offset": [dx, dy] }))
+    crate::artboard_cmds::follow_shift_from(s, (dx, dy), trim_shift);
+    Ok(json!({
+        "width": final_size.width,
+        "height": final_size.height,
+        "offset": [dx.saturating_add(trim_shift.0), dy.saturating_add(trim_shift.1)],
+    }))
 }
 
 /// The largest side an explicit crop may give the canvas (the `file.new` and Canvas Size limit).
