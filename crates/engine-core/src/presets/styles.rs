@@ -248,7 +248,8 @@ fn resolve_style_effects(s: &Session, fx_list: &[Effect]) -> Result<(Vec<Effect>
     Ok((effects, pats))
 }
 
-/// Writes a preset onto one layer: replaces its effects, or appends to them when `add`.
+/// Writes a preset onto one layer: replaces its effects, or adds to them when `add`, where only its Stroke and its Bevel &
+/// Emboss replace the layer's.
 fn apply_to_layer(l: &mut Layer, style: &StylePreset, effects: &[Effect], add: bool) {
     if add {
         // A style's Stroke and its Bevel & Emboss replace the layer's (#32114, measured). The other effects are added:
@@ -565,7 +566,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Apply Style",
             menu: &[],
             shortcut: None,
-            params: r##"{"preset":name,"group":name?,"layers":[ids]? (takes precedence over layer),"layer":id? (default: the selected layers),"add":bool=false (⇧-click: add to the existing effects)} → {layers,style}"##,
+            params: r##"{"preset":name,"group":name?,"layers":[ids]? (takes precedence over layer),"layer":id? (default: the selected layers),"add":bool=false (⇧-click and ⇧-drag: add to the existing effects; the style's Stroke and its Bevel & Emboss replace the layer's)} → {layers,style}"##,
             enabled: has_layer,
             run: apply,
             journal: true,

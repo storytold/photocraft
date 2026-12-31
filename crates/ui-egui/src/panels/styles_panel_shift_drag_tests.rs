@@ -70,3 +70,18 @@ fn a_drag_without_shift_at_the_press_replaces() {
         assert_eq!(effects(&app), (3, 0, vec![1.0]), "Shift at the release: {release}");
     }
 }
+
+/// The Background alone takes no style (#32106), also from a drag with Shift.
+#[test]
+fn a_shift_drag_onto_the_background_alone_changes_nothing() {
+    let mut app = app();
+    let document = |app: &PhotocraftApp| app.session.active().unwrap().doc.clone();
+    let background = document(&app).layers[0].id;
+    app.run("layer.select", json!({"layer": background.0})).unwrap();
+    let before = document(&app);
+    for shift in [false, true] {
+        drag(&mut app, shift, shift);
+        assert!(std::sync::Arc::ptr_eq(&before, &document(&app)), "Shift: {shift}");
+        assert!(app.ui.status_error, "Shift: {shift}: the refusal is told");
+    }
+}

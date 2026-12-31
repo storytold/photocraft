@@ -2473,10 +2473,19 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
         }
         "toolPresets" if at.is_some() => return None,
         "toolPresets" => Act::ToolPreset(key.clone()),
-        // A drop styles the active layer; a click the selected layers, Shift adding the effects.
-        _ if at.is_some() && add => Act::Run("style.presets.apply".into(), json!({"preset": key, "add": true})),
+        // A drop styles the active layer; a click the selected layers, Shift adding the effects. The Background alone takes no
+        // dropped style with Shift either, which the command refuses only without `add` (#32106).
+        _ if at.is_some() && add && !only_background(app) => Act::Run("style.presets.apply".into(), json!({"preset": key, "add": true})),
         _ if at.is_some() => Act::Run("style.presets.apply".into(), json!({"preset": key})),
         _ => Act::Run("style.presets.apply".into(), json!({"preset": key, "add": add})),
+    })
+}
+
+/// Whether the Background is the only layer selected.
+fn only_background(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| {
+        let selected = st.selected_layers();
+        !selected.is_empty() && selected.iter().all(|id| st.doc.is_background(*id))
     })
 }
 
@@ -2592,14 +2601,12 @@ fn press_shift_id() -> egui::Id {
     egui::Id::unique("photocraft.preset_browser.press_shift")
 }
 
-/// Keeps whether Shift is held as the primary button goes down. The press itself tells: Shift can follow it in the same frame.
+/// Keeps whether Shift is held as the primary button goes down, or latched in the Modifier Keys panel. The press itself
+/// tells: Shift can follow it in the same frame.
 fn note_press(ctx: &egui::Context) {
-    let press = |event: &egui::Event| match event {
-        egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, modifiers, .. } => Some(modifiers.shift),
-        _ => None,
-    };
-    if let Some(shift) = ctx.input(|i| i.events.iter().rev().find_map(press)) {
-        ctx.data_mut(|data| data.insert_temp(press_shift_id(), shift));
+    let frame = craft::ui::runtime::pointer::frame(ctx);
+    if frame.press.is_some_and(|press| press.button == craft::behavior::PointerButton::Primary) {
+        ctx.data_mut(|data| data.insert_temp(press_shift_id(), frame.press_mods.unwrap_or(frame.mods).shift));
     }
 }
 
