@@ -18,6 +18,9 @@ pub const SMART_OBJECT_HELP: &str = "https://getartcraft.com/docs/photocraft/gui
 /// The user guide page about painting on a type layer (`docs/user/guides/paint-on-a-type-layer.md`), which the painting
 /// tools' rasterize question opens with Learn More (#28508).
 pub const TYPE_LAYER_HELP: &str = "https://getartcraft.com/docs/photocraft/guides/paint-on-a-type-layer";
+/// The public site where anyone can inspect a file's Content Credentials, which the Content Credentials panel's menu
+/// opens with Go to Verify (#31293). The link carries no query: nothing about the open document is sent.
+pub const CONTENT_CREDENTIALS_VERIFY: &str = "https://verify.contentauthenticity.org";
 
 /// Help-menu link commands: (id, url). Labels live in `menus::UI_COMMANDS`.
 pub const COMMANDS: &[(&str, &str)] =
