@@ -121,6 +121,7 @@ pub fn handle(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest
         app.commands_run += 1;
         ctx.request_repaint();
     }
+    crate::panels::apply_data_set_ui::discard_stale_owner(app);
     let saved = app.session.authorize;
     if let Some(gate) = app.services.automation_authorize {
         app.session.authorize = Some(gate);

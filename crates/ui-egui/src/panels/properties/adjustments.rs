@@ -1,6 +1,5 @@
 //! The Adjustments panel: a grid of one-click adjustment layers. Also the Properties panel menu's adjustment entries
-//! before the dock's own rows: Auto-Select Parameter, then Reset Vibrance for a Vibrance layer (#19661), Reset Photo
-//! Filters for a Photo Filter layer (#25851) or Reset Posterize for a Posterize layer (#25890).
+//! before the dock's own rows: Auto-Select Parameter, then the adjustment's Reset command.
 
 use std::sync::Arc;
 
@@ -49,6 +48,8 @@ pub(crate) enum PropertiesCommand {
     /// focus (#19661); what it does for the other layers beyond keeping its state was not measured.
     #[command(label = "Auto-Select Parameter")]
     AutoSelectParameter,
+    #[command(label = "Reset Color Balance")]
+    ResetColorBalance,
     /// A Photo Filter layer's colour, density and Preserve Luminosity back to the values it had when it became the
     /// panel's target, through `layer.setAdjustment` (one "Modify Photo Filter Layer" state).
     #[command(label = "Reset Photo Filters")]
@@ -111,12 +112,20 @@ fn posterize_changed(app: &PhotocraftApp, current: &Adjustment) -> bool {
     photocraft_engine::adjust_params::default_for("posterize", state.doc.mode).is_ok_and(|default| default != *current)
 }
 
-/// The menu's rows for a Vibrance, a Photo Filter or a Posterize layer: Auto-Select Parameter, a separator, the kind's
-/// Reset (the dock adds Close and Close Tab Group after them); none for another target, as other kinds are not measured
-/// here.
+/// As on the bottom row, Preserve Luminosity alone never enables Reset.
+fn color_balance_layer(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment, bool)> {
+    let (id, current) = shown_adjustment(app)?;
+    let Adjustment::ColorBalance { shadows, midtones, highlights, .. } = current else { return None };
+    let changed = shadows.iter().chain(midtones).chain(highlights).any(|&v| v != 0.0);
+    Some((id, current, changed))
+}
+
+/// The dock adds Close and Close Tab Group after these rows.
 pub(crate) fn flyout_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     let reset = if vibrance_layer(app).is_some() {
         CommandRef::new(RESET)
+    } else if color_balance_layer(app).is_some() {
+        CommandRef::from(PropertiesCommand::ResetColorBalance)
     } else if photo_filter_layer(app).is_some() {
         CommandRef::from(PropertiesCommand::ResetPhotoFilters)
     } else if posterize_layer(app).is_some() {
@@ -132,6 +141,7 @@ pub(crate) fn shortcut_rows() -> Vec<PanelRow> {
     [
         (CommandRef::from(PropertiesCommand::AutoSelectParameter), tl!("Auto-Select Parameter").to_string()),
         (CommandRef::new(RESET), reset_title("Vibrance")),
+        (CommandRef::from(PropertiesCommand::ResetColorBalance), tl!("Reset Color Balance").to_string()),
         (CommandRef::from(PropertiesCommand::ResetPhotoFilters), tl!("Reset Photo Filters").to_string()),
         (CommandRef::from(PropertiesCommand::ResetPosterize), tl!("Reset Posterize").to_string()),
     ]
@@ -140,25 +150,28 @@ pub(crate) fn shortcut_rows() -> Vec<PanelRow> {
     .collect()
 }
 
-/// The states of the menu's entries, after the mask entries' (`mask_states`), while a Vibrance, a Photo Filter or a
-/// Posterize layer shows: Auto-Select Parameter is checked while on; Reset Vibrance is greyed while the layer holds its
-/// kind's defaults, as the engine command is; Reset Photo Filters is never greyed; Reset Posterize is greyed at the
-/// default Levels. Derived under the panel's `name` from what they read.
-pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str, mask_states: impl FnOnce() -> Arc<SourceStates>) -> Arc<SourceStates> {
-    let mask = app.session.active().and_then(|s| s.doc.layer(s.active_layer?)).is_some_and(|l| crate::mask_props_ui::targeted(app, l));
+/// The Properties menu's command states, derived together so the key includes the current mask and adjustment facts.
+pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
+    let mask = super::masks_flyout::mask_layer(app).is_some();
+    let levels = super::masks_flyout::levels_layer(app);
     let vibrance = vibrance_layer(app).map(|(id, adj)| (id.0, adj.label().to_string()));
     let vibrance_resettable = vibrance.is_some() && app.session.is_enabled(RESET);
+    let color_balance = color_balance_layer(app).map(|(_, _, changed)| changed);
     let photo_filter = photo_filter_layer(app).is_some();
     let posterize = posterize_layer(app).map(|(_, current)| posterize_changed(app, current));
     let auto = auto_select(app.ctx());
-    let facts = (mask, vibrance.clone(), vibrance_resettable, photo_filter, posterize, auto, crate::i18n::current().code());
+    let mask_and_levels = (mask, levels.map(|facts| (facts.at_defaults, facts.auto)));
+    let facts = (mask_and_levels, vibrance.clone(), vibrance_resettable, color_balance, photo_filter, posterize, auto, crate::i18n::current().code());
     derived_states(app, name, &facts, || {
-        let mut states = (*mask_states()).clone();
-        if vibrance.is_some() || photo_filter || posterize.is_some() {
+        let mut states = super::masks_flyout::command_states(mask, levels);
+        if vibrance.is_some() || color_balance.is_some() || photo_filter || posterize.is_some() {
             states.push((CommandRef::from(PropertiesCommand::AutoSelectParameter), CommandState::new().checked(auto).title(tl!("Auto-Select Parameter"))));
         }
         if let Some((_, kind)) = &vibrance {
             states.push((CommandRef::new(RESET), CommandState::new().enabled(vibrance_resettable).title(reset_title(kind))));
+        }
+        if let Some(changed) = color_balance {
+            states.push((CommandRef::from(PropertiesCommand::ResetColorBalance), CommandState::new().enabled(changed).title(tl!("Reset Color Balance"))));
         }
         if photo_filter {
             states.push((CommandRef::from(PropertiesCommand::ResetPhotoFilters), CommandState::new().enabled(true).title(tl!("Reset Photo Filters"))));
@@ -222,11 +235,14 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
             }
             true
         }
-        Some(PropertiesCommand::ResetPosterize) => {
-            let target = posterize_layer(app).filter(|(_, current)| posterize_changed(app, current)).map(|(id, current)| (id, current.clone()));
+        Some(reset @ (PropertiesCommand::ResetColorBalance | PropertiesCommand::ResetPosterize)) => {
+            let target = if reset == PropertiesCommand::ResetColorBalance {
+                color_balance_layer(app).filter(|(_, _, changed)| *changed).map(|(id, current, _)| (id, current.clone()))
+            } else {
+                posterize_layer(app).filter(|(_, current)| posterize_changed(app, current)).map(|(id, current)| (id, current.clone()))
+            };
             if let Some((id, current)) = target {
-                // The panel's Reset as a state of its own: no `coalesce` with the layer's pending edit, and no
-                // `historyName`, so the state is "Modify Posterize Layer", as measured.
+                // Keep the bottom row's values and tone change, but make this a separate Modify step.
                 let mut params = crate::adjust_editors::layer_reset(app, id, &current);
                 if let Some(object) = params.as_object_mut() {
                     object.remove("coalesce");
