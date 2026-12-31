@@ -3155,6 +3155,20 @@ fn a_blur_gallery_filter_on_an_unrenderable_source_records_the_canvas() {
     .unwrap();
     s.execute("filter.blurGallery.fieldBlur", json!({"pins": [{"x": 0.5, "y": 0.5, "blur": 6.0}]})).unwrap();
     assert_eq!(active_smart(&s).smart_filters[0].params[PIN_SPACE], json!("canvas"));
+    // The first filter's white mask is made on the cached pixels too, so both commands are there; using them keeps the
+    // pixels the filter gave, as a re-render has no source to read.
+    assert!(active_smart(&s).filter_mask.is_some(), "the first filter brings a white mask");
+    assert!(s.is_enabled("layer.smartFilter.deleteFilterMask") && s.is_enabled("layer.smartFilter.disableFilterMask"));
+    let shown = flat(&s);
+    s.execute("layer.smartFilter.disableFilterMask", json!({})).unwrap();
+    assert!(!active_smart(&s).filter_mask.unwrap().enabled);
+    assert_eq!(flat(&s), shown, "disabling a mask that hides nothing changes nothing");
+    s.execute("layer.smartFilter.disableFilterMask", json!({})).unwrap();
+    assert!(active_smart(&s).filter_mask.unwrap().enabled);
+    s.execute("layer.smartFilter.deleteFilterMask", json!({})).unwrap();
+    assert!(active_smart(&s).filter_mask.is_none());
+    assert_eq!(flat(&s), shown, "deleting it changes nothing");
+    assert_eq!(active_smart(&s).smart_filters.len(), 1);
 }
 
 /// On a source that can't be rendered a Blur Gallery filter's pins are fractions of the canvas whatever the selection

@@ -136,13 +136,26 @@ fn ok_blurs_like_the_command_with_the_number_shown() {
     assert!(blurred == pixels(app), "OK ran with the {amount} the field showed");
 }
 
-/// An Amount remembered with a fraction, from before the slider moved in whole numbers. Halves show as the even number.
+/// An Amount remembered with a fraction, from before the slider moved in whole numbers. Halves show as the number above.
 #[test]
 fn a_remembered_fraction_runs_as_the_number_shown() {
-    for (remembered, whole) in [(28.443, 28.0), (28.6, 29.0), (44.5, 44.0), (45.5, 46.0)] {
+    for (remembered, whole) in [(28.443, 28.0), (28.6, 29.0), (44.5, 45.0), (45.5, 46.0)] {
         let (h, id) = dialog(Some(remembered));
         assert_eq!((shown(&h), sent(&h, id)), (whole, whole), "{remembered} remembered");
     }
+}
+
+/// A smart filter's Amount reaches the field as recorded, not rounded first as a remembered one is.
+#[test]
+fn a_smart_filters_fraction_runs_as_the_number_shown() {
+    let (mut h, id) = dialog(None);
+    let ctx = h.ctx.clone();
+    crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(3);
+    let recorded = json!({"amount": 44.5});
+    let id = crate::filter_dialog::open_smart_edit(h.state_mut(), RADIAL_BLUR, recorded.as_object().unwrap(), serde_json::Value::Null).unwrap();
+    h.run_steps(4);
+    assert_eq!(sent(&h, id), shown(&h), "OK sends what the field shows");
 }
 
 #[test]
