@@ -31,6 +31,8 @@ pub mod channel_noise;
 #[cfg(test)]
 mod clouds_tiling_tests;
 #[cfg(test)]
+mod color_halftone_grid_origin_tests;
+#[cfg(test)]
 mod color_halftone_lab_tests;
 pub mod color_to_alpha;
 pub mod content_aware;
@@ -55,6 +57,8 @@ mod facet_result_tests;
 pub mod features;
 #[cfg(test)]
 mod filter_gallery_diffuse_glow_tests;
+#[cfg(test)]
+mod filter_gallery_displacement_colors_tests;
 #[cfg(test)]
 mod filter_gallery_glass_tests;
 #[cfg(test)]
@@ -2273,6 +2277,8 @@ mod filter_gallery_patchwork_relief_tests;
 mod filter_gallery_patchwork_squares_tests;
 #[cfg(test)]
 mod filter_gallery_photocopy_tests;
+#[cfg(test)]
+mod filter_gallery_spatter_colors_tests;
 #[cfg(test)]
 mod filter_gallery_stained_glass_light_tests;
 #[cfg(test)]
