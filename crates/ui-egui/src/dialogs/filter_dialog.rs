@@ -211,6 +211,7 @@ fn defringe_width_tooltip(command: &str, p: Param) -> Param {
 /// precision, so it shows what the preview and Apply use: the pixel kind would show whole pixels.
 fn range_unit(command: &str, p: Param) -> Param {
     let ParamKind::Range { max, .. } = p.kind else { return p };
+    let p = if command == "filter.noise.dustAndScratches" && matches!(p.key.as_str(), "radius" | "threshold") { p.whole_only_inline_range() } else { p };
     if command == "filter.sharpen.unsharpMask" && p.key == "radius" {
         // A typed value rounds to tenths. Snapped to the step instead, 2.55 went down to 2.5 (#32361).
         p.decimals(1).typed_decimals(1).unit_label(Label::from(tl!("px")))
@@ -236,25 +237,26 @@ fn range_unit(command: &str, p: Param) -> Param {
     }
 }
 
-/// The range alert `command`'s dialog raised, as the user reads it: Smart Sharpen's Reduce Noise names its limits as
-/// plain numbers (0 and 100) while its field shows the percent sign (#32036). No other row of that dialog runs from 0% to
-/// 100%, so the message tells which field raised it, also when the value already stood at the limit and nothing changed.
+/// Smart Sharpen's Reduce Noise and Dust & Scratches' Radius name plain limits while their fields keep the unit.
+/// Compare the localized alert because both fields can already be at a limit and the edit may change neither.
 pub(super) fn reworded_range_alert(ctx: &egui::Context, command: &str, alert: Alert<'static>) -> Alert<'static> {
-    if filter_of(command) != "filter.sharpen.smartSharpen" {
-        return alert;
-    }
+    let (title, limits, unit) = match filter_of(command).as_ref() {
+        "filter.sharpen.smartSharpen" => (tl!("PhotoCraft"), 0.0..=100.0, UnitKind::Percent),
+        "filter.noise.dustAndScratches" => (tl!("Dust & Scratches"), 1.0..=500.0, UnitKind::Pixels),
+        _ => return alert,
+    };
     let env = Env::of_root(ctx);
-    let mut plain = craft::ui::text::RangeAlert::new(0.0, 0.0, 0.0..=100.0);
+    let mut plain = craft::ui::text::RangeAlert::new(0.0, 0.0, limits);
     plain.whole = true;
-    let mut percent = plain.clone();
-    percent.unit_kind = Some(UnitKind::Percent);
+    let mut with_unit = plain.clone();
+    with_unit.unit_kind = Some(unit);
     let message = |alert: Alert<'static>| {
         let fields = HostedAlert::new(alert).json_fields();
         fields.as_ref().and_then(|fields| fields.get("message")).and_then(Value::as_str).unwrap_or_default().to_owned()
     };
     let worded = |range| message(Alert::range(tl!("PhotoCraft"), range, &env));
     let raised = message(alert);
-    Alert::new(tl!("PhotoCraft"), if raised == worded(&percent) { worded(&plain) } else { raised })
+    Alert::new(title, if raised == worded(&with_unit) { worded(&plain) } else { raised })
 }
 
 /// [`is_pixel_param`] for `key` of `command`. Some commands use those names for relative values:
