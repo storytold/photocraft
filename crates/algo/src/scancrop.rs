@@ -3,12 +3,13 @@
 //!
 //! 1. **Background**: the median colour of the image border (a scanner lid is uniform).
 //! 2. **Foreground**: on a downsampled copy, remove border shadows at the minimum contrast and
-//!    group the remaining foreground, closing small gaps and opening the mask to drop dust. Give
-//!    independently detectable regions separate candidates when closing joins them. Choose a
-//!    threshold for each candidate with Otsu's method (N. Otsu, *A Threshold Selection Method
-//!    from Gray-Level Histograms*, IEEE SMC 1979), treating the rest of the scan as background.
-//!    Keep the scan-wide cut where it already covers most of the candidate. Clean each candidate
-//!    again and use the same threshold on the working copy and at full resolution.
+//!    group the remaining foreground into candidates, closing small gaps and opening the mask to
+//!    drop dust. Choose a threshold for each candidate with Otsu's method (N. Otsu, *A Threshold
+//!    Selection Method from Gray-Level Histograms*, IEEE SMC 1979), treating the rest of the scan
+//!    as background. Keep the scan-wide cut unless the candidate holds a print-sized region that
+//!    cut leaves out. A light print that one cut still leaves out, because a soft margin joins it
+//!    to a darker print, becomes a candidate of its own. Clean each candidate again and use the
+//!    same threshold on the working copy and at full resolution.
 //! 3. **Rotation**: the minimum-area enclosing rectangle of each component's convex hull
 //!    (H. Freeman, R. Shapira, *Determining the Minimum-Area Encasing Rectangle for an
 //!    Arbitrary Closed Curve*, CACM 1975: one side is collinear with a hull edge).
@@ -137,6 +138,15 @@ fn convex_hull(mut pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
     upper.pop();
     lower.extend(upper);
     lower
+}
+
+/// Whether a point lies in a convex polygon, whichever way it winds.
+fn inside(hull: &[[f64; 2]], p: [f64; 2]) -> bool {
+    let side = |i: usize| {
+        let (a, b) = (hull[i], hull[(i + 1) % hull.len()]);
+        (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+    };
+    hull.len() >= 3 && ((0..hull.len()).all(|i| side(i) >= 0.0) || (0..hull.len()).all(|i| side(i) <= 0.0))
 }
 
 /// The centres of a photo's pixels along its edge (#29943). `cells` are the pixels of the working copy that show the
@@ -455,6 +465,12 @@ pub fn find_photos(w: usize, h: usize, rgba: &[[f32; 4]]) -> Vec<FoundPhoto> {
             .flatten()
             .any(|deepest| *deepest < strip)
     };
+    // A region that could be a print: not a line or a margin, which is gone when shrunk by the width of a shadow.
+    let print_sized = |c: &[usize]| {
+        let mut mask = vec![false; dist.len()];
+        c.iter().for_each(|&i| mask[i] = true);
+        large(c) && !is_shadow(c) && morph(sw, sh, &mask, strip as i64, false, false).contains(&true)
+    };
     let scan_cut = otsu(&histogram(&dist));
     let dark: Vec<bool> = dist.iter().map(|d| scan_cut.keeps(*d)).collect();
     let mut found = vec![false; dist.len()];
@@ -468,33 +484,29 @@ pub fn find_photos(w: usize, h: usize, rgba: &[[f32; 4]]) -> Vec<FoundPhoto> {
     for (id, c) in closed.iter().enumerate() {
         c.iter().for_each(|&i| owner[i] = Some(id));
     }
-    // A soft fringe can make closing bridge a gap between prints. Check which regions could
-    // already stand on their own before closing. A single print may still need closing to join its dots.
-    let mut separate = vec![Vec::new(); closed.len()];
-    for c in components(sw, sh, &dark, 0).into_iter().filter(|c| large(c) && !is_shadow(c)) {
-        if let Some(id) = owner[c[0]] {
-            separate[id].push(c);
-        }
-    }
-    let candidates: Vec<_> = closed.into_iter().zip(separate).flat_map(|(c, separate)| if separate.len() > 1 { separate } else { vec![c] }).collect();
-    owner.fill(None);
-    for (id, c) in candidates.iter().enumerate() {
-        c.iter().for_each(|&i| owner[i] = Some(id));
-    }
+    let mut candidates: Vec<Vec<usize>> = closed;
     let mut out = Vec::new();
-    for (id, c) in candidates.iter().enumerate() {
+    let mut id = 0;
+    while id < candidates.len() {
+        let c = candidates[id].clone();
         let mut hist = [0.0; 256];
         hist[0] = (dist.len() - c.len()) as f64;
-        for &i in c {
+        for &i in &c {
             hist[bin(dist[i])] += 1.0;
         }
         let local_cut = otsu(&hist);
-        // Keep a scan-wide result that accounts for the candidate, including the exclusion of
-        // soft margins and dust. A dark patch inside a much lighter print is only partial evidence.
-        let covered = c.iter().filter(|&&i| found[i]).count();
-        let cut = if covered * 10 >= c.len() * 9 { scan_cut } else { local_cut };
+        // Keep the scan-wide result unless the candidate holds a region of its own that it left out: a light print
+        // (or the light part of one). Soft margins, bands and dust are too small for that; they stay out of the print.
+        let missed: Vec<bool> = {
+            let mut missed = vec![false; dist.len()];
+            c.iter().filter(|&&i| owner[i] == Some(id) && Cut::FLOOR.keeps(dist[i]) && !found[i]).for_each(|&i| missed[i] = true);
+            missed
+        };
+        let has_missed_print = components(sw, sh, &missed, r).iter().any(|m| print_sized(m));
+        let cut = if has_missed_print { local_cut } else { scan_cut };
+        let mut hulls = Vec::new();
         // Clean each candidate on its own so closing cannot join the separated prints again.
-        for c in clean_candidate(c, &dist, cut, [sw, sh], r) {
+        for c in clean_candidate(&c, &dist, cut, [sw, sh], r) {
             if !large(&c) || is_shadow(&c) {
                 continue;
             }
@@ -508,7 +520,31 @@ pub fn find_photos(w: usize, h: usize, rgba: &[[f32; 4]]) -> Vec<FoundPhoto> {
             let (center, wd, ht, ang) = min_rect(&hull);
             // From the centres of the outermost pixels to their edges.
             out.push(FoundPhoto { center, width: wd + 1.0, height: ht + 1.0, angle: ang, area: c.len() as f64 / total });
+            hulls.push(hull);
         }
+        // One cut cannot keep prints of three contrasts: a light print joined to a darker one (by a soft margin touching
+        // both, say) is on the background side of it. It is a candidate of its own, with a cut of its own, unless it lies
+        // within a print, like a light patch in a dark print.
+        let rest: Vec<bool> = {
+            let mut rest = vec![false; dist.len()];
+            c.iter().filter(|&&i| owner[i] == Some(id) && Cut::FLOOR.keeps(dist[i]) && !cut.keeps(dist[i])).for_each(|&i| rest[i] = true);
+            rest
+        };
+        if !hulls.is_empty() {
+            for region in components(sw, sh, &rest, r).into_iter().filter(|m| print_sized(m)) {
+                let n = region.len() as f64;
+                let middle = region.iter().fold([0.0, 0.0], |sum, i| [sum[0] + (i % sw) as f64, sum[1] + (i / sw) as f64]);
+                let middle = [(middle[0] / n + 0.5) * k as f64, (middle[1] / n + 0.5) * k as f64];
+                if hulls.iter().any(|hull| inside(hull, middle)) {
+                    continue;
+                }
+                let child: Vec<usize> = region.into_iter().filter(|&i| owner[i] == Some(id) && !cut.keeps(dist[i])).collect();
+                let next = candidates.len();
+                child.iter().for_each(|&i| owner[i] = Some(next));
+                candidates.push(child);
+            }
+        }
+        id += 1;
     }
     // Two photos are at the same height when the measurement can't tell them apart: within a pixel of the working copy.
     let top = |p: &FoundPhoto| p.corners().iter().map(|c| c[1]).fold(f64::MAX, f64::min);

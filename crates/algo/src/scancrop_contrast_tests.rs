@@ -171,3 +171,90 @@ fn a_soft_gap_between_prints_of_a_scan_stays_open() {
     widths.sort_by(f64::total_cmp);
     assert_eq!(widths, [60.0, 80.0, 120.0]);
 }
+
+fn sorted_widths(found: &[FoundPhoto]) -> Vec<f64> {
+    let mut widths: Vec<f64> = found.iter().map(|p| p.width).collect();
+    widths.sort_by(f64::total_cmp);
+    widths
+}
+
+/// The dots of one half of a print stay with it when a soft margin makes closing bridge the gap to another print.
+#[test]
+fn the_dotted_half_of_a_print_beside_a_soft_margin_stays_in_the_print() {
+    let mut px = white(800, 600);
+    rect(&mut px, 800, [200, 100, 100, 150], 0.83);
+    for (x, y) in (100..250).step_by(3).flat_map(|y| (100..200).step_by(3).map(move |x| (x, y))) {
+        px[y * 800 + x] = [0.83, 0.83, 0.83, 1.0];
+    }
+    rect(&mut px, 800, [308, 100, 2, 150], 0.92);
+    rect(&mut px, 800, [310, 100, 200, 150], 0.55);
+    rect(&mut px, 800, [100, 280, 300, 300], 0.83);
+    let found = find_photos(800, 600, &px);
+    assert_eq!(sorted_widths(&found), [200.0, 200.0, 300.0], "{found:?}");
+}
+
+/// Narrow gaps inside one print do not split it, even beside a print of another contrast.
+#[test]
+fn a_white_line_inside_a_print_does_not_split_it() {
+    let mut px = white(800, 600);
+    rect(&mut px, 800, [100, 100, 400, 300], 0.2);
+    rect(&mut px, 800, [299, 100, 2, 300], 1.0);
+    let found = find_photos(800, 600, &px);
+    assert_eq!(sorted_widths(&found), [400.0], "{found:?}");
+    rect(&mut px, 800, [560, 450, 200, 100], 0.83);
+    let found = find_photos(800, 600, &px);
+    assert_eq!(sorted_widths(&found), [200.0, 400.0], "{found:?}");
+}
+
+#[test]
+fn a_faint_wider_band_stays_out_of_the_crop_of_a_nearby_print() {
+    let mut px = white(800, 600);
+    rect(&mut px, 800, [0, 0, 7, 600], 0.83);
+    rect(&mut px, 800, [12, 225, 200, 150], 0.70);
+    rect(&mut px, 800, [450, 225, 200, 150], 0.50);
+    let found = find_photos(800, 600, &px);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found.iter().all(|p| p.width < 205.0 && p.height < 155.0), "{found:?}");
+}
+
+#[test]
+fn a_gap_that_is_a_little_lighter_does_not_join_the_prints_beside_a_darker_one() {
+    let mut px = white(800, 600);
+    rect(&mut px, 800, [100, 100, 90, 150], 0.83);
+    rect(&mut px, 800, [100, 100, 40, 150], 0.70);
+    rect(&mut px, 800, [150, 100, 40, 150], 0.70);
+    rect(&mut px, 800, [450, 300, 200, 150], 0.50);
+    let found = find_photos(800, 600, &px);
+    assert_eq!(sorted_widths(&found), [40.0, 40.0, 200.0], "{found:?}");
+}
+
+#[test]
+fn a_soft_margin_that_touches_a_light_print_does_not_cost_the_print() {
+    let mut px = white(800, 600);
+    rect(&mut px, 800, [100, 100, 200, 150], 0.83);
+    rect(&mut px, 800, [300, 100, 10, 150], 0.92);
+    rect(&mut px, 800, [310, 100, 200, 150], 0.55);
+    let found = find_photos(800, 600, &px);
+    assert_eq!(sorted_widths(&found), [200.0, 200.0], "{found:?}");
+}
+
+#[test]
+fn a_light_patch_inside_a_dark_print_is_no_print() {
+    let mut px = white(800, 600);
+    rect(&mut px, 800, [100, 100, 400, 300], 0.20);
+    rect(&mut px, 800, [200, 150, 150, 100], 0.83);
+    rect(&mut px, 800, [560, 450, 200, 100], 0.83);
+    let found = find_photos(800, 600, &px);
+    assert_eq!(sorted_widths(&found), [200.0, 400.0], "{found:?}");
+}
+
+#[test]
+fn a_wide_soft_strip_between_prints_is_no_print() {
+    let mut px = white(800, 600);
+    rect(&mut px, 800, [100, 100, 150, 400], 0.50);
+    rect(&mut px, 800, [250, 0, 20, 600], 0.92);
+    rect(&mut px, 800, [270, 100, 150, 400], 0.50);
+    rect(&mut px, 800, [500, 100, 150, 400], 0.83);
+    let found = find_photos(800, 600, &px);
+    assert_eq!(sorted_widths(&found), [150.0, 150.0, 150.0], "{found:?}");
+}
