@@ -2426,11 +2426,11 @@ fn apply_whole_radial_blur_amount(command: &str, fields: &DialogFields, params: 
     }
 }
 
-/// Holds a [`whole_slider`] row's value to whole numbers. The row sets no step or decimals, since either would keep a
-/// typed number from the preview until the field commits; the field rounds typed halves away from zero itself.
+/// A [`whole_slider`] row steps by 1 and shows no decimals, so the slider proposes whole numbers and a drag keeps
+/// following the pointer. A typed number then reaches the preview when the field commits (Tab, Enter or focus loss).
 fn whole_slider_row(command: &str, p: Param) -> Param {
     match whole_slider(command) {
-        Some((key, round)) if key == p.key => p.on_change(round),
+        Some((key, _)) if key == p.key => p.decimals(0).arrow_step(1.0),
         _ => p,
     }
 }

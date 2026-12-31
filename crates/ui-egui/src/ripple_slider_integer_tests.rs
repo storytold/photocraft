@@ -32,9 +32,8 @@ pub(crate) fn check_amount(command: &str) {
     check_whole_slider(command, "amount", "Amount", &[("-12.5", -13.0), ("12.5", 13.0), ("12.4", 12.0), ("25", 25.0)]);
 }
 
-/// Opens the dialog on a remembered fraction, clicks the slider and presses an arrow key on it, then types each of
-/// `typed`: OK's parameter and the preview's hold the whole number while the field still has focus, and after Tab the
-/// field shows it too.
+/// Opens the dialog on a remembered fraction, drags the slider through several positions and presses an arrow key on
+/// it, then types each of `typed` and presses Tab: the field, OK's parameter and the preview hold the whole number.
 pub(crate) fn check_whole_slider(command: &str, key: &str, label: &str, typed: &[(&str, f64)]) {
     let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.background_jobs = false;
@@ -61,22 +60,29 @@ pub(crate) fn check_whole_slider(command: &str, key: &str, label: &str, typed: &
     };
     assert_eq!(read(&h), (44.0, 44.0, 44.0), "{command}: remembered");
 
-    for share in [0.283, 0.617] {
-        let before = read(&h).1;
-        let track = h.get_by_role_and_label(Role::Slider, label).rect();
-        let pos = Pos2::new(egui::lerp(track.left()..=track.right(), share), track.center().y);
-        h.event(Event::PointerMoved(pos));
-        h.run_steps(1);
-        for pressed in [true, false] {
-            h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
-            h.run_steps(1);
-        }
+    // A drag: press on the slider, then move the pointer through several positions, one frame each. The value follows
+    // every move and is whole each time; after the release it stays where the last move put it.
+    let track = h.get_by_role_and_label(Role::Slider, label).rect();
+    let at = |share: f32| Pos2::new(egui::lerp(track.left()..=track.right(), share), track.center().y);
+    h.event(Event::PointerMoved(at(0.2)));
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: at(0.2), button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    let mut before = read(&h).1;
+    for (i, share) in [0.283, 0.337, 0.411, 0.5, 0.617, 0.731].into_iter().enumerate() {
+        h.event(Event::PointerMoved(at(share)));
         h.run_steps(2);
         let (shown, stored, sent) = read(&h);
-        assert_ne!(stored, before, "{command}: the slider moved at {share}");
+        // The press already moved the thumb to the left of the first position; every later move goes further right.
+        let followed = if i == 0 { stored != before } else { stored > before };
+        assert!(followed, "{command}: the drag followed the pointer to {share}: {before} -> {stored}");
         assert_eq!(stored.fract(), 0.0, "{command}: the slider stops on whole numbers, not {stored}");
         assert_eq!((shown, sent), (stored, stored), "{command}: at {share}");
+        before = stored;
     }
+    h.event(Event::PointerButton { pos: at(0.731), button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert_eq!(read(&h), (before, before, before), "{command}: after the release");
 
     let before = read(&h).1;
     h.get_by_role_and_label(Role::Slider, label).focus();
@@ -99,9 +105,6 @@ pub(crate) fn check_whole_slider(command: &str, key: &str, label: &str, typed: &
         h.key_press_modifiers(Modifiers::COMMAND, Key::A);
         h.event(Event::Text(text.into()));
         h.run_steps(4);
-        let (_, stored, sent) = read(&h);
-        assert_eq!((stored, sent), (expected, expected), "{command}: {text} typed, the field still focused");
-        assert_eq!(previewed(&mut h), Some(expected), "{command}: the preview while typing {text}");
         h.key_press(Key::Tab);
         h.run_steps(4);
         assert_eq!(read(&h), (expected, expected, expected), "{command}: {text} committed");
