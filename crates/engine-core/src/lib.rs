@@ -213,8 +213,12 @@ pub fn pixels_mut(l: &mut photocraft_doc::Layer) -> Result<&mut photocraft_raste
 /// nothing (#18164). A targeted channel is edited instead.
 pub fn ink_background_refusal(s: &Session) -> Option<&'static str> {
     let d = s.active()?;
-    (d.doc.is_multichannel_inks_only() && d.active_layer.is_some_and(|id| d.doc.is_background(id)))
-        .then_some("the image of a Multichannel document is in its channels; target a channel to edit it")
+    ink_background_refusal_for(&d.doc, d.active_layer?)
+}
+
+/// The Multichannel Background refusal for a resolved edit target.
+fn ink_background_refusal_for(doc: &Document, id: LayerId) -> Option<&'static str> {
+    (doc.is_multichannel_inks_only() && doc.is_background(id)).then_some("the image of a Multichannel document is in its channels; target a channel to edit it")
 }
 
 pub fn active_layer_of(s: &Session) -> std::result::Result<&photocraft_doc::Layer, String> {

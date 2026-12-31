@@ -608,6 +608,7 @@ impl Session {
         // Convert to Smart Object (or for Smart Filters) naming its layer is judged on that layer, not on the selection
         // the menu reads (#26177).
         channel_cmds::mask_target_enabled(self, spec.id, params)
+            .or_else(|| crate::filters::named_wide_angle_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_convert_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_filter_lock_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_replace_enabled(self, spec.id, params))
@@ -669,16 +670,20 @@ impl Session {
             }
             return Ok(None);
         }
-        let active = d.active_layer;
-        // Swapping the active layer clears the adjustment icon target; a temporary check puts it back.
-        let icon = d.channel_view.adjustment_icon;
-        d.set_active_layer(Some(target));
         // The checks see the resolved id: a relative ordinal (`Frwr`, `Bckw`) would otherwise
         // resolve again from the swapped-in active layer and land one layer further.
         let mut resolved = params.clone();
         if let Some(fields) = resolved.as_object_mut() {
             fields.insert("layer".into(), Value::from(target.0));
         }
+        // Adaptive Wide Angle checks its receiver directly and still sees any active mask view.
+        if spec.id == crate::lens_cmds::WIDE {
+            return Ok(Some(self.precondition(spec, &resolved)));
+        }
+        let active = d.active_layer;
+        // Swapping the active layer clears the adjustment icon target; a temporary check puts it back.
+        let icon = d.channel_view.adjustment_icon;
+        d.set_active_layer(Some(target));
         let r = self.precondition(spec, &resolved);
         if let Some(d) = self.active_mut() {
             d.set_active_layer(active);

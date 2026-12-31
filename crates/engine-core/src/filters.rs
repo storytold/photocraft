@@ -1321,7 +1321,7 @@ pub fn specs() -> Vec<CommandSpec> {
             params: "{}",
             enabled: |s| {
                 let last = last_filter(s);
-                if let Some((id, _)) = last.as_ref().filter(|(id, _)| id == crate::lens_cmds::LENS) {
+                if let Some((id, _)) = last.as_ref().filter(|(id, _)| repeats_lens_command(id)) {
                     let lens = crate::commands::find(id).ok_or("unknown saved filter")?;
                     return (lens.enabled)(s);
                 }
@@ -1340,8 +1340,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 let (id, params) = repeat_last_filter(s, "filter.lastFilter", p).ok_or_else(|| EngineError::Other("no filter applied yet".into()))?;
                 let spec = crate::commands::find(&id).ok_or_else(|| EngineError::Other("unknown saved filter".into()))?;
                 crate::param_check::check(spec, &params)?;
-                if id == crate::lens_cmds::LENS {
-                    (spec.enabled)(s).map_err(|why| EngineError::Disabled(id.clone(), why))?;
+                if repeats_lens_command(&id) {
+                    named_wide_angle_enabled(s, &id, &params).unwrap_or_else(|| (spec.enabled)(s)).map_err(|why| EngineError::Disabled(id.clone(), why))?;
                     if crate::channel_cmds::target_of(&params) != crate::channel_cmds::Target::Pixels {
                         return Err(EngineError::Disabled(id, "not available while a mask or channel is targeted".into()));
                     }
@@ -1415,13 +1415,25 @@ pub(crate) fn remember_halftone_values(s: &mut Session, params: &Value) {
     s.slot_or_default_mut::<LastHalftoneValues>().0 = Some(used);
 }
 
+/// These lens filters repeat through their own commands instead of the generic filter kernel.
+fn repeats_lens_command(id: &str) -> bool {
+    matches!(id, crate::lens_cmds::LENS | crate::lens_cmds::WIDE)
+}
+
+/// A read-only availability query also uses the layer named by the warp or its repeat.
+pub(crate) fn named_wide_angle_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    p.get("layer").filter(|layer| !layer.is_null())?;
+    (id == crate::lens_cmds::WIDE || id == "filter.lastFilter" && last_filter(s).is_some_and(|(id, _)| id == crate::lens_cmds::WIDE))
+        .then(|| crate::lens_cmds::wide_angle_enabled_with(s, p))
+}
+
 /// The most recent filter command in the session journal, retargeted at the active layer: dialogs
 /// such as the Filter Gallery record the layer they ran on, and Last Filter applies to the
 /// current layer, as in Photoshop (#1270).
 pub fn last_filter(s: &Session) -> Option<(String, Value)> {
     // RAW Develop has no `FilterParams`; Last Filter runs its own command (see `repeat_last_filter`).
     let repeats = |id: &str, p: &Value| {
-        if id == crate::lens_cmds::LENS {
+        if repeats_lens_command(id) {
             return true;
         }
         if id == crate::lens_cmds::RAW {
@@ -1433,6 +1445,10 @@ pub fn last_filter(s: &Session) -> Option<(String, Value)> {
     if let Value::Object(m) = &mut params {
         m.remove("layer");
         m.remove("target");
+        // A script's history key would fold the repeat into the run it repeats.
+        if id == crate::lens_cmds::WIDE {
+            m.remove("coalesce");
+        }
     }
     Some((id, params))
 }
