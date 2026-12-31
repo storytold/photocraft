@@ -678,7 +678,7 @@ stdio, and a value that is not a port is a usage error naming the variable. Impl
 | `doc.importDataSets` | `{path, delimiter? (a tab in the header selects tab, else `,`), useFirstColumnForNames? (false), replace? (true; false appends), index?}` → `{imported}`: the capability-scoped `file.import.variableDataSets`; the CSV is read beneath the read root |
 | `doc.save` | `{path?, format?, quality?, index?, tiffLayers?, tiffCompression?, tiffTransparency?, tiffPyramid?, tgaBits?, dpxBits?, ddsCompression?, ddsMipmaps?, pdfSpotPlates?, pdfStandard?, pdfOutputProfile?, pdfBleedMm?, pdfConvert?, pcraftFullComposite?, maximizeCompatibility?}` (`.pcraft` native, else export by extension; set `tiffLayers: true` to preserve TIFF layers rather than exporting a flattened TIFF; `tiffCompression` (`none`, `lzw`, `zip`), `tiffTransparency` (bool: Save Transparency; unset, kept unless the document has alpha or spot channels) and `tiffPyramid` (bool) are TIFF Options; `dpxBits` selects 8, 10, 12 or 16 bits per sample for DPX (unset: 8 for an 8-bit document, otherwise 16); `tgaBits` 24 or 32 sets a TGA's bits per pixel, `ddsCompression`/`ddsMipmaps` a DDS texture's compression and mip chain, and `maximizeCompatibility: false` writes a layered PSD/PSB with Photoshop's placeholder instead of the merged image, except for Bitmap, Indexed Color and Duotone documents, as `app.save` does; `pdfSpotPlates: false` leaves a PDF's spot plates out, which a plain PDF has by default (a PDF/X never has them: `true` with a PDF/X `pdfStandard` is an error, and unset, `warnings` names the spot channels left out), and refuses a Multichannel document, which has no image to write without them; the other `pdf…` params save PDF/X as `app.save` does and are read only when a PDF is written, so `doc.save` does not refuse an invalid combination of them for another format, as `app.save` does for any `path` (`pdfOutputProfile` may also name an ICC file the session may read); `pcraftFullComposite: true` also writes the flattened document at its canvas size into a `.pcraft` file as `composite/full.png`; the save may leave it out in the cases listed in [the format guide](../book/src/formats/pcraft.md), and the manifest's `full_composite` member names it when written). Without `path` only a PSD, PSB or `.pcraft` document is written back to its own file, in its own format; anything else is an error and the file is left unchanged. A successful layered save (PSD, PSB or `.pcraft`) records the current revision as saved and makes the file the document's path, so `session.list` reports `dirty: false`; a flat export is a copy and leaves the document dirty, and so is a save to a PSD or PSB that can't hold the whole document, such as one with video layers, which are written as their current frame: `warnings` says so, and without `path` the save is an error |
 | `doc.inspect` | `{index?}`: same JSON as `document.inspect` |
-| `doc.render` | `{index?, maxSide? (1024; 0 = full), path?}`: PNG to `path`, else `{mime, base64}` |
+| `doc.render` | `{index?, maxSide? (1024; 0 = full), path?}`: PNG to `path`, else `{mime, base64}`. The PNG holds sRGB colours and no profile (see [Preview colours](#preview-colours)) |
 | `doc.select` / `doc.close` | `{index}` / `{index?}` |
 | `batch` | `{steps: [{command, params?, wait?} \| {method, params?}], stopOnError? (true)}` → `{completed, failed, results}` (a step with `wait: false` starts a long command as a background job, like `engine.execute`) |
 | `methods` | the list above |
@@ -714,6 +714,21 @@ printf '%s\n' \
 The MCP server has the same batching as the `command_batch` tool (`{steps:[{id, params, wait?}], stop_on_error}`),
 in headless and bridge mode. A step with `wait: false` returns `{job, pending}` at once, as `command_run`
 does; later steps that edit the same document fail with a message naming the job until it ends.
+
+### Preview colours
+
+A headless preview (`doc.render`, MCP `render_preview`) is a PNG without a colour profile, which
+its readers take as sRGB. It holds the document's colours in sRGB: the composite is converted
+from the document's profile (for an untagged document, its working space), as the canvas converts
+it for an sRGB display, relative colorimetric with black point compensation. A wide-gamut RGB
+document, a linear one (OpenEXR, Radiance HDR) and a Grayscale one in a dot gain space therefore
+preview as they look, not as their own numbers read in sRGB. The preview of an sRGB document is
+its own numbers, and CMYK and Lab composites are sRGB already. View settings (the monitor
+profile, Proof Colors, 32-bit preview options) do not apply. With a GPU renderer (`--gpu`), a
+full-size preview that needs the conversion is composed on the CPU, which the reply's `warnings`
+says (MCP: a warning on standard error). If a profile cannot be converted, the preview keeps the
+document's numbers, with a warning in the same place. Bridge previews are window screenshots, in
+the display's colours.
 
 ## Transport limits
 

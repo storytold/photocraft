@@ -22,6 +22,7 @@ mod native_full_composite;
 mod native_save_name;
 mod openraster;
 mod pdf_x_save;
+mod preview_srgb;
 mod raw_defaults;
 mod read_roots;
 mod render_video;

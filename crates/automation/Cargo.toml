@@ -27,6 +27,8 @@ photocraft-formats = { workspace = true }
 photocraft-io = { workspace = true }
 photocraft-format = { path = "../format" }
 photocraft-engine = { workspace = true }
+# Previews are converted from the document's profile to sRGB (`files::render_png_in`).
+craft-cms = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -55,9 +57,8 @@ pollster = { version = "1", optional = true }
 rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
 
 [dev-dependencies]
-# Built-in profiles as synthetic working-space files for the desktop mode-change tests.
-craft-cms = { workspace = true }
-# Their folder: created exclusively, removed on drop even when an assertion panics. The same
+# The folder of the synthetic working-space files (built-in craft-cms profiles) of the desktop
+# mode-change tests: created exclusively, removed on drop even when an assertion panics. The same
 # version the engine already uses.
 tempfile = "3"
 photocraft-color = { workspace = true }
