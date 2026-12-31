@@ -1361,14 +1361,15 @@ fn preview32_live(app: &PhotocraftApp, doc: &photocraft_doc::Document) -> Option
     // The limits and the methods are the command's (`view.thirtyTwoBitPreviewOptions`): the canvas shows what OK gives.
     let fields = dialog.fields();
     let stored = doc.hdr_preview;
+    let number = |key: &str| fields.number(key).filter(|v| v.is_finite());
     Some(HdrPreview {
         highlight_compression: match fields.text("method") {
             Some("highlightCompression") => true,
             Some("exposureGamma" | "exposureAndGamma") => false,
             _ => stored.highlight_compression,
         },
-        exposure: fields.number("exposure").map_or(stored.exposure, |v| (v as f32).clamp(-20.0, 20.0)),
-        gamma: fields.number("gamma").map_or(stored.gamma, |v| (v as f32).clamp(0.1, 9.99)),
+        exposure: number("exposure").map_or(stored.exposure, |v| (v as f32).clamp(-20.0, 20.0)),
+        gamma: number("gamma").map_or(stored.gamma, |v| (v as f32).clamp(0.1, 9.99)),
     })
 }
 

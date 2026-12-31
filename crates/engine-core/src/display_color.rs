@@ -581,7 +581,7 @@ impl ColorState {
             (pv.enabled, pv.gamut_warning, s.profile.content_hash(), s.intent, s.bpc, s.simulate_paper, kind, pv.gamut_threshold.to_bits(), own)
         });
         let h = doc.hdr_preview;
-        let hdr = crate::proof_sim::hdr_active(self, doc).then(|| Some((h.highlight_compression, h.exposure.to_bits(), h.gamma.to_bits())));
+        let hdr = crate::proof_sim::hdr_active(self, doc).then_some((h.highlight_compression, h.exposure.to_bits(), h.gamma.to_bits()));
         hash_of((cm, proof, hdr))
     }
 }
