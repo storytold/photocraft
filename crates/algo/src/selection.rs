@@ -1921,30 +1921,59 @@ const COLOR_INDEX_BYTES: usize = 64;
 /// (the web build) 1 GiB still admits every distinct colour of a 24 MP photo.
 const COLOR_INDEX_BUDGET: usize = if cfg!(target_pointer_width = "64") { 4 << 30 } else { 1 << 30 };
 
-impl ColorMatcher {
-    /// Grow and Similar use the wand's one-pixel fringe outside their completed selection.
-    /// A single seed colour is the wand reference. For a multicolour selection use the
-    /// strongest match along the local edge, without searching the entire palette per pixel.
-    pub fn wand_fringe(&self, pixel: [f32; 4], neighbours: impl Iterator<Item = [f32; 4]>, distance: ColorDistance, any_opacity: bool) -> f32 {
-        let levels = |p: [f32; 4]| p.map(|v| (v * 255.0).round() as i32);
-        let p = levels(pixel);
-        let tolerance = (self.tol * 255.0 + 1e-3).floor();
+/// Grow and Similar use the wand's one-pixel fringe outside their completed selection.
+pub struct WandFringe {
+    seed: Option<[i32; 4]>,
+    tolerance: f32,
+    distance: ColorDistance,
+    any_opacity: bool,
+    rgb: [bool; 3],
+}
+
+impl WandFringe {
+    fn levels(&self, pixel: [f32; 4]) -> [i32; 4] {
+        let mut levels = pixel.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as i32);
+        for (value, keep) in levels.iter_mut().zip(self.rgb) {
+            if !keep {
+                *value = 0;
+            }
+        }
+        levels
+    }
+
+    /// A single visible seed is the wand reference. For several colours take the strongest
+    /// match along the local edge, without searching the entire palette per pixel.
+    pub fn coverage(&self, pixel: [f32; 4], neighbours: impl Iterator<Item = [f32; 4]>) -> f32 {
+        let p = self.levels(pixel);
         let mut coverage = 0;
         for neighbour in neighbours {
-            if neighbour[3] <= 0.0 {
+            let local = self.levels(neighbour);
+            if local[3] == 0 {
                 continue;
             }
-            let target = match self.tree.points.as_slice() {
-                [seed] => levels(*seed),
-                _ => levels(neighbour),
-            };
-            let over = distance.rgb_levels(p, target) as f32 - tolerance;
-            coverage = coverage.max(fringe_coverage(over, fringe_alpha(p[3], target[3], any_opacity)));
-            if self.tree.points.len() == 1 || coverage == 255 {
+            let target = self.seed.unwrap_or(local);
+            let over = self.distance.rgb_levels(p, target) as f32 - self.tolerance;
+            coverage = coverage.max(fringe_coverage(over, fringe_alpha(p[3], target[3], self.any_opacity)));
+            if self.seed.is_some() || coverage == 255 {
                 break;
             }
         }
         f32::from(coverage) / 255.0
+    }
+}
+
+impl ColorMatcher {
+    /// Resolve the reference once, ignoring transparent samples and untargeted channels.
+    /// The matcher's full precision palette remains intact for hard matching.
+    pub fn wand_fringe(&self, distance: ColorDistance, any_opacity: bool, rgb: [bool; 3]) -> WandFringe {
+        let mut fringe = WandFringe { seed: None, tolerance: (self.tol * 255.0 + 1e-3).floor(), distance, any_opacity, rgb };
+        let mut visible = self.tree.points.iter().map(|&p| fringe.levels(p)).filter(|p| p[3] != 0);
+        if let Some(seed) = visible.next()
+            && visible.all(|p| p == seed)
+        {
+            fringe.seed = Some(seed);
+        }
+        fringe
     }
 
     /// Creates a color matcher from selected RGBA colors and an $L_\\infty$ tolerance in $[0, 1]$.

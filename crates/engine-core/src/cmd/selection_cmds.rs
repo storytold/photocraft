@@ -181,6 +181,10 @@ fn selected_wand_colors(s: &Session) -> Option<crate::color_channels::ColorChann
     st.channel_view.color_selection(crate::channel_cmds::color_count(&st.doc))
 }
 
+fn selected_wand_rgb(s: &Session) -> Option<crate::color_channels::ColorChannels> {
+    selected_wand_colors(s).filter(|_| s.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Rgb))
+}
+
 /// Zero every colour component of interleaved `pixels` (`stride` values each, the colour
 /// components first) that is not in `colors`, so only the targeted ones can tell pixels apart.
 fn keep_wand_colors(pixels: &mut [u8], stride: usize, components: usize, colors: crate::color_channels::ColorChannels) {
@@ -377,7 +381,7 @@ fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 None => {
                     let (area, mut img) = sample_rgba8(s, all_layers)?;
-                    if let Some(colors) = selected_wand_colors(s).filter(|_| s.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Rgb)) {
+                    if let Some(colors) = selected_wand_rgb(s) {
                         // The wand compares the targeted components while retaining the sample's alpha.
                         keep_wand_colors(img.as_flattened_mut(), 4, 3, colors);
                     }
@@ -940,6 +944,8 @@ fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
         let distance = wand_distance(s);
         let any_opacity =
             !b(p, "sampleAllLayers", false) && s.active().is_some_and(|d| d.active_layer.and_then(|id| d.doc.layer(id)).and_then(|l| l.surface()).is_some());
+        let colors = selected_wand_rgb(s);
+        let fringe = matcher.wand_fringe(distance, any_opacity, std::array::from_fn(|i| colors.is_none_or(|c| c.contains(i))));
         // Read only the hard mask so a fringe can never grow another fringe. Reuse the
         // original selection buffer instead of allocating another canvas-sized mask.
         for (i, value) in m.iter_mut().enumerate() {
@@ -952,7 +958,7 @@ fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
                 .flat_map(|row| (x.saturating_sub(1)..=(x + 1).min(w - 1)).map(move |col| row * w + col))
                 .filter(|&j| out[j] != 0.0)
                 .map(|j| px[j]);
-            *value = matcher.wand_fringe(px[i], neighbours, distance, any_opacity);
+            *value = fringe.coverage(px[i], neighbours);
         }
         out = m;
     }
