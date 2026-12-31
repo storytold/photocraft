@@ -226,6 +226,8 @@ fn range_unit(command: &str, p: Param) -> Param {
         // Percentages of the map's shift, shown bare and whole. They stay in the pixel list: the shift is a fixed number of
         // document pixels, so a proxy preview still divides them.
         p.decimals(0)
+    } else if command == rows::SHAPE_BLUR && p.key == "radius" {
+        p.unit(UnitKind::Pixels).refuse_typed_decimal()
     } else if is_pixel_param_of(command, &p.key) {
         p.unit(UnitKind::Pixels)
     } else if p.key == "angle" {
