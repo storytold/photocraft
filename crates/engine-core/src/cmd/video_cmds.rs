@@ -296,6 +296,11 @@ fn restore_frame_enabled(s: &Session) -> std::result::Result<(), String> {
     if stack.painted(stack.at) { Ok(()) } else { Err("the current frame is not painted".into()) }
 }
 
+/// Whether the active video layer has paint on more than one frame.
+pub fn several_frames_painted(s: &Session) -> bool {
+    one_stack(s).is_ok_and(|stack| (0..stack.video.frames.len()).filter(|i| stack.painted(*i)).nth(1).is_some())
+}
+
 fn restore_all_enabled(s: &Session) -> std::result::Result<(), String> {
     let stack = one_stack(s)?;
     if (0..stack.video.frames.len()).any(|i| stack.painted(i)) { Ok(()) } else { Err("no frame is painted".into()) }
