@@ -829,6 +829,8 @@ pub struct PhotocraftApp {
     pub(crate) after_transform_commit: Option<(String, serde_json::Value)>,
     /// The file Raw Options waits to have checked for a camera raw before it opens.
     pub(crate) raw_options_check: Option<crate::dialogs::raw_options_ui::Check>,
+    /// The values Raw Options last opened a file with, and that file's size in bytes, for this session (#29367).
+    pub(crate) raw_options_last: Option<(u64, craft::ui::patterns::form_dialogs::DialogFields)>,
     /// Last mirrored or imported OS image; this can predate the current internal copy.
     os_clip_sig: Option<u64>,
     /// Hash of the last copy we exported; `None` once another image was imported or the copy was purged.
