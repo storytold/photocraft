@@ -381,14 +381,15 @@ fn various_angle_exports_as_flame_type_four() {
     assert_eq!(script_of(&item.descriptor.unwrap()), with(&[("mFlameType", "4")]));
 }
 
-/// An edited step can still save as `decoRenderFlame` with the dialog's default seed and new layer
-/// values and an empty path from an older dialog.
+/// The settings dialog also sends the arrangement, new layer and path rows with their defaults: those change
+/// nothing when the step runs, so an edited step still saves as `decoRenderFlame`.
 #[test]
 fn defaults_the_settings_dialog_adds_do_not_stop_an_edited_step_saving_as_flame() {
     let loaded = import(&file(flame(PATH, DEFAULT_TEXT))).unwrap();
     let mut p = loaded.actions[0].steps[0].params.clone();
     p["length"] = json!(250.0);
     p["seed"] = json!(0.0);
+    p["arrangement"] = json!(1.0);
     p["newLayer"] = json!(false);
     p["path"] = json!("");
     let item = export_item("filter.render.flame", &p, "S").unwrap();
@@ -397,6 +398,7 @@ fn defaults_the_settings_dialog_adds_do_not_stop_an_edited_step_saving_as_flame(
     // Unedited, with the defaults, the descriptor is written back as recorded.
     let mut q = loaded.actions[0].steps[0].params.clone();
     q["seed"] = json!(0);
+    q["arrangement"] = json!(1);
     let item = export_item("filter.render.flame", &q, "S").unwrap();
     assert_eq!(item.descriptor, Some(flame(PATH, DEFAULT_TEXT)));
 }
@@ -440,6 +442,7 @@ fn imported_steps_with_settings_the_text_cant_hold_are_not_written_as_flame() {
     };
     for q in [
         edit("seed", json!(5)),
+        edit("arrangement", json!(2)),
         edit("path", json!("Work Path")),
         edit("newLayer", json!(true)),
         edit("layer", json!("Other")),
