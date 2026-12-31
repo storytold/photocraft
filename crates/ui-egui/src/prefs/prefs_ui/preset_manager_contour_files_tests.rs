@@ -99,6 +99,14 @@ fn save_set_is_greyed_without_a_selection_and_writes_only_the_selected_contours(
 }
 
 #[test]
+fn a_multi_delete_removes_only_the_selected_contours() {
+    let (mut h, _) = manager(Arc::new(ScriptedFiles::held()));
+    let deletes = [STANDARD, STANDARD + 1, STANDARD].map(super::PresetEvent::Delete);
+    assert!(super::run_row_events(h.state_mut(), "contours", Vec::from(deletes)));
+    assert_eq!(user_contours(&mut h.state_mut().session), ["Ridge"]);
+}
+
+#[test]
 fn a_deleted_selected_contour_stops_the_whole_save() {
     let files = Arc::new(ScriptedFiles::held());
     let (mut h, id) = manager(files.clone());
@@ -109,6 +117,11 @@ fn a_deleted_selected_contour_stops_the_whole_save() {
     assert!(files.requests().is_empty());
     assert!(h.state().ui.status_error && h.state().ui.status.contains("Valley"));
     assert_eq!(h.state().framework.dialogs.get::<super::Manager>().unwrap().selected(), rows);
+
+    let stale = super::PresetEvent::Delete(STANDARD + 1);
+    assert!(!super::run_row_events(h.state_mut(), "contours", vec![stale]));
+    assert!(h.state().ui.status_error && h.state().ui.status.contains("Select them again"));
+    assert_eq!(user_contours(&mut h.state_mut().session), ["Hill", "Ridge"]);
 }
 
 #[test]

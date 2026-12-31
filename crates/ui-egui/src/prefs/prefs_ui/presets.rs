@@ -173,10 +173,8 @@ fn take_manager(app: &mut PhotocraftApp) {
         Vec::new()
     };
     // Events of a pass that also changed the kind name rows of the old list, which the new kind's rows replace.
-    if !kind_changed {
-        for event in taken.events {
-            run_event(app, &kind, event);
-        }
+    if !kind_changed && !run_row_events(app, &kind, taken.events) {
+        return;
     }
     match kind.as_str() {
         // Load… is Brushes' first and only action.
@@ -199,6 +197,32 @@ fn take_manager(app: &mut PhotocraftApp) {
         _ => {}
     }
     refresh_names(app, kind_changed.then_some(kind.as_str()));
+}
+
+/// Row events refer to the list shown before this pass. A stale contour list must not edit a different preset.
+fn run_row_events(app: &mut PhotocraftApp, kind: &str, events: Vec<PresetEvent<usize>>) -> bool {
+    if kind == "contours" && events.iter().any(|event| matches!(event, PresetEvent::Delete(_) | PresetEvent::Rename { .. })) {
+        let displayed = app.framework.dialogs.get::<Manager>().map(|manager| manager.json_fields().unwrap_or_default()).unwrap_or_default();
+        if displayed["rows"] != json!(load_names(app, kind)) {
+            report(app, Err(tl!("The presets changed. Select them again.").to_string()));
+            refresh_names(app, None);
+            return false;
+        }
+    }
+    let mut deletes = Vec::new();
+    for event in events {
+        match event {
+            PresetEvent::Delete(row) if kind == "contours" => deletes.push(row),
+            other => run_event(app, kind, other),
+        }
+    }
+    // Renames keep their row. A deletion does not change the indices of earlier rows.
+    deletes.sort_unstable();
+    deletes.dedup();
+    for row in deletes.into_iter().rev() {
+        run_event(app, kind, PresetEvent::Delete(row));
+    }
+    true
 }
 
 /// Gives the open manager its kind's rows as they are now, and with `new_kind` that kind's footer.
