@@ -1,4 +1,4 @@
-//! #27234, #29854, #30717, #31157, #31639, #32306, #32364: a value typed out of range in these filter dialogs
+//! #27234, #29854, #30717, #31157, #31639, #32306, #32364, #32480: a value typed out of range in these filter dialogs
 //! opens an alert that is titled after the filter and gives plain limits.
 
 use craft::ui::dialog::DialogId;
@@ -17,12 +17,14 @@ type Field = (&'static str, &'static str, &'static str, &'static str, [i32; 2], 
 
 const UNSHARP: &str = "filter.sharpen.unsharpMask";
 
-const FIELDS: [Field; 10] = [
+const FIELDS: [Field; 12] = [
     ("filter.blur.boxBlur", "Box Blur", "Radius", "radius", [1, 2000], "An integer"),
     ("filter.blur.motionBlur", "Motion Blur", "Angle", "angle", [-180, 180], "An integer"),
     ("filter.blur.motionBlur", "Motion Blur", "Distance", "distance", [1, 2000], "An integer"),
     ("filter.distort.pinch", "Pinch", "Amount", "amount", [-100, 100], "A value"),
     ("filter.distort.twirl", "Twirl", "Angle", "angle", [-999, 999], "A value"),
+    ("filter.distort.zigZag", "ZigZag", "Amount", "amount", [-100, 100], "A value"),
+    ("filter.distort.zigZag", "ZigZag", "Ridges", "ridges", [0, 20], "A value"),
     ("filter.render.fibers", "Fibers", "Variance", "variance", [1, 64], "A value"),
     ("filter.render.fibers", "Fibers", "Strength", "strength", [1, 64], "A value"),
     ("filter.render.lensFlare", "Lens Flare", "Brightness", "brightness", [10, 300], "A value"),
@@ -146,6 +148,33 @@ fn an_earlier_edit_of_another_field_does_not_change_the_limits() {
     assert_eq!(alerts(&h), [], "a value in range has no alert");
     type_into(&mut h, "Distance", "5000");
     assert_eq!(alerts(&h), [("Motion Blur".to_string(), sentence("An integer", [1, 2000]))]);
+}
+
+/// What the number field `name` shows.
+fn shown(h: &App, name: &str) -> String {
+    let named = |label: &str| matches!(label.trim_end_matches(':').strip_prefix(name), Some("" | " in degrees"));
+    h.get_all_by_role(Role::SpinButton)
+        .find(|n| n.accesskit_node().label().is_some_and(|l| named(&l)))
+        .unwrap()
+        .accesskit_node()
+        .value()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// ZigZag's Amount and Ridges show no unit, also as a smart filter, while Pinch keeps its percent sign (#32480).
+#[test]
+fn zigzag_fields_have_no_unit_while_other_filters_keep_theirs() {
+    for smart in [false, true] {
+        let (h, _) = open("filter.distort.zigZag", smart);
+        for label in ["Amount", "Ridges"] {
+            let text = shown(&h, label);
+            assert!(!text.contains('%'), "smart={smart} {label}: {text}");
+        }
+    }
+    let (h, _) = open("filter.distort.pinch", false);
+    let text = shown(&h, "Amount");
+    assert!(text.contains('%'), "Pinch Amount: {text}");
 }
 
 #[test]
