@@ -283,10 +283,17 @@ fn board_item(layer: &Layer, a: &photocraft_doc::Artboard) -> ArtboardItem {
     item
 }
 
+/// The canvas position of the artboards' zero point, which the panel's X and Y count from (#31362).
+fn origin(app: &PhotocraftApp) -> [f64; 2] {
+    app.session.active().map_or([0.0; 2], |st| st.doc.artboard_origin.map(f64::from))
+}
+
 /// Properties panel for an artboard.
 pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     let Some(a) = layer.artboard() else { return };
-    let item = board_item(layer, a);
+    let mut item = board_item(layer, a);
+    let [ox, oy] = origin(app);
+    item.rect = DocRect::new(item.rect.x0 - ox, item.rect.y0 - oy, item.rect.x1 - ox, item.rect.y1 - oy);
     let presets = presets();
     let out = ArtboardProperties::new(&item, &presets).show(ui);
     let id = layer.id.0;
@@ -322,7 +329,13 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
         };
         edits.push(json!({"layer": id, "background": name}));
     }
-    for p in edits {
+    for mut p in edits {
+        // The command takes canvas coordinates. An edit before this one may have moved the zero point.
+        for (key, origin) in ["x", "y"].into_iter().zip(origin(app)) {
+            if let Some(shown) = p.get(key).and_then(Value::as_f64) {
+                p[key] = json!(shown + origin);
+            }
+        }
         if let Err(e) = app.run("layer.artboard.set", p) {
             app.ui.status = e;
             app.ui.status_error = true;
@@ -330,10 +343,14 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     }
     if let Some(request) = out.pick_color {
         let title = request.title.as_ref().map_or_else(|| crate::color_picker_ui::title_for(tl!("Color")), |t| t.as_str().to_string());
-        let rgb = request.color.map_or([1.0; 3], Srgba::to_rgb_array);
+        let rgb = if matches!(item.background, BoardBackground::Black) { [0.0; 3] } else { request.color.map_or([1.0; 3], Srgba::to_rgb_array) };
         crate::color_picker_ui::open_for_command(app, &title, rgb, "layer.artboard.set", json!({"layer": id, "background": "custom"}));
     }
 }
+
+#[cfg(test)]
+#[path = "artboard_properties_picker_start_tests.rs"]
+mod artboard_properties_picker_start_tests;
 
 #[cfg(test)]
 mod tests {
@@ -435,6 +452,10 @@ mod top_level_background_tests;
 #[cfg(test)]
 #[path = "artboard_outside_layers_tests.rs"]
 mod artboard_outside_layers_tests;
+
+#[cfg(test)]
+#[path = "artboard_properties_origin_tests.rs"]
+mod artboard_properties_origin_tests;
 
 #[cfg(test)]
 #[path = "artboard_canvas_wide_tests.rs"]

@@ -276,6 +276,12 @@ pub(crate) fn prune_active_only(app: &mut PhotocraftApp) {
 /// The document or live preview [`display_doc_live`] shows, before View › Show Active Layer Only: what the document's
 /// own values (the histogram) count, whatever the view hides.
 pub(crate) fn display_doc_previews(app: &mut PhotocraftApp, idx: usize, live: LiveProposal<'_>) -> (std::sync::Arc<Document>, u64) {
+    // A comparison with the original holds every edit back, so its current side shows the committed document and no
+    // preview of an edit still being chosen.
+    if app.session.active_index() == Some(idx) && super::compare_split::on(app) {
+        let snapshot = app.session.documents()[idx].doc.clone();
+        return committed_display(app, snapshot);
+    }
     if let Some(shown) = crate::frame_tool::display_doc(app, idx) {
         return shown;
     }
@@ -409,7 +415,11 @@ pub(crate) fn display_doc_previews(app: &mut PhotocraftApp, idx: usize, live: Li
             return (doc, key);
         }
     }
-    // Duotone documents display through their inks.
+    committed_display(app, snapshot)
+}
+
+/// The committed document `snapshot` as the canvas draws it: a Duotone one through its inks.
+fn committed_display(app: &mut PhotocraftApp, snapshot: std::sync::Arc<Document>) -> (std::sync::Arc<Document>, u64) {
     if let Some(shown) = memo_display(app, &snapshot, 1 << 41, || photocraft_engine::mode_cmds::display_document(&snapshot)) {
         return (shown, 1 << 41);
     }
@@ -491,11 +501,14 @@ pub(super) fn sync_display_lut(app: &mut PhotocraftApp, doc: &photocraft_doc::Do
 /// document on an sRGB monitor, the case measured in the reference application (#26000); other documents and monitors
 /// keep the mix of the encoded values (mode 2). Asked on every call: the LUT's signature leaves out the bit depth.
 fn gamut_mode(app: &PhotocraftApp, doc: &photocraft_doc::Document, display: Option<u32>, mode: u8) -> u8 {
-    let measured = mode == 2
-        && doc.mode == photocraft_color::ColorMode::Rgb
+    if mode == 2 && warns_in_linear_light(app, doc, display) { 4 } else { mode }
+}
+
+/// Whether [`gamut_mode`]'s rule mixes the gamut warning over `doc` on `display` in linear light.
+fn warns_in_linear_light(app: &PhotocraftApp, doc: &photocraft_doc::Document, display: Option<u32>) -> bool {
+    doc.mode == photocraft_color::ColorMode::Rgb
         && doc.depth == photocraft_doc::SampleType::U8
-        && app.session.color().canvas_display_for(doc, display).is_ok_and(|d| d.monitor_is_srgb);
-    if measured { 4 } else { mode }
+        && app.session.color().canvas_display_for(doc, display).is_ok_and(|d| d.monitor_is_srgb)
 }
 
 /// View › 32-bit Preview Options for the GPU canvas shader: (exposure, gamma) when active.
@@ -524,6 +537,8 @@ pub(super) struct ShaderLook {
     table: LookTable,
     /// Where the colours are outside the proof gamut (red above one half), and the warning's colour and opacity.
     warning: Option<(craft::cms::Lut3d, crate::gpu_canvas::CanvasStyle)>,
+    /// The warning mixes in linear light, as over the current document ([`gamut_mode`]).
+    linear_warning: bool,
 }
 
 /// How the texture values become monitor values.
@@ -534,11 +549,13 @@ enum LookTable {
 }
 
 impl ShaderLook {
-    /// The look of `doc` on `display` with the 32-bit preview `hdr` ([`hdr_preview`]) and the canvas texture `format` of
-    /// the document it is seen beside, kept from pass to pass; `None` while the canvas shows its plain conversion.
+    /// The look of `doc` on `display` beside the document `current`, with that one's 32-bit preview `hdr`
+    /// ([`hdr_preview`]), its mix of the gamut warning and its canvas texture `format`, kept from pass to pass; `None`
+    /// while the canvas shows its plain conversion.
     pub(super) fn of(
         app: &PhotocraftApp,
         doc: &Document,
+        current: &Document,
         display: Option<u32>,
         hdr: Option<[f32; 2]>,
         format: wgpu::TextureFormat,
@@ -550,7 +567,10 @@ impl ShaderLook {
         }
         let style = crate::prefs_ui::canvas_style(app);
         let bits = (style.gamut_color.map(f32::to_bits), style.gamut_opacity.to_bits());
-        let key = egui::Id::unique((doc.id.0, color.display_signature_for(doc, display), hdr.map(|hdr| hdr.map(f32::to_bits)), bits, format)).value();
+        // The signature leaves out the bit depth, which picks the warning's mix.
+        let linear_warning = warns && warns_in_linear_light(app, current, display);
+        let looks = (hdr.map(|hdr| hdr.map(f32::to_bits)), bits, linear_warning, format);
+        let key = egui::Id::unique((doc.id.0, color.display_signature_for(doc, display), looks)).value();
         let slot = egui::Id::unique("pc-shader-look");
         if let Some(kept) = app.ctx().data(|data| data.get_temp::<std::sync::Arc<ShaderLook>>(slot)).filter(|kept| kept.key == key) {
             return Some(kept);
@@ -574,7 +594,7 @@ impl ShaderLook {
                 warning = Some((outside, style));
             }
         }
-        let look = std::sync::Arc::new(ShaderLook { key, encode_srgb, format, hdr, table, warning });
+        let look = std::sync::Arc::new(ShaderLook { key, encode_srgb, format, hdr, table, warning, linear_warning });
         app.ctx().data_mut(|data| data.insert_temp(slot, look.clone()));
         Some(look)
     }
@@ -603,7 +623,12 @@ impl ShaderLook {
             && outside.sample(c)[0] > 0.5
         {
             for (v, warning) in shown.iter_mut().zip(style.gamut_color) {
-                *v += (warning - *v) * style.gamut_opacity;
+                *v = if self.linear_warning {
+                    let under = srgb_to_linear(*v);
+                    linear_to_srgb(under + (srgb_to_linear(warning) - under) * style.gamut_opacity)
+                } else {
+                    *v + (warning - *v) * style.gamut_opacity
+                };
             }
         }
         px[..3].copy_from_slice(&shown);
@@ -645,6 +670,7 @@ mod tests {
             hdr: Some(super::hdr_factors([exposure, gamma])),
             table: super::LookTable::None,
             warning: None,
+            linear_warning: false,
         };
         let shown = |look: &super::ShaderLook, level: u8| {
             let v = f32::from(level) / 255.0;
@@ -687,6 +713,7 @@ mod tests {
                 hdr: Some(super::hdr_factors([0.0, 0.1])),
                 table: super::LookTable::None,
                 warning: None,
+                linear_warning: false,
             };
             let shown = f32::from(look.image(buf).pixels[0].r());
             let canvas = if rounds_to_zero { 0.0 } else { linear_to_srgb(srgb_to_linear(v).powf(0.1)) * 255.0 };

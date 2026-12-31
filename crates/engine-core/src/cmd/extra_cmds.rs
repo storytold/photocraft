@@ -749,6 +749,9 @@ fn layer_from_background(s: &mut Session, p: &Value) -> Result<Value> {
             *active = Some(id);
         }
         retarget_layer_refs(doc, old_id, id);
+        // The same layer under a new id (#32202).
+        let first_id = doc.first_ids.get(&old_id).copied().unwrap_or(old_id);
+        doc.first_ids.insert(id, first_id);
         Ok((old_id, id))
     })?;
     retarget_show_only_in_step(s, solo_before, old_id, id);
@@ -962,7 +965,7 @@ pub(crate) fn unlock_background(l: &mut Layer) {
 
 /// A transparent Exact Index document: its layer's Prevent Auto-Nesting lock is an Indexed-only
 /// Background trait, so it goes with them (an RGB Background keeps one it was given itself).
-fn is_transparent_index(doc: &photocraft_doc::Document) -> bool {
+pub(crate) fn is_transparent_index(doc: &photocraft_doc::Document) -> bool {
     doc.mode == photocraft_color::ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
 }
 
@@ -1027,6 +1030,7 @@ fn set_all_effects(s: &mut Session, enabled: bool) -> Result<Value> {
             }
         }
         rec(&mut doc.layers, enabled);
+        doc.effects_hidden = !enabled;
         Ok(())
     })?;
     Ok(Value::Null)
@@ -1166,8 +1170,8 @@ pub fn can_delete_hidden_layers(s: &Session) -> std::result::Result<(), String> 
 
 /// The layers Delete Hidden Layers removes: those whose own eye is off, and those clipped to one of them, which don't
 /// show either (#30499). A visible clipped layer with Lock All on it, around it or inside it stays, and `delete_where`
-/// releases it.
-fn hidden_layers(doc: &Document) -> Vec<LayerId> {
+/// releases it. The menu reads this list to grey Hidden Layers when it would take every top-level layer.
+pub fn hidden_layers(doc: &Document) -> Vec<LayerId> {
     // A hidden layer goes even when locked, so it keeps nothing around it.
     fn holds_lock(l: &Layer) -> bool {
         l.visible && (l.locks.all || l.children().is_some_and(|c| c.iter().any(holds_lock)))
@@ -1283,6 +1287,26 @@ fn ungroup(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// The layers Hide Layers acts on: the named one, else every selected layer.
+fn hide_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
+    if crate::layer_multi_cmds::multi(s, p) { Ok(crate::layer_multi_cmds::selected(s)) } else { Ok(vec![layer_param(s, p)?]) }
+}
+
+/// `admit` hook: the Index layer of a transparent Indexed Color document can't be hidden (#26992).
+/// Refused here, before a floating selection drops, so the piece stays floating.
+pub(crate) fn admit_hiding_index_layer(s: &Session, id: &str, p: &Value) -> Result<()> {
+    let Some(doc) = s.active().map(|st| &st.doc).filter(|doc| is_transparent_index(doc)) else { return Ok(()) };
+    let targets = match id {
+        "layer.hideLayers" => hide_targets(s, p)?,
+        "layer.setProps" if p.get("visible").and_then(Value::as_bool) == Some(false) => crate::cmd::table::model::layer_menu::prop_targets(s, p)?,
+        _ => return Ok(()),
+    };
+    if doc.background().is_some_and(|layer| layer.visible && targets.contains(&layer.id)) {
+        return Err(EngineError::BadParams { cmd: id.into(), msg: "the Index layer cannot be hidden".into() });
+    }
+    Ok(())
+}
+
 fn set_visible(s: &mut Session, p: &Value, visible: bool) -> Result<Value> {
     if crate::layer_multi_cmds::multi(s, p) {
         return crate::layer_multi_cmds::set_visible_selected(s, visible);
@@ -1299,7 +1323,9 @@ fn set_visible(s: &mut Session, p: &Value, visible: bool) -> Result<Value> {
 /// hidden, as Photoshop's item does (it reads Show Layers then), so ⌘, toggles.
 fn hide_or_show(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    let targets = if crate::layer_multi_cmds::multi(s, p) { crate::layer_multi_cmds::selected(s) } else { vec![layer_param(s, p)?] };
+    let targets = hide_targets(s, p)?;
+    // Dispatch asks this before a floating selection drops; a direct call of the command refuses too.
+    admit_hiding_index_layer(s, "layer.hideLayers", p)?;
     let all_hidden = targets.iter().all(|id| st.doc.layer(*id).is_some_and(|l| !l.visible));
     set_visible(s, p, all_hidden)
 }
@@ -2069,6 +2095,14 @@ mod reveal_all_enabled_tests;
 #[cfg(test)]
 #[path = "paste_style_resolution_tests.rs"]
 mod paste_style_resolution_tests;
+
+#[cfg(test)]
+#[path = "reveal_all_selection_tests.rs"]
+mod reveal_all_selection_tests;
+
+#[cfg(test)]
+#[path = "reveal_all_fill_tests.rs"]
+mod reveal_all_fill_tests;
 
 #[cfg(test)]
 #[path = "equalize_formula_tests.rs"]

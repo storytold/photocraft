@@ -27,9 +27,11 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "layerComp.delete.confirmation",
     "measurementLog.delete.confirmation",
     "type.characterStyle.delete.confirmation",
+    "type.paragraphStyle.delete.confirmation",
     "contentAwareMove.noPixelsSelected",
     "layer.blankVideo.noPixelsSelected",
     "contentAwareFill.customSampling",
+    "compareWithOriginal.converted",
     "quickMask.noPixelsSelected",
     "ellipseMarquee.noPixelsSelected",
     "rectMarquee.noPixelsSelected",
@@ -45,6 +47,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "edit.purge.confirmation",
     "view.screenMode.fullScreen.notice",
     "view.pixelAspectRatioCorrection.note",
+    "patternPreviewWarning",
     "spotHealing.altClick",
     "layer.vectorMask.trash",
     "layer.vectorMask.replace",
@@ -199,6 +202,7 @@ fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
         if candidate.actions.create_single_history_state != s.prefs().actions.create_single_history_state && crate::action_history::history_policy_in_use(s) {
             return Err(bad("prefs.reset", "cannot change action history settings during playback"));
         }
+        super::saved::keeps_deleted_workspaces(s.prefs(), &candidate).map_err(|e| bad("prefs.reset", e))?;
     }
     match path {
         Some("colorSettings") => {

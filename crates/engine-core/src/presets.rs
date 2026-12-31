@@ -16,6 +16,8 @@
 //!   `crate::swatch_cmds`, `.aco`/`.ase` import and export).
 //! - curve presets ([`curves`]): the Curves dialog's gear menu (`curves.presets.*`), one file per
 //!   preset in our own `.pcrv` format.
+//! - Levels presets ([`levels`]): the Properties panel menu of a Levels layer (`levels.presets.*`,
+//!   `levels.auto`), one `.plvl` file per preset.
 //!
 //! The built-in groups are our own (clean-room): colours, styles and shapes were designed here,
 //! not copied from Photoshop's presets. User edits persist with the preferences document: see
@@ -24,6 +26,7 @@
 pub mod clone_source;
 pub mod curves;
 pub mod gradients;
+pub mod levels;
 pub mod patterns;
 pub mod shapes;
 pub mod styles;
@@ -35,6 +38,8 @@ mod curves_preset_file_tests;
 #[cfg(test)]
 #[path = "presets_pattern_selection_persist_tests.rs"]
 mod pattern_selection_persist_tests;
+#[cfg(test)]
+mod styles_apply_tests;
 #[cfg(test)]
 mod styles_history_tests;
 #[cfg(test)]
@@ -219,6 +224,9 @@ struct Persisted {
     gradient: Option<gradients::GradientPreset>,
     #[serde(default)]
     styles: Option<Vec<Group<styles::StylePreset>>>,
+    /// The format of `styles`: [`styles::SAVED_VERSION`] when saved, absent in a library saved before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    styles_version: Option<u64>,
     #[serde(default)]
     shapes: Option<Vec<Group<shapes::ShapePreset>>>,
     #[serde(default)]
@@ -303,10 +311,12 @@ impl PresetState {
         fn keep<T: PartialEq + Clone>(set: &T, builtin: Option<&T>) -> Option<T> {
             (builtin != Some(set)).then(|| set.clone())
         }
+        let styles = keep(&self.styles, builtin.map(|b| &b.styles));
         let p = Persisted {
             gradients: keep(&self.gradients, builtin.map(|b| &b.gradients)),
             gradient: Some(self.gradient.clone()),
-            styles: keep(&self.styles, builtin.map(|b| &b.styles)),
+            styles: styles.clone(),
+            styles_version: styles.is_some().then_some(u64::from(styles::SAVED_VERSION)),
             shapes: keep(&self.shapes, builtin.map(|b| &b.shapes)),
             pattern_groups: keep(&self.pattern_groups, builtin.map(|b| &b.pattern_groups)),
             pattern: self.pattern.clone(),
@@ -376,10 +386,12 @@ impl PresetsExt for Session {
         fn take<T: serde::de::DeserializeOwned>(m: &mut serde_json::Map<String, Value>, key: &str) -> Option<T> {
             m.remove(key).filter(|v| !v.is_null()).and_then(|v| serde_json::from_value(v).ok())
         }
+        let styles_version: Option<u64> = take(&mut m, "styles_version");
         let p = Persisted {
             gradients: take(&mut m, "gradients"),
             gradient: take(&mut m, "gradient"),
-            styles: take(&mut m, "styles"),
+            styles: take(&mut m, "styles").map(|g| styles::upgrade_saved(g, styles_version)),
+            styles_version,
             shapes: take(&mut m, "shapes"),
             pattern_groups: take(&mut m, "pattern_groups"),
             pattern: take(&mut m, "pattern"),
@@ -606,6 +618,18 @@ pub(crate) fn find_param_loc<T: Named>(groups: &[Group<T>], name: &str, p: &Valu
     }
 }
 
+/// The preset a `position` names exactly: the one at that index of the top group `group`, which must be `name`. A
+/// name alone can reach a subgroup's preset, or an earlier one of the same name.
+fn find_position<T: Named>(groups: &[Group<T>], name: &str, position: &Value, p: &Value, cmd: &str) -> Result<Loc> {
+    let group = req_str(p, "group", cmd)?;
+    let gi = groups.iter().position(|g| g.name == group).ok_or_else(|| bad(cmd, format!("no group \"{group}\"")))?;
+    let ii = position.as_u64().and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad(cmd, "position must be a nonnegative integer"))?;
+    if !groups[gi].items.get(ii).is_some_and(|item| item.name() == name) {
+        return Err(bad(cmd, format!("no preset \"{name}\" at position {ii} in group \"{group}\"")));
+    }
+    Ok(Loc::Top(gi, ii))
+}
+
 /// The preset named `name` in `groups` or their subgroups, optionally within `group`.
 pub(crate) fn find_item<'a, T: Named>(groups: &'a [Group<T>], name: &str, group: Option<&str>) -> Option<&'a T> {
     find_loc(groups, name, group).map(|loc| loc.item(groups))
@@ -691,6 +715,11 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
             Ok(json!({"name": to}))
         }
         "delete" => {
+            // A `position` names one row exactly, as it does for a move.
+            if let Some(position) = p.get("position").filter(|value| !value.is_null()) {
+                find_position(groups, req_str(p, "preset", cmd)?, position, p, cmd)?.take(groups);
+                return Ok(json!({"deleted": 1}));
+            }
             let names: Vec<String> = match p.get("preset") {
                 Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
                 _ => vec![req_str(p, "preset", cmd)?.to_string()],
@@ -716,13 +745,7 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
             // A `position` names the source exactly: the preset at that index of the top group `group`.
             let source_position = p.get("position").filter(|value| !value.is_null());
             let loc = if let Some(position) = source_position {
-                let group = req_str(p, "group", cmd)?;
-                let gi = groups.iter().position(|g| g.name == group).ok_or_else(|| bad(cmd, format!("no group \"{group}\"")))?;
-                let ii = position.as_u64().and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad(cmd, "position must be a nonnegative integer"))?;
-                if !groups[gi].items.get(ii).is_some_and(|item| item.name() == name) {
-                    return Err(bad(cmd, format!("no preset \"{name}\" at position {ii} in group \"{group}\"")));
-                }
-                Loc::Top(gi, ii)
+                find_position(groups, name, position, p, cmd)?
             } else {
                 find_param_loc(groups, name, p).ok_or_else(|| bad(cmd, format!("no preset \"{name}\"")))?
             };
@@ -812,7 +835,7 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
 }
 
 /// Params doc for the generic group commands.
-pub(crate) const GROUP_EDIT_PARAMS: &str = r##"{"action":"rename|delete|move|newGroup|renameGroup|deleteGroup","preset":name|[names] (rename/delete/move),"presetPath":[names]? (exact row path),"group":name? (narrows the lookup; the group for renameGroup/deleteGroup),"parent":name? (the top group holding a subgroup destination/target: move/renameGroup/deleteGroup),"name":str (rename: new name; newGroup/renameGroup: group name),"to":group (move),"position":n? (move source, zero-based, requires group and matching preset),"index":n? (move destination, zero-based after removing the source)}"##;
+pub(crate) const GROUP_EDIT_PARAMS: &str = r##"{"action":"rename|delete|move|newGroup|renameGroup|deleteGroup","preset":name|[names] (rename/delete/move),"presetPath":[names]? (exact row path),"group":name? (narrows the lookup; the group for renameGroup/deleteGroup),"parent":name? (the top group holding a subgroup destination/target: move/renameGroup/deleteGroup),"name":str (rename: new name; newGroup/renameGroup: group name),"to":group (move),"position":n? (move source, or the one gradient or style preset to delete, zero-based, requires group and matching preset),"index":n? (move destination, zero-based after removing the source)}"##;
 
 /// Every preset-panel command.
 pub fn specs() -> Vec<CommandSpec> {
@@ -823,6 +846,7 @@ pub fn specs() -> Vec<CommandSpec> {
     v.extend(tools::specs());
     v.extend(clone_source::specs());
     v.extend(curves::specs());
+    v.extend(levels::specs());
     v
 }
 

@@ -687,12 +687,13 @@ pub struct SmartObject {
     /// per pixel with this statistic instead of composited.
     pub stack_mode: Option<StackMode>,
     /// Explicit resampling choice for the placement (the Properties panel's Interpolation menu). It wins over
-    /// General › Image Interpolation. An imported PSD has no saved sampler, so its original filter cache can be
-    /// reused until a sampler is chosen or the placement is drawn anew.
+    /// General › Image Interpolation. A PSD from another application has no saved sampler, so its original filter cache
+    /// can be reused until a sampler is chosen or the placement is drawn anew.
     pub interpolation: Option<photocraft_geom::Interpolation>,
     /// The Image Interpolation preference the placement was last drawn anew with (a transform, a move, saved
     /// contents). Redraws that keep the placement, such as adding a smart filter, repeat it, so a later change of
-    /// the preference leaves the pixels alone. `None` until the first of those.
+    /// the preference leaves the pixels alone. `None` until the first of those. A PSD or TIFF save keeps the method the
+    /// object is drawn with ([`Self::sampling`]) in a private layer block, which reopens as this field.
     pub drawn_interpolation: Option<photocraft_geom::Interpolation>,
     /// Distort / Perspective (or an imported placement whose corners aren't a parallelogram): the
     /// full projective map from source pixels to document pixels, row-major 3×3. It overrides
@@ -1032,19 +1033,9 @@ impl Guides {
     }
 }
 
-/// Which areas an alpha channel's overlay colour marks (Channel Options › Color Indicates).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
-#[serde(rename_all = "camelCase")]
-pub enum ColorIndicates {
-    /// Colour shows over black (unselected) pixels: Photoshop's default.
-    #[default]
-    MaskedAreas,
-    /// Colour shows over white (selected) pixels.
-    SelectedAreas,
-}
-
 /// Which channel an [`AlphaChannel`] is, whatever becomes of its name, place, kind and pixels: a clone, such as the channel in
-/// a history state, is the same one, and a channel made or loaded is another. Not part of what a channel holds: channels
+/// a history state, is the same one, and a channel made or loaded is another (File › Revert is the exception: it gives the
+/// channels it loads the identities of the saved channels of the same names). Not part of what a channel holds: channels
 /// compare equal whatever it is, and no file keeps it.
 #[derive(Clone, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
 pub struct ChannelId(Arc<()>);
@@ -1054,6 +1045,17 @@ impl ChannelId {
     pub fn is(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
+}
+
+/// Which areas an alpha channel's overlay colour marks (Channel Options › Color Indicates).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[serde(rename_all = "camelCase")]
+pub enum ColorIndicates {
+    /// Colour shows over black (unselected) pixels: Photoshop's default.
+    #[default]
+    MaskedAreas,
+    /// Colour shows over white (selected) pixels.
+    SelectedAreas,
 }
 
 /// The most channels a document can have: colour, alpha and spot channels and the Quick Mask
@@ -1192,6 +1194,12 @@ pub struct Document {
     /// rulers, the Info panel and other position readouts measure from it; `[0, 0]` (the
     /// image's top-left) is the default.
     pub ruler_origin: [f64; 2],
+    /// Where the artboards' zero point lies on the canvas, in document pixels (#31362): growing the canvas to show a board
+    /// or a layer past its left or top edge pushes the document right or down, and this moves along, so Properties keeps
+    /// showing the position that was typed. Scaling, turning or warping the document, or moving the canvas corner with a
+    /// crop or Canvas Size, sets it back to the corner, as does leaving the document without artboards. Not saved: a reopened
+    /// document counts from the canvas corner.
+    pub artboard_origin: [i32; 2],
     /// Active selection as a grayscale coverage surface (None = no selection).
     pub selection: Option<Surface>,
     pub metadata: Metadata,
@@ -1226,8 +1234,16 @@ pub struct Document {
     pub duotone: Option<Duotone>,
     /// Window › Layer Comps, top to bottom as listed in the panel.
     pub layer_comps: Vec<LayerComp>,
-    /// Id of the comp applied last (PSD `lastAppliedComp`); None = the document's own state.
+    /// Id of the comp with the apply marker: the one applied, created or duplicated last (PSD
+    /// `lastAppliedComp`); None = the document's own state.
     pub last_applied_comp: Option<u32>,
+    /// Id of the comp the layers were last laid out from, where that is not `last_applied_comp`: a
+    /// duplicated comp takes the apply marker without being applied (#30506). None = the marked
+    /// comp; 0 = the document's own state. Applying a comp reads it to tell an edited layout, which
+    /// becomes the Last Document State, from an unedited one. `.pcraft` keeps it, and names this comp as
+    /// `last_applied_comp` too so that older builds compare the layers with it; PSD has no field for
+    /// it, so a PSD marks this comp instead where the marked one records something else.
+    pub layout_comp: Option<u32>,
     /// "Last Document State": layer state saved when a comp is applied over the document's own
     /// state, restored by `layerComp.restoreLastDocumentState`. Its id is 0.
     pub last_document_state: Option<LayerComp>,
@@ -1252,8 +1268,16 @@ pub struct Document {
     /// Top-level layers taken out of artboards, in temporary documents and native Smart Object
     /// contents. Their effects retain their artboard frame (see [`Document::in_artboard`]).
     pub from_artboard: Vec<LayerId>,
+    /// Layer › Layer Style › Hide All Effects ran last (Show All Effects clears it), so the menu entry reads
+    /// Show All Effects. Part of the document, so undo and redo move it with the effects. Not saved: a reopened
+    /// file's entry reads Hide All Effects.
+    pub effects_hidden: bool,
     /// The canvas changes (rotation, Image Size, Crop…) between the document as opened and this one.
     pub canvas_state: CanvasState,
+    /// The id a layer was first made under, for each id that Layer from Background or Background from Layer has since
+    /// put it under, so the layer's age can still be told (ids only grow). Part of the document because another
+    /// state of its history can hold a different layer under the same id. Not saved.
+    pub first_ids: std::collections::HashMap<LayerId, LayerId>,
 }
 
 /// Names the canvas changes a document has had since it was opened, 0 for none; the session that has it open keeps what
@@ -1294,6 +1318,11 @@ pub struct FileEncoding {
     /// where the count must still hold. A document's own Save or Save As clears it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_images: Option<u32>,
+    /// PSD: whether the document's file holds the real merged image (`Some(false)`: a white
+    /// placeholder), as opened or as last saved. File › Save keeps it that way, whatever the
+    /// preference says (#28449). `None` follows the preference, as a PSB does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub psd_merged_image: Option<bool>,
 }
 
 impl FileEncoding {
@@ -1320,6 +1349,7 @@ impl Document {
             channels: Vec::new(),
             guides: Guides::default(),
             ruler_origin: [0.0, 0.0],
+            artboard_origin: [0, 0],
             selection: None,
             metadata: Metadata::default(),
             global_light: GlobalLight::default(),
@@ -1335,6 +1365,7 @@ impl Document {
             duotone: None,
             layer_comps: Vec::new(),
             last_applied_comp: None,
+            layout_comp: None,
             last_document_state: None,
             measurement: Measurement::default(),
             notes: Vec::new(),
@@ -1345,7 +1376,9 @@ impl Document {
             file_encoding: FileEncoding::default(),
             content_credentials: false,
             from_artboard: Vec::new(),
+            effects_hidden: false,
             canvas_state: CanvasState::default(),
+            first_ids: Default::default(),
         }
     }
 

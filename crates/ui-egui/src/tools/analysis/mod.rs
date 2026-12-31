@@ -56,6 +56,9 @@ mod log_row_menu_tests;
 mod data_points_submenu_tests;
 
 #[cfg(test)]
+mod log_columns_enabled_points_tests;
+
+#[cfg(test)]
 mod scale_submenu_tests;
 
 #[cfg(test)]
@@ -76,6 +79,9 @@ mod note_selection_per_document_tests;
 #[cfg(test)]
 #[path = "../notes_panel_layout_tests.rs"]
 mod notes_panel_layout_tests;
+#[cfg(test)]
+#[path = "../notes_panel_text_box_tests.rs"]
+mod notes_panel_text_box_tests;
 
 #[cfg(test)]
 #[path = "../count_options_bar_tests.rs"]
@@ -104,6 +110,10 @@ mod note_options_edit_tests;
 #[cfg(test)]
 #[path = "../note_undo_selection_tests.rs"]
 mod note_undo_selection_tests;
+
+#[cfg(test)]
+#[path = "../notes_panel_refresh_tests.rs"]
+mod notes_panel_refresh_tests;
 
 /// The registry ids of the two panels the menu items toggle.
 pub(crate) const MEASUREMENT_LOG: &str = "measurementLog";
@@ -662,6 +672,12 @@ pub(super) fn status_on_err(app: &mut PhotocraftApp, r: Result<Value, String>) {
     }
 }
 
+#[cfg(test)]
+#[path = "../notes_panel_empty_note_tests.rs"]
+mod notes_panel_empty_note_tests;
+#[cfg(test)]
+#[path = "../notes_panel_hint_tests.rs"]
+mod notes_panel_hint_tests;
 #[cfg(test)]
 mod record_empty_source_tests;
 #[cfg(test)]

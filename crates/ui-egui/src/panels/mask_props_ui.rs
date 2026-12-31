@@ -77,6 +77,18 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Laye
     mask_section(app, ui, layer, &section, sh.density, sh.feather);
 }
 
+fn feather_scale(key: &str) -> SliderScale {
+    if key == "vector-mask" {
+        SliderScale::Table(&[(0.0, 0.0), (4.6, 0.25), (36.2, 0.5), (159.7, 0.75), (867.1, 0.97), (1000.0, 1.0)])
+    } else {
+        SliderScale::Power(3.0)
+    }
+}
+
+#[cfg(test)]
+#[path = "mask_feather_curve_tests.rs"]
+mod mask_feather_curve_tests;
+
 /// A section of Density (%) and Feather (px) fields writing one undoable edit per gesture: the value lives on
 /// the mask, not in its pixels. The gesture's id keys the coalescing, so two drags are two undo steps.
 fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, section: &MaskSection, density: f32, feather: f32) {
@@ -101,7 +113,16 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
                         UnitKind::Percent,
                         SliderScale::Linear,
                     ),
-                    ("feather", tl!("Feather"), tl!("Set the feather of the mask"), f64::from(feather), 1000.0, 0.0, UnitKind::Pixels, SliderScale::Power(3.0)),
+                    (
+                        "feather",
+                        tl!("Feather"),
+                        tl!("Set the feather of the mask"),
+                        f64::from(feather),
+                        1000.0,
+                        0.0,
+                        UnitKind::Pixels,
+                        feather_scale(section.key),
+                    ),
                 ];
                 for (field, label, tip, value, max, reset, unit, scale) in rows {
                     let mut slider = SliderField::new(label, Bind::given(value).reset(reset), 0.0..=max).scale(scale).unit_kind(unit).invalid_entries();
@@ -166,14 +187,16 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
 /// unmeasured (#20900). The row is then added to a disabled `Ui`, which greys it, denies the click,
 /// and reports each control unavailable to assistive technology.
 fn refine_row(ui: &mut egui::Ui, greyed: bool) {
-    Bar::new(tl!("Refine"), BarKind::Options).show(ui, |ui, _| {
-        ui.add_enabled_ui(!greyed, |ui| {
-            Button::command(CommandRef::with_params("select.selectAndMask", crate::select_mask_ui::on_mask_params())).label(tl!("Select and Mask…")).show(ui);
-            Button::command(CommandRef::new("select.colorRange")).label(tl!("Color Range…")).show(ui);
-            Button::command(CommandRef::with_params(INVERT, json!({"target": "mask"}))).label(tl!("Invert")).show(ui);
-        });
+    Bar::new(tl!("Refine"), BarKind::Options).wrap().enabled(!greyed).show(ui, |ui, _| {
+        Button::command(CommandRef::with_params("select.selectAndMask", crate::select_mask_ui::on_mask_params())).label(tl!("Select and Mask…")).show(ui);
+        Button::command(CommandRef::new("select.colorRange")).label(tl!("Color Range…")).show(ui);
+        Button::command(CommandRef::with_params(INVERT, json!({"target": "mask"}))).label(tl!("Invert")).show(ui);
     });
 }
+
+#[cfg(test)]
+#[path = "mask_refine_row_width_tests.rs"]
+mod mask_refine_row_width_tests;
 
 #[cfg(test)]
 #[path = "properties_vector_mask_refine_row_tests.rs"]
