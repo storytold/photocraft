@@ -1230,8 +1230,8 @@ pub fn apply(surface: &Surface, params: &FilterParams, area: Rect, bounds: Rect,
 
 /// [`apply`] for a layer in a document: neighbourhood filters repeat the edge pixels of `extent`
 /// (the canvas plus any off-canvas pixels the layer has) instead of reading transparency beyond
-/// it, and the output is clipped to `extent`, as Photoshop does at the canvas edge. Field Blur repeats no pixel: it averages
-/// the part of its disc that lies in `extent` (#29871).
+/// it, and the output is clipped to `extent`, as Photoshop does at the canvas edge. Field Blur, Iris Blur and
+/// Tilt-Shift repeat no pixel: they average the part of their disc that lies in `extent` (#29871).
 pub fn apply_in(surface: &Surface, params: &FilterParams, area: Rect, bounds: Rect, selection: Option<&Surface>, extent: Rect) -> Surface {
     apply_tiled(surface, params, area.intersect(&extent), bounds, selection, auto_tile(params, bounds), Some(extent))
 }
