@@ -69,17 +69,15 @@ fn reset_all_tools_gives_it_the_tip_active_or_picked_later() {
 /// The Sharpen tool has its own measured tip (#12950, `sharpen_default_tip_tests`).
 #[test]
 fn blur_keeps_its_tip() {
-    for tool in [Tool::Blur] {
-        let mut a = app();
-        pick(&mut a, tool);
-        scramble(&mut a);
-        invoke(&mut a, "tool.reset", json!({}));
-        assert_eq!(tip(&mut a), DEFAULT_TIP, "{tool:?}");
-        // A first use still takes the current tip, as before.
-        let mut a = app();
-        pick(&mut a, Tool::Pencil);
-        scramble(&mut a);
-        pick(&mut a, tool);
-        assert_eq!(tip(&mut a)[0], 57.0, "{tool:?}, first use");
-    }
+    let mut a = app();
+    pick(&mut a, Tool::Blur);
+    scramble(&mut a);
+    invoke(&mut a, "tool.reset", json!({}));
+    assert_eq!(tip(&mut a), DEFAULT_TIP);
+    // A first use still takes the current tip, as before.
+    let mut a = app();
+    pick(&mut a, Tool::Pencil);
+    scramble(&mut a);
+    pick(&mut a, Tool::Blur);
+    assert_eq!(tip(&mut a)[0], 57.0, "first use");
 }
