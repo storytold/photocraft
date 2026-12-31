@@ -571,6 +571,8 @@ fn reference_bounds(app: &PhotocraftApp, layer: LayerId, target: &Value, smart_f
 
     let st = app.session.active().ok_or("no document")?;
     let canvas = st.doc.bounds();
+    // Asked first: finding a linked Smart Object's source below reads its whole file.
+    let Some(selected) = st.doc.selection.as_ref().map(Surface::content_bounds).filter(|b| !b.is_empty()) else { return Ok(canvas) };
     // What OK edits: `app.run` aims a call without a target at a targeted mask, the engine at a targeted channel.
     let params = crate::distort_ui::with_filter_target(json!({}), target);
     let params = channel_cmds::inject_target(&app.session, KEY, app.with_mask_target(KEY, params));
@@ -579,8 +581,7 @@ fn reference_bounds(app: &PhotocraftApp, layer: LayerId, target: &Value, smart_f
         || channel_cmds::gray_target(&params).is_none()
             && matches!(st.doc.layer(layer).map(|l| &l.content), Some(LayerContent::Smart(sm))
                 if photocraft_engine::smart_cmds::source_bytes(&st.doc.metadata, &sm.source).is_some());
-    let selected = st.doc.selection.as_ref().map(Surface::content_bounds).filter(|b| !b.is_empty());
-    Ok(selected.filter(|_| !from_source).unwrap_or(canvas))
+    Ok(if from_source { canvas } else { selected })
 }
 
 fn open_on(
