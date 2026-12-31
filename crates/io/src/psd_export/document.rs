@@ -1,6 +1,5 @@
 use craft_psd::resources::encode_resource_name;
 
-use super::PSD_MAX_FILE_SIZE;
 use super::estimate::{MERGED_RENDERED, MERGED_WEIGHT, fit_psd_size, psd_version, sign_global_blocks};
 use super::merged::{cmyk_of, merged_planes, placeholder_planes};
 use super::resources::{
@@ -13,6 +12,7 @@ use super::{
     PixelFormat, PsdExportOptions, PsdFile, PsdMode, ResolutionInfo, SampleType, TaggedBlock, deinterleave, ids, psd_background, psd_depth, psd_mode, q255,
     version_info_resource,
 };
+use super::{NestedWork, PSD_MAX_FILE_SIZE};
 
 /// Converts a document to a PSD file model (see [`document_to_psd_with`]).
 /// Pattern export failures return an error because this API cannot report omissions as warnings.
@@ -23,7 +23,8 @@ pub fn document_to_psd(doc: &Document) -> Result<PsdFile, crate::IoError> {
 
 fn document_to_psd_with_pattern_limit(doc: &Document, limit: u64) -> Result<PsdFile, crate::IoError> {
     let patterns = crate::pattern_map::export_global_blocks_with_limit(doc, limit).map_err(crate::IoError::Unsupported)?;
-    Ok(document_to_psd_sized_with_patterns(doc, &PsdExportOptions::default(), 0, &Interrupt::NONE, PSD_MAX_FILE_SIZE, Some(&patterns))?.0)
+    Ok(document_to_psd_sized_with_patterns(doc, &PsdExportOptions::default(), 0, &Interrupt::NONE, PSD_MAX_FILE_SIZE, Some(&patterns), NestedWork::default())?
+        .0)
 }
 
 /// Converts a document to a PSD/PSB file model, returning warnings about
@@ -43,8 +44,14 @@ pub(crate) fn document_to_psd_interruptible(doc: &Document, opts: &PsdExportOpti
 }
 
 /// [`document_to_psd_with`] for a document embedded `depth` smart objects deep.
-pub(super) fn document_to_psd_nested(doc: &Document, opts: &PsdExportOptions, depth: u32, ctl: &Interrupt) -> Result<(PsdFile, Vec<String>), crate::IoError> {
-    document_to_psd_sized(doc, opts, depth, ctl, PSD_MAX_FILE_SIZE)
+pub(super) fn document_to_psd_nested(
+    doc: &Document,
+    opts: &PsdExportOptions,
+    depth: u32,
+    ctl: &Interrupt,
+    nested: NestedWork,
+) -> Result<(PsdFile, Vec<String>), crate::IoError> {
+    document_to_psd_sized_with_patterns(doc, opts, depth, ctl, PSD_MAX_FILE_SIZE, None, nested)
 }
 
 /// Export with a caller-selected PSD size limit; the test suite lowers it to exercise promotion.
@@ -55,7 +62,7 @@ pub(super) fn document_to_psd_sized(
     ctl: &Interrupt,
     size_limit: u64,
 ) -> Result<(PsdFile, Vec<String>), crate::IoError> {
-    document_to_psd_sized_with_patterns(doc, opts, depth, ctl, size_limit, None)
+    document_to_psd_sized_with_patterns(doc, opts, depth, ctl, size_limit, None, NestedWork::default())
 }
 
 fn document_to_psd_sized_with_patterns(
@@ -65,8 +72,9 @@ fn document_to_psd_sized_with_patterns(
     ctl: &Interrupt,
     size_limit: u64,
     patterns: Option<&[photocraft_doc::PsdGlobalBlock]>,
+    nested: NestedWork,
 ) -> Result<(PsdFile, Vec<String>), crate::IoError> {
-    let (file, mut warnings, layered) = document_to_psd_by_mode(doc, opts, depth, ctl, size_limit, patterns)?;
+    let (file, mut warnings, layered) = document_to_psd_by_mode(doc, opts, depth, ctl, size_limit, patterns, nested)?;
     warnings.extend(crate::text_styles_map::unsaved_style_warnings(doc, layered));
     // A PSD holds one image of a video layer, the frame it shows, in its layer record or, in the modes written
     // without a layer section, in the merged image. The timeline is still written.
@@ -130,8 +138,12 @@ fn document_to_psd_by_mode(
     ctl: &Interrupt,
     size_limit: u64,
     patterns: Option<&[photocraft_doc::PsdGlobalBlock]>,
+    nested: NestedWork,
 ) -> Result<(PsdFile, Vec<String>, bool), crate::IoError> {
     let layerless_limit = opts.size_limit_psb.then_some(size_limit);
+    if matches!(doc.mode, ColorMode::Multichannel | ColorMode::Indexed | ColorMode::Bitmap) {
+        super::merged::check_layerless_fit(doc, crate::memory::available())?;
+    }
     if doc.mode == ColorMode::Multichannel {
         let (file, warnings) = crate::multichannel_map::document_to_psd(doc, opts.force_psb, layerless_limit, patterns)?;
         return Ok((file, warnings, false));
@@ -143,8 +155,7 @@ fn document_to_psd_by_mode(
         }
         return Ok((file.0, file.1, false));
     }
-    let fmt = doc.pixel_format();
-    let (file, warnings) = export_supported_document(doc, opts, depth, ctl, fmt, size_limit, patterns)?;
+    let (file, warnings) = export_supported_document(doc, opts, depth, ctl, size_limit, patterns, nested)?;
     Ok((file, warnings, true))
 }
 
@@ -168,15 +179,19 @@ fn export_supported_document(
     opts: &PsdExportOptions,
     depth: u32,
     ctl: &Interrupt,
-    fmt: PixelFormat,
     size_limit: u64,
     patterns: Option<&[photocraft_doc::PsdGlobalBlock]>,
+    nested: NestedWork,
 ) -> Result<(PsdFile, Vec<String>), crate::IoError> {
+    let fmt = doc.pixel_format();
     // A Duotone is written over its grey plate with its inks: the block it was imported with,
     // verbatim, while the inks are unedited, else one made from them (`duotone_map`).
     let duotone_inks: Option<Vec<u8>> = written_duotone(doc).map(|d| d.psd_raw.as_deref().map_or_else(|| crate::duotone_map::write(d), <[u8]>::to_vec));
     let sample = fmt.sample;
     let cc = fmt.mode.color_channels();
+    // Before encoding layers, charge only the planes already known to be required.
+    let must_render = opts.maximize_compatibility || doc.layers.is_empty() || duotone_inks.is_some();
+    super::merged::check_planes_fit(doc, &fmt, must_render)?;
     let big = doc.size.width > 30_000 || doc.size.height > 30_000;
     let version = psd_version(doc, opts.force_psb);
     let index_layer_locks = doc.layers.first().and_then(|layer| match &layer.content {
@@ -191,6 +206,7 @@ fn export_supported_document(
         dpi: doc.resolution_dpi,
         document: opts.document_path.clone(),
         read_linked_files: opts.read_linked_files,
+        nested,
         text_styles: doc.text_styles.clone(),
         text_index: Default::default(),
         mask_fmt: PixelFormat::new(ColorMode::Grayscale, sample, false),
@@ -232,7 +248,7 @@ fn export_supported_document(
     photocraft_color::convert::with_cmyk_space(space.as_ref(), || ex.emit(&doc.layers, &mut tick));
     ctl.progress(layers_share);
 
-    let merged = prepare_merged_planes(doc, &mut ex, opts, ctl, fmt, duotone_inks.is_some(), layers_share);
+    let merged = prepare_merged_planes(doc, &mut ex, opts, ctl, fmt, duotone_inks.is_some(), layers_share)?;
     let MergedExport { header, image_data, extra, has_alpha, quick_mask_id, real_merged } = merged;
 
     // Resources.
@@ -474,16 +490,18 @@ fn prepare_merged_planes<'a>(
     fmt: PixelFormat,
     duotone: bool,
     layers_share: f32,
-) -> MergedExport<'a> {
+) -> Result<MergedExport<'a>, crate::IoError> {
     let sample = fmt.sample;
     let cc = fmt.mode.color_channels();
     let real_merged = opts.maximize_compatibility || ex.records.is_empty() || duotone;
+    // Layer records are now resident. Recheck available memory with the final policy.
+    super::merged::check_planes_fit(doc, &fmt, real_merged)?;
     if real_merged
         && opts.keep_opened_merged
         && let Some(kept) = kept_merged_image(doc, ex, fmt)
     {
         ctl.progress(1.0);
-        return kept;
+        return Ok(kept);
     }
     let (mut planes, has_alpha) = merged_image(doc, opts, ctl, &fmt, real_merged, layers_share);
     if !has_alpha {
@@ -504,7 +522,7 @@ fn prepare_merged_planes<'a>(
         None => image_data,
     };
     ctl.progress(1.0);
-    MergedExport { header, image_data, extra, has_alpha, quick_mask_id, real_merged }
+    Ok(MergedExport { header, image_data, extra, has_alpha, quick_mask_id, real_merged })
 }
 
 /// The merged image of the file the document was opened from, written back as it was stored

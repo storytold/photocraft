@@ -118,6 +118,29 @@ pub struct PsdExportOptions {
     pub keep_opened_merged: bool,
 }
 
+/// Work shared by an export and the documents nested in its smart objects: the sources being
+/// converted above (a source that contains itself is not converted again) and the bytes of nested
+/// documents converted so far, across the whole save.
+#[derive(Debug, Clone, Default)]
+pub(super) struct NestedWork {
+    pub(super) ancestors: Vec<[u8; 32]>,
+    /// Bytes reserved for copies of linked records throughout this save.
+    copied: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pub(super) spent: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// The most nested document bytes one save converts, counting each conversion at no less than
+/// [`NESTED_MIN_CHARGE`]. Each nested document is exported with caches of its own, so a document
+/// that lists many distinct sources, each listing many more, multiplies work at every level; this
+/// bounds the whole tree. Far above what a document built in Photoshop carries.
+const NESTED_BUDGET: u64 = 4 << 30;
+const NESTED_MIN_CHARGE: u64 = 64 << 10;
+/// The most bytes of preserved linked-source records one save copies for independent smart
+/// objects that share a source (each copy is kept, then written out again).
+const LINKED_COPY_BUDGET: u64 = 4 << 30;
+/// The most working memory one fill layer's rendering may take.
+const FILL_RENDER_BUDGET: u64 = 64 << 30;
+
 impl Default for PsdExportOptions {
     fn default() -> Self {
         PsdExportOptions {
@@ -167,6 +190,8 @@ struct Ex<'c> {
     document: Option<std::path::PathBuf>,
     /// Whether linked files may be read and embedded ([`PsdExportOptions::read_linked_files`]).
     read_linked_files: bool,
+    /// The sources above this document and the nested work done so far in this save.
+    nested: NestedWork,
     /// Character/paragraph styles written into every type layer's engine data.
     text_styles: photocraft_doc::TextStyles,
     mask_fmt: PixelFormat,
@@ -232,6 +257,30 @@ fn psd_background(doc: &Document) -> Option<photocraft_doc::LayerId> {
 /// How deep embedded documents are exported inside each other before a smart object is written
 /// as pixels instead.
 const MAX_NESTING: u32 = 8;
+
+/// `file` (a path [`crate::doc_path::resolve`] accepted) as the file to read, when it is inside the
+/// folder of `document` after symlinks are resolved. A document is data a user may have received:
+/// the paths in it are not grants to read other places on this computer, so a save embeds only
+/// files that sit with the document, where a person who moves the document moves them too.
+#[cfg(not(target_arch = "wasm32"))]
+fn inside_document_folder(file: &std::path::Path, document: Option<&std::path::Path>) -> Result<std::path::PathBuf, String> {
+    let folder = document
+        .and_then(std::path::Path::parent)
+        .filter(|p| !p.as_os_str().is_empty())
+        .map_or_else(|| document.map(|_| std::path::PathBuf::from(".")), |p| Some(p.to_path_buf()))
+        .ok_or("the document has not been saved, so there is no folder it may read from")?;
+    let folder = std::fs::canonicalize(folder).map_err(|e| format!("the document's folder can't be read: {e}"))?;
+    let real = std::fs::canonicalize(file).map_err(|e| format!("it can't be read: {e}"))?;
+    if real.starts_with(&folder) { Ok(real) } else { Err("it is outside the document's folder".to_string()) }
+}
+
+/// Bytes of working memory rendering a fill over `canvas` takes: its float RGBA pixels, the float
+/// samples converted to `fmt`, and the surface they are written into.
+fn fill_working_bytes(canvas: photocraft_geom::Rect, fmt: PixelFormat) -> u64 {
+    let area = u64::from(canvas.width()).saturating_mul(u64::from(canvas.height()));
+    let channels = fmt.channels() as u64;
+    area.saturating_mul(20 + 4 * channels).saturating_add(photocraft_raster::tile_storage_bytes(canvas, &fmt))
+}
 
 fn h_of(r: photocraft_geom::Rect) -> usize {
     r.height() as usize
@@ -1214,8 +1263,16 @@ impl Ex<'_> {
                 let stored = template.filter(|t| t.idnt == *path).and_then(|t| crate::smart_map::stored_size(&t.descriptor));
                 let geometry = stored.map(|size| (size, f64::from(self.dpi))).or_else(|| {
                     let meta = photocraft_doc::Metadata { psd_global_blocks: self.smart.globals.clone(), ..Default::default() };
+                    // Once per source: every smart object that shares it would otherwise import it again.
+                    if let Some(known) = self.smart.geometry.get(path) {
+                        return *known;
+                    }
                     let f = crate::linked::find_linked_file(&meta, path)?;
-                    crate::linked::source_geometry(&f.file_name, &f.bytes, &photocraft_raster::Interrupt::NONE).ok()
+                    let found = crate::linked::source_geometry(&f.file_name, &f.bytes, &self.ctl).ok();
+                    if !self.ctl.cancelled() {
+                        self.smart.geometry.insert(path.clone(), found);
+                    }
+                    found
                 });
                 let (size, dpi) = geometry.unwrap_or((size_from_layer(sm), f64::from(self.dpi)));
                 let original = self.smart.linked_contents.entry(path.clone()).or_insert(sm.contents_id);
@@ -1233,11 +1290,20 @@ impl Ex<'_> {
                             .find_map(|(sig, k, data)| {
                                 LINK_KEYS
                                     .contains(&k)
-                                    .then(|| crate::linked::copy_item(data, path, &uuid))
+                                    .then(|| {
+                                        crate::linked::copy_item_within(data, path, &uuid, |bytes| {
+                                            use std::sync::atomic::Ordering::Relaxed;
+                                            self.nested
+                                                .copied
+                                                .try_update(Relaxed, Relaxed, |n| n.checked_add(bytes).filter(|&sum| sum <= LINKED_COPY_BUDGET))
+                                                .is_ok()
+                                        })
+                                    })
                                     .flatten()
-                                    .map(|data| (*sig, *k, std::sync::Arc::new(data)))
+                                    .map(|copy| copy.map(|data| (*sig, *k, std::sync::Arc::new(data))))
                             })
-                            .ok_or_else(|| format!("the linked source {path} has no readable record to copy independently"))?;
+                            .ok_or_else(|| format!("the linked source {path} has no readable record to copy independently"))?
+                            .ok_or_else(|| format!("the linked source {path} is shared by more smart objects than a save can copy it for"))?;
                         self.smart.linked_copies.insert(key, copy);
                     }
                     uuid
@@ -1251,6 +1317,7 @@ impl Ex<'_> {
                         return Err(format!("the linked file {path} is not read for this export"));
                     }
                     let file = crate::doc_path::resolve(path, self.document.as_deref()).map_err(|e| format!("the linked file {path} is not opened: {e}"))?;
+                    let file = inside_document_folder(&file, self.document.as_deref()).map_err(|e| format!("the linked file {path} is not embedded: {e}"))?;
                     // Regular files only, in bounded reads: a link to a FIFO would block the save
                     // and one to a device such as `/dev/zero` would never end (#8601).
                     let bytes = photocraft_format::read_file(&file).map_err(|e| format!("the linked file {path} can't be read: {e}"))?;
@@ -1325,26 +1392,37 @@ impl Ex<'_> {
 
     /// Reuse conversion only for the same contents identity, actual-byte digest and linked-file policy.
     fn embed_hashed(&mut self, contents_id: SmartContentsId, file_name: &str, bytes: &[u8], linked: bool, hash: [u8; 32]) -> Result<Source, String> {
-        let key = (contents_id, hash, linked);
+        let key = (contents_id, hash, linked, file_name.to_owned());
         if let Some(r) = self.smart.converted.get(&key) {
             return r.clone();
         }
-        let r = self.convert_source(contents_id, file_name, bytes, linked);
+        let r = self.convert_source(contents_id, file_name, bytes, linked, hash);
         self.smart.converted.insert(key, r.clone());
         r
     }
 
-    fn convert_source(&mut self, contents_id: SmartContentsId, file_name: &str, bytes: &[u8], linked: bool) -> Result<Source, String> {
+    fn convert_source(&mut self, contents_id: SmartContentsId, file_name: &str, bytes: &[u8], linked: bool, hash: [u8; 32]) -> Result<Source, String> {
         let (name, data, size, dpi, nested) = if photocraft_format::is_pcraft(bytes) {
             if self.smart.depth >= MAX_NESTING {
                 return Err(format!("smart objects nest more than {MAX_NESTING} deep"));
             }
+            // A document that contains itself, or a tree of them, is not converted over and over.
+            if self.nested.ancestors.contains(&hash) {
+                return Err("it contains itself".to_string());
+            }
+            let charge = (bytes.len() as u64).max(NESTED_MIN_CHARGE);
+            if self.nested.spent.fetch_add(charge, std::sync::atomic::Ordering::Relaxed).saturating_add(charge) > NESTED_BUDGET {
+                return Err("the embedded documents in it are more than a save converts".to_string());
+            }
             let doc = photocraft_format::load_from_bytes(bytes).map_err(|e| format!("its contents can't be read: {e}"))?;
+            let mut nested = self.nested.clone();
+            nested.ancestors.push(hash);
             let (file, warnings) = document_to_psd_nested(
                 &doc,
                 &PsdExportOptions { force_psb: true, document_path: self.document.clone(), read_linked_files: self.read_linked_files, ..Default::default() },
                 self.smart.depth + 1,
-                &Interrupt::NONE,
+                &Interrupt::cancel_only(&|| self.ctl.cancelled()),
+                nested,
             )
             .map_err(|e| format!("its annotations cannot be written: {e}"))?;
             let data = file.to_bytes().map_err(|e| format!("its contents can't be written: {e}"))?;
@@ -1355,7 +1433,19 @@ impl Ex<'_> {
         } else {
             // Embedded formats we can't decode (vector PDF/AI…) are kept; their size comes from the
             // layer. A linked file we can't decode is not embedded.
-            let (size, dpi) = match crate::linked::source_geometry(file_name, bytes, &photocraft_raster::Interrupt::NONE) {
+            // Once per distinct source: objects that share bytes would each import them again.
+            let input = (hash, file_name.to_owned());
+            let geometry = match self.smart.geometry_of_bytes.get(&input) {
+                Some(g) => g.clone(),
+                None => {
+                    let g = crate::linked::source_geometry(file_name, bytes, &self.ctl);
+                    if !self.ctl.cancelled() {
+                        self.smart.geometry_of_bytes.insert(input, g.clone());
+                    }
+                    g
+                }
+            };
+            let (size, dpi) = match geometry {
                 Ok(geometry) => geometry,
                 Err(e) if linked => return Err(format!("the linked file {file_name} is not an image PhotoCraft can open: {e}")),
                 Err(_) => ((0.0, 0.0), f64::from(self.dpi)),
@@ -1374,11 +1464,22 @@ impl Ex<'_> {
 
     /// Pixels for a fill layer: Photoshop's cached rendering while valid,
     /// otherwise our own rendering of the fill over the canvas.
-    fn fill_pixels(&self, l: &Layer, f: &photocraft_doc::Fill) -> Surface {
+    fn fill_pixels(&mut self, l: &Layer, f: &photocraft_doc::Fill) -> Surface {
         if let Some(c) = &l.fill_cache
             && c.fill == *f
         {
             return c.surface.clone();
+        }
+        // Our own rendering holds the canvas as float pixels, their converted samples and the
+        // surface at once: admit that before any of it is allocated. A fill too large for this
+        // machine is written without pixels (its fill definition stays, and readers render it),
+        // with a warning, rather than exhausting memory.
+        let needed = fill_working_bytes(self.canvas, self.fmt);
+        if let Err(e) = merged::check_save_memory(needed.min(FILL_RENDER_BUDGET + 1), crate::memory::available()).and_then(|()| {
+            if needed > FILL_RENDER_BUDGET { Err(crate::IoError::Unsupported("it is larger than a fill is rendered at".into())) } else { Ok(()) }
+        }) {
+            self.warnings.push(format!("layer \"{}\": its fill was saved without pixels ({e})", l.name));
+            return Surface::new(self.fmt);
         }
         if self.cmyk
             && let Some(s) =

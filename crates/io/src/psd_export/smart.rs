@@ -16,6 +16,8 @@ pub(super) fn contents_uuid(contents_id: SmartContentsId, bytes: &[u8]) -> Strin
     crate::smart_map::uuid_from(identity.finalize().as_bytes())
 }
 
+type ConversionKey = (SmartContentsId, [u8; 32], bool, String);
+
 type OwnedSourceHash = (std::sync::Arc<Vec<u8>>, [u8; 32]);
 
 #[cfg(test)]
@@ -27,6 +29,9 @@ pub(super) fn embed_source_hash(bytes: &[u8]) -> [u8; 32] {
     EMBED_HASHED_SOURCE_BYTES.with(|count| count.set(count.get().saturating_add(bytes.len())));
     *blake3::hash(bytes).as_bytes()
 }
+
+/// A source file's size in pixels and its resolution.
+pub(super) type Geometry = ((f64, f64), f64);
 
 /// Smart-object state collected while emitting layers, written into the global blocks at the end.
 #[derive(Default)]
@@ -45,7 +50,7 @@ pub(super) struct SmartOut {
     pub(super) add: Vec<crate::linked::LinkedFile>,
     /// Sources converted so far, by contents identity, bytes and whether they were read from a
     /// link (`Err` = can't be embedded).
-    pub(super) converted: std::collections::HashMap<(SmartContentsId, [u8; 32], bool), Result<Source, String>>,
+    pub(super) converted: std::collections::HashMap<ConversionKey, Result<Source, String>>,
     /// Only immutable embedded owners are memoized for this export; pinning prevents address reuse.
     pub(super) embedded_hashes: std::collections::HashMap<usize, OwnedSourceHash>,
     /// Each placed layer has its own id, even when it duplicates an imported layer.
@@ -71,6 +76,11 @@ pub(super) struct SmartOut {
     /// The unfiltered pixels of each smart object whose filter mask shows: its layer record holds
     /// the filtered pixels without the mask, as Photoshop's do (`compose::filter_mask`).
     pub(super) unfiltered: std::collections::HashMap<photocraft_doc::LayerId, Surface>,
+    /// Size and resolution of each preserved linked source read for a smart object, by uuid: the
+    /// objects that share one source read it once (`None` = unreadable).
+    pub(super) geometry: std::collections::HashMap<String, Option<Geometry>>,
+    /// The same for sources read from bytes, by digest and the name used to select an importer.
+    pub(super) geometry_of_bytes: std::collections::HashMap<([u8; 32], String), Result<Geometry, String>>,
     /// Source-bound previews shared by private blocks and smart-filter source documents.
     pub(super) vector_previews: crate::vector_preview::ExportCache,
 }

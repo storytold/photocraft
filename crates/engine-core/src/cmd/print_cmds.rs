@@ -2497,7 +2497,11 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
     }
     let file = format!("{}.{ext}", crate::file_cmds::sanitize(name));
     let mut warnings = embedded_warnings;
-    warnings.extend(crate::file_cmds::save_doc(&pdoc, &join(build, &file), None)?);
+    // The linked files of this copy sit under the build folder. Limit PSD
+    // embedding to that folder even when the source document has no path.
+    let built = join(build, &file);
+    let _scope = matches!(ext, "psd" | "psb").then(|| crate::doc_path::scope(Some(std::path::Path::new(&built))));
+    warnings.extend(crate::file_cmds::save_doc(&pdoc, &built, None)?);
     let out = join(folder, &file);
     Ok(json!({"folder": folder, "document": out, "links": copied.iter().map(|(_, t)| t).collect::<Vec<_>>(), "missing": missing, "warnings": warnings}))
 }
