@@ -51,6 +51,10 @@ mod eraser_gray_background_tests;
 #[cfg(test)]
 mod fill_mask_channel_refusals_tests;
 #[cfg(test)]
+mod fill_path_matches_edit_fill_tests;
+#[cfg(test)]
+mod fill_pattern_shared_helpers_tests;
+#[cfg(test)]
 mod fill_quick_mask_refusals_tests;
 #[cfg(test)]
 mod fill_script_brick_tests;

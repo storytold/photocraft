@@ -94,23 +94,37 @@ fn hard_edges_only(app: &PhotocraftApp) -> bool {
 }
 
 /// What Fill Path can fill with, in the dialog's order: (`path.fill` contents, label).
-pub(super) const FILL_CONTENTS: [(&str, &str); 7] = [
+pub(super) const FILL_CONTENTS: [(&str, &str); 9] = [
     ("foreground", "Foreground Color"),
     ("background", "Background Color"),
     ("color", "Color…"),
+    ("contentAware", "Content-Aware"),
+    ("pattern", "Pattern"),
     ("history", "History"),
     ("black", "Black"),
     ("gray", "50% Gray"),
     ("white", "White"),
 ];
 
-/// The Fill Path dialog (#29204): Contents, Blending and Rendering.
+/// The Fill Path dialog (#29204): Contents, Blending and Rendering. Pattern (#29287) and Content-Aware (#29213) show
+/// their own rows in an Options section between Contents and Blending, with the labels of Edit › Fill.
 fn fill_params(app: &PhotocraftApp) -> Vec<Param> {
     // Fill Path paints the layer's pixels whatever the Channels panel targets.
     let forced = forced_preserve_transparency(app, &Value::Null);
+    let first_pattern = app.session.patterns.items.first().map(|p| p.id.clone());
     vec![
         Param::section(tl!("Contents").to_string()),
         fill_contents(app),
+        Param::section(tl!("Options").to_string()).visible_when_in("contents", ["contentAware", "pattern"]),
+        Param::new("pattern", tl!("Custom Pattern:").to_string(), ParamKind::pattern(first_pattern)).visible_when("contents", "pattern"),
+        // With Script on, OK opens the chosen script's own dialog, whose OK fills.
+        Param::new("script", tl!("Script").to_string(), ParamKind::bool(false)).visible_when("contents", "pattern"),
+        Param::new("scriptName", tl!("Script").to_string(), ParamKind::choice(crate::dialogs::fill_script_ui::script_options(), Some("brickFill".into())))
+            .visible_when("contents", "pattern")
+            .enabled_when("script", true)
+            .hide_caption()
+            .beside_previous(),
+        Param::new("colorAdaptation", tl!("Color Adaptation").to_string(), ParamKind::bool(true)).visible_when("contents", "contentAware"),
         Param::section(tl!("Blending").to_string()),
         Param::new("opacity", tl!("Opacity:").to_string(), ParamKind::number(Some(0.0), Some(100.0), 100.0, 1.0, 0)),
         preserve_row(forced),
@@ -130,15 +144,22 @@ fn fill_anti_alias(app: &PhotocraftApp) -> Param {
 }
 
 /// The Contents list, greyed as in Edit › Fill. Color… opens the Color Picker at the colour under `color`.
+/// Content-Aware is greyed without a selection, and in a Multichannel document also with one (#29213); a remembered
+/// one opens as Foreground Color there, the list's default.
 fn fill_contents(app: &PhotocraftApp) -> Param {
     let options = FILL_CONTENTS.iter().map(|(key, label)| (key.to_string(), tl!(label).to_string().into())).collect();
     let history = app.session.active().is_some_and(photocraft_engine::history_source::fill_path_source_usable);
+    let surroundings = app.session.active().is_some_and(|st| st.doc.selection.is_some() && st.doc.mode != ColorMode::Multichannel);
     let mode = app.session.active().map(|st| st.doc.mode);
     let greyed = mode.map_or(&[][..], photocraft_engine::fill_cmds::greyed_contents);
-    let greyed = FILL_CONTENTS.iter().map(|(key, _)| *key).filter(|key| greyed.contains(key) || *key == "history" && !history);
+    let greyed = FILL_CONTENTS
+        .iter()
+        .map(|(key, _)| *key)
+        .filter(|key| greyed.contains(key) || *key == "history" && !history || *key == "contentAware" && !surroundings);
+    // Three groups, as in Edit › Fill: the colours, then Content-Aware, Pattern and History, then Black, 50% Gray and White.
     Param::new("contents", tl!("Contents:").to_string(), ParamKind::choice(options, Some("foreground".into())))
         .separated_at(3)
-        .separated_at(4)
+        .separated_at(6)
         .disabled_options(greyed)
         .option_picks_color("color", "color", tl!("Fill Color"))
 }
@@ -280,12 +301,19 @@ fn open_with(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: Optio
     if command == "edit.defineCustomShape" {
         rows.insert(0, crate::filter_dialog::custom_shape_preview_row(app, Some(name)));
     }
+    // Fill Path's Custom Pattern picks from the shared pattern picker.
+    let patterns = (command == "path.fill").then(|| crate::panels::preset_browser::pattern_swatches(app));
     let key = command.to_owned();
     // Stroke Path is named for one subpath only from Path Selection; Direct Selection keeps the path title (#29331).
     let stroke_subpath = app.ui.tool == Tool::PathSelection && subpaths.is_some_and(|s| s.len() == 1);
     let title = title(command, subpaths, stroke_subpath);
     crate::dialogs::params::open_param(app, command, fields, Value::Null, move |fields: &mut DialogFields| {
-        ParamDialog::command(key.clone(), tl!(title).to_string(), rows.clone()).values(Bind::bound(fields)).opens_on_field(key == "edit.defineCustomShape")
+        let dialog =
+            ParamDialog::command(key.clone(), tl!(title).to_string(), rows.clone()).values(Bind::bound(fields)).opens_on_field(key == "edit.defineCustomShape");
+        match &patterns {
+            Some(patterns) => dialog.patterns(crate::panels::preset_browser::pattern_source(patterns.clone())),
+            None => dialog,
+        }
     });
 }
 
@@ -318,9 +346,27 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
             let name = result.fields.text("name").unwrap_or_default().to_string();
             crate::vector_ui::deselect_loaded_path(app, &name);
         }
-        "path.fill" => remember_fill(app, ctx, &result),
+        "path.fill" => {
+            remember_fill(app, ctx, &result);
+            fill_with_script(app, &result);
+        }
         "path.stroke" => result.remember(ctx),
         _ => {}
+    }
+}
+
+/// Fill Path with Script on (#29287): OK opens the script's own dialog, the one Edit › Fill opens, whose OK runs
+/// `path.fill` with the script's values; Cancel there fills nothing. A script that has no dialog to open (Place Along
+/// Path without a selected path) runs as it is, so the command says why it cannot fill.
+fn fill_with_script(app: &mut PhotocraftApp, result: &ParamResult) {
+    let Some(params) = command_params(app, result) else { return };
+    let Some(script) = params.get("script").and_then(Value::as_str).map(str::to_owned) else { return };
+    let held = json!({ "command": "path.fill", "document": app.session.active().map(|st| st.doc.id.0) });
+    if crate::dialogs::fill_script_ui::open(app, &script, params.clone(), &held).is_some() {
+        return;
+    }
+    if let Err(error) = app.run("path.fill", params) {
+        crate::dialogs::fill_ui::report_error(app, error);
     }
 }
 
@@ -344,6 +390,10 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     let revision = app.session.active().map(|st| st.revision);
     if result.key == "path.stroke" {
         return stroke(app, params).map_err(Label::from);
+    }
+    // With Script on the script's dialog fills, which [`run`] opens.
+    if result.key == "path.fill" && params.get("script").is_some() {
+        return Ok(());
     }
     app.run(result.key.as_str(), params).map_err(Label::from)?;
     if let Some(chosen) = chosen {
@@ -414,6 +464,17 @@ fn command_params(app: &PhotocraftApp, result: &ParamResult) -> Option<Value> {
             });
             if let Some([r, g, b]) = f.color("color").filter(|_| contents == "color") {
                 fill["color"] = json!(format!("#{:02x}{:02x}{:02x}", byte(r), byte(g), byte(b)));
+            }
+            if contents == "pattern" {
+                if let Some(id) = f.text("pattern") {
+                    fill["pattern"] = json!(id);
+                }
+                if f.bool("script") == Some(true) {
+                    fill["script"] = json!(f.text("scriptName").unwrap_or("brickFill"));
+                }
+            }
+            if contents == "contentAware" {
+                fill["colorAdaptation"] = json!(f.bool("colorAdaptation").unwrap_or(true));
             }
             fill
         }

@@ -144,7 +144,9 @@ fn the_list_greys_what_the_command_refuses() {
         (&[("image.mode.grayscale", json!({})), ("image.mode.bitmap", json!({}))], &["history", "gray"]),
     ];
     for (setup, greyed) in cases {
-        for (key, _) in FILL_CONTENTS {
+        // Content-Aware needs a selection and Pattern is never greyed: `fill_path_synthesized_tests` and
+        // `fill_path_pattern_tests` have them.
+        for (key, _) in FILL_CONTENTS.into_iter().filter(|(key, _)| !matches!(*key, "contentAware" | "pattern")) {
             let mut h = dialog(setup);
             assert_eq!(choosable(&mut h, key), !greyed.contains(&key), "{key} after {setup:?}");
             let runs = h.state_mut().run("path.fill", json!({"contents": key})).is_ok();

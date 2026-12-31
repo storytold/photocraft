@@ -3827,6 +3827,12 @@ mod fill_path_preserve_tests;
 mod fill_path_contents_tests;
 
 #[cfg(test)]
+mod fill_path_pattern_tests;
+
+#[cfg(test)]
+mod fill_path_synthesized_tests;
+
+#[cfg(test)]
 mod clipping_path_reopen_tests;
 
 #[cfg(test)]

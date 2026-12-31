@@ -118,7 +118,8 @@ fn what_the_dialog_greys_or_does_not_list_is_refused() {
         assert_eq!((pixels(s), s.active().unwrap().history.past_len()), (before, steps), "{params}");
     };
     let mut s = session();
-    for contents in [json!("pattern"), json!("contentAware"), json!("blue"), json!("")] {
+    // Pattern (#29287) and Content-Aware (#29213) are contents now; their own tests cover what they refuse.
+    for contents in [json!("blue"), json!("")] {
         refused(&mut s, json!({"contents": contents}), "unknown contents");
     }
     refused(&mut s, json!({"contents": 3}), "`contents` must be a string");
