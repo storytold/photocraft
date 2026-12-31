@@ -1,4 +1,4 @@
-//! #27228, #29760, #30272, #30325, #30813, #31153, #32268, #32358: these filter sliders place their values as measured
+//! #27228, #29760, #30272, #30325, #30813, #31153, #31995, #32268, #32358: these filter sliders place their values as measured
 //! in the reference application, and the others keep their scale.
 
 use std::ops::RangeInclusive;
@@ -30,9 +30,12 @@ type Places = &'static [(f64, f64)];
 
 #[test]
 fn values_sit_at_the_measured_places() {
-    let cases: [(&str, &str, Places); 10] = [
+    const SMART_BLUR: Places = &[(0.1, 0.0), (25.0, 0.25), (50.0, 0.5), (75.0, 0.75), (100.0, 1.0)];
+    let cases: [(&str, &str, Places); 12] = [
         ("filter.blur.boxBlur", "radius", &[(1.0, 0.0), (10.0, 0.05), (36.0, 0.19), (46.0, 0.25), (189.0, 0.5), (651.0, 0.75), (2000.0, 1.0)]),
         ("filter.blur.motionBlur", "distance", &[(1.0, 0.0), (46.0, 0.25), (190.0, 0.5), (657.0, 0.75), (2000.0, 1.0)]),
+        ("filter.blur.smartBlur", "radius", SMART_BLUR),
+        ("filter.blur.smartBlur", "threshold", SMART_BLUR),
         (GAUSSIAN, "radius", &[(0.1, 0.0), (2.4, 0.125), (4.6, 0.25), (7.5, 0.33), (36.0, 0.5), (159.0, 0.75), (1000.0, 1.0)]),
         (
             "filter.noise.median",
