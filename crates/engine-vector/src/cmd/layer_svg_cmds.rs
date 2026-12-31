@@ -444,7 +444,8 @@ impl Writer<'_> {
     }
 
     fn text(&self, out: &mut String, l: &Layer, t: &TextLayer) {
-        if t.text.is_empty() {
+        let markers = paragraph_markers(t);
+        if t.text.is_empty() && markers.iter().all(Option::is_none) {
             return;
         }
         let dpi = self.doc.resolution_dpi.max(1.0);
@@ -452,21 +453,34 @@ impl Writer<'_> {
         let size_pt = style.map_or(t.size_pt, |s| s.size_pt);
         let family = style.map(|s| s.font_family.as_str()).filter(|f| !f.is_empty()).unwrap_or(&t.font_family);
         let color = style.map_or(t.color, |s| s.color);
+        let paragraph = matches!(t.shape, TextShape::Box { .. });
+        let with_marker = |marker: Option<&str>, text: &str| -> String {
+            let trimmed = if paragraph { text.trim_end_matches([' ', '\r', '\n']) } else { text.trim_end_matches(['\r', '\n']) };
+            match (marker, trimmed.is_empty()) {
+                (Some(m), true) => m.to_string(),
+                (Some(m), false) => format!("{m} {trimmed}"),
+                (None, _) => trimmed.to_string(),
+            }
+        };
         let layout = photocraft_text::shared().lock().unwrap_or_else(PoisonError::into_inner).layout(t, dpi);
         // The lines as laid out; type the engine can't lay out (no font) is one line at its origin.
-        let lines: Vec<(&str, Point)> = if layout.lines.is_empty() {
-            vec![(t.text.as_str(), t.transform.apply(Point::new(0.0, 0.0)))]
+        let mut prev_paragraph = None;
+        let lines: Vec<(String, Point)> = if layout.lines.is_empty() {
+            let marker = markers.first().and_then(Option::as_deref);
+            vec![(with_marker(marker, &t.text), t.transform.apply(Point::new(0.0, 0.0)))]
         } else {
             layout
                 .lines
                 .iter()
                 .filter_map(|line| {
                     let text = t.text.get(line.range.clone())?;
-                    Some((text, t.transform.apply(Point::new(f64::from(line.x0), f64::from(line.baseline)))))
+                    let first_in_para = prev_paragraph.replace(line.paragraph) != Some(line.paragraph);
+                    let marker = first_in_para.then(|| markers.get(line.paragraph).and_then(Option::as_deref)).flatten();
+                    Some((with_marker(marker, text), t.transform.apply(Point::new(f64::from(line.x0), f64::from(line.baseline)))))
                 })
                 .collect()
         };
-        let Some(&(_, first)) = lines.first() else { return };
+        let Some((_, first)) = lines.first() else { return };
         let fade = if l.opacity < 1.0 { format!(" opacity=\"{}\"", opacity(l.opacity)) } else { String::new() };
         let _ = write!(
             out,
@@ -476,14 +490,11 @@ impl Writer<'_> {
             px(first.x - self.origin.x),
             px(first.y - self.origin.y)
         );
-        let paragraph = matches!(t.shape, TextShape::Box { .. });
         // The left edge of the type's own pixels, without its effects (a shadow cast left would move the lines): 0 for
         // type copied on its own, its offset inside a group.
         let own = t.cache.as_ref().map(photocraft_raster::Surface::covered_bounds).filter(|b| !b.is_empty());
         let left = if paragraph { px(f64::from(own.unwrap_or_else(|| visible_bounds(self.doc, l)).x0) - self.origin.x) } else { String::new() };
         for (i, (text, at)) in lines.iter().enumerate() {
-            // A wrapped line keeps the space it broke at out of the text.
-            let text = if paragraph { text.trim_end_matches([' ', '\r', '\n']) } else { text.trim_end_matches(['\r', '\n']) };
             let placed = match i {
                 0 => String::new(),
                 // Paragraph type starts each next line at its bounds' left edge, a line lower.
@@ -494,6 +505,33 @@ impl Writer<'_> {
         }
         out.push_str("</text>\n");
     }
+}
+
+/// List marker string for each laid-out paragraph of `t` (stripped of control/line-break characters as layout does).
+fn paragraph_markers(t: &TextLayer) -> Vec<Option<String>> {
+    let paras = t.paragraph_runs();
+    let run_ends: Vec<usize> = paras
+        .iter()
+        .scan(0usize, |end, run| {
+            *end = end.saturating_add(run.len);
+            Some(*end)
+        })
+        .collect();
+    let last_run = paras.len().saturating_sub(1);
+    let pranges = photocraft_text::layout::split_paragraphs(&t.text);
+    let pstyles: Vec<&photocraft_doc::text::ParagraphStyle> =
+        pranges.iter().map(|r| &paras[run_ends.partition_point(|&end| end <= r.start).min(last_run)].style).collect();
+    let numbers = photocraft_doc::text::list_numbers(&pstyles);
+    pstyles
+        .into_iter()
+        .zip(numbers)
+        .map(|(ps, n)| {
+            ps.list.as_ref().and_then(|list| {
+                let marker: String = list.marker_text(n).chars().filter(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}')).collect();
+                (!marker.is_empty()).then_some(marker)
+            })
+        })
+        .collect()
 }
 
 /// The SVG Copy SVG writes for `l` in `doc`: LF line endings and no newline after `</svg>`.
