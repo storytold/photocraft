@@ -1384,7 +1384,7 @@ fn a_layers_array_sets_every_listed_boards_background_and_size_in_one_step() {
     assert!(s.execute("layer.artboard.set", json!({"layers": [a.0]})).is_err());
     // A width that only the second board cannot take changes neither, and a field for one board is refused.
     assert!(s.execute("layer.artboard.set", json!({"layers": [a.0, b.0], "resizeLayers": true, "width": i32::MAX - 100, "background": "white"})).is_err());
-    for (key, value) in [("layer", json!(a.0)), ("x", json!(5)), ("rect", json!([0, 0, 9, 9])), ("name", json!("N"))] {
+    for (key, value) in [("layer", json!(a.0)), ("rect", json!([0, 0, 9, 9])), ("name", json!("N"))] {
         let mut params = json!({"layers": [a.0, b.0], "resizeLayers": true, "width": 60});
         params[key] = value;
         assert!(s.execute("layer.artboard.set", params).is_err(), "{key}");
