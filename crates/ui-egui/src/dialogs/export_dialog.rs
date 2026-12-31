@@ -341,16 +341,16 @@ fn dialog_formats() -> Vec<ExportFormat> {
         .map(|format| if format.id == "jpg" { format.quality_scale(JPG_QUALITY_MIN..=JPG_QUALITY_MAX) } else { format })
         .collect();
     formats.extend([
-        ExportFormat::new("bmp", "BMP"),
+        ExportFormat::new("bmp", "BMP").transparency(true),
         ExportFormat::new("cin", "Cineon"),
-        ExportFormat::new("dds", "DDS"),
-        ExportFormat::new("dpx", "DPX"),
+        ExportFormat::new("dds", "DDS").transparency(true),
+        ExportFormat::new("dpx", "DPX").transparency(true),
         ExportFormat::new("fits", "FITS"),
-        ExportFormat::new("gif", "GIF"),
-        ExportFormat::new("iff", "Amiga IFF"),
+        ExportFormat::new("gif", "GIF").transparency(true),
+        ExportFormat::new("iff", "Amiga IFF").transparency(true),
         ExportFormat::new("pdf", "PDF"),
-        ExportFormat::new("pnm", "Netpbm"),
-        ExportFormat::new("exr", "OpenEXR"),
+        ExportFormat::new("pnm", "Netpbm").transparency(true),
+        ExportFormat::new("exr", "OpenEXR").transparency(true),
         ExportFormat::new("hdr", "Radiance HDR"),
     ]);
     formats.push(ExportFormat::new("jxl", "JPEG XL").transparency(true));

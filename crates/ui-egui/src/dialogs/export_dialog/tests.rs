@@ -27,6 +27,24 @@ fn export_as_lists_the_flat_save_formats() {
     }
 }
 
+#[test]
+fn alpha_capable_flat_formats_expose_transparency_and_honor_it() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 4, "height": 4, "background": "transparent"})).unwrap();
+    for format in ["bmp", "dds", "dpx", "gif", "iff", "pnm", "exr"] {
+        assert!(dialog_formats().iter().any(|entry| entry.id == format && entry.transparency), ".{format} hides Transparency");
+        for transparency in [true, false] {
+            let fields = json!({"format": format, "scale": 100, "transparency": transparency}).as_object().unwrap().clone();
+            let document = default_export_document(&app.session.active().unwrap().doc, &fields, None).unwrap();
+            let path = format!("out.{format}");
+            let bytes = photocraft_io::export(&document, &path, &settings(&fields).io_options()).unwrap().bytes;
+            let decoded = photocraft_io::import(&path, &bytes).unwrap().document;
+            let pixel = photocraft_compose::render(&decoded, decoded.bounds()).px[0];
+            assert_eq!(pixel[3] == 0.0, transparency, ".{format}, transparency={transparency}: {pixel:?}");
+        }
+    }
+}
+
 use super::*;
 use photocraft_engine::color_cmds::ColorExt;
 
