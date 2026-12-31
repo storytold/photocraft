@@ -106,6 +106,80 @@ pub fn guess_size(len: u64) -> Option<(u32, u32)> {
     (side * side == len).then_some((side32, side32))
 }
 
+/// What Raw Options' Guess fills in ([`guess`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RawGuess {
+    /// Width and Height were blank: the size the bytes make, width first.
+    Size(u32, u32),
+    /// Width was given and Height blank: the rows the bytes make.
+    Height(u32),
+    /// Both sides were given and the pixels take fewer bytes than the file has: the bytes left over, as the header.
+    Header(u64),
+}
+
+/// What Raw Options' Guess (#29364) works out for a file of `len` bytes from the fields as they stand in `layout`, a
+/// width or height of 0 standing for a blank field. Measured, all with a header of 0:
+/// - both sides blank: the size the pixels make (16 bytes at one channel, 8 bits: 4 × 4; at 16 bits: 4 × 2; 17
+///   bytes: none). A square comes first ([`guess_size`]), else the two factors nearest to a square, wider than tall,
+///   when the width is at most twice the height. That limit is ours: 4 × 2 was measured, 17 × 1 was not proposed;
+/// - Width given, Height blank: the rows the bytes make (16 bytes, width 2, 8 bits: 8; width 8, 16 bits: 1);
+/// - both given: the bytes the pixels leave over, as the header (16 bytes, 2 × 4: 8); pixels that take more bytes
+///   than the file has change nothing.
+///
+/// `None` (nothing changes) for those, for a layout that fits the file exactly, and for every case not measured: a
+/// header above 0, Height given with Width blank, and a blank side the bytes don't fill in whole rows. A count,
+/// depth or side outside what Raw Options takes is `None` as well.
+pub fn guess(len: u64, layout: &RawLayout) -> Option<RawGuess> {
+    /// The two factors of `pixels` nearest to a square, wider than tall, when the width is at most twice the height and
+    /// within [`MAX_SIDE`]. The search stops where the height would fall below half the width, so it takes at most about
+    /// 0.3 × √`pixels` steps, and none past [`MAX_SIDE`]².
+    fn near_square(pixels: u64) -> Option<(u32, u32)> {
+        let limit = u64::from(MAX_SIDE);
+        if pixels == 0 || pixels > limit * limit {
+            return None;
+        }
+        let mut height = pixels.isqrt();
+        // width = pixels / height is at most 2 × height while 2 × height² >= pixels.
+        while height > 0 && height.saturating_mul(height).saturating_mul(2) >= pixels {
+            if pixels.is_multiple_of(height) {
+                // The nearest pair: any smaller height makes a wider, so also too wide, image.
+                let width = u32::try_from(pixels / height).ok().filter(|w| *w <= MAX_SIDE)?;
+                return Some((width, u32::try_from(height).ok()?));
+            }
+            height -= 1;
+        }
+        None
+    }
+
+    let RawLayout { width, height, channels, depth, header, .. } = *layout;
+    if header != 0 || width > MAX_SIDE || height > MAX_SIDE || !(1..=MAX_CHANNELS).contains(&channels) || !matches!(depth, 8 | 16 | 32) {
+        return None;
+    }
+    // At most 56 channels of 4 bytes: never 0, never an overflow.
+    let pixel = u64::from(channels) * u64::from(depth / 8);
+    match (width, height) {
+        (0, 0) => {
+            if !len.is_multiple_of(pixel) {
+                return None;
+            }
+            let pixels = len / pixel;
+            guess_size(pixels).or_else(|| near_square(pixels)).map(|(w, h)| RawGuess::Size(w, h))
+        }
+        (0, _) => None,
+        (width, 0) => {
+            let row = u64::from(width) * pixel;
+            if !len.is_multiple_of(row) {
+                return None;
+            }
+            u32::try_from(len / row).ok().filter(|rows| (1..=MAX_SIDE).contains(rows)).map(RawGuess::Height)
+        }
+        _ => {
+            let left = len.checked_sub(layout.pixel_bytes()?)?;
+            (left > 0).then_some(RawGuess::Header(left))
+        }
+    }
+}
+
 /// The document a Photoshop Raw file named `name` makes, read as `layout` says (see
 /// [`RawLayout::check`] for what is refused). The source is import-only: there is no Photoshop
 /// Raw writer, so Save never writes the document back over the file it came from. As for every

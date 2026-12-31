@@ -8,18 +8,25 @@
 //! without the dialog; Cancel and Escape open nothing. Automation never sees the dialog: it passes
 //! the fields itself.
 //!
-//! Not measured, so not offered: what Swap and Guess do, and what the reader refuses (shown greyed
-//! out): a Count other than 1, with Interleaved and Last Channel is Transparency, 16 and 32 bits with
-//! their Byte Order, and Retain When Saving.
+//! Swap (#29366) exchanges the Width and Height fields and keeps the dialog open; the other fields stay.
+//!
+//! Guess (#29364) works out a blank size, or the header the size leaves over, from the file size and the fields as
+//! they stand ([`photoshop_raw::guess`]), and keeps the dialog open. When nothing fits, nothing changes and no alert
+//! shows. Retain When Saving becomes available once Guess has filled in a header, as measured.
+//!
+//! Not offered, as the reader refuses it (shown greyed out): a Count other than 1, with Interleaved and Last
+//! Channel is Transparency, 16 and 32 bits with their Byte Order. Retain When Saving is greyed until Guess fills in a
+//! header; there is no Photoshop Raw writer yet, so ticking it changes nothing.
 //!
 //! Only a camera raw check can need more than the file's first bytes: a TIFF-structured file longer
 //! than [`HEAD`] is read off the UI thread ([`Check`]) and the dialog opens when that is done.
 
 use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
-use photocraft_io::photoshop_raw::{ByteOrder, MAX_SIDE, RawLayout};
+use craft::ui::sections::{DialogRole, FooterButton};
+use photocraft_io::photoshop_raw::{self, ByteOrder, MAX_SIDE, RawGuess, RawLayout};
 use serde_json::{Value, json};
 
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -29,6 +36,16 @@ use crate::dialogs::params;
 
 /// The dialog's key.
 pub const KIND: &str = "rawOptions";
+
+/// The id of the Swap footer button.
+pub(crate) const SWAP: &str = "swap";
+
+/// The id of the Guess footer button.
+pub(crate) const GUESS: &str = "guess";
+
+/// The field Guess sets when it fills in the header: Retain When Saving is available from then on while the header
+/// is above 0. No row shows it, and [`answer`] leaves it out.
+const GUESSED_HEADER: &str = "guessedHeader";
 
 /// Whether the hosted dialog with `key` is Raw Options.
 pub(crate) fn owns(key: &str) -> bool {
@@ -167,15 +184,19 @@ pub(crate) fn open(app: &mut PhotocraftApp, asked: Value, name: &str, len: u64) 
     let describe = describe(name, len);
     let captured = json!({"asked": asked, "bytes": len});
     params::open_param_unsaved(app, KIND, fields_of(&layout), captured, move |fields: &mut DialogFields| {
-        ParamDialog::command(KIND, tl!("Raw Options"), rows(&describe, &layout, len)).values(Bind::bound(fields))
+        let retain = retain_available(fields);
+        ParamDialog::command(KIND, tl!("Raw Options"), rows(&describe, &layout, len, retain)).values(Bind::bound(fields)).extra_buttons(vec![
+            (SWAP.to_owned(), FooterButton::new(tl!("Swap").to_string(), DialogRole::Other).letter('S').stays_open(true)),
+            (GUESS.to_owned(), FooterButton::new(tl!("Guess").to_string(), DialogRole::Other).letter('G').stays_open(true)),
+        ])
     })
 }
 
 /// The form's rows. Width, Height and Header Size stop at what a file of `len` bytes can hold.
 /// What [`RawLayout::check`] refuses in every file is greyed: the reader takes one
-/// channel at 8 bits, where the reference application greys Interleaved, Last Channel is Transparency,
-/// Byte Order and Retain When Saving as well.
-fn rows(describe: &str, layout: &RawLayout, len: u64) -> Vec<Param> {
+/// channel at 8 bits, where the reference application greys Interleaved, Last Channel is Transparency
+/// and Byte Order as well. Retain When Saving is greyed unless `retain` ([`retain_available`]).
+fn rows(describe: &str, layout: &RawLayout, len: u64, retain: bool) -> Vec<Param> {
     let size = i64::try_from(len).unwrap_or(i64::MAX);
     // An empty file fits no size: its rows keep the open ranges, as a range with no value in it can't be held to.
     let (least, side) = if size > 0 { (1, size.min(i64::from(MAX_SIDE))) } else { (0, i64::from(MAX_SIDE)) };
@@ -201,8 +222,33 @@ fn rows(describe: &str, layout: &RawLayout, len: u64) -> Vec<Param> {
             .disabled(),
         Param::section(tl!("Header")),
         Param::new("header", tl!("Size (bytes)"), ParamKind::int(Some(0), last_header, 0)),
-        Param::new("retain", tl!("Retain When Saving"), ParamKind::bool(false)).disabled(),
+        if retain {
+            Param::new("retain", tl!("Retain When Saving"), ParamKind::bool(false))
+        } else {
+            Param::new("retain", tl!("Retain When Saving"), ParamKind::bool(false)).disabled()
+        },
     ]
+}
+
+/// Whether Retain When Saving can be ticked: Guess filled in the header, and the header is still above 0.
+fn retain_available(fields: &DialogFields) -> bool {
+    fields.get(GUESSED_HEADER) == Some(&FieldValue::Bool(true)) && fields.int("header").is_some_and(|h| h > 0)
+}
+
+/// The layout the fields describe, as OK would read it (a blank or negative side is 0); `None` when a value is past
+/// what a [`RawLayout`] holds.
+fn layout_of(fields: &DialogFields) -> Option<RawLayout> {
+    let p = answer(&json!({}), fields);
+    let int = |key: &str| p[key].as_u64().and_then(|v| u32::try_from(v).ok());
+    Some(RawLayout {
+        width: int("width")?,
+        height: int("height")?,
+        channels: int("channels")?,
+        depth: int("depth")?,
+        byte_order: ByteOrder::default(),
+        interleaved: true,
+        header: p["header"].as_u64()?,
+    })
 }
 
 /// OK is held while the width or height is missing (0) or the image and its header take more bytes than the file has.
@@ -220,6 +266,49 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
         return Err(Label::from(tl!("The image is larger than the file. Enter a smaller size or header.")));
     }
     Ok(())
+}
+
+/// The footer buttons: [`swap`] and [`guess`]. Both keep the dialog open.
+pub(crate) fn footer(app: &mut PhotocraftApp, _ctx: &egui::Context, id: DialogId, action: &str) {
+    match action {
+        SWAP => swap(app, id),
+        GUESS => guess(app, id),
+        _ => {}
+    }
+}
+
+/// Guess: fills in what [`photoshop_raw::guess`] works out from the file size and the fields as they stand (a blank
+/// size, the height, or the header), or changes nothing. The values are written unchecked; each lies in its row's
+/// range, so no range alert follows either way (#29364).
+fn guess(app: &mut PhotocraftApp, id: DialogId) {
+    let Some(len) = params::captured(app, KIND)["bytes"].as_u64() else { return };
+    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return };
+    let Some(found) = layout_of(dialog.fields()).and_then(|layout| photoshop_raw::guess(len, &layout)) else { return };
+    match found {
+        RawGuess::Size(width, height) => {
+            dialog.set_field("width", FieldValue::Int(i64::from(width)));
+            dialog.set_field("height", FieldValue::Int(i64::from(height)));
+        }
+        RawGuess::Height(height) => dialog.set_field("height", FieldValue::Int(i64::from(height))),
+        RawGuess::Header(header) => {
+            let Ok(header) = i64::try_from(header) else { return };
+            dialog.set_field("header", FieldValue::Int(header));
+            dialog.set_field(GUESSED_HEADER, FieldValue::Bool(true));
+        }
+    }
+}
+
+/// Swap: Width and Height exchange their values as they stand (a blank one moves too); nothing else changes and the
+/// dialog stays open. The values are written unchecked, so no range alert follows (#29366).
+fn swap(app: &mut PhotocraftApp, id: DialogId) {
+    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return };
+    let (width, height) = (dialog.fields().get("width").cloned(), dialog.fields().get("height").cloned());
+    for (key, value) in [("width", height), ("height", width)] {
+        match value {
+            Some(value) => dialog.set_field(key, value),
+            None => dialog.clear_field(key),
+        }
+    }
 }
 
 /// OK: opens the file with the fields as set, reporting what [`check`] let through and the engine refuses (an image
@@ -240,3 +329,11 @@ mod tests;
 #[cfg(test)]
 #[path = "raw_options_stays_open_tests.rs"]
 mod stays_open_tests;
+
+#[cfg(test)]
+#[path = "raw_options_swap_tests.rs"]
+mod swap_tests;
+
+#[cfg(test)]
+#[path = "raw_options_guess_tests.rs"]
+mod guess_tests;
