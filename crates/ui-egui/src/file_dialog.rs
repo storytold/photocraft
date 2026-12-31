@@ -722,8 +722,15 @@ impl PhotocraftApp {
         self.ask_file(request, |app, picked| {
             match picked {
                 Picked::Paths(_) => {
+                    let paths = path_strings(&picked);
+                    // One `.raw` file without a header asks how to read it (#29381).
+                    if let [path] = paths.as_slice()
+                        && crate::dialogs::raw_options_ui::open_headerless(app, &crate::file_open::absolute(path))
+                    {
+                        return Ok(Value::Null);
+                    }
                     // The order the dialog returns, not name order; the last is active.
-                    app.open_paths_in_order(&path_strings(&picked));
+                    app.open_paths_in_order(&paths);
                 }
                 Picked::Contents(files) => app.open_contents(files),
                 Picked::Saved { .. } | Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => return Err(UNEXPECTED.into()),
