@@ -2148,7 +2148,7 @@ impl Session {
             || crate::cmd::vector_cmds::MAKE_SELECTION_IDS.contains(&id)
             // Checked Contract can also refuse an enlarged mask after the piece drops.
             || (id == "select.modify.contract" && params.get("applyAtCanvasBounds").and_then(Value::as_bool) == Some(true))
-            || id == crate::adjust_cmds::REPLACE_COLOR_ID
+            || matches!(id, crate::adjust_cmds::REPLACE_COLOR_ID | crate::adjust_cmds::VIBRANCE_ID)
             // A new Background can need a working profile that automation may not read (#28328).
             || id == "file.new"
             || id == "image.trim"
