@@ -321,6 +321,9 @@ impl Headless {
         let stop = p.get("stopOnError").and_then(Value::as_bool).unwrap_or(true);
         let mut results = Vec::with_capacity(steps.len());
         let mut failed = 0usize;
+        // What failed steps left for the caller to report. A later `doc.render` step returns
+        // everything pending as its own `warnings`, so it is set aside until the batch ends.
+        let mut left_by_failed_steps = Vec::new();
         for (i, s) in steps.iter().enumerate() {
             let params = s.get("params").cloned().unwrap_or(Value::Null);
             let r = if let Some(c) = str_of(s, "command") {
@@ -333,6 +336,11 @@ impl Headless {
                 Err(bad(format!("step {i} needs `command` or `method`")))
             };
             let was_error = r.is_err();
+            if was_error {
+                // Guarded as `respond` guards its own drain: a renderer whose diagnostics panic
+                // must not cost the batch its reply.
+                left_by_failed_steps.extend(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.drain_diagnostics())).unwrap_or_default());
+            }
             let result = match r {
                 Ok(v) => json!({"ok": true, "result": v}),
                 Err(e) => {
@@ -354,6 +362,8 @@ impl Headless {
                 }
             }
         }
+        // Queued again for the caller, who reports them with the batch.
+        self.requeue_diagnostics(left_by_failed_steps);
         Ok(json!({"completed": results.len() - failed, "failed": failed, "results": results}))
     }
 }

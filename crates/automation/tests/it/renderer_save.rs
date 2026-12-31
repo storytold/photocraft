@@ -282,3 +282,38 @@ fn scaled_preview_fallback_warning_is_drained_and_the_rpc_reply_carries_it() {
     let reply = plain.handle("doc.render", serde_json::json!({"maxSide": 16})).expect("doc.render");
     assert!(reply.get("warnings").is_none(), "{reply}");
 }
+
+#[test]
+fn a_batch_render_step_does_not_report_the_warnings_a_failed_step_left() {
+    let dir = std::env::temp_dir().join(format!("photocraft-batch-warnings-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let root = dir.join("root");
+    fs::create_dir_all(&root).unwrap();
+
+    let workspace = AuthorizedWorkspace::new(Some(&root), Some(&root)).expect("authorized workspace");
+    let mut h = Headless::with_workspace(workspace);
+    let mut doc = Document::with_background("test", Size::new(32, 24), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut top = doc.layers[0].clone();
+    top.name = "top".into();
+    doc.layers.push(top);
+    h.session.open_document(doc, None);
+
+    // Outside the authorized root: the export succeeds, then its write is refused, and the
+    // export's warnings are kept for the caller.
+    let outside = dir.join("outside.png");
+    let steps = serde_json::json!([
+        {"method": "doc.save", "params": {"path": outside.to_str().unwrap()}},
+        {"method": "doc.render", "params": {"maxSide": 0}},
+    ]);
+    let reply = h.handle("batch", serde_json::json!({"steps": steps, "stopOnError": false})).expect("batch");
+    assert_eq!(reply["results"][0]["ok"], false, "a write outside the workspace must fail: {reply}");
+    let render = &reply["results"][1];
+    assert_eq!(render["ok"], true, "{render}");
+    assert!(render["result"].get("warnings").is_none(), "the preview has no warning of its own: {}", render["result"]["warnings"]);
+
+    // They are still the caller's to report with the batch, once.
+    let diagnostics = h.drain_diagnostics();
+    assert!(diagnostics.iter().any(|d| d.contains("flattened")), "the refused save's warnings must stay for the caller: {diagnostics:?}");
+    assert!(h.drain_diagnostics().is_empty(), "the warnings must drain exactly once");
+    let _ = fs::remove_dir_all(&dir);
+}
