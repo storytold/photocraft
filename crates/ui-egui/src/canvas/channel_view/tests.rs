@@ -603,7 +603,7 @@ fn printed_inks_follow_the_display_transform() {
     v.set_alpha_visible(0, true);
     let plain = render(&doc, &v, doc.bounds(), 1, Look::default(), None).unwrap();
     let t = craft::cms::transform::cached(Builtin::Srgb.profile(), Builtin::DisplayP3.profile(), TransformOptions::default()).unwrap();
-    let screen = Screen { encode_srgb: false, transform: Some(t.clone()) };
+    let screen = Screen { encode_srgb: false, transform: Some(t.clone()), desaturate: 0.0 };
     let shown = render_with_source(&doc, &v, doc.bounds(), 1, Look::default(), None, CompositeSource { screen: &screen }).unwrap();
     // x 0: solid teal; x 2: no ink of channel 0, so transparent either way.
     let mut teal = [0.0f32, 0.6, 0.65, 1.0];
@@ -622,10 +622,62 @@ fn printed_inks_keep_their_colour_in_a_linear_document() {
     doc.icc_profile = Some(craft::cms::Builtin::LinearSrgb.profile().to_bytes());
     let mut v = ChannelView::default();
     v.set_alpha_visible(0, true);
-    let encoded = Screen { encode_srgb: true, transform: None };
+    let encoded = Screen { encode_srgb: true, transform: None, desaturate: 0.0 };
     let shown = render_with_source(&doc, &v, doc.bounds(), 1, Look::default(), None, CompositeSource { screen: &encoded }).unwrap();
     let (got, want) = ([shown[0].r(), shown[0].g(), shown[0].b()], [0, q(0.6), q(0.65)]);
     assert!(got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 1), "{got:?} vs the stored {want:?}");
+}
+
+/// Printed spot and Multichannel inks go through Desaturate Monitor Colors By (#35770), matching
+/// the canvas display LUT around them.
+#[test]
+fn printed_inks_follow_monitor_desaturation() {
+    let desaturate_rgb = |c: Color32, k: f32| -> [u8; 3] {
+        let [r, g, b] = [c.r(), c.g(), c.b()].map(f32::from);
+        let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        [r, g, b].map(|v| (v + (y - v) * k).round().clamp(0.0, 255.0) as u8)
+    };
+    let render_overlay = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        let o = Overlay::of(app, 0, &st.doc, None).expect("overlay");
+        (o.key, o.render(&st.doc, st.doc.bounds(), 1).expect("pixels"))
+    };
+
+    // Spot channel over an RGB composite.
+    let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 8, "height": 4, "background": "white"})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+    app.run("channel.newSpot", json!({"color": "#00ccdd", "solidity": 100})).unwrap();
+    app.sync_views();
+    let (plain_key, plain) = render_overlay(&app);
+    assert_eq!(plain[6], Color32::TRANSPARENT, "uninked pixels stay transparent");
+
+    app.run("edit.colorSettings", json!({"desaturateMonitorColors": 50})).unwrap();
+    let (desat_key, desat) = render_overlay(&app);
+    assert_ne!(desat_key, plain_key);
+    assert_eq!(desat[6], Color32::TRANSPARENT);
+    let want = desaturate_rgb(plain[1], 0.5);
+    let got = [desat[1].r(), desat[1].g(), desat[1].b()];
+    assert!(got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 1), "spot ink: got {got:?}, want {want:?} (plain {:?})", plain[1]);
+
+    // CMYK document with a spot channel and monitor desaturation.
+    let mut cmyk = PhotocraftApp::new(Session::new(), crate::Services::default());
+    cmyk.run("file.new", json!({"width": 4, "height": 4, "mode": "cmyk", "background": "white"})).unwrap();
+    cmyk.run("select.rect", json!({"x": 0, "y": 0, "width": 2, "height": 4})).unwrap();
+    cmyk.run("channel.newSpot", json!({"color": "#ff3300", "solidity": 100})).unwrap();
+    cmyk.sync_views();
+    let (_, cmyk_plain) = render_overlay(&cmyk);
+    cmyk.run("edit.colorSettings", json!({"desaturateMonitorColors": 60})).unwrap();
+    let (_, cmyk_desat) = render_overlay(&cmyk);
+    let cmyk_want = desaturate_rgb(cmyk_plain[0], 0.6);
+    let cmyk_got = [cmyk_desat[0].r(), cmyk_desat[0].g(), cmyk_desat[0].b()];
+    assert!(cmyk_got.iter().zip(cmyk_want).all(|(g, w)| g.abs_diff(w) <= 1), "CMYK spot ink: got {cmyk_got:?}, want {cmyk_want:?} (plain {:?})", cmyk_plain[0]);
+
+    // Turning the checkbox off keeps the percentage in prefs while stopping desaturation.
+    app.run("edit.colorSettings", json!({"desaturateMonitorColorsOn": false})).unwrap();
+    let (restored_key, restored) = render_overlay(&app);
+    assert_eq!(restored_key, plain_key);
+    assert_eq!(restored[1], plain[1]);
 }
 
 /// Alpha channels and Quick Mask still tint, over the printed inks.
