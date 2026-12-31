@@ -59,15 +59,60 @@ fn hides_everything(v: &VideoData) -> bool {
     !v.show_altered && v.original_frames.is_none() && v.source == photocraft_doc::VideoSource::Blank
 }
 
+/// Apply alpha interpretation to a raw footage frame: `Premultiplied` removes `matte` from
+/// semi-transparent pixels (`(c - matte * (1 - a)) / a`, clamped to `0..=1`); `Straight` and
+/// `Ignore` return the raw footage unchanged (COW clone).
+fn interpret_frame(raw: &Surface, alpha: photocraft_doc::video::VideoAlpha, matte: [u8; 3]) -> Surface {
+    if alpha != photocraft_doc::video::VideoAlpha::Premultiplied {
+        return raw.clone();
+    }
+    let fmt = raw.format();
+    let n = fmt.channels();
+    let color = fmt.mode.color_channels();
+    if !fmt.alpha || color == 0 || n <= color {
+        return raw.clone();
+    }
+    let matte_rgb = [f32::from(matte[0]) / 255.0, f32::from(matte[1]) / 255.0, f32::from(matte[2]) / 255.0];
+    let matte_ch = photocraft_raster::from_rgba(&fmt, [matte_rgb[0], matte_rgb[1], matte_rgb[2], 1.0]);
+    let mut out = raw.clone();
+    let mut buf = Vec::new();
+    for (coord, _) in raw.tiles() {
+        let rect = coord.rect();
+        raw.read_region_into(rect, &mut buf);
+        let mut changed = false;
+        for px in buf.chunks_exact_mut(n) {
+            let a = px[color];
+            if a > 0.0 && a < 1.0 {
+                let inv_a = 1.0 - a;
+                for (c, &m) in px[..color].iter_mut().zip(&matte_ch) {
+                    *c = ((*c - m * inv_a) / a).clamp(0.0, 1.0);
+                }
+                changed = true;
+            }
+        }
+        if changed {
+            out.write_region(rect, &buf);
+        }
+    }
+    out
+}
+
 fn sync_layers(layers: &mut [Layer], timeline: Option<&Timeline>) {
     for l in layers.iter_mut() {
         let frame = l.video.as_ref().and_then(|v| {
             if hides_everything(v) {
                 return v.frames.first().map(|f| blank_of(f.format()));
             }
-            let visible = if v.show_altered { &v.frames } else { v.original_frames.as_ref().unwrap_or(&v.frames) };
+            let showing_original = !v.show_altered && v.original_frames.is_some();
+            let visible = if showing_original { v.original_frames.as_ref()? } else { &v.frames };
             let last = visible.last()?;
-            Some(v.frame_at(timeline).map_or_else(|| blank_of(last.format()), |at| visible.get(at).unwrap_or(last).clone()))
+            Some(v.frame_at(timeline).map_or_else(
+                || blank_of(last.format()),
+                |at| {
+                    let surface = visible.get(at).unwrap_or(last);
+                    if showing_original { interpret_frame(surface, v.alpha, v.matte) } else { surface.clone() }
+                },
+            ))
         });
         if let Some(f) = frame
             && let LayerContent::Raster(s) = &mut l.content
@@ -224,7 +269,13 @@ impl Stack<'_> {
         let at = if i == self.at { dropped.as_ref().or(self.shown) } else { None };
         let Some(frame) = at.or_else(|| self.video.frames.get(i)) else { return false };
         match &self.video.original_frames {
-            Some(footage) => footage.get(i).map_or_else(|| !is_blank(frame), |original| pixels_differ(frame, original)),
+            Some(footage) => footage.get(i).map_or_else(
+                || !is_blank(frame),
+                |original| {
+                    let expected = interpret_frame(original, self.video.alpha, self.video.matte);
+                    pixels_differ(frame, &expected)
+                },
+            ),
             // A file layer saved before footage frames were stored: nothing says what its frames were.
             None => self.is_footage() || !is_blank(frame),
         }
@@ -518,9 +569,9 @@ fn delete_frame(s: &mut Session, _p: &Value) -> Result<Value> {
 fn restore_frame(s: &mut Session, _p: &Value) -> Result<Value> {
     let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
     edit_frame(s, "Restore Frame", move |v, cur| {
-        let original = v.original_frames.as_ref().and_then(|frames| frames.get(cur)).cloned();
+        let restored = v.original_frames.as_ref().and_then(|frames| frames.get(cur)).map(|raw| interpret_frame(raw, v.alpha, v.matte));
         if let Some(f) = v.frames.get_mut(cur) {
-            *f = original.unwrap_or_else(|| blank_of(fmt));
+            *f = restored.unwrap_or_else(|| blank_of(fmt));
         }
         Ok(())
     })
@@ -529,8 +580,9 @@ fn restore_frame(s: &mut Session, _p: &Value) -> Result<Value> {
 fn restore_all(s: &mut Session, _p: &Value) -> Result<Value> {
     let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
     edit_video(s, "Restore All Frames", move |v| {
+        let (alpha, matte) = (v.alpha, v.matte);
         for (i, f) in v.frames.iter_mut().enumerate() {
-            *f = v.original_frames.as_ref().and_then(|frames| frames.get(i)).cloned().unwrap_or_else(|| blank_of(fmt));
+            *f = v.original_frames.as_ref().and_then(|frames| frames.get(i)).map(|raw| interpret_frame(raw, alpha, matte)).unwrap_or_else(|| blank_of(fmt));
         }
         Ok(())
     })
@@ -583,6 +635,8 @@ struct Footage {
     /// Decoder warnings that survived salvaging, e.g. a GIF or WebP truncated mid-animation
     /// (#11113): the frames are real but incomplete, and the caller must disclose that.
     warnings: Vec<String>,
+    /// Whether any imported frame carries an alpha channel (not a locked opaque Background).
+    has_alpha: bool,
 }
 
 /// The frame rate for a GIF's frame delays (milliseconds): that of the most common delay, the
@@ -730,6 +784,7 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
         return Err(EngineError::Other(format!("no images in `{path}`")));
     }
     let mut standalone_still = false;
+    let mut has_alpha = false;
     let mut frames: Vec<Surface> = Vec::with_capacity(files.len());
     let mut delays = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
@@ -762,6 +817,7 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
         if let Some(import) = animation {
             let mut over = None;
             let done = import(&name, &bytes, &mut |doc, delay_ms| {
+                has_alpha |= doc.background().is_none();
                 if let Err(msg) = keep(&mut frames, crate::file_cmds::flattened(&doc, fmt)) {
                     over = Some(msg);
                     return Err(photocraft_io::IoError::Cancelled);
@@ -803,6 +859,7 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
                     let doc = photocraft_io::import_tiff_page_with_options(&name, &bytes, Some(page), opts, &photocraft_raster::Interrupt::NONE)
                         .map_err(|e| tiff_page_error(f, &name, page, e))?
                         .document;
+                    has_alpha |= doc.background().is_none();
                     // The page is flattened before admission of the next one, so the retained
                     // frames of every page count against the footage limit, as GIF and WebP
                     // frames do.
@@ -824,13 +881,14 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
         if f.extension().is_some_and(|e| e.eq_ignore_ascii_case("tga")) {
             photocraft_io::tga_alpha_channel_to_transparency(&mut doc);
         }
+        has_alpha |= doc.background().is_none();
         keep(&mut frames, crate::file_cmds::flattened_checked(&doc, fmt, "layer.videoLayers.newVideoLayerFromFile")?)
             .map_err(|msg| EngineError::Other(format!("`{}`: {msg}", f.display())))?;
     }
     // Only a lone GIF or WebP says how fast it plays; a sequence mixing files has no single rate.
     let fps = if files.len() == 1 { fps_from_delays(&delays) } else { None };
     let fps_stated = fps.is_some() && (delays.len() > 1 || delays.iter().any(|&d| d >= 20));
-    Ok(Footage { frames, standalone_still, fps, fps_stated, warnings })
+    Ok(Footage { frames, standalone_still, fps, fps_stated, warnings, has_alpha })
 }
 
 /// Shared with the picker so the alert can translate the same reason returned to scripts.
@@ -864,7 +922,7 @@ fn new_from_file(s: &mut Session, p: &Value) -> Result<Value> {
         .ok_or_else(|| EngineError::BadParams { cmd: "layer.videoLayers.newVideoLayerFromFile".into(), msg: "need `path`".into() })?
         .to_string();
     let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
-    let Footage { frames, fps: footage_fps, warnings, .. } = new_layer_footage(s, &path, fmt)?;
+    let Footage { frames, fps: footage_fps, warnings, has_alpha, .. } = new_layer_footage(s, &path, fmt)?;
     // An explicit `fps` wins, then the rate the footage implies, then 30.
     let fps = crate::timeline_cmds::fps_param("layer.videoLayers.newVideoLayerFromFile", p)?.or(footage_fps).unwrap_or(30.0);
     let n = frames.len();
@@ -880,6 +938,8 @@ fn new_from_file(s: &mut Session, p: &Value) -> Result<Value> {
         let mut l = Layer::raster(name, fmt);
         let mut v = VideoData::new(frames, fps);
         v.start = start;
+        v.has_alpha = has_alpha;
+        v.alpha = if has_alpha { photocraft_doc::video::VideoAlpha::Straight } else { photocraft_doc::video::VideoAlpha::Ignore };
         v.original_frames = Some(v.frames.clone());
         v.source = photocraft_doc::VideoSource::File { path: path.clone() };
         // The first frame is the layer's content before it is placed: an active artboard takes
@@ -911,13 +971,16 @@ fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
         .ok_or_else(|| EngineError::BadParams { cmd: "layer.videoLayers.replaceFootage".into(), msg: "need `path`".into() })?
         .to_string();
     let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
-    let Footage { frames, warnings, fps, fps_stated, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
+    let Footage { frames, warnings, fps, fps_stated, has_alpha, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
     // Only timing the file states replaces the layer's rate; an untimed still keeps it.
     let fps = fps.filter(|_| fps_stated);
     let mut out = edit_video(s, "Replace Footage", move |v| {
         if let Some(rate) = fps {
             v.fps = rate;
         }
+        v.has_alpha = has_alpha;
+        v.alpha = if has_alpha { photocraft_doc::video::VideoAlpha::Straight } else { photocraft_doc::video::VideoAlpha::Ignore };
+        v.matte = [0, 0, 0];
         v.original_frames = Some(frames.clone());
         v.frames = frames;
         v.source = photocraft_doc::VideoSource::File { path: path.clone() };
@@ -929,11 +992,68 @@ fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(out)
 }
 
+fn interpret_alpha_param(p: &Value) -> Result<Option<photocraft_doc::video::VideoAlpha>> {
+    use photocraft_doc::video::VideoAlpha;
+    let bad = |msg: &str| EngineError::BadParams { cmd: "layer.videoLayers.interpretFootage".into(), msg: msg.into() };
+    match p.get("alpha") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => match s.as_str() {
+            "ignore" => Ok(Some(VideoAlpha::Ignore)),
+            "straight" => Ok(Some(VideoAlpha::Straight)),
+            "premultiplied" => Ok(Some(VideoAlpha::Premultiplied)),
+            _ => Err(bad("`alpha` must be \"ignore\", \"straight\" or \"premultiplied\"")),
+        },
+        Some(_) => Err(bad("`alpha` must be \"ignore\", \"straight\" or \"premultiplied\"")),
+    }
+}
+
+fn interpret_matte_param(p: &Value) -> Result<Option<[u8; 3]>> {
+    let bad = |msg: &str| EngineError::BadParams { cmd: "layer.videoLayers.interpretFootage".into(), msg: msg.into() };
+    let to_u8 = |c: [f32; 3]| {
+        [(c[0] * 255.0).round().clamp(0.0, 255.0) as u8, (c[1] * 255.0).round().clamp(0.0, 255.0) as u8, (c[2] * 255.0).round().clamp(0.0, 255.0) as u8]
+    };
+    match p.get("matte") {
+        None | Some(Value::Null) => Ok(None),
+        // `parse_hex` also reads "rrggbb" and "#rrggbbaa"; the matte is "#rrggbb" only, as in Render Video.
+        Some(Value::String(c)) => crate::commands::parse_hex(c)
+            .filter(|_| c.len() == 7 && c.starts_with('#'))
+            .map(|c| Some(to_u8([c[0], c[1], c[2]])))
+            .ok_or_else(|| bad("`matte` must be \"#rrggbb\" or [r, g, b] in 0..1")),
+        Some(Value::Array(a)) if a.len() == 3 => {
+            let mut c = [0.0f32; 3];
+            for (slot, v) in c.iter_mut().zip(a) {
+                *slot = v.as_f64().filter(|x| x.is_finite() && (0.0..=1.0).contains(x)).ok_or_else(|| bad("`matte` as an array must hold 3 numbers in 0..1"))?
+                    as f32;
+            }
+            Ok(Some(to_u8(c)))
+        }
+        Some(_) => Err(bad("`matte` must be \"#rrggbb\" or [r, g, b] in 0..1")),
+    }
+}
+
 fn interpret_footage(s: &mut Session, p: &Value) -> Result<Value> {
     let fps = crate::timeline_cmds::fps_param("layer.videoLayers.interpretFootage", p)?;
+    let alpha = interpret_alpha_param(p)?;
+    let matte = interpret_matte_param(p)?;
     edit_video(s, "Interpret Footage", move |v| {
         if let Some(f) = fps {
             v.fps = f;
+        }
+        let old_alpha = v.alpha;
+        let old_matte = v.matte;
+        let new_alpha = alpha.unwrap_or(old_alpha);
+        let new_matte = matte.unwrap_or(old_matte);
+        if (old_alpha, old_matte) != (new_alpha, new_matte) {
+            if let Some(originals) = &v.original_frames {
+                for (frame, original) in v.frames.iter_mut().zip(originals) {
+                    let old_interpreted = interpret_frame(original, old_alpha, old_matte);
+                    if !pixels_differ(frame, &old_interpreted) {
+                        *frame = interpret_frame(original, new_alpha, new_matte);
+                    }
+                }
+            }
+            v.alpha = new_alpha;
+            v.matte = new_matte;
         }
         Ok(())
     })
@@ -975,18 +1095,23 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
         // can still discard paint on the other frames. Nothing says what its frame at the
         // playhead was before, so that one may be painted: it stays as shown, and Restore Frame
         // brings the new footage.
+        let (alpha, matte) = (v.alpha, v.matte);
         let legacy = v.original_frames.is_none();
         let n = v.frames.len();
         let original = v.original_frames.get_or_insert_with(|| (0..n).map(|i| frames.get(i).cloned().unwrap_or_else(|| blank_of(fmt))).collect());
         let fresh = frames.swap_remove(at);
         // Paint on the frame stays: the shown frame follows the file only while it is still the
-        // footage. Restore Frame and Show Altered Video off then show the new file frame.
-        let unpainted = !legacy && original.get(at).is_none_or(|footage| v.frames.get(at).is_some_and(|frame| frame.same_pixels(footage)));
+        // interpreted footage. Restore Frame and Show Altered Video off then show the new file frame.
+        let unpainted = !legacy
+            && original.get(at).is_none_or(|footage| {
+                let expected = interpret_frame(footage, alpha, matte);
+                v.frames.get(at).is_some_and(|frame| !pixels_differ(frame, &expected))
+            });
         if let Some(footage) = original.get_mut(at) {
             *footage = fresh.clone();
         }
         if unpainted && let Some(shown) = v.frames.get_mut(at) {
-            *shown = fresh;
+            *shown = interpret_frame(&fresh, alpha, matte);
         }
         Ok(())
     })?;
@@ -1321,7 +1446,7 @@ pub fn specs() -> Vec<CommandSpec> {
             ..spec!("layer.videoLayers.replaceFootage", "Replace Footage…", vl, one_video, |s, p| replace_footage(s, p))
         },
         CommandSpec {
-            params: r#"{"fps":number? (omitted or null keeps the current frame rate)} → {frames}"#,
+            params: r##"{"fps":number? (omitted or null keeps the current frame rate),"alpha":"ignore|straight|premultiplied"? (omitted or null keeps the current setting),"matte":color? ("#rrggbb" or [r,g,b] in 0..1; omitted or null keeps the current matte)} → {frames}"##,
             ..spec!("layer.videoLayers.interpretFootage", "Interpret Footage…", vl, active_video, |s, p| interpret_footage(s, p))
         },
         spec!("layer.videoLayers.reloadFrame", "Reload Frame", vl, reload_frame_enabled, |s, p| reload_frame(s, p)),
@@ -1379,3 +1504,7 @@ mod replace_footage_enabled_tests;
 #[cfg(test)]
 #[path = "video_cmds/render_video_flat_psd_tests.rs"]
 mod render_video_flat_psd_tests;
+
+#[cfg(test)]
+#[path = "video_cmds/interpret_alpha_tests.rs"]
+mod interpret_alpha_tests;

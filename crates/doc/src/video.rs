@@ -17,6 +17,18 @@ pub enum VideoSource {
     File { path: String },
 }
 
+/// How a video layer's footage alpha channel is interpreted (Layer › Video Layers › Interpret Footage).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub enum VideoAlpha {
+    /// Ignore the alpha channel (displays the same as [`Self::Straight`]).
+    Ignore,
+    /// Straight / unmatted alpha (default for footage with alpha).
+    #[default]
+    Straight,
+    /// Colour channels were premultiplied against [`VideoData::matte`].
+    Premultiplied,
+}
+
 /// A video layer's frame stack (Layer › Video Layers). The layer's displayed content surface is a
 /// cache of its frame at the playhead ([`VideoData::frame_at`]), which the engine keeps in sync as the playhead moves.
 ///
@@ -34,11 +46,27 @@ pub struct VideoData {
     pub show_altered: bool,
     /// Timeline frame the clip starts at; the layer shows nothing before it.
     pub start: usize,
+    /// How the footage's alpha channel is interpreted (Layer › Video Layers › Interpret Footage).
+    pub alpha: VideoAlpha,
+    /// Matte colour (sRGB 8-bit) used when [`Self::alpha`] is [`VideoAlpha::Premultiplied`].
+    pub matte: [u8; 3],
+    /// Whether the loaded footage carries an alpha channel.
+    pub has_alpha: bool,
 }
 
 impl VideoData {
     pub fn new(frames: Vec<Surface>, fps: f32) -> Self {
-        VideoData { frames, original_frames: None, source: VideoSource::Blank, fps, show_altered: true, start: 0 }
+        VideoData {
+            frames,
+            original_frames: None,
+            source: VideoSource::Blank,
+            fps,
+            show_altered: true,
+            start: 0,
+            alpha: VideoAlpha::Ignore,
+            matte: [0, 0, 0],
+            has_alpha: false,
+        }
     }
     pub fn len(&self) -> usize {
         self.frames.len()
@@ -63,6 +91,9 @@ impl PartialEq for VideoData {
             && self.fps == o.fps
             && self.show_altered == o.show_altered
             && self.start == o.start
+            && self.alpha == o.alpha
+            && self.matte == o.matte
+            && self.has_alpha == o.has_alpha
     }
 }
 

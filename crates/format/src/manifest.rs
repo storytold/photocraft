@@ -213,6 +213,15 @@ pub struct VideoDataM {
     /// Timeline frame the clip starts at (missing in older files = 0).
     #[serde(default)]
     pub start: usize,
+    /// How the footage's alpha channel is interpreted (missing in older files = Straight).
+    #[serde(default)]
+    pub alpha: photocraft_doc::video::VideoAlpha,
+    /// Matte colour for premultiplied footage (missing in older files = black).
+    #[serde(default)]
+    pub matte: [u8; 3],
+    /// Whether the loaded footage carries an alpha channel (missing in older files = false).
+    #[serde(default)]
+    pub has_alpha: bool,
 }
 
 /// A generative layer's variations (Edit › Generative Fill), beside the pixels the layer shows.
