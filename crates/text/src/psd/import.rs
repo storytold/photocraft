@@ -922,7 +922,7 @@ fn round_stored(v: f64) -> f32 {
     if v.is_finite() { round_stored_pt(v) as f32 } else { v as f32 }
 }
 
-pub(super) fn round_stored_pt(v: f64) -> f64 {
+pub(crate) fn round_stored_pt(v: f64) -> f64 {
     if v.is_finite() { (v * 10_000.0).round() / 10_000.0 } else { v }
 }
 
