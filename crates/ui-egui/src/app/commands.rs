@@ -648,11 +648,11 @@ impl PhotocraftApp {
                 match params.get("as") {
                     None => None,
                     Some(value) => match value.as_str() {
-                        Some(mode @ ("pixels" | "path" | "shape")) => Some(mode),
+                        Some(mode @ ("pixels" | "path" | "shape" | "smart")) => Some(mode),
                         _ => {
                             return Err(EngineError::Automation {
                                 code: AutomationErrorCode::InvalidParameters,
-                                message: "`as` must be pixels, path or shape".into(),
+                                message: "`as` must be pixels, path, shape or smart".into(),
                             });
                         }
                     },
@@ -843,7 +843,8 @@ impl PhotocraftApp {
             self.ui.status = loaded_type_styles_status(reply);
             self.ui.status_error = false;
         }
-        // The preset is applied but its shape is gone: the message stays until the next command that succeeds.
+        // The tool is switched but part of the preset was not applied (its shape is gone, or its options do not
+        // decode): the message stays until the next command that succeeds.
         if id == "tool.presets.select"
             && let Some(warning) = reply["warning"].as_str()
         {
@@ -1138,6 +1139,9 @@ impl PhotocraftApp {
         self.sync_document_snap();
         // The Layers panel filter belongs to the active document (#10877).
         crate::layer_filter_ui::per_document::follow_document(self);
+        // So does the status bar item (#27867).
+        let open: Vec<_> = self.session.documents().iter().map(|st| (st.doc.id, self.session.document_serial(st.doc.id))).collect();
+        crate::chrome_ui::follow_status_items(&mut self.ui.chrome, &open);
         self.sync_document_show();
         // The Paths panel selection and canvas context menu belong to the active document.
         // Ordinary edits replace the snapshot and advance its revision; a replaced snapshot
@@ -1362,6 +1366,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
     use photocraft_engine::filters::BOX_BLUR_EMPTY;
     use photocraft_engine::filters::DIFFUSE_EMPTY;
+    use photocraft_engine::filters::MINIMUM_EMPTY;
     use photocraft_engine::filters::SELECTED_AREA_EMPTY;
     use photocraft_engine::hidden_target::HIDDEN;
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
@@ -1384,6 +1389,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         BRIGHTNESS_CONTRAST_EMPTY,
         DIFFUSE_EMPTY,
         BOX_BLUR_EMPTY,
+        MINIMUM_EMPTY,
         GLOBAL_LIGHT_BACKGROUND_ONLY,
         LAYER_LOCKED,
         CAF_LOCKED_OUTPUT,
@@ -1404,6 +1410,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         let before = error.strip_suffix(reason).filter(|before| before.is_empty() || before.ends_with(": "))?;
         let text = match reason {
             BOX_BLUR_EMPTY => tl!("Could not complete the Box Blur command because the selected area is empty."),
+            MINIMUM_EMPTY => tl!("Could not complete the Minimum command because the selected area is empty."),
             GLOBAL_LIGHT_BACKGROUND_ONLY => tl!("the document has only the Background layer"),
             LAYER_LOCKED => tl!("the layer is locked"),
             CAF_LOCKED_OUTPUT => tl!("the layer is locked, so Content-Aware Fill cannot fill it"),

@@ -79,15 +79,23 @@ pub(super) fn set_source(
     set_shared_source(s, id, label, keep_psd, new, None, None, alone)
 }
 
-/// The name of `source`'s file without its extension, as Replace Contents matches it against layer
+/// The name of `source`'s file without its extension, as Replace Contents and Relink to File match it against layer
 /// names; `None` when it is empty.
-fn source_stem(meta: &Metadata, source: &SmartSource) -> Option<String> {
+fn source_stem(meta: &Metadata, source: &SmartSource, relinking: bool) -> Option<String> {
     let name = match source {
         // Already a bare file name, so a `\` or `/` in it is part of the name.
         SmartSource::Embedded { file_name, .. } => file_name.clone(),
-        // A PSD's file is addressed by uuid and named in its linked-layer blocks. A path on disk
-        // may come from another system, so it is split at both separators.
-        SmartSource::Linked { path } => photocraft_io::linked::linked_file_name(meta, path).unwrap_or_else(|| base_name(path)),
+        // PSD UUIDs have their own names. For a relink, use the same decoded file name as
+        // the renderer. Keep the stored name for unresolved links and for Replace Contents.
+        SmartSource::Linked { path } => photocraft_io::linked::linked_file_name(meta, path)
+            .or_else(|| {
+                if !relinking {
+                    return None;
+                }
+                let file = crate::doc_path::resolve(path).ok()?;
+                Some(file.file_name()?.to_string_lossy().into_owned())
+            })
+            .unwrap_or_else(|| base_name(path)),
     };
     let stem = name.rsplit_once('.').map(|(stem, _)| stem).filter(|stem| !stem.is_empty()).unwrap_or(&name);
     (!stem.is_empty()).then(|| stem.to_string())
@@ -111,13 +119,15 @@ fn set_shared_source(
     let keep_placement = fit == Some(Fit::None);
     // Only Replace Contents supplies a fit, including the keep-placement option.
     let replacing = fit.is_some();
+    // Relink changes the shared link. Convert to Linked makes an independent instance.
+    let relinking = !alone && matches!(new, SmartSource::Linked { .. });
     let fit = fit.filter(|f| *f != Fit::None);
     let ctx = s.inline_edit_ctx();
     let (parent, contents_id, changed, remaining, warnings) = s.edit(label, |doc, _| {
         let contents_id = smart(doc, id)?.contents_id;
         let changed = if alone { vec![id] } else { instances(doc, contents_id) };
         let mut warnings = std::collections::BTreeSet::new();
-        let replacement = if replacing { source_stem(&doc.metadata, &new) } else { None };
+        let replacement = if replacing || relinking { source_stem(&doc.metadata, &new, relinking) } else { None };
         // The resolution the shared old contents decode at, read once for [`Fit::Scale`] and before any
         // instance changes; an instance shown through a stored vector preview counts in points instead.
         let mut decoded_ppi: Option<Option<f64>> = None;
@@ -127,8 +137,12 @@ fn set_shared_source(
             }
             let sm = smart(doc, instance)?;
             let new_name = replacement.as_ref().and_then(|stem| {
-                let old = source_stem(&doc.metadata, &sm.source)?;
+                let old = source_stem(&doc.metadata, &sm.source, relinking)?;
                 let suffix = doc.layer(instance)?.name.strip_prefix(&old)?;
+                // Only Replace Contents carries a suffix. An embedded PSD file can have a Linked UUID.
+                if relinking && (!suffix.is_empty() || photocraft_io::linked::is_embedded(&doc.metadata, &sm.source)) {
+                    return None;
+                }
                 Some(format!("{stem}{suffix}"))
             });
             // The old contents' resolution, for [`Fit::Scale`]: in points when they show through a stored preview.
@@ -1098,3 +1112,7 @@ mod replace_contents_keeps_scale_tests;
 #[cfg(test)]
 #[path = "replace_layer_name_tests.rs"]
 mod replace_layer_name_tests;
+
+#[cfg(test)]
+#[path = "relink_layer_name_tests.rs"]
+mod relink_layer_name_tests;
