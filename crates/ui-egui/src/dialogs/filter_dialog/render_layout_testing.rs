@@ -330,27 +330,32 @@ pub(crate) fn our_own_rows_stay_reachable(case: &Case) {
     assert_eq!(h.query_all_by_role(Role::ScrollBar).count(), 0);
 }
 
-/// Done when 5: a value set on one tab is kept when the other tab is shown, and OK sends the values of both.
+/// Done when 5: a value set on one tab is kept when the other tab is shown, and the OK button sends the values of
+/// both, whichever tab shows when it is pressed.
 pub(crate) fn values_survive_switching_tabs_and_ok_sends_both(case: &Case) {
-    let (mut h, id) = open(case.command);
-    let [(basic, basic_value), (advanced, advanced_value)] = &case.edits;
-    set(&mut h, id, basic, basic_value.clone());
-    click_tab(&mut h, "Advanced");
-    assert!(near(&fields(&h, id)[*basic], basic_value), "{basic} is kept while Advanced shows");
-    set(&mut h, id, advanced, advanced_value.clone());
-    click_tab(&mut h, "Basic");
-    click_tab(&mut h, "Advanced");
-    click_tab(&mut h, "Basic");
-    let held = fields(&h, id);
-    assert!(near(&held[*basic], basic_value) && near(&held[*advanced], advanced_value), "both kept: {held:?}");
-    let start = h.state().session.journal.len();
-    let ctx = h.ctx.clone();
-    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
-    h.run_steps(4);
-    let (_, sent) = h.state().session.journal.get(start..).unwrap_or_default().iter().find(|(name, _)| name == case.command).expect("OK ran the filter");
-    assert!(near(&sent[*basic], basic_value), "{basic}: {sent}");
-    assert!(near(&sent[*advanced], advanced_value), "{advanced}: {sent}");
-    assert!(sent.as_object().unwrap().keys().all(|key| !key.starts_with("__")), "the command gets no key of the dialog's own: {sent}");
+    for shown in ["Basic", "Advanced"] {
+        let (mut h, id) = open(case.command);
+        let [(basic, basic_value), (advanced, advanced_value)] = &case.edits;
+        set(&mut h, id, basic, basic_value.clone());
+        click_tab(&mut h, "Advanced");
+        assert!(near(&fields(&h, id)[*basic], basic_value), "{basic} is kept while Advanced shows");
+        set(&mut h, id, advanced, advanced_value.clone());
+        click_tab(&mut h, "Basic");
+        click_tab(&mut h, "Advanced");
+        click_tab(&mut h, shown);
+        let held = fields(&h, id);
+        assert!(near(&held[*basic], basic_value) && near(&held[*advanced], advanced_value), "both kept: {held:?}");
+        // The drawn OK button, pressed while the rows of the other tab are hidden.
+        let start = h.state().session.journal.len();
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(6);
+        assert!(!is_open(&h, id), "{shown}: OK closed the dialog");
+        let ran = h.state().session.journal.get(start..).unwrap_or_default().iter().find(|(name, _)| name == case.command);
+        let (_, sent) = ran.unwrap_or_else(|| panic!("{shown}: OK ran the filter"));
+        assert!(near(&sent[*basic], basic_value), "{shown}: {basic}: {sent}");
+        assert!(near(&sent[*advanced], advanced_value), "{shown}: {advanced}: {sent}");
+        assert!(sent.as_object().unwrap().keys().all(|key| !key.starts_with("__")), "the command gets no key of the dialog's own: {sent}");
+    }
 }
 
 /// Presses Tab until the node with `role` named `label` has the focus.
