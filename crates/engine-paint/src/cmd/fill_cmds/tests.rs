@@ -177,12 +177,12 @@ fn linear_dodge_keeps_values_above_white_at_32_bit() {
             assert!((px(&s, 1, 1)[0] - half).abs() < 1.5 / 255.0, "{depth} {preserve} {:?}", px(&s, 1, 1));
         }
     }
-    // Screen still stays within 0..1 in a float document.
+    // Another mode is unchanged in a float document.
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 4, "height": 4, "mode": "rgb", "depth": 32, "background": "transparent"})).unwrap();
     s.execute(CMD, json!({"color": [0.75, 0.75, 0.75, 1.0]})).unwrap();
-    s.execute(CMD, json!({"color": [0.5, 0.5, 0.5, 1.0], "mode": "screen"})).unwrap();
-    assert!((px(&s, 1, 1)[0] - 0.875).abs() < 1e-4, "{:?}", px(&s, 1, 1));
+    s.execute(CMD, json!({"color": [0.5, 0.5, 0.5, 1.0], "mode": "multiply"})).unwrap();
+    assert!((px(&s, 1, 1)[0] - 0.375).abs() < 1e-4, "{:?}", px(&s, 1, 1));
 }
 
 #[test]
