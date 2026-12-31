@@ -1020,7 +1020,7 @@ impl Ex<'_> {
         // explicit choice (including Bicubic), or a placement drawn anew with the Image Interpolation preference, here
         // or before the file was saved, supersedes the imported cache when we can resample the source. Missing links still need that cache and mask.
         let resample_source = if unchanged && !stack.filters.is_empty() && sm.interpolation.or(sm.drawn_interpolation).is_some() && sm.stack_mode.is_none() {
-            self.source_composite(&src.uuid)
+            self.source_composite(&src.uuid, sm.pdf_page)
         } else {
             None
         };
@@ -1113,7 +1113,7 @@ impl Ex<'_> {
             } else {
                 let unfiltered = match (sm.stack_mode, resampled) {
                     (None, Some(unfiltered)) => Some(Ok(unfiltered)),
-                    (None, None) => self.source_composite(&src.uuid).map(|(img, bounds)| place_unfiltered(sm, &img, bounds)),
+                    (None, None) => self.source_composite(&src.uuid, sm.pdf_page).map(|(img, bounds)| place_unfiltered(sm, &img, bounds)),
                     _ => None,
                 };
                 match unfiltered {
@@ -1277,8 +1277,9 @@ impl Ex<'_> {
 
     /// The composite of the source `uuid` (an embedded file of this export or of the imported
     /// document) in the document's pixel format, its top-left at the origin; decoded once.
-    fn source_composite(&mut self, uuid: &str) -> Option<(std::sync::Arc<Surface>, photocraft_geom::Rect)> {
-        if let Some(c) = self.smart.composites.get(uuid) {
+    fn source_composite(&mut self, uuid: &str, pdf_page: Option<u32>) -> Option<(std::sync::Arc<Surface>, photocraft_geom::Rect)> {
+        let key = (uuid.to_string(), pdf_page);
+        if let Some(c) = self.smart.composites.get(&key) {
             return c.clone();
         }
         let doc = match self.smart.docs.get(uuid) {
@@ -1291,7 +1292,9 @@ impl Ex<'_> {
                     };
                     crate::linked::find_linked_file(&meta, uuid)
                 });
-                file.and_then(|f| crate::import_contents(&f.file_name, &f.bytes, &photocraft_raster::Interrupt::NONE).ok()).map(|r| r.document)
+                let opts = crate::ImportOptions { svg_unit_pixels: true, pdf_pages: pdf_page.map(|p| (p, p)), ..Default::default() };
+                file.and_then(|f| crate::import_with_options_and_interrupt(&f.file_name, &f.bytes, &opts, &photocraft_raster::Interrupt::NONE).ok())
+                    .map(|r| r.document)
             }
         };
         let c = doc.map(|d| {
@@ -1310,7 +1313,7 @@ impl Ex<'_> {
             s.prune();
             (std::sync::Arc::new(s), d.bounds())
         });
-        self.smart.composites.insert(uuid.to_string(), c.clone());
+        self.smart.composites.insert(key, c.clone());
         c
     }
 

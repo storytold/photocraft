@@ -1316,3 +1316,74 @@ fn the_scan_for_video_in_smart_objects_reads_shared_contents_once() {
     let mut scan = super::document::VideoScan::new(&ctl);
     assert!(!scan.inside(&doc, 0) && scan.seen.is_empty(), "a cancelled export reads nothing");
 }
+
+/// #26779: PSD export of a smart object placed from one page of a multi-page PDF with smart
+/// filters honors `pdf_page` in both `SoLd` source geometry and `FEid` unfiltered pixels.
+#[test]
+fn filtered_multipage_pdf_smart_object_exports_only_its_placed_page() {
+    let make_pdf = |pages: &[(u32, u32, &str)]| -> Vec<u8> {
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        let mut object = |out: &mut Vec<u8>, n: usize, body: String| {
+            offsets.push((n, out.len()));
+            out.extend_from_slice(format!("{n} 0 obj\n{body}\nendobj\n").as_bytes());
+        };
+        let n = pages.len();
+        object(&mut out, 1, "<< /Type /Catalog /Pages 2 0 R >>".into());
+        let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 3 + i)).collect();
+        object(&mut out, 2, format!("<< /Type /Pages /Kids [{}] /Count {n} >>", kids.join(" ")));
+        for (i, (w, h, _)) in pages.iter().enumerate() {
+            object(&mut out, 3 + i, format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Resources << >> /Contents {} 0 R >>", 3 + n + i));
+        }
+        for (i, (w, h, rgb)) in pages.iter().enumerate() {
+            let paint = format!("{rgb} rg 0 0 {w} {h} re f");
+            object(&mut out, 3 + n + i, format!("<< /Length {} >>\nstream\n{paint}\nendstream", paint.len()));
+        }
+        offsets.sort();
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).as_bytes());
+        for (_, at) in &offsets {
+            out.extend_from_slice(format!("{at:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offsets.len() + 1).as_bytes());
+        out
+    };
+    let pdf = make_pdf(&[(100, 40, "1 0 0"), (40, 40, "0 0 1")]);
+    let mut doc = Document::new("deck", photocraft_geom::Size::new(600, 600), ColorMode::Rgb, SampleType::U8);
+    let fmt = doc.pixel_format();
+    let mut cache = Surface::new(fmt);
+    cache.fill_rect(photocraft_geom::Rect::new(0, 0, 167, 167), &[0.0, 0.0, 1.0, 1.0]);
+    let mut sm = photocraft_doc::SmartObject::new(
+        photocraft_doc::SmartSource::Embedded { file_name: "deck.pdf".into(), bytes: std::sync::Arc::new(pdf) },
+        photocraft_geom::Affine::IDENTITY,
+        Some(cache),
+    );
+    sm.pdf_page = Some(2);
+    sm.smart_filters.push(photocraft_doc::SmartFilter {
+        command: "filter.blur.gaussian".into(),
+        params: serde_json::json!({"radius": 1.0}),
+        blend: photocraft_color::BlendMode::Normal,
+        opacity: 1.0,
+        visible: true,
+    });
+    doc.layers = vec![photocraft_doc::Layer::new("Page 2", LayerContent::Smart(sm))].into();
+
+    let (psd, _) = document_to_psd_with(&doc, &PsdExportOptions::default()).unwrap();
+    let layer = psd.layers().iter().find(|l| l.name == b"Page 2").expect("exported smart layer");
+    let sold = layer.blocks.iter().find(|b| &b.key == b"SoLd").expect("SoLd block");
+    let parsed = crate::smart_map::parse_sold(&sold.data).expect("valid SoLd");
+    let (w, h) = crate::smart_map::stored_size(&parsed.descriptor).expect("stored size");
+    assert!((w / h - 1.0).abs() < 0.05, "SoLd size should be square page 2, got {w}x{h}");
+
+    let feid = psd.global_blocks.iter().find(|b| &b.key == b"FEid").expect("FEid global block");
+    let effects = craft_psd::filter_effects::FilterEffects::parse(&feid.data).expect("valid FEid");
+    let item = effects.items.iter().find(|i| i.id == parsed.placed).expect("FEid item for placed layer");
+    let unfiltered = crate::smart_map::unfiltered_from_item(item, fmt).expect("unfiltered pixels");
+    let bounds = unfiltered.covered_bounds();
+    let aspect = f64::from(bounds.width()) / f64::from(bounds.height());
+    assert!((aspect - 1.0).abs() < 0.05, "FEid unfiltered covered bounds should be square page 2, got {bounds:?}");
+    let px = unfiltered.pixel((bounds.x0 + bounds.x1) / 2, (bounds.y0 + bounds.y1) / 2);
+    assert!(px[2] > 0.8 && px[0] < 0.2 && px[3] > 0.8, "FEid unfiltered pixel should be blue page 2, got {px:?}");
+    let beyond = unfiltered.pixel(bounds.x1 + 20, (bounds.y0 + bounds.y1) / 2);
+    assert!(beyond[3] < 0.1, "area past page 2 should be transparent (not page 1 + page 2 side by side), got {beyond:?}");
+}

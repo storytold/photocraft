@@ -29,6 +29,8 @@ pub(super) fn embed_source_hash(bytes: &[u8]) -> [u8; 32] {
 }
 
 pub(super) type ConvertedKey = (SmartContentsId, [u8; 32], bool, Option<u32>);
+pub(super) type CompositeKey = (String, Option<u32>);
+pub(super) type CachedComposite = Option<(std::sync::Arc<Surface>, photocraft_geom::Rect)>;
 
 /// Smart-object state collected while emitting layers, written into the global blocks at the end.
 #[derive(Default)]
@@ -62,8 +64,8 @@ pub(super) struct SmartOut {
     pub(super) linked_copies: std::collections::BTreeMap<(String, SmartContentsId), photocraft_doc::PsdGlobalBlock>,
     /// Embedded documents decoded while converting them, by uuid (for the filter caches).
     pub(super) docs: std::collections::HashMap<String, Document>,
-    /// Source composites (document pixel format, source space) by uuid; `None` = unreadable.
-    pub(super) composites: std::collections::HashMap<String, Option<(std::sync::Arc<Surface>, photocraft_geom::Rect)>>,
+    /// Source composites (document pixel format, source space) by `(uuid, pdf_page)`; `None` = unreadable.
+    pub(super) composites: std::collections::HashMap<CompositeKey, CachedComposite>,
     /// Preserved `FEid` items (by placed id).
     pub(super) old_fx: Vec<craft_psd::filter_effects::FilterEffectsItem>,
     /// Placed ids whose preserved `FEid` item stays.

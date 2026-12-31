@@ -109,6 +109,7 @@ fn smarts_cmp(a: &photocraft_doc::SmartObject, b: &photocraft_doc::SmartObject, 
         && a.stack_mode == b.stack_mode
         && a.perspective == b.perspective
         && a.warp == b.warp
+        && a.pdf_page == b.pdf_page
         && match (&a.source, &b.source) {
             (photocraft_doc::SmartSource::Embedded { file_name: x, bytes: xb }, photocraft_doc::SmartSource::Embedded { file_name: y, bytes: yb }) => {
                 x == y && blob_equal(xb, yb)

@@ -5,7 +5,7 @@ use photocraft_geom::{Interpolation, TILE_SIZE};
 
 use super::{
     Arc, ColorMode, Document, Layer, LayerContent, LayerId, Metadata, Mutex, PixelFormat, Rect, Result, SampleType, Session, SmartObject, SmartSource, Surface,
-    base_name, decode_source, json, other,
+    base_name, json, other,
 };
 
 /// A linked file's bytes; `None` when it is missing or its path is not followed
@@ -586,7 +586,7 @@ fn source_image_inner(
     crate::memory_gate::ensure(&format!("render the smart object \u{201c}{file_name}\u{201d}"), crate::memory_gate::smart_render_need(bytes))?;
     let doc = match svg {
         Some(svg) => super::decode_source_classified(file_name, bytes, svg, pdf_page)?,
-        None => decode_source(file_name, bytes)?,
+        None => super::decode_source_with_warnings(file_name, bytes, pdf_page).map(|(doc, _)| doc)?,
     };
     let img = SourceImage { surface: Arc::new(flattened_source(&doc, fmt, destination)?), bounds: doc.bounds() };
     cache_put(key, img.clone());
