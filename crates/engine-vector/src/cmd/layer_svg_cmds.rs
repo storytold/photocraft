@@ -131,6 +131,10 @@ pub fn visible_bounds(doc: &Document, l: &Layer) -> Rect {
 
 fn shown_bounds(doc: &Document, l: &Layer, depth: usize) -> Rect {
     let canvas = doc.bounds();
+    // A filter layer draws nothing in SVG (masked or not), so it adds nothing to its group's box.
+    if matches!(l.content, LayerContent::Filter(_)) {
+        return Rect::EMPTY;
+    }
     let masked = l.mask.as_ref().is_some_and(|m| m.enabled) || l.vector_mask.as_ref().is_some_and(|m| m.enabled);
     // A shape's own bounds are its outline grown by a whole stroke width, more than a stroke shows.
     let shape = matches!(l.content, LayerContent::Shape(_));
@@ -167,6 +171,9 @@ fn rendered_bounds(doc: &Document, l: &Layer) -> Rect {
     let mut shown = l.clone();
     shown.visible = true;
     shown.opacity = 1.0;
+    // Measured as written: without the filter layers the SVG leaves out (a Minimum filter would
+    // shrink the pixels and crop the shapes written whole).
+    drop_filters(&mut shown, 0);
     let area = photocraft_compose::composite_bounds(&shown, canvas).unwrap_or(canvas).intersect(&canvas);
     let mut out = Rect::EMPTY;
     let mut y = area.y0;
@@ -188,6 +195,42 @@ fn rendered_bounds(doc: &Document, l: &Layer) -> Rect {
         y = band.y1;
     }
     out
+}
+
+/// Take the filter layers out of `l`'s groups, to `MAX_DEPTH`. The layers clipped to a filter
+/// layer taken out are released: the SVG writes them whole, so they must not clip to the layer
+/// below instead.
+fn drop_filters(l: &mut Layer, depth: usize) {
+    if depth >= MAX_DEPTH {
+        return;
+    }
+    if let Some(children) = l.children_mut() {
+        let mut base_is_filter = false;
+        for c in children.iter_mut() {
+            if !c.clipped {
+                base_is_filter = matches!(c.content, LayerContent::Filter(_));
+            } else if base_is_filter {
+                c.clipped = false;
+            }
+        }
+        children.retain(|c| !matches!(c.content, LayerContent::Filter(_)));
+        for c in children {
+            drop_filters(c, depth + 1);
+        }
+    }
+}
+
+/// The names of the visible filter layers in `l` (itself included) that the SVG leaves out.
+fn filters_left_out(l: &Layer, depth: usize, out: &mut Vec<String>) {
+    if (depth > 0 && !l.visible) || depth >= MAX_DEPTH {
+        return;
+    }
+    if matches!(l.content, LayerContent::Filter(_)) {
+        out.push(l.name.clone());
+    }
+    for c in l.children().unwrap_or_default() {
+        filters_left_out(c, depth + 1, out);
+    }
 }
 
 /// `sub` starting at its topmost anchor (the leftmost of a tie) and running clockwise on screen,
@@ -299,7 +342,8 @@ impl Writer<'_> {
             }
             LayerContent::Text(t) => self.text(&mut element, l, t),
             LayerContent::Raster(_) | LayerContent::Smart(_) => self.image(&mut element, l),
-            LayerContent::Adjustment(_) | LayerContent::Group(_) => {}
+            // An SVG holds no adjustment or filter layer: they draw nothing of their own.
+            LayerContent::Adjustment(_) | LayerContent::Filter(_) | LayerContent::Group(_) => {}
         }
         if element.is_empty() {
             return;
@@ -479,7 +523,11 @@ fn copy_svg(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => LayerId(v.as_u64().ok_or_else(|| bad("`layer` must be an unsigned integer"))?),
     };
     let layer = st.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-    Ok(json!({"svg": svg(&st.doc, layer)}))
+    // SVG has no filter layer: the copy leaves each one out and says so.
+    let mut left_out = Vec::new();
+    filters_left_out(layer, 0, &mut left_out);
+    let warnings: Vec<String> = left_out.iter().map(|n| format!("layer \"{n}\": filter layers are not written in SVG; it was left out")).collect();
+    Ok(json!({"svg": svg(&st.doc, layer), "warnings": warnings}))
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -488,7 +536,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Copy SVG",
         menu: &["Layer"],
         shortcut: None,
-        params: r#"{"layer":id?} (no layer: the selected layer) → {"svg": text}; the app puts the text on the clipboard"#,
+        params: r#"{"layer":id?} (no layer: the selected layer) → {"svg": text, "warnings": [text]} (each filter layer left out); the app puts the text on the clipboard"#,
         enabled,
         run: copy_svg,
         journal: false,

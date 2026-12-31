@@ -64,6 +64,12 @@ pub fn recovery_dir() -> Option<PathBuf> {
     })
 }
 
+/// Where Home keeps its recent files' pictures: beside the recovery folder, so out of what is synced with the
+/// settings where that folder is.
+pub fn recent_thumbnails_dir() -> Option<PathBuf> {
+    Some(resolve_recovery(current(), |k| std::env::var_os(k))?.with_file_name("Recent Thumbnails"))
+}
+
 /// The recovery folder for `data`. Autosaves hold whole documents and are rewritten every few
 /// minutes, so with the platform convention they stay out of what is synced with the settings:
 /// - Windows (#5648): the machine-local `%LOCALAPPDATA%\Photocraft\Recovery`; the roaming
@@ -95,6 +101,19 @@ pub fn resolve_recovery(data: &DataDir, env: impl Fn(&str) -> Option<OsString>) 
         }
     }
     data.dir.as_ref().map(|d| d.join(RECOVERY))
+}
+
+/// The theme store's folder inside an override or portable data folder.
+const THEMES: &str = "themes";
+
+/// Where the theme store lives when it isn't the one every Craft app shares: an override or
+/// portable folder keeps it inside itself, so a portable copy leaves nothing in
+/// `%LOCALAPPDATA%\ArtCraft` (#23376). `None` with the platform convention: the shared store.
+pub fn suite_themes_dir(data: &DataDir) -> Option<PathBuf> {
+    if data.mode == Mode::Platform {
+        return None;
+    }
+    data.dir.as_ref().map(|d| d.join(THEMES))
 }
 
 /// The lock file, beside the recovery folder, that keeps two PhotoCraft processes starting at
@@ -219,7 +238,9 @@ fn adopt_locked(legacy: &Path, dir: &Path) -> PathBuf {
     }
     move_entries(legacy, dir);
     // Only an emptied folder goes; anything that couldn't move stays for a later launch.
-    let _ = std::fs::remove_dir(legacy);
+    if let Err(e) = std::fs::remove_dir(legacy) {
+        log::debug!("legacy folder {} stays: {e}", legacy.display());
+    }
     dir.to_path_buf()
 }
 
@@ -227,7 +248,15 @@ fn adopt_locked(legacy: &Path, dir: &Path) -> PathBuf {
 /// `to` has either part. Temp files of an interrupted write (`photocraft_format::atomic`) go
 /// along too, for the recovery store's startup sweep there.
 fn move_entries(from: &Path, to: &Path) {
-    let Ok(entries) = std::fs::read_dir(from) else { return };
+    let entries = match std::fs::read_dir(from) {
+        Ok(entries) => entries,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                log::warn!("could not list {}: {e}", from.display());
+            }
+            return;
+        }
+    };
     let names: Vec<String> = entries.flatten().filter_map(|e| e.file_name().to_str().map(str::to_owned)).collect();
     let keys: std::collections::BTreeSet<&str> = names.iter().filter_map(|n| n.strip_suffix(".pcraft").or_else(|| n.strip_suffix(".json"))).collect();
     for key in keys {
@@ -248,7 +277,9 @@ fn move_entries(from: &Path, to: &Path) {
         }
     }
     for name in names.iter().filter(|n| n.ends_with(".pcsave.tmp")) {
-        let _ = move_path(&from.join(name), &to.join(name));
+        if let Err(e) = move_path(&from.join(name), &to.join(name)) {
+            log::warn!("could not move {name} to {}: {e}", to.display());
+        }
     }
 }
 
@@ -375,7 +406,15 @@ fn stage_copy(from: &Path, to: &Path) -> std::io::Result<PathBuf> {
 /// original is still in place or held aside. Called only under the migration lock, which every
 /// staging happens under. Links are never followed.
 fn remove_stale_staging(folder: &Path) {
-    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                log::warn!("could not list {}: {e}", folder.display());
+            }
+            return;
+        }
+    };
     for entry in entries.flatten() {
         if entry.file_name().to_str().is_none_or(|n| side_of(n, STAGED).is_none()) {
             continue;

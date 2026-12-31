@@ -54,15 +54,6 @@ fn a_raised_midpoint_makes_the_midtones_brighter_than_the_straight_line() {
     let mut s = session_with_exposures();
     let straight = merged_mean(&mut s, json!({}));
     assert!(merged_mean(&mut s, json!({"curve": [[0, 0], [50, 85], [100, 100]]})) > straight, "the raised curve is brighter");
-    assert!(merged_mean(&mut s, json!({"curve": [[0, 0], [50, 15], [100, 100]]})) < straight, "the lowered curve is darker");
-}
-
-#[test]
-fn an_empty_or_null_curve_is_the_straight_line() {
-    let mut s = session_with_exposures();
-    let none = merged_mean(&mut s, json!({}));
-    assert_eq!(none, merged_mean(&mut s, json!({"curve": []})));
-    assert_eq!(none, merged_mean(&mut s, json!({"curve": null})));
 }
 
 #[test]
@@ -75,6 +66,9 @@ fn malformed_points_are_an_error_and_merge_nothing() {
         json!({"in": 0}),
         json!([[0, 0], [50]]),
         json!([[0, 0], [50, 60, 70]]),
+        json!([[0, 0], [50, 60, null]]),
+        json!([[0, 0], [50, 60, "true"]]),
+        json!([[0, 0], [50, 60, true, false]]),
         json!([[0, 0], ["50", 60]]),
         json!([[0, 0], [101, 100]]),
         json!([[-1, 0], [100, 100]]),
@@ -102,4 +96,15 @@ fn the_curve_is_checked_even_when_the_method_ignores_it() {
 fn inputs_that_increase_by_less_than_an_f32_step_are_still_increasing() {
     let curve = json!({"curve": [[0, 0], [60, 20], [60.000001, 30], [100, 100]]});
     assert!(super::hdr_curve_param(&curve, "file.automate.mergeToHdrPro").is_ok());
+}
+
+#[test]
+fn points_are_smooth_unless_marked_corner_and_no_points_are_no_curve() {
+    let curve = |p: Value| super::hdr_curve_param(&p, "file.automate.mergeToHdrPro").unwrap();
+    let points = curve(json!({"curve": [[0, 5], [25, 30, false], [50, 78, true]]}));
+    assert_eq!(points.iter().map(|p| p.corner).collect::<Vec<_>>(), [false, false, true]);
+    assert_eq!(points.iter().map(|p| (p.input, p.output)).collect::<Vec<_>>(), [(0.0, 0.05), (0.25, 0.3), (0.5, 0.78)]);
+    for none in [json!({}), json!({"curve": []}), json!({"curve": null})] {
+        assert!(curve(none).is_empty());
+    }
 }

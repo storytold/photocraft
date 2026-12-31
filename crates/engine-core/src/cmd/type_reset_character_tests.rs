@@ -110,3 +110,33 @@ fn disabled_without_a_type_layer_and_bad_params_are_errors() {
     }
     assert_eq!(text(&s, id).antialias, AntiAlias::Crisp);
 }
+
+#[test]
+fn a_shown_size_converts_per_layer_scale_and_fails_atomically() {
+    let mut s = session();
+    let a = styled(&mut s, "Big");
+    let b = styled(&mut s, "Small");
+    s.execute("type.edit", json!({"layer": a.0, "transform": [2, 0, 0, 2, 20, 80]})).unwrap();
+    s.execute("type.edit", json!({"layer": b.0, "transform": [0.5, 0, 0, 0.5, 20, 40]})).unwrap();
+    s.execute("layer.select", json!({"layer": a.0, "mode": "replace"})).unwrap();
+    s.execute("layer.select", json!({"layer": b.0, "mode": "add"})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    assert!(s.execute(CMD, json!({"size": 1000, "metricsAsShown": true})).is_err(), "the half-size layer would need 2000 pt");
+    assert_eq!(*s.active().unwrap().doc, *before, "nothing changed");
+    s.execute(CMD, json!({"size": 50, "metricsAsShown": true})).unwrap();
+    for id in [a, b] {
+        let t = text(&s, id);
+        assert!(t.char_runs().iter().all(|r| r.style.size_pt * t.shown_scale() == 50.0), "{id:?} shows the tool's size");
+    }
+    assert!(styles(&s, a)[0].size_pt < styles(&s, b)[0].size_pt);
+}
+
+#[test]
+fn resets_at_the_smallest_tool_size_as_the_ui_sends_it() {
+    // The tool's size option holds an `f32`; the UI sends it widened, and 0.01 then reads just below 0.01 (#12053).
+    let mut s = session();
+    let id = styled(&mut s, "Tiny");
+    s.execute(CMD, json!({"size": f64::from(0.01f32)})).unwrap();
+    assert!(styles(&s, id).iter().all(|st| st.size_pt == 0.01f32), "{:?}", styles(&s, id));
+    assert!(s.execute(CMD, json!({"size": 0.009})).is_err(), "just below the minimum stays an error");
+}

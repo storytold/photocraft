@@ -1,4 +1,4 @@
-//! The transparency checker is made of 8 screen point cells (the Medium preference) at every zoom,
+//! The transparency checker is made of 8 screen pixel cells (the Medium preference) at every zoom,
 //! anchored to the document's top-left corner so the pattern moves with the image. The pixel grid shows above 500% zoom,
 //! over pixels with content only, never over empty checker.
 //!
@@ -41,6 +41,7 @@ fn harness_with_scale(gpu: bool, ppp: f32) -> Option<Harness> {
     let built = std::panic::catch_unwind(|| {
         egui_kittest::Harness::builder().with_size(size).with_pixels_per_point(ppp).with_max_steps(64).wgpu().build_eframe(|cc| {
             PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+            crate::longer_scratch_wait();
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
             if let Some(rs) = cc.wgpu_render_state.as_ref().filter(|_| gpu) {
                 app.set_wgpu(rs.clone());
@@ -144,15 +145,15 @@ fn checker_cells_are_8_screen_pixels_at_every_zoom() {
     let _gpu = photocraft_testkit::gpu_lock();
     let Some(mut h) = harness() else { return };
     h.run_steps(4);
-    // The checker draws in screen points, independent of the document zoom.
-    // Sample reduced, 1:1, fractional and magnified views, including 2× displays.
+    // The checker keeps its physical cell size across document zoom and display scale.
+    // Sample reduced, 1:1, fractional and magnified views, including 175% and 200% displays.
     let zooms_1x: &[(f32, u32)] = if photocraft_testkit::full_sweep() {
         &[(0.5, 64), (1.0, 64), (1.1, 64), (2.0, 32), (3.3, 32), (5.5, 32), (8.0, 32), (13.0, 32), (32.0, 12)]
     } else {
         &[(0.5, 64), (1.0, 64), (1.1, 64)]
     };
-    let zooms_2x = [(8.0, 32), (32.0, 12)];
-    let cases = zooms_1x.iter().map(|&(zoom, doc)| (1.0, zoom, doc)).chain(zooms_2x.into_iter().map(|(zoom, doc)| (2.0, zoom, doc)));
+    let scaled = [(1.75, 8.0, 32), (2.0, 8.0, 32), (2.0, 32.0, 12)];
+    let cases = zooms_1x.iter().map(|&(zoom, doc)| (1.0, zoom, doc)).chain(scaled);
     let mut current_size = 0;
     for (ppp, zoom, doc) in cases {
         if h.ctx.pixels_per_point() != ppp {
@@ -165,9 +166,9 @@ fn checker_cells_are_8_screen_pixels_at_every_zoom() {
             current_size = doc;
         }
         let (img, x0, y0, _) = render_on(&mut h, true, zoom, doc, false);
-        let cell = (8.0 * ppp) as u32;
+        let cell = 8;
         let n = (doc as f32 * zoom) as u32 / cell;
-        assert!(n >= 2, "zoom {zoom}: test needs at least two cells");
+        assert!(n >= 2, "scale {ppp}, zoom {zoom}: test needs at least two cells");
         for row in 0..n.min(4) {
             for col in 0..n.min(6) {
                 let (sx, sy) = (x0 + col * cell + cell / 2, y0 + row * cell + cell / 2);
@@ -175,7 +176,7 @@ fn checker_cells_are_8_screen_pixels_at_every_zoom() {
                 let want = if (col + row) % 2 == 0 { LIGHT } else { DARK };
                 assert!(
                     got[0] == want && got[1] == want && got[2] == want,
-                    "zoom {zoom}, cell ({col}, {row}) centre ({sx}, {sy}): got {got:?}, want grey {want}"
+                    "scale {ppp}, zoom {zoom}, cell ({col}, {row}) centre ({sx}, {sy}): got {got:?}, want grey {want}"
                 );
             }
         }
@@ -183,7 +184,7 @@ fn checker_cells_are_8_screen_pixels_at_every_zoom() {
         let y = y0 + cell / 2;
         for x in x0..x0 + n.min(6) * cell {
             let v = img.at(x, y)[0];
-            assert!(v == LIGHT || v == DARK, "zoom {zoom}: blended pixel {v} at ({x}, {y})");
+            assert!(v == LIGHT || v == DARK, "scale {ppp}, zoom {zoom}: blended pixel {v} at ({x}, {y})");
         }
     }
 }
@@ -400,4 +401,67 @@ fn pixel_grid_is_solid_and_visible_cpu_1x() {
 #[test]
 fn pixel_grid_is_solid_and_visible_cpu_2x() {
     pixel_grid_is_solid_and_visible_at_scale(false, 2.0);
+}
+
+/// Renders a transparent document at 200 % with the view turned by `degrees` and checks the cells along the document's
+/// own axes: a light cell at its top-left corner, and neighbours along either axis alternate (#34342).
+fn cells_turn_with_the_view(gpu: bool, degrees: f32) {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut h) = harness_with(gpu) else { return };
+    h.run_steps(4);
+    let doc = 64;
+    open_document(&mut h, doc, false, false);
+    // Half a screen pixel off the middle, so the corner and the cells' edges fall on pixel centres.
+    set_view(&mut h, 2.0, [doc as f32 / 2.0 + 0.25; 2]);
+    let ctx = h.ctx.clone();
+    let (req, _rx) = ControlRequest::new("ui.set", json!({"rotation": degrees}));
+    let Reply::Done(reply) = handle(h.state_mut(), &ctx, &req) else { panic!("turning the view did not finish") };
+    assert_eq!(reply["ok"], true, "{reply}");
+    h.run_steps(4);
+    assert_eq!(h.state().perf.gpu, gpu, "{degrees}°: expected the {} canvas", if gpu { "GPU" } else { "CPU" });
+    let view = photocraft_ui_egui::canvas::active_view(h.state()).expect("view");
+    assert!((view.rotation - f64::from(degrees)).abs() < 1e-6, "the view is turned by {degrees}°, not {}°", view.rotation);
+    let ppp = h.ctx.pixels_per_point();
+    let rendered = h.render().expect("render");
+    let img = Shot { w: rendered.width(), px: rendered.into_raw() };
+    // 8 screen pixels a cell, in document pixels at 200 %.
+    let cell = 8.0 / (2.0 * f64::from(ppp));
+    // Each cell's centre and, at a quarter turn, the pixels whose centres lie on its edges with the cells before it,
+    // which belong to it.
+    let quarter = degrees % 90.0 == 0.0;
+    let mut samples = Vec::new();
+    for row in 0..6u32 {
+        for col in 0..6u32 {
+            let (x, y) = (f64::from(col) * cell, f64::from(row) * cell);
+            samples.push((col, row, x + cell / 2.0, y + cell / 2.0));
+            if quarter && col > 0 {
+                samples.push((col, row, x, y + cell / 2.0));
+            }
+            if quarter && row > 0 {
+                samples.push((col, row, x + cell / 2.0, y));
+            }
+        }
+    }
+    for (col, row, x, y) in samples {
+        let at = view.to_screen(craft::behavior::kurbo::Point::new(x, y)) * ppp;
+        // The pixel the point lies in: pixel `i` spans [i, i + 1).
+        let (sx, sy) = (at.x.floor() as u32, at.y.floor() as u32);
+        let got = img.at(sx, sy);
+        let want = if (col + row) % 2 == 0 { LIGHT } else { DARK };
+        assert!(
+            got[..3] == [want; 3],
+            "{} canvas at {degrees}°, cell ({col}, {row}) of the document at ({x}, {y}), screen ({sx}, {sy}): got {got:?}, want grey {want}",
+            if gpu { "GPU" } else { "CPU" }
+        );
+    }
+}
+
+#[test]
+fn checker_cells_turn_with_the_view() {
+    cells_turn_with_the_view(true, 30.0);
+}
+
+#[test]
+fn checker_cells_turn_with_a_quarter_turned_view() {
+    cells_turn_with_the_view(true, 90.0);
 }

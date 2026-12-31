@@ -163,6 +163,20 @@ fn autosaves_go_to_the_xdg_state_folder() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// #23376: a portable copy (or an override folder) keeps the theme store inside its own folder,
+/// not in the one the Craft apps share under the user's profile.
+#[test]
+fn portable_keeps_the_theme_store_inside_its_folder() {
+    let settings = PathBuf::from("data").join("PhotoCraftData");
+    for mode in [Mode::Override, Mode::Portable] {
+        let d = DataDir { dir: Some(settings.clone()), mode, warning: None };
+        let themes = suite_themes_dir(&d).unwrap_or_default();
+        assert!(themes.starts_with(&settings) && themes != settings, "{mode:?}: {themes:?}");
+    }
+    let platform = DataDir { dir: Some(settings), mode: Mode::Platform, warning: None };
+    assert_eq!(suite_themes_dir(&platform), None, "the platform convention shares the suite's store");
+}
+
 /// An autosave bundle and its sidecar, as `format::Autosaver` writes them.
 fn autosave(dir: &Path, key: &str) {
     std::fs::create_dir_all(dir.join(format!("{key}.pcraft"))).unwrap();

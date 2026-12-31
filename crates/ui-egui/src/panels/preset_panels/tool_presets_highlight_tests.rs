@@ -53,6 +53,144 @@ fn tool_commands_and_control_clear_selection_even_with_the_panel_closed() {
 }
 
 #[test]
+fn picking_a_different_tip_clears_the_shared_highlight_but_option_edits_keep_it() {
+    let mut app = app(true);
+    pick(&mut app);
+    app.run("tools.setBrush", json!({"brush": {"opacity": 0.4}})).unwrap();
+    assert!(app.run("tools.setBrush", json!({"preset": "missing tip"})).is_err());
+    assert_eq!(visible_tool_preset(&app).as_deref(), Some(BRUSH));
+
+    // The Brush Settings grid names the tip before committing its fields.
+    app.run("brush.presets.setCurrent", json!({"name": "Chalk"})).unwrap();
+    assert!(!app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id));
+
+    // The options-bar tool picker shares its selection with the panel.
+    tool_presets::pick(&mut app, BRUSH);
+    assert_eq!(visible_tool_preset(&app).as_deref(), Some(BRUSH));
+    app.run("tools.setBrush", json!({"preset": "Soft Round"})).unwrap();
+    assert!(!app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id));
+}
+
+/// #32217
+#[test]
+fn a_reset_clears_the_highlight_only_when_it_removes_the_preset() {
+    let mut app = app(false);
+    pick(&mut app);
+    app.run("tool.presets.reset", json!({"mode": "append"})).unwrap();
+    assert_eq!(app.ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some(BRUSH), "an append keeps the preset");
+    app.run("tool.presets.reset", json!({"mode": "replace"})).unwrap();
+    assert!(!app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id));
+
+    tool_presets::pick(&mut app, "Radial Gradient");
+    app.run("tool.presets.reset", json!({"mode": "replace"})).unwrap();
+    assert_eq!(app.ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some("Radial Gradient"), "a default preset is still there");
+}
+
+/// #32217: a Preset Manager rename of the selected tool preset leaves the selection to its caller, which moves it to the
+/// new name, as the panel's own rename does; a Preset Manager delete of it clears it.
+#[test]
+fn a_preset_manager_rename_leaves_the_selection_to_its_caller() {
+    let mut renamed = app(false);
+    pick(&mut renamed);
+    renamed.run("edit.presets.presetManager", json!({"action": "rename", "kind": "tools", "name": BRUSH, "newName": "Renamed"})).unwrap();
+    assert_eq!(renamed.ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some(BRUSH), "the command does not clear it");
+
+    let mut deleted = app(false);
+    pick(&mut deleted);
+    deleted.run("edit.presets.presetManager", json!({"action": "delete", "kind": "tools", "name": BRUSH})).unwrap();
+    assert!(!deleted.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id));
+}
+
+/// How many times `action` announces that the tool preset selection was cleared. The announcements of earlier frames
+/// are drained first, and a frame between two actions lets the same text be announced again.
+fn clearing_announcements(h: &mut egui_kittest::Harness<'_, Box<PhotocraftApp>>, action: impl FnOnce(&mut PhotocraftApp)) -> usize {
+    h.run_steps(2);
+    craft::ui::runtime::frame::take_output(&h.ctx);
+    action(h.state_mut());
+    craft::ui::runtime::frame::take_output(&h.ctx).announcements.iter().filter(|text| text.as_str() == "Tool preset selection cleared.").count()
+}
+
+/// Picking a preset of another tool switches the tool inside the command, which drops the old selection by itself; no
+/// preset left the library, so nothing is announced as cleared. A reset that takes the selected preset out is.
+#[test]
+fn a_pick_of_another_tools_preset_does_not_announce_a_cleared_selection() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut app = app(false);
+    pick(&mut app);
+    let mut h = app_harness(app);
+
+    assert_eq!(clearing_announcements(&mut h, |app| tool_presets::pick(app, "Radial Gradient")), 0);
+    assert_eq!(h.state().ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some("Radial Gradient"), "the new preset is selected");
+
+    let reset = |app: &mut PhotocraftApp| {
+        app.run("tool.presets.reset", json!({"mode": "replace"})).unwrap();
+    };
+    assert_eq!(clearing_announcements(&mut h, reset), 0, "a default preset is still there");
+    h.state_mut().run("tool.presets.new", json!({"name": BRUSH, "tool": "brush", "options": {}})).unwrap();
+    tool_presets::pick(h.state_mut(), BRUSH);
+    assert_eq!(clearing_announcements(&mut h, reset), 1, "a reset that removes the selected preset announces it");
+}
+
+#[test]
+fn stepping_importing_or_defining_a_brush_clears_the_highlight() {
+    let image = photocraft_codecs::Image::from_u8(8, 8, photocraft_codecs::ChannelLayout::Rgba, [0, 0, 0, 255].repeat(64)).unwrap();
+    let png = photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).unwrap();
+    let stamp = json!({"data": photocraft_paint::tile::b64_encode(&png), "fileName": "Stamp.png"});
+    let mut kept = stamp.clone();
+    kept["select"] = json!(false);
+
+    let mut app = app(true);
+    app.run("edit.fill", json!({"contents": "black"})).unwrap();
+    pick(&mut app);
+    app.run("brush.presets.importImage", kept).unwrap();
+    assert_eq!(visible_tool_preset(&app).as_deref(), Some(BRUSH), "an import that picks no brush keeps the highlight");
+    let mut still_highlighted = Vec::new();
+    for (id, params) in [
+        ("tools.nextBrush", json!({})),
+        ("tools.previousBrush", json!({})),
+        ("tools.lastBrush", json!({})),
+        ("tools.firstBrush", json!({})),
+        ("brush.presets.importImage", stamp),
+        ("edit.defineBrushPreset", json!({"name": "Defined"})),
+    ] {
+        // Next and Previous step from the current brush, and do nothing without one.
+        app.run("tools.setBrush", json!({"preset": "Chalk"})).unwrap();
+        pick(&mut app);
+        app.session.tools.current_preset = Some("Chalk".into());
+        app.run(id, params).unwrap();
+        if app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id) {
+            still_highlighted.push(id);
+        }
+    }
+    assert!(still_highlighted.is_empty(), "{still_highlighted:?}");
+}
+
+#[test]
+fn an_abr_import_clears_the_highlight_when_it_picks_a_brush_also_in_the_background() {
+    use craft_psd::abr::{LegacyBrush, LegacyTip, write_v12};
+    let round =
+        LegacyBrush { name: String::new(), spacing: 25, anti_alias: true, tip: LegacyTip::Computed { diameter: 9, hardness: 100, angle: 0, roundness: 100 } };
+    let data = photocraft_paint::tile::b64_encode(&write_v12(2, &[round], true).unwrap());
+    for background in [false, true] {
+        for select in [false, true] {
+            let mut app = app(true);
+            app.background_jobs = background;
+            pick(&mut app);
+            let reply = app.run("brush.presets.importAbr", json!({"data": data, "group": "Kit", "select": select})).unwrap();
+            assert_eq!(crate::jobs_ui::pending_job(&reply).is_some(), background);
+            let ctx = app.ctx().clone();
+            let start = std::time::Instant::now();
+            while !app.session.tools.presets.iter().any(|p| p.group == "Kit") {
+                assert!(start.elapsed() < std::time::Duration::from_secs(10), "the import never landed");
+                crate::jobs_ui::tick(&mut app, &ctx);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id), !select, "background {background}, select {select}");
+        }
+    }
+}
+
+#[test]
 fn toolbar_and_shortcuts_clear_the_highlight() {
     for only in [false, true] {
         let mut app = app(only);
@@ -108,6 +246,28 @@ fn new_rename_and_delete_keep_their_selection_behavior() {
         let ctx = app.ctx().clone();
         crate::dialogs::confirm(&mut app, &ctx, question).unwrap();
         assert!(!app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id));
+    }
+}
+
+/// The Color Picker's Eyedropper is temporary (#27037), while a tool chosen with the picker open owns the tool.
+#[test]
+fn the_color_picker_keeps_the_highlight_until_another_tool_is_chosen() {
+    for target in ["foreground", "background"] {
+        for choose in [false, true] {
+            let mut app = app(true);
+            pick(&mut app);
+            let dialog = crate::color_picker_ui::open(&mut app, target);
+            crate::dialogs::canvas_input::arm_dropper(&mut app, dialog, "sample".into());
+            assert_eq!(app.ui.tool, Tool::Eyedropper);
+            assert!(app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id), "{target}: opening keeps it");
+            if choose {
+                crate::tool_memory::select(&mut app, Tool::Eraser);
+                assert!(!app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id), "{target}: a chosen tool clears it");
+            }
+            crate::dialogs::canvas_input::disarm_dropper(&mut app);
+            assert_eq!(app.ui.tool, if choose { Tool::Eraser } else { Tool::Brush });
+            assert_eq!(app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id), !choose, "{target}: closing changes nothing");
+        }
     }
 }
 

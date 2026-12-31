@@ -37,19 +37,30 @@ fn at_index(doc: &Document, index: u64) -> Result<Entry> {
 
 /// Resolve one typed selector; a group-end index succeeds without selecting a layer.
 pub(crate) fn recorded_layer(s: &Session, selector: &Value) -> Result<Option<LayerId>> {
-    let fields = selector.as_object().filter(|fields| fields.len() == 1).ok_or_else(|| bad("layer reference needs one index or ordinal"))?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
+    recorded_layer_in(&st.doc, st.active_layer, selector)
+}
+
+/// [`recorded_layer`] in `doc`, whose targeted layer (for the `Trgt`, `Frwr` and `Bckw` ordinals) is `active`.
+pub(crate) fn recorded_layer_in(doc: &Document, active: Option<LayerId>, selector: &Value) -> Result<Option<LayerId>> {
+    let fields = selector.as_object().filter(|fields| fields.len() == 1).ok_or_else(|| bad("layer reference needs one index, ordinal or psdId"))?;
+    // A recorded layer id: the id the layer has in the PSD file, unknown in other documents.
+    if let Some(id) = fields.get("psdId") {
+        let id = id.as_u64().and_then(|id| u32::try_from(id).ok()).ok_or_else(|| bad("psdId must be a layer id from 0 to 4294967295"))?;
+        let layers = doc.walk();
+        return layers.iter().find(|(_, _, l)| l.psd_id == Some(id)).map(|(_, _, l)| Some(l.id)).ok_or_else(|| bad(format!("no layer with PSD layer id {id}")));
+    }
     if let Some(index) = fields.get("index") {
         let index = index.as_u64().ok_or_else(|| bad("layer index must be a non-negative integer"))?;
-        return Ok(match at_index(&st.doc, index)? {
+        return Ok(match at_index(doc, index)? {
             Entry::Layer(id) => Some(id),
             Entry::GroupEnd(_) => None,
         });
     }
     let ordinal = fields.get("ordinal").and_then(Value::as_str).ok_or_else(|| bad("layer reference needs an index or ordinal"))?;
-    let rows: Vec<_> = stack(&st.doc).into_iter().filter_map(|entry| if let Entry::Layer(id) = entry { Some(id) } else { None }).collect();
+    let rows: Vec<_> = stack(doc).into_iter().filter_map(|entry| if let Entry::Layer(id) = entry { Some(id) } else { None }).collect();
     let last = rows.len().checked_sub(1).ok_or_else(|| bad("the document has no layers"))?;
-    let current = st.active_layer.and_then(|id| rows.iter().position(|layer| *layer == id));
+    let current = active.and_then(|id| rows.iter().position(|layer| *layer == id));
     let target = match ordinal {
         "Frnt" => last,
         "Back" => 0,

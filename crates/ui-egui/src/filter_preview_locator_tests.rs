@@ -187,7 +187,9 @@ fn a_tool_gesture_begun_before_the_dialog_still_ends_under_it() {
     pointer(&mut h, json!([{"kind": "up", "x": 220, "y": 200}]));
     assert!(!crate::canvas::testing::in_gesture(h.state()), "the release reached the Brush");
     assert_eq!(edits(&h).1, before.1 + 1, "the stroke is one history step");
-    assert!(painted(&h, 175..185, 195..205), "the moves under the dialog reached the stroke");
+    let points = journal_points(h.state(), "paint.stroke");
+    assert!(points.contains(&[180.0, 200.0]) && points.contains(&[220.0, 200.0]), "the moves under the dialog reached the stroke: {points:?}");
+    assert!(painted(&h, 135..145, 95..105), "the stroke painted");
     assert!(near(centre(&h), [200.0, 150.0]), "the stroke's moves and release are not locator presses: {:?}", centre(&h));
 }
 
@@ -276,4 +278,10 @@ fn smart_sharpen_refines_both_a_quick_edit_and_a_released_slider() {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     assert_eq!(edits(&h), before);
+}
+
+/// The points of the last committed `cmd`, as `[x, y]`.
+fn journal_points(app: &PhotocraftApp, cmd: &str) -> Vec<[f64; 2]> {
+    let (_, p) = app.session.journal.iter().rev().find(|(id, _)| id == cmd).cloned().expect("a committed stroke");
+    p["points"].as_array().unwrap().iter().map(|q| [q[0].as_f64().unwrap(), q[1].as_f64().unwrap()]).collect()
 }

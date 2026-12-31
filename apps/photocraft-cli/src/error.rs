@@ -19,8 +19,14 @@ pub(crate) enum CliError {
     Actions(#[from] ActionsError),
     #[error("{}: {source}", path.display())]
     ReadDir { path: PathBuf, source: std::io::Error },
+    /// A `--commands` file starts a `run` that has no <FILE> or --new with something other than a merge.
+    #[error(transparent)]
+    RunSource(#[from] crate::args::RunSourceRequired),
     #[error("--params must follow a --cmd")]
     ParamsBeforeCmd,
+    /// A `--cmd` value that carries its parameters (#8673); both parts are shortened already.
+    #[error("--cmd takes only a command id; pass the parameters with --params: --cmd {id} --params '{params}'")]
+    InlineParams { id: String, params: String },
     #[error("--new: {0}")]
     New(#[source] AutomationError),
     #[error("`{id}`: {source}")]
@@ -36,6 +42,9 @@ pub(crate) enum CliError {
     Naming(String),
     #[error("{0}")]
     BatchOption(String),
+    /// A path the engine command takes as JSON text: the command line took it as a native path.
+    #[error("{what} must be valid UTF-8: {path:?}")]
+    PathNotUtf8 { what: &'static str, path: PathBuf },
     #[error("{0} file(s) failed")]
     FilesFailed(usize),
     #[error("invalid value '{0}' for 'PHOTOCRAFT_GPU': expected '1' or '0'")]

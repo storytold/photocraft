@@ -1,10 +1,13 @@
+use std::num::NonZeroIsize;
+
 use craft::behavior::EditEvent;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Outcome as _, Props as _, Show as _};
-use craft::ui::dialog::{DialogId, DialogResult, StackDialog as _};
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, NumberUnit, Param, ParamKind};
+use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, NumberUnit, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::requests::PathKind;
+use craft::ui::runtime::windows::WindowHost;
 use craft_print::ui::{
     Destination, DriverControls, Duplex, HostedPrint, PrintAnswer, PrintFinish, PrintLayout, PrintMarks, PrintSection, PrintSheet, Printer, Settings, State,
 };
@@ -17,6 +20,37 @@ const COMMAND: &str = "file.print";
 
 /// Keys of `file.print` that the print panel's `Settings` carries instead of a section row.
 const SETTINGS_KEYS: [&str; 4] = ["printer", "copies", "duplex", "grayscale"];
+
+/// The action the Functions section's Bleed... button files.
+const BLEED_ACTION: &str = "bleed";
+
+/// The Bleed dialog's key. It runs no command: OK writes `bleed` into the Print dialog.
+const BLEED_KEY: &str = "file.print.bleed";
+
+/// The action the Printing Marks section's Edit... button files.
+const DESCRIPTION_ACTION: &str = "editDescription";
+
+/// The Edit Description dialog's key. It runs no command of its own: OK runs `file.fileInfo` with the description.
+const DESCRIPTION_KEY: &str = "file.print.description";
+/// Where the Print dialog keeps the description typed in Edit Description until the dialog is answered, and the id of
+/// the document it was typed for. Neither is a `file.print` parameter (`print_params` leaves them out).
+const DESCRIPTION_PENDING: &str = "descriptionPending";
+const DESCRIPTION_PENDING_DOC: &str = "descriptionPendingDoc";
+/// The document Edit... was pressed on, kept while Edit Description is open: its text belongs to that document even if
+/// another becomes active meanwhile.
+const DESCRIPTION_EDIT_DOC: &str = "descriptionEditDoc";
+/// The File Info description Edit Description opened on, kept while it is open and absent when it opened on a staged
+/// draft: an OK on exactly that text is no edit, even if File Info's description has changed since.
+const DESCRIPTION_EDIT_SHOWN: &str = "descriptionEditShown";
+/// 1 when an automation client answered Edit Description with OK: the write at Print or Done then goes through the
+/// automation policy for `file.fileInfo`, as that client's own write would, whoever presses Print.
+const DESCRIPTION_PENDING_AUTOMATION: &str = "descriptionPendingAutomation";
+/// 1 in Edit Description's answer when its Description field was set from outside (the control channel, an action step)
+/// rather than typed: a client's edit, whoever then presses OK.
+const DESCRIPTION_SET_BY_CLIENT: &str = "descriptionSetByClient";
+
+/// The widest bleed the Bleed dialog takes, in inches (76.20 mm, measured).
+const MAX_BLEED_INCHES: f64 = 3.0;
 
 /// Number fields: a remembered whole number (`100`) is still a number field's value.
 const NUMERIC_KEYS: [&str; 4] = ["top", "left", "scale", "bleed"];
@@ -102,7 +136,13 @@ fn write_settings(fields: &mut DialogFields, settings: &Settings) {
 /// missing fields with defaults. The printer list is asked for by the dialog's first pass
 /// (`take`). Returns the dialog's id without submitting a print job.
 pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
-    let last = photocraft_engine::print_cmds::last_print(&app.session);
+    // A new dialog must never inherit a previous discovery answer.
+    app.printer_discovery = None;
+    let cmyk = app.session.active().is_some_and(|state| state.doc.mode == photocraft_doc::ColorMode::Cmyk);
+    let mut last = photocraft_engine::print_cmds::last_print(&app.session);
+    if let Some(last) = &mut last {
+        photocraft_engine::print_cmds::fit_color_handling(last, cmyk);
+    }
     let mut fields = DialogFields::new();
     let mut state = State::default();
     let mut paper = Value::String("letter".into());
@@ -133,7 +173,7 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
     for (k, v) in [
         ("orientation", FieldValue::Text("portrait".into())),
         ("colorHandling", FieldValue::Text("printerManages".into())),
-        ("printerProfile", FieldValue::Text("coated-cmyk".into())),
+        ("printerProfile", FieldValue::Text(photocraft_engine::print_cmds::DEFAULT_PRINTER_PROFILE.into())),
         ("intent", FieldValue::Text("relative".into())),
         ("bpc", FieldValue::Bool(true)),
         ("center", FieldValue::Bool(true)),
@@ -147,26 +187,19 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
         ("description", FieldValue::Bool(false)),
         ("labels", FieldValue::Bool(false)),
         ("emulsionDown", FieldValue::Bool(false)),
+        ("bleed", FieldValue::Number(0.0)),
         ("output", FieldValue::Text(String::new())),
     ] {
         if !fields.contains(k) {
             fields.set(k, v);
         }
     }
-    let cmyk = app.session.active().is_some_and(|state| state.doc.mode == photocraft_doc::ColorMode::Cmyk);
-    if !cmyk && fields.text("colorHandling") == Some("separations") {
-        fields.set("colorHandling", FieldValue::Text("photocraftManages".into()));
-    }
     write_settings(&mut fields, &state.settings);
     let document_profile = app.session.active().map(|state| {
         let doc = &state.doc;
-        if doc.icc_profile.is_some() {
-            Label::from(crate::panels::chrome_ui::profile_name(doc))
-        } else if doc.mode == photocraft_doc::ColorMode::Lab {
-            Label::from(tl!("Lab Color"))
-        } else {
-            Label::from(tl!(crate::canvas::mode_label(doc)))
-        }
+        // A tagged document by its profile's name; an untagged one as "Untagged RGB" (Lab: "Lab Color"), as the
+        // status bar names it.
+        Label::from(crate::panels::chrome_ui::profile_name(doc))
     });
     let sections = sections(&fields, document_profile, cmyk);
     // Properties… opens the printer driver's own settings where craft-print can show them (Windows, #21486).
@@ -190,11 +223,19 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
 }
 
 /// Properties…: the printer driver's own settings for this job (paper type, print quality, borderless), shown by
-/// `run` (the driver's dialog), opened on the settings chosen before. The settings it returns go into
-/// `printerSettings`, which `file.print` hands the driver; Cancel, or OK with nothing changed, keeps the earlier
-/// ones. A failure, or a spooler busy with another print, shows under the preview.
-pub(super) fn driver_properties(app: &mut PhotocraftApp, run: impl FnOnce(&mut craft_print::Job) -> Result<bool, craft_print::Error>) {
+/// `run` (the driver's dialog), owned by the Print window and opened on the settings chosen before.
+/// The settings it returns go into `printerSettings`, which `file.print` hands the driver. Cancel or OK with
+/// nothing changed keeps the earlier settings. A failure or busy spooler shows under the preview.
+pub(super) fn driver_properties(
+    app: &mut PhotocraftApp,
+    parent: Option<NonZeroIsize>,
+    run: impl FnOnce(&mut craft_print::Job, NonZeroIsize) -> Result<bool, craft_print::Error>,
+) {
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
+    let Some(parent) = parent else {
+        dialog.set_message(Some(Label::from(tl!("Printer Properties needs an open PhotoCraft window."))));
+        return;
+    };
     let settings = &dialog.state().settings;
     let chosen = match &settings.destination {
         Destination::Printer(name) if !name.is_empty() => Some(name.clone()),
@@ -208,12 +249,23 @@ pub(super) fn driver_properties(app: &mut PhotocraftApp, run: impl FnOnce(&mut c
         let printer = chosen.or_else(|| craft_print::rgb::default_printer().ok().flatten());
         let driver_settings = printer.clone().zip(earlier).map(|(name, dev_mode)| craft_print::DriverSettings::new(name, dev_mode));
         let mut job = craft_print::Job { printer, copies, collate, driver_settings, ..craft_print::Job::default() };
-        run(&mut job).map(|changed| changed.then_some(job.driver_settings).flatten())
+        let chosen = run(&mut job, parent).map(|changed| changed.then_some(job.driver_settings).flatten());
+        // The paper the driver will print on, while the spooler is held for asking the driver.
+        chosen.map(|chosen| {
+            chosen.map(|settings| {
+                let paper = driver_paper(settings.printer(), settings.dev_mode());
+                (settings, paper)
+            })
+        })
     });
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
     match outcome {
-        Some(Ok(Some(chosen))) => {
+        Some(Ok(Some((chosen, paper)))) => {
             dialog.fields_mut().set("printerSettings", FieldValue::Text(chosen.dev_mode().to_hex()));
+            // The paper chosen in the driver becomes the layout's, as `file.print` refuses a layout on another paper (#23929).
+            if let Some(paper) = paper {
+                set_paper(dialog.fields_mut(), paper);
+            }
             if let Some(owner) = owner {
                 dialog.fields_mut().set("printer", FieldValue::Text(owner));
             }
@@ -223,6 +275,36 @@ pub(super) fn driver_properties(app: &mut PhotocraftApp, run: impl FnOnce(&mut c
         Some(Err(e)) => dialog.set_message(Some(Label::from(e.to_string()))),
         None => dialog.set_message(Some(Label::from(photocraft_engine::print_cmds::SPOOLER_BUSY))),
     }
+}
+
+/// The portrait paper in points that driver settings print on: read from the settings themselves, or, for a driver's
+/// own form they name by its code alone, asked of the driver (Windows only; nothing where printing is turned off).
+fn driver_paper(printer: &str, settings: &craft_print::rgb::DevMode) -> Option<(f64, f64)> {
+    use photocraft_engine::print_cmds::{printing_disabled, settings_landscape, settings_paper};
+    settings_paper(settings).or_else(|| {
+        if printing_disabled() {
+            return None;
+        }
+        let (w, h) = craft_print::rgb::page(printer, Some(settings)).ok()?.paper;
+        // The driver's page is turned with the settings; the layout's paper is portrait, with its own orientation.
+        Some(if settings_landscape(settings) { (h, w) } else { (w, h) })
+    })
+}
+
+/// Sets the dialog's paper rows to `paper` (portrait points): the named paper of that size, or Custom at the exact
+/// size. A driver rounds its size to a tenth of a millimetre, so a named paper matches within 0.3 pt; a nearby other
+/// paper (10 × 15 cm beside 4 × 6 in, up to 6.8 pt apart) stays Custom at the driver's size.
+fn set_paper(fields: &mut DialogFields, (w, h): (f64, f64)) {
+    let near = |a: f64, b: f64| (a - b).abs() <= 0.3;
+    let named = photocraft_engine::print_cmds::PAPERS.iter().find(|p| near(p.1, w) && near(p.2, h));
+    let round = |v: f64| (v * 100.0).round() / 100.0;
+    let (name, w, h) = match named {
+        Some(p) => (p.0.to_string(), p.1, p.2),
+        None => ("custom".to_string(), round(w), round(h)),
+    };
+    fields.set("paper", FieldValue::Text(name));
+    fields.set("paperWidth", FieldValue::Number(w));
+    fields.set("paperHeight", FieldValue::Number(h));
 }
 
 /// The dialog's sections under the printer panel, as rows over today's `file.print` keys.
@@ -243,6 +325,8 @@ fn sections(fields: &DialogFields, document_profile: Option<Label>, cmyk: bool) 
         ("display-p3".into(), tl!("Display P3").into()),
         ("gray-gamma-2.2".into(), tl!("Gray Gamma 2.2").into()),
     ];
+    // A separator line before the first installed or remembered profile, after the built-ins (#9851).
+    let built_in = profiles.len();
     profiles.extend(
         photocraft_engine::installed_profiles::installed()
             .into_iter()
@@ -356,6 +440,7 @@ fn sections(fields: &DialogFields, document_profile: Option<Label>, cmyk: bool) 
                 .disabled_options((!cmyk).then_some(separations)),
                 managed(
                     Param::new("printerProfile", tl!("Printer Profile"), ParamKind::choice(profiles, Some("coated-cmyk".into())))
+                        .separated_at(built_in)
                         .enabled_when("colorHandling", photocraft_manages),
                 ),
                 managed(
@@ -396,8 +481,9 @@ fn sections(fields: &DialogFields, document_profile: Option<Label>, cmyk: bool) 
                 mark("registrationMarks", tl!("Registration Marks")),
             ],
         )
-        .folded(false),
-        PrintSection::new(tl!("Functions"), vec![mark("emulsionDown", tl!("Emulsion Down"))]).folded(false),
+        .folded(false)
+        .button(DESCRIPTION_ACTION, tl!("Edit..."), true),
+        PrintSection::new(tl!("Functions"), vec![mark("emulsionDown", tl!("Emulsion Down"))]).folded(false).button(BLEED_ACTION, tl!("Bleed..."), true),
         PrintSection::new(
             tl!("Save as PDF"),
             vec![Param::new("output", tl!("Save as PDF"), ParamKind::text("")).hint(tl!("(print to the printer)")).browse(PathKind::SaveFile)],
@@ -407,8 +493,8 @@ fn sections(fields: &DialogFields, document_profile: Option<Label>, cmyk: bool) 
 }
 
 #[cfg(test)]
-#[path = "../../../tests/it/print_color_section_layout.rs"]
-mod print_color_section_layout;
+#[path = "print_color_section_layout_tests.rs"]
+mod print_color_section_layout_tests;
 
 /// The system's printers, as the engine lists them without waiting: the driver list where the
 /// driver API answers (Windows), else the spooler's.
@@ -428,13 +514,32 @@ fn take_printer_lists(app: &mut PhotocraftApp) -> Vec<Printer> {
 /// without the chosen printer replaces it (an empty list leaves no printer chosen), and the driver settings of the
 /// replaced printer are dropped. With no printer chosen (the system's default), the driver settings stay.
 fn refresh_printers(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    // The browser has no discovery worker; it takes the engine's list below, which is empty there.
+    if cfg!(not(target_arch = "wasm32")) && photocraft_engine::print_cmds::PrintExt::printer_source(&*app.session).is_none() {
+        if app.printer_discovery.is_some() {
+            return;
+        }
+        match super::PrinterDiscovery::start() {
+            Ok(ticket) => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                if let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>()
+                    && dialog.listen(rx)
+                {
+                    app.printer_discovery = Some((tx, ticket));
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                }
+            }
+            Err(error) => printer_discovery_error(app, ctx, error),
+        }
+        return;
+    }
+
     let (list, listed) = match photocraft_engine::print_cmds::try_with_spooler(|| take_printer_lists(app)) {
         Some(list) => (list, true),
         None => (take_printer_lists(app), false),
     };
     if let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() {
-        let chosen = dialog.json_fields().and_then(|f| f.get("printer").and_then(Value::as_str).map(str::to_owned)).unwrap_or_default();
-        let missing = !chosen.is_empty() && !list.iter().any(|p| p.name == chosen);
+        let missing = chosen_printer_missing(dialog, &list);
         let replaces = listed && missing;
         if listed || !missing {
             let (tx, rx) = std::sync::mpsc::channel();
@@ -447,6 +552,62 @@ fn refresh_printers(app: &mut PhotocraftApp, ctx: &egui::Context) {
             dialog.request_refresh();
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
+    }
+}
+
+/// Whether `list` leaves out the dialog's chosen printer (with none chosen, the system's default, it does not). A fresh
+/// list that leaves it out replaces it, and the driver settings chosen for it go with it.
+fn chosen_printer_missing(dialog: &HostedPrint, list: &[Printer]) -> bool {
+    let chosen = dialog.json_fields().and_then(|f| f.get("printer").and_then(Value::as_str).map(str::to_owned)).unwrap_or_default();
+    !chosen.is_empty() && !list.iter().any(|p| p.name == chosen)
+}
+
+fn printer_discovery_error(app: &mut PhotocraftApp, ctx: &egui::Context, error: String) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("last_printer_discovery_error"), error.clone()));
+    app.ui.status = error;
+    app.ui.status_error = true;
+}
+
+fn clear_printer_discovery_error(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let id = egui::Id::unique("last_printer_discovery_error");
+    let previous = ctx.data_mut(|data| {
+        let previous = data.get_temp::<String>(id);
+        data.remove_temp::<String>(id);
+        previous
+    });
+    // Other work may have set a newer status while the printer request was running.
+    if app.ui.status_error && previous.as_deref() == Some(app.ui.status.as_str()) {
+        app.ui.status.clear();
+        app.ui.status_error = false;
+    }
+}
+
+// Forward only the current dialog's answer. The shared panel owns pending/selection
+// state and notices a disconnected channel on failure or cancellation.
+fn poll_printers(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let Some((_, ticket)) = &app.printer_discovery else { return };
+    let Some(answer) = ticket.poll() else {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        return;
+    };
+    let Some((tx, _)) = app.printer_discovery.take() else { return };
+    match answer {
+        Ok((system, native)) => {
+            let list = match native {
+                Ok(list) => default_first(list.into_iter().map(|p| (p.name, p.default)).collect()),
+                Err(_) => printer_list(system.get("printers")),
+            };
+            // A discovered list is fresh: when it replaces the chosen printer, that printer's driver settings go, as
+            // in `refresh_printers`.
+            let replaces = app.framework.dialogs.get_mut::<HostedPrint>().is_some_and(|dialog| chosen_printer_missing(dialog, &list));
+            if tx.send(list).is_ok() {
+                if replaces && let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() {
+                    dialog.fields_mut().remove("printerSettings");
+                }
+                clear_printer_discovery_error(app, ctx);
+            }
+        }
+        Err(error) => printer_discovery_error(app, ctx, error),
     }
 }
 
@@ -597,13 +758,25 @@ fn build_sheet(ctx: &egui::Context, doc: &photocraft_doc::Document, revision: u6
 /// The sheet is rebuilt only when the fields' parameters or the document's revision differ from
 /// the last sheet's; the open dialog gets it every pass.
 pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    take_bleed(app);
+    take_description(app);
     match app.framework.dialogs.take::<HostedPrint>() {
-        Some(DialogResult::Ok(answer)) => return finish(app, answer),
-        Some(DialogResult::Cancel) => return,
-        // `DialogResult` is non-exhaustive; a result this code does not know files nothing.
-        Some(_) => return,
+        Some(DialogResult::Ok(answer)) => {
+            app.printer_discovery = None;
+            return finish(app, answer);
+        }
+        // Cancellation and unrecognized terminal results both release the discovery ticket.
+        Some(_) => {
+            app.printer_discovery = None;
+            return;
+        }
         None => {}
     }
+    if app.framework.dialogs.get_mut::<HostedPrint>().is_none() {
+        app.printer_discovery = None;
+        return;
+    }
+    poll_printers(app, ctx);
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
     let refresh = dialog.take_refresh();
     let properties = dialog.take_settings_clicked();
@@ -619,14 +792,24 @@ pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             dialog.fields_mut().set("printer", FieldValue::Text(name));
         }
     }
+    let action = dialog.take_action();
+    let bleed = action.as_deref() == Some(BLEED_ACTION);
+    let describe = action.as_deref() == Some(DESCRIPTION_ACTION);
     let moves = dialog.take_moves();
     let browse = dialog.requests_mut().take_path();
     let mut fields = dialog.fields_mut().clone();
     if refresh {
         refresh_printers(app, ctx);
     }
+    if bleed {
+        open_bleed(app);
+    }
+    if describe {
+        open_description(app);
+    }
     if properties {
-        driver_properties(app, |job| craft_print::driver_settings_dialog(job, None));
+        let parent = WindowHost::of(ctx).main_window_handle();
+        driver_properties(app, parent, |job, parent| craft_print::driver_settings_dialog(job, Some(parent.get())));
     }
     let Some((doc, revision)) = app.session.active().map(|d| (d.doc.clone(), d.revision)) else { return };
     let mut moved = false;
@@ -682,12 +865,338 @@ pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
+/// The Bleed dialog over the Print dialog: a Width field in Inches, Millimeters or Points (Millimeters first shown), its
+/// value kept in inches. Its own type, so its answer comes to Print (`take_bleed`) and not to the command forms' runner.
+struct BleedDialog(HostedParamDialog);
+
+impl StackDialog for BleedDialog {
+    type Result = ParamResult;
+
+    fn id(&self) -> DialogId {
+        StackDialog::id(&self.0)
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, stack: &DialogStack) -> Option<DialogResult<ParamResult>> {
+        StackDialog::show(&mut self.0, ui, stack)
+    }
+
+    fn key(&self) -> Option<&str> {
+        StackDialog::key(&self.0)
+    }
+
+    fn confirm(&mut self, ctx: &egui::Context) -> Option<ParamResult> {
+        StackDialog::confirm(&mut self.0, ctx)
+    }
+
+    fn json_fields(&self) -> Option<Value> {
+        StackDialog::json_fields(&self.0)
+    }
+
+    fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
+        StackDialog::set_json_field(&mut self.0, ctx, field, value)
+    }
+
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
+        StackDialog::set_json_fields(&mut self.0, ctx, fields)
+    }
+
+    fn cancelled(&mut self, ctx: &egui::Context) {
+        StackDialog::cancelled(&mut self.0, ctx);
+    }
+}
+
+/// Bleed...: opens the Bleed dialog on the Print dialog's bleed.
+fn open_bleed(app: &mut PhotocraftApp) -> Option<DialogId> {
+    let bleed = app.framework.dialogs.get::<HostedPrint>()?.fields().number("bleed").unwrap_or(0.0);
+    let units = vec![
+        NumberUnit::new("in", UnitKind::Inches, tl!("Inches"), 1.0),
+        NumberUnit::new("mm", UnitKind::Millimetres, tl!("Millimeters"), 1.0 / 25.4),
+        NumberUnit::new("pt", UnitKind::Points, tl!("Points"), 1.0 / 72.0),
+    ];
+    let width = Param::number_with_units("width", tl!("Width"), 0.0, 0.01, 2, units).bounds(Some(0.0), Some(MAX_BLEED_INCHES)).default_unit("mm");
+    let rows = vec![width];
+    let dialog = HostedParamDialog::new(app.ctx(), BLEED_KEY, DialogFields::from_pairs([("width", bleed)]), move |fields| {
+        ParamDialog::new(BLEED_KEY, tl!("Bleed"), rows.clone()).values(Bind::bound(fields))
+    });
+    Some(app.framework.dialogs.open(BleedDialog(dialog)))
+}
+
+/// Answers the Bleed dialog: a clamped value shows its range alert, OK sets the Print dialog's `bleed` (inches) unless
+/// the engine refuses the layout it gives, Cancel keeps it.
+fn take_bleed(app: &mut PhotocraftApp) {
+    if let Some(alert) = app.framework.dialogs.get_mut::<BleedDialog>().and_then(|dialog| dialog.0.take_range_alert()) {
+        crate::dialogs::alerts::show(app, alert);
+    }
+    let Some(DialogResult::Ok(result)) = app.framework.dialogs.take::<BleedDialog>() else { return };
+    let Some(width) = result.fields.number("width") else { return };
+    let Some(print) = app.framework.dialogs.get::<HostedPrint>() else { return };
+    let mut fields = print.fields().clone();
+    fields.set("bleed", FieldValue::Number(width.clamp(0.0, MAX_BLEED_INCHES)));
+    // A bleed that leaves no image inside the trim is the engine's to refuse: the alert names the widest one it takes,
+    // in the unit the Bleed dialog shows, and the bleed stays.
+    let refused = app.session.active().and_then(|state| photocraft_engine::print_cmds::layout(&state.doc, &print_params(&fields), COMMAND).err());
+    match refused {
+        Some(_) => {
+            let (factor, unit) = bleed_unit(result.fields.text("width.unit"));
+            let widest = app.session.active().and_then(|state| widest_bleed(&state.doc, &fields, factor));
+            crate::dialogs::alerts::alert(app, bleed_refusal(widest, &unit));
+        }
+        None => {
+            if let (Some(print), Some(bleed)) = (app.framework.dialogs.get_mut::<HostedPrint>(), fields.get("bleed")) {
+                print.fields_mut().set("bleed", bleed.clone());
+            }
+        }
+    }
+}
+
+/// The Bleed dialog's units as (id, base per shown unit, name): the dialog stores `shown * factor` inches.
+fn bleed_unit(unit: Option<&str>) -> (f64, String) {
+    match unit {
+        Some("in") => (1.0, tl!("in").to_string()),
+        Some("pt") => (1.0 / 72.0, tl!("pt").to_string()),
+        _ => (1.0 / 25.4, tl!("mm").to_string()),
+    }
+}
+
+/// The widest bleed `fields` lays out with, as a width of two decimals in a unit that is `factor` inches. It starts
+/// from the engine's limit (a bleed under half the printed image's shorter side) and steps down one displayed
+/// increment while the engine's own layout refuses the width as the dialog stores it, so typing the result is taken.
+/// `None` when the layout fails without any bleed, so the bleed is not what it refuses.
+fn widest_bleed(doc: &photocraft_doc::Document, fields: &DialogFields, factor: f64) -> Option<f64> {
+    let mut fields = fields.clone();
+    let mut fits = |hundredths: f64| {
+        fields.set("bleed", FieldValue::Number(hundredths / 100.0 * factor));
+        photocraft_engine::print_cmds::layout(doc, &print_params(&fields), COMMAND)
+    };
+    let layout = fits(0.0).ok()?;
+    let half_side = layout.rect.2.min(layout.rect.3) / 72.0 / 2.0;
+    let mut hundredths = ((half_side / factor * 100.0).ceil() - 1.0).max(0.0);
+    while hundredths > 0.0 && fits(hundredths).is_err() {
+        hundredths -= 1.0;
+    }
+    Some(hundredths / 100.0)
+}
+
+/// The alert for a bleed the engine refuses, in the Bleed dialog's own unit (`unit`, its Width's unit id: Millimeters
+/// when it names none) and not the engine's inches. The limit is the widest width of two decimals the engine takes, and a print that takes none says to enter 0.
+fn bleed_refusal(widest: Option<f64>, unit: &str) -> String {
+    let Some(widest) = widest else { return tl!("This bleed does not fit the print layout.").to_string() };
+    // Not even the narrowest width fits: zero is the one the engine takes, and "0.00 or less" would read as a width
+    // to type.
+    if widest <= 0.0 {
+        return crate::i18n::fmt(tl!("Any bleed leaves no image inside the trim at this print size. Enter 0 {unit} for no bleed."), &[("unit", unit)]);
+    }
+    crate::i18n::fmt(
+        tl!("A bleed this wide leaves no image inside the trim. Use a width of {limit} {unit} or less."),
+        &[("limit", &format!("{widest:.2}")), ("unit", unit)],
+    )
+}
+
+#[cfg(test)]
+#[path = "../../../tests/it/print_bleed_button.rs"]
+mod print_bleed_button;
+
+/// The Edit Description dialog over the Print dialog: one multi-line Description field holding the document's File
+/// Info description. Its own type, so its answer comes to Print (`take_description`) and not to the command forms' runner.
+///
+/// A set of the Description field that does not come from typing (the control channel, an action step) is an automation
+/// client's edit: its answer carries [`DESCRIPTION_SET_BY_CLIENT`], and the text keeps that authority whoever presses OK.
+struct DescriptionDialog(HostedParamDialog, bool);
+
+impl DescriptionDialog {
+    /// `result` with the mark of a client's edit when the field was set from outside.
+    fn marked(&self, mut result: ParamResult) -> ParamResult {
+        if self.1 {
+            result.fields.set(DESCRIPTION_SET_BY_CLIENT, FieldValue::Number(1.0));
+        }
+        result
+    }
+}
+
+impl StackDialog for DescriptionDialog {
+    type Result = ParamResult;
+
+    fn id(&self) -> DialogId {
+        StackDialog::id(&self.0)
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, stack: &DialogStack) -> Option<DialogResult<ParamResult>> {
+        match StackDialog::show(&mut self.0, ui, stack) {
+            Some(DialogResult::Ok(result)) => Some(DialogResult::Ok(self.marked(result))),
+            other => other,
+        }
+    }
+
+    fn key(&self) -> Option<&str> {
+        StackDialog::key(&self.0)
+    }
+
+    fn confirm(&mut self, ctx: &egui::Context) -> Option<ParamResult> {
+        StackDialog::confirm(&mut self.0, ctx).map(|result| self.marked(result))
+    }
+
+    fn json_fields(&self) -> Option<Value> {
+        StackDialog::json_fields(&self.0)
+    }
+
+    fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
+        let set = StackDialog::set_json_field(&mut self.0, ctx, field, value);
+        self.1 |= set.is_ok() && field == "description";
+        set
+    }
+
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
+        let set = StackDialog::set_json_fields(&mut self.0, ctx, fields);
+        self.1 |= set.is_ok() && fields.iter().any(|(field, _)| field == "description");
+        set
+    }
+
+    fn cancelled(&mut self, ctx: &egui::Context) {
+        StackDialog::cancelled(&mut self.0, ctx);
+    }
+}
+
+/// The File Info description of the open document `doc`, empty when it has none or the document is gone.
+fn description_of(app: &PhotocraftApp, doc: photocraft_doc::DocId) -> String {
+    app.session
+        .tracked(doc)
+        .and_then(|state| photocraft_engine::file_cmds::read_file_info(state.doc.metadata.xmp.as_deref())["description"].as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// The active document's File Info description, empty when it has none.
+fn document_description(app: &PhotocraftApp) -> String {
+    app.session.active().map(|state| description_of(app, state.doc.id)).unwrap_or_default()
+}
+
+/// Edit...: opens the Edit Description dialog on the document's File Info description.
+fn open_description(app: &mut PhotocraftApp) -> Option<DialogId> {
+    let doc = app.session.active()?.doc.id.0;
+    if let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() {
+        dialog.fields_mut().set(DESCRIPTION_EDIT_DOC, FieldValue::Number(doc as f64));
+    }
+    let staged = pending_description(app);
+    let description = staged.clone().unwrap_or_else(|| document_description(app));
+    if let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() {
+        if staged.is_some() {
+            dialog.fields_mut().remove(DESCRIPTION_EDIT_SHOWN);
+        } else {
+            dialog.fields_mut().set(DESCRIPTION_EDIT_SHOWN, FieldValue::Text(description.clone()));
+        }
+    }
+    let rows = vec![Param::new("description", tl!("Description"), ParamKind::text("")).multiline(5)];
+    let dialog = HostedParamDialog::new(app.ctx(), DESCRIPTION_KEY, DialogFields::from_pairs([("description", description)]), move |fields| {
+        ParamDialog::new(DESCRIPTION_KEY, tl!("Edit Description"), rows.clone()).values(Bind::bound(fields))
+    });
+    Some(app.framework.dialogs.open(DescriptionDialog(dialog, false)))
+}
+
+/// The text typed in Edit Description for the active document and not yet written, while the Print dialog is open.
+fn pending_description(app: &PhotocraftApp) -> Option<String> {
+    let doc = app.session.active()?.doc.id.0;
+    let dialog = app.framework.dialogs.get::<HostedPrint>()?;
+    let fields = dialog.fields();
+    (fields.number(DESCRIPTION_PENDING_DOC) == Some(doc as f64)).then(|| fields.text(DESCRIPTION_PENDING).map(str::to_owned)).flatten()
+}
+
+/// Answers the Edit Description dialog: OK keeps the text in the Print dialog, which writes it to the document's File
+/// Info through `file.fileInfo` (one undoable change, as File Info makes) when it is answered with Print or Done;
+/// cancelling the Print dialog leaves the description as it was (#26039). Cancel here changes nothing. Text that
+/// differs from the stored description only by surrounding whitespace is no change: File Info trims what it stores.
+fn take_description(app: &mut PhotocraftApp) {
+    let Some(DialogResult::Ok(result)) = app.framework.dialogs.take::<DescriptionDialog>() else { return };
+    let text = result.fields.text("description").unwrap_or_default().to_string();
+    let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
+    let Some(doc) = dialog.fields().number(DESCRIPTION_EDIT_DOC).map(|doc| doc as u64) else { return };
+    // The text the editor opened on, handed back as it was, is no edit even when File Info's description moved on while
+    // it was open: staging it would overwrite that newer description at Print or Done. Surrounding whitespace is no edit
+    // either (File Info trims what it stores), so the two are compared trimmed.
+    let shown = dialog.fields().text(DESCRIPTION_EDIT_SHOWN).map(str::to_owned);
+    dialog.fields_mut().remove(DESCRIPTION_EDIT_SHOWN);
+    if shown.as_deref().is_some_and(|shown| shown.trim() == text.trim()) {
+        return;
+    }
+    let unchanged = text.trim() == description_of(app, photocraft_doc::DocId(doc));
+    // The text is an automation client's when OK came from one, or when the client set the field and a person pressed OK.
+    let automated = app.automation_input || result.fields.number(DESCRIPTION_SET_BY_CLIENT) == Some(1.0);
+    let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
+    let fields = dialog.fields_mut();
+    // An OK on the staged text as it stands is no new edit: the draft keeps the authority it was confirmed under.
+    let same_draft =
+        fields.number(DESCRIPTION_PENDING_DOC) == Some(doc as f64) && fields.text(DESCRIPTION_PENDING).is_some_and(|staged| staged.trim() == text.trim());
+    let automated = automated || (same_draft && fields.number(DESCRIPTION_PENDING_AUTOMATION) == Some(1.0));
+    if unchanged {
+        // Only the draft of this document: an untouched OK on another one leaves a draft staged for the first.
+        if fields.number(DESCRIPTION_PENDING_DOC) == Some(doc as f64) {
+            fields.remove(DESCRIPTION_PENDING);
+            fields.remove(DESCRIPTION_PENDING_DOC);
+            fields.remove(DESCRIPTION_PENDING_AUTOMATION);
+        }
+    } else {
+        fields.set(DESCRIPTION_PENDING, FieldValue::Text(text));
+        fields.set(DESCRIPTION_PENDING_DOC, FieldValue::Number(doc as f64));
+        fields.set(DESCRIPTION_PENDING_AUTOMATION, FieldValue::Number(f64::from(u8::from(automated))));
+    }
+}
+
+/// Writes the description typed in Edit Description when the Print dialog is answered with Print or Done, to the
+/// document it was typed for; the print then carries it. False when the text could not be written (the notice says why):
+/// another document is active, the document closed, the command failed, or an automation client's text is not allowed
+/// to edit File Info. A Print is not sent then, so no job goes out without the confirmed text.
+fn write_pending_description(app: &mut PhotocraftApp, fields: &DialogFields) -> bool {
+    let (Some(text), Some(doc)) = (fields.text(DESCRIPTION_PENDING), fields.number(DESCRIPTION_PENDING_DOC)) else { return true };
+    let id = photocraft_doc::DocId(doc as u64);
+    if app.session.active().map(|state| state.doc.id) != Some(id) {
+        let notice = if app.session.tracked(id).is_some() {
+            tl!("The description was typed for another document, so it was not written and nothing was printed.").to_string()
+        } else {
+            tl!("The description was typed for a document that is closed, so it was not written and nothing was printed.").to_string()
+        };
+        crate::notices::error(app, notice);
+        return false;
+    }
+    if text.trim() == description_of(app, id) {
+        return true;
+    }
+    // The text keeps the authority of whoever confirmed it: the command-time policy checks the current input, which at
+    // Print or Done is the local user's.
+    let automated = fields.number(DESCRIPTION_PENDING_AUTOMATION) == Some(1.0);
+    let outer = app.automation_input;
+    app.automation_input = outer || automated;
+    let written = app.run_command("file.fileInfo", json!({ "description": text }));
+    app.automation_input = outer;
+    match written {
+        Ok(_) => true,
+        Err(error) => {
+            crate::notices::error(app, error);
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../tests/it/print_description_edit.rs"]
+mod print_description_edit;
+
 /// Files the dialog's answer: Print runs `file.print`, Done keeps the settings without printing.
 /// The panel's printer, copies, two-sided mode and grayscale go into the parameters.
 fn finish(app: &mut PhotocraftApp, answer: PrintAnswer) {
     let mut fields = answer.fields;
     write_settings(&mut fields, &answer.settings);
+    // A Print an automation client answers is judged as `file.print` before the staged description is written: the
+    // generic precheck of a confirmed dialog covers the command forms, not this one, and a refused print must not leave
+    // a File Info change behind.
+    if answer.finish == PrintFinish::Print
+        && app.automation_input
+        && let Some(authorize) = app.services.automation_command.as_ref()
+        && let Err(error) = authorize(COMMAND, &print_params(&fields))
+    {
+        crate::notices::error(app, error.to_string());
+        return;
+    }
+    let written = write_pending_description(app, &fields);
     match answer.finish {
+        PrintFinish::Print if !written => {}
         PrintFinish::Print => {
             if let Err(e) = print_confirm(app, &fields) {
                 app.ui.status = e;
@@ -748,7 +1257,17 @@ fn sync_print_size(fields: &mut DialogFields, doc: &photocraft_doc::Document, sh
 pub(super) fn print_params(f: &DialogFields) -> Value {
     let mut p = Map::new();
     for (k, v) in f.iter() {
-        if matches!(k, "paperWidth" | "paperHeight") || PRINT_SIZE_KEYS.contains(&k) {
+        if matches!(
+            k,
+            "paperWidth"
+                | "paperHeight"
+                | DESCRIPTION_PENDING
+                | DESCRIPTION_PENDING_DOC
+                | DESCRIPTION_PENDING_AUTOMATION
+                | DESCRIPTION_EDIT_DOC
+                | DESCRIPTION_EDIT_SHOWN
+        ) || PRINT_SIZE_KEYS.contains(&k)
+        {
             continue;
         }
         if let Ok(v) = serde_json::to_value(v) {
@@ -769,11 +1288,12 @@ pub(super) fn print_params(f: &DialogFields) -> Value {
 }
 
 /// The label's text with Labels on: the title of the document being printed (the active one), as its tab shows it at
-/// its view's zoom (#14142). `None` with Labels off or without a view; `file.print` then names the document itself.
+/// its view's zoom (#14142), but without "[scaled]" (#27921). `None` with Labels off or without a view; `file.print`
+/// then names the document itself.
 pub(super) fn label_title(app: &PhotocraftApp, labels: bool) -> Option<String> {
     let i = app.session.active_index().filter(|_| labels)?;
     let view = app.ui.views.get(i)?;
-    Some(crate::canvas::tabs::tab_title_at(app, i, view.zoom * 100.0))
+    Some(crate::canvas::tabs::unscaled_title_at(app, i, view.zoom * 100.0))
 }
 
 /// Submits the dialog parameters to `file.print`, propagating command errors unchanged.
@@ -801,6 +1321,103 @@ pub(crate) fn print_status(app: &mut PhotocraftApp, r: &Value) {
         crate::i18n::fmt(tl!(template), &[("path", r["pdf"].as_str().unwrap_or(""))])
     };
     app.ui.status_error = false;
+}
+
+#[cfg(test)]
+mod discovery_tests {
+    use super::*;
+    use photocraft_engine::print_cmds::PrintExt as _;
+
+    #[test]
+    fn pending_discovery_does_not_block_and_completed_result_reaches_only_its_receiver() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let ctx = egui::Context::default();
+        let (answer, ticket) = super::super::PrinterDiscovery::test_ticket();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.printer_discovery = Some((tx, ticket));
+        poll_printers(&mut app, &ctx);
+        assert!(app.printer_discovery.is_some());
+        assert!(rx.try_recv().is_err());
+        answer.send(Ok((json!({"printers":[{"name":"Studio_Printer","default":true}]}), Err(craft_print::rgb::PrintError::Unsupported)))).unwrap();
+        poll_printers(&mut app, &ctx);
+        let list = rx.try_recv().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "Studio_Printer");
+        assert!(app.printer_discovery.is_none());
+    }
+
+    #[test]
+    fn reopening_print_drops_the_old_discovery_ticket() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let (answer, ticket) = super::super::PrinterDiscovery::test_ticket();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.printer_discovery = Some((tx, ticket));
+        open_print(&mut app);
+        assert!(app.printer_discovery.is_none());
+        assert!(answer.send(Err("old dialog".into())).is_err());
+        assert_eq!(rx.try_recv().unwrap_err(), std::sync::mpsc::TryRecvError::Disconnected);
+    }
+
+    #[test]
+    fn successful_discovery_clears_its_prior_error_but_not_an_unrelated_status() {
+        for preserve_other_error in [false, true] {
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+            let ctx = egui::Context::default();
+            printer_discovery_error(&mut app, &ctx, "discovery failed".to_string());
+            if preserve_other_error {
+                app.ui.status = "unrelated error".to_string();
+            }
+            let (answer, ticket) = super::super::PrinterDiscovery::test_ticket();
+            let (tx, rx) = std::sync::mpsc::channel();
+            app.printer_discovery = Some((tx, ticket));
+            answer.send(Ok((json!({"printers": []}), Err(craft_print::rgb::PrintError::Unsupported)))).unwrap();
+            poll_printers(&mut app, &ctx);
+            assert!(rx.try_recv().unwrap().is_empty());
+            assert_eq!(app.ui.status_error, preserve_other_error);
+            assert_eq!(app.ui.status, if preserve_other_error { "unrelated error" } else { "" });
+        }
+    }
+
+    /// A discovered list arrives through the open dialog's channel. When it does not name the remembered printer it
+    /// replaces it, and that printer's driver settings are dropped; when it names it, they stay.
+    #[test]
+    fn a_discovered_printer_list_drops_driver_settings_only_when_it_replaces_the_saved_printer() {
+        for (listed, settings) in [("Other printer", Value::Null), ("Saved printer", json!("0011"))] {
+            let mut app = super::super::tests::app();
+            *app.session.printer_source_mut() = None;
+            app.session.prefs.edit(|p| {
+                p.dialogs.insert(photocraft_engine::print_cmds::REMEMBERED.into(), json!({"printer": "Saved printer", "printerSettings": "0011"}));
+            });
+            let id = open_print(&mut app);
+            // The discovery is in flight before the dialog's first pass, so that pass starts no other one.
+            let (answer, ticket) = super::super::PrinterDiscovery::test_ticket();
+            let (tx, rx) = std::sync::mpsc::channel();
+            assert!(app.framework.dialogs.get_mut::<HostedPrint>().is_some_and(|dialog| dialog.listen(rx)));
+            app.printer_discovery = Some((tx, ticket));
+            super::super::tests::pass(&mut app);
+            answer.send(Ok((json!({"printers": [{"name": listed, "default": true}]}), Err(craft_print::rgb::PrintError::Unsupported)))).unwrap();
+            super::super::tests::pass(&mut app);
+            super::super::tests::pass(&mut app);
+            assert!(app.printer_discovery.is_none(), "the answer was taken");
+            let dialog = app.framework.dialogs.get_by_id::<HostedPrint>(id).expect("Print is open");
+            assert_eq!(dialog.json_fields().unwrap_or_default()["printer"], json!(listed), "the discovered list chose {listed}");
+            assert_eq!(dialog.fields().get("printerSettings").map_or(Value::Null, |v| serde_json::to_value(v).unwrap()), settings, "{listed}");
+        }
+    }
+
+    #[test]
+    fn discovery_error_disconnects_panel_and_surfaces_failure() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let (answer, ticket) = super::super::PrinterDiscovery::test_ticket();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.printer_discovery = Some((tx, ticket));
+        answer.send(Err("discovery failed".into())).unwrap();
+        poll_printers(&mut app, &egui::Context::default());
+        assert_eq!(rx.try_recv().unwrap_err(), std::sync::mpsc::TryRecvError::Disconnected);
+        assert!(app.ui.status_error);
+        assert_eq!(app.ui.status, "discovery failed");
+        assert!(app.printer_discovery.is_none());
+    }
 }
 
 #[cfg(test)]
