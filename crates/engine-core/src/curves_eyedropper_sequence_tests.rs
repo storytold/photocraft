@@ -302,4 +302,32 @@ fn white_or_black_pick_preserves_user_placed_127_midpoint_and_grayscale_master()
     let Adjustment::Curves { master, .. } = &white_gray else { panic!("expected curves") };
     assert_eq!(master.len(), 3, "grayscale master inner point at output 127 must survive: {master:?}");
     assert_point_near(&master[1], 120.0 * 208.0 / 255.0, 127.0, 0.1, "scaled grayscale midpoint");
+
+    // User-placed output-127 midpoints on moved RGB endpoints (all channels shifted the same way,
+    // e.g. brightness boost at 120 or darkening at 180) survive a white pick at 208.
+    for mid_in in [120.0f32, 180.0f32] {
+        let base_moved = json!({
+            "red": [[48, 0], [mid_in, 127], [255, 255]],
+            "green": [[48, 0], [mid_in, 127], [255, 255]],
+            "blue": [[48, 0], [mid_in, 127], [255, 255]]
+        });
+        let white_moved = curves_eyedropper(&base_moved, CurvesEyedropper::White, [208.0 / 255.0; 3], ColorMode::Rgb).unwrap();
+        for curve in curve_channels(&white_moved) {
+            assert_eq!(curve.len(), 3, "user-placed midpoint {mid_in} on moved endpoints must survive: {curve:?}");
+            assert_point_near(&curve[0], 48.0, 0.0, 1e-2, "kept black end");
+            assert_point_near(&curve[1], mid_in * 208.0 / 255.0, 127.0, 0.1, "scaled user midpoint");
+            assert_point_near(&curve[2], 208.0, 255.0, 1e-2, "white end");
+        }
+    }
+
+    // By contrast, a true neutral gray pick after a moved black endpoint still has its midpoint
+    // replaced by a subsequent white pick.
+    let black = curves_eyedropper(&json!({}), CurvesEyedropper::Black, [48.0 / 255.0; 3], ColorMode::Rgb).unwrap();
+    let gray = curves_eyedropper(&to_params(&black), CurvesEyedropper::NeutralGray, [128.0 / 255.0; 3], ColorMode::Rgb).unwrap();
+    let white = curves_eyedropper(&to_params(&gray), CurvesEyedropper::White, [208.0 / 255.0; 3], ColorMode::Rgb).unwrap();
+    for curve in curve_channels(&white) {
+        assert_eq!(curve.len(), 2, "gray-pick midpoint must still be replaced by white pick: {curve:?}");
+        assert_point_near(&curve[0], 48.0, 0.0, 1e-2, "kept black end");
+        assert_point_near(&curve[1], 208.0, 255.0, 1e-2, "white end");
+    }
 }

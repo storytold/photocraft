@@ -1295,21 +1295,33 @@ fn try_insert_gray_midpoint(curve: &mut Vec<CurvePoint>, input: f32) {
 }
 
 /// Whether the RGB channel curves match the shape created by a gray pick after a moved end point:
-/// identity master curve, at least one moved end point, and every channel either holding a single
+/// identity master curve, at least one moved end point, every channel either holding a single
 /// midpoint at `CURVES_GRAY_MID_OUTPUT` between 0/1 end points or left at two narrow-span 0/1
-/// end points.
+/// end points, and the midpoints bracketing each channel's linear midpoint (which holds for every
+/// gray pick, rejecting uniform/same-direction user-placed output-127 points on moved end points).
 fn has_gray_pick_midpoints(master: &[CurvePoint], per_channel: &[Vec<CurvePoint>; 3]) -> bool {
     if !photocraft_doc::adjust::is_identity_curve(master) {
         return false;
     }
     let mut any_moved = false;
     let mut any_mid = false;
+    let mut has_le_linear = false;
+    let mut has_ge_linear = false;
+    // Allow for `curve_arr` hundredth-of-a-level rounding on neutral midpoints.
+    let bracket_tol = 0.02 / 255.0;
     for curve in per_channel {
         match curve.as_slice() {
             [first, mid, last] if first.output.abs() < 1e-6 && (mid.output - CURVES_GRAY_MID_OUTPUT).abs() < 1e-4 && (last.output - 1.0).abs() < 1e-6 => {
                 any_mid = true;
                 if first.input > 1e-6 || last.input < 1.0 - 1e-6 {
                     any_moved = true;
+                }
+                let linear_mid = first.input + (last.input - first.input) * CURVES_GRAY_MID_OUTPUT;
+                if mid.input <= linear_mid + bracket_tol {
+                    has_le_linear = true;
+                }
+                if mid.input >= linear_mid - bracket_tol {
+                    has_ge_linear = true;
                 }
             }
             [first, last]
@@ -1318,11 +1330,13 @@ fn has_gray_pick_midpoints(master: &[CurvePoint], per_channel: &[Vec<CurvePoint>
                 if first.input > 1e-6 || last.input < 1.0 - 1e-6 {
                     any_moved = true;
                 }
+                has_le_linear = true;
+                has_ge_linear = true;
             }
             _ => return false,
         }
     }
-    any_moved && any_mid
+    any_moved && any_mid && has_le_linear && has_ge_linear
 }
 
 fn move_curve_endpoint(points: &mut Vec<CurvePoint>, sample: f32, black: bool, keep_other_end: bool, replace_gray_mid: bool) {
