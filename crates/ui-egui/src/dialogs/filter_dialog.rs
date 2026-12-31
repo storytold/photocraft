@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use craft::behavior::{IconId, NumberCodec};
 use craft::host::{PickRequest, Picked};
-use craft::ui::contract::{Bind, Show as _};
+use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::dialog::{Alert, DialogId, HostedAlert, StackDialog, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use craft::ui::runtime::env::{Env, Label, UnitKind};
@@ -777,6 +777,9 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
             // image (#30718). The dialog drops a remembered number its row does not accept, so the run's own limit is stored.
             ParamKind::Range { min, max, .. } if min <= max => v.as_f64().filter(|n| n.is_finite()).map(|n| FieldValue::Number(n.clamp(*min, *max))),
             ParamKind::Range { .. } => None,
+            ParamKind::Custom(_) if command == "filter.distort.zigZag" => {
+                zigzag_bounds(&param.key).and_then(|(min, max)| v.as_f64().filter(|n| n.is_finite()).map(|n| FieldValue::Number(zigzag_whole(n, min, max))))
+            }
             ParamKind::Choice { .. } | ParamKind::Radio { .. } => v.as_str().map(|s| FieldValue::Text(s.to_owned())),
             _ => None,
         };
@@ -1000,10 +1003,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 ("filter.sharpen.smartSharpen", "radius") => p.decimals(1).typed_decimals(1),
                 _ => p,
             };
-            p = match (zigzag, p.key.as_str()) {
-                (true, "amount") => p.access_key('A').decimals(0).typed_decimals(0),
-                (true, "ridges") => p.access_key('R').decimals(0).typed_decimals(0),
-                (true, "style") => p.access_key('S'),
+            p = match (command == "filter.distort.zigZag", p.key.as_str()) {
+                (true, "amount") => zigzag_number_row(p, zigzag.then_some('A')),
+                (true, "ridges") => zigzag_number_row(p, zigzag.then_some('R')),
+                (true, "style") if zigzag => p.access_key('S'),
                 _ => p,
             };
             if command == "filter.noise.reduceNoise" && REDUCE_NOISE_SLIDERS.contains(&p.key.as_str()) {
@@ -1507,6 +1510,9 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     }
     if filter_of(command) == emboss_angle::COMMAND {
         emboss_angle::remember(ctx, command, &result.fields);
+    }
+    if is_zigzag(command) {
+        remember_zigzag_numbers(ctx, command, &result.fields);
     }
     if command == MATCH_COLOR {
         super::match_color_amounts::remember(ctx, &result.fields);
@@ -2396,6 +2402,8 @@ fn open_as(
     {
         fields.set("angle", angle);
     }
+    // ZigZag opens with the last confirmed or scripted Amount and Ridges; Reset gives the defaults.
+    restore_zigzag_numbers(app.ctx(), command, &mut fields);
     // Match Color opens with the amounts of the last confirmed one. Not in `reset`: Alt + Reset gives the defaults.
     if command == MATCH_COLOR {
         super::match_color_amounts::restore(app.ctx(), &mut fields);
@@ -2587,6 +2595,9 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     } else if command == photocraft_engine::lens_cmds::LENS {
         as_rendered = lens_scale_as_rendered(&mut params, recorded);
         &as_rendered
+    } else if is_zigzag(command) {
+        as_rendered = zigzag_as_shown(recorded);
+        &as_rendered
     } else if command == photocraft_engine::render_cmds::FLAME {
         // A Flame filter recorded before #30294 names its fifth type `multipleFlamesVariousLength`.
         let mut current = recorded.clone();
@@ -2680,6 +2691,187 @@ fn warp_text_row(app: &PhotocraftApp, command: &str, p: Param) -> Param {
         warp_text_styles::KEY => warp_text_styles::style_row(app, p),
         "bend" | "horizontalDistortion" | "verticalDistortion" => p.alert_when_empty(),
         _ => p,
+    }
+}
+
+/// An alert a ZigZag number row raised in this pass, until [`take_zigzag_alert`] opens it (#32479).
+#[derive(Clone)]
+struct ZigZagAlert {
+    alert: craft::ui::text::RangeAlert,
+    emptied: bool,
+    env: Env,
+}
+
+fn zigzag_alert_id() -> egui::Id {
+    egui::Id::unique("pc-zigzag-alert")
+}
+
+/// Whether `command` is ZigZag (regular filter or Smart Filter edit).
+pub(crate) fn is_zigzag(command: &str) -> bool {
+    filter_of(command) == "filter.distort.zigZag"
+}
+
+/// The alert a ZigZag number row left in this pass, once (#32479).
+pub(crate) fn take_zigzag_alert(ctx: &egui::Context) -> Option<Alert<'static>> {
+    let ZigZagAlert { mut alert, emptied, env } = ctx.data_mut(|d| d.remove_temp::<Option<ZigZagAlert>>(zigzag_alert_id())).flatten()?;
+    Some(if emptied {
+        alert.whole = true;
+        alert.unit = None;
+        alert.unit_kind = None;
+        alert.decimals = 0..=0;
+        Alert::invalid_entry(tl!("ZigZag"), &alert, &env)
+    } else {
+        Alert::range(tl!("PhotoCraft"), &alert, &env)
+    })
+}
+
+/// The alert a ZigZag number row left in this pass, when `key` is the dialog of ZigZag (regular filter or Smart Filter edit).
+pub(crate) fn take_zigzag_alert_of(ctx: &egui::Context, key: Option<&str>) -> Option<Alert<'static>> {
+    key.filter(|key| is_zigzag(key)).and_then(|_| take_zigzag_alert(ctx))
+}
+
+/// The dialog's values as a ZigZag number row last left them, and how often they changed outside it.
+#[derive(Clone, Default)]
+struct ZigZagTextSession {
+    left: Option<DialogFields>,
+    outside: u64,
+}
+
+fn zigzag_session_id(key: &str) -> egui::Id {
+    egui::Id::unique("pc-zigzag-session").with(key)
+}
+
+/// The field's edit target: another one once the dialog's values changed outside the row (including dialog Undo/Redo),
+/// so the field's own Undo cannot step through text typed before that dialog step.
+fn zigzag_text_session(ui: &egui::Ui, key: &str, fields: &DialogFields) -> u64 {
+    ui.ctx().data_mut(|d| {
+        let session = d.get_temp_mut_or_default::<ZigZagTextSession>(zigzag_session_id(key));
+        if session.left.as_ref() != Some(fields) {
+            session.left = Some(fields.clone());
+            session.outside = session.outside.wrapping_add(1);
+        }
+        session.outside
+    })
+}
+
+/// ZigZag's Amount and Ridges rows (#32479): leaving an emptied field (e.g. Tab) raises an alert titled "ZigZag" with
+/// plain limits before restoring the previous value, while Enter in an empty field and `"-"` keep today's behaviour,
+/// and an out-of-range value still clamps with its own range alert.
+fn zigzag_number_row(p: Param, access: Option<char>) -> Param {
+    let ParamKind::Range { min, max, default, .. } = p.kind else { return p };
+    let key = p.key;
+    let label = p.label;
+    let unit = p.unit;
+    let row_key = key.clone();
+    let mut param = Param::custom(key, label.clone(), move |ui, fields, cx| {
+        // The row shows whole numbers within its limits, so what it holds is what it shows and what OK sends: a recorded or
+        // scripted fraction, out-of-range number or non-number is stored as the value shown.
+        let value = fields.number(&row_key).filter(|v| v.is_finite()).map_or(default, |v| zigzag_whole(v, min, max));
+        if fields.get(&row_key).is_some_and(|stored| *stored != FieldValue::Number(value)) {
+            fields.set(&row_key, value);
+        }
+        let session = zigzag_text_session(ui, &row_key, fields);
+        let mut slider = craft::ui::form::SliderField::new(label.clone(), Bind::given(value).reset(default), min..=max)
+            .id_salt(row_key.as_str())
+            .edit_target(session)
+            .field_decimals(craft::ui::form::FieldDecimals::AtMost(0))
+            .after_slider(craft::ui::form::AfterSlider::FocusNumber)
+            .step(1.0)
+            .typing_decimals(0)
+            .commit_typed(true);
+        if let Some(kind) = unit {
+            slider = slider.unit_kind(kind);
+        }
+        if let Some(letter) = access {
+            slider = slider.caption_access_key(letter, None);
+        }
+        if let Some(part) = cx.part_key(&row_key) {
+            slider = slider.automation_key(part);
+        }
+        let shown = slider.show(ui);
+        cx.gesture(&shown.edit.events);
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let emptied_alert = !enter && shown.emptied.is_some();
+        if let Some(alert) = shown.out_of_range.clone() {
+            ui.ctx().data_mut(|d| d.insert_temp(zigzag_alert_id(), Some(ZigZagAlert { alert, emptied: false, env: Env::of(ui) })));
+        } else if let Some(alert) = shown.emptied.clone().filter(|_| emptied_alert) {
+            ui.ctx().data_mut(|d| d.insert_temp(zigzag_alert_id(), Some(ZigZagAlert { alert, emptied: true, env: Env::of(ui) })));
+        }
+        cx.unparsed(shown.edit.unparsed || shown.out_of_range.is_some() || emptied_alert);
+        if let Some(v) = shown.edit.events.landed().copied().filter(|v| v.is_finite()) {
+            fields.set(&row_key, v);
+            ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<ZigZagTextSession>(zigzag_session_id(&row_key)).left = Some(fields.clone()));
+        }
+        shown.edit.response
+    })
+    .full_width()
+    .opens_with(default)
+    .on_set(set_zigzag_number);
+    if let Some(letter) = access {
+        param = param.access_key(letter);
+    }
+    param
+}
+
+const ZIGZAG_BOUNDS: [(&str, f64, f64); 2] = [("amount", -100.0, 100.0), ("ridges", 0.0, 20.0)];
+
+fn zigzag_bounds(key: &str) -> Option<(f64, f64)> {
+    ZIGZAG_BOUNDS.iter().find_map(|&(name, min, max)| (name == key).then_some((min, max)))
+}
+
+/// `value` as ZigZag's whole-number rows show it: rounded, then held to `min..=max`. `value` must be finite.
+fn zigzag_whole(value: f64, min: f64, max: f64) -> f64 {
+    value.round().clamp(min, max)
+}
+
+/// The `recorded` parameters of a ZigZag Smart Filter or filter layer with Amount and Ridges as their rows show them, so
+/// an OK given before the rows are first drawn sends that too. A value that is not a number is left out: the dialog opens
+/// on the default.
+fn zigzag_as_shown(recorded: &Map<String, Value>) -> Map<String, Value> {
+    let mut recorded = recorded.clone();
+    for (name, min, max) in ZIGZAG_BOUNDS {
+        if let Some(value) = recorded.remove(name).and_then(|v| v.as_f64()) {
+            recorded.insert(name.into(), json!(zigzag_whole(value, min, max)));
+        }
+    }
+    recorded
+}
+
+fn set_zigzag_number(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
+    let (min, max) = zigzag_bounds(key).ok_or_else(|| format!("unknown ZigZag field {key}"))?;
+    let n = value.as_f64().filter(|v| (min..=max).contains(v)).ok_or_else(|| format!("{key} takes a number from {min} to {max}"))?;
+    fields.set(key, FieldValue::Number(zigzag_whole(n, min, max)));
+    Ok(())
+}
+
+/// Keeps ZigZag's confirmed Amount and Ridges beside the dialog's other saved values: the framework's memory leaves out
+/// custom rows (#32479, #32482).
+fn remember_zigzag_numbers(ctx: &egui::Context, command: &str, fields: &DialogFields) {
+    let key = SaveKey::named(super::params::memory_scope(command));
+    let mut saved = craft::ui::runtime::memory::saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
+    let mut changed = false;
+    for (name, min, max) in ZIGZAG_BOUNDS {
+        if let Some(value) = fields.number(name).filter(|v| (min..=max).contains(v)).map(|v| zigzag_whole(v, min, max)) {
+            saved.set(name, value);
+            changed = true;
+        }
+    }
+    if changed {
+        craft::ui::runtime::memory::set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
+    }
+}
+
+/// Restores ZigZag's last confirmed or scripted Amount and Ridges when the dialog opens (#32479, #32482).
+fn restore_zigzag_numbers(ctx: &egui::Context, command: &str, fields: &mut DialogFields) {
+    if !is_zigzag(command) {
+        return;
+    }
+    let key = SaveKey::named(super::params::memory_scope(command));
+    let Some(saved) = MemoryStage::peek_saved::<Option<DialogFields>>(ctx, &key) else { return };
+    for (name, min, max) in ZIGZAG_BOUNDS {
+        if let Some(value) = saved.number(name).filter(|v| (min..=max).contains(v)).map(|v| zigzag_whole(v, min, max)) {
+            fields.set(name, value);
+        }
     }
 }
 

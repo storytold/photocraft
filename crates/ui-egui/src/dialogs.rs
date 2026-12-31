@@ -610,6 +610,8 @@ pub(crate) mod params {
             {
                 range = Some(alert);
             }
+            // ZigZag's number rows raise their own emptied-field and range alerts (#32479).
+            range = filter_dialog::take_zigzag_alert_of(ctx, key.as_deref()).or(range);
             // Both fields may already be at a limit, with no change to identify which one raised the alert.
             // Match the form's localized bounds and write the same sentence without digit grouping (#27901).
             if matches!(key.as_deref(), Some("filter.other.custom" | "layer.newFilterLayer.other.custom"))
@@ -710,6 +712,8 @@ pub(crate) mod params {
                 image_processor_ui::take_settings_action(app, ctx, id);
             }
         }
+        // Discard any per-pass ZigZag alert left by a dialog that closed (e.g. Cancel) in this pass (#32479).
+        let _ = filter_dialog::take_zigzag_alert(ctx);
     }
 
     /// Shows the range alert the dialog raised, Tiles through its themed prompt.
