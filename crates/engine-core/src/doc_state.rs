@@ -1,5 +1,6 @@
 use super::before_image_cmds::BeforeImage;
 use super::{Arc, Document, History, LayerId, LayerTarget, channel_cmds, float_cmds, history_cmds, symmetry_cmds};
+use photocraft_color::ColorMode;
 
 /// The ⌥-click solo state: the layer shown alone and every layer's visibility before.
 pub type ShowOnly = (LayerId, Vec<(LayerId, bool)>);
