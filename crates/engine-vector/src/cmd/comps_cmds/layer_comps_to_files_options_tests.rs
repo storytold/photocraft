@@ -371,6 +371,39 @@ fn a_pdf_jpeg_page_holds_the_profile_of_its_samples_or_srgb_samples() {
     assert!(near(got, P3, 0.015) && icc.is_some(), "an untagged document's samples with the working profile, got {got:?}");
 }
 
+/// A 32-bit document can hold infinite samples. On the page converted to sRGB one reads as a sample of the largest half
+/// float does, with its sign: a pixel that is `+inf` in every channel is white, as a 4.0 one is, and a pixel with one
+/// `+inf` or `-inf` channel has the colour a very large or very negative sample gives there.
+#[test]
+fn a_pdf_jpeg_page_converted_to_srgb_reads_an_infinite_sample_as_a_very_large_one() {
+    const INF: f32 = f32::INFINITY;
+    let centre = |rgb: [f32; 3]| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 32, "height": 24, "depth": 32, "background": "transparent"})).unwrap();
+        s.execute("edit.assignProfile", json!({"profile": "aces-cg"})).unwrap();
+        s.edit("fill", |doc, _| {
+            let fmt = doc.pixel_format();
+            let mut a = Layer::raster("Samples", fmt);
+            a.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 32, 24), &photocraft_raster::from_rgba(&fmt, [rgb[0], rgb[1], rgb[2], 1.0]));
+            doc.layers.push(a);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("layerComp.new", json!({"name": "Shown"})).unwrap();
+        let dir = out_dir();
+        let r =
+            s.execute("file.export.layerCompsToFiles", json!({"dir": dir.0.to_string_lossy(), "format": "pdf", "encoding": "jpeg", "quality": 12})).unwrap();
+        let pdf = std::fs::read(r["files"][0].as_str().unwrap()).unwrap();
+        let doc = photocraft_io::import("page.jpg", pdf_jpeg(&pdf)).unwrap().document;
+        let px = photocraft_compose::flatten(&doc).px[12 * 32 + 16];
+        [px[0], px[1], px[2]]
+    };
+    for (infinite, finite) in [([INF; 3], [4.0; 3]), ([INF, 0.2, 0.2], [1.0e6, 0.2, 0.2]), ([-INF, 0.2, 0.2], [-1.0e6, 0.2, 0.2])] {
+        let (got, want) = (centre(infinite), centre(finite));
+        assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() <= 0.015), "{infinite:?} reads {got:?}, {finite:?} reads {want:?}");
+    }
+}
+
 /// A PNG-8 with Include ICC Profile keeps a Display P3 document's own colours and holds its profile, as PNG-24 does.
 #[test]
 fn a_png8_with_the_profile_keeps_the_documents_colours() {
