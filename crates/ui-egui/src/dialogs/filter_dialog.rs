@@ -971,6 +971,11 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     if command == crate::bitmap_dialog::COMMAND {
         list = crate::bitmap_dialog::params(app);
     }
+    // Tree: Arrangement picks a tree in place of a seed, and Randomize Shapes draws any (#32280).
+    if command == "filter.render.tree" {
+        list.retain(|p| p.key != "seed");
+        list = list.into_iter().map(|p| if p.key == "arrangement" { p.enabled_when("randomizeShapes", false) } else { p }).collect();
+    }
     if command == "image.mode.colorTable" {
         list.extend(crate::color_table_ui::rows(app));
     }
@@ -2107,6 +2112,12 @@ pub fn open_previewing(app: &mut PhotocraftApp, command: &str) -> Result<DialogI
     open_as(app, command, true, None, None)
 }
 
+/// Crystallize draws new cells on every run: the preview and OK share a seed drawn as the dialog opens, and the Seed field
+/// keeps its 0 (#27685). So does Tree with Randomize Shapes (#32280).
+fn draws_own_seed(command: &str) -> bool {
+    matches!(command, "filter.pixelate.crystallize" | "filter.render.tree")
+}
+
 /// `recorded` are the params of a recorded Warp Text step, whose targets replace the ones a menu entry would change.
 fn open_as(
     app: &mut PhotocraftApp,
@@ -2126,9 +2137,7 @@ fn open_as(
     if let Some(layer) = levels_layer {
         fields.set("layer", FieldValue::Json(json!(layer.0)));
     }
-    // Crystallize draws new cells on every run: the preview and OK share a seed drawn here, and the Seed field keeps
-    // its 0 (#27685).
-    if command == "filter.pixelate.crystallize" {
+    if draws_own_seed(command) {
         fields.set(photocraft_engine::filters_ext::DRAWN_SEED, FieldValue::Json(json!(photocraft_engine::filters_ext::fresh_seed())));
     }
     if let Some(recorded) = recorded {

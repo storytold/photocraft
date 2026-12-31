@@ -2923,3 +2923,27 @@ fn ok_on_an_empty_layer_shows_the_translated_deinterlace_refusal() {
     assert!(app.ui.status_error);
     assert_eq!(app.session.active().unwrap().history.past_len(), steps, "no history step");
 }
+
+/// #32280: Tree's dialog has Arrangement in place of the seed, and with Randomize Shapes OK draws the tree of the preview.
+#[test]
+fn tree_offers_arrangement_and_ok_draws_the_random_tree_shown() {
+    const TREE: &str = "filter.render.tree";
+    let mut app = new_app();
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 80, "height": 60})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let spec = photocraft_engine::commands::find(TREE).unwrap();
+    let rows: Vec<String> = params(&mut app, TREE, spec.params).iter().map(|p| p.key.clone()).collect();
+    assert!(!rows.contains(&"seed".to_owned()) && rows.contains(&"arrangement".to_owned()), "{rows:?}");
+
+    let picture = |app: &PhotocraftApp| photocraft_compose::flatten(&app.session.active().unwrap().doc).into_px();
+    let id = open(&mut app, TREE).unwrap();
+    passes(&mut app, 2);
+    set(&mut app, id, "randomizeShapes", json!(true));
+    let shown = field_json(&app, id, photocraft_engine::filters_ext::DRAWN_SEED);
+    assert!(ok(&mut app, id));
+    let drawn = picture(&app);
+    app.run("edit.undo", json!({})).unwrap();
+    app.run(TREE, json!({"seed": shown})).unwrap();
+    assert!(drawn == picture(&app));
+}

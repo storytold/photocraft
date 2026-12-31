@@ -61,8 +61,8 @@ fn whole_numbers(m: &mut Map<String, Value>, keys: &[&str]) {
     }
 }
 
-fn spec_from<T: serde::de::DeserializeOwned>(m: Map<String, Value>) -> Result<T> {
-    serde_json::from_value(Value::Object(m)).map_err(|e| EngineError::Other(format!("invalid parameters: {e}")))
+fn spec_from<T: serde::de::DeserializeOwned>(value: Value) -> Result<T> {
+    serde_json::from_value(value).map_err(|e| EngineError::Other(format!("invalid parameters: {e}")))
 }
 
 /// Accepts a 1-based number or a name (camelCase) for an enumerated option.
@@ -161,7 +161,7 @@ fn run_flame(s: &mut Session, p: &Value) -> Result<Value> {
         m.insert("quality".into(), json!(i));
     }
     whole_numbers(&mut m, &["seed"]);
-    let spec: FlameSpec = spec_from(m)?;
+    let spec: FlameSpec = spec_from(Value::Object(m))?;
     let found = flame_paths(s, p);
     let used_path = found.is_some();
     let paths = found.unwrap_or_else(|| {
@@ -210,9 +210,27 @@ pub(crate) fn smart_object_refusal(s: &Session, p: &Value) -> Result<()> {
     }
 }
 
+/// The seed a Tree run draws with, taken out of its params `m` with the fields that choose it (#32280). Randomize Shapes
+/// draws a new one, or takes the one the dialog drew for its preview. Else Arrangement, 1 to 100, picks a fixed one, its
+/// first tree the one of seed 0. A `seed`, as recorded before, counts while Arrangement has its first value: the dialog of
+/// such a step sends both, and another Arrangement chosen there replaces the seed.
+fn tree_seed(m: &mut Map<String, Value>) -> Result<u32> {
+    whole_numbers(m, &["arrangement", "seed"]);
+    let drawn = m.remove(crate::filters_ext::DRAWN_SEED).and_then(|v| v.as_u64()).and_then(|v| u32::try_from(v).ok()).filter(|v| *v != 0);
+    let random = m.remove("randomizeShapes").is_some_and(|v| v == true);
+    let arrangement: Option<i64> = spec_from(m.remove("arrangement").unwrap_or_default())?;
+    let seed: Option<u32> = spec_from(m.remove("seed").unwrap_or_default())?;
+    Ok(match arrangement.unwrap_or(1).clamp(1, 100) {
+        _ if random => drawn.unwrap_or_else(crate::filters_ext::fresh_seed),
+        1 => seed.unwrap_or(0),
+        arrangement => arrangement as u32 - 1,
+    })
+}
+
 fn run_tree(s: &mut Session, p: &Value) -> Result<Value> {
     smart_object_refusal(s, p)?;
     let mut m = normalized(p, &["leavesColor", "branchesColor"]);
+    let seed = tree_seed(&mut m)?;
     index_param(&mut m, "baseTreeType", &render2::tree_type_names());
     if m.contains_key("leavesColor") && !m.contains_key("defaultLeaves") {
         m.insert("defaultLeaves".into(), json!(false));
@@ -220,12 +238,12 @@ fn run_tree(s: &mut Session, p: &Value) -> Result<Value> {
     if m.contains_key("branchesColor") && !m.contains_key("customBranchColor") {
         m.insert("customBranchColor".into(), json!(true));
     }
-    whole_numbers(&mut m, &["baseTreeType", "lightDirection", "seed"]);
-    let spec: TreeSpec = spec_from(m)?;
+    whole_numbers(&mut m, &["baseTreeType", "lightDirection"]);
+    let spec = TreeSpec { seed, ..spec_from(Value::Object(m))? };
     let prims = render2::tree(&spec, selected_area(s)?);
     let name = render2::tree_type_names()[(spec.base_tree_type.clamp(1, 34) - 1) as usize];
     // The History step drops the menu entry's ellipsis, as the reference names it (#32290).
-    draw(s, "Tree", p, prims, json!({ "treeType": name }))
+    draw(s, "Tree", p, prims, json!({ "treeType": name, "seed": seed }))
 }
 
 /// The command id of Filter › Render › Picture Frame.
@@ -258,7 +276,7 @@ fn run_frame(s: &mut Session, p: &Value) -> Result<Value> {
     let mut m = normalized(p, &["vineColor", "flowerColor", "leafColor"]);
     index_param(&mut m, "frame", &render2::FRAME_STYLES);
     whole_numbers(&mut m, &["frame", "lines", "seed"]);
-    let spec: FrameSpec = spec_from(m)?;
+    let spec: FrameSpec = spec_from(Value::Object(m))?;
     let prims = render2::picture_frame(&spec, canvas(s)?);
     let name = render2::FRAME_STYLES[(spec.frame.clamp(1, render2::FRAME_STYLES.len() as u32) - 1) as usize];
     draw(s, "Picture Frame", p, prims, json!({ "frame": name }))
@@ -296,7 +314,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Tree…",
             menu: &["Filter", "Render"],
             shortcut: None,
-            params: r##"{"baseTreeType":1..34=1,"lightDirection":1..5=3,"leavesAmount":0..100=50,"leavesSize":0..200=100,"branchesHeight":50..300=100,"branchesThickness":50..200=100,"defaultLeaves":bool=true,"leavesColor":color,"customBranchColor":bool,"branchesColor":color,"flatShading":bool,"seed":u32=0,"x":0..1=0.5,"y":0..1=0.95,"size":0.05..2=0.8,"newLayer":bool} → {layer,newLayer,bounds,primitives,treeType}"##,
+            params: r##"{"baseTreeType":1..34=1,"lightDirection":1..5=3,"leavesAmount":0..100=50,"leavesSize":0..200=100,"branchesHeight":50..300=100,"branchesThickness":50..200=100,"defaultLeaves":bool=true,"leavesColor":color,"customBranchColor":bool,"branchesColor":color,"flatShading":bool,"randomizeShapes":bool,"arrangement":1..100=1,"seed":u32? (while arrangement is 1; a random run returns the one it drew),"x":0..1=0.5,"y":0..1=0.95,"size":0.05..2=0.8,"newLayer":bool} → {layer,newLayer,bounds,primitives,treeType,seed}"##,
             enabled: has_doc,
             run: run_tree,
             journal: true,
