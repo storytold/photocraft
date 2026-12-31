@@ -109,6 +109,8 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
             (Some(_), "shapePath") if id == "filter.blur.shapeBlur" => {
                 (crate::vector_cmds::parse_path(value).is_ok_and(|path| !path.is_empty() && path.control_bounds().is_some()), "a nonempty vector path".into())
             }
+            // Recorded Flame steps before #30294 named the fifth type `multipleFlamesVariousLength`.
+            (Some(p), "flameType") if id == "filter.render.flame" => (p.accepts(value) || value.as_str() == Some("multipleFlamesVariousLength"), p.expected()),
             (Some(p), _) => (p.accepts(value), p.expected()),
             // The same selectors `commands::explicit_layer` already reads: an id, a name, or a
             // recorded Action object (`{"name":"Layer 1"}`, `{"background":true}`, index/ordinal).

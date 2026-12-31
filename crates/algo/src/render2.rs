@@ -433,10 +433,11 @@ pub enum FlameType {
     OneFlameAlongPath,
     /// Flames at `interval` along the path, following its bends.
     MultipleFlamesAlongPath,
-    /// Flames at `interval` along the path, rising from its left side.
+    /// Flames at `interval` along the path, rising from its left side, turned by `angle`.
     MultipleFlamesPathDirections,
-    /// Like `multipleFlamesPathDirections` with strongly varying lengths.
-    MultipleFlamesVariousLength,
+    /// Flames at `interval` along the path, leaning by different angles, turned by `angle`.
+    #[serde(alias = "multipleFlamesVariousLength")]
+    MultipleFlamesVariousAngle,
     /// One smooth, tapering candle flame along each subpath.
     CandleLight,
     /// Flames at `interval` along the path, all pointing at `angle`.
@@ -475,7 +476,7 @@ pub struct FlameSpec {
     pub randomize_length: bool,
     /// Flame width in px (1–1000).
     pub width: f32,
-    /// Direction for `multipleFlamesOneDirection` (degrees, 0 = up, clockwise).
+    /// Clockwise turn in degrees (0 = up for one-direction, 0 = path-relative for path-directed and various-angle).
     pub angle: f32,
     /// Spacing between flames along the path in px (1–1000).
     pub interval: f32,
@@ -700,8 +701,6 @@ pub fn flame(spec: &FlameSpec, paths: &[Vec<(f32, f32)>]) -> Vec<Prim> {
     let length = spec.length.clamp(1.0, 1000.0);
     let width = spec.width.clamp(1.0, 1000.0);
     let interval = spec.interval.clamp(1.0, 1000.0);
-    let pick_len =
-        |rng: &mut Rng, var: f32| if spec.randomize_length || var > 0.0 { length * rng.range(1.0 - var.max(0.4), 1.0 + var.max(0.4) * 0.5) } else { length };
     for path in paths.iter().filter(|p| !p.is_empty()) {
         let spine = Spine::new(path.clone());
         let total = spine.len();
@@ -807,8 +806,7 @@ pub fn flame(spec: &FlameSpec, paths: &[Vec<(f32, f32)>]) -> Vec<Prim> {
                         continue;
                     }
                     let ((x, y), (dx, dy)) = spine.at(s);
-                    let var = if spec.flame_type == FlameType::MultipleFlamesVariousLength { 0.7 } else { 0.0 };
-                    let l = pick_len(&mut rng, var);
+                    let l = if spec.randomize_length { length * rng.range(0.6, 1.2) } else { length };
                     let fl = if spec.flame_type == FlameType::MultipleFlamesAlongPath && total >= 1.0 {
                         // Keep the vertices between the base and tip so the flame follows
                         // a bend instead of continuing along the initial tangent.
@@ -816,12 +814,23 @@ pub fn flame(spec: &FlameSpec, paths: &[Vec<(f32, f32)>]) -> Vec<Prim> {
                         // start and keeps its full length; an open path stops at its end.
                         path_section(&spine, s, l, wraps)
                     } else {
-                        let dir = if spec.flame_type == FlameType::MultipleFlamesOneDirection {
-                            let a = spec.angle.to_radians();
-                            (a.sin(), -a.cos())
-                        } else {
-                            // Left of the path direction (up for a left-to-right path).
-                            (dy, -dx)
+                        let dir = match spec.flame_type {
+                            FlameType::MultipleFlamesOneDirection => {
+                                let a = spec.angle.to_radians();
+                                (a.sin(), -a.cos())
+                            }
+                            _ => {
+                                // Left of the path direction (up for a left-to-right path), turned
+                                // clockwise by `angle` and, for Various Angle, a per-flame lean.
+                                let lean = if spec.flame_type == FlameType::MultipleFlamesVariousAngle { rng.range(-35.0, 35.0) } else { 0.0 };
+                                let a = (spec.angle + lean).to_radians();
+                                if a == 0.0 {
+                                    (dy, -dx)
+                                } else {
+                                    let (s, c) = a.sin_cos();
+                                    (dy * c + dx * s, dy * s - dx * c)
+                                }
+                            }
                         };
                         Spine::new(vec![(x, y), (x + dir.0 * l, y + dir.1 * l)])
                     };
@@ -1847,7 +1856,7 @@ mod tests {
             FlameType::OneFlameAlongPath,
             FlameType::MultipleFlamesAlongPath,
             FlameType::MultipleFlamesPathDirections,
-            FlameType::MultipleFlamesVariousLength,
+            FlameType::MultipleFlamesVariousAngle,
             FlameType::CandleLight,
             FlameType::MultipleFlamesOneDirection,
         ] {
