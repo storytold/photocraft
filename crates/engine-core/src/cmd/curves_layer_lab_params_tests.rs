@@ -29,12 +29,14 @@ fn history_len(s: &crate::Session) -> usize {
 #[test]
 fn lab_curves_refuses_non_identity_composite_points_and_leaves_document_untouched() {
     let inverted_map: Vec<u32> = (0..256).map(|k| 255 - k).collect();
+    let fractional_map: Vec<f64> = (0..256).map(|k| (k as f64 + 0.25).min(255.0)).collect();
     let cases = [
         json!({"points": [[0, 0], [128, 200], [255, 255]]}),
         json!({"points": [[0, 0], [128, 200], [255, 255]], "a": [[0, 0], [255, 200]]}),
         json!({"points": [[0, 0], [128, 200], [255, 255]], "lightness": [[0, 0], [128, 100], [255, 255]]}),
         json!({"points": [[0, 0], [128, 200], [255, 255]], "pencil": true}),
         json!({"points": inverted_map, "pencil": true}),
+        json!({"points": fractional_map, "pencil": true}),
     ];
 
     for cmd in [NEW_CURVES, IMAGE_CURVES] {
@@ -45,6 +47,7 @@ fn lab_curves_refuses_non_identity_composite_points_and_leaves_document_untouche
             let pixels_before = render_u8(&s);
 
             let err = s.execute(cmd, params.clone()).expect_err(&format!("{cmd} with {params} must be refused in Lab"));
+            assert!(matches!(err, crate::EngineError::BadParams { .. }), "{cmd} expected BadParams, got {err:?}");
             let msg = err.to_string();
             assert!(msg.contains("Lab") || msg.contains("composite"), "{cmd} error should explain why: {msg}");
 
@@ -56,12 +59,44 @@ fn lab_curves_refuses_non_identity_composite_points_and_leaves_document_untouche
 }
 
 #[test]
+fn lab_curves_refusal_preserves_floating_selection_pixels_selection_and_history() {
+    for cmd in [NEW_CURVES, IMAGE_CURVES] {
+        let mut s = new_doc("lab", "#828080");
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+        s.execute("select.float", json!({"dx": 2, "dy": 1})).unwrap();
+
+        let doc_before = s.active().unwrap().doc.clone();
+        let selection_before = doc_before.selection.clone();
+        let history_before = history_len(&s);
+        let float_before = crate::float_cmds::floating(s.active().unwrap()).map(|f| (f.layer, f.offset, f.moved));
+        assert!(float_before.is_some(), "{cmd}: floating selection must be active before command");
+
+        let err = s.execute(cmd, json!({"points": [[0, 255], [255, 0]]})).expect_err(&format!("{cmd} must refuse non-identity Lab composite points"));
+        assert!(matches!(err, crate::EngineError::BadParams { .. }), "{cmd} expected BadParams, got {err:?}");
+
+        let st = s.active().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&st.doc, &doc_before), "{cmd}: document pixels and state must remain untouched");
+        assert_eq!(st.doc.selection, selection_before, "{cmd}: selection must remain unchanged");
+        assert_eq!(history_len(&s), history_before, "{cmd}: no Move or adjustment history step added");
+        assert_eq!(crate::float_cmds::floating(st).map(|f| (f.layer, f.offset, f.moved)), float_before, "{cmd}: floating selection must remain floating");
+    }
+
+    // Target-aware: an explicit Lab color-channel target is still allowed and drops the floating selection.
+    let mut s = new_doc("lab", "#828080");
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 2, "dy": 1})).unwrap();
+    s.execute(IMAGE_CURVES, json!({"points": [[0, 0], [128, 200], [255, 255]], "target": {"color": 0}})).unwrap();
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_none(), "allowed channel-targeted Curves drops the floating selection");
+}
+
+#[test]
 fn lab_curves_accepts_identity_points_mirrored_lightness_and_channel_keys() {
     let identity_map: Vec<u32> = (0..256).collect();
     let curve = json!([[0, 0], [128, 200], [255, 255]]);
     let allowed = [
         json!({"lightness": curve}),
         json!({"points": [[0, 0], [255, 255]]}),
+        json!({"points": [[0, 0], [128, 128], [255, 255]]}),
         json!({"points": [[0, 0], [255, 255]], "lightness": curve}),
         json!({"points": [[0, 0], [255, 255]], "a": [[0, 0], [255, 200]], "b": [[0, 55], [255, 255]]}),
         json!({"points": identity_map, "pencil": true}),

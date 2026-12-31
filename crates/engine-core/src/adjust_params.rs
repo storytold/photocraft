@@ -352,6 +352,26 @@ pub(crate) fn check_lab_curves_composite(cmd: &str, p: &Value, mode: ColorMode) 
     Err(bad(cmd, "Lab Curves has no composite channel; use `lightness`, `a` or `b` instead of `points`"))
 }
 
+/// Pre-drop refusal for Lab composite `points` on `layer.newAdjustmentLayer.curves` and
+/// `image.adjustments.curves` (#25633): rejects non-identity composite `points` before dispatch
+/// commits a floating selection, while respecting gray targets (mask, alpha, Quick Mask) and
+/// explicit color-channel subsets on `image.adjustments.curves`.
+pub(crate) fn lab_curves_composite_refusal(s: &crate::Session, id: &str, p: &Value) -> Result<()> {
+    if !matches!(id, "layer.newAdjustmentLayer.curves" | "image.adjustments.curves") || !crate::float_cmds::drops_for(s, id) {
+        return Ok(());
+    }
+    if p.get("eyedropper").is_some() {
+        return Ok(());
+    }
+    let Some(mode) = s.active().map(|st| st.doc.mode).filter(|&mode| mode == ColorMode::Lab) else {
+        return Ok(());
+    };
+    if id == "image.adjustments.curves" && (crate::channel_cmds::gray_target(p).is_some() || crate::color_channels::target(s, p)?.is_some()) {
+        return Ok(());
+    }
+    check_lab_curves_composite(id, p, mode)
+}
+
 /// `adj` as Image › Adjustments applies it: its Vibrance has no Use Legacy control and keeps the
 /// older method (#18837), whatever the params say, and its Black & White weights stay in
 /// -200..300 (a layer keeps them as given, #25567).
@@ -1246,10 +1266,11 @@ pub fn smooth_curve_map(outputs: &mut [f32]) {
     }
 }
 
-/// Whether a pencil-mode curve maps every level to itself.
+/// Whether a pencil-mode curve maps every level to itself (within floating-point error, without
+/// treating intentional fractional-level edits as identity).
 fn is_identity_map(c: &[CurvePoint]) -> bool {
     let last = (CURVE_MAP_LEN - 1) as f32;
-    curve_map_outputs(c).iter().enumerate().all(|(k, o)| (o - k as f32 / last).abs() < 0.5 / 255.0)
+    curve_map_outputs(c).iter().enumerate().all(|(k, o)| (o - k as f32 / last).abs() < 1e-5)
 }
 
 /// Fixed-target Curves eyedroppers. The UI keeps the sampled operation provisional; this helper
