@@ -868,6 +868,22 @@ fn two_distant_painted_pixels_of_a_large_opaque_layer_still_move() {
 }
 
 #[test]
+fn two_distant_selected_pixels_of_a_huge_opaque_layer_are_cut_without_scanning_between_them() {
+    // The rectangle between the two pixels is some 1.3 million tiles: editing the rest of the layer over it would take
+    // minutes, so the test passes by finishing.
+    let (mut s, id, red) = red_default_session(300_000, 8, |sel| {
+        sel.write_pixel(10, 10, &[1.0]);
+        sel.write_pixel(299_990, 299_990, &[1.0]);
+    });
+    s.execute("select.float", json!({"dx": 3})).unwrap();
+    s.execute("select.drop", json!({})).unwrap();
+    let surface = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap();
+    assert_eq!(surface.rgba(13, 10), red);
+    assert_eq!(surface.rgba(299_993, 299_990), red);
+    assert_ne!(surface.rgba(10, 10), red, "vacated");
+}
+
+#[test]
 fn a_cut_is_charged_for_the_destination_tiles_a_drag_can_touch() {
     use crate::allocation::MAX_DENSE_BYTES;
     let rgba16 = PixelFormat::new(ColorMode::Rgb, photocraft_color::SampleType::U16, true);
@@ -889,10 +905,10 @@ fn a_cut_is_charged_for_the_destination_tiles_a_drag_can_touch() {
     let tile = photocraft_raster::stored_tiles_bytes(1, &rgba16);
     let tiles = MAX_DENSE_BYTES / tile;
     let one_tile = Rect::new(0, 0, 1, 1);
-    assert!(check_cut_memory(one_tile, tiles, &rgba16, &gray8, true, CutUse::Transfer).is_err());
+    assert!(check_cut_memory(one_tile, tiles, &rgba16, &gray8, true, CutUse::Transfer { shared: 0 }).is_err());
     let fit = (MAX_DENSE_BYTES / (tile + photocraft_raster::stored_tiles_bytes(1, &gray8))).min(tiles);
-    assert!(check_cut_memory(one_tile, fit, &rgba16, &gray8, true, CutUse::Transfer).is_ok());
-    assert!(check_cut_memory(one_tile, fit + 1, &rgba16, &gray8, true, CutUse::Transfer).is_err());
+    assert!(check_cut_memory(one_tile, fit, &rgba16, &gray8, true, CutUse::Transfer { shared: 0 }).is_ok());
+    assert!(check_cut_memory(one_tile, fit + 1, &rgba16, &gray8, true, CutUse::Transfer { shared: 0 }).is_err());
 }
 
 #[test]
@@ -904,24 +920,51 @@ fn a_transfer_is_not_charged_for_a_drag_preview() {
     let area = Rect::new(0, 0, 23040, 23040);
     let tiles = area.tile_count();
     assert!(cut_memory_bytes(area, tiles, &rgba8, &gray8, false, CutUse::Float) > MAX_DENSE_BYTES);
-    assert!(cut_memory_bytes(area, tiles, &rgba8, &gray8, true, CutUse::Transfer) <= MAX_DENSE_BYTES);
+    assert!(cut_memory_bytes(area, tiles, &rgba8, &gray8, true, CutUse::Transfer { shared: 0 }) <= MAX_DENSE_BYTES);
     // A transfer is still refused when its own buffers don't fit.
     let huge = Rect::new(0, 0, 49152, 49152);
-    assert!(cut_memory_bytes(huge, huge.tile_count(), &rgba8, &gray8, true, CutUse::Transfer) > MAX_DENSE_BYTES);
+    assert!(cut_memory_bytes(huge, huge.tile_count(), &rgba8, &gray8, true, CutUse::Transfer { shared: 0 }) > MAX_DENSE_BYTES);
 }
 
 #[test]
 fn a_large_fully_selected_opaque_layer_copies_to_another_document() {
-    let (mut s, id, _) = red_default_session(23040, 8, |sel| sel.fill_rect(Rect::new(0, 0, 23040, 23040), &[1.0]));
+    // The layer's own tiles are shared by the piece, so deeper pixels are not charged a copy of each.
+    for depth in [8, 32] {
+        let (mut s, id, _) = red_default_session(23040, depth, |sel| sel.fill_rect(Rect::new(0, 0, 23040, 23040), &[1.0]));
+        s.edit("fill", |doc, _| {
+            doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 23040, 23040), &[0.0, 0.0, 1.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        let doc = &s.active().unwrap().doc;
+        let parts = CutParts::for_transfer(doc, id, [1.0; 4]).unwrap();
+        assert!(!parts.selected_pixels().content_bounds().is_empty(), "depth {depth}");
+        assert!(CutParts::new(doc, id, false, [1.0; 4], false).unwrap_err().to_string().contains("working memory"), "depth {depth}");
+    }
+}
+
+#[test]
+fn a_transfer_is_charged_for_the_tiles_it_copies() {
+    use crate::allocation::MAX_DENSE_BYTES;
+    let rgba32 = PixelFormat::new(ColorMode::Rgb, photocraft_color::SampleType::F32, true);
+    let gray8 = PixelFormat::new(ColorMode::Grayscale, photocraft_color::SampleType::U8, false);
+    let area = Rect::new(0, 0, 23040, 23040);
+    let tiles = area.tile_count();
+    assert!(cut_memory_bytes(area, tiles, &rgba32, &gray8, true, CutUse::Transfer { shared: 0 }) > MAX_DENSE_BYTES);
+    assert!(cut_memory_bytes(area, tiles, &rgba32, &gray8, true, CutUse::Transfer { shared: tiles }) <= MAX_DENSE_BYTES);
+    // Tiles the selection covers only in part are copied: the layer is not shared there.
+    let (mut s, id, _) = red_default_session(23040, 32, |sel| sel.fill_rect(Rect::new(0, 0, 23040, 23040), &[1.0]));
     s.edit("fill", |doc, _| {
-        doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 23040, 23040), &[0.0, 0.0, 1.0, 1.0]);
+        let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+        surface.fill_rect(Rect::new(0, 0, 23040, 23040), &[0.0, 0.0, 1.0, 1.0]);
+        let sel = doc.selection.as_mut().unwrap();
+        sel.fill_rect(Rect::new(10, 10, 11, 11), &[0.0]);
         Ok(())
     })
     .unwrap();
-    let doc = &s.active().unwrap().doc;
-    let parts = CutParts::for_transfer(doc, id, [1.0; 4]).unwrap();
-    assert!(!parts.selected_pixels().content_bounds().is_empty());
-    assert!(CutParts::new(doc, id, false, [1.0; 4], false).unwrap_err().to_string().contains("working memory"));
+    let st = s.active().unwrap();
+    let (base, sel) = (st.doc.layer(id).unwrap().surface().unwrap(), st.doc.selection.as_ref().unwrap());
+    assert_eq!(shared_tile_count(base, sel, area).unwrap(), tiles - 1);
 }
 
 #[test]

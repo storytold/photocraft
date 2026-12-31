@@ -453,7 +453,7 @@ pub(crate) fn try_fill_surface(s: &mut Surface, area: Rect, color: [f32; 4], sel
     let enc_len = opaque.then(|| photocraft_raster::from_rgba_into(&fmt, [color[0], color[1], color[2], 1.0], &mut enc));
     let solid = enc_len.map(|n| s.solid_tile(enc.get(..n).unwrap_or(&[])));
     let whole = |full: bool| solid.as_ref().filter(|_| full).map(|t| TileEdit::Put(t.clone()));
-    edit_tiles(s, area, selection, "filling pixels", whole, |k, px| {
+    edit_tiles(s, area, selection, "filling pixels", true, whole, |k, px| {
         if k <= 0.0 {
             return false;
         }
@@ -501,7 +501,7 @@ pub(crate) fn try_clear_surface(s: &mut Surface, area: Rect, selection: Option<&
     // Cleared pixels become all zeros; when that is also the default pixel, a cleared tile is no tile.
     let empty_default = s.default_bytes().iter().all(|&b| b == 0);
     let whole = |full: bool| (full && empty_default).then_some(TileEdit::Drop);
-    edit_tiles(s, area, selection, "erasing pixels", whole, |k, px| {
+    edit_tiles(s, area, selection, "erasing pixels", false, whole, |k, px| {
         let Some(a) = px.get_mut(n - 1) else { return false };
         *a *= 1.0 - k;
         // Fully cleared pixels become the empty pixel, so bounds and tile pruning see them as gone.
@@ -523,7 +523,7 @@ pub(crate) fn try_lift_coverage(s: &mut Surface, area: Rect, selection: &Surface
     }
     let empty_default = s.default_bytes().iter().all(|&b| b == 0);
     let whole = |full: bool| (full && empty_default).then_some(TileEdit::Drop);
-    edit_tiles(s, area, Some(selection), "lifting pixels", whole, |k, px| {
+    edit_tiles(s, area, Some(selection), "lifting pixels", true, whole, |k, px| {
         if k <= 0.0 {
             return false;
         }
@@ -550,11 +550,15 @@ enum TileEdit {
 /// A tile is copied only when one of its pixels actually changes (tiles are shared with undo
 /// states), and pixels are decoded and re-encoded exactly as a whole-region float round trip
 /// would, so the result is the same as one pass over `area`.
+/// With `leaves_unselected` (`pixel` returns `false` for a coverage of 0) and a selection whose default selects
+/// nothing, only the selection's stored tiles are visited: two distant selected pixels do not make the edit scan the
+/// grid of tiles between them.
 fn edit_tiles(
     s: &mut Surface,
     area: Rect,
     selection: Option<&Surface>,
     purpose: &str,
+    leaves_unselected: bool,
     whole: impl Fn(bool) -> Option<TileEdit> + Sync,
     pixel: impl Fn(f32, &mut [f32]) -> bool + Sync,
 ) -> crate::Result<()> {
@@ -564,8 +568,12 @@ fn edit_tiles(
     let fmt = s.format();
     let (n, bpp) = (fmt.channels(), fmt.bytes_per_pixel());
     let oom = |e| crate::EngineError::Other(format!("not enough memory while {purpose} ({e}); the document was not changed"));
-    let mut coords = crate::allocation::capacity(area.tiles().count(), purpose)?;
-    coords.extend(area.tiles());
+    let sparse = selection.filter(|m| leaves_unselected && crate::float_cmds::selection_default_clear(m));
+    let mut coords = crate::allocation::capacity(sparse.map_or_else(|| area.tiles().count(), |m| m.tiles().count()), purpose)?;
+    match sparse {
+        Some(m) => coords.extend(m.tiles().map(|(c, _)| *c).filter(|c| !c.rect().intersect(&area).is_empty())),
+        None => coords.extend(area.tiles()),
+    }
     // Untouched pixels read as the default where the surface has no tile.
     let blank = if coords.iter().any(|&tc| s.tile(tc).is_none()) { Some(s.try_default_tile().map_err(oom)?) } else { None };
     let dp = s.default_bytes();

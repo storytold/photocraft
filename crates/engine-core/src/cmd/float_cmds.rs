@@ -70,9 +70,10 @@ impl CutParts {
     }
 
     /// The selected pixels of `layer` as a copy for another document ([`CutParts::selected_pixels`]): nothing is moved
-    /// or composited, so a large selection is not charged for a drag preview.
+    /// or composited, so a large selection is not charged for a drag preview, and the fully selected tiles the piece
+    /// shares with the layer are not charged for pixel storage.
     pub(crate) fn for_transfer(doc: &Document, layer: LayerId, background: [f32; 4]) -> Result<Self> {
-        Self::cut(doc, layer, true, background, false, CutUse::Transfer)
+        Self::cut(doc, layer, true, background, false, CutUse::Transfer { shared: 0 })
     }
 
     fn cut(doc: &Document, layer: LayerId, copy: bool, background: [f32; 4], mask: bool, use_: CutUse) -> Result<Self> {
@@ -114,6 +115,13 @@ impl CutParts {
         let b = if visible_default { selected } else { selected.intersect(&layer_extent) };
         if visible_default && !b.is_empty() {
             let src_tiles = if sel_clear { sel.tiles().filter(|(c, _)| !c.rect().intersect(&b).is_empty()).count() as u64 } else { b.tile_count() };
+            let use_ = match use_ {
+                // Counting the shared tiles reads the selection, so it is left to a cut that would be refused without it.
+                CutUse::Transfer { .. } if cut_memory_bytes(b, src_tiles, &with_alpha, &sel.format(), copy, use_) > crate::allocation::MAX_DENSE_BYTES => {
+                    CutUse::Transfer { shared: shared_tile_count(&base, sel, b)? }
+                }
+                other => other,
+            };
             check_cut_memory(b, src_tiles, &with_alpha, &sel.format(), copy, use_)?;
         }
         if !b.is_empty() {
@@ -189,12 +197,13 @@ impl CutParts {
 enum CutUse {
     /// A floating piece: cut-out layer, outline, and the shifted and composited pixels of every drag preview.
     Float,
-    /// Only the selected pixels, copied into another document.
-    Transfer,
+    /// Only the selected pixels, copied into another document. `shared` of the tiles are the layer's own, fully
+    /// selected tiles, which the piece shares instead of copying.
+    Transfer { shared: u64 },
 }
 
 /// Whether the selection's default leaves pixels it does not hold unselected.
-fn selection_default_clear(sel: &Surface) -> bool {
+pub(crate) fn selection_default_clear(sel: &Surface) -> bool {
     sel.default_pixel().first().is_none_or(|v| *v <= 0.0)
 }
 
@@ -218,11 +227,20 @@ fn cut_memory_bytes(
     let (cols, rows) = ((i64::from(z.tx) - i64::from(a.tx) + 1) as u64, (i64::from(z.ty) - i64::from(a.ty) + 1) as u64);
     let moved = src_tiles.saturating_mul(4).min(cols.saturating_add(1).saturating_mul(rows.saturating_add(1)));
     let tiles = match use_ {
-        CutUse::Transfer => src_tiles,
+        CutUse::Transfer { shared } => src_tiles.saturating_sub(shared),
         // The piece; the cut-out layer's edited tiles unless the pixels stay; the shifted piece and the composited layer tiles.
         CutUse::Float => src_tiles.saturating_add(if copy { 0 } else { src_tiles }).saturating_add(moved.saturating_mul(2)),
     };
     photocraft_raster::stored_tiles_bytes(tiles, pixels).saturating_add(outline_bytes)
+}
+
+/// How many stored tiles of `base` [`cut_piece`] shares with its piece: those inside `b` that the selection covers
+/// throughout.
+fn shared_tile_count(base: &Surface, sel: &Surface, b: photocraft_geom::Rect) -> Result<u64> {
+    use rayon::prelude::*;
+    let mut coords = crate::allocation::capacity(base.tiles().count(), "floating selection")?;
+    coords.extend(base.tiles().map(|(c, _)| *c).filter(|c| b.contains_rect(&c.rect())));
+    Ok(coords.into_par_iter().filter(|c| crate::pixel_fill::Mask::of(sel, *c).full(c.rect())).count() as u64)
 }
 
 /// Refuses, before anything is cut, a piece whose tile storage past the working-memory limit.
