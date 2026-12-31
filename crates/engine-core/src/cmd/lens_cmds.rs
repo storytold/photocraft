@@ -933,7 +933,7 @@ fn lens_batch(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(r)
 }
 
-const LENS_DOC: &str = r##"{"profile":"none|auto|generic","profilePath":path?,"profileXml":string?,"matchBestProfile":bool?,"focalLength":mm=0,"correctDistortion":bool=true,"correctVignette":bool=true,"correctCA":bool=true,"autoScale":bool=false,"distortion":-100..100=0,"redCyan":-100..100=0,"greenMagenta":-100..100=0,"blueYellow":-100..100=0,"vignetteAmount":-100..100=0,"vignetteMidpoint":0..100=50,"vertical":-100..100=0,"horizontal":-100..100=0,"angle":-180..180=0,"scale":50..150=100,"edge":"transparency|edgeExtension|black|white","straighten":[[x,y],[x,y]]?}"##;
+const LENS_DOC: &str = r##"{"profile":"none|auto|generic","profilePath":path?,"profileXml":string?,"matchBestProfile":bool?,"focalLength":mm=0,"correctDistortion":bool=true,"correctVignette":bool=true,"correctCA":bool=true,"autoScale":bool=false,"distortion":-100..100=0,"redCyan":-100..100=0,"greenMagenta":-100..100=0,"blueYellow":-100..100=0,"vignetteAmount":-100..100=0,"vignetteMidpoint":0..100=50,"vertical":-100..100=0,"horizontal":-100..100=0,"angle":-360..360=0,"scale":50..150=100,"edge":"transparency|edgeExtension|black|white","straighten":[[x,y],[x,y]]?}"##;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -1639,6 +1639,10 @@ mod lens_selection_tests;
 #[cfg(test)]
 #[path = "lens_last_filter_tests.rs"]
 mod lens_last_filter_tests;
+
+#[cfg(test)]
+#[path = "lens_angle_range_tests.rs"]
+mod lens_angle_range_tests;
 
 #[cfg(test)]
 #[path = "lens_green_magenta_tests.rs"]

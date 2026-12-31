@@ -117,6 +117,29 @@ fn the_alert_names_the_filter_and_the_limits_of_the_field() {
 }
 
 #[test]
+fn reduce_noise_reports_the_edited_range_even_with_several_fields_at_their_limit() {
+    for (caption, key, high) in [
+        ("Strength", "strength", 10),
+        ("Preserve Details", "preserveDetails", 100),
+        ("Reduce Color Noise", "reduceColorNoise", 100),
+        ("Sharpen Details", "sharpenDetails", 100),
+    ] {
+        for smart in [false, true] {
+            let (mut h, id) = open("filter.noise.reduceNoise", smart);
+            if smart {
+                // Neither the value nor the set of fields at a limit tells which field prompted the alert.
+                let (other, limit) = if key == "strength" { ("preserveDetails", 100) } else { ("strength", 10) };
+                set(&mut h, id, other, limit);
+                set(&mut h, id, key, high);
+            }
+            type_into(&mut h, caption, "999");
+            assert_eq!(alerts(&h), [("Reduce Noise".to_string(), sentence("An integer", [0, high]))], "{caption}, smart: {smart}");
+            assert_eq!(value(&h, id, key), Some(f64::from(high)));
+        }
+    }
+}
+
+#[test]
 fn an_earlier_edit_of_another_field_does_not_change_the_limits() {
     let (mut h, _) = open("filter.blur.motionBlur", false);
     type_into(&mut h, "Angle", "20");
