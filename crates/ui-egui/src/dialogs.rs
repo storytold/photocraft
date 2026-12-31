@@ -610,7 +610,11 @@ pub(crate) mod params {
             }
             if let Some(alert) = range {
                 let alert = filter_dialog::reworded_range_alert(ctx, key.as_deref().unwrap_or_default(), alert);
-                let _ = alerts::show(app, alert);
+                if key.as_deref() == Some("filter.stylize.tiles") {
+                    tiles_range_alert(app, ctx, id, alert);
+                } else {
+                    let _ = alerts::show(app, alert);
+                }
             }
             if let Some(request) = colour {
                 color_picker_ui::open_for_request(app, id, request);
@@ -649,6 +653,32 @@ pub(crate) mod params {
                 image_processor_ui::take_settings_action(app, ctx, id);
             }
         }
+    }
+
+    /// Number Of Tiles and Maximum Offset share the same plain limits. Seed keeps its own alert
+    /// even when the other fields are already at a limit (#32172).
+    fn tiles_range_alert(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, alert: craft::ui::dialog::Alert<'static>) {
+        use craft::behavior::IconId;
+        use craft::ui::dialog::{Alert, HostedAlert, PromptChoice, StandardPrompt};
+        use craft::ui::runtime::env::{Env, UnitKind};
+
+        let env = Env::of_root(ctx);
+        let mut bounds = craft::ui::text::RangeAlert::new(0.0, 1.0, 1.0..=99.0);
+        bounds.whole = true;
+        let raised = HostedAlert::new(alert);
+        let original = raised.json_fields();
+        let matches = [None, Some(UnitKind::Percent)].into_iter().any(|unit| {
+            bounds.unit_kind = unit;
+            HostedAlert::new(Alert::range(tl!("PhotoCraft"), &bounds, &env)).json_fields() == original
+        });
+        if matches {
+            let text = contact_sheet_ui::value_message(&env, &bounds.range);
+            let prompt = StandardPrompt::custom(text).title(tl!("Tiles")).icon(IconId::new("error")).button(PromptChoice::Proceed, tl!("OK"));
+            if alerts::open_prompt_under(app, prompt, Some(id)).is_ok() {
+                return;
+            }
+        }
+        app.framework.dialogs.open(raised);
     }
 
     /// Starts the picker a path row asked for, in the folder the row's current path names.
