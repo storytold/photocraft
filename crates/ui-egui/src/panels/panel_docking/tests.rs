@@ -314,6 +314,10 @@ fn ui_set_dock_fields_map_onto_the_workspace_atomically() {
     assert!(["properties", "adjustments", "libraries"].iter().all(|panel| !is_shown(&app, panel)));
     assert!(ok(&mut app, json!({"panels": {"properties": true}})));
     assert!(is_front(&app, "properties") && is_shown(&app, "libraries"));
+    assert!(ok(&mut app, json!({"dock": {"hiddenTabs": {"properties": ["Properties", "Adjustments"]}}})) && is_shown(&app, "libraries"));
+    assert!(ok(&mut app, json!({"panels": {"properties": false}})));
+    assert!(!is_shown(&app, "libraries"), "also when it is the last tab there");
+    assert!(ok(&mut app, json!({"panels": {"properties": true}})));
 
     // The end dock's total after a `dockWidth` request.
     assert!(ok(&mut app, json!({"dockWidth": 400.0})));

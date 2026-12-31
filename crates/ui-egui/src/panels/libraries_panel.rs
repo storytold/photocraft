@@ -7,7 +7,6 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::{MutexGuard, TryLockError};
-use std::time::Duration;
 
 use craft::behavior::{DisplayOrder, IconId, ItemSource, Selection, SelectionChange};
 use craft::theme::Variant;
@@ -133,9 +132,9 @@ pub struct LibrariesUi {
     /// The control that asks for the focus, and the passes it still may.
     focus: Option<(Focus, u8)>,
     contents: Contents,
-    /// The main window has the focus.
+    /// One of the program's windows has the focus.
     in_front: bool,
-    /// How often the user came back to one of the program's windows. Counted, as a pass that only measures the panel reads the files
+    /// How often the user came back to the program. Counted, as a pass that only measures the panel reads the files
     /// too, and the one that draws it must still see that they are new.
     returns: u64,
 }
@@ -190,7 +189,17 @@ impl LibrariesUi {
         if self.contents.at.as_ref() == Some(&self.now()) {
             return;
         }
-        self.contents = Contents::read(session, self.open.as_deref());
+        match Contents::read(session, self.open.as_deref()) {
+            Ok(contents) => self.contents = contents,
+            Err(problem) => {
+                // What was read before stands, with the library that is open and the name that is being typed.
+                if self.contents.at.as_ref().is_some_and(|(.., open)| *open != self.open) {
+                    self.contents.items.clear();
+                }
+                (self.contents.problems, self.contents.at) = (vec![problem], Some(self.now()));
+                return;
+            }
+        }
         if self.open.is_some() && self.library().is_none() {
             // Deleted meanwhile, not by the user here: the keyboard focus stays where it is.
             self.go(None);
@@ -205,17 +214,11 @@ impl LibrariesUi {
 }
 
 impl Contents {
-    fn read(session: &Session, open: Option<&str>) -> Self {
-        let mut contents = Self::default();
-        let libraries = match session.libraries() {
-            Ok(libraries) => libraries,
-            Err(e) => return Self { problems: vec![e.to_string()], ..contents },
-        };
-        contents.unsaved = !libraries.stored;
-        match libraries.list() {
-            Ok(listing) => (contents.libraries, contents.problems) = (listing.found, listing.problems),
-            Err(e) => contents.problems = vec![e],
-        }
+    /// An error when nothing can be told about the libraries.
+    fn read(session: &Session, open: Option<&str>) -> Result<Self, String> {
+        let libraries = session.libraries().map_err(|e| e.to_string())?;
+        let listing = libraries.list()?;
+        let mut contents = Self { libraries: listing.found, problems: listing.problems, unsaved: !libraries.stored, ..Self::default() };
         // The list's problems are of every library; an open one shows its own.
         if let Some(id) = open.filter(|id| contents.libraries.iter().any(|library| library.id == *id)) {
             match libraries.items(id) {
@@ -223,7 +226,7 @@ impl Contents {
                 Err(e) => contents.problems = vec![e],
             }
         }
-        contents
+        Ok(contents)
     }
 }
 
@@ -235,14 +238,18 @@ pub(crate) fn panel_key(app: &PhotocraftApp) -> impl std::hash::Hash + use<> {
 }
 
 /// Runs in every frame, also while the panel is hidden: another program may change the files while the user is in its
-/// window, so they are read again after that.
+/// window, so they are read again after that. It runs once more after the panels, as those with a window of their own learn only
+/// there that the user came to it.
 pub(crate) fn tick(app: &mut PhotocraftApp) {
-    let in_front = app.ctx().input(|i| i.focused);
+    let ctx = app.ctx().clone();
+    let windows: Vec<egui::ViewportId> = ctx.input(|i| i.raw.viewports.keys().copied().chain([egui::ViewportId::ROOT]).collect());
+    let in_front = windows.into_iter().any(|window| ctx.input_for(window, |i| i.focused));
     if in_front != app.ui.libraries.in_front {
-        app.ui.libraries.in_front = in_front;
         if in_front {
+            ctx.request_repaint();
             app.ui.libraries.returns += 1;
         }
+        app.ui.libraries.in_front = in_front;
     }
 }
 
@@ -562,7 +569,8 @@ fn tile<'a>(app: &PhotocraftApp, conv: &SwatchConv, item: &'a LibraryItem) -> Ti
                     let ink = cx.ink();
                     // While the fonts are read or a job holds them, the line under it stands alone.
                     let Some(mut engine) = free_fonts() else {
-                        cx.painter.ctx().request_repaint_after(Duration::from_millis(250));
+                        // Asked of the framework, which then draws the panel anew instead of replaying it.
+                        craft::ui::runtime::frame::request_repaint_after(cx.painter.ctx(), 0.25);
                         return;
                     };
                     picture(cx, rect, (key("library-font"), high, ink, fonts), || sample(&mut engine, &family, &style, high, ink));

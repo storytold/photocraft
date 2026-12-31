@@ -1237,6 +1237,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
         probe::record_windows(&ctx, app.ui.docking.layout(), &output.windows);
         probe::record_columns(&ctx, &output.columns);
     }
+    super::libraries_panel::tick(app);
     let DockAreaOutput { mut actions, requested, events, error, edit, window_files, .. } = output;
     if let Some(live) = live {
         app.ui.docking = live;
@@ -1957,8 +1958,9 @@ fn legacy_on(layout: &Layout<String>, panels: Option<&Value>, dock_tabs: Option<
             }
             Some(false) => {
                 let members = members.iter().map(|panel| (*panel).to_owned()).filter(|panel| layout.contains(panel));
-                // Not when it stands elsewhere.
-                let beside = unindexed_member(key).filter(|panel| members.clone().any(|member| group_members(layout, &member).contains(panel)));
+                // Not when it stands elsewhere, which only the others can tell.
+                let there = |panel: &String| members.clone().next().is_none() || members.clone().any(|member| group_members(layout, &member).contains(panel));
+                let beside = unindexed_member(key).filter(|panel| layout.contains(panel) && there(panel));
                 actions.extend(members.chain(beside).map(Action::close));
                 *first = None;
             }
