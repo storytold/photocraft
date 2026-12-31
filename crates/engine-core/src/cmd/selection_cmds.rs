@@ -21,6 +21,8 @@ mod color_range_performance;
 #[cfg(test)]
 mod color_range_window_tests;
 #[cfg(test)]
+mod contract_off_canvas_tests;
+#[cfg(test)]
 mod wand_bitmap_refusal_tests;
 #[cfg(test)]
 mod wand_color_mode_tests;
@@ -754,10 +756,24 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     }
     // Feather's reach comes from its kernel. The other operations reach at most ceil(r).
     let reach = if op == "feather" { sel::feather_reach(r) } else { r.ceil() as usize };
-    // Keep both mask conversion and tiled replacement within the affected region. The
-    // zero halo makes internal window edges inert; nonzero edges can only be canvas edges,
-    // so the existing Apply effect at canvas bounds padding still has the same meaning.
-    let area = modify_window::area(doc, reach as f32);
+    // A crossing outline can extend far beyond the canvas. Check the window itself
+    // before allocating its mask, as well as the padded size below.
+    let area = if op == "contract" && at_bounds { modify_window::contract_area(doc, reach as f32) } else { modify_window::area(doc, reach as f32) };
+    if area.size().area() > MAX_MODIFY_PIXELS as u64 {
+        return Err(EngineError::BadParams { cmd: format!("select.modify.{op}"), msg: "the selection is too large to modify".into() });
+    }
+    // An enlarged Contract window can be many canvases. Before reading it, budget the input,
+    // the padded copy and two more padded-size buffers for morphology or cropping (#10024).
+    if area.intersect(&canvas) != area {
+        let margin = (reach as u64).saturating_add(2).saturating_mul(2);
+        let side = |n: u32| u64::from(n).saturating_add(margin);
+        let padded_pixels = side(area.width()).saturating_mul(side(area.height()));
+        // Packing a multichannel input down to coverage retains the original allocation.
+        let channels = doc.selection.as_ref().map_or(1, Surface::channels) as u64;
+        let input_samples = area.size().area().saturating_mul(channels);
+        let peak_bytes = padded_pixels.saturating_mul(3).saturating_add(input_samples).saturating_mul(size_of::<f32>() as u64);
+        crate::memory_gate::ensure(&format!("{op} the selection"), peak_bytes)?;
+    }
     let m = sel::mask_from_surface(doc.selection.as_ref(), area);
     let (w, h) = (area.width() as usize, area.height() as usize);
     // A margin past the reach keeps the padded edge out of reach. A selection clear of the
@@ -783,7 +799,7 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let out = if pad == 0 { out } else { crop_mask(&out, pw, pad, w, h) };
     let label = match op {
         "expand" => "Expand Selection",
-        "contract" => "Contract Selection",
+        "contract" => "Contract",
         // The reference names the step "Border"; "Border Selection" is the dialog title only (#26943).
         "border" => "Border",
         "smooth" => "Smooth",
@@ -866,6 +882,8 @@ fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
     let (_, m) = current_mask(&s.active().ok_or(EngineError::NoDocument)?.doc);
     let matcher =
         sel::ColorMatcher::new(px.iter().zip(&m).filter_map(|(q, v)| (*v >= 0.5).then_some(*q)), tol).map_err(|message| EngineError::Other(message.into()))?;
+    // Similar at the highest tolerance was not measured.
+    let matcher = if contiguous { matcher.apart_from_transparent() } else { matcher };
     if matcher.is_empty() {
         return Err(EngineError::Other("selection is empty".into()));
     }
@@ -1210,6 +1228,8 @@ mod polygon_lasso_off_canvas_selection_tests;
 
 #[cfg(test)]
 mod border_history_name_tests;
+#[cfg(test)]
+mod contract_history_name_tests;
 #[cfg(test)]
 mod feather_history_name_tests;
 

@@ -402,9 +402,9 @@ type Rendered = (Arc<Document>, Option<LayerId>, Option<LayerId>, u64, Arc<Buffe
 impl Backdrop {
     /// `under.doc` over `shown` (work pixels at `scale`), or more of it: only `under.group` and
     /// what holds it, over transparency, when the moving layer is inside a group. Each work pixel
-    /// takes the document pixel under its centre. The document is composited in bands, each
-    /// sampled down as it comes, so a large document previewed small never holds a copy at its
-    /// own resolution. Under View › Show Active Layer Only (`under.view`), only the layers the view draws.
+    /// takes the document pixel under its centre. At low zoom sample before compositing
+    /// when the layers allow it, otherwise sample the full composite one band at a time.
+    /// Under View › Show Active Layer Only (`under.view`), only the layers the view draws.
     fn render(&self, under: Under, shown: Rect, scale: f64) -> Arc<Buffer> {
         let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((doc, group, view, at, buf)) = kept.as_ref()
@@ -423,12 +423,29 @@ impl Backdrop {
         let drawn: &Document = viewed.as_ref().unwrap_or(&**under.doc);
         let in_doc = scaled_rect(drawn.bounds(), scale);
         let wide = wide.intersect(&in_doc).union(&shown);
+        let mut alone;
+        let drawn = if let Some(group) = under.group {
+            alone = drawn.clone();
+            crate::transform_tool::show_only(&mut alone.layers, &[group]);
+            &alone
+        } else {
+            drawn
+        };
+        let out = photocraft_compose::proxy::render_centres(drawn, wide, scale).unwrap_or_else(|| Self::sample_bands(drawn, wide, scale));
+        let buf = Arc::new(out);
+        *kept = Some((Arc::clone(under.doc), under.group, under.view, scale.to_bits(), Arc::clone(&buf)));
+        buf
+    }
+
+    fn sample_bands(drawn: &Document, wide: Rect, scale: f64) -> Buffer {
         let source = |v: i32| ((f64::from(v) + 0.5) / scale).floor() as i32;
         let needed = Rect::new(source(wide.x0), source(wide.y0), source(wide.x1 - 1) + 1, source(wide.y1 - 1) + 1);
         let columns: Vec<i32> = (wide.x0..wide.x1).map(source).collect();
         let width = columns.len();
         let mut out = Buffer::transparent(wide);
-        let mut sample = |band: Buffer| -> Result<(), std::convert::Infallible> {
+        let sample = |band: Buffer| -> Result<(), std::convert::Infallible> {
+            #[cfg(test)]
+            tests::BAND_PIXELS.with(|n| n.set(n.get() + band.px.len()));
             let band_width = band.rect.width() as usize;
             for (row, y) in out.px.chunks_mut(width.max(1)).zip(wide.y0..wide.y1) {
                 let sy = source(y);
@@ -447,18 +464,8 @@ impl Backdrop {
             }
             Ok(())
         };
-        let sampled = match under.group {
-            Some(group) => {
-                let mut alone = drawn.clone();
-                crate::transform_tool::show_only(&mut alone.layers, &[group]);
-                photocraft_compose::render_bands(&alone, needed, 0, &mut sample)
-            }
-            None => photocraft_compose::render_bands(drawn, needed, 0, &mut sample),
-        };
-        let Ok(()) = sampled;
-        let buf = Arc::new(out);
-        *kept = Some((Arc::clone(under.doc), under.group, under.view, scale.to_bits(), Arc::clone(&buf)));
-        buf
+        let Ok(()) = photocraft_compose::render_bands(drawn, needed, 0, sample);
+        out
     }
 }
 
@@ -749,6 +756,38 @@ mod tests {
     use photocraft_doc::{Contour, FxCommon, FxPaint, Shadow, StrokeFx, StrokePosition};
 
     const BLUE: Color32 = Color32::from_rgb(0, 0, 255);
+
+    thread_local! {
+        pub(super) static BAND_PIXELS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn a_zoomed_out_blend_composites_only_the_backdrop_samples() {
+        let mut d = doc();
+        let mut pixels = Surface::new(PixelFormat::RGBA8);
+        pixels.fill_rect(Rect::new(13, 19, 133, 144), &[1.0, 0.1, 0.4, 0.8]);
+        d.layers.push(Layer::new("below", LayerContent::Raster(pixels)));
+        let d = Arc::new(d);
+        let backdrop = Backdrop::default();
+        let under = Under { doc: &d, backdrop: &backdrop, group: None, view: None, session: &d };
+        let mut moving = Layer::raster("moving", PixelFormat::RGBA8);
+        moving.blend = BlendMode::Multiply;
+        let source = LayerStyleSource { doc: &d, layer: &moving, revision: 0, under: Some(under), columns: None, part: false };
+        let texels = ColorImage::new([100, 100], vec![BLUE; 100 * 100]);
+        let (plan, content) = planned(&source, &texels, rect_quad([30.0, 27.0, 130.0, 127.0]), 0.25);
+        BAND_PIXELS.set(0);
+        let preview = source.compose(&plan, &content).expect("preview");
+        let full = BAND_PIXELS.get();
+        let shown = rect(plan.shown);
+        let cached = backdrop.render(under, shown, plan.scale);
+        assert!(Arc::ptr_eq(&cached, &backdrop.render(under, shown, plan.scale)));
+        assert!(full <= cached.px.len(), "{full} source pixels for {} backdrop samples", cached.px.len());
+        assert_eq!(*cached, Backdrop::sample_bands(&d, cached.rect, plan.scale));
+        let blended = at(&preview, &plan, 50.0, 50.0);
+        assert!(blended.a() > 0 && blended.b() < BLUE.b());
+        let native = backdrop.render(under, shown, 1.0);
+        assert_eq!(*native, photocraft_compose::render(&d, native.rect));
+    }
 
     fn stroke(size: f32) -> Effect {
         Effect::Stroke(StrokeFx {

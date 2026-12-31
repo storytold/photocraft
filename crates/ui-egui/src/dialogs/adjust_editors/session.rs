@@ -81,9 +81,16 @@ fn value_cx(mode: ColorMode, committed: &Value) -> ValueCx {
 
 /// The Properties panel's Reset for an adjustment layer: the `layer.setAdjustment` params.
 /// Color Balance resets all three tones and selects Midtones, keeping Preserve Luminosity.
+/// Vibrance first returns to the settings the panel found, within the edit's history step (#28971).
 /// Other kinds go to the defaults for the document's mode.
 pub fn layer_reset(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Value {
     let kind = photocraft_engine::commands::adjustment_kind(adj);
+    if let Some(found) = crate::adjustment_bottom_row::vibrance_found(app, id, adj) {
+        let mut params = adjust_params::to_params(found);
+        params["layer"] = json!(id.0);
+        params["coalesce"] = json!(layer_key(app, id, kind));
+        return params;
+    }
     let mode = app.session.active().map_or(ColorMode::Rgb, |s| s.doc.mode);
     let mut params = if kind == "gradientMap"
         && mode == ColorMode::Rgb
@@ -283,7 +290,7 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
             EditEvent::Update { value: proposed, .. } => {
                 let params = values::to_params(proposed, &vcx, true);
                 record.proposed = Some((params.clone(), proposed.clone()));
-                app.live_adjust = Some((id, params));
+                show_live(app, id, params);
             }
             EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
                 // A named preset or Auto can start a separate History action. Black & White and
@@ -333,6 +340,12 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
     app.adjust_session = Some(record);
 }
 
+/// Shows `params` on the layer while they are chosen. The comparison with the original holds the edit back, so it shows
+/// none either.
+pub(crate) fn show_live(app: &mut PhotocraftApp, id: LayerId, params: Value) {
+    app.live_adjust = (!crate::canvas::compare_split::blocks(app, "layer.setAdjustment")).then_some((id, params));
+}
+
 /// Runs one `layer.setAdjustment` for `value` unless it is the layer's committed value, and ends
 /// the preview. `coalesce` joins the edit to the step before it.
 fn commit(app: &mut PhotocraftApp, id: LayerId, committed: &AdjustValue, value: &AdjustValue, vcx: &ValueCx, coalesce: Option<String>) {
@@ -361,7 +374,7 @@ fn follow_color_pick(app: &mut PhotocraftApp, ui: &egui::Ui, id: LayerId, kind: 
             if let Some(picked) = current {
                 let mut preview = pick.before.clone();
                 if answer_color(&mut preview, &pick.key, picked.color) {
-                    app.live_adjust = Some((id, values::to_params(&preview, vcx, true)));
+                    show_live(app, id, values::to_params(&preview, vcx, true));
                 }
             }
             record.pick = Some(pick);

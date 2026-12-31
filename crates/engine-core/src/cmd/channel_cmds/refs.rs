@@ -1,5 +1,5 @@
 use super::planes::{color_count, edit_mode, luminosity, read_plane, tone};
-use super::view::{color_names, composite_name};
+use super::view::{color_names, composite_name, duotone_channel_name};
 use super::{BlendMode, ColorMode, Document, EngineError, LayerContent, LayerId, Result, Session, Value, blend_channel, from_rgba, sel, to_rgba};
 
 // ---------------------------------------------------------------------------------------------
@@ -25,6 +25,8 @@ pub fn parse_ref(v: &Value, doc: &Document) -> Option<ChanRef> {
     let mode = edit_mode(doc);
     // Indexed Color and Bitmap rows have a name of their own, unlike the pixels they are stored as.
     let is_doc_name = |name: &str| matches!(doc.mode, ColorMode::Indexed | ColorMode::Bitmap) && name.eq_ignore_ascii_case(composite_name(doc.mode));
+    // A Duotone document's one channel goes by the name `channel.list` gives it too, Monotone or Duotone (#30456).
+    let is_duotone = |name: &str| duotone_channel_name(doc).is_some_and(|listed| listed.eq_ignore_ascii_case(name));
     match v {
         Value::Number(n) => n.as_u64().map(|i| ChanRef::Alpha(i as usize)),
         Value::Object(o) => {
@@ -34,7 +36,7 @@ pub fn parse_ref(v: &Value, doc: &Document) -> Option<ChanRef> {
                 return doc.channels.iter().position(|c| c.name == name).map(ChanRef::Alpha);
             }
             if let Some(name) = o.get("color").and_then(Value::as_str) {
-                if is_doc_name(name) {
+                if is_doc_name(name) || is_duotone(name) {
                     return Some(ChanRef::Composite);
                 }
                 let names = color_names(mode);
@@ -63,10 +65,22 @@ pub fn parse_ref(v: &Value, doc: &Document) -> Option<ChanRef> {
             if let Some(k) = color_names(mode).iter().position(|n| n.eq_ignore_ascii_case(&l)) {
                 return Some(if color_names(mode).len() == 1 { ChanRef::Composite } else { ChanRef::Color(k) });
             }
-            doc.channels.iter().position(|c| c.name == *s).map(ChanRef::Alpha).or_else(|| is_doc_name(s).then_some(ChanRef::Composite))
+            // An alpha channel of that very name wins over the Duotone channel's listed name, as it does over Index and Bitmap.
+            doc.channels.iter().position(|c| c.name == *s).map(ChanRef::Alpha).or_else(|| (is_doc_name(s) || is_duotone(s)).then_some(ChanRef::Composite))
         }
         _ => None,
     }
+}
+
+/// Whether `name`, given as a plain string, would be read by [`parse_ref`] as something other than the
+/// alpha channel of that name: `"new"`, a special channel, or a colour or composite channel of any mode.
+/// Such a name is given as `{"name": name}`, which is always the alpha channel.
+pub(crate) fn reserved_channel_name(name: &str) -> bool {
+    const SPECIAL: [&str; 11] =
+        ["new", "composite", "merged", "quickmask", "quick mask", "selection", "transparency", "mask", "layermask", "vectormask", "vector mask"];
+    const MODES: [ColorMode; 6] = [ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Lab, ColorMode::Grayscale, ColorMode::Indexed, ColorMode::Bitmap];
+    SPECIAL.iter().any(|special| special.eq_ignore_ascii_case(name))
+        || MODES.iter().any(|&mode| composite_name(mode).eq_ignore_ascii_case(name) || color_names(mode).iter().any(|n| n.eq_ignore_ascii_case(name)))
 }
 
 pub(super) fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {

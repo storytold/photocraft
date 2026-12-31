@@ -28,7 +28,7 @@ fn note_app(zoom: f32, rotation: f32, flip: bool) -> Box<PhotocraftApp> {
     v.rotation = rotation;
     v.center = [110.0, 110.0];
     v.clear_pending();
-    app.ui.view.flip_horizontal = flip;
+    app.ui.views[0].flip_horizontal = flip;
     testing::shown(&mut app);
     app
 }

@@ -15,7 +15,9 @@ use crate::presets::PresetsExt;
 use crate::presets::presets_changed;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::cell::OnceCell;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::gradients::{GradientPreset, StopColor};
@@ -207,7 +209,8 @@ pub(crate) fn insert(presets: &mut Vec<ToolPreset>, preset: ToolPreset, sorted: 
 
 /// The starting presets (our own names and values), for the tools the reference application's
 /// default set covers, in its order. The Brush, Eraser and Clone Stamp have none (#17812). The
-/// Crop preset stores no ratio, so the Crop options bar's saved-preset list stays empty.
+/// Crop preset stores no ratio, so the Crop options bar's saved-preset list stays empty. The options a
+/// preset leaves out are at the tool's defaults when it is chosen ([`is_bundled`]).
 pub fn builtin() -> Vec<ToolPreset> {
     let brush = |size: f32, hardness: f32| json!({"brush": {"size": size, "hardness": hardness}});
     let options = |o: Value| json!({ "toolOptions": o });
@@ -239,6 +242,27 @@ pub fn builtin() -> Vec<ToolPreset> {
             o
         }),
     ]
+}
+
+/// Whether a preset is one of ours: it has the tool and the options of a preset in [`builtin`] or a bundled set,
+/// under any name. Those name only the options that differ from the tool's defaults, so the shell puts the tool's
+/// other options back to their defaults when one is chosen (#31884). A user's preset without an option leaves that
+/// option alone instead.
+pub fn is_bundled(preset: &ToolPreset) -> bool {
+    static BUNDLED: LazyLock<Vec<ToolPreset>> = LazyLock::new(|| [builtin(), print_size_set(), type_set()].concat());
+    BUNDLED.iter().any(|bundled| norm(&bundled.tool) == norm(&preset.tool) && same_options(&bundled.options, &preset.options))
+}
+
+/// Whether two presets' options are the same. Saving a number as JSON text can change its last digit.
+fn same_options(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Object(a), Value::Object(b)) => a.len() == b.len() && a.iter().all(|(key, a)| b.get(key).is_some_and(|b| same_options(a, b))),
+        (Value::Number(a), Value::Number(b)) => match (a.as_f64(), b.as_f64()) {
+            (Some(a), Some(b)) => (a - b).abs() <= 1e-9 * a.abs().max(1.0),
+            _ => a == b,
+        },
+        (a, b) => a == b,
+    }
 }
 
 /// The id `tool.presets.loadSet` takes for [`print_size_set`].
@@ -388,27 +412,105 @@ fn load_set(s: &mut Session, p: &Value) -> Result<Value> {
 /// The largest tool preset set file `tool.presets.load` reads.
 pub const MAX_SET_BYTES: u64 = 16 << 20;
 
-/// The most saved sets the Tool Presets panel menu remembers; saving another forgets the oldest.
+/// The most sets saved outside the tool presets folder that are remembered; saving another forgets the oldest.
 pub const MAX_SAVED_SETS: usize = 100;
+
+/// The most set files listed from the tool presets folder, the first by name.
+pub const MAX_FOLDER_SETS: usize = 1000;
 
 /// The extension of a saved tool preset set: the preset file Edit › Presets › Export/Import Presets writes, holding tool
 /// presets alone.
 pub const SET_EXTENSION: &str = "pcpresets";
 
-/// The name a saved set is listed under: its file name without the extension.
+/// The name a saved set is listed under: its file name without the extension. The system's own path rules apply: a
+/// backslash is part of a file name where it separates no folders.
 pub fn saved_set_name(path: &str) -> String {
-    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    match file.rsplit_once('.') {
-        Some((stem, _)) if !stem.is_empty() => stem.to_string(),
-        _ => file.to_string(),
-    }
+    Path::new(path).file_stem().map_or_else(|| path.to_owned(), |name| name.to_string_lossy().into_owned())
 }
 
-/// The sets saved through `tool.presets.save`, as (name, path), by name.
-pub fn saved_sets(s: &Session) -> Vec<(String, String)> {
-    let mut sets: Vec<(String, String)> = s.presets().tool_preset_sets.iter().map(|path| (saved_set_name(path), path.clone())).collect();
-    sets.sort_by_cached_key(|(name, path)| (name.to_lowercase(), name.clone(), path.clone()));
-    sets
+/// The user's tool preset sets, as (name, path), by name: every set file in the tool presets folder, whoever wrote it,
+/// and the sets `tool.presets.save` wrote elsewhere, while their file exists. Reads the disk at each call. A folder that
+/// is there but can't be listed is an error, not an empty folder.
+pub fn saved_sets(s: &Session) -> std::io::Result<Vec<(String, String)>> {
+    let presets = s.presets();
+    sets_on_disk(presets.tool_presets_folder.as_deref(), &presets.tool_preset_sets)
+}
+
+/// [`saved_sets`] without a session, so a thread of its own can read the disk: the sets in `folder` and those of the
+/// `remembered` paths whose file exists. Fails when the folder exists and can't be read, so a caller keeps what it knew
+/// instead of taking a partial list for the whole.
+pub fn sets_on_disk(folder: Option<&Path>, remembered: &[String]) -> std::io::Result<Vec<(String, String)>> {
+    let mut sets = match folder {
+        Some(folder) => folder_sets(folder, MAX_FOLDER_SETS)?,
+        None => Vec::new(),
+    };
+    let real = OnceCell::new();
+    let elsewhere = remembered.iter().filter(|path| !in_folder(folder, &real, path) && still_there(path));
+    sets.extend(elsewhere.map(|path| (saved_set_name(path), path.clone())));
+    sets.sort_by_cached_key(|(name, path)| set_order(name, path));
+    Ok(sets)
+}
+
+/// The key sets are sorted by: the name, upper and lower case alike.
+fn set_order(name: &str, path: &str) -> (String, String, String) {
+    (name.to_lowercase(), name.to_owned(), path.to_owned())
+}
+
+/// Whether `path` has a set file's extension, in upper or lower case.
+fn is_set_file(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case(SET_EXTENSION))
+}
+
+/// The set files directly in `folder`, the first `most` by name; none when it is not there (the first Load, Save or
+/// Replace dialog makes it, see [`dialog_folder`]). A folder or an entry that can't be read is an error. A file whose
+/// path is not Unicode is left out: no command could name it. However many files there are, only `most` are kept in
+/// memory, and only one that would be among them is looked at.
+fn folder_sets(folder: &Path, most: usize) -> std::io::Result<Vec<(String, String)>> {
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut first = std::collections::BTreeSet::new();
+    for entry in entries {
+        let path = entry?.path();
+        if !is_set_file(&path) {
+            continue;
+        }
+        let Some(text) = path.to_str() else { continue };
+        let key = set_order(&saved_set_name(text), text);
+        let listed = first.len() < most || first.last().is_some_and(|last| key < *last);
+        if listed && path.is_file() {
+            first.insert(key);
+            if first.len() > most {
+                first.pop_last();
+            }
+        }
+    }
+    Ok(first.into_iter().map(|(_, name, path)| (name, path)).collect())
+}
+
+/// Whether reading `folder` lists the set file `path`, also when the two spell the folder differently.
+/// `real` keeps the folder's resolved path, so that many paths resolve it once.
+fn in_folder(folder: Option<&Path>, real: &OnceCell<Option<PathBuf>>, path: &str) -> bool {
+    let path = Path::new(path);
+    let (Some(folder), Some(parent)) = (folder, path.parent()) else { return false };
+    let real = || real.get_or_init(|| std::fs::canonicalize(folder).ok()).as_deref();
+    let same = || real().is_some_and(|real| std::fs::canonicalize(parent).is_ok_and(|parent| parent == real));
+    is_set_file(path) && (folder == parent || same())
+}
+
+/// Whether a remembered set's file still exists. The web build has no files to ask about and keeps every one.
+fn still_there(path: &str) -> bool {
+    cfg!(target_arch = "wasm32") || Path::new(path).is_file()
+}
+
+/// The tool presets folder for a file dialog to start in, made when it is not there yet. `None` without one, or when
+/// it can't be made.
+pub fn dialog_folder(s: &Session) -> Option<PathBuf> {
+    let folder = s.presets().tool_presets_folder.clone()?;
+    std::fs::create_dir_all(&folder).ok()?;
+    Some(folder)
 }
 
 /// Restores what a preferences file holds of the Tool Presets panel: the presets (entry by entry, see [`load`]), Sort
@@ -433,8 +535,12 @@ pub(crate) fn restore(st: &mut super::PresetState, presets: Option<Value>, sorte
     }
 }
 
-/// Lists `path` among the saved sets (once, as the newest), forgetting the oldest past [`MAX_SAVED_SETS`].
+/// Lists `path` among the saved sets (once, as the newest), forgetting the oldest past [`MAX_SAVED_SETS`]. A file in the
+/// tool presets folder is listed from there and takes no place among them.
 fn remember_set(s: &mut Session, path: &str) {
+    if in_folder(s.presets().tool_presets_folder.as_deref(), &OnceCell::new(), path) {
+        return;
+    }
     let st = &mut **s.presets_mut();
     st.tool_preset_sets.retain(|known| known != path);
     st.tool_preset_sets.push(path.to_string());
@@ -522,7 +628,8 @@ fn list(s: &mut Session, p: &Value) -> Result<Value> {
             items.push(json!({"name": t.name, "tool": t.tool, "occurrence": occurrence}));
         }
     }
-    let sets: Vec<Value> = saved_sets(s).into_iter().map(|(name, path)| json!({"name": name, "path": path})).collect();
+    let sets = saved_sets(s).map_err(|error| crate::EngineError::Other(format!("tool.presets.list: the tool presets folder can't be read: {error}")))?;
+    let sets: Vec<Value> = sets.into_iter().map(|(name, path)| json!({"name": name, "path": path})).collect();
     Ok(json!({"presets": items, "sortByTool": s.presets().tool_presets_sorted, "sets": sets}))
 }
 
@@ -1088,7 +1195,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Tool Presets",
             menu: &[],
             shortcut: None,
-            params: r##"{"tool":name? (Current Tool Only)} → {presets:[{name,tool,occurrence}],sortByTool,sets:[{name,path}] (the sets tool.presets.save wrote, by name)} (occurrence addresses the row in select, edit and convert: its zero-based place among all rows of that name)"##,
+            params: r##"{"tool":name? (Current Tool Only)} → {presets:[{name,tool,occurrence}],sortByTool,sets:[{name,path}] (the set files in the tool presets folder and those tool.presets.save wrote elsewhere, by name)} (occurrence addresses the row in select, edit and convert: its zero-based place among all rows of that name)"##,
             enabled: always,
             run: list,
             journal: false,
@@ -1219,6 +1326,10 @@ mod tool_presets_convert_all_confirm_tests;
 #[cfg(test)]
 #[path = "tool_preset_sets_tests.rs"]
 mod tool_preset_sets_tests;
+
+#[cfg(test)]
+#[path = "tool_preset_sets_folder_tests.rs"]
+mod tool_preset_sets_folder_tests;
 
 #[cfg(test)]
 #[path = "tool_presets_append_duplicates_tests.rs"]
