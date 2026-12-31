@@ -266,7 +266,19 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         run: super::preset_browser::tool_presets_run,
         ..floating("toolPresets", || tl!("Tool Presets").to_string(), "target", [TOOL_PRESETS_FLOAT_WIDTH, 380.0], super::preset_panels::tool_presets_panel)
     },
-    floating("cloneSource", || tl!("Clone Source").to_string(), "stamp", [300.0, 360.0], |app, ui| scrolled(app, ui, super::preset_panels::clone_source_panel)),
+    PanelEntry {
+        rows: super::clone_source_menu_ui::panel_rows,
+        states: super::clone_source_menu_ui::source_states,
+        run: super::clone_source_menu_ui::run_fired,
+        closing_rows_only: true,
+        ..floating(
+            "cloneSource",
+            || tl!("Clone Source").to_string(),
+            "stamp",
+            [300.0, 360.0],
+            |app, ui| scrolled(app, ui, super::preset_panels::clone_source_panel),
+        )
+    },
     PanelEntry {
         rows: super::type_panels_ui::styles::character_panel_rows,
         states: super::type_panels_ui::styles::character_source_states,
