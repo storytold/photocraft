@@ -624,7 +624,8 @@ fn measure_now(app: &mut PhotocraftApp, ui: &egui::Ui, width: f32) -> f32 {
     let current = crate::dialogs::canvas_input::shown_tool(app);
     let opens = FLYOUTS_OPEN;
     let (show_more, ..) = shown(app);
-    rail(&slots, &extras, &current, &remembered, opens, show_more, opens_on_hover(app)).measure_rail(ui, width, |ui, at| footer(app, ui, at, true)).y
+    let hover_flyouts = opens_on_hover(app) && DockGrid::rail(cells(app)).resolved(&DockSizes::of(ui.ctx())).steps_within(width) == 1;
+    rail(&slots, &extras, &current, &remembered, opens, show_more, hover_flyouts).measure_rail(ui, width, |ui, at| footer(app, ui, at, true)).y
 }
 
 /// Whether `tool` is the one its slot's button shows: the current tool when the slot holds it, else the slot's
@@ -656,8 +657,8 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let (show_more, ..) = shown(app);
     // Rich Tooltips (#17389): a tool's button and flyout row show its card in place of the plain label.
     let cards = tool_cards::ToolCards::new(app);
-    let out =
-        rail(&slots, &extras, &current, &remembered, opens, show_more, opens_on_hover(app)).tips(&cards).show_rail(ui, |ui, at| footer(app, ui, at, false));
+    let hover_flyouts = opens_on_hover(app) && DockGrid::rail(cells(app)).resolved(&DockSizes::of(ui.ctx())).steps_within(ui.available_width()) == 1;
+    let out = rail(&slots, &extras, &current, &remembered, opens, show_more, hover_flyouts).tips(&cards).show_rail(ui, |ui, at| footer(app, ui, at, false));
     crate::haptics::on_flyout(app, out.flyout);
 
     // A click on another tool with a Perspective Crop quad pending asks "Crop the image?" first (#11969): the tool and the
