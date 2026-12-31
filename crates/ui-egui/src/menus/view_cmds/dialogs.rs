@@ -195,9 +195,8 @@ fn open_form_values(
 /// form's builder runs at each): a row takes one `visible_when` condition, so a row shown by two values is shown by a
 /// shell key that combines them.
 fn derive(id: &str, fields: &mut DialogFields) {
-    if id == "select.saveSelection" && fields.text("channel").is_some_and(|channel| channel != "new") {
-        // OK must not send a name typed before switching to an existing channel.
-        fields.set("name", FieldValue::Text(String::new()));
+    if id == "select.saveSelection" {
+        save_selection_derive(fields);
     }
     if id == "layer.new.artboard" {
         crate::dialogs::filter_dialog::artboard_from_layers_preset::derive(fields);
@@ -236,6 +235,9 @@ pub(super) fn rows_for_fields(id: &str, params: &[Param], fields: &DialogFields)
                 *row = row.clone().bounds(Some(0.01), Some(max));
             }
         }
+    }
+    if id == "select.saveSelection" {
+        save_selection_rows(&mut rows, fields);
     }
     rows
 }
@@ -1751,11 +1753,29 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
         || opts(&[("new", tl!("New")), ("replace", tl!("Replace")), ("add", tl!("Add")), ("subtract", tl!("Subtract")), ("intersect", tl!("Intersect"))]);
     let rows = match id {
         "select.saveSelection" => {
-            // The destinations: the alpha channels in panel order, then New, which stays preselected (#31821).
-            let (destinations, selectors) = save_selection_destinations(d);
+            // The active layer's mask leads the destinations, whether or not the layer has one yet, and a separator
+            // follows it (#31817). The Background has no such entry; an artboard and a layer with a vector mask were
+            // not measured and get none.
+            let masked = layer.filter(|l| !d.is_background(l.id) && l.artboard().is_none() && l.vector_mask.is_none());
+            // Then the alpha channels in panel order, then New, which stays preselected (#31821).
+            let (mut destinations, selectors) = save_selection_destinations(d, masked.is_some());
+            if let Some(l) = masked {
+                destinations.insert(0, (LAYER_MASK.to_owned(), Label::from(format!("{} {}", l.name, tl!("Mask")))));
+            }
             opening.set(DESTINATION_SELECTORS, FieldValue::Json(Value::Object(selectors)));
+            let mask_entry = masked.map_or(MASK_ENTRY_NONE, |l| if l.mask.is_some() { MASK_ENTRY_MASKED } else { MASK_ENTRY_UNMASKED });
+            opening.set(MASK_ENTRY, FieldValue::Text(mask_entry.to_owned()));
+            let channel = choice("channel", tl!("Channel"), destinations, "new");
             vec![
-                choice("channel", tl!("Channel"), destinations, "new"),
+                // The image the selection is in, then New: a new document that holds it (#31818).
+                choice(
+                    "document",
+                    tl!("Document"),
+                    vec![(DOCUMENT_ACTIVE.to_owned(), Label::from(d.name.clone())), ("new".to_owned(), Label::from(tl!("New")))],
+                    DOCUMENT_ACTIVE,
+                )
+                .not_remembered(),
+                if masked.is_some() { channel.separated_at(1) } else { channel },
                 Param::new("name", tl!("Name"), ParamKind::text("")).enabled_when("channel", "new").disabled_value(""),
                 choice("operation", tl!("Operation"), operation(), "new"),
             ]
@@ -2162,13 +2182,74 @@ fn apply_image_channel_selector(id: &str) -> Value {
 /// not itself that selector.
 const DESTINATION_SELECTORS: &str = "__destinationSelectors";
 
+/// The id of Save Selection's entry for the active layer's mask, which is also the command's `channel` for it.
+const LAYER_MASK: &str = "mask";
+
+/// The hidden Save Selection field that says whether the Channel list has the [`LAYER_MASK`] entry, and whether that
+/// layer has a mask yet: the rules that follow the chosen destination cannot see the document.
+const MASK_ENTRY: &str = "__maskEntry";
+const MASK_ENTRY_NONE: &str = "none";
+const MASK_ENTRY_UNMASKED: &str = "unmasked";
+const MASK_ENTRY_MASKED: &str = "masked";
+
+/// The id of the Document entry for the image the selection is in. The command takes no `document` for it.
+const DOCUMENT_ACTIVE: &str = "active";
+
+/// Save Selection's values that follow the chosen destination, before each pass and OK.
+fn save_selection_derive(fields: &mut DialogFields) {
+    let new_document = fields.text("document") == Some("new");
+    if new_document {
+        // A new document has only a new channel (#31818).
+        fields.set("channel", FieldValue::Text("new".into()));
+    }
+    let mask = if fields.text("channel") == Some(LAYER_MASK) { fields.text(MASK_ENTRY).map(str::to_owned) } else { None };
+    let operation = match mask.as_deref() {
+        // A layer without a mask gets one: there is nothing to combine with (#31817).
+        Some(MASK_ENTRY_UNMASKED) => Some("new"),
+        // The first operation replaces a mask the layer has.
+        Some(MASK_ENTRY_MASKED) if fields.text("operation") == Some("new") => Some("replace"),
+        _ if new_document => Some("new"),
+        _ => None,
+    };
+    if let Some(operation) = operation {
+        fields.set("operation", FieldValue::Text(operation.into()));
+    }
+    if fields.text("channel").is_some_and(|channel| channel != "new") {
+        // OK must not send a name typed before switching to an existing channel.
+        fields.set("name", FieldValue::Text(String::new()));
+    }
+}
+
+/// Save Selection's rows as the chosen destination leaves them: a new document lists only New in Channel (#31818),
+/// and the operations that the destination cannot take are greyed (#31817).
+fn save_selection_rows(rows: &mut [Param], fields: &DialogFields) {
+    const COMBINING: [&str; 4] = ["replace", "add", "subtract", "intersect"];
+    let new_document = fields.text("document") == Some("new");
+    let mask = if fields.text("channel") == Some(LAYER_MASK) { fields.text(MASK_ENTRY) } else { None };
+    for row in rows {
+        if row.key == "channel" && new_document {
+            *row = choice("channel", tl!("Channel"), channels(&["new".to_string()]), "new");
+        } else if row.key == "operation" {
+            let greyed: &[&str] = match mask {
+                Some(MASK_ENTRY_UNMASKED) => &COMBINING,
+                Some(MASK_ENTRY_MASKED) => &["new"],
+                _ if new_document => &COMBINING,
+                _ => &[],
+            };
+            *row = row.clone().disabled_options(greyed.iter().copied());
+        }
+    }
+}
+
 /// Save Selection's destination options, the alpha channels and then New, with the [`DESTINATION_SELECTORS`] map.
 ///
 /// A channel's id is its name, so a script sets it by name, and the name is what the command gets and an Action
 /// records. A name the command would read as New or as a built-in channel goes as `{"name": …}`. An alpha named `new`
 /// and a later one of a repeated name cannot have their name as id: theirs is [`ALPHA_AT`] and the index, lengthened
-/// until no channel has that name. Only the later one of a repeated name needs its position, `{"alpha": index}`.
-fn save_selection_destinations(doc: &photocraft_doc::Document) -> (Vec<(String, Label)>, serde_json::Map<String, Value>) {
+/// until no channel has that name. Only the later one of a repeated name needs its position, `{"alpha": index}`. While
+/// the list has the active layer's mask entry (`mask_entry`), whose id is [`LAYER_MASK`], an alpha of that name takes
+/// an [`ALPHA_AT`] id too.
+fn save_selection_destinations(doc: &photocraft_doc::Document, mask_entry: bool) -> (Vec<(String, Label)>, serde_json::Map<String, Value>) {
     use photocraft_engine::channel_cmds::{ChanRef, parse_ref};
     let mut options = Vec::new();
     let mut selectors = serde_json::Map::new();
@@ -2176,7 +2257,7 @@ fn save_selection_destinations(doc: &photocraft_doc::Document) -> (Vec<(String, 
         let name = channel.name.as_str();
         let first = doc.channels.iter().position(|c| c.name == name) == Some(i);
         let mut id = channel.name.clone();
-        if !first || name == "new" {
+        if !first || name == "new" || (mask_entry && name == LAYER_MASK) {
             id = format!("{ALPHA_AT}{i}");
             while doc.channels.iter().any(|c| c.name == id) {
                 id.push('#');
@@ -2194,9 +2275,14 @@ fn save_selection_destinations(doc: &photocraft_doc::Document) -> (Vec<(String, 
 }
 
 /// Save Selection's destination as the command takes it: the selector [`DESTINATION_SELECTORS`] holds for the chosen
-/// id, else the id itself (New, or an alpha's plain name).
+/// id, else the id itself (New, the layer's mask, or an alpha's plain name). `document` goes only for a new document,
+/// so a save into the image itself is the step it always was.
 pub(crate) fn save_selection_params(map: &mut serde_json::Map<String, Value>) {
     let selectors = map.remove(DESTINATION_SELECTORS);
+    map.remove(MASK_ENTRY);
+    if map.get("document").and_then(Value::as_str) == Some(DOCUMENT_ACTIVE) {
+        map.remove("document");
+    }
     if let Some(selector) = map.get("channel").and_then(Value::as_str).and_then(|id| selectors.as_ref()?.get(id)).cloned() {
         map.insert("channel".into(), selector);
     }

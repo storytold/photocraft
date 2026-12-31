@@ -1616,7 +1616,11 @@ mod save_identity_tests;
 #[cfg(test)]
 mod save_selection_channel_order_tests;
 #[cfg(test)]
+mod save_selection_layer_mask_list_tests;
+#[cfg(test)]
 mod save_selection_name_field_tests;
+#[cfg(test)]
+mod save_selection_new_document_list_tests;
 
 #[cfg(test)]
 mod move_shift_click_tests;
