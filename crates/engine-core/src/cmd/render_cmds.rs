@@ -114,7 +114,13 @@ fn path_length_refusal(polys: &[photocraft_vector::Polyline]) -> Option<&'static
 /// outside `[50, 50_000]` pixels (#30275). The menu shows it instead of the dialog. Returns `None`
 /// when the document has no path or when the path is within the limits.
 pub fn flame_path_length_refusal(s: &Session) -> Option<&'static str> {
-    let polys = flame_polylines(s, &Value::Null)?;
+    flame_path_length_refusal_for(s, &Value::Null)
+}
+
+/// [`flame_path_length_refusal`] for a call with `params` (evaluating its `path` parameter when
+/// given, otherwise the document's work path or first saved path).
+pub fn flame_path_length_refusal_for(s: &Session, p: &Value) -> Option<&'static str> {
+    let polys = flame_polylines(s, p)?;
     path_length_refusal(&polys)
 }
 

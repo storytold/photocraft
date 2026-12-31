@@ -1346,6 +1346,8 @@ pub(crate) mod find_replace_ui;
 #[cfg(test)]
 mod flame_color_default_tests;
 #[cfg(test)]
+mod flame_path_length_tests;
+#[cfg(test)]
 mod flame_type_order_tests;
 pub(crate) mod format_prompts;
 pub(crate) mod full_screen_notice;

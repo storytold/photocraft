@@ -133,3 +133,34 @@ fn named_saved_path_param_is_checked_and_no_path_has_no_length_refusal() {
     let r = s.execute(FLAME, json!({"path": "Long", "width": 16, "length": 40, "flameLines": 4, "quality": "draft"})).unwrap();
     assert_eq!(r["usedPath"], json!(true));
 }
+
+#[test]
+fn refused_flame_leaves_floating_selection_and_history_unchanged() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 120, "height": 120})).unwrap();
+    s.edit("paths", |doc, _| {
+        doc.work_path = Some(straight_path(30.0));
+        doc.paths.push(NamedPath { name: "Short".into(), path: straight_path(20.0), psd_raw: None, symmetry: None });
+        doc.paths.push(NamedPath { name: "Long".into(), path: straight_path(80.0), psd_raw: None, symmetry: None });
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    s.execute("select.float", json!({"dx": 6, "dy": 0})).unwrap();
+    assert!(s.active().unwrap().floating.is_some());
+
+    let before = (s.active().unwrap().doc.clone(), s.active().unwrap().history.past_len());
+    for params in [json!({}), json!({"path": "Short"})] {
+        let err = s.execute(FLAME, params).unwrap_err().to_string();
+        assert_eq!(err, FLAME_PATH_TOO_SHORT);
+        let st = s.active().unwrap();
+        assert!(st.floating.is_some(), "floating selection must remain floating after refused Flame");
+        assert!(st.doc == before.0, "document must remain unchanged after refused Flame");
+        assert_eq!(st.history.past_len(), before.1, "history must remain unchanged after refused Flame");
+    }
+
+    // A valid named path still drops the floating selection and draws Flame.
+    let r = s.execute(FLAME, json!({"path": "Long", "width": 16, "length": 40, "flameLines": 4, "quality": "draft"})).unwrap();
+    assert_eq!(r["usedPath"], json!(true));
+    assert!(s.active().unwrap().floating.is_none());
+}
