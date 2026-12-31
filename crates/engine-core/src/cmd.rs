@@ -72,6 +72,8 @@ mod count_record_label_tests;
 mod count_resize_tests;
 #[cfg(test)]
 mod create_layer_bevel_tests;
+#[cfg(test)]
+mod curves_layer_lab_params_tests;
 pub mod cutout_cmds;
 pub mod distort_cmds;
 pub mod document_preset_cmds;
