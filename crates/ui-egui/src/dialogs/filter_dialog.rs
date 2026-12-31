@@ -3456,9 +3456,8 @@ pub(super) fn finish(
     if outcome.is_ok() && cmd == "view.newGuideLayout" {
         app.ui.view.guide_layout = params;
     }
-    // OK in New Artboard from Layers makes the Artboard tool current, its bar showing the new board (#14579). A
-    // step dialog of a playing action keeps the tool, as scripts and the control channel do.
-    if outcome.is_ok() && cmd == "layer.new.artboardFromLayers" && token.is_none() {
+    // Both New Artboard dialogs select the tool for the new board (#14579, #25789). Playing actions keep the current tool.
+    if outcome.is_ok() && token.is_none() && matches!(cmd.as_str(), "layer.new.artboard" | "layer.new.artboardFromLayers") {
         crate::tool_memory::select(app, crate::state::Tool::Artboard);
     }
     if outcome.is_ok() {
