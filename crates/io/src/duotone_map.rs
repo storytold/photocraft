@@ -23,7 +23,7 @@
 
 use craft_psd::aco::AcoColor;
 use photocraft_doc::adjust::CurvePoint;
-use photocraft_doc::{Duotone, DuotoneInk};
+use photocraft_doc::{Duotone, DuotoneInk, PreparedInkCurve};
 
 use craft_psd::duotone as wire;
 #[cfg(test)]
@@ -68,9 +68,9 @@ pub(crate) fn parse(b: &[u8], alternate: Option<&[u8]>, unknown: &mut bool) -> O
         .collect()
 }
 
-/// The Duotone block for `d`'s first four inks: RGB ink colours, their names and their curves
-/// sampled at the 13 gray densities (the points on that grid as they are, the others left out),
-/// Photoshop's default dot gain and computed overprint colours.
+/// The Duotone block for `d`'s first four inks: RGB ink colours, their names and their curves at
+/// the 13 gray densities (see [`curve_values`]), Photoshop's default dot gain and computed
+/// overprint colours.
 pub(crate) fn write(d: &Duotone) -> Vec<u8> {
     use wire::{InkCount, InkRecord};
     let inks: Vec<&DuotoneInk> = d.inks.iter().take(4).collect();
@@ -103,40 +103,34 @@ pub(crate) fn write(d: &Duotone) -> Vec<u8> {
     wire::write_block(count, &slots, 20, &[wire::NO_COLOR; 11]).to_vec()
 }
 
-/// A curve's 13 values: an identity curve (or none) is 0 and 100 % only, as Photoshop writes it;
-/// a curve whose points all lie on the 13 gray densities keeps exactly those points; any other
-/// curve is sampled at all 13.
+/// A curve's 13 values. A curve with points at 0 and 100 % keeps exactly its points when they all
+/// lie on the 13 gray densities, and an identity one is 0 and 100 % only, as Photoshop writes it
+/// (as is no curve). Any other curve is sampled at all 13. That includes a curve without a point at
+/// 0 or 100 %: Photoshop needs both, and only those two added to its points would bend the smooth
+/// curve read back.
 fn curve_values(curve: Option<&[CurvePoint]>) -> [i16; 13] {
     let mut out = [-1i16; 13];
-    let pts = curve.filter(|c| c.len() >= 2);
-    let identity = pts.is_none_or(|c| c.iter().all(|p| (p.input - p.output).abs() < 1e-4));
-    let per_mille = |v: f32| (v.clamp(0.0, 1.0) * 1000.0).round() as i16;
-    if identity {
+    // The points the ink's spline is built from.
+    let pts: Vec<CurvePoint> = curve.unwrap_or_default().iter().filter(|p| p.input.is_finite() && p.output.is_finite()).cloned().collect();
+    let slot = |x: f32| CURVE_AT.iter().position(|a| (f32::from(*a) / 100.0 - x).abs() < 1e-4);
+    let both_ends = [0, 12].iter().all(|&end| pts.iter().any(|p| slot(p.input) == Some(end)));
+    if pts.is_empty() || (both_ends && pts.iter().all(|p| (p.input - p.output).abs() < 1e-4)) {
         out[0] = 0;
         out[12] = 1000;
         return out;
     }
-    let pts = pts.unwrap_or_default();
-    let slot = |x: f32| CURVE_AT.iter().position(|a| (f32::from(*a) / 100.0 - x).abs() < 1e-4);
-    let ink = DuotoneInk { name: String::new(), color: [0.0; 3], curve: pts.to_vec() };
-    if pts.iter().all(|p| slot(p.input).is_some()) {
-        for p in pts {
+    let spline = PreparedInkCurve::new(&pts);
+    // The spline's value, not a point's own output: of two points with one input it uses one.
+    let per_mille = |k: usize| (spline.density(f32::from(CURVE_AT[k]) / 100.0) * 1000.0).round() as i16;
+    if both_ends && pts.iter().all(|p| slot(p.input).is_some()) {
+        for p in &pts {
             if let Some(k) = slot(p.input) {
-                out[k] = per_mille(p.output);
-            }
-        }
-        // Photoshop needs both ends.
-        for k in [0, 12] {
-            if out[k] < 0 {
-                out[k] = per_mille(ink.density(f32::from(CURVE_AT[k]) / 100.0));
+                out[k] = per_mille(k);
             }
         }
         return out;
     }
-    for (k, x) in CURVE_AT.iter().enumerate() {
-        out[k] = per_mille(ink.density(f32::from(*x) / 100.0));
-    }
-    out
+    std::array::from_fn(per_mille)
 }
 
 #[cfg(test)]
@@ -246,7 +240,7 @@ mod tests {
         let curve = [CurvePoint { input: 0.0, output: 0.0 }, CurvePoint { input: 0.33, output: 0.66 }, CurvePoint { input: 1.0, output: 1.0 }];
         let v = curve_values(Some(&curve));
         assert!(v.iter().all(|&x| x >= 0), "{v:?}");
-        assert_eq!((v[0], v[6], v[12]), (0, 746, 1000), "{v:?}");
+        assert_eq!((v[0], v[6], v[12]), (0, 857, 1000), "{v:?}");
     }
 
     /// Black (CMYK) and PANTONE 327 CVC as Photoshop writes them (psd-tools'
@@ -298,7 +292,36 @@ mod tests {
         // On the grid, but without a 0 % or a 100 % point: Photoshop won't open −1 there.
         let curve = [CurvePoint { input: 0.2, output: 0.1 }, CurvePoint { input: 0.5, output: 0.7 }];
         let v = curve_values(Some(&curve));
-        assert_eq!(v, [100, -1, -1, 100, -1, -1, 700, -1, -1, -1, -1, -1, 700]);
+        assert_eq!(v, [100, 100, 100, 100, 300, 500, 700, 700, 700, 700, 700, 700, 700]);
+    }
+
+    #[test]
+    fn a_saved_curve_keeps_its_look_on_reopen() {
+        // The curve, and how far (in ink density) the reopened one may be from it.
+        let sampled = 6.0 / 255.0;
+        let cases: &[(&[(f32, f32)], f32)] = &[
+            (&[(0.2, 0.15), (0.5, 0.6), (0.8, 0.85)], sampled),
+            (&[(0.2, 0.1), (0.5, 0.7)], sampled),
+            (&[(0.2, 0.2), (0.8, 0.8)], sampled),
+            (&[(0.1, 1.0), (0.5, 0.3)], sampled),
+            (&[(0.0, 0.0), (0.5, 0.3), (0.8, 0.9)], sampled),
+            (&[(0.2, 0.1), (0.5, 0.3), (1.0, 1.0)], sampled),
+            (&[(0.4, 0.7)], 1e-3),
+            (&[(0.0, 0.0), (0.5, 0.2), (0.5, 0.8), (1.0, 1.0)], 1e-3),
+            (&[(0.5, 0.2), (0.5, 0.8)], 1e-3),
+        ];
+        for &(points, allowed) in cases {
+            let d = Duotone { inks: vec![ink("Black", [0.0; 3], points)], psd_raw: None };
+            let block = write(&d);
+            let mut unknown = false;
+            let back = Duotone { inks: parse(&block, None, &mut unknown).unwrap(), psd_raw: None };
+            for i in 0..=1000 {
+                let x = i as f32 / 1000.0;
+                let (before, after) = (d.inks[0].density(x), back.inks[0].density(x));
+                assert!((before - after).abs() <= allowed, "{points:?} at {x}: {before} saved, {after} reopened");
+            }
+            assert_eq!(write(&back), block, "a second save changes nothing: {points:?}");
+        }
     }
 
     #[test]
