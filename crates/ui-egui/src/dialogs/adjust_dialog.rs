@@ -252,6 +252,9 @@ pub(crate) struct OpenAdjust {
     pub(crate) smart_filter: Option<(usize, Value)>,
     /// The target did not resolve at open: the dialog shows defaults and seeds again once it does.
     pub(crate) unresolved: bool,
+    /// The Levels rows from before Auto Color Correction Options opened over the dialog, which its Cancel puts back
+    /// (#28031).
+    auto_before: Option<Vec<craft::imaging::ui::adjust::Levels>>,
     /// The parameters before the armed point picker's last sample, which a second sample of the same picker replaces.
     pub(crate) picker_base: Option<Value>,
     /// The picker and parameters its last sample produced: the sample is the latest edit while the parameters still match.
@@ -1077,6 +1080,7 @@ fn open_hosted(
         target: seeded.target,
         smart_filter: smart,
         unresolved: seeded.unresolved,
+        auto_before: None,
         picker_base: None,
         picked: None,
         setup,
@@ -1258,18 +1262,60 @@ fn answer_asks(app: &mut PhotocraftApp, id: DialogId) {
             AdjustAsk::WhiteBalance(_) => {}
             AdjustAsk::AutoRan => clear_auto_error(app),
             AdjustAsk::AutoOptions => {
+                // A second request while the options dialog is open would replace it and lose the rows its Cancel
+                // puts back.
+                if super::auto_color_options::is_open_for(app, id) {
+                    continue;
+                }
                 // The request can come in the pass right after a conversion, before the dialog followed it: the
                 // options dialog keeps what it opens with.
                 follow_target(app, id);
                 feed_levels_depth(app);
                 if let Some(setup) = levels_setup(app, id) {
+                    let before = match hosted(app, id).map(|dialog| &dialog.value().value) {
+                        Some(AdjustValue::Levels { levels }) => Some(levels.clone()),
+                        _ => None,
+                    };
+                    if let Some(open) = app.adjust_open.as_mut().filter(|open| open.id == id) {
+                        open.auto_before = before;
+                    }
                     super::auto_color_options::open(app, id, &setup);
                 }
             }
         }
     }
-    if let Some(options) = super::auto_color_options::answer_for(app, id) {
-        levels_auto_with(app, id, &options);
+    super::auto_color_options::take_range_alert(app);
+    // Auto runs as the options dialog opens and on each change in it; OK keeps the last result, Cancel and Esc put
+    // back the rows from before it opened (#28031). Each run only changes the dialog's value, which the preview
+    // follows as it follows a typed value; the document changes once, with the Levels dialog's OK.
+    match super::auto_color_options::answer_for(app, id) {
+        Some(super::auto_color_options::Answer::Ok(options)) => {
+            take_auto_before(app, id);
+            levels_auto_with(app, id, &options);
+        }
+        Some(super::auto_color_options::Answer::Cancel) => {
+            if let Some(levels) = take_auto_before(app, id)
+                && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id)
+            {
+                dialog.value_mut().value = AdjustValue::Levels { levels };
+                clear_auto_error(app);
+            }
+        }
+        None => {
+            if let Some(options) = super::auto_color_options::live_change(app, id) {
+                // Only an algorithm the target can run now, on a target that is there: after a conversion under the
+                // dialog (RGB to Grayscale) the options still show what it opened with, and with the target gone the
+                // dialog keeps the histograms of the old one; a live run would only report that, on every pass. OK
+                // still does. The change stays waiting and runs once the target is back.
+                follow_target(app, id);
+                feed_levels_depth(app);
+                let runs = !auto_target_gone(app)
+                    && levels_setup(app, id).is_some_and(|setup| !setup.stale && super::auto_color_options::supported(&setup, options.algorithm));
+                if runs && levels_auto_with(app, id, &options) {
+                    super::auto_color_options::live_ran(app, id, options);
+                }
+            }
+        }
     }
     while let Some((key, color)) = crate::color_picker_ui::answer_for(app, id) {
         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id) {
@@ -1278,39 +1324,52 @@ fn answer_asks(app: &mut PhotocraftApp, id: DialogId) {
     }
 }
 
+/// The Levels rows from before the options dialog opened over the dialog `id`, once.
+fn take_auto_before(app: &mut PhotocraftApp, id: DialogId) -> Option<Vec<craft::imaging::ui::adjust::Levels>> {
+    app.adjust_open.as_mut().filter(|open| open.id == id).and_then(|open| open.auto_before.take())
+}
+
 /// What the open Levels dialog `id` shows: its channels and their histograms.
 fn levels_setup(app: &PhotocraftApp, id: DialogId) -> Option<EditorSetup> {
     let open = app.adjust_open.as_ref().filter(|open| open.id == id && open.kind == "levels")?;
     open.setup.lock().ok().map(|setup| setup.clone())
 }
 
-/// Auto Color Correction Options' OK over the Levels dialog `id` (#25743): Auto runs again with `options` over the
-/// histograms the dialog shows and its rows go into the dialog's value, as the Auto button's do. An algorithm that
+/// Auto Color Correction Options over the Levels dialog `id` (#25743), as it opens, on each change and on OK (#28031):
+/// Auto runs again with `options` over the histograms the dialog shows and its rows go into the dialog's value, as the Auto button's do. An algorithm that
 /// cannot run for this target is reported and leaves the value as it is. The target is the document as it is now: after
 /// a conversion to another colour mode under the dialog, the histograms counted before it are not used, and a target
-/// that is gone is reported like an algorithm that cannot run.
-fn levels_auto_with(app: &mut PhotocraftApp, id: DialogId, options: &super::auto_color_options::AutoOptions) {
+/// that is gone is reported like an algorithm that cannot run. Whether it wrote rows.
+fn levels_auto_with(app: &mut PhotocraftApp, id: DialogId, options: &super::auto_color_options::AutoOptions) -> bool {
     // The answer can come in the pass right after a conversion, before the dialog followed it, or with no pass in
     // between (two control requests in a row): the depth the algorithms are judged by is read now.
     follow_target(app, id);
     feed_levels_depth(app);
-    let Some(setup) = levels_setup(app, id) else { return };
+    let Some(setup) = levels_setup(app, id) else { return false };
     // A target that does not resolve now (a Smart Filter's document left the front, automation addressed a layer that
     // is not there) has no histograms: the ones the dialog kept were counted on another target.
-    let gone = app.adjust_open.as_ref().is_none_or(|open| target_context(app, open.smart_filter.as_ref(), &open.recorded).is_err());
-    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id) else { return };
-    let AdjustValue::Levels { levels } = &dialog.value().value else { return };
+    let gone = auto_target_gone(app);
+    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id) else { return false };
+    let AdjustValue::Levels { levels } = &dialog.value().value else { return false };
     let found = if gone || setup.stale { Err(target_unavailable()) } else { super::auto_color_options::levels_auto(&setup, options, levels) };
     match found {
         Ok(levels) => {
             dialog.value_mut().value = AdjustValue::Levels { levels };
             clear_auto_error(app);
+            true
         }
         Err(error) => {
             app.ui.status = error;
             app.ui.status_error = true;
+            false
         }
     }
+}
+
+/// Whether the open adjustment dialog's target does not resolve now (a Smart Filter's document left the front,
+/// automation addressed a layer that is not there).
+fn auto_target_gone(app: &PhotocraftApp) -> bool {
+    app.adjust_open.as_ref().is_none_or(|open| target_context(app, open.smart_filter.as_ref(), &open.recorded).is_err())
 }
 
 /// The error of an Auto whose target is gone, in the words the dialog shows in place of its rows.
@@ -1548,6 +1607,8 @@ fn seed_again(app: &mut PhotocraftApp, id: DialogId, seeded: Seeded) {
     let Some(kind) = app.adjust_open.as_ref().map(|open| open.kind.clone()) else { return };
     let setup = build_setup(app, &kind, &seeded.target, seeded.mode, false);
     let Some(open) = app.adjust_open.as_mut() else { return };
+    // Rows kept for an open Auto Color Correction Options' Cancel belong to the target before (#28031).
+    open.auto_before = None;
     if let Ok(mut shared) = open.setup.lock() {
         *shared = setup;
     }
@@ -1667,6 +1728,10 @@ mod photo_filter_reset_tests;
 #[cfg(test)]
 #[path = "selective_color_remembered_tests.rs"]
 mod selective_color_remembered_tests;
+
+#[cfg(test)]
+#[path = "adjust_editors/auto_options_live_tests.rs"]
+mod auto_options_live_tests;
 
 #[cfg(test)]
 #[path = "adjust_editors/threshold_histogram_selection_tests.rs"]

@@ -459,8 +459,9 @@ fn options_answered_over_a_layer_that_is_not_there_are_refused() {
     let (mut h, id) = levels_dialog("rgb", 8, low_contrast);
     open_options(&mut h);
     pick(&mut h, MONOCHROMATIC);
-    let before = rows(&h, id);
     adjust_dialog::apply_params(h.state_mut(), id, &json!({"layer": 987_654}));
+    // What the dialog shows for the missing layer; the rows Auto wrote live (#28031) for the first layer are gone.
+    let before = rows(&h, id);
     press(&mut h, Key::Enter);
     assert!(!options_open(&h), "Enter is OK");
     assert_eq!(rows(&h, id), before, "no row comes from the layer the dialog was on before");

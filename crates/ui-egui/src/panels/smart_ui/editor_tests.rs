@@ -683,11 +683,14 @@ fn auto_options_answered_over_a_stale_levels_filter_are_refused() {
     let ctx = h.ctx.clone();
     h.state_mut().framework.dialogs.set_json_field(&ctx, child, "algorithm", json!("monochromatic")).expect("an algorithm that runs here");
     h.run_steps(2);
+    // While the filter's document is in front, Auto runs live as the options change (#28031).
+    let shown = gammas(&h);
+    assert_ne!(shown, before, "Auto ran live over the filter's input");
     // The other document takes the front, then the options dialog is confirmed.
     assert!(h.state_mut().session.set_active(1));
     h.key_press(egui::Key::Enter);
     h.run_steps(4);
-    assert_eq!(gammas(&h), before, "the rows the dialog no longer shows stay as they were");
+    assert_eq!(gammas(&h), shown, "the rows the dialog no longer shows stay as they were");
     assert!(h.state().ui.status_error, "the refusal is reported");
     assert!(h.state().ui.status.contains("missing or unavailable"), "{}", h.state().ui.status);
 }
