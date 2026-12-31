@@ -261,35 +261,27 @@ pub fn background_eraser_effect(pre: &Surface, bs: &BgEraseSettings) -> Option<i
         if limits != Limits::Discontiguous {
             let (sx, sy) = ((cx.clamp(r.x0, r.x1 - 1) - r.x0) as usize, (cy.clamp(r.y0, r.y1 - 1) - r.y0) as usize);
             // Contiguous erases what lies behind a partly matching pixel only as strongly as the
-            // weakest pixel on the way from the tip centre (#18063). Find Edges keeps Contiguous's
-            // connectivity, then weakens the erase beyond a colour step (flat→jump), so soft ramps
-            // stay graded while block edges / noise keep more (#18062).
-            let barrier = limits == Limits::Contiguous;
-            if barrier {
-                strongest_paths(&mut reach, w, h, sx, sy);
-            } else {
+            // weakest pixel on the way from the tip centre (#18063). Find Edges keeps that
+            // connectivity and barrier, and further weakens the erase beyond a colour step
+            // (flat→jump) or noise (#18062, #19343).
+            if limits == Limits::FindEdges {
                 keep_connected(&mut reach, w, h, sx, sy);
+                let near = near_side_of_edges(&reach, orig, EdgeFill { r, nc, a, w, h }, sx, sy);
+                for i in 0..reach.len() {
+                    // The column right after the edge stays at its Contiguous value; only what lies
+                    // further beyond keeps more (#18062, #33559).
+                    if reach[i] > 0.0 && !near[i] && !neighbours(i, w, h).any(|j| near[j]) {
+                        reach[i] = find_edges_weight(reach[i]);
+                        weight[i] = find_edges_weight(weight[i]);
+                    }
+                }
             }
-            let near = (limits == Limits::FindEdges).then(|| near_side_of_edges(&reach, orig, EdgeFill { r, nc, a, w, h }, sx, sy));
+            strongest_paths(&mut reach, w, h, sx, sy);
             for (i, wv) in weight.iter_mut().enumerate() {
                 if reach[i] <= 0.0 {
                     *wv = 0.0;
-                } else if barrier && i != sy * w + sx {
+                } else if i != sy * w + sx {
                     *wv = wv.min(path_strength(&reach, w, h, i));
-                } else if let Some(near) = near.as_ref()
-                    && !near[i]
-                    && *wv > 0.0
-                    // The column right after the edge stays at its Contiguous value; only what lies
-                    // further beyond keeps more (#18062).
-                    && !neighbours(i, w, h).any(|j| near[j])
-                {
-                    let (x, y) = (r.x0 + (i % w) as i32, r.y0 + (i / w) as i32);
-                    let c = work.px(x, y);
-                    // Inflate the match distance by a Tolerance fraction past an edge. The 0.3 is fitted,
-                    // not derived: it makes the issue's eight-block document (#18062, click (90,450), tip 40)
-                    // keep 172/109/91 at Tolerance 20/50/100 against the measured 163/105/92, within about
-                    // 10 levels, with Contiguous unchanged at 92/29/12 (measured 90/29/12).
-                    *wv = match_w(match_dist(fmt.mode, &c[..nc], c[a], &sampled, sampled_alpha) + tol * 0.3);
                 }
             }
         }
@@ -419,6 +411,24 @@ fn path_strength(strength: &[f32], w: usize, h: usize, i: usize) -> f32 {
     neighbours(i, w, h).map(|j| strength[j]).fold(0.0, f32::max)
 }
 
+/// Reduced erase weight for pixels beyond a colour edge in Find Edges mode (#18062, #19343).
+/// Fitted to the reference application's block-document tolerance sweep (20/30/50/80/100 ->
+/// kept alpha 163/124/105/96/92) and 2 px line (105 at Tolerance 50).
+fn find_edges_weight(w: f32) -> f32 {
+    if w <= 0.0 { 0.0 } else { (w * 0.85 - 0.165).max(0.0) }
+}
+
+/// Colour distance from `b` to `p` restricted to channels that move in the same direction from
+/// `p` to `q`: equals `dist(b, p)` on a monotonic ramp, and 0 on a noise reversal (#19343).
+fn same_way_behind(b: &[f32], p: &[f32], q: &[f32]) -> f32 {
+    let (up, down) = b.iter().zip(p).zip(q).fold((0.0f32, 0.0f32), |(up, down), ((&bv, &pv), &qv)| {
+        let prev = pv - bv;
+        let ahead = qv - pv;
+        if prev * ahead > 0.0 { if ahead > 0.0 { (up.max(prev), down) } else { (up, down.max(-prev)) } } else { (up, down) }
+    });
+    up + down
+}
+
 /// Grid + channel layout for Find Edges near-side flood (#18062).
 #[derive(Clone, Copy)]
 struct EdgeFill {
@@ -430,9 +440,9 @@ struct EdgeFill {
 }
 
 /// Pixels reachable from `(sx, sy)` through Contiguous weights without taking a colour *step*:
-/// a neighbour jump clearly larger than the jump in the opposite direction (flat → discontinuity).
-/// Smooth ramps have similar steps both ways, so they stay on the near side; block edges, thin
-/// lines and noise do not (#18062).
+/// a neighbour jump clearly larger than the same-direction jump behind it (flat → discontinuity
+/// or noise reversal). Smooth ramps have similar same-direction steps both ways, so they stay on
+/// the near side; block edges, thin lines and noise do not (#18062, #19343).
 fn near_side_of_edges(weight: &[f32], orig: &Region, fill: EdgeFill, sx: usize, sy: usize) -> Vec<bool> {
     let EdgeFill { r, nc, a, w, h } = fill;
     let mut near = vec![false; w * h];
@@ -440,7 +450,7 @@ fn near_side_of_edges(weight: &[f32], orig: &Region, fill: EdgeFill, sx: usize, 
     // The three thresholds below (4, 20 and 6 levels) are fitted, not measured: the issue gives only
     // outcomes, not the detector. They were chosen so that the 4 px blurred edge stays
     // within ±10 of `bg_erase_find_edges_tests.rs` while the block edge, the 2 px line and the 5 %
-    // noise of #18062 land on the Find Edges side.
+    // noise of #18062/#19343 land on the Find Edges side.
     let min_jump = 4.0 / 255.0;
     if weight.get(si).is_some_and(|v| *v > 0.0) {
         let mut stack = vec![si];
@@ -460,11 +470,11 @@ fn near_side_of_edges(weight: &[f32], orig: &Region, fill: EdgeFill, sx: usize, 
                 let jump = dist(&p[..nc], &q[..nc]);
                 let behind = if orig.rect.contains(bx, by) {
                     let b = orig.px(bx, by);
-                    if b[a] > 0.0 { dist(&b[..nc], &p[..nc]) } else { 0.0 }
+                    if b[a] > 0.0 { same_way_behind(&b[..nc], &p[..nc], &q[..nc]) } else { 0.0 }
                 } else {
                     0.0
                 };
-                // Ramp: jump ≈ behind. Step off a flat: jump >> behind.
+                // Ramp: jump ≈ behind (same direction). Step off a flat or noise reversal: jump >> behind.
                 if jump > min_jump && jump > behind * 1.5 + min_jump {
                     return;
                 }
