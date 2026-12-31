@@ -192,9 +192,10 @@ impl SavedTiling {
     /// [`Self::still_placed`] for a layer as opened, whose pixels may be another program's: one that doesn't know the tiling
     /// draws the object once, where it moved it or in place.
     pub(crate) fn still_shown(&self, sm: &SmartObject, canvas: GeomRect) -> bool {
-        let area = |r: GeomRect| u64::from(r.width()) * u64::from(r.height());
-        let now = sm.cache.as_ref().map_or(0, |c| area(c.content_bounds()));
-        self.still_placed(sm, canvas) && 2 * now >= area(self.shown)
+        let now = sm.cache.as_ref().map_or(GeomRect::EMPTY, |c| c.content_bounds());
+        // As far as the copies reached, but for a pixel of rounding.
+        let reaches = |r: GeomRect| r.x1 - r.x0 <= 2 || r.y1 - r.y0 <= 2 || now.contains_rect(&GeomRect::new(r.x0 + 1, r.y0 + 1, r.x1 - 1, r.y1 - 1));
+        self.still_placed(sm, canvas) && reaches(self.shown)
     }
 }
 

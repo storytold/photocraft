@@ -36,10 +36,18 @@ struct Ready {
     repeat: Repeat,
     /// What a live move, which doesn't read the source, knows the object by.
     shown: Shown,
-    /// The factor a vector source is rasterised at ([`vector_scale`]): `rect` is in units of `1 / scale`. `None` for a
-    /// source drawn from its own pixels.
-    scale: Option<f64>,
+    /// `None` for a source drawn from its own pixels.
+    raster: Option<Raster>,
     prepared: Arc<Prepared>,
+}
+
+/// How a vector source is rasterised to be repeated.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Raster {
+    /// The factor asked for ([`vector_scale`]).
+    pub scale: f64,
+    /// The pixels in a unit of the source along each axis: the drawing fills whole pixels.
+    pub per_unit: [f64; 2],
 }
 
 /// What a source was resampled for.
@@ -56,7 +64,7 @@ enum Use {
 /// What [`find`] found.
 struct Found {
     rect: Rect,
-    scale: Option<f64>,
+    raster: Option<Raster>,
     used: Use,
     prepared: Arc<Prepared>,
 }
@@ -146,11 +154,11 @@ fn repeat_of(tiling: SmartTiling) -> Repeat {
     [tiling.across, tiling.down]
 }
 
-/// `t` for a source rasterised at `scale`.
-fn unscaled(t: &Affine, scale: Option<f64>) -> Affine {
-    let scale = scale.unwrap_or(1.0);
+/// `t` for the pixels of a source rasterised as `raster`.
+fn unscaled(t: &Affine, raster: Option<Raster>) -> Affine {
+    let [x, y] = raster.map_or([1.0; 2], |r| r.per_unit);
     let [a, b, c, d, e, f] = t.m;
-    Affine { m: [a / scale, b / scale, c / scale, d / scale, e, f] }
+    Affine { m: [a / x, b / x, c / y, d / y, e, f] }
 }
 
 fn pixels(r: Rect) -> u64 {
@@ -161,7 +169,7 @@ fn find(matches: impl Fn(&Ready) -> bool) -> Option<Found> {
     let mut ready = READY.lock().unwrap_or_else(PoisonError::into_inner);
     let i = ready.iter().rposition(matches)?;
     let hit = ready.remove(i);
-    let found = Found { rect: hit.rect, scale: hit.scale, used: hit.used, prepared: hit.prepared.clone() };
+    let found = Found { rect: hit.rect, raster: hit.raster, used: hit.used, prepared: hit.prepared.clone() };
     ready.push(hit);
     Some(found)
 }
@@ -187,11 +195,11 @@ fn keep(entry: Ready) {
     }
 }
 
-/// `image`, the source of `sm` rasterised at `scale`, resampled for `plan`: kept from before, else made and kept.
+/// `image`, the source of `sm` rasterised as `raster`, resampled for `plan`: kept from before, else made and kept.
 fn ready(
     doc: &Document,
     image: &SourceImage,
-    scale: Option<f64>,
+    raster: Option<Raster>,
     sm: &SmartObject,
     plan: Plan,
     repeat: Repeat,
@@ -208,20 +216,24 @@ fn ready(
         Some(hit) => hit.prepared,
         None => Arc::new(smart_tile::prepare(&image.surface, rect, plan, repeat, interp)?),
     };
-    keep(Ready { image: Arc::downgrade(&image.surface), rect, used, repeat, shown: known, scale, prepared: prepared.clone() });
+    keep(Ready { image: Arc::downgrade(&image.surface), rect, used, repeat, shown: known, raster, prepared: prepared.clone() });
     Ok(prepared)
 }
 
-/// The copies of `sm` over the canvas of `doc`. `image` is its source, for a vector one rasterised at `scale`.
-pub(super) fn place(doc: &Document, image: &SourceImage, scale: Option<f64>, sm: &SmartObject, tiling: SmartTiling) -> Result<Surface> {
+/// The copies of `sm` over the canvas of `doc`. `image` is its source, for a vector one rasterised as `raster`; `keep` its
+/// drawing for later moves.
+pub(super) fn place(doc: &Document, image: &SourceImage, raster: Option<Raster>, sm: &SmartObject, tiling: SmartTiling, keep: bool) -> Result<Surface> {
     let canvas = doc.bounds();
     let (rect, repeat, interp) = (image.bounds, repeat_of(tiling), sm.sampling());
-    let t = unscaled(&sm.transform, scale);
+    let t = unscaled(&sm.transform, raster);
+    if !keep {
+        return Ok(smart_tile::tile(&image.surface, rect, &t, repeat, interp, canvas)?);
+    }
     let Some(plan) = smart_tile::plan(rect, &t, repeat, interp, pixels(canvas)) else {
         // A placement without an area shows nothing, tiled or not.
         return Ok(Surface::new(image.surface.format()));
     };
-    let prepared = ready(doc, image, scale, sm, plan, repeat, interp)?;
+    let prepared = ready(doc, image, raster, sm, plan, repeat, interp)?;
     Ok(smart_tile::fill(&prepared, rect, &t, canvas)?)
 }
 
@@ -257,19 +269,19 @@ pub fn layer_bounds(l: &Layer) -> Option<Rect> {
     }
 }
 
-/// The size of the contents that [`SmartTiling::contents`] records for `sm`, just drawn in `doc`.
-pub(super) fn contents_size(doc: &Document, sm: &SmartObject) -> Option<[f32; 2]> {
+/// Forgets what is kept of other contents of the linked file `sm` was just drawn from, `image`. Drawing it may have found the
+/// result ready elsewhere, so nothing was kept of these ([`keep`]).
+pub(super) fn now_shows(doc: &Document, sm: &SmartObject, image: &SourceImage) {
     let known = shown(sm, doc);
-    let (rect, scale) = match find(|r| r.shown == known && drawn_at(r, sm)) {
-        Some(hit) => (hit.rect, hit.scale),
-        None => source_drawn(doc, sm).map(|(image, scale)| (image.bounds, scale))?,
-    };
-    Some([rect.x1, rect.y1].map(|v| (f64::from(v) / scale.unwrap_or(1.0)) as f32))
+    if matches!(known.source, SourceId::Linked(_)) {
+        let image = Arc::downgrade(&image.surface);
+        READY.lock().unwrap_or_else(PoisonError::into_inner).retain(|r| r.shown != known || r.image.ptr_eq(&image));
+    }
 }
 
 /// Whether `r` was made at the scale `sm` is rasterised at now: a vector source has a raster for each.
 fn drawn_at(r: &Ready, sm: &SmartObject) -> bool {
-    r.scale.is_none_or(|k| k == vector_scale(sm))
+    r.raster.is_none_or(|k| k.scale == vector_scale(sm))
 }
 
 /// The pixels tiled smart object `l` shows without its copies, and the area they are in. `None` for any other layer. An
@@ -295,13 +307,15 @@ pub fn own_pixels(doc: &Document, l: &Layer) -> Option<(Surface, Rect)> {
         return Some((out, part));
     }
     let [w, h] = sm.tiling?.contents?.map(f64::from);
+    // An upright object fills its box of whole pixels.
+    let upright = sm.transform.m[1].abs() < 1e-9 && sm.transform.m[2].abs() < 1e-9;
     let inv = sm.transform.inverse()?;
     let bpp = cache.format().bytes_per_pixel();
     let mut bytes = cache.try_to_interleaved(area).ok()?;
     for (y, row) in (area.y0..area.y1).zip(bytes.chunks_exact_mut(area.width() as usize * bpp)) {
         for (x, px) in (area.x0..area.x1).zip(row.chunks_exact_mut(bpp)) {
             let p = inv.apply(photocraft_geom::Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5));
-            if p.x < 0.0 || p.x > w || p.y < 0.0 || p.y > h {
+            if !upright && (p.x < 0.0 || p.x > w || p.y < 0.0 || p.y > h) {
                 px.fill(0);
             }
         }
@@ -333,10 +347,10 @@ fn cover_moved(doc: &Document, l: &mut Layer, before: Option<&Surface>, (dx, dy)
             && method == interp
             && r.shown == known
             && drawn_at(r, sm)
-            && smart_tile::plan(r.rect, &unscaled(&sm.transform, r.scale), repeat, interp, pixels(canvas)) == Some(plan)
+            && smart_tile::plan(r.rect, &unscaled(&sm.transform, r.raster), repeat, interp, pixels(canvas)) == Some(plan)
     };
-    let Some(Found { rect, scale, used, prepared }) = find(same).filter(|_| may_show(&doc.metadata, &sm.source)) else { return false };
-    let t = unscaled(&sm.transform, scale);
+    let Some(Found { rect, raster, used, prepared }) = find(same).filter(|_| may_show(&doc.metadata, &sm.source)) else { return false };
+    let t = unscaled(&sm.transform, raster);
     let fill = |area: Rect| smart_tile::fill(&prepared, rect, &t, area).ok();
     let kept = canvas.intersect(&canvas.translate(dx, dy));
     let drawn = match (before, used) {
@@ -383,21 +397,21 @@ pub(crate) fn shift_shown(doc: &Document, l: &mut Layer, dx: i32, dy: i32) {
 }
 
 /// The source of `sm` brought down `2^level` times, for [`preview`], or further where that would be too large to keep.
-fn level(doc: &Document, sm: &SmartObject, tiling: SmartTiling, level: u32, nearest: bool) -> Option<(Rect, Option<f64>, Arc<Prepared>)> {
+fn level(doc: &Document, sm: &SmartObject, tiling: SmartTiling, level: u32, nearest: bool) -> Option<(Rect, Option<Raster>, Arc<Prepared>)> {
     let (known, repeat) = (shown(sm, doc), repeat_of(tiling));
     let use_for = Use::Preview { level, nearest };
     if let Some(hit) = find(|r| r.used == use_for && r.repeat == repeat && r.shown == known && drawn_at(r, sm)).filter(|_| may_show(&doc.metadata, &sm.source))
     {
-        return Some((hit.rect, hit.scale, hit.prepared));
+        return Some((hit.rect, hit.raster, hit.prepared));
     }
-    let (image, scale) = source_drawn(doc, sm)?;
+    let (image, raster) = source_drawn(doc, sm)?;
     let rect = image.bounds;
     // Nearest Neighbor shows pixels of the source as they are, whatever they take.
     let fits = |level: &u32| nearest || smart_tile::preview_bytes(rect, image.surface.format(), *level) <= BUDGET as u64;
     let level = (level..32).find(fits).unwrap_or(level);
     let prepared = Arc::new(smart_tile::prepare_preview(&image.surface, rect, level, repeat, nearest).ok()?);
-    keep(Ready { image: Arc::downgrade(&image.surface), rect, used: use_for, repeat, shown: known, scale, prepared: prepared.clone() });
-    Some((rect, scale, prepared))
+    keep(Ready { image: Arc::downgrade(&image.surface), rect, used: use_for, repeat, shown: known, raster, prepared: prepared.clone() });
+    Some((rect, raster, prepared))
 }
 
 /// The copies of tiled object `id` of `doc` over `area`, with the object moved by `map` (document to document) and all of it
@@ -410,7 +424,7 @@ pub fn preview(doc: &Document, id: LayerId, map: &Affine, k: f64, area: Rect, ne
     let t = small.mul(map).mul(&sm.transform);
     let known = shown(sm, doc);
     let vector = match find(|r| r.shown == known) {
-        Some(hit) => hit.scale.map(|_| vector_scale(sm)),
+        Some(hit) => hit.raster.map(|_| vector_scale(sm)).map(|scale| Raster { scale, per_unit: [scale; 2] }),
         None => source_drawn(doc, sm)?.1,
     };
     let [a, b, c, d, ..] = unscaled(&t, vector).m;
@@ -420,9 +434,9 @@ pub fn preview(doc: &Document, id: LayerId, map: &Affine, k: f64, area: Rect, ne
         return None;
     }
     let steps = if nearest || step <= 1.0 { 0 } else { step.log2().round().clamp(0.0, 24.0) as u32 };
-    let (rect, scale, prepared) = level(doc, sm, tiling, steps, nearest)?;
+    let (rect, raster, prepared) = level(doc, sm, tiling, steps, nearest)?;
     // On the whole pixels of the document the committed copies get, however far they are from the object.
-    let placed = smart_tile::snapped(rect, &unscaled(&map.mul(&sm.transform), scale));
+    let placed = smart_tile::snapped(rect, &unscaled(&map.mul(&sm.transform), raster));
     smart_tile::fill(&prepared, rect, &small.mul(&placed), area).ok()
 }
 
@@ -488,7 +502,7 @@ pub fn redraw_changed(before: &Document, doc: &mut Document, ctx: &JobCtx) -> Re
     };
     let same_canvas = before.bounds() == doc.bounds();
     let mut undrawn = Vec::new();
-    let mut stale = Vec::new();
+    let (mut stale, mut bent) = (Vec::new(), Vec::new());
     for (path, _, l) in doc.walk() {
         let LayerContent::Smart(sm) = &l.content else { continue };
         if sm.tiling.is_none() {
@@ -500,9 +514,16 @@ pub fn redraw_changed(before: &Document, doc: &mut Document, ctx: &JobCtx) -> Re
             if !old.is_some_and(|old| same_canvas && old.transform == sm.transform && (old.tiled().is_some() || old.tiling.is_none())) {
                 stale.push((l.id, doc.shown_at(&path)));
             }
-        } else if old.is_some_and(|old| old.tiled().is_some()) && (!unapplied_filters(sm).is_empty() || source_drawn(doc, sm).is_none()) {
-            // Bent with nothing to draw it alone from: what it shows is the bent field of its copies.
-            undrawn.push(Undrawn { name: l.name.clone(), shown: doc.shown_at(&path), why: UNREADABLE.into() });
+        } else if old.is_some_and(|old| old.tiled().is_some()) {
+            bent.push((l.id, doc.shown_at(&path)));
+        }
+    }
+    // Drawn alone now, unless that failed, which the transform doesn't tell; what it drew is found ready.
+    for (id, shows) in bent {
+        ctx.check()?;
+        let Some(mut l) = doc.layer(id).cloned() else { continue };
+        if let Some(why) = redraw(doc, &mut l, ctx)? {
+            undrawn.push(Undrawn { name: l.name, shown: shows, why });
         }
     }
     for (id, shows) in stale {
@@ -554,7 +575,8 @@ pub fn redraw_changed(before: &Document, doc: &mut Document, ctx: &JobCtx) -> Re
 
 /// Draws `l` of `doc` from its source, or says why it can't be drawn.
 fn redraw(doc: &Document, l: &mut Layer, ctx: &JobCtx) -> Result<Option<String>> {
-    if let Some(filter) = tiled(l).and_then(|(sm, _)| unapplied_filters(sm).into_iter().next()) {
+    let LayerContent::Smart(sm) = &l.content else { return Ok(None) };
+    if let Some(filter) = unapplied_filters(sm).first() {
         return Ok(Some(format!("the {filter} smart filter is not supported")));
     }
     let done = refresh_layer_in(doc, l, ctx);
@@ -618,8 +640,12 @@ pub(super) fn set_tiling(s: &mut Session, p: &Value) -> Result<Value> {
     // The registry leaves a floating piece alone for this command (`float_cmds::keeps_floating`): what is refused or changes
     // nothing doesn't settle it.
     if s.active().is_some_and(|st| st.floating.is_some()) {
-        if source_drawn(doc, sm).is_none() {
-            return Err(other(UNREADABLE));
+        let mut trial = doc.layer(id).cloned().ok_or(EngineError::NoLayer(id))?;
+        if let LayerContent::Smart(sm) = &mut trial.content {
+            sm.tiling = wanted;
+        }
+        if let Some(why) = redraw(doc, &mut trial, &JobCtx::new())? {
+            return Err(other(format!("the object can't be drawn with this tiling: {why}")));
         }
         crate::float_cmds::drop_floating(s)?;
     }

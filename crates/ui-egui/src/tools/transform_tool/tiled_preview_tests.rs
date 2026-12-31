@@ -25,6 +25,34 @@ fn tiled(above: BlendMode) -> Box<PhotocraftApp> {
     app
 }
 
+/// Copies fill the canvas around the box of a group that holds the object, and of the object with another layer.
+#[test]
+fn copies_follow_the_box_of_a_group_and_of_several_layers() {
+    for grouped in [true, false] {
+        for turned in [false, true] {
+            for zoom in [1.0, 0.5] {
+                let mut app = tiled(BlendMode::Normal);
+                let id = app.session.active().unwrap().active_layer.unwrap();
+                // Inside the object, so the box over both stays on it.
+                let dot = add(&mut app, pixels("dot", Rect::new(70, 66, 86, 82), [0.2, 0.9, 0.3, 1.0]));
+                app.session.execute("layer.select", json!({ "layers": [id.0, dot.0] })).unwrap();
+                if grouped {
+                    app.session.execute("layer.groupLayers", json!({})).unwrap();
+                }
+                open_box(&mut app);
+                let t = app.ui.transform.as_mut().unwrap();
+                assert!(t.session.rect().width() <= 41.0, "the box is on the object, not on its copies");
+                if turned {
+                    t.edit_box(|b| *b = b.turned_about_pivot(0.4));
+                }
+                move_box(&mut app, 33.0, 21.0);
+                assert!(styled_composite(&app, zoom).is_some(), "composited in its place");
+                compare(&mut app, zoom);
+            }
+        }
+    }
+}
+
 #[test]
 fn the_copies_follow_the_box_as_the_commit_draws_them() {
     for above in [BlendMode::Normal, BlendMode::Multiply] {

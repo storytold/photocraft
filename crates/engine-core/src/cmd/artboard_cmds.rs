@@ -615,7 +615,7 @@ fn artboard_from_group(s: &mut Session, p: &Value) -> Result<Value> {
         let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         let visible = l.visible;
         // A hidden group keeps today's measure (not measured in the reference).
-        let own = if visible { shown_children_bounds(l) } else { crate::layer_multi_cmds::layer_bounds(l) };
+        let own = if visible { shown_children_bounds(l) } else { crate::smart_cmds::tiling::layer_bounds(l) };
         // The board covers the visible bounds of every selected layer it takes in (#14560, #14553).
         let bounds = others
             .iter()
@@ -709,20 +709,20 @@ fn right_of(board: Rect) -> Option<Rect> {
     Some(Rect::new(x0, board.y0, x1, board.y1))
 }
 
-/// [`layer_multi_cmds::layer_bounds`](crate::layer_multi_cmds::layer_bounds) of what shows: a
+/// [`tiling::layer_bounds`](crate::smart_cmds::tiling::layer_bounds) of what shows: a
 /// group unions only its visible children, so hidden layers (and a hidden group's children) don't
 /// size the board Artboard from Group makes (#14553).
 fn shown_children_bounds(l: &Layer) -> Option<Rect> {
     match l.children() {
         Some(children) => children.iter().filter(|c| c.visible).filter_map(shown_children_bounds).reduce(|a, b| a.union(&b)),
-        None => crate::layer_multi_cmds::layer_bounds(l),
+        None => crate::smart_cmds::tiling::layer_bounds(l),
     }
 }
 
 /// The layers' union bounds, or the canvas when they have none: the board Artboard from Layers
 /// makes when no size is given.
 fn union_bounds<'a>(layers: impl IntoIterator<Item = &'a Layer>, canvas: Rect) -> Rect {
-    layers.into_iter().filter_map(crate::layer_multi_cmds::layer_bounds).reduce(|a, b| a.union(&b)).unwrap_or(canvas)
+    layers.into_iter().filter_map(crate::smart_cmds::tiling::layer_bounds).reduce(|a, b| a.union(&b)).unwrap_or(canvas)
 }
 
 /// The start of a span `len` long centred on the span `start`, `start + span`: ceil(centre -

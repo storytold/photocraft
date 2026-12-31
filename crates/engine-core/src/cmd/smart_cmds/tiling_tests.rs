@@ -213,6 +213,80 @@ fn a_named_object_is_tiled_while_another_layer_is_active() {
     assert_eq!(object(doc(&s), id).tiling.map(|t| t.across), Some(TileRepeat::Off));
 }
 
+/// A vector drawing's size is seldom whole pixels: its copies meet all the same, at the drawing's own spacing.
+#[test]
+fn copies_of_a_vector_drawing_meet_without_a_seam() {
+    let svg =
+        |w: f64, h: f64| format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><rect width="100%" height="100%" fill="blue"/></svg>"#);
+    for (w, h, k) in [(4.0, 4.0, 1.1), (18.9, 12.3, 1.0), (30.5, 20.0, 0.37), (7.0, 5.0, 3.3)] {
+        for turn in [0.0f64, 25.0] {
+            let (mut s, id) = tiled_session(json!({}));
+            let (sin, cos) = turn.to_radians().sin_cos();
+            s.edit("Vector", |doc, _| {
+                let LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("not a smart object") };
+                sm.source = SmartSource::Embedded { file_name: "tile.svg".into(), bytes: Arc::new(svg(w, h).into_bytes()) };
+                sm.transform = Affine { m: [k * cos, k * sin, -k * sin, k * cos, 30.0, 25.0] };
+                refresh_or_fail_in(doc, id, &JobCtx::new())
+            })
+            .unwrap();
+            let sm = object(doc(&s), id);
+            let size = sm.tiling.unwrap().contents.unwrap();
+            assert!((f64::from(size[0]) - w).abs() < 1e-3 && (f64::from(size[1]) - h).abs() < 1e-3, "{size:?}");
+            assert_eq!(holes(doc(&s), id), 0, "{w} x {h} at {k}, turned by {turn}");
+        }
+    }
+}
+
+/// A linked file changed back to what it was before finds its pixels ready: what is kept for moves is not of the other one.
+#[test]
+fn a_linked_file_changed_back_and_forth_shows_what_it_holds() {
+    let dir = std::env::temp_dir().join(format!("photocraft-tiling-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tile.png");
+    let (mut s, id) = tiled_session(json!({}));
+    let of = |w: u32, h: u32, colour: [u8; 3]| {
+        let image = photocraft_codecs::Image::from_u8(w, h, photocraft_codecs::ChannelLayout::Rgb, colour.repeat((w * h) as usize)).unwrap();
+        photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).unwrap()
+    };
+    let (a, b) = (of(4, 4, [200, 30, 30]), of(8, 8, [30, 30, 200]));
+    std::fs::write(&path, &a).unwrap();
+    s.edit("Link", |doc, _| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("not a smart object") };
+        sm.source = SmartSource::Linked { path: path.to_string_lossy().into_owned() };
+        refresh_or_fail_in(doc, id, &JobCtx::new())
+    })
+    .unwrap();
+    for (bytes, side, blue) in [(&b, 8.0, true), (&a, 4.0, false), (&b, 8.0, true), (&a, 4.0, false)] {
+        std::fs::write(&path, bytes).unwrap();
+        s.edit("Update", |doc, _| refresh_or_fail_in(doc, id, &JobCtx::new())).unwrap();
+        assert_eq!(object(doc(&s), id).tiling.unwrap().contents, Some([side; 2]));
+        s.execute("layer.translate", json!({"dx": 3, "dy": 0, "nest": false})).unwrap();
+        let p = object(doc(&s), id).cache.as_ref().unwrap().pixel(2, 2);
+        assert_eq!(p[2] > p[0], blue, "{p:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Refused after all its checks passed, the command leaves a floating piece as it was.
+#[test]
+fn a_refused_tiling_leaves_a_floating_piece_floating() {
+    let (mut s, id) = tiled_session(json!({}));
+    // Fine with copies, which end at the canvas, but far too large alone.
+    s.execute("edit.transform", json!({"scaleX": 9_000_000, "scaleY": 9_000_000})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("Paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(10, 10, 60, 60), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 20, "y": 20, "width": 20, "height": 20})).unwrap();
+    s.execute("select.float", json!({"dx": 5, "dy": 5})).unwrap();
+    let before = s.active().unwrap().history.past_len();
+    s.execute(SET_TILING, json!({"layer": id.0, "enabled": false})).unwrap_err();
+    assert!(s.active().unwrap().floating.is_some());
+    assert_eq!(s.active().unwrap().history.past_len(), before);
+}
+
 /// The dead ends of measuring pixels: all of these work with the object, not with its copies.
 #[test]
 fn commands_that_measure_the_layer_take_the_object() {
@@ -221,6 +295,11 @@ fn commands_that_measure_the_layer_take_the_object() {
     assert_eq!(crate::slice_cmds::layer_bounds(doc(&s).layer(id).unwrap()), own);
     s.execute("layer.translate", json!({"dx": 85, "dy": 0, "nest": false})).unwrap();
     assert_eq!(crate::extra_cmds::reveal_all_bounds(doc(&s)), Rect::new(0, 0, 135, 90));
+    let placed = s.execute("layer.setPosition", json!({"layer": id.0, "x": 10, "y": 20})).unwrap();
+    assert_eq!(placed["bounds"], json!([10, 20, 20, 14]));
+    let board = s.execute("layer.new.artboardFromLayers", json!({})).unwrap();
+    let board = LayerId(board["layer"].as_u64().unwrap());
+    assert_eq!(doc(&s).layer(board).unwrap().artboard().map(|a| (a.rect.width(), a.rect.height())), Some((20, 14)));
 }
 
 /// A drag frame needs no resampling: it finds what the last drawing made, also for a second object with the same file.
@@ -237,7 +316,7 @@ fn objects_with_the_same_contents_share_a_drawing_and_each_finds_it() {
         for l in [first, &second] {
             let (sm, tiling) = tiled(l).unwrap();
             let (image, scale) = source_drawn(doc(&s), sm).unwrap();
-            place(doc(&s), &image, scale, sm, tiling).unwrap();
+            place(doc(&s), &image, scale, sm, tiling, true).unwrap();
         }
         let ready = READY.lock().unwrap_or_else(PoisonError::into_inner);
         let of = |known: &Shown| ready.iter().find(|r| r.shown == *known);

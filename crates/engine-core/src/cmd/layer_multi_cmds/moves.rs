@@ -413,7 +413,7 @@ pub fn set_position(s: &mut Session, p: &Value) -> Result<Value> {
     translate_to(s, &json!({"layer": id.0, "dx": dx, "dy": dy}), Some(&to))?;
     // The move is done: a layer that has no bounds now still reports success.
     let moved =
-        s.active().and_then(|d| d.doc.layer(id)).and_then(crate::layer_multi_cmds::layer_bounds).map(|r| [r.x0, r.y0, r.width() as i32, r.height() as i32]);
+        s.active().and_then(|d| d.doc.layer(id)).and_then(crate::smart_cmds::tiling::layer_bounds).map(|r| [r.x0, r.y0, r.width() as i32, r.height() as i32]);
     Ok(json!({"bounds": moved}))
 }
 

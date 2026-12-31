@@ -133,6 +133,8 @@ struct StackKind {
     moved: Option<bool>,
     /// The colours shown so far where a part of the Background was: `under` holds the last one.
     vacated: u64,
+    /// For [`Change::Group`] in perspective: its tiled smart objects show without their copies.
+    bent: bool,
 }
 
 /// How the box changes its content.
@@ -218,6 +220,7 @@ impl<'a> InPlaceSource<'a> {
         (st.revision, pv.session, vacated, photocraft_engine::transform_cmds::budget()).hash(&mut hasher);
         let mut unfiltered = pv.unfiltered.as_slice();
         let in_place = needed(&st.doc, id);
+        let copies = holds_copies(layer);
         // A held warp and the selected part of a layer are not moved by the box's map alone, and a Smart Object's box
         // shows it without its Smart Filters. Where it needs its place in the stack, the moving texels are composited.
         let filtered = matches!(&layer.content, LayerContent::Smart(smart) if has_rendered_smart_filters(smart));
@@ -245,7 +248,7 @@ impl<'a> InPlaceSource<'a> {
             }
             (Change::Tiled { rect, quad, nearest }, true)
         } else if t.session.warp().is_some()
-            || !(blends_through(layer, st.doc.mode) || in_styled_group)
+            || !(blends_through(layer, st.doc.mode) || in_styled_group || (copies && matches!(layer.content, LayerContent::Group(_))))
             || pv.clip.as_ref().is_some_and(super::clip::ClipPreview::grouped)
         {
             if !in_place {
@@ -307,7 +310,7 @@ impl<'a> InPlaceSource<'a> {
                     }
                 }
             }
-            (Change::Group { rect, quad, nearest }, draws_everywhere(layer))
+            (Change::Group { rect, quad, nearest }, copies || draws_everywhere(layer))
         };
         quad.map(|p| p.map(f64::to_bits)).hash(&mut hasher);
         let canvas = st.doc.bounds();
@@ -347,7 +350,8 @@ impl<'a> InPlaceSource<'a> {
 
     fn stack_kind(&self) -> StackKind {
         let moved = if let Change::Moved { masked, .. } = self.change { Some(masked) } else { None };
-        StackKind { unfiltered: !self.unfiltered.is_empty(), moved, vacated: self.vacated }
+        let bent = matches!(&self.change, Change::Group { rect, quad, .. } if rect_to_quad_affine(*rect, *quad).is_none());
+        StackKind { unfiltered: !self.unfiltered.is_empty(), moved, vacated: self.vacated, bent }
     }
 
     /// The documents to composite at `scale` work pixels per document pixel.
@@ -381,20 +385,14 @@ impl<'a> InPlaceSource<'a> {
         // Reduced, shapes are drawn from their pixels: the path would draw them at full size.
         let reducible = reducible(&doc);
         let reduced = reducible && k > 1;
-        if let (Change::Group { .. }, Some(object)) = (&self.change, doc.layer_mut(self.layer))
-            && let Some((own, _)) = photocraft_engine::smart_cmds::tiling::own_pixels(self.doc, object)
-            && let LayerContent::Smart(sm) = &mut object.content
-        {
-            // Bent, it shows without its copies.
-            (sm.cache, sm.tiling) = (Some(own), None);
-        }
         if let (Change::Group { .. }, Some(group)) = (&self.change, doc.layer_mut(self.layer)) {
             super::preview::show_unfiltered(group, self.unfiltered);
-            as_pixels(group, reduced);
+            if kind.bent {
+                without_copies(self.doc, group);
+            }
         }
-        if let (Change::Tiled { .. }, Some(l)) = (&self.change, doc.layer_mut(self.layer)) {
-            // Its pixels are drawn for every composite ([`Self::changed`]).
-            l.content = LayerContent::Raster(Surface::new(self.doc.pixel_format()));
+        if let (Change::Group { .. } | Change::Tiled { .. }, Some(l)) = (&self.change, doc.layer_mut(self.layer)) {
+            as_moving_pixels(l, reduced);
         }
         // A moved layer's stay as they are, with the layers clipped to it, which show only on it.
         let mut under = if matches!(self.change, Change::Moved { .. }) { self.under.clone() } else { doc.clone() };
@@ -414,16 +412,6 @@ impl<'a> InPlaceSource<'a> {
         stack
     }
 
-    /// The pixels the layer has in the document, `k` times reduced.
-    fn stored_pixels(&self, k: u32) -> Surface {
-        let mut doc = self.doc.clone();
-        if let Some(l) = doc.layer_mut(self.layer) {
-            as_pixels(l, false);
-        }
-        let doc = if k > 1 { photocraft_compose::proxy::proxy_document(&doc, k) } else { doc };
-        doc.layer(self.layer).and_then(Layer::surface).cloned().unwrap_or_else(|| Surface::new(self.doc.pixel_format()))
-    }
-
     /// `doc` (`k` times reduced) with the box's change, where it shows in `shown` (reduced pixels).
     fn changed(&self, stack: &Stack, shown: Rect) -> Document {
         let mut doc = stack.doc.clone();
@@ -439,28 +427,16 @@ impl<'a> InPlaceSource<'a> {
                         None => (h, rect_to_quad_affine(*rect, *quad)),
                     };
                     map = affine.unwrap_or(map);
-                    let [a, b, c, d, e, f, g, i, w] = h.0;
-                    let h = Homography([a, b, c / k, d, e, f / k, g * k, i * k, w]);
-                    let affine = affine.map(|Affine { m: [a, b, c, d, x, y] }| Affine { m: [a, b, c, d, x / k, y / k] });
                     // What the commit refuses (a frame in perspective) stays where it is.
-                    if photocraft_engine::transform_cmds::preview_transform(&mut doc, self.layer, &h, affine, *nearest).is_err() {
+                    if !move_reduced(&mut doc, self.layer, &h, affine, k, *nearest) {
                         doc = stack.doc.clone();
                         map = Affine::IDENTITY;
                     }
                 }
-                if matches!(self.change, Change::Tiled { .. }) {
-                    // An effect laid out over the layer's frame needs all of it.
-                    let reach = super::style_reach(&doc, &[self.layer]).saturating_mul(2);
-                    let area = if spans_frame(self.doc, self.layer) { doc.bounds() } else { shown.inflate(reach).intersect(&doc.bounds()) };
-                    let copies = photocraft_engine::smart_cmds::tiling::preview(self.doc, self.layer, &map, k, area, *nearest);
+                if !stack.kind.bent && !put_copies(self.doc, self.layer, &mut doc, &map, stack.k, shown, *nearest) {
                     // What can't be drawn stays where it is, as the commit is refused.
-                    let copies = copies.unwrap_or_else(|| {
-                        doc = stack.doc.clone();
-                        self.stored_pixels(stack.k)
-                    });
-                    if let Some(l) = doc.layer_mut(self.layer) {
-                        l.content = LayerContent::Raster(copies);
-                    }
+                    doc = stack.doc.clone();
+                    put_copies(self.doc, self.layer, &mut doc, &Affine::IDENTITY, stack.k, shown, *nearest);
                 }
             }
             Change::Scaled { textures, to } => {
@@ -522,10 +498,96 @@ fn box_map(t: &FreeTransform) -> Option<([f64; 4], [[f64; 2]; 4])> {
 }
 
 /// Whether the moving pixels of layer `id` have to be composited in the layer's place: under a layer that
-/// blends with them (#27067), or in a clipping group that blends (#27073). So does a tiled smart object, whose copies
-/// show around the box.
+/// blends with them (#27067), or in a clipping group that blends (#27073). So does a tiled smart object, and a group
+/// holding one: the copies show around the box.
 pub(super) fn needed(doc: &Document, id: LayerId) -> bool {
-    super::has_uncovered_over(doc, id) || super::clip::blends(doc, id) || doc.layer(id).is_some_and(tiled)
+    super::has_uncovered_over(doc, id) || super::clip::blends(doc, id) || doc.layer(id).is_some_and(holds_copies)
+}
+
+/// The tiled smart objects shown in `layer`, itself included.
+fn tiled_in(layer: &Layer) -> Vec<LayerId> {
+    super::preview::shown_within(layer).filter(|l| tiled(l)).map(|l| l.id).collect()
+}
+
+/// Whether copies of a tiled smart object show in `layer`.
+pub(super) fn holds_copies(layer: &Layer) -> bool {
+    super::preview::shown_within(layer).any(tiled)
+}
+
+/// Moves layer `id` of `doc`, which is `k` times reduced, by `h` (and `affine` when it is affine), maps of the document at
+/// full size. False when the commit refuses it.
+pub(super) fn move_reduced(doc: &mut Document, id: LayerId, h: &Homography, affine: Option<Affine>, k: f64, nearest: bool) -> bool {
+    let [a, b, c, d, e, f, g, i, w] = h.0;
+    let h = Homography([a, b, c / k, d, e, f / k, g * k, i * k, w]);
+    let affine = affine.map(|Affine { m: [a, b, c, d, x, y] }| Affine { m: [a, b, c, d, x / k, y / k] });
+    photocraft_engine::transform_cmds::preview_transform(doc, id, &h, affine, nearest).is_ok()
+}
+
+/// `layer` for a stack whose pixels move: smart objects and type as pixels, tiled objects with none, which
+/// [`put_copies`] draws for every composite.
+pub(super) fn as_moving_pixels(layer: &mut Layer, shapes: bool) {
+    let copies = tiled_in(layer);
+    as_pixels(layer, shapes);
+    for id in copies {
+        if let Some(l) = within_mut(layer, id) {
+            l.content = LayerContent::Raster(Surface::new(photocraft_color::PixelFormat::RGBA8));
+        }
+    }
+}
+
+/// Shows the tiled smart objects in `layer` of `real` without their copies, as a bent one is.
+pub(super) fn without_copies(real: &Document, layer: &mut Layer) {
+    for id in tiled_in(layer) {
+        if let Some(l) = within_mut(layer, id)
+            && let Some((own, _)) = photocraft_engine::smart_cmds::tiling::own_pixels(real, l)
+            && let LayerContent::Smart(sm) = &mut l.content
+        {
+            (sm.cache, sm.tiling) = (Some(own), None);
+        }
+    }
+}
+
+fn within_mut(layer: &mut Layer, id: LayerId) -> Option<&mut Layer> {
+    if layer.id == id {
+        return Some(layer);
+    }
+    layer.children_mut()?.iter_mut().find_map(|child| within_mut(child, id))
+}
+
+/// Draws the copies of the tiled smart objects in layer `root` of `real`, moved by `map`, into their layers in `doc`, which
+/// is `k` times reduced, where they show in `shown`. An object at rest that can't be drawn gets the pixels it has. False
+/// when one that moves can't be drawn.
+pub(super) fn put_copies(real: &Document, root: LayerId, doc: &mut Document, map: &Affine, k: u32, shown: Rect, nearest: bool) -> bool {
+    let copies = real.layer(root).map(tiled_in).unwrap_or_default();
+    if copies.is_empty() {
+        return true;
+    }
+    // An effect laid out over the layer's frame needs all of it.
+    let reach = super::style_reach(doc, &[root]).saturating_mul(2);
+    let whole = copies.iter().any(|id| spans_frame(real, *id));
+    let area = if whole { doc.bounds() } else { shown.inflate(reach).intersect(&doc.bounds()) };
+    for id in copies {
+        let drawn = photocraft_engine::smart_cmds::tiling::preview(real, id, map, f64::from(k), area, nearest);
+        let pixels = match drawn {
+            Some(pixels) => pixels,
+            None if *map == Affine::IDENTITY => stored_pixels(real, id, k),
+            None => return false,
+        };
+        if let Some(l) = doc.layer_mut(id) {
+            l.content = LayerContent::Raster(pixels);
+        }
+    }
+    true
+}
+
+/// The pixels layer `id` has in `doc`, `k` times reduced.
+fn stored_pixels(doc: &Document, id: LayerId, k: u32) -> Surface {
+    let mut stored = doc.clone();
+    if let Some(l) = stored.layer_mut(id) {
+        as_pixels(l, false);
+    }
+    let stored = if k > 1 { photocraft_compose::proxy::proxy_document(&stored, k) } else { stored };
+    stored.layer(id).and_then(Layer::surface).cloned().unwrap_or_else(|| Surface::new(doc.pixel_format()))
 }
 
 fn tiled(layer: &Layer) -> bool {
