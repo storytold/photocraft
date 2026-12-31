@@ -8,7 +8,6 @@ use crate::{Ctx, ExtrudeType};
 use photocraft_geom::Rect;
 
 const MAX_PIXELS: usize = 4_194_304;
-const MAX_CELLS: i64 = 262_144;
 // Beyond this, f32 pixel centres can lose enough precision to widen the sweep bounds.
 const MAX_COORD: i32 = 1 << 22;
 
@@ -43,9 +42,6 @@ pub(super) fn blocks(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> O
     let (cx1, cy1) = (cx1.min((b.x1 - 1 - x0) / cs), cy1.min((b.y1 - 1 - y0) / cs));
     if cx0 > cx1 || cy0 > cy1 {
         return Some(res);
-    }
-    if i64::from(cx1 - cx0 + 1).checked_mul(i64::from(cy1 - cy0 + 1))? > MAX_CELLS {
-        return None;
     }
     let pass = BlockPass { src, out, ctx, spec, b, origin: (x0, y0), area, cs, reach, centre, half: cs as f32 / 2.0 };
     // Ascending gy, then gx, is the tie order of every pixel's old candidate search.
@@ -133,9 +129,17 @@ impl BlockPass<'_> {
             (my.max(my + o.1) + half).ceil() as i32 + 2,
         )
         .intersect(&self.area);
+        if sweep.is_empty() {
+            return Some(());
+        }
         let block = Block { r, m: (mx, my), o, h, col };
+        let (ox, oy) = o;
         for y in sweep.y0..sweep.y1 {
-            for x in sweep.x0..sweep.x1 {
+            let fy = y as f32 + 0.5;
+            let Some((t0, t1)) = interval(fy, my, oy, half) else { continue };
+            let (xa, xb) = (mx + (ox * t0).min(ox * t1) - half, mx + (ox * t0).max(ox * t1) + half);
+            let (xl, xr) = (((xa.floor() as i32) - 2).max(sweep.x0), ((xb.ceil() as i32) + 2).min(sweep.x1));
+            for x in xl..xr {
                 self.paint_pixel(&block, x, y, heights, res)?;
             }
         }
