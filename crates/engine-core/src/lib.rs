@@ -286,6 +286,8 @@ pub struct Session {
     pub journal: Vec<(String, Value)>,
     /// What each filter last ran with, by command id (#27720).
     pub(crate) last_runs: std::collections::HashMap<String, filters::LastRun>,
+    /// The dialog whose OK is being run (#30820).
+    pub(crate) dialog_run: filters::DialogRun,
     /// Text layer changed by the last journal entry, for folding Type tool keystrokes.
     typed_layer: Option<(photocraft_doc::DocId, LayerId)>,
     /// Coalescing key of the command being executed.

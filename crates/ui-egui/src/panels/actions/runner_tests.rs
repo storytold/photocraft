@@ -1895,7 +1895,10 @@ fn last_filter_after_a_step_dialog_repeats_what_the_dialog_confirmed() {
     assert_ne!(repeated, earlier);
     for background in [false, true] {
         let mut app = striped(background);
-        app.session.note_dialog_filter(MEDIAN, json!({"radius": 8}));
+        app.session.begin_dialog_run(MEDIAN);
+        app.session.execute(MEDIAN, json!({"radius": 8})).unwrap();
+        app.session.end_dialog_run();
+        app.session.execute("edit.undo", json!({})).unwrap();
         let mut action = new_action("Median", vec![(MEDIAN.into(), json!({"radius": 4})), ("filter.lastFilter".into(), json!({}))]);
         action.dialogs.insert(0);
         add_action(&mut app, action);

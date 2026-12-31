@@ -673,6 +673,8 @@ struct Running {
     filter_mask_layer: Option<LayerId>,
     /// The type layer rasterized for this job, brought back unless the job is applied (#30213).
     unrasterize: Option<Box<crate::filters::one_step::Unrasterize>>,
+    /// The number of the dialog OK it runs, for Last Filter ([`crate::filters::note_confirmed`]).
+    confirmed: Option<u64>,
     /// The document's layer selection when the job started: applying targets it, not whatever
     /// got selected meanwhile (a Type click does that without editing the document, #7366).
     layers: Option<LayerSelection>,
@@ -1062,6 +1064,7 @@ fn new_job<T: Send + 'static>(
         color_restrict: s.color_restrict,
         filter_mask_layer: s.filter_mask_layer,
         unrasterize: None,
+        confirmed: None,
         layers,
         rx: None,
         stepper: None,
@@ -2280,6 +2283,7 @@ impl Session {
             }
         }
         // Pixel commands follow the Channels panel target unless the caller names one.
+        let confirmed = crate::filters::take_dialog_run(self, id);
         let run_params = self.admit(id, spec, &params)?;
         // A refusal must not apply a new History budget and prune undo states.
         if crate::commands::layer_style_rejects_background(id) {
@@ -2394,6 +2398,7 @@ impl Session {
                 job.recorded_by = job.started_in_take.filter(|_| self.recording.record_tools || !crate::actions_record::tool_stroke(id));
                 job.automation = automation;
                 job.pre_selected = pre_selected.clone();
+                job.confirmed = confirmed;
                 job.before = std::mem::take(&mut record_before);
                 let jid = job.id;
                 self.jobs.running.push(job);
@@ -2419,6 +2424,9 @@ impl Session {
                         }
                     }
                 }));
+                if let Some(number) = confirmed {
+                    crate::filters::note_confirmed(self, id, &params, number);
+                }
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     self.after_command(id, params, spec.journal, automation, Some(nested_from), pre_selected.as_deref(), &record_before)
                 }));
@@ -2798,6 +2806,10 @@ impl Session {
         if r.is_ok() {
             if let Some((doc_id, from)) = applied_from {
                 self.note_pixel_change(doc_id, from);
+            }
+            // Before a script of this job or of another one that ended with it can ask for Last Filter.
+            if let Some(number) = job.confirmed {
+                crate::filters::note_confirmed(self, command, params, number);
             }
             // The step is automation's when the job's own request was gated, not the caller
             // polling it now, and only for the recording that owns it: a foreign recording does

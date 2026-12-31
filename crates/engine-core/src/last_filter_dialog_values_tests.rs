@@ -5,6 +5,7 @@ use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
 use crate::Session;
+use crate::actions_cmds::ActionsExt as _;
 
 const MEDIAN: &str = "filter.noise.median";
 const EMBOSS: &str = "filter.stylize.emboss";
@@ -41,10 +42,11 @@ fn result(command: &str, params: &Value) -> Vec<f32> {
     pixels(&s)
 }
 
-/// OK in the dialog of `command`: it runs, then the app hands over the values.
+/// OK in the dialog of `command`.
 fn confirm(s: &mut Session, command: &str, params: &Value) {
+    s.begin_dialog_run(command);
     s.execute(command, params.clone()).unwrap();
-    s.note_dialog_filter(command, params.clone());
+    s.end_dialog_run();
 }
 
 fn values(command: &str) -> [Value; 2] {
@@ -102,4 +104,69 @@ fn other_filters_repeat_as_before() {
     picture(&mut s);
     s.execute(LAST, json!({})).unwrap();
     assert!(pixels(&s) == result(blur, &json!({"radius": 1})));
+}
+
+/// The radius Last Filter would run Median with.
+fn repeats(s: &Session) -> Option<i64> {
+    let (id, params) = crate::filters::last_filter(s)?;
+    assert_eq!(id, MEDIAN);
+    params["radius"].as_i64()
+}
+
+/// OK in the dialog of Median on a new document, run as a job.
+fn confirm_job(s: &mut Session, radius: i64) -> crate::jobs::JobId {
+    picture(s);
+    s.begin_dialog_run(MEDIAN);
+    let started = s.start(MEDIAN, json!({"radius": radius})).unwrap();
+    s.end_dialog_run();
+    let crate::jobs::Started::Job(job) = started else { panic!("a job") };
+    job
+}
+
+/// The values count as the job is applied, so a script that runs before the app hears of the job's end finds them. A cancelled
+/// job does not count, nor does an earlier OK whose job ends last.
+#[test]
+fn a_job_counts_as_it_is_applied_and_in_the_order_of_the_dialogs() {
+    let mut s = crate::session();
+    let job = confirm_job(&mut s, 3);
+    s.wait_job(job).unwrap();
+    assert_eq!(repeats(&s), Some(3));
+
+    let (earlier, later) = (confirm_job(&mut s, 5), confirm_job(&mut s, 7));
+    s.wait_job(later).unwrap();
+    s.wait_job(earlier).unwrap();
+    assert_eq!(repeats(&s), Some(7));
+
+    let cancelled = confirm_job(&mut s, 9);
+    s.cancel_job(cancelled);
+    assert_eq!(repeats(&s), Some(7));
+}
+
+/// A refused OK leaves no mark on a later scripted run.
+#[test]
+fn a_run_after_a_refused_dialog_is_no_confirmation() {
+    let mut s = crate::session();
+    picture(&mut s);
+    confirm(&mut s, MEDIAN, &json!({"radius": 3}));
+    s.begin_dialog_run(MEDIAN);
+    s.execute(MEDIAN, json!("no object")).unwrap_err();
+    s.end_dialog_run();
+    s.execute(MEDIAN, json!({"radius": 1})).unwrap();
+    assert_eq!(repeats(&s), Some(3));
+}
+
+/// Record Again runs the edited filter as part of its own command, and its OK counts like any other.
+#[test]
+fn record_again_counts_as_a_dialog() {
+    let mut s = crate::session();
+    picture(&mut s);
+    s.execute("actions.record", json!({"name": "Median"})).unwrap();
+    s.execute(MEDIAN, json!({"radius": 2})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    confirm(&mut s, MEDIAN, &json!({"radius": 3}));
+    let revision = s.actions().list.revision();
+    s.begin_dialog_run(MEDIAN);
+    s.execute("actions.recordAgain", json!({"action": 0, "step": 0, "revision": revision, "params": {"radius": 7}})).unwrap();
+    s.end_dialog_run();
+    assert_eq!(repeats(&s), Some(7));
 }

@@ -1403,7 +1403,7 @@ pub fn last_filter(s: &Session) -> Option<(String, Value)> {
     let (id, mut params) = s.journal.iter().rev().find(|(id, p)| repeats(id, p)).cloned()?;
     // Whoever ran it last: these repeat what the user chose (#30820).
     if let Some(confirmed) = s.last_runs.get(&id).and_then(|run| run.confirmed.clone()) {
-        params = confirmed;
+        params = confirmed.1;
     }
     without_target(&mut params);
     Some((id, params))
@@ -1428,8 +1428,32 @@ pub(crate) struct LastRun {
     values: serde_json::Map<String, Value>,
     /// Not taken by the app yet ([`Session::take_filter_run`]).
     new: bool,
-    /// What its dialog was last confirmed with ([`Session::note_dialog_filter`]).
-    confirmed: Option<Value>,
+    /// What its dialog was last confirmed with, and the number of that OK ([`note_confirmed`]).
+    confirmed: Option<(u64, Value)>,
+}
+
+/// The dialog OK being run, for the filters of [`REPEATS_DIALOG`] ([`Session::begin_dialog_run`]).
+#[derive(Clone, Default)]
+pub(crate) struct DialogRun {
+    /// The filter, until its run starts, which takes the number along.
+    waiting: Option<(String, u64)>,
+    /// How many there were.
+    count: u64,
+}
+
+/// The number of the OK that runs filter `id` now, if one does. Only the first run counts.
+pub(crate) fn take_dialog_run(s: &mut Session, id: &str) -> Option<u64> {
+    s.dialog_run.waiting.take_if(|(waiting, _)| waiting == id).map(|(_, number)| number)
+}
+
+/// Filter `id` ran with `params` from the OK `number` of its dialog. An earlier OK whose job ends later replaces nothing.
+pub(crate) fn note_confirmed(s: &mut Session, id: &str, params: &Value, number: u64) {
+    let run = s.last_runs.entry(id.to_owned()).or_default();
+    if run.confirmed.as_ref().is_none_or(|(last, _)| *last < number) {
+        let mut params = params.clone();
+        without_target(&mut params);
+        run.confirmed = Some((number, params));
+    }
 }
 
 /// Keeps the values command `id` ran with if it is a filter. A value the run did not have stays as it was.
@@ -1450,12 +1474,18 @@ pub(crate) fn last_param(s: &Session, id: &str, key: &str) -> Option<Value> {
 }
 
 impl Session {
-    /// Tells the session that filter `id` ran from its dialog with `params`, once that run succeeded.
-    pub fn note_dialog_filter(&mut self, id: &str, mut params: Value) {
+    /// The next run of filter `id` is the OK of its dialog, whatever command it is part of: Last Filter repeats its values
+    /// from the moment it succeeds, also when it goes on as a job. [`Self::end_dialog_run`] follows it.
+    pub fn begin_dialog_run(&mut self, id: &str) {
         if REPEATS_DIALOG.contains(&id) {
-            without_target(&mut params);
-            self.last_runs.entry(id.to_owned()).or_default().confirmed = Some(params);
+            self.dialog_run.count += 1;
+            self.dialog_run.waiting = Some((id.to_owned(), self.dialog_run.count));
         }
+    }
+
+    /// The dialog's OK ran, or was refused before its filter did.
+    pub fn end_dialog_run(&mut self) {
+        self.dialog_run.waiting = None;
     }
 
     /// The values filter `id` last ran with, once for each run: a dialog that follows the runs asks after it (#27720).
