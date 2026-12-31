@@ -186,9 +186,14 @@ impl BristleTip {
     }
 
     /// The step between dabs, for a `spacing` in brush sizes that gives `step` pixels: at a small Spacing each bristle
-    /// draws a line, so the dots of a large, thin tip overlap (a mouse shrinks those of a point, too).
-    pub(crate) fn line_step(self, step: f64, size: f32, spacing: f32) -> f64 {
-        if spacing <= LINE_SPACING { step.min(f64::from(1.6 * self.clamped().dot_radius(size))) } else { step }
+    /// draws a line, so the dots of a large, thin tip overlap. A pointed tip's print shrinks at a low pressure (a
+    /// mouse's too, see [`Self::touch`]), and its dots with it: the step follows that scale as well.
+    pub(crate) fn line_step(self, step: f64, size: f32, spacing: f32, p: &StrokePoint) -> f64 {
+        if spacing > LINE_SPACING {
+            return step;
+        }
+        let scale = self.touch(p).0.clamp(0.0, 1.0);
+        step.min(f64::from(1.6 * self.clamped().dot_radius(size) * scale))
     }
 
     fn draw(self, size: f32) -> GrayTile {

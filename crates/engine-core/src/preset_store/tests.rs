@@ -288,6 +288,44 @@ fn a_bristle_tip_is_saved_in_the_group_and_loads_back() {
     assert_eq!(user(&t)[0].brush.tip.bristles(), Some(&tip), "the saved preset keeps its tip");
 }
 
+/// #28359: a bristle preset whose Angle is out of range or past what a number holds is imported at the closest angle,
+/// so the saved group stays readable and its other presets are still there after a restart.
+#[test]
+fn a_group_with_an_overflowing_bristle_angle_is_saved_and_reopened_whole() {
+    use craft_psd::abr::write_v6;
+    use craft_psd::descriptor::{Descriptor, UnicodeString, Value};
+    let unit = |unit: &[u8; 4], value: f64| Value::UnitFloat { unit: *unit, value };
+    let named = |name: &str, tip: Descriptor| {
+        Descriptor::new("brushPreset").with("Nm  ", Value::Text(UnicodeString::new_nul(name))).with("Brsh", Value::Descriptor(tip))
+    };
+    let round = Descriptor::new("computedBrush").with("Dmtr", unit(b"#Pxl", 19.0)).with("Hrdn", unit(b"#Prc", 100.0)).with("Spcn", unit(b"#Prc", 25.0));
+    let bristle = |angle: f64| {
+        Descriptor::new("dBrush")
+            .with("Shp ", Value::Integer(0))
+            .with("Dmtr", unit(b"#Pxl", 25.0))
+            .with("Angl", unit(b"#Ang", angle))
+            .with("Dnst", unit(b"#Prc", 31.0))
+            .with("Lngt", unit(b"#Prc", 137.0))
+            .with("thickness", unit(b"#Prc", 1.0))
+            .with("stiffness", unit(b"#Prc", 85.0))
+            .with("Spcn", unit(b"#Prc", 2.0))
+    };
+    let presets = [named("Round", round), named("Huge", bristle(1e100)), named("Tiny", bristle(-1e100))];
+    let bytes = write_v6(2, &[], &[], &presets, true).unwrap();
+    let dir = TempDir::new("bristle-angle");
+    let (mut s, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    let out = s.execute("brush.presets.importAbr", json!({"data": photocraft_paint::tile::b64_encode(&bytes), "group": "Mixed"})).unwrap();
+    assert_eq!(out["count"], 3, "{out}");
+    s.sync_preset_store();
+    let (t, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    let angle = |s: &Session, name: &str| user(s).iter().find(|p| p.name == name).map(|p| p.brush.angle);
+    assert_eq!(user(&t), user(&s), "the group is read back whole");
+    assert!(angle(&t, "Round").is_some(), "the round preset is still there");
+    assert_eq!((angle(&t, "Huge"), angle(&t, "Tiny")), (Some(180.0), Some(-180.0)), "the closest ends of the range");
+}
+
 #[test]
 fn startup_with_many_groups_loads_them_all() {
     let mem = MemBackend::default();

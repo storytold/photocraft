@@ -185,6 +185,25 @@ fn a_sparse_pencil_tip_at_low_pressure_still_paints() {
     }
 }
 
+/// #28359: a sparse pointed tip at low pen pressure draws a line, not dots: the pressure shrinks the print, so the dabs
+/// lie closer together by as much. A Spacing above 5 % keeps its dots.
+#[test]
+fn a_sparse_point_at_low_pressure_paints_a_continuous_line() {
+    let tip = BristleTip { shape: BristleShape::RoundPoint, density: 0.01, thickness: 0.5, stiffness: 1.0, ..FLAT };
+    let ink_columns = |spacing: f32, pressure: f32| {
+        let b = BrushSettings { spacing, pressure_size: false, ..brush(tip, 300.0) };
+        let at = |x: f64| StrokePoint::new(x, 200.0, pressure);
+        let m = stroke(&b, &[at(100.0), at(700.0)]);
+        let r = m.bounds();
+        (r.x0..r.x1).filter(|&x| (r.y0..r.y1).any(|y| m.get(x, y) > 0.1)).collect::<Vec<i32>>()
+    };
+    let columns = ink_columns(0.05, 0.1);
+    let gap = columns.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(0);
+    assert!(columns.len() > 500 && gap <= 1, "{} columns with ink, a gap of {gap}", columns.len());
+    let dotted = ink_columns(0.5, 0.1);
+    assert!(dotted.windows(2).any(|w| w[1] - w[0] > 1), "a wide Spacing leaves its dots apart");
+}
+
 /// #28359: one bristle leaves a mark with a single Pencil click wherever it falls in the pixel grid: where a fan's print
 /// is drawn about as large as it is, and where light pressure shrinks a large one to a few pixels.
 #[test]

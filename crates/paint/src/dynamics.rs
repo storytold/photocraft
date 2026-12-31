@@ -1184,7 +1184,7 @@ fn nominal_step_len(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {
         if !brush.spacing_enabled || (brush.aliased && brush.square) { d } else { d * (brush.roundness.clamp(0.01, 1.0) * tilt_height(brush, p)).min(1.0) };
     let len = f64::from(short_axis * brush.spacing.max(0.01));
     match brush.tip.bristles() {
-        Some(tip) if brush.spacing_enabled => tip.line_step(len, d, brush.spacing),
+        Some(tip) if brush.spacing_enabled => tip.line_step(len, d, brush.spacing, p),
         _ => len,
     }
 }

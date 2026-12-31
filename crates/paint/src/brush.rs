@@ -931,6 +931,9 @@ impl BrushSettings {
         if tip.clamped() != tip {
             *self.tip = TipShape::Bristle(tip.clamped());
         }
+        // The Angle's range is -180..180 degrees: a larger value (an imported one that overflowed to infinity too) is
+        // the closest end, so the saved brush stays readable as JSON. NaN has no closest end and becomes 0.
+        self.angle = if self.angle.is_nan() { 0.0 } else { self.angle.clamp(-180.0, 180.0) };
         let fitted = self.fit_size(self.size);
         if fitted != self.size {
             self.resize_with_dual_brush(fitted);
