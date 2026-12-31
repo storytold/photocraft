@@ -56,6 +56,8 @@ pub mod guides_map;
 mod png_size;
 mod png_steps;
 mod wbmp;
+#[cfg(test)]
+mod wireless_bitmap_save_tests;
 pub use gradient_bake::{Method as GradientMethod, bake as bake_gradient, bake_smooth_opacity as bake_gradient_smooth_opacity};
 mod duotone_map;
 mod kra;
@@ -1805,9 +1807,6 @@ pub fn merged_composite(file: &PsdFile) -> Result<Vec<[f32; 4]>, IoError> {
 
 #[cfg(test)]
 mod character_styles_empty_round_trip_tests;
-
-#[cfg(test)]
-mod wireless_bitmap_save_tests;
 
 #[cfg(test)]
 mod tests {
