@@ -236,13 +236,15 @@ fn range_unit(command: &str, p: Param) -> Param {
     }
 }
 
-/// The range alert `command`'s dialog raised, as the user reads it: Smart Sharpen's Reduce Noise names its limits as
-/// plain numbers (0 and 100) while its field shows the percent sign (#32036). No other row of that dialog runs from 0% to
-/// 100%, so the message tells which field raised it, also when the value already stood at the limit and nothing changed.
+/// Reduce Noise and Smart Sharpen's noise field use plain integer limits. Match the form's localized alert, since several
+/// fields can already be at a limit and typing past it need not change the stored value (#31745, #32036).
 pub(super) fn reworded_range_alert(ctx: &egui::Context, command: &str, alert: Alert<'static>) -> Alert<'static> {
-    if filter_of(command) != "filter.sharpen.smartSharpen" {
-        return alert;
-    }
+    let filter = filter_of(command);
+    let title = match filter.as_ref() {
+        "filter.noise.reduceNoise" => title_of("Reduce Noise…"),
+        "filter.sharpen.smartSharpen" => Label::from(tl!("PhotoCraft")),
+        _ => return alert,
+    };
     let env = Env::of_root(ctx);
     let mut plain = craft::ui::text::RangeAlert::new(0.0, 0.0, 0.0..=100.0);
     plain.whole = true;
@@ -252,9 +254,17 @@ pub(super) fn reworded_range_alert(ctx: &egui::Context, command: &str, alert: Al
         let fields = HostedAlert::new(alert).json_fields();
         fields.as_ref().and_then(|fields| fields.get("message")).and_then(Value::as_str).unwrap_or_default().to_owned()
     };
-    let worded = |range| message(Alert::range(tl!("PhotoCraft"), range, &env));
+    let worded = |range: &craft::ui::text::RangeAlert| message(Alert::range(tl!("PhotoCraft"), range, &env));
     let raised = message(alert);
-    Alert::new(tl!("PhotoCraft"), if raised == worded(&percent) { worded(&plain) } else { raised })
+    if filter == "filter.noise.reduceNoise" {
+        // Strength is the only field with a smaller range. Leave how it accepts typed values alone.
+        let mut strength = craft::ui::text::RangeAlert::new(0.0, 0.0, 0.0..=10.0);
+        if raised == worded(&strength) {
+            strength.whole = true;
+            return Alert::range(title, &strength, &env);
+        }
+    }
+    Alert::new(title, if raised == worded(&percent) { worded(&plain) } else { raised })
 }
 
 /// [`is_pixel_param`] for `key` of `command`. Some commands use those names for relative values:
@@ -3080,19 +3090,25 @@ fn proof_setup_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
     fields.insert("simulatePaper".into(), json!(pv.setup.simulate_paper));
 }
 
-/// Commands whose `angle` is a direction in document angles (counter-clockwise from three
-/// o'clock): a light or a blur direction, edited on a dial as in Photoshop's Motion Blur, Emboss
-/// and Global Light (#3152). Rotation amounts (Twirl, Rotate Arbitrary, Crop, Lens Correction,
-/// the Blur Gallery shapes) and angles with another zero (Flame's points up) keep the slider.
+/// Light and blur directions and the Lens Correction rotation use the shared angle dial.
+/// Other rotations (Twirl, Rotate Arbitrary, Crop, the Blur Gallery shapes) and angles with
+/// another zero (Flame's points up) keep the slider.
 /// Emboss draws its own dial and field ([`emboss_angle`]).
-const ANGLE_DIAL: &[&str] = &[MOTION_BLUR, "filter.stylize.oilPaint", "filter.render.lightingEffects", "filter.render.relight", "layer.layerStyle.globalLight"];
+const ANGLE_DIAL: &[&str] = &[
+    MOTION_BLUR,
+    "filter.stylize.oilPaint",
+    "filter.render.lightingEffects",
+    "filter.render.relight",
+    "layer.layerStyle.globalLight",
+    "filter.lensCorrection",
+];
 
 fn uses_angle_dial(command: &str, key: &str) -> bool {
     key == "angle" && ANGLE_DIAL.contains(&command)
 }
 
-/// `p` with its dial when it is a direction angle.
-fn angle_row(command: &str, p: Param) -> Param {
+/// Give the angle row its dial when the command has one.
+fn angle_row(command: &str, mut p: Param) -> Param {
     let ParamKind::Range { min, max, default, .. } = p.kind else { return p };
     if command == emboss_angle::COMMAND && p.key == "angle" {
         return emboss_angle::param(p.label, min, max, default);
@@ -3100,8 +3116,15 @@ fn angle_row(command: &str, p: Param) -> Param {
     if !uses_angle_dial(command, &p.key) {
         return p;
     }
-    // Global Light's angle runs -360 to 360 in whole degrees; every other dial is one turn.
-    let kind = if command == "layer.layerStyle.globalLight" { ParamKind::angle_in(min, max, default, 0) } else { ParamKind::angle(default) };
+    let kind = match command {
+        "layer.layerStyle.globalLight" => ParamKind::angle_in(min, max, default, 0),
+        "filter.lensCorrection" => {
+            // The later range-row unit pass does not visit dials.
+            p.kind = ParamKind::angle_in(min, max, default, 2);
+            return p.unit(UnitKind::Degrees);
+        }
+        _ => ParamKind::angle(default),
+    };
     Param::new(p.key, p.label, kind)
 }
 
