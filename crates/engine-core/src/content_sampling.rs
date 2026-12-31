@@ -28,7 +28,9 @@ pub fn content_aware(surf: &Surface, sel: &Surface, canvas: Rect, options: &Fill
             value > 0.0 && value.is_finite()
         })
     };
-    let (window, filled) = content_aware_native_with_options(surf, hole_bounds, canvas, options, is_hole, usable)?;
+    let mut options = options.clone();
+    options.alpha_channel = alpha;
+    let (window, filled) = content_aware_native_with_options(surf, hole_bounds, canvas, &options, is_hole, usable)?;
     let px = filled.chunks_exact(fmt.channels().max(1)).map(|c| to_rgba(&fmt, c)).collect();
     Ok(Source::Pixels(window, px))
 }

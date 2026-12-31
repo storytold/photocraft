@@ -191,6 +191,20 @@ fn content_aware_fill_rejects_an_all_transparent_sampling_area() {
     assert!(error.contains("needs pixels outside the area to fill to sample from"), "{error}");
 }
 
+#[test]
+fn content_aware_fill_with_one_opaque_sample_uses_it_in_the_fallback() {
+    let mut s = session();
+    s.edit("seed", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surf.write_pixel(14, 12, &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 15, "y": 10, "width": 6, "height": 6})).unwrap();
+    s.execute(CMD, json!({"contents": "contentAware", "colorAdaptation": false})).unwrap();
+    assert_eq!(px(&s, 17, 12), [1.0, 0.0, 0.0, 1.0]);
+}
+
 /// Whether the active layer has its pixels locked.
 fn pixel_lock(s: &Session) -> bool {
     let st = s.active().unwrap();
