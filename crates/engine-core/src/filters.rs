@@ -738,15 +738,27 @@ pub(crate) fn clamp_to_limits(id: &str, params: &mut serde_json::Map<String, Val
 /// Why a Color Halftone with `p` must stop before it adds a smart filter: what the reference application stores for a
 /// radius outside the documented range was not measured, so a smart object still refuses one (#27337).
 pub(crate) fn smart_halftone_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if smart_halftone_radius_refusal(id, p).is_ok() {
+        return Ok(());
+    }
+    let layer = crate::commands::layer_param(s, p)?;
+    if s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| matches!(l.content, LayerContent::Smart(_))) {
+        return smart_halftone_radius_refusal(id, p);
+    }
+    Ok(())
+}
+
+/// The radius half of [`smart_halftone_refusal`], for a caller about to turn the layer into a smart object (the type
+/// layer prompt's conversion): refuses a Color Halftone on pixels whose `maxRadius` a smart object would refuse, so the
+/// layer is not converted for a filter that then fails (#27337).
+pub fn smart_halftone_radius_refusal(id: &str, p: &Value) -> Result<()> {
     if id != "filter.pixelate.colorHalftone" || crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
         return Ok(());
     }
-    let Some(radius) = p.get("maxRadius").and_then(Value::as_f64).filter(|r| !(4.0..=127.0).contains(r)) else { return Ok(()) };
-    let layer = crate::commands::layer_param(s, p)?;
-    if s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| matches!(l.content, LayerContent::Smart(_))) {
-        return Err(EngineError::BadParams { cmd: id.into(), msg: format!("`maxRadius` on a smart object must be a number in 4..127, not {radius}") });
+    match p.get("maxRadius").and_then(Value::as_f64).filter(|r| !(4.0..=127.0).contains(r)) {
+        Some(radius) => Err(EngineError::BadParams { cmd: id.into(), msg: format!("`maxRadius` on a smart object must be a number in 4..127, not {radius}") }),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// The history step of a filter that has another name on a layer's own pixels than elsewhere, as in the reference
