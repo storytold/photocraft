@@ -254,6 +254,8 @@ mod language_options_text_entries_tests;
 mod rasterize_all_layers_enabled_tests;
 
 #[cfg(test)]
+mod rasterize_menu_missing_rows_tests;
+#[cfg(test)]
 mod rasterize_menu_rows_tests;
 
 #[cfg(test)]
