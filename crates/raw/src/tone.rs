@@ -688,10 +688,24 @@ fn guided(i: &[f32], p: &[f32], w: usize, h: usize, r: usize, eps: f32) -> Vec<f
 /// carry the black point, so the change's map is computed from the luminance after it rather
 /// than before; that only differs in the deepest shadows.
 pub fn retone(px: &mut [[f32; 4]], w: usize, h: usize, curve: &[[f32; 2]], tone: Tone) {
+    retone_impl(px, w, h, curve, tone, 0.0);
+}
+
+impl Tone {
+    /// Preview exposure in EV and the raw tone settings on a default develop (see [`retone`]).
+    /// Apply the gain before Dehaze and the luminance maps, as the sensor develop does.
+    /// The inverse cannot recover detail lost to clipping or flat parts of the curve.
+    pub fn retone_with_exposure(self, px: &mut [[f32; 4]], w: usize, h: usize, curve: &[[f32; 2]], exposure: f32) {
+        retone_impl(px, w, h, curve, self, exposure);
+    }
+}
+
+fn retone_impl(px: &mut [[f32; 4]], w: usize, h: usize, curve: &[[f32; 2]], tone: Tone, exposure: f32) {
     // Checked: a wrapped `w * h` would pass a tiny buffer with a huge `h`.
-    if tone.is_neutral() || w == 0 || h == 0 || w.checked_mul(h).is_none_or(|n| px.len() < n) {
+    if (tone.is_neutral() && exposure == 0.0) || w == 0 || h == 0 || w.checked_mul(h).is_none_or(|n| px.len() < n) {
         return;
     }
+    let gain = exposure.clamp(-10.0, 10.0).exp2();
     let forward = |v: f32| crate::develop::tone(curve, v.clamp(0.0, 1.0)).clamp(0.0, 1.0).powf(1.0 / 1.8);
     // The inverse from a table over s = √v (the encoding is steep near 0).
     const N: usize = 4096;
@@ -700,8 +714,26 @@ pub fn retone(px: &mut [[f32; 4]], w: usize, h: usize, curve: &[[f32; 2]], tone:
         let i = table.partition_point(|t| *t < e).clamp(1, N);
         let (a, b) = (table[i - 1], table[i]);
         let f = if b > a { ((e - a) / (b - a)).clamp(0.0, 1.0) } else { 0.0 };
-        (((i - 1) as f32 + f) / N as f32).powi(2)
+        (((i - 1) as f32 + f) / N as f32).powi(2) * gain
     };
+    if tone.is_neutral() {
+        // Exposure alone needs no frame measurements. Tabulate the combined curve once per
+        // slider step instead of searching the inverse for each channel of each pixel.
+        let lut: Vec<_> = (0..=N).map(|i| forward(inverse(i as f32 / N as f32))).collect();
+        par::chunks_mut(&mut px[..w * h], par::band_rows(w) * w, |_, chunk| {
+            for p in chunk {
+                for v in &mut p[..3] {
+                    let x = v.clamp(0.0, 1.0) * N as f32;
+                    let i = (x as usize).min(N - 1);
+                    // A flat part of the camera curve makes the inverse jump. Do not
+                    // interpolate across a jump larger than one 8-bit display step.
+                    let delta = lut[i + 1] - lut[i];
+                    *v = if delta > 1.0 / 255.0 { forward(inverse(*v)) } else { lut[i] + delta * (x - i as f32) };
+                }
+            }
+        });
+        return;
+    }
     let linear = |p: &[f32; 4]| [inverse(p[0]), inverse(p[1]), inverse(p[2])];
     // Full-size images (the detail preview develops 16–45 MP): rows in parallel, and the linear
     // colours recomputed where needed instead of kept as a second copy of the image.
@@ -723,7 +755,7 @@ pub fn retone(px: &mut [[f32; 4]], w: usize, h: usize, curve: &[[f32; 2]], tone:
     crate::par::chunks_mut(&mut px[..w * h], rows * w, |band, chunk| {
         for (j, p) in chunk.iter_mut().enumerate() {
             let i = band * rows * w + j;
-            let mut l = [inverse(p[0]), inverse(p[1]), inverse(p[2])];
+            let mut l = linear(p);
             if let Some(hz) = haze {
                 l = hz.apply(i % w, i / w, l);
             }
@@ -890,6 +922,38 @@ mod tests {
         assert!(out.iter().flatten().all(|v| v.is_finite()));
         assert!(out[30 * w + 10][0] > px[30 * w + 10][0] + 0.05, "{:?}", out[30 * w + 10]);
         assert!((out[30 * w + 80][0] - px[30 * w + 80][0]).abs() < 0.03, "{:?}", out[30 * w + 80]);
+    }
+
+    #[test]
+    fn preview_exposure_precedes_the_camera_curve_and_shadows() {
+        let (w, h) = (96, 64);
+        let curve = [[0.01, 0.003], [0.0625, 0.02], [0.25, 0.32], [1.0, 1.0]];
+        let enc = |v: f32| crate::develop::tone(&curve, v.clamp(0.0, 1.0)).powf(1.0 / 1.8);
+        let y = bands(w, h, 0.5);
+        for ev in [2.0_f32, -1.0] {
+            let exposed: Vec<_> = y.iter().map(|v| *v * ev.exp2()).collect();
+            for tone in [Tone::NEUTRAL, SHADOWS] {
+                let mut px: Vec<_> = y.iter().map(|v| [enc(*v), enc(*v), enc(*v), 0.4]).collect();
+                tone.retone_with_exposure(&mut px, w, h, &curve, ev);
+                let g = gains(&exposed, w, h, tone);
+                for (i, p) in px.iter().enumerate() {
+                    let expected = enc(exposed[i] * g[i]);
+                    assert!((p[0] - expected).abs() < 0.003, "EV {ev}, {tone:?}, pixel {i}: {} vs {expected}", p[0]);
+                    assert_eq!(p[3], 0.4);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn exposure_does_not_interpolate_across_a_flat_camera_curve_segment() {
+        let curve = [[0.0, 0.0], [0.0625, 0.05], [0.25, 0.05], [1.0, 1.0]];
+        // The nearest 16-bit levels below and above the plateau belong to different branches.
+        let low = (0.05_f32.powf(1.0 / 1.8) * 65535.0).floor();
+        let mut px = [[low / 65535.0, (low + 1.0) / 65535.0, 0.0, 1.0]];
+        Tone::NEUTRAL.retone_with_exposure(&mut px, 1, 1, &curve, 2.0);
+        assert!((px[0][0] - 0.05_f32.powf(1.0 / 1.8)).abs() < 0.001);
+        assert!(px[0][1] > 0.999);
     }
 
     #[test]
