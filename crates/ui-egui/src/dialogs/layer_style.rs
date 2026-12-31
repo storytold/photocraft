@@ -67,9 +67,6 @@ mod drop_shadow_last_values_tests;
 mod drop_shadow_max_ten_tests;
 #[cfg(test)]
 mod drop_shadow_ranges_tests;
-mod glow_fill;
-#[cfg(test)]
-mod glow_gradient_page_tests;
 #[cfg(test)]
 mod effect_blend_separators_tests;
 mod gradient_field;
@@ -2187,6 +2184,9 @@ mod satin_last_values_tests {
 
 #[cfg(test)]
 mod contour_editor_save_tests;
+mod glow_fill;
+#[cfg(test)]
+mod glow_gradient_page_tests;
 #[cfg(test)]
 mod inner_glow_groups_tests;
 #[cfg(test)]
