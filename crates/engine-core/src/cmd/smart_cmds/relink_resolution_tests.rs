@@ -200,3 +200,43 @@ fn relink_updates_shared_copies_and_undo_restores_in_one_step() {
     assert_eq!(rendered_size(&s, first), (100, 60));
     assert_eq!(rendered_size(&s, second), (200, 120));
 }
+
+#[test]
+fn relink_keeps_framed_copy_placement_while_scaling_unframed_shared_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let old_72 = dir.path().join("old_72.png");
+    let new_300 = dir.path().join("new_300.png");
+    write_image(&old_72, 100, 60, 72.0, [1.0, 0.0, 0.0, 1.0]);
+    write_image(&new_300, 100, 60, 300.0, [0.0, 0.0, 1.0, 1.0]);
+
+    let mut s = doc_session(400, 300, 72.0);
+    let r = s.execute("file.placeLinked", json!({"path": old_72})).unwrap();
+    let unframed = LayerId(r["layer"].as_u64().unwrap());
+    let dup = s.execute("layer.duplicate", json!({"layer": unframed.0})).unwrap();
+    let framed = LayerId(dup["layer"].as_u64().unwrap());
+    let frame_res = s.execute("layer.new.frame", json!({"x": 150.0, "y": 120.0, "width": 100.0, "height": 60.0, "layer": framed.0})).unwrap();
+    assert_eq!(frame_res["content"].as_u64(), Some(framed.0));
+    {
+        let doc = &s.active().unwrap().doc;
+        assert!(crate::frame_cmds::frame_of(doc, framed).is_some(), "framed copy must be inside a frame");
+        assert!(crate::frame_cmds::frame_of(doc, unframed).is_none(), "unframed copy must not be inside a frame");
+    }
+
+    let framed_before = smart(&s.active().unwrap().doc, framed).unwrap().transform;
+    let unframed_before = smart(&s.active().unwrap().doc, unframed).unwrap().transform;
+
+    for target in [unframed, framed] {
+        s.execute(RELINK, json!({"layer": target.0, "path": new_300})).unwrap();
+
+        assert_eq!(smart(&s.active().unwrap().doc, framed).unwrap().transform, framed_before);
+        let (fw, fh) = placed_size(&s, framed);
+        assert!(close(fw, 100.0) && close(fh, 60.0), "target={target:?}: framed placed {fw}×{fh}");
+
+        let (uw, uh) = placed_size(&s, unframed);
+        assert!(close(uw, 24.0) && close(uh, 14.4), "target={target:?}: unframed placed {uw}×{uh}");
+
+        assert!(s.undo());
+        assert_eq!(smart(&s.active().unwrap().doc, framed).unwrap().transform, framed_before);
+        assert_eq!(smart(&s.active().unwrap().doc, unframed).unwrap().transform, unframed_before);
+    }
+}

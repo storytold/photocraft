@@ -160,7 +160,7 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
             // The frame the replaced contents filled, measured while they are still the source.
             let frame = if fit.is_some() || kept_warp { contents_frame(doc, sm) } else { None };
             warnings.extend(unreadable_warp_note(doc, instance)?);
-            let framed = doc.layer(instance).is_some_and(|l| l.frame.is_some());
+            let framed = crate::frame_cmds::frame_of(doc, instance).is_some();
             let sm = smart_mut(doc, instance)?;
             sm.source = new.clone();
             sm.source_size = None;
