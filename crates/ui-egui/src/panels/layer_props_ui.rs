@@ -639,7 +639,10 @@ fn pixel_flips(app: &PhotocraftApp, layer: &Layer) -> Option<[bool; 2]> {
     use photocraft_engine::transform_cmds::{linked_layer_locked, locked_for_transform};
     let locked = locked_for_transform(&st.doc, layer.id) || (st.doc.selection.is_none() && linked_layer_locked(&st.doc, &[layer.id]));
     let free = app.ui.transform.is_none() && layer.visible && !locked;
-    lone.then(|| FLIPS.map(|id| free && app.session.is_enabled_with(id, &flip_params(layer))))
+    // What stops editing whatever the layer: a comparison with the opened image, a pending crop or retouch.
+    let stopped =
+        |id| crate::canvas::compare_split::blocks(app, id) || crate::perspective_crop_ui::blocks_menu(app, id) || crate::retouch_ui::wait::blocks(app, id);
+    lone.then(|| FLIPS.map(|id| free && !stopped(id) && app.session.is_enabled_with(id, &flip_params(layer))))
 }
 
 /// What [`pixel_flips`]' buttons and a live line's send: the layer shown and its pixels.

@@ -120,6 +120,11 @@ fn the_buttons_are_greyed_while_a_box_is_open_and_missing_on_the_background() {
     let panel = |name| h.query_all_by_role_and_label(Role::Button, name).any(|node| node.accesskit_node().is_disabled());
     assert!(NAMES.into_iter().all(panel), "a box is open");
     crate::transform_tool::cancel(h.state_mut());
+    for on in [true, false] {
+        crate::canvas::compare_split::command(h.state_mut(), &json!({"on": on})).unwrap();
+        h.run_steps(5);
+        assert_eq!(NAMES.map(|name| button(&h, name)), [Some(!on); 2], "compared with the opened image: {on}");
+    }
     let background = h.state().session.active().unwrap().doc.background().unwrap().id;
     h.state_mut().run("layer.select", json!({"layer": background.0})).unwrap();
     h.run_steps(5);
