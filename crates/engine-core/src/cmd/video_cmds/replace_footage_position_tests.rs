@@ -10,11 +10,33 @@ const REPLACE: &str = "layer.videoLayers.replaceFootage";
 
 /// An animated GIF of two opaque frames in `dir`.
 fn footage(dir: &std::path::Path, width: u16, height: u16) -> String {
+    footage_gray(dir, width, height, [40, 90])
+}
+
+/// The same file name as [`footage`] of that size, with the two frames in these grays: writing it again changes the file on disk.
+fn footage_gray(dir: &std::path::Path, width: u16, height: u16, grays: [u8; 2]) -> String {
     use photocraft_codecs::web::{GifFrame, encode_gif_animated};
     let frame = |gray: u8| GifFrame { indices: vec![0; usize::from(width) * usize::from(height)], palette: vec![[gray; 3]], transparent: None, delay_cs: 10 };
     let path = dir.join(format!("{width}x{height}.gif"));
-    std::fs::write(&path, encode_gif_animated(width.into(), height.into(), &[frame(40), frame(90)], true).unwrap()).unwrap();
+    std::fs::write(&path, encode_gif_animated(width.into(), height.into(), &[frame(grays[0]), frame(grays[1])], true).unwrap()).unwrap();
     path.to_string_lossy().into_owned()
+}
+
+/// The pixel at the corner of each of the clip's two frames, as imported on a layer that was not moved.
+fn corner_pixels(clip: &str) -> [[f32; 4]; 2] {
+    let s = session(clip);
+    let mut out = [[0.0; 4]; 2];
+    for (frame, px) in video(&s).frames.iter().zip(&mut out) {
+        frame.read_pixel(0, 0, px);
+    }
+    out
+}
+
+/// The pixel at the moved corner (100, 80) of a frame.
+fn moved_corner(frame: &photocraft_raster::Surface) -> [f32; 4] {
+    let mut px = [0.0; 4];
+    frame.read_pixel(100, 80, &mut px);
+    px
 }
 
 /// A 400 x 300 document with a video layer of a 160 x 120 clip.
@@ -104,7 +126,13 @@ fn the_place_is_kept_in_a_saved_document() {
 fn a_reloaded_frame_lands_at_the_moved_place() {
     let dir = tempfile::tempdir().unwrap();
     let clip = footage(dir.path(), 160, 120);
+    let old = corner_pixels(&clip);
+    footage_gray(dir.path(), 160, 120, [200, 230]);
+    let new = corner_pixels(&clip);
+    assert!(old[0] != new[0] && old[1] != new[1], "the file changed on disk");
     for stored in [true, false] {
+        // The footage on disk is the old one while the layer is imported and moved.
+        footage_gray(dir.path(), 160, 120, [40, 90]);
         let mut s = session(&clip);
         s.execute("layer.translate", json!({"dx": 100, "dy": 80})).unwrap();
         if !stored {
@@ -114,12 +142,26 @@ fn a_reloaded_frame_lands_at_the_moved_place() {
             })
             .unwrap();
         }
+        footage_gray(dir.path(), 160, 120, [200, 230]);
         s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
         assert_eq!(covers(&s), Rect::new(100, 80, 260, 200), "stored footage: {stored}");
+        let v = video(&s);
+        let footage_now = |i: usize| moved_corner(&v.original_frames.as_ref().unwrap()[i]);
+        let shown_now = |i: usize| moved_corner(&v.frames[i]);
+        if stored {
+            // The current frame is the file's new frame, at the moved place; the other frame keeps its footage.
+            assert_eq!((footage_now(0), shown_now(0)), (new[0], new[0]), "the reloaded frame");
+            assert_eq!((footage_now(1), shown_now(1)), (old[1], old[1]), "the other frame is not reloaded");
+        } else {
+            // Without stored footage every footage frame comes from the file, at the moved place; the frames shown stay.
+            assert_eq!((footage_now(0), footage_now(1)), (new[0], new[1]), "every footage frame");
+            assert_eq!((shown_now(0), shown_now(1)), (old[0], old[1]), "the frames shown stay");
+        }
         // Restore needs paint.
         super::tests::paint(&mut s);
         s.execute("layer.videoLayers.restoreAllFrames", json!({})).unwrap();
         assert_eq!(covers(&s), Rect::new(100, 80, 260, 200), "restored, stored footage: {stored}");
+        assert_eq!(moved_corner(&video(&s).frames[0]), new[0], "restored, stored footage: {stored}");
     }
 }
 
