@@ -522,6 +522,99 @@ fn a_failed_image_listing_keeps_its_error() {
     assert!(e.contains(pdf_import::PASSWORD_REQUIRED), "{e}");
 }
 
+/// Wait for the actual worker results, including choices not yet admitted to a worker.
+fn finish_opens(app: &mut PhotocraftApp) {
+    let ctx = app.ctx().clone();
+    let start = std::time::Instant::now();
+    while !app.jobs.opens.is_empty() || !app.jobs.pending_opens.is_empty() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(30), "opens did not finish");
+        crate::jobs_ui::tick(app, &ctx);
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn pages_past_the_job_limit_share_the_snapshot_and_open_in_order() {
+    let mut app = app();
+    app.background_jobs = true;
+    let bytes = pdf(&[(8.0, 6.0, "0 0 8 6 re f"); 20]);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("many.pdf");
+    std::fs::write(&path, bytes).unwrap();
+    app.open_path(path.to_str().unwrap()).unwrap();
+    let source = Arc::downgrade(&lock(&held(&app)).bytes);
+    std::fs::remove_file(path).unwrap();
+    let dialog = id(&app);
+    set(&mut app, "pages", json!((1..=20).collect::<Vec<_>>()));
+    set(&mut app, "resolution", json!(72.0));
+    confirm(&mut app, dialog).unwrap();
+    assert!(!app.jobs.pending_opens.is_empty());
+    for next in &app.jobs.pending_opens {
+        let crate::jobs_ui::PendingOpen::Pdf { bytes, .. } = next else { panic!("expected a page") };
+        assert!(Arc::ptr_eq(bytes, &source.upgrade().unwrap()), "queued pages must share the admitted PDF");
+    }
+    finish_opens(&mut app);
+    let docs = app.session.documents();
+    let names: Vec<_> = docs.iter().map(|s| s.doc.name.clone()).collect();
+    assert_eq!(names, (1..=20).rev().map(|i| format!("many-{i}.pdf")).collect::<Vec<_>>());
+    assert!(docs.iter().all(|s| s.doc.size.width == 8 && s.source_read_only && s.path.is_none()));
+    assert!(app.jobs.batches.is_empty());
+    assert!(source.upgrade().is_none(), "the snapshot is released when the jobs finish");
+}
+
+#[test]
+fn mixed_opens_keep_the_pdf_between_files_even_after_the_other_jobs_finish() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = ["first.svg", "middle.pdf", "last.svg"].map(|n| dir.path().join(n).to_string_lossy().into_owned());
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4"/></svg>"#;
+    std::fs::write(&paths[0], svg).unwrap();
+    std::fs::write(&paths[1], pdf(&[(8.0, 6.0, "0 0 8 6 re f"); 2])).unwrap();
+    std::fs::write(&paths[2], svg).unwrap();
+    for background in [false, true] {
+        let mut app = app();
+        app.background_jobs = background;
+        app.open_paths_in_order(&paths);
+        finish_opens(&mut app);
+        let dialog = id(&app);
+        set(&mut app, "pages", json!([1, 2]));
+        confirm(&mut app, dialog).unwrap();
+        finish_opens(&mut app);
+        let docs = app.session.documents();
+        let names: Vec<_> = docs.iter().map(|d| d.doc.name.as_str()).collect();
+        assert_eq!(names, ["first.svg", "middle-2.pdf", "middle-1.pdf", "last.svg"]);
+        assert_eq!(app.session.active().unwrap().doc.name, "last.svg");
+        assert!(app.jobs.batches.is_empty());
+    }
+}
+
+#[test]
+fn a_mixed_drop_keeps_its_slot_when_one_pdf_is_cancelled() {
+    use craft::ui::runtime::drag::OsFile;
+
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4"/></svg>"#;
+    app.open_bytes("original.svg", svg).unwrap();
+    let drop_file = |name: &str, bytes: Vec<u8>| {
+        let mut file = OsFile::default();
+        file.name = name.into();
+        file.bytes = Some(bytes.into());
+        file
+    };
+    let pages = pdf(&[(8.0, 6.0, "0 0 8 6 re f"); 2]);
+    let files = vec![drop_file("a.pdf", pages.clone()), drop_file("b.pdf", pages), drop_file("c.svg", svg.to_vec())];
+    app.open_dropped(&ctx, files, crate::file_open::DropTo::Slot(0));
+    let dialogs = pdf_dialogs(&app);
+    let first = dialogs.iter().find(|(_, _, f)| f["name"] == "a.pdf").unwrap().0;
+    set_on(&mut app, first, "pages", json!([1, 2]));
+    confirm(&mut app, first).unwrap();
+    let second = id(&app);
+    crate::dialogs::testing::cancel(&mut app, second).unwrap();
+    let names: Vec<_> = app.session.documents().iter().map(|d| d.doc.name.as_str()).collect();
+    assert_eq!(names, ["a-2.pdf", "a-1.pdf", "c.svg", "original.svg"]);
+    assert!(app.jobs.batches.is_empty());
+}
+
 /// With background opens, the chosen pages are one ordered set: their tabs keep the chosen order
 /// (here, Open In Reverse Order) however the decodes finish, and a PDF dropped between tabs puts
 /// its pages there.

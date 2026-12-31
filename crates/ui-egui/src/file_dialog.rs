@@ -767,7 +767,7 @@ impl PhotocraftApp {
             let paths: Vec<String> = path_strings(&picked).iter().map(|p| crate::file_open::absolute(p)).collect();
             let batch = crate::jobs_ui::begin_batch(app);
             for (seq, path) in paths.iter().enumerate() {
-                let order = crate::jobs_ui::OpenOrder { batch, seq };
+                let order = crate::jobs_ui::OpenOrder::file(batch, seq);
                 if let Err(e) = crate::jobs_ui::start_open_as_smart_object(app, path, Some(order)) {
                     app.open_failed(path, &e);
                 }

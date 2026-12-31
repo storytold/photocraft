@@ -152,6 +152,8 @@ pub struct PdfImport {
     pub number: u64,
     /// The file, shared with the dialog's row.
     pub held: Arc<Mutex<Held>>,
+    /// The file's position stays reserved while either dialog waits for a response.
+    pub(crate) order: Option<crate::jobs_ui::OpenOrder>,
 }
 
 fn lock(held: &Mutex<Held>) -> MutexGuard<'_, Held> {
@@ -188,11 +190,18 @@ fn held_of(app: &PhotocraftApp, key: &str) -> Option<Arc<Mutex<Held>>> {
 /// Opens the dialog for the PDF `bytes` read from `path` (when known) as `name`. An encrypted
 /// file asks for its password first. Returns the dialog's id.
 pub fn open(app: &mut PhotocraftApp, name: &str, path: Option<&str>, bytes: &[u8]) -> Result<DialogId, String> {
-    open_placed(app, name, path, bytes, None)
+    open_placed(app, name, path, bytes, None, None)
 }
 
 /// [`open`] for a PDF dropped on a tab slot: the pages it opens start there.
-pub fn open_placed(app: &mut PhotocraftApp, name: &str, path: Option<&str>, bytes: &[u8], slot: Option<usize>) -> Result<DialogId, String> {
+pub fn open_placed(
+    app: &mut PhotocraftApp,
+    name: &str,
+    path: Option<&str>,
+    bytes: &[u8],
+    slot: Option<usize>,
+    order: Option<crate::jobs_ui::OpenOrder>,
+) -> Result<DialogId, String> {
     let bytes = Arc::new(bytes.to_vec());
     let info = match pdf_import::info(&bytes, None) {
         Ok(i) => Some(i),
@@ -220,7 +229,7 @@ pub fn open_placed(app: &mut PhotocraftApp, name: &str, path: Option<&str>, byte
     }
     let number = NEXT.fetch_add(1, Ordering::Relaxed);
     let held = Arc::new(Mutex::new(held));
-    app.pdf_import.push(PdfImport { number, held: Arc::clone(&held) });
+    app.pdf_import.push(PdfImport { number, held: Arc::clone(&held), order });
     Ok(if locked { open_password(app, number) } else { open_import(app, number, held) })
 }
 
@@ -274,6 +283,7 @@ pub(crate) fn cancel(app: &mut PhotocraftApp, _ctx: &egui::Context, id: DialogId
     // The dialog's id is its key's: find the PDF whose key it is.
     let ours = |n: u64| dialog_id(format!("{IMPORT}{n}").as_str()) == id || dialog_id(format!("{PASSWORD}{n}").as_str()) == id;
     app.pdf_import.retain(|p| !ours(p.number));
+    crate::jobs_ui::end_batch(app);
 }
 
 /// The Import PDF dialog of PDF `number`, over the file `held`.
@@ -852,13 +862,12 @@ pub(crate) fn check_import(_app: &mut PhotocraftApp, result: &ParamResult) -> Re
 
 /// OK: opens every selected page or image, each through the ordinary open path.
 pub(crate) fn run_import(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
-    let Some(held) = held_of(app, &result.key) else { return };
-    if let Some(n) = number_of(&result.key) {
-        app.pdf_import.retain(|p| p.number != n);
-    }
+    let Some(number) = number_of(&result.key) else { return };
+    let Some(import) = app.pdf_import.iter().find(|p| p.number == number) else { return };
+    let parent = import.order;
     let f = &result.fields;
     let (file_name, bytes, path, password, slot) = {
-        let st = lock(&held);
+        let st = lock(&import.held);
         (st.file_name.clone(), Arc::clone(&st.bytes), st.path.clone(), st.password.clone(), st.slot)
     };
     let images = s(f, "select", "pages") == "images";
@@ -867,20 +876,18 @@ pub(crate) fn run_import(app: &mut PhotocraftApp, _ctx: &egui::Context, result: 
         selected.reverse();
     }
     let name = Some(s(f, "name", "").trim()).filter(|n| !n.is_empty()).map_or(file_name.clone(), str::to_string);
-    let mut failed = Vec::new();
-    // One set: the tabs keep the chosen order (Open In Reverse Order included) however the
-    // background opens finish, starting where the PDF was dropped.
-    let batch = crate::jobs_ui::begin_batch_at(app, slot);
-    for (seq, n) in selected.into_iter().enumerate() {
-        let order = Some(crate::jobs_ui::OpenOrder { batch, seq });
+    let batch = parent.map_or_else(|| crate::jobs_ui::begin_batch_at(app, slot), |o| o.batch);
+    for (part, n) in selected.into_iter().enumerate() {
+        let order = match parent {
+            Some(file) => crate::jobs_ui::OpenOrder { part, ..file },
+            None => crate::jobs_ui::OpenOrder::file(batch, part),
+        };
         if let Err(e) = app.open_pdf_choice(&name, &bytes, path.as_deref(), options(f, n, images, password.as_deref()), order) {
-            failed.push(e);
+            app.open_failed_in_batch(&file_name, &e, Some(order));
         }
     }
+    app.pdf_import.retain(|p| p.number != number);
     crate::jobs_ui::end_batch(app);
-    if let Some(e) = failed.first() {
-        app.open_failed(&file_name, e);
-    }
 }
 
 #[cfg(test)]

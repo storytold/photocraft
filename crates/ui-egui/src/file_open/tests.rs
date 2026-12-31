@@ -1629,7 +1629,7 @@ fn a_set_of_background_opens_keeps_its_order_however_they_finish() {
         path: None,
         error_source: None,
         slot: None,
-        order: Some(OpenOrder { batch, seq }),
+        order: Some(OpenOrder::file(batch, seq)),
     };
     app.jobs.opens.extend((0..4).map(tab));
     // f1 opened at once (a preset file, say, or background jobs off for it).
@@ -1637,7 +1637,7 @@ fn a_set_of_background_opens_keeps_its_order_however_they_finish() {
     let index = app.session.add_document(Document::new("f1.psd", Size::new(4, 4), ColorMode::Rgb, SampleType::U8), None);
     assert_eq!(index, 1);
     let id = app.session.documents()[index].doc.id;
-    jobs_ui::opened_in_order(&mut app, OpenOrder { batch, seq: 1 }, id);
+    jobs_ui::opened_in_order(&mut app, OpenOrder::file(batch, 1), id);
     jobs_ui::end_batch(&mut app);
     assert_eq!(app.jobs.batches.len(), 1, "kept while members are opening");
     // The rest finish out of order: last, first, third.
@@ -1657,7 +1657,7 @@ fn a_set_of_background_opens_keeps_its_order_however_they_finish() {
     let index = app.session.add_document(Document::new("dropped.psd", Size::new(4, 4), ColorMode::Rgb, SampleType::U8), None);
     let id = app.session.documents()[index].doc.id;
     jobs_ui::finish_open_tab(&mut app, &dropped, &json!({"document": index, "docId": id.0})).unwrap();
-    let late = OpenTab { job: JobId(201), name: "late.psd".into(), path: None, error_source: None, slot: None, order: Some(OpenOrder { batch: 999, seq: 0 }) };
+    let late = OpenTab { job: JobId(201), name: "late.psd".into(), path: None, error_source: None, slot: None, order: Some(OpenOrder::file(999, 0)) };
     let index = app.session.add_document(Document::new("late.psd", Size::new(4, 4), ColorMode::Rgb, SampleType::U8), None);
     let id = app.session.documents()[index].doc.id;
     jobs_ui::finish_open_tab(&mut app, &late, &json!({"document": index, "docId": id.0})).unwrap();

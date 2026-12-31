@@ -1317,6 +1317,29 @@ fn a_walk_past_its_limits_refuses_the_page() {
 // ---- What opening a PDF ties to the file, and which files open as PDFs. ----
 
 #[test]
+fn a_scan_respects_page_ranges_and_render_settings() {
+    let bytes = image_pdf(72.0, 36.0, &[(10, 5, false, "36 0 0 18 0 0")], "");
+    let read = |opts| crate::import_with_options("scan.pdf", &bytes, &opts);
+    let missing = crate::ImportOptions { pdf_pages: Some((2, 2)), ..Default::default() };
+    assert!(read(missing).unwrap_err().to_string().contains("range starts at 2"));
+    for opts in [crate::ImportOptions { pdf_dpi: 72.0, ..Default::default() }, crate::ImportOptions { pdf_pages: Some((1, 1)), ..Default::default() }] {
+        let dpi = opts.pdf_dpi;
+        let r = read(opts).unwrap();
+        assert_eq!(r.document.artboards().len(), 1);
+        assert_eq!((r.document.size.width, r.document.resolution_dpi), (dpi as u32, dpi));
+        assert!(r.source_read_only);
+    }
+    for dpi in [72.0, DEFAULT_RESOLUTION] {
+        let pdf = Some(PdfOpenOptions { resolution: dpi, ..Default::default() });
+        let r = read(crate::ImportOptions { pdf, ..Default::default() }).unwrap();
+        assert_eq!((r.document.size.width, r.document.resolution_dpi), ((dpi / 2.0) as u32, dpi));
+        assert!(r.source_read_only);
+    }
+    let page = open(&bytes, at72(CropTo::MediaBox)).document;
+    assert_eq!((page.size.width, page.size.height), (72, 36));
+}
+
+#[test]
 fn only_a_one_image_pdf_opened_directly_keeps_the_file() {
     let one = image_pdf(200.0, 100.0, &[(100, 50, false, "200 0 0 100 0 0")], "");
     let two = image_pdf(400.0, 300.0, &[(100, 50, false, "200 0 0 100 20 150"), (64, 64, true, "64 0 0 64 300 50")], "");

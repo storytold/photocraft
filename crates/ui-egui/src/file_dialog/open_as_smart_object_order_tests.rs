@@ -51,7 +51,7 @@ fn active_name(app: &PhotocraftApp) -> Option<String> {
 
 /// Member `seq` of set `batch` opened as `document`: put in place and made active, as the open's completion does.
 fn member_opened(app: &mut PhotocraftApp, batch: u64, seq: usize, document: photocraft_doc::DocId) {
-    let order = crate::jobs_ui::OpenOrder { batch, seq };
+    let order = crate::jobs_ui::OpenOrder::file(batch, seq);
     crate::jobs_ui::opened_in_order(app, order, document);
     let index = app.session.documents().iter().position(|d| d.doc.id == document).unwrap();
     app.session.set_active(index);
@@ -61,13 +61,13 @@ fn member_opened(app: &mut PhotocraftApp, batch: u64, seq: usize, document: phot
 
 /// Member `seq` of set `batch` has been started but has not finished: it is queued behind the background job limit.
 fn queue_member(app: &mut PhotocraftApp, batch: u64, seq: usize) {
-    let order = Some(crate::jobs_ui::OpenOrder { batch, seq });
-    app.jobs.pending_opens.push_back(crate::jobs_ui::PendingOpen { path: format!("member-{seq}.png"), order });
+    let order = Some(crate::jobs_ui::OpenOrder::file(batch, seq));
+    app.jobs.pending_opens.push_back(crate::jobs_ui::PendingOpen::Path { path: format!("member-{seq}.png"), order });
 }
 
 /// Member `seq` of set `batch` is running as a background open.
 fn run_member(app: &mut PhotocraftApp, batch: u64, seq: usize) {
-    let order = Some(crate::jobs_ui::OpenOrder { batch, seq });
+    let order = Some(crate::jobs_ui::OpenOrder::file(batch, seq));
     app.jobs.pending_opens.clear();
     let tab = crate::jobs_ui::OpenTab {
         job: photocraft_engine::jobs::JobId(u64::MAX),
@@ -166,7 +166,7 @@ fn a_script_choosing_a_tab_after_closing_the_member_keeps_it() {
     }
     let ids: Vec<_> = app.session.documents().iter().map(|d| d.doc.id).collect();
     let batch = crate::jobs_ui::begin_batch(&mut app);
-    let second = crate::jobs_ui::OpenOrder { batch, seq: 1 };
+    let second = crate::jobs_ui::OpenOrder::file(batch, 1);
     member_opened(&mut app, batch, 2, ids[2]);
     member_opened(&mut app, batch, 0, ids[0]);
     // The second pick opens last; its script closes it, and the tab next to it takes the focus.
@@ -219,7 +219,7 @@ fn a_member_finishing_late_leaves_the_last_picked_active() {
     // With the last pick closed, a member finishing after it stays active.
     app.session.close(1);
     app.session.set_active(0);
-    crate::jobs_ui::keep_last_active(&mut app, Some(crate::jobs_ui::OpenOrder { batch, seq: 0 }));
+    crate::jobs_ui::keep_last_active(&mut app, Some(crate::jobs_ui::OpenOrder::file(batch, 0)));
     assert_eq!(app.session.active().map(|s| s.doc.id), Some(ids[0]));
 }
 
@@ -234,7 +234,7 @@ fn a_script_keeps_the_tab_it_goes_to_and_closing_the_member_leaves_the_last_pick
     }
     let ids: Vec<_> = app.session.documents().iter().map(|d| d.doc.id).collect();
     let batch = crate::jobs_ui::begin_batch(&mut app);
-    let first = Some(crate::jobs_ui::OpenOrder { batch, seq: 0 });
+    let first = Some(crate::jobs_ui::OpenOrder::file(batch, 0));
     member_opened(&mut app, batch, 2, ids[3]);
     member_opened(&mut app, batch, 1, ids[2]);
     member_opened(&mut app, batch, 0, ids[1]);
@@ -268,13 +268,13 @@ fn closing_the_member_back_to_a_pick_used_meanwhile_leaves_the_last_picked_activ
     }
     let ids: Vec<_> = app.session.documents().iter().map(|d| d.doc.id).collect();
     let batch = crate::jobs_ui::begin_batch(&mut app);
-    let first = Some(crate::jobs_ui::OpenOrder { batch, seq: 0 });
+    let first = Some(crate::jobs_ui::OpenOrder::file(batch, 0));
     for (seq, document) in [(3, ids[4]), (2, ids[3]), (1, ids[2])] {
         member_opened(&mut app, batch, seq, document);
     }
     // The user goes to the third pick; then the first opens and its script closes it.
     app.session.set_active(3);
-    crate::jobs_ui::opened_in_order(&mut app, crate::jobs_ui::OpenOrder { batch, seq: 0 }, ids[1]);
+    crate::jobs_ui::opened_in_order(&mut app, crate::jobs_ui::OpenOrder::file(batch, 0), ids[1]);
     app.session.set_active(1);
     crate::jobs_ui::note_open_focus(&mut app);
     app.session.close(1);
@@ -293,11 +293,11 @@ fn three_picks_with_the_first_just_open(neighbour: bool) -> (Box<PhotocraftApp>,
     }
     let ids: Vec<_> = app.session.documents().iter().map(|d| d.doc.id).collect();
     let batch = crate::jobs_ui::begin_batch(&mut app);
-    let first = Some(crate::jobs_ui::OpenOrder { batch, seq: 0 });
+    let first = Some(crate::jobs_ui::OpenOrder::file(batch, 0));
     member_opened(&mut app, batch, 2, ids[3]);
     member_opened(&mut app, batch, 1, ids[2]);
     assert_eq!(app.session.active().map(|s| s.doc.id), Some(ids[3]));
-    crate::jobs_ui::opened_in_order(&mut app, crate::jobs_ui::OpenOrder { batch, seq: 0 }, ids[1]);
+    crate::jobs_ui::opened_in_order(&mut app, crate::jobs_ui::OpenOrder::file(batch, 0), ids[1]);
     if neighbour {
         app.session.set_neighbour_close_documents(vec![ids[1]]);
     }
@@ -330,7 +330,7 @@ fn member_arrives(app: &mut PhotocraftApp, batch: u64, seq: usize) -> photocraft
     app.session.execute("file.new", serde_json::json!({"width": 8, "height": 6, "background": "white"})).unwrap();
     let index = app.session.documents().len() - 1;
     let document = app.session.documents()[index].doc.id;
-    let order = crate::jobs_ui::OpenOrder { batch, seq };
+    let order = crate::jobs_ui::OpenOrder::file(batch, seq);
     if let Some(slot) = crate::jobs_ui::tab_slot(app, document, None, Some(order)) {
         app.run("document.move", serde_json::json!({"document": index, "to": slot})).unwrap();
     }

@@ -768,13 +768,24 @@ pub struct ImportOptions {
     /// HEIF, AVIF and camera raws are still turned upright, and a layered TIFF keeps its stored orientation,
     /// as it always did.
     pub ignore_rotation: bool,
-    /// How a PDF page opens (the Import PDF dialog's answers); Photoshop's defaults when `None`:
-    /// page 1, Bounding Box, 300 ppi, RGB, 8 bits, anti-aliased.
+    /// Explicit Import PDF page or image choices. Without them, open as artboards or,
+    /// for a single scan with no page settings, as the original image.
     pub pdf: Option<pdf_import::PdfOpenOptions>,
     /// Import an SVG with one pixel to each unit of the drawing, also when its page is given in inches or another
     /// physical unit, which otherwise opens at 72 pixels to the inch. A smart object measures its SVG source so,
     /// and placing one keeps that size.
     pub svg_unit_pixels: bool,
+}
+
+impl ImportOptions {
+    /// Only a plain open can use the embedded picture instead of rendering a page.
+    pub fn opens_pdf_as_image(&self, bytes: &[u8]) -> bool {
+        self.pdf.is_none()
+            && self.pdf_pages.is_none()
+            && !self.pdf_editable
+            && self.pdf_dpi == pdf_import::DEFAULT_RESOLUTION
+            && pdf_import::opens_as_image(bytes, None)
+    }
 }
 
 impl Default for ImportOptions {
@@ -786,7 +797,7 @@ impl Default for ImportOptions {
             camera_matching: None,
             psd_max_pixel_bytes: 0,
             flat_max_pixel_bytes: 0,
-            pdf_dpi: 300.0,
+            pdf_dpi: pdf_import::DEFAULT_RESOLUTION,
             pdf_pages: None,
             pdf_editable: false,
             psd_high_memory_approved: false,
@@ -1332,7 +1343,7 @@ fn import_stages(
             // Without Import PDF answers, a one-image PDF opens like a picture, as in Photoshop;
             // any other opens every page (or `pdf_pages`) as an artboard at `pdf_dpi`.
             let Some(chosen) = opts.pdf.as_ref() else {
-                if pdf_import::opens_as_image(bytes, None) {
+                if opts.opens_pdf_as_image(bytes) {
                     return pdf_import::import_pdf(name, bytes, &pdf_import::PdfOpenOptions::default(), ctl);
                 }
                 // Rasterised pages stay untitled, so Save can't replace the PDF with them, and
@@ -1342,11 +1353,7 @@ fn import_stages(
                 r.document.name = pdf_import::page_name(name, None, 1, 1);
                 return Ok(r);
             };
-            // What Import PDF answers open (a page, an embedded image) is untitled, as in Photoshop:
-            // only a one-image PDF opened directly, like a picture, takes the PDF as its file.
-            let mut r = pdf_import::import_pdf(name, bytes, chosen, ctl)?;
-            r.source_read_only = true;
-            Ok(r)
+            pdf_import::import_pdf_inner(name, bytes, chosen, ctl, false)
         }
         Route::Svg => svg::import_svg_with_options(name, bytes, opts),
         // A `.tx` texture opens as its first MIP level, read-only.

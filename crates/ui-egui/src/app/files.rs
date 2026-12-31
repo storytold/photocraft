@@ -142,7 +142,11 @@ impl PhotocraftApp {
         }
         // A PDF asks how to open first (Import PDF), as Photoshop does.
         if crate::pdf_import_ui::wants_dialog(name, bytes) {
-            return crate::pdf_import_ui::open_placed(self, name, path, bytes, slot).map(|_| Vec::new());
+            return crate::pdf_import_ui::open_placed(self, name, path, bytes, slot, order).map(|_| Vec::new());
+        }
+        if self.background_jobs {
+            jobs_ui::start_open(self, name, path.map(str::to_string), jobs_ui::bytes(bytes), slot, order)?;
+            return Ok(extra);
         }
         self.open_decoded(name, bytes, path, None, extra, (slot, order))
     }
@@ -152,12 +156,23 @@ impl PhotocraftApp {
     pub(crate) fn open_pdf_choice(
         &mut self,
         name: &str,
-        bytes: &[u8],
+        bytes: &std::sync::Arc<Vec<u8>>,
         path: Option<&str>,
         pdf: photocraft_io::pdf_import::PdfOpenOptions,
-        order: Option<crate::jobs_ui::OpenOrder>,
-    ) -> Result<Vec<String>, String> {
-        self.open_decoded(name, bytes, path, Some(pdf), Vec::new(), (None, order))
+        order: jobs_ui::OpenOrder,
+    ) -> Result<(), String> {
+        if !self.background_jobs {
+            return self.open_decoded(name, bytes, path, Some(pdf), Vec::new(), (None, Some(order))).map(|_| ());
+        }
+        let choice = jobs_ui::PendingOpen::Pdf { name: name.to_owned(), path: path.map(str::to_owned), bytes: bytes.clone(), pdf, order };
+        if self.jobs.pending_opens.is_empty() {
+            match self.start_pending_open(&choice) {
+                Err(e) if jobs_ui::is_job_limit_error(&e) => {}
+                result => return result,
+            }
+        }
+        self.jobs.pending_opens.push_back(choice);
+        Ok(())
     }
 
     /// The decode half of [`Self::open_bytes_placed_with`], after preset files and the Import PDF
@@ -172,15 +187,6 @@ impl PhotocraftApp {
         extra: Vec<String>,
         (slot, order): (Option<usize>, Option<crate::jobs_ui::OpenOrder>),
     ) -> Result<Vec<String>, String> {
-        // Decoded on a worker: a tab with progress appears now, the document when it's ready
-        // (warnings are shown then).
-        if self.background_jobs {
-            match pdf {
-                Some(pdf) => jobs_ui::start_open_pdf(self, name, path.map(str::to_string), jobs_ui::bytes(bytes), pdf, order)?,
-                None => jobs_ui::start_open(self, name, path.map(str::to_string), jobs_ui::bytes(bytes), slot, order)?,
-            }
-            return Ok(extra);
-        }
         let import = self.services.import.as_ref().ok_or("no importer configured")?;
         let mut opts = photocraft_io::ImportOptions {
             keep_raw: self.session.prefs().raw_defaults.open_in_camera_raw,
@@ -1461,7 +1467,7 @@ fn mockup_export_loses_editability(doc: &photocraft_engine::doc::Document, path:
 /// keeps the PDF. (The importer says the same through `source_read_only`, which the import hook
 /// doesn't pass on.)
 fn pdf_untitled(name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions) -> bool {
-    photocraft_io::is_pdf_input(name, bytes) && (opts.pdf.is_some() || !photocraft_io::pdf_import::opens_as_image(bytes, None))
+    photocraft_io::is_pdf_input(name, bytes) && !opts.opens_pdf_as_image(bytes)
 }
 
 /// Refuses a save that won't fit in memory, before any encoding starts (#10024): on the web a

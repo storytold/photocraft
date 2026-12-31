@@ -18,7 +18,7 @@
 //!   generous box around each glyph origin (see [`GLYPH_BOX`]); an empty page is its crop box;
 //! * a one-page PDF whose only mark is a single image (a scan, a photo wrapped as a PDF) opens as
 //!   that image: its own pixels on a `Background` layer, resolution from its placed width, Gray
-//!   or RGB as the image is, every option ignored;
+//!   or RGB as the image is. Explicit page settings render the page instead;
 //! * the document is named after the file (one page: the stem; several: `stem-N.pdf`), has no
 //!   embedded profile (the working space applies), and isn't tied to the file for Save;
 //! * DeviceCMYK converts like Photoshop's U.S. Web Coated (SWOP) v2 (hayro's compact CMYK profile
@@ -366,14 +366,11 @@ pub fn thumbnail(bytes: &[u8], page: usize, max_side: u32, password: Option<&str
 
 /// Opens one page of a PDF as a document (see the module docs). `name` is the file name.
 pub fn import_pdf(name: &str, bytes: &[u8], opts: &PdfOpenOptions, ctl: &Interrupt) -> Result<ImportResult, IoError> {
-    let mut r = import_pdf_inner(name, bytes, opts, ctl)?;
-    if opts.suppress_warnings {
-        r.warnings.clear();
-    }
-    Ok(r)
+    import_pdf_inner(name, bytes, opts, ctl, opts == &PdfOpenOptions::default())
 }
 
-fn import_pdf_inner(name: &str, bytes: &[u8], opts: &PdfOpenOptions, ctl: &Interrupt) -> Result<ImportResult, IoError> {
+/// Explicit dialog answers request a rendered page even when they equal the defaults.
+pub(super) fn import_pdf_inner(name: &str, bytes: &[u8], opts: &PdfOpenOptions, ctl: &Interrupt, allow_scan: bool) -> Result<ImportResult, IoError> {
     if let Some(index) = opts.image {
         return import_image(name, bytes, index, opts.name.as_deref(), opts.password.as_deref(), ctl);
     }
@@ -387,7 +384,8 @@ fn import_pdf_inner(name: &str, bytes: &[u8], opts: &PdfOpenOptions, ctl: &Inter
     preflight(page, ctl)?;
     // A one-page PDF that is nothing but one picture opens as that picture, named like an image
     // file: `name` may be the file's whole path.
-    if count == 1
+    if allow_scan
+        && count == 1
         && let Some(document) = image_only(file_name_of(name), page, ctl)?
     {
         return Ok(ImportResult { document, warnings, source_read_only: false, preview_only: false });
@@ -407,7 +405,9 @@ fn import_pdf_inner(name: &str, bytes: &[u8], opts: &PdfOpenOptions, ctl: &Inter
     let budget = (MAX_PAGE_PIXELS as f64 / (f64::from(w) * f64::from(h))).sqrt();
     let fit = (f64::from(MAX_SIDE) / f64::from(w)).min(f64::from(MAX_SIDE) / f64::from(h)).min(budget).min(1.0);
     if fit < 1.0 {
-        warnings.push(format!("PDF: the {w} × {h} px page was scaled down to fit {MAX_SIDE} px and {} MP", MAX_PAGE_PIXELS / 1_000_000));
+        if !opts.suppress_warnings {
+            warnings.push(format!("PDF: the {w} × {h} px page was scaled down to fit {MAX_SIDE} px and {} MP", MAX_PAGE_PIXELS / 1_000_000));
+        }
         w = ((f64::from(w) * fit).floor() as u32).max(1);
         h = ((f64::from(h) * fit).floor() as u32).max(1);
     }

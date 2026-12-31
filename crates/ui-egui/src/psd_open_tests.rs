@@ -489,7 +489,7 @@ fn memory_confirmation_refuses_when_source_changed_async() {
 fn memory_decline_advances_queue_and_cleans_batch() {
     let mut app = app();
     let batch_id = crate::jobs_ui::begin_batch(&mut app);
-    let order = crate::jobs_ui::OpenOrder { batch: batch_id, seq: 0 };
+    let order = crate::jobs_ui::OpenOrder::file(batch_id, 0);
 
     let preflight_id = app
         .session
@@ -523,8 +523,8 @@ fn memory_decline_advances_queue_and_cleans_batch() {
 fn batch_single_file_cancel_preserves_other_held_memory_orders() {
     let mut app = app();
     let batch_id = crate::jobs_ui::begin_batch(&mut app);
-    let order0 = crate::jobs_ui::OpenOrder { batch: batch_id, seq: 0 };
-    let order1 = crate::jobs_ui::OpenOrder { batch: batch_id, seq: 1 };
+    let order0 = crate::jobs_ui::OpenOrder::file(batch_id, 0);
+    let order1 = crate::jobs_ui::OpenOrder::file(batch_id, 1);
 
     let p0 = app
         .session
@@ -936,7 +936,7 @@ fn inline_layered_tiff_prompts_before_decoding_and_opens_or_declines() {
     let snap = photocraft_io::memory::MemorySnapshot { available_ram: Some(5 * gb), swap_free: None, commit_headroom: None };
     photocraft_io::psd_budget::with_test_estimate_charge(3 * gb, || {
         photocraft_io::memory::with_mock_memory(snap, || {
-            let order = crate::jobs_ui::OpenOrder { batch: crate::jobs_ui::begin_batch(&mut app), seq: 0 };
+            let order = crate::jobs_ui::OpenOrder::file(crate::jobs_ui::begin_batch(&mut app), 0);
             app.open_bytes_placed("layered.tif", &bytes, Some(path), None, Some(order)).unwrap();
             // The prompt comes first: nothing is decoded, no tab is opened, and the engine holds
             // the source for the approval. The set order travels with the prompt.
@@ -1147,8 +1147,8 @@ fn check_failed_memory_approval_case(name: &str, file_name: Option<&str>, typed:
         .unwrap();
     let second = store_preflight(&mut app, "next.psd", 1000, Some(4000));
     let batch = crate::jobs_ui::begin_batch(&mut app);
-    let first_order = crate::jobs_ui::OpenOrder { batch, seq: 0 };
-    let second_order = crate::jobs_ui::OpenOrder { batch, seq: 1 };
+    let first_order = crate::jobs_ui::OpenOrder::file(batch, 0);
+    let second_order = crate::jobs_ui::OpenOrder::file(batch, 1);
     crate::open_prompt::arrive_memory(&mut app, first, name.into(), path.clone(), None, None, Some(first_order), 1000, Some(4000), false, false);
     crate::open_prompt::arrive_memory(&mut app, second, "next.psd".into(), None, None, None, Some(second_order), 1000, Some(4000), false, false);
     let dialog = alerts::prompt_tagged::<MemoryTag>(&app).unwrap();

@@ -364,7 +364,7 @@ impl PhotocraftApp {
         }
         // A PDF asks how to open first (Import PDF), as Photoshop does.
         if crate::pdf_import_ui::wants_dialog(path, bytes) {
-            return crate::pdf_import_ui::open_placed(self, &display_name(path), Some(path), bytes, slot).map(|_| Vec::new());
+            return crate::pdf_import_ui::open_placed(self, &display_name(path), Some(path), bytes, slot, order).map(|_| Vec::new());
         }
         // Read before the bytes are decoded, so the type in them lays out in its own fonts.
         let fonts = photocraft_engine::document_fonts::activate(std::path::Path::new(path));
@@ -490,7 +490,7 @@ impl PhotocraftApp {
             if self.show_if_open(abs) {
                 continue;
             }
-            let order = crate::jobs_ui::OpenOrder { batch, seq };
+            let order = crate::jobs_ui::OpenOrder::file(batch, seq);
             // The order travels with the open: a background tab, an inline document, or a memory
             // prompt that is answered later all place the file at its place in the set.
             match self.open_path_placed(abs, None, Some(order)) {
@@ -498,7 +498,7 @@ impl PhotocraftApp {
                 // At the background job limit the file waits its turn instead of failing: queued
                 // batch opens start as running jobs end (#23908).
                 Err(e) if crate::jobs_ui::is_job_limit_error(&e) => {
-                    self.jobs.pending_opens.push_back(crate::jobs_ui::PendingOpen { path: abs.clone(), order: Some(order) });
+                    self.jobs.pending_opens.push_back(crate::jobs_ui::PendingOpen::Path { path: abs.clone(), order: Some(order) });
                 }
                 Err(e) => self.open_failed_in_batch(abs, &e, Some(order)),
             }
@@ -605,32 +605,39 @@ impl PhotocraftApp {
         self.framework.dialogs.open(OpenFailureAlert { id, alert: HostedAlert::new(Alert::new("PhotoCraft", failures.join("\n"))) });
     }
 
-    /// Start queued batch opens while job slots are free, in the order given: a refusal at the
-    /// limit keeps the file queued for the next freed slot, any other failure is reported with
-    /// its set (#23908).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn drain_pending_opens(&mut self) {
-        while let Some(next) = self.jobs.pending_opens.front() {
-            let (path, order) = (next.path.clone(), next.order);
-            match self.open_path_placed(&path, None, order) {
-                Ok(_) => {
-                    self.jobs.pending_opens.pop_front();
-                    // An open that finished without a job leaves no later event to end the batch.
-                    crate::jobs_ui::end_batch(self);
-                }
-                Err(e) if crate::jobs_ui::is_job_limit_error(&e) => break,
-                Err(e) => {
-                    self.jobs.pending_opens.pop_front();
-                    self.open_failed_in_batch(&path, &e, order);
-                    crate::jobs_ui::end_batch(self);
-                }
+    /// A queued PDF choice uses the dialog's snapshot, never a re-read of its path.
+    pub(crate) fn start_pending_open(&mut self, next: &crate::jobs_ui::PendingOpen) -> Result<(), String> {
+        use crate::jobs_ui::PendingOpen;
+        match next {
+            PendingOpen::Path { path, order } => self.open_path_placed(path, None, *order).map(|_| ()),
+            PendingOpen::Pdf { name, path, bytes, pdf, order } => {
+                let source = photocraft_engine::jobs::OpenSource::Bytes(bytes.clone());
+                crate::jobs_ui::start_open_pdf(self, name, path.clone(), source, pdf.clone(), Some(*order))
             }
         }
     }
 
-    /// Queued opens only exist where paths open in the background; elsewhere the queue is empty.
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn drain_pending_opens(&mut self) {}
+    /// Start queued batch opens in order until the engine runs out of slots (#23908).
+    pub(crate) fn drain_pending_opens(&mut self) {
+        use crate::jobs_ui::PendingOpen;
+        while let Some(next) = self.jobs.pending_opens.pop_front() {
+            match self.start_pending_open(&next) {
+                Ok(()) => {}
+                Err(e) if crate::jobs_ui::is_job_limit_error(&e) => {
+                    self.jobs.pending_opens.push_front(next);
+                    break;
+                }
+                Err(e) => {
+                    let source = match &next {
+                        PendingOpen::Path { path, .. } => path,
+                        PendingOpen::Pdf { name, path, .. } => path.as_ref().unwrap_or(name),
+                    };
+                    self.open_failed_in_batch(source, &e, next.order());
+                }
+            }
+            crate::jobs_ui::end_batch(self);
+        }
+    }
 
     /// Show "Couldn't place <name>: <error>" as an error (status bar + notice).
     pub fn place_failed(&mut self, name: &str, err: &str) {
@@ -664,7 +671,7 @@ impl PhotocraftApp {
         // process, refused it) from one the app routed (#10492). File names stay out of it.
         log::info!("{} file(s) dropped on the window: {to:?}", files.len());
         let target = self.canvas_drop_target(to);
-        let mut slot = match to {
+        let slot = match to {
             DropTo::Slot(slot) => Some(slot),
             DropTo::Canvas { .. } | DropTo::Window => None,
         };
@@ -678,10 +685,9 @@ impl PhotocraftApp {
         {
             crate::transform_tool::commit(self);
         }
-        // Away from the tab strip the files are a set opened together, like File › Open's: a
-        // file that opens sooner than one before it still gets its tab after it. On the strip
-        // each file carries its own slot instead.
-        let batch = slot.is_none().then(|| crate::jobs_ui::begin_batch(self));
+        // A PDF may expand into several tabs after the other files have already opened.
+        // Anchor the whole ordered set at the drop slot instead of guessing its final width.
+        let batch = crate::jobs_ui::begin_batch_at(self, slot);
         for (seq, (name, f)) in files.into_iter().enumerate() {
             let source = f.path.as_deref().filter(|path| path.is_absolute()).map(|path| path.to_string_lossy().into_owned()).unwrap_or_else(|| name.clone());
             let route = to.route(&name);
@@ -702,16 +708,12 @@ impl PhotocraftApp {
                 }
                 continue;
             }
-            let order = batch.map(|batch| crate::jobs_ui::OpenOrder { batch, seq });
-            match self.open_dropped_file(&f, &name, slot, order) {
-                Ok(true) => slot = slot.map(|s| s + 1),
-                Ok(false) => {}
-                Err(e) => self.open_failed(&source, &e),
+            let order = crate::jobs_ui::OpenOrder::file(batch, seq);
+            if let Err(e) = self.open_dropped_file(&f, &name, order) {
+                self.open_failed(&source, &e);
             }
         }
-        if batch.is_some() {
-            crate::jobs_ui::end_batch(self);
-        }
+        crate::jobs_ui::end_batch(self);
     }
 
     /// The pointer position (where a web or window-wide drop lands), from the OS cursor service when available, falling back to egui's
@@ -814,26 +816,16 @@ impl PhotocraftApp {
         }
     }
 
-    /// Open one dropped file; with `slot`, its tab goes there (at once, or when a held prompt is
-    /// answered), otherwise to its place (`order`) among the files dropped with it. True when it
-    /// took the slot.
-    fn open_dropped_file(&mut self, f: &OsFile, name: &str, slot: Option<usize>, order: Option<crate::jobs_ui::OpenOrder>) -> Result<bool, String> {
-        let (docs, opens) = (self.session.documents().len(), self.jobs.opens.len());
-        let held = self.held_opens.len() + self.held_memory_prompts.len();
-        // The slot travels with the open through the inline document, a background tab and a
-        // memory/profile prompt, so no separate move here can land on another document.
+    /// Keep the file's position through an inline open, background job or dialog.
+    fn open_dropped_file(&mut self, f: &OsFile, name: &str, order: crate::jobs_ui::OpenOrder) -> Result<(), String> {
         if let Some(path) = f.path.as_deref().filter(|p| p.is_absolute()) {
-            self.open_path_placed(&path_text(path, false)?, slot, order)?;
+            self.open_path_placed(&path_text(path, false)?, None, Some(order))?;
         } else if let Some(bytes) = &f.bytes {
-            self.open_bytes_placed(name, bytes, None, slot, order)?;
+            self.open_bytes_placed(name, bytes, None, None, Some(order))?;
         } else {
             return Err(tl!("couldn't read the file").to_string());
         }
-        if slot.is_none() {
-            return Ok(false);
-        }
-        let took = self.jobs.opens.len() > opens || self.session.documents().len() > docs || self.held_opens.len() + self.held_memory_prompts.len() > held;
-        Ok(took)
+        Ok(())
     }
 
     /// Place the next file dropped on the canvas and start Free Transform on it, once no other

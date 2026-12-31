@@ -66,13 +66,25 @@ pub struct OpenOrder {
     pub batch: u64,
     /// The file's position in the set.
     pub seq: usize,
+    /// Position within a file that opens several documents, in the user's chosen order.
+    pub part: usize,
+}
+
+impl OpenOrder {
+    pub fn file(batch: u64, seq: usize) -> Self {
+        Self { batch, seq, part: 0 }
+    }
+
+    fn position(self) -> (usize, usize) {
+        (self.seq, self.part)
+    }
 }
 
 /// A member of a set whose document is in place.
 #[derive(Clone, Debug)]
 struct OpenMember {
-    /// The file's position in the set.
-    seq: usize,
+    /// The file and its part, compared in that order.
+    seq: (usize, usize),
     document: DocId,
     /// The opening of `document` that is this member: once it is closed, the same id opened again is not.
     opening: Option<Opening>,
@@ -125,9 +137,18 @@ pub(crate) struct OpenBatch {
 /// A file whose background open was refused at the job limit, waiting for a slot: started by
 /// [`PhotocraftApp::drain_pending_opens`] as running jobs end, in the order given (#23908).
 #[derive(Clone, Debug)]
-pub(crate) struct PendingOpen {
-    pub(crate) path: String,
-    pub(crate) order: Option<OpenOrder>,
+pub(crate) enum PendingOpen {
+    Path { path: String, order: Option<OpenOrder> },
+    Pdf { name: String, path: Option<String>, bytes: Arc<Vec<u8>>, pdf: photocraft_io::pdf_import::PdfOpenOptions, order: OpenOrder },
+}
+
+impl PendingOpen {
+    pub(crate) fn order(&self) -> Option<OpenOrder> {
+        match self {
+            Self::Path { order, .. } => *order,
+            Self::Pdf { order, .. } => Some(*order),
+        }
+    }
 }
 
 /// The engine's refusal when every background job slot is taken (`engine-core` jobs): the marker
@@ -619,7 +640,7 @@ pub(crate) fn note_batch_failure(app: &mut PhotocraftApp, order: OpenOrder, msg:
 pub(crate) fn opened_in_order(app: &mut PhotocraftApp, order: OpenOrder, document: DocId) {
     let opening = app.session.tracked(document).map(|st| st.opening);
     if let Some(batch) = app.jobs.batches.iter_mut().find(|b| b.id == order.batch) {
-        batch.opened.push(OpenMember { seq: order.seq, document, opening });
+        batch.opened.push(OpenMember { seq: order.position(), document, opening });
     }
 }
 
@@ -627,9 +648,10 @@ pub(crate) fn opened_in_order(app: &mut PhotocraftApp, order: OpenOrder, documen
 /// prompt to clear, or queued behind the background job limit.
 fn waiting_batches(app: &PhotocraftApp) -> Vec<u64> {
     let held = app.held_memory_prompts.iter().filter_map(|m| m.order.map(|o| o.batch)).chain(app.held_opens.iter().filter_map(|h| h.order.map(|o| o.batch)));
-    let queued = app.jobs.pending_opens.iter().filter_map(|p| p.order.map(|o| o.batch));
+    let queued = app.jobs.pending_opens.iter().filter_map(|p| p.order().map(|o| o.batch));
     let opening = app.jobs.opens.iter().filter_map(|o| o.order.map(|o| o.batch));
-    held.chain(queued).chain(opening).collect()
+    let dialogs = app.pdf_import.iter().filter_map(|p| p.order.map(|o| o.batch));
+    held.chain(queued).chain(opening).chain(dialogs).collect()
 }
 
 /// Whether a member of `batch` is a raw the open-time Camera Raw dialog still has: on its filmstrip, shown, or
@@ -708,7 +730,7 @@ pub(crate) fn keep_last_active(app: &mut PhotocraftApp, order: Option<OpenOrder>
     let Some(active) = app.session.active_index() else { return };
     // A member's tab, while it is still open.
     let tab = |m: &OpenMember| app.session.documents().iter().position(|st| st.doc.id == m.document && Some(st.opening) == m.opening);
-    let from_the_set = match batch.opened.iter().find(|m| m.seq == order.seq).and_then(tab) {
+    let from_the_set = match batch.opened.iter().find(|m| m.seq == order.position()).and_then(tab) {
         Some(own) => own == active,
         None => {
             let documents: Vec<DocId> = app.session.documents().iter().map(|st| st.doc.id).collect();
@@ -742,6 +764,7 @@ pub(crate) fn note_open_focus(app: &mut PhotocraftApp) {
 /// opening order gets the set's order too: Ctrl+Tab and the Window menu's numbers follow it (#27775).
 fn batch_slot(app: &mut PhotocraftApp, document: DocId, order: OpenOrder) -> Option<usize> {
     let batch = app.jobs.batches.iter_mut().find(|b| b.id == order.batch)?;
+    let seq = order.position();
     // The tabs as they are now, without the arriving document: closing or moving a tab since the set started has
     // moved the members with it, so the slot is read next to the nearest member still open, after one before it,
     // else before one after it. The set's first tab position holds only while no member is open.
@@ -749,19 +772,19 @@ fn batch_slot(app: &mut PhotocraftApp, document: DocId, order: OpenOrder) -> Opt
     let tab = |m: &OpenMember| tabs.iter().position(|(id, opening)| *id == m.document && Some(*opening) == m.opening);
     let alive = || batch.opened.iter().filter_map(|m| Some((m.seq, tab(m)?)));
     let slot = alive()
-        .filter(|(seq, _)| *seq < order.seq)
+        .filter(|(other, _)| *other < seq)
         .max_by_key(|(seq, _)| *seq)
         .map(|(_, at)| at + 1)
-        .or_else(|| alive().filter(|(seq, _)| *seq > order.seq).min_by_key(|(seq, _)| *seq).map(|(_, at)| at))
+        .or_else(|| alive().filter(|(other, _)| *other > seq).min_by_key(|(seq, _)| *seq).map(|(_, at)| at))
         .unwrap_or_else(|| batch.base.min(tabs.len()));
     // Next to the nearest member still open: after one before it, else before one after it.
     let openings: std::collections::HashMap<DocId, Opening> = app.session.documents().iter().map(|st| (st.doc.id, st.opening)).collect();
     let places: std::collections::HashMap<Opening, usize> =
         app.session.document_opening_order().iter().filter(|id| **id != document).enumerate().filter_map(|(at, id)| Some((*openings.get(id)?, at))).collect();
     let open = || batch.opened.iter().filter_map(|m| Some((m.seq, *places.get(&m.opening?)?)));
-    let before = open().filter(|(seq, _)| *seq < order.seq).max_by_key(|(seq, _)| *seq).map(|(_, at)| at + 1);
-    let place = before.or_else(|| open().filter(|(seq, _)| *seq > order.seq).min_by_key(|(seq, _)| *seq).map(|(_, at)| at));
-    batch.opened.push(OpenMember { seq: order.seq, document, opening: openings.get(&document).copied() });
+    let before = open().filter(|(other, _)| *other < seq).max_by_key(|(seq, _)| *seq).map(|(_, at)| at + 1);
+    let place = before.or_else(|| open().filter(|(other, _)| *other > seq).min_by_key(|(seq, _)| *seq).map(|(_, at)| at));
+    batch.opened.push(OpenMember { seq, document, opening: openings.get(&document).copied() });
     if let Some(place) = place {
         app.session.move_in_opening_order(document, place);
     }
