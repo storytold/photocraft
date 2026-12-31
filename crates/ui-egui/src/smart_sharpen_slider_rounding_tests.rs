@@ -78,11 +78,15 @@ fn fractions_from_an_older_dialog_run_at_the_shown_precision() {
         DialogFields::from_pairs([("amount", FieldValue::Number(497.81)), ("radius", FieldValue::Number(57.14)), ("reduceNoise", FieldValue::Number(34.73))]);
     set_saved_value::<Option<DialogFields>>(h.state().ctx(), &key, Some(saved));
     let id = open(h.state_mut(), COMMAND).unwrap();
+    let check = |h: &AppHarness, stage: &str| {
+        let sent = command_params(COMMAND, fields(h.state(), id));
+        for (key, expected) in [("amount", 498.0), ("radius", 57.1), ("reduceNoise", 35.0)] {
+            assert_eq!(sent[key].as_f64(), Some(expected), "{key} {stage}");
+        }
+    };
+    check(&h, "before the first frame");
     h.run_steps(4);
-    let sent = command_params(COMMAND, fields(h.state(), id));
-    for (key, expected) in [("amount", 498.0), ("radius", 57.1), ("reduceNoise", 35.0)] {
-        assert_eq!(sent[key].as_f64(), Some(expected), "{key}");
-    }
+    check(&h, "after drawing");
 }
 
 #[test]
