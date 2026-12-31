@@ -361,6 +361,23 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
         "path.stroke" => result.remember(ctx),
         _ => {}
     }
+    if result.key == "path.toSelection" {
+        warn_make_selection(app);
+    }
+}
+
+/// The "Don't show again" key of Make Selection's "No pixels are selected." warning.
+pub(crate) const MAKE_SELECTION_NO_PIXELS_PREF: &str = "makeSelection.noPixelsSelected";
+
+/// What Make Selection says once its dialog has closed (#29274): a result with nothing selected, or with no canvas
+/// pixel more than half selected, whose edges do not show. It judges the selection that is left, so a Subtract that
+/// leaves a visible selection says nothing. The selection and its History step stay.
+fn warn_make_selection(app: &mut PhotocraftApp) {
+    if app.session.active().is_some_and(|st| st.doc.selection.is_none()) {
+        let _ = crate::dialogs::alerts::warning_once(app, tl!("No pixels are selected."), MAKE_SELECTION_NO_PIXELS_PREF);
+    } else if photocraft_engine::vector_cmds::no_pixel_above_half(&app.session) {
+        crate::dialogs::alerts::alert(app, tl!("No pixels are more than 50% selected. The selection edges will not be visible."));
+    }
 }
 
 /// OK held in a dialog of this family: runs the command, so a refusal keeps the dialog open with

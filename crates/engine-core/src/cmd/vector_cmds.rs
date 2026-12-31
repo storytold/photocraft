@@ -86,6 +86,7 @@ pub use paths::is_work;
 pub(crate) use paths::make_selection_subpaths_refusal;
 pub use paths::make_selection_values;
 pub use paths::names_layer;
+pub use paths::no_pixel_above_half;
 pub use paths::path_mut;
 use paths::{
     clipping_path_clear, clipping_path_set, path_delete, path_fill, path_rename, path_set, path_stroke, path_to_selection, path_to_selection_with_mode,
@@ -254,7 +255,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Make Selection from Path",
             menu: &[],
             shortcut: Some("Cmd+Enter"),
-            params: r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","subpaths":[int]? (select only these subpaths of the path, by index; default all),"feather":px=0,"antiAlias":bool=true,"mode":"replace|add|subtract|intersect"="replace","remember":bool=true (feather left out: the last one used; values given are kept)}"##,
+            params: r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","subpaths":[int]? (select only these subpaths of the path, by index; default all),"feather":px=0,"antiAlias":bool=true,"mode":"replace|add|subtract|intersect"="replace","remember":bool=true (feather left out: the last one used; values given are kept)} → {selected:bool,noPixelsAbove50Percent:true when something is selected but no canvas pixel is more than half selected}"##,
             enabled: has_doc,
             run: path_to_selection,
             journal: true,

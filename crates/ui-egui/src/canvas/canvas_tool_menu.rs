@@ -4030,3 +4030,7 @@ mod copy_no_stroke_tests;
 #[cfg(test)]
 #[path = "canvas_tool_menu/clipping_path_list_tests.rs"]
 mod clipping_path_list_tests;
+
+#[cfg(test)]
+#[path = "canvas_tool_menu/make_selection_warning_tests.rs"]
+mod make_selection_warning_tests;

@@ -39,6 +39,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "polygonLasso.noPixelsSelected",
     "lasso.noPixelsSelected",
     "magicWand.noPixelsSelected",
+    "makeSelection.noPixelsSelected",
     "objectSelection.notFound",
     "adjustmentBrush.notFound",
     "layer.layerMask.replace",

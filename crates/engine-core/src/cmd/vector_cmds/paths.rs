@@ -862,6 +862,15 @@ fn remember_make_selection(s: &mut Session, p: &Value) {
     }
 }
 
+/// Whether the active document's selection is too faint to show an outline: there is one, and no pixel on the canvas is
+/// more than half selected. Make Selection warns about it (#29274).
+pub fn no_pixel_above_half(s: &Session) -> bool {
+    s.active().is_some_and(|st| {
+        let mask = st.doc.selection.as_ref();
+        mask.is_some_and(|mask| crate::cmd::table::core::select_menu::no_pixels_above_half(mask, st.doc.bounds()))
+    })
+}
+
 pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.toSelection")?;
     // `"remember": false` (the shortcuts, the Paths panel's other loads) neither reads nor stores the kept values.
@@ -918,7 +927,12 @@ pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
     if remember && (p.get("feather").is_some() || p.get("antiAlias").is_some()) {
         remember_make_selection(s, p);
     }
-    Ok(json!({ "selected": selected }))
+    // Automation reports what the Make Selection dialog warns about, without opening UI (#29274).
+    let mut reply = json!({ "selected": selected });
+    if selected && no_pixel_above_half(s) {
+        reply["noPixelsAbove50Percent"] = json!(true);
+    }
+    Ok(reply)
 }
 
 /// The mode Make Selection combines with. With nothing selected there is nothing to combine with, so every mode selects the
