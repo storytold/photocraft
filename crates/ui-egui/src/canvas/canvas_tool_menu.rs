@@ -3599,12 +3599,34 @@ impl From<ContextRequest> for Asked {
 /// (#35777).
 fn refused_secondary_drag(ctx: &Context, app: &PhotocraftApp, canvas: &CanvasOutput, host: &ToolHostResponse) -> Option<Asked> {
     let PressPhase::Release { start, pos, click: false, .. } = canvas.press.phase else { return None };
-    let mods = craft::ui::runtime::pointer::mods(ctx);
+    // The modifiers of the press pick the menu, not the ones held when the button comes up: Shift let go of for Cmd
+    // during the drag still opens the brush mode menu.
+    let mods = press_mods(ctx, canvas, start.time).unwrap_or_else(|| craft::ui::runtime::pointer::mods(ctx));
     let tool = app.ui.tool;
     let layer_list = mods.cmd && !mods.alt && !mods.shift && crate::layer_pick_ui::is_gesture(tool, mods);
     let menu = mods == Mods::NONE || layer_list || crate::brush_mode_menu::is_gesture(tool, mods);
     let refused = start.button == PointerButton::Secondary && menu && host.gesture.is_none() && app.canvas_tools.momentary.held().is_none();
     refused.then_some(Asked { at: pos, mods, momentary: None, source: ContextSource::Pointer })
+}
+
+/// The key under which [`note_secondary_press`] keeps a canvas's right press: its time and the modifiers held then.
+fn press_mods_key(canvas: &CanvasOutput) -> egui::Id {
+    canvas.response.id.with("secondary press modifiers")
+}
+
+/// Remembers the modifiers of a right press in the pass that reports it going down, for [`refused_secondary_drag`].
+fn note_secondary_press(ctx: &Context, canvas: &CanvasOutput) {
+    if let PressPhase::Down { start, .. } = canvas.press.phase
+        && start.button == PointerButton::Secondary
+    {
+        let mods = craft::ui::runtime::pointer::mods(ctx);
+        ctx.data_mut(|data| data.insert_temp(press_mods_key(canvas), (start.time.to_bits(), mods)));
+    }
+}
+
+/// The modifiers held when the right press of `time` went down, if this canvas saw it go down.
+fn press_mods(ctx: &Context, canvas: &CanvasOutput, time: f64) -> Option<Mods> {
+    ctx.data(|data| data.get_temp::<(u64, Mods)>(press_mods_key(canvas))).filter(|(at, _)| *at == time.to_bits()).map(|(_, mods)| mods)
 }
 
 /// Takes an ordinary Eyedropper right-click in another document's tile without changing the active document.
@@ -3678,6 +3700,7 @@ pub(crate) fn run(
         let doc = view.to_doc(at);
         open_at(app, tool, mods, at, [doc.x, doc.y], None);
     }
+    note_secondary_press(ui.ctx(), canvas);
     let asked = host.context.map(Asked::from).or_else(|| refused_secondary_drag(ui.ctx(), app, canvas, host));
     if let Some(request) = asked {
         // The modifier that activates a held Zoom is part of the shortcut, so it cannot also

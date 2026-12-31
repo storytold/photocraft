@@ -429,6 +429,37 @@ fn row_app(row: &Case) -> Box<PhotocraftApp> {
     app
 }
 
+/// A right drag picks its menu by the modifiers held when the button went down (#35777): Shift let go of for Cmd during
+/// the drag still opens the brush mode menu, and Cmd let go of for Shift the layer list.
+#[test]
+fn a_right_drag_opens_the_menu_of_the_press_modifiers() {
+    for (down, up, want) in [(Modifiers::SHIFT, Modifiers::COMMAND, "BrushMode"), (Modifiers::COMMAND, Modifiers::SHIFT, "Layers")] {
+        let mut app = app();
+        app.ui.tool = Tool::Brush;
+        let mut h = harness(app);
+        let at = screen_of(h.state(), [16.0, 16.0]);
+        let by = vec2(14.0, 7.0);
+        let button = |pos: Pos2, pressed: bool, modifiers: Modifiers| egui::Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers };
+        h.event(egui::Event::ModifiersChanged(down));
+        h.event(egui::Event::PointerMoved(at));
+        h.run_steps(1);
+        h.event(button(at, true, down));
+        h.run_steps(1);
+        for i in 1..=4 {
+            h.event(egui::Event::PointerMoved(at + by * (i as f32 / 4.0)));
+            h.run_steps(1);
+        }
+        h.event(egui::Event::ModifiersChanged(up));
+        h.run_steps(1);
+        h.event(button(at + by, false, up));
+        h.run_steps(2);
+        h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(1);
+        let menu = h.state().ui.canvas_tool_menu.as_ref().map(|m| kind_name(&m.kind));
+        assert_eq!(menu, Some(want), "pressed with {down:?}, released with {up:?}");
+    }
+}
+
 /// Each right-click, by tool, modifiers, place and state, opens the menu the routing in `context_popup` picks
 /// (or none), and changes neither the document nor the view.
 #[test]
