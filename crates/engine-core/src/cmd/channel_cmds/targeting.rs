@@ -568,7 +568,15 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
             }
         }
         // The INK_FILTERS outside that table (Shape Blur, Displace, Shear, ZigZag, Facet, Fragment, Trace Contour).
-        Target::Alpha(i) if INK_FILTERS.contains(&id) && s.active().is_some_and(|st| st.channel_view.all_inks && i < st.doc.channels.len()) => Some(Ok(())),
+        // The runner resolves a layer before it reaches the channel, so a call that resolves to none of the document's
+        // layers stays refused.
+        Target::Alpha(i)
+            if INK_FILTERS.contains(&id)
+                && s.active().is_some_and(|st| st.channel_view.all_inks && i < st.doc.channels.len())
+                && addressed_layer(s, p).is_ok() =>
+        {
+            Some(Ok(()))
+        }
         _ => None,
     }
 }
@@ -670,6 +678,7 @@ pub(crate) fn routed(id: &str) -> bool {
         || FILL_KEY_IDS.contains(&id)
         || PAINT_IDS.contains(&id)
         // Pasting into a targeted mask or channel (#1035); Copy takes a targeted mask (#2928).
+        // Whole layers pass it by ([`whole_layers_pass_mask`]).
         || id == "edit.copy"
         || PASTE_IDS.contains(&id)
         // Edit › Transform › Rotate/Flip turn a targeted mask or channel (#2835).
@@ -690,6 +699,21 @@ pub(crate) fn routed(id: &str) -> bool {
 pub fn remove_fills_pixels(s: &Session, params: &Value) -> bool {
     s.active().is_some_and(|st| crate::mask_view_cmds::current(st).is_none())
         && addressed_layer(s, params).is_ok_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_)))
+}
+
+/// Whether Copy or Paste acts on whole layers although the active layer's mask is targeted (#22344): Copy without a
+/// selection takes the layer with its mask, and Paste and Paste in Place add a clip of whole layers as layers.
+/// A new adjustment layer targets its mask, so Copy and Paste there made a white pixel layer. A mask in the mask view
+/// (⌥-click, or as an overlay) stays the target, and so does any mask in a document without ordinary layers. The UI
+/// also keeps a mask that is the picture only because every colour channel is off as the target (`with_mask_target`).
+pub fn whole_layers_pass_mask(s: &Session, id: &str) -> bool {
+    let whole_layers = |st: &&crate::DocState| crate::layer_copy_cmds::layered(st.doc.mode) && crate::mask_view_cmds::current(st).is_none();
+    let Some(st) = s.active().filter(whole_layers) else { return false };
+    match id {
+        "edit.copy" => crate::edit_cmds::copies_whole_layers(st),
+        "edit.paste" | "edit.pasteSpecial.pasteInPlace" => s.clipboard.as_ref().is_some_and(|clip| clip.layers.is_some()),
+        _ => false,
+    }
 }
 
 /// Fill in `"target"` from the targeted channel (or Quick Mask mode) when the caller gave none.
@@ -720,6 +744,7 @@ pub fn inject_target(s: &Session, id: &str, mut params: Value) -> Value {
         ChannelTarget::Alpha(i) if i < st.doc.channels.len() => json!({ "channel": i }),
         ChannelTarget::Composite if st.channel_view.quick_mask_takes_composite(&st.doc) => json!("quickMask"),
         ChannelTarget::LayerMask if id == "paint.remove" && remove_fills_pixels(s, &params) => return params,
+        ChannelTarget::LayerMask if whole_layers_pass_mask(s, id) => return params,
         ChannelTarget::LayerMask => json!("mask"),
         ChannelTarget::Color(_) if crate::mask_view_cmds::current(st).is_some_and(|v| v.filter) => {
             if !follows_filter_mask(id) {
@@ -768,8 +793,9 @@ fn fans_out_over_inks(s: &Session, id: &str, params: &Value) -> bool {
 /// The filters that run on every ink of a Multichannel document without a channel picked first (#27246; the distort
 /// filters #32320 #31824 #31940 #32058 #32489 #32488; Trace Contour, Emboss, Unsharp Mask, Offset, Mosaic, Facet and
 /// Fragment #32294 #29783 #32391 #31299 #31133 #30224; Minimum, Maximum, Median and Dust & Scratches #30897 #30779
-/// #30823 #29597; Wind #32467; Color Halftone, which screens each ink at the angle of its own channel, #27381).
-pub const INK_FILTERS: [&str; 27] = [
+/// #30823 #29597; Wind #32467; Clouds and Difference Clouds #30235; Color Halftone, which screens each ink at the angle
+/// of its own channel, #27381).
+pub const INK_FILTERS: [&str; 29] = [
     "filter.blur.boxBlur",
     "filter.blur.gaussianBlur",
     "filter.blur.motionBlur",
@@ -789,6 +815,8 @@ pub const INK_FILTERS: [&str; 27] = [
     "filter.pixelate.fragment",
     "filter.pixelate.mosaic",
     "filter.pixelate.colorHalftone",
+    "filter.render.clouds",
+    "filter.render.differenceClouds",
     "filter.sharpen.unsharpMask",
     "filter.stylize.emboss",
     "filter.stylize.traceContour",
@@ -801,10 +829,13 @@ pub const INK_FILTERS: [&str; 27] = [
 
 /// Whether filter `id` runs on every ink of the active document: one of [`INK_FILTERS`] while every
 /// ink is targeted and the image is in the inks alone (a layer with pixels is filtered itself). Not
-/// Displace with the document as its own map, which each ink would change for the next.
+/// Displace with the document as its own map, which each ink would change for the next, and not when
+/// `params` resolve to no layer of the document (a Multichannel PSD has none, and a `"layer"` id may name a
+/// layer that isn't there), where the filter runner has no layer to start from.
 pub(crate) fn filters_every_ink(s: &Session, id: &str, params: &Value) -> bool {
     INK_FILTERS.contains(&id)
         && s.active().is_some_and(|st| st.channel_view.all_inks && st.doc.is_multichannel_inks_only())
+        && addressed_layer(s, params).is_ok()
         && !crate::filters_ext::maps_by_active_document(s, params)
 }
 

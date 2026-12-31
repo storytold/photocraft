@@ -747,6 +747,16 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
 /// The rows of `command`'s dialog for the parameter notation `spec`: the framework's parse of it,
 /// then the app's rows (documents, angle dials, units, the rows only the open document can fill).
 pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<Param> {
+    fn reduce_noise_tooltip(command: &str, p: Param) -> Param {
+        match (command, p.key.as_str()) {
+            ("filter.noise.reduceNoise", "strength") => p.tooltip(tl!("Increase Strength to smooth grain. Higher values can soften fine details.")),
+            ("filter.noise.reduceNoise", "removeJpegArtifact") => {
+                p.tooltip(tl!("Reduce the block edges left by JPEG compression and the halos along them. Halos around edges inside a block stay unchanged."))
+            }
+            _ => p,
+        }
+    }
+
     fn distort_access_key(command: &str, p: Param) -> Param {
         match (command, p.key.as_str()) {
             ("filter.distort.ripple", "amount") | ("filter.distort.twirl", "angle") => p.access_key('A'),
@@ -779,6 +789,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             _ => p,
         }
     }
+    let zigzag = command == "filter.distort.zigZag";
     let filter = filter_of(command);
     let command = filter.as_ref();
     let documents = document_keys(spec);
@@ -915,6 +926,12 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             p = radial_blur_amount_row(command, p);
             p = wave_slider_row(command, p);
             p = crystallize_size_row(command, p);
+            p = match (zigzag, p.key.as_str()) {
+                (true, "amount") => p.access_key('A'),
+                (true, "ridges") => p.access_key('R'),
+                (true, "style") => p.access_key('S'),
+                _ => p,
+            };
             if command == "filter.stylize.tiles" && TILES_SLIDERS.contains(&p.key.as_str()) {
                 p = p.decimals(0);
             }
@@ -935,6 +952,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 };
             }
             p = defringe_width_tooltip(command, p);
+            p = reduce_noise_tooltip(command, p);
             p = distort_access_key(command, p);
             name_feather_row(command, &mut p);
             if p.key == "seed" && matches!(p.kind, ParamKind::Int { .. }) {
@@ -959,6 +977,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     // Convert to Shape offers only Tolerance; the remaining options are for command callers.
     if command == "select.convertToShape" {
         list.retain(|p| p.key == "tolerance");
+    }
+    // Trim: the Based on radios and the Trim away sides in two rows (#26682).
+    if command == trim_dialog::COMMAND {
+        list = trim_dialog::rows(list);
     }
     // Rotate Canvas: one row of its own, without the Interpolation row (#14462).
     if command == super::rotate_canvas_ui::COMMAND {
@@ -1267,12 +1289,15 @@ pub(crate) fn overlay(params: &[Param], values: &Map<String, Value>, fields: &mu
 
 /// The values Alt+Cancel restores: the schema defaults, then the command's own defaults, never the
 /// last-used values.
-fn reset_values(params: &[Param], opening: &DialogFields) -> DialogFields {
+fn reset_values(command: &str, params: &[Param], opening: &DialogFields) -> DialogFields {
     let mut reset = DialogFields::new();
     for p in params {
         if let Some(value) = p.kind.default_value() {
             reset.set(p.key.clone(), value);
         }
+    }
+    if command == rows::REPLACE_COLOR {
+        rows::store_replace_color_defaults_whole(&mut reset);
     }
     for (key, value) in opening.iter() {
         reset.set(key, value.clone());
@@ -1740,7 +1765,7 @@ fn builder(
         if key == "edit.defineCustomShape" {
             dialog = dialog.opens_on_field(true);
         }
-        if matches!(key.as_str(), "edit.definePattern" | super::define_brush_dialog::COMMAND) {
+        if matches!(key.as_str(), "edit.definePattern" | super::define_brush_dialog::COMMAND | trim_dialog::COMMAND) {
             dialog = dialog.shaped(|dialog| dialog.button_place(craft::ui::dialog::ButtonPlace::Side));
         }
         // Diffuse opens where it was last closed (#29478). Its own key: `memory_scope` holds the values. The open state
@@ -2137,7 +2162,7 @@ fn open_as(
     {
         fields.set("fuzziness", fuzziness.clone());
     }
-    let mut reset = reset_values(&params, &fields);
+    let mut reset = reset_values(command, &params, &fields);
     if command == MATCH_COLOR {
         for key in MATCH_COLOR_SELECTION_FLAGS {
             set_match_color_selection_checkbox(&mut reset, key, false);
@@ -2334,7 +2359,7 @@ pub fn open_with_spec(app: &mut PhotocraftApp, command: &str, label: &str, spec:
     {
         fields.set("target", FieldValue::Json(target));
     }
-    let reset = reset_values(&params, &fields);
+    let reset = reset_values(command, &params, &fields);
     let build = builder(app, command, title_of(label), params, reset, previews(command), false);
     // PLAN: assumed `open_param_unsaved(app, key, fields, captured, build) -> DialogId` (dialogs-w19): `open_param` without the remember key.
     crate::dialogs::params::open_param_unsaved(app, command, fields, Value::Null, build)
@@ -2375,7 +2400,7 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     let mut params = params(app, command, spec.params);
     let library_shape = command == rows::SHAPE_BLUR && rows::offer_library_shape(&mut params, recorded);
     let base = fields(app, command, &params);
-    let reset = reset_values(&params, &base);
+    let reset = reset_values(command, &params, &base);
     let mut opening = base;
     // A Color Lookup filter recorded without interpolation or dither renders with the engine's defaults, not the
     // dialog's (#14419); OK replaces the params, so it opens on what it renders with.
@@ -2441,7 +2466,7 @@ pub fn open_smart_edit_with_spec(app: &mut PhotocraftApp, command: &str, label: 
     let hidden: Map<String, Value> = recorded.iter().filter(|(k, _)| !params.iter().any(|p| p.key == **k)).map(|(k, v)| (k.clone(), v.clone())).collect();
     let mut fixed = DialogFields::new();
     overlay(&params, &hidden, &mut fixed);
-    let reset = reset_values(&params, &fixed);
+    let reset = reset_values(command, &params, &fixed);
     let mut opening = DialogFields::new();
     overlay(&params, recorded, &mut opening);
     let build = builder(app, command, title_of(label), params, reset, previews(command), true);
@@ -2643,6 +2668,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     if command == crate::dialogs::image_processor_ui::COMMAND {
         crate::dialogs::image_processor_ui::nest(&mut map);
     }
+    adapt_save_selection(command, &mut map);
     if command == "file.automate.batch" {
         crate::menus::view_cmds::dialogs::batch_error_params(&mut map);
         crate::menus::view_cmds::dialogs::batch_set_params(&mut map);
@@ -2667,6 +2693,13 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.retain(|key, _| key.starts_with('_') || KEEP.contains(&key.as_str()) || schema.has_key(key));
     }
     params_of(&map)
+}
+
+/// Send Save Selection's destination as the channel selector its choice id stands for.
+fn adapt_save_selection(command: &str, map: &mut Map<String, Value>) {
+    if command == "select.saveSelection" {
+        crate::menus::view_cmds::dialogs::save_selection_params(map);
+    }
 }
 
 /// Nest the Calculations picker fields before command-schema filtering.
@@ -3998,6 +4031,8 @@ mod hdr_toning_methods_tests;
 #[cfg(test)]
 mod hdr_toning_range_tests;
 #[cfg(test)]
+mod replace_color_field_input_tests;
+#[cfg(test)]
 #[path = "smooth_selection_labels_tests.rs"]
 mod smooth_selection_labels_tests;
 #[cfg(test)]
@@ -4008,6 +4043,11 @@ mod trim_alt_reset_tests;
 #[cfg(test)]
 #[path = "trim_background_tests.rs"]
 mod trim_background_tests;
+#[path = "trim_dialog.rs"]
+pub(crate) mod trim_dialog;
+#[cfg(test)]
+#[path = "trim_dialog_layout_tests.rs"]
+mod trim_dialog_layout_tests;
 
 #[cfg(test)]
 #[path = "duotone_reopen_tests.rs"]

@@ -814,6 +814,7 @@ fn writer(doc: &Document) -> Ex<'static> {
         patterns: Vec::new(),
         pattern_space: photocraft_compose::pattern::PatternSpace::of_pixels(doc),
         background: None,
+        index_layer_locks: None,
     }
 }
 
