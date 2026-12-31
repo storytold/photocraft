@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "app": "photocraft",
+  "targets": {
+    "linux-x64": {
+      "host_os": "linux",
+      "host_arch": "x64"
+    }
+  },
+  "fixtures": {
+    "source": {
+      "path": ".github/pr572-pilot/source.json",
+      "sha256": "c58e19cd799348abc772cb792a7180fbd3d80ef7eeb10dbba218526c58a2b7bd"
+    }
+  },
+  "interactions": {
+    "package.version": {
+      "bundled-cli": [
+        "linux-x64"
+      ]
+    }
+  },
+  "scenarios": {
+    "check-version": {
+      "profiles": [
+        "release"
+      ],
+      "required": true,
+      "targets": [
+        "linux-x64"
+      ],
+      "covers": [
+        {
+          "interaction": "package.version",
+          "entry_point": "bundled-cli"
+        }
+      ],
+      "fixtures": [
+        "source"
+      ],
+      "artifacts": [
+        "linux-x64-appimage"
+      ],
+      "adapter_files": [
+        "probe.py"
+      ],
+      "timeout_seconds": 180,
+      "command": [
+        "{python}",
+        "-B",
+        ".github/pr572-pilot/probe.py",
+        "linux",
+        "0.25.0",
+        "{fixture:source}",
+        "{artifact:linux-x64-appimage}",
+        "{work}"
+      ],
+      "executables": [
+        "linux-x64-appimage"
+      ]
+    }
+  }
+}

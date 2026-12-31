@@ -1,0 +1,21 @@
+{
+  "release": "v0.25.0",
+  "revision": "ce1b4ec6683c161b9686fd20ccd735539a729eaa",
+  "source_run": 52325334551,
+  "artifacts": [
+    {
+      "target": "macos-arm64",
+      "artifact": "macos-universal-dmg",
+      "name": "release-macos-universal",
+      "file": "photocraft-0.25.0-macos-universal.dmg",
+      "sha256": "d12736c12a3a2b8b6631437cef6f0317d7451f70b9eac14d2d82d95f8fe93c37"
+    },
+    {
+      "target": "linux-x64",
+      "artifact": "linux-x64-appimage",
+      "name": "release-linux-x86_64",
+      "file": "photocraft-0.25.0-linux-x86_64.AppImage",
+      "sha256": "0df75b78da252b2f184d140d2aef1b9c392330105d2296c39889fabb0663d3db"
+    }
+  ]
+}

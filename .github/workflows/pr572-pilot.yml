@@ -1,0 +1,28 @@
+# Pilot-only replay from craft-common-actions #572 at 4ca3667ba453b1be10d2fa2d530856dfded42484.
+# Original release packages are restaged on isolated branches. No publishing job or signing secrets.
+name: 'PhotoCraft draft-only regression pilot #572'
+run-name: 'PhotoCraft draft-only regression pilot #572 (${{ github.ref_name }})'
+'on':
+  push:
+    branches:
+    - codex/pr572-release-pilot-pass
+    - codex/pr572-release-pilot-fail
+    - codex/pr572-release-pilot-empty
+concurrency:
+  group: photocraft-pr572-${{ github.ref_name }}
+  cancel-in-progress: false
+permissions:
+  contents: write
+jobs:
+  pilot:
+    if: ${{ github.repository == 'storytold/photocraft' }}
+    uses: ./.github/workflows/pr572-pilot-gate.yml
+    with:
+      pilot-case: ${{ github.ref_name == 'codex/pr572-release-pilot-fail' && 'fail' || (github.ref_name == 'codex/pr572-release-pilot-empty' && 'empty' || 'pass') }}
+      app-name: photocraft
+      app-title: 'PhotoCraft QA PILOT #572 (unpublished only)'
+      stage-flatpak-oci: true
+      publish: false
+      version: ${{ github.ref_name == 'codex/pr572-release-pilot-empty' && '0.25.0-pr572-empty.20261231' || '0.25.0-pr572-qa.20261231' }}
+      release-regression-manifests: ${{ github.ref_name != 'codex/pr572-release-pilot-empty' && (github.ref_name == 'codex/pr572-release-pilot-fail' && '{"macos-arm64":".github/pr572-pilot/mac.json","linux-x64":".github/pr572-pilot/linux-fail.json"}' || '{"macos-arm64":".github/pr572-pilot/mac.json","linux-x64":".github/pr572-pilot/linux.json"}')
+        || '' }}

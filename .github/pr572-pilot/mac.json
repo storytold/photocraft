@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "app": "photocraft",
+  "targets": {
+    "macos-arm64": {
+      "host_os": "macos",
+      "host_arch": "arm64"
+    }
+  },
+  "fixtures": {
+    "source": {
+      "path": ".github/pr572-pilot/source.json",
+      "sha256": "c58e19cd799348abc772cb792a7180fbd3d80ef7eeb10dbba218526c58a2b7bd"
+    }
+  },
+  "interactions": {
+    "package.version": {
+      "bundled-cli": [
+        "macos-arm64"
+      ]
+    }
+  },
+  "scenarios": {
+    "check-version": {
+      "profiles": [
+        "release"
+      ],
+      "required": true,
+      "targets": [
+        "macos-arm64"
+      ],
+      "covers": [
+        {
+          "interaction": "package.version",
+          "entry_point": "bundled-cli"
+        }
+      ],
+      "fixtures": [
+        "source"
+      ],
+      "artifacts": [
+        "macos-universal-dmg"
+      ],
+      "adapter_files": [
+        "probe.py"
+      ],
+      "timeout_seconds": 180,
+      "command": [
+        "{python}",
+        "-B",
+        "-m",
+        "craft_regression.macos",
+        "{artifact:macos-universal-dmg}",
+        "{work}",
+        "{fixture:source}",
+        "PhotoCraft.app",
+        "PhotoCraftBuildCommit",
+        "ce1b4ec6683c161b9686fd20ccd735539a729eaa",
+        "{python}",
+        "-B",
+        ".github/pr572-pilot/probe.py",
+        "macos",
+        "0.25.0",
+        "{fixture:source}",
+        "{artifact:macos-universal-dmg}",
+        "{work}"
+      ]
+    }
+  }
+}
