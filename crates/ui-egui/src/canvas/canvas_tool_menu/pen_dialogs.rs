@@ -2,7 +2,7 @@
 //! Selection, Stroke Path, Fill Path, Clipping Path, Transform Path, Define Custom Shape and Make
 //! Work Path. Each is a `ParamDialog` opened through `dialogs::params::open_param`, which gives it
 //! the remembered-values key `photocraft.<command>`. Fill Path remembers every row (#29250) and Stroke
-//! Path its Simulate Pressure (#10527). Clipping Path's Flatness opens at the document's (#29185); every
+//! Path its Tool and Simulate Pressure (#10527, #31554). Clipping Path's Flatness opens at the document's (#29185); every
 //! other row opens at its default.
 
 use craft::ui::contract::Bind;
@@ -307,7 +307,8 @@ fn title(command: &str, subpaths: Option<&[usize]>, stroke_subpath: bool) -> &'s
 /// OK in a dialog of this family: runs the command with the confirmed values. A combining Make
 /// Selection mode without a selection runs `replace`. OK in Make Selection deselects and hides the
 /// path, as ⌘↩ does (#6079); a new selection is the History step Selection Change, as in Photoshop
-/// (#12917). Fill Path's settings and Simulate Pressure are remembered only after the command ran.
+/// (#12917). Fill Path's settings and Stroke Path's Tool and Simulate Pressure are remembered only after the
+/// command ran.
 /// [`check`] ran the command and named the step; this runs what follows a passed check. A path of
 /// which only some parts were used stays targeted (#29267).
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
