@@ -778,3 +778,177 @@ fn save_and_close_malformed_recorded_save_as_fails_closed() {
     assert_eq!(r["errors"].as_array().map(Vec::len), Some(1), "malformed destination must fail: {r}");
     assert_eq!(std::fs::read(&input).unwrap(), before, "source PNG must not be overwritten on malformed destination");
 }
+
+/// #35956: a param-less `file.saveAs {}` after an explicit recorded `file.saveAs` updates the
+/// staged recorded output with subsequent edits instead of dropping them.
+#[test]
+fn save_and_close_paramless_save_as_after_recorded_save_as_keeps_edits() {
+    let (_tmp, dir) = tmp("save-as-then-paramless");
+    let input = format!("{dir}/a.png");
+    input_picture(&input);
+    let before = std::fs::read(&input).unwrap();
+    let tif_dir = format!("{dir}/tifs");
+    let dp = droplet(
+        &dir,
+        json!({
+            "destination": "saveAndClose",
+            "format": "same",
+            "steps": [
+                ["file.saveAs", {"folder": &tif_dir, "extension": "tif"}],
+                ["image.imageRotation.90cw", {}],
+                ["file.saveAs", {}]
+            ]
+        }),
+    );
+    let r = crate::session().execute("file.automate.runDroplet", json!({"droplet": &dp, "input": [&input]})).unwrap();
+    assert_eq!(r["errors"], json!([]), "{r}");
+    let out = format!("{tif_dir}/a.tif");
+    assert_eq!(r["files"], json!([&out]), "{r}");
+    assert_eq!(std::fs::read(&input).unwrap(), before, "source PNG stays untouched");
+    let decoded = photocraft_codecs::decode(&std::fs::read(&out).unwrap()).unwrap();
+    assert_eq!(decoded.dimensions(), (2, 4), "param-less file.saveAs must preserve the rotation in a.tif");
+}
+
+/// #35956: Save a Copy targeting the document's current Save As path without `overwrite: true`
+/// is refused before replacing the staged layered Save As snapshot.
+#[test]
+fn save_and_close_copy_over_recorded_save_as_requires_overwrite() {
+    let (_tmp, dir) = tmp("copy-over-save-as");
+    let input = format!("{dir}/a.png");
+    input_picture(&input);
+    let dest = format!("{dir}/out/result.psd");
+    let dp = droplet(
+        &dir,
+        json!({
+            "destination": "saveAndClose",
+            "format": "same",
+            "steps": [
+                ["layer.new.layer", {"name": "Top"}],
+                ["file.saveAs", {"path": &dest}],
+                ["file.saveACopy", {"path": &dest, "layers": false}]
+            ]
+        }),
+    );
+    let r = crate::session().execute("file.automate.runDroplet", json!({"droplet": &dp, "input": [&input]})).unwrap();
+    assert_eq!(r["errors"].as_array().map(Vec::len), Some(1), "copy over current path without overwrite must fail: {r}");
+    assert!(!std::path::Path::new(&dest).exists(), "failed run must not flush a flattened copy over result.psd");
+}
+
+/// #35956: `file.revert` after an explicit recorded `file.saveAs` reloads the staged Save As
+/// snapshot (for both fresh and pre-existing destinations) and flushes the Save As output.
+#[test]
+fn save_and_close_revert_after_recorded_save_as_reloads_staged_snapshot() {
+    for preexist in [false, true] {
+        let (_tmp, dir) = tmp(if preexist { "revert-existing" } else { "revert-fresh" });
+        let input = format!("{dir}/a.png");
+        input_picture(&input);
+        let dest = format!("{dir}/out/saved.tif");
+        if preexist {
+            std::fs::create_dir_all(format!("{dir}/out")).unwrap();
+            let old = photocraft_codecs::Image::from_u8(6, 6, photocraft_codecs::ChannelLayout::Rgba, vec![255; 6 * 6 * 4]).unwrap();
+            std::fs::write(&dest, photocraft_codecs::encode(&old, photocraft_codecs::Format::Tiff, &Default::default()).unwrap()).unwrap();
+        }
+        let dp = droplet(
+            &dir,
+            json!({
+                "destination": "saveAndClose",
+                "format": "same",
+                "steps": [
+                    ["file.saveAs", {"path": &dest}],
+                    ["image.imageRotation.90cw", {}],
+                    ["file.revert", {}]
+                ]
+            }),
+        );
+        let r = crate::session().execute("file.automate.runDroplet", json!({"droplet": &dp, "input": [&input]})).unwrap();
+        assert_eq!(r["errors"], json!([]), "preexist={preexist}: {r}");
+        assert_eq!(r["files"], json!([&dest]), "preexist={preexist}: {r}");
+        let decoded = photocraft_codecs::decode(&std::fs::read(&dest).unwrap()).unwrap();
+        assert_eq!(decoded.dimensions(), (4, 2), "reverted output keeps the staged 4x2 Save As snapshot (preexist={preexist})");
+    }
+}
+
+/// #35956: recorded Save a Copy tracks the copied document's revision (not its clean flag):
+/// - Rotate -> Save a Copy writes the rotated copy and leaves the source untouched.
+/// - Save a Copy -> Rotate -> plain Save keeps the pre-rotation copy and writes the rotation to the source.
+#[test]
+fn save_and_close_save_a_copy_tracks_copied_revision_and_plain_save() {
+    // 1. Rotate -> Save a Copy: copy holds the rotation; source stays untouched even though doc is dirty.
+    {
+        let (_tmp, dir) = tmp("copy-after-rotate");
+        let input = format!("{dir}/a.png");
+        input_picture(&input);
+        let before = std::fs::read(&input).unwrap();
+        let copy = format!("{dir}/copies/a.tif");
+        let dp = droplet(
+            &dir,
+            json!({
+                "destination": "saveAndClose",
+                "format": "same",
+                "steps": [
+                    ["image.imageRotation.90cw", {}],
+                    ["file.saveACopy", {"path": &copy}]
+                ]
+            }),
+        );
+        let r = crate::session().execute("file.automate.runDroplet", json!({"droplet": &dp, "input": [&input]})).unwrap();
+        assert_eq!(r["errors"], json!([]), "{r}");
+        assert_eq!(r["files"], json!([&copy]), "{r}");
+        assert_eq!(std::fs::read(&input).unwrap(), before, "source stays untouched when copy holds the final revision");
+        assert_eq!(photocraft_codecs::decode(&std::fs::read(&copy).unwrap()).unwrap().dimensions(), (2, 4));
+    }
+
+    // 2. Save a Copy -> Rotate -> plain Save: copy holds 4x2 and plain Save writes rotated 2x4 to source.
+    {
+        let (_tmp, dir) = tmp("copy-then-rotate-plain-save");
+        let input = format!("{dir}/a.png");
+        input_picture(&input);
+        let copy = format!("{dir}/copies/a.tif");
+        let dp = droplet(
+            &dir,
+            json!({
+                "destination": "saveAndClose",
+                "format": "same",
+                "steps": [
+                    ["file.saveACopy", {"path": &copy}],
+                    ["image.imageRotation.90cw", {}],
+                    ["file.save", {}]
+                ]
+            }),
+        );
+        let r = crate::session().execute("file.automate.runDroplet", json!({"droplet": &dp, "input": [&input]})).unwrap();
+        assert_eq!(r["errors"], json!([]), "{r}");
+        assert_eq!(photocraft_codecs::decode(&std::fs::read(&copy).unwrap()).unwrap().dimensions(), (4, 2));
+        assert_eq!(photocraft_codecs::decode(&std::fs::read(&input).unwrap()).unwrap().dimensions(), (2, 4));
+        let files = r["files"].as_array().unwrap();
+        assert!(files.iter().any(|v| v.as_str() == Some(copy.as_str())) && files.iter().any(|v| v.as_str() == Some(input.as_str())), "{files:?}");
+    }
+}
+
+/// #35956: when a second staged destination fails during flush, the first destination already
+/// written to disk stays reported in `files` alongside the error.
+#[test]
+fn save_and_close_retains_flushed_explicit_path_when_second_write_fails() {
+    let (_tmp, dir) = tmp("partial-flush");
+    let input = format!("{dir}/a.png");
+    input_picture(&input);
+    let ok_dest = format!("{dir}/out/first.tif");
+    // A directory at `bad_dest` makes writing `bad_dest` fail during flush while `ok_dest` succeeds first.
+    let bad_dest = format!("{dir}/out/blocked.tif");
+    std::fs::create_dir_all(&bad_dest).unwrap();
+    let dp = droplet(
+        &dir,
+        json!({
+            "destination": "saveAndClose",
+            "format": "same",
+            "steps": [
+                ["file.saveAs", {"path": &ok_dest}],
+                ["file.saveACopy", {"path": &bad_dest}]
+            ]
+        }),
+    );
+    let r = crate::session().execute("file.automate.runDroplet", json!({"droplet": &dp, "input": [&input]})).unwrap();
+    assert_eq!(r["errors"].as_array().map(Vec::len), Some(1), "second write must report an error: {r}");
+    assert_eq!(r["files"], json!([&ok_dest]), "already-flushed first path must be retained in files: {r}");
+    assert!(std::path::Path::new(&ok_dest).exists());
+}

@@ -888,6 +888,23 @@ struct ExplicitRunOutputs {
     skip_default_out: bool,
 }
 
+/// Filesystem-aware destination key for deduplicating pending writes within one input run:
+/// case-folded on case-insensitive platforms (Windows, macOS), exact on case-sensitive ones.
+fn pending_write_key(dest: &str) -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    let resolved = super::paths::destination_identity(Path::new(dest)).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| dest.to_owned());
+    #[cfg(target_arch = "wasm32")]
+    let resolved = dest.to_owned();
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        resolved.to_lowercase()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        resolved
+    }
+}
+
 struct PendingExplicitWrite {
     key: String,
     dest: String,
@@ -899,17 +916,18 @@ struct PendingExplicitWrite {
 struct ExplicitSaveTracker {
     pending: Vec<PendingExplicitWrite>,
     save_as: Vec<(photocraft_doc::DocId, String, SaveOpts, bool)>,
-    source_copy_saved: bool,
+    /// The source document identity and revision captured by the latest recorded `file.saveACopy`.
+    source_copy: Option<(photocraft_doc::DocId, u64)>,
 }
 
 impl ExplicitSaveTracker {
     fn contains_key(&self, dest: &str) -> bool {
-        let key = OutputClaims::key(dest);
+        let key = pending_write_key(dest);
         self.pending.iter().any(|entry| entry.key == key)
     }
 
     fn upsert(&mut self, dest: String, doc: Arc<Document>, opts: SaveOpts) {
-        let key = OutputClaims::key(&dest);
+        let key = pending_write_key(&dest);
         if let Some(entry) = self.pending.iter_mut().find(|entry| entry.key == key) {
             entry.dest = dest;
             entry.doc = doc;
@@ -946,6 +964,38 @@ impl ExplicitSaveTracker {
         Ok(true)
     }
 
+    /// Reverts the active document from its staged Save As snapshot so `file.revert` after a
+    /// recorded `file.saveAs` reloads the staged state instead of reading an unwritten or stale
+    /// destination on disk.
+    fn revert_active(&self, scratch: &mut Session) -> Result<bool> {
+        let Some(doc_id) = scratch.active().map(|st| st.doc.id) else {
+            return Ok(false);
+        };
+        let Some((_, dest, _, _)) = self.save_as.iter().find(|(id, _, _, _)| *id == doc_id) else {
+            return Ok(false);
+        };
+        let key = pending_write_key(dest);
+        let Some(staged) = self.pending.iter().find(|entry| entry.key == key) else {
+            return Ok(false);
+        };
+        let fresh = (*staged.doc).clone();
+        scratch.coalesce_request = None;
+        scratch.edit("Revert", |doc, active| {
+            let (id, name) = (doc.id, doc.name.clone());
+            let first_ids = std::mem::take(&mut doc.first_ids);
+            *doc = fresh;
+            doc.id = id;
+            doc.name = name;
+            doc.first_ids = first_ids;
+            *active = doc.top_layer();
+            Ok(())
+        })?;
+        if let Some(st) = scratch.active_mut() {
+            st.saved_revision = st.revision;
+        }
+        Ok(true)
+    }
+
     fn refresh_dirty_active(&mut self, scratch: &mut Session) -> Result<()> {
         let Some(doc_id) = scratch.active().map(|st| st.doc.id) else {
             return Ok(());
@@ -966,6 +1016,18 @@ impl ExplicitSaveTracker {
 
     fn has_source_save_as(&self) -> bool {
         self.save_as.iter().any(|(_, _, _, from_source)| *from_source)
+    }
+
+    /// True when a recorded `file.saveACopy` from the source document already holds the final
+    /// revision and no plain Save asked to write the default destination.
+    fn source_handled_by_copy(&self, scratch: &Session, has_plain_save: bool) -> bool {
+        if has_plain_save {
+            return false;
+        }
+        let Some((copy_doc_id, copy_rev)) = self.source_copy else {
+            return false;
+        };
+        scratch.active().is_none_or(|st| st.doc.id == copy_doc_id && st.revision == copy_rev)
     }
 
     fn flush(
@@ -1080,20 +1142,18 @@ fn process_batch_outputs_with(
         };
         // A run whose Override Save As found no Save step writes nothing per file (#23111): its
         // results list no output and claim no output name. When a Save and Close action wrote
-        // explicit recorded `file.saveAs` / `file.saveACopy` destinations (#35956), report those
-        // written paths instead of an untouched source file.
+        // explicit recorded `file.saveAs` / `file.saveACopy` destinations (#35956), always retain
+        // any explicit paths already flushed to disk even if a later write fails, and gate only
+        // the default output on success.
         let explicit = explicit_outputs.map(|slot| std::mem::take(&mut *slot.borrow_mut())).unwrap_or_default();
-        let written_outs: Vec<String> = if result.is_ok() && !skip_write {
-            let mut list = explicit.paths;
-            if !explicit.skip_default_out
-                && let Some(out) = out.as_ref()
-            {
-                list.push(out.clone());
-            }
-            list
-        } else {
-            Vec::new()
-        };
+        let mut written_outs: Vec<String> = explicit.paths;
+        if result.is_ok()
+            && !skip_write
+            && !explicit.skip_default_out
+            && let Some(out) = out.as_ref()
+        {
+            written_outs.push(out.clone());
+        }
         for out in &written_outs {
             written.record(out, path);
         }
@@ -1103,11 +1163,14 @@ fn process_batch_outputs_with(
         if ctx.cancelled() {
             ctx.publish_batch_preview(path, None);
             // A cancel that lands while the result is written still leaves that file written.
-            if !written_outs.is_empty() {
+            let had_written = !written_outs.is_empty();
+            if had_written {
                 files.extend(written_outs);
-                done = index + 1;
-            } else if let Some(failure) = failure {
+            }
+            if let Some(failure) = failure {
                 errors.push(failure);
+                done = index + 1;
+            } else if had_written {
                 done = index + 1;
             } else {
                 done = index;
@@ -1117,6 +1180,9 @@ fn process_batch_outputs_with(
         if ctx.batch_take_interrupt() {
             let continue_next = ctx.batch_wait_for_decision();
             ctx.publish_batch_preview(path, None);
+            if !written_outs.is_empty() {
+                files.extend(written_outs);
+            }
             match failure {
                 Some(failure) => {
                     errors.push(failure);
@@ -1140,6 +1206,7 @@ fn process_batch_outputs_with(
         match result {
             Ok(_) => files.extend(written_outs),
             Err(error) => {
+                files.extend(written_outs);
                 errors.push(error.value("file", path));
                 if policy.stop_on_error {
                     // Stop For Errors first asks the desktop over the same pause the Esc
@@ -1361,6 +1428,23 @@ fn validate_recorded_replaces_self(
     Ok(())
 }
 
+fn check_copy_overwrite_consent(scratch: &Session, id: &str, dest: &str, params: &Value) -> Result<()> {
+    if id != "file.saveACopy" || params.get("overwrite").and_then(Value::as_bool) == Some(true) {
+        return Ok(());
+    }
+    let replaces_own = scratch
+        .active()
+        .and_then(|st| st.path.as_deref())
+        .is_some_and(|own| super::paths::same_file(dest, own) || pending_write_key(dest) == pending_write_key(own));
+    if replaces_own {
+        return Err(EngineError::BadParams {
+            cmd: id.into(),
+            msg: "`path` is the document's own file, so the copy would replace it: choose another path, or pass \"overwrite\": true".into(),
+        });
+    }
+    Ok(())
+}
+
 fn stage_recorded_save(
     scratch: &mut Session,
     id: &str,
@@ -1388,6 +1472,7 @@ fn stage_recorded_save(
         }
     }
     let opts = save_opts_for_recorded_step(scratch, id, params)?;
+    check_copy_overwrite_consent(scratch, id, &dest, params)?;
     if replaces_self {
         let read_only = dest_ctx.read_only_source || scratch.batch_open.as_ref().is_some_and(|binding| binding.read_only);
         let doc = scratch.active().ok_or(EngineError::NoDocument)?.doc.clone();
@@ -1405,7 +1490,7 @@ fn stage_recorded_save(
         let doc_id = st.doc.id;
         tracker.record_save_as(doc_id, dest, opts, from_source);
     } else if from_source {
-        tracker.source_copy_saved = true;
+        tracker.source_copy = scratch.active().map(|st| (st.doc.id, st.revision));
     }
     Ok(true)
 }
@@ -1940,7 +2025,8 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                                 gate(id, params)?;
                             }
                             if save_and_close && !override_save {
-                                if id == "file.save" && tracker.update_plain_save(scratch)? {
+                                let plain_save = id == "file.save" || (id == "file.saveAs" && !step_has_recorded_save_destination(id, params));
+                                if plain_save && tracker.update_plain_save(scratch)? {
                                     continue;
                                 }
                                 let from_source = scratch.active().is_some_and(|st| is_from_source(scratch, st.doc.id));
@@ -1960,6 +2046,15 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                             }
                             continue;
                         }
+                        if save_and_close && !override_save && id == "file.revert" {
+                            if let Some(gate) = scratch.authorize {
+                                gate(id, params)?;
+                            }
+                            if tracker.revert_active(scratch)? {
+                                ctx.publish_batch_preview(&source_path, scratch.active().map(|state| state.doc.clone()));
+                                continue;
+                            }
+                        }
                         let params = crate::actions_cmds::playback_params(scratch, id, params)?;
                         let r = scratch.execute(id, params)?;
                         // A nested batch, droplet or played action that hit the nesting or shared playback
@@ -1975,8 +2070,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                         }
                     }
                     tracker.refresh_dirty_active(scratch)?;
-                    let source_handled_by_copy =
-                        tracker.source_copy_saved && scratch.active().is_none_or(|st| is_from_source(scratch, st.doc.id) && st.saved_revision == st.revision);
+                    let source_handled_by_copy = tracker.source_handled_by_copy(scratch, saved.is_some());
                     if tracker.has_source_save_as() || source_handled_by_copy {
                         check_opened(scratch)?;
                         tracker.flush(scratch, &source_path, export_notice_sources, ctx, &explicit_outputs, &explicit_claims)?;
