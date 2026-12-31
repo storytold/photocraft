@@ -627,6 +627,8 @@ mod brightness_contrast_layer_legacy_pivot_tests;
 #[cfg(test)]
 mod curves_channel_composite_tests;
 #[cfg(test)]
+mod curves_cmyk_composite_tests;
+#[cfg(test)]
 mod gradient_map_dither_tests;
 #[cfg(test)]
 mod gradient_map_grayscale_tests;
