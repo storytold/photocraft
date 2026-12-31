@@ -12,7 +12,32 @@ use craft::ui::contract::{Bind, Props as _, Show as _};
 #[allow(unused_imports)]
 use super::{Color32, LayerContent, Pos2, Rect, Stroke, Vec2, vec2};
 
-/// View › Show › Layer Edges: a closed subpath for each targeted layer's content bounds.
+/// Visible bounds of a layer for View › Show › Layer Edges: pixels with any opacity
+/// (`painted_bounds`), so erased clear pixels that keep their colour are not framed (#29295).
+fn layer_edge_bounds(layer: &photocraft_doc::Layer, canvas: photocraft_geom::Rect) -> photocraft_geom::Rect {
+    match &layer.content {
+        photocraft_doc::LayerContent::Group(g)
+            if layer.visible && layer.frame.is_none() && g.artboard.is_none() && !photocraft_compose::advanced::shapeless(layer) =>
+        {
+            g.children.iter().filter(|c| c.visible).map(|c| layer_edge_bounds(c, canvas)).fold(photocraft_geom::Rect::EMPTY, |a, b| {
+                if a.is_empty() {
+                    b
+                } else if b.is_empty() {
+                    a
+                } else {
+                    a.union(&b)
+                }
+            })
+        }
+        _ => match layer.surface() {
+            Some(surface) => photocraft_compose::bounds::painted_bounds(surface),
+            None if layer.visible => photocraft_compose::layer_bounds(layer, canvas),
+            None => photocraft_geom::Rect::EMPTY,
+        },
+    }
+}
+
+/// View › Show › Layer Edges: a closed subpath for each targeted layer's visible bounds.
 /// During a Move drag the outline follows the offset of the displayed pixels (#2413).
 pub(crate) fn layer_edges(app: &PhotocraftApp, idx: usize) -> Option<BezPath> {
     let st = app.session.documents().get(idx)?;
@@ -25,11 +50,7 @@ pub(crate) fn layer_edges(app: &PhotocraftApp, idx: usize) -> Option<BezPath> {
             continue;
         }
         let Some(layer) = st.doc.layer(id) else { continue };
-        let bounds = match layer.surface() {
-            Some(surface) => photocraft_compose::bounds::content_bounds(surface),
-            None if layer.visible => photocraft_compose::layer_bounds(layer, st.doc.bounds()),
-            None => continue,
-        };
+        let bounds = layer_edge_bounds(layer, st.doc.bounds());
         if bounds.is_empty() {
             continue;
         }

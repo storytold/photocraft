@@ -78,7 +78,9 @@ fn has_layer_for_slice(s: &Session) -> std::result::Result<(), String> {
 
 // ---------- geometry ----------
 
-/// Bounds of a layer's pixels plus its layer effects (groups: the union of their children).
+/// Bounds of a layer's visible pixels plus its layer effects (groups: the union of their children).
+/// Measures surfaces by opacity (`painted_bounds`) so erased clear pixels that keep their colour
+/// are not included (#29295).
 pub fn layer_bounds(l: &Layer) -> Rect {
     let own = match &l.content {
         LayerContent::Group(g) => match &g.artboard {
@@ -93,7 +95,8 @@ pub fn layer_bounds(l: &Layer) -> Rect {
                 }
             }),
         },
-        _ => photocraft_doc::comps::position_bounds(l),
+        LayerContent::Adjustment(_) | LayerContent::Fill(_) => Rect::EMPTY,
+        _ => l.surface().map_or(Rect::EMPTY, photocraft_compose::bounds::painted_bounds),
     };
     if own.is_empty() || !photocraft_compose::effects::has_effects(l) {
         return own;

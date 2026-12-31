@@ -95,3 +95,37 @@ fn layer_edges_stay_with_unmoved_pixels_when_live_preview_is_disabled() {
     tool_event(&mut app, ToolEvent::Up { x: 260.0, y: 220.0 }, egui::Modifiers::NONE);
     assert_edges(&mut app, &ctx, 0, true, ORIGINAL.translate(80, 40));
 }
+
+#[test]
+fn layer_edges_frame_only_the_visible_half_after_erasing() {
+    let visible_half = DRect::new(200, 100, 300, 260);
+    for depth in [8, 16, 32] {
+        let mut app = app(depth);
+        let ctx = context(1.0);
+        let layer_id = app.session.active().unwrap().active_layer.unwrap();
+
+        // Erase the left half; the Eraser clears alpha while leaving the stored RGB bytes.
+        app.run("select.rect", json!({"x": 100, "y": 100, "width": 100, "height": 160})).unwrap();
+        app.run("paint.stroke", json!({"points": [[100, 180], [200, 180]], "size": 200, "hardness": 1.0, "erase": true})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+
+        let surf = app.session.active().unwrap().doc.layer(layer_id).unwrap().surface().unwrap();
+        let px = surf.rgba(120, 180);
+        assert!(px[3] == 0.0 && px[0] > 0.0, "{depth}-bit: erased pixel keeps its colour: {px:?}");
+        assert_eq!(photocraft_compose::bounds::content_bounds(surf), ORIGINAL, "{depth}-bit: byte-wise content bounds still include erased half");
+
+        assert_edges(&mut app, &ctx, 0, true, visible_half);
+
+        // Selecting a group containing the half-erased layer also outlines only the visible half.
+        let group = app.run("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap();
+        app.run("layer.select", json!({"layer": group})).unwrap();
+        assert_edges(&mut app, &ctx, 0, true, visible_half);
+
+        // Erasing the remaining half leaves no visible pixels, so Layer Edges draws nothing.
+        app.run("layer.select", json!({"layer": layer_id.0})).unwrap();
+        app.run("select.rect", json!({"x": 200, "y": 100, "width": 100, "height": 160})).unwrap();
+        app.run("paint.stroke", json!({"points": [[200, 180], [300, 180]], "size": 200, "hardness": 1.0, "erase": true})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+        assert!(super::transform_controls::layer_edges(&app, 0).is_none(), "{depth}-bit: fully erased layer has no Layer Edges");
+    }
+}
