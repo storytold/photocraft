@@ -5640,3 +5640,24 @@ fn recording_a_pdf_choice_replaces_the_old_one() {
     x1a.record(&mut step);
     assert_eq!(step, json!({"pdfStandard": "x1a2001"}));
 }
+
+/// #30977: Save a Copy by the `.wbmp` extension writes a Bitmap mode document as a Wireless
+/// Bitmap, and refuses every other mode with a message, leaving no file.
+#[test]
+fn save_a_copy_by_wbmp_extension_writes_bitmap_mode_only() {
+    let dir = tmp("wbmp");
+    let mut bitmap = session(1, 1, 8);
+    bitmap.execute("file.new", json!({"width": 64, "height": 48, "mode": "bitmap", "depth": 1, "background": "white"})).unwrap();
+    let out = join(&dir, "copy.wbmp");
+    bitmap.execute("file.saveACopy", json!({"path": out})).unwrap();
+    let bytes = std::fs::read(&out).unwrap();
+    assert_eq!(bytes.len(), 388);
+    assert_eq!(bytes[..4], [0x00, 0x00, 0x40, 0x30]);
+    assert!(bytes[4..].iter().all(|b| *b == 0xff), "a white document is all 1 bits");
+
+    let mut rgb = session(64, 48, 8);
+    let refused = join(&dir, "rgb.wbmp");
+    let err = rgb.execute("file.saveACopy", json!({"path": refused})).unwrap_err().to_string();
+    assert!(err.contains("Bitmap mode"), "{err}");
+    assert!(!std::path::Path::new(&refused).exists());
+}
