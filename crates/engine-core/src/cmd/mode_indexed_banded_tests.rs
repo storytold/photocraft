@@ -120,7 +120,13 @@ fn indexed_color_in_bands_matches_single_band_across_palettes_and_dithers() {
 fn indexed_color_budget_admits_large_panorama_and_refuses_extreme_canvas() {
     // 72,710 × 11,313 (822.6 MP, #35277) exceeded the old 8 GiB dense check (~30.4 GB)
     // but fits well inside the banded tiled layer budget (~4.15 GB <= 32 GiB).
-    assert!(check_indexed_budget(Rect::new(0, 0, 72_710, 11_313)).is_ok());
+    let panorama = check_indexed_budget(Rect::new(0, 0, 72_710, 11_313));
+    if cfg!(target_pointer_width = "64") {
+        assert!(panorama.is_ok(), "unexpected error on 64-bit target: {panorama:?}");
+    } else {
+        let err = panorama.unwrap_err().to_string();
+        assert!(err.contains("the document was not changed"), "{err}");
+    }
     // A 300,000 × 300,000 canvas (90 GP, ~450 GB of tiles) is still refused before rendering.
     let err = check_indexed_budget(Rect::new(0, 0, 300_000, 300_000)).unwrap_err().to_string();
     assert!(err.contains("the document was not changed"), "{err}");
