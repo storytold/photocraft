@@ -70,7 +70,12 @@ fn the_corner_triangles_follow_the_preference_in_one_and_two_columns() {
             h.run_steps(4);
         }
         set(&mut h, true);
-        assert_eq!(marked(&h), Vec::<String>::new(), "{columns} columns, on: no triangle");
+        let on = marked(&h);
+        if columns == 1 {
+            assert!(on.is_empty(), "{columns} columns, on: no triangle: {on:?}");
+        } else {
+            assert_eq!(on.len(), cells(h.state()), "{columns} columns, on: every tool slot has a triangle: {on:?}");
+        }
         set(&mut h, false);
         let names = marked(&h);
         // Every tool slot and "…" (the rail's cells), Screen Mode and Add or generate images.
