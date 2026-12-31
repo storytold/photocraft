@@ -116,9 +116,13 @@ fn cancel_and_escape_change_nothing() {
 
 #[test]
 fn a_locked_frame_greys_the_menu() {
-    let mut page = page();
-    let id = page.id.0;
-    page.h.state_mut().run("layer.setProps", json!({"layer": id, "locks": {"all": true}})).unwrap();
-    page.h.run_steps(3);
-    assert!(page.h.get_by_role_and_label(Role::Button, EMBEDDED).accesskit_node().is_disabled());
+    for lock in ["all", "position"] {
+        let mut page = page();
+        let id = page.id.0;
+        let greyed = |page: &Page| page.h.get_by_role_and_label(Role::Button, EMBEDDED).accesskit_node().is_disabled();
+        assert!(!greyed(&page));
+        page.h.state_mut().run("layer.setProps", json!({"layer": id, "locks": {lock: true}})).unwrap();
+        page.h.run_steps(3);
+        assert!(greyed(&page), "{lock}");
+    }
 }

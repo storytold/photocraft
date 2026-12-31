@@ -49,11 +49,19 @@ fn last_linked_id() -> egui::Id {
 }
 
 /// The Inset Image section (#31355): a menu that places a file from disk into the frame. It shows the entry used last and
-/// returns the one picked, `true` for the linked one.
-fn inset_image(ui: &mut Ui, open: bool) -> Option<bool> {
+/// returns the one picked, `true` for the linked one, which is greyed for the reason `no_link`: on the web a file has no
+/// place on a disk to link to.
+fn inset_image(ui: &mut Ui, open: bool, no_link: Option<String>) -> Option<bool> {
     let label = |linked: bool| if linked { tl!("Place from Local Disk - Linked") } else { tl!("Place from Local Disk - Embedded") };
     let last = ui.ctx().data(|data| data.get_temp(last_linked_id())).unwrap_or(false);
-    let entries = [false, true].map(|linked| Entry::new(linked, label(linked)));
+    let linked = Entry::new(true, label(true));
+    let entries = [
+        Entry::new(false, label(false)),
+        match no_link {
+            Some(reason) => linked.disabled_reason(crate::i18n::t(&reason).to_owned()),
+            None => linked,
+        },
+    ];
     Section::new(tl!("Inset Image"))
         .show(ui, |ui, _| {
             let button = Button::new(label(last)).popup(PopupKind::Menu).enabled(open).show(ui);
@@ -179,9 +187,13 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
     if let Some(t) = picked_target {
         select(app, id, t);
     }
-    // Lock All alone greys this menu, as measured.
-    let open = app.session.active().is_some_and(|st| !st.doc.effective_locks(id).all);
-    if let Some(linked) = inset_image(ui, open) {
+    // Lock All greys this menu, as measured. So does Lock Position, under which the engine places nothing into the frame.
+    let open = app.session.active().is_some_and(|st| {
+        let locks = st.doc.effective_locks(id);
+        !locks.all && !locks.position
+    });
+    let no_link = app.session.disabled_reason("file.placeLinked");
+    if let Some(linked) = inset_image(ui, open, no_link) {
         let r = place_into(app, id, linked);
         report(app, r);
     }
