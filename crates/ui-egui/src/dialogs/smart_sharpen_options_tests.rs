@@ -103,7 +103,7 @@ fn run_with(values: &[(&str, Value)]) -> Vec<f32> {
 
 /// How far `pixels` are from the edge the document started with, summed.
 fn halo(pixels: &[f32]) -> f32 {
-    pixels.chunks_exact(4).enumerate().map(|(i, px)| (px[0] - if i % 64 < 32 { 20.0 / 255.0 } else { 60.0 / 255.0 }).abs()).sum()
+    pixels.as_chunks::<4>().0.iter().enumerate().map(|(i, px)| (px[0] - if i % 64 < 32 { 20.0 / 255.0 } else { 60.0 / 255.0 }).abs()).sum()
 }
 
 /// The open menu's row with `label`.
