@@ -304,6 +304,21 @@ fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
     None
 }
 
+/// Whether the active document has a file and no change to it, so that File › Revert has nothing to do (#29981). A
+/// recorded or scripted Revert still runs then.
+pub(crate) fn revert_changes_nothing(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    st.path.is_some() && !st.is_dirty() && crate::transform_tool::unsaved_transform(app) != Some(st.doc.id)
+}
+
+/// The reason for a Revert greyed only for want of a change while the document's file is gone: it names the file, as the
+/// refusal of an enabled Revert does (#30124). It reads the disk, so never call it while something draws.
+pub(crate) fn missing_file_refusal(app: &PhotocraftApp, id: &str) -> Option<String> {
+    let held = || crate::crop_ui::blocks(app, id) || crate::retouch_ui::wait::blocks(app, id);
+    let greyed = id == "file.revert" && !held() && app.session.is_enabled(id) && revert_changes_nothing(app);
+    greyed.then(|| photocraft_engine::file_cmds::revert_refusal(&app.session)).flatten()
+}
+
 /// Undo, Redo and the like while a Free Transform box, a pending crop or a dropped patch's box is open: the open one
 /// answers for `id`, else `None`.
 fn open_box_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
@@ -426,7 +441,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         return true;
     }
     // Pattern Preview is greyed in a document with artboards (#32399). While it is on it can still be turned off there.
-    if id == "view.patternPreview" && !app.ui.view.pattern_preview && app.session.active().is_some_and(|st| st.doc.has_artboards()) {
+    if id == "view.patternPreview" && !crate::view_cmds::pattern_preview_on(app) && app.session.active().is_some_and(|st| st.doc.has_artboards()) {
         return false;
     }
     // Rulers, Snap, Flip Horizontal, Pattern Preview, Extras and Pixel Aspect Ratio are greyed with no document open (#19551,
@@ -497,6 +512,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
             app.session.active().is_some() && app.services.export.is_some()
         }
         crate::dialogs::save_all::COMMAND => crate::dialogs::save_all::enabled(app),
+        "file.revert" => app.session.is_enabled(id) && !revert_changes_nothing(app),
         i if i.starts_with("window.toggle.") => true,
         "window.togglePanels" => true,
         // With one document open the key stays quiet, as in Photoshop, rather than reporting why.

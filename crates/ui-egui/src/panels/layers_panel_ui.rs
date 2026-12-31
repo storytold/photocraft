@@ -18,7 +18,7 @@ use crate::PhotocraftApp;
 
 const OPTIONS_PREF: &str = "ui.layersPanelOptions";
 const CLIP_PREF: &str = "interface.clipThumbnailsToLayerBounds";
-const LOCK_LAYERS: &str = "layer.lockLayers";
+pub(crate) const LOCK_LAYERS: &str = "layer.lockLayers";
 const DUPLICATE: &str = "layer.duplicate";
 const DELETE: &str = "layer.delete";
 const DELETE_HIDDEN: &str = "layer.delete.hiddenLayers";

@@ -672,6 +672,9 @@ impl ColorState {
     /// shows it in, so the Gamut Warning count and Color Range › Out of Gamut agree with the pixels
     /// the canvas marks (#14224).
     pub fn gamut_mask(&self, doc: &Document, setup: &ProofSetup, threshold: f32) -> Result<(Vec<u8>, usize)> {
+        if proofs_own_inks(doc, &self.document_profile(doc), setup) {
+            return Ok(in_gamut(doc));
+        }
         gamut_mask_against(doc, &self.composite_profile(doc), setup, threshold)
     }
 
@@ -974,7 +977,8 @@ impl ColorState {
         }
         let lut = self.display_lut_with(doc, size, hdr, on)?;
         let mut bytes = lut.to_rgba8();
-        let check = if pv.gamut_warning { Some(GamutCheck::new(&display.source, &pv.setup.profile, pv.gamut_threshold).map_err(cms_err)?) } else { None };
+        let warn = pv.gamut_warning && !proofs_own_inks(doc, &self.document_profile(doc), &pv.setup);
+        let check = if warn { Some(GamutCheck::new(&display.source, &pv.setup.profile, pv.gamut_threshold).map_err(cms_err)?) } else { None };
         let s = (size - 1) as f32;
         for (i, px) in bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let rgb = [(i % size) as f32 / s, ((i / size) % size) as f32 / s, (i / (size * size)) as f32 / s];
@@ -1458,11 +1462,15 @@ fn widened_gray_colour_transform(
     }
     let linear_dst = dst.trc.as_ref().is_some_and(|t| t.iter().all(craft_cms::Curve::is_identity));
     let from_record = widened_gray_record(doc).filter(|_| dst_colours.is_some() || !linear_dst).map(recorded_gray_profile);
-    // Copies of a widened RGB document: its colours stay encoded at every depth while its pixels
-    // are linear, so they land from the encoded variant of its tag, not from the tag.
+    // RGB model colours stay encoded at every depth. Only reconstruct an encoded profile
+    // for a linear tag. A 32-bit document can already carry the original curves (#34810).
     let from_record = from_record.map(|p| (*p).clone()).or_else(|| {
-        let encoded = dst_colours.is_some() && doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32;
-        encoded.then(|| crate::image_cmds::encoded_colour_profile(doc.icc_profile.as_deref().map(Vec::as_slice))).flatten()
+        let linear_rgb = dst_colours.is_some()
+            && doc.mode == ColorMode::Rgb
+            && doc.depth == SampleType::F32
+            && src.trc.as_ref().is_some_and(|curves| curves.iter().all(curve_is_linear))
+            && src.a2b.iter().chain(&src.b2a).all(Option::is_none);
+        linear_rgb.then(|| crate::image_cmds::encoded_colour_profile(doc.icc_profile.as_deref().map(Vec::as_slice))).flatten()
     });
     let transform = match (from_record, dst_colours) {
         (None, None) => None,
@@ -1775,12 +1783,13 @@ fn ink_surface(s: &Surface, d: &Duotone) -> Surface {
     out
 }
 
-/// The transparent Exact Index's locks belong only to Indexed mode: leaving it frees them.
+/// The transparent Index layer's locks belong only to Indexed mode: leaving it frees them, also from a layer that
+/// no longer has the Background traits. The mode takes no lock of the user's, so these are the conversion's own.
 fn clear_indexed_only_locks(doc: &mut Document, mode: ColorMode) {
     if doc.mode == ColorMode::Indexed
         && mode != ColorMode::Indexed
         && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
-        && let Some(layer) = doc.background_mut()
+        && let Some(layer) = doc.layers.first_mut()
     {
         layer.locks.transparency = false;
         layer.locks.position = false;
@@ -1943,7 +1952,24 @@ pub(crate) fn mode_step_label(mode: ColorMode) -> &'static str {
 /// in [`ColorState::composite_profile`] instead, the space the canvas shows ([`ColorState::gamut_mask`],
 /// #14224).
 pub fn gamut_mask(doc: &Document, setup: &ProofSetup, threshold: f32) -> Result<(Vec<u8>, usize)> {
+    if proofs_own_inks(doc, &document_profile(doc), setup) {
+        return Ok(in_gamut(doc));
+    }
     gamut_mask_against(doc, &composite_profile(doc), setup, threshold)
+}
+
+/// Whether `setup` proofs a CMYK document in the document's own profile: every ink it holds is one the proof prints, so
+/// the gamut warning flags nothing, whatever the RGB composite on the display looks like (#30836).
+fn proofs_own_inks(doc: &Document, own: &Profile, setup: &ProofSetup) -> bool {
+    doc.mode == ColorMode::Cmyk && crate::file_cmds::same_profile(own, &setup.profile)
+}
+
+/// [`gamut_mask`] for a document with no pixel out of gamut. Empty past [`photocraft_compose::MAX_RENDER_PIXELS`], where
+/// the composite a mask is made from is empty too.
+fn in_gamut(doc: &Document) -> (Vec<u8>, usize) {
+    let pixels = u64::from(doc.size.width) * u64::from(doc.size.height);
+    let len = if pixels > photocraft_compose::MAX_RENDER_PIXELS { 0 } else { usize::try_from(pixels).unwrap_or(0) };
+    (vec![0; len], 0)
 }
 
 fn gamut_mask_against(doc: &Document, source: &Profile, setup: &ProofSetup, threshold: f32) -> Result<(Vec<u8>, usize)> {
@@ -2275,7 +2301,7 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
     let discard_measured_adjustments = discard_adjustments && doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8 && dst.color_space == ColorSpace::Gray;
     let mut lost = Vec::new();
     s.edit("Convert to Profile", |doc, active| {
-        // The destination is never Indexed: a transparent Exact Index layer is freed of its Indexed-only locks.
+        // The destination is never Indexed: a transparent Index layer is freed of its Indexed-only locks.
         clear_indexed_only_locks(doc, ColorMode::Rgb);
         if flatten {
             // Flatten consumes the displayed image; discarded hidden objects need no source read.
@@ -2338,19 +2364,24 @@ fn profile_info(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "profile": info, "builtins": builtins }))
 }
 
-fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
-    let st = s.active().ok_or(EngineError::NoDocument)?;
-    let (id, doc) = (st.doc.id, st.doc.clone());
-    let name = p.get("profile").and_then(Value::as_str).unwrap_or("working-cmyk").to_string();
+/// The proof profile `spec` names for `doc`, the `working…` specs read from Color Settings.
+fn proof_profile(s: &Session, spec: &str, doc: &Document) -> Result<Arc<Profile>> {
     // An automation gate means the caller only holds directory capabilities, which do not cover a
     // working space stored as a profile file (as in `convert_mode`).
-    if s.authorize.is_some() && s.color().working_reads_file(Some(&name), ColorMode::Cmyk) {
+    if s.authorize.is_some() && s.color().working_reads_file(Some(spec), ColorMode::Cmyk) {
         return Err(EngineError::Other(format!(
             "the working space in Color Settings is a profile file, which automation can't read; pass a built-in `profile` (for example `{}`)",
             Builtin::CoatedCmyk.id()
         )));
     }
-    let profile = s.color().resolve(&name, Some(&doc), Some(ColorMode::Cmyk))?;
+    s.color().resolve(spec, Some(doc), Some(ColorMode::Cmyk))
+}
+
+fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let (id, doc) = (st.doc.id, st.doc.clone());
+    let name = p.get("profile").and_then(Value::as_str).unwrap_or("working-cmyk").to_string();
+    let profile = proof_profile(s, &name, &doc)?;
     let intent = intent_param(p)?;
     let setup = ProofSetup {
         name,
@@ -2379,6 +2410,8 @@ fn proof_colors(s: &mut Session, p: &Value) -> Result<Value> {
 fn gamut_warning(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = st.doc.clone();
+    // Resolved before anything changes, so a refused or unreadable override leaves the warning as it was.
+    let other = p.get("profile").and_then(Value::as_str).map(|spec| proof_profile(s, spec, &doc)).transpose()?;
     let pv = s.color_mut().proof_mut(doc.id);
     pv.gamut_warning = p.get("on").and_then(Value::as_bool).unwrap_or(!pv.gamut_warning);
     if let Some(t) = p.get("threshold").and_then(Value::as_f64) {
@@ -2386,11 +2419,12 @@ fn gamut_warning(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut setup = pv.setup.clone();
     let (on, threshold) = (pv.gamut_warning, pv.gamut_threshold);
-    if let Some(spec) = p.get("profile").and_then(Value::as_str) {
-        setup.profile = resolve_profile(spec, Some(&doc), Some(ColorMode::Cmyk))?;
+    if let Some(profile) = other {
+        setup.profile = profile;
     }
     let (_, count) = s.color().gamut_mask(&doc, &setup, threshold)?;
-    let total = doc.size.width as usize * doc.size.height as usize;
+    // 64 bits: a document may hold more pixels than a 32-bit `usize` (wasm) counts.
+    let total = u64::from(doc.size.width) * u64::from(doc.size.height);
     Ok(json!({ "on": on, "profile": setup.profile.description, "threshold": threshold, "outOfGamut": count, "fraction": count as f64 / total.max(1) as f64 }))
 }
 
@@ -3258,3 +3292,6 @@ mod extract_channel_tests;
 
 #[cfg(test)]
 mod mode_grayscale_dither_tests;
+
+#[cfg(test)]
+mod gamut_own_profile_tests;
