@@ -41,7 +41,10 @@ use filters::{SaveCopyFormats, open_filters, open_filters_named, save_request};
 pub enum FileDialogRequest {
     /// Files to read: several for File › Open, one for a command that reads a file (Place,
     /// scripts, notes, presets). Starts in `initial_dir` (the last-used folder, UI-217-3).
-    Open { multiple: bool, initial_dir: Option<String>, extensions: Option<Vec<String>> },
+    /// `max`, when given, is the largest file the caller reads (presets): the host refuses a larger
+    /// one before reading it, answering [`FileDialogAnswer::Unavailable`] with [`too_large`]'s
+    /// message, so a huge file never fills memory (#26449).
+    Open { multiple: bool, initial_dir: Option<String>, extensions: Option<Vec<String>>, max: Option<u64> },
     /// Which folder to read from. Starts in `initial_dir` when available.
     Folder { initial_dir: Option<String> },
     /// Where to write, starting from `suggested` (a file name, or the document's own path).
@@ -158,6 +161,18 @@ impl PhotocraftApp {
     /// [`Picked::Contents`]; Cancel ends the action with [`CANCELLED`] and an unavailable dialog
     /// with its reason, neither reaching `then`.
     pub(crate) fn ask_file(&mut self, request: PickRequest, then: impl FnOnce(&mut Self, Picked) -> Result<Value, String> + 'static) -> Result<Value, String> {
+        self.ask_file_limited(request, None, then)
+    }
+
+    /// [`Self::ask_file`] for a file the caller reads only up to `max` bytes: the web's picker
+    /// refuses a larger one before reading it (#26449). The desktop reads the chosen path itself,
+    /// already within the limit.
+    fn ask_file_limited(
+        &mut self,
+        request: PickRequest,
+        max: Option<u64>,
+        then: impl FnOnce(&mut Self, Picked) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
         if self.file_dialog.is_some() {
             #[cfg(not(target_arch = "wasm32"))]
             if cfg!(target_os = "linux") && self.services.file_panels.is_some() {
@@ -171,8 +186,12 @@ impl PhotocraftApp {
             PickKind::Save => "save",
         };
         let saving = request.kind == PickKind::Save;
+        // A limited pick hands a refusal to `then` (#26449): the web refuses a file over the limit
+        // before reading it, and the caller says so as it does for a read that refuses it.
+        let limited = max.is_some();
         let then: Then = Box::new(move |app, picked| match picked {
             Picked::Cancelled | Picked::Downloaded(_) => Err(CANCELLED.into()),
+            Picked::Unavailable(why) | Picked::Failed(why) if limited => then(app, Picked::Failed(why)),
             Picked::Unavailable(why) | Picked::Failed(why) => Err(why),
             Picked::Paths(paths) => {
                 // A lossy copy of a name that isn't valid Unicode would name another file (#6601).
@@ -187,7 +206,7 @@ impl PhotocraftApp {
             }
             picked @ Picked::Contents(_) => then(app, picked),
         });
-        self.file_dialog = Some(self.start_pick(request, then)?);
+        self.file_dialog = Some(self.start_pick(request, max, then)?);
         Ok(json!({ "fileDialog": kind }))
     }
 
@@ -223,7 +242,7 @@ impl PhotocraftApp {
 
     /// Hands `request` to the host's file service.
     #[cfg(not(target_arch = "wasm32"))]
-    fn start_pick(&mut self, mut request: PickRequest, then: Then) -> Result<Pending, String> {
+    fn start_pick(&mut self, mut request: PickRequest, _max: Option<u64>, then: Then) -> Result<Pending, String> {
         // An abandoned Open or Folder releases its native slot. A Save can keep it until the provider answers.
         let native_save_pending =
             self.framework.files().pending_pick().is_some_and(|pending| pending.request.kind == PickKind::Save && !pending.request.fallback);
@@ -237,11 +256,11 @@ impl PhotocraftApp {
     /// Shows the web dialog of [`Services::file_dialog`](crate::Services::file_dialog) for
     /// `request`; the web has no host `Files` until FW-264.
     #[cfg(target_arch = "wasm32")]
-    fn start_pick(&mut self, request: PickRequest, then: Then) -> Result<Pending, String> {
+    fn start_pick(&mut self, request: PickRequest, max: Option<u64>, then: Then) -> Result<Pending, String> {
         let ctx = self.ctx().clone();
         let show = self.services.file_dialog.as_mut().ok_or(CANCELLED)?;
         let (tx, answer) = std::sync::mpsc::channel();
-        show(web_request(&request), None, FileDialogReply { tx, ctx });
+        show(web_request(&request, max), None, FileDialogReply { tx, ctx });
         Ok(Pending { image_processor_source_owner: None, answer, then })
     }
 
@@ -584,6 +603,9 @@ impl PhotocraftApp {
     ) -> Result<Value, String> {
         let read = move |picked| -> Result<(String, Vec<u8>), String> {
             let (name, bytes) = match picked {
+                // The web's picker refuses a larger file before reading it (#26449): the caller
+                // hears it as from a read, so its own alert shows it.
+                Picked::Unavailable(why) | Picked::Failed(why) => return Err(why),
                 Picked::Paths(paths) => {
                     let path = path_string(paths.first().ok_or(CANCELLED)?);
                     let bytes = photocraft_format::read_file_limited(Path::new(&path), max).map_err(|e| format!("{}: {e}", display_name(&path)))?;
@@ -592,11 +614,11 @@ impl PhotocraftApp {
                 picked => read_picked(picked)?,
             };
             if bytes.len() as u64 > max {
-                return Err(format!("{}: the file is larger than {max} bytes", display_name(&name)));
+                return Err(too_large(&display_name(&name), max));
             }
             Ok((name, bytes))
         };
-        self.ask_file(request, move |app, picked| match read(picked) {
+        self.ask_file_limited(request, Some(max), move |app, picked| match read(picked) {
             Err(error) if error == CANCELLED => Err(error),
             file => then(app, file),
         })
@@ -896,9 +918,15 @@ impl PhotocraftApp {
     }
 }
 
-/// The web dialog request for `request`.
+/// Why a file named `name` is refused by a read limited to `max` bytes, on the desktop and the web
+/// alike: the words [`photocraft_format::read_file_limited`] gives, after the file's name.
+pub fn too_large(name: &str, max: u64) -> String {
+    format!("{name}: {}", photocraft_format::read::too_large(max))
+}
+
+/// The web dialog request for `request`, with the largest file the caller reads (`max`).
 #[cfg(target_arch = "wasm32")]
-fn web_request(request: &PickRequest) -> FileDialogRequest {
+fn web_request(request: &PickRequest, max: Option<u64>) -> FileDialogRequest {
     let initial_dir = request.directory.as_ref().map(|d| path_string(d));
     match request.kind {
         PickKind::Open | PickKind::OpenMany => {
@@ -907,7 +935,7 @@ fn web_request(request: &PickRequest) -> FileDialogRequest {
             // and PAL).
             let file_open = request.filters.first().is_some_and(|f| f.extensions.iter().map(String::as_str).eq(filters::OPEN_EXTS.iter().copied()));
             let extensions = (!file_open && !request.filters.is_empty()).then(|| request.filters.iter().flat_map(|f| f.extensions.iter().cloned()).collect());
-            FileDialogRequest::Open { multiple: request.kind == PickKind::OpenMany, initial_dir, extensions }
+            FileDialogRequest::Open { multiple: request.kind == PickKind::OpenMany, initial_dir, extensions, max }
         }
         PickKind::Folder => FileDialogRequest::Folder { initial_dir },
         PickKind::Save => {
