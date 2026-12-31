@@ -26,8 +26,9 @@ fn an_unreadable_selection_is_not_reported_as_an_empty_one() {
     let dir = std::env::temp_dir().join(format!("photocraft-invert-selection-scratch-{}", std::process::id()));
     let mut session = Session::new();
     for id in ["image.adjustments.invert", "image.adjustments.desaturate", "image.adjustments.equalize"] {
-        // The Background has no alpha, so only the selection is read before the refusal.
+        // A layer without alpha that stores no tile: only the selection goes to the scratch file.
         let mut doc = Document::with_background("Selection", Size::new(256, 256), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+        *doc.layers[0].surface_mut().unwrap() = Surface::with_default(PixelFormat::new(ColorMode::Rgb, SampleType::U8, false), &[1.0; 3]);
         doc.selection = Some(selection());
         session.add_document(doc, None);
         spill::configure_for_tests(&dir, 1).unwrap();
