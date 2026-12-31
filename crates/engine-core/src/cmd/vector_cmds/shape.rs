@@ -1020,6 +1020,8 @@ pub const MODIFY_COLOR_FILL: &str = "Modify Color Fill Layer";
 
 /// The History name of a Freeform Pen stroke, also one that continues a shape.
 const FREEFORM_PEN: &str = "Freeform Pen";
+/// Properties › Path Operations of one shape layer (#31386): the History step of a `shape.edit` `op`.
+pub const CHANGE_PATH_MODE: &str = "Change Path Mode";
 
 pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.edit";
@@ -1039,15 +1041,35 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) if v.as_str() == Some(MODIFY_COLOR_FILL) && p.get("fill").is_some() => MODIFY_COLOR_FILL,
         // A Freeform Pen stroke that carries the shape's open path on (#33954).
         Some(v) if v.as_str() == Some(FREEFORM_PEN) && p.get("path").is_some() => FREEFORM_PEN,
+        // Properties › Path Operations (#31386).
+        Some(v) if v.as_str() == Some(CHANGE_PATH_MODE) && p.get("op").is_some() => CHANGE_PATH_MODE,
         // The Line tool's end and side handles (#33235, #33981).
         Some(v) if resizes && v.as_str() == Some(crate::transform_cmds::TRANSFORM_PATH) => crate::transform_cmds::TRANSFORM_PATH,
         Some(_) => {
             return Err(bad(
                 CMD,
-                "`stepName` must be \"Drag Paths\", \"Transform Path\" with `scaleLength` or `scaleThickness`, \"Modify Color Fill Layer\" with `fill`, or \"Freeform Pen\" with `path`",
+                "`stepName` must be \"Drag Paths\", \"Transform Path\" with `scaleLength` or `scaleThickness`, \"Modify Color Fill Layer\" with `fill`, \"Freeform Pen\" with `path`, or \"Change Path Mode\" with `op`",
             ));
         }
     };
+    let path_mode = label == CHANGE_PATH_MODE;
+    let subpaths = p.get("subpaths").filter(|v| !v.is_null());
+    if subpaths.is_some() && !path_mode {
+        return Err(bad(CMD, "`subpaths` goes with `stepName` \"Change Path Mode\""));
+    }
+    if path_mode && p.get("subpath").is_some() {
+        return Err(bad(CMD, "with `stepName` \"Change Path Mode\", name components with `subpaths`"));
+    }
+    let subpaths = subpaths
+        .map(|v| {
+            v.as_array()
+                .filter(|a| !a.is_empty())
+                .ok_or_else(|| bad(CMD, "`subpaths` must list subpath indices"))?
+                .iter()
+                .map(|i| i.as_u64().and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad(CMD, "each of `subpaths` is an index")))
+                .collect::<Result<Vec<usize>>>()
+        })
+        .transpose()?;
     let position_locked = s.active().is_some_and(|st| st.doc.effective_locks(id).position);
     let mask_sampling = crate::transform_cmds::mask_sampling(s);
     with_shape(s, id, label, |sh, layer| {
@@ -1129,7 +1151,25 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(l) = next
             && sh.live.as_ref() != Some(&l)
         {
-            sh.path = vector::shapes::live_path(&l);
+            let mut path = vector::shapes::live_path(&l);
+            // A live shape's Path Operations mode (#31386) stays with its regenerated outline: subpath by subpath, or,
+            // when the outline gains or loses parts (a line's arrowheads), the mode all its components shared.
+            if path.subpaths.len() == sh.path.subpaths.len() {
+                path.subpaths.iter_mut().zip(&sh.path.subpaths).for_each(|(new, old)| new.op = old.op);
+            } else {
+                let mut heads = sh.path.components().into_iter().filter_map(|c| sh.path.subpaths.get(c.start).map(|sp| sp.op));
+                if let Some(first) = heads.next()
+                    && first != PathOp::Combine
+                    && heads.all(|op| op == first)
+                {
+                    for c in path.components() {
+                        if let Some(sp) = path.subpaths.get_mut(c.start) {
+                            sp.op = first;
+                        }
+                    }
+                }
+            }
+            sh.path = path;
             sh.live = Some(l);
             sh.psd_raw = None;
         }
@@ -1139,7 +1179,35 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some([dx, dy]) = nums::<2>(p, "move") {
             transform_shape(sh, &Affine::translate(dx, dy));
         }
-        if let Some(op) = p.get("op").and_then(Value::as_str) {
+        if path_mode {
+            // Properties › Path Operations (#31386): the components holding `subpaths` (default every component,
+            // the first one too) take the mode, and a live shape stays live.
+            let op = p
+                .get("op")
+                .and_then(Value::as_str)
+                .and_then(op_from)
+                .filter(|op| *op != PathOp::Join)
+                .ok_or_else(|| bad(CMD, "`op` must be \"combine\", \"subtract\", \"intersect\" or \"exclude\""))?;
+            let components = sh.path.components();
+            let heads = match &subpaths {
+                None => components.iter().map(|c| c.start).collect(),
+                Some(list) => list
+                    .iter()
+                    .map(|i| {
+                        components
+                            .iter()
+                            .find(|c| c.contains(i))
+                            .map(|c| c.start)
+                            .ok_or_else(|| bad(CMD, format!("no subpath {i} (the path has {})", sh.path.subpaths.len())))
+                    })
+                    .collect::<Result<Vec<usize>>>()?,
+            };
+            for h in heads {
+                if let Some(sp) = sh.path.subpaths.get_mut(h) {
+                    sp.op = op;
+                }
+            }
+        } else if let Some(op) = p.get("op").and_then(Value::as_str) {
             // Operation of the selected subpath(s) (`subpath`: index, default all but the first).
             let op = op_from(op).ok_or_else(|| bad(CMD, format!("unknown op `{op}`")))?;
             match p.get("subpath").and_then(Value::as_u64) {

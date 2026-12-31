@@ -16,7 +16,7 @@ use craft::ui::pickers::Select;
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::runtime::env::UnitKind;
 use craft::ui::sections::Section;
-use photocraft_doc::{Layer, LayerContent, LayerId, LiveShape};
+use photocraft_doc::{Layer, LayerContent, LayerId, LiveShape, PathOp};
 use photocraft_engine::prefs::Unit;
 use photocraft_geom::Interpolation;
 use serde_json::{Value, json};
@@ -733,6 +733,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, com
         }
         LayerContent::Shape(_) => {
             crate::vector_ui::shape_properties(app, ui, layer.id);
+            path_operations(app, ui, layer.id);
             crate::mask_props_ui::shape_properties(app, ui, layer);
         }
         LayerContent::Smart(sm) => {
@@ -924,6 +925,72 @@ pub(super) fn combine_shapes(app: &PhotocraftApp, ui: &mut egui::Ui) {
             }
         });
     });
+}
+
+/// The Path Operations of one live shape layer, in the reference's order: the `shape.edit` `op`, the icon and the
+/// label (the Pen's and the shape tools' names for them).
+pub(crate) const PATH_OPERATIONS: [(&str, &str, &str); 4] = [
+    ("combine", "path-op-combine", "Combine Shapes"),
+    ("subtract", "path-op-subtract", "Subtract Front Shape"),
+    ("intersect", "path-op-intersect", "Intersect Shape Areas"),
+    ("exclude", "path-op-exclude", "Exclude Overlapping Shapes"),
+];
+
+/// Properties › Path Operations of one live shape layer (#31386): four buttons, the current mode pressed. A pick
+/// changes the components Path Selection has selected on the shape's path, or with none selected every component,
+/// the first one too, in one "Change Path Mode" step that keeps the shape live. A shape that is no longer live has
+/// no such section, as in the reference; several selected layers (not measured) show none either.
+fn path_operations(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId) {
+    // Several selected layers were not measured: their Properties keep what they showed.
+    let Some(st) = app.session.active().filter(|st| st.selected_layers().len() <= 1) else { return };
+    let locks = st.doc.effective_locks(id);
+    // An open transform box holds its own copy of the layer, as for the Transform section ([`apply_transform`]).
+    let transforming = app.ui.transform.is_some();
+    let Some(path) = st.doc.layer(id).and_then(|l| match &l.content {
+        LayerContent::Shape(sh) if sh.live.is_some() => Some(sh.path.clone()),
+        _ => None,
+    }) else {
+        return;
+    };
+    // Components selected on the layer's own path, not on its targeted vector mask.
+    let mask = crate::vector_ui::targeted_vector_mask(app).is_some_and(|(m, _)| m == id.0);
+    let selected = crate::path_components::selected(app).filter(|(r, ..)| !mask && *r == crate::direct_select::PathRef::Layer(id.0)).map(|(_, _, heads)| heads);
+    let heads = selected.clone().unwrap_or_else(|| path.components().iter().map(|c| c.start).collect());
+    // The mode they share; none pressed when they differ.
+    let mut ops = heads.iter().filter_map(|h| path.subpaths.get(*h)).map(|sp| match sp.op {
+        PathOp::Combine | PathOp::Join => "combine",
+        PathOp::Subtract => "subtract",
+        PathOp::Intersect => "intersect",
+        PathOp::Exclude => "exclude",
+    });
+    let current = ops.next().filter(|first| ops.all(|op| op == *first));
+    let mut picked = None;
+    Section::new(tl!("Path Operations")).show(ui, |ui, _| {
+        ui.horizontal_wrapped(|ui| {
+            for (op, icon, label) in PATH_OPERATIONS {
+                let pressed = current == Some(op);
+                let clicked = IconButton::new(IconId::new(icon))
+                    .label(tl!(label))
+                    .tooltip(craft::ui::contract::TooltipSpec::new(tl!(label).to_string()))
+                    .selected(pressed)
+                    .enabled(!(locks.all || locks.pixels || transforming))
+                    .show(ui)
+                    .clicked();
+                if clicked && !pressed {
+                    picked = Some(op);
+                }
+            }
+        });
+    });
+    let Some(op) = picked else { return };
+    let mut params = json!({"layer": id.0, "op": op, "stepName": photocraft_engine::vector_cmds::CHANGE_PATH_MODE});
+    if let Some(heads) = selected {
+        params["subpaths"] = json!(heads);
+    }
+    if let Err(e) = crate::path_components::run_keeping_selection(app, |app| app.run("shape.edit", params)) {
+        app.ui.status = e;
+        app.ui.status_error = true;
+    }
 }
 
 /// Several layers selected with the Background active: Photoshop's Properties keeps Align and
@@ -1339,6 +1406,10 @@ mod tests {
         assert_eq!(edit_tolerance(st.doc.layer(st.active_layer.unwrap()).unwrap(), step_px), 0.5, "a pixel layer keeps half a pixel");
     }
 }
+
+#[cfg(test)]
+#[path = "shape_pathfinder_tests.rs"]
+mod shape_pathfinder_tests;
 
 #[cfg(test)]
 #[path = "line_properties_transform_tests.rs"]

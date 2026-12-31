@@ -48,17 +48,30 @@ pub const DEFAULT_TOLERANCE: f64 = 0.01;
 /// Compiles the fill area of `path`: one component per subpath (filled with the path's rule)
 /// folded with the subpath operations; open subpaths are closed implicitly.
 pub fn fill_rasterizer(path: &Path, tol: f64) -> Rasterizer {
-    fill_rasterizer_with(path, tol, &Interrupt::NONE).unwrap_or_default()
+    fill_rasterizer_with(path, tol, &Interrupt::NONE, false).unwrap_or_default()
 }
 
-/// [`fill_rasterizer`] with cooperative cancellation while compiling the path.
-fn fill_rasterizer_with(path: &Path, tol: f64, ctl: &Interrupt) -> Option<Rasterizer> {
+/// [`fill_rasterizer`] for a shape layer's fill: a first component that subtracts cuts from the
+/// whole plane, as Photoshop's lone Subtract Front Shape fills the canvas around the shape
+/// (#31386); other paths keep their first component combining.
+pub fn shape_fill_rasterizer(path: &Path, tol: f64) -> Rasterizer {
+    fill_rasterizer_with(path, tol, &Interrupt::NONE, true).unwrap_or_default()
+}
+
+/// [`fill_rasterizer`] with cooperative cancellation while compiling the path; `cuts`: see
+/// [`shape_fill_rasterizer`].
+fn fill_rasterizer_with(path: &Path, tol: f64, ctl: &Interrupt, cuts: bool) -> Option<Rasterizer> {
     ctl.check().ok()?;
     let mut r = Rasterizer::new(path.inverted);
+    if cuts {
+        r = r.first_component_cuts();
+    }
     // One point budget for the whole path, then one edge sort for all components.
     let polys: Vec<Vec<(f64, f64)>> = flatten::flatten_path_with(path, tol, ctl)?.into_iter().map(|l| l.pts).collect();
     for c in path.components() {
-        r.push_component_with(polys.get(c.clone()).unwrap_or_default(), path.effective_op(c.start), path.fill_rule, ctl)?;
+        let first_cuts = cuts && c.start == 0 && path.subpaths.first().is_some_and(|sp| sp.op == PathOp::Subtract);
+        let op = if first_cuts { PathOp::Subtract } else { path.effective_op(c.start) };
+        r.push_component_with(polys.get(c.clone()).unwrap_or_default(), op, path.fill_rule, ctl)?;
     }
     r.sort_edges();
     ctl.check().ok()?;
@@ -96,7 +109,7 @@ pub fn path_coverage(path: &Path, rect: Rect) -> Vec<f32> {
 /// [`path_coverage`] with cancellation during geometry preparation and scanline rendering.
 /// Returns no partial coverage when cancelled.
 pub fn path_coverage_with(path: &Path, rect: Rect, ctl: &Interrupt) -> Option<Vec<f32>> {
-    fill_rasterizer_with(path, DEFAULT_TOLERANCE, ctl)?.render_with(rect, ctl)
+    fill_rasterizer_with(path, DEFAULT_TOLERANCE, ctl, false)?.render_with(rect, ctl)
 }
 
 enum MaskGeometry {
@@ -682,7 +695,7 @@ impl CompiledShape {
         let pb = shape.path.control_bounds().unwrap_or((0.0, 0.0, 0.0, 0.0));
         let g = gradient_frame;
         let cb = (f64::from(g.x0), f64::from(g.y0), f64::from(g.x1), f64::from(g.y1));
-        let area = fill_rasterizer(&shape.path, tol);
+        let area = shape_fill_rasterizer(&shape.path, tol);
         let mut bounds = None;
         let fill = shape.fill.as_ref().map(|f| {
             let coverage = FillCoverage::new(shape, &area, coverage);
@@ -706,7 +719,7 @@ impl CompiledShape {
             };
             (r, resolve(&s.paint, pb).unwrap_or_else(|| Paint::from_fill(&s.paint, pb, cb)), s.opacity.clamp(0.0, 1.0))
         });
-        if shape.path.inverted && shape.fill.is_some() {
+        if area.covers_outside() && shape.fill.is_some() {
             bounds = Some(Rect::new(i32::MIN / 4, i32::MIN / 4, i32::MAX / 4, i32::MAX / 4));
         }
         CompiledShape { fill, stroke, align, bounds }
