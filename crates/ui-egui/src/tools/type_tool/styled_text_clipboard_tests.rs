@@ -566,3 +566,31 @@ fn paste_text_attributes_at_a_caret_styles_its_paragraph() {
     canvas_tool_menu::choose(&mut app, &ctx, PASTE_TEXT_ATTRIBUTES);
     assert_eq!(photocraft_engine::type_cmds::paragraph_style_at(text_of(&app, LayerId(target)), 0).align, TextAlign::Center);
 }
+
+#[test]
+fn copy_paste_and_pending_caret_size_change_preserve_psd_variation_axes() {
+    let mut app = app();
+    let id = app.run("type.create", json!({"text": "Hello", "font": "Missing Var", "size": 24, "x": 20, "y": 80})).unwrap()["layer"].as_u64().unwrap();
+    // Simulate imported missing-font text carrying raw Txt2 `/4` axes.
+    app.run("type.setStyle", json!({"layer": id, "postscriptName": "MissingVar-Regular", "psdVariationAxes": [36_044_800, 5_570_560]})).unwrap();
+    assert_eq!(text_of(&app, LayerId(id)).char_runs()[0].style.psd_variation_axes, vec![36_044_800, 5_570_560]);
+
+    // 1. Copy & paste within the imported layer preserves `psd_variation_axes`.
+    begin_edit(&mut app, LayerId(id));
+    super::remember_selection(&mut app, TextSelection::new(0, 2));
+    assert!(LayerHost::new(&mut app, LayerId(id)).replace(5..5, "He", EditKind::Pasted).is_some());
+    let runs = text_of(&app, LayerId(id)).char_runs();
+    assert_eq!(text_of(&app, LayerId(id)).text, "HelloHe");
+    assert!(runs.iter().all(|r| r.style.psd_variation_axes == vec![36_044_800, 5_570_560]), "runs: {runs:?}");
+
+    // 2. Size-only pending caret change followed by typing keeps inherited `psd_variation_axes`.
+    let ed = app.ui.text_edit.as_mut().unwrap();
+    (ed.anchor, ed.caret) = (7, 7);
+    assert!(super::set_size(&mut app, &json!({"size": 36})));
+    assert!(LayerHost::new(&mut app, LayerId(id)).replace(7..7, "!", EditKind::Typed).is_some());
+    let t = text_of(&app, LayerId(id));
+    assert_eq!(t.text, "HelloHe!");
+    let last = t.char_runs().pop().unwrap();
+    assert_eq!(last.style.size_pt, 36.0);
+    assert_eq!(last.style.psd_variation_axes, vec![36_044_800, 5_570_560]);
+}

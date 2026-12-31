@@ -29,6 +29,17 @@ pub fn parse_txt2(data: &[u8]) -> Option<E> {
 /// each `<< /0 <<alternate>> /1 utf16-length >>`; style key `/11` is the auto-kern mode of the
 /// pair after each character: 0 manual, 1 metrics, 2 optical.
 pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
+    apply_txt2_with(layer, tysh, txt2, &mut |style, raw_axes| {
+        crate::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).fonts.decode_txt2_variation_axes(style, raw_axes)
+    });
+}
+
+pub(super) fn apply_txt2_with(
+    layer: &mut TextLayer,
+    tysh: &[u8],
+    txt2: &E,
+    decode_axes: &mut impl FnMut(&CharStyle, &[i64]) -> Option<Vec<photocraft_doc::text::FontVariation>>,
+) {
     let Some(index) = parse_tysh(tysh).and_then(|t| match t.text.get("TextIndex") {
         Some(D::Integer(i)) => usize::try_from(*i).ok(),
         _ => None,
@@ -42,6 +53,7 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
         Some((model.get("0").and_then(E::as_str)?, model.path(&["6", "0"]).and_then(E::as_array)?, model.path(&["9", "0"]).and_then(E::as_array)))
     });
     let paragraphs = txt2.path(&["1", "1"]).and_then(E::as_array).and_then(|a| a.get(index)).and_then(|o| o.path(&["0", "5", "0"])).and_then(E::as_array);
+    let fonts = txt2.path(&["0", "1", "0"]).and_then(E::as_array).unwrap_or(&[]);
     let legacy = || {
         let model = txt2.path(&["DocumentObjects", "TextObjects"]).and_then(E::as_array).and_then(|a| a.get(index))?.get("Model")?;
         Some((model.get("Text").and_then(E::as_str)?, model.path(&["StyleRun", "RunArray"]).and_then(E::as_array)?))
@@ -75,6 +87,22 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
         }
         if is_numbered {
             add_txt2_features(style, txt2_style);
+            if let Some(font_entry) = txt2_style.get("0").and_then(E::as_i64).and_then(|i| usize::try_from(i).ok()).and_then(|i| fonts.get(i))
+                && let Some(raw_axes) = super::build::txt2_entry_axes(font_entry)
+            {
+                // `TySh` is authoritative for the run's font face; ignore `Txt2` axis coordinates
+                // when the `Txt2` font entry names a different PostScript face so positional `/4`
+                // values are never decoded against or re-saved under the wrong face.
+                let txt2_ps = font_entry.path(&["0", "0", "0"]).and_then(E::as_str).filter(|ps| !ps.is_empty());
+                if txt2_ps.is_none_or(|ps| style.postscript_name.as_deref() == Some(ps)) {
+                    if let Some(decoded) = decode_axes(style, &raw_axes) {
+                        style.variations = decoded;
+                        style.psd_variation_axes.clear();
+                    } else {
+                        style.psd_variation_axes = raw_axes;
+                    }
+                }
+            }
         }
     });
     // A character's own alternate goes after its run's flag for that feature (0 when the run has it
@@ -147,7 +175,7 @@ fn apply_txt2_hyphenation(layer: &mut TextLayer, text: &str, runs: &[E]) {
 /// `runs` split where the `Txt2` runs `segs` of `text` (UTF-16 length, value) change, each piece
 /// passed to `apply` with its run's value; a piece in a run without one, or past the last run,
 /// keeps its style. Neighbours that end up equal merge.
-fn split_at_txt2_runs<T>(runs: Vec<TextRun>, text: &str, segs: &[(f64, Option<T>)], apply: impl Fn(&mut CharStyle, &T)) -> Vec<TextRun> {
+fn split_at_txt2_runs<T>(runs: Vec<TextRun>, text: &str, segs: &[(f64, Option<T>)], mut apply: impl FnMut(&mut CharStyle, &T)) -> Vec<TextRun> {
     let lens = utf16_to_byte_lengths(text, &segs.iter().map(|s| s.0).collect::<Vec<_>>());
     let mut segs: Vec<(usize, Option<&T>)> = lens.into_iter().zip(segs.iter().map(|s| s.1.as_ref())).collect();
     segs.retain(|s| s.0 > 0);

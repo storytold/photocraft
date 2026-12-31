@@ -397,4 +397,27 @@ mod tests {
         assert_eq!(loaded.next_char_id(), None);
         assert_eq!(loaded.next_para_id(), None);
     }
+
+    #[test]
+    fn psd_variation_axes_validates_and_survives_restyling() {
+        assert!(validate::<CharStyle>(&attrs(json!({"psd_variation_axes": [42_598_400, 4_915_200]}))).is_ok());
+        let old = styles();
+        let mut run = old.resolve_char(None, Some(1), "Inter");
+        run.font_family = "Missing Var".into();
+        run.size_pt = 30.0;
+        run.color = photocraft_color::Color::rgb(0.8, 0.1, 0.2);
+        run.psd_variation_axes = vec![42_598_400, 4_915_200];
+
+        let ov = old.char_overrides(&run, None, "Inter");
+        assert!(ov.contains_key("psd_variation_axes"));
+
+        let mut new = old.clone();
+        new.char_style_mut(1).unwrap().attrs.insert("tracking".into(), json!(40.0));
+        let restyled = new.restyle_char(&old, &run, None, None, Some(1), "Inter");
+        assert_eq!(restyled.font_family, "Missing Var");
+        assert_eq!(restyled.size_pt, 30.0);
+        assert_eq!(restyled.color, photocraft_color::Color::rgb(0.8, 0.1, 0.2));
+        assert_eq!(restyled.psd_variation_axes, vec![42_598_400, 4_915_200]);
+        assert_eq!(restyled.tracking, 40.0);
+    }
 }
