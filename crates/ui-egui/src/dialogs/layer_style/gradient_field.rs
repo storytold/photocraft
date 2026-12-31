@@ -300,6 +300,8 @@ fn own_value(app: &PhotocraftApp, parent: DialogId, id: EffectId, field: &str) -
 /// gradient the page shows and the instance's Smoothness (the engine's default when it has none).
 pub(super) fn open_editor(app: &mut PhotocraftApp, parent: DialogId, request: GradientRequest) {
     let Some((instance, field)) = instance_of(&request.key) else { return };
+    // A glow's gradient thumbnail selects Gradient, also when the editor is then cancelled (#14946).
+    super::glow_fill::clicked(app, parent, &request.key);
     let own_stops = own_value(app, parent, instance, field);
     let own_smoothness = own_value(app, parent, instance, SMOOTHNESS_KEY);
     let own_method = own_value(app, parent, instance, METHOD_KEY);
@@ -384,7 +386,7 @@ fn write_back(app: &mut PhotocraftApp, parent: DialogId, instance: EffectId, fie
     }
 }
 
-/// Where the gradient of each Gradient Overlay and Stroke in the Layer Style dialog `parent`, as the last pass left it,
+/// Where the gradient of each Gradient Overlay, Stroke and glow in the Layer Style dialog `parent`, as the last pass left it,
 /// is kept.
 fn seen_id(parent: DialogId) -> egui::Id {
     egui::Id::unique(("photocraft.layerStyle.seenGradients", parent.value()))
@@ -404,7 +406,13 @@ pub(super) fn picked(app: &mut PhotocraftApp, parent: DialogId) {
     };
     let seen = ctx.data(|d| d.get_temp::<Vec<(EffectId, GradientStops)>>(seen_id(parent)));
     let mut now = Vec::new();
-    for e in dialog.draft().style.effects.iter().filter(|e| matches!(e.kind, EffectKind::GradientOverlay | EffectKind::Stroke)) {
+    for e in dialog
+        .draft()
+        .style
+        .effects
+        .iter()
+        .filter(|e| matches!(e.kind, EffectKind::GradientOverlay | EffectKind::Stroke | EffectKind::OuterGlow | EffectKind::InnerGlow))
+    {
         if let Some(StyleValue::Gradient(stops)) = e.params.get(KEY) {
             now.push((e.id, stops.clone()));
         }

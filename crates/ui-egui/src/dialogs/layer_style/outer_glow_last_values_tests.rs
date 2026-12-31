@@ -170,7 +170,11 @@ fn reset_uses_factory_or_user_defaults_and_a_fresh_app_starts_at_factory() {
     remember_glow(&mut app);
     let id = open_glow(&mut app);
     reset(&mut app, id);
-    assert_eq!(values(&app, id), factory);
+    // #14946: the reset selects Gradient with the glow's colour fading to transparent, which the factory values hold
+    // behind Color.
+    let mut factory_reset = factory.clone();
+    factory_reset["fillType"] = json!("gradient");
+    assert_eq!(values(&app, id), factory_reset);
 
     let saved_default = json!({"kind": "outerGlow", "params": {"opacity": 18.0}});
     app.run("layer.layerStyle.makeDefault", saved_default).unwrap();
@@ -178,7 +182,7 @@ fn reset_uses_factory_or_user_defaults_and_a_fresh_app_starts_at_factory() {
     cancel(&mut app, id);
     let id = open_glow(&mut app);
     reset(&mut app, id);
-    let mut user = factory.clone();
+    let mut user = factory_reset.clone();
     user["opacity"] = json!(18.0);
     assert_eq!(values(&app, id), user);
 

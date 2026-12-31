@@ -69,6 +69,9 @@ mod drop_shadow_max_ten_tests;
 mod drop_shadow_ranges_tests;
 #[cfg(test)]
 mod effect_blend_separators_tests;
+mod glow_fill;
+#[cfg(test)]
+mod glow_gradient_page_tests;
 mod gradient_field;
 #[cfg(test)]
 mod gradient_method_tests;
@@ -162,6 +165,9 @@ fn defaults(kind: &str) -> Value {
     } else if kind == "stroke" {
         // The Gradient and Pattern Fill Types' rows (#16766).
         stroke_fill::defaults(&mut p);
+    } else if glow_fill::is_glow_key(kind) {
+        // The Color or Gradient choice and the gradient's rows (#14946, #14921).
+        glow_fill::defaults(&mut p);
     }
     p
 }
@@ -184,6 +190,10 @@ fn with_defaults(kind: &str, params: &Value) -> Value {
     if kind == "stroke" {
         // A stroke default saved before Fill Type existed keeps its gradient (#16766).
         stroke_fill::legacy_fill_type(&mut p, params);
+    }
+    if glow_fill::is_glow_key(kind) {
+        // Glow values without a gradient (saved before the choice existed): the gradient row follows their colour.
+        glow_fill::follow_color(&mut p, params);
     }
     p
 }
@@ -239,11 +249,8 @@ fn values_of(e: &Effect, light: f32) -> Value {
         Effect::OuterGlow(g) | Effect::InnerGlow(g) => {
             set(&mut v, "blend", json!(g.common.blend.label()));
             set(&mut v, "opacity", json!((g.common.opacity * 100.0).round()));
-            if let FxPaint::Color(c) = &g.paint {
-                set(&mut v, "color", json!(hex(c)));
-            } else {
-                drop_keys(&mut v, &["color"]);
-            }
+            // The Color or Gradient choice and its rows (#14946, #14921); `glow_fill::command_params` sends the chosen one.
+            glow_fill::paint_values(&mut v, g);
             set(&mut v, "technique", json!(if g.technique == GlowTechnique::Precise { "precise" } else { "softer" }));
             set(&mut v, if matches!(e, Effect::OuterGlow(_)) { "spread" } else { "choke" }, json!((g.spread * 100.0).round()));
             set(&mut v, "size", json!(g.size));
@@ -421,6 +428,8 @@ fn style_params(kind: EffectKind, values: &Value, fx: Option<&Value>) -> StylePa
             Some(FieldKind::Gradient) => gradient_field::stops_from_json(values).map(StyleValue::Gradient),
             // A gradient stroke's stops (#16766): the Stroke page's Gradient row is the host's, not the base spec's.
             _ if kind == EffectKind::Stroke && key == gradient_field::KEY => gradient_field::stops_from_json(values).map(StyleValue::Gradient),
+            // A glow's gradient (#14946, #14921), the host's row as well.
+            _ if glow_fill::is_glow(kind) && key == gradient_field::KEY => gradient_field::stops_from_json(values).map(StyleValue::Gradient),
             _ if key == "offset" => point(v).map(StyleValue::Point),
             _ => None,
         };
@@ -429,13 +438,21 @@ fn style_params(kind: EffectKind, values: &Value, fx: Option<&Value>) -> StylePa
     if let Some(fx) = fx {
         params.insert("fx".into(), StyleValue::Other(fx.to_string()));
     }
-    StyleParams(params)
+    let mut params = StyleParams(params);
+    if glow_fill::is_glow(kind) {
+        glow_fill::flag(&mut params);
+    }
+    params
 }
 
 /// The command parameters for the draft's `params`, without the `fx` snapshot ([`fx_of`]).
 fn style_params_json(params: &StyleParams) -> Value {
     let mut o = Map::new();
     for (key, v) in &params.0 {
+        // The glow pages' own flag is no command parameter and never leaves the dialog.
+        if key == glow_fill::METHOD_SHOWN {
+            continue;
+        }
         let value = match v {
             StyleValue::Number(n) => json!(n),
             StyleValue::Bool(b) => json!(b),
@@ -443,6 +460,9 @@ fn style_params_json(params: &StyleParams) -> Value {
             StyleValue::Color(c) => json!(color_picker_ui::hex(c.to_rgb_array())),
             StyleValue::Contour(c) => contour::to_param(c),
             StyleValue::Gradient(g) => {
+                // A Color glow's gradient row follows its colour (`glow_fill::sync`); so do its values.
+                let fade = if key == gradient_field::KEY { glow_fill::color_glow_gradient(params) } else { None };
+                let g = fade.as_ref().unwrap_or(g);
                 let (stops, opacity) = gradient_field::stops_to_json(g);
                 o.insert(key.clone(), stops);
                 o.insert(gradient_field::OPACITY_KEY.into(), opacity);
@@ -1011,6 +1031,10 @@ fn specs(keys: &HashMap<String, String>, user: &Map<String, Value>, light: f32) 
                 // #16766, #21742: Fill Type, then the rows of every type, each shown only while Fill Type holds it.
                 spec = stroke_fill::configure(spec);
             }
+            if glow_fill::is_glow(kind) {
+                // #14946, #14921: Color or Gradient, the gradient and its Method.
+                spec = glow_fill::configure(spec);
+            }
             if kind == EffectKind::GradientOverlay {
                 // #14901: the reference application's Dither check sits by Blend Mode; the hosted
                 // page draws one row per field, so it is the row right after it.
@@ -1280,6 +1304,15 @@ fn effect_entry(fx: Option<&Value>, kind: &str, mut params: Value, initial_light
     if kind == "gradientOverlay" {
         drop_custom_midpoints(&mut params);
     }
+    // A Gradient glow's stops are edited as a Gradient Overlay's (#14946, #14921).
+    let glow = glow_fill::is_glow_key(kind);
+    let glow_gradient = glow && glow_fill::is_gradient(&params);
+    if glow && fx.is_none() {
+        // A new glow is built from the page's whole set.
+        params = with_defaults(kind, &params);
+        glow_fill::command_params(&mut params, None);
+        return json!({"kind": kind, "params": params});
+    }
     match fx {
         Some(fx) => {
             if kind == "bevelEmboss"
@@ -1323,7 +1356,11 @@ fn effect_entry(fx: Option<&Value>, kind: &str, mut params: Value, initial_light
                     edits.remove("jitter");
                 }
             }
-            if kind == "gradientOverlay"
+            if glow {
+                let shown = serde_json::from_value::<Effect>(fx.clone()).ok().map(|original| values_of(&original, initial_light_angle.unwrap_or(120.0) as f32));
+                glow_fill::command_params(&mut params, shown.as_ref());
+            }
+            if (kind == "gradientOverlay" || glow_gradient)
                 && let Ok(original) = serde_json::from_value::<Effect>(fx.clone())
                 && let Some(edits) = params.as_object_mut()
             {
@@ -1610,6 +1647,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     contour::answered(app, id);
     gradient_field::answered(app, id);
     gradient_field::picked(app, id);
+    glow_fill::sync(app, id);
 }
 
 /// The new name OK gives `layer` from the Name field's `text`: none when the field is empty (the layer keeps its name)
@@ -1726,6 +1764,10 @@ fn new_style_entries(style: &LayerStyle, light: f32) -> Vec<Value> {
             if matches!(e.kind, EffectKind::GradientOverlay | EffectKind::Stroke) {
                 drop_custom_midpoints(&mut params);
             }
+            if glow_fill::is_glow(e.kind) {
+                // The colour or the gradient, as OK sends a new glow (#14946, #14921).
+                glow_fill::command_params(&mut params, None);
+            }
             json!([kind, params])
         })
         .collect()
@@ -1841,6 +1883,10 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
     if matches!(kind, EffectKind::OuterGlow | EffectKind::InnerGlow | EffectKind::Satin | EffectKind::ColorOverlay | EffectKind::BevelEmboss) {
         // A partial saved default should clear every field seeded from the last OK.
         values = with_defaults(kind.key(), &values);
+        if glow_fill::is_glow(kind) {
+            // #14946, #14921: a glow's reset selects Gradient with its colour fading to transparent.
+            glow_fill::reset(&mut values);
+        }
     } else if kind == EffectKind::Stroke {
         // A stroke default saved before Fill Type existed is a gradient, as a new stroke from it is (#16766).
         let saved = values.clone();

@@ -90,6 +90,11 @@ fn every_exposed_color_field_uses_the_shared_picker_and_only_updates_its_target(
             assert!(got.same_rgb8(wanted), "{key}.{}", field.key);
             let mut expected = LayerStyleDraft::new(original);
             expected.set_param(effect, &field.key, StyleValue::Color(got));
+            if matches!(kind, EffectKind::OuterGlow | EffectKind::InnerGlow) {
+                // A Color glow's gradient row shows its colour fading to transparent, so it follows the swatch (#14946, #14921).
+                let follows = now.effect(effect).and_then(|e| e.params.get("stops").cloned()).expect("the glow's gradient row");
+                expected.set_param(effect, "stops", follows);
+            }
             assert_eq!(now, expected.style, "{key}.{}: only the target changes", field.key);
             assert!(Arc::ptr_eq(&app.session.active().unwrap().doc, &doc));
             assert_eq!(app.session.active().unwrap().history.past_len(), history);
