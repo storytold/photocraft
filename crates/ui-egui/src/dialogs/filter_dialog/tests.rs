@@ -632,7 +632,7 @@ fn color_lookup_dialog_lists_and_applies_lut_folder_files() {
 }
 
 /// #7400: Lens Blur's Source lists the document's alpha channels, each choosable even when two
-/// share a name; like the other references it isn't remembered, so a channel source opens as None.
+/// share a name. The one chosen at OK is shown again at the next opening on the document (#30691).
 #[test]
 fn lens_blur_source_lists_the_alpha_channels() {
     let mut app = new_app();
