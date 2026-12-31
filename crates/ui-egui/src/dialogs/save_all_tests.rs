@@ -76,6 +76,24 @@ fn every_unsaved_document_is_saved_in_turn_and_the_active_tab_comes_back() {
 }
 
 #[test]
+fn a_tab_chosen_while_save_all_waits_stays_in_the_order_of_use() {
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let docs = [(None, true), (Some("/pics/chosen.psd"), false), (Some("/pics/other.psd"), true), (Some("/pics/start.psd"), false)];
+    let mut h = app_with(files.clone(), &docs, &written);
+    let id = |h: &Saving, i: usize| h.state().session.documents()[i].doc.id;
+    let (chosen, start) = (id(&h, 1), id(&h, 3));
+    save_all(&mut h);
+    assert!(h.state().file_dialog_open());
+    assert!(h.state_mut().session.set_active(1));
+    files.answer(Picked::Paths(vec!["/pics/new.psd".into()]));
+    h.run_steps(6);
+    assert!(h.state().save_all.is_none());
+    assert_eq!(h.state().session.active().map(|d| d.doc.id), Some(start));
+    h.state_mut().run("file.close", json!({})).unwrap();
+    assert_eq!(h.state().session.active().map(|d| d.doc.id), Some(chosen));
+}
+
+#[test]
 fn a_cancelled_save_skips_its_document_and_is_reported() {
     let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
     let mut h = app_with(files.clone(), &[(None, true), (Some("/pics/a.psd"), true)], &written);
@@ -171,6 +189,101 @@ fn a_document_whose_file_a_later_save_took_is_reported_unsaved() {
         let name = h.state().session.documents().iter().find(|d| d.doc.id == first).map(|d| d.doc.name.clone()).expect("still open");
         let reported = h.state().ui.notices.iter().any(|n| n.tone == Tone::Bad && n.lines == [name.clone()]);
         assert!(reported, "first saved: {first_dirty}: the first document, now without its file, is named: {:?}", h.state().ui.notices);
+    }
+}
+
+/// The same when the later save has stopped waiting to hear whose file it wrote (#32920): the report waits for it.
+#[test]
+fn the_report_waits_to_hear_whose_file_a_save_took() {
+    static ANSWER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    fn same_file(own: &str, _: &str) -> Option<bool> {
+        while !ANSWER.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        Some(own == "/link/a.psd")
+    }
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let mut h = app_with(files.clone(), &[(Some("/link/a.psd"), false), (None, true), (Some("/share/c.psd"), true)], &written);
+    h.state_mut().other_files.same_file = same_file;
+    let name = h.state().session.documents()[0].doc.name.clone();
+    save_all(&mut h);
+    files.answer(Picked::Paths(vec!["/pics/a.psd".into()]));
+    h.run_steps(6);
+    assert_eq!(*written.borrow(), ["/pics/a.psd"]);
+    assert!(h.state().save_all.is_some(), "not reported while it is not known");
+    assert!(!h.state().file_dialog_open(), "the last document has a file of its own, and waits to hear that");
+    ANSWER.store(true, std::sync::atomic::Ordering::SeqCst);
+    while !h.state().other_files.is_idle() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.state_mut().poll_other_files();
+    }
+    h.run_steps(6);
+    assert_eq!(*written.borrow(), ["/pics/a.psd", "/share/c.psd"]);
+    assert!(h.state().save_all.is_none());
+    let reported = h.state().ui.notices.iter().any(|n| n.tone == Tone::Bad && n.lines == [name.clone()]);
+    assert!(reported, "the document that lost its file is named: {:?}", h.state().ui.notices);
+}
+
+/// Esc ends the wait for a file that has not answered: a document the run saved, and a later save may have written over, is not
+/// known to be saved, so it is not counted as saved and is named.
+#[test]
+fn a_saved_document_still_held_when_esc_ends_the_run_is_reported_unsaved() {
+    fn silent(_: &str, _: &str) -> Option<bool> {
+        loop {
+            std::thread::park();
+        }
+    }
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let mut h = app_with(files.clone(), &[(Some("/link/a.psd"), true), (None, true)], &written);
+    h.state_mut().other_files.same_file = silent;
+    let first = h.state().session.documents()[0].doc.id;
+    save_all(&mut h);
+    files.answer(Picked::Paths(vec!["/pics/a.psd".into()]));
+    h.run_steps(6);
+    assert!(h.state().save_all.is_some(), "the run waits to hear about the first document's file");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().save_all.is_none());
+    assert_eq!(*written.borrow(), ["/link/a.psd", "/pics/a.psd"]);
+    assert!(h.state().ui.status_error, "{}", h.state().ui.status);
+    assert!(h.state().ui.status.contains("Documents saved: 1. Not saved: 1"), "only the second counts: {}", h.state().ui.status);
+    // A save names the document after its file.
+    let name = h.state().session.documents().iter().find(|d| d.doc.id == first).map(|d| d.doc.name.clone()).expect("still open");
+    let reported = h.state().ui.notices.iter().any(|n| n.tone == Tone::Bad && n.lines == [name.clone()]);
+    assert!(reported, "the held document is named: {:?}", h.state().ui.notices);
+}
+
+/// A file that never answers can be given up with Esc, and one that cannot be read is not waited for: the run ends, and a
+/// document without edits is neither saved nor reported.
+#[test]
+fn a_file_that_does_not_answer_does_not_keep_save_all_running() {
+    fn silent(_: &str, _: &str) -> Option<bool> {
+        loop {
+            std::thread::park();
+        }
+    }
+    fn unread(_: &str, _: &str) -> Option<bool> {
+        None
+    }
+    for (same_file, esc) in [(silent as fn(&str, &str) -> Option<bool>, true), (unread, false)] {
+        let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+        let mut h = app_with(files, &[(Some("/share/a.psd"), false), (Some("/pics/b.psd"), true)], &written);
+        h.state_mut().other_files.same_file = same_file;
+        save_all(&mut h);
+        assert_eq!(h.state().save_all.is_some(), esc);
+        if esc {
+            h.key_press(egui::Key::Escape);
+            h.run_steps(3);
+        }
+        assert!(h.state().save_all.is_none());
+        assert_eq!(*written.borrow(), ["/pics/b.psd"]);
+        assert_eq!(dirty(&h), [true, false], "the first is held, so closing it asks");
+        assert!(!h.state().ui.notices.iter().any(|n| n.tone == Tone::Bad), "{:?}", h.state().ui.notices);
+        h.state_mut().session.set_active(0);
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, "file.save", json!({})).unwrap();
+        assert!(h.state().file_dialog_open(), "its own Save asks for a name");
+        assert_eq!(written.borrow().len(), 1);
     }
 }
 
@@ -404,6 +517,23 @@ fn a_save_of_its_own_right_after_a_format_prompt_answers_stays_in_the_recording(
     assert!(saves[0].params.get("tiffCompression").is_none(), "the user's plain save is kept, not the run's TIFF save: {saves:?}");
 }
 
+/// Contents saved as a flat file that can no longer hold them: Save updates the smart object and
+/// then asks for a file name, since that file is still out of date (#27790).
+#[test]
+fn save_asks_for_a_file_when_the_contents_own_file_is_out_of_date() {
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let mut h = app_with(files, &[(Some("/pics/parent.psd"), false)], &written);
+    let app = h.state_mut();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("layer.smartObjects.editContents", json!({})).unwrap();
+    app.session.active_mut().unwrap().path = Some("/pics/contents.png".into());
+    app.run("layer.new.layer", json!({})).unwrap();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(app, &ctx, "file.save", json!({})).unwrap();
+    assert!(app.file_dialog_open(), "a name is asked for");
+    assert!(app.session.active().unwrap().is_dirty());
+}
+
 /// An Edit Contents document saves back into its smart object, which journals Save Contents, not
 /// `file.save`: that step stays out of the recording too.
 #[test]
@@ -429,4 +559,57 @@ fn recording_leaves_out_an_edit_contents_document_saved_into_its_smart_object() 
     let steps: Vec<&str> = action.steps.iter().map(|s| s.command.as_str()).collect();
     let saves = ["file.save", "file.saveAs", "layer.smartObjects.saveContents"];
     assert!(!steps.iter().any(|id| saves.contains(id)), "no save is recorded: {steps:?}");
+}
+
+/// Contents saved as a flat file of their own save into the smart object and then ask for a file
+/// name: the dialog's answer is a second save of the run, and stays out of the recording too.
+#[test]
+fn recording_leaves_out_an_edit_contents_document_saved_into_its_smart_object_and_its_own_file() {
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let mut h = app_with(files.clone(), &[(Some("/pics/parent.psd"), false)], &written);
+    let app = h.state_mut();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let parent = app.session.active_mut().unwrap();
+    parent.saved_revision = parent.revision;
+    app.run("layer.smartObjects.editContents", json!({})).unwrap();
+    app.session.active_mut().unwrap().path = Some("/pics/contents.png".into());
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.sync_views();
+    h.state_mut().run("actions.record", json!({"name": "Saves"})).unwrap();
+    save_all(&mut h);
+    assert!(h.state().file_dialog_open(), "the contents' own file is out of date: a name is asked for");
+    files.answer(Picked::Paths(vec!["/pics/contents.psd".into()]));
+    h.run_steps(6);
+    assert!(h.state().save_all.is_none());
+    assert_eq!(*written.borrow(), ["/pics/contents.psd"], "the answer wrote the contents' file");
+    h.state_mut().run("actions.stop", json!({})).unwrap();
+    let action = h.state().session.actions().list.actions().iter().find(|a| a.name == "Saves").expect("recorded");
+    let steps: Vec<&str> = action.steps.iter().map(|s| s.command.as_str()).collect();
+    let saves = ["file.save", "file.saveAs", "layer.smartObjects.saveContents"];
+    assert!(!steps.iter().any(|id| saves.contains(id)), "no save is recorded: {steps:?}");
+}
+
+/// A cancelled Save dialog after the smart object was updated leaves the contents' file unsaved,
+/// which the report names.
+#[test]
+fn a_cancelled_dialog_after_saving_into_the_smart_object_is_reported() {
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let mut h = app_with(files.clone(), &[(Some("/pics/parent.psd"), false)], &written);
+    let app = h.state_mut();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let parent = app.session.active_mut().unwrap();
+    parent.saved_revision = parent.revision;
+    app.run("layer.smartObjects.editContents", json!({})).unwrap();
+    app.session.active_mut().unwrap().path = Some("/pics/contents.png".into());
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.sync_views();
+    let contents = h.state().session.active().unwrap().doc.name.clone();
+    h.state_mut().services.write_unconfirmed = true;
+    save_all(&mut h);
+    files.answer(Picked::Cancelled);
+    h.run_steps(6);
+    assert!(h.state().save_all.is_none());
+    assert!(h.state().ui.status_error, "{}", h.state().ui.status);
+    let reported = h.state().ui.notices.iter().any(|n| n.tone == Tone::Bad && n.lines.contains(&contents));
+    assert!(reported, "a notice names the unsaved contents: {:?}", h.state().ui.notices);
 }

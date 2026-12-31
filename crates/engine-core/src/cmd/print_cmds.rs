@@ -9,7 +9,7 @@
 //! explicit output path. Shared spooler transport files are private and automatically removed.
 //!
 //! Where `lp` is not on the path (a Flatpak has none), the job goes to CUPS over IPP in-process
-//! (`photocraft-ipp`, through the sandbox's `--socket=cups`), and when no print server or no
+//! (`craft_print::cups`, through the sandbox's `--socket=cups`), and when no print server or no
 //! printer is reachable, to the app's spooler, the XDG Print portal (`PrintExt::print_spooler`;
 //! `PHOTOCRAFT_PRINT_PORTAL=1` prefers it, `=0` removes it). `"printServer"` names a server for
 //! one job and always takes the IPP route; `file.printers` lists the queues (#2728).
@@ -18,6 +18,7 @@
 //! PostScript file (`m`/`L`/`C` path construction, `n`/`N` unpainted closed/open paths, `*u`/`*U`
 //! compound paths), following the public PostScript Language Reference and the AI3 format notes.
 
+use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 
 mod windows_marks;
@@ -427,18 +428,19 @@ fn system_spooler() -> Option<&'static str> {
 /// The printer a job goes to: the one asked for when the server knows it, else the default,
 /// else the only one; otherwise an error that names what there is.
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
-fn resolve_printer(requested: Option<&str>, default: Option<&str>, printers: &[photocraft_ipp::Printer]) -> std::result::Result<String, SpoolError> {
+fn resolve_printer(requested: Option<&str>, default: Option<&str>, printers: &[craft_print::cups::Queue]) -> std::result::Result<String, SpoolError> {
     let names: Vec<&str> = printers.iter().map(|p| p.name.as_str()).collect();
     let known = |n: &str| names.iter().find(|k| k.eq_ignore_ascii_case(n)).map(|k| (*k).to_string());
     if let Some(r) = requested {
         let choices = if names.is_empty() { "none".to_string() } else { names.join(", ") };
         return known(r).ok_or_else(|| SpoolError::Failed(format!("no printer called `{r}`; the print server knows: {choices}")));
     }
+    // With no printer listed there is nothing a job could be redirected to, so the app's own fallback may run.
     if printers.is_empty() {
         return Err(SpoolError::NoRoute("no printer is set up on this computer; add one in the system settings, or print to PDF".into()));
     }
-    if let Some(d) = default.and_then(known) {
-        return Ok(d);
+    if let Some(default) = default {
+        return known(default).ok_or_else(|| SpoolError::Failed(format!("default printer `{default}` is unavailable; choose a printer explicitly")));
     }
     match names.as_slice() {
         [only] => Ok((*only).to_string()),
@@ -447,33 +449,95 @@ fn resolve_printer(requested: Option<&str>, default: Option<&str>, printers: &[p
 }
 
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
-fn cups_server(named: Option<&str>) -> std::result::Result<photocraft_ipp::Endpoint, SpoolError> {
-    match named {
-        Some(server) => {
-            let ep = photocraft_ipp::Endpoint::parse(server);
-            if !ep.reachable() {
-                return Err(SpoolError::Failed(format!("no print server at {ep}")));
-            }
-            Ok(ep)
+const LOCAL_CUPS_CANDIDATES: [&str; 5] = ["/run/cups/cups.sock", "/var/run/cups/cups.sock", "/private/var/run/cupsd", "localhost:631", "127.0.0.1:631"];
+
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
+fn cups_server(named: Option<&str>) -> std::result::Result<craft_print::cups::Server, SpoolError> {
+    use craft_print::cups::{Server, reachable};
+    let explicit = named.map(str::to_owned).or_else(|| std::env::var_os("CUPS_SERVER").filter(|v| !v.is_empty()).map(|v| v.to_string_lossy().into_owned()));
+    if let Some(server) = explicit {
+        let ep = Server::parse(&server).map_err(|e| if named.is_some() { SpoolError::Failed(e.to_string()) } else { SpoolError::NoRoute(e.to_string()) })?;
+        if !reachable(&ep) {
+            return Err(if named.is_some() {
+                SpoolError::Failed(format!("no print server at {server}"))
+            } else {
+                SpoolError::NoRoute("no print server: CUPS is not running, or not reachable from this sandbox; print to PDF instead".into())
+            });
         }
-        None => photocraft_ipp::Endpoint::detect()
-            .ok_or_else(|| SpoolError::NoRoute("no print server: CUPS is not running, or not reachable from this sandbox; print to PDF instead".into())),
+        return Ok(ep);
     }
+    // Keep PhotoCraft's local route preference; the shared transport owns connection and wire IO.
+    first_local_cups(reachable)
+        .ok_or_else(|| SpoolError::NoRoute("no print server: CUPS is not running, or not reachable from this sandbox; print to PDF instead".into()))
+}
+
+/// The first local CUPS route, in PhotoCraft's preference order, that `is_reachable` accepts.
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
+fn first_local_cups(is_reachable: impl Fn(&craft_print::cups::Server) -> bool) -> Option<craft_print::cups::Server> {
+    LOCAL_CUPS_CANDIDATES.into_iter().filter_map(|candidate| craft_print::cups::Server::parse(candidate).ok()).find(|server| is_reachable(server))
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
+fn cups_server_name(server: &craft_print::cups::Server) -> String {
+    match server {
+        craft_print::cups::Server::Unix(path) => path.display().to_string(),
+        craft_print::cups::Server::Tcp(address) => address.to_string(),
+        craft_print::cups::Server::Named(host, port) if host.contains(':') => format!("[{host}]:{port}"),
+        craft_print::cups::Server::Named(host, port) => format!("{host}:{port}"),
+    }
+}
+
+// Discovery may show a partial list, but automatic submission must not mistake
+// missing class/default metadata for proof that one visible printer is the only choice.
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
+struct CupsPrinters {
+    queues: Vec<craft_print::cups::Queue>,
+    default: std::result::Result<Option<String>, craft_print::Error>,
+    classes_complete: bool,
+}
+
+// Optional class/default lookup failures do not hide the primary printer list.
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
+fn cups_printers(server: &craft_print::cups::Server) -> std::result::Result<CupsPrinters, craft_print::Error> {
+    let endpoints = std::slice::from_ref(server);
+    // Retain large-fleet discovery within the shared one-MiB response bound.
+    // The record ceiling is explicit; no reply is silently truncated.
+    let mut printers = craft_print::cups::queues_at_with_limit(endpoints, false, 65_536)?;
+    let classes = craft_print::cups::queues_at_with_limit(endpoints, true, 65_536);
+    let classes_complete = classes.is_ok();
+    printers.extend(classes.unwrap_or_default());
+    let default = craft_print::cups::default_at(endpoints);
+    for printer in &mut printers {
+        printer.is_default = default.as_ref().ok().and_then(|name| name.as_deref()) == Some(printer.name.as_str());
+    }
+    Ok(CupsPrinters { queues: printers, default, classes_complete })
 }
 
 /// The IPP route: the job to the system's (or the named) CUPS server.
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 fn cups_spool(job: &PrintJob) -> std::result::Result<String, SpoolError> {
-    let failed = |e: photocraft_ipp::Error| SpoolError::Failed(e.to_string());
+    let failed = |e: craft_print::Error| SpoolError::Failed(e.to_string());
     let ep = cups_server(job.server.as_deref())?;
-    let printers = photocraft_ipp::printers(&ep).map_err(failed)?;
-    let default = printers.iter().find(|p| p.is_default).map(|p| p.name.clone());
+    let listing = cups_printers(&ep).map_err(failed)?;
+    let default = if job.printer.is_none() {
+        if !listing.classes_complete {
+            return Err(SpoolError::Failed("cannot verify the printer list; choose a printer explicitly".into()));
+        }
+        listing.default.map_err(failed)?
+    } else {
+        // A known explicit destination does not depend on optional default metadata.
+        None
+    };
+    let printers = listing.queues;
     let printer = resolve_printer(job.printer.as_deref(), default.as_deref(), &printers)?;
     let is_class = printers.iter().any(|p| p.name == printer && p.is_class);
     let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_else(|_| "photocraft".into());
-    let id = photocraft_ipp::print_job(
-        &ep,
-        &photocraft_ipp::Job { printer: &printer, is_class, title: &job.title, user: &user, copies: job.copies, document: &job.pdf, format: "application/pdf" },
+    let id = craft_print::cups::submit_as_at(
+        std::slice::from_ref(&ep),
+        &craft_print::cups::Destination { name: printer.clone(), is_class },
+        &job.pdf,
+        &craft_print::Job { printer: Some(printer.clone()), title: job.title.clone(), copies: job.copies, ..Default::default() },
+        &user,
     )
     .map_err(failed)?;
     Ok(format!("job {id} on {printer}"))
@@ -514,7 +578,7 @@ fn system_printers(s: &mut Session, p: &Value) -> Result<Value> {
                 return Ok(json!({"server": Value::Null, "default": Value::Null, "printers": [], "note": why}));
             }
         };
-        let list = photocraft_ipp::printers(&ep).map_err(other)?;
+        let list = cups_printers(&ep).map_err(other)?.queues;
         let default = list.iter().find(|p| p.is_default).map(|p| p.name.clone());
         let printers: Vec<Value> = list
             .iter()
@@ -522,7 +586,7 @@ fn system_printers(s: &mut Session, p: &Value) -> Result<Value> {
                 json!({"name": p.name, "info": p.info, "state": match p.state { 4 => "printing", 5 => "stopped", _ => "idle" }, "acceptingJobs": p.accepting_jobs, "default": p.is_default, "class": p.is_class})
             })
             .collect();
-        Ok(json!({"server": ep.to_string(), "default": default, "printers": printers}))
+        Ok(json!({"server": cups_server_name(&ep), "default": default, "printers": printers}))
     }
     #[cfg(not(all(not(target_arch = "wasm32"), not(target_os = "windows"))))]
     {
@@ -1284,11 +1348,13 @@ fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &st
                 // a closed source has no document left to modify, as for background saves.
                 let viewed = s.active().map(|st| st.doc.id);
                 if let Some(index) = s.documents().iter().position(|st| st.doc.id == doc_id) {
+                    let used = s.use_order();
                     s.set_active(index);
                     crate::automate_cmds::fire_event(s, "print");
                     if let Some(index) = viewed.and_then(|id| s.documents().iter().position(|st| st.doc.id == id)) {
                         s.set_active(index);
                     }
+                    s.restore_use_order(used);
                 }
                 Ok(result)
             },
@@ -1341,7 +1407,7 @@ fn driver_printable(p: &Value) -> Option<Value> {
 }
 
 /// The document's tab title without a view (#14142): "name (Layer 1, RGB/8)", the name, the active layer unless it
-/// is the Background, and the mode and depth, as the tab shows them for a document at the given zoom.
+/// is the Background, and the mode or the targeted channel with the depth, as the tab shows them.
 fn headless_title(d: &crate::DocState) -> String {
     let doc = &d.doc;
     let layer = d.active_layer.and_then(|id| doc.layer(id)).filter(|l| !doc.is_background(l.id)).map(|l| format!("{}, ", l.name)).unwrap_or_default();
@@ -1355,7 +1421,7 @@ fn label_text(d: &crate::DocState, p: &Value) -> Option<String> {
         return None;
     }
     let title = p.get("labelText").and_then(Value::as_str).filter(|t| !t.is_empty()).map_or_else(|| headless_title(d), str::to_string);
-    Some(if d.is_dirty() { format!("{title} *") } else { title })
+    Some(if !d.at_saved_revision() { format!("{title} *") } else { title })
 }
 
 /// Lays out and renders the print page as a PDF for `cmd` and, when the params ask for it, sends
@@ -1964,8 +2030,14 @@ struct Links<'a> {
     refused: &'a dyn Fn(&str) -> bool,
     /// (the link's path, its copy's path once installed)
     copied: Vec<(String, String)>,
+    /// Indexes of `copied` (copy path by link path, and the copies' lower-case names) and of
+    /// `missing`: a document names many links, and scanning the lists for every layer made
+    /// packaging quadratic in their number.
+    copied_by_source: HashMap<String, String>,
+    copied_names: HashSet<String>,
     /// Links that could not be copied, or whose use inside embedded contents could not be pointed at the copy.
     missing: Vec<String>,
+    missing_set: HashSet<String>,
     /// Warnings from writing embedded contents back.
     warnings: Vec<String>,
     /// What `relink_embedded` made of contents already seen in this run, by the bytes' `Arc` pointer, the name and
@@ -1981,18 +2053,25 @@ type Relinked = (Option<std::sync::Arc<Vec<u8>>>, Vec<String>);
 type EmbeddedDone = (std::sync::Arc<Vec<u8>>, Relinked);
 
 impl Links<'_> {
+    /// Lists `path` as missing, once.
+    fn miss(&mut self, path: &str) {
+        if self.missing_set.insert(path.to_string()) {
+            self.missing.push(path.to_string());
+        }
+    }
+
     /// The path of the copy of the file `path` links to, copying it first when it has none yet; `None` when it can't
     /// be copied, which is then listed as missing.
     fn copy(&mut self, path: &str) -> Result<Option<String>> {
-        if let Some((_, t)) = self.copied.iter().find(|(src, _)| src == path) {
+        if let Some(t) = self.copied_by_source.get(path) {
             return Ok(Some(t.clone()));
         }
-        if self.missing.iter().any(|m| m == path) {
+        if self.missing_set.contains(path) {
             return Ok(None);
         }
         // A path that is not followed is packaged as missing, like a file that is gone.
         let Ok(file) = crate::doc_path::resolve_in(path, self.document) else {
-            self.missing.push(path.to_string());
+            self.miss(path);
             return Ok(None);
         };
         // A name no earlier copy has, ignoring case (macOS and Windows folders do): a
@@ -2000,8 +2079,8 @@ impl Links<'_> {
         // already in the folder's `Links` keeps.
         let (links_dir, build_links, own) = (self.links_dir, self.build_links, self.own);
         let base = file_name(path);
-        let taken = |copied: &[(String, String)], n: &str| {
-            copied.iter().any(|(_, t)| file_name(t).to_lowercase() == n.to_lowercase())
+        let taken = |n: &str| {
+            self.copied_names.contains(&n.to_lowercase())
                 || own.iter().any(|(name, f)| *name == n.to_lowercase() && *f != file)
                 || std::path::Path::new(&join(build_links, n)).exists()
                 || std::fs::read_dir(build_links)
@@ -2018,7 +2097,7 @@ impl Links<'_> {
             _ => (base.as_str(), String::new()),
         };
         let mut n = 1usize;
-        while taken(&self.copied, &fname) {
+        while taken(&fname) {
             fname = format!("{clash_stem}_{n}{clash_ext}");
             n += 1;
         }
@@ -2029,7 +2108,7 @@ impl Links<'_> {
         // command the renderer reads the file with too. `file.package` sees its own params
         // (a gate may approve it by `dir`) with the link's `path` added.
         if (self.refused)(path) || (self.refused)(&file.to_string_lossy()) {
-            self.missing.push(path.to_string());
+            self.miss(path);
             return Ok(None);
         }
         // Only a file PhotoCraft can place is copied; anything else is packaged as missing.
@@ -2037,10 +2116,12 @@ impl Links<'_> {
             Some(bytes) => {
                 write_file(&join(build_links, &fname), &bytes)?;
                 self.copied.push((path.to_string(), t.clone()));
+                self.copied_by_source.insert(path.to_string(), t.clone());
+                self.copied_names.insert(fname.to_lowercase());
                 Ok(Some(t))
             }
             None => {
-                self.missing.push(path.to_string());
+                self.miss(path);
                 Ok(None)
             }
         }
@@ -2123,6 +2204,9 @@ impl Links<'_> {
                 layer.name = format!("{new}{rest}");
             }
         }
+        // Preserve the names chosen above through the temporary relink, just
+        // as for a file URL in the top-level document.
+        let names: Vec<_> = relinks.iter().map(|(id, _, _)| inner.layer(*id).map(|l| l.name.clone())).collect();
         let mut t = Session::new();
         t.add_document(inner, None);
         // Relinked to the copies where they are now (relinking reads them), then pointed at where they will be: the
@@ -2136,11 +2220,14 @@ impl Links<'_> {
             t.active().and_then(|d| {
                 // Only the native format is decoded here, and it keeps the links.
                 let mut doc = (*d.doc).clone();
-                for (id, path, _) in &relinks {
+                for ((id, path, _), chosen) in relinks.iter().zip(names) {
                     if let Some(layer) = doc.layer_mut(*id)
                         && let LayerContent::Smart(so) = &mut layer.content
                     {
                         so.source = SmartSource::Linked { path: path.clone() };
+                        if let Some(name) = chosen {
+                            layer.name = name;
+                        }
                     }
                 }
                 crate::file_cmds::encode(&doc, name, None).ok()
@@ -2156,9 +2243,7 @@ impl Links<'_> {
             None => {
                 // Left as it is, the contents still reach every link inside them, at any depth.
                 for src in &used {
-                    if !self.missing.contains(src) {
-                        self.missing.push(src.clone());
-                    }
+                    self.miss(src);
                 }
                 Ok((None, used))
             }
@@ -2246,7 +2331,8 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
     let dir = crate::file_cmds::forward_slashes(dir);
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let doc = (*d.doc).clone();
-    let document = d.path.clone();
+    // Relative links in an Edit Contents document resolve as they do when it renders (#12239).
+    let document = d.link_path().map(str::to_string);
     let name = stem(&d.path.clone().unwrap_or_else(|| doc.name.clone()));
     // The native format keeps external links; our PSD writer has no `lnkE` (external linked
     // file) support yet, so a PSD package would embed or flatten them.
@@ -2337,7 +2423,10 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
         own: &own,
         refused,
         copied: Vec::new(),
+        copied_by_source: HashMap::new(),
+        copied_names: HashSet::new(),
         missing: Vec::new(),
+        missing_set: HashSet::new(),
         warnings: Vec::new(),
         embedded_done: std::collections::HashMap::new(),
     };
@@ -2380,6 +2469,9 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
             layer.name = format!("{new}{rest}");
         }
     }
+    // The package policy above already chose the names. Relinking the temporary
+    // copies can change them again, e.g. when a file URL becomes a disk path.
+    let names: Vec<_> = relinks.iter().filter_map(|(id, _)| doc.layer(*id).map(|l| (*id, l.name.clone()))).collect();
     let mut t = Session::new();
     t.add_document(doc, None);
     // Relinked to the copies where they are now (relinking reads them), then pointed at where
@@ -2389,6 +2481,11 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
         t.execute("layer.smartObjects.relinkToFile", json!({"layer": id.0, "path": built}))?;
     }
     let mut pdoc = (*t.active().ok_or(EngineError::NoDocument)?.doc).clone();
+    for (id, name) in names {
+        if let Some(layer) = pdoc.layer_mut(id) {
+            layer.name = name;
+        }
+    }
     // Only the native format keeps the links; PSD and PSB embed the files, which are read while
     // the document is written, so there they stay at the copies that exist now.
     for (id, path) in relinks.iter().filter(|_| ext == "pcraft") {

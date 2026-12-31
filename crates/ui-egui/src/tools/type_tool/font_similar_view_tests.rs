@@ -81,17 +81,6 @@ fn disclosures(h: &AppHarness, family: &str) -> Vec<Option<bool>> {
 }
 
 #[test]
-fn with_no_row_hovered_the_view_names_the_current_font() {
-    let mut h = type_tool_harness();
-    open_list(&mut h, None);
-    assert_eq!(reference_line(&h), None, "no reference is named while the view is off");
-    toggle_similar(&mut h);
-    assert_eq!(kept_reference(&h).as_deref(), Some("Inter"), "the view compares with the layer's font");
-    let line = reference_line(&h).expect("the popup names the reference family");
-    assert!(line.contains("Similar to Inter"), "the line names the current font: {line:?}");
-}
-
-#[test]
 fn the_view_names_the_row_the_pointer_hovered() {
     let mut h = type_tool_harness();
     open_list(&mut h, Some("JetBrains"));
@@ -107,20 +96,29 @@ fn the_view_names_the_row_the_pointer_hovered() {
 }
 
 #[test]
-fn the_view_collapses_the_classes_and_disables_two_toggles_until_it_is_off() {
+fn the_view_names_the_current_font_and_drops_the_classes_the_toggles_and_the_disclosures_until_it_is_off() {
     let mut h = type_tool_harness();
+    // The unfiltered list: a search lists "Family Style" rows, which never have a disclosure.
     open_list(&mut h, None);
+    assert_eq!(reference_line(&h), None, "no reference is named while the view is off");
     assert!(shows(&h, ALL_CLASSES), "the class column shows before the view");
     for label in [VARIABLE, FAVORITES, COLLAPSE] {
         assert!(!disabled(&h, label), "{label} takes a press before the view");
     }
+    assert!(disclosures(&h, "Inter").iter().any(Option::is_some), "Inter, with several styles, can open outside the view");
 
     toggle_similar(&mut h);
-    assert!(kept_reference(&h).is_some(), "the view is on");
+    assert_eq!(kept_reference(&h).as_deref(), Some("Inter"), "with no row hovered the view compares with the layer's font");
+    let line = reference_line(&h).expect("the popup names the reference family");
+    assert!(line.contains("Similar to Inter"), "the line names the current font: {line:?}");
     assert!(!shows(&h, ALL_CLASSES), "the class column is collapsed in the view");
     for label in [VARIABLE, FAVORITES, COLLAPSE] {
         assert!(disabled(&h, label), "{label} is disabled in the view");
     }
+    // The reference family is listed in the view (first when it can be compared, else among the unranked rows).
+    let rows = disclosures(&h, "Inter");
+    assert!(!rows.is_empty(), "the view lists Inter");
+    assert!(rows.iter().all(Option::is_none), "no row opens in the view: {rows:?}");
 
     toggle_similar(&mut h);
     assert_eq!(kept_reference(&h), None, "the view is off");
@@ -129,22 +127,5 @@ fn the_view_collapses_the_classes_and_disables_two_toggles_until_it_is_off() {
     for label in [VARIABLE, FAVORITES, COLLAPSE] {
         assert!(!disabled(&h, label), "{label} takes a press again");
     }
-}
-
-#[test]
-fn rows_have_no_disclosure_in_the_view() {
-    let mut h = type_tool_harness();
-    // The unfiltered list: a search lists "Family Style" rows, which never have a disclosure.
-    open_list(&mut h, None);
-    assert!(disclosures(&h, "Inter").iter().any(Option::is_some), "Inter, with several styles, can open outside the view");
-
-    toggle_similar(&mut h);
-    assert_eq!(kept_reference(&h).as_deref(), Some("Inter"));
-    // The reference family is listed in the view (first when it can be compared, else among the unranked rows).
-    let rows = disclosures(&h, "Inter");
-    assert!(!rows.is_empty(), "the view lists Inter");
-    assert!(rows.iter().all(Option::is_none), "no row opens in the view: {rows:?}");
-
-    toggle_similar(&mut h);
     assert!(disclosures(&h, "Inter").iter().any(Option::is_some), "the family can open again once the view is off");
 }

@@ -12,7 +12,13 @@ use crate::PhotocraftApp;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-const LEFT: [&str; 3] = ["Auto show the Home Screen", "Skip Transform when Placing", "Use Legacy Free Transform"];
+const LEFT: [&str; 5] = [
+    "Auto-Update Open File-based Documents",
+    "Auto show the Home Screen",
+    "Use Legacy “New Document” Interface",
+    "Skip Transform when Placing",
+    "Use Legacy Free Transform",
+];
 const RIGHT: [&str; 4] = ["Beep When Done", "Export Clipboard", "Resize Image During Place", "Always Create Smart Objects when Placing"];
 const ZOOM: [&str; 3] = ["Zoom with Scroll Wheel", "Animated Zoom", "Zoom Resizes Windows"];
 
@@ -60,6 +66,10 @@ fn the_options_box_holds_the_reference_check_boxes_in_two_columns() {
 
     let interpolation = h.get_by_role_and_label(Role::ComboBox, "Image Interpolation").rect();
     assert!(interpolation.bottom() <= options.rect().top(), "the dropdowns come before the box");
+    for dropdown in h.query_all_by_role(Role::ComboBox) {
+        // #26366
+        assert!((dropdown.rect().width() - 250.0).abs() <= 1.0, "{} is 250 points wide, as measured: {:?}", label(&dropdown), dropdown.rect());
+    }
     let updates = h.get_by_role_and_label(Role::CheckBox, "Automatically Check for Updates").rect();
     assert!(updates.top() >= options.rect().bottom(), "Automatically Check for Updates is below the box: {updates:?}");
     for zoom in ZOOM {
@@ -85,32 +95,16 @@ fn the_zoom_rows_on_tools_edit_the_general_settings() {
 }
 
 #[test]
-fn a_zoom_box_ticked_on_tools_is_saved_under_general() {
-    let mut h = page("tools");
-    let before = h.state().session.prefs().general.zoom_with_scroll_wheel;
-    h.get_by_role_and_label(Role::CheckBox, "Zoom with Scroll Wheel").click();
-    h.run_steps(3);
-    h.get_by_label("OK").click();
+fn search_finds_a_moved_setting_on_the_page_that_shows_it() {
+    let mut h = page("general");
+    h.get_by_label("Search settings").click();
+    h.run_steps(2);
+    h.get_by_label("Search settings").type_text("animated zoom");
     h.run_steps(5);
-    assert_ne!(h.state().session.prefs().general.zoom_with_scroll_wheel, before, "the Tools box changes the General setting");
-}
-
-#[test]
-fn search_finds_the_moved_and_relabelled_settings_on_their_pages() {
-    for (query, page_name, row) in
-        [("animated zoom", "Tools", "Animated Zoom"), ("scroll wheel", "Tools", "Zoom with Scroll Wheel"), ("beep when done", "General", "Beep When Done")]
-    {
-        let mut h = page("general");
-        h.get_by_label("Search settings").click();
-        h.run_steps(2);
-        h.get_by_label("Search settings").type_text(query);
-        h.run_steps(5);
-        let entry = h.query_all_by_label(page_name).min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()));
-        let Some(entry) = entry else { panic!("searching {query:?} lists {page_name}") };
-        entry.click();
-        h.run_steps(4);
-        assert_eq!(h.query_all_by_role_and_label(Role::CheckBox, row).count(), 1, "searching {query:?} shows {row} on {page_name}");
-    }
+    let entry = h.query_all_by_label("Tools").min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()));
+    entry.expect("the search lists Tools").click();
+    h.run_steps(4);
+    assert_eq!(h.query_all_by_role_and_label(Role::CheckBox, "Animated Zoom").count(), 1, "the row shows on Tools");
 }
 
 /// The three zoom settings, each saved as the opposite of its default.

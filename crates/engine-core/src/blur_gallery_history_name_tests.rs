@@ -1,5 +1,5 @@
 //! #29914: Field Blur on a pixel layer adds a History state named "Blur Gallery", as in the reference. On a smart
-//! object, on an alpha channel and for the other Blur Gallery filters the state keeps the filter's own name.
+//! object and on an alpha channel the state keeps the filter's own name, as the other Blur Gallery filters do there.
 
 use std::time::{Duration, Instant};
 
@@ -78,6 +78,9 @@ fn field_blur_on_an_alpha_channel_stays_field_blur() {
 
 #[test]
 fn the_other_blur_gallery_filters_keep_their_names() {
+    // On a layer's own pixels main names Iris Blur's state Blur Gallery too (#30460, measured); on a smart object
+    // it keeps its own name, like Field Blur.
     let mut s = session();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     assert_eq!(step(&mut s, "filter.blurGallery.irisBlur", json!({})), "Iris Blur");
 }

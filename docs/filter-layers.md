@@ -18,7 +18,9 @@ mode, layer mask, label and locks, and it can be reordered, grouped and deleted 
   (`Modify <filter> Layer`); Cancel leaves the layer as it was. The dialog's preview renders at
   full resolution while the document holds a filter layer: a filter's sizes are in document pixels.
 - A filter layer is never clipped: added or moved under a clipped layer, it goes above that
-  clipping group instead, which keeps its base.
+  clipping group instead, which keeps its base. The exception is Arrange with several layers
+  selected, which keeps their order: a selected clipped layer above a selected filter layer is
+  released, unless the selected layer right below it is of its clip group.
 - Commands: `layer.newFilterLayer.<family>.<filter>` (the filter's `filter.*` id without
   `filter.`, with that filter's parameters, and `"path"` to mask it with a path as a new adjustment
   layer takes it) and `layer.setFilterLayer`
@@ -68,7 +70,8 @@ pixels redraws the whole canvas, since a filter spreads a change beneath it.
 
 ## Current limits
 
-- A filter layer can't be clipped to the layer below it: Create Clipping Mask refuses it.
+- A filter layer can't be clipped to the layer below it: Create Clipping Mask refuses it,
+  and so does `layer.setProps` with `"clipped": true`.
 - Layer effects and knockout on a filter layer are not applied.
 - Each filter layer inside another's input composites the layers beneath it again for every
   tile, so the work doubles with each level. Past four levels (five or more filter layers stacked

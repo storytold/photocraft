@@ -517,7 +517,7 @@ fn light_adjustment_is_kept_verbatim_and_warned() {
     };
     let file = PsdFile::from_bytes(&document_to_psd(&doc).unwrap().to_bytes().unwrap()).unwrap();
     let (restored, warnings) = crate::psd_import::psd_to_document(&file);
-    assert!(warnings.iter().any(|w| w.contains("\"Light 1\"") && w.contains("Light settings")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains("\"Light 1\"") && w.contains("Light settings") && w.contains("a setting is missing")), "{warnings:?}");
     // Saving again preserves both payloads and includes zero padding in the CgEd length.
     let again = PsdFile::from_bytes(&document_to_psd(&restored).unwrap().to_bytes().unwrap()).unwrap();
     cged.resize(cged.len().next_multiple_of(4), 0);
@@ -730,6 +730,31 @@ fn psb_writes_long_length_blocks_as_8b64() {
     assert_eq!(blocks, vec![(*b"8BIM", *b"cinf", 8), (*b"8BIM", *b"pths", 8), (*b"8BIM", *b"Patt", 0)], "a PSD keeps 8BIM");
 }
 
+/// A document with every channel it can have keeps them all in a PSD, with or without
+/// transparency in the merged image, which takes no channel's room (#29077).
+#[test]
+fn a_full_document_keeps_every_alpha_channel() {
+    for transparent in [false, true] {
+        let mut doc = document(4, 4);
+        let mut layer = Layer::raster("Layer 1", doc.pixel_format());
+        let area = if transparent { photocraft_geom::Rect::new(1, 1, 2, 2) } else { doc.bounds() };
+        layer.surface_mut().unwrap().fill_rect(area, &[1.0, 0.0, 0.0, 1.0]);
+        doc.layers.push(layer);
+        let names: Vec<String> = (1..=photocraft_doc::MAX_CHANNELS - 3).map(|n| format!("Alpha {n}")).collect();
+        for (i, name) in names.iter().enumerate() {
+            let mut surface = photocraft_raster::Surface::new(PixelFormat::GRAY8);
+            surface.write_pixel(i as i32 % 4, 0, &[1.0]);
+            doc.channels.push(photocraft_doc::AlphaChannel::new(name.clone(), surface));
+        }
+        let (file, warnings) = document_to_psd_with(&doc, &PsdExportOptions::default()).unwrap();
+        assert_eq!((file.merged_has_alpha(), warnings), (transparent, Vec::new()));
+        let back = crate::import("full.psd", &file.to_bytes().unwrap()).unwrap().document;
+        assert_eq!(back.channels.iter().map(|c| c.name.clone()).collect::<Vec<_>>(), names, "transparent: {transparent}");
+        let last = names.len() - 1;
+        assert_eq!(back.channels[last].surface.pixel(last as i32 % 4, 0), vec![1.0], "transparent: {transparent}");
+    }
+}
+
 /// A layered document with transparency in the merged image and an alpha channel: the name
 /// and DisplayInfo resources hold one entry per extra channel, the merged transparency first,
 /// as in every file Photoshop opens (one short, Photoshop 27.11 refused the file with "Could
@@ -789,6 +814,7 @@ fn writer(doc: &Document) -> Ex<'static> {
         patterns: Vec::new(),
         pattern_space: photocraft_compose::pattern::PatternSpace::of_pixels(doc),
         background: None,
+        index_layer_locks: None,
     }
 }
 
@@ -955,9 +981,11 @@ fn a_linked_fifo_is_not_read() {
         psd_raw: None,
         filters_enabled: true,
         filter_mask: None,
+        filter_mask_deleted: false,
         warp: None,
         stack_mode: None,
         interpolation: Default::default(),
+        drawn_interpolation: None,
         perspective: None,
         vector_preview: None,
         svgz_as_vector: false,
@@ -1262,4 +1290,28 @@ fn embed_icc_off_writes_no_profile_resource_for_an_indexed_document() {
         assert_eq!((off.header.color_mode, off.header.version == Version::Psb), (PsdMode::Indexed, force_psb));
         assert!(!off.resources.iter().any(|r| r.id == ids::ICC_PROFILE), "psb {force_psb}: off");
     }
+}
+
+/// Copies of a smart object share their contents: the scan for video layers reads each once, however many copies hold it.
+#[test]
+fn the_scan_for_video_in_smart_objects_reads_shared_contents_once() {
+    let fmt = PixelFormat::new(ColorMode::Rgb, SampleType::U8, true);
+    let mut doc = Document::new("contents", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    doc.layers = vec![photocraft_doc::Layer::raster("a", fmt)].into();
+    for _ in 0..4 {
+        let bytes = std::sync::Arc::new(photocraft_format::save_to_bytes(&doc, &Default::default()).unwrap());
+        let copy = |_| {
+            let source = photocraft_doc::SmartSource::Embedded { file_name: "contents.pcraft".into(), bytes: bytes.clone() };
+            photocraft_doc::Layer::new("smart", LayerContent::Smart(photocraft_doc::SmartObject::new(source, photocraft_geom::Affine::IDENTITY, None)))
+        };
+        doc.layers = (0..6).map(copy).collect::<Vec<_>>().into();
+    }
+    let mut scan = super::document::VideoScan::new(&Interrupt::NONE);
+    assert!(!scan.inside(&doc, 0));
+    assert_eq!(scan.seen.len(), 4, "one read per level, not one per copy");
+
+    let cancelled = || true;
+    let ctl = Interrupt::cancel_only(&cancelled);
+    let mut scan = super::document::VideoScan::new(&ctl);
+    assert!(!scan.inside(&doc, 0) && scan.seen.is_empty(), "a cancelled export reads nothing");
 }
