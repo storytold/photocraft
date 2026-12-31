@@ -19,7 +19,7 @@ fn session() -> Session {
     s
 }
 
-/// A blank video layer of three frames, the first one shown.
+/// A five-second blank video layer grown from a three-frame timeline, with the first frame shown.
 fn blank() -> Session {
     let mut s = session();
     s.execute("timeline.create", json!({"duration": 3, "fps": 24})).unwrap();

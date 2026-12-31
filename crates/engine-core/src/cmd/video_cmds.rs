@@ -457,7 +457,7 @@ fn new_blank(s: &mut Session, _p: &Value) -> Result<Value> {
         let n = t.duration.max(five_seconds);
         // A loaded timeline's duration bypasses the validation of timeline.create / setProps.
         if n > crate::timeline_cmds::MAX_DURATION {
-            return Err(EngineError::Other(format!("the timeline is {n} frames; a video layer is limited to {} frames", crate::timeline_cmds::MAX_DURATION)));
+            return Err(EngineError::Other(format!("the new video layer would exceed the limit of {} frames", crate::timeline_cmds::MAX_DURATION)));
         }
         grow_duration(t, n);
         let frames: Vec<Surface> = (0..n).map(|_| Surface::new(fmt)).collect();
