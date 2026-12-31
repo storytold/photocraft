@@ -166,8 +166,11 @@ fn doc(s: &Session) -> &Document {
     &s.active().unwrap().doc
 }
 
+/// History length, mode, depth, layer count, channel count, embedded profile and composite pixels.
+type State = (usize, ColorMode, SampleType, usize, usize, Option<Arc<Vec<u8>>>, Vec<[f32; 4]>);
+
 /// What a refused conversion must leave alone.
-fn state(s: &Session) -> (usize, ColorMode, SampleType, usize, usize, Option<Arc<Vec<u8>>>, Vec<[f32; 4]>) {
+fn state(s: &Session) -> State {
     let st = s.active().unwrap();
     let d = &st.doc;
     (st.history.entries().len(), d.mode, d.depth, d.layers.len(), d.channels.len(), d.icc_profile.clone(), photocraft_compose::flatten(d).px.to_vec())
