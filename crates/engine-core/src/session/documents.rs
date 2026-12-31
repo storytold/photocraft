@@ -564,6 +564,20 @@ impl Session {
         self.smart_origins.extend(origins.into_iter().map(|(_, contents, origin, bytes)| (doc, contents, origin, bytes)));
     }
 
+    /// The document [`Self::close`] leaves active when it closes document `index`: the active one when another closes;
+    /// when the active one closes, the one used most recently, or the tab that takes its place (the last tab when it
+    /// was the last) for a document whose close keeps the neighbouring tab ([`Self::set_neighbour_close_documents`]) or
+    /// when no other has been used. `None` when no other document is open or there is no document `index`.
+    pub fn active_after_closing(&self, index: usize) -> Option<photocraft_doc::DocId> {
+        let closed = self.docs.get(index)?.doc.id;
+        let rest: Vec<photocraft_doc::DocId> = self.docs.iter().map(|st| st.doc.id).filter(|&id| id != closed).collect();
+        if let Some(active) = self.active.filter(|&active| active != index) {
+            return self.docs.get(active).map(|st| st.doc.id);
+        }
+        let recent = if self.neighbour_close_documents.contains(&closed) { None } else { self.used_order.iter().rev().copied().find(|id| rest.contains(id)) };
+        recent.or_else(|| rest.get(index.min(rest.len().checked_sub(1)?)).copied())
+    }
+
     pub fn close(&mut self, index: usize) -> Option<DocState> {
         if index >= self.docs.len() {
             return None;
@@ -581,8 +595,14 @@ impl Session {
             }
             self.link_scan = None;
             self.smart_origins.retain(|(doc, _, _, _)| *doc != id);
+            // A file keeps the id of its document, so it would open locked again (#30832).
+            if self.file_menu.slices_locked.contains(&id) {
+                self.file_menu.slices_locked.retain(|locked| *locked != id);
+            }
         }
+        let next = self.active_after_closing(index);
         let d = self.docs.remove(index).into_inner();
+        self.release_image_processor_raw_preview(d.doc.id);
         self.pcraft_caches.remove(&d.doc.id);
         self.document_instances.remove(&d.doc.id);
         self.open_serials.remove(&d.doc.id);
@@ -592,17 +612,7 @@ impl Session {
         let neighbour = self.neighbour_close_documents.contains(&d.doc.id);
         let stop_gap = neighbour && self.active == Some(index);
         let order_before = stop_gap.then(|| self.used_order.clone());
-        let recent = if neighbour { None } else { self.used_order.iter().rev().find_map(|&id| self.docs.iter().position(|st| st.doc.id == id)) };
-        self.active = if self.docs.is_empty() {
-            None
-        } else {
-            Some(match self.active {
-                Some(active) if active > index => active - 1,
-                Some(active) if active < index => active,
-                // The active document closed: back to the one used most recently.
-                _ => recent.unwrap_or_else(|| index.min(self.docs.len() - 1)),
-            })
-        };
+        self.active = next.and_then(|id| self.docs.iter().position(|st| st.doc.id == id));
         self.note_active_change();
         self.provisional_use = order_before.zip(self.active().map(|st| st.doc.id)).map(|(order, picked)| (d.doc.id, picked, order));
         // The swatches follow the document now active, in or out of Quick Mask (#17490), and by its own target (#28469).

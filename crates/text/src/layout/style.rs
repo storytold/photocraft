@@ -125,10 +125,13 @@ pub(super) fn variation_list(st: &CharStyle) -> Vec<String> {
 /// faux-bold run exactly 55/2048 em wider than plain, and each glyph of the faux bold and italic
 /// run 59/2048 em; faux italic alone adds nothing. A justified Arial paragraph at 51.67 px and 98%
 /// measures the same 55/2048 em once its horizontal scale is applied, as it is to the advance.
+pub(super) const FAUX_BOLD_EM: f32 = 55.0 / 2048.0;
+
+/// [`FAUX_BOLD_EM`] of a style, with faux italic's addition; 0 without faux bold.
 pub(super) fn faux_bold_spacing_em(st: &CharStyle) -> f32 {
     match (st.faux_bold, st.faux_italic) {
         (false, _) => 0.0,
-        (true, false) => 55.0 / 2048.0,
+        (true, false) => FAUX_BOLD_EM,
         (true, true) => 59.0 / 2048.0,
     }
 }
@@ -194,7 +197,9 @@ fn is_opening(c: char) -> bool {
 /// blank is removed; between two opening brackets, the second one's leading half-em. Clusters and
 /// glyphs from the squeezed point on move back. With `whole_pixel` (fractional widths off, #5608:
 /// one document pixel in text-space pixels) each cut is a whole number of document pixels, so the
-/// squeezed characters keep whole-pixel spacing. Returns the total length removed.
+/// squeezed characters keep whole-pixel spacing. `tsume` has what tsume took off each cluster's advance (empty:
+/// nothing anywhere); as in the reference application, the marks close up by as much as without it. Returns the total
+/// length removed.
 ///
 /// Only a pair of characters that both kern by the font's metrics closes up (`metrics` says it of
 /// the character starting at a byte of `text`, see [`squeezes`]): Photoshop 2026 sets 11 pairs of
@@ -205,10 +210,12 @@ pub(crate) fn squeeze_punctuation(
     clusters: &mut [ClusterInfo],
     glyphs: &mut [PlacedGlyph],
     whole_pixel: Option<f32>,
+    tsume: &[f32],
     metrics: impl Fn(usize) -> bool,
 ) -> f32 {
     let first = |c: &ClusterInfo| text.get(c.range.clone()).and_then(|s| s.chars().next());
     let last = |c: &ClusterInfo| text.get(c.range.clone()).and_then(|s| s.chars().next_back());
+    let half = |i: usize, c: &ClusterInfo| (c.advance + tsume.get(i).copied().unwrap_or(0.0)) * 0.5;
     // Shift to apply from each cluster on.
     let mut shifts = vec![0.0f32; clusters.len()];
     let mut total = 0.0f32;
@@ -221,9 +228,9 @@ pub(crate) fn squeeze_punctuation(
         let cut = if !metrics(prev.range.start) || !metrics(cur.range.start) {
             0.0
         } else if is_closing(a) && (is_opening(b) || is_closing(b)) {
-            prev.advance * 0.5
+            half(i - 1, prev)
         } else if is_opening(a) && is_opening(b) {
-            cur.advance * 0.5
+            half(i, cur)
         } else {
             0.0
         };

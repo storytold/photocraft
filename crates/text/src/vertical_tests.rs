@@ -327,7 +327,7 @@ fn punctuation_squeeze_removes_half_em_between_marks() {
         glyphs.push(crate::PlacedGlyph { face: 0, id: i as u32 + 1, x, y: 0.0, style: 0, orient: GlyphOrient::Horizontal, x_scale: 1.0, line_center: None });
         x += 40.0;
     }
-    let cut = squeeze_punctuation(text, &mut clusters, &mut glyphs, None, |_| true);
+    let cut = squeeze_punctuation(text, &mut clusters, &mut glyphs, None, &[], |_| true);
     // 、「 and 」。 each lose half an em.
     assert_eq!(cut, 40.0);
     let xs: Vec<f32> = clusters.iter().map(|c| c.x).collect();
@@ -340,14 +340,18 @@ fn punctuation_squeeze_removes_half_em_between_marks() {
         .enumerate()
         .map(|(i, (b, c))| ClusterInfo { range: b..b + c.len_utf8(), x: 40.0 * i as f32, advance: 40.0, line: 0, rtl: false })
         .collect();
-    assert_eq!(squeeze_punctuation(text, &mut cl, &mut [], None, |_| true), 20.0);
+    assert_eq!(squeeze_punctuation(text, &mut cl, &mut [], None, &[], |_| true), 20.0);
     assert_eq!(cl.iter().map(|c| c.x).collect::<Vec<_>>(), vec![0.0, 20.0, 60.0]);
+    // Tsume does not change it: a cell it cut to 30 px loses the same 20 px.
+    let mut cl =
+        vec![ClusterInfo { range: 0..3, x: 0.0, advance: 30.0, line: 0, rtl: false }, ClusterInfo { range: 3..6, x: 30.0, advance: 30.0, line: 0, rtl: false }];
+    assert_eq!(squeeze_punctuation(text, &mut cl, &mut [], None, &[10.0; 2], |_| true), 20.0);
     // Nothing to squeeze, and no panic on empty input or ranges outside the text.
     let mut none = vec![ClusterInfo { range: 0..3, x: 0.0, advance: 40.0, line: 0, rtl: false }];
-    assert_eq!(squeeze_punctuation("東京", &mut none, &mut [], None, |_| true), 0.0);
+    assert_eq!(squeeze_punctuation("東京", &mut none, &mut [], None, &[], |_| true), 0.0);
     let mut bad = vec![ClusterInfo { range: 50..60, x: 0.0, advance: 1.0, line: 0, rtl: false }; 3];
-    assert_eq!(squeeze_punctuation("", &mut bad, &mut [], None, |_| true), 0.0);
-    assert_eq!(squeeze_punctuation("", &mut [], &mut [], None, |_| true), 0.0);
+    assert_eq!(squeeze_punctuation("", &mut bad, &mut [], None, &[], |_| true), 0.0);
+    assert_eq!(squeeze_punctuation("", &mut [], &mut [], None, &[], |_| true), 0.0);
 }
 
 /// #5608: with fractional widths off the squeeze cuts whole pixels, so 13 px cells keep whole-pixel
@@ -363,8 +367,8 @@ fn punctuation_squeeze_cuts_whole_pixels_without_fractional_widths() {
             .collect()
     };
     let (mut exact, mut whole) = (cells(text), cells(text));
-    let exact_cut = squeeze_punctuation(text, &mut exact, &mut [], None, |_| true);
-    let whole_cut = squeeze_punctuation(text, &mut whole, &mut [], Some(1.0), |_| true);
+    let exact_cut = squeeze_punctuation(text, &mut exact, &mut [], None, &[], |_| true);
+    let whole_cut = squeeze_punctuation(text, &mut whole, &mut [], Some(1.0), &[], |_| true);
     assert!(exact_cut.fract() != 0.0, "the sample needs a fractional half em: {exact_cut}");
     assert!(whole_cut > 0.0 && whole_cut.fract() == 0.0, "whole-pixel squeeze: {whole_cut}");
     assert!(whole.iter().all(|c| c.x.fract() == 0.0), "whole-pixel positions: {:?}", whole.iter().map(|c| c.x).collect::<Vec<_>>());
@@ -383,11 +387,11 @@ fn punctuation_squeeze_needs_metrics_kerning_on_both_marks() {
             .collect()
     };
     let mut off = cells();
-    assert_eq!(squeeze_punctuation(text, &mut off, &mut [], None, |_| false), 0.0);
+    assert_eq!(squeeze_punctuation(text, &mut off, &mut [], None, &[], |_| false), 0.0);
     assert_eq!(off, cells(), "nothing moves without metrics kerning");
     // 「 (byte 6) kerned otherwise: the pair 、「 stays apart, 」。 still closes up.
     let mut mixed = cells();
-    assert_eq!(squeeze_punctuation(text, &mut mixed, &mut [], None, |at| at != 6), 20.0);
+    assert_eq!(squeeze_punctuation(text, &mut mixed, &mut [], None, &[], |at| at != 6), 20.0);
     assert_eq!(mixed.iter().map(|c| c.x).collect::<Vec<_>>(), vec![0.0, 40.0, 80.0, 120.0, 160.0, 180.0]);
 }
 

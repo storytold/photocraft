@@ -361,7 +361,7 @@ fn apply_to_all_is_only_offered_while_several_documents_are_left() {
     let mut one_dirty = app_with_docs(2);
     make_dirty(&mut one_dirty, 0);
     let h = prompt_for(one_dirty, "file.closeAll", craft::host::target::Os::Windows);
-    assert!(question_fields(&h).get("applyToAll").is_none(), "only one document is unsaved");
+    assert!(question_fields(&h).get("applyToAll").is_some(), "Close All closes both documents, though only one is unsaved");
     let h = prompt_on(craft::host::target::Os::Windows);
     assert!(question_fields(&h).get("applyToAll").is_some());
     let mut app = app_with_docs(2);
@@ -444,7 +444,8 @@ fn reverting_a_missing_file_asks_nothing_and_gives_the_reason() {
         app.session.active_mut().unwrap().path = Some(path.clone());
         let reason = format!("{path} is not a file on disk");
         let (doc, steps) = (app.session.documents()[0].doc.clone(), app.session.documents()[0].history.past_len());
-        assert!(crate::menus::is_enabled(&app, "file.revert"), "dirty {dirty}");
+        // Without a change the entry is greyed (#29981); the click and the key below still name the file.
+        assert_eq!(crate::menus::is_enabled(&app, "file.revert"), dirty, "dirty {dirty}");
 
         let (req, _rx) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"id": "file.revert"}));
         let crate::control::Reply::Done(reply) = crate::control::handle(&mut app, &ctx, &req) else { panic!("expected an immediate reply") };
@@ -868,6 +869,9 @@ fn a_synthetic_save_press_on_the_hosted_prompt_is_refused_and_reported() {
     assert!(h.state().ui.status.contains("file.save"), "status: {:?}", h.state().ui.status);
     assert!(h.state().ui.status_error, "the refusal is shown as an error");
 }
+
+#[path = "../discard_apply_to_all_tests.rs"]
+mod apply_to_all_tests;
 
 #[path = "../discard_exit_apply_to_all_tests.rs"]
 mod discard_exit_apply_to_all_tests;
