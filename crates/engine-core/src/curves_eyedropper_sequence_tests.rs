@@ -204,3 +204,102 @@ fn single_black_or_white_pick_on_default_curve_keeps_existing_results() {
         assert_point_near(&curve[1], 128.0, 255.0, 1e-2, "default white");
     }
 }
+
+fn eval_curve_at(curve: &[CurvePoint], level: u8) -> f32 {
+    let lut = photocraft_compose::adjust::curve_lut(curve);
+    let idx = ((usize::from(level) * (lut.len() - 1)) + 127) / 255;
+    lut[idx] * 255.0
+}
+
+#[test]
+fn neutral_gray_pick_with_unequal_channel_endpoints_produces_neutral_output() {
+    // Unequal black endpoints [16, 48, 80], white 255, neutral sample [128, 128, 128].
+    let black = curves_eyedropper(&json!({}), CurvesEyedropper::Black, [16.0 / 255.0, 48.0 / 255.0, 80.0 / 255.0], ColorMode::Rgb).unwrap();
+    let gray = curves_eyedropper(&to_params(&black), CurvesEyedropper::NeutralGray, [128.0 / 255.0; 3], ColorMode::Rgb).unwrap();
+    let channels = curve_channels(&gray);
+    let mut outputs = [0.0f32; 3];
+    for (c, (curve, expected_black)) in channels.iter().zip([16.0, 48.0, 80.0]).enumerate() {
+        assert_eq!(curve.len(), 3, "channel {c}: {curve:?}");
+        assert_point_near(&curve[0], expected_black, 0.0, 1.0, "kept black end");
+        assert_point_near(&curve[1], curve[1].input * 255.0, 127.0, 1.0, "gray mid output");
+        assert_point_near(&curve[2], 255.0, 255.0, 1.0, "kept white end");
+        assert!(curve[0].input < curve[1].input && curve[1].input < curve[2].input, "midpoint strictly inside endpoints: {curve:?}");
+        outputs[c] = eval_curve_at(curve, 128);
+    }
+    let min_out = outputs[0].min(outputs[1]).min(outputs[2]);
+    let max_out = outputs[0].max(outputs[1]).max(outputs[2]);
+    assert!(max_out - min_out <= 1.0, "neutral sample [128, 128, 128] must map to equal outputs within 1 level, got {outputs:?}");
+
+    // Unequal white endpoints [200, 220, 240], black 0, neutral sample [128, 128, 128].
+    let white = curves_eyedropper(&json!({}), CurvesEyedropper::White, [200.0 / 255.0, 220.0 / 255.0, 240.0 / 255.0], ColorMode::Rgb).unwrap();
+    let gray_w = curves_eyedropper(&to_params(&white), CurvesEyedropper::NeutralGray, [128.0 / 255.0; 3], ColorMode::Rgb).unwrap();
+    let outs_w = std::array::from_fn::<f32, 3, _>(|c| eval_curve_at(&curve_channels(&gray_w)[c], 128));
+    let spread_w = outs_w[0].max(outs_w[1]).max(outs_w[2]) - outs_w[0].min(outs_w[1]).min(outs_w[2]);
+    assert!(spread_w <= 1.0, "unequal white endpoints must still map [128, 128, 128] neutrally, got {outs_w:?}");
+}
+
+#[test]
+fn gray_pick_does_not_flatten_channels_with_endpoints_one_level_apart() {
+    // Case 1: black pick at 254 with default white at 255.
+    let black_254 = curves_eyedropper(&json!({}), CurvesEyedropper::Black, [254.0 / 255.0; 3], ColorMode::Rgb).unwrap();
+    let gray_254 = curves_eyedropper(&to_params(&black_254), CurvesEyedropper::NeutralGray, [128.0 / 255.0; 3], ColorMode::Rgb).unwrap();
+    for curve in curve_channels(&gray_254) {
+        assert_eq!(curve.len(), 2, "narrow channel stays at its two endpoints: {curve:?}");
+        assert_point_near(&curve[0], 254.0, 0.0, 1e-2, "black 254 preserved");
+        assert_point_near(&curve[1], 255.0, 255.0, 1e-2, "white 255 preserved");
+    }
+
+    // Case 2: black pick at 128 followed by white pick at 129.
+    let black_128 = curves_eyedropper(&json!({}), CurvesEyedropper::Black, [128.0 / 255.0; 3], ColorMode::Rgb).unwrap();
+    let white_129 = curves_eyedropper(&to_params(&black_128), CurvesEyedropper::White, [129.0 / 255.0; 3], ColorMode::Rgb).unwrap();
+    let gray_128_129 = curves_eyedropper(&to_params(&white_129), CurvesEyedropper::NeutralGray, [128.0 / 255.0; 3], ColorMode::Rgb).unwrap();
+    for curve in curve_channels(&gray_128_129) {
+        assert_eq!(curve.len(), 2, "narrow 128..129 channel stays intact: {curve:?}");
+        assert_point_near(&curve[0], 128.0, 0.0, 1e-2, "black 128 preserved");
+        assert_point_near(&curve[1], 129.0, 255.0, 1e-2, "white 129 preserved");
+    }
+
+    // Case 3: fractional black pick at 254.25/255 with white at 255.
+    let black_frac = curves_eyedropper(&json!({}), CurvesEyedropper::Black, [254.25 / 255.0; 3], ColorMode::Rgb).unwrap();
+    let gray_frac = curves_eyedropper(&to_params(&black_frac), CurvesEyedropper::NeutralGray, [128.0 / 255.0; 3], ColorMode::Rgb).unwrap();
+    for curve in curve_channels(&gray_frac) {
+        assert_eq!(curve.len(), 2, "fractional narrow channel stays intact: {curve:?}");
+        assert_point_near(&curve[0], 254.25, 0.0, 0.05, "black 254.25 preserved");
+        assert_point_near(&curve[1], 255.0, 255.0, 1e-2, "white 255 preserved");
+    }
+}
+
+#[test]
+fn white_or_black_pick_preserves_user_placed_127_midpoint_and_grayscale_master() {
+    // User-placed inner point at output 127 on unmoved RGB endpoints survives a white pick at 208.
+    let base_rgb = json!({
+        "red": [[0, 0], [80, 127], [255, 255]],
+        "green": [[0, 0], [80, 127], [255, 255]],
+        "blue": [[0, 0], [80, 127], [255, 255]]
+    });
+    let white_rgb = curves_eyedropper(&base_rgb, CurvesEyedropper::White, [208.0 / 255.0; 3], ColorMode::Rgb).unwrap();
+    for curve in curve_channels(&white_rgb) {
+        assert_eq!(curve.len(), 3, "user-placed output-127 point must survive: {curve:?}");
+        assert_point_near(&curve[0], 0.0, 0.0, 1e-2, "black end");
+        assert_point_near(&curve[1], 80.0 * 208.0 / 255.0, 127.0, 0.1, "scaled user midpoint");
+        assert_point_near(&curve[2], 208.0, 255.0, 1e-2, "white end");
+    }
+
+    // Single-channel user-placed output-127 point with moved endpoints survives a white pick.
+    let base_single = json!({
+        "red": [[48, 0], [120, 127], [255, 255]],
+        "green": [[48, 0], [255, 255]],
+        "blue": [[48, 0], [255, 255]]
+    });
+    let white_single = curves_eyedropper(&base_single, CurvesEyedropper::White, [208.0 / 255.0; 3], ColorMode::Rgb).unwrap();
+    let red = &curve_channels(&white_single)[0];
+    assert_eq!(red.len(), 3, "single-channel user point at output 127 must survive: {red:?}");
+    assert_point_near(&red[1], 120.0 * 208.0 / 255.0, 127.0, 0.1, "scaled single-channel user midpoint");
+
+    // Grayscale master with an inner point at output 127 survives white and black picks.
+    let base_gray = json!({"points": [[48, 0], [120, 127], [255, 255]]});
+    let white_gray = curves_eyedropper(&base_gray, CurvesEyedropper::White, [208.0 / 255.0; 3], ColorMode::Grayscale).unwrap();
+    let Adjustment::Curves { master, .. } = &white_gray else { panic!("expected curves") };
+    assert_eq!(master.len(), 3, "grayscale master inner point at output 127 must survive: {master:?}");
+    assert_point_near(&master[1], 120.0 * 208.0 / 255.0, 127.0, 0.1, "scaled grayscale midpoint");
+}

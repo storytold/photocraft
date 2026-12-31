@@ -1238,14 +1238,102 @@ fn curve_round_trip_keeps_anchor(points: &[CurvePoint], input: f32, output: f32)
 /// Output level of the midpoint placed by the Curves gray eyedropper (#25619).
 const CURVES_GRAY_MID_OUTPUT: f32 = 127.0 / 255.0;
 
-fn move_curve_endpoint(points: &mut Vec<CurvePoint>, sample: f32, black: bool, keep_other_end: bool) {
+/// Evaluate the natural cubic spline through `(b, 0)`, `(m, y_m)`, `(w, 1)` at `x`,
+/// matching [`photocraft_compose::adjust::curve_lut`].
+fn eval_three_point_spline(b: f32, m: f32, w: f32, y_m: f32, x: f32) -> f32 {
+    if x <= b {
+        return 0.0;
+    }
+    if x >= w {
+        return 1.0;
+    }
+    let (b, m, w, y_m, x) = (f64::from(b), f64::from(m), f64::from(w), f64::from(y_m), f64::from(x));
+    let h0 = m - b;
+    let h1 = w - m;
+    if h0 <= 0.0 || h1 <= 0.0 {
+        return ((x - b) / (w - b).max(1e-12)).clamp(0.0, 1.0) as f32;
+    }
+    let m2_mid = 3.0 * ((1.0 - y_m) / h1 - y_m / h0) / (h0 + h1);
+    let y = if x <= m {
+        let t = (x - b) / h0;
+        t * y_m + ((t * t * t - t) / 6.0) * h0 * h0 * m2_mid
+    } else {
+        let u = (w - x) / h1;
+        let t = (x - m) / h1;
+        u * y_m + t + ((u * u * u - u) / 6.0) * h1 * h1 * m2_mid
+    };
+    (y as f32).clamp(0.0, 1.0)
+}
+
+/// Bisect the midpoint input `m` in `lo..=hi` so the natural spline `[(b, 0), (m, y_m), (w, 1)]`
+/// evaluates to `target` at `x`. The spline output at `x` is monotonically non-increasing in `m`.
+fn solve_gray_midpoint(b: f32, w: f32, x: f32, target: f32, lo: f32, hi: f32) -> f32 {
+    let (mut left, mut right) = (lo, hi);
+    for _ in 0..40 {
+        let mid = (left + right) * 0.5;
+        if eval_three_point_spline(b, mid, w, CURVES_GRAY_MID_OUTPUT, x) > target {
+            left = mid;
+        } else {
+            right = mid;
+        }
+    }
+    (left + right) * 0.5
+}
+
+/// Insert a gray-pick midpoint strictly between a two-point channel's end points without
+/// overwriting either end point or flattening the channel when the end points are too close.
+fn try_insert_gray_midpoint(curve: &mut Vec<CurvePoint>, input: f32) {
+    let [first, last] = curve.as_slice() else { return };
+    let input = input.clamp(0.0, 1.0);
+    if !(first.input < input && input < last.input) {
+        return;
+    }
+    let candidate = vec![first.clone(), CurvePoint { input, output: CURVES_GRAY_MID_OUTPUT }, last.clone()];
+    if curve_round_trip_keeps_anchor(&candidate, input, CURVES_GRAY_MID_OUTPUT) {
+        *curve = candidate;
+    }
+}
+
+/// Whether the RGB channel curves match the shape created by a gray pick after a moved end point:
+/// identity master curve, at least one moved end point, and every channel either holding a single
+/// midpoint at `CURVES_GRAY_MID_OUTPUT` between 0/1 end points or left at two narrow-span 0/1
+/// end points.
+fn has_gray_pick_midpoints(master: &[CurvePoint], per_channel: &[Vec<CurvePoint>; 3]) -> bool {
+    if !photocraft_doc::adjust::is_identity_curve(master) {
+        return false;
+    }
+    let mut any_moved = false;
+    let mut any_mid = false;
+    for curve in per_channel {
+        match curve.as_slice() {
+            [first, mid, last] if first.output.abs() < 1e-6 && (mid.output - CURVES_GRAY_MID_OUTPUT).abs() < 1e-4 && (last.output - 1.0).abs() < 1e-6 => {
+                any_mid = true;
+                if first.input > 1e-6 || last.input < 1.0 - 1e-6 {
+                    any_moved = true;
+                }
+            }
+            [first, last]
+                if first.output.abs() < 1e-6 && (last.output - 1.0).abs() < 1e-6 && last.input - first.input <= 2.0 * CURVE_POINT_DUPLICATE_DISTANCE + 1e-4 =>
+            {
+                if first.input > 1e-6 || last.input < 1.0 - 1e-6 {
+                    any_moved = true;
+                }
+            }
+            _ => return false,
+        }
+    }
+    any_moved && any_mid
+}
+
+fn move_curve_endpoint(points: &mut Vec<CurvePoint>, sample: f32, black: bool, keep_other_end: bool, replace_gray_mid: bool) {
     let sample = sample.clamp(0.0, 1.0);
     let target = if black { 0.0 } else { 1.0 };
-    // After a gray pick placed a single midpoint at output 127 between the end points, a white
-    // (or black) pick replaces that midpoint and keeps the other end point (#25619).
-    if let [first, mid, last_pt] = points.as_slice()
+    // After a gray pick placed a single midpoint at output 127 between moved RGB end points, a
+    // white (or black) pick replaces that midpoint and keeps the other end point (#25619).
+    if replace_gray_mid
+        && let [first, mid, last_pt] = points.as_slice()
         && first.output.abs() < 1e-6
-        && (mid.output - CURVES_GRAY_MID_OUTPUT).abs() < 0.5 / 255.0
+        && (mid.output - CURVES_GRAY_MID_OUTPUT).abs() < 1e-4
         && (last_pt.output - 1.0).abs() < 1e-6
     {
         let (lo, hi) = if black { (sample, last_pt.input) } else { (first.input, sample) };
@@ -1603,14 +1691,15 @@ fn curves_end_point_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [
     let sample = sample.map(|v| v.clamp(0.0, 1.0));
     if mode == ColorMode::Grayscale {
         let tone = (sample[0] + sample[1] + sample[2]) / 3.0;
-        move_curve_endpoint(master, tone, picker == CurvesEyedropper::Black, keep_other_end);
+        move_curve_endpoint(master, tone, picker == CurvesEyedropper::Black, keep_other_end, false);
         return Ok(adjustment);
     }
     match picker {
         CurvesEyedropper::Black | CurvesEyedropper::White => {
             let black = picker == CurvesEyedropper::Black;
+            let replace_gray_mid = has_gray_pick_midpoints(master, per_channel);
             for (curve, value) in per_channel.iter_mut().zip(sample) {
-                move_curve_endpoint(curve, value, black, keep_other_end);
+                move_curve_endpoint(curve, value, black, keep_other_end, replace_gray_mid);
             }
             if let Some(endpoint) = if black { master.first_mut() } else { master.last_mut() } {
                 endpoint.output = if black { 0.0 } else { 1.0 };
@@ -1625,20 +1714,56 @@ fn curves_end_point_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [
                 && per_channel.iter().all(|curve| matches!(curve.as_slice(), [first, last] if first.output.abs() < 1e-6 && (last.output - 1.0).abs() < 1e-6))
                 && per_channel.iter().any(|curve| matches!(curve.as_slice(), [first, last] if first.input > 1e-6 || last.input < 1.0 - 1e-6));
             if moved_straight {
-                let luma_24 = (sample[0].powf(2.4) * 0.2126 + sample[1].powf(2.4) * 0.7152 + sample[2].powf(2.4) * 0.0722).powf(1.0 / 2.4);
-                let power = if luma_24 > 1e-6 && luma_24 < 1.0 - 1e-6 { Some((1.0 - CURVES_GRAY_MID_OUTPUT).ln() / (1.0 - luma_24).ln()) } else { None };
-                for (curve, value) in per_channel.iter_mut().zip(sample) {
-                    if let [first, last] = curve.as_slice() {
-                        let t = match power {
-                            Some(p) => (1.0 - (1.0 - value).powf(p)).clamp(0.0, 1.0),
-                            None => CURVES_GRAY_MID_OUTPUT,
-                        };
-                        let raw_input = first.input + (last.input - first.input) * t;
-                        let margin = 1.0 / 255.0;
-                        let lo = first.input + margin;
-                        let hi = last.input - margin;
-                        let input = if lo <= hi { raw_input.clamp(lo, hi) } else { (first.input + last.input) * 0.5 };
-                        anchor_curve(curve, input, CURVES_GRAY_MID_OUTPUT);
+                let margin = 1.0 / 255.0;
+                // When every channel's sample lies strictly between its moved end points (with room
+                // for an interior point), solve each channel's midpoint so all three channels evaluate
+                // to the same neutral output (preserving post-curve luma) even when black/white end
+                // points differ per channel.
+                let bounds: Option<[(f32, f32); 3]> = (|| {
+                    let mut out = [(0.0f32, 0.0f32); 3];
+                    for (slot, (curve, value)) in out.iter_mut().zip(per_channel.iter().zip(sample)) {
+                        let [first, last] = curve.as_slice() else { return None };
+                        if !(value > first.input + 1e-6 && value < last.input - 1e-6 && last.input - first.input >= 2.0 * margin) {
+                            return None;
+                        }
+                        *slot = (first.input, last.input);
+                    }
+                    Some(out)
+                })();
+                if let Some(bounds) = bounds {
+                    let post = [
+                        ((sample[0] - bounds[0].0) / (bounds[0].1 - bounds[0].0)).clamp(0.0, 1.0),
+                        ((sample[1] - bounds[1].0) / (bounds[1].1 - bounds[1].0)).clamp(0.0, 1.0),
+                        ((sample[2] - bounds[2].0) / (bounds[2].1 - bounds[2].0)).clamp(0.0, 1.0),
+                    ];
+                    let mut common_lo = 0.0f32;
+                    let mut common_hi = 1.0f32;
+                    for (i, &(b, w)) in bounds.iter().enumerate() {
+                        let max_out = eval_three_point_spline(b, b + margin, w, CURVES_GRAY_MID_OUTPUT, sample[i]);
+                        let min_out = eval_three_point_spline(b, w - margin, w, CURVES_GRAY_MID_OUTPUT, sample[i]);
+                        common_lo = common_lo.max(min_out);
+                        common_hi = common_hi.min(max_out);
+                    }
+                    let target = if common_lo <= common_hi { rgb_luma(post).clamp(common_lo, common_hi) } else { (common_lo + common_hi) * 0.5 };
+                    for (i, (curve, &(b, w))) in per_channel.iter_mut().zip(bounds.iter()).enumerate() {
+                        let input = solve_gray_midpoint(b, w, sample[i], target, b + margin, w - margin);
+                        try_insert_gray_midpoint(curve, input);
+                    }
+                } else {
+                    let luma_24 = (sample[0].powf(2.4) * 0.2126 + sample[1].powf(2.4) * 0.7152 + sample[2].powf(2.4) * 0.0722).powf(1.0 / 2.4);
+                    let power = if luma_24 > 1e-6 && luma_24 < 1.0 - 1e-6 { Some((1.0 - CURVES_GRAY_MID_OUTPUT).ln() / (1.0 - luma_24).ln()) } else { None };
+                    for (curve, value) in per_channel.iter_mut().zip(sample) {
+                        if let [first, last] = curve.as_slice() {
+                            let t = match power {
+                                Some(p) => (1.0 - (1.0 - value).powf(p)).clamp(0.0, 1.0),
+                                None => CURVES_GRAY_MID_OUTPUT,
+                            };
+                            let raw_input = first.input + (last.input - first.input) * t;
+                            let lo = first.input + margin;
+                            let hi = last.input - margin;
+                            let input = if lo <= hi { raw_input.clamp(lo, hi) } else { (first.input + last.input) * 0.5 };
+                            try_insert_gray_midpoint(curve, input);
+                        }
                     }
                 }
             } else {
