@@ -327,7 +327,7 @@ fn punctuation_squeeze_removes_half_em_between_marks() {
         glyphs.push(crate::PlacedGlyph { face: 0, id: i as u32 + 1, x, y: 0.0, style: 0, orient: GlyphOrient::Horizontal, x_scale: 1.0, line_center: None });
         x += 40.0;
     }
-    let cut = squeeze_punctuation(text, &mut clusters, &mut glyphs, None, &[]);
+    let cut = squeeze_punctuation(text, &mut clusters, &mut glyphs, None, &[], |_| true);
     // 、「 and 」。 each lose half an em.
     assert_eq!(cut, 40.0);
     let xs: Vec<f32> = clusters.iter().map(|c| c.x).collect();
@@ -340,18 +340,18 @@ fn punctuation_squeeze_removes_half_em_between_marks() {
         .enumerate()
         .map(|(i, (b, c))| ClusterInfo { range: b..b + c.len_utf8(), x: 40.0 * i as f32, advance: 40.0, line: 0, rtl: false })
         .collect();
-    assert_eq!(squeeze_punctuation(text, &mut cl, &mut [], None, &[]), 20.0);
+    assert_eq!(squeeze_punctuation(text, &mut cl, &mut [], None, &[], |_| true), 20.0);
     assert_eq!(cl.iter().map(|c| c.x).collect::<Vec<_>>(), vec![0.0, 20.0, 60.0]);
     // Tsume does not change it: a cell it cut to 30 px loses the same 20 px.
     let mut cl =
         vec![ClusterInfo { range: 0..3, x: 0.0, advance: 30.0, line: 0, rtl: false }, ClusterInfo { range: 3..6, x: 30.0, advance: 30.0, line: 0, rtl: false }];
-    assert_eq!(squeeze_punctuation(text, &mut cl, &mut [], None, &[10.0; 2]), 20.0);
+    assert_eq!(squeeze_punctuation(text, &mut cl, &mut [], None, &[10.0; 2], |_| true), 20.0);
     // Nothing to squeeze, and no panic on empty input or ranges outside the text.
     let mut none = vec![ClusterInfo { range: 0..3, x: 0.0, advance: 40.0, line: 0, rtl: false }];
-    assert_eq!(squeeze_punctuation("東京", &mut none, &mut [], None, &[]), 0.0);
+    assert_eq!(squeeze_punctuation("東京", &mut none, &mut [], None, &[], |_| true), 0.0);
     let mut bad = vec![ClusterInfo { range: 50..60, x: 0.0, advance: 1.0, line: 0, rtl: false }; 3];
-    assert_eq!(squeeze_punctuation("", &mut bad, &mut [], None, &[]), 0.0);
-    assert_eq!(squeeze_punctuation("", &mut [], &mut [], None, &[]), 0.0);
+    assert_eq!(squeeze_punctuation("", &mut bad, &mut [], None, &[], |_| true), 0.0);
+    assert_eq!(squeeze_punctuation("", &mut [], &mut [], None, &[], |_| true), 0.0);
 }
 
 /// #5608: with fractional widths off the squeeze cuts whole pixels, so 13 px cells keep whole-pixel
@@ -367,11 +367,95 @@ fn punctuation_squeeze_cuts_whole_pixels_without_fractional_widths() {
             .collect()
     };
     let (mut exact, mut whole) = (cells(text), cells(text));
-    let exact_cut = squeeze_punctuation(text, &mut exact, &mut [], None, &[]);
-    let whole_cut = squeeze_punctuation(text, &mut whole, &mut [], Some(1.0), &[]);
+    let exact_cut = squeeze_punctuation(text, &mut exact, &mut [], None, &[], |_| true);
+    let whole_cut = squeeze_punctuation(text, &mut whole, &mut [], Some(1.0), &[], |_| true);
     assert!(exact_cut.fract() != 0.0, "the sample needs a fractional half em: {exact_cut}");
     assert!(whole_cut > 0.0 && whole_cut.fract() == 0.0, "whole-pixel squeeze: {whole_cut}");
     assert!(whole.iter().all(|c| c.x.fract() == 0.0), "whole-pixel positions: {:?}", whole.iter().map(|c| c.x).collect::<Vec<_>>());
+}
+
+/// #34650: only a pair of characters that both kern by the font's metrics closes up.
+#[test]
+fn punctuation_squeeze_needs_metrics_kerning_on_both_marks() {
+    use crate::layout::{ClusterInfo, squeeze_punctuation};
+    // ト、「東」。 in 40 px cells: 、「 and 」。 would each lose half an em.
+    let text = "ト、「東」。";
+    let cells = || -> Vec<ClusterInfo> {
+        text.char_indices()
+            .enumerate()
+            .map(|(i, (b, c))| ClusterInfo { range: b..b + c.len_utf8(), x: 40.0 * i as f32, advance: 40.0, line: 0, rtl: false })
+            .collect()
+    };
+    let mut off = cells();
+    assert_eq!(squeeze_punctuation(text, &mut off, &mut [], None, &[], |_| false), 0.0);
+    assert_eq!(off, cells(), "nothing moves without metrics kerning");
+    // 「 (byte 6) kerned otherwise: the pair 、「 stays apart, 」。 still closes up.
+    let mut mixed = cells();
+    assert_eq!(squeeze_punctuation(text, &mut mixed, &mut [], None, &[], |at| at != 6), 20.0);
+    assert_eq!(mixed.iter().map(|c| c.x).collect::<Vec<_>>(), vec![0.0, 40.0, 80.0, 120.0, 160.0, 180.0]);
+}
+
+/// The extent along the column of a one-column layout, from its clusters (line space).
+fn column_extent(l: &crate::TextLayout) -> f32 {
+    match (l.clusters.first(), l.clusters.last()) {
+        (Some(a), Some(z)) => z.x + z.advance - a.x,
+        _ => 0.0,
+    }
+}
+
+/// #34650: in a column, 、 and 「 close up only with metrics kerning. Photoshop 2026 (Yu Gothic,
+/// 100 px): 2190 px with kerning "0" and with optical kerning, 1090 px with metrics kerning.
+#[test]
+fn column_punctuation_closes_up_only_with_metrics_kerning() {
+    use photocraft_doc::text::Kerning;
+    let Some((mut e, fam)) = cjk_engine() else { return };
+    let text = "、「".repeat(11);
+    let extent = |e: &mut TextEngine, kerning: Kerning| {
+        let mut t = vertical(&text, &fam, 100.0);
+        t.runs[0].style.kerning = kerning;
+        column_extent(&e.layout(&t, 72.0))
+    };
+    let (metrics, optical, off) = (extent(&mut e, Kerning::Metrics), extent(&mut e, Kerning::Optical), extent(&mut e, Kerning::Off));
+    assert!((off - optical).abs() < 1e-3, "optical {optical} vs off {off}");
+    // Each of the 11 pairs loses half a cell.
+    assert!((off - metrics - 550.0).abs() < 1.0, "metrics {metrics} vs off {off}");
+}
+
+/// #34650: faux bold widens a letter turned along the column as it widens it in a row, 55/2048 em
+/// (Photoshop 2026: 21 turned Arial "H" at 100 px, 1501 px plain, 1557 px faux bold).
+#[test]
+fn faux_bold_widens_turned_letters_along_the_column() {
+    let mut e = TextEngine::new();
+    let text = "H".repeat(21);
+    let plain = rotated(&text, "Inter", 100.0);
+    let mut bold = plain.clone();
+    bold.runs[0].style.faux_bold = true;
+    let (p, b) = (e.layout(&plain, 72.0), e.layout(&bold, 72.0));
+    assert!(b.glyphs.iter().all(|g| g.orient == GlyphOrient::Rotated));
+    let grown = column_extent(&b) - column_extent(&p);
+    assert!((grown - 21.0 * 55.0 / 2048.0 * 100.0).abs() < 0.05, "grown by {grown}");
+    // The same in a row.
+    let row = |t: &TextLayer| TextLayer { orientation: Orientation::Horizontal, ..t.clone() };
+    let row_grown = column_extent(&e.layout(&row(&bold), 72.0)) - column_extent(&e.layout(&row(&plain), 72.0));
+    assert!((grown - row_grown).abs() < 0.05, "column {grown} vs row {row_grown}");
+}
+
+/// #34650: upright characters keep their cell with faux bold (Photoshop 2026: 21 upright "H" at
+/// 100 px, 2072 px plain and 2074 px faux bold).
+#[test]
+fn faux_bold_keeps_upright_cells() {
+    let bold = |mut t: TextLayer| {
+        t.runs[0].style.faux_bold = true;
+        t
+    };
+    let mut e = TextEngine::new();
+    let roman = vertical(&"H".repeat(21), "Inter", 100.0);
+    let (p, b) = (e.layout(&roman, 72.0), e.layout(&bold(roman.clone()), 72.0));
+    assert!((column_extent(&b) - column_extent(&p)).abs() < 1e-3, "upright roman: {} vs {}", column_extent(&b), column_extent(&p));
+    let Some((mut e, fam)) = cjk_engine() else { return };
+    let cjk = vertical(&"東".repeat(21), &fam, 100.0);
+    let (p, b) = (e.layout(&cjk, 72.0), e.layout(&bold(cjk.clone()), 72.0));
+    assert!((column_extent(&b) - column_extent(&p)).abs() < 1e-3, "upright CJK: {} vs {}", column_extent(&b), column_extent(&p));
 }
 
 #[test]

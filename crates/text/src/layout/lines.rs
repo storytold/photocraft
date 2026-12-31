@@ -10,7 +10,7 @@ use skrifa::instance::NormalizedCoord;
 use super::area::{LineMetrics, line_metrics};
 use super::limits::{Char, split, zero_width};
 use super::shaping::Para;
-use super::style::{effective_horizontal_scale, first_ascent, squeeze_punctuation, synthetic_bold};
+use super::style::{effective_horizontal_scale, first_ascent, squeeze_punctuation, squeezes, synthetic_bold};
 use super::vertical::{VGlyph, VMetrics};
 use super::{ClusterInfo, DecorationRect, Flow, GlyphFace, GlyphOrient, LineInfo, PlacedGlyph, RLM, RunBrush, Slot, TextLayout, VClass};
 
@@ -1264,8 +1264,9 @@ impl Para<'_> {
         let emitted = state.extra;
         let added = |extra: f32| if (extra - emitted).is_finite() { extra - emitted } else { 0.0 };
         if env.vertical {
+            let metrics = |at: usize| env.styles.get(env.style_at(at)).is_some_and(squeezes);
             let tsume: Vec<f32> = state.owners.clusters.iter().map(|&slot| slots.get(slot).map_or(0.0, |s| s.tsume.cut)).collect();
-            state.extra -= squeeze_punctuation(env.text, &mut out.clusters[c0..], &mut out.glyphs[g0..], env.whole_pixel, &tsume);
+            state.extra -= squeeze_punctuation(env.text, &mut out.clusters[c0..], &mut out.glyphs[g0..], env.whole_pixel, &tsume, metrics);
         }
         for (glyph, trim) in out.glyphs[g0..].iter_mut().zip(&state.trims) {
             glyph.x -= trim;

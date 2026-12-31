@@ -24,7 +24,7 @@ use skrifa::MetadataProvider;
 use skrifa::instance::{LocationRef, NormalizedCoord, Size};
 
 use super::shaping::{Para, upright_roman};
-use super::style::{FAUX_BOLD_EM, faux_bold_spacing_em, letter_spacing, synthetic_bold};
+use super::style::{FAUX_BOLD_EM, faux_bold_spacing_em, letter_spacing, synthetic_bold, upright_letter_spacing};
 use super::vertical::VMetrics;
 use super::{RunBrush, VClass};
 
@@ -250,7 +250,9 @@ impl Para<'_> {
         let env = self.env;
         let run = |t: &Tightened| env.style_at(self.map_offset(t.range.start));
         let style = |t: &Tightened| env.styles.get(run(t));
-        let base = |t: &Tightened| style(t).map(|st| letter_spacing(st, (st.size_pt * env.k).max(0.001), env.vertical) + self.added_spacing(run(t)).0);
+        // In vertical type tsume tightens upright cells, which faux bold doesn't widen (#34650).
+        let spacing = |st: &super::CharStyle, px: f32| if env.vertical { upright_letter_spacing(st, px) } else { letter_spacing(st, px) };
+        let base = |t: &Tightened| style(t).map(|st| spacing(st, (st.size_pt * env.k).max(0.001)) + self.added_spacing(run(t)).0);
         let tsume = |t: &Tightened| style(t).map(|st| st.tsume);
         let own = |t: &Tightened| self.roman_at(t.range.start).is_some();
         for word in tightened.chunk_by(|a, b| a.range.end == b.range.start && !b.starts_word) {
