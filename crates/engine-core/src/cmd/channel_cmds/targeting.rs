@@ -457,6 +457,11 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     {
         return Some(r);
     }
+    if id == crate::adjust_cmds::PHOTO_FILTER_ID
+        && let Some(r) = crate::adjust_cmds::photo_filter_enabled_with(s, p)
+    {
+        return Some(r);
+    }
     // Hue/Saturation refuses a targeted layer mask (#14749).
     if id == crate::adjust_cmds::HUE_SATURATION_ID
         && let Some(r) = crate::adjust_cmds::hue_saturation_enabled_with(s, p)

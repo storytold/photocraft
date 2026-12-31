@@ -2127,7 +2127,11 @@ impl Session {
         // Minimum too: a piece cut away can leave its layer empty only once placed, which it then refuses (#30898).
         let minimum = id == crate::filters::MINIMUM_ID;
         // Posterize, Selective Color and Threshold: a piece dropped beside the canvas can leave its layer empty (#25893, #34355).
-        let adjustment = matches!(id, crate::adjust_cmds::POSTERIZE_ID | crate::adjust_cmds::SELECTIVE_COLOR_ID | crate::adjust_cmds::THRESHOLD_ID);
+        // Photo Filter refuses the same empty layer (#25861).
+        let adjustment = matches!(
+            id,
+            crate::adjust_cmds::PHOTO_FILTER_ID | crate::adjust_cmds::POSTERIZE_ID | crate::adjust_cmds::SELECTIVE_COLOR_ID | crate::adjust_cmds::THRESHOLD_ID
+        );
         // Displace too, for its refusal of a map file that is not 8 bits per channel (#29512), which
         // leaves the document as it was. A selected snapshot delete too: the return can fail on the snapshot above
         // (unreadable scratch tiles), and a delete that fails leaves the piece floating (#30344).
