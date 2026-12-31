@@ -503,7 +503,7 @@ fn report(app: &mut PhotocraftApp, error: String) {
 
 /// The selected slice as a command target.
 fn selected_target(app: &PhotocraftApp) -> Option<SliceTarget> {
-    target_of(app, app.ui.slices.selected?)
+    target_of(app, selected_now(app)?)
 }
 
 /// The command target for display number `n`: a stored slice by id, or an auto slice by its number.
@@ -540,7 +540,7 @@ pub(crate) fn slice_at(app: &PhotocraftApp, at: [f64; 2]) -> Option<u32> {
 /// The centre of the selected slice's resolved rectangle, in document pixels. `None` with no slice selected or when the
 /// selected number no longer resolves. Resolved pieces do not overlap, so [`slice_at`] finds the selected slice there.
 pub(crate) fn selected_center(app: &PhotocraftApp) -> Option<[f64; 2]> {
-    let rect = resolved(app, app.ui.slices.selected?)?.rect;
+    let rect = resolved(app, selected_now(app)?)?.rect;
     Some([(f64::from(rect.x0) + f64::from(rect.x1)) / 2.0, (f64::from(rect.y0) + f64::from(rect.y1)) / 2.0])
 }
 
@@ -748,7 +748,7 @@ fn kind_id(kind: SliceKind) -> &'static str {
 /// Opens Slice Options for the selected slice (an auto slice is promoted on OK). A refusal is the
 /// `Err` text.
 pub(crate) fn open_options(app: &mut PhotocraftApp) -> Result<DialogId, String> {
-    let n = app.ui.slices.selected.ok_or("select a slice with the Slice Select tool")?;
+    let n = selected_now(app).ok_or("select a slice with the Slice Select tool")?;
     let st = app.session.active().ok_or("no document")?;
     let r = slices::resolve(&st.doc).into_iter().find(|r| r.number == n).ok_or("no such slice")?;
     let v = photocraft_engine::slice_cmds::resolved_json(&st.doc, &r);
