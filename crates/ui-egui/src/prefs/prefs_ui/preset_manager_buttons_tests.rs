@@ -13,7 +13,7 @@ use crate::PhotocraftApp;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-/// A document with Edit › Presets › Preset Manager… open on Patterns.
+/// A document with Edit › Presets › Preset Manager… open on Tools.
 fn manager() -> (H, DialogId) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
@@ -28,9 +28,9 @@ fn manager() -> (H, DialogId) {
         .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
     PhotocraftApp::setup_context(&h.ctx, Default::default());
     h.run_steps(4);
-    set(&mut h, id, "kind", json!("patterns"));
+    set(&mut h, id, "kind", json!("tools"));
     h.run_steps(4);
-    assert!(load_names(h.state_mut(), "patterns").len() >= 3, "the default patterns");
+    assert!(load_names(h.state_mut(), "tools").len() >= 3, "the default tool presets");
     (h, id)
 }
 
@@ -98,20 +98,20 @@ fn save_set_rename_and_delete_are_greyed_until_a_preset_is_selected() {
 #[test]
 fn rename_opens_the_name_dialog_and_cancel_keeps_the_name() {
     let (mut h, id) = manager();
-    let before = load_names(h.state_mut(), "patterns");
+    let before = load_names(h.state_mut(), "tools");
     set(&mut h, id, "selected", json!([1]));
     h.run_steps(4);
     button(&h, "Rename…").click();
     h.run_steps(4);
     let name = name_dialog(&h).expect("Rename… opens the name dialog");
-    assert!(h.query_all_by_label("Pattern Name").next().is_some(), "the name dialog is titled for the kind");
+    assert!(h.query_all_by_label("Tool Preset Name").next().is_some(), "the name dialog is titled for the kind");
     assert_eq!(fields(&h, name)["name"].as_str(), Some(before[1].as_str()), "the field holds the current name");
     assert!(selected(&h, id).is_empty(), "nothing is selected after Rename…");
     let ctx = h.ctx.clone();
     crate::dialogs::cancel(h.state_mut(), &ctx, name).unwrap();
     h.run_steps(4);
     assert!(name_dialog(&h).is_none());
-    assert_eq!(load_names(h.state_mut(), "patterns"), before, "Cancel keeps the old name");
+    assert_eq!(load_names(h.state_mut(), "tools"), before, "Cancel keeps the old name");
 }
 
 #[test]
@@ -125,17 +125,43 @@ fn a_renamed_preset_keeps_240_characters() {
     let long = "N".repeat(300);
     let ctx = h.ctx.clone();
     // Typed text stops at the field's limit; automation may set more, which OK cuts.
-    let _ = h.state_mut().framework.dialogs.set_json_field(&ctx, name, "name", json!(long));
+    h.state_mut().framework.dialogs.set_json_field(&ctx, name, "name", json!(long)).unwrap();
+    h.state_mut().run("layer.layerStyle.contours.new", json!({"contour": "Cone", "name": "Other library"})).unwrap();
     crate::dialogs::confirm(h.state_mut(), &ctx, name).unwrap();
     h.run_steps(4);
-    let renamed = load_names(h.state_mut(), "patterns")[0].clone();
+    let renamed = load_names(h.state_mut(), "tools")[0].clone();
     assert_eq!(renamed, "N".repeat(240));
+}
+
+#[test]
+fn a_same_name_move_during_rename_or_delete_keeps_both_tools() {
+    use photocraft_engine::presets::{PresetsExt, tools::ToolPreset};
+    for (action, second) in [("Rename…", "crop"), ("Delete", "crop"), ("Delete", "brush")] {
+        let (mut h, id) = manager();
+        h.state_mut().session.presets_mut().tool_presets =
+            ["brush", second].map(|tool| ToolPreset { name: "Twin".into(), tool: tool.into(), options: json!({}) }).into();
+        set(&mut h, id, "kind", json!("tools"));
+        h.run_steps(4);
+        set(&mut h, id, "selected", json!([0]));
+        h.run_steps(4);
+        button(&h, action).click();
+        h.run_steps(4);
+        if action == "Rename…" {
+            let name = name_dialog(&h).unwrap();
+            set(&mut h, name, "name", json!("Changed"));
+        }
+        h.state_mut().run("edit.presets.presetManager", json!({"kind": "tools", "action": "move", "index": 0, "to": 1})).unwrap();
+        button(&h, "OK").click();
+        h.run_steps(4);
+        let rows = &h.state().session.presets().tool_presets;
+        assert_eq!(rows.iter().map(|r| (r.name.as_str(), r.tool.as_str())).collect::<Vec<_>>(), [("Twin", second), ("Twin", "brush")]);
+    }
 }
 
 #[test]
 fn an_empty_name_keeps_the_name_dialog_open() {
     let (mut h, id) = manager();
-    let before = load_names(h.state_mut(), "patterns");
+    let before = load_names(h.state_mut(), "tools");
     set(&mut h, id, "selected", json!([0]));
     h.run_steps(4);
     button(&h, "Rename…").click();
@@ -146,23 +172,26 @@ fn an_empty_name_keeps_the_name_dialog_open() {
     assert!(crate::dialogs::confirm(h.state_mut(), &ctx, name).is_err(), "a blank name is refused");
     h.run_steps(4);
     assert_eq!(name_dialog(&h), Some(name), "the name dialog is still open");
-    assert_eq!(load_names(h.state_mut(), "patterns"), before);
+    assert_eq!(load_names(h.state_mut(), "tools"), before);
 }
 
 #[test]
 fn delete_removes_the_selected_presets_and_clears_the_selection() {
     let (mut h, id) = manager();
-    let before = load_names(h.state_mut(), "patterns");
+    let before = load_names(h.state_mut(), "tools");
     let history = steps(&h);
     set(&mut h, id, "selected", json!([0, 2]));
     h.run_steps(4);
     button(&h, "Delete").click();
     h.run_steps(4);
-    let after = load_names(h.state_mut(), "patterns");
+    assert_eq!(load_names(h.state_mut(), "tools"), before);
+    button(&h, "OK").click();
+    h.run_steps(4);
+    let after = load_names(h.state_mut(), "tools");
     let mut expected = before.clone();
     expected.remove(2);
     expected.remove(0);
-    assert_eq!(after, expected, "both selected patterns are gone, the others kept in order");
+    assert_eq!(after, expected, "both selected tool presets are gone, the others kept in order");
     assert!(selected(&h, id).is_empty(), "nothing is selected after Delete");
     assert_eq!(fields(&h, id)["rows"], json!(after), "the list shows what is left");
     // Done closes the manager, keeps the edit and adds no History step.
@@ -170,6 +199,6 @@ fn delete_removes_the_selected_presets_and_clears_the_selection() {
     crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
     h.run_steps(2);
     assert!(h.state().framework.dialogs.open_dialogs().iter().all(|d| d.id != id), "Done closes the manager");
-    assert_eq!(load_names(h.state_mut(), "patterns"), after);
+    assert_eq!(load_names(h.state_mut(), "tools"), after);
     assert_eq!(steps(&h), history, "no History step");
 }

@@ -108,10 +108,26 @@ fn load_rows(app: &mut PhotocraftApp, kind: &str) -> Vec<PresetRow<usize>> {
     load_names(app, kind).into_iter().enumerate().map(|(index, name)| PresetRow::item(index, name, 0)).collect()
 }
 
+/// A tool row can keep its name when its tool or options change.
+fn row_stamp(app: &mut PhotocraftApp, kind: &str) -> Value {
+    match kind {
+        "tools" => {
+            let changes = tool_presets::rows_changes(app);
+            let mut seen = std::collections::HashSet::new();
+            let twins = app.session.presets().tool_presets.iter().any(|r| !seen.insert((&r.name, &r.tool, &r.options)));
+            // A write can exchange identical rows without changing the list of values.
+            if twins { json!([changes, tool_presets::revision(app)]) } else { json!(changes) }
+        }
+        "contours" => photocraft_engine::contour_lib_cmds::to_json(&app.session.presets().contours),
+        _ => json!(load_names(app, kind)),
+    }
+}
+
 /// Opens the Preset Manager, on Contours every time ([`show_tools`] then turns it to Tools).
 pub(crate) fn open_manager(app: &mut PhotocraftApp) -> DialogId {
     let mut manager = Manager::new(tl!("Preset Manager"), kinds(), "contours".to_string());
     manager.rows(load_rows(app, "contours"));
+    app.prefs_rt.manager_rows = Some((manager.id(), row_stamp(app, "contours")));
     manager.actions(actions_for("contours"));
     manager.item_actions(item_actions());
     manager.edit_buttons(true);
@@ -160,6 +176,7 @@ pub(crate) const PRESETS_FAMILY: ParamFamily = ParamFamily::new(|key| key == IO,
 
 fn take_manager(app: &mut PhotocraftApp) {
     let Some(manager) = app.framework.dialogs.get_mut::<Manager>() else { return };
+    let id = manager.id();
     let taken = manager.take();
     let shown = manager.kind().clone();
     if taken.kind.is_none() && taken.events.is_empty() && taken.actions.is_empty() && taken.edits.is_empty() {
@@ -167,15 +184,14 @@ fn take_manager(app: &mut PhotocraftApp) {
     }
     let kind_changed = taken.kind.is_some();
     let kind = taken.kind.unwrap_or(shown);
-    // Events of a pass that also changed the kind name rows of the old list, which the new kind's rows replace.
-    if !kind_changed {
+    let edits = taken.edits.len() + taken.events.iter().filter(|e| matches!(e, PresetEvent::Rename { .. } | PresetEvent::Delete(_))).count();
+    // Each queued edit refers to the rows on screen before the first edit.
+    if !kind_changed && edits != 0 && (edits > 1 || Some((id, row_stamp(app, &kind))) != app.prefs_rt.manager_rows) {
+        crate::dialogs::alerts::report_error(app, tl!("The presets changed. Select them again."));
+    } else if !kind_changed {
         for event in taken.events {
             run_event(app, &kind, event);
         }
-    }
-    // Rename… and Delete act on the presets selected at the press; a pass that changed the kind pressed them on the old
-    // list's presets.
-    if !kind_changed {
         for edit in taken.edits {
             run_edit(app, &kind, edit);
         }
@@ -190,12 +206,9 @@ fn take_manager(app: &mut PhotocraftApp) {
     if taken.actions.contains(&SAVE_SET) {
         crate::dialogs::alerts::report_error(app, tl!("Saving a set of presets is not supported yet."));
     }
-    let rows = load_rows(app, &kind);
-    if let Some(manager) = app.framework.dialogs.get_mut::<Manager>() {
-        manager.rows(rows);
-        if kind_changed {
-            manager.actions(actions_for(&kind));
-        }
+    refresh_manager(app, &kind);
+    if kind_changed && let Some(manager) = app.framework.dialogs.get_mut::<Manager>() {
+        manager.actions(actions_for(&kind));
     }
 }
 
@@ -246,7 +259,7 @@ fn run_edit(app: &mut PhotocraftApp, kind: &str, edit: PresetManagerEdit<usize>)
             }
         }
         PresetManagerEdit::Delete(indices) if indices.is_empty() => {}
-        PresetManagerEdit::Delete(indices) if kind == "tools" => ask_delete(app, kind, indices),
+        PresetManagerEdit::Delete(indices) if kind == "tools" => ask_delete(app, indices),
         PresetManagerEdit::Delete(indices) => delete(app, kind, indices),
         _ => {}
     }
@@ -264,32 +277,35 @@ fn delete(app: &mut PhotocraftApp, kind: &str, mut indices: Vec<usize>) {
 
 /// Shows the manager `kind`'s current names, when it is open on `kind`.
 fn refresh_manager(app: &mut PhotocraftApp, kind: &str) {
-    if app.framework.dialogs.get::<Manager>().is_none_or(|manager| manager.kind() != kind) {
-        return;
-    }
+    let Some(id) = app.framework.dialogs.get::<Manager>().filter(|manager| manager.kind() == kind).map(|manager| manager.id()) else { return };
     let rows = load_rows(app, kind);
+    let stamp = (id, row_stamp(app, kind));
+    let changed = app.prefs_rt.manager_rows.as_ref() != Some(&stamp);
+    app.prefs_rt.manager_rows = Some(stamp);
     if let Some(manager) = app.framework.dialogs.get_mut::<Manager>() {
+        if changed {
+            // The hosted manager clears selection on a name change. Equal names can hide a move.
+            manager.names(Vec::new());
+        }
         manager.rows(rows);
     }
 }
 
-/// Tags the question Delete asks before it deletes tool presets: the kind and the presets' indices and names at the
-/// press.
+/// The tool rows selected when the delete question opened.
 struct PendingDelete {
-    kind: String,
     indices: Vec<usize>,
-    names: Vec<String>,
+    rows: Value,
 }
 
 /// Delete on tool presets: asks "Delete the tool preset?", also with several selected.
-fn ask_delete(app: &mut PhotocraftApp, kind: &str, indices: Vec<usize>) {
-    let names = load_names(app, kind);
+fn ask_delete(app: &mut PhotocraftApp, indices: Vec<usize>) {
+    let rows = row_stamp(app, "tools");
     let prompt = StandardPrompt::custom(tl!("Delete the tool preset?").to_owned())
         .title(tl!("PhotoCraft").to_owned())
         .icon(IconId::new("warning"))
         .button(PromptChoice::Proceed, tl!("OK").to_owned())
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
-        .tag(PendingDelete { kind: kind.to_owned(), indices, names });
+        .tag(PendingDelete { indices, rows });
     if crate::dialogs::alerts::open_prompt(app, prompt).is_err() {
         crate::dialogs::alerts::report_error(app, tl!("Answer the open question first, then delete the presets again."));
     }
@@ -297,11 +313,12 @@ fn ask_delete(app: &mut PhotocraftApp, kind: &str, indices: Vec<usize>) {
 
 /// The answer to "Delete the tool preset?": OK deletes the presets, unless the list changed since the press.
 pub(crate) fn answer_delete(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
-    let Some(PendingDelete { kind, indices, names }) = answer.take_tag::<PendingDelete>() else { return false };
+    let Some(PendingDelete { indices, rows }) = answer.take_tag::<PendingDelete>() else { return false };
     if answer.choice == PromptChoice::Proceed {
-        if load_names(app, &kind) == names {
-            delete(app, &kind, indices);
+        if row_stamp(app, "tools") == rows {
+            delete(app, "tools", indices);
         } else {
+            refresh_manager(app, "tools");
             crate::dialogs::alerts::report_error(app, tl!("The presets changed. Select them again to delete them."));
         }
     }
@@ -312,7 +329,7 @@ pub(crate) fn answer_delete(app: &mut PhotocraftApp, _ctx: &egui::Context, answe
 fn open_name(app: &mut PhotocraftApp, kind: &str, index: usize) {
     let Some(current) = load_names(app, kind).get(index).cloned() else { return };
     let title = name_title(kind);
-    let captured = json!({"kind": kind, "index": index, "name": current});
+    let captured = json!({"kind": kind, "index": index, "name": current, "rows": row_stamp(app, kind)});
     crate::dialogs::params::open_param_unsaved(app, NAME, DialogFields::new(), captured, move |fields: &mut DialogFields| {
         let rows = vec![Param::new("name", tl!("Name:"), ParamKind::text(current.clone())).select_on_focus().max_chars(NAME_MAX_CHARS).not_remembered()];
         ParamDialog::command(NAME, title, rows).values(Bind::bound(fields)).opens_on_field(true)
@@ -357,7 +374,8 @@ fn run_name(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) 
     let captured = crate::dialogs::params::captured(app, NAME);
     let (Some(kind), Some(index), Some(opened)) = (captured["kind"].as_str(), captured["index"].as_u64(), captured["name"].as_str()) else { return };
     let Ok(index) = usize::try_from(index) else { return };
-    if load_names(app, kind).get(index).map(String::as_str) != Some(opened) {
+    if row_stamp(app, kind) != captured["rows"] || load_names(app, kind).get(index).map(String::as_str) != Some(opened) {
+        refresh_manager(app, kind);
         crate::dialogs::alerts::report_error(app, tl!("The preset changed. Select it again to rename it."));
         return;
     }
