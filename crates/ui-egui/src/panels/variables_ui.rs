@@ -372,13 +372,16 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
     let VariablesState { defs, variable, .. } = state;
     // The chosen variable's definition, when this pass renames it.
     let mut renamed = None;
+    // The chosen variable is the definition at this position when the pass starts; no other definition takes the
+    // choice along by passing through its name.
+    let chosen_at = (!variable.is_empty()).then(|| defs.iter().position(|def| def.name == *variable)).flatten();
     for (i, def) in defs.iter_mut().enumerate() {
         with_env(
             ui,
             |env| env.id_salt = Some(egui::Id::unique(i)),
             |ui| {
                 Row::new().show(ui, |ui, _| {
-                    let chosen = !variable.is_empty() && *variable == def.name;
+                    let chosen = chosen_at == Some(i);
                     let name = TextField::new(label(tl!("Name")), Bind::bound(&mut def.name)).show(ui);
                     if chosen && *variable != def.name {
                         renamed = Some(i);

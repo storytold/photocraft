@@ -626,6 +626,41 @@ fn alt_with_the_page_letters_reaches_its_controls() {
     assert!(h.state().file_dialog_open(), "Alt+S opens the file picker");
 }
 
+/// A rename that has not ended when Import… runs is dropped with the rows the import replaces: a later edit of an
+/// imported set that ends on a name another set has gives it back the name the import gave it, not the name the
+/// page's set had before the typing.
+#[test]
+fn a_rename_waiting_during_an_import_is_dropped_with_the_replaced_rows() {
+    let (mut h, _files, id) = page(&["One", "Two"]);
+    set(&mut h, &id, "cur", json!(1));
+    h.get_by_label("Data Set").focus();
+    h.run_steps(2);
+    h.event(egui::Event::Text("x".into()));
+    h.run_steps(3);
+    assert_eq!(names(&mut h, &id), ["One", "Twox"], "the typing renames the set, and no edit has ended");
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::I);
+    h.run_steps(3);
+    let listed = control(&mut h, "ui.inspect", json!({}));
+    let import = listed["result"]["dialogs"].as_array().into_iter().flatten().filter_map(|d| d["id"].as_str()).find(|other| *other != id).map(str::to_owned);
+    let import = import.expect("Alt+I opens the Import Data Set dialog");
+    let dir = tempfile::tempdir().unwrap();
+    let csv = dir.path().join("sets.csv");
+    std::fs::write(&csv, "Title,Badge,Photo\na,true,x.png\nb,false,y.png\n").unwrap();
+    import_file(&mut h, &import, &csv);
+    assert_eq!(names(&mut h, &id), ["Data Set 1", "Data Set 2"], "the page shows the imported sets");
+    assert_eq!(inspect(&mut h, &id)["cur"], 1);
+    h.get_by_label("Data Set").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(2);
+    h.event(egui::Event::Text("1".into()));
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(names(&mut h, &id), ["Data Set 1", "Data Set 2"], "the set gets back the name the import gave it");
+    assert_eq!(inspect(&mut h, &id)["cur"], 0, "the set of the name is shown");
+}
+
 /// On the Define page, a variable typed through the name of the chosen one and on does not take the choice with
 /// it: the Data Sets page still shows the variable that was chosen.
 #[test]
