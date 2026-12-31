@@ -48,11 +48,11 @@ mod negative_seed_tests;
 #[path = "smart_map/ntsc_colors_tests.rs"]
 mod ntsc_colors_tests;
 #[cfg(test)]
-#[path = "smart_map/smart_sharpen_remove_tests.rs"]
-mod smart_sharpen_remove_tests;
-#[cfg(test)]
 #[path = "smart_map/smart_sharpen_options_tests.rs"]
 mod smart_sharpen_options_tests;
+#[cfg(test)]
+#[path = "smart_map/smart_sharpen_remove_tests.rs"]
+mod smart_sharpen_remove_tests;
 
 #[path = "camera_raw_map.rs"]
 mod camera_raw;

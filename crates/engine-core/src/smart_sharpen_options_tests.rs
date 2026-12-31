@@ -169,7 +169,9 @@ fn stored_params_render_with_the_filter_they_had() {
     );
     // The dialog sends every setting: with its start values the filter is the same one.
     let untouched = json!({"useLegacy": false, "moreAccurate": false, "shadowFade": 0, "shadowWidth": 50, "shadowRadius": 1, "highlightFade": 0, "highlightWidth": 50, "highlightRadius": 1});
-    for base in [json!({"amount": 150, "radius": 2, "reduceNoise": 20}), json!({"amount": 150, "radius": 2, "reduceNoise": 20, "remove": "motionBlur", "angle": 30})] {
+    for base in
+        [json!({"amount": 150, "radius": 2, "reduceNoise": 20}), json!({"amount": 150, "radius": 2, "reduceNoise": 20, "remove": "motionBlur", "angle": 30})]
+    {
         let mut all = base.clone();
         all.as_object_mut().unwrap().extend(untouched.as_object().unwrap().clone());
         assert_eq!(renders_with(&all), renders_with(&base), "{base}");

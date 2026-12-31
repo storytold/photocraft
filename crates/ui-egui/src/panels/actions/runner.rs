@@ -279,6 +279,15 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
             object.insert("remove".into(), json!("gaussianBlur"));
         }
     }
+    // And as the newer variant without fades where it names none (#32022, #32024).
+    if let Some(defaults) = crate::filter_dialog::smart_sharpen::stored_defaults(id, values.as_object().unwrap_or(&serde_json::Map::new())) {
+        if values.is_null() {
+            values = json!({});
+        }
+        if let Some(object) = values.as_object_mut() {
+            object.extend(defaults.into_iter().map(|(key, value)| (key.to_owned(), value)));
+        }
+    }
     // A step with values for the rows Shadows/Highlights' compact form hides opens expanded, or those rows would refuse
     // them and OK would apply their defaults.
     if id == crate::dialogs::shadows_highlights_dialog::COMMAND && crate::dialogs::shadows_highlights_dialog::carries_hidden_rows(&values) {

@@ -35,6 +35,7 @@ mod color_settings_presets;
 pub(crate) mod emboss_angle;
 pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_preset;
 pub(crate) mod rows;
+pub(crate) mod smart_sharpen;
 pub(crate) mod warp_text_styles;
 pub(crate) use color_settings_presets::{
     COMMAND as COLOR_SETTINGS_COMMAND, gamma_alert_id as color_settings_alert_id, reconcile as reconcile_color_settings, row as color_settings_preset_row,
@@ -1018,6 +1019,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     if command == super::shadows_highlights_dialog::COMMAND {
         list = super::shadows_highlights_dialog::rows(list);
     }
+    // Smart Sharpen: the settings menu and the Shadows / Highlights section (#32022, #32024).
+    if command == smart_sharpen::COMMAND {
+        list = smart_sharpen::rows(list);
+    }
     if command == CONVERT_PROFILE && convert_profile_option_state(app).is_some() {
         for param in &mut list {
             if param.key == "dither" {
@@ -1142,6 +1147,9 @@ pub(crate) fn fields(app: &PhotocraftApp, command: &str, params: &[Param]) -> Di
     }
     if command == super::shadows_highlights_dialog::COMMAND {
         super::shadows_highlights_dialog::open_values(app.ctx(), &mut fields);
+    }
+    if filter_of(command) == smart_sharpen::COMMAND {
+        smart_sharpen::open_values(app.ctx(), &mut fields);
     }
     fields
 }
@@ -2423,6 +2431,14 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     if let Some(gaussian) = smart_sharpen_stored_remove(command, recorded) {
         opening.set("remove", gaussian);
     }
+    // And with the newer variant and no fades where it carries none, whatever the dialog used last (#32022, #32024);
+    // one that fades opens with the section shown.
+    if let Some(defaults) = smart_sharpen::stored_defaults(command, recorded) {
+        overlay(&params, &defaults.into_iter().map(|(key, value)| (key.to_owned(), value)).collect(), &mut opening);
+        if smart_sharpen::carries_fades(recorded) {
+            opening.set(smart_sharpen::TONES_OPEN, true);
+        }
+    }
     overlay(&params, recorded, &mut opening);
     if command == COLOR_HALFTONE {
         // Preserve recorded screen angles that fit the command's wider range when confirming untouched (#27322).
@@ -2584,6 +2600,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.insert("flatten".into(), json!(false));
     }
     rows::library_shape_params(command, &mut map);
+    smart_sharpen::sent(command, &mut map);
     apply_whole_expand_radius(command, fields, &mut map);
     apply_match_color_selection_params(command, fields, &mut map);
     // Replace Color's Selection / Image choice is the thumbnail's view, not a command param (#6281); no other
@@ -4229,6 +4246,9 @@ mod assign_profile_32bit_tests;
 #[cfg(test)]
 #[path = "expand_selection_slider_tests.rs"]
 mod expand_selection_slider_tests;
+#[cfg(test)]
+#[path = "smart_sharpen_options_tests.rs"]
+mod smart_sharpen_options_tests;
 #[cfg(test)]
 #[path = "smart_sharpen_remove_tests.rs"]
 mod smart_sharpen_remove_tests;

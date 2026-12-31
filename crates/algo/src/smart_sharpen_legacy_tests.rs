@@ -109,7 +109,12 @@ fn what_was_not_measured_keeps_its_pixels() {
     let ctx = Ctx { bounds: rect, mode: ColorMode::Rgb, alpha: true };
     let img = scene(rect, 4, true);
     let motion = |options: SharpenOptions| {
-        kernel(&FilterParams::SmartSharpenRemove { amount: 120.0, radius: 4.0, reduce_noise: 0.0, blur: SharpenBlur::Motion, angle: 30.0, options }, &img, rect, &ctx)
+        kernel(
+            &FilterParams::SmartSharpenRemove { amount: 120.0, radius: 4.0, reduce_noise: 0.0, blur: SharpenBlur::Motion, angle: 30.0, options },
+            &img,
+            rect,
+            &ctx,
+        )
     };
     assert!(motion(legacy(false)) == motion(SharpenOptions::default()));
     assert!(motion(legacy(true)) == motion(SharpenOptions::default()));

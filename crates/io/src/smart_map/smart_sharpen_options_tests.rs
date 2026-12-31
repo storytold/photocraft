@@ -47,7 +47,9 @@ fn item(fltr: Descriptor) -> Descriptor {
 }
 
 fn tones(amount: f64, width: f64, radius: i32) -> Value {
-    Value::Descriptor(Descriptor::new("adaptCorrectTones").with("Amnt", unit(b"#Prc", amount)).with("Wdth", unit(b"#Prc", width)).with("Rds ", Value::Integer(radius)))
+    Value::Descriptor(
+        Descriptor::new("adaptCorrectTones").with("Amnt", unit(b"#Prc", amount)).with("Wdth", unit(b"#Prc", width)).with("Rds ", Value::Integer(radius)),
+    )
 }
 
 /// The newer filter's entry.
@@ -178,15 +180,21 @@ fn fades_the_fields_cannot_hold_stay_verbatim() {
         newer("lensBlur").with("sdwM", Value::Descriptor(Descriptor::new("adaptCorrectTones"))),
         newer("lensBlur").with(
             "sdwM",
-            Value::Descriptor(Descriptor::new("adaptCorrect").with("Amnt", unit(b"#Prc", 1.0)).with("Wdth", unit(b"#Prc", 50.0)).with("Rds ", Value::Integer(1))),
+            Value::Descriptor(
+                Descriptor::new("adaptCorrect").with("Amnt", unit(b"#Prc", 1.0)).with("Wdth", unit(b"#Prc", 50.0)).with("Rds ", Value::Integer(1)),
+            ),
         ),
         newer("lensBlur").with(
             "sdwM",
-            Value::Descriptor(Descriptor::new("adaptCorrectTones").with("Amnt", Value::Double(1.0)).with("Wdth", unit(b"#Prc", 50.0)).with("Rds ", Value::Integer(1))),
+            Value::Descriptor(
+                Descriptor::new("adaptCorrectTones").with("Amnt", Value::Double(1.0)).with("Wdth", unit(b"#Prc", 50.0)).with("Rds ", Value::Integer(1)),
+            ),
         ),
         newer("lensBlur").with(
             "sdwM",
-            Value::Descriptor(Descriptor::new("adaptCorrectTones").with("Amnt", unit(b"#Prc", 1.0)).with("Wdth", unit(b"#Prc", 50.0)).with("Rds ", unit(b"#Pxl", 1.0))),
+            Value::Descriptor(
+                Descriptor::new("adaptCorrectTones").with("Amnt", unit(b"#Prc", 1.0)).with("Wdth", unit(b"#Prc", 50.0)).with("Rds ", unit(b"#Pxl", 1.0)),
+            ),
         ),
         newer("lensBlur").with("shadowMode", tones(10.0, 50.0, 1)),
         // More Accurate belongs to the older filter, as a boolean.

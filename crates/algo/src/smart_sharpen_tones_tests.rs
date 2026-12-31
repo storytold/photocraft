@@ -277,7 +277,9 @@ fn the_tone_is_the_brightness_of_the_pixel() {
 #[test]
 fn every_colour_model_fades() {
     let rect = Rect::new(0, 0, 30, 20);
-    for (mode, channels) in [(ColorMode::Grayscale, 1), (ColorMode::Rgb, 3), (ColorMode::Cmyk, 4), (ColorMode::Lab, 3), (ColorMode::Rgb, 1), (ColorMode::Cmyk, 1)] {
+    for (mode, channels) in
+        [(ColorMode::Grayscale, 1), (ColorMode::Rgb, 3), (ColorMode::Cmyk, 4), (ColorMode::Lab, 3), (ColorMode::Rgb, 1), (ColorMode::Cmyk, 1)]
+    {
         for alpha in [false, true] {
             let n = channels + usize::from(alpha);
             let ctx = Ctx { bounds: rect, mode, alpha };

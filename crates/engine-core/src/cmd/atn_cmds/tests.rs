@@ -5692,12 +5692,15 @@ fn smart_sharpen_fade_steps_map_both_ways() {
         D::Descriptor(desc("adaptCorrectTones").with("Amnt", pct(amount)).with("Wdth", pct(width)).with("Rds ", D::Integer(radius)))
     };
     let recorded = |legacy: bool| {
-        let d = desc("null").with("presetKind", enm("presetKindType", "presetKindCustom")).with("useLegacy", D::Boolean(legacy)).with("Amnt", pct(150.0)).with("Rds ", px(2.5));
+        let d = desc("null")
+            .with("presetKind", enm("presetKindType", "presetKindCustom"))
+            .with("useLegacy", D::Boolean(legacy))
+            .with("Amnt", pct(150.0))
+            .with("Rds ", px(2.5));
         let d = if legacy { d.with("moreAccurate", D::Boolean(true)) } else { d.with("noiseReduction", pct(20.0)) };
         d.with("blur", enm("blurType", "lensBlur")).with("sdwM", tones(35.0, 80.0, 7)).with("hglM", tones(100.0, 0.0, 100))
     };
-    let fades =
-        json!({"shadowFade": 35.0, "shadowWidth": 80.0, "shadowRadius": 7, "highlightFade": 100.0, "highlightWidth": 0.0, "highlightRadius": 100});
+    let fades = json!({"shadowFade": 35.0, "shadowWidth": 80.0, "shadowRadius": 7, "highlightFade": 100.0, "highlightWidth": 0.0, "highlightRadius": 100});
     for legacy in [false, true] {
         let step = recorded(legacy);
         let (id, params) = mapped(newer("smartSharpen", step.clone()));
@@ -5737,7 +5740,9 @@ fn smart_sharpen_fade_steps_map_both_ways() {
     ] {
         assert!(kept(newer("smartSharpen", bad.clone())), "{bad:?}");
     }
-    for bad in [json!({"shadowFade": 101}), json!({"shadowWidth": -1}), json!({"highlightRadius": 0}), json!({"highlightRadius": 2.5}), json!({"shadowFade": "all"})] {
+    for bad in
+        [json!({"shadowFade": 101}), json!({"shadowWidth": -1}), json!({"highlightRadius": 0}), json!({"highlightRadius": 2.5}), json!({"shadowFade": "all"})]
+    {
         assert!(export_item("filter.sharpen.smartSharpen", &bad, "S").is_none_or(|item| item.descriptor.is_none()), "{bad}");
     }
 }
