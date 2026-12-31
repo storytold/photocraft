@@ -89,6 +89,8 @@ mod fill_path_empty_tests;
 #[cfg(test)]
 mod fill_path_several_layers_tests;
 #[cfg(test)]
+mod flame_arrangement_tests;
+#[cfg(test)]
 mod flame_history_tests;
 #[cfg(test)]
 mod flame_path_length_tests;

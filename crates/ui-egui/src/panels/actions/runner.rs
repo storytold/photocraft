@@ -298,6 +298,8 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     {
         object.remove("shape");
     }
+    // Flame's dialog has an Arrangement row, not a Seed one: a recorded seed opens as the arrangement that draws it.
+    crate::filter_dialog::open_flame_seed_as_arrangement(id, &mut values);
     // A Flame step recorded before #30294 names its fifth type `multipleFlamesVariousLength`, which the row no longer lists.
     if let Some(object) = values.as_object_mut() {
         photocraft_engine::render_cmds::current_flame_values(id, object);
@@ -1483,6 +1485,15 @@ pub(crate) fn authorize_panel_preview(app: &PhotocraftApp, dialog: DialogId, com
         authorize_owned(app, command, params, paused.gate, paused.gate.is_some())?;
     }
     Ok(())
+}
+
+/// The recorded values the editor `dialog` hides ([`crate::filter_dialog::hidden_values`]), when a Record Again or a
+/// paused playback opened it: what its preview adds to the editor's values, as its OK does.
+pub(crate) fn recorded_hidden_values(app: &PhotocraftApp, dialog: DialogId) -> Option<serde_json::Map<String, Value>> {
+    if let Some(hidden) = record_again::hidden_values(app, dialog) {
+        return Some(hidden.clone());
+    }
+    app.paused_playbacks.paused.values().find(|paused| paused.dialog == Some(dialog)).map(|paused| paused.hidden.clone())
 }
 
 /// Makes the open editor `dialog` hold its OK, so [`check_editor`] judges the answer before the editor closes: a
