@@ -208,7 +208,7 @@ fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
         REDUCE_NOISE => {
             let whole = |key: &str, default: f64, hi: f64| pf(p, key, default).round().clamp(0.0, hi) as i32;
             let strength = whole("strength", 6.0, 10.0);
-            let mut composite = Descriptor::new("channelDenoiseParams").with("Chnl", enumv("Chnl", "Cmps")).with("Amnt", Value::Integer(strength));
+            let mut composite = Descriptor::new("channelDenoiseParams").with("Chnl", channel_ref(b"Cmps")).with("Amnt", Value::Integer(strength));
             if strength > 0 {
                 composite = composite.with("EdgF", Value::Integer(whole("preserveDetails", 60.0, 100.0)));
             }

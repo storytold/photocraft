@@ -8,8 +8,18 @@ fn reduce_noise(params: J) -> SmartFilter {
     SmartFilter { command: "filter.noise.reduceNoise".into(), params, blend: BlendMode::Normal, opacity: 1.0, visible: true }
 }
 
+/// A reference to one channel, as Photoshop writes `Chnl` (`class` and `kind` are `Chnl`).
+fn channel_of(class: &str, kind: &str, code: &str) -> Value {
+    let class = Class { name: UnicodeString::new_nul(""), class_id: Id::new(class) };
+    Value::Reference(vec![ReferenceItem::Enumerated { class, type_id: Id::new(kind), value: Id::new(code) }])
+}
+
+fn entry(chnl: Value, amount: i32) -> Descriptor {
+    Descriptor::new("channelDenoiseParams").with("Chnl", chnl).with("Amnt", Value::Integer(amount))
+}
+
 fn channel(code: &str, amount: i32, detail: Option<i32>) -> Value {
-    let e = Descriptor::new("channelDenoiseParams").with("Chnl", enumv("Chnl", code)).with("Amnt", Value::Integer(amount));
+    let e = entry(channel_of("Chnl", "Chnl", code), amount);
     Value::Descriptor(match detail {
         Some(d) => e.with("EdgF", Value::Integer(d)),
         None => e,
@@ -105,6 +115,11 @@ fn reduce_noise_settings_photocraft_does_not_render_keep_the_entry_verbatim() {
         denoise(vec![channel("Cmps", 7, Some(101))]),
         denoise(vec![channel("Xxxx", 7, Some(30))]),
         denoise(vec![Value::Integer(7)]),
+        // `Chnl` that is not a reference to one channel.
+        denoise(vec![Value::Descriptor(entry(enumv("Chnl", "Cmps"), 7))]),
+        denoise(vec![Value::Descriptor(entry(channel_of("Lyr ", "Chnl", "Cmps"), 7))]),
+        denoise(vec![Value::Descriptor(entry(channel_of("Chnl", "Ordn", "Cmps"), 7))]),
+        denoise(vec![Value::Descriptor(entry(Value::Reference(vec![]), 7))]),
         denoise(vec![composite()]).with("extra", Value::Boolean(true)),
         Descriptor::new("denoise").with("channelDenoise", Value::Integer(1)).with("ClNs", unit(b"#Prc", 20.0)),
         Descriptor::new("denoise").with("ClNs", unit(b"#Pxl", 20.0)),

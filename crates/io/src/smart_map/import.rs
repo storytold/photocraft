@@ -155,8 +155,8 @@ fn smart_sharpen_params(f: &Descriptor) -> Option<J> {
 // Measured in Photoshop (#31788):
 //
 // ```text
-// Reduce Noise (filterID 773): denoise { channelDenoise VlLs of channelDenoiseParams { Chnl enum Chnl
-//   (Cmps | Rd   | Grn  | Bl  ), Amnt long, EdgF long (left out when Amnt is 0) }, ClNs UntF #Prc,
+// Reduce Noise (filterID 773): denoise { channelDenoise VlLs of channelDenoiseParams { Chnl obj (one
+//   enumerated Chnl item: Cmps | Rd   | Grn  | Bl  ), Amnt long, EdgF long (left out when Amnt is 0) }, ClNs UntF #Prc,
 //   Shrp UntF #Prc, removeJPEGArtifact bool, preset TEXT }
 // ```
 //
@@ -170,10 +170,13 @@ pub(super) const REDUCE_NOISE: &str = "denoise";
 
 const REDUCE_NOISE_KEYS: [&str; 5] = ["channelDenoise", "ClNs", "Shrp", "removeJPEGArtifact", "preset"];
 
-/// The channel of a `channelDenoiseParams` entry, by its code or its long name.
+/// The channel of a `channelDenoiseParams` entry: a reference to one channel, as Levels and Curves
+/// write it, by its code or its long name.
 fn denoise_channel(v: &Value) -> Option<&'static str> {
-    let Value::Enumerated { type_id, value } = v else { return None };
-    if !type_id.is("Chnl") {
+    let Value::Reference(items) = v else { return None };
+    let [ReferenceItem::Enumerated { class, type_id, value }] = items.as_slice() else { return None };
+    let channel = |id: &Id| id.is("Chnl") || id.is("channel");
+    if !channel(&class.class_id) || !channel(type_id) {
         return None;
     }
     [("Cmps", "composite", "composite"), ("Rd  ", "red", "red"), ("Grn ", "grain", "green"), ("Bl  ", "blue", "blue")]
