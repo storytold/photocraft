@@ -1615,6 +1615,8 @@ mod psd_open_tests;
 mod save_identity_tests;
 #[cfg(test)]
 mod save_selection_channel_order_tests;
+#[cfg(test)]
+mod save_selection_name_field_tests;
 
 #[cfg(test)]
 mod move_shift_click_tests;
@@ -2044,6 +2046,8 @@ mod red_eye_context_menu_tests;
 mod red_eye_cursor_tests;
 #[cfg(test)]
 mod red_eye_options_bar_tests;
+#[cfg(test)]
+mod reduce_noise_tooltips_tests;
 
 #[cfg(test)]
 mod clone_stamp_indexed_bar_tests;
