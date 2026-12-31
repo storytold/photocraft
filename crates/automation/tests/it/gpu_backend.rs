@@ -28,6 +28,7 @@ mod gpu_tests {
 
     #[test]
     fn headless_with_gpu_renders_png_full_and_scaled() {
+        let _gpu = photocraft_testkit::gpu_lock();
         let mut h = Headless::trusted_local().with_gpu();
         let doc = make_test_doc(120, 80, SampleType::U8);
         h.session.open_document(doc, None);
@@ -54,6 +55,7 @@ mod gpu_tests {
 
     #[test]
     fn capability_scoped_writes_preserved_with_gpu() {
+        let _gpu = photocraft_testkit::gpu_lock();
         let dir = std::env::temp_dir().join(format!("photocraft-cap-test-{}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
         let workspace = AuthorizedWorkspace::new(Some(&dir), Some(&dir)).expect("authorized workspace");
@@ -77,6 +79,7 @@ mod gpu_tests {
 
     #[test]
     fn cache_invalidation_across_mutations_and_distinct_docs() {
+        let _gpu = photocraft_testkit::gpu_lock();
         let mut h = Headless::trusted_local().with_gpu();
 
         // 1. Render Doc 1
@@ -122,6 +125,7 @@ mod gpu_tests {
 
     #[test]
     fn cpu_gpu_direct_parity_and_matrix_verification() {
+        let _gpu = photocraft_testkit::gpu_lock();
         let mut gpu_renderer = match GpuRenderer::new() {
             Ok(r) => r,
             Err(e) => {
@@ -187,6 +191,7 @@ mod gpu_tests {
 
     #[test]
     fn high_depth_exports_fall_back_to_the_cpu_compositor() {
+        let _gpu = photocraft_testkit::gpu_lock();
         let mut gpu_renderer = match GpuRenderer::new() {
             Ok(r) => r,
             Err(e) => {
@@ -214,6 +219,7 @@ mod gpu_tests {
 
     #[test]
     fn gpu_renderer_diagnostics_and_bounded_storage() {
+        let _gpu = photocraft_testkit::gpu_lock();
         let mut r = match GpuRenderer::new() {
             Ok(r) => r,
             Err(e) => {
@@ -239,6 +245,7 @@ mod gpu_tests {
 
     #[test]
     fn gpu_renderer_preserves_sink_errors_and_cancellation() {
+        let _gpu = photocraft_testkit::gpu_lock();
         let mut gpu_renderer = match GpuRenderer::new() {
             Ok(r) => r,
             Err(e) => {
@@ -263,6 +270,7 @@ mod gpu_tests {
 
     #[test]
     fn gpu_renderer_bounded_readback_staging() {
+        let _gpu = photocraft_testkit::gpu_lock();
         let mut gpu_renderer = match GpuRenderer::new() {
             Ok(r) => r,
             Err(e) => {
@@ -290,6 +298,7 @@ mod gpu_tests {
     fn a_renderer_whose_request_timed_out_waits_for_it_when_dropped() {
         use photocraft_gpu::context::NativeContextOptions;
 
+        let _gpu = photocraft_testkit::gpu_lock();
         let options = NativeContextOptions { timeout: Some(std::time::Duration::ZERO), ..Default::default() };
         let mut gpu_renderer = GpuRenderer::with_options(options);
         let doc = make_test_doc(16, 16, SampleType::U8);
