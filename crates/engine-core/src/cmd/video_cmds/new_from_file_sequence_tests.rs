@@ -1,0 +1,350 @@
+//! Picking one file of a numbered still series loads the whole numbered series as one video layer (#31266).
+
+use photocraft_doc::{LayerContent, LayerId};
+use photocraft_geom::Rect;
+use serde_json::json;
+
+use super::limits;
+use crate::Session;
+
+const NEW: &str = "layer.videoLayers.newVideoLayerFromFile";
+const RELOAD: &str = "layer.videoLayers.reloadFrame";
+const REPLACE: &str = "layer.videoLayers.replaceFootage";
+const FRAMES_TO_LAYERS: &str = "file.import.videoFramesToLayers";
+
+fn solid_png(w: u32, h: u32, color: &str) -> Vec<u8> {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": w, "height": h, "background": color})).unwrap();
+    photocraft_io::export(&s.active().unwrap().doc, "png", &Default::default()).unwrap().bytes
+}
+
+fn write_png(path: &std::path::Path, w: u32, h: u32, color: &str) {
+    std::fs::write(path, solid_png(w, h, color)).unwrap();
+}
+
+fn write_gif(path: &std::path::Path, w: u32, h: u32, frames: &[([u8; 3], u16)]) {
+    let gframes: Vec<_> = frames
+        .iter()
+        .map(|&(rgb, delay_cs)| photocraft_codecs::web::GifFrame { indices: vec![0u8; (w * h) as usize], palette: vec![rgb], transparent: None, delay_cs })
+        .collect();
+    let bytes = photocraft_codecs::web::encode_gif_animated(w, h, &gframes, true).unwrap();
+    std::fs::write(path, bytes).unwrap();
+}
+
+fn write_animated_webp(path: &std::path::Path, w: u32, h: u32, frames: &[(&str, u32)]) {
+    let chunk = |id: &[u8; 4], data: &[u8]| {
+        let mut c = id.to_vec();
+        c.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        c.extend_from_slice(data);
+        if data.len() % 2 == 1 {
+            c.push(0);
+        }
+        c
+    };
+    let u24 = |v: u32| [(v & 0xff) as u8, ((v >> 8) & 0xff) as u8, ((v >> 16) & 0xff) as u8];
+    let mut body = Vec::new();
+    let mut vp8x = vec![0u8; 10];
+    vp8x[0] = 0x02; // animation flag
+    vp8x[4..7].copy_from_slice(&u24(w - 1));
+    vp8x[7..10].copy_from_slice(&u24(h - 1));
+    body.extend_from_slice(&chunk(b"VP8X", &vp8x));
+    body.extend_from_slice(&chunk(b"ANIM", &[0, 0, 0, 0, 0, 0]));
+    for &(color, ms) in frames {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": w, "height": h, "background": color})).unwrap();
+        let still = photocraft_io::export(&s.active().unwrap().doc, "webp", &Default::default()).unwrap().bytes;
+        let at = still.windows(4).position(|tag| tag == b"VP8L").unwrap();
+        let len = u32::from_le_bytes(still[at + 4..at + 8].try_into().unwrap()) as usize;
+        let mut anmf = Vec::new();
+        anmf.extend_from_slice(&[0u8; 6]); // x, y = 0
+        anmf.extend_from_slice(&u24(w - 1));
+        anmf.extend_from_slice(&u24(h - 1));
+        anmf.extend_from_slice(&u24(ms));
+        anmf.push(0x02); // do not blend
+        anmf.extend_from_slice(&chunk(b"VP8L", &still[at + 8..at + 8 + len]));
+        body.extend_from_slice(&chunk(b"ANMF", &anmf));
+    }
+    let mut out = b"RIFF".to_vec();
+    out.extend_from_slice(&((body.len() + 4) as u32).to_le_bytes());
+    out.extend_from_slice(b"WEBP");
+    out.extend_from_slice(&body);
+    std::fs::write(path, out).unwrap();
+}
+
+/// Minimal uncompressed multi-page RGB8 TIFF so each page has its own solid colour.
+fn write_multipage_tiff(path: &std::path::Path, w: u32, h: u32, colors: &[[u8; 3]]) {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"II");
+    out.extend_from_slice(&42u16.to_le_bytes());
+    out.extend_from_slice(&8u32.to_le_bytes()); // first IFD offset
+    let row_bytes = (w * 3) as usize;
+    let strip_bytes = row_bytes * h as usize;
+    for (idx, &rgb) in colors.iter().enumerate() {
+        let ifd_start = out.len();
+        let entries: u16 = 9;
+        let ifd_size = 2 + entries as usize * 12 + 4;
+        let bps_off = (ifd_start + ifd_size) as u32;
+        let strip_off = bps_off + 6;
+        let next_ifd = if idx + 1 < colors.len() { strip_off + strip_bytes as u32 } else { 0 };
+        out.extend_from_slice(&entries.to_le_bytes());
+        let mut tag = |id: u16, ty: u16, count: u32, val: u32| {
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&ty.to_le_bytes());
+            out.extend_from_slice(&count.to_le_bytes());
+            out.extend_from_slice(&val.to_le_bytes());
+        };
+        tag(256, 4, 1, w); // ImageWidth
+        tag(257, 4, 1, h); // ImageLength
+        tag(258, 3, 3, bps_off); // BitsPerSample
+        tag(259, 3, 1, 1); // Compression = None
+        tag(262, 3, 1, 2); // Photometric = RGB
+        tag(273, 4, 1, strip_off); // StripOffsets
+        tag(277, 3, 1, 3); // SamplesPerPixel
+        tag(278, 4, 1, h); // RowsPerStrip
+        tag(279, 4, 1, strip_bytes as u32); // StripByteCounts
+        out.extend_from_slice(&next_ifd.to_le_bytes());
+        for _ in 0..3 {
+            out.extend_from_slice(&8u16.to_le_bytes());
+        }
+        for _ in 0..(w * h) {
+            out.extend_from_slice(&rgb);
+        }
+    }
+    std::fs::write(path, out).unwrap();
+}
+
+fn dominant_channel(px: Vec<f32>) -> usize {
+    if px[0] >= px[1] && px[0] >= px[2] {
+        0
+    } else if px[1] >= px[2] {
+        1
+    } else {
+        2
+    }
+}
+
+fn session(w: u32, h: u32) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": w, "height": h, "background": "white"})).unwrap();
+    s
+}
+
+#[test]
+fn picking_any_file_of_a_numbered_series_loads_all_frames_in_numeric_order_and_undoes_in_one_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let f1 = dir.path().join("seq_001.png");
+    let f2 = dir.path().join("seq_002.png");
+    let f3 = dir.path().join("seq_003.png");
+    write_png(&f1, 64, 48, "#ff0000");
+    write_png(&f2, 64, 48, "#00ff00");
+    write_png(&f3, 64, 48, "#0000ff");
+    // Unrelated files and a matching-named directory must be ignored.
+    write_png(&dir.path().join("other.png"), 64, 48, "#ffffff");
+    write_png(&dir.path().join("other_001.png"), 64, 48, "#ffff00");
+    std::fs::write(dir.path().join("seq_001.jpg"), solid_png(64, 48, "#000000")).unwrap();
+    std::fs::create_dir(dir.path().join("seq_004.png")).unwrap();
+
+    for picked in [&f1, &f3] {
+        let mut s = session(64, 48);
+        let before_layers = s.active().unwrap().doc.layers.len();
+        let before_history = s.active().unwrap().history.past_len();
+
+        let r = s.execute(NEW, json!({"path": picked})).unwrap();
+        assert_eq!(r["frames"], 3);
+        let id = LayerId(r["layer"].as_u64().unwrap());
+
+        let st = s.active().unwrap();
+        assert_eq!(st.doc.layers.len(), before_layers + 1);
+        assert_eq!(st.history.past_len(), before_history + 1);
+        let layer = st.doc.layer(id).unwrap();
+        let video = layer.video.as_ref().unwrap();
+        assert_eq!(video.frames.len(), 3);
+        assert_eq!(video.fps, 30.0);
+        assert_eq!(st.doc.timeline.as_ref().unwrap().fps, 30.0);
+        assert_eq!(video.frames[0].covered_bounds(), Rect::new(0, 0, 64, 48));
+        assert_eq!(dominant_channel(video.frames[0].pixel(0, 0)), 0, "frame 0 is red");
+        assert_eq!(dominant_channel(video.frames[1].pixel(0, 0)), 1, "frame 1 is green");
+        assert_eq!(dominant_channel(video.frames[2].pixel(0, 0)), 2, "frame 2 is blue");
+        let LayerContent::Raster(shown) = &layer.content else { panic!("video layer content is raster") };
+        assert_eq!(dominant_channel(shown.pixel(63, 47)), 0);
+
+        assert!(s.undo());
+        let after_undo = &s.active().unwrap().doc;
+        assert!(after_undo.layer(id).is_none());
+        assert!(after_undo.timeline.is_none());
+    }
+}
+
+#[test]
+fn numeric_order_puts_2_before_10_and_matches_extension_case_insensitively() {
+    let dir = tempfile::tempdir().unwrap();
+    let f2 = dir.path().join("seq_2.png");
+    let f10 = dir.path().join("seq_10.PNG");
+    let fhuge = dir.path().join("seq_99999999999999999999999999999.png");
+    write_png(&f2, 8, 8, "#ff0000");
+    write_png(&f10, 8, 8, "#00ff00");
+    write_png(&fhuge, 8, 8, "#0000ff");
+
+    let mut s = session(8, 8);
+    let r = s.execute(NEW, json!({"path": &f10, "fps": 24.0})).unwrap();
+    assert_eq!(r["frames"], 3);
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    let video = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
+    assert_eq!(video.fps, 24.0, "explicit fps is honored");
+    assert_eq!(dominant_channel(video.frames[0].pixel(0, 0)), 0, "seq_2 before seq_10");
+    assert_eq!(dominant_channel(video.frames[1].pixel(0, 0)), 1, "seq_10 in the middle");
+    assert_eq!(dominant_channel(video.frames[2].pixel(0, 0)), 2, "huge number last without overflow");
+}
+
+#[test]
+fn reload_frame_reloads_every_frame_of_a_numbered_series() {
+    let dir = tempfile::tempdir().unwrap();
+    let f1 = dir.path().join("seq_001.png");
+    let f2 = dir.path().join("seq_002.png");
+    let f3 = dir.path().join("seq_003.png");
+    write_png(&f1, 16, 12, "#ff0000");
+    write_png(&f2, 16, 12, "#00ff00");
+    write_png(&f3, 16, 12, "#0000ff");
+
+    let mut s = session(16, 12);
+    // Pick the last file so source.path is not frame 0.
+    let r = s.execute(NEW, json!({"path": &f3})).unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+
+    // Overwrite all three files on disk with swapped colours.
+    write_png(&f1, 16, 12, "#0000ff");
+    write_png(&f2, 16, 12, "#ff0000");
+    write_png(&f3, 16, 12, "#00ff00");
+
+    let frame_channels = |s: &Session| {
+        let v = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
+        v.frames.iter().map(|f| dominant_channel(f.pixel(0, 0))).collect::<Vec<_>>()
+    };
+
+    // Reload frame 0 -> only frame 0 changes from red(0) to blue(2).
+    s.execute("timeline.setFrame", json!({"frame": 0})).unwrap();
+    s.execute(RELOAD, json!({})).unwrap();
+    assert_eq!(frame_channels(&s), [2, 1, 2]);
+
+    // Reload frame 1 -> frame 1 changes from green(1) to red(0).
+    s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
+    s.execute(RELOAD, json!({})).unwrap();
+    assert_eq!(frame_channels(&s), [2, 0, 2]);
+
+    // Reload frame 2 -> frame 2 changes from blue(2) to green(1).
+    s.execute("timeline.setFrame", json!({"frame": 2})).unwrap();
+    s.execute(RELOAD, json!({})).unwrap();
+    assert_eq!(frame_channels(&s), [2, 0, 1]);
+}
+
+#[test]
+fn folder_path_and_lone_numbered_still_keep_working() {
+    let dir = tempfile::tempdir().unwrap();
+    let solo = dir.path().join("only_001.png");
+    write_png(&solo, 8, 8, "#ff0000");
+
+    let mut s = session(8, 8);
+    let r = s.execute(NEW, json!({"path": &solo})).unwrap();
+    assert_eq!(r["frames"], 1);
+    let id = LayerId(r["layer"].as_u64().unwrap());
+
+    // Reloading the lone numbered still picks up edits on disk.
+    write_png(&solo, 8, 8, "#00ff00");
+    s.execute(RELOAD, json!({})).unwrap();
+    assert_eq!(dominant_channel(s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().frames[0].pixel(0, 0)), 1);
+
+    // Passing a folder still loads every image inside it.
+    let folder = tempfile::tempdir().unwrap();
+    write_png(&folder.path().join("a.png"), 8, 8, "#ff0000");
+    write_png(&folder.path().join("b.png"), 8, 8, "#0000ff");
+    let r = s.execute(NEW, json!({"path": folder.path()})).unwrap();
+    assert_eq!(r["frames"], 2);
+}
+
+#[test]
+fn animated_gif_webp_and_multipage_tiff_with_numbered_names_do_not_scan_siblings() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // Numbered animated GIFs: picking anim_001.gif loads only its own 2 frames, not anim_002.gif's.
+    let gif1 = dir.path().join("anim_001.gif");
+    let gif2 = dir.path().join("anim_002.gif");
+    write_gif(&gif1, 8, 8, &[([255, 0, 0], 5), ([0, 255, 0], 5)]);
+    write_gif(&gif2, 8, 8, &[([0, 0, 255], 5), ([255, 255, 0], 5)]);
+    let mut s = session(8, 8);
+    let r = s.execute(NEW, json!({"path": &gif1})).unwrap();
+    assert_eq!(r["frames"], 2, "animated GIF keeps its own frames");
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    assert_eq!(s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().fps, 20.0);
+
+    // Numbered animated WebPs: picking clip_001.webp loads only its own 2 frames.
+    let webp1 = dir.path().join("clip_001.webp");
+    let webp2 = dir.path().join("clip_002.webp");
+    write_animated_webp(&webp1, 8, 8, &[("#ff0000", 50), ("#00ff00", 50)]);
+    write_animated_webp(&webp2, 8, 8, &[("#0000ff", 50), ("#ffff00", 50)]);
+    let mut s = session(8, 8);
+    let r = s.execute(NEW, json!({"path": &webp1})).unwrap();
+    assert_eq!(r["frames"], 2, "animated WebP keeps its own frames");
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    assert_eq!(s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().fps, 20.0);
+
+    // Numbered multi-page TIFFs: picking pages_001.tif loads only its own 2 pages.
+    let tif1 = dir.path().join("pages_001.tif");
+    let tif2 = dir.path().join("pages_002.tif");
+    write_multipage_tiff(&tif1, 8, 8, &[[255, 0, 0], [0, 255, 0]]);
+    write_multipage_tiff(&tif2, 8, 8, &[[0, 0, 255], [255, 255, 0]]);
+    let mut s = session(8, 8);
+    let r = s.execute(NEW, json!({"path": &tif1})).unwrap();
+    assert_eq!(r["frames"], 2, "multi-page TIFF keeps its own pages");
+}
+
+#[test]
+fn replace_footage_and_video_frames_to_layers_keep_single_file_behavior() {
+    let dir = tempfile::tempdir().unwrap();
+    let f1 = dir.path().join("seq_001.png");
+    let f2 = dir.path().join("seq_002.png");
+    let f3 = dir.path().join("seq_003.png");
+    write_png(&f1, 8, 8, "#ff0000");
+    write_png(&f2, 8, 8, "#00ff00");
+    write_png(&f3, 8, 8, "#0000ff");
+
+    // Video Frames to Layers on a single numbered file still adds 1 layer.
+    let mut s = session(8, 8);
+    let r = s.execute(FRAMES_TO_LAYERS, json!({"path": &f1})).unwrap();
+    assert_eq!(r["layers"], 1);
+
+    // Replace Footage on a single numbered file still loads 1 frame, and Reload Frame reloads that file.
+    let mut s = session(8, 8);
+    let blank = s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    let id = LayerId(blank["layer"].as_u64().unwrap());
+    let r = s.execute(REPLACE, json!({"path": &f3})).unwrap();
+    assert_eq!(r["frames"], 1);
+    assert_eq!(dominant_channel(s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().frames[0].pixel(0, 0)), 2);
+
+    write_png(&f3, 8, 8, "#00ff00");
+    s.execute(RELOAD, json!({})).unwrap();
+    assert_eq!(
+        dominant_channel(s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().frames[0].pixel(0, 0)),
+        1,
+        "reloading a 1-frame replaceFootage layer reloads seq_003.png, not seq_001.png"
+    );
+}
+
+#[test]
+fn series_past_the_frame_limit_returns_an_error_without_changing_the_document() {
+    let dir = tempfile::tempdir().unwrap();
+    for i in 1..=4 {
+        write_png(&dir.path().join(format!("seq_{i:03}.png")), 8, 8, "#ff0000");
+    }
+    let _cap = limits::Scoped::max_footage_frames(3);
+    let mut s = session(8, 8);
+    let before = s.active().unwrap();
+    let (layers, steps) = (before.doc.layers.len(), before.history.past_len());
+
+    let err = s.execute(NEW, json!({"path": dir.path().join("seq_001.png")})).unwrap_err().to_string();
+    assert!(err.contains("more than 3 frames"), "{err}");
+
+    let after = s.active().unwrap();
+    assert_eq!(after.doc.layers.len(), layers);
+    assert_eq!(after.history.past_len(), steps);
+    assert!(after.doc.timeline.is_none());
+}
