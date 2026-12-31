@@ -899,7 +899,7 @@ fn import_path(
 /// Jobs whose worker stops after the item it is on when cancelled and reports what it finished: Batch, Contact Sheet II
 /// and RAW Develop's Save Images. Their cancel waits for that report, which ends the job as `Done` marked `cancelled`.
 pub(crate) fn reports_partial(command: &str) -> bool {
-    matches!(command, "file.automate.batch" | "file.automate.contactSheetII" | crate::file_cmds::RAW_SAVE_IMAGES)
+    matches!(command, "file.automate.batch" | crate::automate_cmds::CONTACT_SHEET | crate::file_cmds::RAW_SAVE_IMAGES)
 }
 
 /// Run a job-capable command's heavy part. `work` runs on a worker thread when the command was

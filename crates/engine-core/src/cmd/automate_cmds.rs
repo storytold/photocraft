@@ -1190,6 +1190,8 @@ fn contact_sheet_sources(p: &Value, cmd: &str) -> Result<Vec<Vec<String>>> {
     }
 }
 
+/// Contact Sheet II's command.
+pub const CONTACT_SHEET: &str = "file.automate.contactSheetII";
 /// Contact Sheet II's page width and height in pixels, as the reference holds them (#13691).
 pub const CONTACT_SHEET_SIZE_PX: std::ops::RangeInclusive<f64> = 100.0..=29_000.0;
 /// Contact Sheet II's resolution in pixels/inch (#13691).
@@ -1240,7 +1242,7 @@ fn contact_sheet_finish(s: &mut Session, flatten: bool) -> Result<()> {
 /// Contact Sheet II as a background job (#30910): the sheets are made in a session of the worker's own, set up as `s` is,
 /// and become `s`'s documents when the run ends, also one that failed or was cancelled on the way.
 fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
-    let cmd = "file.automate.contactSheetII";
+    let cmd = CONTACT_SHEET;
     let groups = contact_sheet_sources(p, cmd)?;
     if groups.iter().all(Vec::is_empty) {
         return Err(bad(cmd, "no images to place"));
@@ -1266,6 +1268,14 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     crate::jobs::run(s, "Contact Sheet II", false, work, |s, (made, reply)| {
         let documents: Vec<usize> = made.into_iter().map(|sheet| contact_sheet_add(s, sheet)).collect();
         let mut reply = reply?;
+        // A cancel can leave the last sheet without an image: it was made by this run and counts as unsaved like the others.
+        if reply.get("cancelled").is_some() {
+            for index in &documents {
+                if let Some(st) = s.docs.get_mut(*index) {
+                    st.saved_revision = 0;
+                }
+            }
+        }
         reply["documents"] = json!(documents);
         Ok(reply)
     })
@@ -1289,7 +1299,7 @@ fn contact_sheet_stops(ctx: &crate::jobs::JobCtx, next: usize, total: usize) -> 
 
 /// Makes the sheets for `groups` in `s`. A cancel of `ctx` stops before the next image; the sheets made so far stay.
 fn contact_sheet_run(s: &mut Session, p: &Value, groups: &[Vec<String>], ctx: &crate::jobs::JobCtx) -> Result<Value> {
-    let cmd = "file.automate.contactSheetII";
+    let cmd = CONTACT_SHEET;
     let unit = p.get("units").and_then(Value::as_str).unwrap_or("inches");
     // The reference's ranges (#13691): a number past one, zero and negative ones included, takes the closest end; a
     // missing or non-finite one the default.

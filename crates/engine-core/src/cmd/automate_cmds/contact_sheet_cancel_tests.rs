@@ -49,6 +49,8 @@ fn a_cancel_keeps_the_sheets_with_complete_images() {
     let reply = s.execute(CMD, params(&dir)).unwrap();
     s.set_inline_job_ctx(None);
     assert_eq!((&reply["cancelled"], &reply["images"]), (&json!(true), &json!(3)), "{reply}");
+    assert!(crate::actions_cmds::nested_failure(CMD, &reply).is_some(), "a script stops at it");
+    assert!(s.documents().iter().all(|st| st.is_dirty()), "unsaved");
     assert!(reply["errors"][0]["file"].as_str().is_some_and(|file| file.ends_with("a.png")), "{reply}");
     let made = sheets(&s, &reply);
     assert_eq!(made.iter().map(|sheet| count(sheet)).collect::<Vec<_>>(), [(2, 2), (1, 1)]);

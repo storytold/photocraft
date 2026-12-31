@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
 
-pub(crate) const COMMAND: &str = "file.automate.contactSheetII";
+pub(crate) const COMMAND: &str = photocraft_engine::automate_cmds::CONTACT_SHEET;
 
 /// The reference application's alert for OK while no image folder is chosen (#13692).
 pub(crate) const NO_FOLDER_ALERT: &str = "Select an Image Folder";
