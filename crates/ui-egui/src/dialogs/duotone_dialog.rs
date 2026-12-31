@@ -41,6 +41,10 @@ const GRADIENT_WIDTH: f32 = 400.0;
 /// colours, the PSD's ink data) instead of the rows' 8-bit copies. Dropped before the command runs.
 const KEEP_INKS: &str = "__keepInks";
 
+/// The id of the document the dialog opened on: OK is refused if another one became active since, so its rows never
+/// replace another document's inks.
+const OPENED_DOC: &str = "__duotoneDocument";
+
 /// The colour of ink `i` (1-based); absent while nobody chose one.
 pub(crate) fn color_key(i: usize) -> String {
     format!("ink{i}Color")
@@ -84,7 +88,9 @@ impl InkRow {
     }
 
     pub(crate) fn of(ink: &DuotoneInk) -> Self {
-        let curve = ink.curve.iter().map(|p| [f64::from(p.input) * 100.0, f64::from(p.output) * 100.0]).collect();
+        // In the dialog's tenths of a percent: a stored 0.7 is 69.99999… as f64, and has to land in the 70 field.
+        let tenths = |v: f32| (f64::from(v) * 1000.0).round() / 10.0;
+        let curve = ink.curve.iter().map(|p| [tenths(p.input), tenths(p.output)]).collect();
         InkRow { color: Some(ink.color), name: ink.name.clone(), curve }
     }
 
@@ -194,6 +200,9 @@ fn opening_inks(app: &PhotocraftApp) -> Vec<DuotoneInk> {
 /// The values the rows open with: a Duotone document's inks, else the built-in inks for the type the dialog opens
 /// at (the one confirmed last), which is what OK without `inks` gives today. The other rows are empty.
 pub(crate) fn open_values(app: &PhotocraftApp, fields: &mut DialogFields) {
+    if let Some(state) = app.session.active() {
+        fields.set(OPENED_DOC, FieldValue::Text(state.doc.id.0.to_string()));
+    }
     let rows: Vec<InkRow> = match own_inks(app) {
         Some(inks) => inks.iter().take(INKS).map(InkRow::of).collect(),
         None => {
@@ -294,6 +303,8 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields, map: &mut Map
     if command != COMMAND {
         return;
     }
+    map.remove(OPENED_DOC);
+    map.remove(KEEP_INKS);
     if fields.bool(KEEP_INKS) == Some(true) {
         map.remove("inks");
         return;
@@ -324,7 +335,14 @@ pub(crate) fn missing(fields: &DialogFields) -> Option<String> {
 
 /// The family's OK check: see [`missing`].
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
-    let Some(message) = missing(&result.fields) else { return Ok(()) };
+    let active = app.session.active().map(|state| state.doc.id.0.to_string());
+    let moved = result.fields.text(OPENED_DOC).is_some_and(|opened| Some(opened) != active.as_deref());
+    let message = if moved {
+        tl!("Duotone Options was opened on another document. Close it and open it again on this one.").to_string()
+    } else {
+        let Some(message) = missing(&result.fields) else { return Ok(()) };
+        message
+    };
     crate::dialogs::alerts::show(app, Alert::new(tl!("Duotone Options"), message.clone()));
     Err(Label::from(message))
 }

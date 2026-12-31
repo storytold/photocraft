@@ -349,3 +349,23 @@ fn every_point_is_set_by_keyboard_and_named_by_its_gray() {
     assert!(curve_open(&h));
     assert_eq!(field(&h, "20"), json!(33.3));
 }
+
+#[test]
+fn a_stored_point_opens_in_its_field_and_editing_it_replaces_it() {
+    let (mut h, id) = harness();
+    // 0.7 as stored (f32) is 69.99999… as f64: it is the 70 point, not one beside it.
+    let mut ink = DuotoneInk::new("Brown", [0.6, 0.4, 0.2]);
+    ink.curve = vec![
+        photocraft_doc::adjust::CurvePoint { input: 0.0, output: 0.0 },
+        photocraft_doc::adjust::CurvePoint { input: 0.7, output: 0.4 },
+        photocraft_doc::adjust::CurvePoint { input: 1.0, output: 1.0 },
+    ];
+    let row = super::super::duotone_dialog::InkRow::of(&ink);
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "ink2Curve", json!(row.curve)).unwrap();
+    h.run_steps(3);
+    open_curve(&mut h, 2);
+    assert_eq!(field(&h, "70"), json!(40.0));
+    set(&mut h, "70", json!(55.0));
+    assert_eq!(curve(&h).points, vec![[0.0, 0.0], [70.0, 55.0], [100.0, 100.0]], "the point is replaced, not doubled");
+}

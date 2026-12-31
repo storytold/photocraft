@@ -335,3 +335,20 @@ fn sixteen_bit_grayscale_still_has_no_duotone() {
     assert!(app.run(CMD, json!({"type": "duotone"})).is_err(), "Duotone needs 8 bits per channel, as before");
     assert!(crate::filter_dialog::open(&mut app, CMD).is_err() || app.session.active().unwrap().doc.mode == ColorMode::Grayscale);
 }
+
+#[test]
+fn ok_after_another_document_became_active_is_refused_and_changes_neither() {
+    let (mut h, id) = harness();
+    set(&mut h, id, "ink2Color", json!("#ff0000"));
+    // Another document becomes active under the dialog (a new one here; the control channel can switch tabs too).
+    h.state_mut().run("file.new", json!({"width": 8, "height": 8, "mode": "gray"})).unwrap();
+    h.run_steps(2);
+    let history = h.state().session.active().unwrap().history.past_len();
+    ok(&mut h, id);
+    assert!(is_open(&h, id), "OK is refused");
+    let alert = alert_text(&h).expect("an alert");
+    assert!(alert.contains("another document"), "{alert}");
+    let active = h.state().session.active().unwrap();
+    assert_eq!((active.doc.mode, active.history.past_len()), (ColorMode::Grayscale, history), "the new document is unchanged");
+    assert!(h.state().session.documents().iter().all(|d| d.doc.mode == ColorMode::Grayscale), "so is the one it opened on");
+}
