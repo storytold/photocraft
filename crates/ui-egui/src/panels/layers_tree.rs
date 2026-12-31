@@ -1357,11 +1357,20 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                 out.push(Entry::separator());
                 return out.into_iter().map(|entry| shortcut_row(app, entry)).collect();
             }
-            let mut out = commands(
-                crate::layer_menu_ui::row_entries(l, target.on_selection, has_selection, background, clip_base, mode, with_group),
-                target.on_selection,
-                name_layer.then_some(l),
-            );
+            let mut entries = crate::layer_menu_ui::row_entries(l, target.on_selection, has_selection, background, clip_base, mode, with_group);
+            if target.on_selection {
+                // A selection's menu creates or releases as the Layer menu and its key do (#30559): by the layers Create
+                // Clipping Mask would clip, not by the clicked row alone.
+                let release = crate::shortcut_dispatch::clip_key_releases(app);
+                for entry in entries.iter_mut().flatten().filter(|(_, id)| matches!(*id, "layer.createClippingMask" | "layer.releaseClippingMask")) {
+                    *entry = if release {
+                        (tl!("Release Clipping Mask"), "layer.releaseClippingMask")
+                    } else {
+                        (tl!("Create Clipping Mask"), "layer.createClippingMask")
+                    };
+                }
+            }
+            let mut out = commands(entries, target.on_selection, name_layer.then_some(l));
             // Every entry shows its command's key, as the Layer menu does (#18478).
             if target.on_selection && crate::menus::is_enabled(app, "layer.convertToMockup") {
                 out.push(Entry::new("layer.convertToMockup".to_string(), tl!("Convert to Mockup").to_string()));
@@ -1991,3 +2000,7 @@ mod layers_row_tip_tests;
 #[cfg(test)]
 #[path = "../layers_thumbnail_transparency_grid_tests.rs"]
 mod layers_thumbnail_transparency_grid_tests;
+
+#[cfg(test)]
+#[path = "layers_row_menu_clip_selection_tests.rs"]
+mod layers_row_menu_clip_selection_tests;

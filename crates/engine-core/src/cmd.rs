@@ -295,6 +295,7 @@ pub(crate) use layer_references::{recorded_drop, recorded_layer, recorded_layer_
 pub use ops::translate_layer;
 use ops::{arrange, merge_down, merge_group, move_mask, set_mask, set_mask_and_deselect};
 pub(crate) use ops::{layer_copy, translate_layer_wrapped};
+pub use params::clipping_mask_targets;
 pub use params::cmyk_param;
 pub use params::color_param;
 pub use params::parse_hex;

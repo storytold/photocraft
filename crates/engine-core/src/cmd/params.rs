@@ -1,5 +1,6 @@
 use super::layer_params::layer_param;
 use super::{EngineError, LayerId, Result, Session, Value, json};
+use photocraft_doc::Document;
 
 // ---------- param helpers ----------
 
@@ -111,8 +112,8 @@ pub fn parse_hex(s: &str) -> Option<[f32; 4]> {
 }
 
 /// Layer › Create / Release Clipping Mask. With a `layer` param, just that layer. Otherwise, as in
-/// Photoshop, the selection (#1248): Create clips every selected layer except the lowest, which
-/// becomes the base; Release releases every selected layer. Releasing a clipped layer also
+/// Photoshop, the selection (#1248): Create clips the layers [`clipping_mask_targets`] names;
+/// Release releases every selected layer. Releasing a clipped layer also
 /// releases the clipped layers above it in its group, as Adobe documents ("removes the selected
 /// layer and any layers above it from the clipping mask"), so none is left clipped to a layer
 /// that is no longer clipped. One history step either way.
@@ -125,7 +126,7 @@ pub(super) fn set_clipped(s: &mut Session, p: &Value, clip: bool) -> Result<Valu
         match (clip, selected) {
             (_, []) => vec![layer_param(s, p)?],
             (_, [one]) => vec![*one],
-            (true, [_base, rest @ ..]) => rest.to_vec(),
+            (true, several) => clipping_mask_targets(&s.active().ok_or(EngineError::NoDocument)?.doc, several),
             (false, all) => all.to_vec(),
         }
     };
@@ -155,6 +156,35 @@ pub(super) fn set_clipped(s: &mut Session, p: &Value, clip: bool) -> Result<Valu
     Ok(json!({"layers": ids.iter().map(|id| id.0).collect::<Vec<_>>()}))
 }
 
+/// The layers Create Clipping Mask clips for the `selected` layers (bottom to top, as
+/// `selected_layers` gives them). Adjacent layers in one group above another layer there all clip to
+/// that layer (#30559). Otherwise, as before, the lowest selected layer is left out and becomes the
+/// base: the reference application was not measured with the Background or a group's bottom layer
+/// as the lowest one, nor with a gap or layers from different groups in the selection.
+pub fn clipping_mask_targets(doc: &Document, selected: &[LayerId]) -> Vec<LayerId> {
+    match selected {
+        [] | [_] => selected.to_vec(),
+        [lowest, rest @ ..] if !adjacent_above_a_layer(doc, *lowest, selected) => rest.to_vec(),
+        _ => selected.to_vec(),
+    }
+}
+
+/// Whether `selected` are adjacent siblings from `lowest` up, with a layer below `lowest` in its
+/// group, and `lowest` is not the Background. A filter layer can't be clipped
+/// ([`refuse_clipping_filter_layers`]), so as the lowest one it stays the base, as before.
+fn adjacent_above_a_layer(doc: &Document, lowest: LayerId, selected: &[LayerId]) -> bool {
+    let Some(path) = doc.path_of(lowest) else { return false };
+    let Some((&first, parent)) = path.split_last() else { return false };
+    let filter = doc.layer(lowest).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Filter(_)));
+    if first == 0 || filter || doc.is_background(lowest) {
+        return false;
+    }
+    selected
+        .iter()
+        .enumerate()
+        .all(|(i, id)| doc.path_of(*id).is_some_and(|p| p.split_last().is_some_and(|(&idx, group)| group == parent && first.checked_add(i) == Some(idx))))
+}
+
 /// A filter layer filters the composite of its whole stack beneath it; clipped to one layer it
 /// would draw nothing yet (#11408), so clipping one is refused rather than left without effect.
 pub(super) fn refuse_clipping_filter_layers(s: &Session, ids: &[LayerId]) -> Result<()> {
@@ -164,3 +194,7 @@ pub(super) fn refuse_clipping_filter_layers(s: &Session, ids: &[LayerId]) -> Res
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "clip_several_layers_tests.rs"]
+mod clip_several_layers_tests;
