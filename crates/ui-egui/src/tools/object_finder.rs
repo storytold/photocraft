@@ -81,6 +81,8 @@ pub(crate) struct Finder {
     at: [i32; 2],
     since: f64,
     job: Option<Job>,
+    /// After a click, do not immediately paint the same hover preview again until the pointer moves.
+    suppressed_at: Option<[i32; 2]>,
     /// Points already looked up that found nothing (the background).
     misses: Vec<[i32; 2]>,
     shown: Option<Arc<Region>>,
@@ -121,9 +123,8 @@ fn empty_layer_hint() -> &'static str {
     tl!("The active layer has no pixels here — turn on Sample All Layers or select a layer with pixels")
 }
 
-/// Whether the finder runs at all for the active tool: Object Selection with its Object Finder
-/// option, or the Adjustment Brush while its "Choose an object" toggle is on (#17619) — that toggle
-/// does not follow Object Selection's own option.
+/// Whether the finder runs for the active tool. Selecting Object Selection enables its hover
+/// preview by default; the options-bar toggle can still explicitly turn it off afterwards.
 pub(crate) fn lets_find(app: &PhotocraftApp) -> bool {
     match app.ui.tool {
         Tool::ObjectSelection => app.ui.tool_options.object_finder,
@@ -236,6 +237,22 @@ pub(crate) fn update(app: &mut PhotocraftApp, at: Option<[f64; 2]>, pressed: boo
     // With the Adjustment Brush's "Choose an object" on, ⌥ and Ctrl stand in for the Eyedropper and
     // Move, and neither tints the object (#20043); ⇧ keeps the tint, as does Object Selection.
     let stands_in = app.ui.tool == Tool::AdjustmentBrush && ctx.input(|i| i.modifiers.alt || i.modifiers.command);
+    // Keep the finder alive through a click. The old idle path discarded it while the mouse
+    // button was down, so releasing the button at the same point immediately painted the hover
+    // overlay again and made it look like a permanently committed highlight.
+    if app.ui.tool == Tool::ObjectSelection && pressed {
+        if app.object_finder.is_none() {
+            app.object_finder = start(app);
+        }
+        if let Some(finder) = app.object_finder.as_mut().filter(|finder| !finder.brush) {
+            finder.suppressed_at = at.map(|point| [point[0].floor() as i32, point[1].floor() as i32]);
+            finder.shown = None;
+            finder.mask = None;
+            finder.job = None;
+        }
+        return Update::default();
+    }
+
     if !active(app, pressed) || stands_in || (at.is_none() && !show_all) {
         idle(app);
         return Update::default();
@@ -297,6 +314,22 @@ pub(crate) fn update(app: &mut PhotocraftApp, at: Option<[f64; 2]>, pressed: boo
         };
     };
     let px = [at[0].floor() as i32, at[1].floor() as i32];
+
+    // A committed click remains a document selection, not a persistent hover tint. Suppress the
+    // preview at the click location until the pointer actually moves to another pixel.
+    if let Some(suppressed) = f.suppressed_at {
+        if suppressed == px {
+            f.shown = None;
+            f.mask = None;
+            f.job = None;
+            return Update {
+                all,
+                ..Update::default()
+            };
+        }
+        f.suppressed_at = None;
+    }
+
     // The click answers #5246's error at exactly the points the shared predicate names; the
     // hover hints there, and nowhere else on the canvas (#15472 review).
     let here = photocraft_geom::Rect::from_xywh(px[0], px[1], 1, 1);
@@ -443,7 +476,20 @@ fn mask_of_all(serials: &mut craft::ui::primitives::Serials, all: &[Arc<Region>]
 /// picked (toolbar, key, automation) finds it off, so coming back to the tool finds it off. A
 /// tool held only while its key is down is no switch.
 pub(crate) fn show_all_ends_with_tool(app: &mut PhotocraftApp) {
-    if app.ui.tool_options.object_show_all_objects && crate::tool_memory::selected(app) != Tool::ObjectSelection {
+    // VEXEL: enable the normal pointer-following Object Finder when the tool is selected.
+    // Do not enable "Show all objects" here: that option intentionally paints every detected
+    // object continuously, whereas the default experience should highlight only the hovered one.
+    static WAS_SELECTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    let selected = crate::tool_memory::selected(app) == Tool::ObjectSelection;
+    let was_selected = WAS_SELECTED.swap(selected, std::sync::atomic::Ordering::Relaxed);
+
+    if selected && !was_selected {
+        app.ui.tool_options.object_finder = true;
+        app.ui.tool_options.object_show_all_objects = false;
+    }
+
+    if !selected {
         app.ui.tool_options.object_show_all_objects = false;
     }
 }
@@ -544,6 +590,7 @@ fn start(app: &PhotocraftApp) -> Option<Finder> {
         at: [i32::MIN, i32::MIN],
         since: 0.0,
         job: None,
+        suppressed_at: None,
         misses: Vec::new(),
         shown: None,
         mask: None,
@@ -562,6 +609,25 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, rect: egui::Rect,
     let ctx = ui.ctx().clone();
     let (pressed, now) = ctx.input(|i| (i.pointer.any_down(), i.time));
     let up = update(app, at.map(|p| [p.x, p.y]), pressed, now, &ctx);
+
+    // AI inference runs on a worker thread. Poll its lightweight progress snapshot and draw the
+    // indicator inside the canvas without blocking egui's frame loop.
+    if app.ui.tool == Tool::ObjectSelection
+        && let Some((fraction, label)) = photocraft_engine::smartselect_cmds::neural_select_progress()
+    {
+        let progress_rect = egui::Rect::from_min_size(
+            rect.left_top() + egui::vec2(12.0, 12.0),
+            egui::vec2(240.0, 28.0),
+        );
+        ui.put(
+            progress_rect,
+            egui::ProgressBar::new(fraction.clamp(0.0, 1.0))
+                .desired_width(240.0)
+                .text(label),
+        );
+        ctx.request_repaint_after(std::time::Duration::from_millis(60));
+    }
+
     match up.hint {
         Some(h) if app.ui.status != h => {
             app.ui.status = h.to_owned();

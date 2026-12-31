@@ -66,6 +66,11 @@ fn find_subject(
     canvas: Rect,
     ctl: &Interrupt,
 ) -> std::result::Result<Option<(Region, bool)>, Cancelled> {
+    // VEXEL: use the model. `true` keeps its soft hair edge (no old-style refining after).
+    if let Some(region) = crate::smartselect_cmds::neural_select::find(smp, area) {
+        return Ok(Some((region, true)));
+    }
+
     if let Some(region) = subject::select_subject_with(smp, area, ctl)? {
         return Ok(Some((region, false)));
     }
