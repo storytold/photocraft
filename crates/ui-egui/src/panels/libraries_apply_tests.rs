@@ -127,6 +127,19 @@ fn a_color_goes_to_the_foreground_and_to_selected_type() {
     assert_eq!(colors(&h), [SEA, YELLOW]);
 }
 
+/// Applying changes the picture, so a comparison with the original holds it back.
+#[test]
+fn nothing_is_applied_while_the_picture_is_compared_with_the_original() {
+    let mut h = library(true);
+    select(&mut h, "Hello");
+    crate::canvas::compare_split::command(h.state_mut(), &json!({"on": true})).unwrap();
+    h.run_steps(4);
+    let before = (text(&h, "Hello"), colors(&h), history(&h));
+    pick(&mut h, "Sea");
+    assert!(crate::canvas::compare_split::on(h.state()));
+    assert_eq!((text(&h, "Hello"), colors(&h), history(&h)), before);
+}
+
 /// The arrow keys go through the assets, Space uses the one they are on. A screen reader's click is a click.
 #[test]
 fn the_keyboard_selects_without_applying_and_space_applies() {

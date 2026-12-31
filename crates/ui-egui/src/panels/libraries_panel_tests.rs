@@ -1,5 +1,8 @@
 //! #31323: the Libraries panel lists the libraries and shows what is in each one.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
 use egui::accesskit::Role;
 use egui::{Key, vec2};
 use egui_kittest::Harness;
@@ -254,6 +257,50 @@ fn a_library_another_program_made_shows_when_the_window_is_back_in_front() {
     crate::testing::run_ui(&egui::Context::default(), input, |ui| check_window(h.state_mut(), ui.ctx()));
     h.run_steps(4);
     assert!(shown(&h, "Renamed"));
+}
+
+/// Files in a folder that is away for a while, as one on a network can be.
+#[derive(Clone, Default)]
+struct Remote {
+    files: MemBackend,
+    away: Arc<AtomicBool>,
+}
+
+impl PresetBackend for Remote {
+    fn list(&self) -> Result<Vec<(String, u64)>, String> {
+        if self.away.load(Relaxed) { Err("the folder is away".into()) } else { self.files.list() }
+    }
+    fn read(&self, name: &str, max: u64) -> Result<Vec<u8>, String> {
+        self.files.read(name, max)
+    }
+    fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        self.files.write(name, bytes)
+    }
+    fn remove(&self, name: &str) -> Result<(), String> {
+        self.files.remove(name)
+    }
+}
+
+#[test]
+fn a_folder_that_is_away_for_a_moment_closes_nothing() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let files = Remote::default();
+    let mut h = harness(&MemBackend::default(), false);
+    h.state_mut().session.attach_preset_store(open(Box::new(files.clone())));
+    run(&mut h, "library.create", json!({"name": "Mine"}));
+    click(&mut h, Role::ListItem, "Mine");
+    menu(&mut h, "Rename library");
+    write(&mut h, "Ours");
+    for away in [true, false] {
+        files.away.store(away, Relaxed);
+        for focused in [false, true] {
+            h.input_mut().focused = focused;
+            h.run_steps(4);
+        }
+    }
+    click(&mut h, Role::Button, "Rename");
+    assert_eq!(names(&mut h), ["Ours"], "the name typed before is still there");
+    assert!(shown(&h, "Start building a library"), "and the library open");
 }
 
 /// The pictures of a graphic and of a character style, whose names do not tell what they are.
