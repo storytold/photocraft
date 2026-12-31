@@ -300,13 +300,14 @@ fn a_document_without_xmp_shows_the_packet_ok_would_create() {
     let mut h = harness(None);
     open(&mut h);
     show_raw_data(&mut h);
-    // #21953: OK writes the empty starting packet, so the page shows it, indented, without the xpacket lines.
+    // #21953: the page shows the empty starting packet an edit would start from, indented, without the xpacket lines.
+    // OK without edits writes no packet (#13820).
     let empty =
         [r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">"#, r#"   <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#, "   </rdf:RDF>", "</x:xmpmeta>"]
             .join("\n");
     let unchanged = fields(&mut h);
     assert_eq!(unchanged["rawData"], empty.as_str());
-    assert_eq!(raw_data_text(&written_directly(None, &unchanged).unwrap()), empty, "what OK writes without edits");
+    assert_eq!(written_directly(None, &unchanged), None, "OK without edits writes no packet");
     assert_eq!(shown_pieces(&h), [empty.as_str()]);
     set(&mut h, "category", json!("basic"));
     set(&mut h, "description", json!("Fresh"));
