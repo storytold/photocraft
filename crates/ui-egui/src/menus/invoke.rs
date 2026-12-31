@@ -267,6 +267,21 @@ pub(crate) fn frame_convert_row(app: &PhotocraftApp, layer: Option<photocraft_do
     frame_convert_rows(&Env::of_root(app.ctx()).units(), extent, ppi).into_iter().find(|p| p.key == key)
 }
 
+/// A frame size as the Width and Height fields show it: within 4 to 32000 px.
+pub(crate) fn frame_size_field(size: f64) -> f64 {
+    size.clamp(*FRAME_SIZE.start(), *FRAME_SIZE.end())
+}
+
+/// Frame from Layers' `width` or `height` row (#30562): the Convert to Frame row, so it takes 4 to 32000 px and reads `in`,
+/// `cm` and `%` (of the layers' own bounds) at the document's resolution.
+pub(crate) fn frame_from_layers_row(app: &PhotocraftApp, key: &str) -> Option<craft::ui::patterns::form_dialogs::Param> {
+    use craft::ui::runtime::env::Env;
+    let ppi = app.session.active().map_or(72.0, |st| document_ppi(&st.doc));
+    let extent = photocraft_engine::frame_cmds::from_layers_defaults(&app.session, &Value::Null)
+        .map_or((1.0, 1.0), |(_, bounds)| (f64::from(bounds.width()), f64::from(bounds.height())));
+    frame_convert_rows(&Env::of_root(app.ctx()).units(), extent, ppi).into_iter().find(|p| p.key == key)
+}
+
 /// The frame is a whole number of pixels, as in the reference: a size typed in another unit (`3 cm` at 72 ppi is
 /// 85.04 px) or with a fraction (`10.6`) rounds to the nearest pixel (#18316).
 fn whole_frame_size(fields: &mut craft::ui::patterns::form_dialogs::DialogFields) {
@@ -380,8 +395,9 @@ fn frame_from_layers_dialog(app: &mut PhotocraftApp, id: &str, params: &Value) -
     let (name, bounds) = photocraft_engine::frame_cmds::from_layers_defaults(&app.session, params).map_err(|e| e.to_string())?;
     let mut fixed = params.as_object().cloned().unwrap_or_default();
     fixed.insert("name".into(), json!(name));
-    fixed.insert("width".into(), json!(bounds.width()));
-    fixed.insert("height".into(), json!(bounds.height()));
+    // The bounds within the range the fields take, as Convert to Frame opens (#30562); OK leaves a size kept there out.
+    fixed.insert("width".into(), json!(frame_size_field(f64::from(bounds.width()))));
+    fixed.insert("height".into(), json!(frame_size_field(f64::from(bounds.height()))));
     let dialog =
         crate::filter_dialog::open_with_spec(app, id, tl!("Add Frame to Layer"), r#"{"name":text,"width":1..300000=100,"height":1..300000=100}"#, fixed);
     Ok(dialog_reply(dialog))
@@ -390,6 +406,10 @@ fn frame_from_layers_dialog(app: &mut PhotocraftApp, id: &str, params: &Value) -
 #[cfg(test)]
 #[path = "invoke/frame_dialog_range_tests.rs"]
 mod frame_dialog_range_tests;
+
+#[cfg(test)]
+#[path = "invoke/frame_from_layers_size_tests.rs"]
+mod frame_from_layers_size_tests;
 
 /// [`invoke`] without the unsaved-changes prompt, for once the user has already answered it.
 fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
