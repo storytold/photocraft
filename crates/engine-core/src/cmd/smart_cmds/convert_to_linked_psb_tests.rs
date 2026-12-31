@@ -275,3 +275,36 @@ fn unwritable_psb_returns_error_and_leaves_layer_embedded() {
     assert_eq!(s.active().unwrap().doc.layer(id).unwrap(), &before, "layer stays embedded and unchanged");
     assert_eq!(s.active().unwrap().history.past_len(), states_before, "no history state added on failure");
 }
+
+#[test]
+fn converted_nested_relative_link_resolves_against_source_document() {
+    let dir = temp_dir("rel-link");
+    let doc_dir = dir.path().join("project");
+    let out_dir = dir.path().join("export");
+    std::fs::create_dir_all(&doc_dir).unwrap();
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let px: Vec<u8> = (0..8 * 8).flat_map(|_| [220u8, 40, 30]).collect();
+    let img = photocraft_codecs::Image::from_u8(8, 8, photocraft_codecs::ChannelLayout::Rgb, px).unwrap();
+    let png_bytes = photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &Default::default()).unwrap();
+    let art = doc_dir.join("nested.png");
+    std::fs::write(&art, &png_bytes).unwrap();
+
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 24, "height": 24})).unwrap();
+    let inner_id = layer_id(&s.execute("file.placeLinked", json!({"path": art.to_str().unwrap()})).unwrap());
+    s.saved_to(doc_dir.join("parent.pcraft").to_string_lossy().into_owned());
+    s.execute("layer.smartObjects.relinkToFile", json!({"layer": inner_id.0, "path": "nested.png"})).unwrap();
+
+    let outer_id = layer_id(&s.execute("layer.smartObjects.convertToSmartObject", json!({"layer": inner_id.0})).unwrap());
+    let out = out_dir.join("Outer.psb");
+    let r = s.execute(TO_LINKED, json!({"layer": outer_id.0, "path": out.to_str().unwrap()})).unwrap();
+    let warnings: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(!warnings.iter().any(|w| w.contains("written as pixels")), "nested relative link must not be rasterized: {warnings:?}");
+
+    let disk = std::fs::read(&out).unwrap();
+    assert!(disk.starts_with(PSB_MAGIC));
+    let opened = super::decode_source("Outer.psb", &disk).unwrap();
+    assert_eq!(opened.layers.len(), 1);
+    assert!(matches!(opened.layers[0].content, LayerContent::Smart(_)), "nested smart object should remain editable in PSB");
+}

@@ -735,8 +735,8 @@ pub fn suggested_file_name(doc: &Document, id: LayerId, file_name: &str, bytes: 
 /// Linked (#26928).
 fn export_source_to_path(s: &Session, name: &str, bytes: &[u8], path: &str) -> Result<(usize, Vec<String>)> {
     let (contents, mut warnings) = decode_source_with_warnings(name, bytes)?;
-    let r = photocraft_io::export(&contents, path, &photocraft_io::ExportOptions { read_linked_files: s.authorize.is_none(), ..Default::default() })
-        .map_err(|e| other(format!("can't export the contents as {}: {e}", base_name(path))))?;
+    let opts = photocraft_io::ExportOptions { document_path: crate::doc_path::current(), read_linked_files: s.authorize.is_none(), ..Default::default() };
+    let r = photocraft_io::export(&contents, path, &opts).map_err(|e| other(format!("can't export the contents as {}: {e}", base_name(path))))?;
     crate::file_cmds::write_file(path, &r.bytes)?;
     warnings.extend(r.warnings);
     Ok((r.bytes.len(), warnings))
