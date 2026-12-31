@@ -360,6 +360,9 @@ pub const TXT2_FEATURES: [(&str, &str); 7] = [("20", "calt"), ("23", "frac"), ("
 /// (`ss01`..`ss20`).
 pub const TXT2_STYLISTIC_SETS: &str = "85";
 
+/// The `Txt2` style key of vertical roman alignment (`BaselineDirection`: 1 upright, 2 rotated).
+pub(super) const TXT2_BASELINE_DIRECTION: &str = "35";
+
 /// The `Txt2` style key of tsume, a share of 0 to 1 as EngineData's `Tsume`.
 pub(super) const TXT2_TSUME: &str = "36";
 

@@ -3,8 +3,8 @@ use super::edit::{
     with_modes,
 };
 use super::import::{
-    DYNAMIC_LAYOUTS, DYNAMIC_POSITIONS, DYNAMIC_PREFIX, OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, TXT2_TSUME, dynamic_text, kern_units, manual,
-    object_frame, pair_runs, parse_txt2, postscript_for, real,
+    DYNAMIC_LAYOUTS, DYNAMIC_POSITIONS, DYNAMIC_PREFIX, OPENTYPE_KEYS, TXT2_BASELINE_DIRECTION, TXT2_FEATURES, TXT2_STYLISTIC_SETS, TXT2_TSUME, dynamic_text,
+    kern_units, manual, object_frame, pair_runs, parse_txt2, postscript_for, real,
 };
 use super::{
     AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, Orientation, ParagraphStyle, TextAlign, TextLayer, TextShape,
@@ -67,7 +67,7 @@ pub(crate) fn style_sheet_data(s: &CharStyle, font: usize, k: f32) -> E {
                 FontBaseline::Subscript => 2,
             }),
         ),
-        ("BaselineDirection".into(), E::Int(if s.rotate_roman { 2 } else { 1 })),
+        ("BaselineDirection".into(), E::Int(baseline_direction_code(s))),
         ("Underline".into(), E::Bool(s.underline)),
         ("Strikethrough".into(), E::Bool(s.strikethrough)),
         ("Ligatures".into(), E::Bool(s.ligatures)),
@@ -223,7 +223,7 @@ fn char_spans(layer: &TextLayer) -> Vec<(usize, i64)> {
 /// `<< /0 << /0 << /6 style >> >> /1 length >>`, every key Photoshop wrote) with its style set
 /// from the run's own: font (`/0`, an index into `fonts`, the block's `/0 /1 /0` font list, which
 /// a missing font is appended to), size (`/1`), faux bold and italic, leading, scales and tracking
-/// (`/2`–`/8`, EngineData's order), tsume (`/36`), fill colour (`/53`), the OpenType keys and the auto-kern mode
+/// (`/2`–`/8`, EngineData's order), baseline direction (`/35`), tsume (`/36`), fill colour (`/53`), the OpenType keys and the auto-kern mode
 /// (`/11`). Photoshop reads the character style from here rather than from EngineData, and quit
 /// on a run holding only the auto-kern mode. `None` when `base` has no style dictionary or is
 /// larger than a template may be (it is copied once per run).
@@ -238,8 +238,8 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
     // back would keep the file's old style runs, so the edit would not reach the saved file.
     let compacted;
     // Each run can gain up to TXT2_ADDED_KEYS keys the template may lack (size, leading, features...).
-    const TXT2_ADDED_KEYS: usize = 19;
-    const TXT2_ADDED_KEY_BYTES: usize = 32;
+    const TXT2_ADDED_KEYS: usize = 20;
+    const TXT2_ADDED_KEY_BYTES: usize = 36;
     let base = if copies_fit_plus(base, spans.len(), TXT2_ADDED_KEYS, TXT2_ADDED_KEY_BYTES) {
         base
     } else {
@@ -274,6 +274,7 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
         style.set("6", real(s.horizontal_scale));
         style.set("7", real(s.vertical_scale));
         style.set("8", E::Int(s.tracking.round() as i64));
+        style.set(TXT2_BASELINE_DIRECTION, E::Int(baseline_direction_code(s)));
         style.set(TXT2_TSUME, real(s.tsume));
         if let Some(paint @ E::Dict(_)) = style.get_mut("53").and_then(|p| p.get_mut("0")) {
             let (kind, values) = fill_color(&s.color);
@@ -396,6 +397,9 @@ fn txt2_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
     if !(number("6", s.horizontal_scale) && number("7", s.vertical_scale) && number("8", s.tracking.round())) {
         return false;
     }
+    if style.get(TXT2_BASELINE_DIRECTION).and_then(E::as_i64).is_some_and(|v| v != baseline_direction_code(s)) {
+        return false;
+    }
     // A run without the key has none.
     if !same_tsume(style.get(TXT2_TSUME), s) {
         return false;
@@ -442,6 +446,12 @@ fn baseline_code(s: &CharStyle) -> i64 {
         FontBaseline::Superscript => 1,
         FontBaseline::Subscript => 2,
     }
+}
+
+/// EngineData's and `Txt2`'s `BaselineDirection` code of a style: 2 rotated along a vertical
+/// column, 1 upright.
+fn baseline_direction_code(s: &CharStyle) -> i64 {
+    if s.rotate_roman { 2 } else { 1 }
 }
 
 /// The OpenType flags of a legacy style (`Features`), by key, and the feature each turns on: the
@@ -523,6 +533,7 @@ fn td_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
     if !(number("BaselineShift", s.baseline_shift_pt * k)
         && whole("FontCaps", caps_code(s))
         && whole("FontBaseline", baseline_code(s))
+        && whole("BaselineDirection", baseline_direction_code(s))
         && on("UnderlinePosition", s.underline)
         && on("StrikethroughPosition", s.strikethrough)
         && flag("Ligatures", s.ligatures)
@@ -582,7 +593,7 @@ fn td_restyled(entry: &E, layer: &TextLayer, fonts: &mut Vec<E>, dpi: f32) -> Op
     // As in `txt2_style_runs`: compact a template too large to copy per run, so the edit still
     // reaches this copy instead of the entry keeping its old style.
     let compacted;
-    // Each run can gain the `Features` keys set below (18 + 7 option flags + the style-set mask), the run
+    // Each run can gain the `Features` keys set below (19 + 7 option flags + the style-set mask), the run
     // `Length`, and the paint `Type`/`Values`; a bound on their nodes and key bytes (longest key 21 bytes).
     const TD_ADDED_KEYS: usize = 40;
     const TD_ADDED_KEY_BYTES: usize = 1024;
@@ -625,6 +636,7 @@ fn td_restyled(entry: &E, layer: &TextLayer, fonts: &mut Vec<E>, dpi: f32) -> Op
         features.set("BaselineShift", real(s.baseline_shift_pt * k));
         features.set("FontCaps", E::Int(caps_code(s)));
         features.set("FontBaseline", E::Int(baseline_code(s)));
+        features.set("BaselineDirection", E::Int(baseline_direction_code(s)));
         // On keeps the position the file chose (a non-zero value), else the first one.
         for (key, on) in [("UnderlinePosition", s.underline), ("StrikethroughPosition", s.strikethrough)] {
             let kept = features.get(key).and_then(E::as_i64).filter(|v| *v != 0).unwrap_or(1);
