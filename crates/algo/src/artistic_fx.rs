@@ -1708,10 +1708,11 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
                 blur3(&mut win.c, w, h, 0.3 + g("smoothness") * 0.25);
             }
             let e3 = window_range(&win.c, w, h, g("edgeWidth").round().max(1.0) as usize);
-            // Half the range is what a gradient reads on a sharp step: Edge Brightness keeps its strength.
-            let k = 2.0 + g("edgeBrightness") * 1.2;
+            // Proportional to the slider. The default Smoothness leaves 13/27 of a sharp step in the range, so this gain
+            // makes an edge about three times as strong as its step at the default 6.
+            let k = g("edgeBrightness") * 1.04;
             for (i, (p, q)) in win.c.iter_mut().zip(&e3).enumerate() {
-                *p = if hidden.get(i) == Some(&true) { [0.0; 3] } else { map(*q, |v| clamp01(v * 0.5 * k)) };
+                *p = if hidden.get(i) == Some(&true) { [0.0; 3] } else { map(*q, |v| clamp01(v * k)) };
             }
         }
         F::Craquelure => {
