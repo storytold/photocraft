@@ -451,7 +451,8 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::ColoredPencil => 2,
         // Traced over the whole image before tiling (see [`Prepared`]).
         F::Cutout => 0,
-        F::DryBrush | F::Fresco => kuwahara_reach(1 + g("brushSize") as usize) + gs(1.0) + 2,
+        F::DryBrush => kuwahara_reach(1 + g("brushSize") as usize) + gs(1.0) + 2,
+        F::Fresco => gs(fresco_sigma(e)) + 2,
         F::FilmGrain | F::ChalkCharcoal | F::Reticulation | F::Grain | F::MosaicTiles | F::Texturizer => 0,
         F::RoughPastels => gs(0.6 + 1.2) + ((2.0 + g("strokeLength")) / 2.0) as i32 + 3,
         F::NeonGlow => gs(g("glowSize").abs() * 0.6 + 0.5),
@@ -634,6 +635,9 @@ fn plastic_sigma(e: &GalleryEffect) -> f32 {
 }
 fn watercolor_radius(e: &GalleryEffect) -> usize {
     1 + ((15.0 - e.get("brushDetail")) / 2.5) as usize
+}
+fn fresco_sigma(e: &GalleryEffect) -> f32 {
+    0.55 + e.get("brushSize").clamp(0.0, 10.0) * 0.25 + (10.0 - e.get("brushDetail").clamp(0.0, 10.0)) * 0.045
 }
 /// Water Paper's fiber length within its parameter range (3..=50): raw gallery values bypass the
 /// setter's clamp, and the reach estimate and the blur radius must agree on one bounded value.
@@ -897,21 +901,42 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
             }
         }
         F::Cutout => win.c = cutout::trace(&win.c, cutout_rect(win.r), &cutout_settings(e)).render(cutout_rect(win.r)),
-        F::DryBrush | F::Fresco => {
-            let fresco = e.filter == F::Fresco;
+        F::DryBrush => {
             kuwahara(win, 1 + g("brushSize") as usize);
-            unsharp(win, 1.0, if fresco { 0.9 } else { 0.5 });
+            unsharp(win, 1.0, 0.5);
             let levels = 3.0 + g("brushDetail");
             let amp = 0.02 + (g("texture") - 1.0) * 0.05;
-            let l = if fresco { grad_mag(&win.lum(), w, h) } else { Vec::new() };
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let n = (hash01(x, y, 0, 21) - 0.5) * amp;
-                let mut p = map(win.c[i], |v| posterize(v, levels) * 0.6 + v * 0.4 + n);
-                if fresco {
-                    p = map(p, |v| clamp01((v - 0.5) * 1.3 + 0.45).powf(1.15) * (1.0 - clamp01(l[i] * 2.5) * 0.6));
+                win.c[i] = map(win.c[i], |v| posterize(v, levels) * 0.6 + v * 0.4 + n);
+            }
+        }
+        F::Fresco => {
+            // Fresco lays dark contour strokes along brightness edges while leaving flat areas
+            // and gentle gradients untouched (#28465).
+            let size = g("brushSize").clamp(0.0, 10.0);
+            let detail = g("brushDetail").clamp(0.0, 10.0);
+            let tex = ((g("texture").clamp(1.0, 3.0) - 1.0) * 0.5).clamp(0.0, 1.0);
+            let unit = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+            let b: Vec<f32> = win.c.iter().map(|p| unit(p[0]).max(unit(p[1])).max(unit(p[2]))).collect();
+            let edge = grad_mag(&b, w, h);
+            let thresh = 0.025 + detail * 0.004;
+            let mut spread: Vec<f32> = edge.iter().map(|&v| smoothstep(thresh, thresh + 0.06, v)).collect();
+            blur1(&mut spread, w, h, fresco_sigma(e));
+            let gain = 1.0 + size * 0.16 + (10.0 - detail) * 0.045;
+            let lo = 0.04 + tex * 0.42;
+            let hi = 1.08 - tex * 0.48;
+            for i in 0..win.c.len() {
+                let s = spread[i] * gain;
+                if s <= 0.0 {
+                    continue;
                 }
-                win.c[i] = p;
+                let (x, y) = win.xy(i);
+                let orn = fbm(x as f32 / 3.0, y as f32 / 3.0, 23) - 0.5;
+                let ink = smoothstep(lo, hi, s * (1.0 + orn * (0.15 + 1.05 * tex)));
+                let dark = 1.0 - ink * 0.9;
+                win.c[i] = map(win.c[i], |v| v * dark);
             }
         }
         F::FilmGrain => {
