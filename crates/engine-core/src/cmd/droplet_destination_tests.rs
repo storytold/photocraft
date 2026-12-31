@@ -27,6 +27,13 @@ fn input_picture(path: &str) {
     crate::file_cmds::save_doc(&s.active().unwrap().doc, path, None).unwrap();
 }
 
+fn layered_input(path: &str) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 4, "height": 2, "background": "#808080"})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Overlay"})).unwrap();
+    crate::file_cmds::save_doc(&s.active().unwrap().doc, path, None).unwrap();
+}
+
 /// `dir/Rotate.pcdroplet` for one rotation step, with `extra` merged into the command params.
 fn droplet(dir: &str, extra: Value) -> String {
     let mut p = json!({"path": format!("{dir}/Rotate"), "steps": [["image.imageRotation.90cw", {}]], "shim": false});
@@ -112,6 +119,39 @@ fn a_droplet_with_destination_folder_writes_its_copy_as_before() {
     assert_eq!(std::fs::read(&input).unwrap(), before, "the input is not touched");
     let out = photocraft_codecs::decode(&std::fs::read(format!("{dir}/out/a.png")).unwrap()).unwrap();
     assert_eq!(out.dimensions(), (2, 4));
+}
+
+#[test]
+fn a_droplet_keeps_tiff_options_from_its_recorded_save_as_step() {
+    let (_tmp, dir) = tmp("folder-tiff-options");
+    let input = format!("{dir}/a.psd");
+    layered_input(&input);
+    let output = format!("{dir}/out");
+    let dp = format!("{dir}/Tiff.pcdroplet");
+    std::fs::write(
+        &dp,
+        json!({
+            "photocraftDroplet": 1,
+            "name": "Tiff",
+            "action": {"steps": [
+                ["image.imageRotation.90cw", {}],
+                ["file.saveAs", {"path": "recorded.tif", "tiffLayers": true, "tiffTransparency": false}]
+            ]},
+            "options": {"destination": "folder", "output": output, "format": "tiff"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let result = crate::session().execute("file.automate.runDroplet", json!({"droplet": &dp, "input": [&input]})).unwrap();
+    assert_eq!(result["errors"], json!([]), "{result}");
+
+    let output_path = format!("{output}/a.tif");
+    assert!(std::path::Path::new(&output_path).is_file(), "a TIFF droplet uses the .tif extension");
+    let bytes = std::fs::read(&output_path).unwrap();
+    let document = photocraft_io::import("a.tif", &bytes).unwrap().document;
+    assert_eq!(document.layers.len(), 2, "the recorded TIFF Save As keeps its layers");
+    assert_eq!(document.size, photocraft_geom::Size::new(2, 4), "the action still runs before saving");
 }
 
 /// #13711: Destination Save and Close overwrites each input in its own format (as Batch's Save and
