@@ -216,6 +216,14 @@ fn develop(input: &RawSaveInput, bytes: &[u8], options: &SaveImagesOptions, ctx:
     }
     ctx.check()?;
     finish(&mut scratch, options)?;
+    if options.format == SaveFormat::Jpeg
+        && options.metadata == SaveMetadata::All
+        && let Some(state) = scratch.active_mut()
+    {
+        let doc = Arc::make_mut(state.doc_mut());
+        let xmp = photocraft_io::camera_raw_xmp::merge_applied(doc.metadata.xmp.as_deref(), &input.settings, input.crop);
+        doc.metadata.xmp = Some(Arc::from(xmp));
+    }
     Ok(scratch)
 }
 
@@ -494,3 +502,8 @@ mod sharpen_tests;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "raw_save_images_taken_name_tests.rs"]
 mod taken_name_tests;
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "raw_save_images_settings_xmp_tests.rs"]
+mod settings_xmp_tests;

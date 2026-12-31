@@ -133,6 +133,7 @@ const METADATA: &[&str] = &[
     "Version",
     "ProcessVersion",
     "HasSettings",
+    "AlreadyApplied",
     "WhiteBalance",
     "ToneCurveName2012",
     "CameraProfile",
@@ -346,6 +347,27 @@ pub fn save_with_crop(params: &CameraRaw, crop: Option<Crop>) -> String {
 /// [`save_with_crop`] with the photo's rating and label: a raw file's sidecar as RAW Develop's
 /// Done writes it. A rating of 0 and no label write neither.
 pub fn save_sidecar(params: &CameraRaw, crop: Option<Crop>, marks: &Marks) -> String {
+    build_settings(params, crop, marks).to_xmp(TOOLKIT)
+}
+
+/// Builds the Camera Raw settings for a rendered image whose pixels already carry the develop
+/// adjustments (`crs:AlreadyApplied="True"`) and merges them into `existing` XMP if present,
+/// keeping all non-`crs:` fields of `existing` intact. When `existing` is `None`, returns a new
+/// XMP packet; when `existing` is not well-formed XMP, returns `existing` unchanged.
+pub fn merge_applied(existing: Option<&str>, params: &CameraRaw, crop: Option<Crop>) -> String {
+    let mut settings = build_settings(params, crop, &Marks::default());
+    settings.set("AlreadyApplied", "True");
+    match existing {
+        None => settings.to_xmp(TOOLKIT),
+        Some(xmp) => {
+            let fresh = to_element_xmp(&settings);
+            let rules = craft_metadata::MergeRules { owned: &["crs:*"], owned_if_present: &[], namespaces: &[] };
+            craft_metadata::merge_xmp(xmp, &fresh, rules).unwrap_or_else(|_| xmp.to_owned())
+        }
+    }
+}
+
+fn build_settings(params: &CameraRaw, crop: Option<Crop>, marks: &Marks) -> Settings {
     let mut p = params.clone();
     let wb = if p.temperature != 0.0 || p.tint != 0.0 { "Custom" } else { "As Shot" };
     let mut settings = Settings {
@@ -379,7 +401,37 @@ pub fn save_sidecar(params: &CameraRaw, crop: Option<Crop>, marks: &Marks) -> St
         let items = pts.into_iter().map(|[x, y]| format!("{}, {}", x.round(), y.round())).collect();
         settings.set_seq(name, items);
     }
-    settings.to_xmp(TOOLKIT)
+    settings
+}
+
+/// Serialises `settings` with element-form `crs:` properties so [`craft_metadata::merge_xmp`] can
+/// splice them into an existing packet.
+fn to_element_xmp(settings: &Settings) -> String {
+    let mut out = format!(
+        "<x:xmpmeta xmlns:x=\"{}\" x:xmptk=\"{TOOLKIT}\">\n <rdf:RDF xmlns:rdf=\"{}\">\n  <rdf:Description rdf:about=\"\" xmlns:crs=\"{CRS_NS}\">\n",
+        craft_crs::META_NS,
+        craft_crs::RDF_NS,
+    );
+    for (name, value) in &settings.entries {
+        if !craft_xml::is_name(name) || name.contains(':') {
+            continue;
+        }
+        match value {
+            Value::Text(text) => {
+                out.push_str(&format!("   <crs:{name}>{}</crs:{name}>\n", craft_xml::esc(text)));
+            }
+            Value::Seq(items) => {
+                out.push_str(&format!("   <crs:{name}>\n    <rdf:Seq>\n"));
+                for item in items {
+                    out.push_str(&format!("     <rdf:li>{}</rdf:li>\n", craft_xml::esc(item)));
+                }
+                out.push_str(&format!("    </rdf:Seq>\n   </crs:{name}>\n"));
+            }
+            Value::Structured(_) => {}
+        }
+    }
+    out.push_str("  </rdf:Description>\n </rdf:RDF>\n</x:xmpmeta>\n");
+    out
 }
 
 #[cfg(test)]
