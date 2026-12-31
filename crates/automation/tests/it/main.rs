@@ -26,6 +26,7 @@ mod raw_defaults;
 mod read_roots;
 mod render_video;
 mod renderer_save;
+mod save_all;
 mod save_over_open_file;
 mod save_snapshot;
 mod smart_filter_authorization;
