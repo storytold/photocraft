@@ -386,13 +386,15 @@ fn txt2_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
     let close = |a: f64, b: f64| (a - b).abs() <= 1e-3 * a.abs().max(b.abs()).max(1.0);
     let number = |key: &str, want: f32| style.get(key).and_then(E::as_f64).is_none_or(|v| close(v, f64::from(want)));
     let flag = |key: &str, want: bool| style.get(key).and_then(E::as_bool).is_none_or(|v| v == want);
+    // The reader takes an absent faux key as false, so a true expectation needs the key written.
+    let faux = |key: &str, want: bool| style.get(key).and_then(E::as_bool).unwrap_or(false) == want;
     let font = style.get("0").and_then(E::as_i64).and_then(|i| usize::try_from(i).ok()).and_then(|i| fonts.get(i)).and_then(|f| f.path(&["0", "0", "0"]));
     let (ps, faux_bold, faux_italic) = export_font_and_faux(s);
     if font.and_then(E::as_str).is_some_and(|name| name != ps) {
         return false;
     }
     let auto_leading = s.leading_pt.is_none();
-    if !(number("1", s.size_pt * k) && flag("2", faux_bold) && flag("3", faux_italic) && flag("4", auto_leading)) {
+    if !(number("1", s.size_pt * k) && faux("2", faux_bold) && faux("3", faux_italic) && flag("4", auto_leading)) {
         return false;
     }
     // An automatic leading's value is Photoshop's own; only a set one is ours to compare.
@@ -499,18 +501,21 @@ fn put_txt2_tsume(runs: &mut [E], tsume: Option<f32>) {
 }
 
 /// Whether one legacy `Features` dictionary agrees with `s`: [`txt2_style_agrees`] for the named
-/// keys. A key the file's run lacks, or holds as another type, is no evidence of an edit. Only a missing `Tsume` counts, as 0:
-/// some files lack the key, and tsume set in one has to reach it.
+/// keys. A key the file's run lacks, or holds as another type, is no evidence of an edit — except
+/// `Tsume` (absent counts as 0) and `FauxBold`/`FauxItalic` (absent counts as `false`, so a style
+/// expecting `true` forces a restyle that writes them).
 fn td_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
     let close = |a: f64, b: f64| (a - b).abs() <= 1e-3 * a.abs().max(b.abs()).max(1.0);
     let number = |key: &str, want: f32| style.get(key).and_then(E::as_f64).is_none_or(|v| close(v, f64::from(want)));
     let flag = |key: &str, want: bool| style.get(key).and_then(E::as_bool).is_none_or(|v| v == want);
+    // The reader takes an absent faux key as false, so a true expectation needs the key written.
+    let faux = |key: &str, want: bool| style.get(key).and_then(E::as_bool).unwrap_or(false) == want;
     let (ps, faux_bold, faux_italic) = export_font_and_faux(s);
     if style.get("Font").and_then(E::as_i64).and_then(|i| td_font_name(fonts, i)).is_some_and(|name| name != ps) {
         return false;
     }
     let auto_leading = s.leading_pt.is_none();
-    if !(number("FontSize", s.size_pt * k) && flag("FauxBold", faux_bold) && flag("FauxItalic", faux_italic) && flag("AutoLeading", auto_leading)) {
+    if !(number("FontSize", s.size_pt * k) && faux("FauxBold", faux_bold) && faux("FauxItalic", faux_italic) && flag("AutoLeading", auto_leading)) {
         return false;
     }
     if style.get("AutoLeading").and_then(E::as_bool) == Some(false) && !auto_leading && !number("Leading", s.leading_pt.unwrap_or(0.0) * k) {
@@ -2027,5 +2032,38 @@ mod copy_budget_tests {
         let runs = (0..100).map(|i| TextRun { len: 1, style: CharStyle { size_pt: if i % 2 == 0 { 30.0 } else { 40.0 }, ..Default::default() } }).collect();
         let layer = TextLayer { text, runs, ..Default::default() };
         assert_eq!(td_restyled(&entry, &layer, &mut Vec::new(), 72.0), None);
+    }
+
+    /// Absent faux keys in a kept `Txt2` or legacy `Td` run count as `false`: they agree only when
+    /// `false` is expected, and disagree when the style expects synthesized or explicit faux bold
+    /// or italic so the run is restyled with explicit flags (#35372).
+    #[test]
+    fn absent_faux_keys_require_restyle_when_faux_is_expected() {
+        let txt2_fonts = vec![E::Dict(vec![("0".into(), E::Dict(vec![("0".into(), E::Dict(vec![("0".into(), E::String("JetBrainsMono-Regular".into()))]))]))])];
+        let td_fonts = vec![E::Dict(vec![(
+            "Resource".into(),
+            E::Dict(vec![("Identifier".into(), E::Dict(vec![("Name".into(), E::String("JetBrainsMono-Regular".into()))]))]),
+        )])];
+        let txt2_no_faux = E::Dict(vec![("0".into(), E::Int(0)), ("1".into(), E::Real(24.0))]);
+        let td_no_faux = E::Dict(vec![("Font".into(), E::Int(0)), ("FontSize".into(), E::Real(24.0))]);
+
+        let regular = CharStyle { font_family: crate::fonts::MONO_FAMILY.into(), weight: 400, italic: false, size_pt: 24.0, ..Default::default() };
+        assert!(super::txt2_style_agrees(&regular, &txt2_no_faux, &txt2_fonts, 1.0));
+        assert!(super::td_style_agrees(&regular, &td_no_faux, &td_fonts, 1.0));
+
+        // Synthesized bold/italic on Regular-only JetBrains Mono expects faux flags = true.
+        let synth_bold = CharStyle { weight: 700, ..regular.clone() };
+        assert!(!super::txt2_style_agrees(&synth_bold, &txt2_no_faux, &txt2_fonts, 1.0));
+        assert!(!super::td_style_agrees(&synth_bold, &td_no_faux, &td_fonts, 1.0));
+
+        let synth_italic = CharStyle { italic: true, ..regular.clone() };
+        assert!(!super::txt2_style_agrees(&synth_italic, &txt2_no_faux, &txt2_fonts, 1.0));
+        assert!(!super::td_style_agrees(&synth_italic, &td_no_faux, &td_fonts, 1.0));
+
+        // Explicit true flags in the kept run agree.
+        let txt2_with_bold = E::Dict(vec![("0".into(), E::Int(0)), ("1".into(), E::Real(24.0)), ("2".into(), E::Bool(true))]);
+        let td_with_bold = E::Dict(vec![("Font".into(), E::Int(0)), ("FontSize".into(), E::Real(24.0)), ("FauxBold".into(), E::Bool(true))]);
+        assert!(super::txt2_style_agrees(&synth_bold, &txt2_with_bold, &txt2_fonts, 1.0));
+        assert!(super::td_style_agrees(&synth_bold, &td_with_bold, &td_fonts, 1.0));
     }
 }

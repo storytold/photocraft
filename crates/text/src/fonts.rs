@@ -1120,7 +1120,8 @@ impl FontDb {
     /// a variable face should fall back to `synthetic_postscript_for`.
     pub fn drawn_postscript_and_faux(&mut self, style: &photocraft_doc::text::CharStyle) -> Option<(String, bool, bool)> {
         let (face, synthesizes_bold, synthesizes_italic) = self.resolve_drawn_face(style)?;
-        let effective_weight = style.variations.iter().find(|v| v.axis == "wght").map_or(style.weight, |v| v.value.clamp(1.0, 1000.0).round() as u16);
+        let effective_weight =
+            style.variations.iter().find(|v| v.axis == "wght" && v.value.is_finite()).map_or(style.weight, |v| v.value.clamp(1.0, 1000.0).round() as u16);
         if !face.axes.is_empty() && face.spans(effective_weight, face.italic) {
             let supplies_slant = face.spans_slant(style.italic);
             if let Some(ps) = matching_instance_postscript(&face, style, style.italic)
@@ -1788,28 +1789,35 @@ fn holds_face(faces: &[FaceInfo], style: &photocraft_doc::text::CharStyle) -> bo
     })
 }
 
-/// The PostScript name of a named instance on variable `face` that matches `style`'s weight,
-/// slant (comparing each instance's numeric `slnt` against the effective slant layout will draw
-/// when `face` has a `slnt` axis), and `wdth` axis (falling back to the face's default `wdth` when
-/// `style` sets none), preferring an instance whose name matches `style.font_style`.
+/// The PostScript name of a named instance on variable `face` that matches `style`'s effective
+/// coordinates as layout draws them: weight, slant (comparing each instance's numeric `slnt`
+/// against the effective slant layout will draw when `face` has a `slnt` axis), width (`wdth`),
+/// optical size (`opsz`, including automatic `opsz = size_pt`), and any other variation axes on
+/// the face, preferring an instance whose name matches `style.font_style`.
 fn matching_instance_postscript(face: &FaceInfo, style: &photocraft_doc::text::CharStyle, want_italic: bool) -> Option<String> {
-    let want_weight = style.variations.iter().find(|v| v.axis == "wght").map_or(style.weight, |v| v.value.clamp(1.0, 1000.0).round() as u16);
-    let want_width = style
-        .variations
-        .iter()
-        .find(|v| v.axis == "wdth")
-        .map(|v| v.value)
-        .or_else(|| face.axes.iter().find(|(tag, ..)| tag == "wdth").map(|(_, _, default, _)| *default));
+    let want_weight =
+        style.variations.iter().find(|v| v.axis == "wght" && v.value.is_finite()).map_or(style.weight, |v| v.value.clamp(1.0, 1000.0).round() as u16);
+    let wdth_axis = face.axes.iter().find(|(tag, ..)| tag == "wdth").map(|(_, min, def, max)| (*min, *def, *max));
+    let want_width =
+        wdth_axis.map(|(min, def, max)| style.variations.iter().find(|v| v.axis == "wdth" && v.value.is_finite()).map_or(def, |v| v.value).clamp(min, max));
+    let opsz_axis = face.axes.iter().find(|(tag, ..)| tag == "opsz").map(|(_, min, def, max)| (*min, *def, *max));
+    let drawn_size = crate::layout::drawn_size_pt(style);
+    let want_opsz = opsz_axis.map(|(min, def, max)| match style.variations.iter().find(|v| v.axis == "opsz") {
+        Some(v) if v.value.is_finite() => v.value.clamp(min, max),
+        Some(_) => def,
+        None if drawn_size.is_finite() => drawn_size.max(0.01).clamp(min, max),
+        None => def,
+    });
     let has_ital = face.axes.iter().any(|(tag, ..)| tag == "ital");
     let slnt_axis = face.axes.iter().find(|(tag, ..)| tag == "slnt").map(|(_, min, def, max)| (*min, *def, *max));
-    let explicit_slnt = style.variations.iter().find(|v| v.axis == "slnt").map(|v| v.value);
-    let want_slnt = slnt_axis.and_then(|(min, def, max)| {
+    let explicit_slnt = style.variations.iter().find(|v| v.axis == "slnt" && v.value.is_finite()).map(|v| v.value);
+    let want_slnt = slnt_axis.map(|(min, def, max)| {
         if let Some(v) = explicit_slnt {
-            Some(v.clamp(min, max))
+            v.clamp(min, max)
         } else if !face.italic && !has_ital {
-            if want_italic { Some(if min < 0.0 { min.max(-14.0) } else { max.min(14.0) }) } else { Some(def) }
+            if want_italic { if min < 0.0 { min.max(-14.0) } else { max.min(14.0) } } else { def }
         } else {
-            None
+            def
         }
     });
     face.instances
@@ -1824,6 +1832,7 @@ fn matching_instance_postscript(face: &FaceInfo, style: &photocraft_doc::text::C
             }
             if let Some(ws) = want_slnt {
                 let inst_slnt = axis(b"slnt").unwrap_or_else(|| slnt_axis.map_or(0.0, |(_, def, _)| def));
+                let inst_slnt = slnt_axis.map_or(inst_slnt, |(min, _, max)| inst_slnt.clamp(min, max));
                 if (inst_slnt - ws).abs() >= 0.5 {
                     return None;
                 }
@@ -1840,9 +1849,32 @@ fn matching_instance_postscript(face: &FaceInfo, style: &photocraft_doc::text::C
                 }
             }
             if let Some(w) = want_width
-                && axis(b"wdth").is_some_and(|iw| (iw - w).abs() >= 0.5)
+                && axis(b"wdth").is_some_and(|iw| {
+                    let iw = wdth_axis.map_or(iw, |(min, _, max)| iw.clamp(min, max));
+                    (iw - w).abs() >= 0.5
+                })
             {
                 return None;
+            }
+            if let Some(wo) = want_opsz {
+                let inst_opsz = axis(b"opsz").unwrap_or_else(|| opsz_axis.map_or(wo, |(_, def, _)| def));
+                let inst_opsz = opsz_axis.map_or(inst_opsz, |(min, _, max)| inst_opsz.clamp(min, max));
+                if (inst_opsz - wo).abs() >= 0.5 {
+                    return None;
+                }
+            }
+            for &(tag, inst_val) in &inst.coordinates {
+                if matches!(&tag, b"wght" | b"ital" | b"slnt" | b"wdth" | b"opsz") {
+                    continue;
+                }
+                let Some((_, min, def, max)) = face.axes.iter().find(|(t, ..)| t.as_bytes() == tag) else {
+                    continue;
+                };
+                let want = style.variations.iter().find(|v| v.axis.as_bytes() == tag && v.value.is_finite()).map_or(*def, |v| v.value).clamp(*min, *max);
+                let tol = ((*max - *min).abs() * 0.01).clamp(1e-3, 0.5);
+                if (inst_val.clamp(*min, *max) - want).abs() >= tol {
+                    return None;
+                }
             }
             let style_match = !style.font_style.is_empty() && inst.name.eq_ignore_ascii_case(&style.font_style);
             Some((!style_match, ps))

@@ -23,6 +23,11 @@ pub(super) fn script_shift(baseline: FontBaseline, size_pt: f32) -> f32 {
     }
 }
 
+/// The point size `s` is drawn at (reduced by [`SCRIPT_SIZE`] for superscript and subscript).
+pub(crate) fn drawn_size_pt(s: &CharStyle) -> f32 {
+    if s.baseline != FontBaseline::Normal { s.size_pt * SCRIPT_SIZE } else { s.size_pt }
+}
+
 /// The style a run is drawn with: superscript and subscript shrink it and shift its baseline.
 pub(super) fn drawn_style(s: &mut CharStyle) {
     if s.baseline != FontBaseline::Normal {

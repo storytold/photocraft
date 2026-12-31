@@ -1053,7 +1053,11 @@ pub(crate) fn export_font_and_faux(s: &CharStyle) -> (String, bool, bool) {
     if let Some((ps, synth_bold, synth_italic)) = engine.fonts.drawn_postscript_and_faux(s) {
         return (ps, s.faux_bold || synth_bold, s.faux_italic || synth_italic);
     }
-    (synthetic_postscript_for(s), s.faux_bold, s.faux_italic)
+    let effective_weight =
+        s.variations.iter().find(|v| v.axis == "wght" && v.value.is_finite()).map_or(s.weight, |v| v.value.clamp(1.0, 1000.0).round() as u16);
+    let ps =
+        if effective_weight != s.weight { synthetic_postscript_for(&CharStyle { weight: effective_weight, ..s.clone() }) } else { synthetic_postscript_for(s) };
+    (ps, s.faux_bold, s.faux_italic)
 }
 
 /// PostScript name synthesized from a style's family, weight and slant (or its explicit

@@ -942,3 +942,203 @@ fn slnt_variable_font_psd_export_preserves_slant_and_rejects_mismatched_instance
     };
     assert_eq!(engine.fonts.drawn_postscript(&explicit_14), None);
 }
+
+/// Builds an upright variable font with `wght` (100–900, default 400) and `opsz` (8–144, default 14)
+/// axes and named instances specified as `(subfamily, wght, opsz, ps_name)`.
+fn opsz_variable_font(source: &[u8], family: &str, base_ps: &str, instances: &[(&str, f32, f32, &str)]) -> Vec<u8> {
+    let mut names: Vec<(u16, &str)> = vec![(1, family), (2, "Regular"), (6, base_ps), (16, family), (256, "Weight"), (257, "Optical Size")];
+    let mut next_id = 258u16;
+    let mut inst_records = Vec::with_capacity(instances.len());
+    for &(subfamily, wght, opsz, ps) in instances {
+        let sub_id = next_id;
+        let ps_id = next_id + 1;
+        next_id += 2;
+        names.push((sub_id, subfamily));
+        names.push((ps_id, ps));
+        inst_records.push((sub_id, [wght, opsz], ps_id));
+    }
+    let mut name = Vec::new();
+    let mut strings = Vec::new();
+    for value in [0u16, names.len() as u16, (6 + names.len() * 12) as u16] {
+        name.extend(value.to_be_bytes());
+    }
+    for (id, value) in names {
+        let encoded: Vec<_> = value.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        for n in [3, 1, 0x409, id, encoded.len() as u16, strings.len() as u16] {
+            name.extend(n.to_be_bytes());
+        }
+        strings.extend(encoded);
+    }
+    name.extend(strings);
+    // Two axes (wght, opsz) of 20 bytes, N instances of 14 bytes (4 + 2*4 + 2).
+    let mut fvar = Vec::new();
+    for n in [1u16, 0, 16, 2, 2, 20, inst_records.len() as u16, 14] {
+        fvar.extend(n.to_be_bytes());
+    }
+    for (tag, min, default, max, name_id) in [(b"wght", 100.0, 400.0, 900.0, 256u16), (b"opsz", 8.0, 14.0, 144.0, 257)] {
+        fvar.extend(tag);
+        for v in [min, default, max] {
+            fvar.extend(fixed(v));
+        }
+        fvar.extend([0, 0]);
+        fvar.extend(name_id.to_be_bytes());
+    }
+    for (subfamily, coords, ps) in inst_records {
+        fvar.extend(subfamily.to_be_bytes());
+        fvar.extend([0, 0]);
+        for v in coords {
+            fvar.extend(fixed(v));
+        }
+        fvar.extend(ps.to_be_bytes());
+    }
+    let count = u16::from_be_bytes(source[4..6].try_into().unwrap()) as usize;
+    let mut tables: Vec<([u8; 4], Vec<u8>)> = (0..count)
+        .map(|i| {
+            let r = 12 + i * 16;
+            let at = u32::from_be_bytes(source[r + 8..r + 12].try_into().unwrap()) as usize;
+            let len = u32::from_be_bytes(source[r + 12..r + 16].try_into().unwrap()) as usize;
+            (source[r..r + 4].try_into().unwrap(), source[at..at + len].to_vec())
+        })
+        .filter(|(tag, _)| tag != b"name")
+        .collect();
+    tables.push((*b"name", name));
+    tables.push((*b"fvar", fvar));
+    tables.sort_by_key(|(tag, _)| *tag);
+    let mut out = source[0..4].to_vec();
+    for n in [tables.len() as u16, 0, 0, 0] {
+        out.extend(n.to_be_bytes());
+    }
+    let mut at = 12 + 16 * tables.len();
+    for (tag, data) in &tables {
+        out.extend(tag);
+        out.extend(0u32.to_be_bytes());
+        out.extend((at as u32).to_be_bytes());
+        out.extend((data.len() as u32).to_be_bytes());
+        at += data.len().next_multiple_of(4);
+    }
+    for (_, data) in &tables {
+        out.extend(data);
+        out.resize(out.len().next_multiple_of(4), 0);
+    }
+    out
+}
+
+/// #35372: `matching_instance_postscript` must compare effective optical size (`opsz`, including
+/// automatic `opsz = size_pt`) before selecting a named instance, so a 24 pt style does not pick
+/// a Text instance at `opsz=12` and pin its optical size on reopen.
+#[test]
+fn opsz_variable_font_psd_export_compares_effective_optical_size() {
+    use photocraft_doc::{
+        TextLayer,
+        text::{FontVariation, TextRun},
+    };
+
+    const FAMILY: &str = "Var Opsz Probe";
+    let font_bytes = opsz_variable_font(
+        &INTER_REGULAR,
+        FAMILY,
+        "VarOpszProbe-Regular",
+        &[
+            ("Text", 400.0, 12.0, "VarOpszProbe-Text"),
+            ("Display", 400.0, 24.0, "VarOpszProbe-Display"),
+            ("Black Display", 900.0, 24.0, "VarOpszProbe-BlackDisplay"),
+        ],
+    );
+    {
+        let mut shared = crate::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !shared.has_family(FAMILY) {
+            shared.register_font_data(font_bytes.clone());
+        }
+    }
+    let mut engine = crate::TextEngine::new();
+    engine.fonts.register_font_data(font_bytes);
+
+    // 1. At 24 pt (automatic opsz=24), "Text" (opsz=12) is rejected and "Display" (opsz=24) wins.
+    let at_24 = CharStyle { font_family: FAMILY.into(), weight: 400, size_pt: 24.0, ..Default::default() };
+    assert_eq!(engine.fonts.drawn_postscript(&at_24).as_deref(), Some("VarOpszProbe-Display"));
+
+    // 2. At 18 pt (no matching opsz instance), neither instance is picked; export writes the base
+    //    face so reopen retains automatic opsz=18 rather than pinning opsz=12.
+    let at_18 = CharStyle { font_family: FAMILY.into(), weight: 400, size_pt: 18.0, ..Default::default() };
+    assert_eq!(engine.fonts.drawn_postscript(&at_18).as_deref(), Some("VarOpszProbe-Regular"));
+    let layer_18 = TextLayer { text: "Hello".into(), runs: vec![TextRun { len: 5, style: at_18 }], ..Default::default() };
+    let before_18 = engine.layout(&layer_18, 72.0);
+    let tysh_18 = crate::psd::build_tysh(&layer_18, 72.0, None).unwrap();
+    let reopened_18 = crate::psd::text_layer_from_tysh(&tysh_18, 72.0).unwrap();
+    assert_eq!(reopened_18.char_runs()[0].style.postscript_name.as_deref(), Some("VarOpszProbe-Regular"));
+    let after_18 = engine.layout(&reopened_18, 72.0);
+    assert_eq!(before_18.faces[0].coords, after_18.faces[0].coords, "reopened automatic opsz=18 must match pre-save");
+
+    // 3. Explicit opsz=24 at 12 pt selects "Display" rather than "Text".
+    let explicit_24 = CharStyle {
+        font_family: FAMILY.into(),
+        weight: 400,
+        size_pt: 12.0,
+        variations: vec![FontVariation { axis: "opsz".into(), value: 24.0 }],
+        ..Default::default()
+    };
+    assert_eq!(engine.fonts.drawn_postscript(&explicit_24).as_deref(), Some("VarOpszProbe-Display"));
+
+    // 4. Superscript at 24 pt draws at 24 * 0.583 ~= 14 pt: must not select "Display" (opsz=24),
+    //    keeping automatic opsz on reopen.
+    let super_24 =
+        CharStyle { font_family: FAMILY.into(), weight: 400, size_pt: 24.0, baseline: photocraft_doc::text::FontBaseline::Superscript, ..Default::default() };
+    assert_eq!(engine.fonts.drawn_postscript(&super_24).as_deref(), Some("VarOpszProbe-Regular"));
+    let layer_super = TextLayer { text: "Hello".into(), runs: vec![TextRun { len: 5, style: super_24 }], ..Default::default() };
+    let before_super = engine.layout(&layer_super, 72.0);
+    let tysh_super = crate::psd::build_tysh(&layer_super, 72.0, None).unwrap();
+    let reopened_super = crate::psd::text_layer_from_tysh(&tysh_super, 72.0).unwrap();
+    assert_eq!(reopened_super.char_runs()[0].style.postscript_name.as_deref(), Some("VarOpszProbe-Regular"));
+    let after_super = engine.layout(&reopened_super, 72.0);
+    assert_eq!(before_super.faces[0].coords, after_super.faces[0].coords, "reopened superscript automatic opsz must match pre-save");
+
+    // 5. Explicit wght=900 on weight=400 at 18 pt rejects "Black Display" (opsz=24), and the
+    //    fallback PostScript name must preserve weight 900 rather than falling back to Regular.
+    let wght_900_18 = CharStyle {
+        font_family: FAMILY.into(),
+        weight: 400,
+        size_pt: 18.0,
+        variations: vec![FontVariation { axis: "wght".into(), value: 900.0 }],
+        ..Default::default()
+    };
+    let layer_900 = TextLayer { text: "Hello".into(), runs: vec![TextRun { len: 5, style: wght_900_18 }], ..Default::default() };
+    let tysh_900 = crate::psd::build_tysh(&layer_900, 72.0, None).unwrap();
+    let reopened_900 = crate::psd::text_layer_from_tysh(&tysh_900, 72.0).unwrap();
+    assert_eq!(reopened_900.char_runs()[0].style.postscript_name.as_deref(), Some("VarOpszProbe-Black"));
+    assert_eq!(reopened_900.char_runs()[0].style.weight, 900);
+}
+
+/// #35372: positive tsume on a Regular-only font with automatic bold and italic synthesis (no
+/// explicit faux flags) must measure the same 59/2048 em widening as after PSD export/reopen when
+/// both faux flags become explicit, keeping glyph positions and line advances identical.
+#[test]
+fn tsume_with_synthesized_bold_and_italic_matches_reopened_layout() {
+    use photocraft_doc::{TextLayer, text::TextRun};
+
+    let mut engine = crate::TextEngine::new();
+    let style = CharStyle {
+        font_family: crate::fonts::MONO_FAMILY.into(),
+        weight: 700,
+        italic: true,
+        faux_bold: false,
+        faux_italic: false,
+        tsume: 0.5,
+        size_pt: 24.0,
+        postscript_name: None,
+        ..Default::default()
+    };
+    let layer = TextLayer { text: "Hello".into(), runs: vec![TextRun { len: 5, style }], ..Default::default() };
+    let before = engine.layout(&layer, 72.0);
+    let tysh = crate::psd::build_tysh(&layer, 72.0, None).unwrap();
+    let reopened = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+    assert!(reopened.char_runs()[0].style.faux_bold && reopened.char_runs()[0].style.faux_italic);
+    let after = engine.layout(&reopened, 72.0);
+
+    let before_w = before.lines[0].x1 - before.lines[0].x0;
+    let after_w = after.lines[0].x1 - after.lines[0].x0;
+    assert!((before_w - after_w).abs() < 1e-3, "tsume line width changed across save/reopen: {before_w} vs {after_w}");
+    assert_eq!(before.glyphs.len(), after.glyphs.len());
+    for (i, (bg, ag)) in before.glyphs.iter().zip(&after.glyphs).enumerate() {
+        assert!((bg.x - ag.x).abs() < 1e-3, "glyph {i} x shifted across save/reopen: {} vs {}", bg.x, ag.x);
+    }
+}

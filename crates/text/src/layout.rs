@@ -56,7 +56,7 @@ use shaping::{Para, resolve_run_styles, running_starts, small_caps_modes, synthe
 use style::SmallCapsMode;
 #[cfg(test)]
 use style::{SMCP_PROBES, feature_list, small_caps_mode, variation_list};
-pub(crate) use style::{effective_horizontal_scale, synthetic_bold};
+pub(crate) use style::{drawn_size_pt, effective_horizontal_scale, synthetic_bold};
 #[cfg(test)]
 pub(crate) use style::{hangul_runs, squeeze_punctuation};
 pub use vertical::{VClass, vertical_class};
