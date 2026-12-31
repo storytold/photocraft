@@ -1324,6 +1324,7 @@ const RESETS_TO_OPENING: &[&str] = &[
     "filter.other.offset",
     "filter.pixelate.mezzotint",
     "filter.stylize.traceContour",
+    "layer.matting.colorDecontaminate",
 ];
 
 /// Fade's Opacity and Mode, what its Reset decides on.
