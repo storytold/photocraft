@@ -1,4 +1,5 @@
 import importlib.util
+import io
 from pathlib import Path
 import unittest
 
@@ -29,15 +30,21 @@ class LogChecks(unittest.TestCase):
             'SKIP the comparison: this GPU finishes a 6 MP composite in 1 ms against 2 ms of encoding',
             'SKIP the sum: this refresh still fit one command buffer']))
 
-    def test_selects_all_gpu_filters_from_config(self):
-        config = {'profile': {'default': {'overrides': [
-            {'filter': 'package(a)', 'test-group': 'gpu'},
-            {'filter': 'package(b)', 'test-group': 'cpu'},
-            {'filter': 'test(c)', 'test-group': 'gpu'}]}}}
-        self.assertEqual(check.gpu_filter(config), '(package(a)) | (test(c))')
-        config['profile']['default']['overrides'] = []
-        with self.assertRaises(ValueError):
-            check.gpu_filter(config)
+
+class StreamChecks(unittest.TestCase):
+    def test_forwards_successful_parity_output(self):
+        message = 'GPU parity backend: Vulkan (llvmpipe, Cpu)\n'
+        out, err = io.StringIO(), io.StringIO()
+        self.assertEqual(check.check_stream(iter([message]), out, err), 0)
+        self.assertEqual(out.getvalue(), message)
+        self.assertEqual(err.getvalue(), '')
+
+    def test_forwards_skips_and_reports_failure(self):
+        messages = ['GPU parity backend: Vulkan\n', 'skipping GPU parity tests: no device\n']
+        out, err = io.StringIO(), io.StringIO()
+        self.assertEqual(check.check_stream(iter(messages), out, err), 1)
+        self.assertEqual(out.getvalue(), ''.join(messages))
+        self.assertIn('::error::skipping GPU parity tests: no device', err.getvalue())
 
 
 if __name__ == '__main__':
