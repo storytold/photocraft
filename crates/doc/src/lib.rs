@@ -699,9 +699,71 @@ pub struct SmartObject {
     /// full projective map from source pixels to document pixels, row-major 3×3. It overrides
     /// `transform`, which then holds its affine approximation at the source origin.
     pub perspective: Option<[f64; 9]>,
+    /// Copies of the object over the canvas around it ([`Self::tiled`] says whether they show).
+    pub tiling: Option<SmartTiling>,
+}
+
+/// How a smart object repeats over the canvas, along its own x and y axes: copies turn, scale and skew with it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub struct SmartTiling {
+    pub across: photocraft_geom::TileRepeat,
+    pub down: photocraft_geom::TileRepeat,
+    /// The width and height of the contents in the units the placement is in, as last drawn; they start at the origin. The
+    /// layer's pixels fill the canvas, so they don't tell where the object itself is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contents: Option<[f32; 2]>,
+}
+
+impl SmartTiling {
+    /// The tiling, or none for one that makes no copies along either axis, as files may hold.
+    pub fn repeating(self) -> Option<Self> {
+        [self.across, self.down].iter().any(|r| *r != photocraft_geom::TileRepeat::Off).then_some(self)
+    }
 }
 
 impl SmartObject {
+    /// The tiling the object is drawn with. None while it is bent by a warp, Distort or Perspective: its copies repeat by
+    /// whole steps of one affine placement, which such an object doesn't have. The setting stays, so clearing the bend
+    /// brings the copies back.
+    pub fn tiled(&self) -> Option<SmartTiling> {
+        let bent = self.perspective.is_some() || self.warp.as_ref().is_some_and(|w| !w.is_identity());
+        self.tiling.filter(|_| !bent)
+    }
+
+    /// The corners the placement puts the contents of a tiled object at: top left, top right, bottom right, bottom left.
+    pub fn tiled_corners(&self) -> Option<[photocraft_geom::Point; 4]> {
+        Some(self.placed_corners(self.tiling?.contents?))
+    }
+
+    /// [`Self::tiled_corners`] of contents of a width and height.
+    pub fn placed_corners(&self, contents: [f32; 2]) -> [photocraft_geom::Point; 4] {
+        let [w, h] = contents.map(f64::from);
+        let place = |(x, y): (f64, f64)| match &self.perspective {
+            Some([a, b, c, d, e, f, g, h, i]) => {
+                let k = g * x + h * y + i;
+                photocraft_geom::Point::new((a * x + b * y + c) / k, (d * x + e * y + f) / k)
+            }
+            None => self.transform.apply(photocraft_geom::Point::new(x, y)),
+        };
+        [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)].map(place)
+    }
+
+    /// The box on whole pixels of an object with a [`Self::tiling`], without the copies. A box that keeps the axes is drawn
+    /// on rounded edges, any other covers every pixel it touches.
+    pub fn tiled_box(&self) -> Option<Rect> {
+        let corners = self.tiled_corners()?;
+        let upright = self.perspective.is_none() && self.transform.m[1].abs() < 1e-9 && self.transform.m[2].abs() < 1e-9;
+        let edges = |v: [f64; 4]| {
+            let (lo, hi) = (v.into_iter().fold(f64::INFINITY, f64::min), v.into_iter().fold(f64::NEG_INFINITY, f64::max));
+            let round = |v: f64| (v + 0.5 + 1e-6).floor();
+            let (lo, hi) = if upright { (round(lo), round(hi)) } else { ((lo + 1e-6).floor(), (hi - 1e-6).ceil()) };
+            let limit = f64::from(i32::MAX / 2);
+            (lo.abs() <= limit && hi.abs() <= limit).then_some((lo as i32, (hi as i32).max(lo as i32 + 1)))
+        };
+        let (x, y) = (edges(corners.map(|p| p.x))?, edges(corners.map(|p| p.y))?);
+        Some(Rect::new(x.0, y.0, x.1, y.1))
+    }
+
     /// A smart object with no filters and no PSD data.
     pub fn new(source: SmartSource, transform: Affine, cache: Option<Surface>) -> Self {
         Self {
@@ -722,6 +784,7 @@ impl SmartObject {
             interpolation: None,
             drawn_interpolation: None,
             perspective: None,
+            tiling: None,
         }
     }
 

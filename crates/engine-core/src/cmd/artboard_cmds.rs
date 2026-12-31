@@ -316,7 +316,7 @@ pub(crate) fn fit_canvas_for_moved_layers(doc: &mut Document, ids: &[LayerId]) -
         .layers
         .iter()
         .filter(|l| ids.contains(&l.id) && !doc.is_background(l.id) && matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_)))
-        .filter_map(crate::layer_multi_cmds::layer_bounds)
+        .filter_map(crate::smart_cmds::tiling::layer_bounds)
         .collect();
     if loose.iter().all(|r| canvas.contains_rect(r)) {
         return (0, 0);
@@ -1126,7 +1126,18 @@ pub fn artboard_document(doc: &Document, id: LayerId) -> Result<Option<Document>
     let shift = |v: &[f64], o: i32, len: u32| v.iter().map(|g| g - f64::from(o)).filter(|g| *g > 0.0 && *g < f64::from(len)).collect::<Vec<_>>();
     one.guides.vertical = shift(&doc.guides.vertical, r.x0, r.width());
     one.guides.horizontal = shift(&doc.guides.horizontal, r.y0, r.height());
+    cover_board(doc, &mut one, r)?;
     Ok(Some(one))
+}
+
+/// Draws the copies of the tiled objects in `one`, the file of the board at `board`, for its canvas: it is built outside an
+/// edit. Pixels that can't be drawn anew still cover a board that lies on the canvas.
+fn cover_board(doc: &Document, one: &mut Document, board: Rect) -> Result<()> {
+    let undrawn = crate::smart_cmds::tiling::redraw_changed(doc, one, &crate::jobs::JobCtx::new())?;
+    match undrawn.iter().find(|o| o.shown && !doc.bounds().contains_rect(&board)) {
+        Some(object) => Err(EngineError::Other(object.to_string())),
+        None => Ok(()),
+    }
 }
 
 /// Include Overlapping Areas: what the document stacks above board `id` (at `rect`) that shows on
@@ -1424,6 +1435,7 @@ fn chosen_board_documents(doc: &Document, p: &Value, overlapping: bool) -> Resul
                 shift_for_export(doc, &mut group, dx, dy, Some(doc.bounds()));
                 one.layers.push(group);
             }
+            cover_board(doc, &mut one, r)?;
         }
         out.push((id, one));
     }

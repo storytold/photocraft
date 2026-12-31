@@ -772,7 +772,12 @@ pub(super) fn render_unfiltered(doc: &Document, layer: &photocraft_doc::Layer, u
         unfiltered.retain(|s| s.id != l.id);
         // A missing linked source can still have a usable cached image. Keep that cache if there
         // are no source pixels to preview, without changing the live document or its filter stack.
-        if let Ok(Some(pixels)) = photocraft_engine::smart_cmds::render_below_filter(doc, smart, 0) {
+        // The box moves a tiled object without its copies; in a group they move with it.
+        let mut alone = smart.clone();
+        if l.id == layer.id {
+            alone.tiling = None;
+        }
+        if let Ok(Some(pixels)) = photocraft_engine::smart_cmds::render_below_filter(doc, &alone, 0) {
             unfiltered.push(SourcePixels { id: l.id, of: smart.clone(), pixels });
         }
     }
@@ -930,7 +935,13 @@ pub(super) fn moving_preview_image(
                     l.clipped = false;
                 }
             }
+            let own = layer.filter(|_| unfiltered.is_empty()).and_then(|l| photocraft_engine::smart_cmds::tiling::own_pixels(doc, l));
             if let Some(l) = solo.layer_mut(id) {
+                // A tiled smart object moves alone: bent, it shows without its copies, and unbent they are drawn in place.
+                if let (Some((own, area)), LayerContent::Smart(sm)) = (own, &mut l.content) {
+                    (sm.cache, sm.tiling) = (Some(own), None);
+                    b = area;
+                }
                 let bounds = unfiltered_bounds(l, unfiltered);
                 if !bounds.is_empty() && !matches!(l.content, LayerContent::Group(_)) {
                     b = bounds;
@@ -1944,6 +1955,10 @@ pub(super) fn contains(l: &photocraft_doc::Layer, id: LayerId) -> bool {
 #[cfg(test)]
 #[path = "blend_above_preview_tests.rs"]
 mod blend_above_preview_tests;
+
+#[cfg(test)]
+#[path = "tiled_preview_tests.rs"]
+mod tiled_preview_tests;
 
 #[cfg(test)]
 #[path = "clip_blend_preview_tests.rs"]

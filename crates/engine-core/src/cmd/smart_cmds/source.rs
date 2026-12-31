@@ -19,11 +19,25 @@ fn read_file(path: &str) -> Option<Vec<u8>> {
     if path.is_empty() {
         return None;
     }
+    photocraft_format::read_file(&allowed_file(path)?).ok()
+}
+
+/// The file `path` stands for, when the session the work is done for may read it.
+fn allowed_file(path: &str) -> Option<std::path::PathBuf> {
     // The gate judges the file that would be opened: a relative path means the folder of the
     // document being worked on (or of the file an Edit Contents document was embedded from).
     let file = crate::doc_path::resolve(path).ok()?;
     crate::jobs::authorize_render_command("layer.smartObjects.updateModifiedContent", &json!({"path": file.to_string_lossy()})).ok()?;
-    photocraft_format::read_file(&file).ok()
+    Some(file)
+}
+
+/// Whether the session the work is done for may see `src`'s contents: pixels kept from an earlier render of a linked file
+/// need the same permission as reading it.
+pub(super) fn may_show(meta: &Metadata, src: &SmartSource) -> bool {
+    match src {
+        SmartSource::Embedded { .. } => true,
+        SmartSource::Linked { path } => is_embedded(meta, src) || (!path.is_empty() && allowed_file(path).is_some()),
+    }
 }
 
 /// The source file of a smart object: embedded bytes, the PSD's embedded linked-layer data (PSD
@@ -222,7 +236,11 @@ pub(crate) fn restore_unrendered<E>(
         if let Some(LayerContent::Smart(sm)) = doc.layer_mut(id).map(|l| &mut l.content)
             && sm.cache.is_none()
         {
-            sm.cache = Some(fallback(&cache, photocraft_algo::warp::placement_interp(sm.sampling(), cache.format()))?);
+            // The copies of a tiled object already fill the canvas: moved along, they would only leave a gap.
+            sm.cache = Some(match sm.tiled() {
+                Some(_) => cache,
+                None => fallback(&cache, photocraft_algo::warp::placement_interp(sm.sampling(), cache.format()))?,
+            });
         }
     }
     Ok(())

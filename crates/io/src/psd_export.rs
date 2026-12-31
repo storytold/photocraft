@@ -279,7 +279,11 @@ fn place_unfiltered(
     sm: &photocraft_doc::SmartObject,
     img: &Surface,
     bounds: photocraft_geom::Rect,
+    canvas: photocraft_geom::Rect,
 ) -> std::result::Result<Surface, photocraft_raster::AllocationError> {
+    if let Some(tiling) = sm.tiled() {
+        return photocraft_algo::smart_tile::tile(img, bounds, &sm.transform, [tiling.across, tiling.down], sm.sampling(), canvas);
+    }
     match &sm.perspective {
         Some(p) => {
             let h = photocraft_algo::transform::Homography(*p);
@@ -783,6 +787,12 @@ impl Ex<'_> {
             _ => None,
         };
         raw.retain(|(key, data)| key != &crate::smart_map::METHOD_KEY || (smart && method.is_none() && crate::smart_map::read_method(data).is_none()));
+        // And so is its tiling.
+        let tiling = match &l.content {
+            LayerContent::Smart(sm) => crate::smart_map::SavedTiling::of(sm, self.canvas),
+            _ => None,
+        };
+        raw.retain(|(key, data)| key != &crate::smart_map::TILING_KEY || (smart && tiling.is_none() && crate::smart_map::SavedTiling::read(data).is_none()));
         let mut regenerated: Vec<([u8; 4], Vec<u8>)> = Vec::new();
         // `keys` is in the importer's priority order (`psd_raw` came from the first key present),
         // not file order: Photoshop writes `PlLd` before `SoLd`, and overwriting the first match
@@ -856,6 +866,9 @@ impl Ex<'_> {
                 }
                 if let Some(data) = method {
                     raw.push((crate::smart_map::METHOD_KEY, data.to_vec()));
+                }
+                if let Some(tiling) = tiling {
+                    raw.push((crate::smart_map::TILING_KEY, tiling.block()));
                 }
                 if let Some(preview) = self.smart.vector_preview(sm) {
                     raw.push((crate::vector_preview::PSD_KEY, preview.block.clone()));
@@ -1015,7 +1028,10 @@ impl Ex<'_> {
             mask_linked: sm.filter_mask.as_ref().is_some_and(|m| m.linked),
         };
         let same_source = template.as_ref().filter(|t| t.idnt == src.uuid);
-        let unchanged = same_source.zip(sm.psd_raw.as_ref()).is_some_and(|(t, data)| self.placed_unchanged(t, data, sm, &stack));
+        // The pixels the file keeps from under the filters hold the copies of the tiling it was saved with, on its canvas.
+        let saved = crate::smart_map::SavedTiling::find(l.psd_blocks.iter().map(|(key, data)| (key, data.as_slice())));
+        let same_tiling = saved.map(|saved| saved.tiling) == sm.tiling && saved.is_none_or(|saved| saved.still_placed(sm, self.canvas));
+        let unchanged = same_tiling && same_source.zip(sm.psd_raw.as_ref()).is_some_and(|(t, data)| self.placed_unchanged(t, data, sm, &stack));
         // Photoshop's placed-layer data does not record the sampler (ours is in [`crate::smart_map::METHOD_KEY`]). An
         // explicit choice (including Bicubic), or a placement drawn anew with the Image Interpolation preference, here
         // or before the file was saved, supersedes the imported cache when we can resample the source. Missing links still need that cache and mask.
@@ -1025,7 +1041,7 @@ impl Ex<'_> {
             None
         };
         // Placed before the imported cache and mask are given up: a placement that fails keeps them.
-        let resampled = resample_source.and_then(|(img, bounds)| match place_unfiltered(sm, &img, bounds) {
+        let resampled = resample_source.and_then(|(img, bounds)| match place_unfiltered(sm, &img, bounds, self.canvas) {
             Ok(unfiltered) => Some(unfiltered),
             Err(e) => {
                 self.warnings.push(format!("layer \"{}\": the smart object was not drawn anew for PSD export, its imported pixels were kept ({e})", l.name));
@@ -1113,7 +1129,7 @@ impl Ex<'_> {
             } else {
                 let unfiltered = match (sm.stack_mode, resampled) {
                     (None, Some(unfiltered)) => Some(Ok(unfiltered)),
-                    (None, None) => self.source_composite(&src.uuid).map(|(img, bounds)| place_unfiltered(sm, &img, bounds)),
+                    (None, None) => self.source_composite(&src.uuid).map(|(img, bounds)| place_unfiltered(sm, &img, bounds, self.canvas)),
                     _ => None,
                 };
                 match unfiltered {

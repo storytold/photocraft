@@ -784,3 +784,32 @@ fn an_unrecorded_hide_after_an_application_refreshes_the_backup() {
         assert_eq!(pos(&s, a), moved);
     }
 }
+
+/// A tiled smart object's pixels fill the canvas wherever it is: its comp position is the object's, and a file written
+/// for a comp has the copies over all of the canvas.
+#[test]
+fn a_comp_puts_a_tiled_object_back_and_exports_it_without_a_gap() {
+    let (mut s, a, _) = session(8);
+    s.execute("layer.select", json!({"layer": a.0})).unwrap();
+    let id = LayerId(s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap()["layer"].as_u64().unwrap());
+    // Recorded before it was tiled, which counts its position from its pixels.
+    let comp = s.execute("layerComp.new", json!({"name": "Here"})).unwrap()["comp"].clone();
+    s.execute("layer.smartObjects.setTiling", json!({"layer": id.0})).unwrap();
+    let placed = |s: &Session| match &doc(s).layer(id).unwrap().content {
+        photocraft_doc::LayerContent::Smart(sm) => sm.transform,
+        _ => panic!("not a smart object"),
+    };
+    let there = placed(&s);
+    s.execute("layer.translate", json!({"layer": id.0, "dx": 13, "dy": -9})).unwrap();
+    assert_ne!(placed(&s), there);
+    let dir = std::env::temp_dir().join(format!("photocraft-tiled-comp-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = s.execute("file.export.layerCompsToFiles", json!({"dir": dir.to_string_lossy(), "prefix": "t"})).unwrap();
+    let file = dir.join(out["files"][0].as_str().unwrap());
+    let image = photocraft_codecs::decode(&std::fs::read(&file).unwrap()).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
+    assert_eq!(placed(&s), there);
+    let n = image.layout().channels();
+    assert!(image.as_u8().unwrap().chunks_exact(n).all(|p| p[..3] != [255; 3]), "the white Background shows where copies are missing");
+}

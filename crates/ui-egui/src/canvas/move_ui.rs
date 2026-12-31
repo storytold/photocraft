@@ -720,7 +720,10 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         let dependent = mockups.iter().any(|id| !moving.contains(id));
         // A Multichannel Background moves the inks, which print anywhere on the canvas.
         let inks = ids.iter().any(|id| photocraft_engine::layer_multi_cmds::moves_inks(&doc, *id));
-        let bounds = if dependent || inks { None } else { bounds };
+        // The copies of a tiled smart object cover the canvas wherever it is, and come in from outside it, where a
+        // picture of them has none.
+        let tiled = with_descendants(&doc, &whole).iter().any(|id| shows_copies(&doc, *id));
+        let bounds = if dependent || inks || tiled { None } else { bounds };
         let bounds = bounds.map(|b| if b.is_empty() { b } else { b.inflate(reach) });
         let too_costly = over_live_limit(&doc, &whole, &alone, aim, LIVE_LIMIT) || costly_to_redraw(&doc, bounds);
         // The drag's snapshot: the layers' area as they paint it, wherever it reaches. Pattern
@@ -735,7 +738,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
                 f.visible && f.params["__mockupSurface"] == true
             ))
         });
-        let clip = if live_mockup { None } else { snapshot_clip(&doc, &ids, canvas) };
+        let clip = if live_mockup || tiled { None } else { snapshot_clip(&doc, &ids, canvas) };
         let snapshot = match clip {
             Some(clip)
                 if (too_costly || smoother_as_snapshot(app, idx, &doc, bounds, &moving))
@@ -865,6 +868,12 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
 const MANY_LAYERS: usize = 64;
 /// Smallest area (pixels) the moving layers cover for [`costly_to_redraw`].
 const LARGE_AREA_PX: u64 = 16 << 20;
+
+/// Whether layer `id` is a smart object whose copies fill the canvas, shown with every group around it.
+fn shows_copies(doc: &Document, id: LayerId) -> bool {
+    let tiled = doc.layer(id).is_some_and(|l| matches!(&l.content, photocraft_doc::LayerContent::Smart(sm) if sm.tiled().is_some()));
+    tiled && doc.path_of(id).is_some_and(|path| doc.shown_at(&path))
+}
 
 /// Whether showing a drag live would redraw a large area of a many-layered document every frame:
 /// every pointer move recomposites where the layers were and are through the whole stack, which

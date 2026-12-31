@@ -97,7 +97,8 @@ impl PhotocraftApp {
     /// The box Properties › Transform shows for `layer` (X, Y, W, H): its pixels' bounds, but a
     /// soft shape's path and stroke, whose Density and Feather render past them (#5846), as its
     /// transform frame does. A pixel layer uses the bounds of pixels with alpha above 0, so a full
-    /// Eraser stroke (which only clears alpha and leaves colour bytes) shrinks X/Y/W/H (#19303).
+    /// Eraser stroke (which only clears alpha and leaves colour bytes) shrinks X/Y/W/H (#19303). A tiled smart object has
+    /// the box of the object, without its copies.
     pub fn layer_frame_bounds(&mut self, layer: &photocraft_doc::Layer, surface: &photocraft_raster::Surface) -> photocraft_geom::Rect {
         match &layer.content {
             photocraft_doc::LayerContent::Shape(sh) if sh.has_soft_mask() => {
@@ -116,6 +117,8 @@ impl PhotocraftApp {
                 self.bounds_cache.insert(key, (rev, b));
                 b
             }
+            // The copies of a tiled smart object fill the canvas; its frame is the object.
+            photocraft_doc::LayerContent::Smart(sm) if sm.tiled().is_some() => sm.tiled_box().unwrap_or_else(|| surface.content_bounds()),
             photocraft_doc::LayerContent::Raster(_) => {
                 // Distinct from [`Self::cached_bounds`] (byte-wise) and the soft-shape key above.
                 let (key, rev) = (layer.id.0 | 1 << 62, bounds_revision(surface));

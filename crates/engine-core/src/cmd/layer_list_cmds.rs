@@ -20,7 +20,7 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
 
 /// One layer's row: what an agent needs to pick a layer to work on.
 fn row(l: &Layer, selected: &[LayerId], active: Option<LayerId>) -> Value {
-    let bounds = crate::layer_multi_cmds::layer_bounds(l).map(|r| [r.x0, r.y0, r.width() as i32, r.height() as i32]);
+    let bounds = crate::smart_cmds::tiling::layer_bounds(l).map(|r| [r.x0, r.y0, r.width() as i32, r.height() as i32]);
     json!({
         "id": l.id.0,
         "name": l.name,

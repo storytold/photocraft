@@ -17,6 +17,9 @@
 //! clipped to a see-through base) shows a little more solid than after the commit ([`over_under`]). The scaled pixels are the preview's 8-bit
 //! texels, so 32-bit values over 1.0 meet the layers under them as 1.0 until the commit; so are the
 //! pixels of a layer under one that blends with it.
+//!
+//! A tiled smart object needs its place too: its copies cover the canvas around the box, from the same source at the
+//! scale of the composite, so they turn and scale with the object while it is dragged.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -137,6 +140,8 @@ enum Change<'a> {
     /// A Pass Through group, or a layer in a masked group with effects, moved whole from the box's
     /// rectangle to its quad.
     Group { rect: [f64; 4], quad: [[f64; 2]; 4], nearest: bool },
+    /// A tiled smart object moved from the box's rectangle to its quad, with its copies.
+    Tiled { rect: [f64; 4], quad: [[f64; 2]; 4], nearest: bool },
     /// Content-Aware Scale's result (`textures`) written over `to`.
     Scaled { textures: &'a PreviewTextures, to: Rect },
     /// A layer's moving texels (`textures`), where `place` puts them.
@@ -227,6 +232,18 @@ impl<'a> InPlaceSource<'a> {
             let scaled = live.shown(t).map(|(textures, _)| textures);
             scaled.and(live.shown_serial()).hash(&mut hasher);
             (Change::Scaled { textures: scaled.unwrap_or(&pv.textures), to }, false)
+        } else if tiled(layer) && t.session.warp().is_none() && pv.held.is_none() && map.is_some() && rect_to_quad_affine(rect, quad).is_some() {
+            unfiltered = &[];
+            let nearest = super::draw::preview_nearest(app, t);
+            nearest.hash(&mut hasher);
+            let mut key = hasher.clone();
+            quad.map(|p| p.map(f64::to_bits)).hash(&mut key);
+            // What the commit refuses stays where it is.
+            if pv.in_place.too_large(key.finish(), &st.doc, id, rect, quad) {
+                quad = corners(rect);
+                [x0, y0, x1, y1] = rect;
+            }
+            (Change::Tiled { rect, quad, nearest }, true)
         } else if t.session.warp().is_some()
             || !(blends_through(layer, st.doc.mode) || in_styled_group)
             || pv.clip.as_ref().is_some_and(super::clip::ClipPreview::grouped)
@@ -345,7 +362,7 @@ impl<'a> InPlaceSource<'a> {
         let mut doc = match &self.change {
             // The preview document holds the layer without the area the box scales.
             Change::Scaled { .. } => self.under.clone(),
-            Change::Group { .. } => {
+            Change::Group { .. } | Change::Tiled { .. } => {
                 let mut doc = self.doc.clone();
                 hide_ids(self.covering, &mut doc.layers);
                 doc
@@ -364,13 +381,24 @@ impl<'a> InPlaceSource<'a> {
         // Reduced, shapes are drawn from their pixels: the path would draw them at full size.
         let reducible = reducible(&doc);
         let reduced = reducible && k > 1;
+        if let (Change::Group { .. }, Some(object)) = (&self.change, doc.layer_mut(self.layer))
+            && let Some((own, _)) = photocraft_engine::smart_cmds::tiling::own_pixels(self.doc, object)
+            && let LayerContent::Smart(sm) = &mut object.content
+        {
+            // Bent, it shows without its copies.
+            (sm.cache, sm.tiling) = (Some(own), None);
+        }
         if let (Change::Group { .. }, Some(group)) = (&self.change, doc.layer_mut(self.layer)) {
             super::preview::show_unfiltered(group, self.unfiltered);
             as_pixels(group, reduced);
         }
+        if let (Change::Tiled { .. }, Some(l)) = (&self.change, doc.layer_mut(self.layer)) {
+            // Its pixels are drawn for every composite ([`Self::changed`]).
+            l.content = LayerContent::Raster(Surface::new(self.doc.pixel_format()));
+        }
         // A moved layer's stay as they are, with the layers clipped to it, which show only on it.
         let mut under = if matches!(self.change, Change::Moved { .. }) { self.under.clone() } else { doc.clone() };
-        if let (Change::Group { .. }, Some(group)) = (&self.change, under.layer_mut(self.layer)) {
+        if let (Change::Group { .. } | Change::Tiled { .. }, Some(group)) = (&self.change, under.layer_mut(self.layer)) {
             group.visible = false;
         }
         if reduced {
@@ -386,12 +414,23 @@ impl<'a> InPlaceSource<'a> {
         stack
     }
 
+    /// The pixels the layer has in the document, `k` times reduced.
+    fn stored_pixels(&self, k: u32) -> Surface {
+        let mut doc = self.doc.clone();
+        if let Some(l) = doc.layer_mut(self.layer) {
+            as_pixels(l, false);
+        }
+        let doc = if k > 1 { photocraft_compose::proxy::proxy_document(&doc, k) } else { doc };
+        doc.layer(self.layer).and_then(Layer::surface).cloned().unwrap_or_else(|| Surface::new(self.doc.pixel_format()))
+    }
+
     /// `doc` (`k` times reduced) with the box's change, where it shows in `shown` (reduced pixels).
     fn changed(&self, stack: &Stack, shown: Rect) -> Document {
         let mut doc = stack.doc.clone();
         let k = f64::from(stack.k);
         match &self.change {
-            Change::Group { rect, quad, nearest } => {
+            Change::Group { rect, quad, nearest } | Change::Tiled { rect, quad, nearest } => {
+                let mut map = Affine::IDENTITY;
                 let still = *quad == corners(*rect);
                 if let Some(h) = Homography::rect_to_quad(*rect, *quad).filter(|_| !still) {
                     // Where the commit puts it, asked before the box is reduced.
@@ -399,12 +438,28 @@ impl<'a> InPlaceSource<'a> {
                         Some((h, affine)) => (h, Some(affine)),
                         None => (h, rect_to_quad_affine(*rect, *quad)),
                     };
+                    map = affine.unwrap_or(map);
                     let [a, b, c, d, e, f, g, i, w] = h.0;
                     let h = Homography([a, b, c / k, d, e, f / k, g * k, i * k, w]);
                     let affine = affine.map(|Affine { m: [a, b, c, d, x, y] }| Affine { m: [a, b, c, d, x / k, y / k] });
                     // What the commit refuses (a frame in perspective) stays where it is.
                     if photocraft_engine::transform_cmds::preview_transform(&mut doc, self.layer, &h, affine, *nearest).is_err() {
                         doc = stack.doc.clone();
+                        map = Affine::IDENTITY;
+                    }
+                }
+                if matches!(self.change, Change::Tiled { .. }) {
+                    // An effect laid out over the layer's frame needs all of it.
+                    let reach = super::style_reach(&doc, &[self.layer]).saturating_mul(2);
+                    let area = if spans_frame(self.doc, self.layer) { doc.bounds() } else { shown.inflate(reach).intersect(&doc.bounds()) };
+                    let copies = photocraft_engine::smart_cmds::tiling::preview(self.doc, self.layer, &map, k, area, *nearest);
+                    // What can't be drawn stays where it is, as the commit is refused.
+                    let copies = copies.unwrap_or_else(|| {
+                        doc = stack.doc.clone();
+                        self.stored_pixels(stack.k)
+                    });
+                    if let Some(l) = doc.layer_mut(self.layer) {
+                        l.content = LayerContent::Raster(copies);
                     }
                 }
             }
@@ -467,9 +522,14 @@ fn box_map(t: &FreeTransform) -> Option<([f64; 4], [[f64; 2]; 4])> {
 }
 
 /// Whether the moving pixels of layer `id` have to be composited in the layer's place: under a layer that
-/// blends with them (#27067), or in a clipping group that blends (#27073).
+/// blends with them (#27067), or in a clipping group that blends (#27073). So does a tiled smart object, whose copies
+/// show around the box.
 pub(super) fn needed(doc: &Document, id: LayerId) -> bool {
-    super::has_uncovered_over(doc, id) || super::clip::blends(doc, id)
+    super::has_uncovered_over(doc, id) || super::clip::blends(doc, id) || doc.layer(id).is_some_and(tiled)
+}
+
+fn tiled(layer: &Layer) -> bool {
+    matches!(&layer.content, LayerContent::Smart(sm) if sm.tiled().is_some())
 }
 
 /// The whole step a document can be reduced by for a composite of `scale` work pixels per document pixel.

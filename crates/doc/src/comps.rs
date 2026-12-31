@@ -77,8 +77,14 @@ pub fn position_bounds(l: &Layer) -> Rect {
     }
 }
 
-/// Comp position of a layer (see [`position_bounds`]).
+/// Comp position of a layer (see [`position_bounds`]). A tiled smart object's pixels fill the canvas wherever it is, so its
+/// position is that of the object itself.
 pub fn layer_position(l: &Layer) -> Option<(i32, i32)> {
+    if let LayerContent::Smart(sm) = &l.content
+        && let Some(own) = sm.tiled_box()
+    {
+        return Some((own.x0, own.y0));
+    }
     let r = position_bounds(l);
     (!r.is_empty()).then_some((r.x0, r.y0))
 }

@@ -540,6 +540,8 @@ fn keeps_floating(id: &str) -> bool {
             // Save Levels Preset only reads a Levels layer's settings: the piece neither is touched nor needs
             // settling for it, and a failed write afterwards must not leave a History step behind.
             | "levels.presets.save"
+            // It drops the piece itself once it knows that it changes something.
+            | "layer.smartObjects.setTiling"
             // They read their file once, refuse what they must and then drop the piece themselves (#31490).
             | "type.characterStyle.load"
             | "type.paragraphStyle.load"

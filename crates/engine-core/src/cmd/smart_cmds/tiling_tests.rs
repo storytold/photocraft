@@ -1,0 +1,247 @@
+use super::*;
+
+/// A 20 × 14 PNG whose every pixel is different, or its negative.
+fn picture(negative: bool) -> Vec<u8> {
+    let shade = |v: u8| if negative { 255 - v } else { v };
+    let px: Vec<u8> = (0..14u8).flat_map(|y| (0..20u8).flat_map(move |x| [x * 12, y * 17, x * 5 + y * 9].map(shade))).collect();
+    let image = photocraft_codecs::Image::from_u8(20, 14, photocraft_codecs::ChannelLayout::Rgb, px).unwrap();
+    photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).unwrap()
+}
+
+/// A document of 120 × 90 with a tiled [`picture`] at (30, 25).
+fn tiled_session(tiling: Value) -> (Session, LayerId) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 120, "height": 90})).unwrap();
+    let source = SmartSource::Embedded { file_name: "tile.png".into(), bytes: Arc::new(picture(false)) };
+    let object = SmartObject::new(source, Affine::translate(30.0, 25.0), None);
+    let id = s
+        .edit("Place", |doc, active| {
+            let layer = Layer::new("tile", LayerContent::Smart(object));
+            let id = layer.id;
+            doc.layers.push(layer);
+            *active = Some(id);
+            Ok(id)
+        })
+        .unwrap();
+    let mut params = json!({"layer": id.0});
+    params.as_object_mut().unwrap().extend(tiling.as_object().unwrap().clone());
+    s.execute(SET_TILING, params).unwrap();
+    (s, id)
+}
+
+fn doc(s: &Session) -> &Document {
+    &s.active().unwrap().doc
+}
+
+fn object(doc: &Document, id: LayerId) -> &SmartObject {
+    let LayerContent::Smart(sm) = &doc.layer(id).unwrap().content else { panic!("not a smart object") };
+    sm
+}
+
+/// The largest difference in a sample between what `id` shows and a drawing of it from its source with nothing kept.
+fn off_from_redraw(doc: &Document, id: LayerId) -> u8 {
+    crate::smart_cmds::purge_stack_cache();
+    let mut fresh = doc.layer(id).unwrap().clone();
+    assert!(refresh_layer(doc, &mut fresh).unwrap());
+    let shown = object(doc, id).cache.as_ref().unwrap();
+    assert!(doc.bounds().contains_rect(&shown.content_bounds()), "copies past the canvas");
+    let r = doc.bounds();
+    let fresh = fresh.surface().unwrap().to_interleaved(r);
+    shown.to_interleaved(r).iter().zip(&fresh).map(|(a, b)| a.abs_diff(*b)).max().unwrap()
+}
+
+fn holes(doc: &Document, id: LayerId) -> usize {
+    let (shown, r) = (object(doc, id).cache.as_ref().unwrap(), doc.bounds());
+    shown.to_interleaved(r).as_chunks::<4>().0.iter().filter(|p| p[3] != 255).count()
+}
+
+#[test]
+fn copies_cover_the_canvas_after_every_edit_of_the_placement_or_the_canvas() {
+    let edits = [
+        ("layer.translate", json!({"dx": 47, "dy": -31})),
+        ("edit.transform", json!({"scaleX": 160, "scaleY": 70})),
+        ("edit.transform", json!({"rotate": 25})),
+        ("layer.translate", json!({"dx": -13, "dy": 22})),
+        ("image.canvasSize", json!({"width": 200, "height": 150, "anchor": "topLeft"})),
+        ("image.crop", json!({"x": 20, "y": 10, "width": 130, "height": 85})),
+        ("image.imageRotation.90cw", json!({})),
+        ("image.imageSize", json!({"width": 170, "height": 260})),
+        ("layer.duplicate", json!({})),
+        ("edit.transform", json!({"scaleX": 1200, "scaleY": 1200})),
+    ];
+    let (mut s, _) = tiled_session(json!({}));
+    for (command, params) in edits {
+        s.execute(command, params).unwrap_or_else(|e| panic!("{command}: {e}"));
+        let id = s.active().unwrap().active_layer.unwrap();
+        assert_eq!(holes(doc(&s), id), 0, "holes after {command}");
+        // A strip sampled on its own can round the last bit the other way.
+        assert!(off_from_redraw(doc(&s), id) <= 1, "stale copies after {command}");
+    }
+}
+
+#[test]
+fn a_drag_shows_what_the_move_commits() {
+    for turn in [0.0, 25.0] {
+        let (mut s, id) = tiled_session(json!({"down": "mirror"}));
+        s.execute("edit.transform", json!({"rotate": turn, "scaleX": 130, "scaleY": 130})).unwrap();
+        let shown = crate::layer_multi_cmds::moved(doc(&s), &[id], 33, 21).unwrap();
+        assert_eq!(holes(&shown, id), 0);
+        s.execute("layer.translate", json!({"dx": 33, "dy": 21, "nest": false})).unwrap();
+        let area = shown.bounds();
+        let [a, b] = [&shown, doc(&s)].map(|d| object(d, id).cache.as_ref().unwrap().to_interleaved(area));
+        // Other tests may purge what is kept in between, and a strip sampled on its own can round the other way.
+        assert!(a.iter().zip(&b).all(|(a, b)| a.abs_diff(*b) <= 1), "turned by {turn}");
+    }
+}
+
+/// A step that moves the object and changes its contents too leaves none of the old pixels behind.
+#[test]
+fn new_contents_on_a_moved_object_replace_every_copy() {
+    let (mut s, id) = tiled_session(json!({}));
+    s.execute("edit.transform", json!({"rotate": 25})).unwrap();
+    s.edit("Replace and move", |doc, _| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("not a smart object") };
+        sm.source = SmartSource::Embedded { file_name: "tile.png".into(), bytes: Arc::new(picture(true)) };
+        // Drawn where it was, as Replace Contents does, then moved.
+        refresh_or_fail_in(doc, id, &JobCtx::new())?;
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("not a smart object") };
+        crate::smart_cmds::shift_smart(sm, 9, -4);
+        Ok(())
+    })
+    .unwrap();
+    assert!(off_from_redraw(doc(&s), id) <= 1);
+}
+
+#[test]
+fn the_object_keeps_its_own_box() {
+    let (mut s, id) = tiled_session(json!({}));
+    let own = |s: &Session| crate::transform_cmds::whole_layer_bounds(doc(s), doc(s).layer(id).unwrap());
+    assert_eq!(own(&s), Rect::new(30, 25, 50, 39));
+    // Scaled about its own centre, not the canvas's.
+    s.execute("edit.transform", json!({"scaleX": 200, "scaleY": 200})).unwrap();
+    assert_eq!(own(&s), Rect::new(20, 18, 60, 46));
+    s.execute(SET_TILING, json!({"enabled": false})).unwrap();
+    assert_eq!(object(doc(&s), id).cache.as_ref().unwrap().content_bounds(), Rect::new(20, 18, 60, 46));
+}
+
+#[test]
+fn a_bent_object_shows_alone_until_the_bend_is_cleared() {
+    let (mut s, id) = tiled_session(json!({"across": "mirror"}));
+    let before = object(doc(&s), id).cache.clone();
+    s.execute("edit.transform", json!({"quad": [[30, 25], [50, 27], [48, 39], [30, 37]]})).unwrap();
+    assert!(holes(doc(&s), id) > 0);
+    // It can't be tiled in another way meanwhile, but the tiling it has can be taken away.
+    for params in [json!({"across": "repeat"}), json!({})] {
+        assert!(s.execute(SET_TILING, params).is_err());
+    }
+    s.execute(SET_TILING, json!({"enabled": false})).unwrap();
+    assert_eq!(object(doc(&s), id).tiling, None);
+    s.execute("history.undo", json!({})).unwrap();
+    s.execute("history.undo", json!({})).unwrap();
+    assert!(object(doc(&s), id).cache == before);
+    // Cleared by a command, not by going back.
+    s.execute("edit.transform", json!({"quad": [[30, 25], [50, 27], [48, 39], [30, 37]]})).unwrap();
+    s.execute("layer.smartObjects.resetTransform", json!({})).unwrap();
+    assert_eq!(holes(doc(&s), id), 0);
+    assert!(off_from_redraw(doc(&s), id) <= 1);
+}
+
+/// With contents that can't be read the copies can't follow a change, which is refused instead of leaving gaps or pixels
+/// of the old place.
+#[test]
+fn an_unreadable_object_refuses_what_it_cannot_be_redrawn_for() {
+    let (mut s, id) = tiled_session(json!({}));
+    s.edit("Lose the file", |doc, _| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("not a smart object") };
+        sm.source = SmartSource::Linked { path: "/no/such/file.png".into() };
+        Ok(())
+    })
+    .unwrap();
+    crate::smart_cmds::purge_stack_cache();
+    let before = doc(&s).clone();
+    assert_eq!(object_box(before.layer(id).unwrap()), Some(Rect::new(30, 25, 50, 39)));
+    for (command, params) in [
+        ("layer.translate", json!({"dx": 9, "dy": 4})),
+        ("edit.transform", json!({"rotate": 25})),
+        ("edit.transform", json!({"quad": [[30, 25], [50, 27], [48, 39], [30, 37]]})),
+        ("image.canvasSize", json!({"width": 200, "height": 150, "anchor": "topLeft"})),
+    ] {
+        let refused = s.execute(command, params).unwrap_err().to_string();
+        assert!(refused.contains("can't be read"), "{command}: {refused}");
+        assert!(doc(&s).layers == before.layers && doc(&s).bounds() == before.bounds(), "{command} changed something");
+    }
+    // Its pixels cover a smaller canvas as they are.
+    s.execute("image.crop", json!({"x": 20, "y": 10, "width": 70, "height": 60})).unwrap();
+    assert_eq!((holes(doc(&s), id), object_box(doc(&s).layer(id).unwrap())), (0, Some(Rect::new(10, 15, 30, 29))));
+    // What doesn't touch the object goes on.
+    s.execute("layer.new.layer", json!({})).unwrap();
+}
+
+/// Its position is the object's own: turning it over in place is no move, for a comp or anyone who asks.
+#[test]
+fn a_flip_in_place_leaves_the_object_where_it_is() {
+    let (mut s, id) = tiled_session(json!({}));
+    let here = |s: &Session| (object_box(doc(s).layer(id).unwrap()), photocraft_doc::comps::layer_position(doc(s).layer(id).unwrap()));
+    let before = here(&s);
+    assert_eq!(before.1, Some((30, 25)));
+    s.execute("edit.transform", json!({"scaleX": -100})).unwrap();
+    assert!(object(doc(&s), id).transform.m[0] < 0.0);
+    assert_eq!(here(&s), before);
+}
+
+/// Bent, the object moves without its copies, whole also where it reaches past the canvas.
+#[test]
+fn the_pixels_of_the_object_alone_have_no_copies() {
+    let (mut s, id) = tiled_session(json!({}));
+    for (dx, turn) in [(0, 0.0), (-40, 0.0), (45, 25.0)] {
+        s.execute("edit.transform", json!({"rotate": turn})).unwrap();
+        s.execute("layer.translate", json!({"dx": dx, "dy": 0, "nest": false})).unwrap();
+        let l = doc(&s).layer(id).unwrap();
+        let (own, area) = own_pixels(doc(&s), l).unwrap();
+        assert_eq!(area, object_box(l).unwrap());
+        let opaque = own.to_interleaved(area).as_chunks::<4>().0.iter().filter(|p| p[3] > 127).count();
+        assert!(opaque.abs_diff(20 * 14) <= 12, "{opaque} pixels at {area:?}");
+    }
+}
+
+/// The layer named is judged, whatever is active.
+#[test]
+fn a_named_object_is_tiled_while_another_layer_is_active() {
+    let (mut s, id) = tiled_session(json!({}));
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute(SET_TILING, json!({"layer": id.0, "across": "off"})).unwrap();
+    assert_eq!(object(doc(&s), id).tiling.map(|t| t.across), Some(TileRepeat::Off));
+}
+
+/// The dead ends of measuring pixels: all of these work with the object, not with its copies.
+#[test]
+fn commands_that_measure_the_layer_take_the_object() {
+    let (mut s, id) = tiled_session(json!({}));
+    let own = Rect::new(30, 25, 50, 39);
+    assert_eq!(crate::slice_cmds::layer_bounds(doc(&s).layer(id).unwrap()), own);
+    s.execute("layer.translate", json!({"dx": 85, "dy": 0, "nest": false})).unwrap();
+    assert_eq!(crate::extra_cmds::reveal_all_bounds(doc(&s)), Rect::new(0, 0, 135, 90));
+}
+
+/// A drag frame needs no resampling: it finds what the last drawing made, also for a second object with the same file.
+#[test]
+fn objects_with_the_same_contents_share_a_drawing_and_each_finds_it() {
+    let (s, id) = tiled_session(json!({}));
+    let first = doc(&s).layer(id).unwrap();
+    let mut second = Layer::new("second", first.content.clone());
+    let LayerContent::Smart(sm) = &mut second.content else { panic!("not a smart object") };
+    sm.contents_id = SmartContentsId::fresh();
+    let other = shown(sm, doc(&s));
+    // Drawn again if another test purged in between.
+    let both = (0..50).any(|_| {
+        for l in [first, &second] {
+            let (sm, tiling) = tiled(l).unwrap();
+            let (image, scale) = source_drawn(doc(&s), sm).unwrap();
+            place(doc(&s), &image, scale, sm, tiling).unwrap();
+        }
+        let ready = READY.lock().unwrap_or_else(PoisonError::into_inner);
+        let of = |known: &Shown| ready.iter().find(|r| r.shown == *known);
+        of(&shown(object(doc(&s), id), doc(&s))).zip(of(&other)).is_some_and(|(a, b)| Arc::ptr_eq(&a.prepared, &b.prepared))
+    });
+    assert!(both);
+}

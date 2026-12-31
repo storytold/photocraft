@@ -191,6 +191,12 @@ fn layer_sel(
                     None => json!({"kind": "linked", "path": path}),
                 },
             };
+            // Copies over the canvas; `shown` is false while a warp, Distort or Perspective keeps them away. `bounds` is all
+            // they cover then, so `box` says where the object itself is.
+            if let Some(tiling) = sm.tiling {
+                v["smartTiling"] = json!({"across": tiling.across.id(), "down": tiling.down.id(), "shown": sm.tiled().is_some()});
+                v["smartTiling"]["box"] = json!(sm.tiled_box().map(|r| [r.x0, r.y0, r.width() as i32, r.height() as i32]));
+            }
             // Copies of the same contents change together (Edit and Replace Contents), and
             // `smartSource` can't tell them from independent copies of one file (#4075).
             v["smartContents"] = json!({"id": sm.contents_id.0, "instances": instances.get(&sm.contents_id).copied().unwrap_or(1)});

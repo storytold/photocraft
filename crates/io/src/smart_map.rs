@@ -30,9 +30,9 @@ use craft_psd::Rect as PsdRect;
 use craft_psd::descriptor::{Class, Descriptor, Id, ObjectArray, ReferenceItem, UnicodeString, Value, VersionedDescriptor};
 use craft_psd::filter_effects::{EffectsPlane, FilterEffectsItem};
 use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{LayerMask, SmartFilter, SmartObject};
+use photocraft_doc::{LayerMask, SmartFilter, SmartObject, SmartTiling};
 use photocraft_geom::warp::{BezierMesh, Warp, WarpStyle};
-use photocraft_geom::{Affine, Interpolation, Rect as GeomRect};
+use photocraft_geom::{Affine, Interpolation, Rect as GeomRect, TileRepeat};
 use photocraft_raster::Surface;
 use serde_json::{Map, Value as J, json};
 
@@ -107,6 +107,94 @@ pub(crate) fn read_method(data: &[u8]) -> Option<Interpolation> {
         [1, 5, 0, 0] => Some(Interpolation::BicubicSharper),
         [1, 6, 0, 0] => Some(Interpolation::BicubicAutomatic),
         _ => None,
+    }
+}
+
+/// The private layer block that keeps a smart object's tiling, which Photoshop's placed-layer data has no field for:
+/// version 1, the repetition across and down, and 0; the size of the contents ([`SmartTiling::contents`]) and the corners they
+/// were placed at (big-endian `f64`); the canvas's width and height and the bounds of the layer's pixels (big-endian `i32`).
+pub(crate) const TILING_KEY: [u8; 4] = *b"pcTl";
+
+/// What a [`TILING_KEY`] block holds: a tiling and what the layer's pixels were drawn for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SavedTiling {
+    pub tiling: SmartTiling,
+    corners: [f64; 8],
+    /// Width and height.
+    canvas: [i32; 2],
+    /// The bounds of the pixels.
+    shown: GeomRect,
+}
+
+/// The corners of `contents` as `sm` is placed.
+fn corners(sm: &SmartObject, contents: [f32; 2]) -> [f64; 8] {
+    let [a, b, c, d] = sm.placed_corners(contents);
+    [a.x, a.y, b.x, b.y, c.x, c.y, d.x, d.y]
+}
+
+impl SavedTiling {
+    /// The tiling of `sm` on `canvas`. None without one, and for an object that was never drawn with it.
+    pub(crate) fn of(sm: &SmartObject, canvas: GeomRect) -> Option<Self> {
+        let tiling = sm.tiling?;
+        let shown = sm.cache.as_ref().map_or(GeomRect::EMPTY, |c| c.content_bounds());
+        Some(Self { tiling, corners: corners(sm, tiling.contents?), canvas: [canvas.width() as i32, canvas.height() as i32], shown })
+    }
+
+    /// The [`TILING_KEY`] data.
+    pub(crate) fn block(&self) -> Vec<u8> {
+        let code = |r: TileRepeat| match r {
+            TileRepeat::Off => 0,
+            TileRepeat::Repeat => 1,
+            TileRepeat::Mirror => 2,
+        };
+        let mut out = vec![1, code(self.tiling.across), code(self.tiling.down), 0];
+        self.tiling.contents.iter().flatten().map(|v| f64::from(*v)).chain(self.corners).for_each(|v| out.extend(v.to_be_bytes()));
+        let r = self.shown;
+        self.canvas.iter().chain(&[r.x0, r.y0, r.x1, r.y1]).for_each(|v| out.extend(v.to_be_bytes()));
+        out
+    }
+
+    /// The [`TILING_KEY`] `data`, or none for data this version doesn't know.
+    pub(crate) fn read(data: &[u8]) -> Option<Self> {
+        let repeat = |code: u8| match code {
+            0 => Some(TileRepeat::Off),
+            1 => Some(TileRepeat::Repeat),
+            2 => Some(TileRepeat::Mirror),
+            _ => None,
+        };
+        let ([1, across, down, 0], rest) = data.split_first_chunk::<4>()? else { return None };
+        let (numbers, rest) = rest.split_first_chunk::<80>()?;
+        let whole = rest.first_chunk::<24>().filter(|_| rest.len() == 24)?;
+        let (mut placed, mut sizes) = ([0.0; 10], [0; 6]);
+        placed.iter_mut().zip(numbers.as_chunks::<8>().0).for_each(|(v, b)| *v = f64::from_be_bytes(*b));
+        sizes.iter_mut().zip(whole.as_chunks::<4>().0).for_each(|(v, b)| *v = i32::from_be_bytes(*b));
+        let [width, height, corners @ ..] = placed;
+        let [w, h, a, b, c, d] = sizes;
+        if !placed.iter().all(|v| v.is_finite()) || width <= 0.0 || height <= 0.0 {
+            return None;
+        }
+        let tiling = SmartTiling { across: repeat(*across)?, down: repeat(*down)?, contents: Some([width, height].map(|v| v as f32)) }.repeating()?;
+        Some(Self { tiling, corners, canvas: [w, h], shown: GeomRect::new(a, b, c, d) })
+    }
+
+    /// The one a layer's blocks hold.
+    pub(crate) fn find<'a>(blocks: impl IntoIterator<Item = (&'a [u8; 4], &'a [u8])>) -> Option<Self> {
+        blocks.into_iter().filter(|(key, _)| **key == TILING_KEY).find_map(|(_, data)| Self::read(data))
+    }
+
+    /// Whether `sm` still is placed as it was then, on the same canvas.
+    pub(crate) fn still_placed(&self, sm: &SmartObject, canvas: GeomRect) -> bool {
+        let now = self.tiling.contents.map(|contents| corners(sm, contents));
+        let near = now.is_some_and(|now| now.iter().zip(&self.corners).all(|(a, b)| (a - b).abs() <= 0.01));
+        near && self.canvas == [canvas.width() as i32, canvas.height() as i32]
+    }
+
+    /// [`Self::still_placed`] for a layer as opened, whose pixels may be another program's: one that doesn't know the tiling
+    /// draws the object once, where it moved it or in place.
+    pub(crate) fn still_shown(&self, sm: &SmartObject, canvas: GeomRect) -> bool {
+        let area = |r: GeomRect| u64::from(r.width()) * u64::from(r.height());
+        let now = sm.cache.as_ref().map_or(0, |c| area(c.content_bounds()));
+        self.still_placed(sm, canvas) && 2 * now >= area(self.shown)
     }
 }
 
