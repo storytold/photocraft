@@ -259,6 +259,20 @@ fn point_layout_for_policy(
     (engine.fonts.missing_glyph_protection() == glyph_protection).then(|| engine.layout(text, dpi))
 }
 
+/// Can type layer `id` move by part of a pixel with `edit.transform` and change nothing but its own text matrix? That
+/// command warps what it moves by the fraction: linked layers' pixels and linked masks, and the saved pixels of
+/// imported type whose font is missing. It leaves the effects reference point of a linked pattern behind, and with a
+/// pixel selection it takes the selection outline along with a linked pixel layer. A type layer with any of these keeps
+/// `layer.translate`, which moves them whole.
+pub fn moves_by_fraction_alone(doc: &Document, id: LayerId) -> bool {
+    let Some(layer) = doc.layer(id) else { return false };
+    let LayerContent::Text(t) = &layer.content else { return false };
+    box_targets(doc, &[id]) == [id]
+        && layer.effects.reference.is_none()
+        && !layer.mask.as_ref().is_some_and(|m| m.linked)
+        && !crate::canvas_geom::keeps_own_pixels(t)
+}
+
 fn rounded_point_box([x0, y0, x1, y1]: [f64; 4]) -> Option<Rect> {
     // Tiny type still gets a box a pixel wide and high.
     let (left, top) = (x0.round(), y0.round());

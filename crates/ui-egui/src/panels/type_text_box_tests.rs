@@ -315,3 +315,39 @@ fn other_type_keeps_the_letters_bounds() {
     h.run_steps(4);
     assert!(near(&values(&h), &ink(&h)), "turned: {:?} and {:?}", values(&h), ink(&h));
 }
+
+/// A typed position that is a part of a pixel off moves a pixel layer linked to the type by whole pixels: its hard edge
+/// stays hard, as for any other move of it, and the layers stay together.
+#[test]
+fn a_typed_position_keeps_linked_pixels_whole() {
+    let mut h = harness(json!({"x": 100.5}));
+    let text = h.state().session.active().unwrap().active_layer.unwrap();
+    let state = h.state_mut();
+    let pixels = photocraft_doc::LayerId(state.run("layer.new.layer", json!({"name": "linked"})).unwrap()["layer"].as_u64().unwrap());
+    state
+        .session
+        .edit("paint", |doc, _| {
+            doc.layer_mut(pixels).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(10, 10, 40, 30), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    state.run("layer.select", json!({"layer": text.0})).unwrap();
+    state.run("layer.select", json!({"layer": pixels.0, "mode": "add"})).unwrap();
+    assert_eq!(state.run("layer.linkLayers", json!({})).unwrap()["linked"], true);
+    state.run("layer.select", json!({"layer": text.0})).unwrap();
+    let area = |h: &H| {
+        let st = h.state().session.active().unwrap();
+        let s = st.doc.layer(pixels).unwrap().surface().unwrap();
+        let b = s.content_bounds();
+        (b, s.pixel(b.x0, b.y0))
+    };
+    let (bounds, inside) = area(&h);
+    h.run_steps(4);
+    let [_, y, ..] = settle(&mut h);
+    assert!((y - y.round()).abs() > 0.01, "the line's top {y} is a whole pixel");
+    type_into(&mut h, "Y position", "90");
+    let (moved, same) = area(&h);
+    assert_eq!((moved.width(), moved.height()), (bounds.width(), bounds.height()), "{bounds:?} became {moved:?}");
+    assert_eq!(same, inside, "the pixels' values changed");
+    assert_ne!(moved, bounds, "the linked layer stayed");
+}

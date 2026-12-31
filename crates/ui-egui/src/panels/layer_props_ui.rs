@@ -287,7 +287,10 @@ const WHOLE_MOVE: f64 = 0.005;
 
 /// The X / Y part of a committed edit: a move of the reference point is one `layer.translate`. A measured text box
 /// (`text_box`) stands at fractions of a pixel, so a move of it by part of one, which `layer.translate` can't make, is
-/// one `edit.transform`. A hidden layer keeps the whole-pixel `layer.translate`, which refuses it.
+/// one `edit.transform`, when that moves nothing but the type's own text matrix
+/// ([`moves_by_fraction_alone`](photocraft_engine::transform_cmds::moves_by_fraction_alone)). Type with linked layers, a
+/// linked mask, a linked pattern's reference point or saved pixels of a missing font keeps the whole-pixel
+/// `layer.translate`, which moves them whole, and so does a hidden layer, which it refuses.
 fn apply_move(app: &mut PhotocraftApp, layer: &Layer, before: &TransformRow, after: &TransformRow, text_box: bool) {
     let (dx, dy) = (after.state.pivot.x - before.state.pivot.x, after.state.pivot.y - before.state.pivot.y);
     if !dx.is_finite() || !dy.is_finite() {
@@ -295,6 +298,7 @@ fn apply_move(app: &mut PhotocraftApp, layer: &Layer, before: &TransformRow, aft
     }
     if text_box
         && [dx, dy].iter().any(|d| (d - d.round()).abs() > WHOLE_MOVE)
+        && app.session.active().is_some_and(|st| photocraft_engine::transform_cmds::moves_by_fraction_alone(&st.doc, layer.id))
         && photocraft_engine::hidden_target::refusal(&app.session, "layer.translate", &json!({"layer": layer.id.0})).is_none()
     {
         run(app, "edit.transform", json!({"layer": layer.id.0, "matrix": [1.0, 0.0, 0.0, 1.0, dx, dy]}));
