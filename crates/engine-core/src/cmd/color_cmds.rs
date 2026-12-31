@@ -31,6 +31,10 @@ use crate::{EngineError, Result, Session};
 pub use extract_channel::grayscale_keeps_one_channel;
 
 #[cfg(test)]
+mod convert_profile_abstract_tests;
+#[cfg(test)]
+pub(crate) mod convert_profile_device_link_tests;
+#[cfg(test)]
 mod convert_profile_fogra39_tests;
 #[cfg(test)]
 pub(crate) mod convert_profile_multichannel_tests;
@@ -44,6 +48,7 @@ pub mod gradient_projection;
 #[cfg(test)]
 mod gray32_to_rgb_fill_tests;
 mod profile_dither;
+mod profile_effect;
 #[cfg(test)]
 mod working_profile_file_tests;
 
@@ -2252,12 +2257,16 @@ pub(crate) fn admit_profile_command(s: &Session, id: &str, p: &Value) -> Result<
     }
     let Some(spec) = p.get("profile").and_then(Value::as_str) else { return Ok(()) };
     let Ok(dst) = s.color().resolve(spec, Some(doc), None) else { return Ok(()) };
-    if matches!(dst.color_space, ColorSpace::Color(_)) {
-        // Params the command refuses itself are left to it.
-        let (Ok(intent), Ok(dither)) = (intent_or(p, s.color().settings.intent()), profile_option(p, "dither")) else { return Ok(()) };
-        return crate::multichannel_cmds::admit_n_colour(doc, &dst, intent, dither);
+    let target = profile_effect::Target::of(&dst);
+    if target == profile_effect::Target::Profile {
+        return admit_profile(doc, &dst);
     }
-    admit_profile(doc, &dst)
+    // Params the command refuses itself are left to it.
+    let (Ok(intent), Ok(dither)) = (intent_or(p, s.color().settings.intent()), profile_option(p, "dither")) else { return Ok(()) };
+    match target {
+        profile_effect::Target::NColour => crate::multichannel_cmds::admit_n_colour(doc, &dst, intent, dither),
+        _ => profile_effect::admit(doc, &dst, target, intent),
+    }
 }
 
 /// Optionally discard measured adjustment layers, freeze placed pixels or flatten, in one edit.
@@ -2274,7 +2283,12 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
     s.color().await_working(Some(spec), doc.mode);
     s.color().await_untagged(doc);
     let dst = s.color().resolve(spec, Some(doc), None)?;
-    admit_profile(doc, &dst)?;
+    // What the profile is to this command: the document's new profile, or one of the routes
+    // that are not a colour mode of their own.
+    let target = profile_effect::Target::of(&dst);
+    if target == profile_effect::Target::Profile {
+        admit_profile(doc, &dst)?;
+    }
     let intent = intent_or(p, s.color().settings.intent())?;
     let bpc = bool_param(p, "bpc", s.color().settings.bpc);
     let flatten = profile_option(p, "flatten")?;
@@ -2286,9 +2300,8 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::String(choice)) if choice == "discard" => true,
         _ => return Err(EngineError::BadParams { cmd: "edit.convertToProfile".into(), msg: "`adjustmentLayers` must be `keep` or `discard`".into() }),
     };
-    // A destination that is not a colour mode of its own takes its own route from here. An
-    // n-colour output profile gives a Multichannel document (#27660).
-    if matches!(dst.color_space, ColorSpace::Color(_)) {
+    // An n-colour output profile gives a Multichannel document (#27660).
+    if target == profile_effect::Target::NColour {
         let untagged = s.color().untagged_profile(doc);
         let channels = crate::multichannel_cmds::convert_to_n_colour(s, &untagged, &dst, intent, bpc, dither)?;
         return Ok(json!({ "profile": dst.description, "mode": "Multichannel", "intent": intent.id(), "bpc": bpc, "converted": true, "channels": channels }));
@@ -2301,9 +2314,13 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
     // was measured (a Bitmap one is refused above). The embedded profile itself is compared, so one that can't be read
     // or doesn't fit the mode is still replaced.
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    // A device link runs the colours through itself alone, and an abstract profile is applied
+    // between the document's profile and itself: the document keeps its mode and its profile
+    // (#27657, #27658). Built here, so a document or a profile it refuses changes nothing.
+    let effect = profile_effect::transform(doc, &s.color().document_profile(doc), &dst, target, intent)?;
     let measured = matches!(doc.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Grayscale | ColorMode::Lab);
     let embedded = embedded_profile(doc);
-    let same = measured && embedded.is_some_and(|p| p.same_colors(&dst));
+    let same = effect.is_none() && measured && embedded.is_some_and(|p| p.same_colors(&dst));
     // The fallback for an untagged document is Color Settings' working space, the space it is
     // shown in (#14224); a tagged document keeps the embedded profile, as `document_profile` picks.
     let untagged = s.color().untagged_profile(doc);
@@ -2353,11 +2370,17 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
             doc.icc_profile = Some(dst.to_bytes());
             return Ok(());
         }
+        if let Some(effect) = &effect {
+            return profile_effect::apply(doc, effect, dither);
+        }
         lost = space_mode(dst.color_space).map(|to| crate::adjust_params::light_loss(doc, to)).unwrap_or_default();
         if dither { profile_dither::convert(doc, &untagged, &dst, intent, bpc) } else { convert_document_from(doc, &untagged, &dst, intent, bpc) }
     })?;
     let d = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    let result = json!({ "profile": dst.description, "mode": format!("{:?}", d.mode), "intent": intent.id(), "bpc": bpc, "converted": true });
+    let mut result = json!({ "profile": dst.description, "mode": format!("{:?}", d.mode), "intent": intent.id(), "bpc": bpc, "converted": true });
+    if let Some(effect) = target.effect_id() {
+        result["effect"] = json!(effect);
+    }
     Ok(crate::adjust_params::with_warnings(result, lost))
 }
 
@@ -2690,7 +2713,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "edit.convertToProfile",
             "Convert to Profile…",
             ["Edit"],
-            r##"{"profile":"srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020|gray-gamma-2.2|sgray|lab-d50|coated-cmyk|working" (or a path to an .icc file; a five-colour output profile gives a flattened Multichannel document with one spot channel per colorant, from an 8-bit RGB document without channels only),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"dither":bool=false (deterministic color quantization for 8-bit profile changes),"flatten":bool=false (flatten in the source profile before conversion),"rasterizePlaced":bool=false (freeze displayed Smart Object pixels; flatten takes precedence),"adjustmentLayers":"keep|discard"="keep" (discard Hue/Saturation, Color Balance, Vibrance and Black & White layers for RGB8-to-Gray; flatten takes precedence)}"##,
+            r##"{"profile":"srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020|gray-gamma-2.2|sgray|lab-d50|coated-cmyk|working" (or a path to an .icc file; a five-colour output profile gives a flattened Multichannel document with one spot channel per colorant, from an 8-bit RGB document without channels only; a device link whose input and output are the document's mode, RGB or CMYK, runs the colours of an 8-bit document through the link, and an abstract Lab profile applies its effect to an 8-bit RGB document: both keep the document's mode and profile, and the reply names the `effect`, `deviceLink` or `abstract`),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"dither":bool=false (deterministic color quantization for 8-bit profile changes),"flatten":bool=false (flatten in the source profile before conversion),"rasterizePlaced":bool=false (freeze displayed Smart Object pixels; flatten takes precedence),"adjustmentLayers":"keep|discard"="keep" (discard Hue/Saturation, Color Balance, Vibrance and Black & White layers for RGB8-to-Gray; flatten takes precedence)}"##,
             convert_profile_enabled,
             convert_to_profile,
             true

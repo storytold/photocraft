@@ -21,7 +21,7 @@ pub(crate) const FIVE: Spec = Spec { class: b"prtr", colorants: 5, a2b: true, b2
 
 /// A `mft2` (lut16) tag: two grid points per input, straight two-entry curves, identity matrix.
 /// `node` gives the outputs at a grid node, from each input's grid position (0 or 1).
-fn lut16(inputs: u8, outputs: u8, node: impl Fn(&[u8]) -> Vec<u16>) -> Vec<u8> {
+pub(crate) fn lut16(inputs: u8, outputs: u8, node: impl Fn(&[u8]) -> Vec<u16>) -> Vec<u8> {
     let mut t = b"mft2\0\0\0\0".to_vec();
     t.extend([inputs, outputs, 2, 0]);
     for i in 0..9 {

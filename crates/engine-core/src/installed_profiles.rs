@@ -36,11 +36,68 @@ impl InstalledProfile {
             && matches!(self.color_space, ColorSpace::Rgb | ColorSpace::Cmyk | ColorSpace::Gray)
     }
 
+    /// Whether it is a device link: the profiles Convert to Profile's Device Link row lists when
+    /// they fit the document ([`links_for`]), and no other list (#27657).
+    pub fn is_device_link(&self) -> bool {
+        self.class == ProfileClass::DeviceLink
+    }
+
     /// Whether it is an output profile with an n-colour data space (`2CLR` to `FCLR`): the profiles
     /// Convert to Profile's Multichannel row lists, and nothing else (#27660).
     pub fn is_n_colour_output(&self) -> bool {
         self.class == ProfileClass::Output && matches!(self.color_space, ColorSpace::Color(_))
     }
+}
+
+/// The colour space a device link ends in. A link's header names it where other profiles name
+/// their connection space (ICC.1:2010 §7.2.7). `None` for a profile that is not a device link.
+pub fn link_output(profile: &Profile) -> Option<ColorSpace> {
+    if profile.class != ProfileClass::DeviceLink {
+        return None;
+    }
+    let bytes = profile.to_bytes();
+    let signature: [u8; 4] = bytes.get(20..24)?.try_into().ok()?;
+    Some(ColorSpace::from_sig(u32::from_be_bytes(signature)))
+}
+
+/// The input and output colour spaces of the device link in the file at `path`; `None` when the
+/// file cannot be read or is not a device link.
+pub fn link_spaces(path: &Path) -> Option<(ColorSpace, ColorSpace)> {
+    let bytes = photocraft_format::read_file_limited(path, MAX_BYTES).ok()?;
+    let profile = Profile::parse(&bytes).ok()?;
+    Some((profile.color_space, link_output(&profile)?))
+}
+
+/// The device links among `profiles` that Convert to Profile can run on a document of `mode`:
+/// those that take the mode's colours and give them back, for RGB and CMYK documents (#27657).
+/// In the order of `profiles` ([`scan`] sorts by description); none for the other modes.
+/// Each candidate's header is read from its file, so a caller that draws every frame keeps the
+/// result while [`changes`] stays the same.
+pub fn links_for(profiles: &[InstalledProfile], mode: photocraft_color::ColorMode) -> Vec<InstalledProfile> {
+    let space = match mode {
+        photocraft_color::ColorMode::Rgb => ColorSpace::Rgb,
+        photocraft_color::ColorMode::Cmyk => ColorSpace::Cmyk,
+        _ => return Vec::new(),
+    };
+    profiles.iter().filter(|p| p.is_device_link() && p.color_space == space && link_spaces(Path::new(&p.path)) == Some((space, space))).cloned().collect()
+}
+
+/// The file of the installed device link whose description is `name`, as an action step names
+/// it (the first by description order when several share it).
+pub fn device_link_named(name: &str) -> Option<String> {
+    let name = name.trim();
+    installed().into_iter().find(|p| p.is_device_link() && p.description == name).map(|p| p.path)
+}
+
+/// The description of the device link in the file at `path`, as [`scan`] lists it.
+pub fn device_link_description(path: &Path) -> Option<String> {
+    read_one(path).filter(InstalledProfile::is_device_link).map(|p| p.description)
+}
+
+/// [`links_for`] over the installed profiles: what Convert to Profile's Device Link row lists
+/// for a document of `mode`.
+pub fn device_links_for(mode: photocraft_color::ColorMode) -> Vec<InstalledProfile> {
+    links_for(&installed(), mode)
 }
 
 /// The installed n-colour output profiles on their own, sorted by description as [`scan`] sorts.
@@ -423,6 +480,13 @@ fn list(_: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::String(s)) if ["any", "rgb", "cmyk", "gray", "ncolor"].contains(&s.as_str()) => s,
         Some(v) => return Err(bad(format!("colorSpace is any|rgb|cmyk|gray|ncolor, not {v}"))),
     };
+    let output = match p.get("output") {
+        None | Some(Value::Null) => "any",
+        Some(Value::String(s)) if ["any", "rgb", "cmyk", "gray", "lab"].contains(&s.as_str()) => s,
+        Some(v) => return Err(bad(format!("output is any|rgb|cmyk|gray|lab, not {v}"))),
+    };
+    // Only a device link has an output colour space; it is read from the file's header.
+    let link_output = |i: &InstalledProfile| i.is_device_link().then(|| link_spaces(Path::new(&i.path))).flatten().map(|(_, to)| space_id(to));
     let profiles: Vec<Value> = installed()
         .into_iter()
         .filter(|i| class == "any" || class_id(i.class) == class)
@@ -432,7 +496,17 @@ fn list(_: &mut Session, p: &Value) -> Result<Value> {
             "ncolor" => matches!(i.color_space, ColorSpace::Color(_)),
             _ => space_id(i.color_space) == space,
         })
-        .map(|i| json!({"path": i.path, "description": i.description, "class": class_id(i.class), "colorSpace": space_id(i.color_space)}))
+        .filter_map(|i| {
+            let to = link_output(&i);
+            if output != "any" && to.as_deref() != Some(output) {
+                return None;
+            }
+            let mut entry = json!({"path": i.path, "description": i.description, "class": class_id(i.class), "colorSpace": space_id(i.color_space)});
+            if let Some(to) = to {
+                entry["output"] = json!(to);
+            }
+            Some(entry)
+        })
         .collect();
     let dirs: Vec<String> = profile_dirs().iter().map(|d| d.to_string_lossy().into_owned()).collect();
     Ok(json!({"profiles": profiles, "dirs": dirs}))
@@ -446,7 +520,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Installed Profiles",
             menu: &[],
             shortcut: None,
-            params: r##"{"class":"any|input|display|output|deviceLink|colorSpace|abstract|namedColor"="any","colorSpace":"any|rgb|cmyk|gray|ncolor"="any"} → {profiles: [{path, description, class, colorSpace}], dirs} (`ncolor` is every n-colour data space, 2CLR to FCLR; with `"class":"output"` these are the profiles of Convert to Profile's Multichannel row; the OS profile folders and the app's Profiles folder; pass a path as any command's "profile")"##,
+            params: r##"{"class":"any|input|display|output|deviceLink|colorSpace|abstract|namedColor"="any","colorSpace":"any|rgb|cmyk|gray|ncolor"="any","output":"any|rgb|cmyk|gray|lab"="any"} → {profiles: [{path, description, class, colorSpace, output}], dirs} (`output` is the colour space a device link ends in, and only device links have one: `{"class":"deviceLink","colorSpace":"rgb","output":"rgb"}` lists the links of Convert to Profile's Device Link row for an RGB document; `ncolor` is every n-colour data space, 2CLR to FCLR; with `"class":"output"` these are the profiles of Convert to Profile's Multichannel row; the OS profile folders and the app's Profiles folder; pass a path as any command's "profile")"##,
             enabled: |_| Ok(()),
             run: list,
             journal: false,
@@ -469,7 +543,7 @@ pub fn specs() -> Vec<CommandSpec> {
 mod identical_tests;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::color_cmds::ColorExt as _;
     use craft_cms::Builtin;
@@ -578,7 +652,7 @@ mod tests {
     }
 
     /// Keep imported-profile tests from pointing the process-wide folder at two places at once.
-    fn with_user_dir(tag: &str, body: impl FnOnce(&Path)) {
+    pub(crate) fn with_user_dir(tag: &str, body: impl FnOnce(&Path)) {
         let _guard = dir_lock();
         let d = temp_dir(tag);
         set_user_dir(Some(d.clone()));
