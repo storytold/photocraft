@@ -742,6 +742,14 @@ fn a_smart_filter_opened_again_keeps_its_random_patterns() {
         let own = seed(&app, 0);
         ui(&mut app, json!({"add": true})).unwrap();
         assert!(seed(&app, 0) == own && seed(&app, 1) != own, "older: {older}: the added copy has its own pattern, {own} stays below");
+        // Which it keeps without the one it was copied from.
+        let copy = seed(&app, 1);
+        ui(&mut app, json!({"select": 0})).unwrap();
+        ui(&mut app, json!({"delete": true})).unwrap();
+        assert_eq!((effects_of(&app).len(), seed(&app, 0)), (1, copy), "older: {older}");
+        close(&mut app, "cancel");
+        open_smart_filter(&mut app, layer, 0).unwrap();
+        ui(&mut app, json!({"add": true})).unwrap();
         ui(&mut app, json!({"filter": "notePaper"})).unwrap();
         let shown = previewed(&app);
         close(&mut app, "commit");

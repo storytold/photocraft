@@ -9,9 +9,10 @@
 //! smart filter on a smart object). Automation drives the open workspace through
 //! `control::dialogs::workspace_ui`.
 
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use craft::behavior::PixelSize;
@@ -146,6 +147,7 @@ impl FilterCatalog for PcCatalog {
 
 /// The pattern an effect of a smart filter had when the window opened.
 struct KeptSeed {
+    /// The effect's layer then.
     layer: EffectId,
     filter: String,
     seed: FieldValue,
@@ -168,6 +170,9 @@ pub(crate) struct PcGallerySource {
     drawn_seed: u32,
     /// The effects a smart filter had when the window opened, in their order.
     kept_seeds: Vec<KeptSeed>,
+    /// For every effect layer there has been, the one of `kept_seeds` whose pattern it has. It is told once, when the layer first
+    /// comes, so that no change to the others gives it another pattern.
+    kept_by: Mutex<HashMap<EffectId, Option<usize>>>,
     /// The param it goes into: a smart filter keeps its patterns, a new run is recorded without them.
     seed_key: &'static str,
 }
@@ -188,6 +193,7 @@ impl PcGallerySource {
             preview,
             drawn_seed: photocraft_engine::filters_ext::fresh_seed(),
             seed_key: if kept_seeds.is_some() { "seed" } else { photocraft_engine::filters_ext::DRAWN_SEED },
+            kept_by: Mutex::new(kept_seeds.iter().flatten().enumerate().map(|(at, kept)| (kept.layer, Some(at))).collect()),
             kept_seeds: kept_seeds.unwrap_or_default(),
         }
     }
@@ -208,28 +214,34 @@ impl PcGallerySource {
     /// Gives every effect that draws a random pattern a seed: the one it had in the smart filter, else one drawn for this window
     /// and this effect layer, so that a layer added as a copy draws its own pattern. A seed set by a script stays.
     fn seed_patterns(&self, effects: &mut Value, layers: &[EffectLayer]) {
-        for (at, (effect, layer)) in effects.as_array_mut().into_iter().flatten().zip(layers).enumerate() {
+        let kept_by = self.kept_by(layers);
+        for (effect, layer) in effects.as_array_mut().into_iter().flatten().zip(layers) {
             if !photocraft_engine::gallery_cmds::draws_new_pattern(&layer.filter) {
                 continue;
             }
             if let Some(params) = effect["params"].as_object_mut() {
-                params.entry(self.seed_key).or_insert_with(|| self.kept_seed(layers, at).map_or_else(|| json!(self.seed_of(layer.id)), |seed| json!(seed)));
+                params.entry(self.seed_key).or_insert_with(|| {
+                    let kept = kept_by.get(&layer.id).copied().flatten().and_then(|at| self.kept_seeds.get(at));
+                    kept.filter(|kept| kept.filter == layer.filter).map_or_else(|| json!(self.seed_of(layer.id)), |kept| json!(kept.seed))
+                });
             }
         }
     }
 
-    /// The seed the smart filter had for the effect `layers[at]`. A script that sends the whole stack gives every layer a new id:
-    /// then the first effect with a filter is the first one that had it, the second the second, and so on.
-    fn kept_seed(&self, layers: &[EffectLayer], at: usize) -> Option<&FieldValue> {
-        let layer = layers.get(at)?;
-        let mut same_filter = self.kept_seeds.iter().filter(|kept| kept.filter == layer.filter);
-        let known = |layer: &EffectLayer| self.kept_seeds.iter().any(|kept| kept.layer == layer.id);
-        let kept = if layers.iter().any(known) {
-            same_filter.find(|kept| kept.layer == layer.id)
-        } else {
-            same_filter.nth(layers.iter().take(at).filter(|below| below.filter == layer.filter).count())
-        };
-        kept.map(|kept| &kept.seed)
+    /// [`Self::kept_by`] with `layers` in it. A script that sends the whole stack gives every layer a new id: then the first effect
+    /// with a filter is the first one that had it, the second the second, and so on. Any other new layer was added.
+    fn kept_by(&self, layers: &[EffectLayer]) -> MutexGuard<'_, HashMap<EffectId, Option<usize>>> {
+        let mut kept_by = self.kept_by.lock().unwrap_or_else(PoisonError::into_inner);
+        let replaced = !layers.iter().any(|layer| kept_by.contains_key(&layer.id));
+        let mut before: HashMap<&str, usize> = HashMap::new();
+        for layer in layers {
+            let nth = before.entry(&layer.filter).or_default();
+            let same_filter = self.kept_seeds.iter().enumerate().filter(|(_, kept)| kept.filter == layer.filter);
+            let kept = if replaced { same_filter.map(|(at, _)| at).nth(*nth) } else { None };
+            *nth += 1;
+            kept_by.entry(layer.id).or_insert(kept);
+        }
+        kept_by
     }
 
     fn seed_of(&self, layer: EffectId) -> u32 {
