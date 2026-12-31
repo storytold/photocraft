@@ -127,6 +127,7 @@ pub(crate) struct OpenBatch {
 #[derive(Clone, Debug)]
 pub(crate) struct PendingOpen {
     pub(crate) path: String,
+    pub(crate) slot: Option<usize>,
     pub(crate) order: Option<OpenOrder>,
 }
 

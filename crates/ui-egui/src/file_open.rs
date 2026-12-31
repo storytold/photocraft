@@ -488,18 +488,26 @@ impl PhotocraftApp {
             let order = crate::jobs_ui::OpenOrder { batch, seq };
             // The order travels with the open: a background tab, an inline document, or a memory
             // prompt that is answered later all place the file at its place in the set.
-            match self.open_path_placed(abs, None, Some(order)) {
-                Ok(_) => opened += 1,
-                // At the background job limit the file waits its turn instead of failing: queued
-                // batch opens start as running jobs end (#23908).
-                Err(e) if crate::jobs_ui::is_job_limit_error(&e) => {
-                    self.jobs.pending_opens.push_back(crate::jobs_ui::PendingOpen { path: abs.clone(), order: Some(order) });
-                }
+            match self.open_or_queue(abs, None, Some(order)) {
+                Ok(started) => opened += usize::from(started),
                 Err(e) => self.open_failed_in_batch(abs, &e, Some(order)),
             }
         }
         crate::jobs_ui::end_batch(self);
         opened
+    }
+
+    /// Picked and dropped paths wait for a free worker alike (#23908, #10125).
+    /// True if started now, false if queued with its tab position for later.
+    fn open_or_queue(&mut self, path: &str, slot: Option<usize>, order: Option<crate::jobs_ui::OpenOrder>) -> Result<bool, String> {
+        match self.open_path_placed(path, slot, order) {
+            Ok(_) => Ok(true),
+            Err(e) if crate::jobs_ui::is_job_limit_error(&e) => {
+                self.jobs.pending_opens.push_back(crate::jobs_ui::PendingOpen { path: path.to_owned(), slot, order });
+                Ok(false)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Show the document already open from the file at `path`, or its tab while it is still
@@ -606,8 +614,8 @@ impl PhotocraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn drain_pending_opens(&mut self) {
         while let Some(next) = self.jobs.pending_opens.front() {
-            let (path, order) = (next.path.clone(), next.order);
-            match self.open_path_placed(&path, None, order) {
+            let (path, slot, order) = (next.path.clone(), next.slot, next.order);
+            match self.open_path_placed(&path, slot, order) {
                 Ok(_) => {
                     self.jobs.pending_opens.pop_front();
                     // An open that finished without a job leaves no later event to end the batch.
@@ -818,7 +826,9 @@ impl PhotocraftApp {
         // The slot travels with the open through the inline document, a background tab and a
         // memory/profile prompt, so no separate move here can land on another document.
         if let Some(path) = f.path.as_deref().filter(|p| p.is_absolute()) {
-            self.open_path_placed(&path_text(path, false)?, slot, order)?;
+            if !self.open_or_queue(&path_text(path, false)?, slot, order)? {
+                return Ok(slot.is_some());
+            }
         } else if let Some(bytes) = &f.bytes {
             self.open_bytes_placed(name, bytes, None, slot, order)?;
         } else {
