@@ -3,6 +3,7 @@
 //! (#4089). Other programs show only that image; a file opened and saved with no change must
 //! keep looking the same in them.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::{
@@ -84,6 +85,23 @@ impl CompositeState {
             && self.quick_mask == doc.quick_mask
             && self.patterns == doc.patterns
             && same_layers(&self.layers, &doc.layers)
+    }
+
+    /// Whether this state holds pixel tiles that `doc` no longer does.
+    fn holds_tiles_besides(&self, doc: &Document) -> bool {
+        let mut held = HashSet::new();
+        doc.for_each_surface(|surface| held.extend(surface.tiles().map(|(_, tile)| Arc::as_ptr(tile))));
+        // A document of this state's layers, so that the walk covers the same surfaces.
+        let shown = Document {
+            layers: self.layers.clone(),
+            channels: self.channels.clone(),
+            quick_mask: self.quick_mask.clone(),
+            patterns: self.patterns.clone(),
+            ..doc.clone()
+        };
+        let mut besides = false;
+        shown.for_each_surface(|surface| besides = besides || surface.tiles().any(|(_, tile)| !held.contains(&Arc::as_ptr(tile))));
+        besides
     }
 }
 
@@ -191,5 +209,15 @@ impl PsdMergedImage {
     /// The kept image when `doc` still shows what it showed when opened.
     pub fn for_unchanged(doc: &Document) -> Option<&PsdMergedImage> {
         doc.metadata.psd_merged.as_deref().filter(|kept| kept.shows.matches(doc))
+    }
+
+    /// Drops the kept image from `doc`, a state an edit just made, when the edit replaced or removed opened pixels: it
+    /// would hold them in memory for as long as the document is open (#34365). The states from before the edit keep
+    /// theirs, so Undo brings it back. An edit after which `doc` still holds all the opened pixels, such as hiding a
+    /// layer, drops nothing: taking it back by hand makes the image match again.
+    pub fn release_after_edit(doc: &mut Document) {
+        if doc.metadata.psd_merged.as_ref().is_some_and(|kept| !kept.shows.matches(doc) && kept.shows.holds_tiles_besides(doc)) {
+            doc.metadata.psd_merged = None;
+        }
     }
 }

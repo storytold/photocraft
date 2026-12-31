@@ -787,6 +787,7 @@ impl Session {
         // An edit without a canvas step can still resize the canvas; its map holds the shift (Auto-Align).
         let shift = symmetry_map.filter(|a| doc.size != before.size && a.m[..4] == [1.0, 0.0, 0.0, 1.0]).map_or((0, 0), |a| (a.m[4] as i32, a.m[5] as i32));
         st.before.note(&mut doc, canvas_step, shift);
+        photocraft_doc::PsdMergedImage::release_after_edit(&mut doc);
         // The view the document had before another colour mode replaced its channels (#29067).
         let view_before_mode = (doc.mode != before.mode).then(|| st.channel_view.clone());
         *st.doc_mut() = Arc::new(doc);
