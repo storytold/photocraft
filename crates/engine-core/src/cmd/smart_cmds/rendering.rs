@@ -388,11 +388,13 @@ fn place_with_svg(
     // the same composed placement the render applies — a source that shrinks into a smaller
     // `Sz` frame fits when that output fits (#10207).
     let s = photocraft_algo::warp::placed_stretch(img.bounds, sm.placed_size());
-    let h = placement(sm).mul(&affine_homography(&s));
+    let raw = placement(sm);
+    let h = raw.mul(&affine_homography(&s));
     crate::transform_cmds::check_budget(img.bounds, &h, "smart object", fmt)?;
     // Through the warp (source space) and the transform in one pass; whole-pixel moves are exact.
+    // The projective sampler composes the `Sz` stretch itself, like the affine sampler.
     Ok(match &sm.perspective {
-        Some(_) => photocraft_algo::warp::place_source_projective_sampled(&img.surface, img.bounds, &h, sm.warp.as_ref(), sm.placed_size(), sm.sampling())?,
+        Some(_) => photocraft_algo::warp::place_source_projective_sampled(&img.surface, img.bounds, &raw, sm.warp.as_ref(), sm.placed_size(), sm.sampling())?,
         None => photocraft_algo::warp::place_source_sampled(&img.surface, img.bounds, &sm.transform, sm.warp.as_ref(), sm.placed_size(), sm.sampling())?,
     })
 }

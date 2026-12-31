@@ -2500,6 +2500,37 @@ fn convert_to_layers_applies_the_placed_size_stretch() {
     assert!(mean_diff(&flat(&s), &before) < 2e-3, "{}", mean_diff(&flat(&s), &before));
 }
 
+/// A projective placement that is mathematically affine must draw like the affine path when
+/// `Sz` stretches the source first; the projective renderer composes that stretch itself.
+#[test]
+fn placed_size_projective_matches_equivalent_affine() {
+    for warped in [false, true] {
+        let render = |projective: bool| {
+            let mut s = session(8);
+            paint(&mut s);
+            let id = convert(&mut s);
+            let b = crate::smart_cmds::source_box(&s.active().unwrap().doc, &active_smart(&s)).unwrap();
+            let placed = ((b[2] - b[0]) / 2.0, (b[3] - b[1]) / 2.0);
+            let t = Affine { m: [0.8, 0.15, -0.1, 0.65, 4.0, 3.0] };
+            s.edit("placement", move |doc, _| {
+                let LayerContent::Smart(sm) = &mut doc.layer_mut(LayerId(id)).unwrap().content else { panic!("smart") };
+                sm.transform = t;
+                sm.perspective = projective.then(|| affine_homography(&t).0);
+                sm.placed_size = Some(Box::new(placed));
+                if warped {
+                    sm.warp = Some(photocraft_geom::warp::Warp::preset(photocraft_geom::warp::WarpStyle::Arc, 20.0, [0.0, 0.0, placed.0, placed.1]));
+                }
+                crate::smart_cmds::refresh(doc, LayerId(id)).map(|_| ())
+            })
+            .unwrap();
+            flat(&s)
+        };
+        let (affine, projective) = (render(false), render(true));
+        let diff = mean_diff(&affine, &projective);
+        assert!(diff < 2e-3, "warped={warped}: mean diff {diff}");
+    }
+}
+
 #[test]
 fn convert_to_layers_rejects_what_it_cannot_unpack() {
     let mut s = session(8);
