@@ -394,6 +394,8 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
         text_styles: d.text_styles.clone(),
         from_artboard: artboard_roots(&d.layers, d.from_artboard.iter().copied()).into_iter().map(|id| id.0).collect(),
         slices: d.slices.clone(),
+        artboard_auto_size_canvas: d.artboard_auto_size_canvas,
+        artboard_shrinkwrap_on_save: d.artboard_shrinkwrap_on_save,
     })
 }
 
@@ -878,8 +880,8 @@ impl Loader<'_> {
             guides: m.guides.clone(),
             ruler_origin: m.ruler_origin,
             artboard_origin: [0, 0],
-            artboard_auto_size_canvas: true,
-            artboard_shrinkwrap_on_save: true,
+            artboard_auto_size_canvas: m.artboard_auto_size_canvas,
+            artboard_shrinkwrap_on_save: m.artboard_shrinkwrap_on_save,
             selection: self.opt_surface(&m.selection)?,
             metadata: md,
             global_light: m.global_light,

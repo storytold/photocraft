@@ -76,33 +76,29 @@ fn set_auto_size_canvas(s: &mut Session, p: &Value) -> Result<Value> {
     if on == Some(false) && shrinkwrap == Some(true) {
         return Err(bad(AUTO_SIZE_CANVAS_COMMAND, "`shrinkwrapOnSave` cannot be true when `on` is false"));
     }
+    if let Some(job) = s.active_job() {
+        return Err(EngineError::Disabled(
+            AUTO_SIZE_CANVAS_COMMAND.into(),
+            format!("“{}” is still running on this document; wait for it to finish or cancel it (Esc)", job.label),
+        ));
+    }
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
-    let doc = std::sync::Arc::make_mut(st.doc_mut());
-    match (on, shrinkwrap) {
-        (Some(on), sw) => {
-            doc.artboard_auto_size_canvas = on;
-            if !on {
-                doc.artboard_shrinkwrap_on_save = false;
-            } else if let Some(sw) = sw {
-                doc.artboard_shrinkwrap_on_save = sw;
-            }
-        }
-        (None, Some(sw)) => {
-            doc.artboard_shrinkwrap_on_save = sw;
-            if sw {
-                doc.artboard_auto_size_canvas = true;
-            }
-        }
+    let (next_on, next_sw) = match (on, shrinkwrap) {
+        (Some(on), sw) => (on, if !on { false } else { sw.unwrap_or(st.doc.artboard_shrinkwrap_on_save) }),
+        (None, Some(sw)) => (if sw { true } else { st.doc.artboard_auto_size_canvas }, sw),
         (None, None) => {
-            doc.artboard_auto_size_canvas = !doc.artboard_auto_size_canvas;
-            if !doc.artboard_auto_size_canvas {
-                doc.artboard_shrinkwrap_on_save = false;
-            }
+            let next = !st.doc.artboard_auto_size_canvas;
+            (next, if !next { false } else { st.doc.artboard_shrinkwrap_on_save })
         }
+    };
+    if next_on != st.doc.artboard_auto_size_canvas || next_sw != st.doc.artboard_shrinkwrap_on_save {
+        let doc = std::sync::Arc::make_mut(st.doc_mut());
+        doc.artboard_auto_size_canvas = next_on;
+        doc.artboard_shrinkwrap_on_save = next_sw;
     }
     Ok(json!({
-        "autoSizeCanvas": doc.artboard_auto_size_canvas,
-        "shrinkwrapOnSave": doc.artboard_shrinkwrap_on_save,
+        "autoSizeCanvas": next_on,
+        "shrinkwrapOnSave": next_sw,
     }))
 }
 

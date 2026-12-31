@@ -12,6 +12,32 @@ use photocraft_raster::Rgba8Image;
 const MODES: [ColorMode; 4] = [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Cmyk, ColorMode::Lab];
 
 #[test]
+fn artboard_auto_size_canvas_options_roundtrip_and_default_on_legacy() {
+    for (auto_size, shrinkwrap) in [(false, false), (true, false), (true, true)] {
+        let mut doc = Document::new("Auto-size", photocraft_geom::Size::new(200, 150), ColorMode::Rgb, SampleType::U8);
+        doc.artboard_auto_size_canvas = auto_size;
+        doc.artboard_shrinkwrap_on_save = shrinkwrap;
+        let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+        let loaded = load_from_bytes(&bytes).unwrap();
+        assert_eq!(loaded.artboard_auto_size_canvas, auto_size);
+        assert_eq!(loaded.artboard_shrinkwrap_on_save, shrinkwrap);
+        assert_eq!(loaded, doc);
+    }
+
+    // Legacy manifests omitting both fields load with both options enabled.
+    let doc = Document::new("Legacy", photocraft_geom::Size::new(64, 64), ColorMode::Rgb, SampleType::U8);
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    let zip = zip::ZipReader::new(&bytes).unwrap();
+    let mut manifest: serde_json::Value = serde_json::from_slice(&zip.read(zip.find("manifest.json").unwrap(), 1 << 20).unwrap()).unwrap();
+    let doc_obj = manifest["document"].as_object_mut().unwrap();
+    doc_obj.remove("artboard_auto_size_canvas");
+    doc_obj.remove("artboard_shrinkwrap_on_save");
+    let parsed: photocraft_format::manifest::DocM = serde_json::from_value(manifest["document"].clone()).unwrap();
+    assert!(parsed.artboard_auto_size_canvas);
+    assert!(parsed.artboard_shrinkwrap_on_save);
+}
+
+#[test]
 fn elliptical_gradient_native_round_trip_and_omitted_legacy_ratio() {
     use photocraft_doc::{Color, Fill, GradientStyle};
     let mut fill = Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], 0.0, 0.5, GradientStyle::Radial, false);

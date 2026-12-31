@@ -204,13 +204,16 @@ fn select_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let snap = s.active().and_then(|st| st.snapshots().get(i).cloned()).ok_or(EngineError::NoDocument)?;
     s.edit(&snap.name, |doc, active| {
-        // Keep the identity (colour state, views and caches are keyed by it), the tab name and what
-        // the document's file holds (#28449).
-        let (id, name, merged) = (doc.id, doc.name.clone(), doc.file_encoding.psd_merged_image);
+        // Keep the identity (colour state, views and caches are keyed by it), the tab name, what
+        // the document's file holds (#28449), and the non-history artboard canvas options (#30865).
+        let (id, name, merged, auto_size, shrinkwrap) =
+            (doc.id, doc.name.clone(), doc.file_encoding.psd_merged_image, doc.artboard_auto_size_canvas, doc.artboard_shrinkwrap_on_save);
         *doc = (*snap.doc).clone();
         doc.id = id;
         doc.name = name;
         doc.file_encoding.psd_merged_image = merged;
+        doc.artboard_auto_size_canvas = auto_size;
+        doc.artboard_shrinkwrap_on_save = shrinkwrap;
         *active = snap.layers.active.filter(|l| doc.layer(*l).is_some()).or_else(|| doc.top_layer());
         Ok(())
     })?;

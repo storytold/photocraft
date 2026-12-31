@@ -165,14 +165,17 @@ pub fn revert_with(s: &mut Session, bytes: &[u8]) -> Result<Value> {
     // bring back the document as it was when Revert ran.
     s.coalesce_request = None;
     s.edit("Revert", |doc, active| {
-        let (id, name) = (doc.id, doc.name.clone());
+        let (id, name, auto_size, shrinkwrap) = (doc.id, doc.name.clone(), doc.artboard_auto_size_canvas, doc.artboard_shrinkwrap_on_save);
         // Not saved in the file, and a native file reloads its layers under the same ids (#32202).
         let first_ids = std::mem::take(&mut doc.first_ids);
         *doc = fresh;
-        // Keep the identity (colour state, views and caches are keyed by it) and the tab name.
+        // Keep the identity (colour state, views and caches are keyed by it), the tab name, and
+        // the non-history artboard canvas options (#30865).
         doc.id = id;
         doc.name = name;
         doc.first_ids = first_ids;
+        doc.artboard_auto_size_canvas = auto_size;
+        doc.artboard_shrinkwrap_on_save = shrinkwrap;
         *active = doc.top_layer();
         Ok(())
     })?;

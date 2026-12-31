@@ -527,6 +527,8 @@ fn keeps_floating(id: &str) -> bool {
             | "document.move"
             // Content Credentials change a setting of the document, no pixels, and add no History step (#27779).
             | crate::file_cmds::SET_CONTENT_CREDENTIALS
+            // Auto-size Canvas / Shrinkwrap change per-document options without touching pixels or History (#30865).
+            | crate::artboard_cmds::AUTO_SIZE_CANVAS_COMMAND
             // Shadows/Highlights settings files: Load… and Save… read and write a file, not a document.
             | "shadowsHighlights.presets.save"
             | "shadowsHighlights.presets.load"

@@ -208,3 +208,145 @@ fn undo_and_redo_preserve_non_history_options() {
     assert!(s.active().unwrap().doc.artboard_auto_size_canvas);
     assert!(!s.active().unwrap().doc.artboard_shrinkwrap_on_save);
 }
+
+/// Cross-document artboard duplication (`centerOutside: true`) allows copies to land outside
+/// the destination's unchanged canvas when Auto-size Canvas is off, and still grows the canvas
+/// when Auto-size Canvas is on.
+#[test]
+fn cross_document_artboard_copy_allows_outside_canvas_when_auto_size_off() {
+    let mut s = session(800, 600);
+    let board = s.execute("layer.new.artboard", json!({"rect": [300, 100, 200, 150]})).unwrap()["layer"].as_u64().unwrap();
+
+    // Destination 400x300 with Auto-size Canvas off.
+    s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
+    s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"on": false})).unwrap();
+    let dest = s.active_index().unwrap();
+
+    // Switch back to source and duplicate the artboard into destination with `centerOutside: true`.
+    s.set_active(0);
+    let res = s
+        .execute("layer.copyToDocument", json!({"document": dest, "layers": [board], "centerOutside": true}))
+        .expect("copying an artboard outside an unchanged canvas succeeds when Auto-size Canvas is off");
+    let copied = LayerId(res["layers"][0].as_u64().unwrap());
+    let dest_doc = &s.documents()[dest].doc;
+    assert_eq!(dest_doc.size, Size::new(400, 300), "destination canvas stays unchanged");
+    let rect = dest_doc.layer(copied).unwrap().artboard().unwrap().rect;
+    assert!(!dest_doc.bounds().contains_rect(&rect), "copied artboard lands outside the unchanged canvas");
+
+    // With Auto-size Canvas on, the same copy grows the destination canvas to hold the board.
+    s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
+    let dest_on = s.active_index().unwrap();
+    s.set_active(0);
+    let res_on = s.execute("layer.copyToDocument", json!({"document": dest_on, "layers": [board], "centerOutside": true})).unwrap();
+    let copied_on = LayerId(res_on["layers"][0].as_u64().unwrap());
+    let dest_on_doc = &s.documents()[dest_on].doc;
+    let rect_on = dest_on_doc.layer(copied_on).unwrap().artboard().unwrap().rect;
+    assert!(dest_on_doc.bounds().contains_rect(&rect_on), "destination canvas grows to contain copied artboard when Auto-size is on");
+}
+
+/// Changing Auto-size Canvas while a document job is active is refused so it cannot invalidate
+/// the job's document snapshot identity.
+#[test]
+fn active_document_job_rejects_auto_size_option_and_completes_intact() {
+    let mut s = session(200, 200);
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let started = s
+        .start_job(
+            "test.hold",
+            json!({}),
+            "Test Hold",
+            true,
+            move |_ctx| {
+                let _ = rx.recv();
+                Ok(42u32)
+            },
+            |_s, v| Ok(json!({"value": v})),
+        )
+        .unwrap();
+    assert!(matches!(started, crate::jobs::Started::Job(_)));
+
+    // Both changing and setting the existing value are refused while the job runs.
+    assert!(matches!(s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"on": false})), Err(crate::EngineError::Disabled(..))));
+    assert!(matches!(s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"on": true})), Err(crate::EngineError::Disabled(..))));
+
+    // Release the job and verify its result is applied rather than discarded.
+    tx.send(()).unwrap();
+    let mut applied = None;
+    for _ in 0..200 {
+        for done in s.poll_jobs() {
+            applied = Some(done.outcome);
+        }
+        if applied.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(applied, Some(crate::jobs::JobOutcome::Done(json!({"value": 42}))), "job was not invalidated");
+
+    // Once the job finishes, switching Auto-size Canvas works normally.
+    let out = s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"on": false})).unwrap();
+    assert_eq!(out, json!({"autoSizeCanvas": false, "shrinkwrapOnSave": false}));
+}
+
+/// Both valid and rejected Auto-size Canvas option calls leave a moved floating selection
+/// untouched and add no history step.
+#[test]
+fn floating_selection_survives_valid_and_rejected_option_changes() {
+    let mut s = session(100, 100);
+    let layer = LayerId(s.execute("layer.new.layer", json!({"name": "Paint"})).unwrap()["layer"].as_u64().unwrap());
+    let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
+    doc.layer_mut(layer).unwrap().surface_mut().unwrap().fill_rect(Rect::new(10, 10, 30, 30), &[1.0, 0.0, 0.0, 1.0]);
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    s.execute("select.float", json!({"dx": 5, "dy": 5})).unwrap();
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
+    let steps_before = steps(&s);
+
+    // Rejected call leaves the floating selection intact and adds no history step.
+    assert!(s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"on": "yes"})).is_err());
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "rejected call must not drop floating selection");
+    assert_eq!(steps(&s), steps_before);
+
+    // Valid call leaves the floating selection intact and adds no history step.
+    s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"on": false})).unwrap();
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "valid call must not drop floating selection");
+    assert_eq!(steps(&s), steps_before);
+    assert!(!s.active().unwrap().doc.artboard_auto_size_canvas);
+}
+
+/// Snapshot selection, Revert, and typing-session Undo/Redo all preserve the live non-history
+/// Auto-size Canvas and Shrinkwrap options.
+#[test]
+fn snapshot_revert_and_typing_session_preserve_non_history_options() {
+    // 1. Snapshot selection.
+    let mut s = session(400, 300);
+    let snap_id = s.execute("history.newSnapshot", json!({"name": "Initial"})).unwrap()["snapshot"].as_u64().unwrap();
+    s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"on": false})).unwrap();
+    s.execute("history.selectSnapshot", json!({"snapshot": snap_id})).unwrap();
+    assert!(!s.active().unwrap().doc.artboard_auto_size_canvas, "snapshot selection preserves Auto-size Canvas");
+    assert!(!s.active().unwrap().doc.artboard_shrinkwrap_on_save, "snapshot selection preserves Shrinkwrap");
+
+    // 2. Revert.
+    let saved_bytes = photocraft_format::save_to_bytes(&s.active().unwrap().doc, &photocraft_format::SaveOptions::default()).unwrap();
+    s.active_mut().unwrap().path = Some("test.pcraft".into());
+    s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"on": true})).unwrap();
+    assert!(s.active().unwrap().doc.artboard_auto_size_canvas);
+    assert!(!s.active().unwrap().doc.artboard_shrinkwrap_on_save);
+    crate::file_cmds::revert_with(&mut s, &saved_bytes).unwrap();
+    assert!(s.active().unwrap().doc.artboard_auto_size_canvas, "Revert preserves live Auto-size Canvas");
+    assert!(!s.active().unwrap().doc.artboard_shrinkwrap_on_save, "Revert preserves live Shrinkwrap");
+
+    // 3. Typing-session Undo/Redo.
+    let mut ts = session(400, 300);
+    let key = "type-auto-size-test";
+    let text_layer = ts.execute("type.create", json!({"text": "A", "x": 20, "y": 40, "size": 20, "coalesce": key})).unwrap()["layer"].as_u64().unwrap();
+    ts.execute("type.edit", json!({"layer": text_layer, "replace": {"start": 1, "end": 1, "text": "B"}, "coalesce": key})).unwrap();
+    ts.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"on": false})).unwrap();
+    let back = ts.execute("type.editStep", json!({"session": key, "direction": "back"})).unwrap();
+    assert_eq!(back["stepped"], json!(true));
+    assert!(!ts.active().unwrap().doc.artboard_auto_size_canvas, "typing-session undo preserves Auto-size Canvas");
+    assert!(!ts.active().unwrap().doc.artboard_shrinkwrap_on_save, "typing-session undo preserves Shrinkwrap");
+    let fwd = ts.execute("type.editStep", json!({"session": key, "direction": "forward"})).unwrap();
+    assert_eq!(fwd["stepped"], json!(true));
+    assert!(!ts.active().unwrap().doc.artboard_auto_size_canvas, "typing-session redo preserves Auto-size Canvas");
+    assert!(!ts.active().unwrap().doc.artboard_shrinkwrap_on_save, "typing-session redo preserves Shrinkwrap");
+}
