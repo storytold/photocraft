@@ -875,6 +875,24 @@ fn check_server(sub: &mut clap::Command, m: &ArgMatches, has_transport: bool, tr
 mod tests {
     use super::*;
 
+    /// Layer preservation and raster colour mode remain independent in both PDF commands.
+    #[test]
+    fn pdf_layers_flag_is_separate_from_color_mode() {
+        for args in [
+            vec!["info", "source.pdf", "--layers", "render", "--mode", "gray"],
+            vec!["convert", "source.pdf", "output.png", "--layers", "render", "--mode", "gray"],
+        ] {
+            let cli = parse(&args.into_iter().map(OsString::from).collect::<Vec<_>>()).unwrap();
+            let pdf = match cli.command {
+                Command::Info(a) => a.pdf.options().unwrap().unwrap(),
+                Command::Convert(a) => a.pdf.options().unwrap().unwrap(),
+                _ => panic!("unexpected subcommand"),
+            };
+            assert_eq!(pdf.layer_mode, photocraft_doc::PdfImportMode::Render);
+            assert_eq!(pdf.mode, photocraft_doc::ColorMode::Grayscale);
+        }
+    }
+
     /// `--pdf-dpi` only takes a positive finite number: a mistyped value is refused at parse time
     /// instead of silently becoming the importer's 300 DPI fallback.
     #[test]

@@ -28,6 +28,7 @@ mod render_video;
 mod renderer_save;
 mod save_over_open_file;
 mod save_snapshot;
+mod smart_contents_save;
 mod smart_filter_authorization;
 mod smart_filter_stack_cache;
 

@@ -164,6 +164,7 @@ fn finish(s: &mut Session, file: &str, origin: Option<&str>, outcome: Outcome, c
                 hard_limit,
                 available_ram,
                 confirm_damage,
+                pdf: None,
                 smart_object: true,
                 origin: origin.map(str::to_string),
             })?;

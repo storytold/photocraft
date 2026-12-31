@@ -890,7 +890,7 @@ pub(crate) fn admit_psd(
     opts: &ImportOptions,
 ) -> Result<psd_gate::AdmissionGuard, IoError> {
     ctl.check().map_err(|_| IoError::Cancelled)?;
-    if psd_gate::is_holding_admission() {
+    if psd_gate::in_enclosing_attempt() {
         memory::nested_import_local_bound(est.total_bytes, opts.psd_max_pixel_bytes, opts.psd_approved_estimate)?;
         let guard = psd_gate::acquire_decode_admission(ctl)?;
         psd_gate::consume_attempt_allowance(est.total_bytes)?;
@@ -938,53 +938,9 @@ fn import_psd(
                 depth?;
                 let est = psd_budget::estimate(file)?;
 
-                if psd_gate::in_enclosing_attempt() {
-                    // Nested import: it spends the enclosing attempt's remaining allowance and
-                    // never resets or re-charges the parent. Cancellation is checked before the
-                    // charge, and admission is reentrant here, so a cancelled or refused nested
-                    // import leaves the parent's allowance untouched. The caller's explicit
-                    // bounds (a lower allowance and a one-shot estimate) still apply before the
-                    // parent is charged.
-                    nested.set(true);
-                    ctl.check().map_err(|_| IoError::Cancelled)?;
-                    memory::nested_import_local_bound(est.total_bytes, opts.psd_max_pixel_bytes, opts.psd_approved_estimate)?;
-                    let guard = psd_gate::acquire_decode_admission(ctl)?;
-                    psd_gate::consume_attempt_allowance(est.total_bytes)?;
-                    *admission_guard.borrow_mut() = Some(guard);
-                    return Ok(psd_import::merged_needed(file));
-                }
-
-                // 1. Initial admission check BEFORE waiting on or acquiring the gate.
-                // Invalid or unapproved files fail fast without blocking other decodes or acquiring gate.
-                memory::evaluate_psd_admission(
-                    est.total_bytes,
-                    est.tile_bytes,
-                    opts.psd_max_pixel_bytes,
-                    opts.psd_high_memory_approved,
-                    opts.psd_approved_estimate,
-                    memory::MemorySnapshot::current(),
-                )?;
-
-                // 2. Cancellation-aware gate acquisition BEFORE any merged or layer pixel decoding/inflation.
-                let guard = psd_gate::acquire_decode_admission(ctl)?;
-
-                // 3. Re-evaluate adaptive budget immediately after gate acquisition.
-                // If available memory dropped while waiting for gate, this returns Err,
-                // guard is dropped (releasing gate immediately), and error is returned before prompting.
-                let outcome = memory::evaluate_psd_admission(
-                    est.total_bytes,
-                    est.tile_bytes,
-                    opts.psd_max_pixel_bytes,
-                    opts.psd_high_memory_approved,
-                    opts.psd_approved_estimate,
-                    memory::MemorySnapshot::current(),
-                )?;
-
-                // Initialize enclosing attempt allowance for any nested decodes.
-                psd_gate::set_active_attempt_budget(outcome.authorized_total.saturating_sub(est.total_bytes));
-
-                // Retain guard across parse and conversion
-                *admission_guard.borrow_mut() = Some(guard);
+                nested.set(psd_gate::in_enclosing_attempt());
+                // Retain admission across merged decoding, parsing and conversion.
+                *admission_guard.borrow_mut() = Some(admit_psd(&est, ctl, opts)?);
                 Ok(psd_import::merged_needed(file))
             })();
 
@@ -1014,7 +970,7 @@ fn import_psd(
     let txt2 = file.global_blocks.iter().find(|b| &b.key == b"Txt2").and_then(|b| photocraft_text::psd::parse_txt2(&b.data));
     // Charged to what this import's allowance has left, while its admission is still held.
     let keep_merged = if nested.get() { None } else { psd_import::merged_to_keep(&file, ctl)? };
-    let (mut document, warnings, psd_damaged, fatal_error) = psd_import::psd_to_document_owned(file, ctl, merged).ok_or(IoError::Cancelled)?;
+    let (mut document, warnings, psd_damaged, fatal_error) = psd_import::psd_to_document_owned(file, ctl, merged, true).ok_or(IoError::Cancelled)?;
     // Source reads and allocation failures fail the entire open; partial layers are discarded.
     if let Some(e) = fatal_error {
         return Err(e);
@@ -1417,17 +1373,11 @@ fn import_stages(
             // Explicit Import PDF answers always take precedence over both direct image paths.
             let Some(chosen) = opts.pdf.as_ref() else {
                 if opts.opens_pdf_as_image(bytes, ctl) {
-                    return pdf_import::import_pdf(name, bytes, &pdf_import::PdfOpenOptions::default(), ctl);
+                    return pdf_import::import_pdf_with_options(name, bytes, &pdf_import::PdfOpenOptions::default(), opts, ctl, true);
                 }
-                // Rasterised pages stay untitled, so Save can't replace the PDF with them, and
-                // are named after the file (`name` may be its path).
-                let mut r = pdf_import::import(name, bytes, opts, ctl)?;
-                if r.source_read_only {
-                    r.document.name = pdf_import::page_name(name, None, 1, 1);
-                }
-                return Ok(r);
+                return pdf_import::import(name, bytes, opts, ctl);
             };
-            pdf_import::import_pdf_inner(name, bytes, chosen, ctl, false)
+            pdf_import::import_pdf_with_options(name, bytes, chosen, opts, ctl, false)
         }
         Route::Svg => svg::import_svg_with_options(name, bytes, opts),
         // A `.tx` texture opens as its first MIP level, read-only.

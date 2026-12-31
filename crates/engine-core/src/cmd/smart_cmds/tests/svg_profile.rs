@@ -230,9 +230,9 @@ fn svg_stack_and_source_caches_refuse_omitted_images() {
         let imported = photocraft_io::svg::import_svg_bounded_images("Omitted.svg", svg.as_bytes(), 24_000_000).unwrap();
         assert!(imported.warnings.iter().any(|w| w.contains("embedded image was omitted")));
         for _ in 0..2 {
-            assert!(decode_source("Omitted.svg", svg.as_bytes()).is_err());
-            assert!(source_image("Omitted.svg", svg.as_bytes(), PixelFormat::RGBA32F).is_err());
-            assert!(stack_image("Omitted.svg", svg.as_bytes(), PixelFormat::RGBA32F, photocraft_doc::StackMode::Mean).is_err());
+            assert!(decode_source("Omitted.svg", svg.as_bytes(), None).is_err());
+            assert!(source_image("Omitted.svg", svg.as_bytes(), PixelFormat::RGBA32F, None).is_err());
+            assert!(stack_image("Omitted.svg", svg.as_bytes(), PixelFormat::RGBA32F, photocraft_doc::StackMode::Mean, None).is_err());
         }
         let s = session(8);
         let mut smart = SmartObject::new(SmartSource::Embedded { file_name: "Omitted.svg".into(), bytes: Arc::new(svg.into_bytes()) }, Affine::IDENTITY, None);
@@ -240,7 +240,7 @@ fn svg_stack_and_source_caches_refuse_omitted_images() {
         assert!(render(&s.active().unwrap().doc, &smart).is_err());
         assert!(render_with_warnings(&s.active().unwrap().doc, &smart).is_err(), "Stack Mode must not suppress layered import omissions");
     }
-    assert!(stack_image("Complete.svg", SVG, PixelFormat::RGBA32F, photocraft_doc::StackMode::Mean).is_ok());
+    assert!(stack_image("Complete.svg", SVG, PixelFormat::RGBA32F, photocraft_doc::StackMode::Mean, None).is_ok());
 }
 
 /// The commands that turn SVG contents into layers say which shapes came out as pixels.

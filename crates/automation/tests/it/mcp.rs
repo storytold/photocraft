@@ -770,6 +770,30 @@ async fn open_png_and_inspect() {
     cleanup(&dir);
 }
 
+/// MCP layer selection reaches the importer without weakening file scope or open-file reuse.
+#[tokio::test(flavor = "multi_thread")]
+async fn doc_open_and_place_forward_pdf_layer_selection() {
+    let dir = tmp("pdf-layers");
+    let mut seed = photocraft_automation::Headless::new();
+    seed.handle("doc.new", json!({"width": 8, "height": 4, "background": "white"})).unwrap();
+    let (bytes, _) = photocraft_automation::files::save_bytes(&seed.session.active().unwrap().doc, "scan.pdf", None, &Default::default()).unwrap();
+    std::fs::write(dir.join("scan.pdf"), &bytes).unwrap();
+    let client = connect(headless_in(&dir)).await;
+    let required = call(&client, "doc_open", json!({"path": "scan.pdf", "layers": "layers"})).await;
+    assert_eq!(required.is_error, Some(true), "{}", text(&required));
+    let rendered = json_of(&call(&client, "doc_open", json!({"path": "scan.pdf", "layers": "render"})).await);
+    assert_ne!(rendered["alreadyOpen"], true);
+    let reused = json_of(&call(&client, "doc_open", json!({"path": "scan.pdf", "layers": "layers"})).await);
+    assert_eq!(reused["alreadyOpen"], true);
+    json_of(&call(&client, "doc_new", json!({"width": 8, "height": 4})).await);
+    let required = call(&client, "doc_place", json!({"path": "scan.pdf", "layers": "layers"})).await;
+    assert_eq!(required.is_error, Some(true), "{}", text(&required));
+    json_of(&call(&client, "doc_place", json!({"path": "scan.pdf", "layers": "render"})).await);
+    assert_eq!(std::fs::read(dir.join("scan.pdf")).unwrap(), bytes);
+    client.cancel().await.unwrap();
+    cleanup(&dir);
+}
+
 /// #19193: `doc_open` of a file that is already open returns that document, unsaved edits
 /// included, instead of a second, clean copy. Also from a read-only root, where the document
 /// has no save path, and when the path is spelled another way.

@@ -426,6 +426,9 @@ pub enum ContentM {
         warp: Option<photocraft_geom::warp::Warp>,
         #[serde(default)]
         stack_mode: Option<photocraft_doc::StackMode>,
+        /// Older bundles have no selected PDF page or image.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pdf_import: Option<photocraft_doc::PdfImportOptions>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         interpolation: Option<Interpolation>,
         /// The Image Interpolation preference the cached pixels were drawn with; older files have none.

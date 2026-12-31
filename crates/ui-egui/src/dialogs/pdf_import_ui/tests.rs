@@ -73,6 +73,31 @@ fn three_pages() -> Vec<u8> {
     pdf(&[(612.0, 792.0, "1 0 0 rg 72 72 468 648 re f"), (595.0, 420.0, "0 1 0 rg 30 30 535 360 re f"), (300.0, 300.0, "0 0 1 rg 20 20 260 260 re f")])
 }
 
+/// Two pages sharing tiny Photoshop editing data, charged without allocating a large raster.
+#[cfg(all(not(target_arch = "wasm32"), target_pointer_width = "64"))]
+fn layered_pages() -> Vec<u8> {
+    use craft_psd::tiff::{ByteOrder, ImageSourceData, SIGNATURE};
+
+    let mut doc = photocraft_doc::Document::new("source", photocraft_geom::Size::new(3, 2), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let mut layer = photocraft_doc::Layer::raster("Authored layer", doc.pixel_format());
+    layer.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 3, 2), &[0.125, 0.5, 0.875, 0.5]);
+    doc.layers.push(layer);
+    let (source, _) = ImageSourceData::from_psd(&photocraft_io::document_to_psd(&doc).unwrap()).to_bytes(ByteOrder::Big).unwrap();
+    let mut stream = format!("<< /Length {} >>\nstream\n", source.len() - SIGNATURE.len()).into_bytes();
+    stream.extend_from_slice(&source[SIGNATURE.len()..]);
+    stream.extend_from_slice(b"\nendstream");
+    let page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 3 2] /Resources << >> /PieceInfo << /AdobePhotoshop << /Private 5 0 R >> >> >>".to_vec();
+    write(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        page.clone(),
+        page,
+        b"<< /StandardImageFileData 6 0 R /CompositeImage 7 0 R >>".to_vec(),
+        stream,
+        b"<< /Length 0 /Type /XObject /Subtype /Image /Width 3 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceRGB >>\nstream\n\nendstream".to_vec(),
+    ])
+}
+
 /// The open PDF dialogs (Import PDF and password), oldest first: (id, key, values).
 fn pdf_dialogs(app: &PhotocraftApp) -> Vec<(DialogId, String, Value)> {
     app.framework
@@ -192,6 +217,30 @@ fn the_name_field_and_the_page_options_reach_the_documents() {
     assert_eq!((o.mode, o.depth, o.name.as_deref()), (photocraft_color::ColorMode::Grayscale, photocraft_color::SampleType::U16, Some("Foo")));
 }
 
+/// Control opens honor explicit layer/render choices and never expose the PDF as a save target.
+#[test]
+fn control_open_keeps_pdf_layer_selection_and_source_protection() {
+    use crate::control::{ControlRequest, Reply, handle};
+
+    let mut app = app();
+    app.services.automation_read =
+        Some(Box::new(|_| Ok(crate::AutomationReadResult { name: "multi.pdf".into(), bytes: three_pages(), save_path: Some("multi.pdf".into()) })));
+    let ctx = app.ctx().clone();
+    let (request, _) = ControlRequest::new("app.open", json!({"path": "multi.pdf", "layers": "layers", "approveHighMemory": true}));
+    let Reply::Done(reply) = handle(&mut app, &ctx, &request) else { panic!("expected immediate open") };
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(app.session.documents().is_empty(), "Layers must not silently render a PDF without editing data");
+
+    let (request, _) = ControlRequest::new("app.open", json!({"path": "multi.pdf", "layers": "render", "page": 2, "crop": "mediaBox", "resolution": 72}));
+    let Reply::Done(reply) = handle(&mut app, &ctx, &request) else { panic!("expected immediate open") };
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["result"]["profile"]["action"].is_string(), "{reply}");
+    let opened = app.session.active().expect("selected page");
+    assert_eq!((opened.doc.size.width, opened.doc.size.height), (595, 420));
+    assert_eq!(opened.doc.layers[0].surface().unwrap().pixel(100, 100), [0.0, 1.0, 0.0, 1.0]);
+    assert!(opened.source_read_only && opened.path.is_none(), "a scoped PDF open must never make its source writable");
+}
+
 /// Cancel closes the import dialog and releases its held source without opening a document.
 #[test]
 fn cancel_opens_nothing_and_lets_the_file_go() {
@@ -203,54 +252,42 @@ fn cancel_opens_nothing_and_lets_the_file_go() {
     assert!(app.pdf_import.is_empty() && dialog(&app).is_none());
 }
 
-/// Cancelling a guide layout releases PDF sources associated through control while another import
-/// keeps its source and remains usable.
+/// Indirect host removal releases either kind of PDF dialog while another import stays usable.
 #[test]
-fn cancelling_guide_layout_releases_associated_pdf_without_discarding_another() {
-    /// Execute a real control request and require an immediate successful reply.
-    fn call(app: &mut PhotocraftApp, ctx: &egui::Context, method: &str, params: Value) -> Value {
-        use crate::control::{ControlRequest, Outcome, handle};
+fn dismissing_a_pdf_dialog_releases_its_source_without_discarding_another() {
+    for encrypted in [false, true] {
+        let mut app = app();
+        let batch = crate::jobs_ui::begin_batch(&mut app);
+        let source = if encrypted { encrypted_pdf() } else { three_pages() };
+        app.open_bytes_placed("removed.pdf", &source, None, Some(0), Some(crate::jobs_ui::OpenOrder::file(batch, 0))).unwrap();
+        let removed = id(&app);
+        let bytes = Arc::clone(&lock(&held(&app)).bytes);
+        let released = Arc::downgrade(&bytes);
+        app.open_bytes("unrelated.pdf", &pdf(&[(60.0, 40.0, "0 0 1 rg 0 0 60 40 re f")])).unwrap();
+        let unrelated = pdf_dialogs(&app).into_iter().find(|d| d.0 != removed).unwrap().0;
+        let other_bytes = Arc::clone(&lock(&app.pdf_import[1].held).bytes);
 
-        let (request, _) = ControlRequest::new(method, params);
-        let Outcome::Done(reply) = handle(app, ctx, &request) else { panic!("expected immediate {method}") };
-        assert_eq!(reply["ok"], true, "{method}: {reply}");
-        reply
+        app.framework.dialogs.close_by_id(removed);
+        // The host delivers a queued close as a cancellation on its next frame.
+        let ctx = app.ctx().clone();
+        ctx.run_ui(Default::default(), |ui| crate::dialogs::run(&mut app, ui)).textures_delta.clear();
+
+        assert!(app.session.documents().is_empty(), "dismissal opens nothing");
+        assert_eq!(Arc::strong_count(&bytes), 1, "the removed dialog's source was released");
+        drop(bytes);
+        assert!(released.upgrade().is_none());
+        assert_eq!(pdf_dialogs(&app).iter().map(|d| d.0).collect::<Vec<_>>(), [unrelated]);
+        assert_eq!(app.pdf_import.len(), 1);
+        assert!(app.jobs.batches.is_empty(), "the dismissed PDF no longer reserves its batch slot");
+        assert_eq!(Arc::strong_count(&other_bytes), 2, "the unrelated PDF remains held");
+        set_on(&mut app, unrelated, "resolution", json!(72));
+        confirm(&mut app, unrelated).unwrap();
+        let opened = app.session.active().unwrap();
+        assert_eq!((opened.doc.size.width, opened.doc.size.height), (60, 40));
+        assert_eq!(opened.doc.layers[0].surface().unwrap().pixel(5, 5), [0.0, 0.0, 1.0, 1.0]);
+        assert!(app.pdf_import.is_empty() && dialog(&app).is_none());
+        assert_eq!(Arc::strong_count(&other_bytes), 1);
     }
-
-    let mut app = app();
-    let ctx = egui::Context::default();
-    let layout = call(&mut app, &ctx, "ui.dialog.open", json!({"kind": "command", "command": "view.newGuideLayout"}))["result"]["dialog"]
-        .as_u64()
-        .expect("guide layout dialog");
-    app.open_bytes("associated.pdf", &three_pages()).expect("open associated PDF");
-    let associated = dialog(&app).expect("associated PDF dialog").id;
-    app.open_bytes("unrelated.pdf", &pdf(&[(60.0, 40.0, "0 0 1 rg 0 0 60 40 re f")])).expect("open unrelated PDF");
-    let unrelated = app.pdf_import.iter().find(|st| st.dialog != associated).expect("unrelated PDF state").dialog;
-    let associated_bytes = Arc::clone(&app.pdf_import.iter().find(|st| st.dialog == associated).unwrap().bytes);
-    let unrelated_bytes = Arc::clone(&app.pdf_import.iter().find(|st| st.dialog == unrelated).unwrap().bytes);
-    let released = Arc::downgrade(&associated_bytes);
-    assert_eq!(Arc::strong_count(&associated_bytes), 2);
-    assert_eq!(Arc::strong_count(&unrelated_bytes), 2);
-
-    call(&mut app, &ctx, "ui.dialog.set", json!({"dialog": associated, "field": "__dialog", "value": layout}));
-    call(&mut app, &ctx, "ui.dialog.cancel", json!({"dialog": layout}));
-
-    assert!(app.session.documents().is_empty(), "cancellation opens nothing");
-    assert!(!app.ui.dialogs.iter().any(|d| d.id == layout || d.id == associated), "the associated dialog still closes with its parent");
-    assert_eq!(Arc::strong_count(&associated_bytes), 1, "the app must release the removed dialog's PDF bytes");
-    drop(associated_bytes);
-    assert!(released.upgrade().is_none(), "the associated PDF allocation is released");
-    assert_eq!(app.pdf_import.iter().map(|st| st.dialog).collect::<Vec<_>>(), [unrelated]);
-    assert_eq!(dialog(&app).expect("unrelated dialog remains").id, unrelated);
-    assert_eq!(Arc::strong_count(&unrelated_bytes), 2, "the unrelated PDF remains held");
-
-    call(&mut app, &ctx, "ui.dialog.set", json!({"dialog": unrelated, "field": "resolution", "value": 72}));
-    call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": unrelated}));
-    let opened = app.session.active().expect("unrelated PDF imported");
-    assert_eq!((opened.doc.size.width, opened.doc.size.height), (60, 40));
-    assert_eq!(opened.doc.layers[0].surface().unwrap().pixel(5, 5), [0.0, 0.0, 1.0, 1.0]);
-    assert!(app.pdf_import.is_empty() && dialog(&app).is_none());
-    assert_eq!(Arc::strong_count(&unrelated_bytes), 1);
 }
 
 /// Two PDFs opened together (Open with both selected, a drop, the command line) each keep their
@@ -325,7 +362,7 @@ fn a_one_image_pdf_opens_read_only_without_asking() {
     let st = app.session.active().expect("the image document");
     assert_eq!((st.doc.name.as_str(), st.doc.size.width, st.doc.size.height, st.doc.resolution_dpi), ("scan.pdf", 100, 50, 36.0));
     assert_eq!(st.doc.layers[0].name, "Background");
-    assert!(!st.source_read_only && st.path.as_deref() == Some("/tmp/pc-test/scan.pdf"), "like any image file");
+    assert!(st.source_read_only && st.path.is_none(), "a PDF image shortcut must not be a Save target");
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("photo.pdf");
@@ -336,7 +373,7 @@ fn a_one_image_pdf_opens_read_only_without_asking() {
     assert!(dialog(&app).is_none());
     let st = app.session.active().unwrap();
     assert_eq!((st.doc.size.width, st.doc.size.height), (32, 16));
-    assert_eq!(st.path.as_deref(), path.to_str());
+    assert!(st.source_read_only && st.path.is_none(), "the worker's image shortcut also protects its PDF source");
 }
 
 /// Two pages: the second draws an 8 × 4 image beside a rectangle, so the file isn't image-only.
@@ -464,6 +501,7 @@ fn the_dialog_draws_its_controls() {
         "Pages",
         "Images",
         "Page Options",
+        "Layers",
         "Anti-aliased",
         "Constrain Proportions",
         "Suppress Warnings",
@@ -960,6 +998,50 @@ fn background_pages_keep_their_order_and_the_drop_slot() {
     assert!(app.jobs.batches.is_empty(), "the set is forgotten once every page opened");
 }
 
+/// Page jobs share and charge the dialog's allocation until every memory approval releases it.
+#[cfg(all(not(target_arch = "wasm32"), target_pointer_width = "64"))]
+#[test]
+fn selected_page_jobs_retain_the_dialog_allocation_through_memory_approval() {
+    let gb = 1u64 << 30;
+    let snapshot = photocraft_io::memory::MemorySnapshot { available_ram: Some(8 * gb), swap_free: None, commit_headroom: None };
+    photocraft_io::memory::with_mock_memory(snapshot, || {
+        photocraft_io::psd_budget::with_test_estimate_charge(4 * gb + 1, || {
+            for background in [false, true] {
+                let mut app = app();
+                app.background_jobs = background;
+                app.open_file("/tmp/pc-test/shared.pdf", &layered_pages()).expect("open");
+                finish_opens(&mut app);
+                let dialog = id(&app);
+                let source = Arc::clone(&lock(&held(&app)).bytes);
+                set(&mut app, "pages", json!([1, 2]));
+                set(&mut app, "layers", json!("layers"));
+                confirm(&mut app, dialog).expect("selected page opens");
+                finish_opens(&mut app);
+
+                assert!(app.pdf_import.is_empty(), "the dialog released its ownership");
+                assert!(app.session.documents().is_empty(), "both real imports wait for approval");
+                assert_eq!(app.held_memory_prompts.len(), 2);
+                assert_eq!(Arc::strong_count(&source), 3, "each selected job retains the original allocation");
+                assert_eq!(app.session.pending_preflight_bytes().unwrap(), source.capacity() as u64, "the allocation is charged only once");
+
+                for remaining in [1, 0] {
+                    let dialog = crate::dialogs::alerts::prompt_tagged::<crate::open_prompt::MemoryTag>(&app).expect("memory prompt");
+                    confirm(&mut app, dialog).expect("approve page");
+                    finish_opens(&mut app);
+                    assert_eq!(app.held_memory_prompts.len(), remaining);
+                    assert_eq!(Arc::strong_count(&source), remaining + 1, "approval releases only that page's source reference");
+                    assert_eq!(app.session.pending_preflight_bytes().unwrap(), if remaining == 0 { 0 } else { source.capacity() as u64 });
+                }
+                let docs = app.session.documents();
+                assert_eq!(docs.iter().map(|state| state.doc.name.as_str()).collect::<Vec<_>>(), ["shared-2.pdf", "shared-1.pdf"]);
+                assert!(docs.iter().all(|state| state.source_read_only && state.path.is_none()));
+                assert!(docs.iter().all(|state| state.doc.layers[0].name == "Authored layer"));
+                assert!(app.jobs.opens.is_empty() && app.jobs.batches.is_empty());
+            }
+        });
+    });
+}
+
 /// Under Crop To, a line says what the chosen box keeps, and follows the choice: Bounding Box cuts
 /// a page's blank margins, which surprised a tester expecting the page's full size (#11414).
 #[test]
@@ -1036,8 +1118,9 @@ fn the_option_rows_fit_in_the_dialog() {
     };
     let dialog = rect(egui::accesskit::Role::Dialog, "Import PDF");
     let name = rect(egui::accesskit::Role::TextInput, "Name:");
+    let layers = rect(egui::accesskit::Role::ComboBox, "Layers");
     let crop = rect(egui::accesskit::Role::ComboBox, "Crop To");
-    assert!(crop.top() - name.bottom() < 16.0, "Crop To at y {} but Name ends at y {}", crop.top(), name.bottom());
+    assert!(layers.top() >= name.bottom() && crop.top() >= layers.bottom(), "page options remain separate rows");
     let last = rect(egui::accesskit::Role::CheckBox, "Open In Reverse Order");
     assert!(last.bottom() <= dialog.bottom(), "Open In Reverse Order ends at y {} below the dialog's {}", last.bottom(), dialog.bottom());
 }

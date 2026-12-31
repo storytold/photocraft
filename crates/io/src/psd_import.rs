@@ -902,6 +902,7 @@ impl Ctx<'_> {
             interpolation: None,
             drawn_interpolation,
             perspective,
+            pdf_import: None,
         };
         crate::smart_map::pin_puppet_meshes(&mut sm);
         LayerContent::Smart(sm)
@@ -1346,6 +1347,7 @@ pub(crate) fn psd_to_document_owned(
     mut file: PsdFile,
     ctl: &photocraft_raster::Interrupt,
     decoded: Option<craft_psd::Result<Vec<u8>>>,
+    preflighted: bool,
 ) -> Option<(Document, Vec<String>, bool, Option<crate::IoError>)> {
     // Pattern blocks must still be in the file when the admission estimate inspects them.
     let _guard = match conversion_admission(&file, ctl, preflighted) {
@@ -1729,20 +1731,16 @@ pub(crate) fn psd_to_document_decoded_integrity(
     psd_to_document_global(file, ctl, decoded, global, false).map(|(doc, warnings, damaged, _)| (doc, warnings, damaged))
 }
 
-/// Admission for a legacy conversion.
-///
-/// A nested conversion spends the enclosing attempt's remaining allowance and never resets it.
-/// A standalone conversion refuses an ineligible file before waiting for the decode gate and
-/// rechecks the fresh measurement once admitted, so a refused file never waits behind an active
-/// decode and a memory drop during the wait is seen before any pixel is decoded.
-fn legacy_admission(est: &crate::psd_budget::PsdMemoryEstimate, ctl: &photocraft_raster::Interrupt) -> Result<crate::psd_gate::AdmissionGuard, crate::IoError> {
-    if crate::psd_gate::in_enclosing_attempt() {
-        // Cancellation is checked before the charge and admission is reentrant here, so a
-        // cancelled or refused nested conversion never spends its parent's allowance.
-        ctl.check().map_err(|_| crate::IoError::Cancelled)?;
-        let guard = crate::psd_gate::acquire_decode_admission(ctl)?;
-        crate::psd_gate::consume_attempt_allowance(est.total_bytes)?;
-        return Ok(guard);
+/// Legacy entrypoints use the ordinary admission policy with default caller options.
+/// A preflighted conversion already holds its admission, including on a worker admitted
+/// alongside another decode, and must not charge that attempt a second time.
+fn conversion_admission(
+    file: &PsdFile,
+    ctl: &photocraft_raster::Interrupt,
+    preflighted: bool,
+) -> Result<Option<crate::psd_gate::AdmissionGuard>, crate::IoError> {
+    if preflighted && crate::psd_gate::is_holding_admission() {
+        return Ok(None);
     }
     let estimate = crate::psd_budget::estimate(file)?;
     crate::admit_psd(&estimate, ctl, &crate::ImportOptions::default()).map(Some)

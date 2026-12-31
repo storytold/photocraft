@@ -40,7 +40,8 @@ fn unreadable() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("notes.txt", text.clone()),
         ("fake.png", text.clone()),
-        ("fake.psd", text),
+        ("fake.psd", text.clone()),
+        ("art.pdf", text),
         ("cut.png", cut("cut.png")),
         ("cut.psd", cut("cut.psd")),
         // A camera raw by its name and first bytes, cut off after them.
@@ -87,7 +88,7 @@ fn an_unreadable_file_shows_one_alert_in_plain_words() {
         assert_eq!(shown.len(), 1, "{name}: {shown:?}");
         assert_eq!(shown[0].matches(name).count(), 1, "the file is named once: {}", shown[0]);
         assert!(shown[0].contains("format PhotoCraft cannot open"), "{name}: {}", shown[0]);
-        assert!(!["codec", "PSD:", "SVG:", "camera raw"].iter().any(|word| shown[0].contains(word)), "{}", shown[0]);
+        assert!(!["codec", "PSD:", "PDF:", "SVG:", "camera raw"].iter().any(|word| shown[0].contains(word)), "{}", shown[0]);
         assert_eq!(app.ui.status, shown[0]);
         let after = document(&app);
         assert!(Arc::ptr_eq(&before.0, &after.0) && before.1 == after.1, "{name}: the document is unchanged");
@@ -122,10 +123,10 @@ fn a_missing_file_keeps_its_error() {
 /// Artwork PhotoCraft has no importer for is named as that, without the name of a command.
 #[test]
 fn artwork_without_an_importer_says_what_to_choose() {
-    for name in ["art.ai", "art.pdf", "art.eps"] {
+    for name in ["art.ai", "art.eps"] {
         let shown = relinked(name, b"ordinary text");
         assert_eq!(shown.len(), 1, "{shown:?}");
-        assert!(shown[0].contains("AI, PDF or EPS") && !shown[0].contains("smartObjects"), "{name}: {}", shown[0]);
+        assert!(shown[0].contains("AI or EPS") && !shown[0].contains("smartObjects"), "{name}: {}", shown[0]);
     }
 }
 

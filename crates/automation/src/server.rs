@@ -912,7 +912,6 @@ impl PhotocraftMcp {
         to_result(b.call_read("ui.inspect", json!({})).await)
     }
 
-    /// Opens through the available backend, forwarding layer selection and one-shot memory approval.
     #[tool(
         description = "Where this app opens and saves files for agents. Put files the app should open in read_folder (or a folder below it) and find what it saves in write_folder. Both are usually the app's agent folder in Documents/ArtCraft/Agents; the person may have set others. null means the app has no such folder now. Paths passed to other tools may be relative to these folders."
     )]
@@ -935,8 +934,9 @@ impl PhotocraftMcp {
         }
     }
 
+    /// Opens through the available backend, forwarding layer selection and one-shot memory approval.
     #[tool(
-        description = "Open an image or document file and make it active. Returns index, size and import warnings. A file that is already open is not read again: its document, unsaved edits included, is made active and returned with alreadyOpen: true. The only open option, approve_high_memory, has nothing left to approve for such a file and is ignored. After Save As to a layered file, the document counts as that new file and the original path opens afresh. This reuse is the headless server's; with a bridge to the desktop app, the app opens the file as its own Open does."
+        description = "Open an image or document file and make it active. PDF `layers` is auto, layers, or render; auto preserves authored layers when possible. Returns index, size and import warnings. A file that is already open is not read again: its document, unsaved edits included, is made active and returned with alreadyOpen: true. Open options, including layers and approve_high_memory, are ignored for such a file. After Save As to a layered file, the document counts as that new file and the original path opens afresh. This reuse is the headless server's; with a bridge to the desktop app, the app opens the file as its own Open does."
     )]
     async fn doc_open(&self, Parameters(p): Parameters<OpenParams>) -> Result<CallToolResult, McpError> {
         let mut open = json!({"path": p.path, "approveHighMemory": p.approve_high_memory});

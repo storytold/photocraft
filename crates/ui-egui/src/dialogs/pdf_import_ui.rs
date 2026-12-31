@@ -47,6 +47,8 @@ pub const THUMB_SIZES: &[(&str, &str)] = &[("small", "Small"), ("large", "Large"
 pub const MODES: &[(&str, &str)] = &[("gray", "Grayscale"), ("rgb", "RGB Color"), ("cmyk", "CMYK Color"), ("lab", "Lab Color")];
 /// Bit Depth choices.
 pub const DEPTHS: &[(i64, &str)] = &[(8, "8 bit"), (16, "16 bit")];
+/// PDF import choices (field value, label). Auto preserves authored layers when possible.
+pub const LAYER_MODES: &[(&str, &str)] = &[("auto", "Auto"), ("layers", "Layers"), ("render", "Render")];
 /// Resolution unit choices (field value, label).
 pub const RES_UNITS: &[(&str, &str)] = &[("in", "Pixels/Inch"), ("cm", "Pixels/Centimeter")];
 /// Width and Height units: (field value, label, units per inch; 0 for pixels).
@@ -57,6 +59,7 @@ const COMPANIONS: &[&str] = &[
     "select",
     "images",
     "thumbnailSize",
+    "layers",
     "name",
     "crop",
     "antiAlias",
@@ -367,6 +370,7 @@ fn defaults(app: &PhotocraftApp, name: &str) -> DialogFields {
     f.set("pages", FieldValue::List(vec![FieldValue::Int(1)]));
     f.set("images", FieldValue::List(Vec::new()));
     f.set("thumbnailSize", FieldValue::Text("small".into()));
+    f.set("layers", FieldValue::Text("auto".into()));
     f.set("name", FieldValue::Text(name.into()));
     f.set("crop", FieldValue::Text(CropTo::BoundingBox.id().into()));
     f.set("antiAlias", FieldValue::Bool(true));
@@ -834,110 +838,129 @@ fn right_column(ui: &mut egui::Ui, f: &mut DialogFields, st: &mut Held, t: &Toke
                     f.set("name", FieldValue::Text(name));
                 }
             });
-            field(ui, "Crop To:", &mut |ui| {
-                let cur = s(f, "crop", "boundingBox").to_string();
-                let opts: Vec<(String, &str)> = CropTo::ALL.iter().map(|c| (c.id().to_string(), c.label())).collect();
-                if let Some(v) = choose(ui, "Crop To", "pdf-crop", cur, &opts) {
-                    f.set("crop", FieldValue::Text(v));
-                    f.remove("pixelSize");
+            field(ui, "Layers", &mut |ui| {
+                let cur = s(f, "layers", "auto").to_string();
+                let opts: Vec<(String, &str)> = LAYER_MODES.iter().map(|(v, l)| (v.to_string(), *l)).collect();
+                if let Some(v) = choose(ui, "Layers", "pdf-layers", cur, &opts) {
+                    f.set("layers", FieldValue::Text(v));
                 }
             });
-            // What the choice keeps, so it can be picked without trying each one (#11414).
-            let crop = CropTo::from_id(s(f, "crop", "boundingBox")).unwrap_or_default();
-            ui.horizontal(|ui| {
-                // Allocated like `field`'s label, so the spacing after it lines the hint up with the dropdown.
-                ui.allocate_exact_size(vec2(label_w, 0.0), Sense::hover());
-                ui.add(egui::Label::new(egui::RichText::new(tl!(crop.description())).size(11.0).color(t.text_dim)).wrap());
-            });
-            ui.horizontal(|ui| {
-                ui.allocate_exact_size(vec2(label_w, 0.0), Sense::hover());
-                if let Some(v) = check(ui, "Anti-aliased", flag(f, "antiAlias", true)) {
-                    f.set("antiAlias", FieldValue::Bool(v));
-                }
+            ui.add_enabled_ui(!preserve_layers, |ui| {
+                field(ui, "Crop To:", &mut |ui| {
+                    let cur = s(f, "crop", "boundingBox").to_string();
+                    let opts: Vec<(String, &str)> = CropTo::ALL.iter().map(|c| (c.id().to_string(), c.label())).collect();
+                    if let Some(v) = choose(ui, "Crop To", "pdf-crop", cur, &opts) {
+                        f.set("crop", FieldValue::Text(v));
+                        f.remove("pixelSize");
+                    }
+                });
+                // What the choice keeps, so it can be picked without trying each one (#11414).
+                let crop = CropTo::from_id(s(f, "crop", "boundingBox")).unwrap_or_default();
+                ui.horizontal(|ui| {
+                    // Allocated like `field`'s label, so the spacing after it lines the hint up with the dropdown.
+                    ui.allocate_exact_size(vec2(label_w, 0.0), Sense::hover());
+                    ui.add(egui::Label::new(egui::RichText::new(tl!(crop.description())).size(11.0).color(t.text_dim)).wrap());
+                });
+                ui.horizontal(|ui| {
+                    ui.allocate_exact_size(vec2(label_w, 0.0), Sense::hover());
+                    if let Some(v) = check(ui, "Anti-aliased", flag(f, "antiAlias", true)) {
+                        f.set("antiAlias", FieldValue::Bool(v));
+                    }
+                });
             });
         });
         ui.add_space(6.0);
-        let (w, h) = if images { None } else { pixel_size(st, f) }.unwrap_or((0, 0));
-        let mode = s(f, "mode", "rgb").to_string();
-        let depth = f.int("depth").unwrap_or(8);
-        let title =
-            if w == 0 { tl!("Image Size: --").to_string() } else { crate::i18n::fmt(tl!("Image Size: {size}"), &[("size", &size_label(w, h, &mode, depth))]) };
-        group(ui, t, &title, |ui| {
-            let unit = s(f, "unit", "px").to_string();
-            let ppi = resolution(f);
-            let constrain = flag(f, "constrain", false);
-            let units: Vec<(String, &str)> = UNITS.iter().map(|(v, l, _)| (v.to_string(), *l)).collect();
-            let decimals = if unit == "px" { 0 } else { 2 };
-            for (key, label, salt, cur, other) in [("width", "Width:", "pdf-unit-width", w, h), ("height", "Height:", "pdf-unit-height", h, w)] {
-                field(ui, label, &mut |ui| {
-                    if cur == 0 {
-                        ui.disable();
-                    }
-                    let shown = (cur != 0).then(|| f64::from(to_unit(cur as f32, &unit, ppi)));
+        ui.add_enabled_ui(!preserve_layers, |ui| {
+            let (w, h) = if images || preserve_layers {
+                measure_page(st, None);
+                (0, 0)
+            } else {
+                pixel_size(st, f).unwrap_or((0, 0))
+            };
+            let mode = s(f, "mode", "rgb").to_string();
+            let depth = f.int("depth").unwrap_or(8);
+            let title = if w == 0 {
+                tl!("Image Size: --").to_string()
+            } else {
+                crate::i18n::fmt(tl!("Image Size: {size}"), &[("size", &size_label(w, h, &mode, depth))])
+            };
+            group(ui, t, &title, |ui| {
+                let unit = s(f, "unit", "px").to_string();
+                let ppi = resolution(f);
+                let constrain = flag(f, "constrain", false);
+                let units: Vec<(String, &str)> = UNITS.iter().map(|(v, l, _)| (v.to_string(), *l)).collect();
+                let decimals = if unit == "px" { 0 } else { 2 };
+                for (key, label, salt, cur, other) in [("width", "Width:", "pdf-unit-width", w, h), ("height", "Height:", "pdf-unit-height", h, w)] {
+                    field(ui, label, &mut |ui| {
+                        if cur == 0 {
+                            ui.disable();
+                        }
+                        let shown = (cur != 0).then(|| f64::from(to_unit(cur as f32, &unit, ppi)));
+                        let mut v = shown;
+                        NumberField::new(tl!(label), Bind::bound(&mut v)).range(0.0..=MAX_SIDE).commit_decimals(decimals).id_salt(("pdf-size", key)).show(ui);
+                        if cur != 0
+                            && v != shown
+                            && let Some(v) = v
+                        {
+                            let px = f64::from(from_unit(v as f32, &unit, ppi)).round().clamp(1.0, MAX_SIDE) as u32;
+                            let (nw, nh) = if constrain {
+                                let o = (f64::from(px) * f64::from(other) / f64::from(cur)).round().clamp(1.0, MAX_SIDE) as u32;
+                                if key == "width" { (px, o) } else { (o, px) }
+                            } else if key == "width" {
+                                (px, other.max(1))
+                            } else {
+                                (other.max(1), px)
+                            };
+                            set_pixel_size(f, nw, nh);
+                        }
+                        ui.add_space(6.0);
+                        if let Some(u) = choose(ui, "Units", salt, unit.clone(), &units) {
+                            f.set("unit", FieldValue::Text(u));
+                        }
+                    });
+                }
+                if let Some(c) = check(ui, "Constrain Proportions", constrain) {
+                    f.set("constrain", FieldValue::Bool(c));
+                }
+                field(ui, "Resolution:", &mut |ui| {
+                    let res_unit = s(f, "resolutionUnit", "in").to_string();
+                    let shown = Some(f64::from(if res_unit == "cm" { ppi / 2.54 } else { ppi }));
                     let mut v = shown;
-                    NumberField::new(tl!(label), Bind::bound(&mut v)).range(0.0..=MAX_SIDE).commit_decimals(decimals).id_salt(("pdf-size", key)).show(ui);
-                    if cur != 0
-                        && v != shown
+                    NumberField::new(tl!("Resolution:"), Bind::bound(&mut v))
+                        .range(0.1..=f64::from(pdf_import::MAX_RESOLUTION))
+                        .commit_decimals(if res_unit == "cm" { 2 } else { 0 })
+                        .id_salt("pdf-resolution")
+                        .show(ui);
+                    if v != shown
                         && let Some(v) = v
                     {
-                        let px = f64::from(from_unit(v as f32, &unit, ppi)).round().clamp(1.0, MAX_SIDE) as u32;
-                        let (nw, nh) = if constrain {
-                            let o = (f64::from(px) * f64::from(other) / f64::from(cur)).round().clamp(1.0, MAX_SIDE) as u32;
-                            if key == "width" { (px, o) } else { (o, px) }
-                        } else if key == "width" {
-                            (px, other.max(1))
-                        } else {
-                            (other.max(1), px)
-                        };
-                        set_pixel_size(f, nw, nh);
+                        let v = v as f32;
+                        let new = (if res_unit == "cm" { v * 2.54 } else { v }).clamp(pdf_import::MIN_RESOLUTION, pdf_import::MAX_RESOLUTION);
+                        // A typed size is a physical size: it keeps its inches, so its pixels follow.
+                        if let Some((pw, ph)) = pixel_size_field(f) {
+                            let k = f64::from(new) / f64::from(ppi.max(0.001));
+                            let scale = |p: u32| (f64::from(p) * k).round().clamp(1.0, MAX_SIDE) as u32;
+                            set_pixel_size(f, scale(pw), scale(ph));
+                        }
+                        f.set("resolution", FieldValue::Number(f64::from(new)));
                     }
                     ui.add_space(6.0);
-                    if let Some(u) = choose(ui, "Units", salt, unit.clone(), &units) {
-                        f.set("unit", FieldValue::Text(u));
+                    let opts: Vec<(String, &str)> = RES_UNITS.iter().map(|(v, l)| (v.to_string(), *l)).collect();
+                    if let Some(ru) = choose(ui, "Resolution Units", "pdf-res-unit", res_unit.clone(), &opts) {
+                        f.set("resolutionUnit", FieldValue::Text(ru));
                     }
                 });
-            }
-            if let Some(c) = check(ui, "Constrain Proportions", constrain) {
-                f.set("constrain", FieldValue::Bool(c));
-            }
-            field(ui, "Resolution:", &mut |ui| {
-                let res_unit = s(f, "resolutionUnit", "in").to_string();
-                let shown = Some(f64::from(if res_unit == "cm" { ppi / 2.54 } else { ppi }));
-                let mut v = shown;
-                NumberField::new(tl!("Resolution:"), Bind::bound(&mut v))
-                    .range(0.1..=f64::from(pdf_import::MAX_RESOLUTION))
-                    .commit_decimals(if res_unit == "cm" { 2 } else { 0 })
-                    .id_salt("pdf-resolution")
-                    .show(ui);
-                if v != shown
-                    && let Some(v) = v
-                {
-                    let v = v as f32;
-                    let new = (if res_unit == "cm" { v * 2.54 } else { v }).clamp(pdf_import::MIN_RESOLUTION, pdf_import::MAX_RESOLUTION);
-                    // A typed size is a physical size: it keeps its inches, so its pixels follow.
-                    if let Some((pw, ph)) = pixel_size_field(f) {
-                        let k = f64::from(new) / f64::from(ppi.max(0.001));
-                        let scale = |p: u32| (f64::from(p) * k).round().clamp(1.0, MAX_SIDE) as u32;
-                        set_pixel_size(f, scale(pw), scale(ph));
+                field(ui, "Mode:", &mut |ui| {
+                    let opts: Vec<(String, &str)> = MODES.iter().map(|(v, l)| (v.to_string(), *l)).collect();
+                    if let Some(m) = choose(ui, "Mode", "pdf-mode", mode.clone(), &opts) {
+                        f.set("mode", FieldValue::Text(m));
                     }
-                    f.set("resolution", FieldValue::Number(f64::from(new)));
-                }
-                ui.add_space(6.0);
-                let opts: Vec<(String, &str)> = RES_UNITS.iter().map(|(v, l)| (v.to_string(), *l)).collect();
-                if let Some(ru) = choose(ui, "Resolution Units", "pdf-res-unit", res_unit.clone(), &opts) {
-                    f.set("resolutionUnit", FieldValue::Text(ru));
-                }
-            });
-            field(ui, "Mode:", &mut |ui| {
-                let opts: Vec<(String, &str)> = MODES.iter().map(|(v, l)| (v.to_string(), *l)).collect();
-                if let Some(m) = choose(ui, "Mode", "pdf-mode", mode.clone(), &opts) {
-                    f.set("mode", FieldValue::Text(m));
-                }
-            });
-            field(ui, "Bit Depth:", &mut |ui| {
-                if let Some(d) = choose(ui, "Bit Depth", "pdf-depth", depth, DEPTHS) {
-                    f.set("depth", FieldValue::Int(d));
-                }
+                });
+                field(ui, "Bit Depth:", &mut |ui| {
+                    if let Some(d) = choose(ui, "Bit Depth", "pdf-depth", depth, DEPTHS) {
+                        f.set("depth", FieldValue::Int(d));
+                    }
+                });
             });
         });
     });

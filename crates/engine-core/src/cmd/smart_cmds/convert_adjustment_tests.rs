@@ -33,7 +33,7 @@ fn active(s: &Session) -> LayerId {
 fn contents(s: &Session, layer: &Layer) -> Document {
     let LayerContent::Smart(sm) = &layer.content else { panic!("expected a smart object") };
     let SmartSource::Embedded { file_name, bytes } = &sm.source else { panic!("expected embedded contents") };
-    let inner = super::super::decode_source(file_name, bytes).unwrap();
+    let inner = super::super::decode_source(file_name, bytes, None).unwrap();
     assert_eq!(inner.size, s.active().unwrap().doc.size, "contents of the canvas size");
     inner
 }

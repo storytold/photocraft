@@ -16,22 +16,12 @@ pub(super) fn contents_uuid(contents_id: SmartContentsId, bytes: &[u8]) -> Strin
     crate::smart_map::uuid_from(identity.finalize().as_bytes())
 }
 
-/// Hashes the optional PDF import projection for source-conversion caching, distinguishing no projection from selected content.
-pub(super) fn pdf_selection_key(options: Option<&photocraft_doc::PdfImportOptions>) -> [u8; 32] {
-    let mut hash = blake3::Hasher::new();
-    if let Some(options) = options {
-        hash.update(b"\0pdf-import\0");
-        hash.update(&options.key_bytes());
-    }
-    *hash.finalize().as_bytes()
-}
-
 #[derive(PartialEq, Eq, Hash)]
 pub(super) struct ConvertedSourceKey {
     pub(super) contents: SmartContentsId,
     pub(super) bytes: [u8; 32],
     pub(super) linked: bool,
-    pub(super) projection: [u8; 32],
+    pub(super) projection: Option<[u8; 35]>,
 }
 
 type OwnedSourceHash = (std::sync::Arc<Vec<u8>>, [u8; 32]);

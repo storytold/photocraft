@@ -2521,7 +2521,9 @@ fn smart_contents_aspects(app: &PhotocraftApp) -> Vec<f64> {
         .iter()
         .filter_map(|l| match &l.content {
             photocraft_doc::LayerContent::Smart(sm) => match &sm.source {
-                photocraft_doc::SmartSource::Embedded { file_name, bytes } => photocraft_engine::smart_cmds::decode_source(file_name, bytes).ok(),
+                photocraft_doc::SmartSource::Embedded { file_name, bytes } => {
+                    photocraft_engine::smart_cmds::decode_source(file_name, bytes, sm.pdf_selection()).ok()
+                }
                 _ => None,
             },
             _ => None,

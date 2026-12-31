@@ -13,8 +13,14 @@ use std::sync::{Mutex, Weak};
 
 /// Layer › Smart Objects › Stack Mode: the source's layers (or, when it holds a single group, the
 /// group's layers) combined per pixel with `mode`. Cached like [`super::source_image`], keyed by mode.
-pub fn stack_image(file_name: &str, bytes: &[u8], fmt: PixelFormat, mode: photocraft_doc::StackMode) -> Result<SourceImage> {
-    stack_image_classified(file_name, bytes, fmt, stack_depth(fmt), mode, None, None)
+pub fn stack_image(
+    file_name: &str,
+    bytes: &[u8],
+    fmt: PixelFormat,
+    mode: photocraft_doc::StackMode,
+    pdf_import: Option<super::PdfImportOptions>,
+) -> Result<SourceImage> {
+    stack_image_classified((file_name, bytes), fmt, stack_depth(fmt), mode, None, None, pdf_import)
 }
 
 /// The statistics a document of pixel format `fmt` is stacked with.
@@ -25,17 +31,17 @@ fn stack_depth(fmt: PixelFormat) -> photocraft_algo::stack::Depth {
 /// Stacks the source rendered in `fmt` with the statistics of `depth`, the document's depth (an
 /// SVG renders in float whatever the document's depth is).
 fn stack_image_classified(
-    file_name: &str,
-    bytes: &[u8],
+    (file_name, bytes): (&str, &[u8]),
     fmt: PixelFormat,
     depth: photocraft_algo::stack::Depth,
     mode: photocraft_doc::StackMode,
     svg: Option<bool>,
     destination: Option<&craft_cms::Profile>,
+    pdf_import: Option<super::PdfImportOptions>,
 ) -> Result<SourceImage> {
     use photocraft_algo::stack::Stat;
     let svg = svg.unwrap_or_else(|| photocraft_io::svg::is_svg(bytes));
-    let mut key = cache_key(bytes, fmt);
+    let mut key = cache_key(bytes, fmt, pdf_import);
     // Keep the filename in the key because fallback import uses it to choose a format, and the
     // depth because the same render stacks differently at 8/16 bits and at 32, and decode path
     // because the same SVGZ bytes decode either way (`SmartObject::svgz_as_vector`).
@@ -53,7 +59,7 @@ fn stack_image_classified(
     if let Some(img) = cache_get(&key) {
         return Ok(img);
     }
-    let doc = super::decode_source_classified(file_name, bytes, svg)?;
+    let doc = super::decode_source_classified(file_name, bytes, svg, pdf_import)?;
     let layers: &[Layer] = match doc.layers.as_slice() {
         [only] if only.is_group() => only.children().unwrap_or_default(),
         all => all,
@@ -333,9 +339,11 @@ pub(super) fn place(name: &str, bytes: &[u8], doc: &Document, sm: &SmartObject) 
 fn raster_source(name: &str, bytes: &[u8], doc: &Document, sm: &SmartObject, is_svg: bool) -> Result<SourceImage> {
     let fmt = doc.pixel_format();
     match sm.stack_mode {
-        Some(mode) if is_svg => convert_svg_source(stack_image_classified(name, bytes, PixelFormat::RGBA32F, stack_depth(fmt), mode, Some(true), None)?, doc),
-        Some(mode) => stack_image_classified(name, bytes, fmt, stack_depth(fmt), mode, Some(false), Some(&raster_profile(doc))),
-        None => super::source::source_image_classified(name, bytes, fmt, false, &raster_profile(doc)),
+        Some(mode) if is_svg => {
+            convert_svg_source(stack_image_classified((name, bytes), PixelFormat::RGBA32F, stack_depth(fmt), mode, Some(true), None, sm.pdf_selection())?, doc)
+        }
+        Some(mode) => stack_image_classified((name, bytes), fmt, stack_depth(fmt), mode, Some(false), Some(&raster_profile(doc)), sm.pdf_selection()),
+        None => super::source::source_image_classified(name, bytes, fmt, false, &raster_profile(doc), sm.pdf_selection()),
     }
 }
 
@@ -538,9 +546,19 @@ fn display_box(doc: &Document, sm: &SmartObject, name: &str, bytes: &[u8]) -> Op
     let r = match sm.stack_mode {
         None if is_vector_svg(sm, name, bytes) => photocraft_io::svg::canvas_bounds(bytes, 24_000_000).ok()?,
         Some(mode) => {
-            stack_image_classified(name, bytes, fmt, stack_depth(fmt), mode, Some(is_vector_svg(sm, name, bytes)), Some(&raster_profile(doc))).ok()?.bounds
+            stack_image_classified(
+                (name, bytes),
+                fmt,
+                stack_depth(fmt),
+                mode,
+                Some(is_vector_svg(sm, name, bytes)),
+                Some(&raster_profile(doc)),
+                sm.pdf_selection(),
+            )
+            .ok()?
+            .bounds
         }
-        None => super::source::source_image_classified(name, bytes, fmt, false, &raster_profile(doc)).ok()?.bounds,
+        None => super::source::source_image_classified(name, bytes, fmt, false, &raster_profile(doc), sm.pdf_selection()).ok()?.bounds,
     };
     Some([f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)])
 }

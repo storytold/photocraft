@@ -13,11 +13,11 @@
 
 use std::io::Read as _;
 
+use craft_pdf::syntax::object::{Array, Dict, Name, Stream};
+use craft_pdf::syntax::page::Page;
+use craft_psd::tiff::{ImageSourceData, SIGNATURE, resources_from_bytes};
+use craft_psd::{ColorMode, Compression, Header, ImageData};
 use flate2::read::ZlibDecoder;
-use hayro::hayro_syntax::object::{Array as HayroArray, Dict as HayroDict, Name as HayroName, Stream as HayroStream};
-use hayro::hayro_syntax::page::Page;
-use photocraft_psd::tiff::{ImageSourceData, SIGNATURE, resources_from_bytes};
-use photocraft_psd::{ColorMode, Compression, Header, ImageData};
 use photocraft_raster::Interrupt;
 
 use crate::psd_import::{check_group_depth, psd_to_document_owned};
@@ -101,9 +101,9 @@ fn layered_result(name: &str, bytes: &[u8], page: usize, password: Option<&str>,
 /// Reconstructs an editable document from Photoshop private streams after validation and PSD memory admission.
 /// Returns combined import warnings, rejecting damaged editable channels rather than substituting a rendered page.
 fn layered_page(page: &Page<'_>, options: &crate::ImportOptions, ctl: &Interrupt) -> Result<(photocraft_doc::Document, Vec<String>), LayeredPdfError> {
-    let private = photoshop_private_hayro(page)?;
+    let private = photoshop_private(page)?;
     ctl.check().map_err(|_| LayeredPdfError::Cancelled)?;
-    let mut image_source = decode_hayro_stream(private_stream_hayro(&private, b"StandardImageFileData")?, "StandardImageFileData")?;
+    let mut image_source = decode_private_stream(private_stream(&private, b"StandardImageFileData")?, "StandardImageFileData")?;
     validate_layer_block(&image_source)?;
     image_source.try_reserve(SIGNATURE.len()).map_err(|_| LayeredPdfError::corrupt("not enough memory for Photoshop layer data"))?;
     drop(image_source.splice(..0, SIGNATURE.iter().copied()));
@@ -111,7 +111,7 @@ fn layered_page(page: &Page<'_>, options: &crate::ImportOptions, ctl: &Interrupt
         ImageSourceData::from_bytes(&image_source).map_err(|error| LayeredPdfError::corrupt(format!("could not parse StandardImageFileData: {error}")))?;
     drop(image_source);
     let mut resources = if private.contains_key(b"ImageResources") {
-        let data = decode_hayro_stream(private_stream_hayro(&private, b"ImageResources")?, "ImageResources")?;
+        let data = decode_private_stream(private_stream(&private, b"ImageResources")?, "ImageResources")?;
         let (resources, resource_warnings) =
             resources_from_bytes(&data).map_err(|error| LayeredPdfError::corrupt(format!("could not parse ImageResources: {error}")))?;
         warnings.extend(resource_warnings.into_iter().map(|warning| format!("image resources: {warning}")));
@@ -119,12 +119,12 @@ fn layered_page(page: &Page<'_>, options: &crate::ImportOptions, ctl: &Interrupt
     } else {
         Vec::new()
     };
-    let composite = private_stream_hayro(&private, b"CompositeImage")?;
-    let header = composite_header_hayro(&composite)?;
-    if !resources.iter().any(|resource| resource.id == photocraft_psd::resources::ids::ICC_PROFILE)
+    let composite = private_stream(&private, b"CompositeImage")?;
+    let header = composite_header(&composite)?;
+    if !resources.iter().any(|resource| resource.id == craft_psd::resources::ids::ICC_PROFILE)
         && let Some(profile) = composite_icc_profile(&composite)?
     {
-        resources.push(photocraft_psd::ImageResource::new(photocraft_psd::resources::ids::ICC_PROFILE, profile));
+        resources.push(craft_psd::ImageResource::new(craft_psd::resources::ids::ICC_PROFILE, profile));
     }
     let file = layers.into_psd(header, resources, ImageData::new(Compression::Raw, Vec::new()));
     check_group_depth(&file).map_err(|error| LayeredPdfError::corrupt(error.to_string()))?;
@@ -139,48 +139,54 @@ fn layered_page(page: &Page<'_>, options: &crate::ImportOptions, ctl: &Interrupt
     if damaged {
         return Err(LayeredPdfError::corrupt("one or more editable layer channels could not be decoded"));
     }
-    crate::text_import::prepare(&mut document, txt2.as_ref());
+    crate::text_import::prepare(&mut document, txt2.as_ref(), ctl).map_err(|_| LayeredPdfError::Cancelled)?;
     warnings.extend(psd_warnings);
     Ok((document, warnings))
 }
 
+/// Identifies preservation metadata without decoding private streams or the page's appearance.
+/// A malformed preservation dictionary must not be mistaken for a plain scan.
+pub(crate) fn preservation_status(page: &Page<'_>) -> Result<(), LayeredPdfError> {
+    photoshop_private(page).map(|_| ())
+}
+
 /// Finds the page's Photoshop Private dictionary, distinguishing absent preservation entries from malformed dictionaries.
-fn photoshop_private_hayro<'a>(page: &Page<'a>) -> Result<HayroDict<'a>, LayeredPdfError> {
+fn photoshop_private<'a>(page: &Page<'a>) -> Result<Dict<'a>, LayeredPdfError> {
     let raw = page.raw();
     if !raw.contains_key(b"PieceInfo") {
         return Err(LayeredPdfError::Absent);
     }
-    let piece = raw.get::<HayroDict<'_>>(b"PieceInfo").ok_or_else(|| LayeredPdfError::corrupt("invalid PieceInfo dictionary"))?;
+    let piece = raw.get::<Dict<'_>>(b"PieceInfo").ok_or_else(|| LayeredPdfError::corrupt("invalid PieceInfo dictionary"))?;
     if !piece.contains_key(b"AdobePhotoshop") {
         return Err(LayeredPdfError::Absent);
     }
-    let adobe = piece.get::<HayroDict<'_>>(b"AdobePhotoshop").ok_or_else(|| LayeredPdfError::corrupt("invalid AdobePhotoshop dictionary"))?;
+    let adobe = piece.get::<Dict<'_>>(b"AdobePhotoshop").ok_or_else(|| LayeredPdfError::corrupt("invalid AdobePhotoshop dictionary"))?;
     if !adobe.contains_key(b"Private") {
         return Err(LayeredPdfError::Absent);
     }
-    adobe.get::<HayroDict<'_>>(b"Private").ok_or_else(|| LayeredPdfError::corrupt("invalid Photoshop Private dictionary"))
+    adobe.get::<Dict<'_>>(b"Private").ok_or_else(|| LayeredPdfError::corrupt("invalid Photoshop Private dictionary"))
 }
 
 /// Retrieves a required Photoshop private stream, reporting missing or invalid entries as corrupt preservation data.
-fn private_stream_hayro<'a>(private: &HayroDict<'a>, key: &[u8]) -> Result<HayroStream<'a>, LayeredPdfError> {
-    private.get::<HayroStream<'_>>(key).ok_or_else(|| LayeredPdfError::corrupt(format!("missing {key:?} in Photoshop Private data")))
+fn private_stream<'a>(private: &Dict<'a>, key: &[u8]) -> Result<Stream<'a>, LayeredPdfError> {
+    private.get::<Stream<'_>>(key).ok_or_else(|| LayeredPdfError::corrupt(format!("missing {key:?} in Photoshop Private data")))
 }
 
 /// Reads a size-bounded private stream, accepting only unfiltered bytes or a single Flate filter.
-fn decode_hayro_stream(stream: HayroStream<'_>, label: &str) -> Result<Vec<u8>, LayeredPdfError> {
+fn decode_private_stream(stream: Stream<'_>, label: &str) -> Result<Vec<u8>, LayeredPdfError> {
     let raw = stream.raw_data();
     if raw.len() > MAX_PRIVATE_BYTES {
         return Err(LayeredPdfError::pdf(format!("{label} compressed data exceeds the {} MiB import limit", MAX_PRIVATE_BYTES >> 20)));
     }
     match stream.filters().as_slice() {
         [] => bounded_copy(&raw, label),
-        [hayro::hayro_syntax::Filter::FlateDecode] => inflate_bounded(&raw, label),
+        [craft_pdf::syntax::Filter::FlateDecode] => inflate_bounded(&raw, label),
         _ => Err(LayeredPdfError::corrupt(format!("{label} uses unsupported PDF stream filters"))),
     }
 }
 
 /// Builds and validates a PSD header from composite dimensions, component depth, and supported device or ICC colour space.
-fn composite_header_hayro(composite: &HayroStream<'_>) -> Result<Header, LayeredPdfError> {
+fn composite_header(composite: &Stream<'_>) -> Result<Header, LayeredPdfError> {
     let dict = composite.dict();
     let integer = |key: &[u8]| dict.get::<i64>(key).ok_or_else(|| LayeredPdfError::corrupt(format!("CompositeImage {key:?} is invalid")));
     let width = integer(b"Width")?;
@@ -189,7 +195,7 @@ fn composite_header_hayro(composite: &HayroStream<'_>) -> Result<Header, Layered
     if !matches!(depth, 8 | 16 | 32) {
         return Err(LayeredPdfError::corrupt(format!("CompositeImage has unsupported {depth}-bit components")));
     }
-    let color_name = dict.get::<HayroName<'_>>(b"ColorSpace");
+    let color_name = dict.get::<Name<'_>>(b"ColorSpace");
     let channels = match color_name.as_ref().map(|name| name.as_ref()) {
         Some(b"DeviceGray") => 1,
         Some(b"DeviceRGB") => 3,
@@ -202,36 +208,35 @@ fn composite_header_hayro(composite: &HayroStream<'_>) -> Result<Header, Layered
         4 => ColorMode::Cmyk,
         _ => return Err(LayeredPdfError::corrupt(format!("CompositeImage has unsupported {channels}-channel colour space"))),
     };
-    let header = Header::new(photocraft_psd::Version::Psd, positive_u32(width, "Width")?, positive_u32(height, "Height")?, channels, depth, mode);
+    let header = Header::new(craft_psd::Version::Psd, positive_u32(width, "Width")?, positive_u32(height, "Height")?, channels, depth, mode);
     header.validate().map_err(|error| LayeredPdfError::corrupt(error.to_string()))?;
     Ok(header)
 }
 
 /// Retrieves the profile stream from an ICCBased composite colour space, rejecting other array forms.
-fn composite_icc_stream<'a>(composite: &HayroStream<'a>) -> Result<HayroStream<'a>, LayeredPdfError> {
-    let color =
-        composite.dict().get::<HayroArray<'_>>(b"ColorSpace").ok_or_else(|| LayeredPdfError::corrupt("CompositeImage uses an unsupported colour space"))?;
+fn composite_icc_stream<'a>(composite: &Stream<'a>) -> Result<Stream<'a>, LayeredPdfError> {
+    let color = composite.dict().get::<Array<'_>>(b"ColorSpace").ok_or_else(|| LayeredPdfError::corrupt("CompositeImage uses an unsupported colour space"))?;
     let mut entries = color.flex_iter();
-    if entries.next::<HayroName<'_>>().is_none_or(|name| name.as_ref() != b"ICCBased") {
+    if entries.next::<Name<'_>>().is_none_or(|name| name.as_ref() != b"ICCBased") {
         return Err(LayeredPdfError::corrupt("CompositeImage uses an unsupported colour space"));
     }
-    entries.next::<HayroStream<'_>>().ok_or_else(|| LayeredPdfError::corrupt("ICCBased CompositeImage has no profile"))
+    entries.next::<Stream<'_>>().ok_or_else(|| LayeredPdfError::corrupt("ICCBased CompositeImage has no profile"))
 }
 
 /// Reads the composite ICC profile's declared channel count as an unsigned 16-bit value.
-fn composite_icc_channels(composite: &HayroStream<'_>) -> Result<u16, LayeredPdfError> {
+fn composite_icc_channels(composite: &Stream<'_>) -> Result<u16, LayeredPdfError> {
     let profile = composite_icc_stream(composite)?;
     let count = profile.dict().get::<i64>(b"N").ok_or_else(|| LayeredPdfError::corrupt("CompositeImage ICC profile channel count is invalid"))?;
     u16::try_from(count).map_err(|_| LayeredPdfError::corrupt("CompositeImage ICC profile channel count is out of range"))
 }
 
 /// Decodes the composite's bounded ICC profile when its colour space is an array; returns `None` for non-array spaces.
-fn composite_icc_profile(composite: &HayroStream<'_>) -> Result<Option<Vec<u8>>, LayeredPdfError> {
-    if composite.dict().get::<HayroArray<'_>>(b"ColorSpace").is_none() {
+fn composite_icc_profile(composite: &Stream<'_>) -> Result<Option<Vec<u8>>, LayeredPdfError> {
+    if composite.dict().get::<Array<'_>>(b"ColorSpace").is_none() {
         return Ok(None);
     }
     let profile = composite_icc_stream(composite)?;
-    decode_hayro_stream(profile, "CompositeImage ICC profile").map(Some)
+    decode_private_stream(profile, "CompositeImage ICC profile").map(Some)
 }
 
 /// Validates the preservation-path input size without inspecting the bytes,

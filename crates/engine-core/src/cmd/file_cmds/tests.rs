@@ -4959,6 +4959,7 @@ fn approve_memory_cancels_and_removes_pending_preflight() {
             hard_limit: 2000,
             available_ram: Some(4000),
             confirm_damage: true,
+            pdf: None,
             smart_object: false,
             origin: None,
         })
@@ -4989,6 +4990,7 @@ fn approve_memory_refuses_when_source_changes_before_confirmation() {
             hard_limit: 2000,
             available_ram: Some(4000),
             confirm_damage: true,
+            pdf: None,
             smart_object: false,
             origin: None,
         })
@@ -5018,6 +5020,7 @@ fn approve_memory_refuses_when_available_ram_decreases() {
             hard_limit: 9 * gb,
             available_ram: Some(12 * gb),
             confirm_damage: true,
+            pdf: None,
             smart_object: false,
             origin: None,
         })
@@ -5048,6 +5051,7 @@ fn pending_preflights_cap_fails_closed() {
                 hard_limit: 2000,
                 available_ram: Some(4000),
                 confirm_damage: true,
+                pdf: None,
                 smart_object: false,
                 origin: None,
             })
@@ -5065,6 +5069,7 @@ fn pending_preflights_cap_fails_closed() {
             hard_limit: 2000,
             available_ram: Some(4000),
             confirm_damage: true,
+            pdf: None,
             smart_object: false,
             origin: None,
         })
@@ -5085,6 +5090,7 @@ fn memory_preflight(name: &str, source: crate::jobs::OpenSource) -> crate::jobs:
         hard_limit: 2000,
         available_ram: Some(4000),
         confirm_damage: true,
+        pdf: None,
         smart_object: false,
         origin: None,
     }
@@ -5282,6 +5288,8 @@ fn bad_pdf_options_are_refused_before_opening_or_placing() {
     let dir = tmp("pdf-options");
     let pdf = pdf_file(&dir, "doc.pdf");
     let bad = [
+        ("layers", json!("flatten")),
+        ("layers", json!(3)),
         ("page", json!(0)),
         ("page", json!("two")),
         ("image", json!(0)),
@@ -5338,7 +5346,7 @@ fn pdf_password_is_not_journaled() {
 /// replaces the default.
 #[test]
 fn null_pdf_options_count_as_absent() {
-    let keys = ["page", "resolution", "crop", "mode", "depth", "antiAlias", "name", "password", "image", "suppressWarnings"];
+    let keys = ["layers", "page", "resolution", "crop", "mode", "depth", "antiAlias", "name", "password", "image", "suppressWarnings"];
     let all_null: serde_json::Map<String, Value> = keys.iter().map(|k| (k.to_string(), Value::Null)).collect();
     assert!(pdf_options(&Value::Object(all_null)).unwrap().is_none(), "only nulls: no Import PDF answers");
     let o = pdf_options(&json!({"page": null, "resolution": 72, "name": null, "image": null})).unwrap().expect("resolution was given");
@@ -5351,19 +5359,19 @@ fn null_pdf_options_count_as_absent() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A linked placement keeps only the path, so Import PDF answers would be lost on Update
-/// Modified Content: they're refused for `file.placeLinked`, and a linked PDF with none places.
+/// Linked PDFs retain their projection so re-rendering never silently reverts to page one.
 #[test]
-fn linked_pdf_placements_refuse_options_they_cannot_keep() {
+fn linked_pdf_placements_keep_import_options() {
     let dir = tmp("pdf-linked-options");
     let pdf = pdf_file(&dir, "doc.pdf");
     let mut s = session(100, 100, 8);
-    let layers = doc(&s).layers.len();
-    let e = s.execute("file.placeLinked", json!({"path": pdf, "page": 2})).expect_err("options can't be kept");
-    assert!(e.to_string().contains("embedded"), "{e}");
-    assert_eq!(doc(&s).layers.len(), layers, "nothing placed");
-    s.execute("file.placeLinked", json!({"path": pdf, "page": null})).expect("no options: places");
-    assert_eq!(doc(&s).layers.len(), layers + 1);
+    let id = s.execute("file.placeLinked", json!({"path": pdf, "page": 2, "layers": "render"})).unwrap()["layer"].as_u64().unwrap();
+    let smart = pdf_smart(&s, LayerId(id));
+    assert_eq!(smart.pdf_selection().unwrap().page, 2);
+    assert_eq!(smart.pdf_selection().unwrap().mode, photocraft_doc::PdfImportMode::Render);
+    s.execute("layer.smartObjects.updateModifiedContent", json!({"layer": id})).unwrap();
+    assert_eq!(pdf_smart(&s, LayerId(id)).pdf_selection().unwrap().page, 2);
+    s.execute("file.placeLinked", json!({"path": pdf, "page": null})).expect("null options use defaults");
     s.execute("file.placeEmbedded", json!({"path": pdf, "page": 2})).expect("embedded keeps them");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -5408,6 +5416,361 @@ fn pdf_pages_and_images_open_untitled() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Builds a two-page PDF with a red first page and green second page for projection tests.
+fn smart_pdf_pages() -> Vec<u8> {
+    let red = "1 0 0 rg 0 0 8 4 re f";
+    let green = "0 1 0 rg 0 0 8 4 re f";
+    let page = |contents| format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 8 4] /Resources << >> /Contents {contents} 0 R >>");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_string(),
+        page(5),
+        page(6),
+        format!("<< /Length {} >>\nstream\n{red}\nendstream", red.len()),
+        format!("<< /Length {} >>\nstream\n{green}\nendstream", green.len()),
+    ];
+    let mut bytes = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", index + 1).as_bytes());
+    }
+    let xref = bytes.len();
+    bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for offset in offsets {
+        bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    bytes.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    bytes
+}
+
+/// Places page two as a rendered smart object at 144 DPI without fitting it to the canvas.
+fn place_smart_pdf(s: &mut Session) -> LayerId {
+    LayerId(
+        place_bytes(s, "pages.pdf", smart_pdf_pages(), None, &json!({"fit": false, "layers": "render", "page": 2, "resolution": 144, "crop": "mediaBox"}))
+            .unwrap()["layer"]
+            .as_u64()
+            .unwrap(),
+    )
+}
+
+/// Returns a placed layer's smart object, failing the fixture if its content is not smart.
+fn pdf_smart(s: &Session, id: LayerId) -> &SmartObject {
+    let LayerContent::Smart(smart) = &doc(s).layer(id).unwrap().content else { panic!("smart") };
+    smart
+}
+
+/// Placement retains PDF import options, and decoded-source cache entries distinguish pages.
+#[test]
+fn pdf_smart_projection_is_captured_and_cache_separates_pages() {
+    use photocraft_doc::{PdfBox, PdfImportMode};
+    let mut s = session(40, 24, 8);
+    let id = place_smart_pdf(&mut s);
+    let expected = photocraft_doc::PdfImportOptions {
+        mode: PdfImportMode::Render,
+        page: 2,
+        dpi: 144.0,
+        crop_box: PdfBox::Media,
+        color_mode: ColorMode::Rgb,
+        depth: photocraft_color::SampleType::U8,
+        anti_alias: true,
+        pixel_size: None,
+        image: None,
+    };
+    assert_eq!(pdf_smart(&s, id).pdf_selection(), Some(expected));
+    let bytes = smart_pdf_pages();
+    let selected = crate::smart_cmds::source_image("pages.pdf", &bytes, doc(&s).pixel_format(), Some(expected)).unwrap();
+    let first =
+        crate::smart_cmds::source_image("pages.pdf", &bytes, doc(&s).pixel_format(), Some(photocraft_doc::PdfImportOptions { page: 1, ..expected })).unwrap();
+    assert_eq!(selected.surface.pixel(0, 0), [0.0, 1.0, 0.0, 1.0]);
+    assert_eq!(first.surface.pixel(0, 0), [1.0, 0.0, 0.0, 1.0]);
+}
+
+/// PSD export embeds the selected PDF page as PSB contents with its projected size and pixels.
+#[test]
+fn psd_export_materializes_selected_pdf_projection_as_psb() {
+    let mut s = session(40, 24, 8);
+    place_smart_pdf(&mut s);
+    let output = photocraft_io::export(doc(&s), "selected.psd", &Default::default()).unwrap();
+    let back = photocraft_io::import("selected.psd", &output.bytes).unwrap().document;
+    let smart = back
+        .walk()
+        .into_iter()
+        .find_map(|(_, _, layer)| match &layer.content {
+            LayerContent::Smart(smart) => Some(smart),
+            _ => None,
+        })
+        .unwrap();
+    let (name, bytes) = crate::smart_cmds::source_bytes(&back.metadata, &smart.source).unwrap();
+    assert!(name.ends_with(".psb"));
+    let selected = crate::smart_cmds::decode_source(&name, &bytes, None).unwrap();
+    assert_eq!((selected.size.width, selected.size.height), (16, 8));
+    assert_eq!(photocraft_compose::flatten(&selected).px[0], [0.0, 1.0, 0.0, 1.0]);
+}
+
+/// Shared replacement rolls back invalid projections, while page editors commit independently.
+/// Repeated commits remain valid after parent undo and redo.
+#[test]
+fn shared_pdf_replace_rolls_back_and_editing_one_projection_isolated() {
+    let mut s = session(40, 24, 8);
+    let id = place_smart_pdf(&mut s);
+    let sibling = LayerId(s.execute("layer.duplicate", json!({"layer": id.0})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("invalid sibling projection", |document, _| {
+        let LayerContent::Smart(smart) = &mut document.layer_mut(sibling).unwrap().content else { return Err(EngineError::NoLayer(sibling)) };
+        std::sync::Arc::make_mut(smart.pdf_import.as_mut().unwrap()).page = 3;
+        Ok(())
+    })
+    .unwrap();
+    let before = pdf_smart(&s, id).source.clone();
+    assert!(crate::smart_cmds::replace_contents_bytes(&mut s, id, "replacement.pdf", smart_pdf_pages()).is_err());
+    assert_eq!(pdf_smart(&s, id).source, before);
+    s.edit("valid sibling projection", |document, _| {
+        let LayerContent::Smart(smart) = &mut document.layer_mut(sibling).unwrap().content else { return Err(EngineError::NoLayer(sibling)) };
+        std::sync::Arc::make_mut(smart.pdf_import.as_mut().unwrap()).page = 1;
+        Ok(())
+    })
+    .unwrap();
+    crate::smart_cmds::replace_contents_bytes(&mut s, id, "replacement.pdf", smart_pdf_pages()).unwrap();
+    assert_eq!(pdf_smart(&s, id).pdf_selection().unwrap().page, 2);
+    assert_eq!(pdf_smart(&s, sibling).pdf_selection().unwrap().page, 1);
+    let replacement = std::env::temp_dir().join(format!("photocraft-pdf-relink-{}.pdf", std::process::id()));
+    std::fs::write(&replacement, smart_pdf_pages()).unwrap();
+    s.execute("layer.smartObjects.relinkToFile", json!({"layer": id.0, "path": replacement.to_string_lossy()})).unwrap();
+    assert_eq!(pdf_smart(&s, id).pdf_selection().unwrap().page, 2);
+    assert_eq!(pdf_smart(&s, sibling).pdf_selection().unwrap().page, 1);
+    let child = s.execute("layer.smartObjects.editContents", json!({"layer": id.0})).unwrap()["document"].as_u64().unwrap() as usize;
+    s.set_active(0);
+    let other = s.execute("layer.smartObjects.editContents", json!({"layer": sibling.0})).unwrap()["document"].as_u64().unwrap() as usize;
+    assert_ne!(child, other);
+    s.set_active(child);
+    s.execute("image.imageRotation.90cw", json!({})).unwrap();
+    assert!(crate::smart_cmds::commit_child(&mut s, child).unwrap().is_some());
+    s.set_active(0);
+    assert!(pdf_smart(&s, id).pdf_import.is_none());
+    assert_eq!(pdf_smart(&s, sibling).pdf_selection().unwrap().page, 1);
+    // Re-saving the still-open child must work both after restoring the original PDF and
+    // after reapplying the committed native projection.
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(pdf_smart(&s, id).pdf_selection().unwrap().page, 2);
+    s.set_active(child);
+    s.execute("image.imageRotation.90cw", json!({})).unwrap();
+    assert!(crate::smart_cmds::commit_child(&mut s, child).unwrap().is_some());
+    s.set_active(0);
+    assert!(pdf_smart(&s, id).pdf_import.is_none());
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.redo", json!({})).unwrap();
+    s.set_active(child);
+    s.execute("image.imageRotation.90cw", json!({})).unwrap();
+    assert!(crate::smart_cmds::commit_child(&mut s, child).unwrap().is_some());
+    let _ = std::fs::remove_file(replacement);
+}
+
+/// Supplying a PDF password forces native embedded contents and rejects linked placement.
+#[test]
+fn password_supplied_pdf_is_native_embedded_and_linking_is_refused() {
+    let mut s = session(40, 24, 8);
+    let params = json!({"password": "secret"});
+    assert!(matches!(place_bytes(&mut s, "pages.pdf", smart_pdf_pages(), Some("/tmp/pages.pdf".into()), &params), Err(EngineError::Other(_))));
+    let id = place_bytes(&mut s, "pages.pdf", smart_pdf_pages(), None, &params).unwrap()["layer"].as_u64().unwrap();
+    let LayerContent::Smart(smart) = &doc(&s).layer(LayerId(id)).unwrap().content else { panic!("smart") };
+    assert!(matches!(&smart.source, SmartSource::Embedded { file_name, .. } if file_name.ends_with(".pcraft")));
+    assert_eq!(smart.pdf_import, None);
+}
+
+/// Committed page projections keep separate editors, including after parent undo.
+#[test]
+fn saved_pdf_projection_editors_stay_distinct_after_parent_undo() {
+    let mut s = session(40, 24, 8);
+    let second_page = place_smart_pdf(&mut s);
+    let first_page = LayerId(s.execute("layer.duplicate", json!({"layer": second_page.0})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("select first-page projection", |document, _| {
+        let LayerContent::Smart(smart) = &mut document.layer_mut(first_page).unwrap().content else { return Err(EngineError::NoLayer(first_page)) };
+        std::sync::Arc::make_mut(smart.pdf_import.as_mut().unwrap()).page = 1;
+        Ok(())
+    })
+    .unwrap();
+    let second_editor = s.execute("layer.smartObjects.editContents", json!({"layer": second_page.0})).unwrap()["document"].as_u64().unwrap() as usize;
+    s.set_active(0);
+    let first_editor = s.execute("layer.smartObjects.editContents", json!({"layer": first_page.0})).unwrap()["document"].as_u64().unwrap() as usize;
+    assert_ne!(first_editor, second_editor);
+    s.execute("image.imageRotation.90cw", json!({})).unwrap();
+    crate::smart_cmds::commit_child(&mut s, second_editor).unwrap();
+    crate::smart_cmds::commit_child(&mut s, first_editor).unwrap();
+    for (layer, expected_editor) in [(first_page, first_editor), (second_page, second_editor)] {
+        s.set_active(0);
+        assert!(pdf_smart(&s, layer).pdf_import.is_none());
+        let reopened = s.execute("layer.smartObjects.editContents", json!({"layer": layer.0})).unwrap()["document"].as_u64().unwrap() as usize;
+        assert_eq!(reopened, expected_editor, "each committed projection must return to its own editor");
+    }
+    // Undo both commits: the first editor now owns a detached family, but the parent restores
+    // the original PDF family. External edits must still see the open editor through its origin.
+    s.set_active(0);
+    assert!(s.undo());
+    assert!(s.undo());
+    assert_eq!(pdf_smart(&s, second_page).pdf_selection().unwrap().page, 2);
+    let restored = pdf_smart(&s, second_page);
+    assert!(s.smart_links.iter().any(|link| link.matches(doc(&s).id, restored) && link.child == s.documents()[second_editor].doc.id));
+    let reopened = s.execute("layer.smartObjects.editContents", json!({"layer": second_page.0})).unwrap()["document"].as_u64().unwrap() as usize;
+    assert_eq!(reopened, second_editor);
+}
+
+/// Loaded default and explicit PDF projections retain separate editors and contents families.
+/// Repeated page commits and parent undo/redo leave the default projection's source untouched.
+#[test]
+fn loaded_mixed_pdf_family_keeps_unprojected_source_out_of_page_editor() {
+    let mut original = session(40, 24, 8);
+    let selected = place_smart_pdf(&mut original);
+    let unprojected = LayerId(original.execute("layer.duplicate", json!({"layer": selected.0})).unwrap()["layer"].as_u64().unwrap());
+    original
+        .edit("restore legacy default PDF projection", |document, _| {
+            let LayerContent::Smart(smart) = &mut document.layer_mut(unprojected).unwrap().content else { return Err(EngineError::NoLayer(unprojected)) };
+            smart.pdf_import = None;
+            Ok(())
+        })
+        .unwrap();
+    let bytes = crate::smart_cmds::encode_source(doc(&original)).unwrap();
+    let mut s = crate::session();
+    open_bytes_as(&mut s, "mixed.pcraft", &bytes, None, None).unwrap();
+    let source = pdf_smart(&s, unprojected).source.clone();
+    let family = pdf_smart(&s, unprojected).contents_id;
+    assert_eq!(pdf_smart(&s, selected).contents_id, family);
+
+    let editor = s.execute("layer.smartObjects.editContents", json!({"layer": selected.0})).unwrap()["document"].as_u64().unwrap() as usize;
+    s.set_active(0);
+    let default_editor = s.execute("layer.smartObjects.editContents", json!({"layer": unprojected.0})).unwrap()["document"].as_u64().unwrap() as usize;
+    assert_ne!(editor, default_editor, "a loaded PDF without options uses the default projection, not the selected page");
+    assert_eq!(photocraft_compose::flatten(&s.documents()[default_editor].doc).px[0], [1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(photocraft_compose::flatten(&s.documents()[editor].doc).px[0], [0.0, 1.0, 0.0, 1.0]);
+
+    // Both the initial PDF and its committed native contents belong to the same open editor.
+    // Repeated saves must not pull the unprojected sibling into the materialized family.
+    for _ in 0..2 {
+        s.set_active(editor);
+        s.execute("image.imageRotation.90cw", json!({})).unwrap();
+        assert!(crate::smart_cmds::commit_child(&mut s, editor).unwrap().is_some());
+        s.set_active(0);
+        assert!(pdf_smart(&s, selected).pdf_import.is_none());
+        assert_ne!(pdf_smart(&s, selected).contents_id, family);
+        assert_eq!(pdf_smart(&s, unprojected).contents_id, family);
+        assert_eq!(pdf_smart(&s, unprojected).source, source);
+        let reopened = s.execute("layer.smartObjects.editContents", json!({"layer": selected.0})).unwrap()["document"].as_u64().unwrap() as usize;
+        assert_eq!(reopened, editor);
+    }
+    s.set_active(0);
+    assert!(s.undo());
+    assert!(s.undo());
+    assert_eq!(pdf_smart(&s, selected).pdf_selection().unwrap().page, 2);
+    let reopened = s.execute("layer.smartObjects.editContents", json!({"layer": selected.0})).unwrap()["document"].as_u64().unwrap() as usize;
+    assert_eq!(reopened, editor, "undo restores the editor's original projection");
+    s.set_active(0);
+    assert!(s.redo());
+    assert!(s.redo());
+    let reopened = s.execute("layer.smartObjects.editContents", json!({"layer": selected.0})).unwrap()["document"].as_u64().unwrap() as usize;
+    assert_eq!(reopened, editor, "redo restores the editor's own native family");
+    s.execute("image.imageRotation.90cw", json!({})).unwrap();
+    assert!(crate::smart_cmds::commit_child(&mut s, editor).unwrap().is_some());
+    s.set_active(0);
+    assert_eq!(pdf_smart(&s, unprojected).source, source);
+    assert_eq!(pdf_smart(&s, unprojected).contents_id, family);
+    assert!(pdf_smart(&s, unprojected).pdf_import.is_none());
+    let reopened = s.execute("layer.smartObjects.editContents", json!({"layer": unprojected.0})).unwrap()["document"].as_u64().unwrap() as usize;
+    assert_eq!(reopened, default_editor);
+}
+
+/// Converting one projection to a link detaches its old editor, never adopting a different page.
+#[test]
+fn converting_a_pdf_projection_to_linked_does_not_retarget_its_editor_to_another_page() {
+    let mut s = session(40, 24, 8);
+    let selected = place_smart_pdf(&mut s);
+    let other = LayerId(s.execute("layer.duplicate", json!({"layer": selected.0})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("select another PDF page", |document, _| {
+        let LayerContent::Smart(smart) = &mut document.layer_mut(other).unwrap().content else { return Err(EngineError::NoLayer(other)) };
+        std::sync::Arc::make_mut(smart.pdf_import.as_mut().unwrap()).page = 1;
+        Ok(())
+    })
+    .unwrap();
+    let editor = s.execute("layer.smartObjects.editContents", json!({"layer": selected.0})).unwrap()["document"].as_u64().unwrap() as usize;
+    s.set_active(0);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("selected.pdf");
+    s.execute("layer.smartObjects.convertToLinked", json!({"layer": selected.0, "path": path.to_str().unwrap()})).unwrap();
+    let kept = doc(&s).layer(other).unwrap().clone();
+    let linked = doc(&s).layer(selected).unwrap().clone();
+    let bytes = std::fs::read(&path).unwrap();
+
+    s.set_active(editor);
+    s.execute("image.imageRotation.90cw", json!({})).unwrap();
+    crate::smart_cmds::commit_child(&mut s, editor).unwrap();
+    s.set_active(0);
+    assert_eq!(doc(&s).layer(other).unwrap(), &kept, "the other projection is not the detached editor's contents");
+    assert_eq!(doc(&s).layer(selected).unwrap(), &linked);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes, "the new linked source is independent of the old editor");
+}
+
+/// An absent projection keeps the artboard import; an explicit default selects page one.
+/// Loading a shared source preserves that distinction in both decode caches and open editors.
+#[test]
+fn default_pdf_projection_is_distinct_from_unprojected_artboards() {
+    let mut original = session(200, 40, 8);
+    let selected = place_smart_pdf(&mut original);
+    let artboards = LayerId(original.execute("layer.duplicate", json!({"layer": selected.0})).unwrap()["layer"].as_u64().unwrap());
+    original
+        .edit("select default page and legacy artboards", |document, _| {
+            for (id, projection) in [(selected, Some(photocraft_doc::PdfImportOptions::default())), (artboards, None)] {
+                let LayerContent::Smart(smart) = &mut document.layer_mut(id).unwrap().content else { return Err(EngineError::NoLayer(id)) };
+                smart.pdf_import = projection.map(std::sync::Arc::new);
+            }
+            Ok(())
+        })
+        .unwrap();
+    let bundle = crate::smart_cmds::encode_source(doc(&original)).unwrap();
+    let mut s = crate::session();
+    open_bytes_as(&mut s, "shared.pcraft", &bundle, None, None).unwrap();
+
+    let source = smart_pdf_pages();
+    let fmt = doc(&s).pixel_format();
+    let all = crate::smart_cmds::source_image("pages.pdf", &source, fmt, None).unwrap();
+    let first = crate::smart_cmds::source_image("pages.pdf", &source, fmt, Some(photocraft_doc::PdfImportOptions::default())).unwrap();
+    let unprojected = crate::smart_cmds::decode_source("pages.pdf", &source, None).unwrap();
+    let right = i32::try_from(unprojected.size.width - 2).unwrap();
+    assert_eq!(all.surface.pixel(right, 1), [0.0, 1.0, 0.0, 1.0], "the second artboard remains in the unprojected cache entry");
+    assert_eq!(first.surface.pixel(right, 1), [0.0; 4], "explicit defaults select only page one");
+
+    let page_editor = s.execute("layer.smartObjects.editContents", json!({"layer": selected.0})).unwrap()["document"].as_u64().unwrap() as usize;
+    s.set_active(0);
+    let artboard_editor = s.execute("layer.smartObjects.editContents", json!({"layer": artboards.0})).unwrap()["document"].as_u64().unwrap() as usize;
+    assert_ne!(page_editor, artboard_editor);
+    assert!(s.documents()[artboard_editor].doc.size.width > s.documents()[page_editor].doc.size.width);
+}
+
+/// A lone PDF projection retains its editor after native commits and parent undo/redo.
+#[test]
+fn isolated_pdf_projection_keeps_its_editor_after_native_commit_and_parent_history() {
+    let mut s = session(40, 24, 8);
+    let selected = place_smart_pdf(&mut s);
+    let family = pdf_smart(&s, selected).contents_id;
+    let editor = s.execute("layer.smartObjects.editContents", json!({"layer": selected.0})).unwrap()["document"].as_u64().unwrap() as usize;
+    assert!(crate::smart_cmds::commit_child(&mut s, editor).unwrap().is_some());
+    s.set_active(0);
+    assert!(pdf_smart(&s, selected).pdf_import.is_none());
+    assert_ne!(pdf_smart(&s, selected).contents_id, family);
+    let reopened = s.execute("layer.smartObjects.editContents", json!({"layer": selected.0})).unwrap()["document"].as_u64().unwrap() as usize;
+    assert_eq!(reopened, editor, "native contents must remain owned even without other projections");
+    s.execute("image.imageRotation.90cw", json!({})).unwrap();
+    assert!(crate::smart_cmds::commit_child(&mut s, editor).unwrap().is_some());
+    s.set_active(0);
+    assert!(s.undo());
+    assert!(s.undo());
+    let reopened = s.execute("layer.smartObjects.editContents", json!({"layer": selected.0})).unwrap()["document"].as_u64().unwrap() as usize;
+    assert_eq!(reopened, editor);
+    s.set_active(0);
+    assert!(s.redo());
+    assert!(s.redo());
+    let reopened = s.execute("layer.smartObjects.editContents", json!({"layer": selected.0})).unwrap()["document"].as_u64().unwrap() as usize;
+    assert_eq!(reopened, editor);
+    s.execute("image.imageRotation.90cw", json!({})).unwrap();
+    assert!(crate::smart_cmds::commit_child(&mut s, editor).unwrap().is_some());
+}
 /// Forced PDF/AI opens keep Import PDF answers without falling back to a sniffed raster decoder.
 #[test]
 fn forced_pdf_open_keeps_page_answers_and_refuses_raster_input() {

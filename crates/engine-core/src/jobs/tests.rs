@@ -1888,14 +1888,14 @@ fn approved_open_forwards_the_flag_and_the_bound_estimate() {
 /// The first page is ordinary; only page two contains Photoshop's editable layer stream.
 #[cfg(target_pointer_width = "64")]
 fn tiny_layered_pdf() -> Vec<u8> {
-    use photocraft_psd::tiff::{ByteOrder, ImageSourceData, SIGNATURE};
+    use craft_psd::tiff::{ByteOrder, ImageSourceData, SIGNATURE};
 
     let mut document =
         photocraft_doc::Document::new("source", photocraft_geom::Size::new(3, 2), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
     let mut layer = photocraft_doc::Layer::raster("Selected authored layer", document.pixel_format());
     layer.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 3, 2), &[0.125, 0.5, 0.875, 0.5]);
     document.layers.push(layer);
-    let psd = photocraft_io::document_to_psd(&document);
+    let psd = photocraft_io::document_to_psd(&document).unwrap();
     let (source, _) = ImageSourceData::from_psd(&psd).to_bytes(ByteOrder::Big).unwrap();
     let stream = |data: &[u8], attributes: &str| {
         let mut bytes = format!("<< /Length {} {attributes} >>\nstream\n", data.len()).into_bytes();
@@ -1946,7 +1946,7 @@ fn approved_layered_pdf_retains_its_selected_projection() {
         // Charge the admission estimate, not the fixture's real pixels.
         photocraft_io::psd_budget::with_test_estimate_charge(4 * gb + 1, || {
             for background in [false, true] {
-                let mut s = Session::new();
+                let mut s = crate::session();
                 let started = s.start_open_pdf("pages.pdf", OpenSource::Bytes(Arc::clone(&bytes)), pdf.clone(), background).unwrap();
                 let result = match started {
                     Started::Done(value) => value,

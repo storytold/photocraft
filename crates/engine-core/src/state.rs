@@ -68,7 +68,7 @@ pub struct Clip {
 pub type SmartOrigin = (DocId, SmartContentsId, String, std::sync::Weak<Vec<u8>>);
 
 /// An open Edit Contents document and the shared contents it updates when saved or closed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SmartLink {
     /// Size decoded when the editor opened, for older links with no recorded dimensions.
     pub opened_size: photocraft_geom::Size,
@@ -76,6 +76,21 @@ pub struct SmartLink {
     pub parent: DocId,
     pub layer: LayerId,
     pub contents_id: SmartContentsId,
+    /// The source family restored when parent history undoes a projection commit.
+    pub original_contents_id: SmartContentsId,
+    /// The source projection edited by this child.
+    pub pdf_import: Option<photocraft_doc::PdfImportOptions>,
+}
+
+impl SmartLink {
+    /// Whether this editor owns a source projection or its materialized native family.
+    pub fn matches(&self, parent: DocId, smart: &photocraft_doc::SmartObject) -> bool {
+        let matches_projection = smart.pdf_selection() == self.pdf_import;
+        let matches_native = self.contents_id != self.original_contents_id && smart.pdf_import.is_none();
+        self.parent == parent
+            && ((self.contents_id == smart.contents_id && (matches_projection || matches_native))
+                || (self.original_contents_id == smart.contents_id && matches_projection))
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

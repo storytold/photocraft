@@ -26,10 +26,19 @@ use photocraft_raster::Interrupt;
 #[cfg(not(target_arch = "wasm32"))]
 use photocraft_raster::Surface;
 
-/// PDF import is not available in the web build.
+/// Preserved layers use the portable PSD decoder; raster artboards need the desktop build.
 #[cfg(target_arch = "wasm32")]
-pub fn import(_name: &str, _bytes: &[u8], _opts: &ImportOptions, _ctl: &Interrupt) -> Result<ImportResult, IoError> {
-    Err(IoError::Unsupported("PDF import needs the desktop build".into()))
+pub fn import(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -> Result<ImportResult, IoError> {
+    ctl.check().map_err(|_| IoError::Cancelled)?;
+    crate::pdf_layers::validate_pdf_size_len(bytes.len(), photocraft_doc::PdfImportMode::Auto).map_err(crate::pdf_layers::LayeredPdfError::into_io)?;
+    let pdf = super::load(bytes, None)?;
+    let page_number = opts.pdf_pages.map_or(1, |(first, _)| first.max(1)) as usize;
+    let page = super::page_of(&pdf, page_number)?;
+    match crate::pdf_layers::import_page(&super::page_name(name, None, page_number, pdf.pages().len()), page, opts, ctl) {
+        Ok(result) => Ok(result),
+        Err(crate::pdf_layers::LayeredPdfError::Absent) => Err(IoError::Unsupported("PDF import needs the desktop build".into())),
+        Err(error) => Err(error.into_io()),
+    }
 }
 
 /// Reopens eligible PhotoCraft flat PDFs directly or renders the selected pages as artboards.
@@ -59,6 +68,8 @@ fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt,
 
     ctl.check().map_err(|_| IoError::Cancelled)?;
     let requested = if opts.pdf_dpi.is_finite() && opts.pdf_dpi > 0.0 { f64::from(opts.pdf_dpi) } else { 300.0 };
+    // Auto preserves tagged layers before any appearance-based shortcut or raster decoding.
+    crate::pdf_layers::validate_pdf_size_len(bytes.len(), photocraft_doc::PdfImportMode::Auto).map_err(crate::pdf_layers::LayeredPdfError::into_io)?;
     // Placement without page options must report the same password request as a page open.
     let pdf = super::load(bytes, None)?;
     let total = pdf.pages().len();
@@ -76,6 +87,11 @@ fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt,
         }
         None => (1, total),
     };
+    match crate::pdf_layers::import_page(&super::page_name(name, None, first, total), &pdf.pages()[first - 1], opts, ctl) {
+        Ok(result) => return Ok(result),
+        Err(crate::pdf_layers::LayeredPdfError::Absent) => {}
+        Err(error) => return Err(error.into_io()),
+    }
     let page_count = last - first + 1;
     let count = page_count.min(MAX_PAGES);
     let budget = if opts.flat_max_pixel_bytes > 0 { opts.flat_max_pixel_bytes } else { DEFAULT_MAX_PIXEL_BYTES };
@@ -142,7 +158,7 @@ fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt,
         warnings.push(format!("PDF was rendered at {:.0} dpi to fit the import limits", dpi.max(1.0)));
     }
 
-    let mut doc = Document::new(name, Size::new(doc_width as u32, doc_height as u32), ColorMode::Rgb, SampleType::U8);
+    let mut doc = Document::new(super::page_name(name, None, 1, 1), Size::new(doc_width as u32, doc_height as u32), ColorMode::Rgb, SampleType::U8);
     doc.resolution_dpi = dpi as f32;
     #[cfg(feature = "pdf-editable")]
     let mut editable_text = false;

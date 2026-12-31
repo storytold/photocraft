@@ -642,6 +642,58 @@ fn legacy_conversion_refuses_before_waiting_for_the_decode_gate() {
 
 /// Includes every pattern block variant in the owned conversion budget before global blocks are moved.
 #[test]
+fn owned_conversion_counts_patterns_before_moving_global_blocks() {
+    use craft_psd::patterns::{PsdPattern, write_pattern_block};
+    let pattern = PsdPattern {
+        mode: 3,
+        depth: 8,
+        width: 9,
+        height: 3,
+        name: "Budget pattern".into(),
+        id: "budget".into(),
+        palette: None,
+        channels: vec![vec![0; 27]; 3],
+        alpha: None,
+    };
+    let pattern_bytes = write_pattern_block(&[pattern]).unwrap();
+    let snapshot = crate::memory::MemorySnapshot { available_ram: Some(12 << 30), swap_free: None, commit_headroom: None };
+    crate::memory::with_mock_memory(snapshot, || {
+        for key in [*b"Patt", *b"Pat2", *b"Pat3"] {
+            let mut file = testgen::small(Version::Psd, Compression::Raw);
+            let baseline = crate::psd_budget::estimate(&file).unwrap().total_bytes;
+            file.global_blocks.push(craft_psd::TaggedBlock::new(key, pattern_bytes.clone()));
+            let required = crate::psd_budget::estimate(&file).unwrap().total_bytes;
+            assert!(required > baseline);
+            let ctl = photocraft_raster::Interrupt::NONE;
+            let _guard = crate::psd_gate::acquire_decode_admission(&ctl).unwrap();
+            crate::psd_gate::set_active_attempt_budget(required - 1);
+            let (document, _, _, error) = psd_to_document_owned(file, &ctl, None, false).unwrap();
+            assert!(document.layers.is_empty(), "the pattern-bearing file must be refused before decoding");
+            assert!(matches!(error, Some(crate::IoError::PsdImportBudget { required: actual, .. }) if actual == required), "{error:?}");
+        }
+    });
+}
+
+/// A conversion whose caller already admitted its PSD must not charge the same layers again.
+#[test]
+fn preflighted_owned_conversion_does_not_spend_the_remaining_allowance() {
+    let file = testgen::small(Version::Psd, Compression::Raw);
+    let opts = crate::ImportOptions::default();
+    let ctl = photocraft_raster::Interrupt::NONE;
+    let snapshot = crate::memory::MemorySnapshot { available_ram: Some(12 << 30), swap_free: None, commit_headroom: None };
+    crate::memory::with_mock_memory(snapshot, || {
+        let estimate = crate::psd_budget::estimate(&file).unwrap();
+        let _guard = crate::admit_psd(&estimate, &ctl, &opts).unwrap();
+        crate::psd_gate::set_active_attempt_budget(0);
+        let (document, _, damaged, error) = psd_to_document_owned(file, &ctl, None, true).unwrap();
+        assert!(error.is_none(), "{error:?}");
+        assert!(!damaged);
+        assert!(!document.layers.is_empty());
+        assert_eq!(crate::psd_gate::active_attempt_remaining(), Some(0));
+    });
+}
+
+#[test]
 fn unicode_names_preserve_empty_lossy_and_terminator_policy() {
     let names: &[&[u16]] = &[&[], &[0xd800, 65, 0, 0], &[0xd83d, 0xde00], &[65, 0, 66]];
     let mut data = Vec::new();

@@ -163,6 +163,14 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
             for warning in &import_warnings {
                 let _ = writeln!(err, "warning: {}: {warning}", input.display());
             }
+            if photocraft_engine::file_cmds::same_file(input, &target) {
+                if h.session.active().is_some_and(|state| state.source_read_only) {
+                    return Err(CliError::Other(format!("not written: {} is a read-only input", target.display())));
+                }
+                if !a.in_place {
+                    return Err(CliError::OutIsInput(target.clone()));
+                }
+            }
             for (id, p) in &actions {
                 if photocraft_engine::actions_cmds::shell_view_command(id)
                     || photocraft_engine::actions_cmds::shell_save_command(id)

@@ -50,7 +50,13 @@ pub(crate) fn import(name: &str, bytes: &[u8]) -> Result<Document> {
 /// pixel to each unit ([`photocraft_io::ImportOptions::svg_unit_pixels`]), the size smart objects render it at, and a
 /// PDF page has its size at the import resolution ([`photocraft_io::ImportOptions::pdf_own_flat`] off).
 pub(crate) fn import_placed(name: &str, bytes: &[u8]) -> Result<Document> {
-    import_with_options(name, bytes, &photocraft_io::ImportOptions { svg_unit_pixels: true, pdf_own_flat: false, ..Default::default() })
+    import_placed_with_options(name, bytes, &photocraft_io::ImportOptions::default())
+}
+
+/// [`import_placed`] with persisted source settings and the same import admission checks.
+pub(crate) fn import_placed_with_options(name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions) -> Result<Document> {
+    let opts = photocraft_io::ImportOptions { svg_unit_pixels: true, pdf_own_flat: false, ..opts.clone() };
+    import_with_options(name, bytes, &opts)
 }
 
 /// [`import`] with the caller's import settings. Footage passes its PSD/layered-TIFF memory limit,
@@ -257,18 +263,26 @@ pub fn open_bytes_as(s: &mut Session, name: &str, bytes: &[u8], as_ext: Option<&
     open_bytes_as_with_options(s, name, bytes, as_ext, path, false)
 }
 
-/// The Import PDF answers in a command's params (`page`, `resolution`, `crop`, `mode`, `depth`,
-/// `antiAlias`, `name`, `password`, `image`, `suppressWarnings`), or `None` when it names none:
-/// a PDF then opens with Photoshop's defaults (page 1, Bounding Box, 300 ppi, RGB, 8 bits).
+/// The Import PDF answers in a command's params (`layers`, `page`, `resolution`, `crop`, `mode`,
+/// `depth`, `antiAlias`, `name`, `password`, `image`, `suppressWarnings`), or `None` when none
+/// are given, preserving the default PDF opening behavior.
 pub fn pdf_options(p: &Value) -> Result<Option<photocraft_io::pdf_import::PdfOpenOptions>> {
     use photocraft_io::pdf_import::{CropTo, PdfOpenOptions};
     // A key set to `null` counts as absent, as in the other format params (`tgaBits`).
     let get = |k: &str| p.get(k).filter(|v| !v.is_null());
-    let keys = ["page", "resolution", "crop", "mode", "depth", "antiAlias", "name", "password", "image", "suppressWarnings"];
+    let keys = ["layers", "page", "resolution", "crop", "mode", "depth", "antiAlias", "name", "password", "image", "suppressWarnings"];
     if !keys.iter().any(|k| get(k).is_some()) {
         return Ok(None);
     }
     let mut o = PdfOpenOptions::default();
+    if let Some(v) = get("layers") {
+        o.layer_mode = match v.as_str() {
+            Some("auto") => photocraft_doc::PdfImportMode::Auto,
+            Some("layers") => photocraft_doc::PdfImportMode::Layers,
+            Some("render") => photocraft_doc::PdfImportMode::Render,
+            _ => return Err(EngineError::Other("layers: auto|layers|render".into())),
+        };
+    }
     if let Some(v) = get("page") {
         o.page = v.as_u64().filter(|n| *n >= 1).and_then(|n| usize::try_from(n).ok()).ok_or_else(|| EngineError::Other("page: a page number from 1".into()))?;
     }
@@ -589,6 +603,7 @@ pub(super) fn approve_memory(s: &mut Session, p: &Value) -> Result<Value> {
             Some(preflight.required),
             Some(preflight.fingerprint),
             background,
+            preflight.pdf,
         )?
     };
     match started {
@@ -680,9 +695,8 @@ pub(crate) struct PlaceInput {
     /// The artboard chosen when the place was requested, and its centre, where the image goes
     /// unless the params give another.
     pub(super) artboard: Option<(LayerId, (f64, f64))>,
-    /// The part of a PDF the Import PDF answers picked ("Page 2", "Image 1"), once the file is
-    /// read and known to be a PDF ([`PlaceInput::apply_page`]).
-    pub(super) page: Option<String>,
+    /// Persistent choices for a PDF source, excluding the password used for this import.
+    pub(super) pdf_import: Option<photocraft_doc::PdfImportOptions>,
 }
 
 impl PlaceInput {
@@ -794,7 +808,7 @@ impl PlaceInput {
             params,
             file,
             linked,
-            page: None,
+            pdf_import: None,
         })
     }
 
@@ -813,39 +827,32 @@ impl PlaceInput {
     /// the job starts): a file the PDF importer reads ([`photocraft_io::imports_as_pdf`]) places
     /// the page or image they pick, over Preferences ▸ File Handling's page range. Other files
     /// ignore them, whatever their values.
-    ///
-    /// Place Linked refuses them for a PDF (#13136): a linked smart object keeps only the path and
-    /// renders its file again (after a transform, when the file changes) with the defaults.
+    /// Linked and embedded smart objects keep the persistent selection for later rendering.
     pub(super) fn apply_page(&mut self, bytes: &[u8]) -> Result<()> {
         if !photocraft_io::imports_as_pdf(&self.name, bytes) {
             return Ok(());
         }
-        let Some(pdf) = pdf_options(&self.params)? else {
+        let Some(mut pdf) = pdf_options(&self.params)? else {
             return Ok(());
         };
-        if self.linked.is_some() {
-            return Err(EngineError::BadParams {
-                cmd: self.command().into(),
-                msg: "Import PDF options (page, resolution, crop, mode, depth, image, password…) aren't kept with a linked file yet; place it embedded instead"
+        if self.linked.is_some() && pdf.password.is_some() {
+            return Err(EngineError::Other(
+                "a password-protected PDF cannot stay linked; place it embedded so PhotoCraft can store the selected document without saving its password"
                     .into(),
-            });
+            ));
         }
-        self.page = Some(match pdf.image {
-            Some(n) => format!("Image {n}"),
-            None => format!("Page {}", pdf.page),
-        });
         // `page` alone places that page as Preferences ▸ File Handling reads PDFs (its page box
         // and resolution), as a multi-page PDF dropped on the canvas is placed page by page
         // (#13136). Any other answer goes through Import PDF.
-        let only_page = ["resolution", "crop", "mode", "depth", "antiAlias", "name", "password", "image", "suppressWarnings"]
+        let only_page = ["layers", "resolution", "crop", "mode", "depth", "antiAlias", "name", "password", "image", "suppressWarnings"]
             .iter()
             .all(|k| self.params.get(*k).is_none_or(Value::is_null));
         if only_page {
-            let page = u32::try_from(pdf.page).unwrap_or(u32::MAX);
-            self.opts.pdf_pages = Some((page, page));
-        } else {
-            self.opts.pdf = Some(pdf);
+            pdf.resolution = self.opts.pdf_dpi;
+            pdf.crop = photocraft_io::pdf_import::CropTo::CropBox;
         }
+        self.pdf_import = pdf.password.is_none().then(|| pdf.projection());
+        self.opts.pdf = Some(pdf);
         Ok(())
     }
 }

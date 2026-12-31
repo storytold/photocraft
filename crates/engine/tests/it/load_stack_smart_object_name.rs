@@ -38,7 +38,7 @@ fn smart(s: &Session) -> (String, String, String) {
     let layer = &doc.layers[0];
     let LayerContent::Smart(so) = &layer.content else { panic!("not a smart object") };
     let photocraft_doc::SmartSource::Embedded { file_name, bytes } = &so.source else { panic!("not embedded") };
-    let contents = photocraft_engine::cmd::smart_cmds::decode_source(file_name, bytes).unwrap();
+    let contents = photocraft_engine::cmd::smart_cmds::decode_source(file_name, bytes, None).unwrap();
     (layer.name.clone(), file_name.clone(), contents.layers.last().unwrap().name.clone())
 }
 

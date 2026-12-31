@@ -633,7 +633,7 @@ fn conversion_is_pixel_identical_at_every_depth() {
         let SmartSource::Embedded { file_name, bytes } = &sm.source else { panic!() };
         assert!(file_name.ends_with(".pcraft"));
         // The nested document is cropped to the content, including the off-canvas part.
-        let inner = decode_source(file_name, bytes).unwrap();
+        let inner = decode_source(file_name, bytes, None).unwrap();
         assert!((inner.layers[0].opacity - 0.6).abs() < 1e-6, "contents keep the layer's opacity (#18463)");
         assert_eq!((inner.size.width, inner.size.height), (46, 33));
         assert_eq!(inner.depth, d.doc.depth);
@@ -683,7 +683,7 @@ fn pattern_fill_converts_to_editable_smart_object_without_losing_its_pattern() {
     assert!(max_diff(&flat(&s), &before) < 1e-6, "conversion keeps every pattern pixel");
     let sm = active_smart(&s);
     let SmartSource::Embedded { file_name, bytes } = &sm.source else { panic!("not embedded") };
-    let inner = decode_source(file_name, bytes).unwrap();
+    let inner = decode_source(file_name, bytes, None).unwrap();
     assert!(inner.patterns.iter().any(|p| p.id == pattern_id), "the embedded source keeps the pattern resource");
 
     // The smart object's source remains live after opening and editing its contents.
@@ -766,7 +766,7 @@ fn off_canvas_shapes_survive_conversion_and_move_back() {
         convert(&mut s);
         let embedded = active_smart(&s);
         let SmartSource::Embedded { file_name, bytes } = &embedded.source else { panic!("expected an embedded source") };
-        let inner = decode_source(file_name, bytes).unwrap();
+        let inner = decode_source(file_name, bytes, None).unwrap();
         assert!(inner.walk().into_iter().any(|(_, _, layer)| matches!(layer.content, LayerContent::Shape(_))));
         let cache = embedded.cache.as_ref().unwrap();
         let bounds = cache.content_bounds();
@@ -799,7 +799,7 @@ fn hidden_fill_or_group_does_not_expand_the_smart_object_render() {
         assert_eq!(max_diff(&flat(&s), &expected), 0.0);
         let embedded = active_smart(&s);
         let SmartSource::Embedded { file_name, bytes } = &embedded.source else { panic!("expected an embedded source") };
-        let inner = decode_source(file_name, bytes).unwrap();
+        let inner = decode_source(file_name, bytes, None).unwrap();
         assert!(!inner.layer(hidden).unwrap().visible);
         assert!(inner.walk().into_iter().any(|(_, _, layer)| matches!(layer.content, LayerContent::Fill(_)) && layer.vector_mask.is_some()));
     }
@@ -851,7 +851,7 @@ fn canvas_laid_fills_keep_their_layout_in_the_converted_contents() {
         assert!(max_diff(&flat(&s), &before) <= 1.0 / 255.0 + 1e-6, "the picture is unchanged: {case}");
         let sm = active_smart(&s);
         let SmartSource::Embedded { file_name, bytes } = &sm.source else { panic!("not embedded") };
-        let inner = decode_source(file_name, bytes).unwrap();
+        let inner = decode_source(file_name, bytes, None).unwrap();
         let cache = sm.cache.as_ref().unwrap();
         let bounds = cache.content_bounds();
         assert_eq!(inner.size, bounds.size(), "{case}");
@@ -896,7 +896,7 @@ fn convert_to_smart_object_nests_a_layer_that_is_already_smart() {
     assert!(doc.layer(inner).is_none(), "the old smart object moved inside");
     assert!(matches!(doc.layer(outer).unwrap().content, LayerContent::Smart(_)), "the result is a smart object");
     let (name, bytes) = contents_of(doc, outer).unwrap();
-    let nested = decode_source(&name, &bytes).unwrap();
+    let nested = decode_source(&name, &bytes, None).unwrap();
     assert!(matches!(nested.layers.as_slice(), [only] if matches!(only.content, LayerContent::Smart(_))), "the contents hold the old smart object");
 }
 

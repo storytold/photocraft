@@ -248,6 +248,7 @@ fn memory_confirmation_dialog_and_cancel_lifecycle() {
             confirm_damage: true,
             smart_object: false,
             origin: None,
+            pdf: None,
         })
         .unwrap();
 
@@ -393,6 +394,7 @@ fn memory_confirmation_refuses_when_source_changed_inline() {
             confirm_damage: true,
             smart_object: false,
             origin: None,
+            pdf: None,
         })
         .unwrap();
 
@@ -448,6 +450,7 @@ fn memory_confirmation_refuses_when_source_changed_async() {
             confirm_damage: true,
             smart_object: false,
             origin: None,
+            pdf: None,
         })
         .unwrap();
 
@@ -508,6 +511,7 @@ fn memory_decline_advances_queue_and_cleans_batch() {
             confirm_damage: true,
             smart_object: false,
             origin: None,
+            pdf: None,
         })
         .unwrap();
 
@@ -544,6 +548,7 @@ fn batch_single_file_cancel_preserves_other_held_memory_orders() {
             confirm_damage: true,
             smart_object: false,
             origin: None,
+            pdf: None,
         })
         .unwrap();
 
@@ -561,6 +566,7 @@ fn batch_single_file_cancel_preserves_other_held_memory_orders() {
             confirm_damage: true,
             smart_object: false,
             origin: None,
+            pdf: None,
         })
         .unwrap();
 
@@ -604,6 +610,7 @@ fn profile_cancel_cancels_whole_queue_including_memory_prompts() {
             confirm_damage: true,
             smart_object: false,
             origin: None,
+            pdf: None,
         })
         .unwrap();
 
@@ -679,6 +686,7 @@ fn mixed_prompts_follow_arrival_order_fifo() {
             confirm_damage: true,
             smart_object: false,
             origin: None,
+            pdf: None,
         })
         .unwrap();
     crate::open_prompt::arrive_memory(&mut app, preflight_id, "second_mem.psd".into(), None, None, None, None, 7 * gb, Some(10 * gb), false, false);
@@ -714,6 +722,7 @@ fn store_preflight(app: &mut PhotocraftApp, name: &str, required: u64, available
             confirm_damage: true,
             smart_object: false,
             origin: None,
+            pdf: None,
         })
         .unwrap()
 }
@@ -1151,6 +1160,7 @@ fn check_failed_memory_approval_case(name: &str, file_name: Option<&str>, typed:
             confirm_damage: true,
             smart_object: false,
             origin: None,
+            pdf: None,
         })
         .unwrap();
     let second = store_preflight(&mut app, "next.psd", 1000, Some(4000));

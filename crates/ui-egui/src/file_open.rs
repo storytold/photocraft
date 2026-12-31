@@ -314,6 +314,7 @@ fn unreadable_format_reason(reason: &str) -> bool {
     let readers = [
         "codec: ",
         "PSD: ",
+        "PDF: not a PDF that can be read",
         "pcraft: ",
         "SVG: ",
         "XCF: ",
@@ -707,7 +708,7 @@ impl PhotocraftApp {
             crate::i18n::fmt(tl!("Could not relink the smart object: \"{name}\" is damaged or in a format PhotoCraft cannot open."), &[("name", &name)])
         } else if is_vector_artwork_reason(reason) {
             let template =
-                "Could not relink the smart object to \"{name}\": PhotoCraft cannot open AI, PDF or EPS artwork. Choose an SVG, PNG, PSD or .pcraft file.";
+                "Could not relink the smart object to \"{name}\": PhotoCraft cannot open this AI or EPS artwork. Choose an SVG, PNG, PSD or .pcraft file.";
             crate::i18n::fmt(tl!(template), &[("name", &name)])
         } else {
             // Too large or too deeply nested, say: the file itself may be fine.

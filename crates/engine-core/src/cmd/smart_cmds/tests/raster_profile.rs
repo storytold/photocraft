@@ -39,7 +39,7 @@ fn placed_png_keeps_converted_colours_on_transform_and_reopen() {
 
 #[test]
 fn raster_profile_caches_follow_the_destination_and_embedded_source() {
-    let mut src = decode_source("colour.png", &png()).unwrap();
+    let mut src = decode_source("colour.png", &png(), None).unwrap();
     src.icc_profile = Some(Builtin::LinearSrgb.profile().to_bytes());
     let bytes = Arc::new(encode_source(&src).unwrap());
     let source = SmartSource::Embedded { file_name: "linear.pcraft".into(), bytes };
@@ -88,7 +88,7 @@ fn placing_into_another_profile_matches_converting_the_source() {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 8, "height": 8, "depth": depth, "mode": mode, "profile": profile})).unwrap();
         let dst = crate::color_cmds::document_profile(&s.active().unwrap().doc);
-        let mut control = decode_source("control.png", &png()).unwrap();
+        let mut control = decode_source("control.png", &png(), None).unwrap();
         let fmt = s.active().unwrap().doc.pixel_format();
         crate::image_cmds::convert_layers_depth(&mut control.layers, fmt.sample);
         control.depth = fmt.sample;
@@ -156,7 +156,7 @@ fn mean_stack_uses_tagged_cmyk_frames_in_srgb() {
     let source = SmartSource::Embedded { file_name: "inks.pcraft".into(), bytes: Arc::new(encode_source(src).unwrap()) };
     let mut sm = SmartObject::new(source, Affine::IDENTITY, None);
     sm.stack_mode = Some(photocraft_doc::StackMode::Mean);
-    let dst = decode_source("colour.png", &png()).unwrap();
+    let dst = decode_source("colour.png", &png(), None).unwrap();
     let actual = render(&dst, &sm).unwrap().unwrap().rgba(2, 2);
     assert!(max_diff(&[expected], &[actual]) <= 1.1 / 255.0, "expected {expected:?}, got {actual:?}");
 }

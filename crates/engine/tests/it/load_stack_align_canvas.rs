@@ -82,6 +82,6 @@ fn the_smart_object_covers_the_grown_canvas() {
     assert_grown(doc);
     let LayerContent::Smart(so) = &doc.layers[0].content else { panic!("not a smart object") };
     let photocraft_doc::SmartSource::Embedded { file_name, bytes } = &so.source else { panic!("not embedded") };
-    let contents = photocraft_engine::cmd::smart_cmds::decode_source(file_name, bytes).unwrap();
+    let contents = photocraft_engine::cmd::smart_cmds::decode_source(file_name, bytes, None).unwrap();
     assert_eq!(contents.size, doc.size);
 }

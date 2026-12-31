@@ -12,7 +12,8 @@ fn scoped_pathless_save_commits_smart_contents_without_filesystem_authority() {
     let child = opened["document"].as_u64().unwrap() as usize;
     headless.handle("engine.execute", json!({"command": "image.imageRotation.90cw", "params": {}})).unwrap();
     assert!(headless.handle("engine.execute", json!({"command": "file.save", "params": {}})).is_err());
-    headless.handle("doc.save", json!({})).unwrap();
+    let saved = headless.handle("doc.save", json!({})).unwrap();
+    assert_eq!(saved["smartContents"], true);
     assert!(!headless.session.documents()[child].is_dirty());
     let parent = &headless.session.documents()[0].doc;
     let smart = parent

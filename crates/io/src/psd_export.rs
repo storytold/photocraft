@@ -1226,7 +1226,7 @@ impl Ex<'_> {
             SmartSource::Linked { path } if sm.pdf_import.is_some() && self.smart.known.contains(path) => {
                 let meta = photocraft_doc::Metadata { psd_global_blocks: self.smart.globals.clone(), ..Default::default() };
                 let source = crate::linked::find_linked_file(&meta, path).ok_or_else(|| format!("the embedded PDF source {path} can't be read"))?;
-                self.embed(sm.contents_id, &source.file_name, &source.bytes, false, sm.pdf_import.as_ref())
+                self.embed(sm.contents_id, &source.file_name, &source.bytes, false, sm.pdf_import.as_deref())
             }
             // A file of the imported document, or one its placed-layer data names (a missing
             // link stays a smart object, as in Photoshop).
@@ -1274,7 +1274,7 @@ impl Ex<'_> {
                     // and one to a device such as `/dev/zero` would never end (#8601).
                     let bytes = photocraft_format::read_file(&file).map_err(|e| format!("the linked file {path} can't be read: {e}"))?;
                     let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
-                    let source = self.embed(sm.contents_id, &name, &bytes, true, sm.pdf_import.as_ref())?;
+                    let source = self.embed(sm.contents_id, &name, &bytes, true, sm.pdf_import.as_deref())?;
                     self.warnings.push(format!("the linked smart object {name} was embedded (PSD export keeps no external links)"));
                     Ok(source)
                 }
@@ -1284,7 +1284,7 @@ impl Ex<'_> {
             SmartSource::Embedded { file_name, bytes } => {
                 let identity = std::sync::Arc::as_ptr(bytes).addr();
                 let hash = self.smart.embedded_hashes.entry(identity).or_insert_with(|| (bytes.clone(), embed_source_hash(bytes))).1;
-                self.embed_hashed(sm.contents_id, file_name, bytes, false, hash, sm.pdf_import.as_ref())
+                self.embed_hashed(sm.contents_id, file_name, bytes, false, hash, sm.pdf_import.as_deref())
             }
         }?;
         if let Some((preview, frame)) = preview {
@@ -1357,7 +1357,8 @@ impl Ex<'_> {
         hash: [u8; 32],
         pdf_import: Option<&photocraft_doc::PdfImportOptions>,
     ) -> Result<Source, String> {
-        let key = smart::ConvertedSourceKey { contents: contents_id, bytes: hash, linked, projection: smart::pdf_selection_key(pdf_import) };
+        let key =
+            smart::ConvertedSourceKey { contents: contents_id, bytes: hash, linked, projection: pdf_import.map(photocraft_doc::PdfImportOptions::key_bytes) };
         if let Some(r) = self.smart.converted.get(&key) {
             return r.clone();
         }
@@ -1376,27 +1377,16 @@ impl Ex<'_> {
         linked: bool,
         pdf_import: Option<&photocraft_doc::PdfImportOptions>,
     ) -> Result<Source, String> {
-        let (name, data, size, dpi, nested) = if let Some(pdf_import) = pdf_import {
+        let (name, data, size, dpi, nested) = if pdf_import.is_some() || photocraft_format::is_pcraft(bytes) {
             if self.smart.depth >= MAX_NESTING {
                 return Err(format!("smart objects nest more than {MAX_NESTING} deep"));
             }
-            let options = crate::ImportOptions { pdf: Some(crate::pdf_import::PdfOpenOptions::from_projection(*pdf_import)), ..Default::default() };
-            let doc = crate::import_with_options(file_name, bytes, &options).map_err(|e| format!("its selected PDF page can't be read: {e}"))?.document;
-            let (file, warnings) = document_to_psd_nested(
-                &doc,
-                &PsdExportOptions { force_psb: true, document_path: self.document.clone(), read_linked_files: self.read_linked_files, ..Default::default() },
-                self.smart.depth + 1,
-                &Interrupt::NONE,
-            );
-            let data = file.to_bytes().map_err(|e| format!("its contents can't be written: {e}"))?;
-            let stem = file_name.rsplit_once('.').map_or(file_name, |(a, _)| a);
-            self.warnings.extend(warnings.into_iter().map(|warning| format!("smart object {stem}: {warning}")));
-            (format!("{stem}.psb"), data, (f64::from(doc.size.width), f64::from(doc.size.height)), f64::from(doc.resolution_dpi), Some(doc))
-        } else if photocraft_format::is_pcraft(bytes) {
-            if self.smart.depth >= MAX_NESTING {
-                return Err(format!("smart objects nest more than {MAX_NESTING} deep"));
-            }
-            let doc = photocraft_format::load_from_bytes(bytes).map_err(|e| format!("its contents can't be read: {e}"))?;
+            let doc = if let Some(selection) = pdf_import {
+                let options = crate::ImportOptions { pdf: Some(crate::pdf_import::PdfOpenOptions::from_projection(*selection)), ..Default::default() };
+                crate::import_with_options(file_name, bytes, &options).map_err(|e| format!("its selected PDF page can't be read: {e}"))?.document
+            } else {
+                photocraft_format::load_from_bytes(bytes).map_err(|e| format!("its contents can't be read: {e}"))?
+            };
             let (file, warnings) = document_to_psd_nested(
                 &doc,
                 &PsdExportOptions { force_psb: true, document_path: self.document.clone(), read_linked_files: self.read_linked_files, ..Default::default() },

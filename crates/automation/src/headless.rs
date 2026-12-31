@@ -317,7 +317,7 @@ impl Headless {
         if let Filesystem::Workspace(workspace) = &self.filesystem {
             return workspace.replaces_file(requested, source);
         }
-        self.saved_source_of(requested).is_some_and(|target| target == source)
+        self.saved_source_of(requested).is_some_and(|target| file_cmds::same_file(target, source))
     }
 
     /// `requested` was just written from document `saver`, a copy or not, and is the file `written`. Any other open
@@ -373,7 +373,7 @@ impl Headless {
     /// of `file.placeEmbedded`, which reads an ambient path and is therefore refused in
     /// automation (#2810). `path` resolves beneath the read root the way `open` resolves one,
     /// and `params` carries the command's own options (`scale`, `fit`, `center`,
-    /// `approveHighMemory`).
+    /// `approveHighMemory`, and PDF `layers`).
     pub fn place(&mut self, index: Option<usize>, path: &str, params: &Value) -> Result<Value, AutomationError> {
         self.on_doc(index, |this| {
             let mut opts = params.as_object().cloned().unwrap_or_default();
@@ -544,6 +544,13 @@ impl Headless {
         let i = self.doc_index(index)?;
         // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
         self.session.own_mask_overlay(i);
+        // Saving Edit Contents updates its parent in memory; it needs no ambient write path.
+        if path.is_none()
+            && format.is_none()
+            && let Some(warnings) = photocraft_engine::smart_cmds::commit_child(&mut self.session, i)?
+        {
+            return Ok(json!({"smartContents": true, "warnings": warnings}));
+        }
         let (stored_path, doc) = {
             let state = &self.session.documents()[i];
             (state.path.clone(), state.doc.clone())
@@ -569,6 +576,9 @@ impl Headless {
             }
         };
         let target_text = target.to_str().ok_or_else(|| AutomationError::BadRequest("automation paths must be valid UTF-8".into()))?;
+        if self.session.documents()[i].source_read_only && self.sources.get(&doc.id.0).is_some_and(|source| self.replaces_source(target_text, source)) {
+            return Err(AutomationError::BadRequest(format!("not written: {} is a read-only input", target.display())));
+        }
         let effective =
             format.map(|f| f.trim_start_matches('.').to_ascii_lowercase()).or_else(|| target.extension().map(|ext| ext.to_string_lossy().to_ascii_lowercase()));
         if file_cmds::mockup_export_loses_editability(&doc, effective.as_deref())

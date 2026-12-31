@@ -382,6 +382,7 @@ impl std::fmt::Debug for PdfSnapshot {
 /// Share the verified buffer with Import PDF unless the file reopens directly as an image.
 pub fn dialog_snapshot(bytes: &Arc<Vec<u8>>, ctl: &Interrupt) -> Result<Option<PdfSnapshot>, IoError> {
     ctl.check().map_err(|_| IoError::Cancelled)?;
+    crate::pdf_layers::validate_pdf_size_len(bytes.len(), PdfImportMode::Auto).map_err(crate::pdf_layers::LayeredPdfError::into_io)?;
     let info = match craft_pdf::open(Arc::clone(bytes), None).map_err(|e| load_error(e, None)) {
         Ok(pdf) => {
             let direct = direct_image(&pdf, ctl);
@@ -399,7 +400,9 @@ pub fn dialog_snapshot(bytes: &Arc<Vec<u8>>, ctl: &Interrupt) -> Result<Option<P
 
 /// Would `bytes` open as a plain image, without losing a page rotation or crop?
 pub fn opens_as_image(bytes: &[u8], password: Option<&str>, ctl: &Interrupt) -> bool {
-    !ctl.cancelled() && load(bytes, password).is_ok_and(|pdf| direct_image(&pdf, ctl))
+    !ctl.cancelled()
+        && crate::pdf_layers::validate_pdf_size_len(bytes.len(), PdfImportMode::Auto).is_ok()
+        && load(bytes, password).is_ok_and(|pdf| direct_image(&pdf, ctl))
 }
 
 fn direct_image(pdf: &Pdf, ctl: &Interrupt) -> bool {
@@ -426,6 +429,10 @@ fn is_scan(pdf: &Pdf, ctl: &Interrupt) -> bool {
     }
     let Some(page) = pdf.pages().first() else { return false };
     let Some(crop) = scan_crop(page) else { return false };
+    // A scan-like appearance must not skip preserved layers or hide corrupt preservation data.
+    if !matches!(crate::pdf_layers::preservation_status(page), Err(crate::pdf_layers::LayeredPdfError::Absent)) {
+        return false;
+    }
     // Interpreting the page decodes its content and fonts: only streams no image codec decodes.
     if codec_check(page, ctl).is_err() {
         return false;
@@ -529,11 +536,34 @@ pub fn thumbnail(bytes: &[u8], page: usize, max_side: u32, password: Option<&str
 
 /// Opens one page of a PDF as a document (see the module docs). `name` is the file name.
 pub fn import_pdf(name: &str, bytes: &[u8], opts: &PdfOpenOptions, ctl: &Interrupt) -> Result<ImportResult, IoError> {
-    import_pdf_inner(name, bytes, opts, ctl, opts == &PdfOpenOptions::default())
+    import_pdf_with_options(name, bytes, opts, &crate::ImportOptions::default(), ctl, opts == &PdfOpenOptions::default())
 }
 
-/// Explicit dialog answers request a rendered page even when they equal the defaults.
-pub(super) fn import_pdf_inner(name: &str, bytes: &[u8], opts: &PdfOpenOptions, ctl: &Interrupt, allow_scan: bool) -> Result<ImportResult, IoError> {
+/// Imports with the caller's resource settings. Explicit dialog answers disable the scan
+/// shortcut even when they equal the defaults; Render always renders the selected page.
+pub(crate) fn import_pdf_with_options(
+    name: &str,
+    bytes: &[u8],
+    opts: &PdfOpenOptions,
+    import_options: &crate::ImportOptions,
+    ctl: &Interrupt,
+    allow_scan: bool,
+) -> Result<ImportResult, IoError> {
+    let mut result = import_pdf_inner(name, bytes, opts, import_options, ctl, allow_scan)?;
+    if opts.suppress_warnings {
+        result.warnings.clear();
+    }
+    Ok(result)
+}
+
+fn import_pdf_inner(
+    name: &str,
+    bytes: &[u8],
+    opts: &PdfOpenOptions,
+    import_options: &crate::ImportOptions,
+    ctl: &Interrupt,
+    allow_scan: bool,
+) -> Result<ImportResult, IoError> {
     if let Some(index) = opts.image {
         return import_image(name, bytes, index, opts.name.as_deref(), opts.password.as_deref(), ctl);
     }
@@ -557,6 +587,7 @@ pub(super) fn import_pdf_inner(name: &str, bytes: &[u8], opts: &PdfOpenOptions, 
     // A one-page PDF that is nothing but one picture opens as that picture, named like an image
     // file: `name` may be the file's whole path.
     if allow_scan
+        && opts.layer_mode != PdfImportMode::Render
         && count == 1
         && let Some(document) = image_only(file_name_of(name), page, ctl)?
     {
@@ -717,7 +748,7 @@ pub fn image_thumbnail(bytes: &[u8], index: usize, max_side: u32, password: Opti
 
 // ------------------------------------------------------------------------------------- reading
 
-fn load(bytes: &[u8], password: Option<&str>) -> Result<Pdf, IoError> {
+pub(crate) fn load(bytes: &[u8], password: Option<&str>) -> Result<Pdf, IoError> {
     craft_pdf::open_slice(bytes, password).map_err(|e| load_error(e, password))
 }
 

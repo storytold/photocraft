@@ -1,6 +1,6 @@
 # Where PhotoCraft falls short of Photoshop
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-20 · **Change:** minor (G10: PDF read through the Import PDF dialog on craft-pdf, #2541; G6: 0 of 68 tools missing, the Art History Brush partial, #15348; estimate 60–100 h → 2–9 h; breadth ~76% → ~79%; previously: point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment (#9945). G10: JPEG Options shows the size the file will have; FILE-215-19 stays partial (Matte, Scans)) · **Target:** Adobe Photoshop 2026
+> **Last reviewed:** 2026-12-31 · **Last updated:** 2026-12-31 · **Change:** minor (G10: Photoshop-preserved layers through Import PDF, #10210; G6: 0 of 68 tools missing, the Art History Brush partial, #15348; estimate 60–100 h → 2–9 h; breadth ~76% → ~79%; previously: point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment (#9945). G10: JPEG Options shows the size the file will have; FILE-215-19 stays partial (Matte, Scans)) · **Target:** Adobe Photoshop 2026
 
 Every known shortfall against Photoshop 2026 (27.11.0), one entry each, ranked by user impact
 on the way to beta. This is the work list agents pick from: take the highest-ranked entry that
@@ -431,8 +431,8 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 ## File-format gaps
 
 ### G10. Missing and partial file formats
-- **Progress (2026-11-05):** Photoshop-preserved PDF layers open through Auto/Layers alongside
-  #11414's page/image raster importer (successor to #6990). Corrupt preserved records and
+- **Progress (2026-12-31):** Photoshop-preserved PDF layers open through Auto/Layers alongside
+  the Import PDF page/image renderer (#35836). Corrupt preserved records and
   damaged channels require explicit Render. Native saves and PSD smart contents retain the
   selected projection; PDF sources stay read-only, including the single-image shortcut.
   General PDF-object editing and layered PDF export remain open.
@@ -522,6 +522,7 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-31 | minor | G10: Import PDF recovers Photoshop editing data and keeps source files read-only (#10210, #35836). Layered export remains open; no estimate changed. |
 | 2026-12-22 | minor | G8: Dynamic Text in the Block layout, with its toggle in the type task bar and the Type options bar (TYPE-218-11, partial: Circle, Arch and Bow are not drawn yet, #6653); no estimate changed |
 | 2026-12-11 | minor | G10: generic EPS and AI read and serve as smart-object contents, rasterized through the PDF reader (#11631); no estimate changed |
 | 2026-11-09 | minor | G1: baseline JPEGs open a band of rows at a time into the layer, up to 65,535 px a side (was 2^30 px) on 64-bit Linux where free memory is known, refused when memory is short; elsewhere the 2^30 px cap and the byte budget hold; the #12473 map (48,000 × 34,200 px) opens in 3.5 s at a 7.9 GB peak; no estimate changed |

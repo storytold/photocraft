@@ -1314,6 +1314,8 @@ pub struct PendingPsdPreflight {
     pub hard_limit: u64,
     pub available_ram: Option<u64>,
     pub confirm_damage: bool,
+    /// Import PDF answers retained only until this approval is answered or cancelled.
+    pub pdf: Option<photocraft_io::pdf_import::PdfOpenOptions>,
     /// The file was asked for by File › Open as Smart Object (#12262): approving reruns that
     /// command's job on the held source, so it still opens as a smart object, not as File › Open's
     /// document.
@@ -1505,7 +1507,7 @@ impl Session {
         background: bool,
         pdf: Option<photocraft_io::pdf_import::PdfOpenOptions>,
     ) -> Result<Started> {
-        self.start_open_inner(name, source, confirm_damage, true, approved_estimate, expected_fingerprint, background, None, None)
+        self.start_open_inner(name, source, confirm_damage, true, approved_estimate, expected_fingerprint, background, pdf, None)
     }
 
     /// Open a file in the background: read (for a path) and decode on a worker, with progress
@@ -1594,7 +1596,7 @@ impl Session {
         opts.keep_raw = confirm_damage && self.prefs().raw_defaults.open_in_camera_raw;
         opts.psd_high_memory_approved = approve_high_memory;
         opts.psd_approved_estimate = approved_estimate;
-        opts.pdf = pdf;
+        opts.pdf = pdf.clone();
         opts.ask_pdf = snapshot.is_some();
         opts.svg_scale = self.svg_open_scale.unwrap_or(1.0);
         let expected_fingerprint = expected_fingerprint.or_else(|| self.svg_open_source.take());
@@ -1731,6 +1733,7 @@ impl Session {
                         hard_limit,
                         available_ram,
                         confirm_damage,
+                        pdf,
                         smart_object: false,
                         origin: None,
                     })?;

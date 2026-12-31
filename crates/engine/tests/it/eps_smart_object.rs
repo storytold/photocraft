@@ -32,7 +32,7 @@ fn replace_contents_takes_an_eps_and_renders_what_it_paints() {
     let LayerContent::Smart(sm) = &doc.layer(LayerId(id)).unwrap().content else { panic!("smart object") };
     let (name, bytes) = source_bytes(&doc.metadata, &sm.source).unwrap();
     assert!(name.ends_with(".eps"), "{name}");
-    let contents = photocraft_compose::flatten(&decode_source(&name, &bytes).unwrap());
+    let contents = photocraft_compose::flatten(&decode_source(&name, &bytes, None).unwrap());
     let (w, h) = ((contents.rect.x1 - contents.rect.x0) as usize, (contents.rect.y1 - contents.rect.y0) as usize);
     assert!(w > h, "the 2:1 bounding box stays wider than tall: {w}x{h}");
     let at = |x: usize, y: usize| contents.px[y * w + x];

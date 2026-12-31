@@ -58,15 +58,20 @@ fn a_page_places_only_that_page_at_its_own_proportions() {
     assert!(all > first, "both pages side by side are wider than page 1: {all} vs {first}");
 }
 
-/// #13136: a linked smart object renders its file again with every page, so Place Linked can't
-/// keep one page of a PDF and refuses `page`, placing nothing. Without `page` it places as before.
+/// Linked smart objects retain the selected page and the placement preferences it used.
 #[test]
-fn place_linked_refuses_a_pdf_page() {
+fn place_linked_keeps_a_pdf_page() {
     let mut s = session();
-    let before = s.active().unwrap().doc.layers.len();
-    let refused = place_bytes(&mut s, "pres.pdf", pdf(&[(100, 60), (80, 80)]), Some("pres.pdf".into()), &json!({"fit": false, "page": 2}));
-    assert!(refused.is_err(), "a linked PDF can't keep one page");
-    assert_eq!(s.active().unwrap().doc.layers.len(), before, "a refused place adds no layer");
+    s.edit_prefs(|p| p.file_handling.pdf_dpi = 144.0);
+    let placed = place_bytes(&mut s, "pres.pdf", pdf(&[(100, 60), (80, 80)]), Some("pres.pdf".into()), &json!({"fit": false, "page": 2})).unwrap();
+    assert!((aspect(&placed) - 1.0).abs() < 0.02, "page two is square");
+    let layer = s.active().unwrap().doc.layer(LayerId(placed["layer"].as_u64().unwrap())).unwrap();
+    let LayerContent::Smart(smart) = &layer.content else { panic!("expected smart object") };
+    let options = smart.pdf_selection().unwrap();
+    assert_eq!(options.page, 2);
+    assert_eq!(options.dpi, 144.0);
+    assert_eq!(options.crop_box, photocraft_doc::PdfBox::Crop);
+    assert!(matches!(&smart.source, SmartSource::Linked { .. }));
     assert!(place_bytes(&mut s, "pres.pdf", pdf(&[(100, 60), (80, 80)]), Some("pres.pdf".into()), &json!({"fit": false})).is_ok());
 }
 
@@ -198,7 +203,7 @@ fn a_placed_page_does_not_warn_that_other_pages_were_left_out() {
 }
 
 /// A `.pdf` whose header does not start the file (a line before `%PDF-`) is still read by the PDF
-/// importer, so `page` places that page of it, and Place Linked refuses `page` for it. Content
+/// importer, so embedded and linked `page` placements select that page. Content
 /// with a raster signature named `.pdf` is not a PDF and ignores `page`.
 #[test]
 fn a_page_of_a_pdf_whose_header_is_not_first_places_that_page() {
@@ -207,9 +212,8 @@ fn a_page_of_a_pdf_whose_header_is_not_first_places_that_page() {
     let mut s = session();
     let r = place_bytes(&mut s, "pres.pdf", late.clone(), None, &json!({"fit": false, "page": 2})).unwrap();
     assert!((aspect(&r) - 1.0).abs() < 0.02, "page 2 is square: {}", aspect(&r));
-    let before = s.active().unwrap().doc.layers.len();
-    assert!(place_bytes(&mut s, "pres.pdf", late, Some("pres.pdf".into()), &json!({"fit": false, "page": 2})).is_err(), "a linked PDF can't keep one page");
-    assert_eq!(s.active().unwrap().doc.layers.len(), before);
+    let placed = place_bytes(&mut s, "pres.pdf", late, Some("pres.pdf".into()), &json!({"fit": false, "page": 2})).unwrap();
+    assert!((aspect(&placed) - 1.0).abs() < 0.02, "linked page 2 is square: {}", aspect(&placed));
     let png = {
         let img = photocraft_codecs::Image::from_u8(20, 10, photocraft_codecs::ChannelLayout::Rgb, vec![200; 20 * 10 * 3]).unwrap();
         photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &Default::default()).unwrap()

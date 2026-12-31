@@ -73,7 +73,7 @@ fn painting_on_an_embedded_png_keeps_it_a_png() {
     let (name, bytes) = stored(&s, id);
     assert_eq!(name, "a-red-100x60.png");
     assert!(bytes.starts_with(PNG));
-    let contents = decode_source(&name, &bytes).unwrap();
+    let contents = decode_source(&name, &bytes, None).unwrap();
     assert_eq!((contents.size, contents.resolution_dpi), (Size::new(100, 60), 72.0));
     assert_eq!((picture(&contents, 75, 30), picture(&contents, 5, 5)), ([255, 255, 255], [200, 30, 30]));
     // The object is centred at (100, 60) of the parent, which shows the edit.
@@ -109,7 +109,7 @@ fn a_png_keeps_its_depth_profile_and_resolution() {
     let decoded = |s: &Session| {
         let (name, bytes) = stored(s, id);
         assert!(bytes.starts_with(PNG), "{name}");
-        decode_source(&name, &bytes).unwrap()
+        decode_source(&name, &bytes, None).unwrap()
     };
     let before = decoded(&s);
     edit_contents(&mut s, id, paint_right_half);
@@ -147,7 +147,7 @@ fn a_stereo_png_stays_a_png_with_its_ster_mark() {
         let (name, bytes) = stored(&s, id);
         assert!(name == "a-red-100x60.png" && bytes.starts_with(PNG), "{view:?}: {name}");
         assert_eq!(photocraft_codecs::png_stereo(&bytes), Some(view));
-        let contents = decode_source(&name, &bytes).unwrap();
+        let contents = decode_source(&name, &bytes, None).unwrap();
         assert_eq!((picture(&contents, 75, 30), picture(&contents, 5, 5)), ([255, 255, 255], [200, 30, 30]));
     }
 }
@@ -163,7 +163,7 @@ fn a_part_erased_from_the_former_background_stays_transparent_in_the_png() {
     });
     let (name, bytes) = stored(&s, id);
     assert!(name == "a-red-100x60.png" && bytes.starts_with(PNG), "{name}");
-    let contents = decode_source(&name, &bytes).unwrap();
+    let contents = decode_source(&name, &bytes, None).unwrap();
     let alpha = |x| contents.layers[0].surface().unwrap().rgba(x, 30)[3];
     assert_eq!((alpha(75), alpha(5)), (0.0, 1.0));
 }
@@ -186,7 +186,7 @@ fn grayscale_contents_without_a_profile_read_back_with_the_same_picture() {
     });
     let (name, bytes) = stored(&s, id);
     assert!(bytes.starts_with(PNG), "{name}");
-    let contents = decode_source(&name, &bytes).unwrap();
+    let contents = decode_source(&name, &bytes, None).unwrap();
     assert_eq!(Some((contents.mode, picture(&contents, 5, 5), picture(&contents, 75, 30))), shown);
 }
 
@@ -230,7 +230,7 @@ fn contents_a_png_cannot_hold_are_stored_whole() {
         });
         let (name, bytes) = stored(&s, id);
         assert_eq!(name, "a-red-100x60.pcraft", "{what}");
-        let contents = decode_source(&name, &bytes).unwrap();
+        let contents = decode_source(&name, &bytes, None).unwrap();
         let edited = edited.unwrap();
         assert_eq!((&contents.layers, &contents.guides, &contents.notes), (&edited.layers, &edited.guides, &edited.notes), "{what}");
         assert_eq!(contents.channels.len(), edited.channels.len(), "{what}");
@@ -266,5 +266,5 @@ fn a_png_embedded_in_a_reopened_psd_stays_a_png() {
     let (name, bytes) = stored(&s, id);
     assert_eq!(name, before);
     assert!(bytes.starts_with(PNG));
-    assert_eq!(picture(&decode_source(&name, &bytes).unwrap(), 75, 30), [255, 255, 255]);
+    assert_eq!(picture(&decode_source(&name, &bytes, None).unwrap(), 75, 30), [255, 255, 255]);
 }

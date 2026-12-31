@@ -180,7 +180,7 @@ impl PhotocraftApp {
         if crate::pdf_import_ui::wants_dialog(name, bytes) {
             return crate::pdf_import_ui::open_placed(self, name, path, bytes, slot, order).map(|_| Vec::new());
         }
-        self.open_decoded(name, bytes, path, None, extra, (slot, order))
+        self.open_decoded(name, DecodeBytes::Borrowed(bytes), path, None, extra, (slot, order))
     }
 
     /// Opens a PDF page or embedded image chosen in Import PDF (`pdf` holds the dialog's
@@ -195,7 +195,7 @@ impl PhotocraftApp {
         order: jobs_ui::OpenOrder,
     ) -> Result<(), String> {
         if !self.background_jobs {
-            return self.open_decoded(name, bytes, path, Some(pdf), Vec::new(), (None, Some(order))).map(|_| ());
+            return self.open_decoded(name, DecodeBytes::Shared(bytes), path, Some(pdf), Vec::new(), (None, Some(order))).map(|_| ());
         }
         self.start_or_queue_open(jobs_ui::PendingOpen::Pdf { name: name.to_owned(), path: path.map(str::to_owned), bytes: bytes.clone(), pdf, order })
     }
@@ -215,14 +215,17 @@ impl PhotocraftApp {
         if self.services.import_typed.is_none() && self.services.import.is_none() {
             return Err("no importer configured".into());
         }
+        let bytes = source.as_slice();
         let opts = photocraft_io::ImportOptions {
             pdf,
             svg_scale: self.session.svg_open_scale.unwrap_or(1.0),
             keep_raw: self.session.prefs().raw_defaults.open_in_camera_raw,
             ..photocraft_engine::jobs::import_options(self.session.prefs())
         };
-        // PSD and magic-detected TIFF need structured memory approval and damage handling.
-        let preflight = photocraft_io::is_psd(bytes) || photocraft_formats::detect("", bytes) == Some(photocraft_formats::Format::Tiff);
+        // PSD, editable PDF and magic-detected TIFF need structured memory approval.
+        let preflight = photocraft_io::is_psd(bytes)
+            || photocraft_io::imports_as_pdf(name, bytes)
+            || photocraft_formats::detect("", bytes) == Some(photocraft_formats::Format::Tiff);
         let (mut doc, warnings, read_only, damaged) = if preflight {
             // Read PSD damage as structured information in the same decode, not by
             // retrying an error or matching the text of a compatibility warning. A TIFF never
@@ -230,7 +233,10 @@ impl PhotocraftApp {
             let (r, damaged) = match photocraft_io::import_for_open(name, bytes, &opts) {
                 Ok(result) => result,
                 Err(photocraft_io::IoError::PsdApprovalRequired { .. }) => {
-                    jobs_ui::start_open(self, name, path.map(str::to_string), jobs_ui::bytes(bytes), slot, order)?;
+                    match opts.pdf {
+                        Some(pdf) => jobs_ui::start_open_pdf(self, name, path.map(str::to_string), source.job_source(), pdf, order)?,
+                        None => jobs_ui::start_open(self, name, path.map(str::to_string), source.job_source(), slot, order)?,
+                    }
                     // The job decodes the bytes alone, so these are shown now.
                     notices::io_warnings(self, name, &extra);
                     return Ok(extra);
@@ -282,8 +288,7 @@ impl PhotocraftApp {
         Ok(warnings)
     }
 
-    /// A scan probe counts images but cannot tell whether the image will decode. Only the
-    /// decoder knows whether it extracted a writable scan or rendered a read-only page.
+    /// Keep the decoder's Save policy, including for hosts whose simple callback omits it.
     fn decode_document(
         &self,
         name: &str,
@@ -316,18 +321,30 @@ impl PhotocraftApp {
 
     /// [`Self::open_automation_bytes`] with the caller's high-memory approval for the imported bytes.
     pub fn open_automation_bytes_with_approval(&mut self, name: &str, bytes: &[u8], approved: bool) -> Result<Vec<String>, String> {
-        self.open_automation_bytes_typed(name, bytes, approved).map(|(warnings, _)| warnings).map_err(|error| error.to_string())
+        let mut opts = photocraft_engine::jobs::import_options(self.session.prefs());
+        opts.psd_high_memory_approved = approved;
+        self.open_automation_bytes_with(name, bytes, opts)
+    }
+
+    /// Opens automation-supplied bytes with explicit PDF options and memory approval.
+    pub fn open_automation_bytes_with(&mut self, name: &str, bytes: &[u8], opts: photocraft_io::ImportOptions) -> Result<Vec<String>, String> {
+        self.open_automation_bytes_typed(name, bytes, &opts).map(|(warnings, _)| warnings).map_err(|error| error.to_string())
     }
 
     /// The import's warnings, and what was done with a document's color profile ([`Self::automation_open_policy`]).
-    pub(crate) fn open_automation_bytes_typed(&mut self, name: &str, bytes: &[u8], approved: bool) -> photocraft_engine::Result<(Vec<String>, Option<Value>)> {
+    pub(crate) fn open_automation_bytes_typed(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        opts: &photocraft_io::ImportOptions,
+    ) -> photocraft_engine::Result<(Vec<String>, Option<Value>)> {
         let events_enabled = self.session.prefs().script_events.enabled;
         if events_enabled {
             self.session.edit_prefs(|prefs| prefs.script_events.enabled = false);
         }
         let result = match preset_files_ui::open(self, name, bytes) {
             Some(r) => r.map(|()| (Vec::new(), None)).map_err(photocraft_engine::EngineError::Other),
-            None => self.import_automation_document(name, bytes, approved).map(|(warnings, profile)| (warnings, Some(profile))),
+            None => self.import_automation_document(name, bytes, opts).map(|(warnings, profile)| (warnings, Some(profile))),
         };
         if events_enabled {
             self.session.edit_prefs(|prefs| prefs.script_events.enabled = true);
@@ -337,12 +354,10 @@ impl PhotocraftApp {
 
     /// The document half of [`open_automation_bytes`](Self::open_automation_bytes): no script events, and the Color
     /// Settings policy without a question ([`Self::automation_open_policy`]).
-    fn import_automation_document(&mut self, name: &str, bytes: &[u8], approved: bool) -> photocraft_engine::Result<(Vec<String>, Value)> {
+    fn import_automation_document(&mut self, name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions) -> photocraft_engine::Result<(Vec<String>, Value)> {
         self.sync_document_snap();
         self.sync_document_show();
-        let mut opts = photocraft_engine::jobs::import_options(self.session.prefs());
-        opts.psd_high_memory_approved = approved;
-        let (mut doc, mut warnings, read_only) = self.decode_document(name, bytes, &opts)?;
+        let (mut doc, mut warnings, read_only) = self.decode_document(name, bytes, opts)?;
         photocraft_engine::file_cmds::raw_defaults(&self.session, &warnings, &mut doc);
         photocraft_engine::file_cmds::apply_raw_opening_preset(&self.session, name, bytes, &mut doc, &mut warnings)?;
         let profile = self.automation_open_policy(&mut doc, &mut warnings);

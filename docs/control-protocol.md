@@ -231,10 +231,9 @@ The existing `page`, `resolution`, `crop`, `mode`, `depth`, `antiAlias`, `name`,
 Images path, not the layer path. Raster size/colour choices do not reinterpret preserved layers.
 For example: `app.open {"path":"label.pdf","layers":"render","page":2,"resolution":144,"crop":"cropBox"}`.
 
-A one-page PDF whose page is nothing but one image opens as that image, as in Photoshop: its own
-pixels and resolution, named like an image file (`scan.pdf`). `crop`, `resolution`, `mode` and
-`depth` don't apply to it, and neither does `"layers":"render"`. Preserved Photoshop layers are
-still checked first in `auto` and `layers` modes. Pass `image` to pick an image explicitly.
+Without page settings, a one-page scan opens at the image's own pixel size and resolution.
+Explicit page settings or `"layers":"render"` render the page instead. Preserved Photoshop layers
+take priority in `auto` and `layers` modes. Pass `image` to extract an image explicitly.
 
 PDF sources never become the document's Save target, including one-image shortcuts.
 Batch same-file exports are refused even for a disguised extension or hard-link alias.
@@ -256,7 +255,7 @@ are documented in [UI localisation](localization.md). `prefs.get` and the existi
 store expose and persist the same setting; scripts keep using canonical command IDs.
 
 In native engine sessions, `file.openAs` with `"as":"pdf"` forces PDF decoding, retaining
-Import PDF's `page`, `resolution`, `crop`, `mode` and `depth` answers. `"as":"ai"` does the
+Import PDF's `layers`, `page`, `resolution`, `crop`, `mode` and `depth` answers. `"as":"ai"` does the
 same for PDF-based Illustrator files; legacy PostScript AI files use the EPS importer and
 ignore PDF options. Neither mode falls back to a detected raster format. This does not
 grant ambient-path Open As to automation: desktop control still uses `app.open`, and headless

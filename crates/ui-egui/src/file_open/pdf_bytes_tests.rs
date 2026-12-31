@@ -129,7 +129,7 @@ fn a_full_pool_keeps_a_byte_drop_in_its_batch_until_a_slot_opens() {
 }
 
 #[test]
-fn only_an_extracted_scan_keeps_its_save_target_on_inline_and_control_opens() {
+fn extracted_scans_and_rendered_fallbacks_protect_the_pdf_on_inline_and_control_opens() {
     use crate::control::{ControlRequest, Reply, handle};
 
     // The page draws one image, but its raw samples are not a JPEG stream.
@@ -157,8 +157,7 @@ fn only_an_extracted_scan_keeps_its_save_target_on_inline_and_control_opens() {
                 }
                 let opened = app.session.active().expect("the scan or its rendered page");
                 assert_eq!(opened.doc.layers[0].name, if rendered { "Layer 1" } else { "Background" });
-                assert_eq!(opened.source_read_only, rendered);
-                assert_eq!(opened.path.as_deref(), (!rendered).then_some("scan.pdf"));
+                assert!(opened.source_read_only && opened.path.is_none(), "Save must not overwrite the PDF (rendered: {rendered})");
             }
         }
     }
@@ -209,7 +208,7 @@ fn byte_pdf_dialog_choices_keep_the_admitted_content_and_tab_slot() {
 }
 
 #[test]
-fn byte_scans_open_without_a_dialog_and_keep_image_pixels_and_save_identity() {
+fn byte_scans_open_without_a_dialog_and_keep_image_pixels_and_protect_the_source() {
     for background in [false, true] {
         for with_path in [false, true] {
             let dir = tempfile::tempdir().unwrap();
@@ -232,8 +231,8 @@ fn byte_scans_open_without_a_dialog_and_keep_image_pixels_and_save_identity() {
             for (actual, expected) in pixel.iter().zip([24.0 / 255.0, 80.0 / 255.0, 160.0 / 255.0, 1.0]) {
                 assert!((actual - expected).abs() < 0.01, "the source image, not a rasterized page: {pixel:?}");
             }
-            assert!(!opened.source_read_only);
-            assert_eq!(opened.path.as_deref(), with_path.then_some(path));
+            assert!(opened.source_read_only && opened.path.is_none(), "Save must not overwrite a scanned PDF");
+            assert_eq!(app.ui.recent_files.iter().any(|recent| recent == path), with_path);
         }
     }
 }

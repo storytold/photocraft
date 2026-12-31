@@ -101,7 +101,7 @@ fn flat_pdf_skips_the_dialog_but_explicit_answers_render_a_read_only_page() {
     let open = |opts| import_with_options_and_interrupt("dir/saved.pdf", &bytes, &opts, &Interrupt::NONE).unwrap();
     let direct = open(ImportOptions::default());
     assert_eq!(direct.document.name, "saved.pdf");
-    assert!(!direct.source_read_only);
+    assert!(direct.source_read_only, "reopening flat pixels must not permit overwriting the PDF");
     assert_eq!(direct.document.mode, doc.mode);
     assert_eq!(direct.document.size, doc.size);
 

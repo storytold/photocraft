@@ -120,7 +120,7 @@ fn converting_a_video_starts_the_transform_and_the_warning_preference_can_be_res
     assert_eq!(history(&app), before + 1, "only the conversion adds a History step");
     let LayerContent::Smart(smart) = &active_layer(&app).content else { panic!("the active layer is a Smart Object") };
     let SmartSource::Embedded { file_name, bytes } = &smart.source else { panic!("the source is embedded") };
-    let embedded = photocraft_engine::smart_cmds::decode_source(file_name, bytes).unwrap();
+    let embedded = photocraft_engine::smart_cmds::decode_source(file_name, bytes, None).unwrap();
     assert!(embedded.layers.iter().any(|layer| layer.video.as_ref().is_some_and(|video| !video.is_empty())));
     assert!(app.ui.transform.is_some());
 

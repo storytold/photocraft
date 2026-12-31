@@ -1,9 +1,9 @@
 use super::*;
 use crate::{ImportOptions, pdf_import::PdfOpenOptions};
+use craft_psd::tiff::ByteOrder;
 use photocraft_color::{ColorMode as DocColorMode, SampleType};
 use photocraft_doc::{Document, Layer, PdfImportMode};
 use photocraft_geom::{Rect, Size};
-use photocraft_psd::tiff::ByteOrder;
 
 /// Serializes fixture objects with a cross-reference table and object 1 as the document catalog.
 fn pdf(objects: &[Vec<u8>]) -> Vec<u8> {
@@ -79,7 +79,7 @@ fn source(depth: SampleType) -> Document {
 
 /// Encodes a document as big-endian Photoshop image-source blocks without the outer signature.
 fn blocks(document: &Document) -> Vec<u8> {
-    let psd = crate::document_to_psd(document);
+    let psd = crate::document_to_psd(document).unwrap();
     let (source, _) = ImageSourceData::from_psd(&psd).to_bytes(ByteOrder::Big).unwrap();
     source[SIGNATURE.len()..].to_vec()
 }
@@ -91,6 +91,11 @@ fn preserved_layers_keep_pixels_and_depth_in_auto_and_layers_modes() {
         let original = source(sample);
         let expected = original.layers[0].surface().unwrap().to_interleaved(Rect::new(0, 0, 3, 2));
         let bytes = preserved(&blocks(&original), bits, None, "", "");
+        let plain = crate::import("layers.pdf", &bytes).unwrap();
+        assert_eq!(plain.document.depth, sample);
+        assert_eq!(plain.document.layers[0].name, "Authored layer");
+        assert_eq!(plain.document.layers[0].surface().unwrap().to_interleaved(Rect::new(0, 0, 3, 2)), expected);
+        assert!(plain.source_read_only);
         for mode in [PdfImportMode::Auto, PdfImportMode::Layers] {
             let imported = crate::import_with_options("layers.pdf", &bytes, &options(mode)).unwrap();
             assert!(imported.source_read_only);
@@ -103,11 +108,49 @@ fn preserved_layers_keep_pixels_and_depth_in_auto_and_layers_modes() {
     }
 }
 
+/// A page whose visible appearance is only its composite must still open its preserved layers,
+/// and corrupt preservation must not silently turn into a native-image open or skip the dialog.
+#[test]
+fn scan_like_pages_preserve_layers_and_never_bypass_corruption() {
+    use std::sync::Arc;
+
+    let valid = blocks(&source(SampleType::U8));
+    for (tagged, corrupt) in [(valid.as_slice(), false), (b"8BIMLayr\0\0\0\x10".as_slice(), true)] {
+        let bytes = pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 3 2] /Resources << /XObject << /X0 6 0 R >> >> /Contents 7 0 R /PieceInfo << /AdobePhotoshop << /Private 4 0 R >> >> >>".to_vec(),
+            b"<< /StandardImageFileData 5 0 R /CompositeImage 6 0 R >>".to_vec(),
+            stream(tagged, ""),
+            stream(&[128; 18], "/Type /XObject /Subtype /Image /Width 3 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceRGB"),
+            stream(b"q 3 0 0 2 0 0 cm /X0 Do Q", ""),
+        ]);
+        let bytes = Arc::new(bytes);
+        assert!(!crate::pdf_import::opens_as_image(&bytes, None, &Interrupt::NONE));
+        let snapshot = crate::pdf_import::dialog_snapshot(&bytes, &Interrupt::NONE).unwrap().expect("preserved PDFs need the dialog");
+        assert!(Arc::ptr_eq(&snapshot.bytes, &bytes), "the snapshot shares the verified source buffer");
+        let plain = crate::import("scan.pdf", &bytes);
+        let direct = crate::pdf_import::import_pdf("scan.pdf", &bytes, &PdfOpenOptions::default(), &Interrupt::NONE);
+        for result in [plain, direct] {
+            if corrupt {
+                assert!(matches!(result, Err(IoError::Pdf(message)) if message.contains("corrupt or unsupported")));
+            } else {
+                let result = result.unwrap();
+                assert_eq!(result.document.layers[0].name, "Authored layer");
+                assert!(result.source_read_only);
+            }
+        }
+        let rendered = crate::import_with_options("scan.pdf", &bytes, &options(PdfImportMode::Render)).unwrap();
+        assert_eq!(rendered.document.layers[0].name, "Layer 1", "Render must not use the native-image shortcut");
+        assert!(rendered.source_read_only);
+    }
+}
+
 /// Restores the composite image's ICC profile when no image-resources profile copy exists.
 #[test]
 fn composite_icc_profile_survives_without_an_image_resources_copy() {
     let original = source(SampleType::U8);
-    let profile = photocraft_cms::Builtin::Srgb.profile().to_bytes();
+    let profile = craft_cms::Builtin::Srgb.profile().to_bytes();
     let bytes = preserved(&blocks(&original), 8, Some(&profile), "", "");
     let imported = crate::import("profile.pdf", &bytes).unwrap();
     assert_eq!(imported.document.icc_profile.as_deref().map(Vec::as_slice), Some(profile.as_slice()));
@@ -172,7 +215,7 @@ fn present_malformed_private_entry_is_terminal_in_auto_and_layers_modes() {
 /// Refuses damaged preserved channels without auto-flattening, while explicit rendering bypasses layer data.
 #[test]
 fn damaged_channels_are_terminal_but_explicit_render_still_opens_the_page() {
-    let mut psd = crate::document_to_psd(&source(SampleType::U8));
+    let mut psd = crate::document_to_psd(&source(SampleType::U8)).unwrap();
     psd.layers_mut()[0].channels[0].data.clear();
     let (tagged, _) = ImageSourceData::from_psd(&psd).to_bytes(ByteOrder::Big).unwrap();
     let bytes = preserved(&tagged[SIGNATURE.len()..], 8, None, "", "");
@@ -207,10 +250,10 @@ fn smart_pdf_export_materializes_each_projection_without_reading_links() {
         for mode in [PdfImportMode::Layers, PdfImportMode::Render] {
             let mut smart = SmartObject::new(source.clone(), Affine::IDENTITY, original.layers[0].surface().cloned());
             smart.contents_id = contents_id;
-            smart.pdf_import = Some(options(mode).pdf.unwrap().projection());
+            smart.pdf_import = Some(options(mode).pdf.unwrap().projection().into());
             document.layers.push(Layer::new(format!("{mode:?}"), LayerContent::Smart(smart)));
         }
-        let (file, warnings) = crate::document_to_psd_with(&document, &crate::PsdExportOptions { read_linked_files: false, ..Default::default() });
+        let (file, warnings) = crate::document_to_psd_with(&document, &crate::PsdExportOptions { read_linked_files: false, ..Default::default() }).unwrap();
         assert!(!warnings.iter().any(|warning| warning.contains("smart object written as pixels")), "{warnings:?}");
         let payloads: Vec<_> =
             file.global_blocks.iter().filter(|block| &block.key == b"lnk2").flat_map(|block| crate::linked::parse_linked_files(&block.data)).collect();
@@ -285,14 +328,14 @@ fn preserved_layers_honor_the_callers_pixel_allowance() {
 #[test]
 #[cfg(all(not(target_arch = "wasm32"), target_pointer_width = "64"))]
 fn preserved_layers_keep_typed_approval_and_apply_approved_bounds() {
-    let mut psd = crate::document_to_psd(&source(SampleType::U8));
+    let mut psd = crate::document_to_psd(&source(SampleType::U8)).unwrap();
     // Only the declaration is large: the original channel bytes remain tiny and invalid for it.
     // Approval must be requested before those channels are decoded.
-    psd.layers_mut()[0].rect = photocraft_psd::Rect::from_xywh(0, 0, 30_000, 30_000);
+    psd.layers_mut()[0].rect = craft_psd::Rect::from_xywh(0, 0, 30_000, 30_000);
     let (tagged, _) = ImageSourceData::from_psd(&psd).to_bytes(ByteOrder::Big).unwrap();
     let bytes = preserved(&tagged[SIGNATURE.len()..], 8, None, "", "");
     let (layers, _) = ImageSourceData::from_bytes(&tagged).unwrap();
-    let file = layers.into_psd(Header::new(photocraft_psd::Version::Psd, 3, 2, 3, 8, ColorMode::Rgb), Vec::new(), ImageData::new(Compression::Raw, Vec::new()));
+    let file = layers.into_psd(Header::new(craft_psd::Version::Psd, 3, 2, 3, 8, ColorMode::Rgb), Vec::new(), ImageData::new(Compression::Raw, Vec::new()));
     let required = crate::psd_budget::estimate(&file).unwrap().total_bytes;
     assert!(required > 1 << 30);
     let snapshot = crate::memory::MemorySnapshot { available_ram: Some(required * 2 - 1), swap_free: None, commit_headroom: None };

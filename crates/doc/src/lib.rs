@@ -652,6 +652,86 @@ pub struct VectorPreview {
     pub svg: Arc<Vec<u8>>,
 }
 
+/// How a PDF smart object's selected page is decoded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[serde(rename_all = "lowercase")]
+pub enum PdfImportMode {
+    /// Preserve Photoshop editing data if present.
+    #[default]
+    Auto,
+    /// Require preserved Photoshop layers.
+    Layers,
+    /// Render the selected page, ignoring editing data.
+    Render,
+}
+
+/// The page box used for a PDF projection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[serde(rename_all = "camelCase")]
+pub enum PdfBox {
+    #[default]
+    BoundingBox,
+    Media,
+    Crop,
+    Bleed,
+    Trim,
+    Art,
+}
+
+/// Persistent PDF source selection. Credentials and dialog-only choices are never stored.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[serde(default)]
+pub struct PdfImportOptions {
+    pub mode: PdfImportMode,
+    pub page: usize,
+    pub dpi: f32,
+    #[serde(rename = "box")]
+    pub crop_box: PdfBox,
+    pub color_mode: ColorMode,
+    pub depth: SampleType,
+    pub anti_alias: bool,
+    pub pixel_size: Option<(u32, u32)>,
+    pub image: Option<usize>,
+}
+
+impl Default for PdfImportOptions {
+    fn default() -> Self {
+        Self {
+            mode: PdfImportMode::Auto,
+            page: 1,
+            dpi: 300.0,
+            crop_box: PdfBox::BoundingBox,
+            color_mode: ColorMode::Rgb,
+            depth: SampleType::U8,
+            anti_alias: true,
+            pixel_size: None,
+            image: None,
+        }
+    }
+}
+
+impl PdfImportOptions {
+    /// Stable render, stage and export key. Destructure exhaustively so a new option cannot
+    /// accidentally share an old cache entry. Include presence bits even for zero-valued fields.
+    pub fn key_bytes(&self) -> [u8; 35] {
+        let Self { mode, page, dpi, crop_box, color_mode, depth, anti_alias, pixel_size, image } = *self;
+        let mut out = [0; 35];
+        out[..5].copy_from_slice(&[mode as u8, crop_box as u8, color_mode as u8, depth as u8, u8::from(anti_alias)]);
+        out[5..13].copy_from_slice(&(page as u64).to_le_bytes());
+        out[13..17].copy_from_slice(&dpi.to_le_bytes());
+        if let Some((width, height)) = pixel_size {
+            out[17] = 1;
+            out[18..22].copy_from_slice(&width.to_le_bytes());
+            out[22..26].copy_from_slice(&height.to_le_bytes());
+        }
+        if let Some(image) = image {
+            out[26] = 1;
+            out[27..].copy_from_slice(&(image as u64).to_le_bytes());
+        }
+        out
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct SmartObject {
     /// Ordinary layer duplicates share this identity; independent contents receive a fresh one.
@@ -667,7 +747,7 @@ pub struct SmartObject {
     pub transform: Affine,
     /// PDF source selection used by decoding, refresh and Edit Contents.
     /// Retained for both embedded and linked sources when saving native documents.
-    pub pdf_import: Option<PdfImportOptions>,
+    pub pdf_import: Option<Arc<PdfImportOptions>>,
     pub smart_filters: Vec<SmartFilter>,
     /// Rendered appearance.
     pub cache: Option<Surface>,
@@ -727,6 +807,12 @@ impl SmartObject {
             perspective: None,
             pdf_import: None,
         }
+    }
+
+    /// The selected page or image, if placement specified one. Keep the rarely used settings
+    /// out of the inline representation of every layer.
+    pub fn pdf_selection(&self) -> Option<PdfImportOptions> {
+        self.pdf_import.as_deref().copied()
     }
 
     /// Drops the filter mask, noting the deletion while the object still has the smart filters it belonged to.

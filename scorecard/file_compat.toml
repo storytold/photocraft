@@ -73,7 +73,7 @@ id = "FILE-215-10"
 target = "Multi-page PDF save, PDF presentation, layer comps to PDF, vector/text output, PDF import"
 status = "partial"
 issue = 215
-note = "io pdf_import.rs: PDF import as Photoshop's Import PDF (pages or images, Crop To, resolution, mode, depth, anti-aliasing; one-image PDFs open as the image; #2541). io pdf.rs: Save As / Save a Copy / CLI write one flattened RGB/Gray/CMYK page with ICC (#3401), also as PDF/X-1a:2001, PDF/X-3:2002 or PDF/X-4:2008 for print (output intent, trim and bleed boxes); print PDFs in print_cmds. Multi-page save, presentation, comps and vector/text output remain"
+note = "io pdf_import.rs: PDF import as Photoshop's Import PDF (pages or images, Crop To, resolution, mode, depth, anti-aliasing; one-image PDFs open as the image unless page settings are supplied; #2541). io pdf_layers.rs: recovers Photoshop editing data, preserves depth and ICC, and keeps PDF sources read-only (#10210). io pdf.rs: Save As / Save a Copy / CLI write one flattened RGB/Gray/CMYK page with ICC (#3401), also as PDF/X-1a:2001, PDF/X-3:2002 or PDF/X-4:2008 for print (output intent, trim and bleed boxes); print PDFs in print_cmds. Multi-page save, presentation, comps and vector/text output remain"
 
 [[item]]
 id = "FILE-215-11"

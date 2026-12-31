@@ -1,6 +1,6 @@
 use std::io::Write as _;
 
-use hayro::hayro_interpret::RgbData;
+use craft_pdf::interpret::RgbData;
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_raster::Interrupt;
 
@@ -429,7 +429,7 @@ fn a_crop_must_cut_the_placed_image_to_prevent_direct_extraction() {
     let margins = two_tone_scan("/CropBox [12 12 60 36]");
     assert!(dialog_snapshot(&margins, &Interrupt::NONE).unwrap().is_none());
     let scan = open(&margins, PdfOpenOptions::default());
-    assert!(!scan.source_read_only);
+    assert!(scan.source_read_only, "extracting the original image must not make its PDF writable");
     assert_eq!((scan.document.size.width, scan.document.size.height), (2, 1));
 
     // Only the white half remains inside the crop box.
@@ -458,9 +458,9 @@ fn scan_detection_stops_on_non_raster_marks() {
 /// Builds a decoded placement without involving PDF decoding, preserving caller-supplied malformed buffers.
 fn decoded_image((width, height): (u32, u32), gray: bool, color: Vec<u8>, alpha: Option<LumaData>) -> Placed {
     let data = if gray {
-        ImageData::Luma(LumaData { width, height, data: color, interpolate: false, scale_factors: (1.0, 1.0) })
+        ImageData::Luma(LumaData { width, height, data: color, interpolate: false, one_bit: false, scale_factors: (1.0, 1.0) })
     } else {
-        ImageData::Rgb(RgbData { width, height, data: color, interpolate: false, scale_factors: (1.0, 1.0) })
+        ImageData::Rgb(RgbData { width, height, data: color, interpolate: false, one_bit: false, scale_factors: (1.0, 1.0) })
     };
     Placed { transform: Affine::scale(2.0), size: (width, height), decoded: Some((data, alpha)) }
 }
@@ -479,6 +479,7 @@ fn native_image_bands_preserve_channels_and_alpha() {
                 height: h,
                 data: (0..count).map(|i| ((i * 19 + 11) % 256) as u8).collect(),
                 interpolate: false,
+                one_bit: false,
                 scale_factors: (1.0, 1.0),
             });
             let placed = decoded_image((w, h), gray, color.clone(), alpha);
@@ -514,13 +515,13 @@ fn native_image_bands_validate_buffers_and_dimensions() {
     for gray in [true, false] {
         let n = if gray { 1 } else { 3 };
         assert!(image_document("short", &decoded_image(size, gray, vec![128; count * n - 1], None)).is_none());
-        for size in [(0, 1), (1, 0), (MAX_SIDE + 1, 1), (1, MAX_SIDE + 1), (MAX_SIDE, MAX_SIDE)] {
+        for size in [(0, 1), (1, 0), (MAX_IMAGE_SIDE + 1, 1), (1, MAX_IMAGE_SIDE + 1), (MAX_IMAGE_SIDE, MAX_IMAGE_SIDE)] {
             assert!(image_document("size", &decoded_image(size, gray, Vec::new(), None)).is_none());
         }
         let mut expected = vec![128.0 / 255.0; n];
         expected.push(1.0);
         for (width, height, len) in [(size.0, size.1, count - 1), (1, size.1, count), (size.0, size.1 - 1, count)] {
-            let alpha = LumaData { width, height, data: vec![0; len], interpolate: false, scale_factors: (1.0, 1.0) };
+            let alpha = LumaData { width, height, data: vec![0; len], interpolate: false, one_bit: false, scale_factors: (1.0, 1.0) };
             let doc = image_document("mask", &decoded_image(size, gray, vec![128; count * n], Some(alpha))).unwrap();
             let surface = doc.layers[0].surface().unwrap();
             for y in [0, BAND_ROWS - 1, BAND_ROWS] {
@@ -1561,7 +1562,7 @@ fn a_scan_respects_page_ranges_and_render_settings() {
 }
 
 #[test]
-fn only_a_one_image_pdf_opened_directly_keeps_the_file() {
+fn every_pdf_open_keeps_the_source_read_only() {
     let one = image_pdf(200.0, 100.0, &[(100, 50, false, "200 0 0 100 0 0")], "");
     let two = image_pdf(400.0, 300.0, &[(100, 50, false, "200 0 0 100 20 150"), (64, 64, true, "64 0 0 64 300 50")], "");
     let plain = |b: &[u8]| crate::import("f.pdf", b).unwrap().source_read_only;

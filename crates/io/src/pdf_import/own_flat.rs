@@ -37,6 +37,10 @@ pub(super) fn inspect<'a>(pdf: &'a Pdf, ctl: &Interrupt) -> Option<FlatImage<'a>
         return None;
     }
     let page = pdf.pages().first()?;
+    // A saved composite must never hide editable layers or damaged preservation data.
+    if !matches!(crate::pdf_layers::preservation_status(page), Err(crate::pdf_layers::LayeredPdfError::Absent)) {
+        return None;
+    }
     if !matches!(page.rotation(), Rotation::None) || (page.user_unit() - 1.0).abs() > 1e-6 {
         return None;
     }
@@ -197,7 +201,7 @@ pub(super) fn decode(name: &str, flat: FlatImage<'_>, budget: u64, ctl: &Interru
     bg.locks.position = true;
     doc.layers.push(bg);
     ctl.progress(1.0);
-    Ok(Some(ImportResult { warnings: Vec::new(), document: doc, source_read_only: false, preview_only: false }))
+    Ok(Some(ImportResult { warnings: Vec::new(), document: doc, source_read_only: true, preview_only: false }))
 }
 
 /// Returns `true` when `page` has no annotations that require page rendering: either `/Annots` is
