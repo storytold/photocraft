@@ -1678,14 +1678,14 @@ fn name_feather_row(command: &str, p: &mut Param) {
 /// The title of `command`'s dialog: [`title_of`] its label, or the dialog's own name where the reference application
 /// gives it one (Arbitrary opens "Rotate Canvas", #14462).
 fn dialog_title(command: &str, label: &str) -> Label {
-    if command == DUOTONE {
-        return Label::from(tl!("Duotone Options"));
-    }
     if command == "edit.defineCustomShape" {
         return Label::from(tl!("Shape Name"));
     }
     if command == "layer.new.artboardFromLayers" {
         return Label::from(tl!("New Artboard from Layers"));
+    }
+    if command == DUOTONE {
+        return Label::from(tl!("Duotone Options"));
     }
     if command == "select.modify.feather" {
         return Label::from(tl!("Feather Selection"));
