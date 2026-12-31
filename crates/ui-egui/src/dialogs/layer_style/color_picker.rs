@@ -47,9 +47,11 @@ fn color_at(app: &PhotocraftApp, parent: DialogId, key: &str) -> Result<(Srgba, 
 }
 
 /// The picker's title for a colour of an effect of `kind`, where the reference application names the effect: the
-/// Satin's swatch opens "Color Picker (Satin Color)" (#14987). `None` keeps the dialog's shared title.
+/// Satin's swatch opens "Color Picker (Satin Color)" (#14987), the Color Overlay's "Color Picker (Overlay Color)"
+/// (#14871). `None` keeps the dialog's shared title.
 fn effect_title(kind: EffectKind) -> Option<&'static str> {
     match kind {
+        EffectKind::ColorOverlay => Some(tl!("Color Picker (Overlay Color)")),
         EffectKind::Satin => Some(tl!("Color Picker (Satin Color)")),
         _ => None,
     }
