@@ -246,7 +246,7 @@ mod tests {
         let curve = [CurvePoint { input: 0.0, output: 0.0 }, CurvePoint { input: 0.33, output: 0.66 }, CurvePoint { input: 1.0, output: 1.0 }];
         let v = curve_values(Some(&curve));
         assert!(v.iter().all(|&x| x >= 0), "{v:?}");
-        assert_eq!((v[0], v[6], v[12]), (0, 746, 1000), "{v:?}");
+        assert_eq!((v[0], v[6], v[12]), (0, 857, 1000), "{v:?}");
     }
 
     /// Black (CMYK) and PANTONE 327 CVC as Photoshop writes them (psd-tools'

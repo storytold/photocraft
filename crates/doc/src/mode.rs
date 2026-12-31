@@ -169,30 +169,73 @@ impl Duotone {
     /// A Gradient Map that turns the gray composite into the printed look; displays and flat
     /// exports put it on top of a copy of the document.
     pub fn display_adjustment(&self) -> crate::Adjustment {
-        let stops = (0..=32).map(|i| {
-            let t = i as f32 / 32.0;
+        let stops = (0..=255).map(|i| {
+            let t = i as f32 / 255.0;
             (t, self.render(t))
         });
         crate::Adjustment::GradientMap { stops: stops.collect(), reverse: false, dither: false, source: None }
     }
 }
 
-/// Piecewise-linear evaluation (Photoshop's duotone curves are 13-point linear transfer curves).
+/// Natural cubic spline through `pts` (matching the reference app's smooth duotone ink curves),
+/// constant outside the first and last points. Unsorted, duplicate-input and non-finite points
+/// are normalized so every input produces a finite result.
 fn curve_eval(pts: &[CurvePoint], x: f32) -> f32 {
-    match pts {
+    if x.is_nan() {
+        return 0.0;
+    }
+    let mut clean: Vec<(f64, f64)> =
+        pts.iter().filter(|p| p.input.is_finite() && p.output.is_finite()).map(|p| (f64::from(p.input), f64::from(p.output))).collect();
+    clean.sort_by(|a, b| a.0.total_cmp(&b.0));
+    clean.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6);
+    let n = clean.len();
+    match clean.as_slice() {
         [] => x,
-        [p] => p.output,
-        _ => {
-            if x <= pts[0].input {
-                return pts[0].output;
+        [p] => p.1 as f32,
+        [a, b] => {
+            let t = f64::from(x);
+            if t <= a.0 {
+                return a.1 as f32;
             }
-            for w in pts.windows(2) {
-                if x <= w[1].input {
-                    let span = (w[1].input - w[0].input).max(1e-6);
-                    return w[0].output + (w[1].output - w[0].output) * (x - w[0].input) / span;
-                }
+            if t >= b.0 {
+                return b.1 as f32;
             }
-            pts[pts.len() - 1].output
+            let u = (t - a.0) / (b.0 - a.0);
+            (a.1 + (b.1 - a.1) * u) as f32
+        }
+        [first, .., last] => {
+            let t = f64::from(x);
+            if t <= first.0 {
+                return first.1 as f32;
+            }
+            if t >= last.0 {
+                return last.1 as f32;
+            }
+            let mut m2 = vec![0.0f64; n];
+            let mut c = vec![0.0f64; n];
+            let mut d = vec![0.0f64; n];
+            for i in 1..n - 1 {
+                let h0 = clean[i].0 - clean[i - 1].0;
+                let h1 = clean[i + 1].0 - clean[i].0;
+                let a = h0 / 6.0;
+                let b = (h0 + h1) / 3.0;
+                let cc = h1 / 6.0;
+                let r = (clean[i + 1].1 - clean[i].1) / h1 - (clean[i].1 - clean[i - 1].1) / h0;
+                let denom = b - a * c[i - 1];
+                c[i] = cc / denom;
+                d[i] = (r - a * d[i - 1]) / denom;
+            }
+            for i in (1..n - 1).rev() {
+                m2[i] = d[i] - c[i] * m2[i + 1];
+            }
+            let i = clean.windows(2).position(|w| t <= w[1].0).unwrap_or(n - 2);
+            let (x0, y0) = clean[i];
+            let (x1, y1) = clean[i + 1];
+            let h = x1 - x0;
+            let a = (x1 - t) / h;
+            let b = (t - x0) / h;
+            let y = a * y0 + b * y1 + ((a * a * a - a) * m2[i] + (b * b * b - b) * m2[i + 1]) * h * h / 6.0;
+            y as f32
         }
     }
 }
@@ -265,6 +308,10 @@ impl StackMode {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "duotone_curve_smooth_tests.rs"]
+mod duotone_curve_smooth_tests;
 
 #[cfg(test)]
 mod tests {
