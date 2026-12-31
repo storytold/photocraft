@@ -142,6 +142,17 @@ fn a_radius_is_sent_as_the_tenths_the_field_shows() {
     assert_eq!((shown(&h).as_str(), sent(&h, id, FEATHER)), ("2.5", 2.5), "a script's fraction is kept");
 }
 
+#[test]
+fn feather_radius_increases_evenly_along_the_track() {
+    let (mut h, id) = dialog(FEATHER, |_| {});
+    // The accessible rectangle includes the thumb's end margins.
+    for (share, expected) in [(0.25, 250.0), (0.5, 500.0), (0.75, 750.0)] {
+        drag_slider(&mut h, share);
+        let radius = sent(&h, id, FEATHER);
+        assert!((radius - expected).abs() < 25.0, "at {share} of the track the radius is {radius}");
+    }
+}
+
 /// A slider position kept with more digits than the field shows.
 #[test]
 fn a_remembered_radius_reopens_in_tenths_and_is_sent_that_way() {

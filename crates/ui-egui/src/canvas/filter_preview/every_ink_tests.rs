@@ -49,6 +49,27 @@ fn the_box_blur_preview_shows_every_ink_until_one_channel_is_targeted() {
     assert_eq!(channels(&app.session.active().unwrap().doc), every_ink, "OK does what the preview showed");
 }
 
+#[test]
+fn solarize_previews_the_composite_tone_of_one_ink_but_a_named_ink_uses_samples() {
+    for single in [false, true] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.background_jobs = false;
+        app.run("file.new", json!({"width": 48, "height": 32, "mode": "grayscale", "background": "white"})).unwrap();
+        app.run("image.mode.multichannel", json!({})).unwrap();
+        if single {
+            app.session.execute("channel.target", json!({"channel": 0})).unwrap();
+        }
+        let cmd = "filter.stylize.solarize";
+        let before = channels(&app.session.active().unwrap().doc);
+        crate::filter_dialog::open(&mut app, cmd).unwrap();
+        crate::dialogs::testing::show(&mut app);
+        let preview = previewed(&mut app);
+        app.run(cmd, json!({})).unwrap();
+        assert_eq!(channels(&app.session.active().unwrap().doc), preview, "single={single}");
+        assert_eq!(preview == before, single);
+    }
+}
+
 /// A converted grayscale picture has one ink and nothing else to pick in its place.
 #[test]
 fn the_box_blur_preview_shows_the_only_ink() {

@@ -1099,14 +1099,19 @@ pub(crate) fn desaturate(s: &mut Session, p: &Value) -> Result<Value> {
     use photocraft_color::{ColorMode, SampleType};
     let rgb8 = s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::U8 && d.doc.selection.is_none());
     if !rgb8 || !targets_whole_pixels(s, p) {
-        return crate::cmd::destructive_adjust(s, "Desaturate", super::table::image::image_menu::desaturate_adjustment(), p);
+        return crate::cmd::destructive_adjust(s, "Desaturate", super::table::image::image_menu::desaturate_adjustment(), p, Vec::new(), None);
     }
     let id = crate::commands::layer_param(s, p)?;
-    s.edit("Desaturate", |doc, _| {
-        let surface = crate::commands::paint_surface(doc, id, p)?;
-        desaturate_surface(surface, ColorMode::Rgb).map_err(DesaturateError::into_engine)
-    })?;
-    Ok(Value::Null)
+    let p = p.clone();
+    crate::jobs::edit_job(
+        s,
+        "Desaturate",
+        move |doc, _, _| {
+            let surface = crate::commands::paint_surface(doc, id, &p)?;
+            desaturate_surface(surface, ColorMode::Rgb).map_err(DesaturateError::into_engine)
+        },
+        |()| Value::Null,
+    )
 }
 
 /// Why [`desaturate_surface`] stopped.
@@ -1367,7 +1372,7 @@ pub(crate) fn adjust_as_filter(
             crate::extra_cmds::equalize_pixels(px, &cover, depth);
         })?;
     } else if kind == "shadowsHighlights" {
-        let sh = shadows_highlights_params(p);
+        let sh = shadows_highlights_render_params(p);
         process_surface(&mut out, None, &mut |px, r| tone::shadows_highlights(px, r.width() as usize, r.height() as usize, &sh))?;
     } else {
         let mode = surf.format().mode;
@@ -1454,12 +1459,20 @@ fn shadows_highlights(s: &mut Session, p: &Value) -> Result<Value> {
     if adjust_as_smart_filter(s, "shadowsHighlights", "Shadows/Highlights", p)? {
         return Ok(Value::Null);
     }
-    let sh = shadows_highlights_params(p);
+    let sh = shadows_highlights_render_params(p);
     rgba_edit(s, "Shadows/Highlights", p, move |px, r| tone::shadows_highlights(px, r.width() as usize, r.height() as usize, &sh))
 }
 
-/// The largest scripted Shadows/Highlights Color either way: the reference application was measured up to ±300.
-const SHADOWS_HIGHLIGHTS_COLOR_LIMIT: f32 = 300.0;
+/// Only rendering uses the wider script ranges. Other readers keep the dialog limits.
+fn shadows_highlights_render_params(p: &Value) -> ShadowsHighlights {
+    let dialog = shadows_highlights_params(p);
+    ShadowsHighlights {
+        color: num(p, "color", dialog.color).clamp(-300.0, 300.0),
+        black_clip: num(p, "blackClip", dialog.black_clip).clamp(0.0, 100.0),
+        white_clip: num(p, "whiteClip", dialog.white_clip).clamp(0.0, 100.0),
+        ..dialog
+    }
+}
 
 fn shadows_highlights_params(p: &Value) -> ShadowsHighlights {
     let d = ShadowsHighlights::default();
@@ -1470,12 +1483,10 @@ fn shadows_highlights_params(p: &Value) -> ShadowsHighlights {
         highlight_amount: num(p, "highlightAmount", d.highlight_amount).clamp(0.0, 100.0),
         highlight_tone: num(p, "highlightTone", d.highlight_tone).clamp(0.0, 100.0),
         highlight_radius: num(p, "highlightRadius", d.highlight_radius).clamp(0.0, 2500.0),
-        // A scripted Color and clips keep values past the dialog's -100..100 and 0..50, as the reference
-        // application's do (#26563); Color is bounded where the reference was measured, a negative clip acts as 0.
-        color: num(p, "color", d.color).clamp(-SHADOWS_HIGHLIGHTS_COLOR_LIMIT, SHADOWS_HIGHLIGHTS_COLOR_LIMIT),
+        color: num(p, "color", d.color).clamp(-100.0, 100.0),
         midtone: num(p, "midtone", d.midtone).clamp(-100.0, 100.0),
-        black_clip: num(p, "blackClip", d.black_clip).clamp(0.0, 100.0),
-        white_clip: num(p, "whiteClip", d.white_clip).clamp(0.0, 100.0),
+        black_clip: num(p, "blackClip", d.black_clip).clamp(0.0, 50.0),
+        white_clip: num(p, "whiteClip", d.white_clip).clamp(0.0, 50.0),
     }
 }
 
@@ -1957,7 +1968,7 @@ fn auto_bw_sample(rgba: &[[f32; 4]]) -> Vec<[f32; 3]> {
 }
 
 /// Hides `id` and everything composited above it. Returns whether `id` is in `layers`.
-fn hide_from(layers: &mut [Layer], id: photocraft_doc::LayerId) -> bool {
+pub(crate) fn hide_from(layers: &mut [Layer], id: photocraft_doc::LayerId) -> bool {
     let mut found = false;
     for l in layers.iter_mut() {
         if found || l.id == id {

@@ -290,9 +290,13 @@ fn indexed_matte_tool_seeds_use_document_encoded_rgb() {
 }
 
 #[test]
-fn only_direction_angles_get_the_dial() {
-    // Every listed command still has a degree `angle` row, so the list cannot go stale.
+fn directions_and_lens_correction_get_the_dial() {
     let mut app = new_app();
+    let cmd = "filter.lensCorrection";
+    let rows = params(&mut app, cmd, photocraft_engine::commands::find(cmd).unwrap().params);
+    let angle = rows.iter().find(|p| p.key == "angle").unwrap();
+    assert!(matches!(angle.kind, ParamKind::Angle { min, max, decimals, .. } if min <= -360.0 && max >= 360.0 && decimals >= 2));
+    // Every listed command still has a degree `angle` row, so the list cannot go stale.
     let mut has_dial = |cmd: &str| {
         let spec = photocraft_engine::commands::find(cmd).unwrap_or_else(|| panic!("{cmd} is not a command")).params;
         params(&mut app, cmd, spec).iter().any(|p| p.key == "angle" && matches!(p.kind, ParamKind::Angle { .. }))
@@ -300,10 +304,8 @@ fn only_direction_angles_get_the_dial() {
     for cmd in ANGLE_DIAL {
         assert!(has_dial(cmd), "{cmd} has no angle dial");
     }
-    // Rotation amounts and angles with another zero keep their slider.
-    for cmd in
-        ["filter.distort.twirl", "image.rotation.arbitrary", "image.crop", "filter.blurGallery.tiltShift", "filter.lensCorrection", "filter.render.flame"]
-    {
+    // Other rotation amounts and angles with another zero keep their slider.
+    for cmd in ["filter.distort.twirl", "image.rotation.arbitrary", "image.crop", "filter.blurGallery.tiltShift", "filter.render.flame"] {
         assert!(!has_dial(cmd), "{cmd}");
     }
 }
@@ -2891,4 +2893,35 @@ fn picture_frame_preview_measures_the_selection_on_the_reduced_copy() {
     doc.selection = Some(sel);
     let preview = preview_document(&doc, Some(bg), PICTURE_FRAME, &json!({"frame": 13}), 2).expect("a preview");
     assert_eq!(preview.size.width, 100);
+}
+
+const DE_INTERLACE: &str = "filter.video.deInterlace";
+const EMPTY_AREA_FRENCH: &str = "Impossible d'exécuter la commande car la zone sélectionnée est vide.";
+
+/// #28016: OK in the De-Interlace dialog on an empty layer shows the refusal in the interface language, in the status
+/// bar and in the notice, while the command's own error stays the stable English text.
+#[test]
+fn ok_on_an_empty_layer_shows_the_translated_deinterlace_refusal() {
+    let catalog = "\tCould not complete the command because the selected area is empty.\t\
+                   Impossible d'exécuter la commande car la zone sélectionnée est vide.\n";
+    let frame = |app: &mut PhotocraftApp| {
+        let ctx = app.ctx().clone();
+        crate::testing::run_ui(&ctx, Default::default(), |ui| crate::dialogs::run(app, ui));
+    };
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let steps = app.session.active().unwrap().history.past_len();
+    let language = crate::i18n::fixture_lang("fr", catalog);
+    let dialog = open(&mut app, DE_INTERLACE).expect("the dialog opens");
+    frame(&mut app);
+    frame(&mut app);
+    let ctx = app.ctx().clone();
+    crate::i18n::with_language(language, || {
+        crate::dialogs::confirm(&mut app, &ctx, dialog).ok();
+        frame(&mut app);
+    });
+    assert_eq!(app.ui.status, EMPTY_AREA_FRENCH);
+    assert!(app.ui.status_error);
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps, "no history step");
 }

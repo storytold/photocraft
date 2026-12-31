@@ -171,7 +171,7 @@ fn an_oversized_file_is_refused_by_name_and_leaves_the_fields() {
 
 /// #26563: Load… replaces a smart filter's scripted values, also where the file holds the value a row already shows.
 #[test]
-fn load_replaces_scripted_values_a_row_already_shows() {
+fn save_keeps_scripted_values_and_load_replaces_them() {
     let files = Arc::new(ScriptedFiles::held());
     let (mut h, first) = open(files.clone());
     let ctx = h.ctx.clone();
@@ -185,7 +185,12 @@ fn load_replaces_scripted_values_a_row_already_shows() {
     let made = photocraft_engine::Session::new().execute("shadowsHighlights.presets.save", shown.clone()).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let preset = dir.path().join("shown.SHH");
-    std::fs::write(&preset, photocraft_engine::paint::tile::b64_decode(made["data"].as_str().unwrap()).unwrap()).unwrap();
+    let before = fields(&h, id);
+    super::shadows_highlights_presets(h.state_mut(), &ctx, id, "save");
+    answer(&mut h, &files, &preset);
+    assert_eq!(std::fs::read(&preset).unwrap(), photocraft_engine::paint::tile::b64_decode(made["data"].as_str().unwrap()).unwrap());
+    assert_eq!(fields(&h, id), before);
+
     super::shadows_highlights_presets(h.state_mut(), &ctx, id, "load");
     answer(&mut h, &files, &preset);
 

@@ -1,16 +1,21 @@
-//! #26563: a scripted Shadows/Highlights step keeps Color past -100..100 and Black / White Clip past 0..50, as the
-//! reference application does, through the command, a smart filter and a played action step. Midtone stays
-//! clamped to -100..100, and a negative clip still acts as 0.
+//! #26563: script ranges for the command, smart filters and action steps.
+//! Only the Color endpoints, Midtone limit and Black Clip comparison have reference measurements here.
 
 use serde_json::{Value, json};
 
 use crate::Session;
+use crate::actions_cmds::ActionsExt;
 
 const SH: &str = "image.adjustments.shadowsHighlights";
 
 /// The colour patch the reference was measured on, (60, 20, 20).
-fn patch(_: i32, _: i32) -> [f32; 4] {
-    [60.0 / 255.0, 20.0 / 255.0, 20.0 / 255.0, 1.0]
+fn patch(x: i32, y: i32) -> [f32; 4] {
+    // Black and white samples keep the default RGB stretch at 0..1, as on the full test chart.
+    match (x, y) {
+        (60, 8) => [0.0, 0.0, 0.0, 1.0],
+        (61, 8) => [1.0; 4],
+        _ => [60.0 / 255.0, 20.0 / 255.0, 20.0 / 255.0, 1.0],
+    }
 }
 
 /// A darker patch of the same hue, which Shadows 100 lifts by most of its luma.
@@ -161,25 +166,52 @@ fn a_smart_filter_keeps_the_scripted_values() {
     assert!(max_diff(&filtered, &destructive(&wide)) < 2.0 / 255.0, "the smart filter renders what the command bakes in");
     assert!(max_diff(&filtered, &smart(&clamped)) > 1e-3, "the smart filter does not clamp Color and Black clip");
 
-    // Black clip 70 takes the patch to black whatever its Color, so Color is checked without a clip too.
+    // Check Color on its own so the clip cannot account for the difference.
     let color_only = smart(&json!({"color": -300, "blackClip": 0, "whiteClip": 0}));
     let color_clamped = smart(&json!({"color": -100, "blackClip": 0, "whiteClip": 0}));
     assert!(red_over_green(&color_only) < red_over_green(&color_clamped), "the smart filter does not clamp Color");
 }
 
 #[test]
+fn a_stored_70_60_filter_keeps_the_50_50_median_split() {
+    let mut s = smart_doc(greys);
+    s.execute(SH, with_shadows(json!({"blackClip": 50, "whiteClip": 50}))).unwrap();
+    let split = flat(&s);
+    assert_eq!(split[31], [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(split[32], [1.0; 4]);
+
+    // Edit the stored JSON without passing the new clip values to the adjustment command.
+    s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"blackClip": 70, "whiteClip": 60}})).unwrap();
+    let st = s.active().unwrap();
+    let photocraft_doc::LayerContent::Smart(sm) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a smart object") };
+    assert_eq!(sm.smart_filters[0].params["blackClip"], 70);
+    assert_eq!(sm.smart_filters[0].params["whiteClip"], 60);
+    assert_eq!(flat(&s), split);
+}
+
+#[test]
 fn a_played_action_step_keeps_the_scripted_values() {
-    let wide = with_shadows(json!({"color": -300, "blackClip": 70}));
+    let wide = with_shadows(json!({"color": -300, "midtone": 300, "blackClip": 70, "whiteClip": -3}));
     let mut s = doc(mixed);
     s.execute("actions.record", json!({"name": "Script ranges"})).unwrap();
     s.execute(SH, wide.clone()).unwrap();
     s.execute("actions.stop", json!({})).unwrap();
     let direct = flat(&s);
-    s.execute("edit.undo", json!({})).unwrap();
+    let saved = s.execute("actions.save", json!({"action": "Script ranges"})).unwrap();
+    assert_eq!(saved["skipped"], json!([]));
+    let mut s = doc(mixed);
+    let loaded = s.execute("actions.load", json!({"data": saved["data"]})).unwrap();
+    assert_eq!(loaded["unsupported"], json!([]));
+    let action = s.actions().list.actions().iter().find(|a| a.name == "Script ranges").unwrap();
+    assert_eq!(action.steps.len(), 1);
+    assert_eq!(action.steps[0].command, SH);
+    for key in ["color", "midtone", "blackClip", "whiteClip"] {
+        assert_eq!(action.steps[0].params[key].as_f64(), wide[key].as_f64(), "{key}");
+    }
     let played = s.execute("actions.play", json!({"action": "Script ranges"})).unwrap();
     assert!(played.get("failed").is_none(), "{played}");
     assert!(max_diff(&flat(&s), &direct) < 1e-6, "the played step applies what the command did");
-    let clamped = applied(mixed, json!({"color": -100, "blackClip": 50}));
+    let clamped = applied(mixed, json!({"color": -100, "midtone": 100, "blackClip": 50, "whiteClip": 0}));
     assert!(max_diff(&direct, &clamped) > 1e-3, "and that is not the clamped result");
 
     // The same without a clip, where only Color tells the two apart.
@@ -201,7 +233,7 @@ fn levels(px: &[[f32; 4]]) -> [f32; 3] {
 }
 
 fn near(got: [f32; 3], want: [f32; 3]) -> bool {
-    got.iter().zip(want).all(|(g, w)| (g - w).abs() <= 3.5)
+    got.iter().zip(want).all(|(g, w)| (g.round() - w).abs() <= 3.0)
 }
 
 #[test]
@@ -218,8 +250,8 @@ fn color_minus_300_turns_the_hue_over_and_the_dialog_range_stops_at_grey() {
     assert!(step < 2.0 / 255.0, "Color -101 is next to -100: {step}");
 
     // Inside the dialog's range the gain stops at grey, however strong the lift; past it the hue turns over.
-    let dark = red_over_green(&applied(dark_patch, json!({"color": -100})));
+    let dark = red_over_green(&applied(dark_patch, json!({"color": -100, "blackClip": 0, "whiteClip": 0})));
     assert!(dark >= 0.0, "Color -100 does not turn the hue over: {dark}");
-    let dark_far = red_over_green(&applied(dark_patch, json!({"color": -300})));
+    let dark_far = red_over_green(&applied(dark_patch, json!({"color": -300, "blackClip": 0, "whiteClip": 0})));
     assert!(dark_far < dark, "Color -300 goes past -100 on a strongly lifted patch: {dark_far} against {dark}");
 }

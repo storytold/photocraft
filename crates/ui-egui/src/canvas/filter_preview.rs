@@ -116,10 +116,11 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     } else {
         let (id, key, dialog_fields, fields) = {
             let d = app.framework.dialogs.get::<HostedParamDialog>()?;
-            if !d.is_previewing() {
+            let key = d.key()?.to_owned();
+            // Justification draws its preview through the font preview, and its key is no command.
+            if !d.is_previewing() || crate::type_tool::justification_dialog::owns(&key) {
                 return None;
             }
-            let key = d.key()?.to_owned();
             // The values OK runs: a document choice is its index, a colour its hex.
             let serde_json::Value::Object(fields) = crate::filter_dialog::command_params(&key, d.fields()) else { return None };
             (d.id(), key, d.fields().clone(), fields)
@@ -164,7 +165,9 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     // While every ink is targeted the view's target names the first alone, but these filters run on all of them, or on
     // a layer with pixels (#27246). The one ink of a document without another channel is that target.
     let only_ink = st.doc.is_multichannel_inks_only() && !photocraft_engine::channel_cmds::uses_multichannel_shortcuts(&st.doc);
-    let every_ink = st.channel_view.all_inks && !only_ink && photocraft_engine::channel_cmds::INK_FILTERS.contains(&cmd.as_str());
+    let every_ink = st.channel_view.all_inks
+        && photocraft_engine::channel_cmds::is_ink_filter(&cmd)
+        && (!only_ink || photocraft_engine::channel_cmds::ink_tone_filter(&cmd));
     let request = crate::filter_dialog::FilterPreviewKey {
         doc: st.doc.id,
         revision: st.revision,

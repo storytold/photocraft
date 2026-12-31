@@ -388,6 +388,10 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
         return;
     }
     let lum: Vec<f32> = px.iter().map(|q| (q[0].max(q[1]).max(q[2]) + luma([q[0], q[1], q[2]])) / 2.0).collect();
+    // The clips stretch the image the curves then lift; the neighbourhood above keeps the brightness it had (#26554).
+    if amounts {
+        clip_levels(px, p.black_clip, p.white_clip);
+    }
     let ls = (sa > 0.0).then(|| neighbourhood(&lum, w, h, p.shadow_radius));
     let share_neighbourhood = ls.is_some() && (p.highlight_radius - p.shadow_radius).abs() < 1e-3;
     let highlight = (ha > 0.0 && !share_neighbourhood).then(|| neighbourhood(&lum, w, h, p.highlight_radius));
@@ -417,9 +421,6 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
             *out = midtone(luma(adj).clamp(0.0, 1.0));
         }
     });
-    if amounts {
-        clip_levels(&mut y2, px, p.black_clip, p.white_clip);
-    }
     let color = if amounts { p.color } else { 0.0 };
     let positive_color = color >= 0.0;
     let color_gain = if positive_color { interp(&COLOR_UP, color) } else { interp(&COLOR_DOWN, -color) };
@@ -460,48 +461,114 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
     });
 }
 
-/// How many of `n` pixels a clip of `pct` percent may take: 0..=50 in the dialog, up to 100 from a script (#26563).
-/// At 100 it is `n` itself, as `n as f32` can round down past 2²⁴ pixels and leave the last level clipped.
-fn clip_target(pct: f32, n: u32) -> u32 {
-    if pct >= 100.0 { n } else { (pct.max(0.0) / 100.0 * n as f32) as u32 }
-}
-
-/// Black and White Clip: stretches the new luma so `black`% of pixels reach 0 and `white`% reach 1.
-fn clip_levels(y2: &mut [f32], px: &[[f32; 4]], black: f32, white: f32) {
+/// Apply one levels mapping to RGB before the tone curves (#26554). Count three samples for each pixel with positive alpha.
+/// When both clips are at least 50 %, keep the median split. If extended levels meet, use the old ranks for that filter.
+/// Skip the stretch if the resulting bins are less than a thousandth apart.
+fn clip_levels(px: &mut [[f32; 4]], mut black: f32, mut white: f32) {
     if black <= 0.0 && white <= 0.0 {
         return;
     }
-    let mut hist = vec![0u32; 4096];
-    let mut n = 0u32;
-    for (&y, q) in y2.iter().zip(px) {
-        if q[3] > 0.0 {
-            hist[(y.clamp(0.0, 1.0) * 4095.0).round() as usize] += 1;
+    if black.min(white) >= 50.0 {
+        threshold_at_median(px);
+        return;
+    }
+    let bin = |v: f32| (v.clamp(0.0, 1.0) * 4095.0).round() as usize;
+    let mut hist = vec![0u64; 4096];
+    let mut n = 0u64;
+    for q in px.iter().filter(|q| q[3] > 0.0) {
+        for &v in &q[..3] {
+            hist[bin(v)] += 1;
             n += 1;
         }
     }
     if n == 0 {
         return;
     }
-    let find = |pct: f32, rev: bool| -> f32 {
-        let target = clip_target(pct, n);
+    // The bin that holds the clip's value, and how many values of that bin lie outside the clip.
+    let find = |pct: f32, rev: bool| -> (usize, usize) {
+        let target = clip_rank(pct, n);
         let mut acc = 0;
         for k in 0..4096 {
             let i = if rev { 4095 - k } else { k };
-            acc += hist[i];
-            if acc > target {
-                return i as f32 / 4095.0;
+            if acc + hist[i] > target {
+                return (i, (target - acc) as usize);
             }
+            acc += hist[i];
         }
-        if rev { 0.0 } else { 1.0 }
+        (if rev { 0 } else { 4095 }, 0)
     };
-    let (lo, hi) = (if black > 0.0 { find(black, false) } else { 0.0 }, if white > 0.0 { find(white, true) } else { 1.0 });
-    // Levels that meet or cross, which a clip of 100 always gives, leave the picture unstretched: what the
-    // reference application gives there is not measured yet (#26554).
-    if hi - lo < 1e-3 {
+    let (a, b) = loop {
+        let a = if black > 0.0 { find(black, false) } else { (0, 0) };
+        let b = if white > 0.0 { find(white, true) } else { (4095, 0) };
+        if (b.0 as f32 - a.0 as f32) / 4095.0 >= 1e-3 {
+            break (a, b);
+        }
+        // For unmeasured full or crossed levels, use the ranks that existing filters used (#26554).
+        if black > 50.0 {
+            black = 50.0;
+        } else if white > 50.0 {
+            white = 50.0;
+        } else {
+            return;
+        }
+    };
+    // The bins only find the two values: the mapping takes the values themselves, so that levels a few bins apart
+    // still reach 0 and 1 and not the distance of a bin centre from them.
+    let level = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+    let value_in = |(i, rank): (usize, usize), rev: bool| -> Option<f32> {
+        let mut values: Vec<f32> = px.iter().filter(|q| q[3] > 0.0).flat_map(|q| [q[0], q[1], q[2]]).filter(|&v| bin(v) == i).map(level).collect();
+        let at = if rev { values.len().checked_sub(rank + 1)? } else { rank };
+        (at < values.len()).then(|| *values.select_nth_unstable_by(at, f32::total_cmp).1)
+    };
+    let lo = if black > 0.0 { value_in(a, false).unwrap_or(a.0 as f32 / 4095.0) } else { 0.0 };
+    let hi = if white > 0.0 { value_in(b, true).unwrap_or(b.0 as f32 / 4095.0) } else { 1.0 };
+    for q in px.iter_mut().filter(|q| q[3] > 0.0) {
+        for v in &mut q[..3] {
+            *v = ((*v - lo) / (hi - lo)).clamp(0.0, 1.0);
+        }
+    }
+}
+
+/// `pct` % (0..=100) of `n`, rounded down, with `pct` taken as the decimal it was written as: the shortest one, of two
+/// to nine places, that gives this `f32`. In floating point alone, 29 % of 3000 and 0.01 % of 30000 come out just
+/// under the whole number.
+fn clip_rank(pct: f32, n: u64) -> u64 {
+    let pct = pct.clamp(0.0, 100.0);
+    for places in 2..=9 {
+        let scale = 10u64.pow(places);
+        let units = (f64::from(pct) * scale as f64).round();
+        if (units / scale as f64) as f32 == pct {
+            return (u128::from(n) * units as u128 / (100 * u128::from(scale))) as u64;
+        }
+    }
+    (f64::from(pct) * n as f64 / 100.0) as u64
+}
+
+/// Clips of 50 % each: half of the channel values of the opaque pixels go to 0 and half to 1. The median is taken
+/// from the values themselves, not from histogram bins, so two levels are told apart however close they are. The
+/// median level joins the smaller side, which is the split nearest to half and half; an image of one level has no
+/// side to send anywhere and is left alone.
+fn threshold_at_median(px: &mut [[f32; 4]]) {
+    let level = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+    let opaque = px.iter().filter(|q| q[3] > 0.0).count();
+    let mut values: Vec<f32> = Vec::with_capacity(opaque * 3);
+    values.extend(px.iter().filter(|q| q[3] > 0.0).flat_map(|q| [q[0], q[1], q[2]]).map(level));
+    if values.is_empty() {
         return;
     }
-    for y in y2.iter_mut() {
-        *y = ((*y - lo) / (hi - lo)).clamp(0.0, 1.0);
+    let middle = values.len() / 2;
+    let median = *values.select_nth_unstable_by(middle, f32::total_cmp).1;
+    let below = values.iter().filter(|&&v| v < median).count();
+    let above = values.iter().filter(|&&v| v > median).count();
+    if below == 0 && above == 0 {
+        return;
+    }
+    let median_is_white = below >= above;
+    for q in px.iter_mut().filter(|q| q[3] > 0.0) {
+        for v in &mut q[..3] {
+            let l = level(*v);
+            *v = if l > median || (median_is_white && l == median) { 1.0 } else { 0.0 };
+        }
     }
 }
 
@@ -535,12 +602,31 @@ mod tests {
     }
 
     #[test]
-    fn a_full_clip_takes_every_pixel_whatever_the_count() {
-        // 4097 × 4097 opaque pixels round down as an f32.
-        for n in [1, 121 * 121, 4097 * 4097, u32::MAX] {
+    fn a_full_clip_ranks_all_visible_channel_samples() {
+        for n in [1, 3 * 4097 * 4097, u64::MAX] {
             for pct in [100.0, 250.0] {
-                assert_eq!(clip_target(pct, n), n, "{pct} % of {n}");
+                assert_eq!(clip_rank(pct, n), n);
             }
+        }
+    }
+
+    #[test]
+    fn crossed_script_clips_keep_the_existing_levels() {
+        let source = [[0.125, 0.5, 0.875, 1.0], [0.25, 0.625, 1.0, 0.5], [0.375, 0.75, 0.0, 1.0], [0.5, 0.0, 1.0, 0.0]];
+        let clip = |black, white| {
+            let mut px = source;
+            clip_levels(&mut px, black, white);
+            px
+        };
+        let split = [[0.0, 1.0, 1.0, 1.0], [0.0, 1.0, 1.0, 0.5], [0.0, 1.0, 0.0, 1.0], source[3]];
+        for (black, white) in [(50.0, 50.0), (70.0, 60.0), (100.0, 50.0), (50.0, 100.0)] {
+            assert_eq!(clip(black, white), split, "{black}/{white}");
+        }
+        // At 70/29 the two ranks select the same sample even though the percentages add to less than 100.
+        for (black, white) in [(70.0_f32, 40.0_f32), (40.0, 70.0), (70.0, 29.0), (100.0, 0.0), (0.0, 100.0)] {
+            let old = clip(black.min(50.0), white.min(50.0));
+            assert_ne!(old, source);
+            assert_eq!(clip(black, white), old, "{black}/{white}");
         }
     }
 
@@ -640,6 +726,10 @@ mod tests {
 #[cfg(test)]
 #[path = "shadows_highlights_clip_gate_tests.rs"]
 mod clip_gate_tests;
+
+#[cfg(test)]
+#[path = "shadows_highlights_clip_stretch_tests.rs"]
+mod clip_stretch_tests;
 
 #[cfg(test)]
 #[path = "shadows_highlights_large_radius_tests.rs"]

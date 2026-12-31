@@ -2,8 +2,9 @@
 //! Selection, Stroke Path, Fill Path, Clipping Path, Transform Path, Define Custom Shape and Make
 //! Work Path. Each is a `ParamDialog` opened through `dialogs::params::open_param`, which gives it
 //! the remembered-values key `photocraft.<command>`. Fill Path remembers every row (#29250) and Stroke
-//! Path its Simulate Pressure (#10527). Clipping Path's Flatness opens at the document's (#29185); every
-//! other row opens at its default.
+//! Path its Simulate Pressure (#10527). Make Selection's Feather Radius and Anti-aliased open with the
+//! values the engine keeps for `path.toSelection` (#29272) and Clipping Path's Flatness at the document's
+//! (#29185); every other row opens at its default.
 
 use craft::ui::contract::Bind;
 use craft::ui::dialog::Alert;
@@ -77,10 +78,11 @@ fn make_selection_params(app: &PhotocraftApp) -> Vec<Param> {
     if !has_selection {
         mode = mode.disabled_options(["add", "subtract", "intersect"]);
     }
+    let (feather, anti_alias) = photocraft_engine::vector_cmds::make_selection_values(&app.session);
     vec![
         Param::section(tl!("Rendering").to_string()),
-        number("feather", "Feather Radius:", (0.0, 250.0), 0.0, 1).unit_label(tl!("pixels")).alert_without_unit(),
-        plain("antiAlias", "Anti-aliased", ParamKind::bool(true)),
+        number("feather", "Feather Radius:", (0.0, 250.0), feather, 1).unit_label(tl!("pixels")).alert_without_unit(),
+        plain("antiAlias", "Anti-aliased", ParamKind::bool(anti_alias)),
         Param::section(tl!("Operation").to_string()),
         mode,
     ]
@@ -442,7 +444,7 @@ fn command_params(app: &PhotocraftApp, result: &ParamResult) -> Option<Value> {
 
 /// Each of the dialog's four operations is the History step Selection Change (#12917, #29288). Only a
 /// step this run added is renamed: `revision` is from before it.
-fn name_make_selection_step(app: &mut PhotocraftApp, revision: Option<u64>) {
+pub(crate) fn name_make_selection_step(app: &mut PhotocraftApp, revision: Option<u64>) {
     if let Some(st) = app.session.active_mut().filter(|st| Some(st.revision) != revision) {
         st.history.set_current_label("Selection Change");
     }

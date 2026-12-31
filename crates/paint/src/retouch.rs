@@ -456,6 +456,11 @@ pub fn color_replacement_area(stroke: &Stroke) -> u64 {
     dabs_area(stroke, &crate::dabs_with(stroke, crate::dynamics::DabGenerator::new(&stroke.brush, 1.0).for_color_replacement()), 0)
 }
 
+/// [`dab_stroke_area`] of the dabs [`apply_dab_stroke_at_press`] paints.
+pub fn dab_stroke_area_at_press(stroke: &Stroke, halo: i32) -> u64 {
+    dabs_area(stroke, &crate::dabs_with(stroke, crate::dynamics::DabGenerator::new(&stroke.brush, 1.0).at_press()), halo)
+}
+
 fn dabs_area(stroke: &Stroke, ds: &[crate::Dab], halo: i32) -> u64 {
     let ctx = crate::BrushContext::new(&stroke.brush);
     let b = ds.iter().fold(Rect::EMPTY, |r, d| r.union(&ctx.dab_rect(d, false)));
@@ -482,6 +487,20 @@ pub fn apply_dab_stroke(
     effect: impl FnMut(&mut Region, &Footprint),
 ) -> Result<Rect, StrokeTooLarge> {
     apply_dab_stroke_opts(target, stroke, selection, lock_transparency, halo, DabStrokeMode::Plain, effect)
+}
+
+/// [`apply_dab_stroke`] with the first dab laid at the press ([`crate::dynamics::DabGenerator::at_press`]),
+/// for the retouching tools: their live stroke has no finishing preview, so a first dab held for
+/// the stroke's direction would not show until the pointer moves on.
+pub fn apply_dab_stroke_at_press(
+    target: &mut Surface,
+    stroke: &Stroke,
+    selection: Option<&Surface>,
+    lock_transparency: bool,
+    halo: i32,
+    effect: impl FnMut(&mut Region, &Footprint),
+) -> Result<Rect, StrokeTooLarge> {
+    apply_dab_stroke_opts(target, stroke, selection, lock_transparency, halo, DabStrokeMode::AtPress, effect)
 }
 
 /// Run Color Replacement dabs, which leave the stroke's very end open
@@ -522,6 +541,8 @@ pub fn background_eraser_half_tip(limits: crate::replace::Limits) -> bool {
 #[derive(PartialEq, Eq)]
 enum DabStrokeMode {
     Plain,
+    /// [`Plain`](Self::Plain) with the first dab laid at the press.
+    AtPress,
     ColorReplacement {
         /// Footprints carry their modulation map ([`Footprint::mods`]).
         mods: bool,
@@ -541,6 +562,7 @@ fn apply_dab_stroke_opts(
     let ds = match mode {
         DabStrokeMode::BackgroundEraser => crate::dabs_with(stroke, crate::dynamics::DabGenerator::new(&stroke.brush, 1.0).for_background_eraser()),
         DabStrokeMode::ColorReplacement { .. } => crate::dabs_with(stroke, crate::dynamics::DabGenerator::new(&stroke.brush, 1.0).for_color_replacement()),
+        DabStrokeMode::AtPress => crate::dabs_with(stroke, crate::dynamics::DabGenerator::new(&stroke.brush, 1.0).at_press()),
         DabStrokeMode::Plain => dabs(stroke),
     };
     if ds.is_empty() {

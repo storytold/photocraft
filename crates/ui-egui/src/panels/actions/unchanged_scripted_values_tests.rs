@@ -132,9 +132,11 @@ fn a_changed_row_or_reset_sends_its_own_value() {
 #[test]
 fn a_played_step_with_its_dialog_on_keeps_the_scripted_values() {
     let mut direct = app();
+    direct.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     direct.run(SH, scripted()).unwrap();
 
     let mut app = app();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     let mut action = Action::new("Wide", vec![ActionStep::new(SH, scripted())]);
     action.dialogs.insert(0);
     app.session.actions_mut().list.push(action).unwrap();
@@ -145,9 +147,8 @@ fn a_played_step_with_its_dialog_on_keeps_the_scripted_values() {
     assert_keeps(&sent(&app, id), &scripted(), &PAST);
     confirm(&mut app, id).unwrap();
     draw(&mut app);
-    let (command, applied) = app.session.journal.iter().rfind(|(id, _)| id == SH).unwrap();
-    assert_keeps(applied, &scripted(), &PAST);
-    assert_eq!(pixels(&app), pixels(&direct), "{command} applies what the recorded step does");
+    assert_keeps(&smart(&app).2, &scripted(), &PAST);
+    assert_eq!(pixels(&app), pixels(&direct), "the played step matches the direct command");
 }
 
 #[test]

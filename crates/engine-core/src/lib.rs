@@ -284,6 +284,8 @@ pub struct Session {
     pub(crate) staged_tool_preset_brush_base: Option<(String, photocraft_paint::BrushSettings)>,
     /// Log of executed commands (for action recording and debugging).
     pub journal: Vec<(String, Value)>,
+    /// A composite filter is running inline on its individual Multichannel plates.
+    filtering_all_inks: bool,
     /// What each filter last ran with, by command id (#27720).
     pub(crate) last_runs: std::collections::HashMap<String, filters::LastRun>,
     /// Text layer changed by the last journal entry, for folding Type tool keystrokes.
@@ -450,6 +452,10 @@ pub struct Session {
     /// document, source read-only)`. The shell takes them with [`Session::take_held_open`].
     held_opens: Vec<(u64, Document, bool)>,
     next_held_open: u64,
+    /// The identity of the file an interactive open of a raw read, taken from the handle the import decoded
+    /// (`(id, identity)`): the open's result names it, and the shell takes it with [`Session::take_source_file`].
+    source_files: Vec<(u64, photocraft_io::FileIdentity)>,
+    next_source_file: u64,
     pub(crate) pending_preflights: Vec<jobs::PendingPsdPreflight>,
     next_pending_preflight: u64,
     /// Shared native memory supervision, owned and stopped by the last session using it.
@@ -490,7 +496,11 @@ mod clear_guides_greyed_tests;
 #[cfg(test)]
 mod clone_source_closed_document_tests;
 #[cfg(test)]
+mod clouds_multichannel_tests;
+#[cfg(test)]
 mod compare_before_image_tests;
+#[cfg(test)]
+mod deinterlace_empty_layer_tests;
 #[cfg(test)]
 mod deinterlace_modes_tests;
 #[cfg(test)]
@@ -540,6 +550,8 @@ mod image_assets_question_mark_tests;
 #[cfg(test)]
 mod locked_group_child_message_tests;
 #[cfg(test)]
+mod minimum_empty_layer_tests;
+#[cfg(test)]
 mod minimum_lock_transparency_tests;
 #[cfg(test)]
 mod minimum_radius_limits_tests;
@@ -565,6 +577,8 @@ mod reduce_noise_empty_layer_tests;
 mod save_selection_name_text_tests;
 #[cfg(test)]
 mod save_selection_soft_edge_tests;
+#[cfg(test)]
+mod smart_object_bicubic_variants_tests;
 #[cfg(test)]
 mod smart_object_interpolation_preference_tests;
 #[cfg(test)]
