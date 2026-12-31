@@ -877,6 +877,10 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
             ));
         }
     };
+    if move_contents && (dx, dy) != (0, 0) {
+        let l = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+        check_translated_layer_bounds(l, dx, dy, true, cmd)?;
+    }
     let shift = s.edit(step, |doc, _| {
         if move_contents && (dx, dy) != (0, 0) {
             let snapshot = doc.clone();
@@ -1024,6 +1028,81 @@ fn resolve_several_preset_dims(doc: &Document, ids: &[LayerId], preset: Option<&
     Ok(Some(if lowest.rect.width() > lowest.rect.height() { (long, short) } else { (short, long) }))
 }
 
+fn check_translated_rect(rect: Rect, dx: i32, dy: i32, cmd: &str) -> Result<()> {
+    if rect.is_empty() {
+        return Ok(());
+    }
+    let ok = i32::try_from(i64::from(rect.x0) + i64::from(dx)).is_ok()
+        && i32::try_from(i64::from(rect.y0) + i64::from(dy)).is_ok()
+        && i32::try_from(i64::from(rect.x1) + i64::from(dx)).is_ok()
+        && i32::try_from(i64::from(rect.y1) + i64::from(dy)).is_ok();
+    if !ok {
+        return Err(bad(
+            cmd,
+            format!(
+                "moving the artboard contents by ({dx}, {dy}) puts pixels outside the 32-bit range; move it in smaller steps or pass \"moveContents\": false"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn check_layer_attachments(l: &Layer, dx: i32, dy: i32, cmd: &str) -> Result<()> {
+    use photocraft_compose::bounds::content_bounds;
+    if let Some(m) = &l.mask
+        && m.linked
+    {
+        check_translated_rect(content_bounds(&m.surface), dx, dy, cmd)?;
+    }
+    if let Some(v) = l.video.as_ref() {
+        for f in v.frames.iter().chain(v.original_frames.iter().flatten()) {
+            check_translated_rect(content_bounds(f), dx, dy, cmd)?;
+        }
+    }
+    if let Some(g) = l.generative.as_ref() {
+        for v in &g.variations {
+            check_translated_rect(content_bounds(v), dx, dy, cmd)?;
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a content move that would push any moved surface or nested artboard rect outside the
+/// 32-bit integer range, where `Rect::translate` would saturate and drop raster pixels.
+fn check_translated_layer_bounds(l: &Layer, dx: i32, dy: i32, is_root: bool, cmd: &str) -> Result<()> {
+    use photocraft_compose::bounds::content_bounds;
+    if (dx, dy) == (0, 0) {
+        return Ok(());
+    }
+    check_layer_attachments(l, dx, dy, cmd)?;
+    match &l.content {
+        LayerContent::Raster(s) => check_translated_rect(content_bounds(s), dx, dy, cmd)?,
+        LayerContent::Text(t) => {
+            if let Some(c) = &t.cache {
+                check_translated_rect(content_bounds(c), dx, dy, cmd)?;
+            }
+        }
+        LayerContent::Group(g) => {
+            if !is_root && let Some(a) = &g.artboard {
+                check_translated_rect(a.rect, dx, dy, cmd)?;
+            }
+            for c in &g.children {
+                check_translated_layer_bounds(c, dx, dy, false, cmd)?;
+            }
+        }
+        LayerContent::Smart(sm) => {
+            if let Some(c) = &sm.cache {
+                check_translated_rect(content_bounds(c), dx, dy, cmd)?;
+            }
+            if let Some(m) = &sm.filter_mask {
+                check_translated_rect(content_bounds(&m.surface), dx, dy, cmd)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn plan_several_targets(
     doc: &Document,
     ids: &[LayerId],
@@ -1036,7 +1115,8 @@ fn plan_several_targets(
     let has_geometry = edits.iter().any(Option::is_some) || preset_dims.is_some();
     let mut targets = Vec::with_capacity(ids.len());
     for id in ids {
-        let old = doc.layer(*id).and_then(Layer::artboard).ok_or(EngineError::NoLayer(*id))?.rect;
+        let layer = doc.layer(*id).ok_or(EngineError::NoLayer(*id))?;
+        let old = layer.artboard().ok_or(EngineError::NoLayer(*id))?.rect;
         let [ox, oy, ow, oh] = xywh(old);
         let (bw, bh) = preset_dims.unwrap_or((ow, oh));
         let rect = if has_geometry { board_rect(cmd, [px.unwrap_or(ox), py.unwrap_or(oy), width.unwrap_or(bw), height.unwrap_or(bh)])? } else { old };
@@ -1053,6 +1133,9 @@ fn plan_several_targets(
                 ));
             }
         };
+        if move_contents && (dx, dy) != (0, 0) {
+            check_translated_layer_bounds(layer, dx, dy, true, cmd)?;
+        }
         targets.push((rect, dx, dy));
     }
     Ok(targets)

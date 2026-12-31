@@ -218,4 +218,46 @@ fn command_with_layers_supports_x_y_preset_contents_and_atomic_refusal() {
     let n = s.active().unwrap().history.entries().len();
     assert!(s.execute("layer.artboard.set", json!({"layers": [low.0, high.0], "preset": "No Such Preset", "background": "black"})).is_err());
     assert_eq!(s.active().unwrap().history.entries().len(), n);
+
+    // Moving contents whose translated pixel bounds would pass i32::MAX refuses atomically (both multi-board and single-board).
+    s.edit("paint-right", |doc, _| {
+        doc.layer_mut(low_child).unwrap().surface_mut().unwrap().fill_rect(Rect::new(450, 210, 460, 230), &[0.0, 1.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let n = s.active().unwrap().history.entries().len();
+    let low_rect_before = s.active().unwrap().doc.layer(low).unwrap().artboard().unwrap().rect;
+    let high_rect_before = s.active().unwrap().doc.layer(high).unwrap().artboard().unwrap().rect;
+    let child_bounds_before = s.active().unwrap().doc.layer(low_child).unwrap().surface().unwrap().content_bounds();
+    let far_x = i64::from(i32::MAX) - 10;
+    assert!(s.execute("layer.artboard.set", json!({"layers": [high.0, low.0], "x": far_x, "width": 10, "resizeLayers": true})).is_err());
+    assert!(s.execute("layer.artboard.set", json!({"layer": low.0, "x": far_x, "width": 10})).is_err());
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.layer(low).unwrap().artboard().unwrap().rect, low_rect_before);
+    assert_eq!(st.doc.layer(high).unwrap().artboard().unwrap().rect, high_rect_before);
+    assert_eq!(st.doc.layer(low_child).unwrap().surface().unwrap().content_bounds(), child_bounds_before);
+    assert_eq!(st.history.entries().len(), n);
+}
+
+#[test]
+fn locked_board_above_lowest_keeps_single_board_behaviour() {
+    let (mut h, low, high) = two_boards(LOW_RECT, HIGH_RECT, false);
+    h.state_mut().run("layer.select", json!({"layer": high.0})).unwrap();
+    h.state_mut().run("layer.select", json!({"layer": low.0, "mode": "add"})).unwrap();
+    assert_eq!(h.state().session.active().unwrap().active_layer, Some(low));
+    h.state_mut()
+        .session
+        .edit("lock", |doc, _| {
+            doc.layer_mut(high).unwrap().locks.position = true;
+            Ok(())
+        })
+        .unwrap();
+    h.run_steps(3);
+
+    // Active layer is `low`; `high` above it is position-locked, so Properties falls back to
+    // single-board editing and leaves the locked `high` board unchanged.
+    type_into(&mut h, "Width", "450");
+    assert_eq!(board(&h, low).rect, Rect::new(100, 200, 550, 800));
+    assert_eq!(board(&h, high).rect, HIGH_RECT, "locked higher board must stay unchanged");
+    assert_eq!(last_history(&h).as_deref(), Some("Edit Artboard"));
 }
