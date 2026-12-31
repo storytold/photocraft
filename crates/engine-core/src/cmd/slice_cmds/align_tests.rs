@@ -201,13 +201,16 @@ fn a_refused_call_leaves_a_floating_piece_floating() {
         ("slice.align", json!({"slices": ids, "edge": "middle"})),
         ("slice.align", json!({"slices": ids})),
         ("slice.align", json!({"edge": "left"})),
+        ("slice.align", json!({"edge": "left", "slices": 1})),
         ("slice.align", Value::Null),
         ("slice.distribute", json!({"slices": [ids[0], ids[1]], "edge": "left"})),
         ("slice.distribute", json!({"slices": ids, "edge": "spacingVertical"})),
         ("slice.distribute", json!({"slices": ids, "edge": "middle"})),
         ("slice.distribute", json!({"edge": "left"})),
+        ("slice.distribute", json!({"edge": "left", "slices": 1})),
         ("slice.distribute", Value::Null),
     ] {
+        assert!(matches!(s.precheck(cmd, &params), Err(EngineError::BadParams { .. })), "{cmd} {params}");
         let err = s.execute(cmd, params.clone()).unwrap_err();
         assert!(matches!(err, EngineError::BadParams { .. }), "{cmd} {params}: {err:?}");
         let st = s.active().unwrap();
@@ -218,20 +221,48 @@ fn a_refused_call_leaves_a_floating_piece_floating() {
 }
 
 #[test]
-fn locked_slices_refuse_the_call_as_disabled_whatever_its_params_and_keep_a_floating_piece() {
-    let (mut s, ids) = doc_with(&[P, Q, R]);
-    s.execute("view.lockSlices", json!({"on": true})).unwrap();
-    float_a_piece(&mut s);
-    let past = s.active().unwrap().history.past_len();
-    for params in [json!({"slices": ids, "edge": "left"}), json!({"slices": ids, "edge": "middle"})] {
-        for cmd in ["slice.align", "slice.distribute"] {
-            let err = s.execute(cmd, params.clone()).unwrap_err();
-            assert!(matches!(err, EngineError::Disabled(..)), "{cmd} {params}: {err:?}");
-            let st = s.active().unwrap();
-            assert!(crate::float_cmds::floating(st).is_some(), "{cmd} {params}: the selection still floats");
-            assert_eq!(st.history.past_len(), past, "{cmd} {params}: no history step");
+fn locked_or_empty_slices_stay_disabled_and_keep_a_floating_piece() {
+    for locked in [true, false] {
+        let (mut s, ids) = doc_with(if locked { &[P, Q, R] } else { &[] });
+        if locked {
+            s.execute("view.lockSlices", json!({"on": true})).unwrap();
+        }
+        float_a_piece(&mut s);
+        let past = s.active().unwrap().history.past_len();
+        for params in [
+            json!({}),
+            json!({"edge": "left"}),
+            json!({"slices": 1, "edge": "left"}),
+            json!({"slices": ids, "edge": "left"}),
+            json!({"slices": ids, "edge": "middle"}),
+        ] {
+            for cmd in ["slice.align", "slice.distribute"] {
+                assert!(matches!(s.precheck(cmd, &params), Err(EngineError::Disabled(..))), "{cmd} {params}");
+                let err = s.execute(cmd, params.clone()).unwrap_err();
+                assert!(matches!(err, EngineError::Disabled(..)), "{cmd} {params}: {err:?}");
+                let st = s.active().unwrap();
+                assert!(crate::float_cmds::floating(st).is_some(), "{cmd} {params}: the selection still floats");
+                assert_eq!(st.history.past_len(), past, "{cmd} {params}: no history step");
+            }
         }
     }
+}
+
+#[test]
+fn align_uses_the_first_stored_match_and_keeps_distinct_ids_in_request_order() {
+    let (mut s, ids) = doc_with(&[P, Q, R]);
+    s.edit("load a duplicate ID", |doc, _| {
+        let mut duplicate = doc.slices.get(ids[2]).unwrap().clone();
+        duplicate.rect = ltrb(B);
+        doc.slices.list.push(duplicate);
+        Ok(())
+    })
+    .unwrap();
+    let result = s.execute("slice.align", json!({"edge": "left", "slices": [ids[2], ids[0], ids[2], ids[1]]})).unwrap();
+    let order: Vec<_> = result["slices"].as_array().unwrap().iter().map(|row| row["slice"].as_u64().unwrap()).collect();
+    assert_eq!(order, [ids[2], ids[0], ids[1]].map(u64::from));
+    assert_eq!(rect_of(&s, ids[2]), Rect::new(P[0], R[1], P[0] + R[2] - R[0], R[3]));
+    assert_eq!(s.active().unwrap().doc.slices.list.last().unwrap().rect, ltrb(B));
 }
 
 #[test]

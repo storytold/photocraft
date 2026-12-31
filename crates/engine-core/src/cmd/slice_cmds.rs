@@ -8,6 +8,7 @@
 //! without a history step of their own (the change is implied by the edit that moved the layer).
 //! Slices are addressed by stored id (`"slice"`) or by their displayed number (`"number"`).
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use photocraft_doc::slices::{self, ResolvedSlice, Slice, SliceKind, SliceOrigin};
@@ -807,14 +808,19 @@ impl Unmoved {
 fn user_slices(s: &Session, p: &Value, cmd: &str, min: usize) -> Result<Vec<(u32, Rect)>> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let a = p.get("slices").and_then(Value::as_array).ok_or_else(|| bad(cmd, "give \"slices\":[id…] (the selected user slices)"))?;
-    let mut out: Vec<(u32, Rect)> = Vec::new();
+    let mut by_id = HashMap::new();
+    for slice in &d.doc.slices.list {
+        by_id.entry(slice.id).or_insert(slice);
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
     for v in a {
         let id = crate::commands::u32_id(cmd, "slices", v)?;
-        let sl = d.doc.slices.get(id).ok_or_else(|| bad(cmd, format!("no slice with id {id}")))?;
+        let sl = by_id.get(&id).ok_or_else(|| bad(cmd, format!("no slice with id {id}")))?;
         if sl.origin != SliceOrigin::User {
             return Err(bad(cmd, format!("slice {id} is not a user slice; promote it first")));
         }
-        if !out.iter().any(|(o, _)| *o == id) {
+        if seen.insert(id) {
             out.push((id, sl.rect));
         }
     }
@@ -837,8 +843,14 @@ fn on_canvas(s: &Session, moved: Vec<(u32, Rect)>, cmd: &str) -> Result<Vec<(u32
 fn apply_rects(s: &mut Session, label: &str, moved: Vec<(u32, Rect)>, cmd: &str) -> Result<Value> {
     let report: Vec<Value> = moved.iter().map(|(id, r)| json!({"slice": id, "rect": [r.x0, r.y0, r.width(), r.height()]})).collect();
     s.edit(label, |doc, _| {
-        for (id, r) in moved {
-            doc.slices.get_mut(id).ok_or_else(|| bad(cmd, "slice vanished"))?.rect = r;
+        let mut pending: HashMap<_, _> = moved.into_iter().collect();
+        for slice in &mut doc.slices.list {
+            if let Some(rect) = pending.remove(&slice.id) {
+                slice.rect = rect;
+            }
+        }
+        if !pending.is_empty() {
+            return Err(bad(cmd, "slice vanished"));
         }
         Ok(())
     })?;
@@ -930,11 +942,11 @@ pub(crate) fn precheck_position(s: &Session, id: &str, p: &Value) -> Result<()> 
         "slice.distribute" => distributed,
         _ => return Ok(()),
     };
-    if !p.get("slices").is_some_and(Value::is_array) {
-        return Err(bad(id, "give \"slices\":[id…] (the selected user slices)"));
-    }
     if has_slices(s).is_err() {
         return Ok(());
+    }
+    if !p.get("slices").is_some_and(Value::is_array) {
+        return Err(bad(id, "give \"slices\":[id…] (the selected user slices)"));
     }
     plan(s, p).map(|_| ())
 }
@@ -1105,7 +1117,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "slice.distribute",
             "Distribute Slices",
             &[],
-            r##"{"slices":[id…] (at least 3 user slices),"edge":"top|verticalCenter|bottom|left|horizontalCenter|right"} (the outer slices stay, the others' edges or centres are evenly spaced; half pixels round down; "vertical", "horizontal", "spacingVertical" and "spacingHorizontal" are refused as not supported yet) → {slices:[{slice,rect:[x,y,w,h]}]}"##,
+            r##"{"slices":[id…] (at least 3 user slices),"edge":"top|verticalCenter|bottom|left|horizontalCenter|right"} (the outer slices stay, the others' edges or centres are evenly spaced; positive fractional start positions round down; a negative fractional start position is refused and no slices move; "vertical", "horizontal", "spacingVertical" and "spacingHorizontal" are refused as not supported yet) → {slices:[{slice,rect:[x,y,w,h]}]}"##,
             has_slices,
             distribute
         ),
