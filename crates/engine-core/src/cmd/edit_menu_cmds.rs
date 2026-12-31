@@ -89,7 +89,7 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
     }
     let mut channel = channel.filter(|target| prev.is_none_or(|prev| !surf_eq(channel_surface(&st.doc, target), channel_surface(prev, target))));
     // Auto Tone and Auto Contrast on the composite of a Multichannel image made of inks change the inks, not the
-    // Background. Fade follows the one ink that changed; it cannot blend several, so it is off then.
+    // Background. These adjustments offer Fade only for a single changed ink.
     if matches!(id, "image.autoTone" | "image.autoContrast") && crate::channel_cmds::target_of(&run) == Target::Pixels && st.doc.is_multichannel_inks_only() {
         let mut changed = (0..st.doc.channels.len())
             .map(FadeTarget::Channel)
@@ -328,6 +328,7 @@ fn surface_of(doc: &Document, target: FadeTarget) -> Option<&Surface> {
         FadeTarget::Pixels(id) => doc.layer(id)?.surface(),
         FadeTarget::Mask(id) => doc.layer(id)?.mask.as_ref().map(|m| &m.surface),
         FadeTarget::Channel(i) => doc.channels.get(i).map(|c| &c.surface),
+        FadeTarget::Inks => None, // Expanded into individual channels by fade_job.
         FadeTarget::QuickMask => doc.quick_mask.as_ref().map(|c| &c.surface),
     }
 }
@@ -337,6 +338,7 @@ fn surface_of_mut(doc: &mut Document, target: FadeTarget) -> Option<&mut Surface
         FadeTarget::Pixels(id) => doc.layer_mut(id)?.surface_mut(),
         FadeTarget::Mask(id) => doc.layer_mut(id)?.mask.as_mut().map(|m| &mut m.surface),
         FadeTarget::Channel(i) => doc.channels.get_mut(i).map(|c| &mut c.surface),
+        FadeTarget::Inks => None, // Expanded into individual channels by fade_job.
         FadeTarget::QuickMask => doc.quick_mask.as_mut().map(|c| &mut c.surface),
     }
 }

@@ -27,10 +27,14 @@ pub(super) fn can_fade(s: &Session) -> std::result::Result<(), String> {
     {
         return Err("Fade is not available after a Smart Filter: use the filter's Blending Options in the Layers panel".into());
     }
-    if surface_of(&st.doc, f.target).is_none() {
+    let exists = match f.target {
+        FadeTarget::Inks => st.doc.channels.iter().any(|c| c.spot.is_some()),
+        target => surface_of(&st.doc, target).is_some(),
+    };
+    if !exists {
         return Err(match f.target {
             FadeTarget::Pixels(_) | FadeTarget::Mask(_) => "the faded layer no longer exists".into(),
-            FadeTarget::Channel(_) | FadeTarget::QuickMask => "the faded channel no longer exists".into(),
+            FadeTarget::Channel(_) | FadeTarget::Inks | FadeTarget::QuickMask => "the faded channel no longer exists".into(),
         });
     }
     Ok(())
@@ -60,7 +64,7 @@ fn fades_as_fill(mode: BlendMode) -> bool {
 /// Fill ([`photocraft_compose::psblend::composite_fill`]): the alpha is the mix's, and a pixel
 /// transparent before or after the step comes out as the mix leaves it.
 pub fn fade_surface(before: &Surface, after: &mut Surface, area: Rect, mode: BlendMode, opacity: f32) -> Result<()> {
-    fade_surface_in(before, after, area, mode, opacity, None)
+    fade_surface_in(before, after, area, mode, opacity, None, false)
 }
 
 /// [`fade_surface`] for a step that ran inside `selection` (grey coverage, document pixels): a
@@ -68,7 +72,7 @@ pub fn fade_surface(before: &Surface, after: &mut Surface, area: Rect, mode: Ble
 /// before)`, so pixels the selection kept out of the step stay as they are (#15603). Normal and
 /// Dissolve need no weight: outside the step `after` is `before`, and a pixel blended with itself
 /// is unchanged in those modes only.
-pub fn fade_surface_in(before: &Surface, after: &mut Surface, area: Rect, mode: BlendMode, opacity: f32, selection: Option<&Surface>) -> Result<()> {
+fn fade_surface_in(before: &Surface, after: &mut Surface, area: Rect, mode: BlendMode, opacity: f32, selection: Option<&Surface>, ink: bool) -> Result<()> {
     let fmt = after.format();
     let n = fmt.channels();
     let k = opacity.clamp(0.0, 1.0);
@@ -110,7 +114,7 @@ pub fn fade_surface_in(before: &Surface, after: &mut Surface, area: Rect, mode: 
     // 16- and 32-bit, Grayscale, Lab and CMYK weren't measured (#13807) and keep the mix.
     let as_fill = k < 1.0 && fades_as_fill(mode) && fmt.mode == ColorMode::Rgb && fmt.sample == SampleType::U8;
     let mut tmp = crate::allocation::filled(n, 0.0f32, "fading pixels")?;
-    let plain = mode == BlendMode::Normal || n == 1;
+    let plain = mode == BlendMode::Normal || (n == 1 && !ink);
     // The selection over `area` (its first channel is the coverage); only a blend mode reads it.
     let coverage = match selection {
         Some(sel) if !plain => Some((crate::allocation::read_region(sel, area, "fading pixels")?, sel.channels().max(1))),
@@ -127,6 +131,13 @@ pub fn fade_surface_in(before: &Surface, after: &mut Surface, area: Rect, mode: 
             let s = if s <= 0.0 && pa != pb { 1.0 } else { s };
             if s <= 0.0 {
                 // Outside the selection the step left the pixel alone; so does Fade.
+                continue;
+            }
+            if ink {
+                // Inks store coverage (1 is black). Blend the tones, then mix back in ink space.
+                let tone = |v: f32| [1.0 - v, 1.0 - v, 1.0 - v, 1.0];
+                let blended = photocraft_color::blend::composite(mode, tone(pb[0]), tone(pa[0]), 1.0);
+                pa[0] = pb[0] + (1.0 - blended[0] - pb[0]) * k * s;
                 continue;
             }
             let rb = to_rgba(&fmt, pb);
@@ -147,13 +158,18 @@ pub fn fade_surface_in(before: &Surface, after: &mut Surface, area: Rect, mode: 
     Ok(())
 }
 
-/// What Edit › Fade with `p` blends: the layer, mask or channel of the last step, its pixels
-/// before it, the area to blend, the mode, the opacity and the selection the step ran in.
-struct FadeJob {
+/// One layer, mask or channel with its own pixels and bounds before the step.
+struct FadePlane {
     target: FadeTarget,
-    label: String,
     before: Surface,
     area: Rect,
+}
+
+/// Every plane of the last step shares one blend, preview and history state.
+struct FadeJob {
+    planes: Vec<FadePlane>,
+    inks: bool,
+    label: String,
     mode: BlendMode,
     opacity: f32,
     /// The document's selection, which is the step's: changing the selection disables Fade. `None`
@@ -203,24 +219,40 @@ fn fade_job(s: &Session, p: &Value) -> Result<FadeJob> {
     let mode = parse_blend(str_or(p, "mode", "normal")).ok_or_else(|| bad(cmd, "unknown blend mode"))?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let prev = before_state(st, &src).ok_or_else(|| bad(cmd, "no previous state"))?;
-    let before = before_surface(&prev, src.target).ok_or_else(|| EngineError::Other("the layer or channel did not exist before this step".into()))?;
     let base = fade_base(s).ok_or(EngineError::NoDocument)?;
-    let now = surface_of(&base, src.target).ok_or_else(|| EngineError::Other("the faded layer or channel no longer exists".into()))?;
-    if now.format() != before.format() {
-        return Err(EngineError::Other("can't fade a step that changed the layer's pixel format".into()));
+    let inks = src.target == FadeTarget::Inks;
+    let mut planes = Vec::new();
+    let mut add = |target| -> Result<()> {
+        let before = before_surface(&prev, target).ok_or_else(|| EngineError::Other("the layer or channel did not exist before this step".into()))?;
+        let now = surface_of(&base, target).ok_or_else(|| EngineError::Other("the faded layer or channel no longer exists".into()))?;
+        if now.format() != before.format() {
+            return Err(EngineError::Other("can't fade a step that changed the layer's pixel format".into()));
+        }
+        // A uniform mask can change every pixel without storing a single tile.
+        let area = if before.default_pixel() != now.default_pixel() { st.doc.bounds() } else { before.content_bounds().union(&now.content_bounds()) };
+        planes.push(FadePlane { target, before, area });
+        Ok(())
+    };
+    if inks {
+        for (i, channel) in base.channels.iter().enumerate() {
+            if channel.spot.is_some() {
+                add(FadeTarget::Channel(i))?;
+            }
+        }
+    } else {
+        add(src.target)?;
     }
-    // A uniform mask can change every pixel without storing a single tile. In that case
-    // the content bounds are empty, but Fade must still blend across the canvas.
-    let area = if before.default_pixel() != now.default_pixel() { st.doc.bounds() } else { before.content_bounds().union(&now.content_bounds()) };
     // A step that changed the whole layer whatever was selected has no selection to weigh by.
     let selection = if src.ignored_selection { None } else { st.doc.selection.clone() };
-    Ok(FadeJob { target: src.target, label: src.label, before, area, mode, opacity, selection })
+    Ok(FadeJob { planes, inks, label: src.label, mode, opacity, selection })
 }
 
 fn apply_fade(doc: &mut Document, j: &FadeJob) -> Result<()> {
-    let surf = surface_of_mut(doc, j.target).ok_or_else(|| EngineError::Other("the faded layer or channel no longer exists".into()))?;
-    fade_surface_in(&j.before, surf, j.area, j.mode, j.opacity, j.selection.as_ref())?;
-    surf.prune();
+    for plane in &j.planes {
+        let surf = surface_of_mut(doc, plane.target).ok_or_else(|| EngineError::Other("the faded layer or channel no longer exists".into()))?;
+        fade_surface_in(&plane.before, surf, plane.area, j.mode, j.opacity, j.selection.as_ref(), j.inks)?;
+        surf.prune();
+    }
     Ok(())
 }
 

@@ -2460,7 +2460,9 @@ impl Session {
         let checkpoint = self.docs.get(index).cloned().ok_or(EngineError::NoDocument)?;
         let action_history = self.action_history.clone();
         let journal_mark = self.journal.len();
-        let fade = self.edit_state.fade.clone();
+        let filter = crate::channel_cmds::INK_FILTERS.contains(&id);
+        // Only a new Fade from this filter can represent its inks. Keep the old one for rollback.
+        let fade = if filter { self.edit_state.fade.take() } else { self.edit_state.fade.clone() };
         // A plate's step can mark a recording automation's (`note_step_origin`); a rollback drops that step.
         let provenance =
             self.recording.target.and_then(|(_, idx)| crate::actions_cmds::ActionsExt::actions(self).list.action(idx).map(|a| (idx, a.automation)));
@@ -2490,11 +2492,13 @@ impl Session {
                 if let Some(st) = self.docs.get_mut(index).filter(|d| d.doc.id == checkpoint.doc.id) {
                     st.channel_view.all_inks = true;
                 }
-                if crate::channel_cmds::INK_FILTERS.contains(&id) {
+                if filter {
                     let own_key = params.get("coalesce").and_then(Value::as_str).is_none();
                     self.journal_inks_as_one_step(journal_mark, own_key);
-                    // Fade holds the last ink alone: fading it would shift the colours (#27246).
-                    self.edit_state.fade = None;
+                    // All plates share one history record. Its before state covers every ink (#29252).
+                    if let Some(f) = &mut self.edit_state.fade {
+                        f.target = crate::edit_menu_cmds::FadeTarget::Inks;
+                    }
                 }
                 Ok(Started::Done(last))
             }
