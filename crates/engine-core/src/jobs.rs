@@ -93,6 +93,9 @@ pub struct JobId(pub u64);
 pub struct JobCtx {
     shared: Arc<Shared>,
     fast_filter_preview: bool,
+    /// Until when a render with this context waits for a plug-in its folder is still loading
+    /// ([`JobCtx::for_interface_thread`]); `None`: as long as the load runs.
+    plugin_deadline: Option<std::time::Instant>,
 }
 
 #[derive(Default)]
@@ -180,7 +183,28 @@ impl JobCtx {
     /// A context for an interactive filter's first frame. It shares cancellation with
     /// the caller. Normal command jobs and the full preview use the default context.
     pub fn for_fast_filter_preview(&self) -> Self {
-        Self { shared: self.shared.clone(), fast_filter_preview: true }
+        Self { shared: self.shared.clone(), fast_filter_preview: true, plugin_deadline: self.plugin_deadline }
+    }
+
+    /// A context for a render that runs on the interface thread with nothing to cancel it (a dialog reading the
+    /// pixels below a smart filter): it waits for a plug-in whose folder is still loading at most
+    /// [`crate::silent_path::WAIT`] in all, then treats it as missing. Commands that write the result keep the
+    /// default context, which waits for the folder.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn for_interface_thread() -> Self {
+        Self { plugin_deadline: Some(std::time::Instant::now() + crate::silent_path::WAIT), ..Self::default() }
+    }
+
+    /// The web build loads no folder in the background, so there is nothing to wait for.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn for_interface_thread() -> Self {
+        Self::default()
+    }
+
+    /// See [`Self::for_interface_thread`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn plugin_deadline(&self) -> Option<std::time::Instant> {
+        self.plugin_deadline
     }
 
     pub(crate) fn fast_filter_preview(&self) -> bool {
@@ -647,6 +671,8 @@ struct Running {
     coalesce: Option<String>,
     color_restrict: Option<crate::color_channels::Restriction>,
     filter_mask_layer: Option<LayerId>,
+    /// The type layer rasterized for this job, brought back unless the job is applied (#30213).
+    unrasterize: Option<Box<crate::filters::one_step::Unrasterize>>,
     /// The document's layer selection when the job started: applying targets it, not whatever
     /// got selected meanwhile (a Type click does that without editing the document, #7366).
     layers: Option<LayerSelection>,
@@ -814,10 +840,20 @@ pub enum Started {
     Job(JobId),
 }
 
-/// Commands that never edit the active document, allowed while a job runs on it.
+/// Commands that never edit the active document, or check the document they name themselves, allowed while a job runs on
+/// the active one.
 fn independent_of_document(id: &str) -> bool {
     const PREFIXES: &[&str] = &["jobs.", "tools.", "view.", "window.", "help.", "brush.presets.", "gradient.presets."];
-    const IDS: &[&str] = &["file.new", "file.close", "file.closeAll", "edit.preferences", "edit.colorSettings", "edit.keyboardShortcuts", "edit.menus"];
+    const IDS: &[&str] = &[
+        "file.new",
+        "file.close",
+        "file.closeAll",
+        "file.setContentCredentials",
+        "edit.preferences",
+        "edit.colorSettings",
+        "edit.keyboardShortcuts",
+        "edit.menus",
+    ];
     PREFIXES.iter().any(|p| id.starts_with(p)) || IDS.contains(&id)
 }
 
@@ -835,6 +871,7 @@ fn import_path(
     expected: Option<&SourceFingerprint>,
     ctl: &photocraft_raster::Interrupt,
     opened: &mut Option<photocraft_io::FileIdentity>,
+    raw_source: Option<&mut Option<Vec<u8>>>,
 ) -> std::result::Result<(photocraft_io::ImportResult, bool), photocraft_io::IoError> {
     let expected = match expected {
         None => None,
@@ -843,7 +880,7 @@ fn import_path(
     };
     // Bounded reads, and a clear error for a file larger than memory (#375); a PSD/PSB is
     // streamed from the open file instead of being read whole.
-    photocraft_io::import_file_for_open_verified(name, std::path::Path::new(path), expected, opts, ctl, opened)
+    photocraft_io::import_verified_with_raw_source(name, std::path::Path::new(path), expected, opts, ctl, opened, raw_source)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -854,6 +891,7 @@ fn import_path(
     _: Option<&SourceFingerprint>,
     _: &photocraft_raster::Interrupt,
     _: &mut Option<photocraft_io::FileIdentity>,
+    _: Option<&mut Option<Vec<u8>>>,
 ) -> std::result::Result<(photocraft_io::ImportResult, bool), photocraft_io::IoError> {
     Err(photocraft_io::IoError::Read(format!("cannot open paths on the web: {path}")))
 }
@@ -896,7 +934,7 @@ pub fn run<T: Send + 'static>(
     let authorization = s.authorize.or_else(|| RENDER_AUTHORIZATION.with(std::cell::Cell::get));
     let _authorization = AuthorizationScope::enter(authorization);
     // The job's document: stored paths it follows are resolved against it on any thread.
-    let document = s.active().and_then(|d| d.path.as_deref()).map(std::path::PathBuf::from);
+    let document = s.active().and_then(|d| d.link_path()).map(std::path::PathBuf::from);
     let _document = crate::doc_path::scope(document.as_deref());
     if !s.jobs.threaded() {
         let t = work(&s.jobs.inline.clone().unwrap_or_default())?;
@@ -955,7 +993,7 @@ pub fn run_stepped<T: Send + 'static>(
         return run(s, label, lock_document, move |ctx| drive(work, ctx), apply);
     }
     let authorization = s.authorize.or_else(|| RENDER_AUTHORIZATION.with(std::cell::Cell::get));
-    let document = s.active().and_then(|d| d.path.as_deref()).map(std::path::PathBuf::from);
+    let document = s.active().and_then(|d| d.link_path()).map(std::path::PathBuf::from);
     let mut job = new_job(s, label, lock_document, authorization, document.clone(), apply)?;
     let (label_w, mut work) = (label.to_string(), work);
     // The slices run under the requesting session's authority and document, as a worker would.
@@ -1023,6 +1061,7 @@ fn new_job<T: Send + 'static>(
         coalesce: s.coalesce_request.clone(),
         color_restrict: s.color_restrict,
         filter_mask_layer: s.filter_mask_layer,
+        unrasterize: None,
         layers,
         rx: None,
         stepper: None,
@@ -1063,7 +1102,7 @@ pub fn edit_job_then<R: Send + 'static>(
     let label_owned = label.to_string();
     let (restrict, filter_mask_layer) = (s.color_restrict, s.filter_mask_layer);
     // Meant for this edit: held until it lands, or another document's next edit would use it up.
-    let (sampler_map, symmetry_map) = (s.sampler_map.take(), s.symmetry_map.take());
+    let (sampler_map, symmetry_map, canvas_step) = (s.sampler_map.take(), s.symmetry_map.take(), s.canvas_step.take());
     run(
         s,
         label,
@@ -1076,7 +1115,7 @@ pub fn edit_job_then<R: Send + 'static>(
             Ok((doc, active, r))
         },
         move |s, (doc, new_active, r)| {
-            (s.sampler_map, s.symmetry_map) = (sampler_map, symmetry_map);
+            (s.sampler_map, s.symmetry_map, s.canvas_step) = (sampler_map, symmetry_map, canvas_step);
             s.edit_after_calibration(&label_owned, move |d, active| {
                 *d = doc;
                 *active = new_active;
@@ -1176,6 +1215,7 @@ pub fn import_options(prefs: &crate::prefs::Preferences) -> photocraft_io::Impor
         max_group_depth: prefs.file_handling.rasterize_svg_groups_deeper_than as usize,
         demosaic: prefs.raw_defaults.demosaic.method(),
         keep_raw: false,
+        camera_matching: prefs.raw_defaults.camera_matching(),
         ignore_rotation: prefs.file_handling.ignore_rotation_metadata,
         pdf_dpi: prefs.file_handling.pdf_dpi,
         pdf_pages: match (prefs.file_handling.pdf_first_page, prefs.file_handling.pdf_last_page) {
@@ -1261,6 +1301,9 @@ pub struct PendingPsdPreflight {
     /// command's job on the held source, so it still opens as a smart object, not as File › Open's
     /// document.
     pub smart_object: bool,
+    /// The absolute path of the file Open as Smart Object read: Edit Contents resolves the contents'
+    /// relative links against it (#12239).
+    pub origin: Option<String>,
 }
 
 impl Session {
@@ -1513,8 +1556,9 @@ impl Session {
         opts.psd_approved_estimate = approved_estimate;
         let test_memory_scope = photocraft_io::memory::TestMemoryScope::capture();
         enum WorkResult {
-            // The import, whether it is damaged, and what its Document Fonts folder gave.
-            Decoded(Box<(photocraft_io::ImportResult, bool)>, crate::document_fonts::Activation),
+            // The import, whether it is damaged, the native RAW source kept for the opening
+            // preset, and what its Document Fonts folder gave.
+            Decoded(Box<(photocraft_io::ImportResult, bool)>, Option<Vec<u8>>, crate::document_fonts::Activation),
             PreflightNeeded { required: u64, soft_limit: u64, hard_limit: u64, available_ram: Option<u64>, source: OpenSource, fingerprint: SourceFingerprint },
         }
         self.start_job_with_spawn(
@@ -1548,7 +1592,7 @@ impl Session {
                         ctx.progress(0.02, "Decoding");
                         let res = ctx.stage(0.02, 0.95, "Decoding", |ctl| photocraft_io::import_for_open_with(&name_w, &bytes, &opts, ctl));
                         match res {
-                            Ok(imported) => WorkResult::Decoded(Box::new(imported), Default::default()),
+                            Ok(imported) => WorkResult::Decoded(Box::new(imported), None, Default::default()),
                             Err(photocraft_io::IoError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram }) if confirm_damage => {
                                 // The buffer cannot change while it is decoded, so the identity
                                 // captured before reading is still exact.
@@ -1571,9 +1615,12 @@ impl Session {
                         });
                         ctx.check()?;
                         let mut opened = None;
-                        let res = ctx.stage(0.0, 0.95, "Decoding", |ctl| import_path(&name_w, &p, &opts, expected_fingerprint.as_ref(), ctl, &mut opened));
+                        let mut raw_source = None;
+                        let res = ctx.stage(0.0, 0.95, "Decoding", |ctl| {
+                            import_path(&name_w, &p, &opts, expected_fingerprint.as_ref(), ctl, &mut opened, confirm_damage.then_some(&mut raw_source))
+                        });
                         match res {
-                            Ok(imported) => WorkResult::Decoded(Box::new(imported), fonts),
+                            Ok(imported) => WorkResult::Decoded(Box::new(imported), raw_source, fonts),
                             Err(photocraft_io::IoError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram }) if confirm_damage => {
                                 // This identity is the one read from the handle that was
                                 // estimated, and the verified import refused a handle that is
@@ -1593,7 +1640,7 @@ impl Session {
 
                 match &outcome {
                     WorkResult::PreflightNeeded { .. } => Ok(outcome),
-                    WorkResult::Decoded(imported, _) => {
+                    WorkResult::Decoded(imported, ..) => {
                         ctx.progress(0.95, "Preparing layers");
                         warm_layer_bounds(&imported.0.document, || ctx.check())?;
                         if crate::type_extra_cmds::has_type_layers(&imported.0.document) {
@@ -1623,6 +1670,7 @@ impl Session {
                         available_ram,
                         confirm_damage,
                         smart_object: false,
+                        origin: None,
                     })?;
                     Ok(json!({
                         "pendingPreflight": id,
@@ -1635,7 +1683,7 @@ impl Session {
                         "uncertainCapacityWarning": uncertain_capacity,
                     }))
                 }
-                WorkResult::Decoded(imported, document_fonts) => {
+                WorkResult::Decoded(imported, raw_source, document_fonts) => {
                     let (mut r, damaged) = *imported;
                     r.warnings.extend(document_fonts.warnings);
                     let document_fonts = document_fonts.families;
@@ -1652,6 +1700,7 @@ impl Session {
                     let id = s.documents().get(index).ok_or(EngineError::NoDocument)?.doc.id;
                     if let Some(st) = s.active_mut() {
                         st.source_read_only = r.source_read_only;
+                        st.opening_raw_source = raw_source.map(Arc::new);
                     }
                     Ok(json!({"document": index, "docId": id.0, "name": name_a, "warnings": r.warnings, "color": color, "documentFonts": document_fonts}))
                 }
@@ -1847,6 +1896,28 @@ impl Session {
         self.cancel_job_unless(id, true)
     }
 
+    /// Bring the type layer `before` holds back if job `id` is cancelled or fails.
+    pub(crate) fn unrasterize_unless_applied(&mut self, id: JobId, before: crate::filters::one_step::Unrasterize) {
+        if let Some(job) = self.jobs.running.iter_mut().find(|job| job.id == id) {
+            job.unrasterize = Some(Box::new(before));
+        }
+    }
+
+    /// The type layers the running jobs would bring back.
+    pub(crate) fn kept_type_layers(&mut self) -> impl Iterator<Item = &mut crate::filters::one_step::Unrasterize> {
+        self.jobs.running.iter_mut().filter_map(|job| job.unrasterize.as_deref_mut())
+    }
+
+    /// Keeps every place that names a journal entry by its position right after the entry at `at` went out.
+    pub(crate) fn journal_entry_removed(&mut self, at: usize) {
+        crate::type_edit_steps::shift_folded(self, at, false);
+        let marks = self.recording.target.iter_mut().map(|(start, _)| start);
+        let files = self.recording.script_files.iter_mut().flat_map(|(start, end)| std::iter::once(start).chain(end));
+        for position in marks.chain(files).filter(|position| **position > at) {
+            *position -= 1;
+        }
+    }
+
     /// Cancel job `id`; with `finished`, not once its worker has produced its result.
     fn cancel_job_unless(&mut self, id: JobId, finished: bool) -> std::result::Result<(), CancelRefused> {
         let Some(i) = self.jobs.running.iter().position(|r| r.id == id) else { return Err(CancelRefused::NotRunning) };
@@ -2025,24 +2096,50 @@ impl Session {
         // The offer belongs to this one dispatch. Early errors drop it locally, including
         // authorization, validation, floating-selection and admission failures.
         let live_commit = self.live_commit.take();
-        self.sync_scratch_state();
+        if !crate::commands::layer_style_rejects_background(id) {
+            self.sync_scratch_state();
+        }
         self.sync_mask_overlays();
-        // A refused Exact conversion, Fill or Fill Path must also undo its automatic floating-selection drop:
-        // their refusals (a palette that doesn't fit, a pattern too large to render, memory) say the
-        // document was not changed. The fill keys run Fill, so its refusals are theirs too (#27910).
-        // Crystallize and Reduce Noise too, for their empty-layer refusal (#27719, #31760): `admit`
+        // A refused Exact conversion, Fill, Fill Path, Replace Color, Warp or Content-Aware Scale must also undo
+        // its automatic floating-selection drop: their refusals (a palette that doesn't fit, a pattern too large
+        // to render, an empty target layer, memory, a generative layer) say the document was not changed. The
+        // fill keys run Fill, so its refusals are theirs too (#27910).
+        // The filters that need pixels too, for their empty-layer refusal (#27719, #30223, #31760): `admit`
         // judges the layer before the drop, and a drop that could not allocate a tile can leave it empty.
         // Trim too: `admit` judges the Background before the drop, and the dropped piece can make it cover
         // the canvas, which Trim then refuses (#26687).
+        // Merge Channels too: it refuses its sources in the command, and closes nothing when it does (#32099).
         let requires_pixels = crate::filters::requires_pixels(id);
-        // Posterize too: a piece dropped beside the canvas can leave its layer empty (#25893).
-        let posterize = id == crate::adjust_cmds::POSTERIZE_ID;
+        // Minimum too: a piece cut away can leave its layer empty only once placed, which it then refuses (#30898).
+        let minimum = id == crate::filters::MINIMUM_ID;
+        // Posterize, Selective Color and Threshold: a piece dropped beside the canvas can leave its layer empty (#25893, #34355).
+        let adjustment = matches!(id, crate::adjust_cmds::POSTERIZE_ID | crate::adjust_cmds::SELECTIVE_COLOR_ID | crate::adjust_cmds::THRESHOLD_ID);
+        // Displace too, for its refusal of a map file that is not 8 bits per channel (#29512), which
+        // leaves the document as it was. And the video frame commands that check pixels: the dropped piece can put the
+        // frame back to its footage, which Duplicate and Restore then refuse, and Reload Frame refuses a file it can't read.
+        // New Video Layer from File too: it refuses an unnumbered still after the drop (#30185).
         let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
             || matches!(id, "edit.fill" | "path.fill")
             || crate::channel_cmds::FILL_KEY_IDS.contains(&id)
+            || id == "edit.transform.warp"
+            || id == "edit.contentAwareScale"
+            // Make Selection refuses a mask that does not fit in memory (#29268).
+            || crate::cmd::vector_cmds::MAKE_SELECTION_IDS.contains(&id)
+            // Checked Contract can also refuse an enlarged mask after the piece drops.
+            || (id == "select.modify.contract" && params.get("applyAtCanvasBounds").and_then(Value::as_bool) == Some(true))
+            || id == crate::adjust_cmds::REPLACE_COLOR_ID
             || id == "image.trim"
+            || id == "channel.merge"
             || requires_pixels
-            || posterize
+            || minimum
+            || adjustment
+            || id == "filter.distort.displace"
+            || crate::video_cmds::PIXEL_CHECKED_IDS.contains(&id)
+            || id == "layer.videoLayers.newVideoLayerFromFile"
+            // A Levels preset load or Levels Auto refuses a damaged preset file, an unknown algorithm or a canvas
+            // too large to analyse.
+            || id == "levels.presets.load"
+            || id == "levels.auto"
         {
             self.active.and_then(|index| {
                 self.docs
@@ -2075,7 +2172,9 @@ impl Session {
                 Err(EngineError::Other(format!("`{id}` failed with an internal error (logged)")))
             });
         if let Err(error) = &result
-            && (!requires_pixels || matches!(error, EngineError::Other(why) if why == crate::filters::SELECTED_AREA_EMPTY))
+            && (!(requires_pixels || minimum)
+                || matches!(error, EngineError::Other(why) if (requires_pixels && why == crate::filters::SELECTED_AREA_EMPTY)
+                    || (minimum && why == crate::filters::MINIMUM_EMPTY)))
             && let Some((index, state, action_history)) = checkpoint
             && self.docs.get(index).is_some_and(|current| current.doc.id == state.doc.id)
         {
@@ -2083,6 +2182,12 @@ impl Session {
             // UI state keyed by it (Tile Bounds, type sizes, the Type convert label) would be lost.
             *self.docs[index] = state.into_inner();
             self.action_history = action_history;
+        }
+        // The image staged for Vanishing Point's next call belongs to this one dispatch: the command takes
+        // it, and a call refused before it runs (a mode or depth, a target, a job, bad params) must not
+        // leave it for a later call, which may be on another document.
+        if id == crate::vp_cmds::VP {
+            self.vanishing_paste = None;
         }
         self.sync_mask_overlays();
         result
@@ -2103,11 +2208,25 @@ impl Session {
         if let Some(gate) = self.authorize {
             gate(id, &params)?;
         }
+        let mut params = params;
+        // Color Halftone fills the values a call leaves out from the session's last run, for the run and its journal
+        // entry, so the next call reads them there too (#27341). A played action step keeps today's defaults for the
+        // values it leaves out: #27341 changes the scripted run, not actions saved before it.
+        // A droplet runs a saved action's steps too, raising `batch_depth` rather than `playing` (autocraft-bot on #27741).
+        if id == crate::filters::COLOR_HALFTONE && self.recording.playing == 0 && self.recording.batch_depth == 0 {
+            let asked = params.clone();
+            crate::filters::supply_last_halftone_values(self.slot_or_default::<crate::filters::LastHalftoneValues>(), &mut params);
+            // The gate judged the request as asked; it judges the values that will run as well, also before any side
+            // effect: a refusal leaves a floating selection floating.
+            if let Some(gate) = self.authorize.filter(|_| params != asked) {
+                gate(id, &params)?;
+            }
+        }
         // Whether this request runs under automation's gate: its step, journaled now or when its
         // job is applied, marks the recording that owns it as automation's.
         let automation = self.authorize.is_some();
         let _authorization = AuthorizationScope::enter(self.authorize);
-        let _document = crate::doc_path::scope(self.active().and_then(|d| d.path.as_deref()).map(std::path::Path::new));
+        let _document = crate::doc_path::scope(self.active().and_then(|d| d.link_path()).map(std::path::Path::new));
         if let Some(started) = crate::filters::rasterize_then_filter(self, id, &params, background) {
             return started;
         }
@@ -2148,7 +2267,6 @@ impl Session {
                 return Ok(Started::Done(v));
             }
         }
-        let mut params = params;
         if id == "image.adjustments.gradientMap" || id == "layer.newAdjustmentLayer.gradientMap" {
             // Capture once for both execution and its journal entry, including jobs that finish later.
             use crate::adjust_params::{gradient_map_default_source, gradient_map_swatches, supply_gradient_map_source};
@@ -2176,6 +2294,10 @@ impl Session {
         }
         // Pixel commands follow the Channels panel target unless the caller names one.
         let run_params = self.admit(id, spec, &params)?;
+        // A refusal must not apply a new History budget and prune undo states.
+        if crate::commands::layer_style_rejects_background(id) {
+            self.sync_scratch_state();
+        }
         // This UI-only disclosure preference applies to both `execute` and `start`:
         // desktop UI normally calls `start`, even for synchronous Layer Style commands.
         // The layer the command will change, named as the command accepts it (id or name), else the
@@ -2196,7 +2318,7 @@ impl Session {
             None
         };
         let expand_new_fx = crate::commands::layer_panel_option(self, "expandNewEffects", true);
-        self.coalesce_request = params.get("coalesce").and_then(Value::as_str).map(str::to_string);
+        self.coalesce_request = self.shared_step.clone().or_else(|| params.get("coalesce").and_then(Value::as_str).map(str::to_string));
         self.color_restrict = crate::channel_cmds::color_restriction(self, id, &run_params);
         self.filter_mask_layer = crate::channel_cmds::filter_mask_layer(self, id, &run_params);
         self.jobs.spawn = background;
@@ -2214,6 +2336,9 @@ impl Session {
         // error instead of taking the app down. `edit` only commits a document after its closure
         // returns, so the documents are unchanged.
         self.live_commit = live_commit.filter(|live| live.cmd == id);
+        // Resolved now: the command can change what these names mean, as a copy that activates its destination.
+        let started =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hooks.start_params.iter().find_map(|resolve| resolve(self, id, &params)))).ok().flatten();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (spec.run)(self, &run_params)))
             .unwrap_or_else(|_| Err(EngineError::Other(format!("`{id}` failed with an internal error (logged); the document is unchanged"))));
         self.live_commit = None;
@@ -2245,6 +2370,9 @@ impl Session {
             self.note_pixel_change(doc.id, *revision);
         }
         if r.is_ok() {
+            if let Some(started) = started {
+                params = started;
+            }
             // The hooks rewrite a copy, kept once all of them have run: one that panics part way
             // leaves the params as the command ran with, never half rewritten, for the journal.
             let mut rewritten = params.clone();
@@ -2327,14 +2455,30 @@ impl Session {
     /// turn, as one history step, and give back the last plate's result. A failure on any plate
     /// leaves the document as it was. Runs inline: a plate's filter or stroke finishes before the
     /// next starts, so a job-capable command is not started in the background here.
-    fn dispatch_on_each_ink(&mut self, id: &str, params: Value, inks: &[usize]) -> Result<Started> {
+    fn dispatch_on_each_ink(&mut self, id: &str, mut params: Value, inks: &[usize]) -> Result<Started> {
         let index = self.active.ok_or(EngineError::NoDocument)?;
         let checkpoint = self.docs.get(index).cloned().ok_or(EngineError::NoDocument)?;
         let action_history = self.action_history.clone();
         let journal_mark = self.journal.len();
+        let fade = self.edit_state.fade.clone();
+        // A plate's step can mark a recording automation's (`note_step_origin`); a rollback drops that step.
+        let provenance =
+            self.recording.target.and_then(|(_, idx)| crate::actions_cmds::ActionsExt::actions(self).list.action(idx).map(|a| (idx, a.automation)));
         // One key for the plates, so their edits share a step; a key the caller gave stays theirs.
         let key =
             params.get("coalesce").and_then(Value::as_str).map_or_else(|| format!("inks:{id}:{:?}:{}", checkpoint.doc.id, checkpoint.revision), str::to_string);
+        // Clouds / Difference Clouds without an explicit seed draw one shared pattern across every ink (#30235),
+        // passed via `DRAWN_SEED` so the journal and recorded actions keep no seed.
+        if matches!(id, "filter.render.clouds" | "filter.render.differenceClouds")
+            && params.get("seed").and_then(Value::as_f64).is_none_or(|n| (n.round() as i64 as u32) == 0)
+            // A supplied seed the renderer would reject (zero, or past u32) is drawn over once for the whole run.
+            && params.get(crate::filters_ext::DRAWN_SEED).and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()).is_none_or(|v| v == 0)
+        {
+            if !params.is_object() {
+                params = json!({});
+            }
+            params[crate::filters_ext::DRAWN_SEED] = json!(crate::filters_ext::fresh_seed());
+        }
         let mut last = Value::Null;
         // Each plate is a single-channel target while its command runs, so it isn't fanned out again.
         if let Some(st) = self.active_mut() {
@@ -2346,6 +2490,12 @@ impl Session {
                 if let Some(st) = self.docs.get_mut(index).filter(|d| d.doc.id == checkpoint.doc.id) {
                     st.channel_view.all_inks = true;
                 }
+                if crate::channel_cmds::INK_FILTERS.contains(&id) {
+                    let own_key = params.get("coalesce").and_then(Value::as_str).is_none();
+                    self.journal_inks_as_one_step(journal_mark, own_key);
+                    // Fade holds the last ink alone: fading it would shift the colours (#27246).
+                    self.edit_state.fade = None;
+                }
                 Ok(Started::Done(last))
             }
             Err(e) => {
@@ -2353,12 +2503,34 @@ impl Session {
                     // In place: the document keeps its identity (`Tracked::source`), as in `dispatch`'s rollback.
                     **slot = checkpoint.into_inner();
                     self.action_history = action_history;
+                    // The inks that ran left a Fade of their own; the one from before fits the document again.
+                    self.edit_state.fade = fade;
                 }
                 // A plate that was kept before another failed is not a step of the recording.
                 self.journal.truncate(journal_mark);
+                if let Some((idx, automation)) = provenance {
+                    let _ = crate::actions_cmds::ActionsExt::actions_mut(self).list.set_automation(idx, automation);
+                }
                 Err(e)
             }
         }
+    }
+
+    /// A filter that ran on every ink is one step without a channel: played in another document it
+    /// finds the inks there, which may be fewer (#27246). `own_key`: the caller gave no history key.
+    fn journal_inks_as_one_step(&mut self, mark: usize, own_key: bool) {
+        if self.journal.len() <= mark {
+            return;
+        }
+        let Some((id, mut params)) = self.journal.pop() else { return };
+        if let Some(object) = params.as_object_mut() {
+            object.remove("target");
+            if own_key {
+                object.remove("coalesce");
+            }
+        }
+        self.journal.truncate(mark);
+        self.journal.push((id, params));
     }
 
     fn run_on_inks(&mut self, id: &str, params: &Value, inks: &[usize], key: &str, last: &mut Value) -> Result<()> {
@@ -2479,7 +2651,17 @@ impl Session {
                 }
             }
         }));
+        // Color Halftone's last values are those of the last run that succeeded, wherever it ran: a step of a played
+        // action leaves no entry in the journal, but still is the run the next scripted call repeats.
+        if id == crate::filters::COLOR_HALFTONE {
+            crate::filters::remember_halftone_values(self, &params);
+        }
         if !journal || crate::actions_record::keeps_nothing(id, &params) {
+            return;
+        }
+        // Clear Smart Filters refused by Lock All left the document as it was: replayed on an unlocked smart object,
+        // a recorded step would clear its filters, which the recording never did.
+        if crate::smart_cmds::clear_does_nothing(self, id, &params) && before.kept(self) {
             return;
         }
         crate::filters::note_run(self, id, &params);
@@ -2682,6 +2864,11 @@ impl Session {
         // Every terminal path invalidates a preview, including worker errors, cancellation
         // and discarded results whose document was closed or changed.
         self.live_commit = None;
+        if !matches!(outcome, JobOutcome::Done(_))
+            && let Some(before) = &job.unrasterize
+        {
+            before.restore(self);
+        }
         let (state, result, error) = match &outcome {
             JobOutcome::Done(v) if reports_partial(&job.command) && v.get("cancelled").and_then(Value::as_bool) == Some(true) => {
                 ("cancelled", Some(v.clone()), None)
@@ -2782,6 +2969,78 @@ fn panic_at(step: &str) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "box_blur_multichannel_tests.rs"]
+mod box_blur_multichannel_tests;
+
+#[cfg(test)]
+#[path = "twirl_multichannel_tests.rs"]
+mod twirl_multichannel_tests;
+
+#[cfg(test)]
+#[path = "ripple_multichannel_tests.rs"]
+mod ripple_multichannel_tests;
+
+#[cfg(test)]
+#[path = "shear_multichannel_tests.rs"]
+mod shear_multichannel_tests;
+
+#[cfg(test)]
+#[path = "spherize_multichannel_tests.rs"]
+mod spherize_multichannel_tests;
+
+#[cfg(test)]
+#[path = "wave_multichannel_tests.rs"]
+mod wave_multichannel_tests;
+
+#[cfg(test)]
+#[path = "zigzag_multichannel_tests.rs"]
+mod zigzag_multichannel_tests;
+
+#[cfg(test)]
+#[path = "trace_contour_multichannel_tests.rs"]
+mod trace_contour_multichannel_tests;
+
+#[cfg(test)]
+#[path = "emboss_multichannel_tests.rs"]
+mod emboss_multichannel_tests;
+
+#[cfg(test)]
+#[path = "unsharp_mask_multichannel_tests.rs"]
+mod unsharp_mask_multichannel_tests;
+
+#[cfg(test)]
+#[path = "offset_multichannel_tests.rs"]
+mod offset_multichannel_tests;
+
+#[cfg(test)]
+#[path = "mosaic_multichannel_tests.rs"]
+mod mosaic_multichannel_tests;
+
+#[cfg(test)]
+#[path = "pixelate_multichannel_tests.rs"]
+mod pixelate_multichannel_tests;
+
+#[cfg(test)]
+#[path = "minimum_multichannel_tests.rs"]
+mod minimum_multichannel_tests;
+
+#[cfg(test)]
+#[path = "maximum_multichannel_tests.rs"]
+mod maximum_multichannel_tests;
+
+#[cfg(test)]
+#[path = "median_multichannel_tests.rs"]
+mod median_multichannel_tests;
+
+#[cfg(test)]
+#[path = "dust_and_scratches_multichannel_tests.rs"]
+mod dust_and_scratches_multichannel_tests;
+
+#[cfg(test)]
+#[path = "wind_multichannel_tests.rs"]
+mod wind_multichannel_tests;
 
 #[cfg(test)]
 #[path = "../../io/tests/support/recovery_psd.rs"]

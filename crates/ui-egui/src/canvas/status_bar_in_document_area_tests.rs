@@ -67,7 +67,8 @@ fn the_dimensions_readout_uses_the_matching_local_file_stamp() {
             Some(crate::services::FileStamp { len, modified: None })
         }));
         app.run("file.new", json!({"width": 400, "height": 300})).expect("create a document");
-        crate::panels::chrome_ui::set_status_item(&mut app.ui.chrome, StatusItem::DocumentDimensions);
+        let active = app.session.active().map(|st| st.doc.id);
+        crate::panels::chrome_ui::set_status_item(&mut app.ui.chrome, active, StatusItem::DocumentDimensions);
         app
     });
     h.run_steps(8);
@@ -95,11 +96,13 @@ fn the_dimensions_readout_uses_the_matching_local_file_stamp() {
     assert!(h.query_by_label("297 bytes on disk").is_none());
     assert!(h.query_by_label("293 bytes on disk").is_some(), "saving the same revision and path refreshes the size");
 
-    crate::panels::chrome_ui::set_status_item(&mut h.state_mut().ui.chrome, StatusItem::DocumentSizes);
+    let active = h.state().session.active().map(|st| st.doc.id);
+    crate::panels::chrome_ui::set_status_item(&mut h.state_mut().ui.chrome, active, StatusItem::DocumentSizes);
     h.run_steps(6);
     assert!(h.query_by_label("293 bytes on disk").is_none(), "the estimated sizes are a different readout");
 
-    crate::panels::chrome_ui::set_status_item(&mut h.state_mut().ui.chrome, StatusItem::DocumentDimensions);
+    let active = h.state().session.active().map(|st| st.doc.id);
+    crate::panels::chrome_ui::set_status_item(&mut h.state_mut().ui.chrome, active, StatusItem::DocumentDimensions);
     h.state_mut().session.active_mut().unwrap().path = None;
     h.run_steps(6);
     assert!(h.query_by_label("293 bytes on disk").is_none(), "a detached document cannot show the old stamp");

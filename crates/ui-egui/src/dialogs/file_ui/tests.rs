@@ -485,7 +485,7 @@ fn save_for_web_downloads_images_and_html_through_the_platform_writer() {
         assert!(html.contains(&format!("src=\"{name}\"")), "missing downloaded image {name}");
         assert!(!bytes.is_empty());
     }
-    assert!(files.iter().any(|(path, _)| path.ends_with("spacer.gif")));
+    assert!(!files.iter().any(|(path, _)| path.ends_with("spacer.gif")), "two slices side by side need no spacer (#28224)");
     drop(files);
 
     app.services.write = Some(Box::new(|_, _| Err("download failed".into())));
@@ -579,18 +579,19 @@ fn save_for_web_authorizes_before_opening_a_picker() {
     fn deny(_: &str, _: &Value) -> photocraft_engine::Result<()> {
         Err(photocraft_engine::EngineError::Other("export denied".into()))
     }
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    let id = open_web(&mut app).expect("an open document");
+    // A format without a palette: only the check of the request itself can deny it.
+    set_option(&mut app, id, "format", json!(WebFormat::Png24));
+    app.services.write = Some(Box::new(|_, _| panic!("denied export must not write")));
     for synthetic_input in [false, true] {
-        let mut app = app();
-        open_web(&mut app).expect("an open document");
-        if synthetic_input {
-            app.automation_input = true;
-            app.services.automation_authorize = Some(deny);
-        } else {
-            app.session.authorize = Some(deny);
-        }
-        app.services.write = Some(Box::new(|_, _| panic!("denied export must not write")));
-        let mut app = press_save(app);
-        let ctx = app.ctx().clone();
+        app.automation_input = synthetic_input;
+        app.services.automation_authorize = synthetic_input.then_some(deny);
+        app.session.authorize = (!synthetic_input).then_some(deny);
+        app.ui.status.clear();
+        app.ui.status_error = false;
+        app = press_save(app);
         take(&mut app, &ctx);
         assert_eq!(app.ui.status, "export denied");
         assert!(app.ui.status_error);
@@ -598,27 +599,50 @@ fn save_for_web_authorizes_before_opening_a_picker() {
     }
 }
 
+/// The policy sees the generated palette too, not only the request.
 #[test]
 fn save_for_web_authorizes_generated_palette_before_opening_a_picker() {
     fn deny_palette(_: &str, p: &Value) -> photocraft_engine::Result<()> {
         if p.get("colorTable").is_some() { Err(photocraft_engine::EngineError::Other("palette denied".into())) } else { Ok(()) }
     }
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    let id = open_web(&mut app).expect("an open document");
+    set_option(&mut app, id, "format", json!(WebFormat::Gif));
+    app.services.write = Some(Box::new(|_, _| panic!("denied palette must not write")));
     for synthetic_input in [false, true] {
-        let mut app = app();
-        let id = open_web(&mut app).expect("an open document");
-        set_option(&mut app, id, "format", json!(WebFormat::Gif));
+        app.automation_input = synthetic_input;
+        app.session.authorize = (!synthetic_input).then_some(deny_palette);
         if synthetic_input {
-            app.automation_input = true;
             app.services.automation_command = Some(Box::new(deny_palette));
-        } else {
-            app.session.authorize = Some(deny_palette);
         }
-        app.services.write = Some(Box::new(|_, _| panic!("denied palette must not write")));
-        let mut app = press_save(app);
-        let ctx = app.ctx().clone();
+        app.ui.status.clear();
+        app = press_save(app);
         take(&mut app, &ctx);
         assert_eq!(app.ui.status, "palette denied");
     }
+}
+
+/// The palette an export fixes is built with the transparency dither the preview used: a layer under half opacity
+/// that the dither keeps partly opaque gives its colour to the table, as in the preview (#26484).
+#[test]
+fn save_for_web_export_palette_follows_the_transparency_dither() {
+    let mut app = app();
+    app.run("file.new", json!({"width": 32, "height": 16, "name": "faint", "background": "transparent"})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#ff0000", "opacity": 40})).unwrap();
+    let reds = |dither: &str, amount: u8| {
+        let mut p =
+            json!({"format": "gif", "colors": 16, "transparency": true, "matte": "none", "transparencyDither": dither, "transparencyDitherAmount": amount});
+        super::web_preview::prepare_table(&app, &mut p).unwrap();
+        let table: Vec<[u8; 3]> =
+            p["colorTable"].as_array().expect("a fixed table").iter().filter_map(|c| c.as_str().and_then(super::web::parse_hex)).collect();
+        table.iter().filter(|c| c[0] > c[1] && c[0] > c[2]).count()
+    };
+    assert_eq!(reds("none", 100), 0, "cut at half opacity, the 40 % layer leaves no opaque pixel to sample");
+    for dither in ["pattern", "diffusion", "noise"] {
+        assert!(reds(dither, 100) > 0, "{dither}: the pixels the dither keeps opaque put the layer's red in the table");
+    }
+    assert_eq!(reds("diffusion", 0), 0, "the amount reaches the table too: at 0 Diffusion cuts at half opacity");
 }
 
 /// The printer list handed to the dialog: the system's printers by name with `_` shown as a space, and a saved
