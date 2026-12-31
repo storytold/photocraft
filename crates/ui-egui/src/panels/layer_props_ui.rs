@@ -609,7 +609,7 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
     // along, about its box, as Free Transform does (#11217). `pixels` keeps a targeted mask,
     // alpha channel or Quick Mask from taking the flip instead of the layer.
     if let Some(id) = flip {
-        run(app, id, json!({"layer": layer.id.0, "target": "pixels"}));
+        run(app, id, flip_params(layer));
     }
     body
 }
@@ -634,9 +634,17 @@ fn angle_field(ui: &mut egui::Ui, row: TransformRow, rect: Rect) {
 fn pixel_flips(app: &PhotocraftApp, layer: &Layer) -> Option<[bool; 2]> {
     let st = app.session.active()?;
     let lone = matches!(layer.content, LayerContent::Raster(_)) && !st.doc.is_background(layer.id) && st.selected_layers().len() <= 1;
-    // The menu's rules judge a targeted channel or Quick Mask, but these buttons flip the layer itself, so its locks count too.
-    let free = app.ui.transform.is_none() && !photocraft_engine::transform_cmds::locked_for_transform(&st.doc, layer.id);
-    lone.then(|| FLIPS.map(|id| free && crate::menus::is_enabled(app, id)))
+    // Not the menu's rules, which judge the channels, mask or Quick Mask targeted: these buttons flip the layer itself, and
+    // the layers linked to it unless a selection limits the flip to its pixels.
+    use photocraft_engine::transform_cmds::{linked_layer_locked, locked_for_transform};
+    let locked = locked_for_transform(&st.doc, layer.id) || (st.doc.selection.is_none() && linked_layer_locked(&st.doc, &[layer.id]));
+    let free = app.ui.transform.is_none() && layer.visible && !locked;
+    lone.then(|| FLIPS.map(|id| free && app.session.is_enabled_with(id, &flip_params(layer))))
+}
+
+/// What [`pixel_flips`]' buttons and a live line's send: the layer shown and its pixels.
+fn flip_params(layer: &Layer) -> serde_json::Value {
+    json!({"layer": layer.id.0, "target": "pixels"})
 }
 
 /// The commands of [`flip_buttons`].

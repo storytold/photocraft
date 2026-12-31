@@ -71,9 +71,38 @@ fn each_button_mirrors_the_layer_in_place_as_one_step() {
         assert_eq!((history.past_len(), history.undo_label()), (before + 1, Some(name)));
     }
     assert_eq!(h.state().session.active().unwrap().doc.channels, channels);
-    h.state_mut().run("layer.setProps", json!({"locks": {"all": true}})).unwrap();
+    // The layer decides, whatever the channel allows.
+    for (props, works) in
+        [(json!({"locks": {"all": true}}), false), (json!({"locks": {"all": false}, "visible": false}), false), (json!({"visible": true}), true)]
+    {
+        h.state_mut().run("layer.setProps", props.clone()).unwrap();
+        h.run_steps(5);
+        assert_eq!(NAMES.map(|name| button(&h, name)), [Some(works); 2], "{props}");
+    }
+    // Two of the three colour channels: Edit › Transform is greyed there, the layer's own flip is not.
+    let view = &mut h.state_mut().session.active_mut().unwrap().channel_view;
+    view.target = photocraft_engine::channel_cmds::ChannelTarget::Color(0);
+    view.selected_colors = vec![0, 1];
     h.run_steps(5);
-    assert_eq!(NAMES.map(|name| button(&h, name)), [Some(false); 2], "a locked layer, whatever the channel allows");
+    assert_eq!(NAMES.map(|name| button(&h, name)), [Some(true); 2], "two colour channels");
+}
+
+#[test]
+fn a_locked_linked_layer_greys_the_buttons() {
+    let mut h = harness();
+    let app = h.state_mut();
+    let shown = app.session.active().unwrap().active_layer.unwrap();
+    let linked = app.run("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    app.run("layer.select", json!({"layer": shown.0, "mode": "add"})).unwrap();
+    app.run("layer.linkLayers", json!({})).unwrap();
+    app.run("layer.setProps", json!({"layer": linked, "locks": {"position": true}})).unwrap();
+    app.run("layer.select", json!({"layer": shown.0})).unwrap();
+    h.run_steps(5);
+    assert_eq!(NAMES.map(|name| button(&h, name)), [Some(false); 2]);
+    // A selection limits the flip to this layer's pixels.
+    h.state_mut().run("select.rect", json!({"x": 100, "y": 100, "width": 50, "height": 50})).unwrap();
+    h.run_steps(5);
+    assert_eq!(NAMES.map(|name| button(&h, name)), [Some(true); 2]);
 }
 
 #[test]
