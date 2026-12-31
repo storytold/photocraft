@@ -74,7 +74,7 @@ fn the_corner_triangles_follow_the_preference_in_one_and_two_columns() {
         if columns == 1 {
             assert!(on.is_empty(), "{columns} columns, on: no triangle: {on:?}");
         } else {
-            assert_eq!(on.len(), cells(h.state()), "{columns} columns, on: every tool slot has a triangle: {on:?}");
+            assert_eq!(on.len(), cells(h.state()) + 2, "{columns} columns, on: tool and footer buttons have triangles: {on:?}");
         }
         set(&mut h, false);
         let names = marked(&h);

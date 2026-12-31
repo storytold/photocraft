@@ -286,6 +286,22 @@ fn a_two_column_toolbar_does_not_cover_the_neighbouring_tool_column_on_hover() {
         !rows.iter().any(|row| buttons.iter().any(|button| row.intersects(*button))),
         "the hover flyout must not overlap a neighbouring tool in the two-column toolbar: rows={rows:?}, buttons={buttons:?}"
     );
+    for label in ["Screen Mode", ADD_IMAGES] {
+        let at = h
+            .query_all_by_role(Role::Button)
+            .chain(h.query_all_by_role(Role::RadioButton))
+            .filter(|node| node.accesskit_node().label().is_some_and(|name| name.ends_with(label)))
+            .map(|node| node.rect())
+            .find(|rect| rail.contains_rect(*rect))
+            .unwrap_or_else(|| panic!("the floating toolbar shows {label}"))
+            .center();
+        to(&mut h, at);
+        assert!(self::rows(&h).is_empty(), "{label} does not open on hover in two columns");
+        click(&mut h, at, PointerButton::Secondary);
+        assert!(!self::rows(&h).is_empty(), "{label} still opens on right click");
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+    }
 }
 
 #[test]

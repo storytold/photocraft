@@ -319,8 +319,7 @@ fn corner_marks(on_hover: bool) -> FlyoutMarks {
 }
 
 /// The footer's Screen Mode button, whose press may open the full screen notice.
-fn screen_mode_button(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let on_hover = opens_on_hover(app);
+fn screen_mode_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, on_hover: bool) {
     let button = ScreenModeButton::new(app.ui.view.screen_mode).hover_opens(on_hover).marks(corner_marks(on_hover)).show(ui);
     crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
 }
@@ -350,14 +349,14 @@ struct AddImageFlyout {
 /// `measuring` is the dock's measuring run of the rail. The framework skips sensing there, so the run's button reports
 /// no click; keeping the open flag and the entry out of the run makes that a rule of this view and not an accident of
 /// the pass, so one frame's click opens the flyout once and runs [`PLACE_IMAGE`] once (#16880).
-fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, measuring: bool, key: egui::Id) {
+fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, measuring: bool, key: egui::Id, on_hover: bool) {
     let tip = tl!("Add or generate images");
     let mut flyout = ui.ctx().data(|d| d.get_temp::<AddImageFlyout>(key)).unwrap_or_default();
-    let mark = if corner_marks(opens_on_hover(app)) == FlyoutMarks::None { PopupMark::None } else { PopupMark::ToolGroup };
+    let mark = if corner_marks(on_hover) == FlyoutMarks::None { PopupMark::None } else { PopupMark::ToolGroup };
     let button = IconButton::new(IconSpec::svg(IconId::new("image-plus"))).label(tip.to_owned()).popup(PopupKind::Menu).popup_mark(mark);
     // A flyout that opens under the pointer stands where the tooltip would, so it takes the tooltip's place. The empty
     // tooltip says so: a button without any shows its label.
-    let covered = flyout.open && opens_on_hover(app);
+    let covered = flyout.open && on_hover;
     let button = button.tooltip(if covered { String::new() } else { tip.to_owned() }).show(ui).response;
     if measuring {
         // The measuring pass drew its button; the flyout and its entry stay out of a run that only wants a height.
@@ -368,7 +367,7 @@ fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, measuring: bool,
     let right = button.contains_pointer() && ui.input(|i| i.pointer.secondary_clicked());
     let click = clicked(&button);
     let mut step = None;
-    if opens_on_hover(app) {
+    if on_hover {
         let pressed = button.is_pointer_button_down_on() || click || right;
         let seen = HoverOpener::new(button.id, flyout.layer).pointer(button.hovered(), pressed).open(open);
         step = flyout.hover.follow(ui.ctx(), &seen);
@@ -471,6 +470,7 @@ fn footer(app: &mut PhotocraftApp, ui: &mut egui::Ui, rail: RailFooter, measurin
 /// button (#16880), each drawn only while its Show flag is on (#14622, #25470). The footer's version holds the flags.
 fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measuring: bool) {
     let (_, show_colors, show_quick_mask, show_screen_mode, show_add_images) = shown(app);
+    let on_hover = opens_on_hover(app) && columns == 1;
     // The Add or generate images flyout's open flag is kept under an id of the footer, not of the button, so a footer
     // that stops drawing the button (its Show flag off) can drop the flag: switched on again, the button comes back
     // with its flyout closed.
@@ -498,10 +498,10 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
                     (1..columns).for_each(|_| empty_cell(ui));
                 }
                 if show_screen_mode {
-                    row().show(ui, |ui, _| screen_mode_button(app, ui));
+                    row().show(ui, |ui, _| screen_mode_button(app, ui, on_hover));
                 }
                 if show_add_images {
-                    row().show(ui, |ui, _| add_image_button(app, ui, measuring, flyout_key));
+                    row().show(ui, |ui, _| add_image_button(app, ui, measuring, flyout_key, on_hover));
                 }
             });
         });
@@ -512,10 +512,10 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
                 row().show(ui, |ui, _| quick_mask_button(app, ui));
             }
             if show_screen_mode {
-                row().show(ui, |ui, _| screen_mode_button(app, ui));
+                row().show(ui, |ui, _| screen_mode_button(app, ui, on_hover));
             }
             if show_add_images {
-                row().show(ui, |ui, _| add_image_button(app, ui, measuring, flyout_key));
+                row().show(ui, |ui, _| add_image_button(app, ui, measuring, flyout_key, on_hover));
             }
         });
     }
