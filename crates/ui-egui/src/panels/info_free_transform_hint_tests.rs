@@ -159,7 +159,7 @@ fn a_drag_on_the_move_tools_controls_is_announced_once_as_that_drag() {
     assert!(!heard.iter().any(|text| text.starts_with(line(TransformHint::Idle))), "{heard:?}");
 }
 
-/// An edge scale and Content-Aware Scale were not measured: the line stays the active tool's. So does Warp's
+/// An edge scale and Content-Aware Scale drags were not measured: the line stays the active tool's. So does Warp's
 /// (`an_applied_box_that_still_commits_shows_the_tools_hint`).
 #[test]
 fn cases_that_were_not_measured_keep_the_tools_hint() {
@@ -170,8 +170,10 @@ fn cases_that_were_not_measured_keep_the_tools_hint() {
     let tool = "Click and drag to mark an area with the Selection Brush.";
     assert!(shows(&h, tool));
     open(&mut h, "edit.contentAwareScale");
+    drag(&mut h, CORNER);
     assert_hint(&h, None, "content-aware scale");
     assert!(shows(&h, tool), "content-aware scale");
+    release(&mut h, CORNER);
     crate::transform_tool::cancel(h.state_mut());
     h.run_steps(4);
     open(&mut h, "edit.freeTransform");
