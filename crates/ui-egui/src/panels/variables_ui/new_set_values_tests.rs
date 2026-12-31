@@ -14,6 +14,7 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 /// 300x200 document: pixel layers `photo` and `badge`, point text `title`. Returns the app and the three ids.
 fn app(text: &str, badge_visible: bool) -> (Box<PhotocraftApp>, [u64; 3]) {
     let mut s = Session::new();
+    s.prefs.edit(|p| p.interface.language = "en".into());
     s.execute("file.new", json!({"width": 300, "height": 200, "background": "white"})).unwrap();
     let photo = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
     let badge = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
@@ -129,7 +130,7 @@ fn a_variable_added_while_sets_exist_gets_the_documents_value_in_every_set() {
     let mut h = open(app);
     click_new(&mut h);
     click_new(&mut h);
-    state(&mut h).defs.push(VarDef { name: "Title".into(), layer: title, ty: "textReplacement".into(), method: fit(), align: center(), clip: false });
+    edit_defs(&mut h, |defs| defs.push(new_def("Title", title, "textReplacement")));
     h.run_steps(3);
     for i in 0..2 {
         let got = values(&mut h, i);
@@ -187,7 +188,7 @@ fn ok_without_visiting_data_sets_saves_the_documents_value_for_an_added_variable
         .unwrap();
     let mut h = open(app);
     // Add the variable on the Define page and press OK without showing the Data Sets page again.
-    state(&mut h).page = Page::Define;
+    write_field(&mut h, "page", json!(Page::Define));
     state(&mut h).defs.push(VarDef { name: "Title".into(), layer: title, ty: "textReplacement".into(), method: fit(), align: center(), clip: false });
     h.run_steps(2);
     let dialog = h.state().top_dialog().expect("the Variables dialog is open");
@@ -241,7 +242,7 @@ fn new_after_a_type_change_starts_the_changed_variable_from_the_document() {
     for v in &mut state(&mut h).data_sets[0].values {
         v.value = flag(false);
     }
-    state(&mut h).defs[0].ty = "textReplacement".into();
+    edit_defs(&mut h, |defs| defs[0].ty = "textReplacement".into());
     h.run_steps(2);
     let first = values(&mut h, 0);
     click_new(&mut h);
@@ -266,8 +267,10 @@ fn a_variable_added_after_apply_starts_from_the_applied_document() {
     let ctx = h.ctx.clone();
     take(h.state_mut(), &ctx);
     h.run_steps(2);
-    state(&mut h).defs.push(VarDef { name: "Again".into(), layer: title, ty: "textReplacement".into(), method: fit(), align: center(), clip: false });
-    state(&mut h).defs.push(VarDef { name: "Badge".into(), layer: badge, ty: "visibility".into(), method: fit(), align: center(), clip: false });
+    edit_defs(&mut h, |defs| {
+        defs.push(new_def("Again", title, "textReplacement"));
+        defs.push(new_def("Badge", badge, "visibility"));
+    });
     h.run_steps(3);
     let got = values(&mut h, 0);
     assert_eq!(got.iter().find(|(n, _)| n == "Again").map(|(_, v)| v.clone()), Some(text("Applied")));
@@ -278,8 +281,14 @@ fn one_set(app: &mut PhotocraftApp, values: Value) {
     app.session.execute("image.variables.dataSets", json!({"dataSets": [{"name": "One", "values": values}]})).unwrap();
 }
 
+fn edit_defs(h: &mut H, edit: impl FnOnce(&mut Vec<VarDef>)) {
+    let mut defs = state(h).defs.clone();
+    edit(&mut defs);
+    write_field(h, "defs", json!(defs));
+}
+
 fn show_page(h: &mut H, page: Page) {
-    state(h).page = page;
+    write_field(h, "page", json!(page));
     h.run_steps(3);
 }
 
@@ -455,12 +464,13 @@ fn a_value_saved_by_a_refused_apply_is_kept_when_its_variable_moves() {
     state(&mut h).defs.push(new_def("Photo", photo, "pixelReplacement"));
     state(&mut h).defs.push(new_def("Unchosen", photo, "pixelReplacement"));
     show_page(&mut h, Page::DataSets);
-    choose_missing_file(&mut h);
+    let _dir = choose_missing_file(&mut h);
     h.get_by_role_and_label(Role::Button, "Apply").click();
     h.run_steps(4);
     let ctx = h.ctx.clone();
     take(h.state_mut(), &ctx);
     h.run_steps(2);
+    dismiss_missing_file(&mut h);
     let doc = &h.state().session.active().unwrap().doc;
     assert!(doc.variables.defs.iter().any(|d| d.name == added), "the refused Apply saved the added variable");
     show_page(&mut h, Page::Define);
@@ -476,8 +486,19 @@ fn a_value_saved_by_a_refused_apply_is_kept_when_its_variable_moves() {
 }
 
 /// Gives the variable `Photo` of the first set a file that does not exist.
-fn choose_missing_file(h: &mut H) {
-    state(h).data_sets[0].values.iter_mut().find(|v| v.variable == "Photo").expect("the Photo value").value = text("missing.png");
+fn choose_missing_file(h: &mut H) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("missing.png");
+    state(h).data_sets[0].values.iter_mut().find(|v| v.variable == "Photo").expect("the Photo value").value = Cell::Text(path.to_string_lossy().into_owned());
+    dir
+}
+
+fn dismiss_missing_file(h: &mut H) {
+    let alert = h.state().framework.dialogs.open_dialogs().into_iter().find(|d| {
+        d.fields.as_ref().is_some_and(|f| f["message"].as_str() == Some(photocraft_engine::DATA_SET_FILE_MISSING))
+    }).expect("the missing-file alert");
+    crate::dialogs::testing::confirm(h.state_mut(), alert.id).unwrap();
+    h.run_steps(2);
 }
 
 /// A set that holds a value of the variable's kind and, beside it, one of another kind (Apply skips that one) keeps
@@ -613,12 +634,13 @@ fn a_refused_apply_notes_a_variable_with_a_leftover_method_as_saved() {
     state(&mut h).defs[1].method = other.into();
     state(&mut h).defs.push(new_def("Photo", photo, "pixelReplacement"));
     show_page(&mut h, Page::DataSets);
-    choose_missing_file(&mut h);
+    let _dir = choose_missing_file(&mut h);
     h.get_by_role_and_label(Role::Button, "Apply").click();
     h.run_steps(4);
     let ctx = h.ctx.clone();
     take(h.state_mut(), &ctx);
     h.run_steps(2);
+    dismiss_missing_file(&mut h);
     let doc = &h.state().session.active().unwrap().doc;
     assert!(doc.variables.defs.iter().any(|d| d.name == added), "the refused Apply saved the added variable");
     show_page(&mut h, Page::Define);
@@ -772,4 +794,51 @@ fn a_set_made_while_a_name_was_shared_starts_from_the_document() {
         }
         assert_eq!(ok(&mut h), [("var2".to_string(), V::Visibility(false))], "visit: {visit}");
     }
+}
+
+#[test]
+fn new_and_both_ok_paths_leave_the_layers_and_active_set_unchanged() {
+    for button in [false, true] {
+        let (mut app, [photo, badge, title]) = app("Original\ntext", false);
+        define(&mut app, vec![def("Show", badge, "visibility"), def("Title", title, "text"), def("Photo", photo, "pixel")]);
+        one_set(&mut app, json!([
+            {"variable": "Show", "kind": "visibility", "value": true},
+            {"variable": "Title", "kind": "text", "value": "Replacement"},
+            {"variable": "Photo", "kind": "pixels", "value": "not-opened.png"}
+        ]));
+        let st = app.session.active().unwrap();
+        let layers = layer_states(&st.doc);
+        let vars = st.doc.variables.clone();
+        let history = st.history.entries();
+        let mut h = open(app);
+        click_new(&mut h);
+        let st = h.state().session.active().unwrap();
+        assert_eq!(st.doc.variables, vars);
+        assert_eq!(layer_states(&st.doc), layers);
+        assert_eq!(st.history.entries(), history);
+        if button {
+            h.get_by_role_and_label(egui::accesskit::Role::Button, "OK").click();
+            h.run_steps(3);
+        } else {
+            ok(&mut h);
+        }
+        let st = h.state().session.active().unwrap();
+        assert_eq!(st.doc.variables.data_sets.len(), 2);
+        assert_eq!(st.doc.variables.active, vars.active);
+        assert_eq!(layer_states(&st.doc), layers);
+        assert_eq!(st.history.entries()[history.len()..], ["Edit Variables"]);
+    }
+}
+
+#[test]
+fn identical_duplicate_values_keep_their_own_edit_marks() {
+    let v = json!({"variable": "Title", "kind": "text", "value": "Hello"});
+    let mut old: Vec<DataSetRow> = serde_json::from_value(json!([{"name": "One", "values": [v, v]}])).unwrap();
+    old[0].values[0].untouched = true;
+    let mut listed = serde_json::from_value::<Vec<DataSetRow>>(json!(old)).unwrap();
+    keep_marks(&old, &mut listed);
+    assert_eq!(listed, old);
+    listed[0].values.remove(0);
+    keep_marks(&old, &mut listed);
+    assert!(!listed[0].values[0].untouched);
 }
