@@ -143,6 +143,8 @@ fn filter_slider_scale(command: &str, p: &mut Param) {
         ("filter.distort.wave", "generators" | "wavelengthMin" | "wavelengthMax" | "amplitudeMin" | "amplitudeMax") => SliderScale::Linear,
         ("filter.noise.median", "radius") => SliderScale::Table(MEDIAN_RADIUS_TRACK),
         ("filter.other.highPass" | "filter.sharpen.unsharpMask", "radius") => SliderScale::Table(RADIUS_TRACK),
+        // The measured 1 and 2.5 px marks sit near 17% and 28% of the track (#32033).
+        ("filter.sharpen.smartSharpen", "radius") => SliderScale::Power(2.5),
         ("filter.sharpen.unsharpMask", "amount") => SliderScale::Table(UNSHARP_AMOUNT_TRACK),
         ("filter.sharpen.unsharpMask", "threshold") | ("filter.stylize.traceContour", "level") => SliderScale::Table(LEVEL_TRACK),
         ("filter.stylize.emboss", "amount") => SliderScale::Table(EMBOSS_AMOUNT_TRACK),
@@ -215,15 +217,21 @@ fn range_unit(command: &str, p: Param) -> Param {
     if command == "filter.sharpen.unsharpMask" && p.key == "radius" {
         // A typed value rounds to tenths. Snapped to the step instead, 2.55 went down to 2.5 (#32361).
         p.decimals(1).typed_decimals(1).unit_label(Label::from(tl!("px")))
+    } else if command == "filter.blur.boxBlur" && p.key == "radius" {
+        p.unit(UnitKind::Pixels).refuse_typed_decimal()
     } else if command == SHADOWS_HIGHLIGHTS && matches!(p.key.as_str(), "blackClip" | "whiteClip") {
         // Black Clip and White Clip keep thousandths of a percent; Up and Down step 0.001, Shift ten times that (#26556).
         p.decimals(SHADOWS_HIGHLIGHTS_CLIP_DECIMALS).arrow_step(SHADOWS_HIGHLIGHTS_CLIP_STEP).unit(UnitKind::Percent)
+    } else if command == "filter.blur.surfaceBlur" && p.key == "radius" {
+        p.unit(UnitKind::Pixels).refuse_typed_decimal()
     } else if command == "filter.blur.surfaceBlur" && p.key == "threshold" {
-        p.unit_label(Label::from(tl!("levels")))
+        p.unit_label(Label::from(tl!("levels"))).refuse_typed_decimal()
     } else if command == "filter.distort.displace" && matches!(p.key.as_str(), "horizontal" | "vertical") {
         // Percentages of the map's shift, shown bare and whole. They stay in the pixel list: the shift is a fixed number of
         // document pixels, so a proxy preview still divides them.
         p.decimals(0)
+    } else if command == rows::SHAPE_BLUR && p.key == "radius" {
+        p.unit(UnitKind::Pixels).refuse_typed_decimal()
     } else if is_pixel_param_of(command, &p.key) {
         p.unit(UnitKind::Pixels)
     } else if p.key == "angle" {
@@ -981,6 +989,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         // Match Color's Luminance, Color Intensity and Fade take whole numbers and alert past their range (#25778).
         .map(|p| super::match_color_amounts::row(command, &p).unwrap_or(p))
         .map(|p| if command == "filter.distort.pinch" && p.key == "amount" { p.access_key('A') } else { p })
+        .map(|p| if command == "filter.pixelate.pointillize" && p.key == "cellSize" { p.access_key('C') } else { p })
         .collect();
     if command == crate::bitmap_dialog::COMMAND {
         list = crate::bitmap_dialog::params(app);
@@ -1686,6 +1695,9 @@ fn name_feather_row(command: &str, p: &mut Param) {
 /// The title of `command`'s dialog: [`title_of`] its label, or the dialog's own name where the reference application
 /// gives it one (Arbitrary opens "Rotate Canvas", #14462).
 fn dialog_title(command: &str, label: &str) -> Label {
+    if command == rows::HSB_HSL {
+        return Label::from(tl!("HSB/HSL Parameters"));
+    }
     if command == "edit.defineCustomShape" {
         return Label::from(tl!("Shape Name"));
     }
@@ -2520,7 +2532,7 @@ fn wave_slider_row(command: &str, p: Param) -> Param {
 
 /// Crystallize's cell size is a whole number (#27711).
 fn crystallize_size_row(command: &str, p: Param) -> Param {
-    if command == "filter.pixelate.crystallize" && p.key == "cellSize" { p.decimals(0) } else { p }
+    if command == "filter.pixelate.crystallize" && p.key == "cellSize" { p.decimals(0).access_key('C') } else { p }
 }
 
 /// Radial Blur's Amount is a whole number from the slider too (#30142).
@@ -4121,6 +4133,9 @@ mod defringe_width_tooltip_tests;
 #[cfg(test)]
 #[path = "defringe_width_memory_tests.rs"]
 mod defringe_width_memory_tests;
+#[cfg(test)]
+#[path = "defringe_width_range_tests.rs"]
+mod defringe_width_range_tests;
 
 #[cfg(test)]
 mod shadows_highlights_reopen_tests;

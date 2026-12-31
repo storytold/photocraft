@@ -1071,6 +1071,8 @@ mod bitmap_quick_mask_alert_tests;
 #[cfg(test)]
 mod blur_bar_pressure_size_tests;
 #[cfg(test)]
+mod box_blur_radius_typing_tests;
+#[cfg(test)]
 mod brush_mode_greyed_tests;
 #[cfg(test)]
 mod brush_picker_anchor_tests;
@@ -1102,6 +1104,8 @@ mod character_styles_flyout_tests;
 mod character_styles_rename_tests;
 #[cfg(test)]
 mod crystallize_dialog_last_size_tests;
+#[cfg(test)]
+mod crystallize_mnemonic_tests;
 #[cfg(test)]
 mod custom_pixel_aspect_factor_tests;
 #[cfg(test)]
@@ -1204,6 +1208,8 @@ mod ripple_percent_sign_tests;
 mod ripple_range_alert_tests;
 #[cfg(test)]
 mod shape_blur_dialog_ok_tests;
+#[cfg(test)]
+mod shape_blur_radius_typing_tests;
 #[cfg(test)]
 mod shape_blur_range_alert_tests;
 #[cfg(test)]
@@ -2172,6 +2178,8 @@ mod view_pixel_aspect_check_tests;
 mod guide_layout_preset_memory_tests;
 #[cfg(test)]
 mod pointillize_dialog_last_size_tests;
+#[cfg(test)]
+mod pointillize_mnemonic_tests;
 #[cfg(test)]
 mod tiles_radio_buttons_tests;
 #[cfg(test)]

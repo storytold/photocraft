@@ -13,6 +13,7 @@ use craft::draw::ui::{EditSubpath, KnotRef, PathTool, PenEnd, PenMode, ShapeDrag
 use craft::keymap::Mods;
 use craft::ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolHost, ToolHostResponse, ToolKey, ToolPath, ToolPointer, ToolRegion};
 use craft::ui::primitives::Draw;
+use photocraft_doc::DocId;
 use serde_json::json;
 
 use super::freeform::{Admit, FreeformPenTool, freeform_locked_shape};
@@ -41,6 +42,9 @@ pub(crate) struct VectorTools {
     /// anchor selection, which an undo drops. Its document is kept as an instance, so a document reopened under the
     /// same id does not take it.
     pub(crate) drawn_shape: Option<(crate::view_cmds::DocInstance, u64)>,
+    /// The active shape layer whose anchors Convert Point or Direct Selection has drawn
+    /// (`direct_select::shape_anchors_undrawn`). Kept apart from the anchor selection, which an undo drops.
+    pub(crate) convert_drawn_shape: Option<(DocId, u64)>,
 }
 
 impl Default for VectorTools {
@@ -52,6 +56,7 @@ impl Default for VectorTools {
             path_selection: Default::default(),
             press_mods: Mods::default(),
             drawn_shape: None,
+            convert_drawn_shape: None,
         }
     }
 }
