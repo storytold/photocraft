@@ -23,6 +23,8 @@ fn revision(s: &Session) -> u64 {
 #[test]
 fn ok_without_changes_on_a_document_without_metadata_adds_no_step() {
     let mut s = session();
+    // As an opened file without metadata: a new document starts with a packet.
+    std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).metadata.xmp = None;
     s.active_mut().unwrap().saved_revision = revision(&s);
     let fields = all_fields(&mut s);
     s.execute("file.fileInfo", fields).unwrap();
