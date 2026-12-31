@@ -416,3 +416,25 @@ fn a_successful_reopen_clears_an_earlier_error() {
     assert!(app.distort.perspective.is_some(), "{}", app.ui.status);
     assert!(!app.ui.status_error, "the hint is not an error: {}", app.ui.status);
 }
+
+/// With background jobs on, the control channel's commit of a reopened filter says the update is still running (the job
+/// it started), so a client can wait for it; the filter takes the new pin once the job lands.
+#[test]
+fn a_commit_running_as_a_job_reports_the_job_on_the_control_channel() {
+    let (mut app, layer) = warped_app("layer.smartObjects.perspectiveWarp");
+    let ctx = app.ctx().clone();
+    app.background_jobs = true;
+    double_click(&mut app, layer, 0);
+    drag_pin_up(&mut app);
+    let reply = control(&mut app, &json!({"commit": true})).unwrap();
+    assert_eq!(reply["committed"], json!(true), "{reply}");
+    assert_eq!(reply["pending"], json!(true), "the update runs as a job: {reply}");
+    assert!(reply["job"].as_u64().is_some(), "the job is named: {reply}");
+    let started = std::time::Instant::now();
+    while app.session.has_jobs() {
+        crate::jobs_ui::tick(&mut app, &ctx);
+        assert!(started.elapsed() < std::time::Duration::from_secs(60), "the update did not end");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(filters(&app, layer)[0].params["planes"][0]["dst"][1], json!([70.0, 8.0]), "the moved pin landed");
+}

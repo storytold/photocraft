@@ -130,19 +130,20 @@ pub fn commit(app: &mut PhotocraftApp) {
     let _ = commit_checked(app);
 }
 
-/// [`commit`], with the refusal of a reopened smart filter's update returned (the control channel's commit).
-fn commit_checked(app: &mut PhotocraftApp) -> Result<(), String> {
-    let Some(s) = app.distort.perspective.take() else { return Ok(()) };
+/// [`commit`], with the refusal of a reopened smart filter's update returned (the control channel's commit). `Some` is
+/// the background job that update started, still running.
+fn commit_checked(app: &mut PhotocraftApp) -> Result<Option<photocraft_engine::jobs::JobId>, String> {
+    let Some(s) = app.distort.perspective.take() else { return Ok(None) };
     if let Some((index, target)) = &s.smart_filter {
         let planes = s.warp.planes();
         if planes.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         return commit_smart_filter(app, &s, *index, target, planes);
     }
-    let Some(planes) = s.warp.result() else { return Ok(()) };
+    let Some(planes) = s.warp.result() else { return Ok(None) };
     let _ = app.run(&s.command, json!({"planes": to_algo(planes), "layer": s.layer.0}));
-    Ok(())
+    Ok(None)
 }
 
 /// Re-opens Perspective Warp smart filter `index` of smart object `layer` (#31112): in Warp mode with the filter's
@@ -205,7 +206,14 @@ pub fn open_smart_filter(app: &mut PhotocraftApp, layer: LayerId, index: usize) 
 /// the filter's blending and its other parameters (a PSD filter's template too). The `straighten` already baked into
 /// the planes the session opened with is dropped, so it is not applied twice. A document or filter stack changed since
 /// the session opened (`target` no longer matches) refuses with a message and runs nothing; the refusal is returned.
-fn commit_smart_filter(app: &mut PhotocraftApp, s: &PerspSession, index: usize, target: &Value, planes: &[Plane]) -> Result<(), String> {
+/// `Some` is the background job the update runs as.
+fn commit_smart_filter(
+    app: &mut PhotocraftApp,
+    s: &PerspSession,
+    index: usize,
+    target: &Value,
+    planes: &[Plane],
+) -> Result<Option<photocraft_engine::jobs::JobId>, String> {
     if let Err(e) = crate::smart_filter_dialog::validate_target(app, target) {
         app.ui.status = e.clone();
         app.ui.status_error = true;
@@ -223,14 +231,18 @@ fn commit_smart_filter(app: &mut PhotocraftApp, s: &PerspSession, index: usize, 
     };
     params.remove("straighten");
     params.insert("planes".into(), json!(to_algo(planes)));
-    app.run("layer.smartFilter.setParams", json!({"layer": s.layer.0, "index": index, "params": params, "replace": true})).map(|_| ())
+    app.run("layer.smartFilter.setParams", json!({"layer": s.layer.0, "index": index, "params": params, "replace": true}))
+        .map(|reply| crate::jobs_ui::pending_job(&reply))
 }
 
 /// Control channel: `edit.perspectiveWarp {"ui": {...}}` while the mode is active.
 pub fn control(app: &mut PhotocraftApp, ui: &Value) -> Result<Value, String> {
     if ui.get("commit").and_then(Value::as_bool) == Some(true) {
-        commit_checked(app)?;
-        return Ok(json!({"committed": true}));
+        // A filter update running as a background job is named, as a command's reply names it: it lands later.
+        return Ok(match commit_checked(app)? {
+            Some(job) => json!({"committed": true, "job": job.0, "pending": true}),
+            None => json!({"committed": true}),
+        });
     }
     if ui.get("cancel").and_then(Value::as_bool) == Some(true) {
         app.distort.perspective = None;
