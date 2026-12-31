@@ -48,6 +48,7 @@ const MATCH_COLOR_TARGET_SELECTED: &str = "__matchColorTargetSelected";
 const MATCH_COLOR_SELECTION_FLAGS: [&str; 2] = ["useSelectionInSource", "useSelectionInTarget"];
 pub(crate) const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
 pub(crate) const GLOBAL_LIGHT: &str = "layer.layerStyle.globalLight";
+const MEDIAN: &str = "filter.noise.median";
 const MOTION_BLUR: &str = "filter.blur.motionBlur";
 /// The Radius Round Corners' dialog opens at, in px.
 const ROUND_CORNERS_RADIUS: f64 = 10.0;
@@ -224,7 +225,8 @@ fn range_unit(command: &str, p: Param) -> Param {
         // document pixels, so a proxy preview still divides them.
         p.decimals(0)
     } else if is_pixel_param_of(command, &p.key) {
-        p.unit(UnitKind::Pixels)
+        let pixels = p.unit(UnitKind::Pixels);
+        if command == MEDIAN && pixels.key == "radius" { pixels.whole_only_inline_range() } else { pixels }
     } else if p.key == "angle" {
         p.unit(UnitKind::Degrees)
     } else if (p.key == "amount" && (max <= 500.0 || command == "filter.distort.ripple"))
@@ -1575,6 +1577,7 @@ enum Asks {
 /// `None` keeps the form's own sentence.
 fn range_rows(command: &str) -> &'static [(&'static str, [f64; 2], Option<Asks>)] {
     match command {
+        MEDIAN | "layer.newFilterLayer.noise.median" => &[("radius", [1.0, 500.0], Some(Asks::Integer))],
         "filter.blur.boxBlur" => &[("radius", [1.0, 2000.0], Some(Asks::Integer))],
         "filter.blur.motionBlur" => &[("angle", [-180.0, 180.0], Some(Asks::Integer)), ("distance", [1.0, 2000.0], Some(Asks::Integer))],
         "filter.blur.shapeBlur" => &[("radius", [5.0, 1000.0], Some(Asks::Integer))],
@@ -1626,8 +1629,14 @@ pub(crate) fn rows_in_hand(ctx: &egui::Context, dialog: DialogId, edited: Vec<St
 /// was there already no row changed, and the one at a limit is meant. `None` keeps the form's alert, also when two rows
 /// could be meant.
 pub(crate) fn range_alert(env: &Env, command: &str, fields: &DialogFields, edited: &[String]) -> Option<craft::ui::dialog::Alert<'static>> {
+    let filter = filter_of(command);
+    let command = filter.as_ref();
     let number = |key: &str| fields.number(key).or_else(|| fields.int(key).map(|n| n as f64));
     let meant = |key: &str, [low, high]: [f64; 2]| {
+        // Median has only Radius. A fraction can round back to the current value away from either limit.
+        if command == MEDIAN {
+            return true;
+        }
         if edited.is_empty() { number(key).is_some_and(|n| n <= low || n >= high) } else { edited.iter().any(|row| row == key) }
     };
     let mut rows = range_rows(command).iter().filter(|(key, limits, _)| meant(key, *limits)).map(|(_, limits, asks)| (*limits, *asks));
