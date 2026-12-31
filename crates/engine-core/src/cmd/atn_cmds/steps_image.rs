@@ -293,23 +293,57 @@ const CAMERA_RAW_DESCRIPTOR: &str = "__atnDescriptor";
 /// Reads the single shared setting table from [`photocraft_io::smart_map::camera_raw`] so PSD Smart
 /// Filters and recorded action steps stay in lockstep. Settings the command has no counterpart for
 /// refuse the step rather than replaying a different look: a white balance other than Custom, the
-/// controls the table keeps only at their neutral values, any key outside the table (lens,
-/// geometry, profile, masks…), and any process version the table hasn't verified (Camera Raw
-/// renders each version differently).
+/// controls the table keeps only at their neutral values, and any key outside the table (lens,
+/// geometry, profile, masks…). Camera Raw renders each process version differently: versions 3 to
+/// 6, each with its own `PrVe`, are played; versions 1 and 2 and other whole-number versions are
+/// refused with a reason that names the version.
 pub(super) fn camera_raw_from(d: &Descriptor) -> Mapped {
     use photocraft_io::smart_map::camera_raw as cr;
 
-    // An empty step (no descriptor) would play as a no-op, and a key the table doesn't know may
-    // be active processing (lens, geometry, profile, masks) that playback would leave out.
-    if d.items.is_empty() || d.items.iter().any(|(k, _)| !std::str::from_utf8(k.as_bytes()).is_ok_and(cr::known_key)) {
+    // An empty step (no descriptor) would play as a no-op.
+    if d.items.is_empty() {
         return Mapped::Unsupported { harmless: false };
     }
+    // Check process version before unknown keys so legacy PV 1/2 steps (which carry old tone
+    // slider keys) and unknown versions report a clear reason naming the version (#28763).
+    const PLAYABLE_VERSIONS: &[(f64, f64)] = &[
+        (3.0, 101_122_048.0), // Process Version 3 (2012, 6.7)
+        (4.0, 167_772_160.0), // Process Version 4 (10.0)
+        (5.0, 184_549_376.0), // Process Version 5 (11.0)
+        (6.0, 251_920_384.0), // Process Version 6 (15.4)
+    ];
+    let version = (get_num(d, "PrVN"), get_num(d, "PrVe"));
+    match version.0 {
+        Some(1.0) => {
+            return Mapped::UnsupportedReason {
+                reason: "Camera Raw Filter process version 1 (2003) uses legacy tone controls that PhotoCraft cannot play".into(),
+            };
+        }
+        Some(2.0) => {
+            return Mapped::UnsupportedReason {
+                reason: "Camera Raw Filter process version 2 (2010) uses legacy tone controls that PhotoCraft cannot play".into(),
+            };
+        }
+        Some(v) if v.is_finite() && v.fract() == 0.0 && !(3.0..=6.0).contains(&v) => {
+            // Whole numbers of any size (a `LargeInteger` past 32 bits included) are named as they
+            // are, not narrowed; `+ 0.0` turns a recorded -0 into 0. A `LargeInteger` is printed
+            // from its own `i64`, as the `f64` in `v` rounds values past 2^53.
+            let shown = match d.get("PrVN") {
+                Some(D::LargeInteger(i)) => i.to_string(),
+                _ => (v + 0.0).to_string(),
+            };
+            return Mapped::UnsupportedReason { reason: format!("Camera Raw Filter process version {shown} is not supported by PhotoCraft") };
+        }
+        _ => {}
+    }
+    let verified = PLAYABLE_VERSIONS.iter().any(|(n, v)| version == (Some(*n), Some(*v)));
     let exact_i32 = |v: f64| (v.is_finite() && v.fract() == 0.0 && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&v)).then_some(v as i32);
-    let verified = match (get_num(d, "PrVN").and_then(exact_i32), get_num(d, "PrVe").and_then(exact_i32)) {
-        (Some(n), Some(v)) => cr::is_verified_version(n, v),
-        _ => false,
-    };
     if !verified || !matches!(d.get("CrVe"), Some(D::Text(_))) {
+        return Mapped::Unsupported { harmless: false };
+    }
+    // A key the table doesn't know may be active processing (lens, geometry, profile, masks) that
+    // playback would leave out.
+    if d.items.iter().any(|(k, _)| !std::str::from_utf8(k.as_bytes()).is_ok_and(cr::known_key)) {
         return Mapped::Unsupported { harmless: false };
     }
     let active = |k: &str, neutral: f64| d.get(k).is_some() && get_num(d, k) != Some(neutral);
