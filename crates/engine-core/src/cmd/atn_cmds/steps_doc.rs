@@ -58,6 +58,7 @@ pub(super) fn open_from(d: &Descriptor) -> Mapped {
     p.insert("path".into(), json!(path));
     p.insert("as".into(), json!("svg"));
     let mut dim_unit: Option<[u8; 4]> = None;
+    let mut has_size_or_resolution = false;
     for (key, value) in &fmt.items {
         let k = key.as_bytes();
         match k {
@@ -74,6 +75,7 @@ pub(super) fn open_from(d: &Descriptor) -> Mapped {
                     return unsupported;
                 }
                 dim_unit = Some(*unit);
+                has_size_or_resolution = true;
                 p.insert(param.into(), json!(value));
             }
             b"Rslt" => {
@@ -84,6 +86,7 @@ pub(super) fn open_from(d: &Descriptor) -> Mapped {
                 if *unit != RSL || !value.is_finite() || *value <= 0.0 {
                     return unsupported;
                 }
+                has_size_or_resolution = true;
                 p.insert("resolution".into(), json!(value));
             }
             b"Md  " => {
@@ -115,6 +118,9 @@ pub(super) fn open_from(d: &Descriptor) -> Mapped {
             _ => return unsupported,
         }
     }
+    if (p.contains_key("mode") || p.contains_key("antiAlias")) && !has_size_or_resolution {
+        return unsupported;
+    }
     match dim_unit {
         Some(PT) => {
             p.insert("units".into(), json!("pt"));
@@ -141,7 +147,13 @@ pub(super) fn open_to(_: &str, p: &Value) -> Option<Descriptor> {
     }
     let has_as_svg = match p.get("as").filter(|v| !v.is_null()) {
         None => false,
-        Some(v) => v.as_str().is_some_and(|ext| ext.trim_start_matches('.').eq_ignore_ascii_case("svg")).then_some(true)?,
+        Some(v) => v
+            .as_str()
+            .is_some_and(|ext| {
+                let ext = ext.trim_start_matches('.');
+                ext.eq_ignore_ascii_case("svg") || ext.eq_ignore_ascii_case("svgz")
+            })
+            .then_some(true)?,
     };
     let units_given = p.get("units").filter(|v| !v.is_null());
     let unit = match units_given {

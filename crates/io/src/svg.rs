@@ -947,10 +947,11 @@ impl SvgOpenOptions {
         if self.anti_alias == Some(false) {
             return Err(IoError::Unsupported("SVG open with antiAlias=false is not supported yet".into()));
         }
-        if let Some(r) = self.resolution
-            && (!r.is_finite() || r <= 0.0 || r > MAX_OPEN_RESOLUTION)
-        {
-            return Err(IoError::Svg(format!("invalid SVG resolution: {r} ppi (must be finite, > 0, and <= {MAX_OPEN_RESOLUTION})")));
+        if let Some(r) = self.resolution {
+            let r_f32 = r as f32;
+            if !r.is_finite() || r <= 0.0 || r > MAX_OPEN_RESOLUTION || !r_f32.is_finite() || r_f32 <= 0.0 {
+                return Err(IoError::Svg(format!("invalid SVG resolution: {r} ppi (must be finite, > 0, and <= {MAX_OPEN_RESOLUTION})")));
+            }
         }
         if let Some(w) = self.width
             && (!w.value.is_finite() || w.value <= 0.0)
@@ -1055,7 +1056,11 @@ fn canvas_for_open(tree: &usvg::Tree, unit: f32, open: &SvgOpenOptions) -> Resul
     if !scale_x.is_finite() || scale_x <= 0.0 || !scale_y.is_finite() || scale_y <= 0.0 {
         return Err(IoError::Svg("SVG target scale is not valid".into()));
     }
-    Ok(Canvas { size: Size::new(w_px as u32, h_px as u32), scale_x, scale_y, resolution_dpi: resolution as f32 })
+    let resolution_dpi = resolution as f32;
+    if !resolution_dpi.is_finite() || resolution_dpi <= 0.0 {
+        return Err(IoError::Svg(format!("invalid SVG resolution: {resolution} ppi (must be representable as a positive f32)")));
+    }
+    Ok(Canvas { size: Size::new(w_px as u32, h_px as u32), scale_x, scale_y, resolution_dpi })
 }
 
 /// Opens an SVG as a document of shape layers (see the module docs for what is rasterised).
@@ -1336,6 +1341,12 @@ fn import_parsed_with_limits(
     };
     if over_cache_budget && reject_cache_overflow {
         return Err(IoError::Svg("the source's editable layer caches exceed the SVG cache budget".into()));
+    }
+    if (nodes > MAX_NODES || over_cache_budget) && policy.svg_open.is_some() && cv.size.area() > MAX_RASTER_PIXELS {
+        return Err(IoError::OverLimit(format!(
+            "SVG target size {} × {} px exceeds the {MAX_RASTER_PIXELS} px whole-drawing rasterisation limit",
+            cv.size.width, cv.size.height
+        )));
     }
     let mut doc = Document::new(name, cv.size, ColorMode::Rgb, SampleType::U8);
     doc.resolution_dpi = cv.resolution_dpi;

@@ -260,3 +260,72 @@ fn svg_open_without_params_matches_default_and_rejects_svg_params_on_png() {
     assert!(s2.execute("file.openAs", json!({"path": png_path.to_string_lossy(), "resolution": 144})).is_err());
     assert!(s2.documents().is_empty());
 }
+
+#[test]
+fn atn_svg_open_partial_mode_or_antialias_without_size_or_res_stays_photoshop_step() {
+    let mode_only = desc("null").with("null", path_value("/in/icon.svg")).with("As  ", D::Descriptor(desc("svgFormat").with("Md  ", enm("ClrS", "RGBC"))));
+    let antialias_only = desc("null").with("null", path_value("/in/icon.svg")).with("As  ", D::Descriptor(desc("svgFormat").with("AntA", D::Boolean(true))));
+    let mode_and_antialias = desc("null")
+        .with("null", path_value("/in/icon.svg"))
+        .with("As  ", D::Descriptor(desc("svgFormat").with("Md  ", enm("ClrS", "RGBC")).with("AntA", D::Boolean(true))));
+    let mode_and_constrain = desc("null")
+        .with("null", path_value("/in/icon.svg"))
+        .with("As  ", D::Descriptor(desc("svgFormat").with("Md  ", enm("ClrS", "RGBC")).with("CnsP", D::Boolean(true))));
+
+    for d in [mode_only, antialias_only, mode_and_antialias, mode_and_constrain] {
+        let imported = import_items(vec![open_item(d.clone())]);
+        assert_eq!(imported.actions[0].steps[0].command, PHOTOSHOP_STEP, "descriptor should stay photoshopStep: {d:?}");
+        let (again, _) = export("SVG Open", &[&imported.actions[0]], &[], false).unwrap();
+        assert_eq!(atn::parse(&again).unwrap().actions[0].items[0].descriptor.as_ref(), Some(&d));
+    }
+}
+
+#[test]
+fn atn_svg_open_export_accepts_svgz_selector() {
+    let action = crate::actions_cmds::Action::new(
+        "Open SVGZ",
+        vec![
+            ActionStep::new("file.openAs", json!({"path": "/in/icon.svgz", "as": "svgz", "width": 150})),
+            ActionStep::new("file.openAs", json!({"path": "/in/icon.svgz", "as": ".SVGZ"})),
+        ],
+    );
+    let (bytes, skipped) = export("SVGZ Open", &[&action], &[], false).unwrap();
+    assert!(skipped.is_empty(), "svgz steps should export without skipping: {skipped:?}");
+    let parsed = atn::parse(&bytes).unwrap();
+    assert_eq!(
+        parsed.actions[0].items[0].descriptor.as_ref(),
+        Some(&desc("null").with("null", path_value("/in/icon.svgz")).with("As  ", D::Descriptor(desc("svgFormat").with("Wdth", px(150.0)))))
+    );
+    assert_eq!(
+        parsed.actions[0].items[1].descriptor.as_ref(),
+        Some(&desc("null").with("null", path_value("/in/icon.svgz")).with("As  ", D::Descriptor(desc("svgFormat"))))
+    );
+}
+
+#[test]
+fn svg_open_rejects_underflowing_f32_resolution() {
+    let path = temp_svg("underflow-res", TEST_SVG);
+    let path_str = path.to_string_lossy().into_owned();
+    let mut s = crate::session();
+    let err = s.execute("file.openAs", json!({"path": path_str, "width": 100, "resolution": 1e-50})).unwrap_err();
+    assert!(!err.to_string().is_empty());
+    assert!(s.documents().is_empty());
+}
+
+#[test]
+fn svg_open_rejects_enlarged_whole_tree_fallback_over_raster_limit() {
+    let mut svg = String::from(r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60" viewBox="0 0 100 60">"##);
+    for i in 0..2001 {
+        let x = i % 100;
+        let y = (i / 100) % 60;
+        svg.push_str(&format!(r##"<rect x="{x}" y="{y}" width="1" height="1" fill="#ff0000"/>"##));
+    }
+    svg.push_str("</svg>");
+    let path = temp_svg("over-raster-fallback", svg.as_bytes());
+    let path_str = path.to_string_lossy().into_owned();
+
+    let mut s = crate::session();
+    let err = s.execute("file.openAs", json!({"path": path_str, "width": 7000})).unwrap_err();
+    assert!(err.to_string().contains("24000000") || err.to_string().contains("limit"), "unexpected error: {err}");
+    assert!(s.documents().is_empty(), "must not open an empty document on whole-tree raster limit overflow");
+}
