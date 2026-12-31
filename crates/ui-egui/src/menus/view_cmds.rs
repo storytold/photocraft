@@ -273,7 +273,9 @@ pub(crate) fn sync_snap_to(app: &mut PhotocraftApp) {
                 v.pattern_preview_docs.insert(st.doc.id.0, (st.source(), on));
             }
         }
-        if active.is_none() {
+        if active.is_some() {
+            app.session.sync_last_pattern_preview();
+        } else {
             v.pattern_preview = app.session.last_pattern_preview();
         }
     }

@@ -68,6 +68,7 @@ fn blend_hover_pattern_tiles_and_multiple_views_reuse_current_pixels() {
     }
     // Enabling periodic display during an existing hover must catch up the unseen gap too.
     app.run("view.patternPreview", json!({"on": true})).unwrap();
+    crate::blend_preview::hover(&mut app, &[photocraft_doc::LayerId(layer)], Some(BlendMode::Screen));
     assert!(ensure_gpu(&mut app, &ctx, 0, a, None, 1.0));
     assert_visible_pixels(&mut app, &[bounds]);
     crate::blend_preview::hover(&mut app, &[photocraft_doc::LayerId(layer)], None);

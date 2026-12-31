@@ -85,6 +85,17 @@ pub(crate) fn note_symmetry_step(s: &mut Session) {
     }
 }
 
+/// A clean view-only revision advanced `st.saved_revision` from `prev` to `next` without saving
+/// new content: keep the action's boundary marker aligned while still detecting any real Save.
+pub(crate) fn note_clean_view_revision(s: &mut Session, id: DocId, prev: u64, next: u64) {
+    if let Some(group) = &mut s.action_history
+        && let Some(before) = group.before.iter_mut().find(|b| b.id == id)
+        && before.saved_revision == prev
+    {
+        before.saved_revision = next;
+    }
+}
+
 /// A step of the playing action changed the active document's colour mode.
 pub(crate) fn note_mode_step(s: &mut Session) {
     let Some(id) = s.active().map(|st| st.doc.id) else { return };
@@ -243,6 +254,10 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
                 samplers_changed.then(|| ColorSamplerChange::new(&before.color_samplers, &st.color_samplers).with_ids(&before.sampler_ids, &sampler_ids));
             history.record_with_color_samplers(format!("Action: {}", group.name), before.doc.clone(), st.layer_target(), change);
             history.set_pattern_preview(st.history.pattern_preview());
+            // Only the view setting changed: content, symmetry and samplers match the saved state.
+            if unchanged && !symmetry_step && !samplers_changed && before.clean && st.saved_revision == before.saved_revision {
+                st.saved_revision = st.revision;
+            }
             history.add_current_visibility(&visibility);
             st.coalesce = None;
             // Undo and Redo of the one state bring the channel view back as those of the steps would, the first ones included
@@ -637,6 +652,34 @@ mod tests {
         s.execute("layer.new.backgroundFromLayer", json!({})).unwrap();
         finish_document_history(&mut s);
         assert_eq!(s.active().unwrap().history.past_len(), states);
+    }
+
+    #[test]
+    /// Undoing a content change and toggling Pattern Preview in either order in a single-state
+    /// action records the view state while keeping a clean document clean.
+    fn pattern_preview_after_undone_edit_in_single_state_action_keeps_clean_doc_clean() {
+        for preview_first in [false, true] {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width":4,"height":4,"background":"white"})).unwrap();
+            s.execute("actions.setHistory", json!({"singleState":true})).unwrap();
+            assert!(!s.active().unwrap().is_dirty());
+            let states = s.active().unwrap().history.past_len();
+            begin_document_history(&mut s, "Preview");
+            if preview_first {
+                s.execute("view.patternPreview", json!({})).unwrap();
+                s.execute("layer.new.layer", json!({})).unwrap();
+                s.execute("edit.undo", json!({})).unwrap();
+            } else {
+                s.execute("layer.new.layer", json!({})).unwrap();
+                s.execute("edit.undo", json!({})).unwrap();
+                s.execute("view.patternPreview", json!({})).unwrap();
+            }
+            finish_document_history(&mut s);
+            let st = s.active().unwrap();
+            assert!(st.pattern_preview(), "preview_first={preview_first}");
+            assert_eq!(st.history.past_len(), states + 1, "preview_first={preview_first}");
+            assert!(!st.is_dirty(), "preview_first={preview_first}");
+        }
     }
 
     #[test]

@@ -365,6 +365,7 @@ view.deleteGuide
 view.clearGuides
 view.setRulerOrigin
 view.resetRulerOrigin
+view.patternPreview
 layer.smartObjects.exportSvg
 layer.smartObjects.updateVectorSource
 layer.smartObjects.updateSvg

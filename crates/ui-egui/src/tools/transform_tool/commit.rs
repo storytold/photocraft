@@ -1200,6 +1200,7 @@ pub(super) fn box_command(id: &str) -> bool {
             | "file.setContentCredentials"
             | "edit.contentAwareScale"
             | "edit.puppetWarp"
+            | "view.patternPreview"
             | SAVE_FOR_WEB
             | COPY_CSS
             | COPY_SVG
@@ -1236,6 +1237,9 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) 
         | COPY_SVG
         | SHARE_MENU
         | SHARE => Some(Err("Commit or cancel the transform first".into())),
+        // Pattern Preview records a document history state, which would sit between a provisional
+        // copy/placed layer and the transform box (#32398).
+        "view.patternPreview" if transform_document(app) == app.active_doc_id().ok() => Some(Err("Commit or cancel the transform first".into())),
         // Image Rotation would turn the canvas under the box, which would stay where it was (#30410). The items stay
         // enabled, as in the reference application, and a click changes nothing.
         _ if is_image_rotation(id) && transform_document(app) == app.active_doc_id().ok() => Some(Err("Commit or cancel the transform first".into())),

@@ -300,7 +300,7 @@ impl Session {
         self.last_pattern_preview
     }
 
-    pub(crate) fn sync_last_pattern_preview(&mut self) {
+    pub fn sync_last_pattern_preview(&mut self) {
         if let Some(st) = self.active() {
             self.last_pattern_preview = st.pattern_preview();
         }

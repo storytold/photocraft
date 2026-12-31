@@ -303,7 +303,14 @@ impl Session {
         st.trim_history();
         st.coalesce = None;
         crate::symmetry_cmds::state_made(st, from, st.symmetry.clone());
-        st.bump_view_revision(st.at_saved_revision());
+        let id = st.doc.id;
+        let prev_saved = st.saved_revision;
+        let was_clean = st.at_saved_revision();
+        st.bump_view_revision(was_clean);
+        let next_saved = st.saved_revision;
+        if was_clean && next_saved != prev_saved {
+            crate::action_history::note_clean_view_revision(self, id, prev_saved, next_saved);
+        }
         self.last_pattern_preview = on;
         Ok(())
     }
