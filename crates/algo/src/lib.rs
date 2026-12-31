@@ -73,6 +73,7 @@ pub mod histogram;
 mod hsb_hsl_hue_scale_tests;
 mod image;
 pub mod inpaint;
+pub mod lamps;
 pub mod lcp;
 pub mod lens;
 #[cfg(test)]

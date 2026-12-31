@@ -1369,6 +1369,7 @@ mod image_size_resolution_unit_tests;
 #[cfg(test)]
 mod indexed_color_lists_tests;
 pub mod jpeg_options_ui;
+pub(crate) mod lamp_drag;
 #[cfg(test)]
 mod layer_delete_menu_confirm_tests;
 pub mod layer_from_background_ui;

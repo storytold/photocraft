@@ -1,21 +1,24 @@
 //! The dialog family: the canvas tool that runs while a hosted dialog arms a pick on the canvas (an eyedropper,
-//! a Curves point, a shadow, gradient or Pattern Overlay drag, the filter locator, the Pattern Fill phase drag).
+//! a Curves point, a shadow, gradient or Pattern Overlay drag, the filter locator, the Pattern Fill phase drag,
+//! the lamp of Place Lamps).
 //!
 //! Which pick applies, and what each does, is `dialogs::canvas_input`'s; this file only maps the host's pointer
 //! calls onto those functions in document units.
 
 use craft::behavior::PointerButton;
 use craft::behavior::cursor::{Cursor, PaintedCursor};
+use craft::behavior::kurbo::Point;
 use craft::behavior::value::CancelReason;
 use craft::keymap::Mods;
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolPath, ToolPointer};
-use craft::ui::primitives::Draw;
+use craft::ui::primitives::{Draw, PaintShape, StrokeColor, StrokeWidth};
 use craft::ui::runtime::sampler::{self, CanvasGesture};
+use craft::ui::style::DataColor;
 
 use super::{FamilyTool, ToolScope};
 use crate::canvas::document_display::CanvasHost;
 use crate::dialogs::canvas_input::{self, DialogPick};
-use crate::dialogs::match_font_ui;
+use crate::dialogs::{lamp_drag, match_font_ui};
 use crate::pattern_fill_ui::{self, PhaseDrag};
 use crate::state::Tool;
 
@@ -82,6 +85,11 @@ fn samples(pick: DialogPick) -> bool {
     )
 }
 
+/// The radius of the disc that marks a lamp, in points.
+const LAMP_RADIUS: f32 = 7.0;
+/// How near its middle a press takes hold of a lamp, in points.
+const LAMP_HOLD: f32 = 12.0;
+
 struct DialogTool<'a> {
     scope: &'a ToolScope<'a>,
     state: &'a mut DialogTools,
@@ -90,6 +98,12 @@ struct DialogTool<'a> {
 }
 
 impl DialogTool<'_> {
+    /// Where the lamp of Place Lamps is on the screen.
+    fn lamp_on_screen(&self, cx: &ToolContext<'_>) -> Option<egui::Pos2> {
+        let (at, _) = self.scope.with_app(|app| lamp_drag::lamp(app))?;
+        Some(cx.space()?.view.to_screen(Point::new(at[0], at[1])))
+    }
+
     /// Hands the Color Picker the colour the canvas shows at `pointer` when that is on the pasteboard. Returns whether
     /// it did.
     fn pick_pasteboard(&self, at: [f64; 2], pointer: &ToolPointer, cx: &ToolContext<'_>) -> bool {
@@ -118,6 +132,7 @@ impl CanvasTool for DialogTool<'_> {
             return if sampled_pasteboard || !eyedropper { ToolAction::Done } else { ToolAction::Ignored };
         }
         let (pick, mods) = (self.pick, pointer.mods);
+        let on_lamp = pick == DialogPick::Lamp && self.lamp_on_screen(cx).is_some_and(|lamp| lamp.distance(pointer.pos) <= LAMP_HOLD);
         let state = &mut *self.state;
         // `(took the press, the press is the whole gesture)`
         let (took, click) = self.scope.with_app(|app| {
@@ -143,6 +158,7 @@ impl CanvasTool for DialogTool<'_> {
                     state.phase = pattern_fill_ui::press(app, at);
                     (state.phase.is_some(), false)
                 }
+                DialogPick::Lamp => (lamp_drag::press(app, at, on_lamp), false),
                 // Every press is the box's while Match Font is open: the window is modal.
                 DialogPick::MatchFontBox => (match_font_ui::press(app, at, match_font_ui::reach(cx, pointer.pos)), false),
             }
@@ -184,6 +200,9 @@ impl CanvasTool for DialogTool<'_> {
                 canvas_input::drag_satin(app, false, total);
             }
             DialogPick::MatchFontBox => match_font_ui::drag(app, at),
+            DialogPick::Lamp => {
+                lamp_drag::place(app, at);
+            }
             DialogPick::PatternOverlayDrag => {
                 canvas_input::drag_pattern(app, false, total);
             }
@@ -223,6 +242,9 @@ impl CanvasTool for DialogTool<'_> {
             if pick == DialogPick::MatchFontBox {
                 match_font_ui::release(app, at);
             }
+            if pick == DialogPick::Lamp && press.is_some() {
+                lamp_drag::place(app, at);
+            }
             canvas_input::release(app, pick);
         });
         self.state.press = None;
@@ -241,7 +263,7 @@ impl CanvasTool for DialogTool<'_> {
     }
 
     /// The drags that move content (a Pattern Fill's or Pattern Overlay's phase, a shadow's or Satin's offset, a
-    /// gradient's offset) follow every move from the press, so a move of a pixel or two moves it, as production's dialog
+    /// gradient's offset, a lamp) follow every move from the press, so a move of a pixel or two moves it, as production's dialog
     /// drags; none of them reads a click.
     fn takes_every_move(&self) -> bool {
         self.state.press.is_some()
@@ -253,14 +275,24 @@ impl CanvasTool for DialogTool<'_> {
                     | DialogPick::GradientDrag
                     | DialogPick::MatchFontBox
                     | DialogPick::PatternOverlayDrag
+                    | DialogPick::Lamp
             )
     }
 
-    /// Match Font's box and the veil around it.
+    /// Match Font's box and the veil around it, or the lamp of Place Lamps: a disc of its colour where it stands.
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         if self.pick == DialogPick::MatchFontBox {
             self.scope.with_app(|app| match_font_ui::paint(app, draw, cx));
         }
+        if self.pick != DialogPick::Lamp {
+            return;
+        }
+        let Some((_, color)) = self.scope.with_app(|app| lamp_drag::lamp(app)) else { return };
+        let (Some(at), Some(style)) = (self.lamp_on_screen(cx), cx.style()) else { return };
+        let disc = PaintShape::Circle(at, LAMP_RADIUS);
+        let [r, g, b] = color.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+        draw.data_fill(&disc, DataColor::new(egui::Color32::from_rgb(r, g, b)));
+        draw.stroke(&disc, StrokeWidth::Medium, StrokeColor::Theme(style.color(style.tokens.color.overlay.line)));
     }
 
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
