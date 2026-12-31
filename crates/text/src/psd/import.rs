@@ -919,7 +919,11 @@ fn stored_value(v: f64, k: f32) -> f32 {
 /// size or distance written as 11 pt at 300 ppi reads back as 11 rather than 10.999999.
 /// The intermediate arithmetic stays in f64 so values with four decimals do not drift.
 fn round_stored(v: f64) -> f32 {
-    if v.is_finite() { ((v * 10_000.0).round() / 10_000.0) as f32 } else { v as f32 }
+    if v.is_finite() { round_stored_pt(v) as f32 } else { v as f32 }
+}
+
+pub(super) fn round_stored_pt(v: f64) -> f64 {
+    if v.is_finite() { (v * 10_000.0).round() / 10_000.0 } else { v }
 }
 
 pub(super) fn real(v: f32) -> E {

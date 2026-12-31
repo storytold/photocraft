@@ -4,7 +4,7 @@ use super::edit::{
 };
 use super::import::{
     DYNAMIC_LAYOUTS, DYNAMIC_POSITIONS, DYNAMIC_PREFIX, OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, dynamic_text, kern_units, manual, object_frame,
-    pair_runs, parse_txt2, postscript_for, real,
+    pair_runs, parse_txt2, postscript_for, real, round_stored_pt,
 };
 use super::{
     AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, Orientation, ParagraphStyle, TextAlign, TextLayer, TextShape,
@@ -34,7 +34,7 @@ fn flag_feature(s: &CharStyle, tag: &str) -> Option<bool> {
 }
 
 fn scaled(v: f32, k: f32) -> E {
-    E::Real(f64::from(v) / f64::from(k))
+    if k == 1.0 { real(v) } else { E::Real(round_stored_pt(f64::from(v)) / f64::from(k)) }
 }
 
 pub(crate) fn style_sheet_data(s: &CharStyle, font: usize, k: f32) -> E {
