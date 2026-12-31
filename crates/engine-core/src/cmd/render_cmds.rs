@@ -220,6 +220,9 @@ fn run_tree(s: &mut Session, p: &Value) -> Result<Value> {
     if m.contains_key("branchesColor") && !m.contains_key("customBranchColor") {
         m.insert("customBranchColor".into(), json!(true));
     }
+    if let Some(legacy) = m.remove("flatShading") {
+        m.entry("flatShadingLeaves").or_insert(legacy);
+    }
     whole_numbers(&mut m, &["baseTreeType", "lightDirection", "seed"]);
     let spec: TreeSpec = spec_from(m)?;
     let prims = render2::tree(&spec, selected_area(s)?);
@@ -524,6 +527,23 @@ mod tests {
         let st = s.active().unwrap();
         assert!(st.floating.is_some(), "the piece still floats");
         assert_eq!(st.history.past_len(), history_before, "no History step");
+    }
+
+    #[test]
+    fn tree_normalizes_legacy_flat_shading_without_overwriting_flat_shading_leaves() {
+        let render = |params: Value| -> Vec<f32> {
+            let mut s = session(8);
+            s.execute("filter.render.tree", params).unwrap();
+            pixels(&s)
+        };
+        let legacy_only = render(json!({"baseTreeType": 1, "flatShading": true}));
+        let new_only = render(json!({"baseTreeType": 1, "flatShadingLeaves": true}));
+        assert_eq!(legacy_only, new_only);
+
+        let both_prefers_new = render(json!({"baseTreeType": 1, "flatShading": true, "flatShadingLeaves": false}));
+        let explicit_false = render(json!({"baseTreeType": 1, "flatShadingLeaves": false}));
+        assert_eq!(both_prefers_new, explicit_false);
+        assert_ne!(legacy_only, explicit_false);
     }
 
     /// `cargo test --release -p photocraft-engine render_cmds::tests::bench_24mp -- --ignored --nocapture`

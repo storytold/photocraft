@@ -2995,3 +2995,23 @@ fn paused_step_dialog_refuses_the_pending_first_raw_request_and_does_not_resume(
     assert!(app.paused_playbacks.paused.contains_key(&token), "the caller decides; nothing resumed the action");
     assert!(!app.session.active().unwrap().doc.layers.iter().any(|layer| layer.name == "After RAW"));
 }
+
+/// #32283: legacy Tree steps recorded with `flatShading` reopen in the editor with
+/// `flatShadingLeaves` populated, without overwriting an explicit `flatShadingLeaves`.
+#[test]
+fn legacy_tree_step_maps_flat_shading_to_flat_shading_leaves_in_editor() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 40, "height": 40})).unwrap();
+
+    let legacy_id = open_recorded_editor(&mut app, "filter.render.tree", &json!({"flatShading": true})).unwrap();
+    let legacy_dialog = app.framework.dialogs.get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(legacy_id).expect("tree dialog open");
+    let legacy_params = crate::filter_dialog::command_params("filter.render.tree", legacy_dialog.fields());
+    assert_eq!(legacy_params.get("flatShadingLeaves"), Some(&json!(true)));
+    crate::dialogs::testing::cancel(&mut app, legacy_id).unwrap();
+
+    let both_id = open_recorded_editor(&mut app, "filter.render.tree", &json!({"flatShading": true, "flatShadingLeaves": false})).unwrap();
+    let both_dialog = app.framework.dialogs.get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(both_id).expect("tree dialog open");
+    let both_params = crate::filter_dialog::command_params("filter.render.tree", both_dialog.fields());
+    assert_eq!(both_params.get("flatShadingLeaves"), Some(&json!(false)));
+    crate::dialogs::testing::cancel(&mut app, both_id).unwrap();
+}

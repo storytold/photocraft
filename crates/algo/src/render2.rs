@@ -1031,12 +1031,30 @@ impl Default for TreeSpec {
     }
 }
 
+struct BranchSeg {
+    a: (f32, f32),
+    b: (f32, f32),
+    ra: f32,
+    rb: f32,
+    k: f32,
+}
+
+enum BranchItem {
+    /// A contiguous limb or trunk: all bases are painted before its highlights.
+    Limb(Vec<BranchSeg>),
+    /// A standalone branch primitive (e.g. a bamboo joint ring).
+    Prim(Prim),
+}
+
 struct TreeCtx<'a> {
     kind: &'a TreeKind,
     spec: &'a TreeSpec,
     rng: Rng,
-    branches: Vec<Prim>,
+    branches: Vec<BranchItem>,
     leaves: Vec<(f32, Prim)>,
+    /// Option-independent extent used to compute the fitting transform so toggling rotation lock
+    /// or shading never rescales or shifts the tree.
+    fit_bounds: Option<(f32, f32, f32, f32)>,
     bark: [f32; 3],
     leaf: [f32; 3],
     light: (f32, f32),
@@ -1048,7 +1066,44 @@ fn shade(c: [f32; 3], k: f32) -> [f32; 4] {
     [(c[0] * k).clamp(0.0, 1.0), (c[1] * k).clamp(0.0, 1.0), (c[2] * k).clamp(0.0, 1.0), 1.0]
 }
 
+/// Builds the lit highlight capsule for one already-fitted branch segment, keeping its
+/// anti-aliased edge strictly inside the base capsule's opaque interior in final pixel space.
+fn branch_highlight(a: (f32, f32), b: (f32, f32), ra: f32, rb: f32, k: f32, bark: [f32; 3], light: (f32, f32)) -> Option<Prim> {
+    let (eff_a, eff_b) = (ra - 1.5, rb - 1.5);
+    if eff_a < 1.0 || eff_b < 1.0 {
+        return None;
+    }
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let dl = (dx * dx + dy * dy).sqrt();
+    if dl <= 1e-4 {
+        return None;
+    }
+    // Unit normal perpendicular to the branch axis, oriented towards the light (defaulting to
+    // the left/upper side when light runs along the branch, e.g. top light on a vertical trunk).
+    let (nx, ny) = (-dy / dl, dx / dl);
+    let dot = nx * light.0 + ny * light.1;
+    let sign = if dot.abs() > 0.05 {
+        dot.signum()
+    } else if nx.abs() > 0.1 {
+        -nx.signum()
+    } else {
+        -ny.signum()
+    };
+    let (ux, uy) = (nx * sign, ny * sign);
+    let (oa, ob) = (eff_a * 0.5, eff_b * 0.5);
+    let (la, lb) = (eff_a * 0.5, eff_b * 0.5);
+    let lit = shade(bark, k * 1.18);
+    Some(Prim::capsule((a.0 + ux * oa, a.1 + uy * oa), (b.0 + ux * ob, b.1 + uy * ob), la, lb, lit, lit))
+}
+
 impl TreeCtx<'_> {
+    fn include_extent(&mut self, ext: (f32, f32, f32, f32)) {
+        self.fit_bounds = Some(match self.fit_bounds {
+            Some(b) => (b.0.min(ext.0), b.1.min(ext.1), b.2.max(ext.2), b.3.max(ext.3)),
+            None => ext,
+        });
+    }
+
     /// Brightness of a leaf at `p` (lit side of the crown brighter).
     fn light_at(&mut self, p: (f32, f32)) -> f32 {
         // Always draw the jitter so toggling shading flags never perturbs the RNG stream.
@@ -1071,48 +1126,55 @@ impl TreeCtx<'_> {
         let col = self.leaf;
         let flat = self.spec.flat_shading_leaves;
         let leaf_cols = |hi: f32, lo: f32| if flat { (shade(col, k), shade(col, k)) } else { (shade(col, k * hi), shade(col, k * lo)) };
-        let prim = match self.kind.leaf {
+        let (prim, fit_prim) = match self.kind.leaf {
             Leaf::None => return,
             Leaf::Round => {
                 let (c0, c1) = leaf_cols(1.1, 0.8);
-                Prim::ellipse(p, s, s * 0.85, ang, c0, c1)
+                (Prim::ellipse(p, s, s * 0.85, ang, c0, c1), Prim::ellipse(p, s, s * 0.85, rand_ang, c0, c1))
             }
             Leaf::Oval => {
                 let (c0, c1) = leaf_cols(1.1, 0.8);
-                Prim::ellipse(p, s * 1.2, s * 0.55, ang, c0, c1)
+                (Prim::ellipse(p, s * 1.2, s * 0.55, ang, c0, c1), Prim::ellipse(p, s * 1.2, s * 0.55, rand_ang, c0, c1))
             }
             Leaf::Long => {
                 let (c0, c1) = leaf_cols(1.1, 0.8);
-                Prim::ellipse(p, s * 1.6, s * 0.28, ang, c0, c1)
+                (Prim::ellipse(p, s * 1.6, s * 0.28, ang, c0, c1), Prim::ellipse(p, s * 1.6, s * 0.28, rand_ang, c0, c1))
             }
             Leaf::Heart => {
                 let (c0, c1) = leaf_cols(1.1, 0.75);
-                Prim::ellipse(p, s * 0.9, s * 1.1, ang, c0, c1)
+                (Prim::ellipse(p, s * 0.9, s * 1.1, ang, c0, c1), Prim::ellipse(p, s * 0.9, s * 1.1, rand_ang, c0, c1))
             }
             Leaf::Needle => {
                 // A tuft of needles fanning out from the twig.
                 let n = 7;
                 for j in 0..n {
+                    let fan = (j as f32 / (n - 1) as f32 - 0.5) * 2.4;
                     let jitter_a = self.rng.sym() * 0.15;
-                    let a = ang + (j as f32 / (n - 1) as f32 - 0.5) * 2.4 + if self.spec.leaves_rotation_lock { 0.0 } else { jitter_a };
+                    let a_unlocked = rand_ang + fan + jitter_a;
+                    let a = if self.spec.leaves_rotation_lock { ang + fan } else { a_unlocked };
                     let l = s * self.rng.range(1.1, 1.7);
+                    let q_unlocked = (p.0 + a_unlocked.cos() * l, p.1 + a_unlocked.sin() * l);
                     let q = (p.0 + a.cos() * l, p.1 + a.sin() * l);
                     let jitter_k = self.rng.sym();
                     let kk = if flat { k } else { k + 0.1 * jitter_k };
                     let (c0, c1) = if flat { (shade(col, kk), shade(col, kk)) } else { (shade(col, kk * 0.85), shade(col, kk * 1.1)) };
-                    self.leaves.push((kk, Prim::capsule(p, q, (s * 0.1).max(0.45), (s * 0.05).max(0.3), c0, c1)));
+                    let (ra, rb) = ((s * 0.1).max(0.45), (s * 0.05).max(0.3));
+                    self.include_extent(Prim::capsule(p, q_unlocked, ra, rb, c0, c1).extent());
+                    self.leaves.push((kk, Prim::capsule(p, q, ra, rb, c0, c1)));
                 }
                 return;
             }
             Leaf::Blossom => {
                 let (c0, c1) = leaf_cols(1.08, 0.85);
-                Prim::ellipse(p, s * 0.75, s * 0.75, 0.0, c0, c1)
+                let e = Prim::ellipse(p, s * 0.75, s * 0.75, 0.0, c0, c1);
+                (e, e)
             }
             Leaf::Frond => {
                 let (c0, c1) = leaf_cols(1.0, 0.8);
-                Prim::ellipse(p, s * 1.6, s * 0.3, ang, c0, c1)
+                (Prim::ellipse(p, s * 1.6, s * 0.3, ang, c0, c1), Prim::ellipse(p, s * 1.6, s * 0.3, rand_ang, c0, c1))
             }
         };
+        self.include_extent(fit_prim.extent());
         let order = k + self.rng.f() * 0.05;
         self.leaves.push((order, prim));
         if let Some(acc) = self.kind.accent
@@ -1121,47 +1183,10 @@ impl TreeCtx<'_> {
             let q = (p.0 + self.rng.sym() * s, p.1 + self.rng.sym() * s);
             let r = (s * 0.45).max(1.0);
             let (c0, c1) = if flat { (shade(acc, k), shade(acc, k)) } else { (shade(acc, k * 1.15), shade(acc, k * 0.75)) };
-            self.leaves.push((k + 1.0, Prim::ellipse(q, r, r, 0.0, c0, c1)));
+            let accent = Prim::ellipse(q, r, r, 0.0, c0, c1);
+            self.include_extent(accent.extent());
+            self.leaves.push((k + 1.0, accent));
         }
-    }
-
-    /// Adds one branch capsule from `a` to `b`. With branch flat shading off, draws a darker base
-    /// and a lighter strip strictly inside the lit side so the branch silhouette stays identical.
-    fn push_branch_seg(&mut self, a: (f32, f32), b: (f32, f32), ra: f32, rb: f32, k: f32) {
-        if self.spec.flat_shading_branches {
-            let col = shade(self.bark, 1.0);
-            self.branches.push(Prim::capsule(a, b, ra, rb, col, col));
-            return;
-        }
-        let dark = shade(self.bark, k * 0.7);
-        self.branches.push(Prim::capsule(a, b, ra, rb, dark, dark));
-        // Keep the highlight capsule's anti-aliased outer edge strictly inside the base capsule's
-        // fully opaque interior so toggling branch flat shading never alters the alpha silhouette.
-        let (eff_a, eff_b) = (ra - 1.5, rb - 1.5);
-        if eff_a < 1.0 || eff_b < 1.0 {
-            return;
-        }
-        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-        let dl = (dx * dx + dy * dy).sqrt();
-        if dl <= 1e-4 {
-            return;
-        }
-        // Unit normal perpendicular to the branch axis, oriented towards the light (defaulting to
-        // the left/upper side when light runs along the branch, e.g. top light on a vertical trunk).
-        let (nx, ny) = (-dy / dl, dx / dl);
-        let dot = nx * self.light.0 + ny * self.light.1;
-        let sign = if dot.abs() > 0.05 {
-            dot.signum()
-        } else if nx.abs() > 0.1 {
-            -nx.signum()
-        } else {
-            -ny.signum()
-        };
-        let (ux, uy) = (nx * sign, ny * sign);
-        let (oa, ob) = (eff_a * 0.5, eff_b * 0.5);
-        let (la, lb) = (eff_a * 0.5, eff_b * 0.5);
-        let lit = shade(self.bark, k * 1.18);
-        self.branches.push(Prim::capsule((a.0 + ux * oa, a.1 + uy * oa), (b.0 + ux * ob, b.1 + uy * ob), la, lb, lit, lit));
     }
 
     /// A curved branch from `p` heading `ang` (radians, 0 = right, y down).
@@ -1171,6 +1196,7 @@ impl TreeCtx<'_> {
         let (mut q, mut a) = (p, ang);
         let droop = self.kind.droop * depth01;
         let branch_k = 0.9 + 0.2 * depth01;
+        let mut limb_segs = Vec::with_capacity(segs);
         for k in 0..segs {
             let t0 = k as f32 / segs as f32;
             let t1 = (k + 1) as f32 / segs as f32;
@@ -1182,12 +1208,14 @@ impl TreeCtx<'_> {
             let step = len / segs as f32;
             let nq = (q.0 + a.cos() * step, q.1 + a.sin() * step);
             let (ra, rb) = (r0 + (r1 - r0) * t0, r0 + (r1 - r0) * t1);
-            self.push_branch_seg(q, nq, ra, rb, branch_k);
+            self.include_extent(Prim::capsule(q, nq, ra, rb, [0.0; 4], [0.0; 4]).extent());
+            limb_segs.push(BranchSeg { a: q, b: nq, ra, rb, k: branch_k });
             if depth01 > 0.99 && self.kind.leaf != Leaf::None && k > 0 && self.rng.f() < self.spec.leaves_amount.clamp(0.0, 100.0) / 100.0 * 0.9 {
                 self.add_leaf(nq, a);
             }
             q = nq;
         }
+        self.branches.push(BranchItem::Limb(limb_segs));
         (q, a)
     }
 
@@ -1218,15 +1246,55 @@ impl TreeCtx<'_> {
             self.branch(end, ca, cl, cr, level + 1);
         }
     }
-}
 
-/// Scales `tree` so that its larger side is `side` px and stands it on `foot`: the crowns of some types are wider than the
-/// tree is high, and some hang below the foot of the trunk.
-fn stand(tree: &mut [Prim], foot: (f32, f32), side: f32) {
-    let Some(b) = tree.iter().map(Prim::extent).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))) else { return };
-    let k = side / (b.2 - b.0).max(b.3 - b.1);
-    if k.is_finite() {
-        tree.iter_mut().for_each(|p| p.place(k, ((b.0 + b.2) / 2.0, b.3), foot));
+    /// Scales all primitives using the option-independent bounds so the larger side is `side` px,
+    /// stands the tree on `foot`, and emits branch highlights in final pixel coordinates.
+    fn finish(mut self, foot: (f32, f32), side: f32) -> Vec<Prim> {
+        let fit = self.fit_bounds.and_then(|b| {
+            let k = side / (b.2 - b.0).max(b.3 - b.1);
+            k.is_finite().then_some((k, ((b.0 + b.2) / 2.0, b.3)))
+        });
+        let map_pt = |p: (f32, f32)| match fit {
+            Some((k, from)) => (foot.0 + (p.0 - from.0) * k, foot.1 + (p.1 - from.1) * k),
+            None => p,
+        };
+        let scale_k = fit.map_or(1.0, |(k, _)| k);
+
+        let mut out = Vec::new();
+        for item in self.branches {
+            match item {
+                BranchItem::Limb(segs) => {
+                    let fitted: Vec<BranchSeg> =
+                        segs.into_iter().map(|s| BranchSeg { a: map_pt(s.a), b: map_pt(s.b), ra: s.ra * scale_k, rb: s.rb * scale_k, k: s.k }).collect();
+                    for s in &fitted {
+                        let col = shade(self.bark, if self.spec.flat_shading_branches { 1.0 } else { s.k * 0.7 });
+                        out.push(Prim::capsule(s.a, s.b, s.ra, s.rb, col, col));
+                    }
+                    if !self.spec.flat_shading_branches {
+                        for s in &fitted {
+                            if let Some(hi) = branch_highlight(s.a, s.b, s.ra, s.rb, s.k, self.bark, self.light) {
+                                out.push(hi);
+                            }
+                        }
+                    }
+                }
+                BranchItem::Prim(mut p) => {
+                    if let Some((k, from)) = fit {
+                        p.place(k, from, foot);
+                    }
+                    out.push(p);
+                }
+            }
+        }
+        // Back leaves first: darker ones underneath, lit ones on top.
+        self.leaves.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        for (_, mut p) in self.leaves {
+            if let Some((k, from)) = fit {
+                p.place(k, from, foot);
+            }
+            out.push(p);
+        }
+        out
     }
 }
 
@@ -1253,6 +1321,7 @@ pub fn tree(spec: &TreeSpec, area: Rect) -> Vec<Prim> {
         rng: Rng::new(spec.seed, 0x7EE + spec.base_tree_type as u64),
         branches: Vec::new(),
         leaves: Vec::new(),
+        fit_bounds: None,
         bark,
         leaf,
         light: (la.cos(), la.sin()),
@@ -1303,15 +1372,18 @@ pub fn tree(spec: &TreeSpec, area: Rect) -> Vec<Prim> {
             let lean = t.rng.sym() * kind.wiggle;
             let segs = 12;
             let mut p = base;
+            let mut trunk_segs = Vec::with_capacity(segs);
             for k in 0..segs {
                 let f = k as f32 / segs as f32;
                 let a = up + lean * f;
                 let q = (p.0 + a.cos() * trunk / segs as f32, p.1 + a.sin() * trunk / segs as f32);
                 let r = r0 * (1.0 - 0.35 * f);
                 let ring_k = if k % 2 == 0 { 1.0 } else { 0.85 };
-                t.push_branch_seg(p, q, r, r * 0.97, ring_k);
+                t.include_extent(Prim::capsule(p, q, r, r * 0.97, [0.0; 4], [0.0; 4]).extent());
+                trunk_segs.push(BranchSeg { a: p, b: q, ra: r, rb: r * 0.97, k: ring_k });
                 p = q;
             }
+            t.branches.push(BranchItem::Limb(trunk_segs));
             let fronds = kind.children;
             let flen = h * 0.38 * (spec.leaves_size.clamp(10.0, 200.0) / 100.0).sqrt();
             for k in 0..fronds {
@@ -1327,16 +1399,21 @@ pub fn tree(spec: &TreeSpec, area: Rect) -> Vec<Prim> {
                     let nq = (q.0 + ang.cos() * flen / segs as f32, q.1 + ang.sin() * flen / segs as f32);
                     let k2 = t.light_at(nq);
                     let stem_col = shade(t.leaf, if spec.flat_shading_leaves { k2 } else { k2 * 0.8 });
-                    t.leaves.push((k2 - 0.1, Prim::capsule(q, nq, (r0 * 0.15).max(0.6), (r0 * 0.1).max(0.4), stem_col, stem_col)));
+                    let stem = Prim::capsule(q, nq, (r0 * 0.15).max(0.6), (r0 * 0.1).max(0.4), stem_col, stem_col);
+                    t.include_extent(stem.extent());
+                    t.leaves.push((k2 - 0.1, stem));
                     for j in 0..leaflets {
                         let along = j as f32 / leaflets as f32;
                         let at = (q.0 + (nq.0 - q.0) * along, q.1 + (nq.1 - q.1) * along);
                         for side in [-1.0f32, 1.0] {
-                            let la = ang + side * 1.1;
                             let ll = flen * 0.22 * (1.0 - s as f32 / segs as f32 * 0.7);
-                            let tip = (at.0 + la.cos() * ll, at.1 + la.sin() * ll + ll * 0.25);
+                            let la_unlocked = ang + side * 1.1;
+                            let tip_unlocked = (at.0 + la_unlocked.cos() * ll, at.1 + la_unlocked.sin() * ll + ll * 0.25);
+                            let tip = if spec.leaves_rotation_lock { (at.0 + ll, at.1) } else { tip_unlocked };
                             let tip_col = shade(t.leaf, if spec.flat_shading_leaves { k2 } else { k2 * 0.9 });
-                            t.leaves.push((k2, Prim::capsule(at, tip, (ll * 0.08).max(0.5), 0.3, shade(t.leaf, k2), tip_col)));
+                            let ra = (ll * 0.08).max(0.5);
+                            t.include_extent(Prim::capsule(at, tip_unlocked, ra, 0.3, [0.0; 4], [0.0; 4]).extent());
+                            t.leaves.push((k2, Prim::capsule(at, tip, ra, 0.3, shade(t.leaf, k2), tip_col)));
                         }
                     }
                     q = nq;
@@ -1345,7 +1422,9 @@ pub fn tree(spec: &TreeSpec, area: Rect) -> Vec<Prim> {
             if let Some(acc) = kind.accent {
                 for _ in 0..4 {
                     let c = (p.0 + t.rng.sym() * r0 * 2.0, p.1 + t.rng.f() * r0 * 2.0);
-                    t.leaves.push((2.0, Prim::disc(c, r0 * 1.1, shade(acc, 1.0))));
+                    let disc = Prim::disc(c, r0 * 1.1, shade(acc, 1.0));
+                    t.include_extent(disc.extent());
+                    t.leaves.push((2.0, disc));
                 }
             }
         }
@@ -1357,11 +1436,16 @@ pub fn tree(spec: &TreeSpec, area: Rect) -> Vec<Prim> {
                 let a = up + t.rng.sym() * kind.spread.to_radians() * 0.5;
                 let joints = 8;
                 let mut p = (x, base.1);
+                let mut stalk_segs = Vec::with_capacity(joints);
+                let mut joint_prims = Vec::with_capacity(joints);
                 for j in 0..joints {
                     let q = (p.0 + a.cos() * hh / joints as f32, p.1 + a.sin() * hh / joints as f32);
-                    t.push_branch_seg(p, q, r0, r0, 1.0);
+                    t.include_extent(Prim::capsule(p, q, r0, r0, [0.0; 4], [0.0; 4]).extent());
+                    stalk_segs.push(BranchSeg { a: p, b: q, ra: r0, rb: r0, k: 1.0 });
                     let joint = shade(bark, if spec.flat_shading_branches { 1.0 } else { 0.7 });
-                    t.branches.push(Prim::capsule((q.0 - r0 * 1.1, q.1), (q.0 + r0 * 1.1, q.1), r0 * 0.25, r0 * 0.25, joint, joint));
+                    let ring = Prim::capsule((q.0 - r0 * 1.1, q.1), (q.0 + r0 * 1.1, q.1), r0 * 0.25, r0 * 0.25, joint, joint);
+                    t.include_extent(ring.extent());
+                    joint_prims.push(ring);
                     if j >= joints / 3 {
                         let leaves = (spec.leaves_amount.clamp(0.0, 100.0) / 100.0 * 4.0).round() as usize;
                         for _ in 0..leaves {
@@ -1373,15 +1457,14 @@ pub fn tree(spec: &TreeSpec, area: Rect) -> Vec<Prim> {
                     }
                     p = q;
                 }
+                t.branches.push(BranchItem::Limb(stalk_segs));
+                for ring in joint_prims {
+                    t.branches.push(BranchItem::Prim(ring));
+                }
             }
         }
     }
-    // Back leaves first: darker ones underneath, lit ones on top.
-    t.leaves.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    let mut out = t.branches;
-    out.extend(t.leaves.into_iter().map(|(_, p)| p));
-    stand(&mut out, base, h / 0.9);
-    out
+    t.finish(base, h / 0.9)
 }
 
 // ---------------------------------------------------------------------------

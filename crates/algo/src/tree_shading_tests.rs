@@ -201,26 +201,117 @@ fn shading_and_rotation_flags_do_not_change_tree_shape_or_leaf_places() {
         assert_eq!(base_centers, var_centers, "variant {variant:?} moved leaf positions");
     }
 
-    // Rotation lock must keep the same number of leaves and keep every leaf at the same place
-    // (allowing only the tiny bounding-box rescale from rotating outermost leaf ellipses).
-    let locked_prims = tree(&TreeSpec { leaves_rotation_lock: true, ..base_spec }, area);
-    let mut base_centers: Vec<(f32, f32)> = ellipse_leaves(&base_prims)
-        .into_iter()
-        .filter_map(|p| match p.shape {
-            Shape::Ellipse { c, .. } => Some(c),
-            Shape::Capsule { .. } => None,
-        })
-        .collect();
-    let mut locked_centers: Vec<(f32, f32)> = ellipse_leaves(&locked_prims)
-        .into_iter()
-        .filter_map(|p| match p.shape {
-            Shape::Ellipse { c, .. } => Some(c),
-            Shape::Capsule { .. } => None,
-        })
-        .collect();
-    assert_eq!(base_centers.len(), locked_centers.len());
-    base_centers.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
-    locked_centers.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
-    let max_shift = base_centers.iter().zip(&locked_centers).map(|(a, b)| (a.0 - b.0).hypot(a.1 - b.1)).fold(0.0f32, f32::max);
-    assert!(max_shift < 2.0, "leaves_rotation_lock shifted leaf centers by {max_shift} px");
+    // Rotation lock must keep the same number of leaves, exact leaf centers, and exact branch
+    // geometry (fitting transform is independent of leaf rotation).
+    for (label, area, spec) in [
+        ("default", area, base_spec),
+        ("large_leaves_type_8", Rect::new(0, 0, 1000, 1000), TreeSpec { base_tree_type: 8, leaves_size: 200.0, ..Default::default() }),
+    ] {
+        let unlocked_prims = tree(&spec, area);
+        let locked_prims = tree(&TreeSpec { leaves_rotation_lock: true, ..spec }, area);
+        let mut base_centers: Vec<(f32, f32)> = ellipse_leaves(&unlocked_prims)
+            .into_iter()
+            .filter_map(|p| match p.shape {
+                Shape::Ellipse { c, .. } => Some(c),
+                Shape::Capsule { .. } => None,
+            })
+            .collect();
+        let mut locked_centers: Vec<(f32, f32)> = ellipse_leaves(&locked_prims)
+            .into_iter()
+            .filter_map(|p| match p.shape {
+                Shape::Ellipse { c, .. } => Some(c),
+                Shape::Capsule { .. } => None,
+            })
+            .collect();
+        assert_eq!(base_centers.len(), locked_centers.len(), "{label}: leaf count changed");
+        base_centers.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+        locked_centers.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+        assert_eq!(base_centers, locked_centers, "{label}: leaves_rotation_lock moved leaf centers");
+
+        let branch_capsules = |prims: &[Prim]| -> Vec<Shape> { prims.iter().filter(|p| matches!(p.shape, Shape::Capsule { .. })).map(|p| p.shape).collect() };
+        assert_eq!(branch_capsules(&unlocked_prims), branch_capsules(&locked_prims), "{label}: leaves_rotation_lock shifted or rescaled branches");
+    }
+}
+
+#[test]
+fn leaves_rotation_lock_applies_to_palm_banana_and_coconut_palm() {
+    let area = Rect::new(0, 0, 240, 240);
+    let names = crate::render2::tree_type_names();
+    let palm_types: Vec<(u32, &str)> =
+        names.iter().enumerate().filter(|(_, name)| matches!(**name, "Palm" | "Banana" | "Coconut Palm")).map(|(i, name)| (i as u32 + 1, *name)).collect();
+    assert_eq!(palm_types.len(), 3, "expected Palm, Banana, and Coconut Palm");
+
+    for (base_tree_type, name) in palm_types {
+        let base_spec = TreeSpec { base_tree_type, ..Default::default() };
+        let unlocked = tree(&base_spec, area);
+        let locked = tree(&TreeSpec { leaves_rotation_lock: true, ..base_spec }, area);
+
+        assert_eq!(unlocked.len(), locked.len(), "{name}: primitive count changed");
+        assert_ne!(unlocked, locked, "{name}: leaves_rotation_lock had no effect");
+
+        // Leaflet capsules are distinguished by having c0 != c1 (stem and trunk capsules have c0 == c1).
+        let leaflets = |prims: &[Prim]| -> Vec<((f32, f32), f32)> {
+            prims
+                .iter()
+                .filter_map(|p| match p.shape {
+                    Shape::Capsule { a, b, .. } if p.c0 != p.c1 => Some((a, (b.1 - a.1).atan2(b.0 - a.0))),
+                    _ => None,
+                })
+                .collect()
+        };
+        let u_leaflets = leaflets(&unlocked);
+        let l_leaflets = leaflets(&locked);
+        assert!(u_leaflets.len() > 20, "{name}: expected palm leaflets");
+        assert_eq!(u_leaflets.len(), l_leaflets.len(), "{name}: leaflet count changed");
+
+        let u_spread = u_leaflets.iter().map(|&(_, a)| a).fold(f32::NEG_INFINITY, f32::max) - u_leaflets.iter().map(|&(_, a)| a).fold(f32::INFINITY, f32::min);
+        assert!(u_spread > 0.5, "{name}: unlocked leaflets should vary in direction, got {u_spread}");
+
+        for ((ua, _), (la, lang)) in u_leaflets.iter().zip(&l_leaflets) {
+            assert!((ua.0 - la.0).abs() < 1e-4 && (ua.1 - la.1).abs() < 1e-4, "{name}: leaflet anchor moved from {ua:?} to {la:?}");
+            assert!(lang.abs() < 1e-5, "{name}: locked leaflet direction should be uniform 0, got {lang}");
+        }
+    }
+}
+
+#[test]
+fn limb_and_palm_trunk_draw_all_bases_before_highlights() {
+    let area = Rect::new(0, 0, 240, 240);
+    let names = crate::render2::tree_type_names();
+    let palm_id = names.iter().position(|&n| n == "Palm").unwrap() as u32 + 1;
+
+    // For a palm trunk (one contiguous limb of 12 segments) with leaves_amount = 0 and no accent,
+    // every base capsule must precede every highlight capsule.
+    let palm_prims = tree(&TreeSpec { base_tree_type: palm_id, leaves_amount: 0.0, flat_shading_branches: false, ..Default::default() }, area);
+    let palm_trunk_capsules: Vec<&Prim> = palm_prims.iter().filter(|p| matches!(p.shape, Shape::Capsule { .. })).take(24).collect();
+    // First 12 are bases (darker), followed by highlights (brighter).
+    let base_max_luma = palm_trunk_capsules[..12].iter().map(|p| luma(p.c0)).fold(f32::NEG_INFINITY, f32::max);
+    let hi_min_luma = palm_trunk_capsules[12..].iter().take_while(|p| luma(p.c0) > base_max_luma).count();
+    assert!(hi_min_luma > 0, "expected palm trunk highlights after all 12 base segments");
+    for base in &palm_trunk_capsules[..12] {
+        assert!(luma(base.c0) <= base_max_luma + 1e-6);
+    }
+
+    // For a branching tree's main trunk (first limb), no dark base capsule appears between
+    // highlight capsules of that trunk: all trunk bases come first, then all trunk highlights.
+    let flat_prims = tree(&TreeSpec { leaves_amount: 0.0, flat_shading_branches: true, ..Default::default() }, area);
+    let shaded_prims = tree(&TreeSpec { leaves_amount: 0.0, flat_shading_branches: false, ..Default::default() }, area);
+    assert!(shaded_prims.len() > flat_prims.len(), "expected highlight capsules when flat_shading_branches is false");
+    // The trunk has at least 2 segments; the first two primitives must both be dark bases (same
+    // dark colour), not [base, highlight, base, highlight].
+    assert_eq!(shaded_prims[0].c0, shaded_prims[1].c0, "trunk bases should be grouped before highlights");
+}
+
+#[test]
+fn branch_highlight_inset_preserves_alpha_silhouette_under_downscaling() {
+    let area = Rect::new(0, 0, 160, 160);
+    for (base_tree_type, branches_height, branches_thickness) in [(32, 50.0, 200.0), (1, 100.0, 200.0), (10, 50.0, 200.0)] {
+        let shaded_spec =
+            TreeSpec { base_tree_type, branches_height, branches_thickness, leaves_amount: 0.0, flat_shading_branches: false, ..Default::default() };
+        let flat_spec = TreeSpec { flat_shading_branches: true, ..shaded_spec.clone() };
+        let shaded_px = render_rgba(&tree(&shaded_spec, area), area);
+        let flat_px = render_rgba(&tree(&flat_spec, area), area);
+        let max_alpha_diff = shaded_px.iter().zip(&flat_px).map(|(a, b)| (a[3] - b[3]).abs()).fold(0.0f32, f32::max);
+        assert!(max_alpha_diff < 1e-6, "tree type {base_tree_type} shaded branch highlight altered alpha silhouette by {max_alpha_diff}");
+    }
 }
