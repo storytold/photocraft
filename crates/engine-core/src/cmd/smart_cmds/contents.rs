@@ -1,7 +1,7 @@
 use super::filters::{smart, smart_mut};
 use super::placing::{detach_psd, snap_affine};
 use super::rendering::{
-    preview_frame_box, refresh_link_or_fail_in, refresh_modified, refresh_or_fail, source_box, unapplied_filter_warning, unapplied_filters,
+    preview_frame_box, refresh_link_or_fail_in, refresh_modified, refresh_or_fail, shows_preview, source_box, unapplied_filter_warning, unapplied_filters,
 };
 use super::source::{authorized_source_bytes, source_bytes};
 use super::{
@@ -147,10 +147,8 @@ fn set_shared_source(
             });
             // The old contents' resolution, for [`Fit::Scale`]: in points when they show through a stored preview.
             let old_ppi = match (fit, new_ppi) {
-                (Some(Fit::Scale), Some(_)) => match preview_frame_box(doc, sm) {
-                    Some(_) => Some(72.0),
-                    None => *decoded_ppi.get_or_insert_with(|| contents_ppi(doc, sm)),
-                },
+                (Some(Fit::Scale), Some(_)) if shows_preview(doc, sm) => Some(72.0),
+                (Some(Fit::Scale), Some(_)) => *decoded_ppi.get_or_insert_with(|| contents_ppi(doc, sm)),
                 _ => None,
             };
             let kept_warp = keep_placement && sm.warp.as_ref().is_some_and(|w| !w.is_identity());
@@ -179,10 +177,7 @@ fn set_shared_source(
             if let Some(fit) = fit {
                 // What one new source pixel is worth in old ones under [`Fit::Scale`]. New contents that still show
                 // through the stored preview (the same file again) count in points too, not at what they decode at.
-                let new_ppi = match preview_frame_box(doc, smart(doc, instance)?) {
-                    Some(_) => Some(72.0),
-                    None => new_ppi,
-                };
+                let new_ppi = if shows_preview(doc, smart(doc, instance)?) { Some(72.0) } else { new_ppi };
                 let ratio = old_ppi.zip(new_ppi).map_or(1.0, |(old, new)| old / new);
                 let ratio = if ratio.is_finite() && ratio > 0.0 { ratio } else { 1.0 };
                 warnings.extend(fit_replaced_contents(doc, instance, frame, fit, ratio)?);

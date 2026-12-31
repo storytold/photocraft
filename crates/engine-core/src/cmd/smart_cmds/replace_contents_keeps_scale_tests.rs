@@ -313,3 +313,33 @@ fn a_replacement_after_a_reset_keeps_the_exact_centre_of_a_preview_vector() {
     let got = centre(&corners(&s, id));
     assert!(close(got, reset_centre, 1e-3), "the centre Reset gave: {reset_centre:?}, got {got:?}");
 }
+
+/// Stack Mode draws a native vector through its stored preview too, so its contents count in points: a 72 x 36 pt
+/// preview replaced by a 100 x 100 px file at 72 ppi is 100 x 100 px, not 417 x 417 px, and the same file again keeps
+/// the size.
+#[test]
+fn a_preview_vector_in_stack_mode_counts_in_points() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="72" height="36"><rect width="72" height="36" fill="#336699"/></svg>"##;
+    let stacked = |s: &mut Session| {
+        let id = placed_layer(s, "Logo.eps", EPS, Affine::translate(100.0, 100.0), (72.0, 36.0), Some(svg));
+        s.edit("stack mode", |doc, _| {
+            smart_mut(doc, id)?.stack_mode = Some(photocraft_doc::StackMode::Median);
+            Ok(())
+        })
+        .unwrap();
+        id
+    };
+    let mut s = doc_session(1000, 800);
+    let id = stacked(&mut s);
+    let was = centre(&corners(&s, id));
+    replace_contents_bytes(&mut s, id, "new.png", png(100, 100, 72.0)).unwrap();
+    let got = corners(&s, id);
+    assert!(close(size(&got), [100.0, 100.0], 1.0) && close(centre(&got), was, 1e-6), "{got:?}");
+
+    let mut s = doc_session(1000, 800);
+    let id = stacked(&mut s);
+    let before = corners(&s, id);
+    replace_contents_bytes(&mut s, id, "Logo.eps", EPS.to_vec()).unwrap();
+    let got = corners(&s, id);
+    assert!(close(size(&got), size(&before), 1e-6) && close(centre(&got), centre(&before), 1e-6), "{before:?} then {got:?}");
+}

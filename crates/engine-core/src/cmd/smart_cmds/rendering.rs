@@ -479,18 +479,25 @@ fn native_digest(bytes: &Arc<Vec<u8>>) -> [u8; 32] {
 /// Preview data is untrusted after reload. Keep it on the bounded SVG path and
 /// never reuse it after a source replacement, even if a command retained the field.
 pub(super) fn display_source(sm: &SmartObject, bytes: &Arc<Vec<u8>>) -> Arc<Vec<u8>> {
-    sm.vector_preview
-        .as_ref()
-        .filter(|preview| {
-            if bytes.len() > 16 * 1024 * 1024 || !photocraft_io::vector_preview::is_native_source(bytes) {
-                return false;
-            }
-            preview.source_hash == native_digest(bytes)
-                && !preview.svg.is_empty()
-                && preview.svg.len() <= 16 * 1024 * 1024
-                && photocraft_io::svg::is_svg(&preview.svg)
-        })
-        .map_or_else(|| bytes.clone(), |preview| preview.svg.clone())
+    shown_preview(sm, bytes).map_or_else(|| bytes.clone(), |preview| preview.svg.clone())
+}
+
+/// `sm`'s stored vector preview when it is what [`display_source`] draws for the source `bytes`.
+fn shown_preview<'a>(sm: &'a SmartObject, bytes: &Arc<Vec<u8>>) -> Option<&'a photocraft_doc::VectorPreview> {
+    sm.vector_preview.as_ref().filter(|preview| {
+        if bytes.len() > 16 * 1024 * 1024 || !photocraft_io::vector_preview::is_native_source(bytes) {
+            return false;
+        }
+        preview.source_hash == native_digest(bytes)
+            && !preview.svg.is_empty()
+            && preview.svg.len() <= 16 * 1024 * 1024
+            && photocraft_io::svg::is_svg(&preview.svg)
+    })
+}
+
+/// Whether `sm` is drawn through its stored vector preview, which is in points, with or without Stack Mode.
+pub(crate) fn shows_preview(doc: &Document, sm: &SmartObject) -> bool {
+    sm.vector_preview.is_some() && source_bytes(&doc.metadata, &sm.source).is_some_and(|(_, bytes)| shown_preview(sm, &bytes).is_some())
 }
 
 /// The box of a smart object's source in source pixels (what its warp's `us`/`vs` span), or `None`
