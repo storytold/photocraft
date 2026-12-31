@@ -205,3 +205,21 @@ fn a_position_and_other_dialogs_keep_their_sentence() {
     let [(title, message)] = &alerts(&h)[..] else { panic!("{:?}", alerts(&h)) };
     assert!(title == "PhotoCraft" && message.contains("2 px and 255 px"), "{title}: {message}");
 }
+
+#[test]
+fn dust_and_scratches_reports_fractional_and_out_of_bounds_edits_even_at_the_limits() {
+    for smart in [false, true] {
+        for (name, key, limits, cases) in [
+            ("Radius", "radius", [1, 500], [("0", 1.0), ("9999", 500.0), ("2.7", 3.0)]),
+            ("Threshold", "threshold", [0, 255], [("-5", 0.0), ("300", 255.0), ("1.5", 2.0)]),
+        ] {
+            for (typed, kept) in cases {
+                let (mut h, id) = open("filter.noise.dustAndScratches", smart);
+                type_into(&mut h, name, typed);
+                let message = sentence("An integer", limits);
+                assert_eq!(alerts(&h), [("Dust & Scratches".to_string(), message)], "{name} {typed} smart={smart}");
+                assert_eq!(value(&h, id, key), Some(kept));
+            }
+        }
+    }
+}

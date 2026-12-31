@@ -216,6 +216,7 @@ fn defringe_width_tooltip(command: &str, p: Param) -> Param {
 /// precision, so it shows what the preview and Apply use: the pixel kind would show whole pixels.
 fn range_unit(command: &str, p: Param) -> Param {
     let ParamKind::Range { max, .. } = p.kind else { return p };
+    let p = if command == "filter.noise.dustAndScratches" && matches!(p.key.as_str(), "radius" | "threshold") { p.whole_only_inline_range() } else { p };
     if command == "filter.sharpen.unsharpMask" && p.key == "radius" {
         // A typed value rounds to tenths. Snapped to the step instead, 2.55 went down to 2.5 (#32361).
         p.decimals(1).typed_decimals(1).unit_label(Label::from(tl!("px")))
@@ -248,20 +249,22 @@ fn range_unit(command: &str, p: Param) -> Param {
     }
 }
 
-/// Reduce Noise and Smart Sharpen's noise field use plain integer limits. Match the form's localized alert, since several
-/// fields can already be at a limit and typing past it need not change the stored value (#31745, #32036).
+/// Reduce Noise, Smart Sharpen's noise field and Dust & Scratches' Radius use plain integer limits while their fields keep
+/// the unit. Match the form's localized alert, since several fields can already be at a limit and typing past it need not
+/// change the stored value (#31745, #32036).
 pub(super) fn reworded_range_alert(ctx: &egui::Context, command: &str, alert: Alert<'static>) -> Alert<'static> {
     let filter = filter_of(command);
-    let title = match filter.as_ref() {
-        "filter.noise.reduceNoise" => title_of("Reduce Noise…"),
-        "filter.sharpen.smartSharpen" => Label::from(tl!("PhotoCraft")),
+    let (title, limits, unit) = match filter.as_ref() {
+        "filter.noise.reduceNoise" => (title_of("Reduce Noise…"), 0.0..=100.0, UnitKind::Percent),
+        "filter.sharpen.smartSharpen" => (Label::from(tl!("PhotoCraft")), 0.0..=100.0, UnitKind::Percent),
+        "filter.noise.dustAndScratches" => (Label::from(tl!("Dust & Scratches")), 1.0..=500.0, UnitKind::Pixels),
         _ => return alert,
     };
     let env = Env::of_root(ctx);
-    let mut plain = craft::ui::text::RangeAlert::new(0.0, 0.0, 0.0..=100.0);
+    let mut plain = craft::ui::text::RangeAlert::new(0.0, 0.0, limits);
     plain.whole = true;
-    let mut percent = plain.clone();
-    percent.unit_kind = Some(UnitKind::Percent);
+    let mut with_unit = plain.clone();
+    with_unit.unit_kind = Some(unit);
     let message = |alert: Alert<'static>| {
         let fields = HostedAlert::new(alert).json_fields();
         fields.as_ref().and_then(|fields| fields.get("message")).and_then(Value::as_str).unwrap_or_default().to_owned()
@@ -276,7 +279,7 @@ pub(super) fn reworded_range_alert(ctx: &egui::Context, command: &str, alert: Al
             return Alert::range(title, &strength, &env);
         }
     }
-    Alert::new(title, if raised == worded(&percent) { worded(&plain) } else { raised })
+    Alert::new(title, if raised == worded(&with_unit) { worded(&plain) } else { raised })
 }
 
 /// [`is_pixel_param`] for `key` of `command`. Some commands use those names for relative values:
