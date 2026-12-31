@@ -69,7 +69,9 @@ fn open_preview(app: &mut PhotocraftApp, params: Value, reply: Value) -> Result<
     // Use Batch's registered explicit-file opener, inside the initiating authorization scope.
     // With no format override it detects the source normally and returns the admitted document.
     // Unlike the shell's File > Open route, it cannot queue an unrelated background open or picker.
-    let opened = app.session.execute("file.openAs", json!({"path":path})).map_err(|error| error.to_string())?;
+    // Defer stored DNG and preset adjustments so the preview stays on the default-developed image
+    // and RAW Develop resolves its settings once.
+    let opened = app.session.with_deferred_raw_opening(|session| session.execute("file.openAs", json!({"path":path}))).map_err(|error| error.to_string())?;
     let document = opened
         .get("document")
         .and_then(Value::as_u64)

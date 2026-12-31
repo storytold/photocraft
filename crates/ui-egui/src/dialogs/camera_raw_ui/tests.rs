@@ -1955,6 +1955,208 @@ fn a_pathless_png_keeps_no_bytes() {
     assert!(app.jobs.open_bytes.is_empty(), "nothing is kept for a PNG, even while the open runs");
 }
 
+#[test]
+fn dng_stored_settings_respect_rejected_sidecars_pathless_opens_and_report_unsupported_keys() {
+    use photocraft_io::camera_raw_xmp::CRS_NS;
+    use photocraft_raw::testgen::{DngSpec, Val, mosaic, scene};
+
+    let xmp = format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:crs="{CRS_NS}" crs:HasSettings="True" crs:Exposure2012="+1.00" crs:VignetteAmount="-20"/></rdf:RDF></x:xmpmeta>"#
+    );
+    let (w, h) = (32, 24);
+    let mut spec = DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535));
+    spec.ifd0_extra.push((700, Val::Byte(xmp.into_bytes())));
+    let dng = spec.build();
+
+    // 1. Pathless DNG still reads embedded settings and reports unsupported keys.
+    let (mut app, _) = raw_app();
+    app.open_bytes("pathless.dng", &dng).unwrap();
+    let doc_id = app.session.active().expect("opened DNG").doc.id;
+    let (params, report, file) = super::sidecar::read_configured_sidecar(&app, doc_id, None, "pathless.dng").expect("pathless DNG settings");
+    assert_eq!(params.exposure, 1.0);
+    assert_eq!(report.ignored, vec!["VignetteAmount".to_string()]);
+    assert_eq!(file, "pathless.dng");
+
+    // 2. A present but malformed sidecar is rejected without falling back to DNG embedded settings.
+    let dir = tempfile::tempdir().unwrap();
+    let dng_path = dir.path().join("broken.dng");
+    let xmp_path = dir.path().join("broken.xmp");
+    std::fs::write(&dng_path, &dng).unwrap();
+    std::fs::write(&xmp_path, b"not valid xmp").unwrap();
+    assert!(
+        super::sidecar::read_configured_sidecar(&app, doc_id, Some(dng_path.to_str().unwrap()), "broken.dng").is_none(),
+        "rejected sidecar must not fall back to embedded DNG settings"
+    );
+
+    // 3. No-dialog open posts a notice naming unsupported embedded settings.
+    let (mut no_dialog_app, _) = raw_app();
+    no_dialog_app.session.prefs.edit(|p| p.raw_defaults.open_in_camera_raw = false);
+    no_dialog_app.open_bytes("nodialog.dng", &dng).unwrap();
+    assert!(
+        no_dialog_app.ui.notices.iter().any(|n| n.title.contains("VignetteAmount")),
+        "no-dialog open should post a notice naming VignetteAmount: {:?}",
+        no_dialog_app.ui.notices.iter().map(|n| &n.title).collect::<Vec<_>>()
+    );
+
+    // 4. Never-shown filmstrip item posts a notice on Open without duplicating on tile init.
+    let (mut film_app, plain_dng) = raw_app();
+    let ctx = film_app.ctx().clone();
+    film_app.open_bytes("first.dng", &plain_dng).unwrap();
+    film_app.open_bytes("second.dng", &dng).unwrap();
+    assert_eq!(film_app.raw_shelf.len(), 2);
+    // Repeated tile initialization (`with_settings`) must not post notices.
+    let notices_before = film_app.ui.notices.len();
+    for _ in 0..2 {
+        let held = &film_app.raw_shelf[1];
+        let _ = super::filmstrip::with_settings(&film_app, held, craft::imaging::ui::raw_develop::RawFilmItem::new("second.dng"));
+    }
+    assert_eq!(film_app.ui.notices.len(), notices_before, "tile initialization must not emit notices");
+    // Open both filmstrip items without ever showing the second one.
+    let raw = film_app.raw_shelf[0].raw.clone();
+    super::open::open_raw(&mut film_app, &ctx, raw.clone()).unwrap();
+    let _ = super::filmstrip::open_all(&mut film_app, &CameraRaw::default(), &raw, &CameraRaw::default(), (&[0, 1], 2)).unwrap();
+    assert!(
+        film_app.ui.notices.iter().any(|n| n.title.contains("VignetteAmount")),
+        "never-shown filmstrip open should post a notice naming VignetteAmount: {:?}",
+        film_app.ui.notices.iter().map(|n| &n.title).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn rejected_sidecar_clears_queued_dng_embedded_crop_on_first_open_and_filmstrip() {
+    use photocraft_io::camera_raw_xmp::Crop;
+    use photocraft_raw::testgen::{DngSpec, Val, mosaic, scene};
+
+    let (w, h) = (32, 24);
+    let mut stored = CameraRaw::default();
+    stored.exposure = 1.0;
+    let crop = Crop { top: 0.25, left: 0.25, bottom: 0.75, right: 0.75 };
+    let xmp = photocraft_io::camera_raw_xmp::save_with_crop(&stored, Some(crop));
+    let mut spec = DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535));
+    spec.ifd0_extra.push((700, Val::Byte(xmp.into_bytes())));
+    let dng = spec.build();
+
+    let dir = tempfile::tempdir().unwrap();
+    let dng_path = dir.path().join("cropped.dng");
+    let xmp_path = dir.path().join("cropped.xmp");
+    std::fs::write(&dng_path, &dng).unwrap();
+    let dng_path_str = dng_path.to_str().unwrap();
+
+    // Queue without a sidecar: the queued RawOpen captures the DNG's embedded crop.
+    let (mut app, _) = raw_app();
+    let ctx = app.ctx().clone();
+    app.open_bytes_from("cropped.dng", &dng, Some(dng_path_str)).unwrap();
+    let mut raw_for_filmstrip = app.raw_shelf[0].raw.clone();
+    assert!(raw_for_filmstrip.crop.is_some(), "queued DNG should capture its embedded crop");
+
+    // A malformed sidecar appears before first display / filmstrip resolution.
+    std::fs::write(&xmp_path, b"not valid xmp").unwrap();
+
+    // 1. Filmstrip first_settings_with_notice clears the stale embedded crop.
+    let _ = super::filmstrip::first_settings_with_notice(&app, &mut raw_for_filmstrip);
+    assert!(raw_for_filmstrip.crop.is_none(), "rejected sidecar must clear stale queued embedded crop in filmstrip");
+
+    // 2. First display (open_raw) clears the stale embedded crop before opening the dialog.
+    let raw = take_queued(&mut app).expect("queued raw");
+    assert!(raw.crop.is_some());
+    open_raw(&mut app, &ctx, raw).unwrap();
+    assert!(session(&app).raw_open.as_ref().expect("open raw").crop.is_none(), "rejected sidecar must clear stale queued embedded crop on first display");
+}
+
+#[test]
+fn edited_never_shown_filmstrip_item_keeps_unsupported_setting_notice_until_committed_once() {
+    use craft::imaging::save_images::{SaveDestination, SaveFormat, SaveImagesOptions};
+    use photocraft_io::camera_raw_xmp::CRS_NS;
+    use photocraft_raw::testgen::{DngSpec, Val, mosaic, scene};
+
+    let xmp = format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:crs="{CRS_NS}" crs:HasSettings="True" crs:Exposure2012="+1.00" crs:VignetteAmount="-20"/></rdf:RDF></x:xmpmeta>"#
+    );
+    let (w, h) = (32, 24);
+    let mut spec = DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535));
+    spec.ifd0_extra.push((700, Val::Byte(xmp.into_bytes())));
+    let dng = spec.build();
+
+    // 1. Edited never-shown item committed via Open reports the notice once, while tile init stays silent.
+    let (mut app, plain_dng) = raw_app();
+    let ctx = app.ctx().clone();
+    app.open_bytes("first.dng", &plain_dng).unwrap();
+    app.open_bytes("second.dng", &dng).unwrap();
+    assert_eq!(app.raw_shelf.len(), 2);
+    let raw = app.raw_shelf[0].raw.clone();
+    super::open::open_raw(&mut app, &ctx, raw.clone()).unwrap();
+    let notices_before = app.ui.notices.len();
+    let _ = super::filmstrip::with_settings(&app, &app.raw_shelf[1], craft::imaging::ui::raw_develop::RawFilmItem::new("second.dng"));
+    assert_eq!(app.ui.notices.len(), notices_before, "tile initialization must stay silent");
+    let mut edited = CameraRaw::default();
+    edited.exposure = 0.5;
+    super::filmstrip::take_item(&mut app, 1, edited.clone(), None, false);
+    assert_eq!(app.ui.notices.len(), notices_before, "editing a never-shown item must not emit notices yet");
+    let _ = super::filmstrip::open_all(&mut app, &CameraRaw::default(), &raw, &CameraRaw::default(), (&[0, 1], 2)).unwrap();
+    let open_count = app.ui.notices.iter().filter(|n| n.title.contains("VignetteAmount")).count();
+    assert_eq!(
+        open_count,
+        1,
+        "edited never-shown filmstrip item must report VignetteAmount once on Open: {:?}",
+        app.ui.notices.iter().map(|n| &n.title).collect::<Vec<_>>()
+    );
+
+    // 2. Edited never-shown item committed via Save Images reports the notice once, and a
+    // subsequent Open does not duplicate it.
+    let (mut save_app, plain_dng) = raw_app();
+    let save_ctx = save_app.ctx().clone();
+    save_app.open_bytes("first.dng", &plain_dng).unwrap();
+    save_app.open_bytes("second.dng", &dng).unwrap();
+    let first_raw = save_app.raw_shelf[0].raw.clone();
+    super::open::open_raw(&mut save_app, &save_ctx, first_raw.clone()).unwrap();
+    super::filmstrip::take_item(&mut save_app, 1, edited, None, false);
+    let out_dir = tempfile::tempdir().unwrap();
+    let mut options = SaveImagesOptions::default();
+    options.destination = SaveDestination::NewLocation;
+    options.folder = out_dir.path().to_string_lossy().into_owned();
+    options.format = SaveFormat::Png;
+    let _ = super::save_images::start(&mut save_app, &[0, 1], options).unwrap();
+    let save_count = save_app.ui.notices.iter().filter(|n| n.title.contains("VignetteAmount")).count();
+    assert_eq!(
+        save_count,
+        1,
+        "edited never-shown filmstrip item must report VignetteAmount once on Save Images: {:?}",
+        save_app.ui.notices.iter().map(|n| &n.title).collect::<Vec<_>>()
+    );
+    let _ = super::filmstrip::open_all(&mut save_app, &CameraRaw::default(), &first_raw, &CameraRaw::default(), (&[0, 1], 2)).unwrap();
+    let after_open_count = save_app.ui.notices.iter().filter(|n| n.title.contains("VignetteAmount")).count();
+    assert_eq!(
+        after_open_count,
+        1,
+        "subsequent Open must not duplicate the notice already posted by Save Images: {:?}",
+        save_app.ui.notices.iter().map(|n| &n.title).collect::<Vec<_>>()
+    );
+
+    // 3. Unedited never-shown item saved via Save Images reports the notice once, and neither a
+    // second Save Images nor a subsequent Open duplicates it.
+    let (mut unedited_app, plain_dng) = raw_app();
+    let unedited_ctx = unedited_app.ctx().clone();
+    unedited_app.open_bytes("first.dng", &plain_dng).unwrap();
+    unedited_app.open_bytes("second.dng", &dng).unwrap();
+    let unedited_first = unedited_app.raw_shelf[0].raw.clone();
+    super::open::open_raw(&mut unedited_app, &unedited_ctx, unedited_first.clone()).unwrap();
+    let out_dir2 = tempfile::tempdir().unwrap();
+    let mut options2 = SaveImagesOptions::default();
+    options2.destination = SaveDestination::NewLocation;
+    options2.folder = out_dir2.path().to_string_lossy().into_owned();
+    options2.format = SaveFormat::Png;
+    let _ = super::save_images::start(&mut unedited_app, &[0, 1], options2.clone()).unwrap();
+    let _ = super::save_images::start(&mut unedited_app, &[0, 1], options2).unwrap();
+    let _ = super::filmstrip::open_all(&mut unedited_app, &CameraRaw::default(), &unedited_first, &CameraRaw::default(), (&[0, 1], 2)).unwrap();
+    let unedited_count = unedited_app.ui.notices.iter().filter(|n| n.title.contains("VignetteAmount")).count();
+    assert_eq!(
+        unedited_count,
+        1,
+        "unedited never-shown filmstrip item must report VignetteAmount once across repeated Save Images and Open: {:?}",
+        unedited_app.ui.notices.iter().map(|n| &n.title).collect::<Vec<_>>()
+    );
+}
+
 #[path = "sidecar_choice_tests.rs"]
 mod sidecar_choice_tests;
 

@@ -15,44 +15,91 @@ fn is_dng(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("dng"))
 }
 
-/// The settings of the sidecar beside `path`, when there is one that parses: the settings, what
-/// the loader skipped, and the sidecar's file name. A sidecar that doesn't parse is ignored (the
-/// raw still opens) and reported in the log.
+enum SidecarRead {
+    Loaded(Box<(CameraRaw, photocraft_io::camera_raw_xmp::LoadReport, String)>),
+    Absent,
+    Rejected,
+}
+
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn read_sidecar(path: &str) -> Option<(CameraRaw, photocraft_io::camera_raw_xmp::LoadReport, String)> {
+fn read_sidecar_status(path: &str) -> SidecarRead {
     let sidecar = sidecar_path(path);
-    let Some(bytes) = read_bounded(&sidecar) else {
-        log::warn!("{sidecar}: not a readable sidecar of at most {} bytes, ignored", photocraft_io::camera_raw_xmp::MAX_XMP_BYTES);
-        return None;
+    let bytes = match photocraft_format::read_file_limited(std::path::Path::new(&sidecar), photocraft_io::camera_raw_xmp::MAX_XMP_BYTES as u64) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return SidecarRead::Absent,
+        Err(_) => {
+            log::warn!("{sidecar}: not a readable sidecar of at most {} bytes, ignored", photocraft_io::camera_raw_xmp::MAX_XMP_BYTES);
+            return SidecarRead::Rejected;
+        }
     };
     let mut params = CameraRaw::default();
     match photocraft_io::camera_raw_xmp::load(&mut params, &bytes) {
-        Ok(report) => Some((params, report, crate::file_open::display_name(&sidecar))),
+        Ok(report) => SidecarRead::Loaded(Box::new((params, report, crate::file_open::display_name(&sidecar)))),
         Err(e) => {
             log::warn!("{sidecar}: sidecar ignored: {e}");
-            None
+            SidecarRead::Rejected
         }
     }
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn read_sidecar(_: &str) -> Option<(CameraRaw, photocraft_io::camera_raw_xmp::LoadReport, String)> {
-    None
+fn read_sidecar_status(_: &str) -> SidecarRead {
+    SidecarRead::Absent
 }
 
-/// Read a sidecar for the app's automatic open and filmstrip paths, unless the user chose to
-/// ignore adjacent XMP files or `document` is Image Processor's gated first preview (another document
-/// of the same file still reads it). Explicit Load Settings remains a separate file-picker action.
+/// Format a notice naming the settings that could not be loaded from `file`, if any.
+pub(super) fn unsupported_settings_notice(file: &str, ignored: &[String]) -> Option<String> {
+    if ignored.is_empty() {
+        return None;
+    }
+    Some(crate::i18n::fmt(
+        tl!("Settings from {name}; {count} not supported: {names}"),
+        &[("name", file), ("count", &ignored.len().to_string()), ("names", &ignored.join(", "))],
+    ))
+}
+
+/// Read develop settings for the app's automatic open, filmstrip and Save Images paths, unless
+/// the user chose to ignore XMP sidecars or `document` is Image Processor's gated first preview
+/// (another document of the same file still reads them). Explicit Load Settings remains a
+/// separate file-picker action.
+///
+/// Precedence (not measured in the reference application; keeps today's sidecar behaviour):
+/// 1. With `ignore_xmp_sidecars` on, both adjacent `.xmp` sidecars and settings stored inside a
+///    DNG are ignored, so RAW Defaults apply instead.
+/// 2. Otherwise, an adjacent `.xmp` sidecar wins when present (a present sidecar that fails to
+///    read or parse falls back to RAW Defaults rather than embedded DNG settings).
+/// 3. If no adjacent `.xmp` sidecar exists (or the raw has no path), Camera Raw settings stored
+///    inside a DNG's own XMP metadata are read from the opened document's metadata.
 pub(super) fn read_configured_sidecar(
     app: &PhotocraftApp,
     document: photocraft_doc::DocId,
-    path: &str,
+    path: Option<&str>,
+    name: &str,
 ) -> Option<(CameraRaw, photocraft_io::camera_raw_xmp::LoadReport, String)> {
     if app.session.prefs().raw_defaults.ignore_xmp_sidecars || crate::dialogs::image_processor_ui::first_raw::skips_implicit_sidecar(app, document) {
-        None
-    } else {
-        read_sidecar(path)
+        return None;
     }
+    if let Some(path) = path {
+        match read_sidecar_status(path) {
+            SidecarRead::Loaded(loaded) => return Some(*loaded),
+            SidecarRead::Rejected => return None,
+            SidecarRead::Absent => {}
+        }
+    }
+    let display = path.map(crate::file_open::display_name).unwrap_or_else(|| name.to_string());
+    read_dng_stored_settings(app, document, display)
+}
+
+/// Camera Raw settings stored inside a DNG's own XMP metadata (kept on the document by
+/// `photocraft_io::raw`), when the DNG carries any.
+fn read_dng_stored_settings(
+    app: &PhotocraftApp,
+    document: photocraft_doc::DocId,
+    display_name: String,
+) -> Option<(CameraRaw, photocraft_io::camera_raw_xmp::LoadReport, String)> {
+    let xmp = app.session.documents().iter().find(|st| st.doc.id == document)?.doc.metadata.xmp.as_deref()?;
+    let (params, report) = photocraft_io::raw::dng_stored_settings_from_xmp(xmp.as_bytes())?;
+    Some((params, report, display_name))
 }
 
 /// Keep the develop settings beside the raw file (RAW Defaults › Sidecars):

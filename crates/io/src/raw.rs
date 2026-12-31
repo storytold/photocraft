@@ -452,14 +452,20 @@ fn developed_document(name: &str, bytes: &[u8], format: Option<RawFormat>, dev: 
     Ok(r)
 }
 
+/// Open IFD0 of a DNG file by reference without copying or decoding the raw image.
+fn dng_ifd0(format: Option<RawFormat>, bytes: &[u8]) -> Option<(craft_tiff::classic::Tiff<'_>, craft_tiff::classic::Ifd)> {
+    if format != Some(RawFormat::Dng) {
+        return None;
+    }
+    let (tiff, first) = craft_tiff::classic::Tiff::new(bytes).ok()?;
+    let (ifd, _) = tiff.read_ifd(first, 0).ok()?;
+    Some((tiff, ifd))
+}
+
 /// Keep the descriptive packets beside Exif. Read the two IFD0 values by
 /// reference so opening a DNG never copies or decodes the entire raw as metadata.
 fn keep_dng_metadata(format: Option<RawFormat>, bytes: &[u8], result: &mut ImportResult) {
-    if format != Some(RawFormat::Dng) {
-        return;
-    }
-    let Ok((tiff, first)) = craft_tiff::classic::Tiff::new(bytes) else { return };
-    let Ok((ifd, _)) = tiff.read_ifd(first, 0) else { return };
+    let Some((tiff, ifd)) = dng_ifd0(format, bytes) else { return };
     // Match the shared extended XMP reader's budget for retained metadata packets.
     const MAX_PACKET_BYTES: usize = 16 * 1024 * 1024;
     const PSD_IPTC_RESOURCE: u16 = 1028;
@@ -481,12 +487,51 @@ fn keep_dng_metadata(format: Option<RawFormat>, bytes: &[u8], result: &mut Impor
         result.document.metadata.psd_resources.push((PSD_IPTC_RESOURCE, String::new(), Arc::new(iptc.to_vec())));
     }
     if let Some(xmp) = xmp {
-        match std::str::from_utf8(xmp).map(|x| x.trim_end_matches('\0')) {
-            Ok(xmp) if !xmp.is_empty() => result.document.metadata.xmp = Some(Arc::from(xmp)),
-            Ok(_) => {}
+        match std::str::from_utf8(xmp) {
+            Ok(s) => {
+                // Only trim trailing NULs on packets within the Camera Raw XMP cap so an
+                // oversized zero-padded tag cannot shrink below the cap in the GUI path.
+                let kept = if xmp.len() <= crate::camera_raw_xmp::MAX_XMP_BYTES { s.trim_end_matches('\0') } else { s };
+                if !kept.is_empty() {
+                    result.document.metadata.xmp = Some(Arc::from(kept));
+                }
+            }
             Err(_) => result.warnings.push("DNG XMP metadata is not UTF-8".into()),
         }
     }
+}
+
+/// Develop settings stored in a DNG's own XMP packet, if it carries any Camera Raw settings.
+///
+/// Returns `None` when the packet holds no Camera Raw settings (including descriptive-only XMP or
+/// bookkeeping-only `crs:` entries such as `crs:HasSettings="False"`), exceeds
+/// [`crate::camera_raw_xmp::MAX_XMP_BYTES`], or does not parse as Camera Raw XMP.
+pub fn dng_stored_settings_from_xmp(xmp: &[u8]) -> Option<(photocraft_algo::camera_raw::CameraRaw, crate::camera_raw_xmp::LoadReport)> {
+    if xmp.len() > crate::camera_raw_xmp::MAX_XMP_BYTES {
+        return None;
+    }
+    let end = xmp.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+    let xmp = &xmp[..end];
+    if xmp.is_empty() {
+        return None;
+    }
+    let mut settings = photocraft_algo::camera_raw::CameraRaw::default();
+    let report = crate::camera_raw_xmp::load(&mut settings, xmp).ok()?;
+    if report.applied == 0 && report.ignored.is_empty() {
+        return None;
+    }
+    Some((settings, report))
+}
+
+/// Develop settings stored inside a DNG file's IFD0 XMP metadata packet, if any.
+///
+/// Returns `None` for non-DNG files, DNGs without an XMP packet, or DNGs whose XMP packet holds
+/// no Camera Raw settings, so a DNG without stored settings opens identically to today.
+pub fn dng_stored_settings(bytes: &[u8]) -> Option<(photocraft_algo::camera_raw::CameraRaw, crate::camera_raw_xmp::LoadReport)> {
+    let (tiff, ifd) = dng_ifd0(photocraft_raw::identify(bytes), bytes)?;
+    let entry = ifd.get(craft_tiff::tags::XMP)?;
+    let data = tiff.value_bytes(entry).ok()?;
+    dng_stored_settings_from_xmp(data)
 }
 
 /// Develops a raw file with the default settings.
@@ -775,5 +820,45 @@ mod tests {
         let p3_icc = Builtin::DisplayP3.profile().to_bytes().to_vec();
         assert!(preview_profile(&srgb, Some(p3_icc.as_slice())).unwrap().unwrap().same_colors(Builtin::DisplayP3.profile()));
         assert!(preview_profile(&adobe, Some(b"not an ICC profile")).is_err());
+    }
+
+    #[test]
+    fn dng_stored_settings_enforces_xmp_limit_before_padding_trim() {
+        use photocraft_raw::testgen::{DngSpec, Val, mosaic, scene};
+        let cap = crate::camera_raw_xmp::MAX_XMP_BYTES;
+        let mut settings = photocraft_algo::camera_raw::CameraRaw::default();
+        settings.exposure = 1.0;
+        let base = crate::camera_raw_xmp::save(&settings).into_bytes();
+
+        // Ordinary trailing-NUL padding within the limit is accepted.
+        let mut with_nuls = base.clone();
+        with_nuls.extend_from_slice(&[0u8; 8]);
+        let (parsed, _) = dng_stored_settings_from_xmp(&with_nuls).expect("trailing NULs within limit");
+        assert_eq!(parsed.exposure, 1.0);
+
+        // Exact MAX_XMP_BYTES packet (padded with trailing NULs) is accepted.
+        let mut exact = base.clone();
+        exact.resize(cap, 0);
+        let (parsed, _) = dng_stored_settings_from_xmp(&exact).expect("exact limit accepted");
+        assert_eq!(parsed.exposure, 1.0);
+
+        // One byte over MAX_XMP_BYTES (space-padded or zero-padded) is rejected.
+        let mut over_zero = base.clone();
+        over_zero.resize(cap + 1, 0);
+        assert!(dng_stored_settings_from_xmp(&over_zero).is_none(), "oversized zero-padded packet must be rejected");
+
+        let mut over_space = base;
+        over_space.resize(cap + 1, b' ');
+        assert!(dng_stored_settings_from_xmp(&over_space).is_none(), "one byte over limit must be rejected");
+
+        // GUI metadata retention and direct DNG reader agree on oversized zero-padded IFD0 XMP tags.
+        let (w, h) = (32, 24);
+        let mut spec = DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535));
+        spec.ifd0_extra.push((craft_tiff::tags::XMP, Val::Byte(over_zero)));
+        let dng = spec.build();
+        assert!(dng_stored_settings(&dng).is_none(), "direct DNG reader rejects oversized zero-padded tag");
+        let imported = import_raw("oversized.dng", &dng).expect("import DNG");
+        let gui_settings = imported.document.metadata.xmp.as_deref().and_then(|xmp| dng_stored_settings_from_xmp(xmp.as_bytes()));
+        assert!(gui_settings.is_none(), "GUI metadata path also rejects oversized zero-padded tag");
     }
 }
