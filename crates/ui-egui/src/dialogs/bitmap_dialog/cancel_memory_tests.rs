@@ -35,6 +35,14 @@ fn shown(app: &PhotocraftApp, id: DialogId) -> (String, f64) {
     (fields.text("method").unwrap().to_owned(), fields.number("resolution").unwrap())
 }
 
+/// Halftone Screen… converts at the OK of its own dialog, which follows the Bitmap dialog's (#28996).
+fn confirm_halftone_screen(app: &mut PhotocraftApp) {
+    let ctx = app.ctx().clone();
+    let second = app.framework.dialogs.stack().top().expect("the Halftone Screen dialog");
+    crate::dialogs::confirm(app, &ctx, second).unwrap();
+    passes(app);
+}
+
 #[test]
 fn cancel_and_escape_keep_the_method_and_the_confirmed_output() {
     for escape in [false, true] {
@@ -47,6 +55,7 @@ fn cancel_and_escape_keep_the_method_and_the_confirmed_output() {
         let ctx = app.ctx().clone();
         crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
         passes(&mut app);
+        confirm_halftone_screen(&mut app);
 
         new_document(&mut app);
         let history = app.session.active().unwrap().history.past_len();
@@ -84,6 +93,7 @@ fn cancelling_a_recorded_step_editor_keeps_the_menu_method() {
     let ctx = app.ctx().clone();
     crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
     passes(&mut app);
+    confirm_halftone_screen(&mut app);
 
     new_document(&mut app);
     let id = crate::panels::actions::open_recorded_editor(&mut app, COMMAND, &json!({"method": "threshold"})).unwrap();

@@ -49,12 +49,16 @@ fn ok_with_custom_pattern_and_halftone_screen_converts() {
         if method == "customPattern" {
             let pattern = photocraft_engine::pattern_cmds::resolve(&app.session, "").expect("a pattern").id.to_string();
             set(&mut app, "pattern", json!(pattern));
-        } else {
-            set(&mut app, "frequency", json!(60));
-            set(&mut app, "angle", json!(30));
-            set(&mut app, "shape", json!("line"));
         }
         confirm(&mut app, id);
+        if method == "halftone" {
+            // Halftone Screen… asks for its settings in a second dialog, whose OK converts (#28996).
+            let second = app.framework.dialogs.stack().top().expect("the Halftone Screen dialog");
+            for (field, value) in [("frequency", json!(60)), ("angle", json!(30)), ("shape", json!("line"))] {
+                app.framework.dialogs.set_json_field(&ctx, second, field, value).unwrap();
+            }
+            confirm(&mut app, second);
+        }
         let doc = &app.session.active().unwrap().doc;
         assert_eq!((doc.size.width, doc.mode), (40, photocraft_color::ColorMode::Bitmap), "{method}");
     }

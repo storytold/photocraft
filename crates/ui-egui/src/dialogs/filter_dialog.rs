@@ -3178,6 +3178,10 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
         let params = with_exr_parts_source(app, key, params);
         let params = crate::actions::playback_params(app, key, &result.fields, params);
         let params = crate::dialogs::convert_profile_smart_alert::with_recorded(app, key, params);
+        // Bitmap with Halftone Screen… asks for the screen in a second dialog before the step is recorded again (#28996).
+        if crate::bitmap_dialog::halftone_screen::asks(key, &params) {
+            return crate::bitmap_dialog::halftone_screen::open(app, result, params, Value::Null, crate::bitmap_dialog::halftone_screen::Then::RecordAgain);
+        }
         return crate::actions::record_again::confirm(app, dialog, key, params);
     }
     // PLAN: `token_of`, `abandoned`, `resume`, `run_step_dialog` and `authorize_panel_preview` are assumed re-exported at `crate::actions` (panels-w32).
@@ -3234,6 +3238,10 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
             });
         }
         return outcome;
+    }
+    // Bitmap with Halftone Screen… asks for the screen in a second dialog, whose OK converts (#28996).
+    if crate::bitmap_dialog::halftone_screen::asks(command, &params) {
+        return crate::bitmap_dialog::halftone_screen::open(app, result, params, captured, crate::bitmap_dialog::halftone_screen::Then::Convert(token));
     }
     finish(app, ctx, command, params, &captured, &result, token)
 }
