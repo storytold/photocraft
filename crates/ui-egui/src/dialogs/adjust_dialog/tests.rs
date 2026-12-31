@@ -176,9 +176,10 @@ fn the_point_pickers_sample_size_is_chosen_in_the_dialog() {
         h.run_steps(3);
         assert_eq!(h.state().ui.tool_options.eyedropper.size, SampleSize::Avg11, "{kind}");
         assert_eq!(top(h.state()), id, "{kind}: choosing a size keeps the dialog open");
-        // Pixel 31 is the last #b04020 one before white: its 11 by 11 square holds 6 columns of it and 5 of white.
+        // Pixel 31 is the last #b04020 one before white. At 100 % an 11 by 11 Average covers 12 by 12 pixels (#11751):
+        // 6 columns of it and 6 of white.
         let app = h.state_mut();
-        let average = [0xb0, 0x40, 0x20].map(|v| (6.0 * f64::from(v) + 5.0 * 255.0) / 11.0);
+        let average = [0xb0, 0x40, 0x20].map(|v| (f64::from(v) + 255.0) / 2.0);
         let read = crate::canvas::composite_color(app, 31.5, 8.5).expect("a colour under the picker");
         for (read, average) in read.iter().zip(average) {
             assert!((f64::from(*read) * 255.0 - average).abs() < 1.0, "{kind}: {read} against {average}");
