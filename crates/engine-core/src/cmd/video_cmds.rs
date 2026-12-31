@@ -356,17 +356,34 @@ fn grow_duration(t: &mut Timeline, frames: usize) {
     t.clamp();
 }
 
-/// Grow the timeline so that a clip of `frames` frames from `start` fits. Refused past the timeline's frame limit when
-/// the clip's end moves past `was_end`, where it ended before the edit (0 for a new clip). An edit that does not push the
-/// end out, such as Delete Frame on a stored clip that already ends past the limit, is never refused, so it can be repaired.
-fn make_room_for_clip(t: &mut Timeline, start: usize, frames: usize, was_end: usize) -> Result<()> {
-    let end = start.saturating_add(frames);
+/// Refuse a clip end past the timeline's frame limit when it moves past `was_end`, where the clip ended before the edit
+/// (0 for a new clip). An edit that does not push the end out, such as Delete Frame on a stored clip that already ends
+/// past the limit, is never refused, so it can be repaired.
+fn check_clip_end(t: &Timeline, end: usize, was_end: usize) -> Result<()> {
     let limit = crate::timeline_cmds::MAX_DURATION;
     if end > was_end && end > limit.max(t.duration) {
         return Err(EngineError::Other(format!("the clip would end at frame {end}, and a timeline is limited to {limit} frames")));
     }
-    grow_duration(t, end);
     Ok(())
+}
+
+/// Grow the timeline so that a clip of `frames` frames from `start` fits, within the limit of [`check_clip_end`]. An
+/// edit that does not push the clip's end out leaves the timeline alone: frames may lie past its end (#30674).
+fn make_room_for_clip(t: &mut Timeline, start: usize, frames: usize, was_end: usize) -> Result<()> {
+    let end = start.saturating_add(frames);
+    check_clip_end(t, end, was_end)?;
+    if end > was_end {
+        grow_duration(t, end);
+    }
+    Ok(())
+}
+
+/// A frame that an edit added to a clip and that becomes the shown one.
+struct AddedFrame {
+    /// Its place in the clip.
+    at: usize,
+    /// Whether the timeline grows with the clip. If not, the clip's last frames may lie past the timeline's end.
+    lengthens: bool,
 }
 
 /// The frame `v` shows at `at` frames into its clip, as [`sync`] picks it. Refused where the clip has not started.
@@ -381,7 +398,7 @@ fn edit_frame(s: &mut Session, label: &str, f: impl FnOnce(&mut VideoData, usize
 }
 
 /// [`edit_frame`] that can select the frame of the clip it inserted.
-fn edit_frame_and_seek(s: &mut Session, label: &str, f: impl FnOnce(&mut VideoData, usize) -> Result<Option<usize>>) -> Result<Value> {
+fn edit_frame_and_seek(s: &mut Session, label: &str, f: impl FnOnce(&mut VideoData, usize) -> Result<Option<AddedFrame>>) -> Result<Value> {
     edit_video_and_seek(s, label, |v, at| {
         let shown = shown_frame(v, at)?;
         f(v, shown)
@@ -396,7 +413,12 @@ fn edit_video(s: &mut Session, label: &str, f: impl FnOnce(&mut VideoData) -> Re
 /// `f` also gets the frame of the clip at the playhead, `None` before the clip starts, and can select the one it
 /// inserted. Move before syncing so the next stroke reaches the new frame and one undo restores both the stack and the
 /// playhead.
-fn edit_video_and_seek(s: &mut Session, label: &str, f: impl FnOnce(&mut VideoData, Option<usize>) -> Result<Option<usize>>) -> Result<Value> {
+fn edit_video_and_seek(s: &mut Session, label: &str, f: impl FnOnce(&mut VideoData, Option<usize>) -> Result<Option<AddedFrame>>) -> Result<Value> {
+    edit_clip(s, label, false, f)
+}
+
+/// [`edit_video_and_seek`]; with `show_all`, the timeline also grows for frames that lay past its end before the edit.
+fn edit_clip(s: &mut Session, label: &str, show_all: bool, f: impl FnOnce(&mut VideoData, Option<usize>) -> Result<Option<AddedFrame>>) -> Result<Value> {
     let count = s.edit(label, |doc, active| {
         store(doc);
         let timeline = doc.timeline.clone();
@@ -405,13 +427,21 @@ fn edit_video_and_seek(s: &mut Session, label: &str, f: impl FnOnce(&mut VideoDa
         let v = l.video.as_mut().ok_or_else(|| EngineError::BadParams { cmd: label.into(), msg: "the active layer is not a video layer".into() })?;
         let at = v.frame_at(timeline.as_ref());
         let was_end = v.start.saturating_add(v.frames.len());
-        let seek = f(v, at)?;
+        let added = f(v, at)?;
         let (start, n) = (v.start, v.frames.len());
         if let Some(t) = &mut doc.timeline {
-            if let Some(frame) = seek {
-                t.current = start.saturating_add(frame);
+            if added.as_ref().is_none_or(|frame| frame.lengthens) {
+                make_room_for_clip(t, start, n, was_end)?;
+            } else {
+                check_clip_end(t, start.saturating_add(n), was_end)?;
             }
-            make_room_for_clip(t, start, n, was_end)?;
+            if show_all {
+                grow_duration(t, start.saturating_add(n));
+            }
+            if let Some(frame) = added {
+                t.current = start.saturating_add(frame.at);
+                t.clamp();
+            }
         }
         sync(doc);
         Ok(n)
@@ -471,6 +501,8 @@ fn new_blank(s: &mut Session, _p: &Value) -> Result<Value> {
     Ok(json!({"layer": id.0}))
 }
 
+/// Insert Blank Frame keeps the timeline's length, as measured in the reference application (#30674). A frame that is
+/// pushed past the end stays in the clip and comes back when a frame before it is deleted.
 fn insert_blank(s: &mut Session, _p: &Value) -> Result<Value> {
     let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
     edit_frame_and_seek(s, "Insert Blank Frame", move |v, cur| {
@@ -481,7 +513,7 @@ fn insert_blank(s: &mut Session, _p: &Value) -> Result<Value> {
             // The stacks stay aligned, but never index past a shorter one.
             original.insert(at.min(original.len()), blank_of(fmt));
         }
-        Ok(Some(at))
+        Ok(Some(AddedFrame { at, lengthens: false }))
     })
 }
 
@@ -495,7 +527,7 @@ fn duplicate_frame(s: &mut Session, _p: &Value) -> Result<Value> {
                 original.insert((cur + 1).min(original.len()), orig);
             }
             v.frames.insert(cur + 1, f);
-            return Ok(Some(cur + 1));
+            return Ok(Some(AddedFrame { at: cur + 1, lengthens: true }));
         }
         Ok(None)
     })
@@ -914,14 +946,15 @@ fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
     let Footage { frames, warnings, fps, fps_stated, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
     // Only timing the file states replaces the layer's rate; an untimed still keeps it.
     let fps = fps.filter(|_| fps_stated);
-    let mut out = edit_video(s, "Replace Footage", move |v| {
+    // New footage plays to its end, also where the old clip ended past the timeline (#30674).
+    let mut out = edit_clip(s, "Replace Footage", true, move |v, _| {
         if let Some(rate) = fps {
             v.fps = rate;
         }
         v.original_frames = Some(frames.clone());
         v.frames = frames;
         v.source = photocraft_doc::VideoSource::File { path: path.clone() };
-        Ok(())
+        Ok(None)
     })?;
     if !warnings.is_empty() {
         out["warnings"] = Value::from(warnings);
@@ -1346,6 +1379,8 @@ mod blank_rate_tests;
 mod enabled_states_tests;
 #[cfg(test)]
 mod hide_altered_blank_tests;
+#[cfg(test)]
+mod insert_length_tests;
 #[cfg(test)]
 mod new_from_file_name_tests;
 #[cfg(test)]

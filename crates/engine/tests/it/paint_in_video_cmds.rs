@@ -65,6 +65,7 @@ fn layer_px(s: &Session, id: LayerId) -> Vec<f32> {
 fn painting_after_insert_or_duplicate_changes_only_the_new_frame() {
     for command in ["layer.videoLayers.insertBlankFrame", "layer.videoLayers.duplicateFrame"] {
         let mut s = session();
+        s.execute("timeline.create", json!({"duration": 2, "fps": 30})).unwrap();
         let id = LayerId(s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap()["layer"].as_u64().unwrap());
         s.execute("edit.fill", json!({"color":"#ff0000"})).unwrap();
         let original = layer_px(&s, id);
@@ -86,10 +87,9 @@ fn painting_after_insert_or_duplicate_changes_only_the_new_frame() {
 #[test]
 fn edits_to_a_frame_survive_scrubbing_and_render() {
     let mut s = session();
+    s.execute("timeline.create", json!({"duration": 2, "fps": 30})).unwrap();
     let r = s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
     let id = LayerId(r["layer"].as_u64().unwrap());
-    s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
-    s.execute("timeline.setFrame", json!({"frame": 0})).unwrap();
     s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
     s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
     assert!(layer_px(&s, id)[3] < 0.01, "frame 1 stays blank");
