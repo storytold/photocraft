@@ -51,6 +51,8 @@ pub(crate) const GLOBAL_LIGHT: &str = "layer.layerStyle.globalLight";
 const MOTION_BLUR: &str = "filter.blur.motionBlur";
 /// The Radius Round Corners' dialog opens at, in px.
 const ROUND_CORNERS_RADIUS: f64 = 10.0;
+/// The Cell Size Mosaic's dialog opens at, in px.
+const MOSAIC_CELL_SIZE: f64 = 10.0;
 pub(crate) const COLOR_HALFTONE: &str = "filter.pixelate.colorHalftone";
 const COLOR_HALFTONE_CHANNELS: [&str; 4] = ["channel1", "channel2", "channel3", "channel4"];
 const CONVERT_PROFILE: &str = "edit.convertToProfile";
@@ -69,6 +71,16 @@ fn round_corners_default(command: &str, p: &mut Param) {
         && let ParamKind::Range { default, .. } = &mut p.kind
     {
         *default = ROUND_CORNERS_RADIUS;
+    }
+}
+
+/// Mosaic's command defaults to 2 px when scripted without a size, while its dialog opens at 10 px (#31136).
+fn mosaic_default(command: &str, p: &mut Param) {
+    if command == "filter.pixelate.mosaic"
+        && p.key == "cellSize"
+        && let ParamKind::Range { default, .. } = &mut p.kind
+    {
+        *default = MOSAIC_CELL_SIZE;
     }
 }
 
@@ -881,6 +893,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             p = range_unit(command, p);
             p = wave_limit_row(command, p);
             round_corners_default(command, &mut p);
+            mosaic_default(command, &mut p);
             filter_slider_scale(command, &mut p);
             color_halftone_angle_range(command, &mut p);
             if let ParamKind::Choice { options, .. } = &mut p.kind {
