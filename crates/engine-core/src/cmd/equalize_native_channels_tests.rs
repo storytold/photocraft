@@ -68,6 +68,21 @@ fn a_targeted_channel_keeps_the_result_it_had() {
     assert!(after.iter().zip(&before).all(|(after, before)| (after[0], after[2]) == (before[0], before[2])), "nothing else does: {after:?}");
 }
 
+/// A script can name them all, which is the same as naming none.
+#[test]
+fn all_channels_targeted_are_the_composite() {
+    fn check<const N: usize>(mode: &str, colors: &[[f32; N]]) {
+        let [untargeted, targeted] = [json!({}), json!({"target": {"colors": (0..N).collect::<Vec<_>>()}})].map(|params| {
+            let mut s = bands(mode, 8, colors);
+            run(&mut s, params);
+            stored::<N>(&s)
+        });
+        assert_eq!(targeted, untargeted, "{mode}");
+    }
+    check("cmyk", &[[0.0, 0.1, 0.5, 0.0], [0.2, 0.4, 0.8, 0.3], [0.9, 0.2, 0.4, 0.6]]);
+    check("lab", &[[0.3, 0.7, 0.3], [0.5, 0.4, 0.6], [0.8, 0.55, 0.2]]);
+}
+
 #[test]
 fn only_the_lightness_of_lab_changes() {
     const LAB: [[f32; 3]; 4] = [[0.46, 0.7, 0.3], [0.71, 0.4, 0.6], [0.31, 0.55, 0.2], [1.0, 0.5, 0.5]];

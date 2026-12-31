@@ -1369,9 +1369,11 @@ pub(crate) fn adjust_as_filter(
             (area.y0..area.y1).flat_map(|y| (area.x0..area.x1).map(move |x| histogram_mask.map_or(1.0, |m| m.value(x, y)))).collect()
         };
         let area = out.content_bounds();
-        crate::allocation::check_dense(area, (out.format().channels() as u64).saturating_mul(8).saturating_add(4), "this adjustment")?;
-        if !crate::extra_cmds::equalize_stored(&mut out, area, &cover(area), None) {
-            process_surface(&mut out, None, &mut |px, area| crate::extra_cmds::equalize_pixels(px, &cover(area), depth))?;
+        if matches!(out.format().mode, photocraft_color::ColorMode::Cmyk | photocraft_color::ColorMode::Lab) {
+            crate::allocation::check_dense(area, (out.format().channels() as u64).saturating_mul(8).saturating_add(4), "this adjustment")?;
+            crate::extra_cmds::equalize_stored(&mut out, area, &cover(area), None);
+        } else {
+            process_surface_in(&mut out, area, None, &mut |px, area| crate::extra_cmds::equalize_pixels(px, &cover(area), depth))?;
         }
     } else if kind == "shadowsHighlights" {
         let sh = shadows_highlights_params(p);

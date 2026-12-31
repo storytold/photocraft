@@ -371,9 +371,11 @@ fn equalize(s: &mut Session, p: &Value) -> Result<Value> {
     if crate::adjust_cmds::adjust_as_smart_filter(s, "equalize", "Equalize", p)? {
         return Ok(Value::Null);
     }
-    let depth = s.active().ok_or(EngineError::NoDocument)?.doc.depth;
-    // One targeted ink or Lab channel was not measured: it keeps its share of the RGB result.
-    let composite = crate::color_channels::target(s, p)?.is_none();
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let (depth, channels) = (doc.depth, crate::channel_cmds::color_count(doc));
+    // One targeted ink or Lab channel was not measured: it keeps its share of the RGB result. All of them together are the
+    // composite, as in the Channels panel.
+    let composite = crate::color_channels::target(s, p)?.is_none_or(|targeted| targeted.len() == channels);
     let stored = |surf: &mut Surface, area: Rect, cover: &[f32], mix: Option<&Surface>| composite && equalize_stored(surf, area, cover, mix);
     map_pixels_in(s, "Equalize", p, whole, stored, |_, px, cover| equalize_pixels(px, cover, depth))
 }
