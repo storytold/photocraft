@@ -35,7 +35,7 @@ use crate::PhotocraftApp;
 
 const DE_INTERLACE: &str = "filter.video.deInterlace";
 const POLAR_COORDINATES: &str = "filter.distort.polarCoordinates";
-const INDEXED_COLOR: &str = "image.mode.indexedColor";
+pub(crate) const INDEXED_COLOR: &str = "image.mode.indexedColor";
 pub(crate) const LENS_BLUR: &str = "filter.blur.lensBlur";
 pub(crate) const SHAPE_BLUR: &str = "filter.blur.shapeBlur";
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
@@ -307,8 +307,11 @@ fn indexed_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
         ("perceptual", Label::from(tl!("Local (Perceptual)"))),
         ("selective", Label::from(tl!("Local (Selective)"))),
         ("adaptive", Label::from(tl!("Local (Adaptive)"))),
+        // #7320: the Custom… entry of the spec's `palette` choices, for the table loaded or edited
+        // in the grid row below (a preset replaces it at OK, as `indexed_color_params` returns).
+        ("custom", Label::from(tl!("Custom…"))),
     ]);
-    relist(params, "palette", palette, &[5]);
+    relist(params, "palette", palette, &[5, 8]);
     let forced = menu([
         ("none", Label::from(tl!("None"))),
         ("blackWhite", Label::from(tl!("Black and White"))),
@@ -329,7 +332,43 @@ fn indexed_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
     let seed = indexed_matte_seed(&indexed_matte_defaults(app), "foreground").unwrap_or([1.0; 3]);
     let matte_color = Param::new(MATTE_COLOR, Label::from(tl!("Matte Color")), ParamKind::color(Some(seed))).visible_when("matte", "custom");
     params.insert(at + 1, matte_color);
+
+    // Palette: Custom… gives the table itself: the count and the forced colours are the table's own
+    // then, so their rows grey out (as in Photoshop). The grid and its pipette belong to it too. No
+    // opening table: `filter_dialog::fields` seeds this dialog's `paletteColors` when it opens (#7320).
+    let table =
+        crate::dialogs::palette_file_ui::controls_row(INDEXED_COLOR, Label::from(tl!("Colors")), None).visible_when("palette", "custom").not_remembered();
+    match params.iter().position(|p| p.key == "colors") {
+        Some(i) => {
+            params.insert(i + 1, table);
+        }
+        None => params.push(table),
+    }
+    for key in ["colors", "forced"] {
+        tap(params, key, |p| p.enabled_when_in("palette", BUILT_IN_PALETTES));
+    }
+    // Transparency and "1st index as transparent" both need a slot for the auto-appended entry: the
+    // fixed System tables have none, so both grey out (docs/development.md, Indexed Color conversion).
+    tap(params, "transparency", |p| p.enabled_when_in("palette", TRANSPARENCY_PALETTES));
+    tap(params, "transparentFirst", |p| {
+        Param::new(p.key, Label::from(tl!("1st Index as Transparent")), p.kind).enabled_when_in("palette", TRANSPARENCY_PALETTES)
+    });
 }
+
+/// Rebuilds the row `key` with `f`; nothing when the dialog has no such row.
+fn tap(params: &mut [Param], key: &str, f: impl FnOnce(Param) -> Param) {
+    let Some(at) = params.iter().position(|p| p.key == key) else { return };
+    let taken = std::mem::replace(&mut params[at], Param::section(Label::Empty));
+    params[at] = f(taken);
+}
+
+/// The palettes a Custom table does not belong to: the entry count and the forced colours are the
+/// table's own while one is given.
+const BUILT_IN_PALETTES: [&str; 8] = ["selective", "perceptual", "adaptive", "exact", "systemMac", "systemWindows", "web", "uniform"];
+
+/// The palettes that can carry the auto-appended transparent entry: every one but the two fixed
+/// System tables, which have no free slot (docs/development.md, Indexed Color conversion).
+const TRANSPARENCY_PALETTES: [&str; 7] = ["selective", "perceptual", "adaptive", "exact", "web", "uniform", "custom"];
 
 /// The tool colours as the active document encodes them; `None` where the document cannot hold the colour.
 pub(crate) struct MatteColors {

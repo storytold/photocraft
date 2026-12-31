@@ -604,12 +604,34 @@ fn white_first(colors: &mut [[u8; 3]], indices: &mut [u8]) {
 
 fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "image.mode.indexedColor";
-    let kind = PaletteKind::from_id(str_or(p, "palette", "selective"))
-        .ok_or_else(|| bad(CMD, "palette: exact|systemMac|systemWindows|web|uniform|perceptual|selective|adaptive"))?;
+    let palette = str_or(p, "palette", "selective");
+    // Palette: Custom… (#7320) — the table is given verbatim in `paletteColors`; like Photoshop,
+    // `colors` and `forced` are ignored while it is in use.
+    let custom_table: Option<Vec<[u8; 3]>> = if palette == "custom" {
+        let a =
+            p.get("paletteColors").and_then(Value::as_array).ok_or_else(|| bad(CMD, "custom palette: `paletteColors` is a JSON array of 2 to 256 colours"))?;
+        let c: Option<Vec<[u8; 3]>> = a.iter().map(parse_color).collect();
+        let c = c.ok_or_else(|| bad(CMD, "paletteColors: [\"#rrggbb\" | [r, g, b], …]"))?;
+        if c.len() < 2 || c.len() > 256 {
+            return Err(bad(CMD, "paletteColors: a custom palette has 2 to 256 entries"));
+        }
+        Some(c)
+    } else {
+        None
+    };
+    // A named palette only: a custom table is used verbatim, its own length rule and no `kind`.
+    let kind = custom_table
+        .is_none()
+        .then(|| {
+            PaletteKind::from_id(palette).ok_or_else(|| bad(CMD, "palette: exact|systemMac|systemWindows|web|uniform|perceptual|selective|adaptive|custom"))
+        })
+        .transpose()?;
     let forced = parse_forced(str_or(p, "forced", "blackWhite")).ok_or_else(|| bad(CMD, "forced: none|blackWhite|primaries|web"))?;
     let dither = parse_dither(str_or(p, "dither", "diffusion")).ok_or_else(|| bad(CMD, "dither: none|diffusion|pattern|noise"))?;
+    // The count is the custom table's own length then, so it is not validated.
     let colors = match p.get("colors") {
         None => 256,
+        Some(_) if custom_table.is_some() => 256,
         Some(value) => {
             let value = value.as_f64().ok_or_else(|| bad(CMD, "colors must be an integer from 2 to 256"))?;
             if !value.is_finite() || value.fract() != 0.0 || !(2.0..=256.0).contains(&value) {
@@ -619,7 +641,21 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     let amount = num(p, "amount", 75.0).clamp(0.0, 100.0) / 100.0;
-    let transparency = p.get("transparency").and_then(Value::as_bool).unwrap_or(true);
+    // An explicit transparent entry: an index into the final table, used as it is with no entry
+    // appended. `null` means "no transparent entry": the clear pixels are flattened, as the
+    // Transparency checkbox does (the grid sends it when the mark is cleared, or from a loaded
+    // `.act` without a trailer). Absent keeps the auto-appended entry.
+    let flatten = matches!(p.get("transparent"), Some(Value::Null));
+    let explicit_transparent: Option<usize> = match p.get("transparent") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let t = v.as_u64().ok_or_else(|| bad(CMD, "transparent: an integer index into the palette"))?;
+            Some(usize::try_from(t).map_err(|_| bad(CMD, "transparent: an integer index into the palette"))?)
+        }
+    };
+    // "1st index as transparent": the auto-appended entry heads the table instead of ending it.
+    let transparent_first = p.get("transparentFirst").and_then(Value::as_bool).unwrap_or(false);
+    let transparency = p.get("transparency").and_then(Value::as_bool).unwrap_or(true) && !flatten;
     let matte = indexed_matte(s, p)?;
     let tool_matte = matches!(p.get("matte").and_then(Value::as_str), Some("foreground" | "background"));
     let settings = &s.color().settings;
@@ -675,23 +711,100 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
                 pixel[3] = 1.0;
             }
         }
-        let mut pal = quantize::build_palette(&px, kind, if has_clear { colors.saturating_sub(1).max(2) } else { colors }, forced).map_err(|e| bad(CMD, e))?;
-        // Exact must reserve one palette slot for clear pixels.
-        if kind == PaletteKind::Exact && has_clear && pal.len() >= 256 {
-            return Err(bad(CMD, "Exact with transparency needs 255 or fewer opaque palette colours plus one transparent entry"));
+        let mut pal = if let Some(kind) = kind {
+            // Without an explicit entry one slot is reserved for the auto-appended transparent entry.
+            let n = if has_clear && explicit_transparent.is_none() { colors.saturating_sub(1).max(2) } else { colors };
+            let pal = quantize::build_palette(&px, kind, n, forced).map_err(|e| bad(CMD, e))?;
+            // Exact must reserve one palette slot for clear pixels. It returns every colour in the image (the
+            // count above does not cap it), so a full table leaves nowhere for the entry that would be
+            // appended -- but an explicit entry reuses one of the table's own, so only the append path is
+            // refused.
+            if kind == PaletteKind::Exact && has_clear && explicit_transparent.is_none() && pal.len() >= 256 {
+                return Err(bad(CMD, "Exact with transparency needs 255 or fewer opaque palette colours plus one transparent entry"));
+            }
+            pal
+        } else {
+            // A Palette: Custom… table is used verbatim (#7320).
+            custom_table.clone().unwrap_or_default()
+        };
+        // An explicit entry is one of the table's own, so it lies in the table while the pixels are
+        // matched and could win an opaque pixel that merely ties with it. Map with it moved to the end
+        // instead -- there a tie goes to another entry -- and put the indices back: only a pixel
+        // strictly closer to it becomes clear. (The auto entry joins the table after mapping, so it has
+        // no such tie at all.)
+        if let Some(t) = explicit_transparent
+            && t >= pal.len()
+        {
+            return Err(bad(CMD, format!("transparent: an index from 0 to {}", pal.len().saturating_sub(1))));
         }
-        let transparent = (has_clear && pal.len() < 256).then_some(pal.len());
+        let mut moved;
+        let map_pal: &[[u8; 3]] = match explicit_transparent {
+            Some(t) => {
+                moved = pal.clone();
+                let entry = moved.remove(t);
+                moved.push(entry);
+                &moved
+            }
+            None => &pal,
+        };
+        // The entry that carries the clear pixels: an explicit index, else the slot the auto-appended
+        // entry will take (one past the table).
+        let auto = (explicit_transparent.is_none() && has_clear && pal.len() < 256).then_some(pal.len());
+        let mapped = match explicit_transparent {
+            Some(_) => Some(pal.len() - 1),
+            None => auto,
+        };
         let w = doc.size.width as usize;
-        // The transparent entry joins the table after mapping, so no opaque pixel can take it.
-        let mut indices = quantize::quantize(&mut px, w, &pal, dither, amount, transparent);
-        quantize::order_forced(&mut pal, &mut indices, kind, forced);
-        // Uniform keeps its order where it was not measured: with clear pixels, and with too few colours for a cube.
-        if kind == PaletteKind::Web || (kind == PaletteKind::Uniform && colors >= 8 && !has_clear) {
-            // Only now: a pixel halfway between two entries takes the one listed first, so sorting the palette
-            // before the match would change pixels (#27172).
-            white_first(&mut pal, &mut indices);
+        let mut indices = quantize::quantize(&mut px, w, map_pal, dither, amount, mapped);
+        if let Some(t) = explicit_transparent {
+            // The mapping palette's order back to the table's: the entry moved from `t` to the last
+            // index, so the entries from `t` on shifted down one.
+            let last = pal.len() - 1;
+            indices.iter_mut().for_each(|i| {
+                let at = usize::from(*i);
+                *i = if at == last {
+                    t as u8
+                } else if at >= t {
+                    (at + 1) as u8
+                } else {
+                    at as u8
+                };
+            });
+            // The entry carries the transparency: a pixel the match put on it is clear, and keeps the
+            // entry's own colour with alpha 0, as a cleared pixel of an Indexed document is stored.
+            let e = pal.get(t).copied().unwrap_or([0, 0, 0]).map(|v| f32::from(v) / 255.0);
+            for (i, p) in indices.iter().zip(px.iter_mut()) {
+                if usize::from(*i) == t {
+                    *p = [e[0], e[1], e[2], 0.0];
+                }
+            }
         }
-        if transparent.is_some() {
+        // The forced and the Web/Uniform orders rewrite the table after the match, so a pixel halfway
+        // between two entries takes the one listed first (#27172). Both assume an entry keeps its index,
+        // which an explicit transparent entry and "1st index as transparent" do not, so they are skipped
+        // there (the pixels are matched either way; only the listing order differs).
+        if let Some(kind) = kind
+            && explicit_transparent.is_none()
+            && !transparent_first
+        {
+            quantize::order_forced(&mut pal, &mut indices, kind, forced);
+            // Uniform keeps its order where it was not measured: with clear pixels, and with too few colours for a cube.
+            if kind == PaletteKind::Web || (kind == PaletteKind::Uniform && colors >= 8 && !has_clear) {
+                white_first(&mut pal, &mut indices);
+            }
+        }
+        // The colour the appended entry holds: the matte colour, which shows wherever transparency is ignored.
+        let entry = matte.map_or([255; 3], |m| m.map(|v| (v * 255.0).round() as u8));
+        let transparent = if let Some(t) = explicit_transparent {
+            // Validated above; the entry is one of the table's own, keeping its colour and position.
+            Some(t)
+        } else if transparent_first && auto.is_some() {
+            // "1st index as transparent": the entry heads the table and the other entries shift up one, so a
+            // clear pixel's record below still lands on the entry's own index 0.
+            indices.iter_mut().for_each(|i| *i = if usize::from(*i) == pal.len() { 0 } else { i.saturating_add(1) });
+            pal.insert(0, entry);
+            Some(0)
+        } else if auto.is_some() {
             // A clear pixel is stored as [0, 0, 0, 0], which can equal a black matte entry's colour.
             // Record index 0 for it, never the transparent entry, so Color Table can tell it from a
             // pixel it cleared itself (those are recorded on the transparent entry). The appended
@@ -701,9 +814,11 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
                     *index = 0;
                 }
             }
-            // It holds the matte colour, which shows wherever transparency is ignored.
-            pal.push(matte.map_or([255; 3], |m| m.map(|v| (v * 255.0).round() as u8)));
-        }
+            pal.push(entry);
+            Some(pal.len() - 1)
+        } else {
+            None
+        };
         // With or without a transparent entry, the one layer has the Background traits.
         single_layer(doc, active, ColorMode::Indexed, &px, if transparent.is_some() { "Index" } else { "Background" }, true);
         if transparent.is_some()
@@ -1235,7 +1350,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.mode.indexedColor",
             "Indexed Color…",
             ["Image", "Mode"],
-            r##"{"palette":"selective|perceptual|adaptive|exact|systemMac|systemWindows|web|uniform"="selective","colors":2..256=256,"forced":"blackWhite|none|primaries|web"="blackWhite","transparency":bool=true,"matte":color,"dither":"diffusion|none|pattern|noise"="diffusion","amount":0..100=75} (flattens; matte: none|foreground|background|white|black|gray|netscapeGray|#rrggbb; gray=50% Gray (#808080), netscapeGray=Netscape Gray (#c0c0c0))"##,
+            r##"{"palette":"selective|perceptual|adaptive|exact|systemMac|systemWindows|web|uniform|custom"="selective","colors":2..256=256,"paletteColors":json,"forced":"blackWhite|none|primaries|web"="blackWhite","transparency":bool=true,"transparentFirst":bool=false,"transparent":json,"matte":color,"dither":"diffusion|none|pattern|noise"="diffusion","amount":0..100=75} (flattens; palette custom: the table verbatim in `paletteColors` (["#rrggbb"| [r,g,b], …], 2 to 256 entries), with `colors` and `forced` ignored; transparent: index of the transparent entry, used as it is with no entry appended, or null to flatten the clear pixels; a table that fills all 256 entries has no slot for the auto transparent entry: systemMac/systemWindows convert opaquely, and exact refuses the conversion ("Exact with transparency needs 255 or fewer...") when the image already uses 256 colours, unless transparent names an index; transparentFirst: put that auto entry at index 0 instead of last, ignored when it has no slot; matte: none|foreground|background|white|black|gray|netscapeGray|#rrggbb; gray=50% Gray (#808080), netscapeGray=Netscape Gray (#c0c0c0))"##,
             |s| mode_is_not_gray16(
                 s,
                 &[ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Indexed, ColorMode::Duotone, ColorMode::Cmyk, ColorMode::Lab],

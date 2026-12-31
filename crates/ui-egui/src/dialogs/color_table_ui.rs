@@ -1,54 +1,50 @@
-//! Image › Mode › Color Table…: Load… and Save… for `.act` color tables, as in Photoshop.
+//! Image › Mode › Color Table… and Image › Mode › Indexed Color… (Palette: Custom…): the editable
+//! palette grid, Load… and Save… for `.act` color tables and palette PNGs.
 //!
-//! The dialog itself is the filter one (`filter_dialog`); this module gives it the colour table
-//! row ([`rows`]), the OK params rule ([`command_params`]) and the footer buttons' actions
-//! ([`footer_action`]). Load fills the pending table from a picked `.act` (OK then applies it);
-//! Save writes the pending table — the loaded colors while the Table menu is on Custom, else its
-//! preset, else the document's table — to a picked `.act`. Picking a preset after Load… drops the
-//! loaded colors at OK. Parsing lives in the engine (`swatch_cmds`).
+//! The dialog itself is the filter one (`filter_dialog`); this module gives it the table row
+//! ([`rows`]), the OK params rule ([`command_params`], [`indexed_color_params`]) and the footer
+//! buttons' actions ([`footer_action`]). Load fills the pending table from a picked `.act`, swatches
+//! `.aco`, a RIFF palette `.pal` or a palette PNG (OK then applies it); Save writes the pending table
+//! — the loaded colours while the Table menu is on Custom, else its preset, else the document's table
+//! — to a picked `.act` or `.png`. Picking a preset after Load… drops the loaded colours at OK. The
+//! grid, the file formats and the picker plumbing live in [`crate::dialogs::palette_file_ui`];
+//! parsing lives in the engine (`swatch_cmds`) and in `photocraft_codecs` for PNG.
 
-use craft::theme::Srgba;
-use craft::ui::choice::SwatchTable;
 use craft::ui::dialog::DialogId;
+use craft::ui::dialog::StackDialog as _;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param};
 use craft::ui::runtime::env::Label;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::dialogs::palette_file_ui;
+
+/// The Color Table command whose dialog this module completes.
+pub const COMMAND: &str = "image.mode.colorTable";
+/// The Indexed Color command whose Custom palette this module completes.
+pub const INDEXED_COLOR: &str = "image.mode.indexedColor";
 
 /// The pending table: colours and the transparent entry.
-type Table = (Vec<[u8; 3]>, Option<u16>);
-
-fn unhex(s: &str) -> Option<[u8; 3]> {
-    let f = crate::color_picker_ui::parse_hex(s)?;
-    Some(f.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8))
-}
+type Table = (Vec<[u8; 3]>, Option<u64>);
 
 /// Whether the Table menu is on Custom (or unset), the only state where loaded colors apply.
 fn custom(fields: &DialogFields) -> bool {
     fields.text("table").is_none_or(|t| t == "custom")
 }
 
-/// The loaded colours of the dialog's `colors` value, as bytes; `None` when it has none.
-fn loaded(fields: &DialogFields) -> Option<Vec<Option<[u8; 3]>>> {
-    let list = fields.list("colors")?;
-    Some(list.iter().map(|v| if let FieldValue::Text(s) = v { unhex(s) } else { None }).collect())
-}
-
 fn doc_table(app: &PhotocraftApp) -> Option<Table> {
     let t = app.session.active()?.doc.color_table.clone()?;
-    Some((t.colors, t.transparent.map(u16::from)))
+    Some((t.colors, t.transparent.map(u64::from)))
 }
 
-/// The pending table: the dialog's loaded colors (while the Table menu is on Custom), else its
+/// The pending table: the dialog's loaded colours (while the Table menu is on Custom), else its
 /// preset, else `document`'s table.
 fn pending_over(fields: &DialogFields, document: Option<Table>) -> Option<Table> {
     if custom(fields)
-        && let Some(colors) = loaded(fields)
+        && let Some(colors) = palette_file_ui::table_rgb(fields, palette_file_ui::COLORS_FIELD)
     {
-        let colors: Option<Vec<[u8; 3]>> = colors.into_iter().collect();
-        let colors = colors.filter(|c| !c.is_empty() && c.len() <= photocraft_engine::swatch_cmds::ACT_COLORS)?;
-        let transparent = fields.int("transparent").and_then(|i| u16::try_from(i).ok());
+        let colors = (!colors.is_empty() && colors.len() <= photocraft_engine::swatch_cmds::ACT_COLORS).then_some(colors)?;
+        let transparent = fields.int(palette_file_ui::TRANSPARENT).and_then(|i| u64::try_from(i).ok());
         return Some((colors, transparent));
     }
     if let Some(name) = fields.text("table")
@@ -63,21 +59,12 @@ fn pending(app: &PhotocraftApp, fields: &DialogFields) -> Option<Table> {
     pending_over(fields, doc_table(app))
 }
 
-/// The Color Table row of the filter dialog: the pending table as touching swatches. The document's
-/// table is snapshotted here, as the row cannot read the app.
+/// The table row of the filter dialog: the table's 16×16 grid (showing the document's table until
+/// the dialog has one of its own) with the "Set Transparent" switch and the palette pipette under
+/// it. The `colors` and `transparent` fields stay untouched until a Load… or an edit fills them, so
+/// a preset picked before any edit just applies (main's `command_params` drops them then).
 pub fn rows(app: &PhotocraftApp) -> Vec<Param> {
-    let document = doc_table(app);
-    vec![Param::custom("colors", tl!("Colors"), move |ui, fields, _cx| {
-        let shown = pending_over(fields, document.clone()).map(|(colors, _)| colors).unwrap_or_default();
-        let entries: Vec<(Label, Srgba)> = shown
-            .iter()
-            .enumerate()
-            .map(|(i, [r, g, b])| {
-                (Label::from(format!("{i} #{r:02x}{g:02x}{b:02x}")), Srgba::rgb(f32::from(*r) / 255.0, f32::from(*g) / 255.0, f32::from(*b) / 255.0))
-            })
-            .collect();
-        SwatchTable::new(tl!("Colors"), &entries).per_row(16).tips(true).show_all(ui).response
-    })]
+    vec![palette_file_ui::controls_row(COMMAND, Label::from(tl!("Colors")), palette_file_ui::document_table(app))]
 }
 
 /// The `image.mode.colorTable` params at OK: a preset picked after Load… replaces the loaded
@@ -87,29 +74,71 @@ pub fn command_params(fields: &DialogFields, mut params: Value) -> Value {
     if !custom(fields)
         && let Some(o) = params.as_object_mut()
     {
-        o.remove("colors");
-        o.insert("transparent".into(), Value::Null);
+        o.remove(palette_file_ui::COLORS_FIELD);
+        o.insert(palette_file_ui::TRANSPARENT.into(), Value::Null);
+    }
+    params
+}
+
+/// The `image.mode.indexedColor` params at OK: `paletteColors` only belongs to the Custom palette.
+/// (The grid's private keys, `__…`, never reach `command_params` at all.)
+pub fn indexed_color_params(_fields: &DialogFields, mut params: Value) -> Value {
+    if let Some(o) = params.as_object_mut()
+        && o.get("palette").and_then(Value::as_str) != Some("custom")
+    {
+        o.remove(palette_file_ui::CUSTOM_FIELD);
+        o.remove(palette_file_ui::TRANSPARENT);
     }
     params
 }
 
 use crate::dialogs::alerts::report_error;
 
+/// The command a dialog id belongs to (`image.mode.colorTable`, `image.mode.indexedColor`, …).
+fn command_of(app: &PhotocraftApp, id: DialogId) -> String {
+    app.framework.dialogs.get_by_id::<HostedParamDialog>(id).and_then(|d| d.key().map(str::to_owned)).unwrap_or_default()
+}
+
+/// The table the dialog `id` would save: the loaded colours while Custom, else the preset, else the
+/// document's table (Color Table), or the Custom palette field (Indexed Color).
+fn save_table(app: &PhotocraftApp, command: &str, fields: &DialogFields) -> Option<Table> {
+    if command == COMMAND {
+        return pending(app, fields);
+    }
+    let colors = palette_file_ui::table_rgb(fields, palette_file_ui::CUSTOM_FIELD)?;
+    let transparent = fields.int(palette_file_ui::TRANSPARENT).and_then(|i| u64::try_from(i).ok());
+    Some((colors, transparent))
+}
+
 /// A Load… or Save… footer button of the dialog `id` was pressed (`action` is `"load"` or `"save"`).
 pub fn footer_action(app: &mut PhotocraftApp, _ctx: &egui::Context, id: DialogId, action: &str) {
+    let command = command_of(app, id);
     match action {
         "load" => {
-            let types: [(&str, &[&str]); 3] = [(tl!("Color Table"), &["act"]), (tl!("Swatches"), &["aco"]), (tl!("Palette"), &["pal"])];
+            let types: [(&str, &[&str]); 4] =
+                [(tl!("Color Table"), &["act"]), (tl!("Swatches"), &["aco"]), (tl!("Palette"), &["pal"]), (tl!("Palette PNG"), &["png"])];
             if let Err(e) = app.pick_file_bytes_typed(&types, move |app, name, bytes| {
-                let (colors, transparent) =
-                    photocraft_engine::swatch_cmds::color_table_file(&name, &bytes).map_err(|e| format!("{}: {e}", crate::file_open::display_name(&name)))?;
+                let (colors, transparent) = palette_file_ui::parse_file(&name, &bytes)?;
                 // The dialog may close while the picker is open; then there is nothing to fill.
                 let Some(d) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return Ok(Value::Null) };
-                d.set_field("table", FieldValue::Text("custom".into()));
-                d.set_field("colors", FieldValue::List(colors.into_iter().map(FieldValue::Text).collect()));
+                if command == COMMAND {
+                    d.set_field("table", FieldValue::Text("custom".into()));
+                } else {
+                    // Indexed Color's table belongs to Palette: Custom…: a Load… selects it, else
+                    // `indexed_color_params` drops the loaded colours at OK (as the Color Table's
+                    // `command_params` drops them with a preset).
+                    d.set_field("palette", FieldValue::Text("custom".into()));
+                }
+                d.set_field(
+                    palette_file_ui::colors_field(&command),
+                    FieldValue::List(palette_file_ui::hex_array(&colors).into_iter().map(FieldValue::Text).collect()),
+                );
                 match transparent.and_then(|i| i64::try_from(i).ok()) {
-                    Some(i) => d.set_field("transparent", FieldValue::Int(i)),
-                    None => d.clear_field("transparent"),
+                    Some(i) => d.set_field(palette_file_ui::TRANSPARENT, FieldValue::Int(i)),
+                    // A loaded file without a trailer has no transparent entry: send an explicit
+                    // null. Dropping the key would read as "not given" and the command would keep the
+                    // document's own index (#7320), while the grid shows the loaded table.
+                    None => d.set_field(palette_file_ui::TRANSPARENT, FieldValue::Json(serde_json::Value::Null)),
                 }
                 Ok(Value::Null)
             }) && e != crate::file_dialog::CANCELLED
@@ -119,15 +148,13 @@ pub fn footer_action(app: &mut PhotocraftApp, _ctx: &egui::Context, id: DialogId
         }
         "save" => {
             let Some(fields) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).map(|d| d.fields().clone()) else { return };
-            let Some((colors, transparent)) = pending(app, &fields) else {
+            let Some((colors, transparent)) = save_table(app, &command, &fields) else {
                 return report_error(app, tl!("There is no color table to save."));
             };
-            let bytes = match photocraft_engine::swatch_cmds::act_bytes(&colors, transparent) {
-                Ok(bytes) => bytes,
-                Err(e) => return report_error(app, e),
-            };
             let n = colors.len() as u64;
-            if let Err(e) = app.pick_save_unnamed("Table.act", move |app, path| {
+            let default_name = if command == COMMAND { "Table.act" } else { "Palette.act" };
+            if let Err(e) = app.pick_save_unnamed(default_name, move |app, path| {
+                let bytes = palette_file_ui::encode_file(&path, &colors, transparent)?;
                 let write = app.services.write.as_mut().ok_or("no writer configured")?;
                 write(&path, &bytes)?;
                 app.ui.status_error = false;
@@ -196,8 +223,8 @@ mod tests {
     fn loaded_fields(table: &str) -> DialogFields {
         let mut f = DialogFields::new();
         f.set("table", FieldValue::Text(table.into()));
-        f.set("colors", FieldValue::List(vec![FieldValue::Text("#ff0000".into()), FieldValue::Text("#00ff00".into())]));
-        f.set("transparent", FieldValue::Int(1));
+        palette_file_ui::set_table(&mut f, palette_file_ui::COLORS_FIELD, &[[255, 0, 0], [0, 255, 0]]);
+        f.set(palette_file_ui::TRANSPARENT, FieldValue::Int(1));
         f
     }
 
@@ -231,6 +258,15 @@ mod tests {
         assert_eq!(dropped, json!({"table": "grayscale", "transparent": null}));
         let kept = json!({"table": "custom", "colors": ["#ff0000"], "transparent": 0});
         assert_eq!(command_params(&loaded_fields("custom"), kept.clone()), kept);
+    }
+
+    /// Indexed Color's OK keeps the Custom table only while Palette is Custom.
+    #[test]
+    fn indexed_color_params_keep_the_table_only_for_custom() {
+        let sent = json!({"palette": "selective", "paletteColors": ["#ff0000"], "transparent": 0});
+        assert_eq!(indexed_color_params(&DialogFields::new(), sent), json!({"palette": "selective"}));
+        let custom = json!({"palette": "custom", "paletteColors": ["#ff0000"], "transparent": 0});
+        assert_eq!(indexed_color_params(&DialogFields::new(), custom), json!({"palette": "custom", "paletteColors": ["#ff0000"], "transparent": 0}));
     }
 }
 
