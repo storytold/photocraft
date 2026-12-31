@@ -2738,6 +2738,52 @@ pub(crate) fn validate_match_color_destination(app: &PhotocraftApp, command: &st
     Ok(())
 }
 
+/// Several Lens Blur fields can already be at a limit, including the field that raised the alert.
+/// Match the form's localized bounds so a clamp that changed no value still names the right range.
+pub(super) fn lens_blur_range_alert(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, alert: Option<Alert<'static>>) {
+    use craft::ui::dialog::{PromptChoice, StandardPrompt};
+
+    // Tab can move to another control before the row reports its error. Remember the previous
+    // field until this prompt closes, without taking focus from a child while it is open.
+    let key = egui::Id::unique(("lens blur range focus", id));
+    let pending = ctx.data(|d| d.get_temp::<(DialogId, egui::Id)>(key));
+    if let Some((prompt, field)) = pending {
+        if app.framework.dialogs.stack().contains(prompt) {
+            return;
+        }
+        ctx.data_mut(|d| d.remove::<(DialogId, egui::Id)>(key));
+        ctx.memory_mut(|m| m.request_focus(field));
+        ctx.request_repaint();
+    }
+    let Some(alert) = alert else {
+        let focused = ctx.memory(|m| m.focused());
+        ctx.data_mut(|d| d.insert_temp(key, focused));
+        return;
+    };
+
+    let env = Env::of_root(ctx);
+    let raised = HostedAlert::new(alert);
+    let original = raised.json_fields();
+    for (max, unit) in [(100.0, Some(UnitKind::Pixels)), (100.0, None), (255.0, None), (360.0, None)] {
+        let mut bounds = craft::ui::text::RangeAlert::new(0.0, 0.0, 0.0..=max);
+        bounds.whole = true;
+        bounds.unit_kind = unit;
+        if HostedAlert::new(Alert::range(tl!("PhotoCraft"), &bounds, &env)).json_fields() == original {
+            let text = super::contact_sheet_ui::value_message(&env, &bounds.range);
+            let prompt = StandardPrompt::custom(text).title(tl!("Lens Blur")).icon(IconId::new("error")).button(PromptChoice::Proceed, tl!("OK"));
+            if let Ok(prompt) = super::alerts::open_prompt_under(app, prompt, Some(id)) {
+                if let Some(field) = ctx.data(|d| d.get_temp::<Option<egui::Id>>(key)).flatten() {
+                    ctx.data_mut(|d| d.insert_temp(key, (prompt, field)));
+                }
+                return;
+            }
+            break;
+        }
+    }
+    // Seed and any other alerts keep the original message.
+    app.framework.dialogs.open(raised);
+}
+
 /// Lens Blur's Depth Map Source names an alpha channel by its index in the document the dialog opened on (`captured`):
 /// if another document became active since (the control channel can switch it under the dialog), that index would pick
 /// a channel of the other document, so preview and OK refuse it. The other sources do not name a channel.
