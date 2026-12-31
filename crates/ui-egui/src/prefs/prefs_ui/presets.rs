@@ -164,16 +164,16 @@ fn take_manager(app: &mut PhotocraftApp) {
     }
     let kind_changed = taken.kind.is_some();
     let kind = taken.kind.unwrap_or(shown);
-    // Contours' Save Set… names the selected rows as they were shown, before this pass's events.
+    // Keep the displayed names for Save Set when the library changes outside the manager.
     let save_only = taken.events.is_empty() && taken.actions.iter().all(|&action| action == SAVE_SET);
-    let set: Vec<String> = if kind == "contours" && !kind_changed && taken.actions.contains(&SAVE_SET) {
+    let mut set: Vec<(usize, String)> = if kind == "contours" && !kind_changed && taken.actions.contains(&SAVE_SET) {
         let fields = manager.json_fields().unwrap_or_default();
-        manager.selected().into_iter().map(|at| fields["rows"][at].as_str().map(str::to_owned)).collect::<Option<Vec<_>>>().unwrap_or_default()
+        manager.selected().into_iter().map(|at| fields["rows"][at].as_str().map(|name| (at, name.to_owned()))).collect::<Option<Vec<_>>>().unwrap_or_default()
     } else {
         Vec::new()
     };
     // Events of a pass that also changed the kind name rows of the old list, which the new kind's rows replace.
-    if !kind_changed && !run_row_events(app, &kind, taken.events) {
+    if !kind_changed && !run_row_events(app, &kind, taken.events, &mut set) {
         return;
     }
     match kind.as_str() {
@@ -200,7 +200,7 @@ fn take_manager(app: &mut PhotocraftApp) {
 }
 
 /// Row events refer to the list shown before this pass. A stale contour list must not edit a different preset.
-fn run_row_events(app: &mut PhotocraftApp, kind: &str, events: Vec<PresetEvent<usize>>) -> bool {
+fn run_row_events(app: &mut PhotocraftApp, kind: &str, events: Vec<PresetEvent<usize>>, set: &mut [(usize, String)]) -> bool {
     if kind == "contours" && events.iter().any(|event| matches!(event, PresetEvent::Delete(_) | PresetEvent::Rename { .. })) {
         let displayed = app.framework.dialogs.get::<Manager>().map(|manager| manager.json_fields().unwrap_or_default()).unwrap_or_default();
         if displayed["rows"] != json!(load_names(app, kind)) {
@@ -209,6 +209,7 @@ fn run_row_events(app: &mut PhotocraftApp, kind: &str, events: Vec<PresetEvent<u
             return false;
         }
     }
+    let save_renames = !set.is_empty() && events.iter().any(|event| matches!(event, PresetEvent::Rename { .. }));
     let mut deletes = Vec::new();
     for event in events {
         match event {
@@ -216,7 +217,19 @@ fn run_row_events(app: &mut PhotocraftApp, kind: &str, events: Vec<PresetEvent<u
             other => run_event(app, kind, other),
         }
     }
-    // Renames keep their row. A deletion does not change the indices of earlier rows.
+    // The engine can add a suffix to a name. Read its actual name before any deletion shifts rows.
+    if save_renames {
+        let names = load_names(app, kind);
+        for (index, name) in set {
+            let Some(current) = names.get(*index) else {
+                report(app, Err(tl!("The presets changed. Select them again.").to_string()));
+                refresh_names(app, None);
+                return false;
+            };
+            name.clone_from(current);
+        }
+    }
+    // A deletion does not change the indices of earlier rows.
     deletes.sort_unstable();
     deletes.dedup();
     for row in deletes.into_iter().rev() {
@@ -246,19 +259,35 @@ fn load_contours(app: &mut PhotocraftApp) -> Result<Value, String> {
         p["mode"] = json!("append");
         let r = app.run("layer.layerStyle.contours.load", p)?;
         refresh_names(app, None);
-        let template = "Loaded contours from {file}";
+        let message = contour_load_message(&name, &r)?;
         app.ui.status_error = false;
-        app.ui.status = crate::i18n::fmt(tl!(template), &[("file", &crate::file_open::display_name(&name))]);
+        app.ui.status = message;
         Ok(r)
     })
 }
 
-/// Contours › Save Set…: the contours named `names` (the selected rows) written to an `.shc` file the user names,
+fn contour_load_message(file: &str, result: &Value) -> Result<String, String> {
+    let loaded = result["loaded"].as_array().ok_or("the import returned no contour list")?.len();
+    let skipped = result["skipped"].as_u64().ok_or("the import returned no skipped count")?;
+    if loaded == 0 {
+        return Err(tl!("The contour library is full. No contours were loaded.").to_string());
+    }
+    let file = crate::file_open::display_name(file);
+    if skipped == 0 {
+        let template = "Loaded contours from {file}";
+        return Ok(crate::i18n::fmt(tl!(template), &[("file", &file)]));
+    }
+    let template = "Contours from {file}: {loaded} loaded, {skipped} skipped.";
+    Ok(crate::i18n::fmt(tl!(template), &[("file", &file), ("loaded", &loaded.to_string()), ("skipped", &skipped.to_string())]))
+}
+
+/// Contours › Save Set…: the contours named by `set` (the selected rows) written to an `.shc` file the user names,
 /// proposed as `Untitled Contours.shc` (`layer.layerStyle.contours.save` with `names`).
-fn save_contour_set(app: &mut PhotocraftApp, names: Vec<String>) -> Result<Value, String> {
-    if names.is_empty() {
+fn save_contour_set(app: &mut PhotocraftApp, set: Vec<(usize, String)>) -> Result<Value, String> {
+    if set.is_empty() {
         return Err(tl!("Select the contours to save").to_string());
     }
+    let names: Vec<_> = set.into_iter().map(|(_, name)| name).collect();
     let r = app.run("layer.layerStyle.contours.save", json!({"names": names}))?;
     let bytes = r["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode).ok_or("the export returned no data")?;
     app.pick_save("Untitled Contours.shc", move |app, path| {

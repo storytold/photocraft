@@ -102,7 +102,7 @@ fn save_set_is_greyed_without_a_selection_and_writes_only_the_selected_contours(
 fn a_multi_delete_removes_only_the_selected_contours() {
     let (mut h, _) = manager(Arc::new(ScriptedFiles::held()));
     let deletes = [STANDARD, STANDARD + 1, STANDARD].map(super::PresetEvent::Delete);
-    assert!(super::run_row_events(h.state_mut(), "contours", Vec::from(deletes)));
+    assert!(super::run_row_events(h.state_mut(), "contours", Vec::from(deletes), &mut []));
     assert_eq!(user_contours(&mut h.state_mut().session), ["Ridge"]);
 }
 
@@ -119,9 +119,42 @@ fn a_deleted_selected_contour_stops_the_whole_save() {
     assert_eq!(h.state().framework.dialogs.get::<super::Manager>().unwrap().selected(), rows);
 
     let stale = super::PresetEvent::Delete(STANDARD + 1);
-    assert!(!super::run_row_events(h.state_mut(), "contours", vec![stale]));
+    assert!(!super::run_row_events(h.state_mut(), "contours", vec![stale], &mut []));
     assert!(h.state().ui.status_error && h.state().ui.status.contains("Select them again"));
     assert_eq!(user_contours(&mut h.state_mut().session), ["Hill", "Ridge"]);
+}
+
+#[test]
+fn save_set_uses_the_engine_renamed_selection_before_rows_are_deleted() {
+    for delete_selected in [false, true] {
+        let files = Arc::new(ScriptedFiles::held());
+        let (mut h, _) = manager(files.clone());
+        let index = STANDARD + 1;
+        let mut set = vec![(index, "Valley".to_owned())];
+        let events = vec![super::PresetEvent::Delete(if delete_selected { index } else { STANDARD }), super::PresetEvent::rename(index, "Ridge")];
+        assert!(super::run_row_events(h.state_mut(), "contours", events, &mut set));
+        assert_eq!(set[0].1, "Ridge 2");
+        let result = super::save_contour_set(h.state_mut(), set);
+        if delete_selected {
+            assert!(result.is_err());
+            assert!(files.requests().is_empty());
+        } else {
+            result.unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("renamed.shc");
+            answer(&mut h, &files, Picked::Saved { path: path.clone(), file_type: None });
+            let mut fresh = photocraft_engine::Session::new();
+            fresh.execute("layer.layerStyle.contours.load", json!({"path": path.to_string_lossy()})).unwrap();
+            assert_eq!(user_contours(&mut fresh), ["Ridge 2"]);
+        }
+    }
+}
+
+#[test]
+fn a_full_library_refuses_the_load_and_a_partial_load_reports_its_counts() {
+    assert!(super::contour_load_message("More.shc", &json!({"loaded": [], "skipped": 2})).is_err());
+    let partial = super::contour_load_message("More.shc", &json!({"loaded": ["Hill"], "skipped": 2})).unwrap();
+    assert_eq!(partial, "Contours from More.shc: 1 loaded, 2 skipped.");
 }
 
 #[test]
