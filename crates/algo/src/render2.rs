@@ -1335,15 +1335,15 @@ pub const FRAME_STYLES: [&str; 16] = [
 pub struct FrameSpec {
     /// 1-based design (see [`FRAME_STYLES`]).
     pub frame: u32,
-    /// Distance of the frame from the canvas edge, % of the shorter side (0–30).
+    /// Distance of the frame from the canvas edge (1–100).
     pub margin: f32,
     /// Ornament size 1–100.
     pub size: f32,
-    /// Ornament spacing / density 1–100 (higher = denser).
+    /// Ornament spacing / density 1–200 (higher = denser).
     pub arrangement: f32,
-    /// Number of parallel lines for line designs (1–5).
+    /// Number of parallel lines for line designs (1–30).
     pub lines: u32,
-    /// Line / vine thickness 1–100.
+    /// Line / vine thickness 1–200.
     pub thickness: f32,
     /// 0–100 %: fade the ornaments towards the inside.
     pub fade: f32,
@@ -1357,11 +1357,11 @@ impl Default for FrameSpec {
     fn default() -> Self {
         FrameSpec {
             frame: 1,
-            margin: 4.0,
-            size: 50.0,
-            arrangement: 50.0,
-            lines: 1,
-            thickness: 30.0,
+            margin: 14.0,
+            size: 20.0,
+            arrangement: 1.0,
+            lines: 15,
+            thickness: 5.0,
             fade: 0.0,
             vine_color: [64.0 / 255.0, 84.0 / 255.0, 35.0 / 255.0, 1.0],
             flower_color: [0.0, 88.0 / 255.0, 220.0 / 255.0, 1.0],
@@ -1446,10 +1446,11 @@ fn wave_off(s: f32, amp: f32, wl: f32) -> f32 {
 impl FrameLayout {
     fn new(spec: &FrameSpec, canvas: Rect) -> Self {
         let short = (canvas.width().min(canvas.height()) as f32).max(8.0);
-        let margin = short * spec.margin.clamp(0.0, 30.0) / 100.0;
+        let margin = short * (0.04 + 0.0022 * spec.margin.clamp(1.0, 100.0));
         let unit = short * (0.008 + spec.size.clamp(1.0, 100.0) / 100.0 * 0.05);
-        let thick = (unit * 0.04 + short * 0.00012 * spec.thickness.clamp(1.0, 100.0)).max(0.6);
-        let spacing = unit * (4.0 - 3.2 * spec.arrangement.clamp(1.0, 100.0) / 100.0);
+        let thick = (unit * 0.04 + short * 0.00012 * spec.thickness.clamp(1.0, 200.0)).max(0.6);
+        let arr = (spec.arrangement.clamp(1.0, 200.0) - 1.0) / 199.0;
+        let spacing = unit * (4.0 - 3.2 * arr);
         let inset = margin + unit;
         let b = Border {
             x0: canvas.x0 as f32 + inset,
@@ -1467,7 +1468,7 @@ impl FrameLayout {
             total,
             count,
             step: total / count as f32,
-            lines: spec.lines.clamp(1, 5) as usize,
+            lines: spec.lines.clamp(1, 30) as usize,
             vine: spec.vine_color,
             fl: spec.flower_color,
             lf: spec.leaf_color,

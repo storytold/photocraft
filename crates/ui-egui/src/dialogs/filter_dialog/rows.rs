@@ -91,12 +91,19 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         }
         MEZZOTINT => mezzotint(params),
         "filter.noise.addNoise" => add_noise(params),
+        photocraft_engine::render_cmds::PICTURE_FRAME => picture_frame(params),
         _ => {}
     }
     // Which space a Blur Gallery filter's pins are in (Path Blur's included) is the dialog's own business, not a row
     // the user sets.
     if photocraft_engine::smart_cmds::is_blur_gallery(command) {
         params.retain(|p| p.key != photocraft_engine::smart_cmds::PIN_SPACE);
+    }
+}
+
+fn picture_frame(params: &mut [Param]) {
+    if let Some(p) = row(params, "lines") {
+        p.label = Label::from(tl!("Number of Lines"));
     }
 }
 
