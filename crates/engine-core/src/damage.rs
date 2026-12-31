@@ -270,6 +270,8 @@ fn doc_pixels_equal(a: &Document, b: &Document) -> bool {
         first_ids: _,
         // Only the menu's label: nothing composited.
         effects_hidden: _,
+        // How the canvas shows a 32-bit document: nothing composited.
+        hdr_preview: _,
         // Session bookkeeping; the canvas size is compared above.
         canvas_state: _,
     } = a;
@@ -465,6 +467,8 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         from_artboard: _,
         first_ids,
         effects_hidden,
+        // A view setting that no file keeps: its step leaves a clean document clean.
+        hdr_preview: _,
         // Session bookkeeping, not content.
         canvas_state: _,
     } = a;

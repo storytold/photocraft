@@ -596,6 +596,7 @@ fn previews(app: &PhotocraftApp) -> u64 {
         (
             crate::new_guide_ui::canvas_key(app),
             crate::guide_layout_ui::canvas_key(app),
+            crate::workspace_ui::preview32_canvas_key(app),
             crate::gradient_ui::canvas_key(app),
             crate::layers_panel_ui::reorder_canvas_key(app),
             crate::cam_preview::canvas_key(app),

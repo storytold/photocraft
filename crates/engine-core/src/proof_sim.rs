@@ -77,29 +77,14 @@ impl ProofKind {
     }
 }
 
-/// View › 32-bit Preview Options.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct HdrPreview {
-    /// "exposureGamma" | "highlightCompression".
-    pub highlight_compression: bool,
-    /// Stops, −20…20.
-    pub exposure: f32,
-    /// 0.1…9.99.
-    pub gamma: f32,
+pub use photocraft_doc::HdrPreview;
+
+/// What this module does with a document's [`HdrPreview`].
+trait ApplyHdr {
+    fn apply(&self, v: f32) -> f32;
 }
 
-impl Default for HdrPreview {
-    fn default() -> Self {
-        Self { highlight_compression: false, exposure: 0.0, gamma: 1.0 }
-    }
-}
-
-impl HdrPreview {
-    /// Whether the preview passes values through unchanged.
-    pub fn is_identity(&self) -> bool {
-        self.highlight_compression || (self.exposure == 0.0 && self.gamma == 1.0)
-    }
+impl ApplyHdr for HdrPreview {
     /// One encoded channel value through the 32-bit preview's exposure and gamma.
     fn apply(&self, v: f32) -> f32 {
         if self.is_identity() {
@@ -111,14 +96,14 @@ impl HdrPreview {
 }
 
 /// Is a 32-bit preview adjustment active for `doc` (a 32-bit document with non-default options)?
-pub fn hdr_active(c: &ColorState, doc: &Document) -> bool {
-    doc.depth == SampleType::F32 && c.hdr.get(&doc.id).is_some_and(|h| !h.is_identity())
+pub fn hdr_active(_c: &ColorState, doc: &Document) -> bool {
+    doc.depth == SampleType::F32 && !doc.hdr_preview.is_identity()
 }
 
 /// Changes whenever the display LUT of `doc` changes because of this module (for UI caches).
 pub fn signature(c: &ColorState, doc: &Document) -> String {
     let pv = c.proof(doc.id);
-    let h = if hdr_active(c, doc) { c.hdr.get(&doc.id).copied() } else { None };
+    let h = hdr_active(c, doc).then_some(doc.hdr_preview);
     format!("{:?} {:?}", pv.setup.kind, h)
 }
 
@@ -280,8 +265,7 @@ fn run_kind(s: &mut Session, id: &str) -> Result<Value> {
 /// View › 32-bit Preview Options for the active document.
 fn preview_32(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "view.thirtyTwoBitPreviewOptions";
-    let id = s.active().ok_or(EngineError::NoDocument)?.doc.id;
-    let mut h = s.color().hdr.get(&id).copied().unwrap_or_default();
+    let mut h = s.active().ok_or(EngineError::NoDocument)?.doc.hdr_preview;
     if let Some(m) = p.get("method").and_then(Value::as_str) {
         h.highlight_compression = match m {
             "exposureGamma" | "exposureAndGamma" => false,
@@ -295,7 +279,11 @@ fn preview_32(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(g) = p.get("gamma").and_then(Value::as_f64) {
         h.gamma = (g as f32).clamp(0.1, 9.99);
     }
-    s.color_mut().hdr.insert(id, h);
+    // A step also when the values are the ones the document has.
+    s.edit("32-Bit Preview Options", |doc, _| {
+        doc.hdr_preview = h;
+        Ok(())
+    })?;
     Ok(json!({"method": if h.highlight_compression { "highlightCompression" } else { "exposureGamma" }, "exposure": h.exposure, "gamma": h.gamma}))
 }
 
@@ -337,6 +325,10 @@ pub fn specs() -> Vec<CommandSpec> {
         },
     ]
 }
+
+#[cfg(test)]
+#[path = "proof_sim_history_tests.rs"]
+mod history_tests;
 
 #[cfg(test)]
 #[path = "proof_sim_recording_tests.rs"]
@@ -552,6 +544,8 @@ mod tests {
         assert!(s.color().canvas_lut(&d, 5).unwrap().is_none());
         let r = s.execute("view.thirtyTwoBitPreviewOptions", json!({"exposure": 1.0, "gamma": 1.0})).unwrap();
         assert_eq!(r["exposure"], 1.0);
+        // The values are the document's: read the one the command left.
+        let d = s.active().unwrap().doc.clone();
         assert!(hdr_active(s.color(), &d));
         let lut = s.color().display_lut(&d, 5).unwrap();
         // +1 stop doubles linear light: sRGB 0.25 (0.0508 linear) → 0.1016 linear ≈ 0.354 sRGB.
@@ -563,6 +557,7 @@ mod tests {
         assert!(s.color().gpu_canvas_lut(&d, 5).unwrap().is_none());
         // Highlight Compression: identity mapping, so no LUT.
         s.execute("view.thirtyTwoBitPreviewOptions", json!({"method": "highlightCompression"})).unwrap();
+        let d = s.active().unwrap().doc.clone();
         assert!(!hdr_active(s.color(), &d));
         assert!(s.execute("view.thirtyTwoBitPreviewOptions", json!({"method": "nope"})).is_err());
         // Clamped ranges.
