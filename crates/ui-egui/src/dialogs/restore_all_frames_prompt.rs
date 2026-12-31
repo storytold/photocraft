@@ -3,7 +3,8 @@
 
 use craft::behavior::IconId;
 use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
-use photocraft_doc::{DocId, LayerId};
+use photocraft_doc::LayerId;
+use photocraft_engine::DocInstance;
 use serde_json::{Value, json};
 
 use super::alerts;
@@ -11,14 +12,15 @@ use crate::PhotocraftApp;
 
 const COMMAND: &str = "layer.videoLayers.restoreAllFrames";
 
-/// The document and the layer the open question is about.
+/// The document and the layer the open question is about. The document as it was opened then: one that is closed and opened
+/// again meanwhile can have the same ids.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) struct RestoreAllAsk(DocId, LayerId);
+pub(crate) struct RestoreAllAsk(DocInstance, LayerId);
 
 impl RestoreAllAsk {
     /// The layer the command would act on now.
     fn now(app: &PhotocraftApp) -> Option<Self> {
-        app.session.active().and_then(|st| Some(Self(st.doc.id, st.active_layer?)))
+        app.session.active().and_then(|st| Some(Self(app.session.instance_of(st.doc.id)?, st.active_layer?)))
     }
 }
 

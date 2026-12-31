@@ -93,6 +93,23 @@ fn the_question_is_about_the_layer_it_was_opened_for() {
 }
 
 #[test]
+fn a_document_opened_again_keeps_its_paint() {
+    let mut app = app();
+    pick(&mut app);
+    let document = photocraft_doc::Document::clone(&app.session.active().unwrap().doc);
+    app.run("file.close", json!({"save": "discard"})).unwrap();
+    let old = document.id;
+    app.session.add_document(document, None);
+    let before = state(&app);
+    assert!(before.0 && app.session.active().unwrap().doc.id == old, "the same ids again");
+    let ctx = app.ctx().clone();
+    let id = alerts::prompt_tagged::<RestoreAllAsk>(&app).unwrap();
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    crate::dialogs::prompts_take(&mut app, &ctx);
+    assert_eq!(state(&app), before);
+}
+
+#[test]
 fn one_painted_frame_is_restored_at_once() {
     let mut app = app_painted(1);
     assert!(state(&app).0);
