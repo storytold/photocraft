@@ -103,20 +103,33 @@ thread_local! {
     /// levels, as the document render does (#17533), and divide and round Filter > Other > Custom
     /// as the reference application does (#27886). Unset, an RGB surface counts as an RGB document.
     static RGB_DOCUMENT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// Whether the surface worked on by this thread belongs to a Bitmap or Duotone document. Both
+    /// keep their layers in Grayscale surfaces, but only a Grayscale document (or no document) was
+    /// measured for the 8-bit whole-level Find Edges (#30262). Unset, a Grayscale surface counts as
+    /// a Grayscale document.
+    static BITMAP_OR_DUOTONE_DOCUMENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Runs `f` painting into a document of colour mode `mode` (`None`: no document, an RGB surface
 /// counts as RGB), then restores the previous setting (also on unwind).
 pub fn in_document_mode<R>(mode: Option<photocraft_color::ColorMode>, f: impl FnOnce() -> R) -> R {
-    struct Restore(bool);
+    struct Restore(bool, bool);
     impl Drop for Restore {
         fn drop(&mut self) {
             RGB_DOCUMENT.with(|d| d.set(self.0));
+            BITMAP_OR_DUOTONE_DOCUMENT.with(|d| d.set(self.1));
         }
     }
     let rgb = mode.is_none_or(|m| m == photocraft_color::ColorMode::Rgb);
-    let _restore = Restore(RGB_DOCUMENT.with(|d| d.replace(rgb)));
+    let bitmap_or_duotone = matches!(mode, Some(photocraft_color::ColorMode::Bitmap | photocraft_color::ColorMode::Duotone));
+    let _restore = Restore(RGB_DOCUMENT.with(|d| d.replace(rgb)), BITMAP_OR_DUOTONE_DOCUMENT.with(|d| d.replace(bitmap_or_duotone)));
     f()
+}
+
+/// Whether the surface worked on by this thread belongs to a Bitmap or Duotone document
+/// ([`in_document_mode`]). Tiles may run on other threads, so read it on the calling thread.
+pub(crate) fn in_bitmap_or_duotone_document() -> bool {
+    BITMAP_OR_DUOTONE_DOCUMENT.with(std::cell::Cell::get)
 }
 
 /// Whether the surface worked on by this thread belongs to an RGB document, or to no document
