@@ -332,7 +332,9 @@ impl HistorySource {
 /// Color Table itself would. `coverage`: the stroke's coverage, its opacity and the least
 /// coverage times opacity that paints a pixel, which says a pixel was painted even when its colour
 /// did not change. Without `source_indices` (the source's own are not known) a painted pixel keeps
-/// its index where its colour did not change, else takes the nearest entry.
+/// its index where its colour did not change, else takes the nearest entry. With neither
+/// `source_indices` nor known indices of the layer before the stroke nothing is recorded: Color
+/// Table takes the nearest entry for each pixel then.
 fn record_painted_indices(
     pre: &Document,
     doc: &mut Document,
@@ -352,6 +354,11 @@ fn record_painted_indices(
         return;
     }
     let known = pre.color_indices.as_ref().filter(|map| map.holds(id, before));
+    // With no known indices on either side every pixel would take the nearest entry, as Color
+    // Table does for pixels without known indices: skip the scan of the content bounds.
+    if known.is_none() && source_indices.is_none() {
+        return;
+    }
     // A map may have entries beyond the content bounds, for example after import. Do not
     // retain them if a later stroke expands the surface into those positions again.
     let reusable = known.filter(|map| indices_within(&map.indices, r));
