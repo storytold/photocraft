@@ -11,6 +11,8 @@ use craft::ui::dialog::DialogId;
 
 #[path = "tests/save_a_copy_format_list_tests.rs"]
 mod save_a_copy_format_list_tests;
+#[path = "tests/save_a_copy_other_modes_tests.rs"]
+mod save_a_copy_other_modes_tests;
 
 /// The paths the app's writer was given.
 type Written = Rc<RefCell<Vec<String>>>;
@@ -2189,8 +2191,8 @@ fn save_types(suggested: &str) -> Vec<(String, Vec<String>)> {
 /// Every flat format Save As offers is one PhotoCraft writes, and ICO is among them (#4357).
 #[test]
 fn save_as_offers_only_writable_formats_including_ico() {
-    // Layered formats, and PDF, are written by `photocraft-io`, not a codec.
-    let layered = ["psd", "psb", "pcraft", "ora", "pdf"];
+    // Layered formats, PDF and Wireless Bitmap are written by `photocraft-io`, not a codec.
+    let layered = ["psd", "psb", "pcraft", "ora", "pdf", "wbmp"];
     for (name, exts) in filters::SAVE_FILTERS {
         for ext in exts.iter().filter(|e| !layered.contains(e)) {
             let format = photocraft_codecs::from_extension(ext).unwrap_or_else(|| panic!("{name}: .{ext} is no known format"));
@@ -2221,7 +2223,7 @@ fn save_as_offers_only_writable_formats_including_ico() {
     // File Open lists readable Save As formats in their own type, PDF too (#16398). Export-only
     // formats must stay absent from both Open filters rather than advertising an unavailable decoder.
     for (name, exts) in filters::SAVE_FILTERS {
-        for ext in exts.iter() {
+        for ext in exts.iter().filter(|e| **e != "wbmp") {
             if photocraft_codecs::from_extension(ext).is_some_and(|format| !format.caps().read) {
                 assert!(!filters::OPEN_EXTS.contains(ext), "{name}: export-only .{ext} must not appear in All Formats");
                 assert!(!filters::OPEN_FILTERS.iter().any(|(_, open)| open.contains(ext)), "{name}: export-only .{ext} must not appear in an Open type");

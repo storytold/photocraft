@@ -74,12 +74,64 @@ pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
 pub(super) use photocraft_engine::prefs::save_formats::SAVE_FILTERS;
 use photocraft_engine::prefs::save_formats::SaveFormats;
 
+/// One mode and depth of [`SAVE_COPY_ROWS`]: the types Save a Copy offers besides PSD, PSB and
+/// PhotoCraft's own format, which every row offers.
+pub(super) struct SaveCopyRow {
+    mode: ColorMode,
+    /// `None` for a mode with one depth (Indexed Color, Bitmap).
+    depth: Option<SampleType>,
+    /// The types the reference application offers that PhotoCraft can write (#30987).
+    measured: &'static [&'static str],
+    /// PhotoCraft's own types the reference application doesn't have (DDS, DPX, FITS, ICO,
+    /// OpenRaster), where they hold the mode and depth without conversion.
+    own: &'static [&'static str],
+}
+
+/// Save a Copy's lists for the modes and depths #30987 measured, by save-type ID. Cineon is only
+/// for RGB/16. JPEG XL is left out of Grayscale/32, as it is of RGB/32: its writer reduces float
+/// samples to integers. Multichannel isn't here: the measured list is for a Multichannel document
+/// made from RGB, and the document doesn't record where it came from, so every Multichannel
+/// document keeps today's list, as Duotone does. CMYK/32 and Lab/32 weren't measured and keep it
+/// too.
+///
+/// The own types follow their writers' capabilities. FITS stores floats as 0..1: values outside
+/// are clipped, and the fidelity warning says so. DDS holds gray only uncompressed or with BC4;
+/// BC1-BC3 write RGBA.
+const SAVE_COPY_ROWS: &[SaveCopyRow] = &[
+    SaveCopyRow {
+        mode: ColorMode::Rgb,
+        depth: Some(SampleType::U16),
+        measured: &["cin", "iff", "jpg", "jxl", "pdf", "png", "pnm", "tif", "webp"],
+        own: &["dpx", "fits", "ora"],
+    },
+    SaveCopyRow {
+        mode: ColorMode::Grayscale,
+        depth: Some(SampleType::U8),
+        measured: &["bmp", "gif", "iff", "jpg", "jxl", "pdf", "png", "pnm", "tga", "tif"],
+        own: &["dds", "dpx", "fits"],
+    },
+    SaveCopyRow {
+        mode: ColorMode::Grayscale,
+        depth: Some(SampleType::U16),
+        measured: &["gif", "jpg", "jxl", "pdf", "png", "pnm", "tif"],
+        own: &["dpx", "fits"],
+    },
+    SaveCopyRow { mode: ColorMode::Grayscale, depth: Some(SampleType::F32), measured: &["gif", "pnm", "tif"], own: &["fits"] },
+    SaveCopyRow { mode: ColorMode::Cmyk, depth: Some(SampleType::U16), measured: &["jpg", "pdf", "tif"], own: &[] },
+    SaveCopyRow { mode: ColorMode::Lab, depth: Some(SampleType::U8), measured: &["pdf", "tif"], own: &[] },
+    SaveCopyRow { mode: ColorMode::Lab, depth: Some(SampleType::U16), measured: &["pdf", "tif"], own: &[] },
+    SaveCopyRow { mode: ColorMode::Indexed, depth: None, measured: &["bmp", "gif", "iff", "pdf", "png", "tga", "tif"], own: &[] },
+    SaveCopyRow { mode: ColorMode::Bitmap, depth: None, measured: &["bmp", "gif", "iff", "pdf", "png", "pnm", "tif", "wbmp"], own: &[] },
+];
+
 /// Save a Copy has measured type lists for these mode/depth combinations.
 #[derive(Clone, Copy)]
 pub(super) enum SaveCopyFormats {
     Rgb8,
     Rgb32,
     Cmyk8,
+    /// A row of [`SAVE_COPY_ROWS`].
+    Row(&'static SaveCopyRow),
 }
 
 impl SaveCopyFormats {
@@ -88,13 +140,13 @@ impl SaveCopyFormats {
             (ColorMode::Rgb, SampleType::U8) => Some(Self::Rgb8),
             (ColorMode::Rgb, SampleType::F32) => Some(Self::Rgb32),
             (ColorMode::Cmyk, SampleType::U8) => Some(Self::Cmyk8),
-            _ => None,
+            _ => SAVE_COPY_ROWS.iter().find(|row| row.mode == mode && row.depth.is_none_or(|d| d == depth)).map(Self::Row),
         }
     }
 
     fn includes(self, ext: &str) -> bool {
         match self {
-            Self::Rgb8 => !matches!(ext, "cin" | "exr" | "hdr"),
+            Self::Rgb8 => !matches!(ext, "cin" | "exr" | "hdr" | "wbmp"),
             // JPEG XL can read floats, but its writer reduces them to integer samples.
             Self::Rgb32 => {
                 matches!(ext, "psd" | "psb" | "pcraft")
@@ -104,6 +156,7 @@ impl SaveCopyFormats {
                     })
             }
             Self::Cmyk8 => matches!(ext, "psd" | "psb" | "pcraft" | "jpg" | "pdf" | "tif"),
+            Self::Row(row) => matches!(ext, "psd" | "psb" | "pcraft") || row.measured.contains(&ext) || row.own.contains(&ext),
         }
     }
 
@@ -194,7 +247,8 @@ fn save_filters(suggested: &Path, copy: Option<SaveCopyFormats>, formats: Option
     };
     let mut v: Vec<(String, Vec<String>)> = types
         .into_iter()
-        .filter(|(_, exts)| copy.is_none_or(|formats| formats.includes(exts[0])))
+        // Wireless Bitmap is Bitmap mode's alone: only that mode's Save a Copy list offers it (#30977).
+        .filter(|(_, exts)| copy.map_or(exts[0] != "wbmp", |formats| formats.includes(exts[0])))
         .map(|(name, exts)| (name.to_string(), exts.iter().map(|e| e.to_string()).collect()))
         .collect();
     // The type the extension is first for (`.psb` starts on PSB, not on PSD's second extension),

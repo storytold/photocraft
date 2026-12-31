@@ -43,6 +43,8 @@ pub const SAVE_FILTERS: &[(&str, &[&str])] = &[
     ("Targa", &["tga"]),
     ("TIFF", &["tif", "tiff"]),
     ("WebP", &["webp"]),
+    // Written at once, for Bitmap mode documents only (#30977).
+    ("Wireless Bitmap", &["wbmp"]),
 ];
 
 /// The first extension of each filter is its stable ID. The remaining extensions are native chooser aliases.

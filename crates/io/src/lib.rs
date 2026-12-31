@@ -55,6 +55,9 @@ pub mod gradient_bake;
 pub mod guides_map;
 mod png_size;
 mod png_steps;
+mod wbmp;
+#[cfg(test)]
+mod wireless_bitmap_save_tests;
 pub use gradient_bake::{Method as GradientMethod, bake as bake_gradient, bake_smooth_opacity as bake_gradient_smooth_opacity};
 mod duotone_map;
 mod kra;
@@ -1671,6 +1674,15 @@ fn export_stages_with_renderer(
             warnings.extend(r.drain_diagnostics());
         }
         return Ok(EncodedExport { encoded: Encoded::Psd(Box::new(file)), warnings });
+    }
+    if ext == "wbmp" {
+        ctl.check().map_err(|_| IoError::Cancelled)?;
+        let mut res = wbmp::export(doc, ctl)?;
+        if let Some(r) = renderer {
+            res.warnings.push("Wireless Bitmap export uses CPU compositor; GPU rendering applies to flat formats".into());
+            res.warnings.extend(r.drain_diagnostics());
+        }
+        return Ok(res.into());
     }
     let format = photocraft_formats::from_extension(&ext)
         .and_then(photocraft_formats::Format::raster_codec)
