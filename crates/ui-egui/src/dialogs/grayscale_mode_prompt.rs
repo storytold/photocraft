@@ -66,10 +66,10 @@ fn discards_colour(doc: &Document) -> bool {
     matches!(doc.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab | ColorMode::Indexed)
 }
 
-/// Whether `doc` holds more than one layer, so the flatten question comes first; a lone layer, Background or not, is
-/// converted as it is.
+/// Whether `doc` holds more than one layer (nested layers in a group included), so the flatten question comes first; a
+/// lone layer, Background or not, is converted as it is.
 fn layered(doc: &Document) -> bool {
-    doc.layers.len() > 1
+    doc.layer_count() > 1
 }
 
 /// The shared flatten question (Flatten, Cancel, Don't Flatten) for Grayscale and RGB 8→32 Bits/Channel.

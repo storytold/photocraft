@@ -298,3 +298,64 @@ fn control_channel_answers_flatten_and_dont_flatten() {
     assert_eq!(app.session.active().unwrap().doc.layer_count(), 1);
     assert!(app.session.active().unwrap().doc.background().is_some());
 }
+
+#[test]
+fn single_group_with_nested_layers_asks_flatten() {
+    let mut doc = Document::new("Grouped", Size::new(16, 12), ColorMode::Rgb, SampleType::U8);
+    let a = Layer::raster("A", photocraft_doc::PixelFormat::RGBA8);
+    let b = Layer::raster("B", photocraft_doc::PixelFormat::RGBA8);
+    doc.layers.push(Layer::group("Group", vec![a, b]));
+    assert_eq!(doc.layers.len(), 1);
+    assert_eq!(doc.layer_count(), 3);
+
+    let mut session = Session::new();
+    session.add_document(doc, None);
+    let mut app = PhotocraftApp::new(session, crate::Services::default());
+
+    invoke(&mut app, "image.mode.bits32", json!({})).unwrap();
+    let (id, is_flatten) = open_question(&app).expect("single group with nested layers asks to flatten");
+    assert!(is_flatten);
+    assert_eq!(depth(&app), SampleType::U8);
+
+    // Cancel leaves the grouped document unchanged.
+    answer(&mut app, id, "cancel");
+    assert!(open_question(&app).is_none());
+    assert_eq!(depth(&app), SampleType::U8);
+    assert_eq!(app.session.active().unwrap().doc.layer_count(), 3);
+
+    // Flatten collapses the grouped layers into one Background layer.
+    invoke(&mut app, "image.mode.bits32", json!({})).unwrap();
+    let (id, _) = open_question(&app).expect("flatten prompt");
+    answer(&mut app, id, "proceed");
+    let active = &app.session.active().unwrap().doc;
+    assert_eq!(active.depth, SampleType::F32);
+    assert_eq!(active.layer_count(), 1);
+    assert!(active.background().is_some());
+}
+
+#[test]
+fn light_adjustment_layer_routes_to_adjustment_warning_instead_of_dont_flatten() {
+    for (visible, grouped) in [(true, false), (false, false), (true, true)] {
+        let mut doc = Document::with_background("LightDoc", Size::new(16, 12), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+        let mut light = Layer::new(
+            "Light",
+            LayerContent::Adjustment(Adjustment::Light { exposure: 1.0, contrast: 0.0, highlights: 0.0, shadows: 0.0, whites: 0.0, blacks: 0.0 }),
+        );
+        light.visible = visible;
+        if grouped {
+            doc.layers.push(Layer::group("Group", vec![light]));
+        } else {
+            doc.layers.push(light);
+        }
+        let mut session = Session::new();
+        session.add_document(doc, None);
+        let mut app = PhotocraftApp::new(session, crate::Services::default());
+
+        invoke(&mut app, "image.mode.bits32", json!({})).unwrap();
+        assert!(open_question(&app).is_none(), "Light layer (visible={visible}, grouped={grouped}) must not offer unqualified Don't Flatten");
+        assert!(
+            mode_change_vibrance::open_question(&app).is_some(),
+            "Light layer (visible={visible}, grouped={grouped}) must open the adjustment-loss warning"
+        );
+    }
+}

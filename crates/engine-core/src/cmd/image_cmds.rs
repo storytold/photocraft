@@ -1898,6 +1898,7 @@ pub fn mode_change_warns_about_adjustments(doc: &Document, command: &str) -> boo
         _ => return false,
     };
     mode.discards_from(doc)
+        || (mode == DiscardingMode::Bits32 && doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8 && any_merged_for_float(&doc.layers, false, None))
 }
 
 /// Removes the layers `mode` discards, those in groups only with `groups`.
