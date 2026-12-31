@@ -574,6 +574,9 @@ fn free_transform_targets_one_artboard(app: &crate::PhotocraftApp) -> bool {
     targets == [id] && photocraft_engine::transform_cmds::box_targets(&st.doc, &targets) == [id]
 }
 
+/// Why [`pin_warp_blocks_edit`] refuses a command (English; shown translated).
+pub(crate) const PIN_WARP_FIRST: &str = "Apply or cancel the pin warp first.";
+
 /// Edits that would compete with an open pin warp for its layer or the canvas (#31220).
 /// Undo and Redo keep following the session's own history.
 pub(crate) fn pin_warp_blocks_edit(app: &crate::PhotocraftApp, id: &str) -> bool {
@@ -626,7 +629,7 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
         return None;
     }
     if pin_warp_blocks_edit(app, id) {
-        return Some(tl!("Apply or cancel the pin warp first.").into());
+        return Some(tl!(PIN_WARP_FIRST).into());
     }
     let st = app.session.active()?;
     // The two fit rows take no params, so a request that passes some is refused as the bare one is (#32389).
