@@ -253,6 +253,28 @@ fn slice_pick(p: &Value, cmd: &str, doc: &photocraft_doc::Document) -> Result<Sl
     Ok(SlicePick::Numbers(numbers))
 }
 
+/// The working profile Save for Web tags an untagged RGB copy of `doc` with: only when Embed Color Profile is on and
+/// Convert to sRGB is off, so the file keeps the colours the document is in. `None` otherwise. Err when the
+/// session refuses the implicit profile read. The export and the dialog's size preview both take it from here.
+pub fn web_working_profile(s: &Session, doc: &photocraft_doc::Document, st: &WebSettings) -> Result<Option<std::sync::Arc<Vec<u8>>>> {
+    if st.embed_icc && !st.convert_to_srgb && doc.icc_profile.is_none() && doc.mode == photocraft_doc::ColorMode::Rgb {
+        Ok(Some(crate::color_cmds::export_working_profile(s, doc.mode)?.to_bytes()))
+    } else {
+        Ok(None)
+    }
+}
+
+/// The profile Save for Web writes into the file of `wdoc` (the web copy `web_document` made of `source`, tagged
+/// by [`web_working_profile`] where that applies): its own profile, else sRGB for the remaining untagged web
+/// output (#9325). A CMYK `source` writes none: its Embed Color Profile is greyed in the dialog (#26488). The
+/// encoders still write it only with Embed Color Profile on.
+pub fn web_file_profile(source: &photocraft_doc::Document, wdoc: &photocraft_doc::Document, st: &WebSettings) -> Option<std::sync::Arc<Vec<u8>>> {
+    if source.mode == photocraft_doc::ColorMode::Cmyk {
+        return None;
+    }
+    wdoc.icc_profile.clone().or_else(|| st.embed_icc.then(|| craft_cms::Builtin::Srgb.profile().to_bytes()))
+}
+
 /// Export the whole image or the requested slices. Validate every selected image slice's
 /// scaled, clipped dimensions against the codec limit before writing the first slice.
 fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u8]) -> Result<()>, native_paths: bool) -> Result<Value> {
@@ -280,14 +302,7 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
         }
     }
     // A refused implicit profile read must also leave a directly called platform export's move floating.
-    let working_profile = {
-        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-        if st.embed_icc && !st.convert_to_srgb && doc.icc_profile.is_none() && doc.mode == photocraft_doc::ColorMode::Rgb {
-            Some(crate::color_cmds::export_working_profile(s, doc.mode)?)
-        } else {
-            None
-        }
-    };
+    let working_profile = web_working_profile(s, &s.active().ok_or(EngineError::NoDocument)?.doc, &st)?;
     // The export shows the moved selection as it appears on the canvas. `Session::execute` leaves
     // it floating for this command (`keeps_floating`) so the checks above refuse without changing
     // anything; it is dropped here, for direct platform calls too.
@@ -296,17 +311,13 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     let mut doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
     if let Some(profile) = working_profile {
         // Tag the post-move copy, never the open document.
-        std::sync::Arc::make_mut(&mut doc).icc_profile = Some(profile.to_bytes());
+        std::sync::Arc::make_mut(&mut doc).icc_profile = Some(profile);
     }
     let (wdoc, sx, sy) = web_document(&doc, p, &st)?;
     let buf = photocraft_compose::flatten(&wdoc);
     let bw = wdoc.size.width as usize;
-    // Copies that retain the working space are tagged above. Keep the default sRGB tag for
-    // the remaining untagged web output (#9325).
-    // A CMYK document writes no profile: its Embed Color Profile is greyed in the dialog (#26488).
-    let cmyk = doc.mode == photocraft_doc::ColorMode::Cmyk;
-    let srgb = (st.embed_icc && !cmyk && wdoc.icc_profile.is_none()).then(|| craft_cms::Builtin::Srgb.profile().to_bytes().to_vec());
-    let icc = wdoc.icc_profile.as_deref().map(|v| v.as_slice()).or(srgb.as_deref()).filter(|_| !cmyk);
+    let file_profile = web_file_profile(&doc, &wdoc, &st);
+    let icc = file_profile.as_deref().map(|v| v.as_slice());
     let xmp = web_xmp(&doc, st.metadata);
     let exif = web_exif(&doc, st.metadata);
     let dpi = wdoc.resolution_dpi;

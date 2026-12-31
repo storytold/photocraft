@@ -391,13 +391,28 @@ fn encode(ctx: &egui::Context, app: &PhotocraftApp, source: DocId, wanted: &Want
         Err(error) => return fail(error),
     };
     let k = (2048.0 / fw.max(fh)).min(1.0);
-    let signature = format!("{}|{rev}|{frame:?}", doc.id.0);
+    // The profile the export tags an untagged copy with, resolved as the export does. A change of the working space
+    // alters it without a new revision, so it is part of the signature.
+    let working = match WebSettings::from_params(&p, "preview").and_then(|settings| web_cmds::web_working_profile(&app.session, &doc, &settings)) {
+        Ok(profile) => profile,
+        Err(error) => return fail(error.to_string()),
+    };
+    let tag = working.as_deref().map(|bytes| {
+        let mut hasher = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(bytes, &mut hasher);
+        std::hash::Hasher::finish(&hasher)
+    });
+    let signature = format!("{}|{rev}|{frame:?}|{tag:?}", doc.id.0);
     let source = |settings: &WebSettings| {
-        let doc = web_frame_document(&doc, frame).map_err(|e| e.to_string())?;
+        let mut doc = web_frame_document(&doc, frame).map_err(|e| e.to_string())?;
+        if let Some(profile) = &working {
+            doc.icc_profile = Some(profile.clone());
+        }
         let size = json!({"width": (fw * k).round().max(1.0), "height": (fh * k).round().max(1.0), "resample": web_preview::proxy_resample(&p, k)});
         let (proxy, _, _) = web_cmds::web_document(&doc, &size, settings).map_err(|e| e.to_string())?;
+        let icc = web_cmds::web_file_profile(&doc, &proxy, settings);
         let (w, h) = (proxy.size.width, proxy.size.height);
-        Ok((photocraft_compose::flatten(&proxy).into_px(), w, h))
+        Ok((photocraft_compose::flatten(&proxy).into_px(), w, h, icc))
     };
     let encoded = match web_preview::optimized(ctx, pane_key(doc.id.0, index), &signature, &p, shifted, source) {
         Ok(encoded) => encoded,
@@ -405,9 +420,11 @@ fn encode(ctx: &egui::Context, app: &PhotocraftApp, source: DocId, wanted: &Want
     };
     let (w, h) = (encoded.width.max(1), encoded.height.max(1));
     let ratio = (fw * fh) / (f64::from(w) * f64::from(h)).max(1.0);
+    // The pixels' bytes grow with the area of the full-size export; the embedded profile does not.
+    let size = ((encoded.bytes.saturating_sub(encoded.profile_bytes)) as f64 * ratio) as u64 + encoded.profile_bytes as u64;
     let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &encoded.rgba);
     let picture = texture(ctx, egui::Id::unique(("web-texture", doc.id.0, index)), image, egui::vec2(fw as f32, fh as f32));
-    let mut variant = WebVariant::new(index, revision, picture, (encoded.bytes as f64 * ratio) as u64).proxy(ratio > 1.001);
+    let mut variant = WebVariant::new(index, revision, picture, size).proxy(ratio > 1.001);
     if let Some(colors) = encoded.colors {
         variant = variant.colors(colors as u16);
     }

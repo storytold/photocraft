@@ -75,6 +75,8 @@ pub struct EncodedPreview {
     pub rgba: Vec<u8>,
     /// The encoded size of the proxy in bytes.
     pub bytes: usize,
+    /// How many of `bytes` the embedded profile takes: it does not grow with the pixel area.
+    pub profile_bytes: usize,
     /// The palette size of an indexed format.
     pub colors: Option<usize>,
     /// The palette the encode chose, as red, green and blue.
@@ -85,7 +87,8 @@ pub struct EncodedPreview {
     pub height: u32,
 }
 
-/// Encodes the proxy `source` makes with `p`, each colour of `shifted` replaced by the colour it shifts to. Palette
+/// Encodes the proxy `source` makes with `p` (its pixels, size and the profile the file embeds), each colour of
+/// `shifted` replaced by the colour it shifts to. Palette
 /// replacements reuse the cached index buffer (kept under `key` while `signature` and the other options are
 /// unchanged): picker drags do not re-quantize or re-encode the proxy, and `source` does not run then. The GIF payload
 /// length is unchanged by RGB table replacements. The shifts edit the palette the encode chose, unless `p` fixes a
@@ -96,7 +99,7 @@ pub fn optimized(
     signature: &str,
     p: &Value,
     shifted: &[([u8; 3], [u8; 3])],
-    source: impl FnOnce(&WebSettings) -> Result<(Vec<[f32; 4]>, u32, u32), String>,
+    source: impl FnOnce(&WebSettings) -> Result<(Vec<[f32; 4]>, u32, u32, Option<Arc<Vec<u8>>>), String>,
 ) -> Result<EncodedPreview, String> {
     let base = p.clone();
     let signature = format!("{signature}|{base}");
@@ -106,10 +109,20 @@ pub fn optimized(
         encoded
     } else {
         let settings = WebSettings::from_params(&base, "preview").map_err(|e| e.to_string())?;
-        let (px, w, h) = source(&settings)?;
+        let (px, w, h, icc) = source(&settings)?;
         let encoded = Arc::new(
-            web_cmds::optimize(&px, w as usize, photocraft_geom::Rect::new(0, 0, w as i32, h as i32), &settings, None, None, None, 72.0, true)
-                .map_err(|e| e.to_string())?,
+            web_cmds::optimize(
+                &px,
+                w as usize,
+                photocraft_geom::Rect::new(0, 0, w as i32, h as i32),
+                &settings,
+                icc.as_deref().map(|v| v.as_slice()),
+                None,
+                None,
+                72.0,
+                true,
+            )
+            .map_err(|e| e.to_string())?,
         );
         ctx.data_mut(|d| d.insert_temp(key, (signature, encoded.clone())));
         encoded
@@ -143,6 +156,7 @@ pub fn optimized(
     Ok(EncodedPreview {
         rgba,
         bytes: encoded.bytes.len(),
+        profile_bytes: encoded.profile_bytes,
         colors: encoded.colors,
         palette: encoded.color_table.clone(),
         width: encoded.width as u32,
@@ -160,7 +174,7 @@ mod tests {
         let key = egui::Id::unique("test-web-preview");
         let px = vec![[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]];
         let p = json!({"format": "gif", "colorTable": ["#ff0000", "#0000ff"], "dither": "none"});
-        let run = |shifted: &[([u8; 3], [u8; 3])]| optimized(&ctx, key, "fixture", &p, shifted, |_| Ok((px.clone(), 2, 1))).unwrap().rgba;
+        let run = |shifted: &[([u8; 3], [u8; 3])]| optimized(&ctx, key, "fixture", &p, shifted, |_| Ok((px.clone(), 2, 1, None))).unwrap().rgba;
         let cached = || ctx.data(|d| d.get_temp::<(String, Arc<Optimized>)>(key.with("indexed-source"))).unwrap().1;
         assert_eq!(run(&[]), [255, 0, 0, 255, 0, 0, 255, 255]);
         let before = cached();

@@ -12,13 +12,21 @@ fn tmp(name: &str) -> String {
     d.to_string_lossy().into_owned()
 }
 
-/// A red document with a blue square, so the palette has more than one entry.
+/// A red document with a blue square on its own layer, so the palette has more than one entry.
 fn document(mode: &str) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 24, "height": 12, "mode": mode, "background": "#c81e1e"})).unwrap();
-    s.execute("select.rect", json!({"x": 4, "y": 2, "width": 8, "height": 8})).unwrap();
-    s.execute("edit.fill", json!({"color": "#1e64c8"})).unwrap();
-    s.execute("select.deselect", json!({})).unwrap();
+    s.edit("paint", |doc, active| {
+        let fmt = doc.pixel_format();
+        let mut layer = photocraft_doc::Layer::raster("Square", fmt);
+        layer
+            .surface_mut()
+            .unwrap()
+            .fill_rect(photocraft_geom::Rect::new(4, 2, 12, 10), &photocraft_raster::from_rgba(&fmt, [30.0 / 255.0, 100.0 / 255.0, 200.0 / 255.0, 1.0]));
+        *active = Some(doc.insert_above(None, layer));
+        Ok(())
+    })
+    .unwrap();
     s
 }
 
@@ -88,4 +96,47 @@ fn save_for_web_writes_no_profile_for_a_cmyk_document() {
         let bytes = save(&mut s, &dir, name, json!({"format": format, "embedIcc": true}));
         assert!(photocraft_codecs::decode(&bytes).unwrap().icc.is_none(), "{format}: a CMYK document writes no profile");
     }
+}
+
+/// What the dialog's preview encodes for `params` of the active document: the document's web copy, the profile the
+/// export would write into it, and the preview encode with that profile.
+fn preview(s: &Session, params: serde_json::Value) -> super::Optimized {
+    let st = super::WebSettings::from_params(&params, "preview").unwrap();
+    let doc = &s.active().unwrap().doc;
+    let working = crate::web_cmds::web_working_profile(s, doc, &st).unwrap();
+    let mut source = (**doc).clone();
+    if let Some(profile) = working {
+        source.icc_profile = Some(profile);
+    }
+    let (wdoc, _, _) = super::web_document(&source, &json!({}), &st).unwrap();
+    let icc = crate::web_cmds::web_file_profile(&source, &wdoc, &st);
+    let buf = photocraft_compose::flatten(&wdoc);
+    super::optimize(&buf.px, wdoc.size.width as usize, wdoc.bounds(), &st, icc.as_deref().map(|v| v.as_slice()), None, None, 72.0, true).unwrap()
+}
+
+#[test]
+fn the_preview_counts_the_embedded_profile_once_for_png8_and_png24() {
+    let dir = tmp("preview");
+    let mut s = document("rgb");
+    for format in ["png8", "png24"] {
+        let on = json!({"format": format, "colors": 16, "embedIcc": true});
+        let off = json!({"format": format, "colors": 16, "embedIcc": false});
+        let (shown_on, shown_off) = (preview(&s, on.clone()), preview(&s, off.clone()));
+        assert_eq!(shown_off.profile_bytes, 0, "{format}: no profile, no overhead");
+        assert!(shown_on.profile_bytes > 0, "{format}: an untagged document previews its sRGB profile");
+        assert!(shown_on.bytes.len() > shown_off.bytes.len(), "{format}: toggling the box changes the estimate");
+        let file_on = save(&mut s, &dir, &format!("on-{format}.png"), on);
+        let file_off = save(&mut s, &dir, &format!("off-{format}.png"), off);
+        // The preview carries no XMP or resolution, so only the profile's share is compared with the files.
+        let actual = file_on.len() - file_off.len();
+        assert_eq!(shown_on.bytes.len() - shown_off.bytes.len(), actual, "{format}: toggling the box changes the estimate by the file's difference");
+        assert_eq!(shown_on.profile_bytes, actual, "{format}: the overhead is that difference");
+    }
+}
+
+#[test]
+fn the_preview_of_a_cmyk_document_has_no_profile() {
+    let s = document("cmyk");
+    let shown = preview(&s, json!({"format": "png24", "embedIcc": true}));
+    assert_eq!(shown.profile_bytes, 0);
 }

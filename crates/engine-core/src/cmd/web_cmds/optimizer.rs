@@ -119,6 +119,10 @@ pub struct Optimized {
     pub indices: Vec<u8>,
     /// What the optimised file looks like, straight RGBA8 (for the dialog's previews).
     pub preview: Vec<u8>,
+    /// How many of `bytes` the embedded profile takes. Measured only for a preview (`preview` set) that
+    /// embeds one, else 0: a size estimate for a reduced proxy scales the other bytes by the pixel
+    /// area but counts these once.
+    pub profile_bytes: usize,
 }
 
 pub(super) fn to8(v: f32) -> u8 {
@@ -430,7 +434,25 @@ pub(super) fn optimize_for_output(
             (bytes, Some(pal.len()))
         }
     };
-    Ok(Optimized { bytes, ext: st.format.ext(), width: ww, height: hh, colors, color_table, transparent_index, indices, preview: look })
+    let profile_bytes = match icc.filter(|_| preview && st.embed_icc) {
+        Some(icc) => profile_overhead(st, icc)?,
+        None => 0,
+    };
+    Ok(Optimized { bytes, ext: st.format.ext(), width: ww, height: hh, colors, color_table, transparent_index, indices, preview: look, profile_bytes })
+}
+
+/// How many bytes embedding `icc` adds to a file written with `st`: the size of a one-pixel file with the profile
+/// less one without. The profile's chunk or segment does not depend on the pixels, so this holds for any image
+/// size; a format that holds no profile (GIF) gives 0.
+fn profile_overhead(st: &WebSettings, icc: &[u8]) -> Result<usize> {
+    // The edits name palette slots of the real image; the one pixel has a palette of its own.
+    let mut st = st.clone();
+    st.color_table_edits.clear();
+    let px = [[0.5, 0.5, 0.5, 1.0]];
+    let rect = Rect::new(0, 0, 1, 1);
+    let with = optimize(&px, 1, rect, &st, Some(icc), None, None, 72.0, false)?;
+    let without = optimize(&px, 1, rect, &st, None, None, None, 72.0, false)?;
+    Ok(with.bytes.len().saturating_sub(without.bytes.len()))
 }
 
 /// Nearest palette entry through a lazily filled 6-bit-per-channel inverse colour map: each

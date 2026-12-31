@@ -35,7 +35,7 @@ pub use optimizer::{Optimized, optimize, web_document, web_exif, web_xmp};
 use quick::{export_preferences, quick_export};
 pub use quick::{quick_export_target, quick_export_target_is_own_file};
 use save_web::save_for_web;
-pub use save_web::save_for_web_with_writer;
+pub use save_web::{save_for_web_with_writer, web_file_profile, web_working_profile};
 pub use settings::{PRESETS, WebFormat, WebMetadata, WebSettings, preset_settings, rgb_hex};
 use share::share_export;
 
