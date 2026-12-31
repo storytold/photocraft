@@ -625,7 +625,7 @@ const MAX_FOOTAGE_BYTES: u64 = 2 << 30;
 
 /// The footage frame limit this import applies: the production cap, or a test scope's lowered
 /// cap so a regression can reach the refusal without keeping gibibytes of frames.
-fn footage_byte_limit() -> u64 {
+pub(crate) fn footage_byte_limit() -> u64 {
     #[cfg(test)]
     if let Some(limit) = limits::max_footage_bytes() {
         return limit;
@@ -1292,6 +1292,103 @@ fn gif_frame(mut px: Vec<[f32; 4]>, w: usize, delay_cs: u16) -> Result<photocraf
     });
     let indices = quantize::quantize(&mut px, w, &pal, Dither::None, 1.0, t);
     Ok(photocraft_codecs::web::GifFrame { indices, palette: pal, transparent: t.map(|i| i as u8), delay_cs })
+}
+
+/// The alert for an image sequence opened from a file whose name has no number (measured in the
+/// reference application for File › Open, #14057).
+pub const NOT_A_SEQUENCE: &str = "Could not complete the Open command because the file is not part of a numeric sequence.";
+
+/// The most digits a frame number may have: up to 18 always fit a `u64`.
+const MAX_FRAME_DIGITS: usize = 18;
+
+/// A file name split around its frame number, the last run of digits before the extension:
+/// `shot2_frame001.png` is `shot2_frame`, `001`, `.png`. The numbered-run search follows #15386's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Numbered<'a> {
+    prefix: &'a str,
+    digits: &'a str,
+    /// What follows the number, the extension included (`.png`, `_v2.tif`).
+    suffix: &'a str,
+}
+
+impl<'a> Numbered<'a> {
+    /// `name` split around its frame number; `None` when the name before the extension has no
+    /// digits, or more than [`MAX_FRAME_DIGITS`] in its last run.
+    fn parse(name: &'a str) -> Option<Self> {
+        // The extension's own digits (`.mp4`, `.jp2`) aren't a frame number.
+        let stem_end = match name.rfind('.') {
+            Some(i) if i > 0 => i,
+            _ => name.len(),
+        };
+        let stem = name.get(..stem_end)?;
+        let end = stem.rfind(|c: char| c.is_ascii_digit())? + 1;
+        // Where the digits start: just after the last other character, whatever its byte length.
+        let start = stem.get(..end)?.char_indices().rev().find(|(_, c)| !c.is_ascii_digit()).map_or(0, |(i, c)| i + c.len_utf8());
+        let digits = name.get(start..end)?;
+        (digits.len() <= MAX_FRAME_DIGITS).then_some(Numbered { prefix: name.get(..start)?, digits, suffix: name.get(end..)? })
+    }
+
+    /// The frame number (`001` is 1).
+    fn number(&self) -> Option<u64> {
+        self.digits.parse().ok()
+    }
+
+    /// Whether `other` is a frame of the same sequence: the same text around the number, the
+    /// extension's letter case aside (`frame002.PNG` beside `frame001.png`).
+    fn same_run(&self, other: &Numbered<'_>) -> bool {
+        self.prefix == other.prefix && self.suffix.eq_ignore_ascii_case(other.suffix)
+    }
+}
+
+/// The frames of the numbered run `path` belongs to, in frame order: every file in its folder
+/// whose name differs from it only in the number (`frame001.png`, `frame002.png`, ...), the file
+/// itself included. A name without a number is [`NOT_A_SEQUENCE`]. A number missing between the
+/// first and the last frame, two files with the same number (`frame1.png`, `frame01.png`) or more
+/// files than a video layer's frame limit is an error rather than frames out of place.
+pub(crate) fn sequence_files(path: &str) -> Result<Vec<std::path::PathBuf>> {
+    sequence_files_within(path, crate::timeline_cmds::MAX_DURATION)
+}
+
+/// [`sequence_files`] with at most `limit` frames.
+pub(crate) fn sequence_files_within(path: &str, limit: usize) -> Result<Vec<std::path::PathBuf>> {
+    let p = std::path::Path::new(path);
+    let name = p.file_name().and_then(|n| n.to_str()).ok_or_else(|| EngineError::Other(NOT_A_SEQUENCE.into()))?;
+    let picked = Numbered::parse(name).filter(|n| n.number().is_some()).ok_or_else(|| EngineError::Other(NOT_A_SEQUENCE.into()))?;
+    if !p.is_file() {
+        return Err(EngineError::Other(format!("`{path}` is not a file")));
+    }
+    let dir = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    let mut run: Vec<(u64, std::path::PathBuf)> = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|e| EngineError::Other(format!("read dir `{}`: {e}", dir.display())))? {
+        // An entry that can't be read could be a frame: refuse rather than open a shorter run.
+        let entry = entry.map_err(|e| EngineError::Other(format!("read dir `{}`: {e}", dir.display())))?;
+        let file = entry.path();
+        let number = file.file_name().and_then(|n| n.to_str()).and_then(Numbered::parse).filter(|n| n.same_run(&picked)).and_then(|n| n.number());
+        let Some(number) = number else { continue };
+        // Follows links, as opening the frame does.
+        let meta = std::fs::metadata(&file).map_err(|e| EngineError::Other(format!("`{}`: {e}", file.display())))?;
+        if !meta.is_file() {
+            continue;
+        }
+        if run.len() >= limit {
+            return Err(EngineError::Other(format!("the sequence has more than {limit} frames")));
+        }
+        run.push((number, file));
+    }
+    run.sort();
+    for pair in run.windows(2) {
+        let [(a, first), (b, second)] = pair else { continue };
+        if a == b {
+            return Err(EngineError::Other(format!("`{}` and `{}` have the same frame number", first.display(), second.display())));
+        }
+        if b - a > 1 {
+            // Named as the file picked is, with its zero padding.
+            let width = picked.digits.len();
+            let missing = format!("{}{:0width$}{}", picked.prefix, a + 1, picked.suffix);
+            return Err(EngineError::Other(format!("the sequence is missing frame `{missing}`, between `{}` and `{}`", first.display(), second.display())));
+        }
+    }
+    Ok(run.into_iter().map(|(_, f)| f).collect())
 }
 
 macro_rules! spec {
