@@ -1044,8 +1044,13 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if !keep_polling(app, ctx) {
         return;
     }
-    let job = job_in_view(app);
+    let job = job_for_escape(app);
     escape(app, ctx, job);
+}
+
+/// The job Esc cancels in the main window: the one whose card says so, else the one in view.
+pub(crate) fn job_for_escape(app: &PhotocraftApp) -> Option<JobInfo> {
+    contact_sheet_card(app).or_else(|| job_in_view(app))
 }
 
 /// Esc in the running window cancels `job`, the one that window shows or whose document it shows. Once per frame: Escape is taken from the frame's input, so a second
@@ -1765,6 +1770,19 @@ pub(crate) fn batch_preview(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool 
     true
 }
 
+/// The running Contact Sheet II whose progress [`dialog`] shows: it holds no document, but is shown like a job that does
+/// (#30910). The card says that Esc cancels, so it takes the key before a file opening in view.
+fn contact_sheet_card(app: &PhotocraftApp) -> Option<JobInfo> {
+    if app.session.opened_batch_question().is_some() || foreground_save(app).is_some() || app.session.active_job().is_some() {
+        return None;
+    }
+    let jobs = app.session.jobs();
+    if jobs.iter().any(|job| app.session.batch_question(job.id).is_some()) {
+        return None;
+    }
+    jobs.into_iter().find(|job| job.command == CONTACT_SHEET && job.elapsed_ms >= DIALOG_DELAY_MS)
+}
+
 /// The modal progress window for a job locking the active document (Photoshop shows one for
 /// long filters): title, status, bar, percentage and elapsed time, Cancel. Appears after
 /// [`DIALOG_DELAY_MS`]; Esc cancels (see [`tick`]). A save shows it only when it runs in the
@@ -1795,8 +1813,7 @@ pub fn dialog(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let j = match foreground_save(app) {
         Some(j) => j,
         None => {
-            // Contact Sheet II holds no document, but its progress is shown like that of a job that does (#30910).
-            let Some(j) = app.session.active_job().or_else(|| app.session.jobs().into_iter().find(|j| j.command == CONTACT_SHEET)) else {
+            let Some(j) = app.session.active_job().or_else(|| contact_sheet_card(app)) else {
                 return;
             };
             // A save shows its progress in the tab and the status bar; so does a place, which

@@ -6,28 +6,43 @@ use serde_json::json;
 use super::contact_sheet_layout_tests::{harness, image_folder, opened, set};
 
 #[test]
-fn escape_stops_the_run_and_a_message_says_how_far_it_came() {
+fn ok_closes_the_dialog_that_says_how_to_stop_and_the_run_goes_on_as_a_job() {
     crate::i18n::with_language(crate::i18n::Lang::EN, || {
         let (mut h, id) = opened();
-        assert!(h.query_by_label_contains("Press Esc to stop").is_some(), "the dialog says how to stop");
+        assert!(h.query_by_label_contains("Press Esc to stop").is_some());
         let dir = image_folder();
-        for n in 0..60 {
-            std::fs::copy(dir.path().join("a.png"), dir.path().join(format!("b{n}.png"))).unwrap();
-        }
         h.state_mut().background_jobs = true;
         set(&mut h, id, "input", json!(dir.path().to_string_lossy()));
         crate::dialogs::testing::confirm(h.state_mut(), id).expect("OK is accepted");
-        h.run_steps(2);
-        let app = h.state_mut();
-        assert!(app.framework.dialogs.is_empty(), "the dialog closed");
-        let job = crate::jobs_ui::job_in_view(app).expect("the run goes on as a job");
+        assert!(h.state().framework.dialogs.is_empty());
+        assert_eq!(crate::jobs_ui::job_in_view(h.state()).map(|job| job.command), Some(super::COMMAND.to_owned()));
+    });
+}
+
+#[test]
+fn escape_stops_the_run_before_a_file_opening_in_view_and_a_message_says_how_far_it_came() {
+    crate::i18n::with_language(crate::i18n::Lang::EN, || {
+        let dir = image_folder();
+        let image = dir.path().join("a.png").to_string_lossy().into_owned();
+        let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = true;
+        // The first caption waits for the fonts, so the run cannot end before Escape.
+        let fonts = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::jobs_ui::run(&mut app, super::COMMAND, json!({"input": [image.clone(), image.clone(), image.clone()]})).unwrap();
+        crate::jobs_ui::start_open(&mut app, "a.png", Some(image.clone()), photocraft_engine::jobs::OpenSource::Path(image), None, None).unwrap();
+        assert_ne!(crate::jobs_ui::job_in_view(&app).map(|job| job.command), Some(super::COMMAND.to_owned()), "the file is in view");
+        std::thread::sleep(std::time::Duration::from_millis(crate::jobs_ui::DIALOG_DELAY_MS as u64 + 50));
+        let job = crate::jobs_ui::job_for_escape(&app);
+        assert_eq!(job.as_ref().map(|job| job.command.as_str()), Some(super::COMMAND), "the card says that Esc cancels it");
         let ctx = egui::Context::default();
         let escape = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
-        let input = egui::RawInput { events: vec![escape], ..Default::default() };
-        crate::testing::run_ui(&ctx, input, |ui| crate::jobs_ui::escape(app, ui.ctx(), Some(job.clone())));
+        crate::testing::run_ui(&ctx, egui::RawInput { events: vec![escape], ..Default::default() }, |ui| {
+            crate::jobs_ui::escape(&mut app, ui.ctx(), job.clone())
+        });
+        drop(fonts);
         while app.session.has_jobs() {
             let events = app.session.poll_jobs();
-            crate::jobs_ui::on_events(app, &ctx, events);
+            crate::jobs_ui::on_events(&mut app, &ctx, events);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let notice = app.ui.notices.iter().find(|notice| notice.title == "Contact Sheet canceled").expect("a message");

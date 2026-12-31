@@ -1245,8 +1245,9 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     if groups.iter().all(Vec::is_empty) {
         return Err(bad(cmd, "no images to place"));
     }
-    // A script bound to New Document sees each sheet as it is made, so those sheets are made in `s` itself.
-    if event_has_scripts(s, "newDocument") {
+    // A script bound to New Document sees each sheet as it is made, and an action that makes one history state joins the
+    // steps of its documents: those sheets are made in `s` itself.
+    if event_has_scripts(s, "newDocument") || s.action_history.is_some() {
         return contact_sheet_run(s, p, &groups, &crate::jobs::JobCtx::default());
     }
     let p = p.clone();

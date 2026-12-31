@@ -61,8 +61,11 @@ fn a_cancel_keeps_the_sheets_with_complete_images() {
 fn a_cancelled_job_reports_what_it_placed() {
     let dir = folder("contact_sheet_job_cancel");
     let mut s = crate::session();
+    // The first caption waits for the fonts, so the worker cannot end before the cancel.
+    let fonts = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Started::Job(job) = s.start(CMD, params(&dir)).unwrap() else { panic!("a job") };
     assert!(s.cancel_job(job));
+    drop(fonts);
     let event = loop {
         if let Some(event) = s.poll_jobs().into_iter().find(|event| event.id == job) {
             break event;
@@ -97,4 +100,19 @@ fn a_job_a_plain_run_and_a_run_with_a_script_make_the_same_sheets() {
     let reply = scripted.execute(CMD, params(&dir)).unwrap();
     assert_eq!(sheets(&scripted, &reply), want);
     assert!(scripted.documents().iter().all(|st| st.doc.selection.is_some()), "the script saw each sheet");
+}
+
+/// An action that makes one history state joins the steps of the sheets it makes.
+#[test]
+fn an_action_with_one_history_state_takes_its_sheet_back_in_one_undo() {
+    let dir = folder("contact_sheet_action_history");
+    let mut s = crate::session();
+    s.execute("actions.record", json!({"name": "Sheet"})).unwrap();
+    s.execute(CMD, params(&dir)).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    s.execute("actions.play", json!({"action": "Sheet"})).unwrap();
+    let last = s.active().unwrap();
+    assert!(last.doc.layers.len() > 2);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc.layers.len(), 1, "the white sheet");
 }
