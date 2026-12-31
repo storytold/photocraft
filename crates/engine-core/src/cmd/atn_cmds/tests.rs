@@ -948,7 +948,9 @@ fn a_selective_color_step_in_the_scalar_form_keeps_its_values() {
 }
 
 /// A setting the exported event has no field for is dropped by export, and the step then plays back
-/// as a different edit: Crystallize's `seed` (#7668), Radial Blur's centre, Minimum's and
+/// as a different edit: Crystallize's `seed` (#7668), a Radial Blur centre that is non-numeric or
+/// outside 0..1, a fractional Radial Blur amount, a Radial Blur centre together with a layer or
+/// `rasterize: true`, Minimum's and
 /// Maximum's `preserve`, Equalize's `selectedAreaOnly`. Such a step is refused, as one with no
 /// equivalent event already is. So is an adjustment edit that names its layer: the event edits the
 /// active one (#8532).
@@ -956,7 +958,7 @@ fn a_selective_color_step_in_the_scalar_form_keeps_its_values() {
 fn a_setting_the_event_cannot_hold_is_refused() {
     for (id, params) in [
         ("filter.pixelate.crystallize", json!({"cellSize": 5, "seed": 37})),
-        ("filter.blur.radialBlur", json!({"amount": 10, "centerX": 0.25, "centerY": 0.5})),
+        ("filter.blur.radialBlur", json!({"amount": 10, "centerX": "0.25", "centerY": 0.5})),
         ("filter.other.minimum", json!({"radius": 4, "preserve": "roundness"})),
         ("filter.other.maximum", json!({"radius": 4, "preserve": "roundness"})),
         ("image.adjustments.equalize", json!({"selectedAreaOnly": false})),
@@ -1056,6 +1058,11 @@ fn every_mapped_command_exports_and_imports_back() {
         ("select.rect", json!({"x":1,"y":2,"width":3,"height":4,"mode":"add","ellipse":true,"antiAlias":false})),
         ("select.rect", json!({"x":1,"y":2,"width":3,"height":4,"mode":"subtract"})),
         ("select.rect", json!({"x":1,"y":2,"width":3,"height":4,"mode":"intersect"})),
+        ("select.saveSelection", json!({"channel": "new", "operation": "new", "name": "Mask"})),
+        ("select.saveSelection", json!({"channel": {"name": "Mask"}, "operation": "replace"})),
+        ("select.saveSelection", json!({"channel": {"name": "Mask"}, "operation": "add"})),
+        ("select.saveSelection", json!({"channel": {"name": "Mask"}, "operation": "subtract"})),
+        ("select.saveSelection", json!({"channel": {"name": "Mask"}, "operation": "intersect"})),
         ("edit.pasteSpecial.pasteInto", json!({})),
         ("edit.pasteSpecial.pasteOutside", json!({})),
         (
@@ -1105,6 +1112,7 @@ fn every_mapped_command_exports_and_imports_back() {
         ("filter.sharpen.unsharpMask", json!({"amount": 120, "radius": 1.5, "threshold": 3})),
         ("filter.noise.addNoise", json!({"amount": 12.5, "distribution": "gaussian", "monochromatic": true, "seed": 7})),
         ("filter.noise.median", json!({"radius": 2})),
+        ("filter.noise.reduceNoise", json!({"strength":7,"preserveDetails":51,"reduceColorNoise":12.5,"sharpenDetails":19,"removeJpegArtifact":true})),
         ("filter.stylize.emboss", json!({"angle": 135, "height": 3, "amount": 100})),
         ("image.calculations", json!({"source1":{"channel":{"color":"red"}},"source2":{"channel":{"color":"green"}},"blending":"add","scale":1,"offset":0})),
         ("image.adjustments.colorLookup", color_lookup_case()),
@@ -1241,6 +1249,13 @@ fn every_mapped_command_exports_and_imports_back() {
         ("file.automate.conditionalModeChange", json!({"from": ["grayscale", "rgb"], "to": "cmyk"})),
         ("layer.videoLayers.duplicateFrame", json!({})),
         ("layer.videoLayers.deleteFrame", json!({})),
+        ("layer.videoLayers.restoreFrame", json!({})),
+        ("layer.videoLayers.restoreAllFrames", json!({})),
+        ("layer.videoLayers.reloadFrame", json!({})),
+        ("layer.videoLayers.showAlteredVideo", json!({"show": true})),
+        ("layer.videoLayers.showAlteredVideo", json!({"show": false})),
+        ("layer.videoLayers.newVideoLayerFromFile", json!({"path": LOCAL_FOOTAGE})),
+        ("layer.videoLayers.replaceFootage", json!({"path": LOCAL_FOOTAGE_OTHER})),
         ("file.automate.cropAndStraightenPhotos", json!({})),
         ("file.automate.cropAndStraightenPhotos", json!({"_atnNoTarget": true})),
         ("file.automate.fitImage", json!({"width": 800, "height": 600, "dontEnlarge": true})),
@@ -4123,14 +4138,18 @@ fn radial_blur_off_center_strict_export_refuses_silent_recentering() {
         ))
         .unwrap();
     let before_actions = s.actions().list.actions().to_vec();
-    let err = s.execute("actions.save", json!({"action": "OffCenter"}));
-    assert!(err.is_err(), "strict export must reject off-center radial blur rather than silently recentering it");
-    assert_eq!(s.actions().list.actions(), before_actions, "actions list must remain unchanged after rejected save");
-
-    // With skipUnsupported: true, off-center radial blur is skipped
-    let skipped = s.execute("actions.save", json!({"action": "OffCenter", "skipUnsupported": true})).unwrap();
-    assert_eq!(skipped["steps"], 0);
-    assert_eq!(skipped["skipped"][0]["id"], "filter.blur.radialBlur");
+    for skip in [false, true] {
+        let saved = s.execute("actions.save", json!({"action": "OffCenter", "skipUnsupported": skip})).unwrap();
+        assert_eq!(saved["steps"], 1);
+        assert_eq!(saved["skipped"], json!([]));
+        assert_eq!(s.actions().list.actions(), before_actions);
+        let bytes = photocraft_paint::tile::b64_decode(saved["data"].as_str().unwrap()).unwrap();
+        let back = import(&bytes).unwrap();
+        let step = &back.actions[0].steps[0];
+        assert_eq!(step.command, "filter.blur.radialBlur");
+        assert_eq!(step.params["centerX"], 0.1);
+        assert_eq!(step.params["centerY"], 0.2);
+    }
 
     // Radial blur targeting a mask must not export as a plain filter that edits pixels
     s.actions_mut()
@@ -6140,6 +6159,15 @@ fn custom_outside_the_commands_range_is_kept_and_refused() {
 const LOCAL_MAP: &str = r"C:\máp.psd";
 #[cfg(not(windows))]
 const LOCAL_MAP: &str = "/máp.psd";
+/// Local absolute footage paths on this platform: only such a path maps to a footage step.
+#[cfg(windows)]
+const LOCAL_FOOTAGE: &str = r"C:\v\clip.mp4";
+#[cfg(not(windows))]
+const LOCAL_FOOTAGE: &str = "/v/clip.mp4";
+#[cfg(windows)]
+const LOCAL_FOOTAGE_OTHER: &str = r"C:\v\other.mp4";
+#[cfg(not(windows))]
+const LOCAL_FOOTAGE_OTHER: &str = "/v/other.mp4";
 /// [`LOCAL_MAP`] as a `txtu` path, encoded independently of the production path writer.
 #[cfg(windows)]
 const LOCAL_MAP_WIRE: &[u8] = b"txtu\x22\0\0\0\x0b\0\0\0C\0:\0\\\0m\0\xe1\0p\0.\0p\0s\0d\0\0\0";

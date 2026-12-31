@@ -16,6 +16,9 @@ use crate::input::shortcut_dispatch::tests::app_harness;
 use crate::panels::panel_docking;
 use crate::{PhotocraftApp, Services};
 
+#[path = "panels/icon_grip_menu_tests.rs"]
+mod icon_grip_menu_tests;
+
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
 const AUTO_SHOW: &str = "Auto-Show Hidden Panels";
@@ -130,6 +133,17 @@ fn a_docked_tab_right_click_shows_the_short_tab_menu_in_the_measured_order() {
         ["Close", "Close Tab Group", "Minimize", "Collapse to Icons", AUTO_COLLAPSE, AUTO_SHOW, INTERFACE_OPTIONS],
         "the tab menu, without the panel's flyout and without Float, Move Panel To or Float Tab Group"
     );
+
+    // #27814: the empty room right of the group's last tab opens the front tab's menu too.
+    close_menus(&mut h);
+    let layers = centre_of(&h, Role::Tab, "Layers");
+    let right =
+        h.query_all_by_role(Role::Tab).map(|tab| tab.rect()).filter(|tab| tab.y_range().contains(layers.y)).map(|tab| tab.right()).fold(layers.x, f32::max);
+    press(&mut h, Pos2::new(right + 8.0, layers.y), PointerButton::Secondary);
+    assert_eq!(menu_rows(&h, INTERFACE_OPTIONS), rows, "the empty tab row opens the front tab's menu");
+    pick(&mut h, "Close");
+    assert!(!panel_docking::is_shown(h.state(), "layers"), "its Close row closes the front panel");
+    assert!(panel_docking::is_shown(h.state(), "channels"), "its Close row acts on the front tab only, not on the group");
 }
 
 /// #28301: a panel row below the documents is in no dock column, so its tab menu has no Collapse to Icons.
@@ -144,6 +158,26 @@ fn a_bottom_dock_tab_right_click_shows_the_short_tab_menu_without_collapse_to_ic
     right_click_tab(&mut h, "Channels");
     let rows = menu_rows(&h, INTERFACE_OPTIONS);
     assert_eq!(labels(&rows), ["Close", "Close Tab Group", "Minimize", AUTO_COLLAPSE, AUTO_SHOW, INTERFACE_OPTIONS]);
+}
+
+/// #27828: a floating window's tab opens the docked tab's menu, Collapse to Icons there makes it an icon window, and its
+/// icon opens the docked icon's menu.
+#[test]
+fn a_floating_window_s_tab_and_icon_show_the_docked_menus() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let float = json!({"panel": "channels", "x": 120.0, "y": 120.0, "width": 260.0, "height": 300.0});
+    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.float", float).expect("float Channels");
+    h.run_steps(6);
+    right_click_tab(&mut h, "Channels");
+    let rows = menu_rows(&h, INTERFACE_OPTIONS);
+    assert_eq!(labels(&rows), ["Close", "Close Tab Group", "Minimize", "Collapse to Icons", AUTO_COLLAPSE, AUTO_SHOW, INTERFACE_OPTIONS]);
+    assert!(checked(&h, AUTO_SHOW), "the preference shows in the window's menu too");
+    pick(&mut h, "Collapse to Icons");
+    right_click_icon(&mut h, "Channels");
+    let rows = menu_rows(&h, INTERFACE_OPTIONS);
+    assert_eq!(labels(&rows), ["Close", "Close Tab Group", "Expand Panels", AUTO_COLLAPSE, AUTO_SHOW, INTERFACE_OPTIONS]);
 }
 
 #[test]

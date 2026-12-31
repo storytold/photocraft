@@ -1961,3 +1961,6 @@ mod sidecar_choice_tests;
 
 #[path = "raw_ratings_tests.rs"]
 mod raw_ratings_tests;
+
+#[path = "open_as_smart_object_raw_tests.rs"]
+mod open_as_smart_object_raw_tests;
