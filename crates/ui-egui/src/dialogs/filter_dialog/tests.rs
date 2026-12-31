@@ -1431,8 +1431,8 @@ fn fixed_size_filters_preview_at_the_scale_they_apply() {
         ("filter.stylize.findEdges", json!({})),
         ("filter.stylize.emboss", json!({})),
         ("filter.noise.despeckle", json!({})),
-        ("filter.gallery.graphicPen", json!({})),
-        ("filter.gallery.stainedGlass", json!({"cellSize": 10})),
+        ("filter.gallery.graphicPen", json!({"seed": 7})),
+        ("filter.gallery.stainedGlass", json!({"cellSize": 10, "seed": 7})),
         ("image.mode.indexedColor", json!({"colors": 16})),
         ("image.mode.bitmap", json!({"method": "diffusion", "seed": 37})),
     ] {

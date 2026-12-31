@@ -557,6 +557,13 @@ pub fn has_dialog(command: &str) -> bool {
         && photocraft_engine::commands::find(command).is_some_and(|c| !Param::parse_list(c.params).is_empty())
 }
 
+/// Draws the seed that the preview and OK of a gallery filter with a random pattern share (#28820, #28862).
+fn draw_gallery_seed(command: &str, fields: &mut DialogFields) {
+    if photocraft_engine::gallery_cmds::draws_new_pattern(command) {
+        fields.set(photocraft_engine::filters_ext::DRAWN_SEED, FieldValue::Json(json!(photocraft_engine::filters_ext::fresh_seed())));
+    }
+}
+
 /// Whether a result of the dialog `key` is this family's: any engine command is run with the
 /// dialog's values. The family is listed after every family with its own handler.
 pub(crate) fn owns(key: &str) -> bool {
@@ -2158,6 +2165,7 @@ fn open_as(
     if command == "filter.pixelate.crystallize" {
         fields.set(photocraft_engine::filters_ext::DRAWN_SEED, FieldValue::Json(json!(photocraft_engine::filters_ext::fresh_seed())));
     }
+    draw_gallery_seed(command, &mut fields);
     if let Some(recorded) = recorded {
         // A recorded step, played or recorded again, does not join the history state of an open text edit.
         fields.remove("coalesce");
