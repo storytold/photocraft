@@ -407,6 +407,41 @@ pub fn rebuild_block(data: &[u8], keep: &dyn Fn(&str) -> bool, add: &[LinkedFile
     Some(out)
 }
 
+/// Rebuild a linked-layer block, replacing removed records in-place when `replace` returns a
+/// replacement for their UUID, preserving other records' raw bytes and keeping any incomplete tail
+/// last with 4-byte record alignment. Returns `None` when no record is removed or replaced.
+pub fn replace_in_block(data: &[u8], keep: &dyn Fn(&str) -> bool, mut replace: impl FnMut(&str) -> Option<LinkedFile>) -> Option<Vec<u8>> {
+    let mut changed = false;
+    let mut out = Vec::new();
+    let mut prefix_end = 0usize;
+    for record in craft_psd::smart::iter_linked_records(data) {
+        let drop = record.uuid.is_some_and(|u| !keep(&String::from_utf8_lossy(u)));
+        if drop {
+            if !changed {
+                out.reserve(data.len());
+                if let Some(prefix) = data.get(..prefix_end) {
+                    out.extend_from_slice(prefix);
+                }
+                changed = true;
+            }
+            if let Some(u) = record.uuid
+                && let Some(file) = replace(&String::from_utf8_lossy(u))
+            {
+                out.resize(out.len().next_multiple_of(4), 0);
+                out.extend(encode_linked_file(&file));
+            }
+        } else if changed {
+            if record.item().is_some() {
+                out.resize(out.len().next_multiple_of(4), 0);
+            }
+            out.extend_from_slice(record.raw);
+        } else {
+            prefix_end += record.raw.len();
+        }
+    }
+    changed.then_some(out)
+}
+
 /// IDs retain the shared reader's lossy metadata decoding.
 pub fn block_uuids(data: &[u8]) -> Vec<String> {
     craft_psd::smart::linked_uuids(data)
@@ -534,6 +569,31 @@ mod tests {
         bad.extend([0, 0, 0, 0, 0, 0, 1, 0, 9]);
         let out = rebuild_block(&bad, &|_| true, std::slice::from_ref(&c)).unwrap();
         assert!(out.starts_with(&bad));
+    }
+
+    #[test]
+    fn replace_in_block_preserves_order_and_keeps_incomplete_tail_last() {
+        let a = LinkedFile { uuid: "a".into(), file_name: "a.png".into(), bytes: vec![0x89, b'P', b'N', b'G', 1] };
+        let b = LinkedFile { uuid: "b".into(), file_name: "b.pcraft".into(), bytes: vec![1, 2, 3] };
+        let b_new = LinkedFile { uuid: "b".into(), file_name: "b.pcraft".into(), bytes: vec![9, 8, 7, 6, 5] };
+        let mut ext = encode_linked_file(&LinkedFile { uuid: "c".into(), file_name: "c.psb".into(), bytes: vec![4; 5] });
+        ext[8..12].copy_from_slice(b"liFE");
+        let tail = [0, 0, 0, 0, 0, 0, 1, 0, 9];
+
+        let raw_a = encode_linked_file(&a);
+        let mut data = raw_a.clone();
+        data.extend(encode_linked_file(&b));
+        data.extend(&ext);
+        data.extend(tail);
+
+        assert_eq!(replace_in_block(&data, &|_| true, |_| None), None);
+        let mut replacement = Some(b_new.clone());
+        let out = replace_in_block(&data, &|u| u != "b", |u| (u == "b").then(|| replacement.take()).flatten()).unwrap();
+        assert!(out.starts_with(&raw_a));
+        assert!(out.ends_with(&tail));
+        assert_eq!(parse_linked_files(&out), vec![a, b_new.clone()]);
+        assert_eq!(embedded_payload_in_blocks(std::iter::once((b"lnk2", out.as_slice())), "b"), Some(("b.pcraft".into(), b_new.bytes.as_slice())));
+        assert!(contains_item(&out, &ext));
     }
 
     #[test]
