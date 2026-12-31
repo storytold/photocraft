@@ -14,13 +14,64 @@ use craft::behavior::kurbo::{Point, Rect as DocRect};
 use craft::imaging::ui::transform_preview::{PreviewPixels, PreviewTextures};
 use craft::imaging::ui::warp::perspective::{PerspectiveBar, PerspectiveEdit, PerspectiveSession, PerspectiveWarp, Plane, PlaneMode, Straighten};
 use craft::imaging::ui::{PreviewMap, PreviewQuality, TransformPreview};
-use craft::ui::contract::{Bind, Show as _};
+use craft::theme::variant::Tone;
+use craft::ui::contract::{Bind, Politeness, Props as _, Show as _};
+use craft::ui::notices::{Notice, NoticeLayout};
+use craft::ui::runtime::access::announce;
+use craft::ui::runtime::env::Env;
+use craft::ui::runtime::focus::FocusRequest;
+use craft::ui::runtime::measure;
 use photocraft_algo::perspective::{PerspectiveMap, Plane as AlgoPlane, Straighten as AlgoStraighten};
 use photocraft_doc::{DocId, Document, LayerId};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+
+/// Dialog preference key remembering that the user closed the Warp step hint.
+const WARP_HINT_PREF: &str = "perspectiveWarp.warpHint";
+
+/// The three on-canvas step hints shown one at a time during Perspective Warp.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HintKind {
+    /// Step 1 of 2: session opened in Layout with no planes yet.
+    LayoutStart,
+    /// Still in Layout with at least one plane drawn and before visiting Warp.
+    LayoutReady,
+    /// Step 2 of 2: Warp mode entered.
+    WarpStart,
+}
+
+impl HintKind {
+    fn copy(self) -> (&'static str, &'static str) {
+        match self {
+            HintKind::LayoutStart => {
+                (tl!("Step 1 of 2: Define Planes"), tl!("Drag on the image to draw planes along its surfaces. Snap plane edges together to form corners."))
+            }
+            HintKind::LayoutReady => (tl!("Ready to Warp"), tl!("Draw more planes if needed, then select Warp in the options bar to adjust the perspective.")),
+            HintKind::WarpStart => (
+                tl!("Step 2 of 2: Adjust Perspective"),
+                tl!("Drag the corner pins to reshape the perspective, or use the straighten buttons in the options bar."),
+            ),
+        }
+    }
+
+    fn salt(self) -> &'static str {
+        match self {
+            HintKind::LayoutStart => "layout-start",
+            HintKind::LayoutReady => "layout-ready",
+            HintKind::WarpStart => "warp-start",
+        }
+    }
+}
+
+fn status_for_mode(mode: PlaneMode) -> &'static str {
+    match mode {
+        PlaneMode::Layout => tl!("Perspective Warp: draw planes along the image's perspective, then switch to Warp"),
+        PlaneMode::Warp => tl!("Perspective Warp: drag the pins to adjust the perspective, then press Enter to commit"),
+        _ => tl!("Perspective Warp: draw planes along the image's perspective, then switch to Warp"),
+    }
+}
 
 fn point(v: [f64; 2]) -> Point {
     Point::new(v[0], v[1])
@@ -68,6 +119,18 @@ pub struct PerspSession {
     /// The planes, the mode and the undo steps.
     pub warp: PerspectiveSession,
     textures: PreviewTextures,
+    /// Mode last written to the status bar, so any switch (bar, control, keyboard, undo) updates it.
+    last_status_mode: PlaneMode,
+    /// Whether the session has entered Warp mode at least once.
+    visited_warp: bool,
+    /// Per-session dismissal flags for the three hints.
+    dismissed_layout_start: bool,
+    dismissed_layout_ready: bool,
+    dismissed_warp_start: bool,
+    /// Which hint was last announced via the live region, so it announces once per appearance.
+    announced_hint: Option<HintKind>,
+    /// True for one pass after a hint closes so `PerspectiveWarp` takes keyboard focus back.
+    refocus_warp: bool,
 }
 
 impl PerspSession {
@@ -80,6 +143,36 @@ impl PerspSession {
 
 fn doc_rect(b: Rect) -> DocRect {
     DocRect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1))
+}
+
+/// Keeps the status bar line and `visited_warp` in sync with the session's current mode.
+fn sync_mode_status(app: &mut PhotocraftApp) {
+    let Some(s) = app.distort.perspective.as_mut() else { return };
+    let mode = s.warp.mode();
+    if mode == PlaneMode::Warp {
+        s.visited_warp = true;
+    }
+    if mode != s.last_status_mode {
+        s.last_status_mode = mode;
+        app.ui.status = status_for_mode(mode).into();
+        app.ui.status_error = false;
+    }
+}
+
+/// Which on-canvas hint, if any, should be shown right now.
+fn active_hint(app: &PhotocraftApp) -> Option<HintKind> {
+    let s = app.distort.perspective.as_ref()?;
+    match s.warp.mode() {
+        PlaneMode::Layout => {
+            if s.warp.planes().is_empty() {
+                (!s.dismissed_layout_start).then_some(HintKind::LayoutStart)
+            } else {
+                (!s.visited_warp && !s.dismissed_layout_ready).then_some(HintKind::LayoutReady)
+            }
+        }
+        PlaneMode::Warp => (!s.dismissed_warp_start && !crate::dialogs::alerts::dismissed(app, WARP_HINT_PREF)).then_some(HintKind::WarpStart),
+        _ => None,
+    }
 }
 
 /// Starts Perspective Warp on the active layer.
@@ -113,8 +206,16 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Re
         bounds,
         warp: PerspectiveSession::new(doc_rect(bounds)),
         textures,
+        last_status_mode: PlaneMode::Layout,
+        visited_warp: false,
+        dismissed_layout_start: false,
+        dismissed_layout_ready: false,
+        dismissed_warp_start: false,
+        announced_hint: None,
+        refocus_warp: false,
     });
-    app.ui.status = tl!("Perspective Warp: draw planes along the image's perspective, then switch to Warp").into();
+    app.ui.status = status_for_mode(PlaneMode::Layout).into();
+    app.ui.status_error = false;
     Ok(())
 }
 
@@ -149,7 +250,69 @@ pub fn control(app: &mut PhotocraftApp, ui: &Value) -> Result<Value, String> {
         let how = AlgoStraighten::parse(st).ok_or("straighten: horizontal|vertical|auto")?;
         s.warp.apply(PerspectiveEdit::Straighten(straighten_of(how)));
     }
-    Ok(s.describe())
+    let described = s.describe();
+    sync_mode_status(app);
+    Ok(described)
+}
+
+/// Returns keyboard focus to the Perspective Warp overlay (when planes exist) or the active canvas after a hint closes.
+fn return_canvas_focus(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let has_planes = app.distort.perspective.as_ref().is_some_and(|s| !s.warp.planes().is_empty());
+    if has_planes {
+        if let Some(s) = app.distort.perspective.as_mut() {
+            s.refocus_warp = true;
+        }
+        ctx.request_repaint();
+    } else if let Some(idx) = app.session.active_index() {
+        let id = crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id();
+        ctx.memory_mut(|m| m.request_focus(id));
+    }
+}
+
+/// Shows the active on-canvas step hint in a foreground area over `at` so clicks and drags on the box do not reach
+/// pins underneath while drags beside it remain unobstructed.
+fn show_hint(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect) {
+    let Some(hint) = active_hint(app) else {
+        if let Some(s) = app.distort.perspective.as_mut() {
+            s.announced_hint = None;
+        }
+        return;
+    };
+    let Some(key) = app.distort.perspective.as_ref().map(|s| s.key) else { return };
+    let (title, body) = hint.copy();
+    if !measure::active(ui.ctx())
+        && let Some(s) = app.distort.perspective.as_mut()
+        && s.announced_hint != Some(hint)
+    {
+        s.announced_hint = Some(hint);
+        announce(ui.ctx(), format!("{title}. {body}"), Politeness::Polite);
+    }
+    let inset = {
+        let env = Env::of(ui);
+        env.tokens.tokens().space.pad.regular
+    };
+    let origin = at.min + egui::vec2(inset, inset);
+    let max_width = (at.width() - 2.0 * inset).max(120.0);
+    let mut dismissed = false;
+    egui::Area::new(egui::Id::unique(("perspective-warp-hint", key))).order(egui::Order::Foreground).fixed_pos(origin).constrain_to(at).show(ui.ctx(), |ui| {
+        ui.set_max_width(max_width);
+        let out = Notice::new(Tone::Info, body).title(title).layout(NoticeLayout::Card).dismiss().announce(Politeness::Polite).id_salt(hint.salt()).show(ui);
+        dismissed = out.dismissed;
+    });
+    if dismissed {
+        if let Some(s) = app.distort.perspective.as_mut() {
+            match hint {
+                HintKind::LayoutStart => s.dismissed_layout_start = true,
+                HintKind::LayoutReady => s.dismissed_layout_ready = true,
+                HintKind::WarpStart => s.dismissed_warp_start = true,
+            }
+            s.announced_hint = None;
+        }
+        if hint == HintKind::WarpStart {
+            crate::dialogs::alerts::remember_skip(app, WARP_HINT_PREF);
+        }
+        return_canvas_focus(app, ui.ctx());
+    }
 }
 
 /// The warped pixels and the planes, in the canvas body at `at`. Each pass applies only the edits its own pointer and
@@ -157,6 +320,7 @@ pub fn control(app: &mut PhotocraftApp, ui: &Value) -> Result<Value, String> {
 /// drag cancels.
 pub fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect) {
     let Some(size) = app.session.active().map(|st| [st.doc.size.width, st.doc.size.height]) else { return };
+    sync_mode_status(app);
     let Some(s) = app.distort.perspective.as_ref() else { return };
     // Layout leaves the picture where it is; Warp pushes it through the engine's map of the planes.
     let algo = to_algo(s.warp.planes());
@@ -173,7 +337,16 @@ pub fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect) {
         .opacity(s.opacity)
         .clip(size)
         .show_at(ui, at);
-    let output = PerspectiveWarp::new("Planes", Bind::given(s.warp.planes().to_vec()), s.warp.mode(), s.warp.generation()).show_at(ui, at);
+    let mut warp = PerspectiveWarp::new("Planes", Bind::given(s.warp.planes().to_vec()), s.warp.mode(), s.warp.generation());
+    if s.refocus_warp && !s.warp.planes().is_empty() {
+        warp = warp.request_focus(FocusRequest::Take);
+    }
+    let output = warp.show_at(ui, at);
+    if !measure::active(ui.ctx())
+        && let Some(s) = app.distort.perspective.as_mut()
+    {
+        s.refocus_warp = false;
+    }
     if let Some(s) = app.distort.perspective.as_mut() {
         for edit in output.edits() {
             s.warp.apply(edit);
@@ -181,9 +354,14 @@ pub fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect) {
     }
     if output.apply {
         commit(app);
-    } else if output.discard {
-        app.distort.perspective = None;
+        return;
     }
+    if output.discard {
+        app.distort.perspective = None;
+        return;
+    }
+    sync_mode_status(app);
+    show_hint(app, ui, at);
 }
 
 /// What the options bar shows of the open session: the mode and the plane count. A plane drawn on the canvas changes
@@ -204,6 +382,8 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         commit(app);
     } else if output.discard {
         app.distort.perspective = None;
+    } else {
+        sync_mode_status(app);
     }
 }
 
