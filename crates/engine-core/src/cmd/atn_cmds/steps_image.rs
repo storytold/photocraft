@@ -856,18 +856,25 @@ fn in_unit(unit: [u8; 4]) -> impl Fn(&D) -> Option<f64> {
 /// plays, so the import clamps it too; export refuses one, as the dialog cannot hold it.
 const SMART_SHARPEN_LIMITS: &[(&str, f64, f64)] = &[("amount", 1.0, 500.0), ("radius", 0.1, 64.0), ("reduceNoise", 0.0, 100.0)];
 
-/// Smart Sharpen (`smartSharpen`) in the one form the command plays, the same form PSD smart
-/// filters map (`photocraft-io`'s `smart_map`): the newer filter (`useLegacy` false) removing a
-/// Gaussian blur (`blur` `GsnB`), both recorded. The legacy filter (Photoshop's default, which
-/// removes Lens Blur), Lens Blur, Motion Blur, a preset other than Custom or any other key, or an
-/// amount, radius or noise reduction in another unit, keeps it as a Photoshop step. A missing
-/// amount, radius or noise reduction takes Photoshop's default (200 %, 1 px, 10 %).
+/// Smart Sharpen (`smartSharpen`) in the forms the command plays, the same forms PSD smart
+/// filters map (`photocraft-io`'s `smart_map`): removing a Gaussian blur (`blur` `GsnB`), a Lens Blur
+/// (`lensBlur`, also when no blur is recorded) or a Motion Blur (`MtnB`, with its direction `Angl` in
+/// whole degrees, 0 when left out) (#32018), as the newer filter (`useLegacy` false) or the older one
+/// (`useLegacy` true or left out, with `moreAccurate`, #32024), with the fades of the Shadows /
+/// Highlights section (`sdwM` and `hglM`, #32022). A preset other than Custom or any other key, an
+/// angle outside -360..360 or on another blur, `moreAccurate` on the newer filter, a fade outside its
+/// range, or an amount, radius or noise reduction in another unit, keeps it as a Photoshop step. A
+/// missing amount, radius or noise reduction takes Photoshop's default (200 %, 1 px, 10 %); the older
+/// filter has no noise reduction, and keeps one only when the step carries it.
 pub(super) fn smart_sharpen_from(d: &Descriptor) -> Mapped {
     match smart_sharpen_params(d) {
         Some(p) => step("filter.sharpen.smartSharpen", Value::Object(p)),
         None => Mapped::Unsupported { harmless: false },
     }
 }
+
+/// Smart Sharpen's `blurType` codes and the command's `remove` values.
+const SMART_SHARPEN_BLURS: [(&str, &str); 3] = [("GsnB", "gaussianBlur"), ("lensBlur", "lensBlur"), ("MtnB", "motionBlur")];
 
 /// A `blurType` enumeration's value (`enumerated` alone does not check the type).
 fn blur_type(v: &D) -> Option<String> {
@@ -877,42 +884,186 @@ fn blur_type(v: &D) -> Option<String> {
     }
 }
 
+/// The two halves of Smart Sharpen's Shadows / Highlights section: the object's char ID, its string ID,
+/// and what the command's three params of that half start with.
+const SMART_SHARPEN_FADES: [(&str, &str, &str); 2] = [("sdwM", "shadowMode", "shadow"), ("hglM", "highlightMode", "highlight")];
+
+/// A half's settings: char ID, string ID, the param's ending, and the range and start value of the
+/// dialog's field (Fade Amount and Tonal Width in %, Radius in whole pixels).
+const SMART_SHARPEN_FADE: [(&str, &str, &str, f64, f64, f64); 3] =
+    [("Amnt", "amount", "Fade", 0.0, 100.0, 0.0), ("Wdth", "width", "Width", 0.0, 100.0, 50.0), ("Rds", "radius", "Radius", 1.0, 100.0, 1.0)];
+
+/// The value recorded under `code` or `name`, whichever ID the file used: `Ok(None)` when neither
+/// is there, `Err` when it is recorded more than once.
+fn by_either<'a>(d: &'a Descriptor, code: &str, name: &str) -> Result<Option<&'a D>, ()> {
+    let mut found = d.items.iter().filter(|(k, _)| [code, name].contains(&trimmed(k).as_str())).map(|(_, v)| v);
+    match (found.next(), found.next()) {
+        (one, None) => Ok(one),
+        _ => Err(()),
+    }
+}
+
+/// Reads the fades a step records into `p` (`shadowFade`, `shadowWidth`, `shadowRadius` and the
+/// same for `highlight`). A half the step leaves out sets nothing; within a recorded half, a
+/// setting left out takes the dialog's start value. `None` for a half that is not such an object,
+/// is of another class, holds another key, or a value of another type or outside the field's range.
+fn smart_sharpen_fades(d: &Descriptor, p: &mut Map<String, Value>) -> Option<()> {
+    for (code, name, prefix) in SMART_SHARPEN_FADES {
+        let tones = match by_either(d, code, name).ok()? {
+            None => continue,
+            Some(D::Descriptor(tones)) => tones,
+            Some(_) => return None,
+        };
+        // Another class is another object, which the export would rewrite as this one.
+        if !tones.class_id.is("adaptCorrectTones") || !only_keys(tones, &["Amnt", "amount", "Wdth", "width", "Rds", "radius"]) {
+            return None;
+        }
+        for (code, name, ending, min, max, start) in SMART_SHARPEN_FADE {
+            let value = match by_either(tones, code, name).ok()? {
+                None => start,
+                Some(v) if ending == "Radius" => f64::from(integer(v)?),
+                Some(v) => in_unit(*b"#Prc")(v)?,
+            };
+            if !(min..=max).contains(&value) {
+                return None;
+            }
+            p.insert(format!("{prefix}{ending}"), if ending == "Radius" { Value::from(value as i64) } else { value.into() });
+        }
+    }
+    Some(())
+}
+
+/// The fades of the command's params as the step's `sdwM` and `hglM` objects, for the halves the
+/// params set anything of; the dialog's start values fill the rest of such a half. `None` for a value
+/// the dialog's fields cannot hold.
+fn smart_sharpen_fades_to(mut d: Descriptor, p: &Value) -> Option<Descriptor> {
+    for (code, _, prefix) in SMART_SHARPEN_FADES {
+        let set = |ending: &str| p.get(format!("{prefix}{ending}")).filter(|v| !v.is_null());
+        if !SMART_SHARPEN_FADE.iter().any(|(_, _, ending, ..)| set(ending).is_some()) {
+            continue;
+        }
+        let mut tones = desc("adaptCorrectTones");
+        for (key, _, ending, min, max, start) in SMART_SHARPEN_FADE {
+            let value = match set(ending) {
+                None => start,
+                Some(v) => v.as_f64().filter(|n| (min..=max).contains(n))?,
+            };
+            tones = match ending {
+                "Radius" if value.fract() == 0.0 => tones.with("Rds ", D::Integer(value as i32)),
+                "Radius" => return None,
+                _ => tones.with(key, pct(value)),
+            };
+        }
+        d = d.with(code, D::Descriptor(tones));
+    }
+    Some(d)
+}
+
 fn smart_sharpen_params(d: &Descriptor) -> Option<Map<String, Value>> {
-    let keys = ["presetKind", "useLegacy", "Amnt", "Rds", "noiseReduction", "blur"];
-    let gaussian = only_keys(d, &keys)
-        && setting(d, "presetKind", enumerated, "presetKindCustom".into())? == "presetKindCustom"
-        && !setting(d, "useLegacy", boolean, true)?
-        && setting(d, "blur", blur_type, "lensBlur".into())? == "GsnB";
-    if !gaussian {
+    let keys = ["presetKind", "useLegacy", "Amnt", "Rds", "noiseReduction", "blur", "Angl", "moreAccurate", "sdwM", "shadowMode", "hglM", "highlightMode"];
+    if !only_keys(d, &keys) || setting(d, "presetKind", enumerated, "presetKindCustom".into())? != "presetKindCustom" {
         return None;
     }
+    // A step that does not say is the older filter, the reference application's own start value.
+    let legacy = setting(d, "useLegacy", boolean, true)?;
+    let has = |key: &str| d.items.iter().any(|(k, _)| trimmed(k) == key);
+    // More Accurate is a setting of the older filter; a newer step that carries it is not one the command records.
+    if !legacy && has("moreAccurate") {
+        return None;
+    }
+    let more_accurate = setting(d, "moreAccurate", boolean, false)?;
+    let blur = setting(d, "blur", blur_type, "lensBlur".into())?;
+    let remove = SMART_SHARPEN_BLURS.iter().find(|(code, _)| *code == blur)?.1;
+    // Only Motion Blur has a direction.
+    let angle = match remove {
+        "motionBlur" => Some(setting(d, "Angl", integer, 0)?).filter(|a| (-360..=360).contains(a))?,
+        _ if has("Angl") => return None,
+        _ => 0,
+    };
     let mut p = Map::new();
     let read = [("Amnt", *b"#Prc", 200.0), ("Rds", PX, 1.0), ("noiseReduction", *b"#Prc", 10.0)];
     for ((key, unit, default), (param, min, max)) in read.into_iter().zip(SMART_SHARPEN_LIMITS) {
         let n = setting(d, key, in_unit(unit), default)?.clamp(*min, *max);
+        // The older filter has no noise reduction: it is kept only when the step carries one.
+        if legacy && key == "noiseReduction" && !has(key) {
+            continue;
+        }
         p.insert((*param).into(), n.into());
     }
+    // A Gaussian step stays as it was mapped before the command had `remove`.
+    if remove != "gaussianBlur" {
+        p.insert("remove".into(), remove.into());
+    }
+    if remove == "motionBlur" {
+        p.insert("angle".into(), angle.into());
+    }
+    // And a newer step as it was mapped before the command had `useLegacy`.
+    if legacy {
+        p.insert("useLegacy".into(), true.into());
+        p.insert("moreAccurate".into(), more_accurate.into());
+    }
+    smart_sharpen_fades(d, &mut p)?;
     Some(p)
 }
 
 /// The form `smart_sharpen_params` reads, with the keys in the order Photoshop records them (as
 /// recorded steps carry them, `presetKind` Custom first). The command's defaults fill what the
-/// step leaves out.
+/// step leaves out. The older filter (`useLegacy`) is written with `moreAccurate` and without a noise
+/// reduction, unless the params carry one; the newer one drops `moreAccurate`, which it does not have.
 pub(super) fn smart_sharpen_to(_: &str, p: &Value) -> Option<Descriptor> {
-    if !pixel_target(p) || !sets_only(p, &["target", "amount", "radius", "reduceNoise"]) {
+    const PARAMS: [&str; 14] = [
+        "target",
+        "amount",
+        "radius",
+        "reduceNoise",
+        "remove",
+        "angle",
+        "useLegacy",
+        "moreAccurate",
+        "shadowFade",
+        "shadowWidth",
+        "shadowRadius",
+        "highlightFade",
+        "highlightWidth",
+        "highlightRadius",
+    ];
+    if !pixel_target(p) || !sets_only(p, &PARAMS) {
         return None;
     }
+    let flag = |k: &str| match p.get(k) {
+        None | Some(Value::Null) => Some(false),
+        Some(v) => v.as_bool(),
+    };
+    let (legacy, more_accurate) = (flag("useLegacy")?, flag("moreAccurate")?);
+    let remove = match p.get("remove") {
+        None | Some(Value::Null) => "gaussianBlur",
+        Some(v) => v.as_str()?,
+    };
+    let code = SMART_SHARPEN_BLURS.iter().find(|(_, name)| *name == remove)?.0;
+    // The step holds Motion Blur's direction in whole degrees; the other blurs have none, whatever the command was given.
+    let angle = match p.get("angle").filter(|_| remove == "motionBlur") {
+        None | Some(Value::Null) => 0.0,
+        Some(v) => v.as_f64().filter(|a| a.fract() == 0.0 && (-360.0..=360.0).contains(a))?,
+    };
     let num = |k: &str, default: f64| match p.get(k) {
         None | Some(Value::Null) => Some(default),
         Some(v) => v.as_f64().filter(|n| SMART_SHARPEN_LIMITS.iter().any(|(param, min, max)| *param == k && (*min..=*max).contains(n))),
     };
-    Some(
-        desc("null")
-            .with("presetKind", enm("presetKindType", "presetKindCustom"))
-            .with("useLegacy", D::Boolean(false))
-            .with("Amnt", pct(num("amount", 100.0)?))
-            .with("Rds ", px(num("radius", 1.0)?))
-            .with("noiseReduction", pct(num("reduceNoise", 10.0)?))
-            .with("blur", enm("blurType", "GsnB")),
-    )
+    let mut d = desc("null")
+        .with("presetKind", enm("presetKindType", "presetKindCustom"))
+        .with("useLegacy", D::Boolean(legacy))
+        .with("Amnt", pct(num("amount", 100.0)?))
+        .with("Rds ", px(num("radius", 1.0)?));
+    let noise = num("reduceNoise", 10.0)?;
+    if !legacy || p.get("reduceNoise").is_some_and(|v| !v.is_null()) {
+        d = d.with("noiseReduction", pct(noise));
+    }
+    if legacy {
+        d = d.with("moreAccurate", D::Boolean(more_accurate));
+    }
+    d = d.with("blur", enm("blurType", code));
+    if remove == "motionBlur" {
+        d = d.with("Angl", D::Integer(angle as i32));
+    }
+    smart_sharpen_fades_to(d, p)
 }

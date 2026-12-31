@@ -5600,30 +5600,221 @@ fn newer_feature_steps_load_with_photoshops_defaults() {
 #[test]
 fn newer_feature_steps_the_commands_cannot_play_are_kept() {
     let kept = |m: Mapped| matches!(m, Mapped::Unsupported { harmless: false });
-    // Photoshop's own default step: the legacy filter removing Lens Blur, which the command's
-    // Gaussian sharpen does not play.
-    let legacy = desc("null")
-        .with("presetKind", enm("presetKindType", "presetKindCustom"))
-        .with("useLegacy", D::Boolean(true))
-        .with("Amnt", pct(200.0))
-        .with("Rds ", px(1.0))
-        .with("moreAccurate", D::Boolean(false))
-        .with("blur", enm("blurType", "lensBlur"));
-    assert!(kept(newer("smartSharpen", legacy)));
-    assert!(kept(newer("smartSharpen", desc("null"))), "an empty step is the legacy filter");
-    assert!(kept(newer("smartSharpen", desc("null").with("useLegacy", D::Boolean(false)))), "no blur recorded is Lens Blur");
-    assert!(kept(newer("smartSharpen", desc("null").with("blur", enm("blurType", "GsnB")))), "no useLegacy recorded is the legacy filter");
-    for blur in ["lensBlur", "MtnB", "motionBlur"] {
+    // Lens Blur and Motion Blur play (#32018); a blur the reference application does not record is kept.
+    for blur in ["motionBlur", "Xxxx"] {
         assert!(kept(newer("smartSharpen", gaussian_sharpen(&[("blur", enm("blurType", blur))]))), "{blur}");
     }
-    assert!(kept(newer("smartSharpen", gaussian_sharpen(&[("useLegacy", D::Boolean(true))]))));
+    // The older filter plays (#32024); a `useLegacy` that is no boolean is kept.
+    assert!(kept(newer("smartSharpen", gaussian_sharpen(&[("useLegacy", D::Integer(1))]))));
     assert!(kept(newer("smartSharpen", gaussian_sharpen(&[("blur", enm("Ordn", "GsnB"))]))), "a blur of another type");
+    // More Accurate is a setting of the older filter: a newer step that carries it is kept.
     assert!(kept(newer("smartSharpen", gaussian_sharpen(&[("moreAccurate", D::Boolean(false))]))));
     assert!(kept(newer("smartSharpen", gaussian_sharpen(&[("presetKind", enm("presetKindType", "presetKindDefault"))]))));
     assert!(kept(newer("focusMask", desc("null").with("Rng ", D::Double(3.0)))));
     assert!(kept(newer("removeBackground", desc("null").with("Lyr ", D::Integer(1)))));
     assert!(kept(newer("selectSky", desc("null").with("smartRadius", D::Boolean(true)))));
     assert!(kept(newer("oilPaint", desc("null").with("Angl", D::Integer(3)))));
+}
+
+/// Smart Sharpen steps of the older filter load, play and save back as recorded (#32024): Photoshop's own default
+/// step, a step without any settings, and every blur with More Accurate on and off.
+#[test]
+fn smart_sharpen_legacy_steps_map_both_ways() {
+    let back = |p: Value| export_item("filter.sharpen.smartSharpen", &p, "S").unwrap_or_else(|| panic!("{p} does not export")).descriptor.unwrap();
+    let recorded = |blur: &str, more_accurate: bool| {
+        desc("null")
+            .with("presetKind", enm("presetKindType", "presetKindCustom"))
+            .with("useLegacy", D::Boolean(true))
+            .with("Amnt", pct(200.0))
+            .with("Rds ", px(1.0))
+            .with("moreAccurate", D::Boolean(more_accurate))
+            .with("blur", enm("blurType", blur))
+    };
+    for (blur, remove) in [("lensBlur", Some("lensBlur")), ("GsnB", None), ("MtnB", Some("motionBlur"))] {
+        for more_accurate in [false, true] {
+            let mut step = recorded(blur, more_accurate);
+            let mut want = json!({"amount": 200.0, "radius": 1.0, "useLegacy": true, "moreAccurate": more_accurate});
+            if let Some(remove) = remove {
+                want["remove"] = json!(remove);
+            }
+            if blur == "MtnB" {
+                step = step.with("Angl", D::Integer(-45));
+                want["angle"] = json!(-45);
+            }
+            let (id, params) = mapped(newer("smartSharpen", step.clone()));
+            assert_eq!((id.as_str(), &params), ("filter.sharpen.smartSharpen", &want), "{blur}");
+            assert_eq!(back(params).items, step.items, "load -> save changed the {blur} step, More Accurate {more_accurate}");
+        }
+    }
+    // A step recorded without any settings is the older filter with Lens Blur, 200 %, 1 px and More Accurate off; a
+    // step that does not say which filter it is, is the older one.
+    let bare = json!({"amount": 200.0, "radius": 1.0, "remove": "lensBlur", "useLegacy": true, "moreAccurate": false});
+    assert_eq!(mapped(newer("smartSharpen", desc("null"))).1, bare);
+    assert_eq!(back(bare).items, recorded("lensBlur", false).items, "the bare step saves as the reference application's default step");
+    assert_eq!(
+        mapped(newer("smartSharpen", desc("null").with("blur", enm("blurType", "GsnB")))).1,
+        json!({"amount": 200.0, "radius": 1.0, "useLegacy": true, "moreAccurate": false})
+    );
+    // An older step that carries a noise reduction keeps it, though the older filter does not use it.
+    let noisy = recorded("lensBlur", true).with("noiseReduction", pct(30.0));
+    let (_, params) = mapped(newer("smartSharpen", noisy.clone()));
+    assert_eq!(params["reduceNoise"], json!(30.0));
+    let saved = back(params);
+    assert_eq!(saved.get("noiseReduction"), noisy.get("noiseReduction"));
+    assert_eq!(saved.get("moreAccurate"), Some(&D::Boolean(true)));
+    // The newer filter is written without More Accurate, whatever the params say: the menu greys it there.
+    let newer_step = back(json!({"amount": 150, "remove": "lensBlur", "useLegacy": false, "moreAccurate": true}));
+    assert_eq!(newer_step.get("useLegacy"), Some(&D::Boolean(false)));
+    assert_eq!(newer_step.get("moreAccurate"), None);
+    assert!(newer_step.get("noiseReduction").is_some());
+    // Values the step cannot hold are refused.
+    for bad in [json!({"useLegacy": 1}), json!({"useLegacy": true, "moreAccurate": "yes"})] {
+        assert!(export_item("filter.sharpen.smartSharpen", &bad, "S").is_none_or(|item| item.descriptor.is_none()), "{bad}");
+    }
+
+    // The older steps play.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 24, "height": 24})).unwrap();
+    s.execute("filter.render.clouds", json!({})).unwrap();
+    let steps = [recorded("lensBlur", false), recorded("lensBlur", true), recorded("GsnB", false), recorded("MtnB", true), desc("null")];
+    let steps: Vec<ActionStep> = steps.into_iter().map(|d| ActionStep::new("filter.sharpen.smartSharpen", mapped(newer("smartSharpen", d)).1)).collect();
+    s.actions_mut().list.push(Action::new("Sharpen", steps)).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Sharpen"})).unwrap();
+    assert_eq!(played["ran"], 5, "{played}");
+}
+
+/// Smart Sharpen steps with the fades of the Shadows / Highlights section load and save back as recorded (#32022),
+/// under char IDs or string IDs.
+#[test]
+fn smart_sharpen_fade_steps_map_both_ways() {
+    let back = |p: Value| export_item("filter.sharpen.smartSharpen", &p, "S").unwrap_or_else(|| panic!("{p} does not export")).descriptor.unwrap();
+    let tones = |amount: f64, width: f64, radius: i32| {
+        D::Descriptor(desc("adaptCorrectTones").with("Amnt", pct(amount)).with("Wdth", pct(width)).with("Rds ", D::Integer(radius)))
+    };
+    let recorded = |legacy: bool| {
+        let d = desc("null")
+            .with("presetKind", enm("presetKindType", "presetKindCustom"))
+            .with("useLegacy", D::Boolean(legacy))
+            .with("Amnt", pct(150.0))
+            .with("Rds ", px(2.5));
+        let d = if legacy { d.with("moreAccurate", D::Boolean(true)) } else { d.with("noiseReduction", pct(20.0)) };
+        d.with("blur", enm("blurType", "lensBlur")).with("sdwM", tones(35.0, 80.0, 7)).with("hglM", tones(100.0, 0.0, 100))
+    };
+    let fades = json!({"shadowFade": 35.0, "shadowWidth": 80.0, "shadowRadius": 7, "highlightFade": 100.0, "highlightWidth": 0.0, "highlightRadius": 100});
+    for legacy in [false, true] {
+        let step = recorded(legacy);
+        let (id, params) = mapped(newer("smartSharpen", step.clone()));
+        assert_eq!(id, "filter.sharpen.smartSharpen");
+        for (key, value) in fades.as_object().unwrap() {
+            assert_eq!(&params[key], value, "{key}, legacy {legacy}");
+        }
+        assert_eq!(params.get("useLegacy"), legacy.then_some(&json!(true)));
+        assert_eq!(back(params).items, step.items, "load -> save changed the step, legacy {legacy}");
+    }
+    // String IDs read the same; a setting a half leaves out takes the dialog's start value; a half left out sets nothing.
+    let named = desc("null")
+        .with("useLegacy", D::Boolean(false))
+        .with("shadowMode", D::Descriptor(desc("adaptCorrectTones").with("amount", pct(35.0)).with("radius", D::Integer(7))));
+    let params = mapped(newer("smartSharpen", named)).1;
+    assert_eq!((&params["shadowFade"], &params["shadowWidth"], &params["shadowRadius"]), (&json!(35.0), &json!(50.0), &json!(7)));
+    assert!(params.get("highlightFade").is_none(), "{params}");
+    // One param of a half writes the whole half; no fade param writes none.
+    let half = back(json!({"remove": "lensBlur", "highlightFade": 60}));
+    assert_eq!(half.get("hglM"), Some(&tones(60.0, 50.0, 1)));
+    assert_eq!(half.get("sdwM"), None);
+    assert_eq!(back(json!({"remove": "lensBlur"})).get("hglM"), None);
+    // What the fields cannot hold stays a Photoshop step, and is not exported.
+    let kept = |m: Mapped| matches!(m, Mapped::Unsupported { harmless: false });
+    let with = |key: &str, value: D| desc("null").with("useLegacy", D::Boolean(false)).with(key, value);
+    for bad in [
+        with("sdwM", tones(101.0, 50.0, 1)),
+        with("sdwM", D::Descriptor(desc("Pnt ").with("Amnt", pct(35.0)).with("Wdth", pct(50.0)).with("Rds ", D::Integer(1)))),
+        with("sdwM", tones(-1.0, 50.0, 1)),
+        with("hglM", tones(0.0, 100.5, 1)),
+        with("hglM", tones(0.0, 50.0, 0)),
+        with("hglM", tones(0.0, 50.0, 101)),
+        with("sdwM", D::Integer(1)),
+        with("sdwM", D::Descriptor(desc("adaptCorrectTones").with("Amnt", D::Double(20.0)))),
+        with("sdwM", D::Descriptor(desc("adaptCorrectTones").with("Rds ", px(2.0)))),
+        with("sdwM", D::Descriptor(desc("adaptCorrectTones").with("BlcC", D::Double(0.01)))),
+        with("sdwM", tones(10.0, 50.0, 1)).with("shadowMode", tones(20.0, 50.0, 1)),
+    ] {
+        assert!(kept(newer("smartSharpen", bad.clone())), "{bad:?}");
+    }
+    for bad in
+        [json!({"shadowFade": 101}), json!({"shadowWidth": -1}), json!({"highlightRadius": 0}), json!({"highlightRadius": 2.5}), json!({"shadowFade": "all"})]
+    {
+        assert!(export_item("filter.sharpen.smartSharpen", &bad, "S").is_none_or(|item| item.descriptor.is_none()), "{bad}");
+    }
+}
+
+/// Smart Sharpen steps that remove a Lens Blur or a Motion Blur load, play and save back as recorded (#32018).
+#[test]
+fn smart_sharpen_lens_and_motion_blur_steps_map_both_ways() {
+    let recorded = |blur: &str| {
+        desc("null")
+            .with("presetKind", enm("presetKindType", "presetKindCustom"))
+            .with("useLegacy", D::Boolean(false))
+            .with("Amnt", pct(150.0))
+            .with("Rds ", px(2.5))
+            .with("noiseReduction", pct(20.0))
+            .with("blur", enm("blurType", blur))
+    };
+    let back = |p: Value| export_item("filter.sharpen.smartSharpen", &p, "S").unwrap_or_else(|| panic!("{p} does not export")).descriptor.unwrap();
+    let lens = recorded("lensBlur");
+    let (id, params) = mapped(newer("smartSharpen", lens.clone()));
+    assert_eq!((id.as_str(), &params), ("filter.sharpen.smartSharpen", &json!({"amount": 150.0, "radius": 2.5, "reduceNoise": 20.0, "remove": "lensBlur"})));
+    assert_eq!(back(params).items, lens.items, "load -> save changed the Lens Blur step");
+    for angle in [-360, -45, 0, 30, 360] {
+        let motion = recorded("MtnB").with("Angl", D::Integer(angle));
+        let (id, params) = mapped(newer("smartSharpen", motion.clone()));
+        let want = json!({"amount": 150.0, "radius": 2.5, "reduceNoise": 20.0, "remove": "motionBlur", "angle": angle});
+        assert_eq!((id.as_str(), &params), ("filter.sharpen.smartSharpen", &want));
+        assert_eq!(back(params).items, motion.items, "load -> save changed the Motion Blur step at {angle}");
+    }
+    // What a step leaves out: no blur is Lens Blur, the reference application's own start value, and no angle is 0.
+    assert_eq!(
+        mapped(newer("smartSharpen", desc("null").with("useLegacy", D::Boolean(false)))).1,
+        json!({"amount": 200.0, "radius": 1.0, "reduceNoise": 10.0, "remove": "lensBlur"})
+    );
+    assert_eq!(mapped(newer("smartSharpen", gaussian_sharpen(&[("blur", enm("blurType", "MtnB"))]))).1["angle"], json!(0));
+    // A Gaussian step maps as it did, without the setting.
+    assert_eq!(mapped(newer("smartSharpen", recorded("GsnB"))).1, json!({"amount": 150.0, "radius": 2.5, "reduceNoise": 20.0}));
+    assert_eq!(back(json!({"amount": 150, "radius": 2.5, "reduceNoise": 20, "remove": "gaussianBlur"})).items, recorded("GsnB").items);
+    // Only Motion Blur has a direction: on another blur it is ignored when written, and a step that carries one is kept.
+    assert_eq!(back(json!({"amount": 150, "radius": 2.5, "reduceNoise": 20, "remove": "lensBlur", "angle": 30})).items, lens.items);
+    let kept = |d: Descriptor| matches!(newer("smartSharpen", d), Mapped::Unsupported { harmless: false });
+    assert!(kept(recorded("lensBlur").with("Angl", D::Integer(30))));
+    assert!(kept(recorded("GsnB").with("Angl", D::Integer(30))));
+    assert!(kept(recorded("MtnB").with("Angl", D::Integer(361))), "an angle outside the dialog's range");
+    assert!(kept(recorded("MtnB").with("Angl", D::Double(30.0))), "an angle that is no whole number");
+    assert!(kept(recorded("MtnB").with("Angl", D::Integer(30)).with("Angl", D::Integer(40))), "two angles");
+    // What the step cannot hold is refused instead of written as something else.
+    for params in [
+        json!({"remove": "motionBlur", "angle": 30.5}),
+        json!({"remove": "motionBlur", "angle": 361}),
+        json!({"remove": "motionBlur", "angle": "30"}),
+        json!({"remove": "boxBlur"}),
+        json!({"remove": 2}),
+    ] {
+        assert!(export_item("filter.sharpen.smartSharpen", &params, "S").is_none(), "{params} exported");
+    }
+
+    // The mapped steps play, and not as the Gaussian filter.
+    let run = |params: Value| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 24, "height": 24})).unwrap();
+        s.execute("filter.render.clouds", json!({"seed": 7})).unwrap();
+        s.actions_mut().list.push(Action::new("Sharpen", vec![ActionStep::new("filter.sharpen.smartSharpen", params)])).unwrap();
+        let played = s.execute("actions.play", json!({"action": "Sharpen"})).unwrap();
+        assert_eq!(played["ran"], 1, "{played}");
+        let st = s.active().unwrap();
+        st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().read_region(photocraft_geom::Rect::new(0, 0, 24, 24))
+    };
+    let gaussian = run(mapped(newer("smartSharpen", recorded("GsnB"))).1);
+    let lens = run(mapped(newer("smartSharpen", recorded("lensBlur"))).1);
+    let motion = run(mapped(newer("smartSharpen", recorded("MtnB").with("Angl", D::Integer(30)))).1);
+    assert!(gaussian != lens && gaussian != motion && lens != motion);
 }
 
 /// Settings the events have no key for refuse the step rather than replay differently (#10610).

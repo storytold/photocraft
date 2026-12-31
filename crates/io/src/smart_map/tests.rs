@@ -255,16 +255,57 @@ fn smart_sharpen_photoshop_entry_opens_and_writes_back() {
     assert_eq!(written_fltr(&sf("filter.sharpen.smartSharpen", json!({}))), smart_sharpen(100.0, 1.0, 10.0, "GsnB"));
 }
 
-/// Lens Blur (Photoshop's default), Motion Blur and legacy mode render differently from
-/// PhotoCraft's Smart Sharpen, so those entries stay verbatim.
+/// Lens Blur (Photoshop's default) and Motion Blur (with its `Angl`) open as Smart Sharpen and
+/// write back in the measured shape (#32018), so a re-save doesn't turn them into Gaussian Blur.
 #[test]
-fn smart_sharpen_settings_we_dont_render_stay_verbatim() {
+fn smart_sharpen_lens_and_motion_blur_open_and_write_back() {
     let mut default_entry = Descriptor::new("smartSharpen").with("presetKind", enumv("presetKindType", "presetKindDefault"));
     default_entry.items.extend(smart_sharpen(200.0, 1.0, 10.0, "lensBlur").items);
-    let motion = smart_sharpen(80.0, 1.5, 0.0, "MtnB").with("Angl", Value::Integer(30));
-    let mut legacy = smart_sharpen(100.0, 1.0, 10.0, "GsnB");
-    set(&mut legacy, "useLegacy", Value::Boolean(true));
-    for fltr in [default_entry, motion, legacy] {
+    let f = filter_from_item(&Descriptor::from_bytes(&ps_item("Smart Sharpen...", default_entry, 1131).to_bytes()).unwrap());
+    assert_eq!(f.command, "filter.sharpen.smartSharpen");
+    assert_eq!(f.params, json!({"amount": 200.0, "radius": 1.0, "reduceNoise": 10.0, "remove": "lensBlur"}));
+    assert_eq!(written_fltr(&f), smart_sharpen(200.0, 1.0, 10.0, "lensBlur"));
+    assert_eq!(filter_from_item(&item_for_filter(&f).unwrap()).params, f.params, "written and opened again");
+
+    for angle in [-360, -30, 0, 30, 360] {
+        let motion = smart_sharpen(80.0, 1.5, 0.0, "MtnB").with("Angl", Value::Integer(angle));
+        let f = filter_from_item(&Descriptor::from_bytes(&ps_item("Smart Sharpen...", motion.clone(), 1131).to_bytes()).unwrap());
+        assert_eq!(f.command, "filter.sharpen.smartSharpen");
+        assert_eq!(f.params, json!({"amount": 80.0, "radius": 1.5, "reduceNoise": 0.0, "remove": "motionBlur", "angle": angle}));
+        assert_eq!(written_fltr(&f), motion);
+        assert_eq!(filter_from_item(&item_for_filter(&f).unwrap()).params, f.params, "written and opened again");
+        let bytes = item_for_filter(&f).unwrap().to_bytes();
+        assert_eq!(count(&bytes, b"\0\0\0\0blurenum\0\0\0\x08blurType\0\0\0\0MtnB"), 1);
+    }
+
+    // PhotoCraft's own filters write the same shapes; the angle goes out in whole degrees, and only for Motion Blur.
+    let ours = sf("filter.sharpen.smartSharpen", json!({"remove": "motionBlur", "angle": 44.6}));
+    assert_eq!(written_fltr(&ours), smart_sharpen(100.0, 1.0, 10.0, "MtnB").with("Angl", Value::Integer(45)));
+    let ours = sf("filter.sharpen.smartSharpen", json!({"remove": "motionBlur"}));
+    assert_eq!(written_fltr(&ours), smart_sharpen(100.0, 1.0, 10.0, "MtnB").with("Angl", Value::Integer(0)));
+    let ours = sf("filter.sharpen.smartSharpen", json!({"remove": "lensBlur", "angle": 30}));
+    assert_eq!(written_fltr(&ours), smart_sharpen(100.0, 1.0, 10.0, "lensBlur"));
+    // A filter stored without the setting, or with Gaussian Blur named, is Gaussian Blur, as it was.
+    for params in [json!({}), json!({"remove": "gaussianBlur"}), json!({"remove": "gaussianBlur", "angle": 30})] {
+        assert_eq!(written_fltr(&sf("filter.sharpen.smartSharpen", params)), smart_sharpen(100.0, 1.0, 10.0, "GsnB"));
+    }
+}
+
+/// More Accurate on the newer filter, a `useLegacy` that is no boolean, and an angle outside the
+/// dialog's range, of another type or on a blur without one aren't shapes Photoshop writes, so
+/// those entries stay verbatim. (The older filter opens since #32024.)
+#[test]
+fn smart_sharpen_settings_we_dont_render_stay_verbatim() {
+    let legacy = smart_sharpen(100.0, 1.0, 10.0, "GsnB").with("moreAccurate", Value::Boolean(false));
+    let mut legacy_lens = smart_sharpen(100.0, 1.0, 10.0, "lensBlur");
+    set(&mut legacy_lens, "useLegacy", Value::Integer(1));
+    let motion_without_angle = smart_sharpen(80.0, 1.5, 0.0, "MtnB");
+    let motion_too_far = smart_sharpen(80.0, 1.5, 0.0, "MtnB").with("Angl", Value::Integer(400));
+    let motion_in_part_degrees = smart_sharpen(80.0, 1.5, 0.0, "MtnB").with("Angl", Value::Double(30.5));
+    let lens_with_angle = smart_sharpen(80.0, 1.5, 0.0, "lensBlur").with("Angl", Value::Integer(30));
+    let gaussian_with_angle = smart_sharpen(80.0, 1.5, 0.0, "GsnB").with("Angl", Value::Integer(30));
+    let other_blur = smart_sharpen(80.0, 1.5, 0.0, "Xxxx");
+    for fltr in [legacy, legacy_lens, motion_without_angle, motion_too_far, motion_in_part_degrees, lens_with_angle, gaussian_with_angle, other_blur] {
         let item = ps_item("Smart Sharpen...", fltr, 1131);
         let f = filter_from_item(&item);
         assert_eq!(f.command, UNSUPPORTED_FILTER);

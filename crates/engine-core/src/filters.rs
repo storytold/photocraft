@@ -186,11 +186,44 @@ fn plain_params(id: &str, p: &Value) -> Option<FilterParams> {
             radius: f(p, "radius", 1.0).clamp(0.1, 1000.0),
             threshold: f(p, "threshold", 0.0).clamp(0.0, 255.0),
         },
-        "filter.sharpen.smartSharpen" => FilterParams::SmartSharpen {
-            amount: f(p, "amount", 100.0).clamp(1.0, 500.0),
-            radius: f(p, "radius", 1.0).clamp(0.1, 64.0),
-            reduce_noise: f(p, "reduceNoise", 10.0).clamp(0.0, 100.0),
-        },
+        "filter.sharpen.smartSharpen" => {
+            use photocraft_algo::{SharpenBlur, SharpenFade, SharpenOptions};
+            let amount = f(p, "amount", 100.0).clamp(1.0, 500.0);
+            let radius = f(p, "radius", 1.0).clamp(0.1, 64.0);
+            // Use Legacy (#32024): the older variant has no Reduce Noise, and More Accurate is a setting of it alone.
+            let legacy = b(p, "useLegacy", false);
+            let reduce_noise = if legacy { 0.0 } else { f(p, "reduceNoise", 10.0).clamp(0.0, 100.0) };
+            // The Shadows and Highlights fades (#32022).
+            let fade = |amount: &str, width: &str, radius: &str| SharpenFade {
+                amount: f(p, amount, 0.0).clamp(0.0, 100.0),
+                width: f(p, width, 50.0).clamp(0.0, 100.0),
+                radius: f(p, radius, 1.0).clamp(1.0, 100.0),
+            };
+            let options = SharpenOptions {
+                legacy,
+                more_accurate: legacy && b(p, "moreAccurate", false),
+                shadows: fade("shadowFade", "shadowWidth", "shadowRadius"),
+                highlights: fade("highlightFade", "highlightWidth", "highlightRadius"),
+            };
+            let tones = (options.shadows, options.highlights) != (SharpenFade::default(), SharpenFade::default());
+            // Remove (#32018). A filter stored without it, or with a value this version does not know, is the Gaussian
+            // filter it always was; the angle counts for Motion Blur alone.
+            match s(p, "remove", "gaussianBlur") {
+                "lensBlur" => FilterParams::SmartSharpenRemove { amount, radius, reduce_noise, blur: SharpenBlur::Lens, angle: 0.0, options },
+                "motionBlur" => FilterParams::SmartSharpenRemove {
+                    amount,
+                    radius,
+                    reduce_noise,
+                    blur: SharpenBlur::Motion,
+                    angle: f(p, "angle", 0.0).clamp(-360.0, 360.0),
+                    options,
+                },
+                // Gaussian Blur with settings in the Shadows / Highlights section.
+                _ if tones => FilterParams::SmartSharpenRemove { amount, radius, reduce_noise, blur: SharpenBlur::Gaussian, angle: 0.0, options },
+                // The older variant removing a Gaussian blur is this filter without Reduce Noise.
+                _ => FilterParams::SmartSharpen { amount, radius, reduce_noise },
+            }
+        }
         "filter.other.highPass" => FilterParams::HighPass { radius: f(p, "radius", 10.0).clamp(0.1, 1000.0) },
         "filter.noise.addNoise" => FilterParams::AddNoise {
             amount: f(p, "amount", 12.5).clamp(0.1, 400.0),
@@ -1279,7 +1312,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "filter.sharpen.smartSharpen",
             "Smart Sharpen…",
             ["Filter", "Sharpen"],
-            r##"{"amount":1..500=100,"radius":0.1..64=1,"reduceNoise":0..100=10}"##
+            r##"{"amount":1..500=100,"radius":0.1..64=1,"reduceNoise":0..100=10,"remove":"gaussianBlur|lensBlur|motionBlur"="gaussianBlur","angle":-360..360=0,"useLegacy":bool,"moreAccurate":bool,"shadowFade":0..100=0,"shadowWidth":0..100=50,"shadowRadius":1..100=1,"highlightFade":0..100=0,"highlightWidth":0..100=50,"highlightRadius":1..100=1}"##
         ),
         filter_cmd!(
             "filter.noise.addNoise",

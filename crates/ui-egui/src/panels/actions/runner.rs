@@ -270,6 +270,24 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     if id == "filter.other.custom" {
         add_custom_defaults(&mut values);
     }
+    // A Smart Sharpen step recorded without Remove plays as Gaussian Blur, so its editor shows that (#32018).
+    if crate::filter_dialog::smart_sharpen_stored_remove(id, values.as_object().unwrap_or(&serde_json::Map::new())).is_some() {
+        if values.is_null() {
+            values = json!({});
+        }
+        if let Some(object) = values.as_object_mut() {
+            object.insert("remove".into(), json!("gaussianBlur"));
+        }
+    }
+    // And as the newer variant without fades where it names none (#32022, #32024).
+    if let Some(defaults) = crate::filter_dialog::smart_sharpen::stored_defaults(id, values.as_object().unwrap_or(&serde_json::Map::new())) {
+        if values.is_null() {
+            values = json!({});
+        }
+        if let Some(object) = values.as_object_mut() {
+            object.extend(defaults.into_iter().map(|(key, value)| (key.to_owned(), value)));
+        }
+    }
     // A step with values for the rows Shadows/Highlights' compact form hides opens expanded, or those rows would refuse
     // them and OK would apply their defaults.
     if id == crate::dialogs::shadows_highlights_dialog::COMMAND && crate::dialogs::shadows_highlights_dialog::carries_hidden_rows(&values) {
@@ -302,6 +320,14 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
                 }
             }
         }
+    }
+    // A Smart Sharpen step's fades belong to it while their section is closed, and its More Accurate whatever order the
+    // settings came in: a closed section's rows and a greyed More Accurate refuse the values above.
+    if id == crate::filter_dialog::smart_sharpen::COMMAND
+        && let Some(recorded) = values.as_object()
+        && let Some(form) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(dialog)
+    {
+        crate::filter_dialog::smart_sharpen::lay_stored(form, recorded);
     }
     // A saved center belongs to the action even when the current method hides its row.
     if id == crate::filter_dialog::rows::RADIAL_BLUR

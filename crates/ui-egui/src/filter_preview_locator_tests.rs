@@ -228,6 +228,8 @@ fn smart_sharpen_refines_both_a_quick_edit_and_a_released_slider() {
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
 
     let mut h = harness(Some(SMART_SHARPEN), 0.0);
+    // The quick stage is Gaussian Blur's; the dialog opens on Lens Blur (#32018).
+    crate::canvas::testing::control(h.state_mut(), "ui.dialog.set", json!({"dialog":"top", "field":"remove", "value":"gaussianBlur"}));
     h.state_mut().preview_test_area_multiplier = 100;
     h.state_mut().background_jobs = true;
     let before = edits(&h);

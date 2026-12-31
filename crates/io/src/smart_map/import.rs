@@ -110,14 +110,34 @@ pub(super) const NO_OPTIONS: [&str; 12] = ["Blr ", "BlrM", "Avrg", "Dspc", "FndE
 // Dust & Scratches (filterID DstS): DstS { Rds  long, Thsh long }
 // ```
 //
-// PhotoCraft's Smart Sharpen removes a Gaussian blur, non-legacy: Lens Blur, Motion Blur, legacy
-// mode, Shadow/Highlight settings or any other key keep the whole entry verbatim. `presetKind`
+// PhotoCraft's Smart Sharpen removes a Gaussian, Lens or Motion blur (`remove`, with Motion Blur's
+// `angle`, #32018), as the newer filter or the older one (`useLegacy` with `moreAccurate`, #32024),
+// with the fades of its Shadows / Highlights section (#32022), which the entry holds as the objects
+// the Shadows/Highlights adjustment uses:
+//
+// ```text
+// sdwM, hglM: Objc adaptCorrectTones { Amnt UntF #Prc, Wdth UntF #Prc, Rds  long }
+// ```
+//
+// The older filter has no noise reduction and the newer one no `moreAccurate`. An angle outside the
+// dialog's range or on another blur, `moreAccurate` on the newer filter, a fade object of another
+// shape or with a value outside its field's range, or any other key keep the whole entry verbatim. `presetKind`
 // only names the dialog's preset: it is accepted on open but not kept (the engine takes no such
 // parameter) and not written (Photoshop leaves it out of entries with explicit values).
 
 pub(super) const SMART_SHARPEN: &str = "smartSharpen";
 
-const SMART_SHARPEN_KEYS: [&str; 6] = ["presetKind", "useLegacy", "Amnt", "Rds ", "noiseReduction", "blur"];
+const SMART_SHARPEN_KEYS: [&str; 10] = ["presetKind", "useLegacy", "Amnt", "Rds ", "noiseReduction", "blur", "Angl", "moreAccurate", "sdwM", "hglM"];
+
+/// The halves of Smart Sharpen's Shadows / Highlights section: the entry's object and what the
+/// engine's `…Fade`, `…Width` and `…Radius` params of that half start with.
+pub(super) const SMART_SHARPEN_FADES: [(&str, &str); 2] = [("sdwM", "shadow"), ("hglM", "highlight")];
+
+/// The class of a half's object.
+pub(super) const SMART_SHARPEN_TONES: &str = "adaptCorrectTones";
+
+/// Smart Sharpen's `blurType` codes ↔ the engine's `remove` values.
+pub(super) const SMART_SHARPEN_BLUR: [(&str, &str); 3] = [("GsnB", "gaussianBlur"), ("lensBlur", "lensBlur"), ("MtnB", "motionBlur")];
 
 /// A `UntF` value in `unit`, finite and within `lo..=hi`.
 fn unit_in(d: &Descriptor, key: &str, u: &[u8; 4], lo: f64, hi: f64) -> Option<f64> {
@@ -132,15 +152,59 @@ fn smart_sharpen_params(f: &Descriptor) -> Option<J> {
     if f.items.iter().any(|(k, _)| !SMART_SHARPEN_KEYS.iter().any(|x| k.is(x))) {
         return None;
     }
-    let Some(Value::Boolean(false)) = f.get("useLegacy") else { return None };
+    let legacy = bool_at(f, "useLegacy")?;
+    // More Accurate is a setting of the older filter alone.
+    let more_accurate = match (legacy, f.get("moreAccurate")) {
+        (_, None) => None,
+        (true, Some(Value::Boolean(on))) => Some(*on),
+        _ => return None,
+    };
     let Some(Value::Enumerated { type_id, value }) = f.get("blur") else { return None };
-    if !type_id.is("blurType") || !value.is("GsnB") {
+    if !type_id.is("blurType") {
         return None;
     }
+    let remove = SMART_SHARPEN_BLUR.iter().find(|(code, _)| value.is(code))?.1;
+    // Only Motion Blur has a direction, a whole number of degrees within the dialog's range.
+    let angle = match (remove, f.get("Angl")) {
+        ("motionBlur", Some(Value::Integer(a))) if (-360..=360).contains(a) => Some(*a),
+        (_, None) if remove != "motionBlur" => None,
+        _ => return None,
+    };
     let mut out = Map::new();
     out.insert("amount".into(), json!(unit_in(f, "Amnt", b"#Prc", 1.0, 500.0)?));
     out.insert("radius".into(), json!(unit_in(f, "Rds ", b"#Pxl", 0.1, 64.0)?));
-    out.insert("reduceNoise".into(), json!(unit_in(f, "noiseReduction", b"#Prc", 0.0, 100.0)?));
+    // The older filter has no noise reduction: an entry of it may leave it out.
+    if !legacy || f.get("noiseReduction").is_some() {
+        out.insert("reduceNoise".into(), json!(unit_in(f, "noiseReduction", b"#Prc", 0.0, 100.0)?));
+    }
+    // A Gaussian entry keeps the params it had before the engine knew `remove`.
+    if remove != "gaussianBlur" {
+        out.insert("remove".into(), json!(remove));
+    }
+    if let Some(a) = angle {
+        out.insert("angle".into(), json!(a));
+    }
+    // A newer entry keeps the params it had before the engine knew `useLegacy`.
+    if legacy {
+        out.insert("useLegacy".into(), json!(true));
+    }
+    if let Some(on) = more_accurate {
+        out.insert("moreAccurate".into(), json!(on));
+    }
+    for (key, half) in SMART_SHARPEN_FADES {
+        let tones = match f.get(key) {
+            None => continue,
+            Some(Value::Descriptor(tones)) if tones.class_id.is(SMART_SHARPEN_TONES) && exact_keys(tones, &["Amnt", "Wdth", "Rds "]) => tones,
+            Some(_) => return None,
+        };
+        let Some(Value::Integer(radius)) = tones.get("Rds ") else { return None };
+        if !(1..=100).contains(radius) {
+            return None;
+        }
+        out.insert(format!("{half}Fade"), json!(unit_in(tones, "Amnt", b"#Prc", 0.0, 100.0)?));
+        out.insert(format!("{half}Width"), json!(unit_in(tones, "Wdth", b"#Prc", 0.0, 100.0)?));
+        out.insert(format!("{half}Radius"), json!(radius));
+    }
     match f.get("presetKind") {
         None => {}
         Some(Value::Enumerated { type_id, .. }) if type_id.is("presetKindType") => {}

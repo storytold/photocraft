@@ -653,6 +653,10 @@ mod unsharp_mask_script_values_tests;
 
 #[cfg(test)]
 mod smart_blur_quality_default_tests;
+#[cfg(test)]
+mod smart_sharpen_options_tests;
+#[cfg(test)]
+mod smart_sharpen_remove_tests;
 
 #[cfg(test)]
 mod guides_from_hidden_layer_tests;
