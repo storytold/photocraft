@@ -1265,6 +1265,78 @@ impl FontDb {
         axes.into_iter().filter(|(tag, value)| tag == "wdth" || (tag == "slnt" && *value != 0.0)).collect()
     }
 
+    /// The variable-font axis values of `style` in the font's `fvar` axis order, encoded as 16.16
+    /// fixed-point integers for `Txt2`'s font entry (`/0 /0 /4`, #27527).
+    ///
+    /// Returns `None` when `style` sets no valid custom variation axes. When a variable face of the
+    /// font is installed, every axis in its `fvar` table is emitted in font order (using the
+    /// style's value, `style.weight` for a non-default `wght`, or the axis's `fvar` default). When
+    /// the font is not installed or static, falls back to the style's own valid variation axes.
+    pub(crate) fn txt2_variation_axes(&mut self, style: &photocraft_doc::text::CharStyle) -> Option<Vec<i64>> {
+        if !has_custom_variations(style) {
+            return None;
+        }
+        if let Some(face) = self.variable_face_for_style(style) {
+            let values = face
+                .axes
+                .iter()
+                .map(|(tag, min, default, max)| {
+                    let value = style
+                        .variations
+                        .iter()
+                        .rev()
+                        .find(|v| v.axis == *tag && v.value.is_finite())
+                        .map(|v| v.value.clamp(*min, *max))
+                        .or_else(|| (tag == "wght" && style.weight != 400).then(|| f32::from(style.weight)).filter(|w| (*min..=*max).contains(w)))
+                        .unwrap_or(*default);
+                    fixed_16_16(value)
+                })
+                .collect();
+            return Some(values);
+        }
+        fallback_variation_axes(style)
+    }
+
+    /// The variable face (`!axes.is_empty()`) in `self` that best matches `style`.
+    fn variable_face_for_style(&mut self, style: &photocraft_doc::text::CharStyle) -> Option<FaceInfo> {
+        let family = if !style.font_family.is_empty() {
+            style.font_family.clone()
+        } else if let Some(ps) = &style.postscript_name {
+            self.resolve_postscript(ps).family
+        } else {
+            DEFAULT_FAMILY.to_string()
+        };
+        let mut faces = self.known_faces(&family);
+        if !faces.iter().any(|f| !f.axes.is_empty()) && self.ask_font_service() {
+            faces = self.known_faces(&family);
+        }
+        if !faces.iter().any(|f| !f.axes.is_empty())
+            && let Some(ps) = &style.postscript_name
+        {
+            let resolved = self.resolve_postscript(ps);
+            if resolved.exact && resolved.family != family {
+                faces = self.known_faces(&resolved.family);
+            }
+        }
+        let mut variable: Vec<FaceInfo> = faces.into_iter().filter(|f| !f.axes.is_empty()).collect();
+        if variable.is_empty() {
+            return None;
+        }
+        if let Some(ps) = style.postscript_name.as_deref()
+            && let Some(i) = variable.iter().position(|f| f.has_postscript_name(ps))
+        {
+            return Some(variable.swap_remove(i));
+        }
+        let covered = |f: &FaceInfo| {
+            style
+                .variations
+                .iter()
+                .filter(|v| v.axis.len() == 4 && v.axis.is_ascii() && v.value.is_finite() && f.axes.iter().any(|(tag, ..)| tag == &v.axis))
+                .count()
+        };
+        variable.into_iter().max_by_key(|f| (f.italic == style.italic, covered(f)))
+    }
+
     /// The named instance `style` of a variable face of `family`, for a style name no face has
     /// ("Bold" beside static faces up to SemiBold), preferring the slant `italic`.
     pub fn named_style_instance(&mut self, family: &str, style: &str, italic: bool) -> Option<StyleInstance> {
@@ -1396,6 +1468,33 @@ impl FontDb {
         }
         None
     }
+}
+
+/// Whether `style` sets at least one valid finite 4-byte ASCII variation axis.
+pub(crate) fn has_custom_variations(style: &photocraft_doc::text::CharStyle) -> bool {
+    style.variations.iter().any(|v| v.axis.len() == 4 && v.axis.is_ascii() && v.value.is_finite())
+}
+
+/// Encodes a design-space axis coordinate as a signed 16.16 fixed-point integer, as `fvar` and
+/// `Txt2`'s `/0 /0 /4` font-entry array store it.
+pub(crate) fn fixed_16_16(v: f32) -> i64 {
+    (f64::from(v) * 65536.0).round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i64
+}
+
+/// Fallback 16.16 fixed-point axis values when the variable font is not installed: the style's
+/// valid finite 4-byte ASCII axes in order, keeping the last value if a tag repeats.
+fn fallback_variation_axes(style: &photocraft_doc::text::CharStyle) -> Option<Vec<i64>> {
+    let mut axes: Vec<(&str, f32)> = Vec::new();
+    for v in &style.variations {
+        if v.axis.len() == 4 && v.axis.is_ascii() && v.value.is_finite() {
+            if let Some(existing) = axes.iter_mut().find(|(tag, _)| *tag == v.axis.as_str()) {
+                existing.1 = v.value;
+            } else {
+                axes.push((v.axis.as_str(), v.value));
+            }
+        }
+    }
+    (!axes.is_empty()).then(|| axes.into_iter().map(|(_, v)| fixed_16_16(v)).collect())
 }
 
 /// How [`FontDb::named_instance`] compares a PostScript name with an instance's.

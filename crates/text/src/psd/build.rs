@@ -227,7 +227,14 @@ fn char_spans(layer: &TextLayer) -> Vec<(usize, i64)> {
 /// (`/11`). Photoshop reads the character style from here rather than from EngineData, and quit
 /// on a run holding only the auto-kern mode. `None` when `base` has no style dictionary or is
 /// larger than a template may be (it is copied once per run).
-fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, seed_empty: bool) -> Result<Option<Vec<E>>, Txt2Error> {
+fn txt2_style_runs(
+    layer: &TextLayer,
+    base: &E,
+    fonts: &mut Vec<E>,
+    dpi: f32,
+    seed_empty: bool,
+    variation_axes: &mut impl FnMut(&CharStyle) -> Option<Vec<i64>>,
+) -> Result<Option<Vec<E>>, Txt2Error> {
     if !matches!(base.path(&["0", "0", "6"]), Some(E::Dict(_))) || !fits(base, &mut { TEMPLATE_NODES }) {
         return Ok(None);
     }
@@ -260,7 +267,8 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
     let mut looked_up = std::collections::HashMap::new();
     for (ri, n) in spans {
         let s = runs.get(ri).map_or(&default, |r| &r.style);
-        let font = *looked_up.entry(postscript_for(s)).or_insert_with_key(|name| txt2_font(fonts, name, seed_empty));
+        let key = (postscript_for(s), variation_axes(s));
+        let font = *looked_up.entry(key).or_insert_with_key(|(name, axes)| txt2_font(fonts, name, axes.as_deref(), seed_empty));
         let mut run = base.clone();
         let Some(style) = run.get_mut("0").and_then(|r| r.get_mut("0")).and_then(|r| r.get_mut("6")) else { return Ok(None) };
         if let Some(font) = font {
@@ -324,10 +332,10 @@ impl std::error::Error for Txt2Error {}
 /// save still gets the file's block back byte for byte (#2374); a key that disagrees means the
 /// layer's style was edited since the file was written (#8415). The one absence that counts is the
 /// Contextual Alternates flag `/20` of a layer with it off: a run without it reads back as on.
-fn txt2_style_matches(layer: &TextLayer, model: &E, fonts: &[E], dpi: f32) -> bool {
+fn txt2_style_matches(layer: &TextLayer, model: &E, fonts: &[E], dpi: f32, variation_axes: &mut impl FnMut(&CharStyle) -> Option<Vec<i64>>) -> bool {
     let Some(file_runs) = model.path(&["6", "0"]).and_then(E::as_array) else { return true };
     let k = if dpi.is_finite() && dpi > 0.0 { dpi / 72.0 } else { 1.0 };
-    style_runs_match(layer, file_runs, "1", &["0", "0", "6"], |s, style| txt2_style_agrees(s, style, fonts, k))
+    style_runs_match(layer, file_runs, "1", &["0", "0", "6"], |s, style| txt2_style_agrees(s, style, fonts, k, variation_axes))
 }
 
 /// [`txt2_style_matches`] for the older Photoshop's object at `/DocumentObjects /TextObjects`
@@ -343,7 +351,7 @@ fn td_style_matches(layer: &TextLayer, entry: &E, fonts: &[E], dpi: f32) -> bool
 /// Whether `file_runs` (a run array whose runs hold their length under `len_key` and their style
 /// at `style_path`) agree, run for run over the layer's engine text, with the layer's character
 /// runs by `agrees`. A run without a style dictionary says nothing.
-fn style_runs_match(layer: &TextLayer, file_runs: &[E], len_key: &str, style_path: &[&str], agrees: impl Fn(&CharStyle, &E) -> bool) -> bool {
+fn style_runs_match(layer: &TextLayer, file_runs: &[E], len_key: &str, style_path: &[&str], mut agrees: impl FnMut(&CharStyle, &E) -> bool) -> bool {
     let run_len = |i: usize| file_runs.get(i).and_then(|r| r.get(len_key)).and_then(E::as_i64).unwrap_or(0);
     let runs = layer.char_runs();
     let default = CharStyle::default();
@@ -377,12 +385,17 @@ fn style_runs_match(layer: &TextLayer, file_runs: &[E], len_key: &str, style_pat
 
 /// Whether one `Txt2` style dictionary agrees with `s` (see [`txt2_style_matches`]); `k` is the
 /// document's points per PostScript point, as in [`txt2_style_runs`].
-fn txt2_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
+fn txt2_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32, variation_axes: &mut impl FnMut(&CharStyle) -> Option<Vec<i64>>) -> bool {
     let close = |a: f64, b: f64| (a - b).abs() <= 1e-3 * a.abs().max(b.abs()).max(1.0);
     let number = |key: &str, want: f32| style.get(key).and_then(E::as_f64).is_none_or(|v| close(v, f64::from(want)));
     let flag = |key: &str, want: bool| style.get(key).and_then(E::as_bool).is_none_or(|v| v == want);
-    let font = style.get("0").and_then(E::as_i64).and_then(|i| usize::try_from(i).ok()).and_then(|i| fonts.get(i)).and_then(|f| f.path(&["0", "0", "0"]));
-    if font.and_then(E::as_str).is_some_and(|name| name != postscript_for(s)) {
+    let font_entry = style.get("0").and_then(E::as_i64).and_then(|i| usize::try_from(i).ok()).and_then(|i| fonts.get(i));
+    if font_entry.and_then(|f| f.path(&["0", "0", "0"])).and_then(E::as_str).is_some_and(|name| name != postscript_for(s)) {
+        return false;
+    }
+    if let Some(want_axes) = variation_axes(s)
+        && font_entry.and_then(txt2_entry_axes).as_deref() != Some(want_axes.as_slice())
+    {
         return false;
     }
     let auto_leading = s.leading_pt.is_none();
@@ -651,32 +664,37 @@ fn td_restyled(entry: &E, layer: &TextLayer, fonts: &mut Vec<E>, dpi: f32) -> Op
     Some(entry)
 }
 
-/// A `Txt2` font-list entry (`<< /0 << /99 /CoolTypeFont /0 << /0 name /2 type >> >> >>`).
-fn txt2_font_entry(name: &str, kind: i64) -> E {
-    E::Dict(vec![(
-        "0".into(),
-        E::Dict(vec![
-            ("99".into(), E::Name("CoolTypeFont".into())),
-            ("0".into(), E::Dict(vec![("0".into(), E::String(name.to_string())), ("2".into(), E::Int(kind))])),
-        ]),
-    )])
+/// A `Txt2` font-list entry (`<< /0 << /99 /CoolTypeFont /0 << /0 name /2 type [/4 [ axes... ]] >> >> >>`).
+fn txt2_font_entry(name: &str, kind: i64, axes: Option<&[i64]>) -> E {
+    let mut ident = vec![("0".into(), E::String(name.to_string())), ("2".into(), E::Int(kind))];
+    if let Some(axes) = axes {
+        ident.push(("4".into(), E::Array(axes.iter().copied().map(E::Int).collect())));
+    }
+    E::Dict(vec![("0".into(), E::Dict(vec![("99".into(), E::Name("CoolTypeFont".into())), ("0".into(), E::Dict(ident))]))])
 }
 
-/// The index of the PostScript font `name` in a `Txt2` font list (`<< /0 << /99 /CoolTypeFont
-/// /0 << /0 name /2 type >> >> >>` entries), appending it (shaped like the list's first entry)
-/// when missing. An empty list gets a seeded CoolTypeFont entry only when `seed_empty` is set —
-/// a PhotoCraft-native block (#10308); a file's own block keeps its `/0` as it was (#2374), so
-/// `None` there, as before.
-fn txt2_font(fonts: &mut Vec<E>, name: &str, seed_empty: bool) -> Option<i64> {
-    let named = |f: &E| f.path(&["0", "0", "0"]).and_then(E::as_str) == Some(name);
-    if let Some(i) = fonts.iter().position(named) {
+/// The 16.16 fixed-point variable-font axis values (`/0 /0 /4`) of a `Txt2` font-list entry.
+fn txt2_entry_axes(entry: &E) -> Option<Vec<i64>> {
+    let arr = entry.path(&["0", "0", "4"]).and_then(E::as_array)?;
+    arr.iter().map(E::as_i64).collect()
+}
+
+/// The index of the PostScript font `name` (with optional 16.16 fixed-point variable-font `axes`
+/// in `/0 /0 /4`, #27527) in a `Txt2` font list (`<< /0 << /99 /CoolTypeFont /0 << /0 name /2 type
+/// >> >> >>` entries), appending it (shaped like the list's first entry) when missing. Two custom
+/// positions of the same font get separate entries. An empty list gets a seeded CoolTypeFont entry
+/// only when `seed_empty` is set — a PhotoCraft-native block (#10308); a file's own block keeps
+/// its `/0` as it was (#2374), so `None` there, as before.
+fn txt2_font(fonts: &mut Vec<E>, name: &str, axes: Option<&[i64]>, seed_empty: bool) -> Option<i64> {
+    let matches = |f: &E| f.path(&["0", "0", "0"]).and_then(E::as_str) == Some(name) && txt2_entry_axes(f).as_deref() == axes;
+    if let Some(i) = fonts.iter().position(matches) {
         return i64::try_from(i).ok();
     }
     if fonts.is_empty() {
         if !seed_empty {
             return None;
         }
-        fonts.push(txt2_font_entry(name, 0));
+        fonts.push(txt2_font_entry(name, 0, axes));
         return Some(0);
     }
     let mut entry = fonts.first()?.clone();
@@ -685,6 +703,9 @@ fn txt2_font(fonts: &mut Vec<E>, name: &str, seed_empty: bool) -> Option<i64> {
     *font = E::Dict(vec![("0".into(), E::String(name.to_string()))]);
     if let Some(kind) = kind {
         font.set("2", kind);
+    }
+    if let Some(axes) = axes {
+        font.set("4", E::Array(axes.iter().copied().map(E::Int).collect()));
     }
     fonts.push(entry);
     i64::try_from(fonts.len() - 1).ok()
@@ -718,9 +739,9 @@ fn txt2_only_opentype(style: &CharStyle) -> bool {
 
 /// Whether the document `Txt2` block is needed for `objects`: a non-Metrics auto-kern mode
 /// (`Optical`) is exclusive to `Txt2` — EngineData's `AutoKerning` cannot distinguish Metrics from
-/// Optical — and so are Stylistic Sets and the other [`TXT2_FEATURES`] flags (#10308). A fresh
-/// document of ordinary Metrics text with no such OpenType settings has nothing to put in the
-/// block. Capitalized words kept whole (#29151) are only there too.
+/// Optical — and so are Stylistic Sets and the other [`TXT2_FEATURES`] flags (#10308), custom
+/// variable-font axis positions (#27527), and capitalized words kept whole (#29151). A fresh
+/// document of ordinary Metrics text with none of those has nothing to put in the block.
 /// Writing Photoshop's empty `<< /0 << >> >>` stub anyway makes some readers (Photopea)
 /// fail (#3514); the export omits the block for such a document. Type on a path needs it too: its
 /// path and range live only in the block's frame (see `psd_path`).
@@ -728,7 +749,9 @@ pub fn needs_txt2(objects: &[(i32, &TextLayer)]) -> bool {
     objects.iter().any(|(_, l)| {
         matches!(l.shape, TextShape::Path { .. })
             || l.paragraphs.iter().any(|p| !p.style.hyphenate_capitalized)
-            || l.char_runs().iter().any(|r| r.style.kerning == Kerning::Optical || txt2_only_opentype(&r.style))
+            || l.char_runs()
+                .iter()
+                .any(|r| r.style.kerning == Kerning::Optical || txt2_only_opentype(&r.style) || crate::fonts::has_custom_variations(&r.style))
     })
 }
 
@@ -738,7 +761,9 @@ pub fn needs_txt2(objects: &[(i32, &TextLayer)]) -> bool {
 /// says (Metrics, or Off), never Optical.
 fn td_reopens_txt2_only(layer: &TextLayer, entry: &E) -> bool {
     let runs = layer.char_runs();
-    if runs.iter().any(|r| txt2_only_opentype(&r.style)) || layer.paragraphs.iter().any(|p| !p.style.hyphenate_capitalized) {
+    if runs.iter().any(|r| txt2_only_opentype(&r.style) || crate::fonts::has_custom_variations(&r.style))
+        || layer.paragraphs.iter().any(|p| !p.style.hyphenate_capitalized)
+    {
         return false;
     }
     let every_run_has_a_mode = entry.path(&["Model", "StyleRun", "RunArray"]).and_then(E::as_array).is_some_and(|file_runs| {
@@ -1158,12 +1183,30 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
     build_txt2_counting(objects, previous, dpi).map(|(block, _)| block)
 }
 
+/// Looks up the 16.16 fixed-point variable-font axis array for `style` via [`crate::shared`],
+/// avoiding the lock entirely when `style` sets no custom variations.
+fn shared_variation_axes(style: &CharStyle) -> Option<Vec<i64>> {
+    if !crate::fonts::has_custom_variations(style) {
+        return None;
+    }
+    crate::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).fonts.txt2_variation_axes(style)
+}
+
 /// [`build_txt2_at`], and the number of layers whose hyphenation settings the block could not take
 /// ([`Txt2Error::ParagraphRunTooLarge`]): their objects are written without those settings, the
 /// other layers' as usual, so one layer's refusal never costs another its object (Optical
 /// kerning and the other settings only the block holds). The settings are then read from the
 /// layer's own type data on reopen, but for capitalized words, which only the block can hold.
 pub fn build_txt2_counting(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi: f32) -> Result<(Vec<u8>, usize), Txt2Error> {
+    build_txt2_counting_with(objects, previous, dpi, &mut shared_variation_axes)
+}
+
+fn build_txt2_counting_with(
+    objects: &[(i32, &TextLayer)],
+    previous: Option<&[u8]>,
+    dpi: f32,
+    variation_axes: &mut impl FnMut(&CharStyle) -> Option<Vec<i64>>,
+) -> Result<(Vec<u8>, usize), Txt2Error> {
     let mut refused = 0usize;
     let prev = previous.and_then(parse_txt2);
     let prev_objects: &[E] = prev.as_ref().and_then(|p| p.path(&["1", "1"]).and_then(E::as_array)).unwrap_or(&[]);
@@ -1234,7 +1277,8 @@ pub fn build_txt2_counting(objects: &[(i32, &TextLayer)], previous: Option<&[u8]
         // restyle the object the way an edited one is, or the file's old style shows on reopen.
         let kept = slot.filter(|o| {
             let model = o.get("0");
-            model.and_then(|m| m.get("0")).and_then(E::as_str) == Some(text.as_str()) && model.is_some_and(|m| txt2_style_matches(layer, m, &fonts, dpi))
+            model.and_then(|m| m.get("0")).and_then(E::as_str) == Some(text.as_str())
+                && model.is_some_and(|m| txt2_style_matches(layer, m, &fonts, dpi, variation_axes))
         });
         // An edited object (#6968): the file's object at this slot with its text changed. It keeps
         // the file's structure — paragraph runs, the view naming its frame, the rest — with every
@@ -1288,7 +1332,7 @@ pub fn build_txt2_counting(objects: &[(i32, &TextLayer)], previous: Option<&[u8]
         } else {
             let file_base = (!is_stub(&object)).then(|| model.path(&["6", "0"]).and_then(E::as_array).and_then(<[E]>::first).cloned()).flatten();
             match file_base.or_else(|| native.then(minimal_txt2_style_run)) {
-                Some(base) => txt2_style_runs(layer, &base, &mut fonts, dpi, seed_empty)?,
+                Some(base) => txt2_style_runs(layer, &base, &mut fonts, dpi, seed_empty, variation_axes)?,
                 None => None,
             }
         };
@@ -1954,7 +1998,7 @@ mod copy_budget_tests {
         let text = "ab".repeat(50);
         let runs = (0..100).map(|i| TextRun { len: 1, style: CharStyle { size_pt: if i % 2 == 0 { 30.0 } else { 40.0 }, ..Default::default() } }).collect();
         let layer = TextLayer { text, runs, ..Default::default() };
-        let out = txt2_style_runs(&layer, &base, &mut Vec::new(), 72.0, false).unwrap().expect("styled runs");
+        let out = txt2_style_runs(&layer, &base, &mut Vec::new(), 72.0, false, &mut |_| None).unwrap().expect("styled runs");
         assert!(out.len() >= 100);
         assert!(out.iter().all(|r| r.path(&["0", "0", "6", "99"]).is_none()));
         let size = |r: &E| {
@@ -1978,7 +2022,7 @@ mod copy_budget_tests {
         let text = "ab".repeat(50);
         let runs = (0..100).map(|i| TextRun { len: 1, style: CharStyle { size_pt: if i % 2 == 0 { 30.0 } else { 40.0 }, ..Default::default() } }).collect();
         let layer = TextLayer { text, runs, ..Default::default() };
-        assert_eq!(txt2_style_runs(&layer, &base, &mut Vec::new(), 72.0, false), Err(super::Txt2Error::FillColourDropped));
+        assert_eq!(txt2_style_runs(&layer, &base, &mut Vec::new(), 72.0, false, &mut |_| None), Err(super::Txt2Error::FillColourDropped));
     }
 
     /// A paragraph run holding an oversized value, split for paragraphs whose settings differ, is
@@ -2013,5 +2057,280 @@ mod copy_budget_tests {
         let runs = (0..100).map(|i| TextRun { len: 1, style: CharStyle { size_pt: if i % 2 == 0 { 30.0 } else { 40.0 }, ..Default::default() } }).collect();
         let layer = TextLayer { text, runs, ..Default::default() };
         assert_eq!(td_restyled(&entry, &layer, &mut Vec::new(), 72.0), None);
+    }
+}
+
+#[cfg(test)]
+mod variable_font_txt2_tests {
+    use super::{CharStyle, E, TextLayer, build_txt2, build_txt2_counting_with, needs_txt2, parse_txt2, txt2_entry_axes};
+    use crate::fonts::{FontDb, INTER_REGULAR};
+    use photocraft_doc::text::{FontVariation, TextRun};
+
+    fn fixed_bytes(v: f32) -> [u8; 4] {
+        ((v * 65536.0).round() as i32).to_be_bytes()
+    }
+
+    /// Rebuilds the bundled static font with a custom `name` and `fvar` table defining `axes`
+    /// (`(tag, min, default, max)`) in exact `fvar` order.
+    fn synthetic_variable_font(family: &str, ps_name: &str, axes: &[(&[u8; 4], f32, f32, f32)]) -> Vec<u8> {
+        let source = INTER_REGULAR.as_slice();
+        let mut names: Vec<(u16, String)> = vec![(1, family.into()), (2, "Regular".into()), (6, ps_name.into()), (16, family.into())];
+        for (i, (tag, ..)) in axes.iter().enumerate() {
+            names.push((256 + i as u16, String::from_utf8_lossy(*tag).into_owned()));
+        }
+        let mut name = Vec::new();
+        let mut strings = Vec::new();
+        for value in [0u16, names.len() as u16, (6 + names.len() * 12) as u16] {
+            name.extend(value.to_be_bytes());
+        }
+        for (id, value) in &names {
+            let encoded: Vec<_> = value.encode_utf16().flat_map(u16::to_be_bytes).collect();
+            for n in [3u16, 1, 0x409, *id, encoded.len() as u16, strings.len() as u16] {
+                name.extend(n.to_be_bytes());
+            }
+            strings.extend(encoded);
+        }
+        name.extend(strings);
+
+        let mut fvar = Vec::new();
+        for n in [1u16, 0, 16, 2, axes.len() as u16, 20, 0, (4 + axes.len() * 4) as u16] {
+            fvar.extend(n.to_be_bytes());
+        }
+        for (i, (tag, min, default, max)) in axes.iter().enumerate() {
+            fvar.extend(*tag);
+            for v in [*min, *default, *max] {
+                fvar.extend(fixed_bytes(v));
+            }
+            fvar.extend([0, 0]);
+            fvar.extend((256 + i as u16).to_be_bytes());
+        }
+
+        let count = u16::from_be_bytes(source[4..6].try_into().unwrap()) as usize;
+        let mut tables: Vec<([u8; 4], Vec<u8>)> = (0..count)
+            .map(|i| {
+                let r = 12 + i * 16;
+                let at = u32::from_be_bytes(source[r + 8..r + 12].try_into().unwrap()) as usize;
+                let len = u32::from_be_bytes(source[r + 12..r + 16].try_into().unwrap()) as usize;
+                (source[r..r + 4].try_into().unwrap(), source[at..at + len].to_vec())
+            })
+            .filter(|(tag, _)| tag != b"name" && tag != b"fvar")
+            .collect();
+        tables.push((*b"name", name));
+        tables.push((*b"fvar", fvar));
+        tables.sort_by_key(|(tag, _)| *tag);
+
+        let mut out = source[0..4].to_vec();
+        for n in [tables.len() as u16, 0, 0, 0] {
+            out.extend(n.to_be_bytes());
+        }
+        let mut at = 12 + 16 * tables.len();
+        for (tag, data) in &tables {
+            out.extend(tag);
+            out.extend(0u32.to_be_bytes());
+            out.extend((at as u32).to_be_bytes());
+            out.extend((data.len() as u32).to_be_bytes());
+            at += data.len().next_multiple_of(4);
+        }
+        for (_, data) in &tables {
+            out.extend(data);
+            out.resize(out.len().next_multiple_of(4), 0);
+        }
+        out
+    }
+
+    fn layer_with(text: &str, style: CharStyle) -> TextLayer {
+        TextLayer { text: text.into(), runs: vec![TextRun { len: text.len(), style }], ..Default::default() }
+    }
+
+    fn txt2_fonts(block: &E) -> &[E] {
+        block.path(&["0", "1", "0"]).and_then(E::as_array).expect("Txt2 font list")
+    }
+
+    fn run_font_index(block: &E, slot: usize, run: usize) -> i64 {
+        block
+            .path(&["1", "1"])
+            .and_then(E::as_array)
+            .and_then(|slots| slots.get(slot))
+            .and_then(|obj| obj.path(&["0", "6", "0"]))
+            .and_then(E::as_array)
+            .and_then(|runs| runs.get(run))
+            .and_then(|r| r.path(&["0", "0", "6", "0"]))
+            .and_then(E::as_i64)
+            .expect("style run font index")
+    }
+
+    #[test]
+    fn needs_txt2_for_custom_variable_font_axes() {
+        let plain = layer_with("Hello", CharStyle { font_family: "Inter".into(), ..Default::default() });
+        assert!(!needs_txt2(&[(0, &plain)]), "plain non-variable layer does not need Txt2");
+
+        let custom = layer_with(
+            "Hello",
+            CharStyle {
+                font_family: "VarTest".into(),
+                variations: vec![FontVariation { axis: "wght".into(), value: 650.0 }, FontVariation { axis: "wdth".into(), value: 75.0 }],
+                ..Default::default()
+            },
+        );
+        assert!(needs_txt2(&[(0, &custom)]), "custom variable font position must trigger Txt2");
+
+        let invalid_only = layer_with(
+            "Hello",
+            CharStyle { font_family: "VarTest".into(), variations: vec![FontVariation { axis: "wght".into(), value: f32::NAN }], ..Default::default() },
+        );
+        assert!(!needs_txt2(&[(0, &invalid_only)]), "non-finite variation value does not trigger Txt2");
+    }
+
+    #[test]
+    fn txt2_font_entry_writes_every_fvar_axis_in_font_order_including_defaults() {
+        let mut db = FontDb::new();
+        let bytes = synthetic_variable_font(
+            "TriAxis Var",
+            "TriAxisVar-Regular",
+            &[(b"wght", 100.0, 400.0, 900.0), (b"wdth", 75.0, 100.0, 125.0), (b"opsz", 8.0, 14.0, 72.0)],
+        );
+        db.register_font_data(bytes);
+
+        // Pass axes in reverse order and omit opsz (default 14): /4 must follow fvar order [wght, wdth, opsz].
+        let layer = layer_with(
+            "Hello",
+            CharStyle {
+                font_family: "TriAxis Var".into(),
+                postscript_name: Some("TriAxisVar_650.000wght_75.000wdth".into()),
+                variations: vec![FontVariation { axis: "wdth".into(), value: 75.0 }, FontVariation { axis: "wght".into(), value: 650.0 }],
+                ..Default::default()
+            },
+        );
+        let (bytes, _) = build_txt2_counting_with(&[(0, &layer)], None, 72.0, &mut |s| db.txt2_variation_axes(s)).unwrap();
+        let parsed = parse_txt2(&bytes).unwrap();
+        let fonts = txt2_fonts(&parsed);
+        assert_eq!(fonts.len(), 1);
+        assert_eq!(fonts[0].path(&["0", "0", "0"]).and_then(E::as_str), Some("TriAxisVar_650.000wght_75.000wdth"));
+        assert_eq!(txt2_entry_axes(&fonts[0]), Some(vec![42_598_400, 4_915_200, 917_504]));
+    }
+
+    #[test]
+    fn two_custom_positions_of_same_font_get_separate_txt2_entries() {
+        let mut db = FontDb::new();
+        let bytes = synthetic_variable_font("DualAxis Var", "DualAxisVar-Regular", &[(b"wght", 100.0, 400.0, 900.0), (b"wdth", 75.0, 100.0, 125.0)]);
+        db.register_font_data(bytes);
+
+        let a = CharStyle {
+            font_family: "DualAxis Var".into(),
+            postscript_name: Some("DualAxisVar_650.000wght_75.000wdth".into()),
+            variations: vec![FontVariation { axis: "wght".into(), value: 650.0 }, FontVariation { axis: "wdth".into(), value: 75.0 }],
+            ..Default::default()
+        };
+        let b = CharStyle {
+            font_family: "DualAxis Var".into(),
+            postscript_name: Some("DualAxisVar_500.000wght_75.000wdth".into()),
+            variations: vec![FontVariation { axis: "wght".into(), value: 500.0 }, FontVariation { axis: "wdth".into(), value: 75.0 }],
+            ..Default::default()
+        };
+        let layer0 = layer_with("First", a.clone());
+        let layer1 = layer_with("Second", b.clone());
+        let (raw, _) = build_txt2_counting_with(&[(0, &layer0), (1, &layer1)], None, 72.0, &mut |s| db.txt2_variation_axes(s)).unwrap();
+        let parsed = parse_txt2(&raw).unwrap();
+        let fonts = txt2_fonts(&parsed);
+        assert_eq!(fonts.len(), 2);
+        assert_eq!(txt2_entry_axes(&fonts[0]), Some(vec![42_598_400, 4_915_200]));
+        assert_eq!(txt2_entry_axes(&fonts[1]), Some(vec![32_768_000, 4_915_200]));
+        assert_eq!(run_font_index(&parsed, 0, 0), 0);
+        assert_eq!(run_font_index(&parsed, 1, 0), 1);
+
+        // Even when two positions share the same PostScript name (without variation suffix), they
+        // still get separate font entries with distinct /4 arrays.
+        let same_ps_a = CharStyle { postscript_name: Some("DualAxisVar-Regular".into()), ..a };
+        let same_ps_b = CharStyle { postscript_name: Some("DualAxisVar-Regular".into()), ..b };
+        let mixed =
+            TextLayer { text: "AB".into(), runs: vec![TextRun { len: 1, style: same_ps_a }, TextRun { len: 1, style: same_ps_b }], ..Default::default() };
+        let (raw2, _) = build_txt2_counting_with(&[(0, &mixed)], None, 72.0, &mut |s| db.txt2_variation_axes(s)).unwrap();
+        let parsed2 = parse_txt2(&raw2).unwrap();
+        let fonts2 = txt2_fonts(&parsed2);
+        assert_eq!(fonts2.len(), 2);
+        assert_eq!(txt2_entry_axes(&fonts2[0]), Some(vec![42_598_400, 4_915_200]));
+        assert_eq!(txt2_entry_axes(&fonts2[1]), Some(vec![32_768_000, 4_915_200]));
+        assert_eq!(run_font_index(&parsed2, 0, 0), 0);
+        assert_eq!(run_font_index(&parsed2, 0, 1), 1);
+    }
+
+    #[test]
+    fn non_variable_fonts_do_not_get_axis_array() {
+        let mut db = FontDb::new();
+        let bytes = synthetic_variable_font("DualAxis Var", "DualAxisVar-Regular", &[(b"wght", 100.0, 400.0, 900.0), (b"wdth", 75.0, 100.0, 125.0)]);
+        db.register_font_data(bytes);
+
+        let var_layer = layer_with(
+            "Var",
+            CharStyle {
+                font_family: "DualAxis Var".into(),
+                variations: vec![FontVariation { axis: "wght".into(), value: 650.0 }, FontVariation { axis: "wdth".into(), value: 75.0 }],
+                ..Default::default()
+            },
+        );
+        let static_layer = layer_with("Plain", CharStyle { font_family: "Inter".into(), postscript_name: Some("Inter-Regular".into()), ..Default::default() });
+        // Variable font first, static font second: cloning fonts[0] must not leak /4 onto Inter-Regular.
+        let (raw, _) = build_txt2_counting_with(&[(0, &var_layer), (1, &static_layer)], None, 72.0, &mut |s| db.txt2_variation_axes(s)).unwrap();
+        let parsed = parse_txt2(&raw).unwrap();
+        let fonts = txt2_fonts(&parsed);
+        assert_eq!(fonts.len(), 2);
+        assert_eq!(txt2_entry_axes(&fonts[0]), Some(vec![42_598_400, 4_915_200]));
+        assert_eq!(txt2_entry_axes(&fonts[1]), None);
+    }
+
+    #[test]
+    fn unknown_font_with_custom_variations_falls_back_gracefully() {
+        let layer = layer_with(
+            "Fallback",
+            CharStyle {
+                font_family: "NotInstalledVarFont".into(),
+                postscript_name: Some("NotInstalledVarFont_650.000wght_75.000wdth".into()),
+                variations: vec![FontVariation { axis: "wght".into(), value: 650.0 }, FontVariation { axis: "wdth".into(), value: 75.0 }],
+                ..Default::default()
+            },
+        );
+        let raw = build_txt2(&[(0, &layer)], None);
+        let parsed = parse_txt2(&raw).unwrap();
+        let fonts = txt2_fonts(&parsed);
+        assert_eq!(fonts.len(), 1);
+        assert_eq!(txt2_entry_axes(&fonts[0]), Some(vec![42_598_400, 4_915_200]));
+    }
+
+    #[test]
+    fn roundtrip_and_style_edit_of_txt2_variation_axes() {
+        let mut db = FontDb::new();
+        let bytes = synthetic_variable_font("DualAxis Var", "DualAxisVar-Regular", &[(b"wght", 100.0, 400.0, 900.0), (b"wdth", 75.0, 100.0, 125.0)]);
+        db.register_font_data(bytes);
+
+        let initial = layer_with(
+            "Hello",
+            CharStyle {
+                font_family: "DualAxis Var".into(),
+                postscript_name: Some("DualAxisVar-Regular".into()),
+                variations: vec![FontVariation { axis: "wght".into(), value: 650.0 }, FontVariation { axis: "wdth".into(), value: 75.0 }],
+                ..Default::default()
+            },
+        );
+        let (first, _) = build_txt2_counting_with(&[(0, &initial)], None, 72.0, &mut |s| db.txt2_variation_axes(s)).unwrap();
+        // Unedited save returns exact same bytes.
+        let (unedited, _) = build_txt2_counting_with(&[(0, &initial)], Some(&first), 72.0, &mut |s| db.txt2_variation_axes(s)).unwrap();
+        assert_eq!(unedited, first);
+
+        // Editing variation axes (keeping same text and PostScript name) must restyle and add a new font entry with updated /4.
+        let edited = layer_with(
+            "Hello",
+            CharStyle {
+                font_family: "DualAxis Var".into(),
+                postscript_name: Some("DualAxisVar-Regular".into()),
+                variations: vec![FontVariation { axis: "wght".into(), value: 500.0 }, FontVariation { axis: "wdth".into(), value: 75.0 }],
+                ..Default::default()
+            },
+        );
+        let (updated, _) = build_txt2_counting_with(&[(0, &edited)], Some(&first), 72.0, &mut |s| db.txt2_variation_axes(s)).unwrap();
+        let parsed = parse_txt2(&updated).unwrap();
+        let fonts = txt2_fonts(&parsed);
+        assert_eq!(fonts.len(), 2);
+        assert_eq!(run_font_index(&parsed, 0, 0), 1);
+        assert_eq!(txt2_entry_axes(&fonts[1]), Some(vec![32_768_000, 4_915_200]));
     }
 }
