@@ -890,6 +890,10 @@ pub(super) fn make_to(id: &str, p: &Value) -> Option<Descriptor> {
             d
         }
         "layer.newFillLayer.solidColor" => {
+            // The descriptor cannot store the layer properties. An explicit false also affects placement.
+            if ["name", "labelColor", "mode", "opacity", "clipped"].iter().any(|key| p.get(key).is_some_and(|v| !v.is_null())) {
+                return None;
+            }
             let mut t = desc("solidColorLayer");
             // The descriptor's colour is opaque RGB: a colour with alpha, or one it can't parse,
             // would replay as the default black (#7507).

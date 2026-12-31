@@ -583,8 +583,8 @@ fn document_derived(command: &str, key: &str) -> bool {
 
 const PATTERN_FILL_CREATE: &str = photocraft_engine::pattern_fill_cmds::CREATE;
 
-/// The layer properties `layer.newFillLayer.pattern` takes besides the pattern's placement.
-const PATTERN_LAYER_PROPERTIES: [&str; 5] = ["name", "labelColor", "mode", "opacity", "clipped"];
+/// The layer properties that the fill step editor must preserve.
+const FILL_LAYER_PROPERTIES: [&str; 5] = ["name", "labelColor", "mode", "opacity", "clipped"];
 
 /// The values of a recorded step that `command`'s form has no row for but its answer must keep:
 /// New Artboard from Layers hides Background and Color, and a step recorded with another
@@ -602,7 +602,7 @@ pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Valu
         "layer.new.artboardFromLayers" => &["background", "color"],
         "layer.frame.convert" => &["layer"],
         "filter.render.flame" => &[photocraft_engine::atn_cmds::FLAME_SOURCE],
-        PATTERN_FILL_CREATE => &PATTERN_LAYER_PROPERTIES,
+        PATTERN_FILL_CREATE | "layer.newFillLayer.solidColor" => &FILL_LAYER_PROPERTIES,
         _ => &[],
     };
     hidden.iter().filter_map(|key| recorded.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect()
@@ -792,7 +792,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             // The new layer's properties come from the menu's own New Layer form. This editor has no row that holds
             // a name, a label colour or a blend mode, and would send a number for each.
-            if command == PATTERN_FILL_CREATE && PATTERN_LAYER_PROPERTIES.contains(&p.key.as_str()) {
+            if matches!(command, PATTERN_FILL_CREATE | "layer.newFillLayer.solidColor") && FILL_LAYER_PROPERTIES.contains(&p.key.as_str()) {
                 return false;
             }
             // The library shape of a recorded action or a smart filter. The form would send zeros for it (#31907).

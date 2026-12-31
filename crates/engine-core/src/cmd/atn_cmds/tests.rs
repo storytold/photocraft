@@ -2970,6 +2970,8 @@ fn options_the_descriptors_cannot_carry_refuse_strict_export() {
     let refused = [
         ("layer.newFillLayer.solidColor", json!({"color": "#c0603080"})),
         ("layer.newFillLayer.solidColor", json!({"color": "teal"})),
+        ("layer.newFillLayer.solidColor", json!({"mode": "Multiply", "opacity": 0.5})),
+        ("layer.newFillLayer.solidColor", json!({"clipped": false})),
         ("file.new", json!({"width": 24, "height": 18, "background": "black"})),
         ("file.new", json!({"width": 24, "height": 18, "background": "#ab2233"})),
         ("file.new", json!({"width": 24, "height": 18, "background": "backgroundColor", "backgroundColor": [0.2, 0.4, 0.6]})),
