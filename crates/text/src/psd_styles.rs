@@ -159,7 +159,7 @@ fn stored_basic_attrs(attrs: &StyleAttrs, k: f32) -> StyleAttrs {
         .iter()
         .map(|(name, value)| {
             let rounded = if SCALED_PT_ATTRS.contains(&name.as_str()) && value.as_i64().is_none() && value.as_u64().is_none() {
-                value.as_f64().and_then(|v| Number::from_f64(round_stored_pt(v))).map(Value::Number)
+                value.as_f64().and_then(|v| Number::from_f64(round_stored_pt(f64::from(v as f32)))).map(Value::Number)
             } else {
                 None
             };
