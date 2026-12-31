@@ -196,7 +196,7 @@ pub(crate) struct InfoArgs {
     /// One line of JSON instead of pretty-printed
     #[arg(long, conflicts_with = "brief")]
     pub(crate) compact: bool,
-    /// Print size, color mode and one line per layer (id, kind, name, bounds, visible)
+    /// Print size, color mode and one line per layer (id, kind, name, bounds as [x, y, width, height], visible)
     #[arg(long, conflicts_with_all = ["compact", "detail"])]
     pub(crate) brief: bool,
     /// Explicitly approve high-memory PSD/PSB imports within the hard memory budget

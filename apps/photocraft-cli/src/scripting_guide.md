@@ -106,8 +106,8 @@ for i, title in enumerate(["One", "Two", "Three"], start=1):
         "command": "layer.setPosition",
         "params": {"layer": "Title", "x": (640 - (r - l)) // 2, "y": (200 - (b - t)) // 2},
     })
-    call("doc.save", {"path": str(out_dir / f"card_{i}.pcraft")})
-    call("doc.save", {"path": str(out_dir / f"card_{i}.png")})
+    call("doc.save", {"path": (out_dir / f"card_{i}.pcraft").as_posix()})
+    call("doc.save", {"path": (out_dir / f"card_{i}.png").as_posix()})
     call("doc.close")
 
 proc.stdin.close()
@@ -122,12 +122,12 @@ Useful `serve` methods: `doc.open`, `doc.new`, `doc.place`, `doc.save`, `doc.ins
 
 Pass `"name"` when creating a layer (`layer.new.layer`, `layer.new.group`, `type.create`, `layer.newFillLayer.solidColor`, etc.) or rename later with `layer.setProps {"layer": ..., "name": "Badge"}`.
 
-Any command accepting `"layer"` takes:
+Common `"layer"` selector forms are:
 - A layer **name** string (`"layer": "Title"` — matches the topmost layer of that name, with a case-insensitive fallback),
 - An integer layer **id** (`"layer": 3`), or
 - `{"background": true}` for the Background layer.
 
-Omit `"layer"` to act on the active layer.
+Omit `"layer"` to act on the active layer. Check `photocraft-cli commands ID` for command-specific restrictions — some parameters require a numeric layer ID (for example, `edit.checkSpelling` when `"range"` is set).
 
 ---
 
@@ -150,4 +150,4 @@ Use these bounds with `layer.setPosition` or `type.setStyle` to center or fit te
 - **Flat exports**: pick the format by extension (`.png`, `.jpg`, `.webp`, `.tif`, `.avif`, `.exr`, ...) or override with `--format` / `"format"`.
   - JPEG / WebP quality: `--quality 1-100` (`"quality": 85`). WebP is lossless unless a quality is given.
   - Layered TIFF: `--tiff-layers` (`"tiffLayers": true`), `--tiff-compression none|lzw|zip`.
-- **Compact inspection**: `photocraft-cli info --brief FILE` prints canvas size, color mode/depth/DPI, and one line per layer (`id`, `kind`, `name`, `bounds`, `visible`).
+- **Compact inspection**: `photocraft-cli info --brief FILE` prints canvas size, color mode/depth/DPI, and one line per layer (`id`, `kind`, `name`, `bounds`, `visible`). Brief `bounds` is `[x, y, width, height]`, unlike the `[left, top, right, bottom]` `bounds` of `type.info`.

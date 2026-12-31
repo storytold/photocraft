@@ -72,11 +72,18 @@ pub(crate) fn convert(a: &ConvertArgs, _out: &mut dyn Write, err: &mut dyn Write
     Ok(())
 }
 
-pub(crate) fn info(a: &InfoArgs, out: &mut dyn Write) -> Result {
+pub(crate) fn info(a: &InfoArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result {
     let file = &a.file;
     let mut h = Headless::trusted_local();
     let opened = h.open_with_approval(file, a.approve_high_memory)?;
+    let mut warnings = opened["warnings"].as_array().cloned().unwrap_or_default();
+    if let Some(st) = h.session.active() {
+        warnings.extend(missing_font_warnings(&st.doc).into_iter().map(Value::String));
+    }
     if a.brief {
+        let warning_lines: Vec<String> = warnings.iter().map(|w| w.as_str().map(str::to_owned).unwrap_or_else(|| w.to_string())).collect();
+        let mut seen = std::collections::HashSet::new();
+        warn_dedup(err, &warning_lines, &mut seen);
         let doc = h.inspect(None)?;
         return write_brief_info(out, &doc);
     }
@@ -84,10 +91,6 @@ pub(crate) fn info(a: &InfoArgs, out: &mut dyn Write) -> Result {
         (true, Some(st)) => photocraft_engine::inspect::document_detail(st),
         _ => h.inspect(None)?,
     };
-    let mut warnings = opened["warnings"].as_array().cloned().unwrap_or_default();
-    if let Some(st) = h.session.active() {
-        warnings.extend(missing_font_warnings(&st.doc).into_iter().map(Value::String));
-    }
     doc["warnings"] = Value::Array(warnings);
     doc["file"] = json!(file.to_string_lossy());
     // Drop per-session noise.

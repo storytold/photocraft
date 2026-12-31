@@ -2957,7 +2957,11 @@ fn guide_is_concise_offline_and_its_python_examples_run() {
     let (py_exe, py_prefix) = find_python3();
 
     for (idx, script) in blocks.iter().enumerate() {
-        let out = std::process::Command::new(py_exe)
+        let mut cmd = std::process::Command::new(py_exe);
+        for var in ENV_VARS {
+            cmd.env_remove(var);
+        }
+        let out = cmd
             .args(py_prefix)
             .arg("-c")
             .arg(script)
@@ -3061,6 +3065,52 @@ fn info_brief_prints_size_mode_and_one_line_per_layer() {
     for conflict in [&["info", "--brief", "--compact"][..], &["info", "--brief", "--detail"]] {
         let o = bin().args(conflict).arg(&doc).output().unwrap();
         assert_eq!(o.status.code(), Some(2), "{conflict:?}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn info_brief_reports_import_and_missing_font_warnings_on_stderr() {
+    let dir = tmp("info-brief-warnings");
+
+    // 1. Import warning (animated GIF imports only the first frame): reported on stderr while
+    //    stdout stays strictly header + one line per layer.
+    let gif_path = dir.join("anim.gif");
+    std::fs::write(&gif_path, three_frame_gif()).unwrap();
+    let full_gif: Value = serde_json::from_str(&ok(bin().args(["info", "--compact"]).arg(&gif_path)).stdout).unwrap();
+    let gif_warnings: Vec<&str> = full_gif["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(!gif_warnings.is_empty(), "expected decode warning for animated GIF");
+
+    let brief_gif = ok(bin().args(["info", "--brief"]).arg(&gif_path));
+    assert_eq!(brief_gif.stdout.lines().count(), 2, "header + 1 layer line:\n{}", brief_gif.stdout);
+    for w in &gif_warnings {
+        assert!(brief_gif.stderr.contains(&format!("warning: {w}")), "missing warning {w:?} in stderr:\n{}", brief_gif.stderr);
+    }
+
+    // 2. Missing-font warning: reported on stderr while stdout stays strictly header + layer lines.
+    let doc = dir.join("missing-font.pcraft");
+    ok(bin()
+        .args([
+            "run",
+            "--no-system-fonts",
+            "--new",
+            r#"{"width":320,"height":160,"background":"white"}"#,
+            "--cmd",
+            "type.create",
+            "--params",
+            r#"{"name":"Title","text":"Hello","x":16,"y":80,"size":32,"font":"DefinitelyMissingFontXYZ"}"#,
+            "--out",
+        ])
+        .arg(&doc));
+    let full_font: Value = serde_json::from_str(&ok(bin().args(["info", "--no-system-fonts", "--compact"]).arg(&doc)).stdout).unwrap();
+    let font_warnings: Vec<&str> = full_font["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(font_warnings.iter().any(|w| w.contains("DefinitelyMissingFontXYZ")), "expected missing font warning, got {font_warnings:?}");
+
+    let brief_font = ok(bin().args(["info", "--no-system-fonts", "--brief"]).arg(&doc));
+    assert_eq!(brief_font.stdout.lines().count(), 3, "header + 2 layer lines:\n{}", brief_font.stdout);
+    for w in &font_warnings {
+        assert!(brief_font.stderr.contains(&format!("warning: {w}")), "missing warning {w:?} in stderr:\n{}", brief_font.stderr);
     }
 
     let _ = std::fs::remove_dir_all(&dir);
