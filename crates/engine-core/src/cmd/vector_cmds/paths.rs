@@ -1763,6 +1763,161 @@ fn parse_edge_params(p: &Value, cmd: &str, allow_op: bool) -> Result<EdgeCmdPara
     Ok(EdgeCmdParams { point, edge: photocraft_algo::edge_path::EdgePathParams { detail, tracing, tolerance }, curve_tolerance, op })
 }
 
+/// Source pixel span `[s0, s1)` averaged into reduced output pixel `t` by
+/// `photocraft_compose::render_reduced` (`Cells::Fit`).
+fn fit_bin(t: u64, src: u64, out: u64) -> (u64, u64) {
+    let s0 = t.saturating_mul(src) / out;
+    let s1 = (t.saturating_add(1).saturating_mul(src) / out).max(s0.saturating_add(1)).min(src);
+    (s0, s1)
+}
+
+/// Maps a continuous reduced-buffer coordinate `v` back into source pixel-index coordinates
+/// using `render_reduced`'s exact integer pixel bins.
+fn fit_buf_to_src(v: f64, src: u32, out: u32) -> f64 {
+    let (src64, out64) = (u64::from(src.max(1)), u64::from(out.max(1)));
+    let cell_f = (v + 0.5).floor();
+    let t = if cell_f <= 0.0 {
+        0
+    } else if cell_f >= (out64 - 1) as f64 {
+        out64 - 1
+    } else {
+        cell_f as u64
+    };
+    let (s0, s1) = fit_bin(t, src64, out64);
+    let u = (v + 0.5) - t as f64;
+    (s0 as f64 - 0.5) + u * (s1 - s0) as f64
+}
+
+/// Inverse of [`fit_buf_to_src`]: maps a continuous source pixel-index coordinate `d` into
+/// reduced-buffer coordinates using `render_reduced`'s exact integer pixel bins.
+fn fit_src_to_buf(d: f64, src: u32, out: u32) -> f64 {
+    let (src64, out64) = (u64::from(src.max(1)), u64::from(out.max(1)));
+    let idx_f = (d + 0.5).floor();
+    let ix = if idx_f <= 0.0 {
+        0
+    } else if idx_f >= (src64 - 1) as f64 {
+        src64 - 1
+    } else {
+        idx_f as u64
+    };
+    let t = (ix.saturating_add(1).saturating_mul(out64).saturating_sub(1) / src64).min(out64 - 1);
+    let (s0, s1) = fit_bin(t, src64, out64);
+    let u = (d - (s0 as f64 - 0.5)) / (s1 - s0).max(1) as f64;
+    t as f64 - 0.5 + u
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ReducedCoordMap {
+    FullRes,
+    Averaged { src_w: u32, src_h: u32, buf_w: u32, buf_h: u32 },
+    ProxyAveraged { proxy_factor: f64, proxy_w: u32, proxy_h: u32, buf_w: u32, buf_h: u32 },
+    Sampled { factor: f64 },
+}
+
+impl ReducedCoordMap {
+    pub(super) fn doc_to_buf(self, p: Point) -> [f64; 2] {
+        match self {
+            Self::FullRes => [p.x, p.y],
+            Self::Averaged { src_w, src_h, buf_w, buf_h } => [fit_src_to_buf(p.x, src_w, buf_w), fit_src_to_buf(p.y, src_h, buf_h)],
+            Self::ProxyAveraged { proxy_factor, proxy_w, proxy_h, buf_w, buf_h } => {
+                [fit_src_to_buf(p.x / proxy_factor, proxy_w, buf_w), fit_src_to_buf(p.y / proxy_factor, proxy_h, buf_h)]
+            }
+            Self::Sampled { factor } => [p.x / factor, p.y / factor],
+        }
+    }
+
+    pub(super) fn buf_to_doc(self, p: [f64; 2]) -> [f64; 2] {
+        match self {
+            Self::FullRes => p,
+            Self::Averaged { src_w, src_h, buf_w, buf_h } => [fit_buf_to_src(p[0], src_w, buf_w), fit_buf_to_src(p[1], src_h, buf_h)],
+            Self::ProxyAveraged { proxy_factor, proxy_w, proxy_h, buf_w, buf_h } => {
+                [fit_buf_to_src(p[0], proxy_w, buf_w) * proxy_factor, fit_buf_to_src(p[1], proxy_h, buf_h) * proxy_factor]
+            }
+            Self::Sampled { factor } => [p[0] * factor, p[1] * factor],
+        }
+    }
+
+    fn coarse_tolerance(self, doc_tolerance: f64) -> f64 {
+        match self {
+            Self::FullRes => doc_tolerance,
+            Self::Averaged { src_w, src_h, buf_w, buf_h } => {
+                let min_scale = (f64::from(src_w) / f64::from(buf_w.max(1))).min(f64::from(src_h) / f64::from(buf_h.max(1)));
+                (doc_tolerance / min_scale + 1.0).max(2.0)
+            }
+            Self::ProxyAveraged { proxy_factor, proxy_w, proxy_h, buf_w, buf_h } => {
+                let min_scale = proxy_factor * (f64::from(proxy_w) / f64::from(buf_w.max(1))).min(f64::from(proxy_h) / f64::from(buf_h.max(1)));
+                (doc_tolerance / min_scale + 1.0).max(2.0)
+            }
+            Self::Sampled { factor } => (doc_tolerance / factor + 1.0).max(2.0),
+        }
+    }
+
+    /// Maximum single-step quantization offset (in document pixels) introduced by this reduction.
+    fn quantization_bound(self) -> f64 {
+        match self {
+            Self::FullRes => 0.0,
+            Self::Averaged { src_w, src_h, buf_w, buf_h } => (f64::from(src_w) / f64::from(buf_w.max(1))).max(f64::from(src_h) / f64::from(buf_h.max(1))),
+            Self::ProxyAveraged { proxy_factor, proxy_w, proxy_h, buf_w, buf_h } => {
+                proxy_factor * (f64::from(proxy_w) / f64::from(buf_w.max(1))).max(f64::from(proxy_h) / f64::from(buf_h.max(1)))
+            }
+            Self::Sampled { factor } => factor,
+        }
+    }
+}
+
+/// Verifies against a small full-resolution composite window around `params.point` that a real
+/// source edge lies within `params.edge.tolerance` document pixels, returning the nearest
+/// full-resolution edge point when found.
+fn refine_local_source_edge(doc: &Document, canvas: Rect, params: &EdgeCmdParams) -> Option<Point> {
+    let pad = (params.edge.tolerance.ceil() as i32).saturating_add(16);
+    let px = params.point.x.round().clamp(f64::from(canvas.x0), f64::from(canvas.x1)) as i32;
+    let py = params.point.y.round().clamp(f64::from(canvas.y0), f64::from(canvas.y1)) as i32;
+    let local_rect = Rect::new(px.saturating_sub(pad), py.saturating_sub(pad), px.saturating_add(pad + 1), py.saturating_add(pad + 1)).intersect(&canvas);
+    let (lw, lh) = (local_rect.width(), local_rect.height());
+    if lw < 3 || lh < 3 {
+        return None;
+    }
+    let local_buf = photocraft_compose::render(doc, local_rect);
+    if local_buf.px.len() != (lw as usize).saturating_mul(lh as usize) {
+        return None;
+    }
+    let local_query = [params.point.x - f64::from(local_rect.x0), params.point.y - f64::from(local_rect.y0)];
+    let local_trace = photocraft_algo::edge_path::detect_edge(&local_buf.px, lw, lh, local_query, params.edge)?;
+    let (ox, oy) = (f64::from(local_rect.x0), f64::from(local_rect.y0));
+    local_trace.points.iter().map(|&[x, y]| Point::new(x + ox, y + oy)).min_by(|a, b| {
+        let da = (a.x - params.point.x).powi(2) + (a.y - params.point.y).powi(2);
+        let db = (b.x - params.point.x).powi(2) + (b.y - params.point.y).powi(2);
+        da.total_cmp(&db)
+    })
+}
+
+/// Minimum squared Euclidean distance from `p` to the polyline `pts` (closed if `closed` is true).
+fn point_to_polyline_dist_sq(p: Point, pts: &[[f64; 2]], closed: bool) -> f64 {
+    let mut best = f64::INFINITY;
+    for &[x, y] in pts {
+        let dx = p.x - x;
+        let dy = p.y - y;
+        best = best.min(dx * dx + dy * dy);
+    }
+    let seg_count = if closed && pts.len() >= 2 { pts.len() } else { pts.len().saturating_sub(1) };
+    for i in 0..seg_count {
+        let a = pts[i];
+        let b = pts[(i + 1) % pts.len()];
+        let abx = b[0] - a[0];
+        let aby = b[1] - a[1];
+        let len2 = abx * abx + aby * aby;
+        if len2 > 0.0 {
+            let t = (((p.x - a[0]) * abx + (p.y - a[1]) * aby) / len2).clamp(0.0, 1.0);
+            let cx = a[0] + t * abx;
+            let cy = a[1] + t * aby;
+            let dx = p.x - cx;
+            let dy = p.y - cy;
+            best = best.min(dx * dx + dy * dy);
+        }
+    }
+    best
+}
+
 /// Composites the visible layers of `doc` (ignoring selection and active layer) and traces the
 /// connected edge nearest to `params.point`, fitting it into a cubic Bézier [`Subpath`].
 fn detect_edge_subpath(doc: &Document, params: &EdgeCmdParams) -> Option<Subpath> {
@@ -1791,13 +1946,34 @@ fn detect_edge_subpath(doc: &Document, params: &EdgeCmdParams) -> Option<Subpath
         && doc_w <= photocraft_algo::edge_path::MAX_EDGE_DIM
         && doc_h <= photocraft_algo::edge_path::MAX_EDGE_DIM;
 
-    let buf = if full_res {
-        photocraft_compose::render(doc, canvas)
-    } else if photocraft_compose::thumbnail_proxy(doc, HUGE_EDGE_MAX_SIDE).is_some() || doc_area <= PROXY_EDGE_AREA_LIMIT {
-        photocraft_compose::thumbnail_buffer(doc, HUGE_EDGE_MAX_SIDE)
+    // For downsampled documents, first verify against a small full-resolution local composite window
+    // so the requested snap tolerance is enforced strictly in document pixels (even when a proxy
+    // introduces sampling quantization) and misses exit early without reducing the whole document.
+    let refined_query_pt = if full_res { params.point } else { refine_local_source_edge(doc, canvas, params)? };
+
+    let (buf, coord_map) = if full_res {
+        (photocraft_compose::render(doc, canvas), ReducedCoordMap::FullRes)
+    } else if let Some(proxy) = photocraft_compose::thumbnail_proxy(doc, HUGE_EDGE_MAX_SIDE) {
+        let (tw, th) = photocraft_compose::thumbnail_size(doc, HUGE_EDGE_MAX_SIDE);
+        let proxy_b = proxy.bounds();
+        let proxy_k = doc_w.max(doc_h).max(1) / HUGE_EDGE_MAX_SIDE.saturating_mul(2);
+        let buf = photocraft_compose::render_reduced(&proxy, tw, th);
+        let map = ReducedCoordMap::ProxyAveraged {
+            proxy_factor: f64::from(proxy_k.max(1)),
+            proxy_w: proxy_b.width(),
+            proxy_h: proxy_b.height(),
+            buf_w: buf.rect.width(),
+            buf_h: buf.rect.height(),
+        };
+        (buf, map)
+    } else if doc_area <= PROXY_EDGE_AREA_LIMIT {
+        let (tw, th) = photocraft_compose::thumbnail_size(doc, HUGE_EDGE_MAX_SIDE);
+        let buf = photocraft_compose::render_reduced(doc, tw, th);
+        let map = ReducedCoordMap::Averaged { src_w: doc_w, src_h: doc_h, buf_w: buf.rect.width(), buf_h: buf.rect.height() };
+        (buf, map)
     } else {
         let factor = doc_w.max(doc_h).div_ceil(HUGE_EDGE_MAX_SIDE).max(2);
-        photocraft_compose::render_sampled_by(doc, canvas, factor)
+        (photocraft_compose::render_sampled_by(doc, canvas, factor), ReducedCoordMap::Sampled { factor: f64::from(factor) })
     };
 
     let (buf_w, buf_h) = (buf.rect.width(), buf.rect.height());
@@ -1805,10 +1981,8 @@ fn detect_edge_subpath(doc: &Document, params: &EdgeCmdParams) -> Option<Subpath
         return None;
     }
 
-    let scale_x = f64::from(doc_w) / f64::from(buf_w);
-    let scale_y = f64::from(doc_h) / f64::from(buf_h);
-    let query = [params.point.x / scale_x, params.point.y / scale_y];
-    let scaled_tol = if full_res { params.edge.tolerance } else { (params.edge.tolerance / scale_x.min(scale_y)).max(2.0) };
+    let query = coord_map.doc_to_buf(refined_query_pt);
+    let scaled_tol = coord_map.coarse_tolerance(params.edge.tolerance);
 
     let trace = photocraft_algo::edge_path::detect_edge(
         &buf.px,
@@ -1818,7 +1992,16 @@ fn detect_edge_subpath(doc: &Document, params: &EdgeCmdParams) -> Option<Subpath
         photocraft_algo::edge_path::EdgePathParams { tolerance: scaled_tol, ..params.edge },
     )?;
 
-    let doc_points: Vec<[f64; 2]> = if full_res { trace.points } else { trace.points.into_iter().map(|[x, y]| [x * scale_x, y * scale_y]).collect() };
+    let doc_points: Vec<[f64; 2]> = if full_res { trace.points } else { trace.points.into_iter().map(|pt| coord_map.buf_to_doc(pt)).collect() };
+
+    // Confirm the reduced-grid trace matches the refined local edge within the reduction's
+    // quantization bound rather than snapping to an unrelated distant edge.
+    if !full_res {
+        let max_err = params.edge.tolerance + coord_map.quantization_bound();
+        if point_to_polyline_dist_sq(refined_query_pt, &doc_points, trace.closed) > max_err * max_err {
+            return None;
+        }
+    }
 
     vector::trace::fit_trace(&doc_points, params.curve_tolerance, trace.closed)
 }
@@ -1828,7 +2011,10 @@ pub(super) fn path_detect_edge(s: &Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.detectEdge";
     let params = parse_edge_params(p, CMD, false)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let Some(subpath) = detect_edge_subpath(&d.doc, &params) else {
+    // Detect on the visible composite: a floating piece is displayed at its offset, not where it was cut.
+    let shown = crate::float_cmds::displayed(d, (0, 0));
+    let visible_doc: &Document = shown.as_ref().unwrap_or(&d.doc);
+    let Some(subpath) = detect_edge_subpath(visible_doc, &params) else {
         return Ok(json!({ "found": false, "closed": false, "knots": 0, "path": Value::Null }));
     };
     let closed = subpath.closed;
@@ -1847,15 +2033,18 @@ pub(super) fn path_detect_edge(s: &Session, p: &Value) -> Result<Value> {
 pub(super) fn path_trace_edge(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.traceEdge";
     let params = parse_edge_params(p, CMD, true)?;
-    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    let Some(mut subpath) = detect_edge_subpath(doc, &params) else {
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    // Detect on the visible composite: a floating piece is displayed at its offset, not where it was cut.
+    let shown = crate::float_cmds::displayed(d, (0, 0));
+    let visible_doc: &Document = shown.as_ref().unwrap_or(&d.doc);
+    let Some(mut subpath) = detect_edge_subpath(visible_doc, &params) else {
         return Ok(json!({ "found": false, "closed": false, "knots": 0, "path": Value::Null }));
     };
     subpath.op = params.op;
     let closed = subpath.closed;
     let knots = subpath.knots.len();
     let traced = Path { subpaths: vec![subpath.clone()], fill_rule: FillRule::NonZero, inverted: false };
-    let mut pre_merged = doc.work_path.clone().unwrap_or_else(|| Path { subpaths: Vec::new(), fill_rule: FillRule::NonZero, inverted: false });
+    let mut pre_merged = d.doc.work_path.clone().unwrap_or_else(|| Path { subpaths: Vec::new(), fill_rule: FillRule::NonZero, inverted: false });
     pre_merged.subpaths.push(subpath.clone());
     vector::flatten::validate_path(&pre_merged).map_err(|e| bad(CMD, e))?;
 

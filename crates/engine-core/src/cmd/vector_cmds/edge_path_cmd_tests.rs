@@ -322,3 +322,98 @@ fn floating_selection_survives_detect_edge_invalid_params_and_trace_miss() {
     assert!(s.active().unwrap().doc.work_path.is_none());
     assert_eq!(s.active().unwrap().history.past_len(), past);
 }
+
+#[test]
+fn downsampled_document_preserves_pixel_centre_mapping_and_document_tolerance() {
+    // 16384 x 64 exceeds MAX_EDGE_DIM (8192) and stays within PROXY_EDGE_AREA_LIMIT,
+    // so detection uses the 2048 x 8 area-averaged thumbnail (scale = 8.0).
+    let mut doc = Document::new("wide", Size::new(16_384, 64), ColorMode::Rgb, SampleType::U8);
+    let mut surf = Surface::new(PixelFormat::RGBA8);
+    fill_rgb_rect(&mut surf, Rect::new(0, 0, 8_192, 64), [0.0, 0.0, 0.0]);
+    fill_rgb_rect(&mut surf, Rect::new(8_192, 0, 16_384, 64), [1.0, 1.0, 1.0]);
+    doc.layers.push(Layer::new("Background", LayerContent::Raster(surf)));
+    let mut s = session_with_doc(doc);
+
+    // Boundary between pixel 8191 and 8192 sits at x = 8191.5.
+    // A query 11.5 doc px away with tolerance 0.5 must miss in both commands.
+    let miss_q = s.execute("path.detectEdge", json!({ "point": [8180, 32], "tolerance": 0.5 })).unwrap();
+    assert_eq!(miss_q["found"], json!(false), "downsampling must not widen tolerance in document pixels");
+    let miss_t = s.execute("path.traceEdge", json!({ "point": [8180, 32], "tolerance": 0.5 })).unwrap();
+    assert_eq!(miss_t["found"], json!(false), "traceEdge must reject downsampled edge outside document tolerance");
+    assert!(s.active().unwrap().doc.work_path.is_none());
+
+    // Querying right on the boundary with tolerance 0.5 must hit and place the edge at x = 8191.5 (not 8188.0).
+    let hit_t = s.execute("path.traceEdge", json!({ "point": [8191.5, 32], "tolerance": 0.5 })).unwrap();
+    assert_eq!(hit_t["found"], json!(true));
+    let wp = s.active().unwrap().doc.work_path.as_ref().unwrap();
+    let lines = vector::flatten_path(wp, 0.2);
+    assert!(!lines.is_empty());
+    let max_x_err = lines.iter().flat_map(|pl| &pl.pts).map(|&(x, _)| (x - 8191.5).abs()).fold(0.0f64, f64::max);
+    assert!(max_x_err <= 0.5, "mapped averaged-thumbnail edge deviated from 8191.5 by {max_x_err:.3} px");
+}
+
+#[test]
+fn floating_piece_detect_and_trace_use_displayed_offset() {
+    let mut doc = Document::new("float-move", Size::new(260, 220), ColorMode::Rgb, SampleType::U8);
+    let mut bg = Surface::new(PixelFormat::RGBA8);
+    fill_rgb_rect(&mut bg, doc.bounds(), [1.0, 1.0, 1.0]);
+    doc.layers.push(Layer::new("Background", LayerContent::Raster(bg)));
+
+    let mut fg = Surface::new(PixelFormat::RGBA8);
+    fill_rgb_rect(&mut fg, Rect::new(40, 40, 120, 120), [0.0, 0.0, 0.0]);
+    let fg_layer = Layer::new("Shape", LayerContent::Raster(fg));
+    let fg_id = fg_layer.id;
+    doc.layers.push(fg_layer);
+
+    let mut s = session_with_doc(doc);
+    s.select_layer(fg_id).unwrap();
+    s.execute("select.rect", json!({ "x": 40, "y": 40, "width": 80, "height": 80 })).unwrap();
+    s.execute("select.float", json!({ "dx": 60, "dy": 40 })).unwrap();
+    assert!(s.active().unwrap().floating.is_some());
+
+    // The rectangle is now displayed at [100..180, 80..160], so the old left edge at x=40 is gone.
+    let old_q = s.execute("path.detectEdge", json!({ "point": [40, 80], "tolerance": 4 })).unwrap();
+    assert_eq!(old_q["found"], json!(false), "detectEdge must not hit the old pre-move outline");
+    assert!(s.active().unwrap().floating.is_some());
+
+    // Read-only detectEdge hits the displayed moved edge and keeps the piece floating.
+    let new_q = s.execute("path.detectEdge", json!({ "point": [100, 120], "tolerance": 4 })).unwrap();
+    assert_eq!(new_q["found"], json!(true), "detectEdge must hit the displayed moved edge");
+    assert!(s.active().unwrap().floating.is_some());
+
+    // traceEdge traces the displayed moved edge, drops the piece at its new offset, and commits the moved outline.
+    let hit = s.execute("path.traceEdge", json!({ "point": [100, 120], "tolerance": 4 })).unwrap();
+    assert_eq!(hit["found"], json!(true));
+    assert!(s.active().unwrap().floating.is_none(), "traceEdge hit must drop the floating piece");
+    let wp = s.active().unwrap().doc.work_path.as_ref().unwrap();
+    let worst = max_dist_to_rect(wp, 99.5, 79.5, 179.5, 159.5);
+    assert!(worst <= 1.0, "traced path for moved floating piece deviated by {worst:.3} px from moved rect");
+}
+
+#[test]
+fn reduced_coord_map_preserves_averaged_and_sampled_transforms() {
+    use super::paths::ReducedCoordMap;
+    use photocraft_geom::Point;
+
+    // Exact factor (16384 -> 2048, factor 8): matches (x + 0.5) * 8 - 0.5.
+    let avg = ReducedCoordMap::Averaged { src_w: 16_384, src_h: 64, buf_w: 2048, buf_h: 8 };
+    assert!((avg.buf_to_doc([1023.5, 3.5])[0] - 8191.5).abs() < 1e-9);
+    assert!((avg.doc_to_buf(Point::new(8191.5, 31.5))[0] - 1023.5).abs() < 1e-9);
+
+    // Non-exact factor (16385 -> 2048): bin 1536 starts at floor(1536 * 16385 / 2048) = 12288,
+    // so buffer boundary 1535.5 maps to document boundary 12287.5 (not 12288.25).
+    let avg_odd = ReducedCoordMap::Averaged { src_w: 16_385, src_h: 64, buf_w: 2048, buf_h: 8 };
+    assert!((avg_odd.buf_to_doc([1535.5, 3.5])[0] - 12_287.5).abs() < 1e-9);
+    assert!((avg_odd.doc_to_buf(Point::new(12_287.5, 31.5))[0] - 1535.5).abs() < 1e-9);
+
+    // Proxy-averaged reduction (32768 -> proxy 4096 by factor 8 -> averaged 2048 by factor 2):
+    // buffer boundary 1023.5 -> proxy 2047.5 -> doc 16380.0.
+    let proxy_avg = ReducedCoordMap::ProxyAveraged { proxy_factor: 8.0, proxy_w: 4096, proxy_h: 128, buf_w: 2048, buf_h: 64 };
+    assert!((proxy_avg.buf_to_doc([1023.5, 31.5])[0] - 16_380.0).abs() < 1e-9);
+    assert!((proxy_avg.doc_to_buf(Point::new(16_380.0, 252.0))[0] - 1023.5).abs() < 1e-9);
+
+    // Sampled reduction uses integer-factor positions (t * factor), independent of rounded output dimensions.
+    let sampled = ReducedCoordMap::Sampled { factor: 10.0 };
+    assert!((sampled.buf_to_doc([2000.0, 15.0])[0] - 20_000.0).abs() < 1e-9);
+    assert!((sampled.doc_to_buf(Point::new(20_000.0, 150.0))[0] - 2000.0).abs() < 1e-9);
+}
