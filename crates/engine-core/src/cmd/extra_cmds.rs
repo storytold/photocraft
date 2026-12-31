@@ -1582,7 +1582,8 @@ pub(crate) fn rasterize(s: &mut Session, p: &Value, only: Option<&'static str>) 
 
 /// Why Rasterize › Fill Content doesn't take the shape layer `l` of `doc` (#30586); `None` when it does. It takes a shape of
 /// one path with a fill and no stroke. Several paths were not measured, and a stroke would be lost. With layer effects the
-/// picture must stay too: they follow the pixels, which end at the canvas and can be transparent, and no longer the path.
+/// picture must stay too: they follow the pixels, which end at the canvas and can be transparent, and no longer the path
+/// ([`effects_need_the_shape`]).
 pub fn shape_fill_refusal(doc: &Document, l: &Layer) -> Option<&'static str> {
     let LayerContent::Shape(shape) = &l.content else { return Some("the layer is not a shape layer") };
     if shape.stroke.as_ref().is_some_and(|stroke| stroke.width > 0.0 && stroke.opacity > 0.0) {
@@ -1591,11 +1592,19 @@ pub fn shape_fill_refusal(doc: &Document, l: &Layer) -> Option<&'static str> {
         Some("the shape has no fill")
     } else if shape.path.subpaths.len() != 1 || l.vector_mask.is_some() {
         Some("Fill Content takes a shape of a single path only")
+    } else if effects_need_the_shape(l) {
+        Some("the layer's effects would change: they are laid out over the shape or ignore its outline")
     } else if photocraft_compose::effects::has_effects(l) && (leaves_canvas(&shape.path, doc.bounds()) || !shape.fill.as_ref().is_some_and(is_opaque)) {
         Some("the layer's effects would change: the shape reaches past the canvas, or its fill is not opaque")
     } else {
         None
     }
+}
+
+/// Whether the effects of the shape layer `l` depend on its content being the shape: a Gradient Overlay, say, spans the
+/// shape's bounds, and with Transparency Shapes Layer off the effects cover the whole layer, which a vector mask would limit.
+fn effects_need_the_shape(l: &Layer) -> bool {
+    photocraft_compose::effects::spans_frame(l) || photocraft_compose::advanced::shapeless(l)
 }
 
 fn leaves_canvas(path: &photocraft_doc::Path, canvas: photocraft_geom::Rect) -> bool {

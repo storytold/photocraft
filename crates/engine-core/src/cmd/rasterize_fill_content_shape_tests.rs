@@ -65,7 +65,18 @@ fn what_would_change_the_picture_is_refused_and_nothing_changes() {
     // Effects follow the pixels afterwards, which end at the canvas and here are half transparent.
     let past = session(json!({"rect": [-5, 10, 20, 20], "fill": "#ff0000"}));
     let faded = session(json!({"fill": [1.0, 0.0, 0.0, 0.5]}));
-    for (mut s, reason) in [(stroked, "stroke"), (second, "single path"), (past, "effects"), (faded, "effects")] {
+    // A Gradient Overlay spans the shape, and effects of a layer that its transparency does not shape cover all of it.
+    let mut overlay = session(json!({"fill": "#ff0000"}));
+    overlay.execute("layer.layerStyle.gradientOverlay", json!({"stops": [[0, "#ffffff"], [1, "#000000"]]})).unwrap();
+    let mut shapeless = session(json!({"fill": "#ff0000"}));
+    shapeless
+        .edit("Advanced", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().advanced.transparency_shapes = false;
+            Ok(())
+        })
+        .unwrap();
+    let refused = [(stroked, "stroke"), (second, "single path"), (past, "effects"), (faded, "effects"), (overlay, "effects"), (shapeless, "effects")];
+    for (mut s, reason) in refused {
         let steps = s.active().unwrap().history.past_len();
         let error = s.execute(COMMAND, json!({})).unwrap_err().to_string();
         assert!(error.contains(reason), "{error}");
