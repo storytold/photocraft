@@ -419,6 +419,8 @@ pub fn uuid_from(seed: &[u8]) -> String {
 #[cfg(test)]
 mod levels_auto_flag_tests;
 #[cfg(test)]
+mod min_max_shape_tests;
+#[cfg(test)]
 mod radial_blur_centre_tests;
 #[cfg(test)]
 mod shear_smart_filter_tests;
