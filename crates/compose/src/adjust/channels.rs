@@ -1,4 +1,4 @@
-use super::color::{bayer4, gradient, hue_range_tables};
+use super::color::{PreparedGradient, bayer4, hue_range_tables};
 use super::tone::{LUT_SIZE, lut, map_rgb, modern_brightness, modern_contrast, modern_lut, posterize_in, tone_luts_depth};
 use photocraft_color::convert::{lab_to_linear_srgb, linear_to_srgb};
 
@@ -495,13 +495,14 @@ pub(super) fn apply_lab(adj: &Adjustment, buf: &mut Buffer, depth: Option<Sample
         }
         Adjustment::GradientMap { stops, reverse, dither, .. } => {
             let (w, x0, y0) = (buf.rect.width().max(1) as usize, buf.rect.x0, buf.rect.y0);
+            let map = PreparedGradient::new(stops);
             for (i, p) in buf.px.iter_mut().enumerate() {
                 if p[3] <= 0.0 {
                     continue;
                 }
                 // Driven by L: equal lightness maps to the same stop colour whatever the chroma.
                 let l = lab_norm([p[0], p[1], p[2]])[0].clamp(0.0, 1.0);
-                let mut o = gradient(stops, if *reverse { 1.0 - l } else { l });
+                let mut o = map.sample(if *reverse { 1.0 - l } else { l });
                 if *dither {
                     let d = bayer4(x0 + (i % w) as i32, y0 + (i / w) as i32) / 255.0;
                     o = o.map(|v| (v + d).clamp(0.0, 1.0));

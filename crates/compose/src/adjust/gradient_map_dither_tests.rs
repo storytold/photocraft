@@ -2,7 +2,7 @@ use photocraft_color::SampleType;
 use photocraft_color::convert::linear_to_srgb;
 use photocraft_doc::Adjustment;
 
-use super::{Transfer, apply, apply_depth, bayer4, gradient, gradient_dither_amp, gradient3, lut3d_sample};
+use super::{PreparedGradient, Transfer, apply, apply_depth, bayer4, gradient, gradient_dither_amp, gradient3, lut3d_sample};
 use crate::{Buffer, Rect};
 
 const SMOOTH_EASE: [f32; 17] = [0.0, 0.0438, 0.099, 0.1644, 0.2303, 0.2988, 0.3667, 0.433, 0.4974, 0.5642, 0.6302, 0.6985, 0.7656, 0.8333, 0.8945, 0.9517, 1.0];
@@ -231,6 +231,54 @@ fn gradient3_matches_three_gradient_lookups() {
                         assert!(g.iter().zip(&want).all(|(x, y)| x.to_bits() == y.to_bits()), "t {t}: {g:?} vs {want:?}");
                     }
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn prepared_gradient_matches_linear_scan_bit_for_bit() {
+    let uniform_256: Vec<(f32, [f32; 3])> = (0..=255)
+        .map(|i| {
+            let t = i as f32 / 255.0;
+            (t, [t, (1.0 - t) * 0.5, (t * t).min(1.0)])
+        })
+        .collect();
+    // Alternating colours make a wrong segment show: neighbouring stops differ a lot, so a lookup
+    // that lands one segment off returns a visibly different colour.
+    let uniform_alternating: Vec<(f32, [f32; 3])> = (0..=255).map(|i| (i as f32 / 255.0, [if i % 2 == 0 { 0.9 } else { 0.1 }; 3])).collect();
+    let sorted_dups =
+        vec![(0.0, [0.0, 0.1, 0.2]), (0.0, [0.1, 0.2, 0.3]), (0.3, [0.9, 0.2, 0.1]), (0.3, [0.5, 0.5, 0.5]), (0.75, [0.2, 0.8, 0.4]), (1.0, [1.0, 1.0, 1.0])];
+    let unsorted = vec![(0.6, [0.2, 0.4, 0.6]), (0.2, [0.9, 0.1, 0.0]), (0.8, [0.0, 1.0, 0.5])];
+
+    assert!(matches!(PreparedGradient::new(&uniform_256), PreparedGradient::Uniform { .. }));
+    assert!(matches!(PreparedGradient::new(&uniform_alternating), PreparedGradient::Uniform { .. }));
+    assert!(matches!(PreparedGradient::new(&sorted_dups), PreparedGradient::Sorted(_)));
+    assert!(matches!(PreparedGradient::new(&unsorted), PreparedGradient::Unsorted(_)));
+
+    let mut ts = vec![-0.1, 0.0, 0.1, 0.299, 0.3, 0.5, 0.75, 0.79, 1.0, 1.2, f32::NAN];
+    for i in [1u32, 17, 128, 254, 255] {
+        let exact = i as f32 / 255.0;
+        ts.push(f32::from_bits(exact.to_bits() - 1));
+        ts.push(exact);
+        if i < 255 {
+            ts.push(f32::from_bits(exact.to_bits() + 1));
+        }
+    }
+
+    for stops in [Vec::new(), vec![(0.5, [0.3, 0.2, 0.1])], uniform_256, uniform_alternating, sorted_dups, unsorted] {
+        let prepared = PreparedGradient::new(&stops);
+        for &t in &ts {
+            let got = prepared.sample(t);
+            let want = gradient(&stops, t);
+            assert!(got.iter().zip(&want).all(|(x, y)| x.to_bits() == y.to_bits()), "sample mismatch at t={t}: {got:?} vs {want:?}");
+        }
+        for w in ts.windows(3) {
+            let triple = [w[0], w[1], w[2]];
+            let got = prepared.sample3(triple);
+            let want = gradient3(&stops, triple);
+            for (g, w) in got.iter().zip(&want) {
+                assert!(g.iter().zip(w).all(|(x, y)| x.to_bits() == y.to_bits()), "sample3 mismatch for {triple:?}: {g:?} vs {w:?}");
             }
         }
     }
