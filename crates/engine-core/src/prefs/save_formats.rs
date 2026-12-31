@@ -38,6 +38,8 @@ pub const SAVE_FILTERS: &[(&str, &[&str])] = &[
     ("OpenEXR", &["exr"]),
     ("OpenRaster", &["ora"]),
     ("PDF", &["pdf"]),
+    // Headerless raw pixels: only Save a Copy offers and writes it (#31049).
+    ("Photoshop Raw", &["raw"]),
     ("PNG", &["png"]),
     ("Radiance HDR", &["hdr"]),
     ("Targa", &["tga"]),

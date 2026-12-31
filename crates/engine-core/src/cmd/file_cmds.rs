@@ -65,7 +65,7 @@ pub use info_gps::{GPS_FIELDS, gps_data};
 pub(crate) use open::is_open_as_format;
 pub use open::{
     PLACE_EMBEDDED, PLACE_IMAGE, PLACE_LINKED, RAW_LAYOUT_KEYS, open_bytes_as, open_bytes_as_with_options, place_bytes, place_label, place_refusal,
-    raw_defaults, raw_layout_param, revert_with,
+    raw_defaults, raw_layout_param, raw_retain_param, revert_with,
 };
 pub(crate) use open::{PlaceInput, apply_place, import, import_placed, import_with_options, tag_exr_colorspace};
 use open::{approve_memory, close_all, close_others, open_as, place, revert};
@@ -94,9 +94,9 @@ pub(crate) use save::encode;
 use save::save_a_copy;
 pub use save::save_doc;
 pub use save::{
-    PdfColor, PdfParams, PdfRequest, dds_param, dpx_bits_param, flatten_copy, jpeg_format_param, jpeg_quality, maximize_compatibility_param,
-    names_a_profile_file, pcraft_full_composite_param, pdf_params, pdf_spot_plates_param, same_profile, tga_bits_param, tiff_bool_param,
-    tiff_compression_param, tiff_would_write_layers,
+    PdfColor, PdfParams, PdfRequest, RawSaveParams, dds_param, dpx_bits_param, flatten_copy, is_raw_pixels_path, jpeg_format_param, jpeg_quality,
+    maximize_compatibility_param, names_a_profile_file, pcraft_full_composite_param, pdf_params, pdf_spot_plates_param, same_profile, tga_bits_param,
+    tiff_bool_param, tiff_compression_param, tiff_would_write_layers,
 };
 
 mod batch_naming;
@@ -537,7 +537,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Save a Copy…",
             &["File"],
             Some("Cmd+Alt+S"),
-            r##"{"path":str? (format from the extension),"folder":str?,"extension":str? (folder and extension instead of path: the document's own name in that folder, as a recorded Save As),"quality":0..12? (JPEG),"jpegFormat":"baseline|optimized|progressive"? (JPEG; default baseline),"layers":bool=true,"alphaChannels":bool=true (PSD, PSB and layered TIFF: false leaves the alpha channels and the Quick Mask out of the copy, keeping spot channels; the open document is unchanged; other files ignore it),"overwrite":bool=false (replace the document's own file),"tiffLayers":bool=false (TIFF: keep the layers; flat by default),"tiffCompression":"none|lzw|zip"? (TIFF: image compression; unset, none),"tiffTransparency":bool? (TIFF: Save Transparency; off composites over white; unset, kept unless the document has alpha or spot channels),"tiffPyramid":bool=false (TIFF: Save Image Pyramid, half-size copies after the image),"tgaBits":24|32? (TGA: 32 writes the alpha channel, or else the transparency, as the alpha; unset, 32 with an alpha channel or transparency, else 24),"dpxBits":8|10|12|16? (DPX: bits per sample; unset, 8 for an 8-bit document, else 16),"ddsCompression":"none|bc1|bc2|bc3"="none" (DDS: uncompressed, or block compression; BC1 keeps alpha on or off),"ddsMipmaps":bool=false (DDS: also write the full mip chain),"maximizeCompatibility":bool? (PSD/PSB: write the real merged image; unset, Preferences > File Handling > Maximize PSD and PSB File Compatibility),"pdfSpotPlates":bool=true (PDF: spot channels as overprinting Separation plates after the image; a Multichannel document as plates alone, so false refuses it),"pdfStandard":"none|x1a2001|x3-2002|x4-2008"="none" (PDF: write PDF/X; the document flattened, in the output profile's colour),"pdfOutputProfile":"document|working-cmyk"|id|path? (PDF/X: the CMYK output profile; unset, a CMYK document's own or, untagged, the built-in default; else the working CMYK),"pdfBleedMm":0..50=0 (PDF/X: the bleed already inside the document, outside the trim box),"pdfConvert":bool=true (PDF/X-3 and PDF/X-4: false keeps the colour in the document's profile),"pcraftFullComposite":bool? (.pcraft: request the flattened document at its canvas size as composite/full.png; it may be omitted; check the manifest's full_composite member; unset, Preferences › File Handling)}"##,
+            r##"{"path":str? (format from the extension),"folder":str?,"extension":str? (folder and extension instead of path: the document's own name in that folder, as a recorded Save As),"quality":0..12? (JPEG),"jpegFormat":"baseline|optimized|progressive"? (JPEG; default baseline),"layers":bool=true,"alphaChannels":bool=true (PSD, PSB and layered TIFF: false leaves the alpha channels and the Quick Mask out of the copy, keeping spot channels; the open document is unchanged; other files ignore it),"overwrite":bool=false (replace the document's own file),"tiffLayers":bool=false (TIFF: keep the layers; flat by default),"tiffCompression":"none|lzw|zip"? (TIFF: image compression; unset, none),"tiffTransparency":bool? (TIFF: Save Transparency; off composites over white; unset, kept unless the document has alpha or spot channels),"tiffPyramid":bool=false (TIFF: Save Image Pyramid, half-size copies after the image),"tgaBits":24|32? (TGA: 32 writes the alpha channel, or else the transparency, as the alpha; unset, 32 with an alpha channel or transparency, else 24),"dpxBits":8|10|12|16? (DPX: bits per sample; unset, 8 for an 8-bit document, else 16),"ddsCompression":"none|bc1|bc2|bc3"="none" (DDS: uncompressed, or block compression; BC1 keeps alpha on or off),"ddsMipmaps":bool=false (DDS: also write the full mip chain),"maximizeCompatibility":bool? (PSD/PSB: write the real merged image; unset, Preferences > File Handling > Maximize PSD and PSB File Compatibility),"pdfSpotPlates":bool=true (PDF: spot channels as overprinting Separation plates after the image; a Multichannel document as plates alone, so false refuses it),"pdfStandard":"none|x1a2001|x3-2002|x4-2008"="none" (PDF: write PDF/X; the document flattened, in the output profile's colour),"pdfOutputProfile":"document|working-cmyk"|id|path? (PDF/X: the CMYK output profile; unset, a CMYK document's own or, untagged, the built-in default; else the working CMYK),"pdfBleedMm":0..50=0 (PDF/X: the bleed already inside the document, outside the trim box),"pdfConvert":bool=true (PDF/X-3 and PDF/X-4: false keeps the colour in the document's profile),"pcraftFullComposite":bool? (.pcraft: request the flattened document at its canvas size as composite/full.png; it may be omitted; check the manifest's full_composite member; unset, Preferences › File Handling),"rawHeader":0..32768=0 (.raw: zero bytes written before the pixels; leave it out for a document that kept its file's header with file.openAs "retain", which is written back unchanged),"rawInterleaved":bool=true (.raw: R,G,B per pixel; false writes all R, then all G, then all B)} (a .raw path writes headerless raw pixels, row by row: a Grayscale or RGB document at 8 bits without transparency, alpha or spot channels; any other document is refused and nothing is written)"##,
             native_doc,
             save_a_copy
         ),
@@ -546,7 +546,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Open As…",
             &["File"],
             Some("Cmd+Alt+Shift+O"),
-            r##"{"path":str,"as":"psd|png|jpg|tiff|raw|…"? (decode as this format),"approveHighMemory":bool=false (explicitly approve high memory usage),"width":n?,"height":n?,"channels":n=1,"depth":8|16|32=8,"byteOrder":"mac|ibm"="mac","interleaved":bool=true,"header":n=0} (with "as":"raw", any of width…header reads the file as Photoshop Raw pixel bytes; width and height are then required)"##,
+            r##"{"path":str,"as":"psd|png|jpg|tiff|raw|…"? (decode as this format),"approveHighMemory":bool=false (explicitly approve high memory usage),"width":n?,"height":n?,"channels":n=1,"depth":8|16|32=8,"byteOrder":"mac|ibm"="mac","interleaved":bool=true,"header":n=0,"retain":bool=false (Retain When Saving: with a header above 0, keeps its bytes for file.saveACopy to write back in front of raw pixels)} (with "as":"raw", any of width…retain reads the file as Photoshop Raw pixel bytes; width and height are then required)"##,
             native,
             open_as
         ),
@@ -766,6 +766,14 @@ mod file_info_gps_tests;
 #[cfg(test)]
 #[path = "file_cmds/tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "file_cmds/raw_retain_header_tests.rs"]
+mod raw_retain_header_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/raw_pixels_save_tests.rs"]
+mod raw_pixels_save_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/open_as_wrong_format_tests.rs"]

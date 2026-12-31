@@ -6,10 +6,19 @@
 //! Background layer, each byte after the header one pixel's gray value, row by row. Layouts whose
 //! result was not measured (several channels, 16 or 32 bits) and sizes that don't match the file
 //! are refused with an error rather than guessed at.
+//!
+//! Save a Copy writes such a file ([`export`], #29377 and #31049): a header, then the flattened
+//! pixels of a Grayscale or RGB document at 8 bits. Nothing else was measured, so nothing else is
+//! written (see [`check_writable`]).
 
-use photocraft_codecs::{ChannelLayout, Image};
+use std::sync::Arc;
 
-use crate::{ImportResult, IoError};
+use photocraft_codecs::{ChannelLayout, Image, SampleType as CSample};
+use photocraft_color::{ColorMode, SampleType};
+use photocraft_doc::Document;
+use photocraft_raster::Interrupt;
+
+use crate::{ExportResult, ImportResult, IoError};
 
 /// The longest side Photoshop opens (a Large Document Format's limit): a wider or taller layout
 /// is refused before anything is read.
@@ -107,8 +116,8 @@ pub fn guess_size(len: u64) -> Option<(u32, u32)> {
 }
 
 /// The document a Photoshop Raw file named `name` makes, read as `layout` says (see
-/// [`RawLayout::check`] for what is refused). The source is import-only: there is no Photoshop
-/// Raw writer, so Save never writes the document back over the file it came from. As for every
+/// [`RawLayout::check`] for what is refused). The source is import-only: only Save a Copy writes
+/// raw pixels ([`export`]), so Save never writes the document back over the file it came from. As for every
 /// other open, a scratch-disk failure while the tiles are built is an error, not a document.
 pub fn import(name: &str, bytes: &[u8], layout: &RawLayout) -> Result<ImportResult, IoError> {
     let scratch_generation = photocraft_raster::spill::read_error_generation();
@@ -124,4 +133,91 @@ pub fn import(name: &str, bytes: &[u8], layout: &RawLayout) -> Result<ImportResu
     r.document.scratch_health().map_err(IoError::Unsupported)?;
     r.source_read_only = true;
     Ok(r)
+}
+
+/// The longest header Save a Copy's options take, in bytes (measured, #31049).
+pub const MAX_SAVE_HEADER: u64 = 32768;
+
+/// How Save a Copy writes raw pixels: the choices of its options dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawSaveOptions {
+    /// The bytes written before the first pixel: the header Raw Options kept from the opened file
+    /// (Retain When Saving, #29377), or as many zero bytes as the save asked for. What the
+    /// reference application puts in a header of a typed size has not been measured.
+    pub header: Arc<[u8]>,
+    /// Interleaved Order (each pixel's channels next to each other) rather than Non-interleaved
+    /// Order (one whole plane per channel). It changes nothing for one channel.
+    pub interleaved: bool,
+}
+
+impl Default for RawSaveOptions {
+    /// The dialog's starting values: no header, Interleaved Order.
+    fn default() -> Self {
+        RawSaveOptions { header: Arc::from(Vec::new()), interleaved: true }
+    }
+}
+
+impl RawSaveOptions {
+    /// A header of `len` zero bytes, `None` past [`MAX_SAVE_HEADER`].
+    pub fn zero_header(len: u64) -> Option<Arc<[u8]>> {
+        let len = usize::try_from(len).ok().filter(|_| len <= MAX_SAVE_HEADER)?;
+        Some(Arc::from(vec![0u8; len]))
+    }
+}
+
+/// Whether [`export`] can write `doc`, with the reason when it can't, before anything is rendered:
+/// a Grayscale or RGB document at 8 bits without alpha or spot channels. 16 and 32 bits wait for a
+/// measured byte order, the other modes and the extra channels for a measured channel order.
+pub fn check_writable(doc: &Document) -> Result<(), IoError> {
+    let refuse = |why: String| Err(IoError::Unsupported(format!("raw pixels can't hold this document yet: {why}")));
+    if !matches!(doc.mode, ColorMode::Grayscale | ColorMode::Rgb) {
+        return refuse(format!("only Grayscale and RGB are written so far, not {:?}; convert a copy with Image > Mode first", doc.mode));
+    }
+    if doc.depth != SampleType::U8 {
+        return refuse("only 8 bits per channel are written so far; convert a copy with Image > Mode > 8 Bits/Channel first".into());
+    }
+    if !doc.channels.is_empty() {
+        return refuse("alpha and spot channels are not written so far; save a copy without them".into());
+    }
+    if doc.size.width == 0 || doc.size.height == 0 {
+        return refuse("the image is empty".into());
+    }
+    Ok(())
+}
+
+/// The raw pixel file of `doc`: `opts.header`, then the flattened image at 8 bits, row by row from
+/// the top. One gray byte per pixel for Grayscale; for RGB either R, G, B per pixel or all R, then
+/// all G, then all B. A document [`check_writable`] refuses, and one whose flattened image has
+/// transparency (Save Transparency has not been measured), is an error and gives no bytes.
+pub fn export(doc: &Document, opts: &RawSaveOptions, ctl: &Interrupt) -> Result<ExportResult, IoError> {
+    check_writable(doc)?;
+    ctl.check().map_err(|_| IoError::Cancelled)?;
+    let mut warnings = Vec::new();
+    let img = crate::flat::document_to_image(doc, &mut warnings)?;
+    ctl.check().map_err(|_| IoError::Cancelled)?;
+    let channels = match (img.layout(), img.sample_type()) {
+        (ChannelLayout::Gray, CSample::U8) => 1,
+        (ChannelLayout::Rgb, CSample::U8) => 3,
+        (ChannelLayout::GrayA | ChannelLayout::Rgba, CSample::U8) => {
+            return Err(IoError::Unsupported(
+                "raw pixels can't hold this document yet: it has transparent pixels, which are not written so far; flatten a copy first".into(),
+            ));
+        }
+        (layout, sample) => {
+            return Err(IoError::Unsupported(format!("raw pixels can't hold this document yet: {layout:?} at {sample:?} is not written so far")));
+        }
+    };
+    let pixels = img.as_u8().ok_or_else(|| IoError::Unsupported("raw pixels need 8-bit samples".into()))?;
+    let len = opts.header.len().checked_add(pixels.len()).ok_or_else(|| IoError::Unsupported("image too large".into()))?;
+    let mut bytes = crate::flat::try_buffer(len, 1)?;
+    bytes.extend_from_slice(&opts.header);
+    if opts.interleaved || channels == 1 {
+        bytes.extend_from_slice(pixels);
+    } else {
+        for channel in 0..channels {
+            bytes.extend(pixels.iter().skip(channel).step_by(channels));
+        }
+    }
+    // Only the pixels are a raw file's: the notes of a flat export (a profile left out, metadata) describe nothing here.
+    Ok(ExportResult { bytes, warnings: Vec::new() })
 }

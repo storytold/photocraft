@@ -9,8 +9,11 @@
 //! the fields itself.
 //!
 //! Not measured, so not offered: what Swap and Guess do, and what the reader refuses (shown greyed
-//! out): a Count other than 1, with Interleaved and Last Channel is Transparency, 16 and 32 bits with
-//! their Byte Order, and Retain When Saving.
+//! out): a Count other than 1, with Interleaved and Last Channel is Transparency, and 16 and 32 bits with
+//! their Byte Order.
+//!
+//! Retain When Saving (#29377) takes input while Header Size is above 0 and starts unticked. Ticked, the
+//! document keeps the header's bytes and Save a Copy writes them back in front of raw pixels.
 //!
 //! Only a camera raw check can need more than the file's first bytes: a TIFF-structured file longer
 //! than [`HEAD`] is read off the UI thread ([`Check`]) and the dialog opens when that is done.
@@ -67,6 +70,8 @@ pub fn answer(asked: &Value, fields: &DialogFields) -> Value {
         o.insert("byteOrder".into(), json!(if fields.text("byteOrder") == Some("ibm") { "ibm" } else { "mac" }));
         o.insert("interleaved".into(), fields.get("interleaved").is_none_or(|v| *v == FieldValue::Bool(true)).into());
         o.insert("header".into(), int("header", 0).into());
+        // Greyed at a header of 0, where it would change nothing: whether the tick stays there was not measured.
+        o.insert("retain".into(), (int("header", 0) > 0 && fields.bool("retain") == Some(true)).into());
     }
     p
 }
@@ -173,8 +178,8 @@ pub(crate) fn open(app: &mut PhotocraftApp, asked: Value, name: &str, len: u64) 
 
 /// The form's rows. Width, Height and Header Size stop at what a file of `len` bytes can hold.
 /// What [`RawLayout::check`] refuses in every file is greyed: the reader takes one
-/// channel at 8 bits, where the reference application greys Interleaved, Last Channel is Transparency,
-/// Byte Order and Retain When Saving as well.
+/// channel at 8 bits, where the reference application greys Interleaved, Last Channel is Transparency
+/// and Byte Order as well. Retain When Saving is greyed while Header Size is 0, as measured (#29377).
 fn rows(describe: &str, layout: &RawLayout, len: u64) -> Vec<Param> {
     let size = i64::try_from(len).unwrap_or(i64::MAX);
     // An empty file fits no size: its rows keep the open ranges, as a range with no value in it can't be held to.
@@ -201,7 +206,7 @@ fn rows(describe: &str, layout: &RawLayout, len: u64) -> Vec<Param> {
             .disabled(),
         Param::section(tl!("Header")),
         Param::new("header", tl!("Size (bytes)"), ParamKind::int(Some(0), last_header, 0)),
-        Param::new("retain", tl!("Retain When Saving"), ParamKind::bool(false)).disabled(),
+        Param::new("retain", tl!("Retain When Saving"), ParamKind::bool(false)).enabled_above("header", 0.0),
     ]
 }
 
@@ -240,3 +245,7 @@ mod tests;
 #[cfg(test)]
 #[path = "raw_options_stays_open_tests.rs"]
 mod stays_open_tests;
+
+#[cfg(test)]
+#[path = "raw_options_retain_tests.rs"]
+mod retain_tests;

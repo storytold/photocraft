@@ -206,7 +206,7 @@ fn the_answer_carries_every_field_and_the_params_that_asked() {
     assert_eq!(
         p,
         json!({"path": "/x/notes.txt", "as": "raw", "approveHighMemory": true, "width": 4, "height": 4, "channels": 1, "depth": 8,
-            "byteOrder": "ibm", "interleaved": true, "header": 2})
+            "byteOrder": "ibm", "interleaved": true, "header": 2, "retain": false})
     );
     assert_eq!(describe("notes.txt", 16), "Describe \"notes.txt\": (16 bytes)");
     // The answer is a complete request: it is never asked again.

@@ -80,6 +80,9 @@ pub(super) enum SaveCopyFormats {
     Rgb8,
     Rgb32,
     Cmyk8,
+    /// Grayscale at 8 bits: no list of its own yet, so every type as before, and raw pixels, which
+    /// the writer holds for it (#29377, #31049).
+    Gray8,
 }
 
 impl SaveCopyFormats {
@@ -88,6 +91,7 @@ impl SaveCopyFormats {
             (ColorMode::Rgb, SampleType::U8) => Some(Self::Rgb8),
             (ColorMode::Rgb, SampleType::F32) => Some(Self::Rgb32),
             (ColorMode::Cmyk, SampleType::U8) => Some(Self::Cmyk8),
+            (ColorMode::Grayscale, SampleType::U8) => Some(Self::Gray8),
             _ => None,
         }
     }
@@ -104,6 +108,7 @@ impl SaveCopyFormats {
                     })
             }
             Self::Cmyk8 => matches!(ext, "psd" | "psb" | "pcraft" | "jpg" | "pdf" | "tif"),
+            Self::Gray8 => true,
         }
     }
 
@@ -112,6 +117,10 @@ impl SaveCopyFormats {
     }
 
     pub(super) fn allows_path(self, path: &Path) -> bool {
+        // No list of its own: any name goes on to the writer, as before.
+        if matches!(self, Self::Gray8) {
+            return true;
+        }
         let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else { return false };
         // A typed extension can also name a supported codec via an alias, such as .fts for FITS.
         self.lists_extension(ext) || photocraft_codecs::from_extension(ext).is_some_and(|format| format.caps().write && self.includes(format.extensions()[0]))
@@ -194,7 +203,8 @@ fn save_filters(suggested: &Path, copy: Option<SaveCopyFormats>, formats: Option
     };
     let mut v: Vec<(String, Vec<String>)> = types
         .into_iter()
-        .filter(|(_, exts)| copy.is_none_or(|formats| formats.includes(exts[0])))
+        // Raw pixels are Save a Copy's alone, for the documents the writer holds (#31049): Save As never offers them.
+        .filter(|(_, exts)| copy.map_or(exts[0] != "raw", |formats| formats.includes(exts[0])))
         .map(|(name, exts)| (name.to_string(), exts.iter().map(|e| e.to_string()).collect()))
         .collect();
     // The type the extension is first for (`.psb` starts on PSB, not on PSD's second extension),
@@ -225,7 +235,7 @@ fn save_filters(suggested: &Path, copy: Option<SaveCopyFormats>, formats: Option
 pub(super) fn save_request(purpose: &str, suggested: &str, copy: Option<SaveCopyFormats>, formats: Option<&SaveFormats>) -> PickRequest {
     let suggested = netpbm_as_pnm(suggested);
     let mut path = PathBuf::from(suggested);
-    if let Some(formats) = copy
+    if let Some(formats) = copy.filter(|formats| !matches!(formats, SaveCopyFormats::Gray8))
         && !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| formats.lists_extension(ext))
     {
         path.set_extension("psd");

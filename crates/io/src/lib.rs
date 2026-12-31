@@ -75,11 +75,15 @@ mod pdf_import;
 mod pdn;
 pub use pcraft_cache::PcraftExportCache;
 pub mod photoshop_raw;
+#[cfg(test)]
+mod photoshop_raw_retain_tests;
 pub mod pixels;
 pub mod psd_budget;
 mod psd_export;
 mod psd_gate;
 mod psd_import;
+#[cfg(test)]
+mod raw_pixels_save_tests;
 pub use psd_budget::{DEFAULT_PSD_IMPORT_PIXEL_BYTES, PsdMemoryEstimate, estimate as estimate_psd_memory};
 pub mod psd_thumbnail;
 pub mod raw;
@@ -543,6 +547,10 @@ pub struct ExportOptions {
     /// a whole-document export drops the alpha of an opaque composite, which is what File › Export As
     /// keeps doing, and formats without an alpha channel are unaffected.
     pub layer_alpha: bool,
+    /// Save a Copy's raw pixels (`.raw`): the header and the channel order
+    /// ([`photoshop_raw::RawSaveOptions`]). Unset, a `.raw` name is an unknown format, as it is
+    /// for Save, Save As and the exports, which don't offer the type.
+    pub raw: Option<photoshop_raw::RawSaveOptions>,
 }
 
 impl Default for ExportOptions {
@@ -567,6 +575,7 @@ impl Default for ExportOptions {
             pcraft_full_composite: false,
             document_save: false,
             layer_alpha: false,
+            raw: None,
         }
     }
 }
@@ -1671,6 +1680,16 @@ fn export_stages_with_renderer(
             warnings.extend(r.drain_diagnostics());
         }
         return Ok(EncodedExport { encoded: Encoded::Psd(Box::new(file)), warnings });
+    }
+    if ext == "raw"
+        && let Some(raw) = &opts.raw
+    {
+        let mut res = photoshop_raw::export(doc, raw, ctl)?;
+        if let Some(r) = renderer {
+            res.warnings.push("raw pixel export uses CPU compositor; GPU rendering applies to flat formats".into());
+            res.warnings.extend(r.drain_diagnostics());
+        }
+        return Ok(res.into());
     }
     let format = photocraft_formats::from_extension(&ext)
         .and_then(photocraft_formats::Format::raster_codec)

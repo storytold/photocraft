@@ -252,6 +252,7 @@ pub(crate) use dialogs::pattern_fill_ui;
 pub use dialogs::pdf_options_ui;
 pub use dialogs::preset_group_prompt;
 pub use dialogs::rasterize_prompt;
+pub use dialogs::raw_save_options_ui;
 pub use dialogs::screen_picker;
 pub use dialogs::select_mask_ui;
 pub use dialogs::shape_dialog;

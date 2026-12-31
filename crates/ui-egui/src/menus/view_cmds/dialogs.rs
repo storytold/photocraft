@@ -3186,6 +3186,11 @@ fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
         // JPEG for its JPEG Options and a TIFF for its TIFF Options; the copy is written from the
         // prompt.
         let parked = app.with_document(doc.id, |app| {
+            // Raw pixels ask for their header and channel order; a document the writer can't hold is refused here.
+            if crate::raw_save_options_ui::is_raw_path(&path) {
+                crate::raw_save_options_ui::open(app, path.clone())?;
+                return Ok(true);
+            }
             if crate::targa_options_ui::wants_prompt(app, &path) {
                 crate::targa_options_ui::park(app, path.clone(), true, "file.saveACopy")?;
                 return Ok(true);
@@ -3228,6 +3233,11 @@ pub(crate) fn write_copy(app: &mut PhotocraftApp, doc: &photocraft_doc::Document
     // A copy is not Save or Save As: no Content Credentials warning (#16838).
     let settings = crate::ExportSettings { document_save: false, ..choices.apply(app.save_settings()) };
     let settings = app.with_pdf_choice(&choices, doc, path, settings, false)?;
+    // Raw pixels: a replayed step's header and order, in front of them the header the document kept (#29377, #31049).
+    let settings = match crate::raw_save_options_ui::is_raw_path(path) {
+        true => crate::raw_save_options_ui::settings_for(app, doc.id, choices.raw.unwrap_or_default(), settings)?,
+        false => settings,
+    };
     write_copy_with(app, doc, path, &settings)
 }
 
