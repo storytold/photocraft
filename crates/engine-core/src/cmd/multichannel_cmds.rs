@@ -227,7 +227,9 @@ fn remap_view(s: &mut Session, before: &ChannelView, map: &[Option<usize>]) {
 }
 
 /// Image › Mode › RGB / CMYK / Lab / Grayscale from a Multichannel document (called by
-/// `color_cmds::convert_mode`). Profiles are not involved: Multichannel has none.
+/// `color_cmds::convert_mode`). Profiles are not involved: Multichannel has none. `flatten` is the
+/// command that was asked to flatten first: the new Background then holds the rendered look of
+/// the layers over the inks, even where the inks alone would be reused as the new channels.
 ///
 /// Grayscale takes the first plate as the picture and keeps the other two as channels when the
 /// document is 8-bit without a Quick Mask, has no layer besides the empty Background, its only
@@ -235,7 +237,7 @@ fn remap_view(s: &mut Session, before: &ChannelView, map: &[Option<usize>]) {
 /// A document with other layers prints them over the inks. The document records no earlier mode, so
 /// the ink names and count stand for the RGB triplet: a CMYK-derived triplet with Black deleted
 /// also takes this conversion.
-pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, _p: &Value) -> Result<Value> {
+pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, flatten: Option<&str>) -> Result<Value> {
     if !matches!(mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab | ColorMode::Grayscale) {
         return Err(EngineError::Other(format!("a Multichannel document can't be converted to {mode:?}")));
     }
@@ -263,6 +265,11 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, _p: &Value) -> Resu
     }
     let how = s.edit(crate::color_cmds::mode_step_label(mode), |doc, active| {
         crate::channel_cmds::admit_mode(doc, mode)?;
+        if let Some(command) = flatten {
+            crate::file_cmds::check_flattenable(doc, command)?;
+            // As before any flatten: a placed layer with no stored pixels is rendered, not left out.
+            crate::color_cmds::prepare_profile_smart_layers(doc, false)?;
+        }
         let (mut inks, mut others): (Vec<AlphaChannel>, Vec<AlphaChannel>) = std::mem::take(&mut doc.channels).into_iter().partition(|c| c.spot.is_some());
         if first_as_gray {
             others = inks.split_off(1);
@@ -273,7 +280,8 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, _p: &Value) -> Resu
         // The appearance branch also holds the stored surface (up to 4 B per sample) while `shown`
         // and the interleaved output are alive; the reinterpret branch drops each plane first.
         let out_cc = mode.color_channels() as u64;
-        let reinterpret = matches!((mode, inks.len()), (ColorMode::Rgb | ColorMode::Lab, 3) | (ColorMode::Cmyk, 4) | (ColorMode::Grayscale, 1));
+        let reinterpret =
+            flatten.is_none() && matches!((mode, inks.len()), (ColorMode::Rgb | ColorMode::Lab, 3) | (ColorMode::Cmyk, 4) | (ColorMode::Grayscale, 1));
         let samples = out_cc.saturating_add(1).saturating_mul(4);
         let stored = if reinterpret { 0 } else { samples };
         crate::allocation::check_dense(canvas, samples.saturating_add(20).saturating_add(stored), "converting from Multichannel")?;

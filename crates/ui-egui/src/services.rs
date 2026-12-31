@@ -12,7 +12,7 @@ pub(crate) const SAVE_OPTIONS_OPEN: &str = "Answer the TIFF, Targa, DDS, JPEG or
 /// `"tiffLayers"`), the PDF standard, output condition and bleed (`"pdfStandard"`,
 /// `"pdfOutputProfile"`, `"pdfBleedMm"`, `"pdfConvert"`) and a PSD/PSB's Maximize Compatibility (`"maximizeCompatibility"`). `None`
 /// asks in Save As and takes the default in automation saves, which never prompt (Maximize
-/// Compatibility: Preferences › File Handling decides).
+/// Compatibility: a plain Save keeps what the PSD has, else Preferences › File Handling decides).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FormatChoices {
     pub tga_bits: Option<photocraft_io::TgaBits>,
@@ -180,6 +180,9 @@ pub struct ExportSettings {
     /// Read and embed the files linked smart objects name ([`photocraft_io::ExportOptions::read_linked_files`]).
     /// Off for automation saves, which are granted only their target.
     pub read_linked_files: bool,
+    /// A document save, not an export ([`photocraft_io::ExportOptions::document_save`]): on from
+    /// [`PhotocraftApp::save_settings`]; Save a Copy (also parked) and `app.save {documentSave: false}` turn it off.
+    pub document_save: bool,
     /// A flat export of a single layer (Layer › Export As and Quick Export as PNG, #14816): always
     /// keep the alpha channel. The layer document these exports build already stores the area it
     /// never painted as white with a zero alpha, from the layer's own geometry (#14990). Off for
@@ -214,6 +217,7 @@ impl Default for ExportSettings {
             document_path: None,
             pcraft_cache: None,
             read_linked_files: true,
+            document_save: false,
             layer_alpha: false,
         }
     }
@@ -255,6 +259,7 @@ impl ExportSettings {
         opts.document_path = self.document_path.clone();
         opts.pcraft_cache = self.pcraft_cache.clone();
         opts.read_linked_files = self.read_linked_files;
+        opts.document_save = self.document_save;
         opts.layer_alpha = self.layer_alpha;
         opts
     }
@@ -265,10 +270,12 @@ impl ExportSettings {
 /// i.e. the document is one plain raster layer ([`plain_raster`]) with no extra channels, in RGB
 /// or Grayscale at a depth (and, for Grayscale, a gray layout) the format stores, and either the
 /// format keeps transparency or the layer is opaque (the Background, or a layer made from it with
-/// no pixels deleted, as checked in Photoshop, #2223). The file itself must have held only
+/// no pixels deleted, as checked in Photoshop, #2223). Content Credentials must be off, as no
+/// flat file stores the setting (#16838). The file itself must have held only
 /// this one image (not an animation, a multi-page TIFF or a multi-size icon), and its encoder
 /// must not quantise (GIF's palette and on/off transparency); a JPEG is rewritten at its own
-/// quality (#4032). An embedded colour profile needs a format that keeps one. Anything else still
+/// quality (#4032). An embedded colour profile needs a format that keeps one, except the linear
+/// profile a float map opens with, which its samples imply. Anything else still
 /// goes through Save As, so the original is never overwritten with less than the document has.
 pub(crate) fn saves_flat_in_place(doc: &Document, path: &str) -> bool {
     let Some(layer) = plain_raster(doc) else { return false };
@@ -279,10 +286,12 @@ pub(crate) fn saves_flat_in_place(doc: &Document, path: &str) -> bool {
     let caps = codec_format.caps();
     // Transparency is kept where the format's plan writes alpha for this document: DPX has no
     // gray + alpha, and float PNM (PFM) no alpha at all.
-    let keeps_alpha = caps.alpha
-        && !(format == photocraft_formats::Format::Dpx && doc.mode == photocraft_doc::ColorMode::Grayscale)
-        && !(format == photocraft_formats::Format::Pnm && doc.depth == photocraft_color::SampleType::F32);
+    let float_map = format == photocraft_formats::Format::Pnm && doc.depth == photocraft_color::SampleType::F32;
+    let keeps_alpha = caps.alpha && !(format == photocraft_formats::Format::Dpx && doc.mode == photocraft_doc::ColorMode::Grayscale) && !float_map;
+    // A float map opens with the linear profile that its samples imply, so the file loses nothing without it.
+    let keeps_profile = caps.icc || doc.icc_profile.is_none() || (float_map && doc.icc_profile == photocraft_io::linear_light_profile(doc.mode));
     !photocraft_engine::file_cmds::saves_in_place(path)
+        && !doc.content_credentials
         && doc.file_encoding.source_images.is_none()
         && (!caps.lossy || format == photocraft_formats::Format::Jpeg)
         && (doc.mode != photocraft_doc::ColorMode::Grayscale || caps.layouts.iter().any(|l| l.is_gray()))
@@ -292,7 +301,7 @@ pub(crate) fn saves_flat_in_place(doc: &Document, path: &str) -> bool {
             photocraft_color::SampleType::U16 => photocraft_codecs::SampleType::U16,
             photocraft_color::SampleType::F32 => photocraft_codecs::SampleType::F32,
         })
-        && (doc.icc_profile.is_none() || caps.icc)
+        && keeps_profile
         && doc.channels.is_empty()
         && matches!(doc.mode, photocraft_doc::ColorMode::Rgb | photocraft_doc::ColorMode::Grayscale)
         // Last: it may read every tile.
@@ -528,8 +537,8 @@ pub struct ExternalVectorSource {
 pub type OpenExternalSvgFn = Box<dyn FnMut(ExternalSvgEditor, ExternalVectorSource) -> Result<Box<dyn ExternalSvgSession>, String>>;
 /// Shared queue of (file name, bytes) delivered asynchronously.
 pub type Inbox = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
-/// Shared queue of browser canvas drops with the document captured at the drop event.
-pub type PlaceInbox = std::sync::Arc<std::sync::Mutex<Vec<(photocraft_doc::DocId, String, Vec<u8>)>>>;
+/// Shared queue of browser canvas drops with the document and artboard target captured at the drop event.
+pub type PlaceInbox = std::sync::Arc<std::sync::Mutex<Vec<(photocraft_doc::DocId, String, Vec<u8>, Option<crate::file_open::CanvasDropTarget>)>>>;
 
 /// Read the saved preferences text (`None` when there is none yet).
 pub type LoadTextFn = Box<dyn FnMut() -> Option<String>>;
@@ -695,10 +704,16 @@ pub struct Services {
     /// an automation-driven [`PhotocraftApp::run`] runs, so a local play of a recorded `file.*` step still works.
     pub automation_authorize: Option<AutomationAuthorizeFn>,
     /// The control server agents reach the open window through while the person lets them in
-    /// (Preferences › Integrations, or `--control` for the whole run). `None` on the web and in
-    /// tests that don't set it.
+    /// (Preferences › Integrations, or `--control` for the whole run). `None` on the web, in
+    /// nightly builds, in tests that don't set it, and in a desktop window whose launch couldn't
+    /// start a control server that only environment variables asked for (#35237).
     #[cfg(not(target_arch = "wasm32"))]
     pub agent_link: Option<craft::automation::agents::AgentLink>,
+    /// Why [`Self::agent_link`] is `None` when the person can do something about it, in English
+    /// (translated when shown): [`CONTROL_SERVER_FAILED`]. The Agents page and Window › Agent show
+    /// it. `None` otherwise, and with a link.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub agent_link_problem: Option<&'static str>,
     /// The ArtCraft Launcher's agents switch behind the suite's `AI-MCP` flag, watched on its own
     /// thread. `None` is no flag and no launcher (the web, tests that don't set it).
     #[cfg(not(target_arch = "wasm32"))]
@@ -833,7 +848,25 @@ pub struct Services {
     pub at_exit: Option<AtExitFn>,
 }
 
+/// The [`Services::agent_link_problem`] of a launch that couldn't start the control server only
+/// environment variables asked for (#35237); the startup notice says it too.
+#[cfg(not(target_arch = "wasm32"))]
+pub const CONTROL_SERVER_FAILED: &str = tl_en!(
+    "The control server that the environment variables asked for couldn't start. Agents can connect again once you fix or remove those variables and restart PhotoCraft."
+);
+
 impl Services {
+    /// The agent link's status. Without a link, its problem is [`Self::agent_link_problem`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn agent_link_status(&self) -> craft::automation::agents::AgentLinkStatus {
+        if let Some(link) = &self.agent_link {
+            return link.status().clone();
+        }
+        let mut status = craft::automation::agents::AgentLinkStatus::default();
+        status.problem = self.agent_link_problem.map(|why| craft::automation::agents::LinkProblem::App(tl!(why).to_owned()));
+        status
+    }
+
     /// Install the automation services (see [`AutomationServices`]).
     pub fn set_automation(&mut self, a: AutomationServices) {
         self.automation_generation = self.automation_generation.wrapping_add(1);

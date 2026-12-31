@@ -102,11 +102,18 @@ pub fn begin(app: &mut PhotocraftApp, alt: bool, of: DragOf) {
 /// [`DUPLICATE_THRESHOLD`] of an ⌥-drag of layers duplicates them. Once per drag, even if
 /// duplicating failed.
 pub fn moved(app: &mut PhotocraftApp, screen_len: f64) {
-    let m = &app.move_mods;
-    if m.active && m.alt && m.of != DragOf::Pixels && m.copy.is_none() && screen_len >= DUPLICATE_THRESHOLD {
+    if copy_pending(app) && screen_len >= DUPLICATE_THRESHOLD {
         app.move_mods.copy = duplicate(app).and_then(|_| DragCopy::made(app));
         app.move_mods.alt = false;
     }
+}
+
+/// The Move drag in progress is an ⌥-drag of layers whose copy is still to be made (the pointer has
+/// not moved [`DUPLICATE_THRESHOLD`] yet). The copy makes a new revision, so a preview of the
+/// original layers built now would be thrown away at once.
+pub(crate) fn copy_pending(app: &PhotocraftApp) -> bool {
+    let m = &app.move_mods;
+    m.active && m.alt && m.of != DragOf::Pixels && m.copy.is_none()
 }
 
 /// The pointer reflects the pending copy, then the latched duplication for the whole drag.
@@ -307,9 +314,13 @@ pub fn nudge(app: &mut PhotocraftApp, dx: f64, dy: f64, duplicate_first: bool) {
 /// (⇧ 10 px) through `select.transformSelection`, a run of presses being one history step
 /// (`nudge_bundle`); the pixels stay put. A floating piece (⌘-dragged pixels) moves instead, like
 /// a plain drag on it. Not while a polygon or a Magnetic Lasso border is open (`outline_open`).
+/// Content-Aware Move's arrows do the same (#33336), except while its Transform On Drop box is up:
+/// they are the box's then, and a nudge of the selection behind it would discard the box.
 /// Returns true when a key was used.
 fn selection_arrow_keys(app: &mut PhotocraftApp, direction: egui::Vec2, mods: Mods, time: f64, outline_open: bool) -> bool {
-    if !crate::canvas::tool_feedback::is_selection_tool(app.ui.tool) || outline_open || mods.cmd || mods.ctrl {
+    let tool = app.ui.tool;
+    let nudges = crate::canvas::tool_feedback::is_selection_tool(tool) || (tool == Tool::ContentAwareMove && !crate::cam_transform::active(app));
+    if !nudges || outline_open || mods.cmd || mods.ctrl {
         return false;
     }
     let floating = app.session.active().is_some_and(|st| photocraft_engine::float_cmds::floating(st).is_some());

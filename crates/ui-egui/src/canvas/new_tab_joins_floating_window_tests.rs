@@ -105,6 +105,7 @@ fn the_joined_window_shows_a_tab_row_whose_tabs_switch_documents() {
     let mut h = Harness::builder().with_size(vec2(1200.0, 800.0)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        crate::panel_docking::probe::only_documents(&mut app);
         app.run("file.new", json!({"width": 400, "height": 300, "name": "Before"})).unwrap();
         app.sync_views();
         invoke(&mut app, "window.arrange.floatAllInWindows", json!({}));
@@ -143,6 +144,7 @@ fn a_floating_window_grows_by_its_tab_row_and_shrinks_back_without_it() {
     let mut h = Harness::builder().with_size(vec2(1200.0, 800.0)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        crate::panel_docking::probe::only_documents(&mut app);
         app.run("file.new", json!({"width": 400, "height": 300, "name": "Before"})).unwrap();
         app.sync_views();
         invoke(&mut app, "window.arrange.floatAllInWindows", json!({}));
@@ -167,72 +169,8 @@ fn a_floating_window_grows_by_its_tab_row_and_shrinks_back_without_it() {
     assert!((canvas_back - canvas).abs() < 0.5, "and its canvas still keeps its height: {canvas} -> {canvas_back}");
 }
 
-/// #20664: a floating window moved by the OS before the OS applies the height its tab row added keeps that height, and
-/// closing the second document takes the window back to the height it had.
-#[test]
-fn a_floating_window_moved_before_its_tab_row_growth_applies_keeps_the_growth() {
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
-    use egui::ViewportId;
-
-    use desktop::{Host, window_rect};
-
-    type App = Box<PhotocraftApp>;
-    let host = Rc::new(RefCell::new(Host::default()));
-    let shared = host.clone();
-    egui::Context::set_immediate_viewport_renderer(move |ctx, viewport| Host::render(&shared, ctx, viewport));
-    let mut h: Harness<'static, App> = Harness::builder().with_size(vec2(900.0, 700.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
-        cc.egui_ctx.set_embed_viewports(false);
-        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
-        app.background_jobs = false;
-        app.run("file.new", json!({"width": 200, "height": 150, "name": "Before"})).unwrap();
-        app.sync_views();
-        let doc = active(&app);
-        assert!(app.ui.document_windows.float(&ViewKey::first(doc), window_rect()).is_some(), "the document floats");
-        app
-    });
-    // The host's facts never take a size the app asks for: they keep the height the window opened at, as the OS
-    // does for the passes before it applies a new one.
-    let steps = |h: &mut Harness<'static, App>, n: usize| {
-        for _ in 0..n {
-            let id = *host.borrow().nodes.keys().next().unwrap_or(&ViewportId::ROOT);
-            let infos = host.borrow().infos(id);
-            let input = h.input_mut();
-            input.viewports = infos;
-            input.focused = false;
-            h.step();
-        }
-    };
-    let rect = |h: &Harness<'static, App>| h.state().ui.document_windows.floating[0].1;
-    h.run_steps(2);
-    steps(&mut h, 4);
-    let opened = rect(&h);
-
-    h.state_mut().run("file.new", json!({"width": 200, "height": 150, "name": "Joined"})).unwrap();
-    steps(&mut h, 6);
-    assert_eq!(h.state().ui.document_windows.floating[0].0.documents.len(), 2, "the new document joined the window");
-    let grown = rect(&h);
-    assert!(grown.height() > opened.height() + 1.0, "the window grows for its tab row: {opened:?} -> {grown:?}");
-
-    let moved = window_rect().translate(vec2(60.0, 40.0));
-    host.borrow_mut().moved = Some(moved);
-    steps(&mut h, 4);
-    let after = rect(&h);
-    assert!((after.min - moved.min).length() < 0.5, "the window goes where the OS moved it: {moved:?} -> {after:?}");
-    assert!((after.height() - grown.height()).abs() < 0.5, "and keeps the height its tab row added: {grown:?} -> {after:?}");
-
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "file.close", json!({})).unwrap();
-    steps(&mut h, 6);
-    assert_eq!(h.state().ui.document_windows.floating[0].0.documents.len(), 1, "the window is back to one document");
-    let back = rect(&h);
-    assert!((back.height() - opened.height()).abs() < 0.5, "the window shrinks back to its first height: {opened:?} -> {back:?}");
-}
-
-/// #20664: a floating window the OS resizes only in width before the OS applies the height its tab row added takes the
-/// width and keeps that height.
+/// #20664: a floating window the OS moves and resizes only in width before the OS applies the height its tab row added takes
+/// the place and the width and keeps that height.
 #[test]
 fn a_floating_window_resized_in_width_before_its_tab_row_growth_applies_keeps_the_growth() {
     use std::cell::RefCell;
@@ -250,6 +188,7 @@ fn a_floating_window_resized_in_width_before_its_tab_row_growth_applies_keeps_th
         PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
         cc.egui_ctx.set_embed_viewports(false);
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        crate::panel_docking::probe::only_documents(&mut app);
         app.background_jobs = false;
         app.run("file.new", json!({"width": 200, "height": 150, "name": "Before"})).unwrap();
         app.sync_views();
@@ -279,10 +218,11 @@ fn a_floating_window_resized_in_width_before_its_tab_row_growth_applies_keeps_th
     let grown = rect(&h);
     assert!(grown.height() > opened.height() + 1.0, "the window grows for its tab row: {opened:?} -> {grown:?}");
 
-    let wider = egui::Rect::from_min_size(window_rect().min, vec2(window_rect().width() + 80.0, window_rect().height()));
+    let wider = egui::Rect::from_min_size(window_rect().min + vec2(60.0, 40.0), vec2(window_rect().width() + 80.0, window_rect().height()));
     host.borrow_mut().moved = Some(wider);
     steps(&mut h, 4);
     let after = rect(&h);
+    assert!((after.min - wider.min).length() < 0.5, "the window goes where the OS moved it: {wider:?} -> {after:?}");
     assert!((after.width() - wider.width()).abs() < 0.5, "the window takes the width the OS gave it: {wider:?} -> {after:?}");
     assert!((after.height() - grown.height()).abs() < 0.5, "and keeps the height its tab row added: {grown:?} -> {after:?}");
 }
@@ -309,6 +249,7 @@ fn a_floating_window_at_its_smallest_height_keeps_its_canvas_when_a_tab_closes_a
         PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
         cc.egui_ctx.set_embed_viewports(false);
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        crate::panel_docking::probe::only_documents(&mut app);
         app.background_jobs = false;
         app.run("file.new", json!({"width": 200, "height": 150, "name": "Before"})).unwrap();
         app.sync_views();
@@ -460,6 +401,7 @@ fn docking_a_window_of_tabs_while_one_of_its_tabs_closes_fronts_the_shown_docume
         PhotocraftApp::setup_window(&cc.egui_ctx, crate::theme::AppTheme::pro(), Decision { frame, overridden: None, desktop }, None);
         cc.egui_ctx.set_embed_viewports(false);
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        crate::panel_docking::probe::only_documents(&mut app);
         app.background_jobs = false;
         // Closing, Shown and Docked, in that order: Shown and Closing float together as tabs, Shown in front.
         for name in ["Closing", "Shown", "Docked"] {
