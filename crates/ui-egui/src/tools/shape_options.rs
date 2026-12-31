@@ -184,7 +184,8 @@ pub(crate) fn edit_selected_shapes(app: &mut PhotocraftApp, active: LayerId, pat
     let Some(st) = app.session.active() else { return Ok(()) };
     let targets: Vec<(LayerId, Option<f32>)> = st
         .selected_layers()
-        .into_iter()
+        .iter()
+        .copied()
         .filter_map(|id| {
             let LayerContent::Shape(sh) = &st.doc.layer(id)?.content else { return None };
             let locks = st.doc.effective_locks(id);
