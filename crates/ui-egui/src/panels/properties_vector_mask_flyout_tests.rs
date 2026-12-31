@@ -1,3 +1,6 @@
+use craft::behavior::SelectionChange;
+use craft::layers::ui::panel::{LayerSelect, LayersEvent};
+use craft::layers::ui::tree::LayerPart;
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use egui::accesskit::Role;
@@ -7,6 +10,7 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::input::shortcut_dispatch::tests::app_harness;
+use crate::panels::layers_events::apply_layers_events;
 use crate::panels::registry;
 
 /// 800 x 600 px RGB 8-bit document with a filled layer 100,100..400,400 and a vector mask rect 200,150..350,300,
@@ -186,6 +190,36 @@ fn the_mask_tab_of_a_new_invert_or_posterize_layer_lists_the_vector_mask_entries
             assert_eq!(held_enabled(&h, "propertiesPanel:loadVectorMask:add"), Some(shows_mask), "{kind}, {tab} tab");
             assert_eq!(h.state().ui.properties_layer, layer, "{kind}: the tabs stay");
         }
+    }
+}
+
+/// The vector mask's thumbnail switches a new Invert or Posterize layer's Properties to the mask, so its entries are
+/// listed, even when the layer also has a pixel mask and the marker was set by its creation.
+#[test]
+fn clicking_the_vector_mask_thumbnail_of_a_new_invert_or_posterize_layer_lists_the_vector_mask_entries() {
+    for kind in ["invert", "posterize"] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+        app.run(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
+        let id = app.session.active().unwrap().active_layer.unwrap();
+        assert!(app.session.active().unwrap().doc.layer(id).unwrap().mask.is_some(), "{kind}: the layer has its default pixel mask");
+        app.run("layer.vectorMask.revealAll", json!({})).unwrap();
+        let ctx = app.ctx().clone();
+        let click = |app: &mut PhotocraftApp, part: Option<LayerPart>| {
+            let select = LayerSelect::new(SelectionChange::Set(vec![id]), part);
+            apply_layers_events(app, &ctx, vec![LayersEvent::Select(select)]);
+        };
+        // A row click targets the pixel mask again, keeping the tabs.
+        click(&mut app, None);
+        assert!(app.ui.mask_target && !app.ui.vector_mask_target, "{kind}: the pixel mask is targeted");
+        assert_eq!(app.ui.properties_layer, Some(id.0), "{kind}: Properties still shows the layer's tabs");
+        assert!(enabled_vector_ids(&app).is_empty(), "{kind}: the pixel mask is shown, so the vector mask entries are greyed");
+
+        click(&mut app, Some(LayerPart::VectorMask));
+        assert!(app.ui.vector_mask_target, "{kind}: the vector mask is targeted");
+        assert_eq!(app.ui.properties_layer, None, "{kind}: the thumbnail shows the mask controls");
+        assert_eq!(flyout_ids(&app).len(), 3, "{kind}: the vector mask is shown");
+        assert_eq!(enabled_vector_ids(&app).len(), 3, "{kind}: the entries are live with it");
     }
 }
 
