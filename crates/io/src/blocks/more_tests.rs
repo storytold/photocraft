@@ -346,6 +346,18 @@ fn smart_transform_with_a_degenerate_warp_box_uses_the_source_rect() {
     assert_eq!(placed_frame(None, 50.0, 25.0), [0.0, 0.0, 50.0, 25.0]);
 }
 
+/// An identity custom warp is read back as no warp, so both placements frame the source rect
+/// for it, even when its control box is not the source rect.
+#[test]
+fn an_identity_custom_warp_frames_the_source_rect() {
+    use photocraft_geom::warp::{BezierMesh, Warp, WarpStyle};
+    let mut warp = Warp::preset(WarpStyle::Custom, 0.0, [-10.0, -5.0, 60.0, 30.0]);
+    warp.mesh = Some(BezierMesh::identity([-10.0, -5.0, 60.0, 30.0], 1, 1));
+    assert!(warp.is_identity());
+    assert_eq!(placed_frame(Some(&warp), 50.0, 25.0), [0.0, 0.0, 50.0, 25.0]);
+    assert_eq!(perspective_frame(Some(&warp), 50.0, 25.0), [0.0, 0.0, 50.0, 25.0]);
+}
+
 /// A `SoLd` placed on `quad` (`Trnf` and `nonAffineTransform`) for a 1000 × 1000 source,
 /// warped by `warp`.
 fn sold_placed(quad: [f64; 8], warp: Descriptor) -> Vec<u8> {

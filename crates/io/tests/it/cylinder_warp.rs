@@ -49,10 +49,10 @@ fn render(sm: &SmartObject) -> Surface {
             Rect::new(0, 0, 100, 100),
             &photocraft_algo::transform::Homography(*p),
             sm.warp.as_ref(),
-            sm.placed_size,
+            sm.placed_size(),
             sm.sampling(),
         ),
-        None => photocraft_algo::warp::place_source_sampled(&src, Rect::new(0, 0, 100, 100), &sm.transform, sm.warp.as_ref(), sm.placed_size, sm.sampling()),
+        None => photocraft_algo::warp::place_source_sampled(&src, Rect::new(0, 0, 100, 100), &sm.transform, sm.warp.as_ref(), sm.placed_size(), sm.sampling()),
     }
     .unwrap()
 }

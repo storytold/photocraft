@@ -669,12 +669,12 @@ fn a_named_preset_warp_in_placed_units_round_trips_the_sold() {
     use photocraft_geom::warp::{Warp, WarpStyle};
     let mut doc = fixture();
     let sm = smart_mut(&mut doc.layers[0]);
-    sm.placed_size = Some((1.0, 1.0));
+    sm.placed_size = Some(Box::new((1.0, 1.0)));
     sm.warp = Some(Warp::preset(WarpStyle::Arc, 30.0, [0.0, 0.0, 1.0, 1.0]));
 
     let (before, back) = round_trip(&doc, "psd");
     let sm = smart(&back, "original");
-    assert_eq!(sm.placed_size, Some((1.0, 1.0)));
+    assert_eq!(sm.placed_size(), Some((1.0, 1.0)));
     assert_eq!(sm.warp.as_ref().map(|w| w.style), Some(WarpStyle::Arc));
 
     let (again, _) = round_trip(&back, "psd");
@@ -691,16 +691,16 @@ fn a_changed_placed_size_rewrites_the_sold_sz() {
     let old = sold(&before, "original");
     assert_eq!(smart_map::stored_size(&old.descriptor), Some((2.0, 2.0)));
     let sm = smart_mut(&mut doc.layers[0]);
-    assert_eq!(sm.placed_size, Some((2.0, 2.0)));
+    assert_eq!(sm.placed_size(), Some((2.0, 2.0)));
     let original_raw = sm.psd_raw.clone().unwrap();
-    sm.placed_size = Some((4.0, 4.0));
+    sm.placed_size = Some(Box::new((4.0, 4.0)));
 
     let (after, back) = round_trip(&doc, "psd");
     let now = sold(&after, "original");
     assert_eq!(smart_map::stored_size(&now.descriptor), Some((4.0, 4.0)));
     let rec = after.layers().iter().find(|l| l.name() == "original").unwrap();
     assert_ne!(rec.block(b"SoLd").unwrap().data, *original_raw, "a stale `Sz` was copied verbatim");
-    assert_eq!(smart(&back, "original").placed_size, Some((4.0, 4.0)));
+    assert_eq!(smart(&back, "original").placed_size(), Some((4.0, 4.0)));
 }
 
 /// Shared annotation refusal preserves the established smart-source fallback policy:

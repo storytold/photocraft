@@ -145,7 +145,8 @@ fn visit(dir: &Path, root: &Path, found: &mut Vec<String>) {
 
 #[test]
 fn code_the_web_build_runs_reads_no_std_clock() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+    let root = Path::new(&manifest_dir).join("src");
     let mut found = Vec::new();
     visit(&root, &root, &mut found);
     assert!(found.is_empty(), "read web_time's Instant or SystemTime here; std's panics on the web:\n{}", found.join("\n"));

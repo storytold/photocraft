@@ -21,8 +21,9 @@ pub(super) fn has_shape_fill(s: &Session) -> std::result::Result<(), String> {
     active_shape(s)?.fill.as_ref().map(|_| ()).ok_or_else(|| "shape has no fill".into())
 }
 
+/// A shape without a stroke can be copied too: the copy holds "no stroke".
 pub(super) fn has_shape_stroke(s: &Session) -> std::result::Result<(), String> {
-    active_shape(s)?.stroke.as_ref().map(|_| ()).ok_or_else(|| "shape has no stroke".into())
+    active_shape(s).map(|_| ())
 }
 
 /// Whether the locks keep a shape layer's fill and stroke as they are.
@@ -66,15 +67,15 @@ pub(super) fn copy_shape_fill(s: &mut Session, _p: &Value) -> Result<Value> {
 
 pub(super) fn copy_shape_stroke(s: &mut Session, _p: &Value) -> Result<Value> {
     let shape = active_shape(s).map_err(EngineError::Other)?;
-    let stroke = shape.stroke.clone().ok_or_else(|| EngineError::Other("shape has no stroke".into()))?;
-    s.path_stroke_clipboard = Some((stroke, shape.use_aligned_rendering));
+    s.path_stroke_clipboard = Some((shape.stroke.clone(), shape.use_aligned_rendering));
     Ok(Value::Null)
 }
 
 pub(super) fn paste_shape_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let fill = s.path_fill_clipboard.clone().ok_or_else(|| EngineError::Other("no shape fill copied".into()))?;
     let id = layer_id(s, p)?;
-    with_shape(s, id, "Paste Fill", |shape, _| {
+    // The reference names the step "Set Shape Layer Fill"; the menu entry stays Paste Fill (#27738).
+    with_shape(s, id, "Set Shape Layer Fill", |shape, _| {
         shape.fill = Some(fill);
         Ok(())
     })?;
@@ -85,7 +86,7 @@ pub(super) fn paste_shape_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     let (stroke, use_aligned_rendering) = s.path_stroke_clipboard.clone().ok_or_else(|| EngineError::Other("no shape stroke copied".into()))?;
     let id = layer_id(s, p)?;
     with_shape(s, id, "Paste Complete Stroke", |shape, _| {
-        shape.stroke = Some(stroke);
+        shape.stroke = stroke;
         shape.use_aligned_rendering = use_aligned_rendering;
         Ok(())
     })?;
@@ -170,9 +171,13 @@ pub(crate) fn translate_vectors_wrapped(doc: &Document, l: &mut Layer, dx: f64, 
 
 /// Moves a shape by `(dx, dy)`. A whole-pixel move shifts the rendered pixels as they are, so a
 /// shape from a PSD keeps Photoshop's anti-aliasing (as moved type does). The render is cut at
-/// the canvas, so a shape reaching past it renders again, as does a fractional move.
+/// the canvas, so a shape reaching past it renders again, as does a fractional move, and so does
+/// a shape painted with an unlinked pattern: that pattern stays where the document tiles it while
+/// the shape moves over it.
 pub(crate) fn shift_shape(doc: &Document, sh: &mut ShapeLayer, dx: f64, dy: f64) {
     transform_shape(sh, &Affine::translate(dx, dy));
+    let unlinked = |f: &Fill| matches!(f, Fill::Pattern { link: false, .. });
+    let fixed_paint = sh.fill.as_ref().is_some_and(unlinked) || sh.stroke.as_ref().is_some_and(|s| unlinked(&s.paint));
     let whole = |v: f64| (v.fract() == 0.0 && v.abs() <= f64::from(i32::MAX)).then_some(v as i32);
     let canvas = doc.bounds();
     let inside = sh.cache.as_ref().is_some_and(|c| {
@@ -188,7 +193,7 @@ pub(crate) fn shift_shape(doc: &Document, sh: &mut ShapeLayer, dx: f64, dy: f64)
             && (y1 + stroke_pad) < canvas.y1 as f64
     });
     match (&mut sh.cache, whole(dx), whole(dy)) {
-        (Some(c), Some(dx), Some(dy)) if inside && stays_inside => *c = crate::layer_multi_cmds::shift_surface(c, dx, dy),
+        (Some(c), Some(dx), Some(dy)) if inside && stays_inside && !fixed_paint => *c = crate::layer_multi_cmds::shift_surface(c, dx, dy),
         _ => refresh_shape(doc, sh),
     }
 }
@@ -249,6 +254,30 @@ pub fn line_frame_size(live: &LiveShape) -> Option<(f64, f64)> {
     line_frame(live).map(|f| (f.length, f.thickness))
 }
 
+/// The smallest W and H (length and thickness, as [`line_frame_size`] measures them) a resize with
+/// [`line_frame_scale`] can give a live line and keep it live: a line with an arrowhead can't be
+/// shorter than 1 px, or its arrowheads shorter or narrower than 0.1 px (the shaft has no minimum),
+/// as the live line is drawn with those minimums. `(0, 0)` for a line with no arrowhead;
+/// `None` for another live shape or a degenerate line.
+pub fn line_frame_min_size(live: &LiveShape) -> Option<(f64, f64)> {
+    let LineFrame { length, thickness, .. } = line_frame(live)?;
+    match live {
+        LiveShape::ArrowLine { start, end, width, length: head, .. } if *start || *end => {
+            let along = (1.0 / length).max(0.1 / head);
+            let across = 0.1 / width;
+            Some((length * along, thickness * across))
+        }
+        _ => Some((0.0, 0.0)),
+    }
+}
+
+/// Whether [`transform_shape`] keeps `live` a live shape under `a`.
+fn keeps_live(live: &LiveShape, a: &Affine) -> bool {
+    let mut sh = ShapeLayer { live: Some(live.clone()), ..ShapeLayer::default() };
+    transform_shape(&mut sh, a);
+    sh.live.is_some()
+}
+
 /// The transform that resizes a live line in its own rotated frame to `new_length` (W) by
 /// `new_thickness` (H), for `shape.edit {"transform": m}` (#13250; the Properties Transform of a
 /// line, #13265, builds on it). Along the line it scales about the start, so the start stays put
@@ -280,12 +309,204 @@ pub fn line_frame_scale(live: &LiveShape, new_length: f64, new_thickness: f64) -
     let pivot = [from[0] - thickness / 2.0 * n[0], from[1] - thickness / 2.0 * n[1]];
     let e = pivot[0] - (a * pivot[0] + b * pivot[1]);
     let f = pivot[1] - (b * pivot[0] + d * pivot[1]);
-    let m = [a, b, b, d, e, f];
+    let m = Affine { m: [a, b, b, d, e, f] };
+    if !m.m.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    // A size the live line can't be drawn at (an arrowhead under 0.1 px, [`line_frame_min_size`])
+    // would leave the outline resized but drop its live controls: no edit. A line that is
+    // already not drawable that way resizes as before.
+    (keeps_live(live, &m) || !keeps_live(live, &Affine::IDENTITY)).then_some(m)
+}
+
+/// The shortest a drag of an end makes a line, in pixels: as short as one with an arrowhead can be.
+const MIN_DRAGGED_LENGTH: f64 = 1.0;
+
+/// The shortest a drag of an end or a `scaleLength` makes `live`, `old` pixels long: 1 px or
+/// [`line_frame_min_size`], whichever is longer, and no longer than it is.
+fn shortest_dragged(live: &LiveShape, old: f64) -> f64 {
+    line_frame_min_size(live).map_or(0.0, |(min, _)| min).max(MIN_DRAGGED_LENGTH).min(old)
+}
+
+/// A live line made `factor` times as long along its own direction (`shape.edit` `scaleLength`), with the point `keep`
+/// names staying: "from", "to" or "middle". The weight and the arrowhead width stay; with an arrowhead on, its length
+/// scales with the line, past the 50,000 px an explicit length is held to, as a box transform scales it, and never under
+/// 0.1 px. It stops at [`shortest_dragged`].
+///
+/// `None` for another live shape, a degenerate line, another `keep`, or a result that is not finite. Never panics.
+fn line_length_scaled(live: &LiveShape, factor: f64, keep: &str) -> Option<LiveShape> {
+    let LineFrame { from: start, u, length: old, .. } = line_frame(live)?;
+    let new = (old * factor).max(shortest_dragged(live, old));
+    let scale = new / old;
+    // Where the new start is along the line, from the old one.
+    let first = match keep {
+        "from" => 0.0,
+        "to" => old - new,
+        "middle" => (old - new) / 2.0,
+        _ => return None,
+    };
+    if !scale.is_finite() {
+        return None;
+    }
+    let mut line = live.clone();
+    // The same length: the ends stay exactly as they are, not recomputed.
+    if (scale - 1.0).abs() < 1e-9 {
+        return Some(line);
+    }
+    let point = |d: f64| [start[0] + u[0] * d, start[1] + u[1] * d];
+    match &mut line {
+        LiveShape::Line { from, to, .. } => (*from, *to) = (point(first), point(first + new)),
+        LiveShape::ArrowLine { from, to, start, end, length: head, .. } => {
+            (*from, *to) = (point(first), point(first + new));
+            if *start || *end {
+                *head = (*head * scale).max(0.1);
+                if !head.is_finite() {
+                    return None;
+                }
+            }
+        }
+        _ => return None,
+    }
+    Some(line)
+}
+
+/// A live line whose end (`to`, or `from` when `moves_to` is false) is dragged to `at` (#33235): it only gets longer or
+/// shorter. The end goes to the projection of `at` on the line and the other end stays, or with `centred` (Alt) the
+/// midpoint stays and both ends move. A drag up to or past the other end stops at 1 px or at [`line_frame_min_size`],
+/// whichever is longer; a line that is shorter already gets no shorter.
+///
+/// Gives the line as dragged and the `shape.edit` `scaleLength` that makes it. That is relative to the line, so a
+/// recorded drag resizes the line it plays on rather than moving it to the recorded ends.
+///
+/// `None` (no edit) for another live shape, a degenerate line, a point that is not finite, or an end that does not
+/// move. Never panics.
+pub fn line_end_dragged(live: &LiveShape, moves_to: bool, at: [f64; 2], centred: bool) -> Option<(LiveShape, Value)> {
+    let LineFrame { from: start, u, length: old, .. } = line_frame(live)?;
+    let along = (at[0] - start[0]) * u[0] + (at[1] - start[1]) * u[1];
+    // The dragged end's distance from the end that stays.
+    let reach = if moves_to { along } else { old - along };
+    let wanted = if centred { 2.0 * reach - old } else { reach };
+    if !wanted.is_finite() {
+        return None;
+    }
+    let factor = wanted.max(shortest_dragged(live, old)) / old;
+    if (factor - 1.0).abs() < 1e-9 {
+        return None;
+    }
+    let keep = match (centred, moves_to) {
+        (true, _) => "middle",
+        (false, true) => "from",
+        (false, false) => "to",
+    };
+    Some((line_length_scaled(live, factor, keep)?, json!({"factor": factor, "keep": keep})))
+}
+
+/// The thinnest a drag of a side or a `scaleThickness` makes a line, in pixels: as an arrowhead can be.
+const MIN_DRAGGED_THICKNESS: f64 = 0.1;
+
+/// `factor` for a line `old` px thick, held so that the line gets no thinner than [`MIN_DRAGGED_THICKNESS`], or than it is.
+fn held_thickness_factor(old: f64, factor: f64) -> f64 {
+    let held = factor.abs().max(MIN_DRAGGED_THICKNESS.min(old) / old);
+    // Not `signum`: a drag exactly onto what stays gives 0 or -0, and neither went past it.
+    if factor < 0.0 { -held } else { held }
+}
+
+/// A live line made `factor` times as thick across its own direction (`shape.edit` `scaleThickness`), with the side
+/// `keep` names staying, looking from the start to the end: "left", "right", or "middle" for the line itself. The weight
+/// scales, and with an arrowhead on its width; the lengths stay. A negative factor puts the line on the other side of the
+/// side that stays. The weight and the arrowhead width each stop at 0.1 px, or stay when they are thinner already.
+///
+/// `None` for another live shape, a degenerate line, one with no thickness, a factor of 0, another `keep`, or a result
+/// that is not finite. Never panics.
+fn line_thickness_scaled(live: &LiveShape, factor: f64, keep: &str) -> Option<LiveShape> {
+    let LineFrame { n, thickness: old, .. } = line_frame(live)?;
+    if old <= 1e-12 || factor == 0.0 {
+        return None;
+    }
+    let factor = held_thickness_factor(old, factor);
+    let scaled = |size: f64| (size * factor.abs()).max(size.min(MIN_DRAGGED_THICKNESS));
+    // Where the line goes across itself. `n` points to its right.
+    let across = match keep {
+        "left" => (factor - 1.0) * old / 2.0,
+        "right" => (1.0 - factor) * old / 2.0,
+        "middle" => 0.0,
+        _ => return None,
+    };
+    if !factor.is_finite() || !across.is_finite() {
+        return None;
+    }
+    let mut line = live.clone();
+    let point = |p: [f64; 2]| [p[0] + n[0] * across, p[1] + n[1] * across];
+    match &mut line {
+        LiveShape::Line { from, to, weight } => (*from, *to, *weight) = (point(*from), point(*to), scaled(*weight)),
+        LiveShape::ArrowLine { from, to, weight, start, end, width, .. } => {
+            (*from, *to, *weight) = (point(*from), point(*to), scaled(*weight));
+            if *start || *end {
+                *width = scaled(*width);
+            }
+        }
+        _ => return None,
+    }
+    line_frame(&line).map(|_| line)
+}
+
+/// The map that takes the live line `old` to `new`, the same line resized along or across itself; `turned` when it went
+/// over to the other side of itself. `None` when either is no live line or a number is not finite.
+fn line_resize_map(old: &LiveShape, new: &LiveShape, turned: bool) -> Option<Affine> {
+    let (a, b) = (line_frame(old)?, line_frame(new)?);
+    let along = b.length / a.length;
+    let across = if a.thickness > 1e-12 { b.thickness / a.thickness } else { 1.0 };
+    let across = if turned { -across } else { across };
+    let part = |i: usize, j: usize| along * a.u[i] * a.u[j] + across * a.n[i] * a.n[j];
+    let (xx, xy, yy) = (part(0, 0), part(0, 1), part(1, 1));
+    let m = [xx, xy, xy, yy, b.from[0] - xx * a.from[0] - xy * a.from[1], b.from[1] - xy * a.from[0] - yy * a.from[1]];
     m.iter().all(|v| v.is_finite()).then_some(Affine { m })
 }
 
+/// Where a live line's side handles are: the middle of its left and of its right side, looking from the start to the end,
+/// an arrowhead's width included. `None` for another live shape, a degenerate line, or one with no thickness.
+pub fn line_sides(live: &LiveShape) -> Option<[[f64; 2]; 2]> {
+    let LineFrame { from, u, n, length, thickness } = line_frame(live)?;
+    let at = |across: f64| [from[0] + u[0] * length / 2.0 + n[0] * across, from[1] + u[1] * length / 2.0 + n[1] * across];
+    (thickness > 1e-12).then(|| [at(-thickness / 2.0), at(thickness / 2.0)])
+}
+
+/// A live line whose side handle (the right one, or the left when `right` is false) is dragged to `at` (#33981): it only
+/// gets thicker or thinner. The side goes to where `at` is across the line and the opposite side stays, or with `centred`
+/// (Alt) the line itself stays and both sides move. A drag past what stays makes the line thicker again on that side.
+///
+/// Gives the line as dragged and the `shape.edit` `scaleThickness` that makes it, relative as [`line_end_dragged`]'s.
+///
+/// `None` (no edit) for another live shape, a degenerate line, one with no thickness, a point that is not finite, or a
+/// side that does not move. Never panics.
+pub fn line_side_dragged(live: &LiveShape, right: bool, at: [f64; 2], centred: bool) -> Option<(LiveShape, Value)> {
+    let LineFrame { from, n, thickness: old, .. } = line_frame(live)?;
+    let across = (at[0] - from[0]) * n[0] + (at[1] - from[1]) * n[1];
+    // The dragged side's distance from the line, towards its own side.
+    let reach = if right { across } else { -across };
+    let factor = if centred { 2.0 * reach / old } else { reach / old + 0.5 };
+    if !factor.is_finite() {
+        return None;
+    }
+    // On a slanted line, rounding can put a point exactly on what stays a hair past it.
+    let factor = if factor.abs() < 1e-9 { 0.0 } else { factor };
+    // Held here too, so the recorded factor is the one that was shown.
+    let factor = held_thickness_factor(old, factor);
+    if (factor - 1.0).abs() < 1e-9 {
+        return None;
+    }
+    let keep = match (centred, right) {
+        (true, _) => "middle",
+        (false, true) => "left",
+        (false, false) => "right",
+    };
+    let line = line_thickness_scaled(live, factor, keep)?;
+    (line != *live).then(|| (line, json!({"factor": factor, "keep": keep})))
+}
+
 /// Whether `m` scales a live line only along and across itself (a non-trivial [`line_frame_scale`]):
-/// its direction and normal map onto themselves with positive factors, not both 1.
+/// its direction and normal map onto themselves with positive factors, not both 1, and
+/// [`transform_shape`] keeps the line live under it.
 fn is_line_frame_scale(live: &LiveShape, m: &[f64; 6]) -> bool {
     let Some(LineFrame { u, n, .. }) = line_frame(live) else { return false };
     let [a, b, c, d, _, _] = *m;
@@ -297,10 +518,16 @@ fn is_line_frame_scale(live: &LiveShape, m: &[f64; 6]) -> bool {
         (along.is_finite() && along > 1e-12 && across.abs() <= 1e-9 * along.max(1.0)).then_some(along)
     };
     match (factor(u), factor(n)) {
-        (Some(sa), Some(sp)) => (sa - 1.0).abs() > 1e-12 || (sp - 1.0).abs() > 1e-12,
+        (Some(sa), Some(sp)) => ((sa - 1.0).abs() > 1e-12 || (sp - 1.0).abs() > 1e-12) && keeps_live(live, &Affine { m: *m }),
         _ => false,
     }
 }
+
+/// Relative tolerance of the arrow minimum-size checks in [`transform_shape`] (before and after
+/// the transform): a size equal to [`line_frame_min_size`] can land a few ulps under its minimum
+/// after the scale arithmetic, and is drawn the same once clamped. The renderer uses the same one,
+/// so a line kept live here is still drawn when it is regenerated.
+const MIN_TOL: f64 = vector::shapes::ARROW_MIN_TOLERANCE;
 
 /// Applies an affine transform to a shape's path, keeping the live shape when the transform
 /// is a translation plus axis-aligned scale (otherwise the shape stops being parametric).
@@ -314,13 +541,13 @@ pub fn transform_shape(sh: &mut ShapeLayer, a: &Affine) {
         let original_length = (to[0] - from[0]).hypot(to[1] - from[1]);
 
         if !weight.is_finite()
-            || *weight < 0.1
+            || *weight < 0.0
             || !width.is_finite()
-            || *width < 1.0
+            || *width < 0.1 * (1.0 - MIN_TOL)
             || !length.is_finite()
-            || *length < 1.0
+            || *length < 0.1 * (1.0 - MIN_TOL)
             || !original_length.is_finite()
-            || original_length < 1.0
+            || original_length < 1.0 - MIN_TOL
         {
             sh.live = None;
         }
@@ -443,14 +670,16 @@ pub fn transform_shape(sh: &mut ShapeLayer, a: &Affine) {
         && (*start || *end)
     {
         let line_length = (to[0] - from[0]).hypot(to[1] - from[1]);
+        // A relative tolerance: a size equal to `line_frame_min_size` can land a few ulps under
+        // the minimum after the scale arithmetic, and is drawn the same once clamped.
         if !weight.is_finite()
-            || *weight < 0.1
+            || *weight < 0.0
             || !width.is_finite()
-            || *width < 1.0
+            || *width < 0.1 * (1.0 - MIN_TOL)
             || !length.is_finite()
-            || *length < 1.0
+            || *length < 0.1 * (1.0 - MIN_TOL)
             || !line_length.is_finite()
-            || line_length < 1.0
+            || line_length < 1.0 - MIN_TOL
         {
             sh.live = None;
         }
@@ -559,13 +788,15 @@ fn default_name(kind: &str) -> &'static str {
 }
 
 /// The label of a shape addition (`addTo`): Add Shape, or the tool's own step named by
-/// `addHistoryName`. Only the Polygon tool's press-time operation names its addition ("Polygon
-/// Tool", storytold/photocraft#13320); any other value is refused.
+/// `addHistoryName`. A press-modifier addition takes the tool name; options-bar additions omit it.
 fn addition_history_name(p: &Value, cmd: &str) -> Result<&'static str> {
     match p.get("addHistoryName") {
         None | Some(Value::Null) => Ok("Add Shape"),
+        Some(v) if v.as_str() == Some("Rectangle Tool") => Ok("Rectangle Tool"),
         Some(v) if v.as_str() == Some("Polygon Tool") => Ok("Polygon Tool"),
-        Some(_) => Err(bad(cmd, "`addHistoryName` must be \"Polygon Tool\"")),
+        Some(v) if v.as_str() == Some("Triangle Tool") => Ok("Triangle Tool"),
+        Some(v) if v.as_str() == Some("Ellipse Tool") => Ok("Ellipse Tool"),
+        Some(_) => Err(bad(cmd, "`addHistoryName` must be \"Rectangle Tool\", \"Polygon Tool\", \"Triangle Tool\" or \"Ellipse Tool\"")),
     }
 }
 
@@ -579,8 +810,8 @@ fn aligned_param(cmd: &str, p: &Value) -> Result<Option<bool>> {
 }
 
 /// Creates a shape layer, or adds path components to the shape identified by `addTo`.
-/// Line Tool and Custom Shape Tool additions keep the tool's History name; the Polygon tool's press-time additions take
-/// the one `addHistoryName` names ([`addition_history_name`]). Other shape additions use Add Shape.
+/// Line Tool and Custom Shape Tool additions keep the tool's History name. Rectangle, Polygon, Triangle
+/// and Ellipse press additions use `addHistoryName` ([`addition_history_name`]). Other additions use Add Shape.
 pub(super) fn shape_create(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.create";
     let add_to = p.get("addTo").and_then(Value::as_u64);
@@ -602,7 +833,8 @@ pub(super) fn shape_create(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(target) = add_to {
         let op = p.get("op").and_then(Value::as_str).map_or(Some(PathOp::Combine), op_from).ok_or_else(|| bad(CMD, "unknown `op`"))?;
         let id = LayerId(target);
-        let label = if (kind == "line" && label == "Line Tool") || label == "Custom Shape Tool" { label } else { add_label };
+        // A Line tool drag keeps its step, also when its arrow was joined into one `path` component.
+        let label = if (matches!(kind, "line" | "path") && label == "Line Tool") || label == "Custom Shape Tool" { label } else { add_label };
         with_shape(s, id, label, |sh, _| {
             // An addition keeps the target layer's Align Edges unless the param says otherwise.
             if let Some(enabled) = use_aligned_rendering {
@@ -624,10 +856,12 @@ pub(super) fn shape_create(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
     let mut sh = ShapeLayer { path, fill, stroke, live, use_aligned_rendering: use_aligned_rendering.unwrap_or(false), ..Default::default() };
+    // Several selected layers: above the topmost of them, whichever is active (#33468).
+    let top = s.active().and_then(|st| crate::layer_place::selected_siblings_top(&st.doc, st.selected_layers()));
     let id = s.edit(label, |doc, active| {
         refresh_shape(doc, &mut sh);
         let name = name.unwrap_or_else(|| doc.next_layer_name(default_name(kind)));
-        let id = crate::layer_place::insert_new(doc, *active, Layer::new(name, LayerContent::Shape(sh)), crate::layer_place::Place::AutoEditable);
+        let id = crate::layer_place::insert_new(doc, top.or(*active), Layer::new(name, LayerContent::Shape(sh)), crate::layer_place::Place::AutoEditable);
         *active = Some(id);
         Ok(id)
     })?;
@@ -781,6 +1015,12 @@ fn edit_gradient_stop(sh: &mut ShapeLayer, p: &Value, cmd: &str) -> Result<()> {
     Ok(())
 }
 
+/// The History name of a fill colour changed in Layer Content Options, the same as a Solid Color fill layer's (#27157).
+pub const MODIFY_COLOR_FILL: &str = "Modify Color Fill Layer";
+
+/// The History name of a Freeform Pen stroke, also one that continues a shape.
+const FREEFORM_PEN: &str = "Freeform Pen";
+
 pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.edit";
     if p.get("historyName").is_some_and(|v| !v.is_null() && v.as_str() != Some("Edit Shape")) {
@@ -790,13 +1030,31 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
     let fg = s.tools.foreground;
     let fgc = Color::rgba(fg[0], fg[1], fg[2], fg[3]);
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
+    let resizes = ["scaleLength", "scaleThickness"].iter().any(|key| p.get(*key).is_some_and(|v| !v.is_null()));
     let label = match p.get("stepName") {
         None | Some(Value::Null) => edit_history_name(s, id, p),
         // Path Selection's drag of the whole shape (#13290).
         Some(v) if v.as_str() == Some(super::paths::DRAG_PATHS) => super::paths::DRAG_PATHS,
-        Some(_) => return Err(bad(CMD, "`stepName` must be \"Drag Paths\"")),
+        // Layer Content Options' Color Picker (Solid Color) changing the fill, as a Solid Color fill layer's (#27157).
+        Some(v) if v.as_str() == Some(MODIFY_COLOR_FILL) && p.get("fill").is_some() => MODIFY_COLOR_FILL,
+        // A Freeform Pen stroke that carries the shape's open path on (#33954).
+        Some(v) if v.as_str() == Some(FREEFORM_PEN) && p.get("path").is_some() => FREEFORM_PEN,
+        // The Line tool's end and side handles (#33235, #33981).
+        Some(v) if resizes && v.as_str() == Some(crate::transform_cmds::TRANSFORM_PATH) => crate::transform_cmds::TRANSFORM_PATH,
+        Some(_) => {
+            return Err(bad(
+                CMD,
+                "`stepName` must be \"Drag Paths\", \"Transform Path\" with `scaleLength` or `scaleThickness`, \"Modify Color Fill Layer\" with `fill`, or \"Freeform Pen\" with `path`",
+            ));
+        }
     };
+    let position_locked = s.active().is_some_and(|st| st.doc.effective_locks(id).position);
+    let mask_sampling = crate::transform_cmds::mask_sampling(s);
     with_shape(s, id, label, |sh, layer| {
+        // A locked position refuses a resize of a line, as it refuses the shape tools' box.
+        if resizes && position_locked {
+            return Err(EngineError::Other("shape layer is locked".into()));
+        }
         if let Some(v) = p.get("path") {
             sh.path = parse_path(v).map_err(|e| bad(CMD, e))?;
             sh.live = None;
@@ -820,20 +1078,60 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
             "arrowConcavity",
             "fillsBox",
         ];
-        if geom_keys.iter().any(|k| p.get(*k).is_some()) {
+        let has_geometry = geom_keys.iter().any(|k| p.get(*k).is_some());
+        let scale = |key: &'static str| p.get(key).filter(|v| !v.is_null());
+        let next = if let Some(v) = scale("scaleLength").or_else(|| scale("scaleThickness")) {
+            let across = scale("scaleLength").is_none();
+            if has_geometry
+                || ["path", "move", "transform"].iter().any(|key| p.get(*key).is_some_and(|v| !v.is_null()))
+                || (!across && scale("scaleThickness").is_some())
+            {
+                return Err(bad(CMD, "`scaleLength` and `scaleThickness` go neither together nor with `path`, `move`, `transform` or the shape's geometry"));
+            }
+            let factor = v.get("factor").and_then(Value::as_f64).filter(|f| f.is_finite() && (*f > 0.0 || (across && *f < 0.0)));
+            let sides = if across { ["left", "right", "middle"] } else { ["from", "to", "middle"] };
+            let keep = v.get("keep").and_then(Value::as_str).filter(|k| sides.contains(k));
+            let (Some(factor), Some(keep)) = (factor, keep) else {
+                return Err(bad(
+                    CMD,
+                    if across {
+                        "`scaleThickness` takes a `factor` other than 0 and `keep`: \"left\", \"right\" or \"middle\""
+                    } else {
+                        "`scaleLength` takes a `factor` above 0 and `keep`: \"from\", \"to\" or \"middle\""
+                    },
+                ));
+            };
+            let scaled = if across { line_thickness_scaled } else { line_length_scaled };
+            let resized = sh.live.as_ref().and_then(|live| {
+                let line = scaled(live, factor, keep)?;
+                // About its own middle the line looks the same either way over, so its masks stay the way they are too.
+                let map = line_resize_map(live, &line, factor < 0.0 && keep != "middle")?;
+                Some((line, map))
+            });
+            let (line, map) = resized.ok_or_else(|| bad(CMD, "`scaleLength` and `scaleThickness` need a live line they can resize"))?;
+            // The linked masks go with the line, as with the shape tools' box.
+            if let Some(sampling) = mask_sampling.filter(|_| sh.live.as_ref() != Some(&line)) {
+                crate::transform_cmds::transform_linked_masks(layer, &map, sampling)?;
+            }
+            Some(line)
+        } else if has_geometry {
             let kind = p.get("kind").and_then(Value::as_str).map(str::to_string).or_else(|| sh.live.as_ref().map(|l| live_kind(l).to_string()));
             let kind = kind.ok_or_else(|| bad(CMD, "this shape has no live-shape parameters; pass `kind` or `path`"))?;
             // Explicit radii on a plain rectangle keep it a (now rounded) rectangle.
             let kind = if kind == "rect" && radii(p).is_some_and(|r| r.iter().any(|v| *v > 0.0)) { "roundedRect".to_string() } else { kind };
-            let l = live_from_params(CMD, &kind, p, sh.live.as_ref())?;
-            // A transformed live shape's path may carry nonuniform corner scaling
-            // that its scalar radii cannot represent. Re-entering unchanged values
-            // must not regenerate the outline and silently discard that geometry.
-            if sh.live.as_ref() != Some(&l) {
-                sh.path = vector::shapes::live_path(&l);
-                sh.live = Some(l);
-                sh.psd_raw = None;
-            }
+            Some(live_from_params(CMD, &kind, p, sh.live.as_ref())?)
+        } else {
+            None
+        };
+        // A transformed live shape's path may carry nonuniform corner scaling
+        // that its scalar radii cannot represent. Re-entering unchanged values
+        // must not regenerate the outline and silently discard that geometry.
+        if let Some(l) = next
+            && sh.live.as_ref() != Some(&l)
+        {
+            sh.path = vector::shapes::live_path(&l);
+            sh.live = Some(l);
+            sh.psd_raw = None;
         }
         if let Some(m) = nums::<6>(p, "transform") {
             transform_shape(sh, &Affine { m });
@@ -876,7 +1174,7 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
     if label != "Edit Shape"
         && p.get("coalesce").is_some_and(|k| !k.is_null())
         && let Some(st) = s.active_mut()
-        && st.history.undo_label() == Some("Edit Shape")
+        && st.history.undo_label().unwrap_or(st.history.current_label()) == "Edit Shape"
     {
         st.history.set_current_label(label);
     }
@@ -1064,6 +1362,93 @@ pub(super) fn combine_shapes(s: &mut Session, p: &Value, op: &str, label: &str) 
     shape_edit(s, &with(p, "op", json!(op)))
 }
 
+/// Layer › Round Corners… (#9820).
+const ROUND_CORNERS: &str = "shape.roundCorners";
+
+/// Why Round Corners leaves a live shape alone.
+const LIVE_SHAPE_REFUSAL: &str = "Round Corners works on shape layers drawn as paths; a live shape keeps its own corner radius in Properties";
+
+/// Whether layer `id` is a shape layer Round Corners can edit: one drawn as a path (with the Pen, a custom shape,
+/// combined shapes, converted type), not a live shape (every live shape is refused).
+fn is_path_shape(doc: &Document, id: LayerId) -> bool {
+    doc.layer(id).is_some_and(|l| matches!(&l.content, LayerContent::Shape(sh) if sh.live.is_none()))
+}
+
+/// Round Corners is available while a selected layer is a shape layer drawn as a path.
+pub(super) fn has_path_shape(s: &Session) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    if d.selected_layers().iter().any(|id| is_path_shape(&d.doc, *id)) { Ok(()) } else { Err(LIVE_SHAPE_REFUSAL.into()) }
+}
+
+/// Err unless layer `id` is a shape layer drawn as a path.
+fn check_path_shape(doc: &Document, id: LayerId) -> Result<()> {
+    let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    match &l.content {
+        LayerContent::Shape(sh) if sh.live.is_some() => Err(EngineError::Other(LIVE_SHAPE_REFUSAL.into())),
+        LayerContent::Shape(_) => Ok(()),
+        _ => Err(EngineError::Other(format!("layer {} is {} {} layer, not a shape layer", id.0, l.content.article(), l.content.kind_name()))),
+    }
+}
+
+/// The layers Round Corners edits: `layer`, or every selected shape layer drawn as a path (other selected layers,
+/// live shapes included, are left as they are), with how many corners it rounds. Refused when one is locked or none
+/// has a corner to round, so the command never reports a change it did not make.
+fn round_corner_targets(s: &Session, p: &Value, radius: f64) -> Result<(Vec<LayerId>, usize)> {
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let ids: Vec<LayerId> = if p.get("layer").is_some_and(|v| !v.is_null()) {
+        let id = layer_id(s, p)?;
+        check_path_shape(&d.doc, id)?;
+        vec![id]
+    } else {
+        d.selected_layers().iter().copied().filter(|id| is_path_shape(&d.doc, *id)).collect()
+    };
+    if ids.is_empty() {
+        return Err(EngineError::Other(LIVE_SHAPE_REFUSAL.into()));
+    }
+    let mut corners = 0;
+    for id in &ids {
+        let locks = d.doc.effective_locks(*id);
+        if locks.all || locks.pixels {
+            return Err(EngineError::Other("shape layer is locked".into()));
+        }
+        if let Some(LayerContent::Shape(sh)) = d.doc.layer(*id).map(|l| &l.content) {
+            corners += vector::corners::roundable_corners(&sh.path, radius);
+        }
+    }
+    if corners == 0 {
+        return Err(EngineError::Other("the path has no corner to round: its anchors are smooth, or its segments meet in a straight line".into()));
+    }
+    Ok((ids, corners))
+}
+
+/// Layer › Round Corners… (#9820): every corner anchor of the target shape layers' paths becomes an arc of
+/// `radius` tangent to both of its segments ([`vector::corners::round_path_corners`]), in one History step. The
+/// path is rewritten, so it saves like any edited path.
+pub(super) fn round_corners(s: &mut Session, p: &Value) -> Result<Value> {
+    let radius = match p.get("radius") {
+        None | Some(Value::Null) => return Err(bad(ROUND_CORNERS, "`radius` (px) is required")),
+        Some(v) => v.as_f64().ok_or_else(|| bad(ROUND_CORNERS, "`radius` must be a number (px)"))?,
+    };
+    if !radius.is_finite() || !(1.0..=10000.0).contains(&radius) {
+        return Err(bad(ROUND_CORNERS, "`radius` must be between 1 and 10000 px"));
+    }
+    let (ids, corners) = round_corner_targets(s, p, radius)?;
+    s.edit("Round Corners", |doc, _| {
+        for id in &ids {
+            let l = doc.layer(*id).ok_or(EngineError::NoLayer(*id))?;
+            let LayerContent::Shape(sh) = &l.content else {
+                return Err(EngineError::Other(format!("layer {} is not a shape layer", id.0)));
+            };
+            let mut rounded = ShapeLayer { path: vector::corners::round_path_corners(&sh.path, radius), psd_raw: None, cache: None, ..sh.clone() };
+            vector::flatten::validate_shape(&rounded.path, rounded.stroke.as_ref()).map_err(|e| bad(ROUND_CORNERS, e))?;
+            refresh_shape(doc, &mut rounded);
+            doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?.content = LayerContent::Shape(rounded);
+        }
+        Ok(())
+    })?;
+    Ok(json!({ "layers": ids.iter().map(|id| id.0).collect::<Vec<_>>(), "corners": corners }))
+}
+
 pub(super) fn selection_to_shape(s: &mut Session, p: &Value) -> Result<Value> {
     let tol = f64p(p, "tolerance").or_else(|| f64p(p, "simplifyTolerance")).unwrap_or(2.0).clamp(0.5, 10.0);
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -1130,7 +1515,8 @@ mod arrow_affine_regression_tests {
         let live = LiveShape::ArrowLine { from: [0.0, 0.0], to: [100.0, 0.0], weight: 5.0, start: false, end: true, width: 31.0, length: 31.0, concavity: 0.0 };
         let mut sh = ShapeLayer { path: vector::shapes::live_path(&live), live: Some(live), ..ShapeLayer::default() };
         let mut a = Affine::translate(0.0, 0.0);
-        a.m = [0.01, 0.0, 0.0, 0.01, 0.0, 0.0];
+        // A thousandth: the head (0.031 px) falls under the fields' 0.1 px minimum and the line under 1 px.
+        a.m = [0.001, 0.0, 0.0, 0.001, 0.0, 0.0];
 
         let expected_path = sh.path.transform(&a);
         transform_shape(&mut sh, &a);
@@ -1229,3 +1615,7 @@ mod arrow_affine_regression_tests {
         assert!((perpendicular - 2.0).abs() < 1e-10);
     }
 }
+
+#[cfg(test)]
+#[path = "line_frame_live_tests.rs"]
+mod line_frame_live_tests;

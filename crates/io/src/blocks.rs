@@ -424,16 +424,18 @@ pub(crate) fn gradient_desc_with(stops: &[(f32, Color)], opacity: &[(f32, f32)],
 /// opacity stops likewise, and Smoothness (`Intr`, 0..=4096).
 fn gradient_desc_parts(stops: &[(f32, Color)], mids: &[f32], op: &[(f32, f32)], op_mids: &[f32], intr: f64) -> Descriptor {
     let mid_of = |mids: &[f32], i: usize| i.checked_sub(1).and_then(|k| mids.get(k)).copied().filter(|m| m.is_finite()).unwrap_or(0.5);
+    let clr_at = crate::gradient_bake::psd_locations(&stops.iter().map(|(t, _)| *t).collect::<Vec<_>>());
+    let trn_at = crate::gradient_bake::psd_locations(&op.iter().map(|(t, _)| *t).collect::<Vec<_>>());
     let clrs = stops
         .iter()
         .enumerate()
-        .map(|(i, (t, c))| {
+        .map(|(i, (_, c))| {
             let mid = mid_of(mids, i);
             Value::Descriptor(
                 Descriptor::new("Clrt")
                     .with("Clr ", Value::Descriptor(color_to_desc(c)))
                     .with("Type", Value::Enumerated { type_id: Id::new("Clry"), value: Id::new("UsrS") })
-                    .with("Lctn", Value::Integer((t * 4096.0).round() as i32))
+                    .with("Lctn", Value::Integer(clr_at[i]))
                     .with("Mdpn", Value::Integer((mid.clamp(0.05, 0.95) * 100.0).round() as i32)),
             )
         })
@@ -441,11 +443,11 @@ fn gradient_desc_parts(stops: &[(f32, Color)], mids: &[f32], op: &[(f32, f32)], 
     let trns = op
         .iter()
         .enumerate()
-        .map(|(i, (t, a))| {
+        .map(|(i, (_, a))| {
             Value::Descriptor(
                 Descriptor::new("TrnS")
                     .with("Opct", Value::UnitFloat { unit: *b"#Prc", value: f64::from(a * 100.0) })
-                    .with("Lctn", Value::Integer((t * 4096.0).round() as i32))
+                    .with("Lctn", Value::Integer(trn_at[i]))
                     .with("Mdpn", Value::Integer((mid_of(op_mids, i).clamp(0.05, 0.95) * 100.0).round() as i32)),
             )
         })
@@ -529,7 +531,24 @@ fn raw_opacity_stops(grad: &Descriptor) -> (Vec<(f32, f32)>, Vec<f32>) {
 pub fn parse_fill(key: &[u8; 4], data: &[u8]) -> Option<Fill> {
     // Block data may carry trailing padding after the descriptor.
     let d = parse_prefix_versioned(data)?;
-    fill_from_desc(key, &d)
+    let mut fill = fill_from_desc(key, &d)?;
+    // Only a fill layer's own block, also when a vector mask makes the importer read that layer as a
+    // shape. The fills and strokes shapes store themselves (`vscg`, `vstk`) share the descriptor, and
+    // their Smooth transparency is not measured (#27126).
+    // The shared ramp can miss a narrow transparent band and come back as opaque, so its own stops tell.
+    if let Fill::Gradient { opacity_stops, interpolation: Some(src), .. } = &mut fill
+        && let Some(baked) = crate::gradient_bake::bake_fill_opacity(src)
+        && baked.iter().any(|o| o.1 < 1.0 - 1e-4)
+    {
+        *opacity_stops = baked;
+    }
+    Some(fill)
+}
+
+/// Whether `f` is what [`parse_fill`] read from the `GdFl` block `data` before fill layers had their own opacity curve
+/// (#27126). A document saved then still holds that ramp, and the block is as unedited as its fill.
+pub fn is_fill_before_smooth_curve(key: &[u8; 4], data: &[u8], f: &Fill) -> bool {
+    key == b"GdFl" && parse_prefix_versioned(data).and_then(|d| fill_from_desc(key, &d)).as_ref() == Some(f)
 }
 
 /// A fill from its descriptor (`SoCo`/`GdFl`/`PtFl` layout; also the `solidColorLayer`,
@@ -569,6 +588,11 @@ pub fn fill_from_desc(key: &[u8; 4], d: &Descriptor) -> Option<Fill> {
             let pct = |o: &Descriptor, k: &str| num(o.get(k)).map_or(0.0, |v| v as f32 / 100.0);
             let offset = get_desc(d, "Ofst").map_or((0.0, 0.0), |o| (pct(o, "Hrzn"), pct(o, "Vrtc")));
             Some(Fill::Gradient {
+                // Plain IEEE double, not a percentage. See the immutable encoding evidence in the tests.
+                aspect_ratio: match d.get("gradientAspectRatio") {
+                    Some(Value::Double(v)) if v.is_finite() && (1.0..=20.0).contains(v) => *v as f32,
+                    _ => 1.0,
+                },
                 stops,
                 angle,
                 scale,
@@ -594,22 +618,43 @@ pub fn fill_from_desc(key: &[u8; 4], d: &Descriptor) -> Option<Fill> {
 
 /// Serializes a fill to its block.
 pub fn write_fill(f: &Fill) -> ([u8; 4], Vec<u8>) {
-    let (k, d) = fill_to_desc(f);
+    let (k, d) = fill_desc(f, crate::gradient_bake::interpolation_matches);
     (k, VersionedDescriptor::new(d).to_bytes())
 }
 
-/// A fill as (block key, descriptor with class `null`).
+/// [`write_fill`] for a shape without a `vscg` block, such as a drawn one: its fill goes beside the path, where
+/// [`parse_fill`] reads it as a fill layer's. A fill with the ramp that shapes store is written as its stops (#27126).
+pub fn write_shape_fill(f: &Fill) -> ([u8; 4], Vec<u8>) {
+    let (k, d) = fill_desc(f, crate::gradient_bake::fill_interpolation_matches);
+    (k, VersionedDescriptor::new(d).to_bytes())
+}
+
+/// The fill or stroke a shape stores itself, as (block key, descriptor with class `null`). Its gradient's record brings
+/// the shared opacity curve back, so a gradient with a fill layer's curve is written as its stops (#27126).
 pub fn fill_to_desc(f: &Fill) -> ([u8; 4], Descriptor) {
+    fill_desc(f, crate::gradient_bake::shared_interpolation_matches)
+}
+
+/// Whether a gradient with this record, these colour stops and these opacity stops is written as its record.
+type KeepsRecord = fn(&GradientInterpolation, &[(f32, Color)], &[(f32, f32)]) -> bool;
+
+fn fill_desc(f: &Fill, keeps_record: KeepsRecord) -> ([u8; 4], Descriptor) {
     match f {
         Fill::Solid(c) => (*b"SoCo", Descriptor::new("null").with("Clr ", Value::Descriptor(color_to_desc_with_pc_alpha(c)))),
-        Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation } => {
+        Fill::Gradient { aspect_ratio, stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation } => {
             let prc = |v: f32| Value::UnitFloat { unit: *b"#Prc", value: f64::from(v * 100.0) };
             let mut d = Descriptor::new("null")
                 .with("Angl", Value::UnitFloat { unit: *b"#Ang", value: f64::from(*angle) })
                 .with("Type", gradient_style_value(*style))
                 .with("Scl ", prc(*scale));
-            // Photoshop's own gradient while the render stops are still it baked (#13557).
-            match interpolation.as_ref().filter(|src| crate::gradient_bake::interpolation_matches(src, stops, opacity_stops)) {
+            // GdFl uses a dimensionless `doub` for gradientAspectRatio; absent means 1.
+            // Invalid model input must not write a non-finite value into the descriptor.
+            let ratio = if aspect_ratio.is_finite() && (1.0..=20.0).contains(aspect_ratio) { *aspect_ratio } else { 1.0 };
+            if ratio != 1.0 {
+                d = d.with("gradientAspectRatio", Value::Double(f64::from(ratio)));
+            }
+            // Photoshop's own gradient while the render stops are still it baked (#13557), except Stripes.
+            match crate::gradient_bake::psd_source(interpolation.as_deref(), stops, opacity_stops, keeps_record) {
                 Some(src) => {
                     d = d
                         .with("Grad", Value::Descriptor(gradient_desc_source(src, opacity_stops)))
@@ -709,6 +754,18 @@ pub fn parse_placed_warp(key: &[u8; 4], data: &[u8]) -> Option<photocraft_geom::
     let d = data.get(8..).and_then(parse_prefix_versioned)?;
     // A split (quilt) warp is stored under `quiltWarp`; `warp` then holds no usable mesh.
     warp_of(get_desc(&d, "quiltWarp").or_else(|| get_desc(&d, "warp"))?).flatten()
+}
+
+/// Whether a `SoLd`/`SoLE` block stores a warp that [`parse_placed_warp`] can't read (an
+/// unmeasured cylinder, an unknown style, a broken mesh), so the layer's stored pixels are warped
+/// but a re-render from the source would draw it flat (#10518). `false` for no warp, `warpNone`,
+/// a readable warp and any other block.
+pub fn placed_warp_unreadable(key: &[u8; 4], data: &[u8]) -> bool {
+    if key != b"SoLd" && key != b"SoLE" {
+        return false;
+    }
+    let Some(d) = data.get(8..).and_then(parse_prefix_versioned) else { return false };
+    get_desc(&d, "quiltWarp").or_else(|| get_desc(&d, "warp")).is_some_and(|w| warp_of(w).is_none())
 }
 
 /// A `warp` or `quiltWarp` descriptor (the `SoLd` key, or the whole descriptor after a `PlLd`
@@ -942,7 +999,7 @@ fn warp_bounds_or(wp: &photocraft_geom::warp::Warp, rect: [f64; 4]) -> [f64; 4] 
 pub(crate) fn placed_frame(warp: Option<&photocraft_geom::warp::Warp>, w: f64, h: f64) -> [f64; 4] {
     use photocraft_geom::warp::WarpStyle;
     let rect = [0.0, 0.0, w, h];
-    let Some(wp) = warp.filter(|wp| wp.style != WarpStyle::None) else {
+    let Some(wp) = warp.filter(|wp| !wp.is_identity()) else {
         return rect;
     };
     if !matches!(wp.style, WarpStyle::Custom | WarpStyle::Cylinder) {
@@ -963,9 +1020,9 @@ pub(crate) fn placed_frame(warp: Option<&photocraft_geom::warp::Warp>, w: f64, h
 /// another warp style's `bounds` box, else the source rect.
 pub(crate) fn perspective_frame(warp: Option<&photocraft_geom::warp::Warp>, w: f64, h: f64) -> [f64; 4] {
     use photocraft_geom::warp::WarpStyle;
-    match warp {
+    match warp.filter(|wp| !wp.is_identity()) {
         Some(wp) if matches!(wp.style, WarpStyle::Cylinder | WarpStyle::Custom) => placed_frame(warp, w, h),
-        Some(wp) if wp.style != WarpStyle::None => warp_bounds_or(wp, [0.0, 0.0, w, h]),
+        Some(wp) => warp_bounds_or(wp, [0.0, 0.0, w, h]),
         _ => [0.0, 0.0, w, h],
     }
 }

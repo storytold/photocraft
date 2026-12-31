@@ -6,7 +6,7 @@ use craft::imaging::ui::layer_style::{ContourAction, ContourEditorDialog, Contou
 use craft::ui::dialog::{DialogId, DialogResult};
 use photocraft_doc::Contour as DocContour;
 use photocraft_doc::adjust::CurvePoint;
-use photocraft_engine::layer_style::{contour_from_param, contour_param, contour_to_shc};
+use photocraft_engine::layer_style::{builtin_contour, contour_from_param, contour_param, contour_to_shc};
 use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
 
@@ -44,13 +44,26 @@ fn name_of(c: &DocContour) -> String {
     }
 }
 
-/// The contour a command parameter names (a preset's name or a curve object).
+/// The contour a command parameter names (a preset's name or a curve object). A contour that is the
+/// engine's built-in of that name comes back as the framework's preset of that name, so the picker
+/// recognises it even when the two tables' points differ.
 pub(super) fn from_param(v: &Value) -> Option<Contour> {
-    contour_from_param(v).map(|c| from_doc(&c))
+    let c = contour_from_param(v)?;
+    if let DocContour::Custom { name, .. } = &c
+        && builtin_contour(name).as_ref() == Some(&c)
+        && let Some(preset) = Contour::preset(name)
+    {
+        return Some(preset);
+    }
+    Some(from_doc(&c))
 }
 
-/// The command parameter for `c`: a preset's name when it is that preset, else the curve itself.
+/// The command parameter for `c`: a preset's name when it is an unchanged framework preset, else the
+/// curve itself, so the engine applies its own curve of that name.
 pub(super) fn to_param(c: &Contour) -> Value {
+    if c.is_preset() {
+        return json!(c.name);
+    }
     contour_param(&to_doc(c))
 }
 
@@ -86,12 +99,16 @@ pub(super) fn answered(app: &mut PhotocraftApp, parent: DialogId) {
     let Some(Child::Editor { id, key, initial }) = child_of(app, parent).cloned() else { return };
     if let Some(open) = app.framework.dialogs.get_mut_by_id::<ContourEditorDialog>(id) {
         let action = open.take_action();
-        let live = open.changed().then(|| open.current().clone());
+        let current = open.current().clone();
+        let live = open.changed().then(|| current.clone());
         if let Some(contour) = live {
             set_contour(app, parent, &key, contour);
         }
-        if let Some(action) = action {
-            library_action(app, action);
+        match action {
+            // The editor's Save… writes the curve being edited, not the library (#30621).
+            Some(ContourAction::Save) => save_curve(app, &current),
+            Some(action) => library_action(app, action),
+            None => {}
         }
         return;
     }
@@ -158,10 +175,33 @@ pub(super) fn library_action(app: &mut PhotocraftApp, action: ContourAction) {
     report(app, r);
 }
 
+/// The name the reference application gives the contour inside a file the editor's Save… writes, whatever the
+/// Preset field showed.
+const SAVED_NAME: &str = "Custom";
+
+/// The suggested file name of the editor's Save….
+const SAVED_FILE: &str = "Untitled.shc";
+
 /// The Contour Editor's Save…: the contour as an `.shc` file.
-#[allow(dead_code)]
 fn contour_file(c: &Contour) -> Result<Vec<u8>, String> {
-    contour_to_shc(&to_doc(c)).map_err(|e| e.to_string())
+    let named = Contour { name: SAVED_NAME.into(), points: c.points.clone() };
+    contour_to_shc(&to_doc(&named)).map_err(|e| e.to_string())
+}
+
+/// The editor's Save…: asks for a file and writes the curve being edited into it as one contour. The curve, the
+/// Preset field and the user's library stay as they were.
+fn save_curve(app: &mut PhotocraftApp, curve: &Contour) {
+    let r = contour_file(curve).and_then(|bytes| {
+        app.pick_save(SAVED_FILE, move |app, path| {
+            let write = app.services.write.as_mut().ok_or("no writer configured")?;
+            write(&path, &bytes)?;
+            let template = "Saved contours to {file}";
+            app.ui.status_error = false;
+            app.ui.status = crate::i18n::fmt(tl!(template), &[("file", &crate::file_open::display_name(&path))]);
+            Ok(json!({"path": path}))
+        })
+    });
+    report(app, r);
 }
 
 fn report(app: &mut PhotocraftApp, r: Result<Value, String>) {

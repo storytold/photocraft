@@ -49,7 +49,7 @@ fn glow_fx(technique: GlowTechnique, source: GlowSource) -> Glow {
 }
 
 fn stroke_fx(size: f32, position: StrokePosition) -> Effect {
-    Effect::Stroke(StrokeFx { common: common(), size, position, paint: FxPaint::Color(Color::rgb(0.0, 0.0, 1.0)), overprint: false })
+    Effect::Stroke(StrokeFx { common: common(), size, position, paint: FxPaint::Color(Color::rgb(0.0, 0.0, 1.0)), overprint: false, fill: Default::default() })
 }
 
 fn bevel(technique: BevelTechnique, texture: Option<BevelTexture>) -> Effect {
@@ -227,6 +227,7 @@ fn non_local_effects_rebuild_after_a_move() {
         position: StrokePosition::Outside,
         paint: FxPaint::Gradient(Gradient::default()),
         overprint: false,
+        fill: Default::default(),
     });
     let stacks = [
         ("precise glow", Effect::OuterGlow(glow_fx(GlowTechnique::Precise, GlowSource::Edge))),
@@ -295,6 +296,27 @@ fn an_anchored_texture_reuses_maps_only_when_its_anchor_moved_too() {
         warm_then_move(moving_doc(SampleType::U8, Rect::new(30, 30, 70, 60), vec![bevel(BevelTechnique::Smooth, Some(texture(false)))]), 10, 7);
     assert_eq!(builds, 1, "unlinked texture: rebuilt");
     assert!(same);
+}
+
+/// A linked texture on a measured bevel (Inner, Smooth, Soften 0) at a scale above 100 % tiles
+/// from the anchor less a half-texel shift, and a move reuses the maps only when that shifted
+/// origin moves exactly. It does from (30, 30) at 110 % and 200 %. At 148 % from (0, 0) it rounds,
+/// although `anchor + phase` itself moves exactly.
+#[test]
+fn a_linked_texture_at_a_magnified_scale_follows_a_move_by_its_shifted_origin() {
+    let _g = held();
+    for (scale, reference, want_builds) in [(1.1f32, (30.0, 30.0), 0), (2.0, (30.0, 30.0), 0), (1.48, (0.0, 0.0), 1)] {
+        let tex = BevelTexture { scale, ..texture(true) };
+        let Effect::BevelEmboss(mut b) = bevel(BevelTechnique::Smooth, Some(tex)) else { panic!("not a bevel") };
+        // Any Soften of 1 or more leaves the bevel unmeasured and its texture origin unshifted.
+        b.soften = 0.0;
+        let mut d = moving_doc(SampleType::U8, Rect::new(30, 30, 70, 60), vec![Effect::BevelEmboss(b)]);
+        let i = d.layers.len() - 1;
+        d.layers[i].effects.reference = Some(reference);
+        let (_, builds, same) = warm_then_move(d, 10, 7);
+        assert_eq!(builds, want_builds, "scale {scale}: reused only when the shifted origin moves exactly");
+        assert!(same, "scale {scale}: the moved render equals a cold build");
+    }
 }
 
 #[test]

@@ -107,6 +107,32 @@ fn soft_wet_stroke_has_the_measured_outer_ring_and_falloff() {
     assert!(grey(&surface, 100, 80) < grey(&surface, 100, 100), "outer ring darker than centre");
 }
 
+/// #17439: grey levels measured from the darkest ring inwards on a stroke along y = 100, at 25 % spacing. The ring
+/// sits where the tip's own falloff passes half coverage, so it moves inwards as the tip gets softer.
+#[test]
+fn every_hardness_has_the_measured_ring_and_interior() {
+    // Size, hardness, and the measured grey level at each y.
+    type Row = (f32, f32, &'static [(i32, f32)]);
+    let rows: [Row; 5] = [
+        (60.0, 0.25, &[(74, 63.0), (78, 74.0), (82, 95.0), (86, 103.0), (90, 105.0), (100, 105.0)]),
+        (60.0, 0.5, &[(72, 63.0), (74, 71.0), (76, 89.0), (78, 101.0), (82, 105.0), (100, 105.0)]),
+        (60.0, 0.75, &[(71, 63.0), (72, 74.0), (73, 92.0), (74, 102.0), (76, 105.0), (100, 105.0)]),
+        (60.0, 1.0, &[(70, 63.0), (71, 99.0), (72, 105.0), (100, 105.0)]),
+        (30.0, 1.0, &[(85, 68.0), (86, 104.0), (87, 105.0), (100, 105.0)]),
+    ];
+    for (size, hardness, measured) in rows {
+        let brush = BrushSettings { size, hardness, spacing: 0.25, wet_edges: true, pressure_size: false, ..BrushSettings::default() };
+        let mut surface = Surface::new(PixelFormat::RGBA32F);
+        render_stroke(&mut surface, &brush, &[StrokePoint::new(100.0, 100.0, 1.0), StrokePoint::new(400.0, 100.0, 1.0)], None, false, 1.0);
+        for &(y, expected) in measured {
+            let actual = grey(&surface, 250, y);
+            assert!((actual - expected).abs() <= 10.0, "{size} px, hardness {hardness}, y={y}: {actual}, measured {expected}");
+        }
+        let darkest = (50..=100).map(|y| grey(&surface, 250, y)).fold(255.0, f32::min);
+        assert!(darkest >= 60.0, "{size} px, hardness {hardness}: no pixel is darker than the measured ring, got {darkest}");
+    }
+}
+
 /// The profile is the same at every size, and one step of Hardness moves it by little, at the measured settings
 /// as anywhere else.
 #[test]
@@ -129,14 +155,35 @@ fn the_wet_profile_does_not_jump_with_size_or_hardness() {
     }
 }
 
+/// #27547: black over white. Flow builds up between dabs, opacity scales the finished stroke,
+/// and roundness changes the coverage under the ring.
 #[test]
-fn unmeasured_round_tip_settings_keep_the_legacy_wet_profile() {
+fn wet_strokes_keep_the_measured_rim_and_interior_at_lower_flow_opacity_and_roundness() {
+    let base = BrushSettings { size: 60.0, hardness: 0.5, spacing: 0.25, wet_edges: true, ..Default::default() };
+    let points = [StrokePoint::new(100.0, 100.0, 1.0), StrokePoint::new(400.0, 100.0, 1.0)];
+    for (brush, rim, middle) in [
+        (BrushSettings { flow: 0.5, ..base.clone() }, 63.0, 89.0),
+        (BrushSettings { opacity: 0.5, ..base.clone() }, 159.0, 180.0),
+        (BrushSettings { roundness: 0.5, ..base }, 65.0, 105.0),
+    ] {
+        let mut stroke = Surface::new(PixelFormat::RGBA32F);
+        render_stroke(&mut stroke, &brush, &points, None, false, 1.0);
+        let darkest = (50..=100).map(|y| grey(&stroke, 250, y)).fold(255.0, f32::min);
+        let interior = grey(&stroke, 250, 100);
+        assert!((darkest - rim).abs() <= 10.0, "rim {darkest}, expected {rim} for {brush:?}");
+        assert!((interior - middle).abs() <= 10.0, "interior {interior}, expected {middle} for {brush:?}");
+    }
+}
+
+#[test]
+fn a_single_wet_stroke_uses_dry_coverage_while_retouch_footprints_keep_their_profile() {
     let measured = BrushSettings { size: 60.0, wet_edges: true, ..Default::default() };
     let points = [StrokePoint::new(100.0, 100.0, 1.0)];
-    for brush in [
-        BrushSettings { flow: 0.5, ..measured.clone() },
-        BrushSettings { smoothing: crate::brush::Smoothing { enabled: true, amount: 0.5, ..Default::default() }, ..measured.clone() },
-        BrushSettings { roundness: 0.6, ..measured },
+    for (brush, measured_stroke) in [
+        (BrushSettings { flow: 0.5, ..measured.clone() }, true),
+        (BrushSettings { opacity: 0.5, ..measured.clone() }, true),
+        (BrushSettings { smoothing: crate::brush::Smoothing { enabled: true, amount: 0.5, ..Default::default() }, ..measured.clone() }, false),
+        (BrushSettings { roundness: 0.6, ..measured }, true),
     ] {
         let dabs = crate::dabs(&crate::Stroke { brush: brush.clone(), points: points.to_vec() });
         assert_eq!(dabs.len(), 1);
@@ -156,7 +203,14 @@ fn unmeasured_round_tip_settings_keep_the_legacy_wet_profile() {
                 let t = ((1.0 - depth[i] - 0.5) / 0.5).clamp(0.0, 1.0);
                 let legacy = dry[i] * (0.5 + 0.5 * (t * t * (3.0 - 2.0 * t)));
                 assert!((wet[i] - legacy).abs() < 1e-6, "footprint at ({x},{y}) for {brush:?}");
-                assert!((stroke.rgba(x, y)[3] - legacy).abs() < 1e-6, "stroke at ({x},{y}) for {brush:?}");
+                let expected = if !measured_stroke {
+                    legacy
+                } else if dry[i] <= 0.5 {
+                    1.5 * dry[i]
+                } else {
+                    0.75 - 0.16 * (2.0 * dry[i] - 1.0).powi(2)
+                };
+                assert!((stroke.rgba(x, y)[3] - expected * brush.opacity).abs() < 1e-6, "stroke at ({x},{y}) for {brush:?}");
             }
         }
     }

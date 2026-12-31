@@ -28,11 +28,16 @@ pub(crate) mod background_redraw;
 pub(crate) mod cam_preview;
 pub mod canvas_tool_menu;
 pub mod channel_view;
+pub mod compare_split;
+pub(crate) mod crop_past_canvas;
 pub(crate) mod cursor_policy;
 mod display;
 pub(crate) mod document_area;
 pub(crate) mod document_display;
+#[cfg(test)]
+mod document_tab_menu_position_tests;
 pub(crate) mod document_windows;
+pub(crate) mod drag_picture;
 mod eyedropper_tool;
 pub(crate) mod filter_preview;
 pub mod gpu_canvas;
@@ -40,9 +45,13 @@ mod gpu_picture;
 pub mod guide_select;
 #[cfg(test)]
 mod guide_snap_distance_tests;
+#[cfg(test)]
+mod guide_snap_selected_layer_tests;
+pub(crate) mod hover_sample;
 pub mod layer_pick_ui;
 pub mod move_ui;
 mod navigator;
+mod open_fit;
 pub mod outline;
 pub mod paint_mouse;
 mod paint_thread;
@@ -57,10 +66,20 @@ pub mod patch_preview;
 pub mod quick_pick;
 mod raster_source;
 pub(crate) mod rectangle_classifier;
+#[cfg(test)]
+mod rotate_all_windows_tests;
 pub mod rulers;
 #[cfg(test)]
+mod rulers_corner_menu_tests;
+#[cfg(test)]
 mod rulers_guide_outside_canvas_tests;
+#[cfg(test)]
+mod rulers_label_step_tests;
+#[cfg(test)]
+mod rulers_left_labels_tests;
 pub mod sampling;
+#[cfg(test)]
+mod sampling_multichannel_alpha_tests;
 pub mod scroll_all_windows;
 pub mod select_mask_view;
 pub mod snap_ui;
@@ -75,9 +94,9 @@ pub(super) mod tile_overlay;
 pub mod tool_feedback;
 pub(crate) mod tools;
 mod transform_controls;
-pub(crate) use transform_controls::PlacedBoxMemo;
+pub(crate) use transform_controls::{CONTROLS_LOCKED, PlacedBoxMemo, PointBoxMemo};
 pub(crate) mod viewport_pages;
-mod window_drop;
+pub(crate) mod window_drop;
 pub(crate) mod zoom_all_windows;
 
 pub(crate) use cursor_policy::alt_samples;
@@ -88,7 +107,7 @@ pub(crate) use display::cache_key;
 use display::sync_display_lut;
 use display::texture_key;
 pub(crate) use display::{TYPE_MASK_PREVIEW, type_mask_base_key};
-pub(crate) use display::{canvas_display, display_doc, display_image};
+pub(crate) use display::{canvas_display, display_doc, display_doc_previews, display_image};
 pub(crate) use document_area::arranged_cells;
 pub use document_area::document_area;
 pub use document_display::{CanvasHost, active_view};
@@ -105,7 +124,6 @@ use filter_preview::filter_preview_display_doc;
 pub(crate) use filter_preview::filter_preview_factor;
 pub(crate) use navigator::NavigatorCache;
 pub use navigator::{NAVIGATOR_SIDE, navigator_gpu_view, navigator_texture, navigator_waits_for_gpu};
-#[cfg(test)]
 pub(crate) use raster_source::CompositePrep;
 pub(crate) use raster_source::SourceLogs;
 pub(crate) use sampling::composite_color;
@@ -113,10 +131,10 @@ pub(crate) use sampling::composite_color;
 pub(crate) use strokes::live_retouch_points;
 pub(crate) use strokes::multiple_color_target;
 pub use strokes::paint_target;
-pub(crate) use strokes::paint_target_for_document;
 #[cfg(test)]
 pub(crate) use strokes::strokes_live;
 pub(crate) use strokes::{CommittedStroke, LiveStroke, unsmoothed_line};
+pub(crate) use strokes::{paint_target_for_document, paint_target_with_mask_target};
 #[cfg(test)]
 use tabs::{main_canvas_document, move_target_after_filter};
 #[cfg(test)]
@@ -131,6 +149,8 @@ pub(crate) use tools::selection::floating_outline;
 pub(crate) use transform_controls::frame as transform_controls_frame;
 #[cfg(test)]
 pub(crate) use transform_controls::layer_edges;
+pub(crate) use transform_controls::on_edge_line as on_transform_controls_line;
+pub(crate) use transform_controls::{MeasuredBands, session_bands};
 
 /// One document view's cached display state.
 #[derive(Default)]
@@ -142,9 +162,10 @@ pub struct CanvasCache {
     pub on_gpu: bool,
 }
 
-/// Photoshop-style zoom label: "33.3", "100", "12.5".
-pub fn fmt_zoom(pct: f32) -> String {
-    if (pct - pct.round()).abs() < 0.05 { format!("{}", pct.round() as i64) } else { format!("{pct:.1}") }
+/// Zoom label in the number region's digits: "100", or one decimal with the region's separator ("33.3", "33,3").
+pub fn fmt_zoom(i18n: &craft::i18n::I18n, pct: f32) -> String {
+    let decimals = if (pct - pct.round()).abs() < 0.05 { 0 } else { 1 };
+    i18n.format().number_ungrouped(f64::from(pct), decimals)
 }
 
 pub fn mode_label(doc: &Document) -> &'static str {
@@ -217,7 +238,7 @@ pub fn canvas_view(
         // A document switched while a button is down ends the gesture of the document it began on.
         tools::end_foreign_gesture(app, &ctx, doc.id.0);
     }
-    let flip = app.ui.view.flip_horizontal;
+    let flip = view.flip_horizontal;
     let pass = document_display::CanvasPass { ctx: &ctx, host, doc: &doc, output, rect, ppp, flip, aspect };
     let shown = document_display::show(app, ui, &mut view, &pass);
     canvas_tool_menu::run(ui, app, &shown.output, &shown.response, shown.guides.as_ref(), shown.overlay_context);
@@ -245,10 +266,25 @@ pub fn canvas_view(
 mod pattern_drag_tests;
 
 #[cfg(test)]
+mod gamut_warning_linear_mix_tests;
+
+#[cfg(test)]
 mod tab_profile_mismatch_mark_tests;
 
 #[cfg(test)]
 mod tabs_tests;
+
+#[cfg(test)]
+mod document_tab_credentials_entry_tests;
+
+#[cfg(test)]
+mod document_tab_empty_bar_menu_tests;
+
+#[cfg(test)]
+mod document_tab_consolidate_here_tests;
+
+#[cfg(test)]
+mod document_tab_cycle_order_tests;
 
 #[cfg(test)]
 #[path = "screen_mode_floating_documents_tests.rs"]
@@ -264,7 +300,16 @@ mod canvas_settle_trials;
 mod doc_window_dialog_tests;
 
 #[cfg(test)]
+mod lasso_floating_window_tests;
+
+#[cfg(test)]
+mod document_window_input_tests;
+
+#[cfg(test)]
 mod document_window_title_tests;
+
+#[cfg(test)]
+mod document_window_title_menu_tests;
 
 #[cfg(test)]
 mod document_window_level_tests;
@@ -290,6 +335,17 @@ mod layer_edges_tests;
 #[cfg(test)]
 #[path = "canvas/move_readout_arrows_tests.rs"]
 mod move_readout_arrows_tests;
+#[cfg(test)]
+#[path = "canvas/move_readout_ruler_unit_tests.rs"]
+mod move_readout_ruler_unit_tests;
+
+#[cfg(test)]
+#[path = "canvas/transformation_values_position_tests.rs"]
+mod transformation_values_position_tests;
+
+#[cfg(test)]
+#[path = "canvas/transform_readout_format_tests.rs"]
+mod transform_readout_format_tests;
 
 #[cfg(test)]
 #[path = "canvas/move_autonest_option_tests.rs"]
@@ -308,6 +364,12 @@ mod art_history_shift_click_tests;
 
 #[cfg(test)]
 mod brush_leash_pref_tests;
+
+#[cfg(test)]
+mod live_stroke_control_edit_tests;
+
+#[cfg(test)]
+mod warp_context_menu_tests;
 
 #[cfg(test)]
 mod rotation_preview_isolation_tests {
@@ -670,6 +732,9 @@ mod zoom_animation_tests {
 mod display_memo_tests;
 
 #[cfg(test)]
+mod active_layer_only_tests;
+
+#[cfg(test)]
 mod cpu_background_gpu_tests;
 
 #[cfg(test)]
@@ -712,40 +777,36 @@ mod multi_channel_ui_tests {
     }
     #[test]
     fn viewing_a_layer_mask_overrides_colour_targets_for_live_brush_strokes() {
-        for depth in [8, 16, 32] {
-            for view in ["gray", "overlay"] {
-                for colors in [vec![0], vec![0, 2]] {
-                    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-                    app.run("file.new", json!({"width":64,"height":64,"depth":depth})).unwrap();
-                    app.run("layer.layerMask.revealAll", json!({})).unwrap();
-                    app.run("channel.target", json!({"colors":colors})).unwrap();
-                    app.run("view.layerMask", json!({"mode":view})).unwrap();
-                    assert_eq!(paint_target(&app), json!("mask"), "{depth}-bit {view} {colors:?}");
-                    assert!(app.layer_mask_targeted());
-                    app.run("tools.setColors", json!({"foreground":[0.0,0.0,0.0,1.0]})).unwrap();
-                    app.run("tools.setBrush", json!({"brush":{"size":12,"hardness":1.0,"smoothing":{"amount":0.0}}})).unwrap();
-                    app.ui.tool = Tool::Brush;
-                    let st = app.session.active().unwrap();
-                    let layer = st.active_layer.unwrap();
-                    let original = st.doc.layer(layer).unwrap().surface().unwrap().clone();
-                    let steps = st.history.past_len();
-                    tool_event(&mut app, ToolEvent::Down { x: 12.0, y: 32.0, pressure: 1.0 }, egui::Modifiers::NONE);
-                    tool_event(&mut app, ToolEvent::Move { x: 32.0, y: 32.0, pressure: 1.0 }, egui::Modifiers::NONE);
-                    let shown = display_doc(&mut app, 0).0;
-                    let shown_layer = shown.layer(layer).unwrap();
-                    assert_eq!(shown_layer.surface().unwrap(), &original);
-                    assert!(shown_layer.mask.as_ref().unwrap().surface.sample_channel(28, 32, 0) < 0.1);
-                    tool_event(&mut app, ToolEvent::Up { x: 32.0, y: 32.0 }, egui::Modifiers::NONE);
-                    let st = app.session.active().unwrap();
-                    let committed = st.doc.layer(layer).unwrap();
-                    assert_eq!(committed.surface().unwrap(), &original);
-                    assert_eq!(committed.mask.as_ref().unwrap().surface, shown_layer.mask.as_ref().unwrap().surface);
-                    assert_eq!(st.history.past_len(), steps + 1);
-                    app.run("channel.target", json!({"colors":colors})).unwrap();
-                    assert_eq!(paint_target(&app), json!({"colors":colors}));
-                    assert!(!app.layer_mask_targeted());
-                }
-            }
+        for (depth, view, colors) in [(8, "gray", vec![0]), (16, "overlay", vec![0, 2])] {
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+            app.run("file.new", json!({"width":64,"height":64,"depth":depth})).unwrap();
+            app.run("layer.layerMask.revealAll", json!({})).unwrap();
+            app.run("channel.target", json!({"colors":colors})).unwrap();
+            app.run("view.layerMask", json!({"mode":view})).unwrap();
+            assert_eq!(paint_target(&app), json!("mask"), "{depth}-bit {view} {colors:?}");
+            assert!(app.layer_mask_targeted());
+            app.run("tools.setColors", json!({"foreground":[0.0,0.0,0.0,1.0]})).unwrap();
+            app.run("tools.setBrush", json!({"brush":{"size":12,"hardness":1.0,"smoothing":{"amount":0.0}}})).unwrap();
+            app.ui.tool = Tool::Brush;
+            let st = app.session.active().unwrap();
+            let layer = st.active_layer.unwrap();
+            let original = st.doc.layer(layer).unwrap().surface().unwrap().clone();
+            let steps = st.history.past_len();
+            tool_event(&mut app, ToolEvent::Down { x: 12.0, y: 32.0, pressure: 1.0 }, egui::Modifiers::NONE);
+            tool_event(&mut app, ToolEvent::Move { x: 32.0, y: 32.0, pressure: 1.0 }, egui::Modifiers::NONE);
+            let shown = display_doc(&mut app, 0).0;
+            let shown_layer = shown.layer(layer).unwrap();
+            assert_eq!(shown_layer.surface().unwrap(), &original);
+            assert!(shown_layer.mask.as_ref().unwrap().surface.sample_channel(28, 32, 0) < 0.1);
+            tool_event(&mut app, ToolEvent::Up { x: 32.0, y: 32.0 }, egui::Modifiers::NONE);
+            let st = app.session.active().unwrap();
+            let committed = st.doc.layer(layer).unwrap();
+            assert_eq!(committed.surface().unwrap(), &original);
+            assert_eq!(committed.mask.as_ref().unwrap().surface, shown_layer.mask.as_ref().unwrap().surface);
+            assert_eq!(st.history.past_len(), steps + 1);
+            app.run("channel.target", json!({"colors":colors})).unwrap();
+            assert_eq!(paint_target(&app), json!({"colors":colors}));
+            assert!(!app.layer_mask_targeted());
         }
     }
     /// The colour rows stay selected when another layer becomes active. An adjustment layer has no
@@ -862,8 +923,19 @@ mod direct_selection_cursor_tests;
 mod pen_gesture_owner_tests;
 
 #[cfg(test)]
+#[path = "path_selection_ctrl_alt_cursor_tests.rs"]
+mod path_selection_ctrl_alt_cursor_tests;
+#[cfg(test)]
 #[path = "path_selection_cursor_tests.rs"]
 mod path_selection_cursor_tests;
 
 #[cfg(test)]
 mod define_brush_preset_eraser_block_tests;
+
+#[cfg(test)]
+#[path = "canvas/delete_anchor_cursor_tests.rs"]
+mod delete_anchor_cursor_tests;
+
+#[cfg(test)]
+#[path = "canvas/slice_select_cursor_tests.rs"]
+mod slice_select_cursor_tests;

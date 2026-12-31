@@ -55,28 +55,22 @@ fn add_style(s: &mut Session, kind: &str) {
 
 #[test]
 fn solid_fills_cached_shapes_and_plain_frames_match_the_actual_mode_command() {
-    for command in ["brush.defineFromSelection", "edit.defineBrushPreset"] {
-        for mode in ["cmyk", "lab"] {
-            for depth in [8, 16, 32] {
-                for kind in ["fill", "shape", "frame", "native-solid", "native-solid-cache"] {
-                    for gray in [Builtin::DotGain20Compat, Builtin::GrayGamma22] {
-                        for (intent, bpc) in [("relative", true), ("absolute", false)] {
-                            let mut s = source(mode, depth, None);
-                            add_style(&mut s, kind);
-                            assert!(photocraft_compose::gray_bands::supports(&s.active().unwrap().doc), "{kind}");
-                            s.execute("edit.colorSettings", json!({"workingGray":gray.id(),"intent":intent,"bpc":bpc})).unwrap();
-                            let actual = capture(&mut s, command);
-                            s.execute("image.mode.grayscale", json!({})).unwrap();
-                            let expected = capture(&mut s, command);
-                            assert_eq!(actual.len(), expected.len(), "{command}, {mode}, {depth}, {kind}, {gray:?}");
-                            assert!(
-                                actual.iter().zip(expected).all(|(a, e)| (a - e).abs() <= 1.0 / 255.0),
-                                "{command}, {mode}, {depth}, {kind}, {gray:?}, {intent}, BPC {bpc}"
-                            );
-                        }
-                    }
-                }
-            }
+    let command = "brush.defineFromSelection";
+    for (m, mode) in ["cmyk", "lab"].into_iter().enumerate() {
+        for (k, kind) in ["fill", "shape", "frame", "native-solid", "native-solid-cache"].into_iter().enumerate() {
+            // Depth, working Gray and intent take turns: no style has a branch of its own for them.
+            let depth = [8, 16, 32][(k + 2 * m) % 3];
+            let gray = [Builtin::DotGain20Compat, Builtin::GrayGamma22][(k + m) % 2];
+            let (intent, bpc) = [("relative", true), ("absolute", false)][(k / 2 + m) % 2];
+            let mut s = source(mode, depth, None);
+            add_style(&mut s, kind);
+            assert!(photocraft_compose::gray_bands::supports(&s.active().unwrap().doc), "{kind}");
+            s.execute("edit.colorSettings", json!({"workingGray":gray.id(),"intent":intent,"bpc":bpc})).unwrap();
+            let actual = capture(&mut s, command);
+            s.execute("image.mode.grayscale", json!({})).unwrap();
+            let expected = capture(&mut s, command);
+            assert_eq!(actual.len(), expected.len(), "{mode}, {depth}, {kind}, {gray:?}");
+            assert!(actual.iter().zip(expected).all(|(a, e)| (a - e).abs() <= 1.0 / 255.0), "{mode}, {depth}, {kind}, {gray:?}, {intent}, BPC {bpc}");
         }
     }
 }

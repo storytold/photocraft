@@ -1,4 +1,4 @@
-use super::{Deserialize, Map, Preferences, Serialize, Value};
+use super::{Deserialize, Map, Performance, Preferences, Serialize, Value};
 
 // ------------------------------------------------------------------ store
 
@@ -11,9 +11,49 @@ pub struct PrefsStore {
     settings_rev: u64,
     catalog_rev: u64,
     section_revs: std::collections::BTreeMap<String, u64>,
+    reset_on_quit: bool,
+    /// Where the load turned the settings file's Memory Usage into something else: the file's two
+    /// keys, and what they became.
+    stored_memory: Option<(MemoryKeys, MemoryKeys)>,
+}
+
+/// `performance.memoryUsageMb` and `performance.memoryUsagePercent`.
+type MemoryKeys = (u32, Option<u8>);
+
+fn memory_keys(p: &Performance) -> MemoryKeys {
+    (p.memory_usage_mb, p.memory_usage_percent)
 }
 
 impl PrefsStore {
+    /// The session took a settings file whose Memory Usage keys were `stored`.
+    pub(crate) fn loaded_memory(&mut self, stored: &Performance) {
+        let (stored, loaded) = (memory_keys(stored), memory_keys(&self.values.performance));
+        self.stored_memory = (stored != loaded).then_some((stored, loaded));
+    }
+
+    /// Gives `saved`, on its way to the settings file, the file's own Memory Usage keys back until
+    /// Memory Usage is changed or reset. A limit in MB then stays in the file for an older build, and
+    /// this instance's next save doesn't count the conversion as its own change, which would merge its
+    /// empty MB key with another instance's percent and drop the limit.
+    pub(crate) fn keep_stored_memory(&self, saved: &mut Performance) {
+        if let Some((stored, _)) = self.stored_memory {
+            (saved.memory_usage_mb, saved.memory_usage_percent) = stored;
+        }
+    }
+
+    /// Memory Usage was reset: the file takes the session's keys.
+    pub(crate) fn forget_stored_memory(&mut self) {
+        self.stored_memory = None;
+    }
+
+    pub(crate) fn mark_reset_on_quit(&mut self) {
+        self.reset_on_quit = true;
+    }
+
+    pub(crate) fn take_reset_on_quit(&mut self) -> bool {
+        std::mem::take(&mut self.reset_on_quit)
+    }
+
     pub fn get(&self) -> &Preferences {
         &self.values
     }
@@ -34,6 +74,10 @@ impl PrefsStore {
         let legacy_undo_keys = self.values.legacy_undo_keys;
         let result = f(&mut self.values);
         self.values.legacy_undo_keys = legacy_undo_keys;
+        // Changed once, the keys are the user's choice, also when set back to what the load made.
+        if self.stored_memory.is_some_and(|(_, loaded)| memory_keys(&self.values.performance) != loaded) {
+            self.stored_memory = None;
+        }
         if (&before.0, &before.1, &before.2) != (&self.values.shortcuts, &self.values.alternate_shortcuts, &self.values.toolbar) {
             self.catalog_rev = self.catalog_rev.wrapping_add(1);
         }
@@ -71,8 +115,9 @@ impl PrefsStore {
 }
 
 /// The preferences file format written by [`SavedPrefsExt::prefs_value`](crate::prefs::SavedPrefsExt::prefs_value). 2: Use Shift Key for Tool
-/// Switch stored as chosen (before, a stored `false` was the old default; see `load_prefs_json`).
-pub const PREFS_VERSION: u64 = 2;
+/// Switch stored as chosen (before, a stored `false` was the old default; see `load_prefs_json`). 3: Show Font Names
+/// in English stored as chosen (before, a stored `true` cannot be told from the old default).
+pub const PREFS_VERSION: u64 = 3;
 
 /// A saved preference [`SavedPrefsExt::load_prefs_json`](crate::prefs::SavedPrefsExt::load_prefs_json) couldn't read (a wrong type, an unknown
 /// choice) and left at its default.
@@ -92,6 +137,11 @@ impl InvalidPref {
     }
 }
 
+/// Whole-value readability checks [`read_lenient`] makes per value (each one re-reads everything
+/// laid over so far); past it the remaining keys keep their defaults and are reported invalid.
+/// A real preferences file holds a few hundred keys.
+const LENIENT_CHECKS: usize = 2048;
+
 /// How deep [`read_lenient`] looks for the readable parts of an unreadable value.
 const LENIENT_DEPTH: usize = 32;
 
@@ -108,9 +158,16 @@ where
     }
     let prefix: Vec<String> = prefix.iter().map(|k| (*k).to_string()).collect();
     let mut acc = serde_json::to_value(T::default()).unwrap_or(Value::Null);
-    let fits = |root: &Value| T::deserialize(root).is_ok();
+    let checks = std::cell::Cell::new(0usize);
+    let fits = |root: &Value| {
+        if checks.get() == LENIENT_CHECKS {
+            return None;
+        }
+        checks.set(checks.get() + 1);
+        Some(T::deserialize(root).is_ok())
+    };
     match v {
-        Value::Object(file) if acc.is_object() && fits(&acc) => {
+        Value::Object(file) if acc.is_object() && fits(&acc) == Some(true) => {
             lay_over(&mut acc, &mut Vec::new(), file, &fits, &prefix, invalid);
             T::deserialize(&acc).unwrap_or_default()
         }
@@ -137,27 +194,29 @@ fn lay_over(
     root: &mut Value,
     at: &mut Vec<String>,
     file: Map<String, Value>,
-    fits: &dyn Fn(&Value) -> bool,
+    fits: &dyn Fn(&Value) -> Option<bool>,
     prefix: &[String],
     invalid: &mut Vec<InvalidPref>,
 ) {
     for (k, fv) in file {
         let Some(obj) = object_at(root, at) else { return };
         let old = obj.insert(k.clone(), fv.clone());
-        if fits(root) {
+        let readable = fits(root);
+        if readable == Some(true) {
             continue;
         }
         // Back to the default. An object keeps its parts that read, and so does a new map entry
         // (a shortcut set, a workspace) when it reads from an empty object.
         let Some(obj) = object_at(root, at) else { return };
-        let mut descend = fv.is_object() && at.len() < LENIENT_DEPTH && matches!(old, None | Some(Value::Object(_)));
+        let mut descend = readable == Some(false) && fv.is_object() && at.len() < LENIENT_DEPTH && matches!(old, None | Some(Value::Object(_)));
+        let inserted_empty = descend && old.is_none();
         match old {
             Some(o) => obj.insert(k.clone(), o),
             None if descend => obj.insert(k.clone(), Value::Object(Map::new())),
             None => obj.remove(&k),
         };
         at.push(k);
-        if descend && !fits(root) {
+        if inserted_empty && fits(root) != Some(true) {
             descend = false;
             if let Some((key, parent)) = at.split_last()
                 && let Some(obj) = object_at(root, parent)

@@ -12,6 +12,10 @@ use super::super::{commit, commit_tests, host::LayerHost, text_layer, values};
 const MISSING: &str = "\u{250}"; // Bundled Inter covers this letter, JetBrains Mono does not.
 
 fn fixture() -> (Box<PhotocraftApp>, LayerId) {
+    // The fallback is looked up only once the font scan is done (`photocraft_text::try_shared`).
+    // Under `cargo test` the scan runs on a background thread and may not be done when the
+    // typing starts (nextest skips it), so wait for it.
+    let _ = photocraft_text::shared();
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 200})).unwrap();
     app.run("type.create", json!({"text": "x", "font": MONO_FAMILY, "size": 18})).unwrap();
@@ -66,6 +70,19 @@ fn typed_fallback_records_a_run_and_keeps_the_next_typing_font() {
     assert_eq!(app.session.active().unwrap().history.past_len(), before + 1, "normal session coalescing");
     assert!(app.session.undo());
     assert_runs(&app, id, &[("x", MONO_FAMILY)]);
+}
+
+#[test]
+fn font_picked_after_erasing_a_fallback_character_applies_to_the_next_typing() {
+    let (mut app, id) = fixture();
+    crate::canvas::testing::key(&mut app, egui::Key::Backspace, egui::Modifiers::NONE);
+    commit_tests::type_keys(&mut app, MISSING);
+    crate::canvas::testing::key(&mut app, egui::Key::Backspace, egui::Modifiers::NONE);
+    assert!(text_layer(&app.session.active().unwrap().doc, id).unwrap().text.is_empty());
+    super::super::defaults::apply(&mut app, json!({"font": DEFAULT_FAMILY}), None);
+    assert_eq!(values::bar_character_values(&app).family.as_deref(), Some(DEFAULT_FAMILY));
+    commit_tests::type_keys(&mut app, "a");
+    assert_runs(&app, id, &[("a", DEFAULT_FAMILY)]);
 }
 
 #[test]
