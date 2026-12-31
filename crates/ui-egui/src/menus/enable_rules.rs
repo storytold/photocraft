@@ -220,7 +220,7 @@ fn adds_vector_mask_to_background(doc: &Document, layer: &Layer, id: &str) -> bo
 }
 
 /// Commands that only apply to some layer kinds.
-fn kind_blocks(id: &str, l: &Layer) -> bool {
+fn kind_blocks(doc: &Document, id: &str, l: &Layer) -> bool {
     if id.starts_with("layer.vectorMask.") && shape_to_vector_mask_menu(l) {
         return true;
     }
@@ -229,7 +229,7 @@ fn kind_blocks(id: &str, l: &Layer) -> bool {
         "layer.rasterize.type" | "layer.rasterize.rasterizeType" => !matches!(c, LayerContent::Text(_)),
         "layer.rasterize.shape" | "layer.rasterize.rasterizeShape" => !matches!(c, LayerContent::Shape(_)),
         // Also a lone shape layer whose fill the command can take (#30586); `disabled_for_selection` keeps several to fill layers.
-        "layer.rasterize.fillContent" => !matches!(c, LayerContent::Fill(_)) && photocraft_engine::extra_cmds::shape_fill_refusal(l).is_some(),
+        "layer.rasterize.fillContent" => !matches!(c, LayerContent::Fill(_)) && photocraft_engine::extra_cmds::shape_fill_refusal(doc, l).is_some(),
         "layer.rasterize.smartObject" => !matches!(c, LayerContent::Smart(_)),
         // Vector Mask › Enable and Link are greyed with their labels (`items::name_vector_mask_rows`), Delete here (#30654).
         "layer.rasterize.vectorMask" | "layer.vectorMask.delete" => l.vector_mask.is_none(),
@@ -353,7 +353,7 @@ pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
     if crate::doc_props_ui::is_background(doc, l) && background_blocks(doc, l, id) {
         return true;
     }
-    kind_blocks(id, l)
+    kind_blocks(doc, id, l)
 }
 
 /// How a command that acts on the whole layer selection decides it is available.

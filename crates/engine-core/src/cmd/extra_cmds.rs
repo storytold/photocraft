@@ -1580,9 +1580,10 @@ pub(crate) fn rasterize(s: &mut Session, p: &Value, only: Option<&'static str>) 
     rasterize_layers(s, ids, only, rasterize_one)
 }
 
-/// Why Rasterize › Fill Content doesn't take the shape layer `l` (#30586); `None` when it does. It takes a shape of one path
-/// with a fill and no stroke. Several paths were not measured, and a stroke would be lost.
-pub fn shape_fill_refusal(l: &Layer) -> Option<&'static str> {
+/// Why Rasterize › Fill Content doesn't take the shape layer `l` of `doc` (#30586); `None` when it does. It takes a shape of
+/// one path with a fill and no stroke. Several paths were not measured, and a stroke would be lost. With layer effects the
+/// picture must stay too: they follow the pixels, which end at the canvas and can be transparent, and no longer the path.
+pub fn shape_fill_refusal(doc: &Document, l: &Layer) -> Option<&'static str> {
     let LayerContent::Shape(shape) = &l.content else { return Some("the layer is not a shape layer") };
     if shape.stroke.as_ref().is_some_and(|stroke| stroke.width > 0.0 && stroke.opacity > 0.0) {
         Some("the shape has a stroke, which its fill content would not keep: rasterize the shape instead")
@@ -1590,8 +1591,26 @@ pub fn shape_fill_refusal(l: &Layer) -> Option<&'static str> {
         Some("the shape has no fill")
     } else if shape.path.subpaths.len() != 1 || l.vector_mask.is_some() {
         Some("Fill Content takes a shape of a single path only")
+    } else if photocraft_compose::effects::has_effects(l) && (leaves_canvas(&shape.path, doc.bounds()) || !shape.fill.as_ref().is_some_and(is_opaque)) {
+        Some("the layer's effects would change: the shape reaches past the canvas, or its fill is not opaque")
     } else {
         None
+    }
+}
+
+fn leaves_canvas(path: &photocraft_doc::Path, canvas: photocraft_geom::Rect) -> bool {
+    let (left, top, right, bottom) = (f64::from(canvas.x0), f64::from(canvas.y0), f64::from(canvas.x1), f64::from(canvas.y1));
+    path.inverted || path.control_bounds().is_some_and(|(x0, y0, x1, y1)| x0 < left || y0 < top || x1 > right || y1 > bottom)
+}
+
+/// Whether `fill` covers what it is drawn on everywhere. A pattern can have holes, so it doesn't count.
+fn is_opaque(fill: &photocraft_doc::Fill) -> bool {
+    match fill {
+        photocraft_doc::Fill::Solid(color) => color.alpha >= 1.0,
+        photocraft_doc::Fill::Gradient { stops, opacity_stops, .. } => {
+            stops.iter().all(|(_, color)| color.alpha >= 1.0) && opacity_stops.iter().all(|(_, opacity)| *opacity >= 1.0)
+        }
+        photocraft_doc::Fill::Pattern { .. } => false,
     }
 }
 
@@ -1600,7 +1619,7 @@ pub fn shape_fill_refusal(l: &Layer) -> Option<&'static str> {
 fn rasterize_shape_fill(s: &mut Session, id: LayerId) -> Result<Value> {
     s.edit(rasterize_label(Some("fill")), |doc, _| {
         let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-        if let Some(reason) = shape_fill_refusal(l) {
+        if let Some(reason) = shape_fill_refusal(doc, l) {
             return Err(EngineError::Other(reason.into()));
         }
         let LayerContent::Shape(shape) = &l.content else { return Err(nothing_to_rasterize(Some("fill"), false)) };
@@ -1615,6 +1634,8 @@ fn rasterize_shape_fill(s: &mut Session, id: LayerId) -> Result<Value> {
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         l.content = LayerContent::Raster(pixels);
         l.vector_mask = Some(mask);
+        // It did nothing on the shape, and would now cut the effects off at the path.
+        l.advanced.vector_mask_hides_effects = false;
         l.fill_cache = None;
         // They describe a shape layer, and would reopen this one as such.
         l.psd_blocks.retain(|(k, _)| !crate::vector_cmds::SHAPE_BLOCKS.contains(&k));

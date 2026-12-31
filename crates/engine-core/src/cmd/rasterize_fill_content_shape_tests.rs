@@ -15,6 +15,11 @@ fn session(extra: Value) -> Session {
     params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
     s.execute("shape.create", params).unwrap();
     s.execute("layer.layerStyle.stroke", json!({"size": 3, "position": "outside", "color": "#0000ff"})).unwrap();
+    s.edit("Advanced", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().advanced.vector_mask_hides_effects = true;
+        Ok(())
+    })
+    .unwrap();
     s
 }
 
@@ -52,12 +57,15 @@ fn the_fill_covers_the_canvas_behind_the_shapes_path() {
 }
 
 #[test]
-fn a_stroke_or_a_second_path_is_refused_and_nothing_changes() {
+fn what_would_change_the_picture_is_refused_and_nothing_changes() {
     let mut second = session(json!({"fill": "#ff0000"}));
     let id = second.active().unwrap().active_layer.unwrap();
     second.execute("shape.create", json!({"kind": "rect", "rect": [40, 5, 10, 10], "addTo": id.0, "op": "combine"})).unwrap();
     let stroked = session(json!({"fill": "#ff0000", "stroke": {"width": 3, "color": "#000000"}}));
-    for (mut s, reason) in [(stroked, "stroke"), (second, "single path")] {
+    // Effects follow the pixels afterwards, which end at the canvas and here are half transparent.
+    let past = session(json!({"rect": [-5, 10, 20, 20], "fill": "#ff0000"}));
+    let faded = session(json!({"fill": [1.0, 0.0, 0.0, 0.5]}));
+    for (mut s, reason) in [(stroked, "stroke"), (second, "single path"), (past, "effects"), (faded, "effects")] {
         let steps = s.active().unwrap().history.past_len();
         let error = s.execute(COMMAND, json!({})).unwrap_err().to_string();
         assert!(error.contains(reason), "{error}");
