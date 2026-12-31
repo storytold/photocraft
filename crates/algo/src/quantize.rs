@@ -654,8 +654,9 @@ pub fn to_bitmap(gray: &mut [f32], w: usize, method: BitmapMethod) {
     BitmapStrips::new(w, method).convert(gray);
 }
 
-/// [`to_bitmap`] with the dither at `amount` (0..=1, clamped): it scales the error diffusion passes on and the noise
-/// added. Zero gives the 50% threshold. The number of changed pixels depends on the input and the diffusion history.
+/// [`to_bitmap`] with the dither at `amount` (0..=1, clamped): it multiplies the error each diffused pixel passes to
+/// its neighbours and the noise added before the threshold. Zero gives the 50% threshold. A larger amount does not
+/// promise more changed pixels for every image: the number depends on the input and on the diffusion history.
 pub fn to_bitmap_amount(gray: &mut [f32], w: usize, method: BitmapMethod, amount: f32) {
     BitmapStrips::new(w, method).amount(amount).convert(gray);
 }
@@ -717,7 +718,8 @@ impl<'a> BitmapStrips<'a> {
         Self { w, kind, y: 0, amount: 1.0 }
     }
 
-    /// Diffusion and noise at `amount` (0..=1, clamped; 1 when not set), see [`to_bitmap_amount`].
+    /// Diffusion error and noise scaled by `amount` (0..=1, clamped; 1 when not set; 0 is the 50% threshold), see
+    /// [`to_bitmap_amount`] for what it does not promise.
     #[must_use]
     pub fn amount(mut self, amount: f32) -> Self {
         self.amount = if amount.is_nan() { 1.0 } else { amount.clamp(0.0, 1.0) };
