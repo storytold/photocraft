@@ -260,6 +260,24 @@ fn a_document_with_no_file_gets_no_closed_line_until_it_is_saved() {
 }
 
 #[test]
+fn a_direct_path_change_while_logging_is_off_names_the_next_close() {
+    let (mut app, file) = app(prefs::LogDetail::SessionsOnly, true);
+    app.session.edit_prefs(|p| p.history_log.enabled = false);
+    app.open_bytes("original.png", &png()).unwrap();
+    history_log(&mut app);
+    let generation = app.session.documents_generation();
+    app.session.active_mut().unwrap().path = Some("renamed.psd".into());
+    assert_eq!(app.session.documents_generation(), generation);
+    history_log(&mut app);
+    app.session.edit_prefs(|p| p.history_log.enabled = true);
+    history_log(&mut app);
+    assert!(file.borrow().is_empty());
+    app.run("file.close", json!({})).unwrap();
+    history_log(&mut app);
+    assert_eq!(session_texts(&file.borrow()), ["File renamed.psd closed"]);
+}
+
+#[test]
 fn a_file_opened_and_closed_between_two_passes_gets_both_lines() {
     let (mut app, file) = app(prefs::LogDetail::SessionsOnly, true);
     app.open_bytes_from("photo.png", &png(), Some("/test/photo.png")).unwrap();

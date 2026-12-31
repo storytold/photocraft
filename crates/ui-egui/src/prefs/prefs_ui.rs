@@ -28,6 +28,8 @@ pub struct Runtime {
     log_len: usize,
     /// The open documents as the History Log last saw them, for its open and close lines (#25932).
     log_docs: Vec<save::LogDoc>,
+    /// Document generation and pending report count at the last close check.
+    log_close_state: Option<(u64, usize)>,
     /// The opens, saves and closes reported since the History Log's last pass, for its session lines.
     log_reports: Vec<save::LogReport>,
     /// Whether the History Log has had its launch pass (written or not).

@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use photocraft_engine::link_watch::LinkWatchExt;
 use photocraft_engine::prefs::SavedPrefsExt;
 use web_time::Instant;
@@ -369,8 +371,8 @@ pub(super) enum LogReport {
 }
 
 /// The file name of `path`; a path with none stands for itself.
-fn file_name(path: &str) -> String {
-    std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |file| file.to_string_lossy().into_owned())
+fn file_name(path: &str) -> &str {
+    std::path::Path::new(path).file_name().and_then(|file| file.to_str()).unwrap_or(path)
 }
 
 /// `text` on one line: a line break, tab or other control character is written as its escape (`\n`), so a file name
@@ -518,7 +520,22 @@ fn log_text(stamp: &str, detail: prefs::LogDetail, steps: &[(String, serde_json:
 /// The reports and the view are consumed whether or not the log writes, so turning the log on never writes old
 /// events.
 fn session_events(app: &mut PhotocraftApp, start: usize, end: usize) -> Vec<(usize, LogEvent)> {
+    let generation = app.session.documents_generation();
+    let docs = app.session.documents();
+    let previous = &app.prefs_rt.log_docs;
+    // A direct path assignment does not change the document generation.
+    if app.prefs_rt.log_reports.is_empty()
+        && app.prefs_rt.log_close_state == Some((generation, 0))
+        && docs.len() == previous.len()
+        && docs.iter().zip(previous).all(|(d, (id, name))| {
+            d.doc.id.0 == *id && d.path.as_deref().map(file_name).or(name.as_deref()).or(d.source_filename.as_deref()) == name.as_deref()
+        })
+    {
+        return Vec::new();
+    }
+    app.prefs_rt.log_close_state = Some((generation, 0));
     let mut seen = std::mem::take(&mut app.prefs_rt.log_docs);
+    let mut slots: HashMap<_, _> = seen.iter().enumerate().map(|(i, (id, _))| (*id, i)).collect();
     let steps = end.saturating_sub(start);
     let mut events = Vec::new();
     for report in std::mem::take(&mut app.prefs_rt.log_reports) {
@@ -526,18 +543,18 @@ fn session_events(app: &mut PhotocraftApp, start: usize, end: usize) -> Vec<(usi
         match report {
             LogReport::Opened(at, id, name) => {
                 // The id was already open: that document went and this one took its id since the last pass.
-                if let Some((_, Some(old))) = seen.iter().position(|d| d.0 == id).map(|i| seen.remove(i)) {
+                if let Some(old) = slots.insert(id, seen.len()).and_then(|i| seen[i].1.take()) {
                     events.push((place(at), LogEvent::Closed(old)));
                 }
                 seen.push((id, Some(name.clone())));
                 events.push((place(at), LogEvent::Opened(name)));
             }
             LogReport::Saved(at, id, path) => {
-                let name = Some(file_name(&path));
-                match seen.iter().position(|d| d.0 == id) {
-                    Some(i) => seen[i].1 = name,
-                    None => seen.push((id, name)),
-                }
+                let i = *slots.entry(id).or_insert_with(|| {
+                    seen.push((id, None));
+                    seen.len() - 1
+                });
+                seen[i].1 = Some(file_name(&path).to_owned());
                 events.push((place(at), LogEvent::Saved(path)));
             }
             LogReport::Copied(at, removed) => {
@@ -547,19 +564,20 @@ fn session_events(app: &mut PhotocraftApp, start: usize, end: usize) -> Vec<(usi
                 }
             }
             LogReport::Closed(at, id) => {
-                if let Some((_, Some(name))) = seen.iter().position(|d| d.0 == id).map(|i| seen.remove(i)) {
+                if let Some(name) = slots.remove(&id).and_then(|i| seen[i].1.take()) {
                     events.push((place(at), LogEvent::Closed(name)));
                 }
             }
         }
     }
-    let mut now: Vec<LogDoc> = Vec::new();
+    let mut now = Vec::with_capacity(docs.len());
     let mut found = Vec::new();
-    for d in app.session.documents() {
-        let known = seen.iter().find(|s| s.0 == d.doc.id.0);
+    for d in docs {
+        let known = slots.get(&d.doc.id.0).copied();
+        let prior_name = known.and_then(|i| seen[i].1.take());
         // The file the document is in now; else the name it was opened under (a read-only file and a template keep
         // no path); else the name a file admitted as bytes (a drop, the web build) came with.
-        let name = d.path.as_deref().map(file_name).or_else(|| known.and_then(|s| s.1.clone())).or_else(|| d.source_filename.clone());
+        let name = d.path.as_deref().map(|p| file_name(p).to_owned()).or(prior_name).or_else(|| d.source_filename.clone());
         if known.is_none()
             && let Some(name) = &name
         {
@@ -567,10 +585,10 @@ fn session_events(app: &mut PhotocraftApp, start: usize, end: usize) -> Vec<(usi
         }
         now.push((d.doc.id.0, name));
     }
-    let closed: Vec<_> = seen.into_iter().filter(|s| !now.iter().any(|d| d.0 == s.0)).filter_map(|s| s.1).map(|name| (steps, LogEvent::Closed(name))).collect();
     app.prefs_rt.log_docs = now;
     found.extend(events);
-    found.extend(closed);
+    // Only unreported closes still have a name. The slots keep their original order.
+    found.extend(seen.into_iter().filter_map(|(_, name)| name.map(|name| (steps, LogEvent::Closed(name)))));
     // Stable: events at the same place keep the order they were reported in.
     found.sort_by_key(|(at, _)| *at);
     found
@@ -604,7 +622,7 @@ impl super::Runtime {
 /// open passes the file it came from.
 pub(crate) fn history_log_opened(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, name: &str) {
     let at = app.session.journal.len();
-    app.prefs_rt.log_reports.push(LogReport::Opened(at, doc.0, file_name(name)));
+    app.prefs_rt.log_reports.push(LogReport::Opened(at, doc.0, file_name(name).to_owned()));
 }
 
 /// Tells the History Log that a save writes a copy: its Save or Save As step keeps its line, as Save a Copy does, and
@@ -619,17 +637,29 @@ pub(crate) fn history_log_copied(app: &mut PhotocraftApp) {
 /// Notes the documents the History Log knows that are no longer open, after a command ran: each closed line goes
 /// where the close happened among the steps, before the steps that follow it.
 pub(crate) fn history_log_closes(app: &mut PhotocraftApp) {
-    let mut live: Vec<u64> = app.prefs_rt.log_docs.iter().map(|d| d.0).collect();
-    for report in &app.prefs_rt.log_reports {
+    let generation = app.session.documents_generation();
+    if app.prefs_rt.log_close_state == Some((generation, app.prefs_rt.log_reports.len())) {
+        return;
+    }
+    let open: HashSet<_> = app.session.documents().iter().map(|d| d.doc.id.0).collect();
+    let previous = &app.prefs_rt.log_docs;
+    let mut missing: HashMap<_, _> = previous.iter().enumerate().filter(|(_, (id, _))| !open.contains(id)).map(|(i, (id, _))| (*id, i)).collect();
+    for (i, report) in app.prefs_rt.log_reports.iter().enumerate() {
         match report {
-            LogReport::Opened(_, id, _) | LogReport::Saved(_, id, _) if !live.contains(id) => live.push(*id),
-            LogReport::Closed(_, id) => live.retain(|open| open != id),
+            LogReport::Opened(_, id, _) | LogReport::Saved(_, id, _) if !open.contains(id) => {
+                missing.entry(*id).or_insert(previous.len() + i);
+            }
+            LogReport::Closed(_, id) => {
+                missing.remove(id);
+            }
             _ => {}
         }
     }
-    live.retain(|id| !app.session.documents().iter().any(|d| d.doc.id.0 == *id));
+    let mut closed: Vec<_> = missing.into_iter().collect();
+    closed.sort_unstable_by_key(|(_, order)| *order);
     let at = app.session.journal.len();
-    app.prefs_rt.log_reports.extend(live.into_iter().map(|id| LogReport::Closed(at, id)));
+    app.prefs_rt.log_reports.extend(closed.into_iter().map(|(id, _)| LogReport::Closed(at, id)));
+    app.prefs_rt.log_close_state = Some((generation, app.prefs_rt.log_reports.len()));
 }
 
 /// Tells the History Log that the document `doc` was saved to the file at `path`: its next pass writes the saved
@@ -686,6 +716,9 @@ fn history_log(app: &mut PhotocraftApp) {
     let mut events = session_events(app, start, n);
     if launched {
         events.insert(0, (0, LogEvent::Launched));
+    }
+    if start == n && events.is_empty() {
+        return;
     }
     let Some(hl) = text_log(app) else { return };
     let text = log_text(&log_stamp(), hl.detail, &app.session.journal[start..], &events, LOG_NL);
