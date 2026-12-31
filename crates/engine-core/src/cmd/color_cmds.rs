@@ -2199,10 +2199,12 @@ fn ink_surface_prepared(s: &Surface, d: &PreparedDuotone) -> Surface {
 /// The transparent Index layer's locks belong only to Indexed mode: leaving it frees them, also from a layer that
 /// no longer has the Background traits. The mode takes no lock of the user's, so these are the conversion's own.
 fn clear_indexed_only_locks(doc: &mut Document, mode: ColorMode) {
+    let bounds = doc.bounds();
     if doc.mode == ColorMode::Indexed
         && mode != ColorMode::Indexed
         && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
         && let Some(layer) = doc.layers.first_mut()
+        && (layer.locks.artboard || crate::extra_cmds::layer_has_clear_pixels(layer, bounds))
     {
         layer.locks.transparency = false;
         layer.locks.position = false;

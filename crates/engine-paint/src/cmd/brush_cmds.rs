@@ -633,6 +633,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             let canvas = doc.bounds();
             let mode = doc.mode;
             let paints_locked = paints_locked_index(cmd, &brush, doc, id, table.as_ref());
+            let opaque_background = opaque_background_target(doc, id, table.as_ref(), brush.erase);
             let ink = crate::channel_cmds::is_spot_target(doc, p);
             let (stored, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             let lock = lock && !paints_locked;
@@ -649,7 +650,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             if let Some(c) = bitmap_fg {
                 brush.color = c;
             }
-            threshold_indexed_erase(mode, table.as_ref(), lock, &mut brush);
+            threshold_indexed_erase(mode, table.as_ref(), opaque_background, lock, &mut brush);
             if bitmap_eraser {
                 brush.aliased = true;
             }
@@ -1637,6 +1638,7 @@ impl LiveStroke {
         let canvas = doc.bounds();
         let mode = doc.mode;
         let paints_locked = paints_locked_index(cmd, &brush, &doc, layer, table.as_ref());
+        let opaque_background = opaque_background_target(&doc, layer, table.as_ref(), brush.erase);
         let ink = crate::channel_cmds::is_spot_target(&doc, p);
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, layer, p)?;
         let lock = lock && !paints_locked;
@@ -1666,7 +1668,7 @@ impl LiveStroke {
         if let Some(c) = bitmap_fg {
             brush.color = c;
         }
-        threshold_indexed_erase(mode, table.as_ref(), lock, &mut brush);
+        threshold_indexed_erase(mode, table.as_ref(), opaque_background, lock, &mut brush);
         erase_locked(&mut brush, lock, bitmap_bg.unwrap_or(bg), bg_inks);
         let cmyk = doc_cmyk_space(s);
         let auto_erase_background = if pencil && flag(p, "autoErase", false) {
@@ -3376,14 +3378,36 @@ fn bitmap_threshold_color(s: &Session, c: [f32; 4]) -> [f32; 4] {
     [bw, bw, bw, c[3]]
 }
 
+/// Whether an Eraser stroke on `id` is on the opaque Background of an Indexed document whose table has a
+/// transparent entry: the Background that is not the Index layer (`is_transparent_index`, the test the engine and
+/// the Layers panel use too). The pixel scan behind that test runs only for an erasing stroke on the Background.
+fn opaque_background_target(
+    doc: &photocraft_doc::Document,
+    id: Option<photocraft_doc::LayerId>,
+    table: Option<&photocraft_doc::ColorTable>,
+    erase: bool,
+) -> bool {
+    erase
+        && table.is_some_and(|t| t.transparent.is_some())
+        && doc.background().is_some_and(|l| Some(l.id) == id)
+        && !photocraft_engine_core::extra_cmds::is_transparent_index(doc)
+}
+
 /// Indexed Color Eraser uses a 50 % opacity threshold: at or above, full paint of the nearest
 /// background palette entry with a hard tip; below, nothing. Soft edges become a hard disc (#17683).
 /// A selection level counts into the threshold: the renderer tests opacity × selection (#27097).
 /// Only where the Eraser paints the background colour (`lock`: the Background or a layer that
-/// cannot take transparency) on layer pixels (`table`). A transparent palette entry, masks and
+/// cannot take transparency) on layer pixels (`table`). With a transparent palette entry it applies only
+/// on the opaque Background (`opaque_background`); the Index layer and other layers, masks and
 /// channels, RGB/CMYK/Lab/Grayscale and Flow below 100 % (*not measured*) keep today's behaviour.
-fn threshold_indexed_erase(mode: photocraft_color::ColorMode, table: Option<&photocraft_doc::ColorTable>, lock: bool, brush: &mut BrushSettings) {
-    let opaque_table = table.is_some_and(|t| t.transparent.is_none());
+fn threshold_indexed_erase(
+    mode: photocraft_color::ColorMode,
+    table: Option<&photocraft_doc::ColorTable>,
+    opaque_background: bool,
+    lock: bool,
+    brush: &mut BrushSettings,
+) {
+    let opaque_table = table.is_some_and(|t| t.transparent.is_none() || opaque_background);
     if mode != photocraft_color::ColorMode::Indexed || !brush.erase || !lock || !opaque_table || brush.flow < 1.0 {
         return;
     }
