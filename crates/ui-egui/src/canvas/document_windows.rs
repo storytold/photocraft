@@ -2029,6 +2029,11 @@ fn deferred_activation_key() -> egui::Id {
     egui::Id::unique("floating document window activation deferred")
 }
 
+/// Drops any pending deferred activation from a sampled floating window once another canvas takes the press.
+pub(super) fn clear_deferred_activation(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<DeferredActivation>(deferred_activation_key()));
+}
+
 /// A sample in a window drawn inside the main window, until the pass ends and it becomes the mark.
 fn embedded_sample_key() -> egui::Id {
     egui::Id::unique("floating document window embedded sample")
@@ -2041,7 +2046,7 @@ fn sampled_key_pass_key() -> egui::Id {
 
 /// A left or right press in this canvas: the tool's, or the one that opens its menu or picker, which work on the front
 /// view (#16897). A press on the main window's canvas counts either button too.
-fn tool_press_in_canvas(ui: &egui::Ui, rect: Rect) -> bool {
+pub(super) fn tool_press_in_canvas(ui: &egui::Ui, rect: Rect) -> bool {
     use craft::behavior::PointerButton;
     let press = craft::ui::runtime::pointer::press_state(ui.ctx()).press;
     press.is_some_and(|press| matches!(press.button, PointerButton::Primary | PointerButton::Secondary)) && press_on(ui.ctx(), ui.layer_id(), rect)

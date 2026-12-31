@@ -389,13 +389,25 @@ fn document(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect) {
     }
     let Some(view) = view_of(app, key) else { return };
     // The active document's front view is the one the tools work on, and the one its canvas stores itself.
-    let primary = active == idx && front_key(app, idx) == Some(key);
+    let mut primary = active == idx && front_key(app, idx) == Some(key);
     // While the active document (or its front view) floats, a press on the main canvas activates the view it shows:
     // the canvas output reports the press, the app activates (as `SplitViews` reports `activated`).
     let host = CanvasHost { view: key.view, ..CanvasHost::main(idx) };
     // A plain Eyedropper press on another document samples it through this canvas (its view's zoom) without
     // activating it. The active document's other view is not "inactive": its press samples and activates the view.
     let scoped = idx != active && ((view.zoom >= 1.0 && sampling::plain_eyedropper(app, ui.ctx())) || tools::inactive_eyedropper_owns(app, host));
+    // An Eyedropper press that does not sample (a modifier held, or a lower zoom) activates the document after
+    // `canvas_view` runs `NoTool`, without sampling it (#17719).
+    let focus_only = !scoped && idx != active && app.ui.tool == crate::state::Tool::Eyedropper && !app.dialog_open();
+    if !primary && !app.dialog_open() && !scoped && !focus_only && super::document_windows::tool_press_in_canvas(ui, rect) {
+        // A tool press on the docked canvas while a floating window is active must switch the active document and
+        // view before `canvas_view` runs the tools, so strokes and edits land in the clicked docked window rather
+        // than the floating one (#35459).
+        activate_view(app, key);
+        app.canvas_tools.activating_press = craft::ui::runtime::pointer::press_state(ui.ctx()).press.map(|press| (host, press));
+        super::document_windows::clear_deferred_activation(ui.ctx());
+        primary = true;
+    }
     let (after, output) = if scoped {
         let doc = app.session.documents()[idx].doc.id;
         let zoom = f64::from(view.zoom);
@@ -563,3 +575,7 @@ mod eyedropper_views_tests;
 #[cfg(test)]
 #[path = "tab_without_document_tests.rs"]
 mod tab_without_document_tests;
+
+#[cfg(test)]
+#[path = "floating_to_docked_brush_tests.rs"]
+mod floating_to_docked_brush_tests;
