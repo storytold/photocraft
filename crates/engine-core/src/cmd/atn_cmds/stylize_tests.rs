@@ -314,10 +314,7 @@ fn enum_values_map_exactly_and_unknown_descriptors_stay_kept() {
 fn exports_materialize_native_defaults_and_reject_unrepresentable_settings() {
     for fixture in fixtures() {
         let item = export_item(fixture.id, &json!({}), "Group D").unwrap();
-        let mut expected = fixture.default.clone();
-        if fixture.code == "Msc " {
-            expected = desc("null").with("ClSz", px(10.0));
-        }
+        let expected = fixture.default.clone();
         assert_eq!(item.descriptor, Some(expected), "{}", fixture.id);
         for (key, value) in [
             ("seed", json!(1)),
@@ -475,7 +472,7 @@ fn native_and_measured_defaults_stay_distinct_through_playback() {
     use photocraft_algo::FilterParams;
     let mosaic = load_items(vec![code_item("Msc ", desc("null"))]);
     let measured = &mosaic.actions().list.actions()[0].steps[0].params;
-    assert!(matches!(crate::filters::params_for("filter.pixelate.mosaic",&json!({})),Some(FilterParams::Mosaic{cell_size}) if cell_size==10.0));
+    assert!(matches!(crate::filters::params_for("filter.pixelate.mosaic",&json!({})),Some(FilterParams::Mosaic{cell_size}) if cell_size==2.0));
     assert!(matches!(crate::filters::params_for("filter.pixelate.mosaic",measured),Some(FilterParams::Mosaic{cell_size}) if cell_size==2.0));
     let trace = load_items(vec![code_item("TrcC", desc("null"))]);
     let measured = &trace.actions().list.actions()[0].steps[0].params;

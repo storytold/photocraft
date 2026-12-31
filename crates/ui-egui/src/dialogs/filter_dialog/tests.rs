@@ -2161,6 +2161,36 @@ fn editing_a_smart_blur_smart_filter_opens_on_the_quality_it_renders_with() {
     assert_eq!(field_json(&app, fresh, "quality"), json!("low"));
 }
 
+/// #31136: a Mosaic filter or step recorded without a cell size renders at 2 px, so its editor opens on 2;
+/// a recorded size is kept, and a fresh dialog still opens on 10.
+#[test]
+fn editing_a_mosaic_recorded_without_a_size_opens_on_the_size_it_renders_with() {
+    const MOSAIC: &str = "filter.pixelate.mosaic";
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    for (recorded, expected) in
+        [(json!({}), 2.0), (json!({"cellSize": null}), 2.0), (json!({"cellSize": "big"}), 2.0), (json!({"cellSize": 7}), 7.0), (json!({"cellSize": 10}), 10.0)]
+    {
+        let id = open_smart_edit(&mut app, MOSAIC, recorded.as_object().unwrap(), Value::Null).unwrap();
+        assert_eq!(field_json(&app, id, "cellSize").as_f64(), Some(expected), "smart edit {recorded}");
+        cancel(&mut app, id);
+    }
+    for (recorded, expected) in [
+        (Value::Null, 2.0),
+        (json!({}), 2.0),
+        (json!({"cellSize": null}), 2.0),
+        (json!({"cellSize": "big"}), 2.0),
+        (json!({"cellSize": 7}), 7.0),
+        (json!({"cellSize": 10}), 10.0),
+    ] {
+        let id = crate::panels::actions::open_recorded_editor(&mut app, MOSAIC, &recorded).unwrap();
+        assert_eq!(field_json(&app, id, "cellSize").as_f64(), Some(expected), "recorded step {recorded}");
+        cancel(&mut app, id);
+    }
+    let fresh = open(&mut app, MOSAIC).unwrap();
+    assert_eq!(field_json(&app, fresh, "cellSize").as_f64(), Some(10.0));
+}
+
 #[test]
 fn editing_a_clouds_smart_filter_at_seed_0_keeps_its_preview() {
     for command in ["filter.render.clouds", "filter.render.differenceClouds"] {

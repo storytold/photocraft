@@ -218,7 +218,7 @@ fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
                 d.with("Cntr", Value::Descriptor(centre))
             }
         }
-        "Msc " => d.with("ClSz", unit(b"#Pxl", pf(p, "cellSize", 10.0))),
+        "Msc " => d.with("ClSz", unit(b"#Pxl", pf(p, "cellSize", 2.0))),
         // Photoshop's Mezzotint has no seed (it is random on every render), so `seed` is not saved.
         "Mztn" => {
             let t = p.get("type").and_then(J::as_str).unwrap_or("fineDots");
