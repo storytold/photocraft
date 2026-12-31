@@ -423,6 +423,7 @@ fn interior_effects() -> Vec<(&'static str, Vec<Effect>)> {
         jitter: 0.0,
         noise: 0.0,
         source: GlowSource::Edge,
+        interpolation: None,
     };
     let inner_shadow = Effect::InnerShadow(Shadow {
         common: FxCommon::new(BlendMode::Multiply, 0.8),
@@ -956,6 +957,7 @@ fn shapeless_effects_match_the_cpu() {
         jitter: 0.0,
         noise: 0.0,
         source,
+        interpolation: None,
     };
     let Effect::DropShadow(mut shadow) = Effect::default_drop_shadow() else { unreachable!() };
     shadow.distance = 4.0;
@@ -1401,6 +1403,7 @@ fn hidden_effects() -> Vec<(&'static str, Effect)> {
         jitter: 0.0,
         noise: 0.0,
         source: GlowSource::Edge,
+        interpolation: None,
     };
     let stroke = |position| {
         Effect::Stroke(StrokeFx {

@@ -130,7 +130,8 @@ fn project_shadow(s: &Shadow, conversion: &Conversion, used: &mut usize, max_byt
 
 fn project_glow(g: &Glow, conversion: &Conversion, used: &mut usize, max_bytes: usize) -> Result<Glow> {
     let paint = project_fx_paint(&g.paint, conversion, used, max_bytes)?;
-    Ok(Glow { common: g.common.clone(), paint, contour: copy_contour(&g.contour, used, max_bytes)?, ..*g })
+    // The projection carries render stops only, as a stroke's does: no editable record.
+    Ok(Glow { common: g.common.clone(), paint, contour: copy_contour(&g.contour, used, max_bytes)?, interpolation: None, ..*g })
 }
 
 fn project_effect(effect: &Effect, conversion: &Conversion, used: &mut usize, max_bytes: usize) -> Result<Effect> {

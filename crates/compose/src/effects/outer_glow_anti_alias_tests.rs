@@ -100,6 +100,7 @@ fn glow(size: f32, spread: f32, contour: Contour, anti_aliased: bool, technique:
         jitter: 0.0,
         noise: 0.0,
         source: GlowSource::Edge,
+        interpolation: None,
     }
 }
 

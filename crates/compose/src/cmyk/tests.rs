@@ -1655,6 +1655,7 @@ fn make_effect(f: &FxSpec) -> Effect {
                 jitter: 0.0,
                 noise: 0.0,
                 source: GlowSource::Edge,
+                interpolation: None,
             };
             if *inner { Effect::InnerGlow(g) } else { Effect::OuterGlow(g) }
         }

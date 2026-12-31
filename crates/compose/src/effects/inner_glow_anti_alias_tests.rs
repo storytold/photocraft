@@ -34,6 +34,7 @@ fn effect(anti_alias: bool) -> Glow {
         jitter: 0.0,
         noise: 0.0,
         source: GlowSource::Edge,
+        interpolation: None,
     }
 }
 

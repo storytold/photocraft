@@ -2116,6 +2116,7 @@ fn glow(technique: GlowTechnique, source: GlowSource) -> Glow {
         jitter: 0.0,
         noise: 0.0,
         source,
+        interpolation: None,
     }
 }
 
@@ -4156,6 +4157,7 @@ fn nested_parallel_fx_doc() -> Document {
         jitter: 0.0,
         noise: 0.0,
         source: GlowSource::Edge,
+        interpolation: None,
     })];
     // A chiselled bevel: its distance transforms run on threads of their own, inside the tile that builds them.
     let mut chisel = solid_layer("chisel", Rect::new(60, 60, 450, 450), [0.8, 0.6, 0.2, 1.0]);
@@ -4387,6 +4389,7 @@ fn outer_glow_does_not_paint_through_a_zero_fill_layer() {
             jitter: 0.0,
             noise: 0.0,
             source: GlowSource::Edge,
+            interpolation: None,
         }));
         d.layers.push(layer);
 
@@ -5396,6 +5399,7 @@ fn softer_outer_glow_fades_out_before_its_size() {
             jitter: 0.0,
             noise: 0.0,
             source: GlowSource::Edge,
+            interpolation: None,
         })];
         d.layers.truncate(1);
         d.layers.push(l);

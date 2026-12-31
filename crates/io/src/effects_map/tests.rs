@@ -40,6 +40,7 @@ fn sample_effects() -> Vec<Effect> {
             jitter: 0.0,
             noise: 0.0,
             source: GlowSource::Edge,
+            interpolation: None,
         }),
         Effect::InnerGlow(Glow {
             common: FxCommon::new(BlendMode::Screen, 0.75),
@@ -53,6 +54,7 @@ fn sample_effects() -> Vec<Effect> {
             jitter: 0.0,
             noise: 0.0,
             source: GlowSource::Center,
+            interpolation: None,
         }),
         Effect::Stroke(StrokeFx {
             common: FxCommon::new(BlendMode::Normal, 1.0),

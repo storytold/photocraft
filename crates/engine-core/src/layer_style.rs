@@ -242,6 +242,8 @@ pub(crate) fn check_midpoints(fx: &Effect, p: &Value, cmd: &str) -> Result<()> {
     let (gradient, interpolation) = match fx {
         Effect::GradientOverlay { gradient, interpolation, .. } => (gradient, interpolation),
         Effect::Stroke(StrokeFx { paint: FxPaint::Gradient(gradient), fill, .. }) => (gradient, &fill.interpolation),
+        Effect::OuterGlow(Glow { paint: FxPaint::Gradient(gradient), interpolation, .. })
+        | Effect::InnerGlow(Glow { paint: FxPaint::Gradient(gradient), interpolation, .. }) => (gradient, interpolation),
         _ => return Ok(()),
     };
     let midpoints = midpoints_param(p, cmd)?;
@@ -717,6 +719,7 @@ fn fresh_effect(kind: &str) -> Option<Effect> {
         jitter: 0.0,
         noise: 0.0,
         source: GlowSource::Edge,
+        interpolation: None,
     };
     Some(match kind {
         "dropShadow" => Effect::DropShadow(shadow(false)),
@@ -915,20 +918,42 @@ fn overlay_glow(g: &mut Glow, p: &Value, inner: bool) {
     // The glow is a gradient (`stops`, `opacityStops`, #14946, #14921) or one colour, as Stroke is:
     // stops win over a colour given with them, and a colour alone puts the colour back. A gradient glow already there
     // takes new `stops` or `opacityStops` on its own gradient, keeping the one not given.
-    let gradient_given = p.get("stops").is_some() || p.get("opacityStops").is_some();
+    // `method`, `smoothness` and `midpoints` are a Gradient Overlay's: a recorded method keeps the editable stops apart
+    // from the baked ones (`Glow::interpolation`). Without stops they do nothing on a colour glow.
+    const GRADIENT_KEYS: [&str; 5] = ["stops", "opacityStops", "midpoints", "method", "smoothness"];
+    let gradient_given = GRADIENT_KEYS.iter().any(|k| p.get(k).is_some());
+    if p.get("stops").is_some() && !matches!(g.paint, FxPaint::Gradient(_)) {
+        // The stops below replace this one's.
+        g.paint = FxPaint::Gradient(gradient(&Value::Null));
+        g.interpolation = None;
+    }
     match &mut g.paint {
         FxPaint::Gradient(existing) if gradient_given => {
-            if let Some(stops) = stops_param(p, "layer.layerStyle").ok().flatten() {
-                existing.stops = stops;
+            // Only the gradient's own keys: a glow has no angle, scale or style to take from the params.
+            let own: serde_json::Map<String, Value> = GRADIENT_KEYS.iter().filter_map(|k| p.get(k).map(|v| ((*k).to_string(), v.clone()))).collect();
+            gradient_overlay::overlay(existing, &mut g.interpolation, &Value::Object(own));
+            // A recorded method bakes the transparency too, as the same gradient read from a PSD has it: the record
+            // takes the stops given, so a save keeps the method (a record without them stands for an opaque gradient).
+            if let Some(source) = &mut g.interpolation
+                && source.opacity_stops.is_empty()
+                && existing.opacity_stops.iter().any(|stop| (stop.1 - 1.0).abs() > 1e-4)
+            {
+                source.opacity_stops = existing.opacity_stops.clone();
+                if let Some(opacity) = photocraft_io::gradient_bake::bake_interpolation_opacity(source) {
+                    existing.opacity_stops = opacity;
+                }
             }
-            if let Some(opacity_stops) = opacity_stops_param(p, "layer.layerStyle").ok().flatten() {
-                existing.opacity_stops = opacity_stops;
+            // One colour fading from opaque to transparent is the colour glow (Photoshop stores "Color to
+            // Transparent" as the colour).
+            if let Some(c) = color_to_transparent(existing, g.interpolation.as_ref()) {
+                g.paint = FxPaint::Color(c);
+                g.interpolation = None;
             }
         }
-        _ if p.get("stops").is_some() => g.paint = FxPaint::Gradient(gradient(p)),
-        _ => {
+        FxPaint::Gradient(_) | FxPaint::Color(_) | FxPaint::Pattern { .. } => {
             if let Some(c) = color_of(p, "color") {
                 g.paint = FxPaint::Color(c);
+                g.interpolation = None;
             }
         }
     }
@@ -956,6 +981,26 @@ fn overlay_glow(g: &mut Glow, p: &Value, inner: bool) {
     if inner && let Some(s) = p.get("source").and_then(Value::as_str) {
         g.source = if s == "center" { GlowSource::Center } else { GlowSource::Edge };
     }
+}
+
+/// The colour of a gradient that is one colour fading from opaque to transparent (#14921, #14946): every colour stop
+/// shows the same 8-bit colour, and the transparency is exactly 100 % at the start and 0 % at the end with the midpoint
+/// halfway. Read from the editable stops (`source`) when the gradient records a method. `None` for any other gradient,
+/// which stays a gradient (reversed, three or more transparency stops, a moved midpoint: not measured).
+fn color_to_transparent(gradient: &Gradient, source: Option<&photocraft_doc::effects::GradientInterpolation>) -> Option<Color> {
+    let stops = source.map_or(&gradient.stops, |s| &s.stops);
+    let own_opacity = source.filter(|s| !s.opacity_stops.is_empty());
+    let opacity = own_opacity.map_or(&gradient.opacity_stops, |s| &s.opacity_stops);
+    let first = stops.first()?.1;
+    let shown = |c: &Color| {
+        let [r, g, b, _] = c.to_rgba8();
+        [r, g, b]
+    };
+    let one_colour = stops.iter().all(|s| shown(&s.1) == shown(&first));
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
+    let fades = matches!(opacity.as_slice(), [a, b] if near(a.0, 0.0) && near(a.1, 1.0) && near(b.0, 1.0) && near(b.1, 0.0));
+    let halfway = own_opacity.is_none_or(|s| s.opacity_midpoints.iter().all(|m| near(*m, 0.5)));
+    (one_colour && fades && halfway).then_some(first)
 }
 
 fn overlay_stroke(s: &mut StrokeFx, p: &Value) {
@@ -1597,12 +1642,12 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "outerGlow",
             "Outer Glow…",
-            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"stops":[[position 0..1,"#rrggbb"],…]? (a gradient glow instead of the colour; at least 2 stops),"opacityStops":[[position 0..1,opacity 0..100],…]? (its transparency; none = opaque; needs `stops`, as a colour glow has none),"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","spread":0..100,"size":px,"range":1..100=50,"jitter":0..100=0 (moves a gradient glow's colour per pixel; no effect on a solid colour),"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"stops":[[position 0..1,"#rrggbb"],…]? (a gradient glow instead of the colour; at least 2 stops),"opacityStops":[[position 0..1,opacity 0..100],…]? (its transparency; none = opaque; needs `stops`, as a colour glow has none; a gradient of one colour fading from 100 at 0 to 0 at 1 is stored as that colour),"midpoints":[0.05..0.95,…]? (one per segment between the colour stops; 0.5 is halfway; others need a method other than custom),"method":"classic|perceptual|linear|smooth|custom"? (Photoshop's interpolation of a gradient glow; omitted on a new gradient glow: straight stops; edits keep the recorded method; custom uses straight stops; ignored on a colour glow),"smoothness":0..100=100,"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","spread":0..100,"size":px,"range":1..100=50,"jitter":0..100=0 (moves a gradient glow's colour per pixel; no effect on a solid colour),"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
         ),
         style_cmd!(
             "innerGlow",
             "Inner Glow…",
-            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"stops":[[position 0..1,"#rrggbb"],…]? (a gradient glow instead of the colour; at least 2 stops),"opacityStops":[[position 0..1,opacity 0..100],…]? (its transparency; none = opaque; needs `stops`, as a colour glow has none),"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","source":"edge|center","choke":0..100,"size":px,"range":1..100=50,"jitter":0..100=0 (moves a gradient glow's colour per pixel inside its reach; only with blend "normal", technique "softer", source "edge", choke 0, noise 0 and the Linear contour, otherwise ignored; no effect on a solid colour),"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"stops":[[position 0..1,"#rrggbb"],…]? (a gradient glow instead of the colour; at least 2 stops),"opacityStops":[[position 0..1,opacity 0..100],…]? (its transparency; none = opaque; needs `stops`, as a colour glow has none; a gradient of one colour fading from 100 at 0 to 0 at 1 is stored as that colour),"midpoints":[0.05..0.95,…]? (one per segment between the colour stops; 0.5 is halfway; others need a method other than custom),"method":"classic|perceptual|linear|smooth|custom"? (Photoshop's interpolation of a gradient glow; omitted on a new gradient glow: straight stops; edits keep the recorded method; custom uses straight stops; ignored on a colour glow),"smoothness":0..100=100,"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","source":"edge|center","choke":0..100,"size":px,"range":1..100=50,"jitter":0..100=0 (moves a gradient glow's colour per pixel inside its reach; only with blend "normal", technique "softer", source "edge", choke 0, noise 0 and the Linear contour, otherwise ignored; no effect on a solid colour),"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
         ),
         style_cmd!(
             "stroke",
@@ -1754,7 +1799,13 @@ mod outer_glow_defaults_tests;
 mod outer_glow_jitter_tests;
 
 #[cfg(test)]
+mod glow_gradient_cases;
+#[cfg(test)]
 mod glow_gradient_tests;
+#[cfg(test)]
+mod inner_glow_gradient_tests;
+#[cfg(test)]
+mod outer_glow_gradient_tests;
 
 #[cfg(test)]
 mod inner_glow_jitter_tests;

@@ -16,6 +16,7 @@ fn glow(technique: GlowTechnique) -> Glow {
         jitter: 0.0,
         noise: 0.0,
         source: GlowSource::Edge,
+        interpolation: None,
     }
 }
 

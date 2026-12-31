@@ -38,6 +38,7 @@ fn glow(noise: f32) -> Glow {
         jitter: 0.0,
         noise,
         source: GlowSource::Edge,
+        interpolation: None,
     }
 }
 

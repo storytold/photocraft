@@ -876,6 +876,7 @@ fn glow_range_stretches_the_contour() {
         jitter: 0.0,
         noise: 0.0,
         source: GlowSource::Edge,
+        interpolation: None,
     };
     let l = glow_lut(&g, true).unwrap();
     assert!((lut_at(&l, 0.25) - 0.5).abs() < 1e-3 && (lut_at(&l, 0.75) - 1.0).abs() < 1e-6);
@@ -899,6 +900,7 @@ fn glows_match_photoshop() {
         jitter: 0.0,
         noise: 0.0,
         source,
+        interpolation: None,
     };
     let n = 60;
     let mut shape = Map::new(n, n, 0.0);
@@ -947,6 +949,7 @@ fn contour_glow(technique: GlowTechnique, size: f32, points: &[(f32, f32)]) -> G
         jitter: 0.0,
         noise: 0.0,
         source: GlowSource::Edge,
+        interpolation: None,
     }
 }
 
@@ -1289,6 +1292,7 @@ fn glow_noise_follows_the_contour_and_range() {
         jitter: 0.0,
         noise,
         source: GlowSource::Edge,
+        interpolation: None,
     };
     let plain = glow_map(&square_shape(40), &g(0.0), false, (0, 0));
     let noisy = glow_map(&square_shape(40), &g(0.6), false, (0, 0));
@@ -1318,6 +1322,7 @@ fn effect_noise_stays_inside_the_visible_falloff() {
         jitter: 0.0,
         noise,
         source: GlowSource::Edge,
+        interpolation: None,
     };
     let s = |noise: f32| Shadow {
         common: photocraft_doc::FxCommon::new(BlendMode::Multiply, 1.0),

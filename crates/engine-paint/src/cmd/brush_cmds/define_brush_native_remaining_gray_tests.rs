@@ -154,6 +154,7 @@ fn native_layer_effects_and_selection_crossing_shadows_match_mode_grayscale() {
                             jitter: 0.0,
                             noise: 0.0,
                             source: photocraft_doc::GlowSource::Edge,
+                            interpolation: None,
                         }));
                         layer.effects.items.push(Effect::Satin(Satin {
                             common: FxCommon::new(BlendMode::Multiply, 0.5),
