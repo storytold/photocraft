@@ -557,6 +557,10 @@ pub struct UiState {
     /// the selected row.
     #[serde(skip)]
     pub(crate) brushes_selection: Option<(Option<BrushKey>, craft::behavior::Selection<BrushKey>)>,
+    /// The group and folder rows of that selection that a Shift range ended on: the user did not pick them as such, so
+    /// the next range from a preset to a preset takes them out again.
+    #[serde(skip)]
+    pub(crate) brushes_ranged: Vec<BrushKey>,
     /// The Brushes panel's browser keeps its own outline while the current preset's key stays the same. Set, the panel
     /// runs one pass with no current preset, so the browser drops that outline and takes the current preset's again.
     #[serde(skip)]
@@ -940,6 +944,7 @@ impl Default for UiState {
             brush_picker: None,
             brush_picker_state: brush_picker_start(),
             brushes_selection: None,
+            brushes_ranged: Vec::new(),
             brushes_reselect: false,
             brush_namesakes: None,
             tool_preset_picker: false,

@@ -469,3 +469,36 @@ fn a_shift_range_across_a_folders_header_leaves_the_header_unselected() {
         assert_eq!(place(name), ("Kit".to_owned(), vec!["Dry".to_owned()]), "{name} stays in the folder");
     }
 }
+
+/// A range that grows over a header step by step, by the mouse or the arrow keys, ends on the presets alone: the
+/// header it paused on is not a pick of it, so the range drags onto a preset row as one made in a single click does.
+#[test]
+fn a_range_extended_over_a_folders_header_step_by_step_leaves_the_header_unselected() {
+    for by_keys in [false, true] {
+        let mut h = app_with_a_folder();
+        click(&mut h, "Ink", Modifiers::NONE);
+        if by_keys {
+            tap(&mut h, Key::ArrowDown, Modifiers::SHIFT);
+        } else {
+            let at = row(&h, "Dry, 3 presets");
+            click_at(&mut h, at, PointerButton::Primary, Modifiers::SHIFT);
+        }
+        let rows = selected_rows(&h);
+        assert!(rows.iter().any(|label| label.starts_with("Dry")), "by keys {by_keys}: the range ends on the header: {rows:?}");
+        if by_keys {
+            tap(&mut h, Key::ArrowDown, Modifiers::SHIFT);
+        } else {
+            click(&mut h, "Chalk", Modifiers::SHIFT);
+        }
+        let rows = selected_rows(&h);
+        assert!(!rows.iter().any(|label| label.starts_with("Dry") || label.starts_with("Kit")), "by keys {by_keys}: no header: {rows:?}");
+        assert_eq!(selected(&h), ["Ink", "Chalk"], "by keys {by_keys}");
+
+        let (from, to) = (row(&h, "Ink, 20 px"), row(&h, "Rake, 20 px"));
+        drag(&mut h, from, to);
+        let place = |name: &str| h.state().session.tools.presets.iter().find(|p| p.name == name).map(|p| p.group.clone()).expect("the preset");
+        for name in ["Ink", "Chalk"] {
+            assert_eq!(place(name), "Other", "by keys {by_keys}: {name} moved beside Rake");
+        }
+    }
+}

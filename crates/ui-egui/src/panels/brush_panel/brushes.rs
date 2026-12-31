@@ -502,32 +502,48 @@ pub(crate) fn reset_selection(app: &mut PhotocraftApp) {
 
 /// Follows the panel's own selection, which it reports as changes (#28236). A Shift range between two presets also
 /// holds the group and folder rows it crosses, which the user did not select: they are taken out of the selection, here
-/// and in the browser, so that Delete and a drag see the presets alone. Only a click or a Ctrl/Cmd click on a header
-/// selects a group.
+/// and in the browser, so that Delete and a drag see the presets alone. A range that ends on a header keeps it for now,
+/// and the next range from a preset to a preset takes it out. Only a click or a Ctrl/Cmd click on a header selects a
+/// group.
 fn note_selection(app: &mut PhotocraftApp, pick: &BrushPick<BrushKey>) {
     if let BrushPick::List(PresetEvent::Selection(change)) = pick {
         let mut selection = panel_selection(app);
-        let headers = range_headers(&selection, change);
+        let headers = range_headers(&selection, &app.ui.brushes_ranged, change);
+        let ended = range_end_header(change);
         selection.apply(change.clone());
         if !headers.is_empty() {
             selection.items.retain(|key| !headers.contains(key));
             PresetBrowser::rekey_selection(app.ctx(), list_id(), headers.into_iter().map(|key| (key, None)).collect());
         }
+        // A toggle leaves the other rows as they were; any other change names the whole selection anew.
+        match change {
+            SelectionChange::Toggle(key) => app.ui.brushes_ranged.retain(|ranged| ranged != key),
+            _ => app.ui.brushes_ranged = ended.into_iter().collect(),
+        }
         app.ui.brushes_selection = Some((current_key(&app.session.tools), selection));
     }
 }
 
+/// The header that a `Set` from a preset ends on: a Shift range to a group or folder row. The user reached it by a
+/// range, so it is not a pick of that header.
+fn range_end_header(change: &SelectionChange<BrushKey>) -> Option<BrushKey> {
+    let SelectionChange::Set(keys) = change else { return None };
+    let (first, last) = (keys.first()?, keys.last()?);
+    (keys.len() > 1 && first.preset_name().is_some() && last.preset_name().is_none()).then(|| last.clone())
+}
+
 /// The group and folder rows that `change` adds in the middle of a range from a preset to a preset: the rows between
-/// the ends of a `Set` that the selection `held` did not hold. A `Set` takes its first key as the anchor and its last as
-/// the lead. A click on a header, a Ctrl/Cmd click and a range that starts or ends at a header hold the rows the user
-/// picked, so none of them is named.
-fn range_headers(held: &Selection<BrushKey>, change: &SelectionChange<BrushKey>) -> Vec<BrushKey> {
+/// the ends of a `Set`, except those the selection `held` holds because the user picked them. A `Set` takes its first
+/// key as the anchor and its last as the lead. A header in `ranged` was held only because an earlier range ended on it.
+/// A click on a header, a Ctrl/Cmd click and a range that starts or ends at a header hold the rows the user picked, so
+/// none of them is named.
+fn range_headers(held: &Selection<BrushKey>, ranged: &[BrushKey], change: &SelectionChange<BrushKey>) -> Vec<BrushKey> {
     let SelectionChange::Set(keys) = change else { return Vec::new() };
     let is_preset = |key: Option<&BrushKey>| key.is_some_and(|key| key.preset_name().is_some());
     if !is_preset(keys.first()) || !is_preset(keys.last()) {
         return Vec::new();
     }
-    keys.iter().filter(|key| key.preset_name().is_none() && !held.contains(key)).cloned().collect()
+    keys.iter().filter(|key| key.preset_name().is_none() && (!held.contains(key) || ranged.contains(key))).cloned().collect()
 }
 
 /// The preference key of the Brushes panel's remembered view. It stays in the preferences: [`crate::dialogs`] does not
