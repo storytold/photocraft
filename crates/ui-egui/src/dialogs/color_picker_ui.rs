@@ -613,6 +613,16 @@ pub(crate) fn open_for_request(app: &mut PhotocraftApp, parent: DialogId, mut re
     launch(app, dialog, Some(parent), target)
 }
 
+/// Whether `parent`'s Matte Color picker, opened by choosing Custom…, is open while the Matte is still the one it was
+/// chosen over (a later Matte from automation is not overridden, as in [`commit`]).
+pub(crate) fn matte_pending(app: &PhotocraftApp, parent: DialogId) -> bool {
+    let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(parent) else { return false };
+    find(app, |target| {
+        matches!(target, PickTarget::Request { parent: p, matte_before: Some(before), .. } if *p == parent && before.as_ref() == dialog.fields().get(MATTE))
+    })
+    .is_some()
+}
+
 /// The confirmed colour of the child opened for `parent`, once, with the request's key. The first answer
 /// in push order; a parent has one picker child at a time.
 pub(crate) fn answer_for(app: &mut PhotocraftApp, parent: DialogId) -> Option<(String, Srgba)> {

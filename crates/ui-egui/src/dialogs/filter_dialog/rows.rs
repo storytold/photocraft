@@ -298,11 +298,40 @@ fn indexed_color(params: &mut Vec<Param>) {
     let label = params[at].label.clone();
     params[at].shown = false;
     params.insert(at, matte_menu(label));
-    let matte_color = Param::new(MATTE_COLOR, Label::from(tl!("Matte Color")), ParamKind::color(Some([1.0; 3]))).visible_when(MATTE, "custom");
+    // Hidden until [`follow_pending_matte`] shows it: while Custom… is the Matte, or its picker is open on it.
+    let matte_color = Param::new(MATTE_COLOR, Label::from(tl!("Matte Color")), ParamKind::color(Some([1.0; 3]))).shown(false);
     params.insert(at + 2, matte_color);
 }
 
-/// Custom… opens the picker at the last chosen colour (white the first time, #29053). The picker commits the
+/// Whether the Matte list shows Custom… for a picker that is open and not confirmed yet. It lives beside the dialog,
+/// not in its values, so the dialog's history never records it and a Cancel leaves nothing behind.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct PendingMatte {
+    pending: bool,
+    row: bool,
+}
+
+fn pending_matte_id() -> egui::Id {
+    egui::Id::unique("indexed-color-pending-matte")
+}
+
+/// Shows Custom… in the Matte list and the Matte Color row (with the picker's live colour) while the Matte Color picker
+/// of Indexed Color dialog `id` is open, as well as while Custom… is the Matte. Run once per pass.
+pub(crate) fn follow_pending_matte(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) {
+    let pending = crate::color_picker_ui::matte_pending(app, id);
+    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return };
+    let row = pending || dialog.fields().text(MATTE) == Some("custom");
+    dialog.set_param_shown(MATTE_COLOR, row);
+    let now = PendingMatte { pending, row };
+    let before = ctx.data_mut(|data| data.get_temp::<PendingMatte>(pending_matte_id()).unwrap_or_default());
+    if before != now {
+        ctx.data_mut(|data| data.insert_temp(pending_matte_id(), now));
+        ctx.request_repaint();
+    }
+}
+
+/// Custom… opens the picker at the last chosen colour (white the first time, #29053). The list shows Custom… and the
+/// Matte Color row shows the picker's colour while the picker is open ([`follow_pending_matte`]). The picker commits the
 /// selection and colour together on OK, so Cancel leaves the Matte and the dialog's history alone.
 fn matte_menu(label: Label) -> Param {
     let mut entries = Vec::new();
@@ -313,7 +342,8 @@ fn matte_menu(label: Label) -> Param {
         entries.push(Entry::new(id.clone(), name).key(id));
     }
     Param::custom("matteMenu", label.clone(), move |ui, fields, cx| {
-        let current = fields.text(MATTE).unwrap_or("none").to_owned();
+        let pending = ui.ctx().data(|data| data.get_temp::<PendingMatte>(pending_matte_id())).is_some_and(|state| state.pending);
+        let current = if pending { "custom" } else { fields.text(MATTE).unwrap_or("none") }.to_owned();
         let mut select = Select::new(label.clone(), Bind::given(current), &entries);
         if let Some(key) = cx.part_key(MATTE) {
             select = select.automation_key(key);

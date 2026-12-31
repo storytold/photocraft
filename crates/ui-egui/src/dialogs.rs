@@ -575,6 +575,9 @@ pub(crate) mod params {
             if let Some(request) = colour {
                 color_picker_ui::open_for_request(app, id, request);
             }
+            if key.as_deref() == Some(filter_dialog::rows::INDEXED_COLOR) {
+                filter_dialog::rows::follow_pending_matte(app, ctx, id);
+            }
             if let Some((row, colour)) = color_picker_ui::answer_for(app, id)
                 && let Some(dialog) = dialog_mut(app, id)
             {

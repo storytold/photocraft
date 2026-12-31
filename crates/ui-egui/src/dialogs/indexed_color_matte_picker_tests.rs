@@ -96,6 +96,34 @@ fn cancel_puts_back_the_matte_chosen_before() {
 }
 
 #[test]
+fn the_list_and_the_swatch_show_custom_while_its_picker_is_open() {
+    let mut h = harness();
+    let id = open_indexed(&mut h);
+    assert!(choose_matte(&mut h, "None", "50% Gray").is_none());
+    assert!(h.query_all_by_label("Matte Color").next().is_none(), "a named Matte has no colour row");
+    let picker_id = choose_matte(&mut h, "50% Gray", "Custom…").expect("the picker opens");
+    picker::set_color(h.state_mut(), picker_id, "#0000ff");
+    h.run_steps(4);
+    assert_eq!(fields(&h, id).text("matte"), Some("gray"), "the dialog's values wait for the picker's OK");
+    assert!(h.query_all_by_role(Role::ComboBox).any(|node| node.value().as_deref() == Some("Custom…")), "the list shows Custom…");
+    assert!(h.query_all_by_label("Matte Color").next().is_some(), "the colour row shows while the picker is open");
+    let live = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().previewed_colors().iter().any(|(key, _)| key == "matteColor");
+    assert!(live, "the swatch follows the picker's colour");
+
+    cancel(h.state_mut(), picker_id).unwrap();
+    h.run_steps(4);
+    assert!(h.query_all_by_role(Role::ComboBox).any(|node| node.value().as_deref() == Some("50% Gray")), "Cancel puts the list back");
+    assert!(h.query_all_by_label("Matte Color").next().is_none(), "and hides the colour row again");
+    assert_eq!(fields(&h, id).text("matte"), Some("gray"));
+
+    let picker_id = choose_matte(&mut h, "50% Gray", "Custom…").expect("the picker opens again");
+    confirm(h.state_mut(), picker_id).unwrap();
+    h.run_steps(4);
+    assert_eq!(fields(&h, id).text("matte"), Some("custom"));
+    assert!(h.query_all_by_label("Matte Color").next().is_some(), "OK keeps the colour row");
+}
+
+#[test]
 fn undo_and_redo_skip_the_cancelled_custom_matte() {
     use crate::shortcut_dispatch::tests::{app_harness, tap};
     use egui::{Key, Modifiers};
