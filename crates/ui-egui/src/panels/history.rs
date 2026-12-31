@@ -321,8 +321,9 @@ pub(crate) fn selected_snapshot(app: &PhotocraftApp) -> Option<u64> {
 }
 
 /// Drops a selection that no longer holds, so the history returning to the same spot later does not
-/// bring it back.
-fn forget_stale_selection(app: &mut PhotocraftApp) {
+/// bring it back. Every command settles it as it ends, so the next trash target never depends on
+/// whether the panel drew in between: Undo of a Delete Snapshot brings the snapshot back unselected.
+pub(crate) fn forget_stale_selection(app: &mut PhotocraftApp) {
     if app.ui.history_snapshot.is_some() && selected_snapshot(app).is_none() {
         app.ui.history_snapshot = None;
     }

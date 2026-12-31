@@ -690,3 +690,33 @@ fn undo_brings_back_a_snapshot_deleted_in_the_panel() {
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(app.session.active().unwrap().snapshots()[0].id, first, "back at the top");
 }
+
+/// Draws the History panel once, as a frame with the panel shown does.
+fn draw_panel(app: &mut Box<PhotocraftApp>) {
+    let ctx = app.ctx().clone();
+    ctx.run_ui(egui::RawInput::default(), |ui| history::history(app, ui)).textures_delta.clear();
+}
+
+/// After Delete and Undo of a selected snapshot, the next trash click deletes the current state, whether or not
+/// the panel drew while the snapshot was gone: the delete settles the selection, so drawing doesn't decide the
+/// target (review of #34317).
+#[test]
+fn after_undo_of_a_snapshot_delete_the_trash_target_does_not_depend_on_a_draw() {
+    for draw in [false, true] {
+        let mut app = with_snapshot();
+        let id = last_snapshot(&app);
+        apply(&mut app, HistoryEvent::Select(HistoryKey::Snapshot(id)));
+        apply(&mut app, HistoryEvent::Delete(None));
+        if draw {
+            draw_panel(&mut app);
+        }
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(last_snapshot(&app), id, "Undo brought the snapshot back");
+        assert_eq!(selected_snapshot(&app), None, "the deleted snapshot is not selected again (draw: {draw})");
+        let before = steps(&app);
+        apply(&mut app, HistoryEvent::Delete(None));
+        assert_eq!(app.perf.last_command, "history.deleteState", "draw: {draw}");
+        assert_eq!(snapshots(&app), 2, "the snapshot stays (draw: {draw})");
+        assert_eq!(steps(&app), before - 1, "the current state is deleted (draw: {draw})");
+    }
+}
