@@ -74,12 +74,18 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<(), Label> {
     let outcome = if held > 0 || photocraft_engine::float_cmds::floating(st).is_some() {
         // Keep an unfinished edit in the source. The panel excludes the Type Mask's working rows.
         let row = st.history.past_len().checked_sub(held).ok_or_else(none)?;
-        photocraft_engine::history_cmds::copy_row(&mut app.session, row, name.as_deref()).map_err(|e| e.to_string())
+        copy_without_settling(app, row, name.as_deref())
     } else {
         app.run("history.newDocument", name.map_or_else(|| json!({}), |name| json!({"name": name})))
     };
     finish(app, outcome);
     Ok(())
+}
+
+fn copy_without_settling(app: &mut PhotocraftApp, row: usize, name: Option<&str>) -> Result<Value, String> {
+    app.ensure_command_allowed("history.newDocument")
+        .and_then(|()| photocraft_engine::history_cmds::copy_row(&mut app.session, row, name))
+        .map_err(|e| e.to_string())
 }
 
 fn open_picker(app: &mut PhotocraftApp) -> Result<DialogId, Label> {
@@ -157,7 +163,7 @@ pub(super) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
             app.run("history.newDocument", json!({}))
         } else {
             // Settling would change the source history and could discard the chosen redo row.
-            photocraft_engine::history_cmds::copy_row(&mut app.session, row, None).map_err(|e| e.to_string())
+            copy_without_settling(app, row, None)
         }
     });
     finish(app, outcome);

@@ -17,6 +17,8 @@ fn the_copy_shows_a_floating_move_without_dropping_it_on_the_source() {
     let pixel = |doc: &photocraft_doc::Document| doc.layers.last().unwrap().surface().unwrap().rgba(42, 12);
     assert_ne!(pixel(&source.doc), pixel(&shown));
     assert_eq!(pixel(&app.session.active().unwrap().doc), pixel(&shown));
+    let selected = app.session.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+    assert!(selected.contains(42, 12) && !selected.contains(12, 12));
 }
 
 #[test]
