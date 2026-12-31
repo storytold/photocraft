@@ -104,6 +104,8 @@ pub mod magnetic;
 pub mod matting;
 #[cfg(test)]
 mod median_square_window_tests;
+#[cfg(test)]
+mod motion_blur_odd_distance_tests;
 mod noise;
 pub mod nonlocal;
 #[cfg(test)]
