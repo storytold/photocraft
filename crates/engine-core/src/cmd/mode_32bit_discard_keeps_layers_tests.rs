@@ -29,6 +29,30 @@ fn convert(doc: Document, params: Value) -> Session {
 }
 
 #[test]
+fn flatten_keeps_the_slice_of_a_shown_layer_as_a_user_slice() {
+    let source = document(vibrance());
+    let spot = source.layers[1].id;
+    let mut s = crate::session();
+    s.add_document(source, None);
+    s.execute("layer.select", json!({"layer": spot.0})).unwrap();
+    s.execute("layer.newLayerBasedSlice", json!({})).unwrap();
+    let before = s.active().unwrap().doc.slices.list.clone();
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].origin, photocraft_doc::slices::SliceOrigin::Layer);
+
+    s.execute(BITS_32, json!({"flatten": true})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    assert_eq!(doc.depth, SampleType::F32);
+    assert_eq!(doc.layers.len(), 1);
+    assert_eq!(doc.slices.list.len(), 1, "the slice outlives the layer it followed");
+    let kept = &doc.slices.list[0];
+    assert_eq!((kept.origin, kept.layer, kept.rect), (photocraft_doc::slices::SliceOrigin::User, None, before[0].rect));
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc.slices.list, before);
+}
+
+#[test]
 fn a_declined_merge_discards_the_layer_and_keeps_the_others() {
     let source = document(vibrance());
     let mut without = source.clone();
