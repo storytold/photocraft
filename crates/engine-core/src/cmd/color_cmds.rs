@@ -33,6 +33,8 @@ pub use extract_channel::grayscale_keeps_one_channel;
 #[cfg(test)]
 mod convert_profile_fogra39_tests;
 #[cfg(test)]
+pub(crate) mod convert_profile_multichannel_tests;
+#[cfg(test)]
 mod convert_profile_same_tests;
 #[cfg(test)]
 #[path = "duotone_to_grayscale_tests.rs"]
@@ -2249,7 +2251,13 @@ pub(crate) fn admit_profile_command(s: &Session, id: &str, p: &Value) -> Result<
         return if converts { admit_profile(doc, &s.color().working(doc.mode)) } else { Ok(()) };
     }
     let Some(spec) = p.get("profile").and_then(Value::as_str) else { return Ok(()) };
-    s.color().resolve(spec, Some(doc), None).map_or(Ok(()), |dst| admit_profile(doc, &dst))
+    let Ok(dst) = s.color().resolve(spec, Some(doc), None) else { return Ok(()) };
+    if matches!(dst.color_space, ColorSpace::Color(_)) {
+        // Params the command refuses itself are left to it.
+        let (Ok(intent), Ok(dither)) = (intent_or(p, s.color().settings.intent()), profile_option(p, "dither")) else { return Ok(()) };
+        return crate::multichannel_cmds::admit_n_colour(doc, &dst, intent, dither);
+    }
+    admit_profile(doc, &dst)
 }
 
 /// Optionally discard measured adjustment layers, freeze placed pixels or flatten, in one edit.
@@ -2278,6 +2286,13 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::String(choice)) if choice == "discard" => true,
         _ => return Err(EngineError::BadParams { cmd: "edit.convertToProfile".into(), msg: "`adjustmentLayers` must be `keep` or `discard`".into() }),
     };
+    // A destination that is not a colour mode of its own takes its own route from here. An
+    // n-colour output profile gives a Multichannel document (#27660).
+    if matches!(dst.color_space, ColorSpace::Color(_)) {
+        let untagged = s.color().untagged_profile(doc);
+        let channels = crate::multichannel_cmds::convert_to_n_colour(s, &untagged, &dst, intent, bpc, dither)?;
+        return Ok(json!({ "profile": dst.description, "mode": "Multichannel", "intent": intent.id(), "bpc": bpc, "converted": true, "channels": channels }));
+    }
     // A document tagged with a profile of the same colours as the destination needs no colour
     // conversion (compared by colour, not bytes). Without Flatten or Rasterize it stays as it is,
     // with no history state, as in the reference application (#14261); with either, that still
@@ -2675,7 +2690,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "edit.convertToProfile",
             "Convert to Profile…",
             ["Edit"],
-            r##"{"profile":"srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020|gray-gamma-2.2|sgray|lab-d50|coated-cmyk|working" (or a path to an .icc file),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"dither":bool=false (deterministic color quantization for 8-bit profile changes),"flatten":bool=false (flatten in the source profile before conversion),"rasterizePlaced":bool=false (freeze displayed Smart Object pixels; flatten takes precedence),"adjustmentLayers":"keep|discard"="keep" (discard Hue/Saturation, Color Balance, Vibrance and Black & White layers for RGB8-to-Gray; flatten takes precedence)}"##,
+            r##"{"profile":"srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020|gray-gamma-2.2|sgray|lab-d50|coated-cmyk|working" (or a path to an .icc file; a five-colour output profile gives a flattened Multichannel document with one spot channel per colorant, from an 8-bit RGB document without channels only),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"dither":bool=false (deterministic color quantization for 8-bit profile changes),"flatten":bool=false (flatten in the source profile before conversion),"rasterizePlaced":bool=false (freeze displayed Smart Object pixels; flatten takes precedence),"adjustmentLayers":"keep|discard"="keep" (discard Hue/Saturation, Color Balance, Vibrance and Black & White layers for RGB8-to-Gray; flatten takes precedence)}"##,
             convert_profile_enabled,
             convert_to_profile,
             true

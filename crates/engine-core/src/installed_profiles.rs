@@ -35,6 +35,17 @@ impl InstalledProfile {
         matches!(self.class, ProfileClass::Input | ProfileClass::Display | ProfileClass::Output | ProfileClass::ColorSpace)
             && matches!(self.color_space, ColorSpace::Rgb | ColorSpace::Cmyk | ColorSpace::Gray)
     }
+
+    /// Whether it is an output profile with an n-colour data space (`2CLR` to `FCLR`): the profiles
+    /// Convert to Profile's Multichannel row lists, and nothing else (#27660).
+    pub fn is_n_colour_output(&self) -> bool {
+        self.class == ProfileClass::Output && matches!(self.color_space, ColorSpace::Color(_))
+    }
+}
+
+/// The installed n-colour output profiles on their own, sorted by description as [`scan`] sorts.
+pub fn n_colour_outputs() -> Vec<InstalledProfile> {
+    installed().into_iter().filter(InstalledProfile::is_n_colour_output).collect()
 }
 
 /// Folders scanned at most this deep (macOS keeps profiles in vendor subfolders).
@@ -409,13 +420,18 @@ fn list(_: &mut Session, p: &Value) -> Result<Value> {
     };
     let space = match p.get("colorSpace") {
         None | Some(Value::Null) => "any",
-        Some(Value::String(s)) if ["any", "rgb", "cmyk", "gray"].contains(&s.as_str()) => s,
-        Some(v) => return Err(bad(format!("colorSpace is any|rgb|cmyk|gray, not {v}"))),
+        Some(Value::String(s)) if ["any", "rgb", "cmyk", "gray", "ncolor"].contains(&s.as_str()) => s,
+        Some(v) => return Err(bad(format!("colorSpace is any|rgb|cmyk|gray|ncolor, not {v}"))),
     };
     let profiles: Vec<Value> = installed()
         .into_iter()
         .filter(|i| class == "any" || class_id(i.class) == class)
-        .filter(|i| space == "any" || space_id(i.color_space) == space)
+        .filter(|i| match space {
+            "any" => true,
+            // Any colorant count: `colorSpace` in the reply says which, e.g. `color(5)`.
+            "ncolor" => matches!(i.color_space, ColorSpace::Color(_)),
+            _ => space_id(i.color_space) == space,
+        })
         .map(|i| json!({"path": i.path, "description": i.description, "class": class_id(i.class), "colorSpace": space_id(i.color_space)}))
         .collect();
     let dirs: Vec<String> = profile_dirs().iter().map(|d| d.to_string_lossy().into_owned()).collect();
@@ -430,7 +446,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Installed Profiles",
             menu: &[],
             shortcut: None,
-            params: r##"{"class":"any|input|display|output|deviceLink|colorSpace|abstract|namedColor"="any","colorSpace":"any|rgb|cmyk|gray"="any"} → {profiles: [{path, description, class, colorSpace}], dirs} (the OS profile folders and the app's Profiles folder; pass a path as any command's "profile")"##,
+            params: r##"{"class":"any|input|display|output|deviceLink|colorSpace|abstract|namedColor"="any","colorSpace":"any|rgb|cmyk|gray|ncolor"="any"} → {profiles: [{path, description, class, colorSpace}], dirs} (`ncolor` is every n-colour data space, 2CLR to FCLR; with `"class":"output"` these are the profiles of Convert to Profile's Multichannel row; the OS profile folders and the app's Profiles folder; pass a path as any command's "profile")"##,
             enabled: |_| Ok(()),
             run: list,
             journal: false,
@@ -527,6 +543,33 @@ mod tests {
         for bad in [json!({"class": 3}), json!({"class": "printer"}), json!({"colorSpace": "lab"}), json!({"colorSpace": []})] {
             assert!(s.execute("edit.installedProfiles", bad).is_err());
         }
+    }
+
+    /// #27660: the n-colour output profiles can be listed on their own, for Convert to Profile's Multichannel row.
+    #[test]
+    fn the_command_lists_n_colour_output_profiles_on_their_own() {
+        use crate::color_cmds::convert_profile_multichannel_tests::{FIVE, Spec, five_colour_profile, profile};
+        with_user_dir("ncolor", |dir| {
+            std::fs::write(dir.join("five.icc"), five_colour_profile()).unwrap();
+            std::fs::write(dir.join("space.icc"), profile(Spec { class: b"spac", ..FIVE }, "A five-colour space")).unwrap();
+            std::fs::write(dir.join("cmyk.icc"), Builtin::CoatedCmyk.profile().to_bytes().as_slice()).unwrap();
+            let ours = |p: &&Value| p["path"].as_str().is_some_and(|path| Path::new(path).starts_with(dir));
+            let mut s = crate::session();
+            let r = s.execute("edit.installedProfiles", json!({"class": "output", "colorSpace": "ncolor"})).unwrap();
+            let all = r["profiles"].as_array().unwrap();
+            assert!(all.iter().all(|p| p["class"] == "output" && p["colorSpace"].as_str().is_some_and(|c| c.starts_with("color("))), "{all:?}");
+            let listed: Vec<&Value> = all.iter().filter(ours).collect();
+            assert_eq!(listed.len(), 1, "{listed:?}");
+            assert_eq!((listed[0]["description"].as_str(), listed[0]["colorSpace"].as_str()), (Some("PhotoCraft test 5CLR"), Some("color(5)")));
+            // Without the class, the colour space profile is an n-colour profile too.
+            let r = s.execute("edit.installedProfiles", json!({"colorSpace": "ncolor"})).unwrap();
+            assert_eq!(r["profiles"].as_array().unwrap().iter().filter(ours).count(), 2);
+            // As before, `output` alone mixes them with the other output profiles.
+            let r = s.execute("edit.installedProfiles", json!({"class": "output"})).unwrap();
+            assert_eq!(r["profiles"].as_array().unwrap().iter().filter(ours).count(), 2);
+            let own: Vec<String> = n_colour_outputs().into_iter().filter(|p| Path::new(&p.path).starts_with(dir)).map(|p| p.description).collect();
+            assert_eq!(own, ["PhotoCraft test 5CLR"]);
+        });
     }
 
     fn dir_lock() -> std::sync::MutexGuard<'static, ()> {

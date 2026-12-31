@@ -264,6 +264,11 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, flatten: Option<&st
             photocraft_compose::flatten(&d)
         });
         doc.mode = mode;
+        // A tag that is not of the new mode (the n-colour profile the inks were converted to, #27660) does not
+        // describe the new pixels: the document leaves untagged instead of carrying it into its files.
+        if doc.icc_profile.is_some() && crate::color_cmds::embedded_profile(doc).is_none() {
+            doc.icc_profile = None;
+        }
         let fmt = doc.pixel_format();
         let cc = fmt.mode.color_channels();
         let mut data = vec![0.0f32; n * (cc + 1)];
@@ -368,6 +373,152 @@ pub fn fill_inks_with_coverage(doc: &mut Document, inks: &[usize], coverage: &[f
         }
         surface.write_region(canvas, &density);
     }
+}
+
+/// The colorant count `edit.convertToProfile` converts to: the reference application was measured with a
+/// five-colour profile only (#27660).
+const MEASURED_COLORANTS: u8 = 5;
+
+/// Whether the ICC `bytes` carry a `tag` (read from the tag table; a short or odd file has none).
+fn has_tag(bytes: &[u8], tag: &[u8; 4]) -> bool {
+    let count = bytes.get(128..132).map_or(0, |c| u32::from_be_bytes([c[0], c[1], c[2], c[3]]) as usize).min(1024);
+    (0..count).any(|i| bytes.get(132 + i * 12..136 + i * 12) == Some(tag.as_slice()))
+}
+
+/// Refuses, before anything changes, a Convert to Profile of `doc` to the n-colour profile `dst`
+/// outside what #27660 measured in the reference application: a three-layer 8-bit RGB document
+/// without channels, a five-colour output profile without ink names, Use Dither off. Each error
+/// names the case, so nothing is guessed.
+pub(crate) fn admit_n_colour(doc: &Document, dst: &craft_cms::Profile, intent: craft_cms::Intent, dither: bool) -> Result<()> {
+    let refuse = |why: String| Err(EngineError::Other(format!("Convert to Profile to the n-colour profile `{}` is not available: {why}", dst.description)));
+    if dst.class != craft_cms::ProfileClass::Output {
+        return refuse(format!("it is a {:?} profile, and only output profiles are converted to", dst.class));
+    }
+    let n = dst.channels();
+    if n != usize::from(MEASURED_COLORANTS) {
+        return refuse(format!("it has {n} colorants, and only profiles with {MEASURED_COLORANTS} are supported for now"));
+    }
+    if has_tag(&dst.to_bytes(), b"clrt") {
+        return refuse("it stores ink names (a colorant table), which is not supported yet".into());
+    }
+    if dst.pcs_to_device(intent).is_err() || dst.device_to_pcs(intent).is_err() {
+        return refuse("it needs tables in both directions (AToB and BToA)".into());
+    }
+    if doc.mode != ColorMode::Rgb || doc.depth != photocraft_color::SampleType::U8 {
+        return refuse(format!("only 8-bit RGB documents are converted for now (this one is {:?} {:?})", doc.depth, doc.mode));
+    }
+    if !doc.channels.is_empty() || doc.quick_mask.is_some() {
+        return refuse("the document has alpha or spot channels or a Quick Mask; delete them first".into());
+    }
+    if dither {
+        return refuse("Use Dither is not supported for it yet".into());
+    }
+    Ok(())
+}
+
+/// The display colour (sRGB) of each of `dst`'s `n` inks: its solid on paper through the
+/// profile's own device-to-PCS table. The reference application's colours were not measured.
+fn colorant_colours(dst: &craft_cms::Profile, n: usize) -> Result<Vec<Color>> {
+    let shown = craft_cms::Transform::new(dst, craft_cms::Builtin::Srgb.profile(), craft_cms::Intent::RelativeColorimetric, false)
+        .map_err(|e| EngineError::Other(e.to_string()))?;
+    (0..n)
+        .map(|i| {
+            let mut solid = vec![0.0f32; n];
+            if let Some(ink) = solid.get_mut(i) {
+                *ink = 1.0;
+            }
+            let mut rgb = [0.0f32; 3];
+            shown.eval(&solid, &mut rgb).map_err(|e| EngineError::Other(e.to_string()))?;
+            Ok(Color::rgb(rgb[0].clamp(0.0, 1.0), rgb[1].clamp(0.0, 1.0), rgb[2].clamp(0.0, 1.0)))
+        })
+        .collect()
+}
+
+/// Edit › Convert to Profile to an n-colour output profile (called by
+/// `color_cmds::convert_to_profile`, #27660): the document is flattened whatever Flatten says and
+/// becomes a Multichannel document tagged with `dst`, one spot channel per colorant in the
+/// profile's order, named "Colorant N", holding the device value as ink density. One "Convert to
+/// Profile" state; `untagged` is the source profile of a document without one.
+pub(crate) fn convert_to_n_colour(
+    s: &mut Session,
+    untagged: &craft_cms::Profile,
+    dst: &craft_cms::Profile,
+    intent: craft_cms::Intent,
+    bpc: bool,
+    dither: bool,
+) -> Result<Vec<String>> {
+    let cms = |e: craft_cms::CmsError| EngineError::Other(e.to_string());
+    let Some((doc, view)) = s.active().map(|st| (&st.doc, st.channel_view.clone())) else {
+        return Err(EngineError::NoDocument);
+    };
+    admit_n_colour(doc, dst, intent, dither)?;
+    let n = dst.channels();
+    let colours = colorant_colours(dst, n)?;
+    let view_before = crate::channel_cmds::view_before_step(s);
+    let target_before = view.target;
+    let names = s.edit("Convert to Profile", |doc, active| {
+        // Dense over the canvas, per pixel: the flattened image (16 B), its three planes and their
+        // interleaved copy (12 B each), the converted inks (4 B each) and each ink's density
+        // and stored plane (8 B): refuse a canvas past the working budget before allocating.
+        let per_px = 40u64.saturating_add((n as u64).saturating_mul(12));
+        crate::allocation::check_dense(doc.bounds(), per_px, "converting to an n-colour profile")?;
+        crate::color_cmds::flatten_for_conversion(doc, active, "edit.convertToProfile")?;
+        let embedded = crate::color_cmds::embedded_profile(doc);
+        let src = embedded.as_deref().unwrap_or(untagged);
+        let to_inks = craft_cms::Transform::new(src, dst, intent, bpc).map_err(cms)?;
+        let planes = flattened_planes(doc);
+        let [r, g, b] = planes.as_slice() else {
+            return Err(EngineError::Other("an RGB document has three colour channels".into()));
+        };
+        let rgb: Vec<f32> = r.iter().zip(g).zip(b).flat_map(|((r, g), b)| [*r, *g, *b]).collect();
+        let mut device = vec![0.0f32; r.len().saturating_mul(n)];
+        to_inks.convert_f32(&rgb, 3, &mut device, n, false).map_err(cms)?;
+        drop(rgb);
+        let names: Vec<String> = (1..=n).map(|i| format!("Colorant {i}")).collect();
+        // The device value is the ink density (0 = paper, 1 = solid).
+        doc.channels = names
+            .iter()
+            .zip(colours)
+            .enumerate()
+            .map(|(i, (name, colour))| {
+                let density: Vec<f32> = device.iter().skip(i).step_by(n).copied().collect();
+                AlphaChannel { spot: Some((colour, 0.0)), ..AlphaChannel::new(name.clone(), channel_surface(doc, &density)) }
+            })
+            .collect();
+        doc.mode = ColorMode::Multichannel;
+        // As Image › Mode › Multichannel leaves it: the image is its channels, above an empty, locked Background row.
+        let mut background = Layer::raster("Background", doc.pixel_format());
+        background.locks.transparency = true;
+        background.locks.position = true;
+        *active = Some(background.id);
+        doc.layers = vec![background].into();
+        doc.color_table = None;
+        doc.duotone = None;
+        doc.icc_profile = Some(dst.to_bytes());
+        Ok(names)
+    })?;
+    // The Channels view, as after Image › Mode › Multichannel: every ink's eye is on; a targeted
+    // colour channel stays the ink at its index, the composite becomes every ink.
+    remap_view(s, &view, &[]);
+    if let Some(st) = s.active_mut() {
+        for i in 0..names.len() {
+            st.channel_view.set_alpha_visible(i, true);
+        }
+        match (target_before, st.channel_view.target) {
+            (ChannelTarget::Color(k), ChannelTarget::Composite) if k < names.len() => st.channel_view.target = ChannelTarget::Alpha(k),
+            (_, ChannelTarget::Composite) => {
+                st.channel_view.target = ChannelTarget::Alpha(0);
+                st.channel_view.all_inks = true;
+            }
+            _ => {}
+        }
+        crate::channel_cmds::fix_view(st);
+    }
+    let after = s.active().map(|st| Box::new(st.channel_view.clone()));
+    if let Some(after) = after {
+        crate::channel_cmds::keep_view_for_undo_and_redo(s, view_before, crate::channel_cmds::RedoView::Whole(after));
+    }
+    Ok(names)
 }
 
 pub fn specs() -> Vec<CommandSpec> {
