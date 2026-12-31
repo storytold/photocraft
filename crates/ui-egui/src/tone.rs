@@ -171,12 +171,21 @@ fn hide_above(layers: &mut [Layer], id: LayerId) -> bool {
 /// the document's size calls for (up to [`MAX_CACHE_LEVEL`]). [`HistScope`] controls whether
 /// composite counts follow the pixel selection.
 pub fn compute_histograms(doc: &Document, source: HistSource, space: ToneSpace, scope: HistScope) -> Histograms {
-    compute_histograms_at(doc, source, space, scope, MAX_CACHE_LEVEL)
+    sampled_histograms(doc, source, space, scope, Sampling::Editor)
 }
 
 /// [`compute_histograms`] at cache level `max_level` or below (Preferences › Performance › Cache
 /// Levels; 1 counts every pixel, the Histogram panel's Uncached Refresh).
 pub fn compute_histograms_at(doc: &Document, source: HistSource, space: ToneSpace, scope: HistScope, max_level: u32) -> Histograms {
+    sampled_histograms(doc, source, space, scope, Sampling::Panel(max_level))
+}
+
+enum Sampling {
+    Editor,
+    Panel(u32),
+}
+
+fn sampled_histograms(doc: &Document, source: HistSource, space: ToneSpace, scope: HistScope, sampling: Sampling) -> Histograms {
     let (mut level, mut pixels) = (0, 0u64);
     let mut lum = [0u32; 256];
     let mut h = vec![
@@ -235,7 +244,7 @@ pub fn compute_histograms_at(doc: &Document, source: HistSource, space: ToneSpac
         HistSource::BelowLayer(_) | HistSource::Layer(_) | HistSource::UpTo(_) => {
             // Luminosity rides along as one more histogram after the space's channels.
             h.push([0; 256]);
-            level = composite_bins(doc, source, space, scope, max_level, &mut h, &mut pixels);
+            level = composite_bins(doc, source, space, scope, sampling, &mut h, &mut pixels);
             if let Some(l) = h.pop() {
                 lum = l;
             }
@@ -251,22 +260,37 @@ fn exact_limit() -> u64 {
     if cfg!(target_arch = "wasm32") { photocraft_compose::PROXY_THUMBNAIL_PIXELS / 4 } else { photocraft_compose::PROXY_THUMBNAIL_PIXELS }
 }
 
-/// The cache level a histogram of `doc` is counted at: 1 (every pixel) up to the size a proxy
-/// would stand in for, else the level whose 2^(n-1) reduction leaves about 768 pixels on the
-/// longest side, at most `max_level` (clamped to 1..=[`MAX_CACHE_LEVEL`]). A selection-masked
-/// count never uses one (see [`composite_bins`]), so it stays at level 1.
+/// Each level of the Histogram panel halves both dimensions, keeping at least 400 pixels
+/// on the longer side. A cap of 1 requests an exact count.
 pub fn cache_level(doc: &Document, max_level: u32) -> u32 {
-    let longest = doc.size.width.max(doc.size.height);
-    let k = longest / 768;
-    let auto = if k >= 2 && doc.size.area() > exact_limit() && photocraft_compose::proxy::proxy_faithful(doc) { k.next_power_of_two().ilog2() + 1 } else { 1 };
-    auto.min(max_level.clamp(1, MAX_CACHE_LEVEL))
+    // Keep the exact count for thin strips that already fit the full-resolution budget.
+    if doc.size.width.min(doc.size.height) < 400 && doc.size.area() <= exact_limit() {
+        return 1;
+    }
+    let steps = doc.size.width.max(doc.size.height) / 400;
+    if steps < 2 || !photocraft_compose::proxy::proxy_faithful(doc) {
+        return 1;
+    }
+    (steps.ilog2() + 1).min(max_level.clamp(1, MAX_CACHE_LEVEL))
 }
 
-/// How many times smaller the proxy counted at `level` (> 1) is: about 768 pixels on the longest
-/// side (as at the automatic level), or 2^(level-1) when Cache Levels caps the level below that.
-fn proxy_factor(doc: &Document, level: u32) -> u32 {
-    let k = doc.size.width.max(doc.size.height) / 768;
-    k.min(1 << (level.clamp(1, MAX_CACHE_LEVEL) - 1)).max(1)
+/// The panel samples at powers of two. Levels, Curves and Threshold retain their finer
+/// automatic proxy (about 768 pixels across) and their own exact-count limit.
+fn proxy_factor(doc: &Document, sampling: Sampling) -> (u32, u32) {
+    match sampling {
+        Sampling::Panel(cap) => {
+            let level = cache_level(doc, cap);
+            (level, 1 << (level - 1))
+        }
+        Sampling::Editor => {
+            let k = doc.size.width.max(doc.size.height) / 768;
+            if k < 2 || doc.size.area() <= exact_limit() || !photocraft_compose::proxy::proxy_faithful(doc) {
+                return (1, 1);
+            }
+            let level = (k.next_power_of_two().ilog2() + 1).min(MAX_CACHE_LEVEL);
+            (level, k.min(1 << (level - 1)))
+        }
+    }
 }
 
 /// Bins of the composited image below (`BelowLayer`), up to (`UpTo`) or of one layer alone
@@ -277,12 +301,9 @@ fn proxy_factor(doc: &Document, level: u32) -> u32 {
 /// levels). A masked count samples the mask in document space and stays exact (level 1).
 ///
 /// The pixels are counted as they are, never blended: an area-averaged thumbnail invented greys
-/// that aren't in the image wherever an edge fell inside one of its cells (#6538). Documents up to
-/// [`photocraft_compose::PROXY_THUMBNAIL_PIXELS`] (and those a proxy can't reduce faithfully) are
-/// composited in bands and counted exactly, which costs what the thumbnail did (it reduced the
-/// same full composite). Larger ones count a nearest-neighbour proxy composite of about the old
-/// thumbnail's work: it only holds values the layers have.
-fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: HistScope, max_level: u32, h: &mut [[u32; 256]], pixels: &mut u64) -> u32 {
+/// that aren't in the image wherever an edge fell inside one of its cells (#6538). When a
+/// proxy is appropriate, nearest-neighbour sampling keeps values the layers actually have.
+fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: HistScope, sampling: Sampling, h: &mut [[u32; 256]], pixels: &mut u64) -> u32 {
     let mut d = doc.clone();
     match source {
         HistSource::BelowLayer(hide) => {
@@ -303,8 +324,8 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
         HistScope::Selection => d.selection.clone(),
     };
     // A proxy can stand in only when there is no selection mask to sample.
-    let level = if sel.is_some() { 1 } else { cache_level(&d, max_level) };
-    let d = if level > 1 { photocraft_compose::proxy::proxy_document(&d, proxy_factor(&d, level)) } else { d };
+    let (level, factor) = if sel.is_some() { (1, 1) } else { proxy_factor(&d, sampling) };
+    let d = if level > 1 { photocraft_compose::proxy::proxy_document(&d, factor) } else { d };
     // A selection whose default reads as unselected (marquee/lasso masks) can only pass the
     // ≥ ½ threshold inside its content bounds, so composite just that region: a fraction of
     // the canvas for a small selection. An inverted selection (default selected) still scans
