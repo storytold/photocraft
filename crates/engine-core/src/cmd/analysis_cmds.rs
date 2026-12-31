@@ -1793,9 +1793,9 @@ fn log_export(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ------------------------------------------------------------------ scale marker
 
-/// A "nice" bar length (1, 2 or 5 × 10ⁿ) near a fifth of the image width, in logical units.
+/// Keep the headless default near a fifth of the image width, expressed in scale steps.
 fn nice_length(d: &Document) -> f64 {
-    let target = f64::from(d.size.width) / 5.0 * d.measurement.scale.factor();
+    let target = f64::from(d.size.width) / 5.0 / d.measurement.scale.pixel_length;
     let e = 10f64.powf(target.log10().floor());
     [5.0, 2.0, 1.0].into_iter().map(|m| m * e).find(|v| *v <= target).unwrap_or(e)
 }
@@ -1829,15 +1829,16 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
         Some(o) => return Err(bad(CMD, format!("existing `{o}` (keep|remove)"))),
     };
     let sc = d.measurement.scale.clone();
-    let length = p.get("length").and_then(Value::as_f64).unwrap_or_else(|| nice_length(&d));
-    if !(length > 0.0 && length.is_finite()) {
-        return Err(bad(CMD, "length must be positive"));
+    let length = match p.get("length") {
+        None | Some(Value::Null) => nice_length(&d),
+        Some(value) => value.as_f64().ok_or_else(|| bad(CMD, "length must be a number"))?,
+    };
+    let px = length * sc.pixel_length;
+    let logical = length * sc.logical_length;
+    if !(length > 0.0 && px > 0.0 && px.is_finite() && logical > 0.0 && logical.is_finite()) {
+        return Err(bad(CMD, "length must give positive, finite pixel and logical lengths"));
     }
-    let px = length / sc.factor();
     let (w, h) = (f64::from(d.size.width), f64::from(d.size.height));
-    if px < 1.0 || px > w {
-        return Err(bad(CMD, format!("a {length} {} bar is {px:.1} px; it must fit the {w} px wide image", sc.units)));
-    }
     // The bar is at most a quarter of the image, so an image under `MIN_SCALE_MARKER_HEIGHT` has no
     // room for even a 2 px bar (and would invert the height clamp below, which panics) (#932).
     if h < MIN_SCALE_MARKER_HEIGHT {
@@ -1870,10 +1871,17 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
     let text_h = if show_text { font_px * 2.25 } else { 0.0 };
     // Keep the bar on the canvas when the text under it doesn't fit; the label is clipped instead (#932).
     let bar_y = if text_top { h - margin_y - bar_h } else { h - margin_y - bar_h - text_h }.max(0.0);
-    // Likewise pull a bar nearly as wide as the image in from the right edge (#932).
-    let bar_x = margin_x.min(w - px);
-    let bar = Rect::new(bar_x.round() as i32, bar_y.round() as i32, (bar_x + px).round() as i32, (bar_y + bar_h).round() as i32);
-    let label = format!("{} {}", trim_num(length), sc.units);
+    // Keep the left margin unless it would put the entire marker outside a narrow canvas.
+    // Clip the graphic to the canvas and give it at least one opaque pixel of width.
+    let bar_x = if margin_x < w { margin_x } else { 0.0 };
+    let visible = px.max(1.0).min(w - bar_x);
+    // Avoid a spurious partial column when multiplication lands just off an integer pixel.
+    let nearest = visible.round();
+    let visible = if (visible - nearest).abs() <= 1e-9 { nearest } else { visible };
+    let bar = Rect::new(bar_x as i32, bar_y.round() as i32, (bar_x + visible.ceil()) as i32, (bar_y + bar_h).round() as i32);
+    // Round the requested measurement to 15 significant digits to suppress multiplication noise.
+    let caption_length = format!("{logical:.14e}").parse::<f64>().ok().filter(|v| v.is_finite()).unwrap_or(logical);
+    let label = format!("{caption_length} {}", sc.units);
     compound(s, "Place Measurement Scale Marker", |s| {
         let fmt = doc(s)?.pixel_format();
         let (bar_id, group_id, removed) = s.edit("Place Measurement Scale Marker", |doc, active| {
@@ -1892,7 +1900,12 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
             };
             let mut l = Layer::raster("Marker Graphic", fmt);
             if let Some(surf) = l.surface_mut() {
-                surf.fill_rect(bar, &photocraft_raster::from_rgba(&fmt, [rgb[0], rgb[1], rgb[2], 1.0]));
+                let color = |alpha| photocraft_raster::from_rgba(&fmt, [rgb[0], rgb[1], rgb[2], alpha]);
+                surf.fill_rect(bar, &color(1.0));
+                if visible.fract() > 0.0 {
+                    let end = Rect::new(bar.x1 - 1, bar.y0, bar.x1, bar.y1);
+                    surf.fill_rect(end, &color(visible.fract() as f32));
+                }
             }
             let id = l.id;
             let group = Layer::group(SCALE_MARKER_GROUP, vec![l]);
@@ -1926,10 +1939,6 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
             json!({"group": group, "bar": bar_id.0, "text": text_layer, "barRect": [bar.x0, bar.y0, bar.x1, bar.y1], "pixels": px, "label": label, "removed": removed}),
         )
     })
-}
-
-fn trim_num(v: f64) -> String {
-    if v.fract() == 0.0 { format!("{}", v as i64) } else { format!("{v}") }
 }
 
 // ------------------------------------------------------------------ info
@@ -2003,7 +2012,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.analysis.placeScaleMarker",
             "Place Scale Marker…",
             ["Image", "Analysis"],
-            r##"{"length":logical units=nice ≈ width/5,"font":str?,"fontSize":pt=12,"displayText":bool=true,"textPosition":"top|bottom"="bottom","color":"black|white"="black","existing":"keep|remove"="keep"} (existing: what happens to the scale markers already in the document, kept or removed in the same step; → removed: their group ids)"##,
+            r##"{"length":multiple of the measurement scale (default: a bar near one fifth of the canvas width),"font":str?,"fontSize":pt=12,"displayText":bool=true,"textPosition":"top|bottom"="bottom","color":"black|white"="black","existing":"keep|remove"="keep"} (requested pixels = length × pixelLength; the graphic is at least 1 px wide and clips to the canvas; the caption uses length × logicalLength rounded for display; existing: what happens to the scale markers already in the document, kept or removed in the same step; → removed: their group ids)"##,
             has_scale_marker_mode,
             place_scale_marker,
             true
@@ -2098,6 +2107,8 @@ mod scale_history_names_tests;
 mod scale_marker_bar_tests;
 #[cfg(test)]
 mod scale_marker_existing_tests;
+#[cfg(test)]
+mod scale_marker_length_tests;
 #[cfg(test)]
 mod scale_marker_names_tests;
 #[cfg(test)]
