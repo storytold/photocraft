@@ -2541,6 +2541,7 @@ fn zigzag_number_row(p: Param, access: Option<char>) -> Param {
         let mut slider = craft::ui::form::SliderField::new(label.clone(), Bind::given(value).reset(default), min..=max)
             .id_salt(row_key.as_str())
             .field_decimals(craft::ui::form::FieldDecimals::AtMost(0))
+            .after_slider(craft::ui::form::AfterSlider::FocusNumber)
             .step(1.0);
         if let Some(kind) = unit {
             slider = slider.unit_kind(kind);
@@ -2554,12 +2555,13 @@ fn zigzag_number_row(p: Param, access: Option<char>) -> Param {
         let shown = slider.show(ui);
         cx.gesture(&shown.edit.events);
         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let emptied_alert = !enter && shown.emptied.is_some();
         if let Some(alert) = shown.out_of_range.clone() {
             ui.ctx().data_mut(|d| d.insert_temp(zigzag_alert_id(), Some(ZigZagAlert { alert, emptied: false, env: Env::of(ui) })));
-        } else if !enter && let Some(alert) = shown.emptied.clone() {
+        } else if let Some(alert) = shown.emptied.clone().filter(|_| emptied_alert) {
             ui.ctx().data_mut(|d| d.insert_temp(zigzag_alert_id(), Some(ZigZagAlert { alert, emptied: true, env: Env::of(ui) })));
         }
-        cx.unparsed(shown.edit.unparsed || shown.out_of_range.is_some());
+        cx.unparsed(shown.edit.unparsed || shown.out_of_range.is_some() || emptied_alert);
         if let Some(v) = shown.edit.events.landed().copied().filter(|v| v.is_finite()) {
             fields.set(&row_key, v);
         }

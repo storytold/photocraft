@@ -655,6 +655,8 @@ pub(crate) mod params {
                 image_processor_ui::take_settings_action(app, ctx, id);
             }
         }
+        // Discard any per-pass ZigZag alert left by a dialog that closed (e.g. Cancel) in this pass (#32479).
+        let _ = filter_dialog::take_zigzag_alert(ctx);
     }
 
     /// Starts the picker a path row asked for, in the folder the row's current path names.

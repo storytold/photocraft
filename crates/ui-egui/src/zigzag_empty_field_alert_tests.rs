@@ -151,3 +151,47 @@ fn zigzag_empty_field_alert_title_is_translated() {
     });
 }
 
+#[test]
+fn clicking_ok_over_an_emptied_field_alerts_without_applying() {
+    let (mut h, id, steps) = open_zigzag();
+    set_field(&mut h, id, "amount", 42);
+
+    h.get_by_role_and_label(Role::SpinButton, "Amount").click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.key_press(Key::Backspace);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(4);
+
+    let open_alerts = alerts(&h);
+    assert_eq!(open_alerts.len(), 1, "one alert opens on OK over empty Amount: {open_alerts:?}");
+    assert_eq!(open_alerts[0].0, "ZigZag");
+    assert_eq!(field_value(&h, id, "amount"), Some(42.0), "previous value is restored");
+    assert_eq!(h.state().session.active().unwrap().history.entries().len(), steps, "nothing was applied");
+}
+
+#[test]
+fn cancelling_after_emptying_a_field_leaves_no_phantom_alert_on_reopen() {
+    let (mut h, _id, steps) = open_zigzag();
+
+    h.get_by_role_and_label(Role::SpinButton, "Amount").click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.key_press(Key::Backspace);
+    h.run_steps(2);
+    // First Escape cancels the text edit; second Escape cancels and closes ZigZag.
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+    assert!(alerts(&h).is_empty(), "no alert after cancelling");
+    assert!(h.state().framework.dialogs.is_empty(), "ZigZag closed on Cancel");
+
+    let _reopened = crate::filter_dialog::open(h.state_mut(), COMMAND).expect("ZigZag reopens");
+    h.run_steps(4);
+    assert!(alerts(&h).is_empty(), "reopening ZigZag shows no phantom alert");
+    assert_eq!(h.state().session.active().unwrap().history.entries().len(), steps, "nothing was applied");
+}
+
+
