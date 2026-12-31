@@ -11,7 +11,7 @@
 //!   factor (positive values correct barrel distortion), which scales the middle and leaves the
 //!   corners in place.
 //! * **Chromatic aberration** (lateral): the red and blue planes are scaled radially about the
-//!   centre relative to green (*Fix Red/Cyan Fringe*, *Fix Blue/Yellow Fringe*).
+//!   centre relative to green (*Fix Red/Cyan Fringe*, *Fix Green/Magenta Fringe*, *Fix Blue/Yellow Fringe*).
 //! * **Vignetting**: the lens profile's `1 + v1·r² + v2·r⁴ + v3·r⁶` falloff is divided out, then
 //!   the *Vignette Amount / Midpoint* sliders apply an exposure change ramping in from the
 //!   midpoint.
@@ -101,6 +101,8 @@ pub struct LensCorrection {
     pub distortion: f64,
     /// Fix Red/Cyan Fringe −100..=100.
     pub red_cyan: f64,
+    /// Fix Green/Magenta Fringe −100..=100.
+    pub green_magenta: f64,
     /// Fix Blue/Yellow Fringe −100..=100.
     pub blue_yellow: f64,
     /// Vignette Amount −100..=100 (positive lightens the corners).
@@ -127,6 +129,7 @@ impl Default for LensCorrection {
             correct_ca: true,
             distortion: 0.0,
             red_cyan: 0.0,
+            green_magenta: 0.0,
             blue_yellow: 0.0,
             vignette_amount: 0.0,
             vignette_midpoint: 50.0,
@@ -200,8 +203,8 @@ impl LensMap {
             k2: pk2,
             p1: pp1,
             p2: pp2,
-            ca_r: if lc.correct_ca { prof.ca_red } else { 0.0 } + lc.red_cyan * 4e-5,
-            ca_b: if lc.correct_ca { prof.ca_blue } else { 0.0 } + lc.blue_yellow * 4e-5,
+            ca_r: if lc.correct_ca { prof.ca_red } else { 0.0 } + (lc.red_cyan - lc.green_magenta) * 4e-5,
+            ca_b: if lc.correct_ca { prof.ca_blue } else { 0.0 } + (lc.blue_yellow - lc.green_magenta) * 4e-5,
             vig_profile: if lc.correct_vignette { prof.vignette } else { [0.0; 3] },
             vig_amount: lc.vignette_amount / 100.0,
             vig_mid: lc.vignette_midpoint.clamp(0.0, 100.0) / 100.0,
@@ -275,7 +278,7 @@ pub fn auto_scale(lc: &LensCorrection, frame: Rect, mode: ColorMode) -> f64 {
         // Keep the profile-only scale based on green. Manual fringe adjustments can
         // pull a colour channel inside that border, so check all three in that case,
         // where the channels are sampled separately.
-        let manual_fringe = splits_channels(mode) && (lc.red_cyan != 0.0 || lc.blue_yellow != 0.0);
+        let manual_fringe = splits_channels(mode) && (lc.red_cyan != 0.0 || lc.green_magenta != 0.0 || lc.blue_yellow != 0.0);
         let inside = |x: f64, y: f64| m.sample(x, y).is_some_and(|s| in_frame(s.p) && (!manual_fringe || (in_frame(s.pr) && in_frame(s.pb))));
         // Far out, strong distortion turns back towards the centre: the border can sample inside while a ring within it
         // does not. The grid finds that ring.
