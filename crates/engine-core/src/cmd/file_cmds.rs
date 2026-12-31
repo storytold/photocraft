@@ -85,7 +85,7 @@ pub use paths::{
     template_name, untitled_name,
 };
 pub(crate) use paths::{file_name, forward_slashes, is_windows_device_name, read_file, read_file_limited, write_file};
-pub(crate) use place_steps::PlaceSteps;
+pub(crate) use place_steps::{PlaceSteps, physical_scale};
 use processing::{conditional_mode_change, fit_image, flatten_all_effects, flatten_all_masks, image_processor, load_files_into_stack};
 pub use raw_open::{apply_raw_color_space, apply_raw_opening_preset};
 pub use raw_save_images::{RAW_SAVE_IMAGES, RawSaveInput, raw_save_formats, raw_save_problem, save_raw_images};

@@ -95,6 +95,36 @@ fn source_stem(meta: &Metadata, source: &SmartSource, relinking: bool) -> Option
     (!stem.is_empty()).then(|| stem.to_string())
 }
 
+/// The resolution (ppi) of `source`, when it can be read.
+fn source_ppi(meta: &Metadata, source: &SmartSource) -> Option<f64> {
+    let (name, bytes) = source_bytes(meta, source)?;
+    let ppi = if photocraft_format::is_pcraft(&bytes) {
+        f64::from(photocraft_format::read_manifest(&bytes).ok()?.document.resolution_dpi)
+    } else {
+        f64::from(decode_source(&name, &bytes).ok()?.resolution_dpi)
+    };
+    (ppi.is_finite() && ppi > 0.0).then_some(ppi)
+}
+
+/// The scale factor that moves a relinked smart object from `old`'s physical scale to `new`'s in
+/// `doc` (#31754); `None` when either resolution cannot be read or both scales agree.
+fn relink_resolution_ratio(doc: &Document, old: &SmartSource, new: &SmartSource) -> Option<f64> {
+    let doc_ppi = f64::from(doc.resolution_dpi);
+    let old_scale = crate::file_cmds::physical_scale(source_ppi(&doc.metadata, old)?, doc_ppi);
+    let new_scale = crate::file_cmds::physical_scale(source_ppi(&doc.metadata, new)?, doc_ppi);
+    let ratio = new_scale / old_scale;
+    (ratio.is_finite() && ratio > 0.0 && (ratio - 1.0).abs() > 1e-9).then_some(ratio)
+}
+
+/// Scales `sm`'s placement in source space by `ratio`, keeping rotation, skew, user scale and origin.
+fn scale_placement(sm: &mut SmartObject, ratio: f64) {
+    let scale = Affine { m: [ratio, 0.0, 0.0, ratio, 0.0, 0.0] };
+    match sm.perspective {
+        None => sm.transform = snap_affine(sm.transform.mul(&scale)),
+        Some(_) => set_placement(sm, placement(sm).mul(&affine_homography(&scale))),
+    }
+}
+
 // Keep the shared-instance transaction out of the per-command source-builder instantiations.
 fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, new: SmartSource, fit: Option<Fit>, alone: bool) -> Result<Value> {
     // `Fit::None` keeps every placement, so it measures only a warped instance, to report a warp
@@ -111,6 +141,7 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
         let changed = if alone { vec![id] } else { instances(doc, contents_id) };
         let mut warnings = std::collections::BTreeSet::new();
         let replacement = if replacing || relinking { source_stem(&doc.metadata, &new, relinking) } else { None };
+        let resolution_ratio = if relinking { relink_resolution_ratio(doc, &smart(doc, id)?.source, &new) } else { None };
         for &instance in &changed {
             if !keep_psd {
                 restate_psd_placement(doc, instance)?;
@@ -129,9 +160,15 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
             // The frame the replaced contents filled, measured while they are still the source.
             let frame = if fit.is_some() || kept_warp { contents_frame(doc, sm) } else { None };
             warnings.extend(unreadable_warp_note(doc, instance)?);
+            let framed = doc.layer(instance).is_some_and(|l| l.frame.is_some());
             let sm = smart_mut(doc, instance)?;
             sm.source = new.clone();
             sm.source_size = None;
+            if let Some(ratio) = resolution_ratio
+                && !framed
+            {
+                scale_placement(sm, ratio);
+            }
             if alone {
                 sm.contents_id = SmartContentsId::fresh();
             }
@@ -1025,3 +1062,7 @@ mod replace_layer_name_tests;
 #[cfg(test)]
 #[path = "relink_layer_name_tests.rs"]
 mod relink_layer_name_tests;
+
+#[cfg(test)]
+#[path = "relink_resolution_tests.rs"]
+mod relink_resolution_tests;
