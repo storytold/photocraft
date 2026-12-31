@@ -956,8 +956,15 @@ fn outer_smooth_bevel_shading_carries_the_hard_edge_window() {
         }),
         ..base
     });
+    // An outer chisel bevel always reaches one pixel past (its flag is on) but has no window.
+    let chisel = bevel(BevelStyle::OuterBevel, BevelTechnique::ChiselHard, 7.0, 0.0);
+    assert!(window(&chisel).is_empty(), "{chisel:?}");
+    let stages = shading(&chisel);
+    assert_eq!(stages.len(), 2, "{chisel:?}");
+    for (p3, _) in stages {
+        assert_eq!((p3[0], p3[3]), (1.0, 0.0), "{chisel:?}");
+    }
     for e in [
-        bevel(BevelStyle::OuterBevel, BevelTechnique::ChiselHard, 7.0, 0.0),
         bevel(BevelStyle::OuterBevel, BevelTechnique::Smooth, 7.0, 2.0),
         bevel(BevelStyle::OuterBevel, BevelTechnique::Smooth, 6.0, 0.0),
         bevel(BevelStyle::OuterBevel, BevelTechnique::Smooth, 5.0, 0.0),
@@ -966,8 +973,10 @@ fn outer_smooth_bevel_shading_carries_the_hard_edge_window() {
         textured,
     ] {
         assert!(window(&e).is_empty(), "{e:?}");
-        for (p3, _) in shading(&e) {
-            assert_eq!(p3[3], 0.0, "{e:?}");
+        let stages = shading(&e);
+        assert_eq!(stages.len(), 2, "{e:?}");
+        for (p3, _) in stages {
+            assert_eq!((p3[0], p3[3]), (0.0, 0.0), "{e:?}: no reach flag, no window flag");
         }
     }
 }

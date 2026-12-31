@@ -2686,6 +2686,24 @@ fn outer_smooth_bevel_reach_matches_the_cpu() {
     run(&mut near, 7.0, "outer smooth size 7, partial pixel at the window edge");
     let mut far = layer_with(&|s| s.fill_rect(Rect::new(32, 21, 33, 22), &[0.9, 0.4, 0.1, 0.5]));
     run(&mut far, 7.0, "outer smooth size 7, partial pixel past the window");
+    // The same windows across the simulated 256 px page border: the square's left edge is at
+    // x = 260, so the reach pixel (x = 253) is on one page and the edge column (7 px away) on the
+    // next; the window crosses the border.
+    let paged_layer = |edit: &dyn Fn(&mut photocraft_raster::Surface)| {
+        let mut doc = Document::new("bevel reach paged", Size::new(320, 180), ColorMode::Rgb, SampleType::U8);
+        let mut layer = Layer::raster("Square", doc.pixel_format());
+        let s = layer.surface_mut().unwrap();
+        s.fill_rect(Rect::new(260, 40, 300, 140), &[0.9, 0.4, 0.1, 1.0]);
+        edit(s);
+        doc.layers.push(layer);
+        doc
+    };
+    let mut paged_hard = paged_layer(&|_| {});
+    run(&mut paged_hard, 7.0, "outer smooth size 7, hard edge across a page border");
+    let mut paged_near = paged_layer(&|s| s.fill_rect(Rect::new(260, 90, 261, 91), &[0.9, 0.4, 0.1, 0.5]));
+    run(&mut paged_near, 7.0, "outer smooth size 7, partial pixel at the window edge across a page border");
+    let mut paged_far = paged_layer(&|s| s.fill_rect(Rect::new(261, 90, 262, 91), &[0.9, 0.4, 0.1, 0.5]));
+    run(&mut paged_far, 7.0, "outer smooth size 7, partial pixel past the window across a page border");
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
 
