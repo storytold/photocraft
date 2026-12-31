@@ -1123,7 +1123,10 @@ impl<'a> Para<'a> {
     /// Whether box text breaks its lines together ([`break_every_line`]): a paragraph set to the
     /// every-line composer. Hyphenated text keeps greedy breaking, and so does text with tabs
     /// (their widths settle after breaking); the single-line composer fills each line as far as it
-    /// goes. Text that hangs its punctuation is broken by that, not by the composer.
+    /// goes. Text that hangs its punctuation is broken by that, not by the composer. So does justified
+    /// text whose minimum word, letter or glyph spacing is not a new paragraph's: the composer's
+    /// fixed allowance for tightening word spaces knows nothing of it, so such a paragraph keeps
+    /// the breaks and the fit its own minimum gives (`limits`).
     pub(super) fn composes_every_line(&self) -> bool {
         self.avail.is_some()
             && self.env.area.is_none()
@@ -1131,6 +1134,7 @@ impl<'a> Para<'a> {
             && self.ps.every_line_composer
             && self.tabs.is_empty()
             && !self.hangs_punctuation()
+            && self.minimum_suits_composer()
     }
 
     /// How far the every-line composer may tighten a line's word spaces to fit it

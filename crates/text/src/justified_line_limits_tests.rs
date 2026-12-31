@@ -106,6 +106,36 @@ fn a_line_holds_the_words_that_fit_at_the_minimum_and_fills_the_box() {
     }
 }
 
+/// A justified paragraph set to the every-line composer keeps to its own minimum spacing: one that forbids squeezing
+/// never narrows a word space, and a lower one still holds the word it makes room for.
+#[test]
+fn a_justified_every_line_paragraph_keeps_to_its_own_minimum() {
+    let wide = lay(TEXT, 4000.0, ParagraphStyle::default());
+    let plain = lay(SQUEEZED, 4000.0, ParagraphStyle::default());
+    let space = plain.clusters[5].advance;
+    let needs = end(&plain, SQUEEZED, 0);
+    let gaps = 8.0;
+    let every_line = |style: ParagraphStyle| ParagraphStyle { every_line_composer: true, ..style };
+    // A line short of the squeeze by 5 % of its word spaces (which the composer's allowance would make room for), and by 30 %.
+    let (little, more) = (needs - 0.05 * gaps * space, needs - 0.3 * gaps * space);
+
+    let l = lay(TEXT, little, every_line(style([1.0; 3], [0.0; 3], [1.0; 3])));
+    assert_eq!(TEXT[l.lines[0].range.clone()].trim_end(), LINE, "a minimum that forbids squeezing put one more word on the line");
+    let natural = wide.clusters[TEXT.find(' ').unwrap()].advance;
+    for (i, line) in l.lines.iter().enumerate() {
+        // The spaces inside the line, not the one that ends it.
+        let inside = line.range.start..line.range.start + TEXT[line.range.clone()].trim_end().len();
+        for c in l.clusters.iter().filter(|c| c.line == i && inside.contains(&c.range.start) && &TEXT[c.range.clone()] == " ") {
+            assert!(c.advance >= natural - 0.01, "line {i}: a word space of {} is narrower than its natural {natural}", c.advance);
+        }
+    }
+
+    let l = lay(TEXT, more, every_line(style([0.0, 1.0, 1.33], [0.0; 3], [1.0; 3])));
+    assert_eq!(TEXT[l.lines[0].range.clone()].trim_end(), SQUEEZED, "a minimum of 0 % did not hold the word it makes room for");
+    let (word, _, _) = spacing(&l, &wide, TEXT);
+    assert!(word < -0.01, "the word spaces were not squeezed: {word}");
+}
+
 /// Words stretch to their maximum first, then letters, then glyphs; past every maximum the words take the rest.
 #[test]
 fn a_line_stretches_words_then_letters_then_glyphs() {

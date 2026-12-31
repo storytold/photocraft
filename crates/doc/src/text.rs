@@ -268,7 +268,8 @@ pub struct ParagraphStyle {
     pub hyphenate: bool,
     /// Breaks the paragraph's lines together (the reference application's every-line composer);
     /// false breaks one line at a time, filling each as far as it goes (its single-line composer,
-    /// its default for new text).
+    /// its default for new text). Justified text whose minimum word, letter or glyph spacing is not
+    /// a new paragraph's keeps filling lines by that minimum.
     pub every_line_composer: bool,
     /// Roman hanging punctuation: in box text, the punctuation mark at either end of a line stands
     /// outside the text edge and takes no room when lines are broken (#31472).
