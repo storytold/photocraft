@@ -1330,6 +1330,12 @@ fn shape_drop_size(app: &PhotocraftApp, key: &str, area: f64) -> Option<(f64, f6
     let (w, h) = ((x1 - x0).max(1e-9), (y1 - y0).max(1e-9));
     let ratio = w / h;
     let size = ((area * ratio).sqrt(), (area / ratio).sqrt());
+    // The command refuses a side under 1 px: a box too small for the ratio grows until its shorter side is 1 px.
+    let size = match size {
+        (w, h) if w < 1.0 && w <= h => (1.0, h / w),
+        (w, h) if h < 1.0 => (w / h, 1.0),
+        size => size,
+    };
     (size.0.is_finite() && size.1.is_finite() && size.0 >= 1.0 && size.1 >= 1.0).then_some(size)
 }
 

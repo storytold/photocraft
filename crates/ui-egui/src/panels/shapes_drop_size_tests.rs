@@ -4,7 +4,7 @@
 use craft::keymap::Mods;
 use serde_json::{Value, json};
 
-use super::{Act, PresetEvent, PresetKey, SHAPES, canvas_drop_rect, panel_act};
+use super::{Act, PresetEvent, PresetKey, SHAPES, canvas_drop_rect, panel_act, shape_drop_size};
 use crate::PhotocraftApp;
 
 /// An app with a `w` x `h` document shown at 100 % with its centre at the centre of the view.
@@ -83,4 +83,23 @@ fn placing_a_shape_without_a_drop_has_no_rect() {
         panic!("a click places")
     };
     assert!(params.get("rect").is_none());
+}
+
+/// A target area too small for the shape's aspect ratio (a side under 1 px, which the command refuses) keeps the ratio:
+/// the box grows until its shorter side is 1 px, instead of turning into a square the shape is fitted into.
+#[test]
+fn a_box_too_small_for_the_ratio_keeps_it_with_a_shorter_side_of_1_px() {
+    let app = app(600, 400);
+    let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
+    let name = groups
+        .iter()
+        .flat_map(|g| &g.items)
+        .map(|s| s.name.clone())
+        .max_by(|a, b| ratio_of(&app, a).ln().abs().total_cmp(&ratio_of(&app, b).ln().abs()))
+        .unwrap();
+    let ratio = ratio_of(&app, &name);
+    assert!((ratio - 1.0).abs() > 0.05, "{name}: {ratio}");
+    let (w, h) = shape_drop_size(&app, &name, 1.0).expect("a box");
+    assert!((w / h - ratio).abs() <= ratio * 1e-6, "{name}: {w} x {h}, want the ratio {ratio}");
+    assert!((w.min(h) - 1.0).abs() < 1e-9, "{name}: {w} x {h}");
 }
