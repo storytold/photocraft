@@ -1232,6 +1232,8 @@ mod wave_slider_scale_tests;
 mod zigzag_last_values_tests;
 #[cfg(test)]
 mod zigzag_mnemonic_tests;
+#[cfg(test)]
+mod zigzag_slider_integer_tests;
 
 #[cfg(test)]
 mod lifecycle_tests;

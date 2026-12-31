@@ -927,8 +927,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             p = wave_slider_row(command, p);
             p = crystallize_size_row(command, p);
             p = match (zigzag, p.key.as_str()) {
-                (true, "amount") => p.access_key('A'),
-                (true, "ridges") => p.access_key('R'),
+                (true, "amount") => p.access_key('A').decimals(0).typed_decimals(0),
+                (true, "ridges") => p.access_key('R').decimals(0).typed_decimals(0),
                 (true, "style") => p.access_key('S'),
                 _ => p,
             };
@@ -2525,13 +2525,16 @@ fn apply_whole_crystallize_size(command: &str, fields: &DialogFields, params: &m
     }
 }
 
-/// A fraction saved by an older Tiles dialog runs as the whole number the field shows (#32174).
-fn apply_whole_tiles_values(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
-    if command == "filter.stylize.tiles" {
-        for key in TILES_SLIDERS {
-            if let Some(value) = fields.number(key) {
-                params.insert(key.into(), json!(value.round_ties_even()));
-            }
+/// A fraction saved by an older dialog runs as the whole number the field shows (#32174, #32476).
+fn apply_whole_slider_values(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
+    let keys = match command {
+        "filter.stylize.tiles" => TILES_SLIDERS,
+        "filter.distort.zigZag" => ["amount", "ridges"],
+        _ => return,
+    };
+    for key in keys {
+        if let Some(value) = fields.number(key) {
+            params.insert(key.into(), json!(value.round_ties_even()));
         }
     }
 }
@@ -2643,7 +2646,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         }
     }
     apply_whole_crystallize_size(command, fields, &mut map);
-    apply_whole_tiles_values(command, fields, &mut map);
+    apply_whole_slider_values(command, fields, &mut map);
     if command == rows::RADIAL_BLUR
         && let Some([x, y]) = fields.point("center")
     {
