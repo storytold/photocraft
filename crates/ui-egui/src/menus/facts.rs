@@ -63,8 +63,7 @@ struct Documents<'a> {
     fade: Option<(DocId, u64)>,
     /// The proof setups (View › Proof Colors, Gamut Warning, the simulations).
     proofs: Revision,
-    /// File › Automate › Generator Plug-Ins › Image Assets and View › Lock Slices.
-    image_assets: &'a Tracked<Vec<DocId>>,
+    /// View › Lock Slices.
     locked_slices: &'a Tracked<Vec<DocId>>,
 }
 
@@ -301,7 +300,6 @@ impl<'a> RuleFacts<'a> {
                 smart_child: active.is_some_and(|d| s.smart_links.iter().any(|link| link.child == d.doc.id)),
                 fade: s.edit_state.fade.as_ref().map(|fade| (fade.doc, fade.revision)),
                 proofs: s.color().proofs_revision(),
-                image_assets: &s.file_menu.image_assets,
                 locked_slices: s.documents_with_locked_slices(),
             },
             session: SessionFacts {

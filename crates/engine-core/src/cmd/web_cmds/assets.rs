@@ -1,6 +1,6 @@
 use super::optimizer::{optimize, web_document};
 use super::settings::{WebFormat, WebMetadata, WebSettings};
-use super::{Dither, DocId, Document, EngineError, LayerContent, LayerId, Result, Session, Value, is_windows_device_name, join, json, other, stem, write_file};
+use super::{Dither, Document, EngineError, LayerContent, LayerId, Result, Session, Value, is_windows_device_name, join, json, other, stem, write_file};
 
 // ---------- Generate › Image Assets ----------
 
@@ -443,25 +443,22 @@ pub fn assets_dir(doc_path: &str) -> String {
 /// File › Generate › Image Assets: toggles generation for the active document (or sets it with
 /// `on`) and, when it is on and the output folder is known, writes the assets now.
 pub(super) fn image_assets(s: &mut Session, p: &Value) -> Result<Value> {
-    let d = s.active().ok_or(EngineError::NoDocument)?;
-    let id: DocId = d.doc.id;
-    let was = s.file_menu.image_assets.contains(&id);
+    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+    let was = st.doc.image_assets;
     let on = p.get("on").and_then(Value::as_bool).unwrap_or(!was);
-    if on {
-        if !was {
-            s.file_menu.image_assets.push(id);
-        }
-    } else {
-        s.file_menu.image_assets.retain(|x| *x != id);
+    if on != was {
+        let mut doc = (*st.doc).clone();
+        doc.image_assets = on;
+        *st.doc_mut() = std::sync::Arc::new(doc);
+        st.bump_view_revision(false);
     }
-    let d = s.active().ok_or(EngineError::NoDocument)?;
-    let dir = p.get("dir").and_then(Value::as_str).map(str::to_string).or_else(|| d.path.as_deref().map(assets_dir));
+    let dir = p.get("dir").and_then(Value::as_str).map(str::to_string).or_else(|| st.path.as_deref().map(assets_dir));
     if !on {
         return Ok(json!({"enabled": false}));
     }
     match dir {
         Some(dir) if !cfg!(target_arch = "wasm32") => {
-            let (files, errors) = generate_assets(&d.doc, &dir);
+            let (files, errors) = generate_assets(&st.doc, &dir);
             Ok(json!({"enabled": true, "dir": dir, "files": files, "errors": errors}))
         }
         _ => Ok(json!({"enabled": true, "dir": null, "files": [], "note": "assets are written when the document is saved"})),

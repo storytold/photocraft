@@ -45,6 +45,9 @@ pub(crate) const MAPPED_RESOURCES: [u16; 19] = [
 /// `Layer::psd_blocks`.
 pub(crate) const REGENERATED: [&[u8; 4]; 9] = [b"luni", b"lyid", b"lsct", b"lsdk", b"iOpa", b"lspf", b"lclr", b"lfx2", b"lfxs"];
 
+/// Global tagged block storing whether File › Automate › Generator Plug-Ins › Image Assets is on (#29959).
+pub(crate) const IMAGE_ASSETS_BLOCK: [u8; 4] = *b"pcIa";
+
 pub(crate) struct Ctx<'a> {
     pub file: &'a PsdFile,
     /// Global blocks shared with the document.
@@ -1661,7 +1664,10 @@ fn read_initial_metadata(
     if let Some(opened) = doc.paths.get_mut(first_path..) {
         crate::path_symmetry_map::apply(global, &path_ordinals, opened);
     }
-    doc.metadata.psd_global_blocks.extend(global.iter().cloned());
+    if let Some((_, _, data)) = global.iter().rfind(|(_, key, _)| *key == IMAGE_ASSETS_BLOCK) {
+        doc.image_assets = data.first().copied() == Some(1);
+    }
+    doc.metadata.psd_global_blocks.extend(global.iter().filter(|(_, key, _)| *key != IMAGE_ASSETS_BLOCK).cloned());
     // The clipping path is stored as a short name only: find the saved path it stands for, now
     // that the paths have their full names. As in the loop above, the last resource wins.
     let clipping_name = file.resources.iter().rfind(|r| r.id == crate::vector_map::CLIPPING_PATH).map(|r| clipping_path_name(&r.data, doc));

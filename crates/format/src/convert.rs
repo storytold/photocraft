@@ -384,6 +384,7 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
         timeline: d.timeline.clone(),
         file_encoding: d.file_encoding,
         content_credentials: d.content_credentials,
+        image_assets: d.image_assets,
         layer_comps: d.layer_comps.iter().map(|c| comp_m(c, sink)).collect(),
         last_applied_comp: written_last_applied(d),
         layout_comp: d.layout_comp,
@@ -896,6 +897,7 @@ impl Loader<'_> {
             timeline: m.timeline.clone(),
             file_encoding: m.file_encoding,
             content_credentials: m.content_credentials,
+            image_assets: m.image_assets,
             layer_comps,
             // With `layout_comp` the manifest's `last_applied_comp` names the layout source (see
             // `written_last_applied`) and the marker is `marked_comp`.

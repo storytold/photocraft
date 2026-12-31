@@ -1265,6 +1265,8 @@ pub struct Document {
     /// Content Credentials are on for this document (Preferences › History & Content Credentials, #16838): File ›
     /// New starts a document with them on when the preference says so. Saving one cannot attach them yet (#1050).
     pub content_credentials: bool,
+    /// File › Automate › Generator Plug-Ins › Image Assets is on for this document (#29959).
+    pub image_assets: bool,
     /// Top-level layers taken out of artboards, in temporary documents and native Smart Object
     /// contents. Their effects retain their artboard frame (see [`Document::in_artboard`]).
     pub from_artboard: Vec<LayerId>,
@@ -1375,6 +1377,7 @@ impl Document {
             timeline: None,
             file_encoding: FileEncoding::default(),
             content_credentials: false,
+            image_assets: false,
             from_artboard: Vec::new(),
             effects_hidden: false,
             canvas_state: CanvasState::default(),

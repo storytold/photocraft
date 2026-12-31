@@ -266,6 +266,7 @@ fn doc_pixels_equal(a: &Document, b: &Document) -> bool {
         timeline: _,
         file_encoding: _,
         content_credentials: _,
+        image_assets: _,
         from_artboard,
         first_ids: _,
         // Only the menu's label: nothing composited.
@@ -461,6 +462,7 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         timeline,
         file_encoding,
         content_credentials,
+        image_assets,
         // Compared with the pixels it changes.
         from_artboard: _,
         first_ids,
@@ -496,6 +498,7 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         && *file_encoding == b.file_encoding
         && *first_ids == b.first_ids
         && *content_credentials == b.content_credentials
+        && *image_assets == b.image_assets
 }
 
 /// Pixels a single history step can have changed between `a` and `b` (the documents on either

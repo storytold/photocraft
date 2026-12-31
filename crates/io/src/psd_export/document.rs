@@ -133,7 +133,8 @@ fn document_to_psd_by_mode(
 ) -> Result<(PsdFile, Vec<String>, bool), crate::IoError> {
     let layerless_limit = opts.size_limit_psb.then_some(size_limit);
     if doc.mode == ColorMode::Multichannel {
-        let (file, warnings) = crate::multichannel_map::document_to_psd(doc, opts.force_psb, layerless_limit, patterns)?;
+        let (mut file, warnings) = crate::multichannel_map::document_to_psd(doc, opts.force_psb, layerless_limit, patterns)?;
+        apply_image_assets_block(&mut file, doc.image_assets);
         return Ok((file, warnings, false));
     }
     if let Some(mut file) = crate::palette_map::document_to_psd(doc, opts.force_psb, layerless_limit, patterns)? {
@@ -141,11 +142,20 @@ fn document_to_psd_by_mode(
         if !opts.embed_icc {
             file.0.resources.retain(|r| r.id != ids::ICC_PROFILE);
         }
+        apply_image_assets_block(&mut file.0, doc.image_assets);
         return Ok((file.0, file.1, false));
     }
     let fmt = doc.pixel_format();
     let (file, warnings) = export_supported_document(doc, opts, depth, ctl, fmt, size_limit, patterns)?;
     Ok((file, warnings, true))
+}
+
+fn apply_image_assets_block(file: &mut PsdFile, on: bool) {
+    file.global_blocks.retain(|b| b.key != crate::psd_import::IMAGE_ASSETS_BLOCK);
+    if on {
+        file.global_blocks.push(global_block(*b"8BIM", crate::psd_import::IMAGE_ASSETS_BLOCK, &[1]));
+        file.global_layer_mask.get_or_insert_with(Default::default);
+    }
 }
 
 /// The Duotone a PSD of `doc` is written with. Photoshop has only 8-bit Duotone: it refuses to open a 16-bit one.
@@ -333,6 +343,9 @@ fn export_supported_document(
     let add_plain_paths = opts.size_limit_psb && opts.maximize_compatibility && !ex.records.is_empty();
     let preserved = crate::path_symmetry_map::with_block(doc, preserved, add_plain_paths);
     for (sig, key, data) in preserved {
+        if key == crate::psd_import::IMAGE_ASSETS_BLOCK {
+            continue;
+        }
         // With no type layers left the opened file's `Txt2` describes text that is gone (fonts and
         // layout caches, often most of the file): Photoshop drops it, and so does the save (#9563).
         if key == *b"Txt2" && (txt2.is_some() || text_layers.is_empty()) {
@@ -351,6 +364,9 @@ fn export_supported_document(
             continue;
         }
         global_blocks.push(block);
+    }
+    if doc.image_assets {
+        global_blocks.push(global_block(*b"8BIM", crate::psd_import::IMAGE_ASSETS_BLOCK, &[1]));
     }
     if let Some(txt2) = txt2 {
         let mut tb = TaggedBlock::new(*b"Txt2", txt2.clone());
