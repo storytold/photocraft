@@ -319,6 +319,11 @@ impl<'a> PhotoComposite<'a> {
         self.part.is_some()
     }
 
+    /// Whether its pixels are reduced (a proxy preview) or cover other bounds than the document's.
+    pub(crate) fn is_reduced(&self) -> bool {
+        self.picture.shown.reduced
+    }
+
     /// Where the picture lies in the document, in document pixels: the document's bounds, or a filter preview's own
     /// area when it is reduced or changes the canvas size (its pixels are then its own, `size` of them over this).
     pub(crate) fn bounds(&self) -> DRect {
@@ -463,6 +468,19 @@ impl OverlayPrep {
         let shown = Shown::of(&self.picture, 0, false);
         let picture = Picture::new(app, self.idx, self.picture, 0, shown);
         ChannelOverlay { picture, overlay: self.overlay, tint: self.tint, key: self.key, revision: self.revision, log }
+    }
+}
+
+impl ChannelOverlay<'_> {
+    /// Whether its pixels are reduced (a proxy preview) or cover other bounds than the document's.
+    pub(crate) fn is_reduced(&self) -> bool {
+        self.picture.shown.reduced
+    }
+
+    /// Where the overlay lies in the document, in document pixels: the document's bounds, or a filter preview's own
+    /// area when it is reduced or changes the canvas size.
+    pub(crate) fn bounds(&self) -> DRect {
+        self.picture.shown.bounds
     }
 }
 
