@@ -1,9 +1,10 @@
 //! Photoshop's channel and colour steps (#10609): Split Channels, Merge Spot Channel, Trap and
 //! Match Color, with the keys Photoshop records.
 
-use super::descriptors::{PCT, PX, boolean, color_desc, desc, px, target_ref, text, trimmed};
+use super::descriptors::{PCT, PX, boolean, color_desc, desc, pct, px, target_ref, text, trimmed};
 use super::events::pixel_target;
 use super::fields::{Mapped, step};
+use super::steps_make::strict_name;
 use super::{D, Descriptor, Map, ReferenceItem, Value, json};
 use std::ops::RangeInclusive;
 
@@ -246,9 +247,12 @@ fn spot_opacity(v: &D) -> Option<Value> {
     }
 }
 
-fn spot_solidity_int(v: &Value) -> Option<i32> {
+fn spot_solidity_value(v: &Value) -> Option<D> {
     let n = v.as_f64()?;
-    (n.is_finite() && n.fract() == 0.0 && (0.0..=100.0).contains(&n)).then_some(n as i32)
+    if !n.is_finite() || !(0.0..=100.0).contains(&n) {
+        return None;
+    }
+    Some(if n.fract() == 0.0 { D::Integer(n as i32) } else { pct(n) })
 }
 
 /// New Spot Channel (`make` with `Nw  ` = `spotColorChannel` / `SCch`). Returns `None` when the
@@ -291,7 +295,7 @@ fn spot_make_params(d: &Descriptor) -> Option<Map<String, Value>> {
         obj,
         "Nm",
         |v| match v {
-            D::Text(t) => Some(t.to_string_lossy()).filter(|s| !s.is_empty()).map(Some),
+            D::Text(t) => strict_name(t).filter(|s| !s.is_empty()).map(Some),
             _ => None,
         },
         None,
@@ -314,16 +318,16 @@ pub(super) fn spot_make_to(p: &Value) -> Option<Descriptor> {
     if !sets_only(p, &["name", "color", "solidity", "fromSelection"]) || p.get("fromSelection").is_some_and(|v| !v.is_null() && *v != Value::Bool(true)) {
         return None;
     }
-    let name = p.get("name").and_then(Value::as_str).filter(|n| !n.is_empty())?;
+    let name = p.get("name").and_then(Value::as_str).filter(|n| !n.is_empty() && !n.contains('\0'))?;
     let color = match p.get("color") {
         None | Some(Value::Null) => color_desc("#ff0000")?,
         Some(v) => spot_color_desc(v)?,
     };
     let solidity = match p.get("solidity") {
-        None | Some(Value::Null) => 0,
-        Some(v) => spot_solidity_int(v)?,
+        None | Some(Value::Null) => D::Integer(0),
+        Some(v) => spot_solidity_value(v)?,
     };
-    let spot = desc("SCch").with("Nm  ", text(name)).with("Clr ", D::Descriptor(color)).with("Opct", D::Integer(solidity));
+    let spot = desc("SCch").with("Nm  ", text(name)).with("Clr ", D::Descriptor(color)).with("Opct", solidity);
     Some(desc("null").with("Nw  ", D::Descriptor(spot)))
 }
 
@@ -356,7 +360,7 @@ fn spot_set_params(d: &Descriptor, r: &[ReferenceItem]) -> Option<Map<String, Va
         to,
         "Nm",
         |v| match v {
-            D::Text(t) => Some(t.to_string_lossy()).filter(|s| !s.is_empty() && s.trim() == s).map(Some),
+            D::Text(t) => strict_name(t).filter(|s| !s.is_empty() && s.trim() == s).map(Some),
             _ => None,
         },
         None,
@@ -391,7 +395,7 @@ pub(super) fn spot_set_to(p: &Value) -> Option<Descriptor> {
     }
     let mut to = desc("SCch");
     if let Some(v) = p.get("name").filter(|v| !v.is_null()) {
-        let name = v.as_str().filter(|n| !n.is_empty() && n.trim() == *n)?;
+        let name = v.as_str().filter(|n| !n.is_empty() && n.trim() == *n && !n.contains('\0'))?;
         to = to.with("Nm  ", text(name));
     }
     if let Some(v) = p.get("color") {
@@ -399,7 +403,7 @@ pub(super) fn spot_set_to(p: &Value) -> Option<Descriptor> {
         to = to.with("Clr ", D::Descriptor(color));
     }
     if let Some(v) = p.get("solidity").filter(|v| !v.is_null()) {
-        to = to.with("Opct", D::Integer(spot_solidity_int(v)?));
+        to = to.with("Opct", spot_solidity_value(v)?);
     }
     (!to.items.is_empty()).then(|| desc("null").with("null", target_ref("Chnl")).with("T   ", D::Descriptor(to)))
 }

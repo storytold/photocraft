@@ -266,6 +266,7 @@ fn library_color_and_unmeasured_shapes_stay_kept_and_reported() {
 
     let imported = import(&bytes).unwrap();
     assert_eq!(imported.unsupported.len(), 5, "every library-color or unmeasured step must be reported");
+    assert_eq!(imported.actions[0].steps.len(), 5, "every unsupported step must be retained");
     for step in &imported.actions[0].steps {
         assert_eq!(step.command, PHOTOSHOP_STEP, "step must be kept as actions.photoshopStep, not played with a wrong color");
     }
@@ -317,4 +318,68 @@ fn legacy_photocraft_native_steps_still_load_and_play() {
     assert_eq!(ch.name, "Legacy Spot");
     let (_, solidity) = ch.spot.expect("must be a spot channel");
     assert!((solidity - 0.25).abs() < 1e-6);
+}
+
+#[test]
+fn fractional_solidity_round_trips_in_standard_atn_form() {
+    let make_spot = desc("SCch").with("Nm  ", text("Half Ink")).with("Clr ", rgb(255.0, 0.0, 0.0)).with("Opct", pct(55.5));
+    let set_spot = desc("null").with("null", target_ref("Chnl")).with("T   ", D::Descriptor(desc("SCch").with("Opct", pct(37.25))));
+    let bytes = action_file(vec![atn_item(*b"Mk  ", "Make", desc("null").with("Nw  ", D::Descriptor(make_spot))), atn_item(*b"setd", "Set", set_spot)]);
+
+    let imported = import(&bytes).unwrap();
+    assert!(imported.unsupported.is_empty());
+    assert_eq!(imported.actions[0].steps[0].command, "channel.newSpot");
+    assert_eq!(imported.actions[0].steps[0].params["solidity"], json!(55.5));
+    assert_eq!(imported.actions[0].steps[1].command, "channel.options");
+    assert_eq!(imported.actions[0].steps[1].params["solidity"], json!(37.25));
+
+    let (saved, skipped) = export("Spot Steps", &[&imported.actions[0]], &[], false).unwrap();
+    assert!(skipped.is_empty());
+
+    let raw = atn::parse(&saved).unwrap();
+    assert_eq!(raw.actions[0].items[0].event.id(), "Mk  ");
+    assert_eq!(raw.actions[0].items[1].event.id(), "setd");
+
+    let reloaded = import(&saved).unwrap();
+    assert!(reloaded.unsupported.is_empty());
+    assert_eq!(reloaded.actions[0].steps[0].command, "channel.newSpot");
+    assert_eq!(reloaded.actions[0].steps[0].params["solidity"], json!(55.5));
+    assert_eq!(reloaded.actions[0].steps[1].command, "channel.options");
+    assert_eq!(reloaded.actions[0].steps[1].params["solidity"], json!(37.25));
+
+    let mut s = test_session();
+    let make_step = &reloaded.actions[0].steps[0];
+    s.execute(&make_step.command, make_step.params.clone()).unwrap();
+    let (_, solidity) = s.active().unwrap().doc.channels[0].spot.expect("must be a spot channel");
+    assert!((solidity - 0.555).abs() < 1e-5);
+
+    let set_step = &reloaded.actions[0].steps[1];
+    s.execute(&set_step.command, set_step.params.clone()).unwrap();
+    let (_, solidity) = s.active().unwrap().doc.channels[0].spot.expect("must remain a spot channel");
+    assert!((solidity - 0.3725).abs() < 1e-5);
+}
+
+#[test]
+fn non_lossless_spot_names_stay_kept_and_reported() {
+    let unpaired = UnicodeString(vec![0x0049, 0xd800, 0x006b, 0]);
+    let double_nul = UnicodeString(vec![0x0049, 0x006e, 0x006b, 0, 0]);
+
+    let make_unpaired = desc("SCch").with("Nm  ", D::Text(unpaired.clone())).with("Clr ", rgb(255.0, 0.0, 0.0)).with("Opct", D::Integer(50));
+    let set_unpaired = desc("null").with("null", target_ref("Chnl")).with("T   ", D::Descriptor(desc("SCch").with("Nm  ", D::Text(unpaired))));
+    let make_double_nul = desc("SCch").with("Nm  ", D::Text(double_nul.clone())).with("Clr ", rgb(255.0, 0.0, 0.0)).with("Opct", D::Integer(50));
+    let set_double_nul = desc("null").with("null", target_ref("Chnl")).with("T   ", D::Descriptor(desc("SCch").with("Nm  ", D::Text(double_nul))));
+
+    let bytes = action_file(vec![
+        atn_item(*b"Mk  ", "Make", desc("null").with("Nw  ", D::Descriptor(make_unpaired))),
+        atn_item(*b"setd", "Set", set_unpaired),
+        atn_item(*b"Mk  ", "Make", desc("null").with("Nw  ", D::Descriptor(make_double_nul))),
+        atn_item(*b"setd", "Set", set_double_nul),
+    ]);
+
+    let imported = import(&bytes).unwrap();
+    assert_eq!(imported.unsupported.len(), 4, "every non-lossless spot name must be reported");
+    assert_eq!(imported.actions[0].steps.len(), 4, "every non-lossless spot step must be retained");
+    for step in &imported.actions[0].steps {
+        assert_eq!(step.command, PHOTOSHOP_STEP, "step must stay actions.photoshopStep rather than corrupting the name");
+    }
 }

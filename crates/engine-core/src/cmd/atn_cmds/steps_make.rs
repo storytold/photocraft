@@ -1302,7 +1302,7 @@ fn is_fsel(r: &[ReferenceItem]) -> bool {
 
 /// A channel or channel name text that saves back unchanged: valid UTF-16 with at most the one
 /// terminating NUL, and none inside. A name read lossily could stand for a different channel.
-fn strict_name(t: &UnicodeString) -> Option<String> {
+pub(super) fn strict_name(t: &UnicodeString) -> Option<String> {
     let content = t.0.strip_suffix(&[0]).unwrap_or(&t.0);
     if content.contains(&0) {
         return None;
