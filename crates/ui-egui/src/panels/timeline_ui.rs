@@ -9,7 +9,7 @@ use craft::timeline::time::{FrameRate, Tick, TimeRange};
 use craft::timeline::ui::TransportWords;
 use craft::timeline::ui::{TransportBar, TransportButton};
 use craft::ui::buttons::{Button, IconButton};
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, clicked};
+use craft::ui::contract::{Bind, Props as _, Scroll, Show as _, ShowContainer as _, clicked};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
@@ -79,13 +79,35 @@ pub(crate) fn end_preroll(app: &mut PhotocraftApp, now: f64) {
     app.ui.timeline.clock.step(now, true);
 }
 
-/// The transport row: Play/Pause, Stop, then the frame steps.
-fn buttons() -> [TransportButton; 4] {
-    [TransportButton::PlayStop, TransportButton::custom("stop", IconId::new("square"), "Stop"), TransportButton::StepBack, TransportButton::StepForward]
+/// The transport row keeps the frame steps on either side of Play/Pause.
+fn buttons() -> [TransportButton; 5] {
+    [
+        TransportButton::custom("first", IconId::new("chevrons_left"), tl!("Go to first frame")),
+        TransportButton::StepBack,
+        TransportButton::PlayStop,
+        TransportButton::StepForward,
+        TransportButton::custom("stop", IconId::new("square"), "Stop"),
+    ]
 }
 
-/// The `timeline` panel body.
+/// The `timeline` panel body. While the active document has no timeline, it scrolls vertically, so a group too short
+/// for it still reaches the create button under the controls.
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    if app.session.active().is_some_and(|d| d.doc.timeline.is_none()) {
+        // The stack's scroll, unlike egui's, gets the wheel in the dock's memoized body. The panel's own spacing keeps
+        // the controls where the created timeline has them.
+        let spacing = ui.spacing().item_spacing;
+        Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+            ui.spacing_mut().item_spacing = spacing;
+            contents(app, ui);
+        });
+    } else {
+        contents(app, ui);
+    }
+}
+
+/// What [`body`] shows.
+fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let now = ui.ctx().input(|i| i.time);
     if app.session.active().is_none() {
         app.ui.timeline.clock.stop(now);
@@ -94,23 +116,10 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     let tl = app.session.active().and_then(|d| d.doc.timeline.clone());
     let mut act: Option<(&'static str, Value)> = None;
-    let Some(mut tl) = tl else {
-        app.ui.timeline.clock.stop(now);
-        let refused = app.session.disabled_reason("timeline.create");
-        Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
-            Stack::new().show(ui, |ui, _| {
-                if clicked(&Button::new(tl!("Create Video Timeline")).enabled(refused.is_none()).show(ui)) {
-                    act = Some(("timeline.create", json!({ "duration": 150, "fps": 30.0 })));
-                }
-                let note = refused.as_deref().map_or(tl!("150 frames @ 30 fps"), |why| tl!(why)).to_owned();
-                Text::new(note).shade(Shade::Muted).show(ui);
-            });
-        });
-        if let Some((cmd, p)) = act {
-            let _ = app.run(cmd, p);
-        }
-        return;
-    };
+    let created = tl.is_some();
+    // Reserve the same places for transport and scrubber as the initial timeline. No command sees this placeholder, and
+    // its numbers are not shown: its readouts only take their space, and the scrubber has no frames to span.
+    let mut tl = tl.unwrap_or_else(|| photocraft_doc::Timeline::new(150, 30.0));
 
     let doc = app.session.active().and_then(|d| app.session.document_serial(d.doc.id));
     if app.ui.timeline.playing() && app.ui.timeline.doc != doc {
@@ -124,7 +133,11 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // playhead's frame.
     let held = app.session.active_job().is_some() || app.dialog_open();
     let clock = &mut app.ui.timeline.clock;
-    clock.set_loop(Some(TimeRange::new(Tick(0), rate.tick_of(duration.max(1)))));
+    if created {
+        clock.set_loop(Some(TimeRange::new(Tick(0), rate.tick_of(duration.max(1)))));
+    } else {
+        clock.stop(now);
+    }
 
     // Playback: the playhead follows the clock; the next pass is asked for at the next frame boundary.
     let mut frame_from_clock = None;
@@ -153,13 +166,13 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let mut stop = false;
     let mut toggle = false;
     let buttons = buttons();
-    Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+    Row::new().enabled(created).fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
             let bar = TransportBar::new(tl!("Transport"), &buttons).playing(playing).editable(false).show(ui);
             match bar.pressed {
                 Some(TransportButton::PlayStop) => toggle = true,
-                Some(TransportButton::Custom { id, .. }) if id == "stop" => {
-                    if !playing {
+                Some(TransportButton::Custom { id, .. }) if (id == "first" && !held) || id == "stop" => {
+                    if id == "first" || !playing {
                         act = Some(("timeline.setFrame", json!({ "frame": 0 })));
                     }
                     stop = true;
@@ -174,6 +187,10 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 }
                 _ => {}
             }
+            if !created {
+                // Neither painted nor in the accessibility tree; the space stays.
+                ui.set_invisible();
+            }
             let shown =
                 crate::i18n::fmt(crate::i18n::t("Frame {current} / {total}"), &[("current", &(current + 1).to_string()), ("total", &tl.duration.to_string())]);
             Text::new(shown).role(TypeRole::Mono).show(ui);
@@ -184,13 +201,17 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 stop = true;
                 act = Some(("timeline.delete", json!({})));
             }
+            if !created {
+                ui.set_invisible();
+            }
             Text::new(format!("{:.0} fps", tl.fps)).shade(Shade::Muted).show(ui);
         });
     });
 
     // Scrubber: the playhead across the duration.
     if duration > 1 {
-        let slid = Slider::new(Bind::given(current as f64), 0.0..=(duration - 1) as f64).step(1.0).label(tl!("Playhead")).show(ui);
+        let last = if created { (duration - 1) as f64 } else { 1.0 };
+        let slid = Slider::new(Bind::given(current as f64), 0.0..=last).enabled(created).step(1.0).label(tl!("Playhead")).show(ui);
         if slid.events.began() {
             stop = true;
         }
@@ -198,6 +219,23 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             stop = true;
             act = Some(("timeline.setFrame", json!({ "frame": value.round() as u64 })));
         }
+    }
+
+    if !created {
+        let refused = app.session.disabled_reason("timeline.create");
+        Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+            Stack::new().show(ui, |ui, _| {
+                if clicked(&Button::new(tl!("Create Video Timeline")).enabled(refused.is_none()).show(ui)) {
+                    act = Some(("timeline.create", json!({ "duration": 150, "fps": 30.0 })));
+                }
+                let note = refused.as_deref().map_or(tl!("150 frames @ 30 fps"), |why| tl!(why)).to_owned();
+                Text::new(note).shade(Shade::Muted).show(ui);
+            });
+        });
+        if let Some((cmd, p)) = act {
+            let _ = app.run(cmd, p);
+        }
+        return;
     }
 
     track_rows(app, ui, tl.duration, current.max(0) as usize);
@@ -212,6 +250,10 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let _ = app.run(cmd, p);
     }
 }
+
+#[cfg(test)]
+#[path = "timeline_empty_state_tests.rs"]
+mod timeline_empty_state_tests;
 
 /// Height of a track row, in points.
 const TRACK_HEIGHT: f32 = 22.0;
@@ -331,6 +373,20 @@ mod tests {
         h.run_steps(2);
         assert!(!h.state().ui.timeline.playing(), "scrubbing pauses playback");
         assert!(frame(&h) > 0);
+
+        let first = "Go to first frame";
+        let order = [first, words.step_back.as_str(), words.play_stop.as_str(), words.step_forward.as_str(), "Stop"];
+        assert!(order.map(|label| h.get_by_label(label).rect().center().x).is_sorted());
+        let steps = h.state().session.active().unwrap().history.entries().len();
+        play(&mut h);
+        h.get_by_label(first).focus();
+        h.run_steps(2);
+        assert_ne!(frame(&h), 0);
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+        assert!(!h.state().ui.timeline.playing());
+        assert_eq!(frame(&h), 0);
+        assert_eq!(h.state().session.active().unwrap().history.entries().len(), steps);
     }
 
     /// The panel over a document with a timeline of 100 frames at 10 fps, playing, each pass `dt` seconds after the
@@ -437,11 +493,12 @@ mod tests {
         let photocraft_engine::jobs::Started::Job(job) = started else { panic!("the job ran inline") };
 
         let before = frame(&h);
+        h.get_by_label("Go to first frame").click();
         let during = watch(&mut h, 12);
+        gate.store(true, Ordering::Relaxed);
         assert!(during.iter().all(|at| *at == before), "the playhead waits for the job: {during:?}");
         assert!(h.state().ui.timeline.playing(), "and the timeline still plays");
 
-        gate.store(true, Ordering::Relaxed);
         assert_eq!(h.state_mut().session.wait_job(job).unwrap()["applied"], true, "the job's result applies");
         let after = watch(&mut h, 12);
         assert!(after[0] <= before + 1, "playback goes on from the frame it waited on: {after:?}");
