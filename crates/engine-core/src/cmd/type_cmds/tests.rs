@@ -1309,3 +1309,66 @@ fn size_keys_at_the_limits_add_no_history_step() {
         assert_eq!(text_layer(&s, id).char_runs()[0].style.size_pt, size as f32);
     }
 }
+
+#[test]
+fn psd_variation_axes_carried_by_full_style_and_cleared_on_font_or_variation_edit() {
+    let mut style = CharStyle {
+        font_family: "Missing Var".into(),
+        postscript_name: Some("MissingVar-Regular".into()),
+        psd_variation_axes: vec![36_044_800, 5_570_560],
+        ..Default::default()
+    };
+    // Full pending-caret payload restores raw axes after applying font/weight/empty variations.
+    apply_char_props(
+        &mut style,
+        &json!({
+            "font": "Missing Var",
+            "weight": 400,
+            "italic": false,
+            "size": 32,
+            "variations": {},
+            "postscriptName": "MissingVar-Regular",
+            "psdVariationAxes": [36_044_800, 5_570_560],
+        }),
+    );
+    assert_eq!(style.size_pt, 32.0);
+    assert_eq!(style.psd_variation_axes, vec![36_044_800, 5_570_560]);
+
+    // An actual font edit without raw axes invalidates them.
+    apply_char_props(&mut style, &json!({"font": "Inter"}));
+    assert!(style.psd_variation_axes.is_empty());
+
+    // An explicit variation edit also invalidates raw axes.
+    style.psd_variation_axes = vec![36_044_800, 5_570_560];
+    apply_char_props(&mut style, &json!({"variations": {"wght": 650}}));
+    assert!(style.psd_variation_axes.is_empty());
+
+    // Paste without formatting carries `pastedStyle.psdVariationAxes`.
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 5, "y": 50, "text": "AB", "size": 24})).unwrap()["layer"].as_u64().unwrap();
+    s.execute(
+        "edit.pasteSpecial.pasteWithoutFormatting",
+        json!({
+            "layer": id,
+            "start": 1,
+            "end": 1,
+            "text": "X",
+            "runs": [{
+                "start": 1,
+                "end": 2,
+                "font": "Missing Var",
+                "weight": 400,
+                "italic": false,
+                "variations": {},
+                "pastedStyle": {
+                    "features": [],
+                    "variations": [],
+                    "psdVariationAxes": [36_044_800, 5_570_560],
+                },
+            }],
+        }),
+    )
+    .unwrap();
+    let runs = text_layer(&s, id).char_runs();
+    assert_eq!(runs[1].style.psd_variation_axes, vec![36_044_800, 5_570_560]);
+}

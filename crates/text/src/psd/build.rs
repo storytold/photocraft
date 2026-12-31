@@ -1190,6 +1190,37 @@ fn shared_variation_axes(style: &CharStyle) -> Option<Vec<i64>> {
     crate::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).fonts.txt2_variation_axes(style)
 }
 
+/// Ensures a legacy-only `Txt2` block promoted to numbered objects has the outer `/98` version
+/// and `/0 /8 /0` frame list that frame-bearing numbered objects require.
+fn ensure_numbered_containers(outer: &mut E) {
+    if outer.get("98").is_none() {
+        outer.set("98", E::Dict(vec![("0".into(), E::Int(14))]));
+    }
+    if !matches!(outer.get("0"), Some(E::Dict(_))) {
+        outer.set("0", E::dict());
+    }
+    if let Some(doc @ E::Dict(_)) = outer.get_mut("0")
+        && doc.path(&["8", "0"]).and_then(E::as_array).is_none()
+    {
+        doc.set("8", E::Dict(vec![("0".into(), E::Array(vec![]))]));
+    }
+}
+
+/// Writes the numbered text-object `slots` into `outer`'s `/1 /1`, seeding document settings
+/// `/1 /0` when `synthesize_numbered` is set.
+fn write_numbered_slots(outer: &mut E, slots: Vec<E>, synthesize_numbered: bool) {
+    match outer.get_mut("1") {
+        Some(objs @ E::Dict(_)) => {
+            if synthesize_numbered && objs.get("0").is_none() {
+                objs.set("0", E::Dict(vec![("2".into(), E::Int(0))]));
+            }
+            objs.set("1", E::Array(slots));
+        }
+        _ if synthesize_numbered => outer.set("1", E::Dict(vec![("0".into(), E::Dict(vec![("2".into(), E::Int(0))])), ("1".into(), E::Array(slots))])),
+        _ => outer.set("1", E::Dict(vec![("1".into(), E::Array(slots))])),
+    }
+}
+
 /// [`build_txt2_at`], and the number of layers whose hyphenation settings the block could not take
 /// ([`Txt2Error::ParagraphRunTooLarge`]): their objects are written without those settings, the
 /// other layers' as usual, so one layer's refusal never costs another its object (Optical
@@ -1224,10 +1255,15 @@ fn build_txt2_counting_with(
     let mut fonts: Vec<E> = prev.as_ref().and_then(|p| p.path(&["0", "1", "0"]).and_then(E::as_array)).map(<[E]>::to_vec).unwrap_or_default();
     let fonts_before = fonts.len();
     // A PhotoCraft-native block: the document had no `Txt2` of its own (#10308). Only such a
-    // block gets the fresh point-text objects, minimal style runs, seeded font list and frame
-    // list below; a file's own block (Photoshop's, any era) is written as before (#2374, #7698).
+    // block — or a legacy-only Photoshop block (`DocumentObjects /TextObjects` without `/1 /1`)
+    // that now carries custom variable-font axes (#27527) — gets fresh point-text objects,
+    // minimal style runs, seeded font list, and frame list; other file blocks keep their own
+    // structure (#2374, #7698).
     let native = prev.is_none();
-    let seed_empty = native;
+    let legacy_only_prev = prev.as_ref().is_some_and(|p| p.path(&["1", "1"]).is_none()) && td.is_some();
+    let any_custom_variations = objects.iter().any(|(_, l)| l.char_runs().iter().any(|r| crate::fonts::has_custom_variations(&r.style)));
+    let synthesize_numbered = native || (legacy_only_prev && any_custom_variations);
+    let seed_empty = synthesize_numbered;
     // Looked up once per save, not per layer: a crafted block with many objects must not cost
     // a pass over all of them for every type layer.
     let all_stubs = prev_objects.iter().all(is_stub);
@@ -1290,9 +1326,10 @@ fn build_txt2_counting_with(
         // can't be refitted keeps the frame that object was drawn in.
         let fresh = (kept.is_none() && edited.is_none())
             .then(|| {
-                // Without a template, only a PhotoCraft-native block gets a fresh object; a file's
-                // block keeps the stub it always got.
-                if template.is_none() && !native {
+                // Without a template, only a PhotoCraft-native block (or a legacy-only block
+                // promoted for custom variable-font axes) gets a fresh object; other file blocks
+                // keep the stub they always got.
+                if template.is_none() && !synthesize_numbered {
                     return None;
                 }
                 let own = slot.and_then(|o| object_frame(o, true)).filter(|f| frame_count.is_some_and(|n| *f < n));
@@ -1329,7 +1366,7 @@ fn build_txt2_counting_with(
             None
         } else {
             let file_base = (!is_stub(&object)).then(|| model.path(&["6", "0"]).and_then(E::as_array).and_then(<[E]>::first).cloned()).flatten();
-            match file_base.or_else(|| native.then(minimal_txt2_style_run)) {
+            match file_base.or_else(|| synthesize_numbered.then(minimal_txt2_style_run)) {
                 Some(base) => txt2_style_runs(layer, &base, &mut fonts, dpi, seed_empty, variation_axes)?,
                 None => None,
             }
@@ -1410,6 +1447,9 @@ fn build_txt2_counting_with(
             ("0".into(), E::Dict(vec![("8".into(), E::Dict(vec![("0".into(), E::Array(vec![]))]))])),
         ])
     });
+    if synthesize_numbered && !native {
+        ensure_numbered_containers(&mut outer);
+    }
     pad_frames(&mut outer, slots.len().max(frames_needed));
     // A frame follows its layer's shape. Never rewrite a shared frame: unexported objects kept
     // from the input block can still use it.
@@ -1446,7 +1486,10 @@ fn build_txt2_counting_with(
             _ => {}
         }
     }
-    if native && let Some(doc @ E::Dict(_)) = outer.get_mut("0") {
+    if synthesize_numbered
+        && let Some(doc @ E::Dict(_)) = outer.get_mut("0")
+        && (native || doc.get("6").is_none())
+    {
         doc.set("6", E::Dict(vec![("0".into(), E::Array(vec![native_paragraph_sheet()]))]));
     }
     // A file's block that holds only the older Photoshop's objects (no numbered `/1 /1`) gets no
@@ -1455,11 +1498,7 @@ fn build_txt2_counting_with(
     // edit, or a layer with no older entry, still gets the numbered objects it always got.
     let older_only = !native && prev.as_ref().is_some_and(|p| p.path(&["1", "1"]).is_none()) && td.is_some() && all_in_td && td_all_match && !td_changed;
     if !older_only {
-        match outer.get_mut("1") {
-            Some(objs @ E::Dict(_)) => objs.set("1", E::Array(slots)),
-            _ if native => outer.set("1", E::Dict(vec![("0".into(), E::Dict(vec![("2".into(), E::Int(0))])), ("1".into(), E::Array(slots))])),
-            _ => outer.set("1", E::Dict(vec![("1".into(), E::Array(slots))])),
-        }
+        write_numbered_slots(&mut outer, slots, synthesize_numbered);
     }
     // The older Photoshop's objects, whatever the loop fixed in them (an untouched list is left
     // exactly as the file has it, so the byte-for-byte return below still holds).
@@ -2143,7 +2182,9 @@ mod variable_font_txt2_tests {
             .filter(|(tag, _)| tag != b"name" && tag != b"fvar")
             .collect();
         tables.push((*b"name", name));
-        tables.push((*b"fvar", fvar));
+        if !axes.is_empty() {
+            tables.push((*b"fvar", fvar));
+        }
         tables.sort_by_key(|(tag, _)| *tag);
 
         let mut out = source[0..4].to_vec();
@@ -2556,5 +2597,147 @@ mod variable_font_txt2_tests {
         let parsed = parse_txt2(&raw).unwrap();
         // wght=400 (from style.weight, not fvar default 300), wdth=85, slnt=-12 (clamped from -14).
         assert_eq!(txt2_entry_axes(&txt2_fonts(&parsed)[0]), Some(vec![26_214_400, 5_570_560, -786_432]));
+    }
+
+    #[test]
+    fn mixed_family_named_static_face_emits_no_axes_unless_promoted() {
+        let mut db = FontDb::new();
+        // Mixed family: one static Regular face + one variable sibling.
+        db.register_font_data(synthetic_variable_font("MixFam", "MixFam-Regular", &[]));
+        db.register_font_data(synthetic_variable_font("MixFam", "MixFam-Variable", &[(b"wght", 100.0, 400.0, 900.0), (b"wdth", 75.0, 100.0, 125.0)]));
+
+        // Named static face with only `wdth=75` (no `wght`): layout keeps the static face,
+        // so export must emit no `/4` axis array under `MixFam-Regular`.
+        let static_style = CharStyle {
+            font_family: "MixFam".into(),
+            postscript_name: Some("MixFam-Regular".into()),
+            weight: 400,
+            variations: vec![FontVariation { axis: "wdth".into(), value: 75.0 }],
+            ..Default::default()
+        };
+        assert_eq!(db.txt2_variation_axes(&static_style), None);
+
+        // Named static face with explicit `wght=650`: layout promotes to the variable sibling,
+        // so export emits the variable sibling's axes and TySh + Txt2 round-trip restores them.
+        let promoted_style = CharStyle {
+            font_family: "MixFam".into(),
+            postscript_name: Some("MixFam-Regular".into()),
+            weight: 400,
+            variations: vec![FontVariation { axis: "wght".into(), value: 650.0 }, FontVariation { axis: "wdth".into(), value: 75.0 }],
+            ..Default::default()
+        };
+        assert_eq!(db.txt2_variation_axes(&promoted_style), Some(vec![42_598_400, 4_915_200]));
+
+        let promoted_layer = layer_with("Promoted", promoted_style);
+        let tysh = crate::psd::set_text_index(&crate::psd::build_tysh(&promoted_layer, 72.0, None).unwrap(), 0).unwrap();
+        let (exported, _) = build_txt2_counting_with(&[(0, &promoted_layer)], None, 72.0, &mut |s| db.txt2_variation_axes(s)).unwrap();
+        let parsed = parse_txt2(&exported).unwrap();
+        let mut reopened = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+        crate::psd::import::apply_txt2_with(&mut reopened, &tysh, &parsed, &mut |s, raw| db.decode_txt2_variation_axes(s, raw));
+        assert!(reopened.runs[0].style.psd_variation_axes.is_empty());
+        assert_eq!(reopened.runs[0].style.variations.len(), 2);
+        assert_eq!(reopened.runs[0].style.variations[0].axis, "wght");
+        assert!((reopened.runs[0].style.variations[0].value - 650.0).abs() < 1e-3);
+        assert_eq!(reopened.runs[0].style.variations[1].axis, "wdth");
+        assert!((reopened.runs[0].style.variations[1].value - 75.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn legacy_only_psd_with_custom_variations_writes_framed_numbered_object_with_axes() {
+        let mut db = FontDb::new();
+        db.register_font_data(synthetic_variable_font("Legacy Var", "LegacyVar-Regular", &[(b"wght", 100.0, 400.0, 900.0), (b"wdth", 75.0, 100.0, 125.0)]));
+
+        // Build a minimal legacy-only Txt2 block (`DocumentObjects /TextObjects`, no `/1 /1`).
+        let legacy_run = E::Dict(vec![
+            ("Length".into(), E::Int(6)),
+            (
+                "RunData".into(),
+                E::Dict(vec![(
+                    "StyleSheet".into(),
+                    E::Dict(vec![(
+                        "Features".into(),
+                        E::Dict(vec![("Font".into(), E::Int(0)), ("FontSize".into(), E::Real(24.0)), ("AutoKern".into(), E::Int(1))]),
+                    )]),
+                )]),
+            ),
+        ]);
+        let legacy_obj = E::Dict(vec![(
+            "Model".into(),
+            E::Dict(vec![("Text".into(), E::String("Hello\r".into())), ("StyleRun".into(), E::Dict(vec![("RunArray".into(), E::Array(vec![legacy_run]))]))]),
+        )]);
+        let legacy_font = E::Dict(vec![("Name".into(), E::String("LegacyVar-Regular".into()))]);
+        let legacy_bytes = crate::engine_data::write_bare(&[
+            ("DocumentObjects".into(), E::Dict(vec![("TextObjects".into(), E::Array(vec![legacy_obj]))])),
+            ("DocumentResources".into(), E::Dict(vec![("FontSet".into(), E::Dict(vec![("Resources".into(), E::Array(vec![legacy_font]))]))])),
+        ]);
+
+        let layer = layer_with(
+            "Hello",
+            CharStyle {
+                font_family: "Legacy Var".into(),
+                postscript_name: Some("LegacyVar-Regular".into()),
+                size_pt: 24.0,
+                variations: vec![FontVariation { axis: "wght".into(), value: 650.0 }, FontVariation { axis: "wdth".into(), value: 85.0 }],
+                ..Default::default()
+            },
+        );
+        let (exported, _) = build_txt2_counting_with(&[(0, &layer)], Some(&legacy_bytes), 72.0, &mut |s| db.txt2_variation_axes(s)).unwrap();
+        let parsed = parse_txt2(&exported).unwrap();
+
+        // Must write a frame-bearing numbered object, not an unframed stub.
+        let obj = parsed.path(&["1", "1"]).and_then(E::as_array).and_then(|a| a.first()).expect("numbered object");
+        assert!(!super::is_stub(obj), "legacy-only PSD with custom variations must not write an unframed stub");
+        assert_eq!(obj.path(&["1", "0"]).and_then(E::as_array).and_then(|a| a.first()).and_then(|f| f.get("0")).and_then(E::as_i64), Some(0));
+        assert!(parsed.path(&["0", "8", "0"]).and_then(E::as_array).is_some_and(|frames| !frames.is_empty()));
+        assert!(parsed.path(&["0", "6", "0"]).and_then(E::as_array).is_some_and(|sheets| !sheets.is_empty()));
+        assert!(parsed.path(&["1", "0"]).is_some());
+
+        // Font entry carries `/4` in fvar order (wght=650, wdth=85).
+        let fonts = txt2_fonts(&parsed);
+        let fi = run_font_index(&parsed, 0, 0) as usize;
+        assert_eq!(fonts[fi].path(&["0", "0", "0"]).and_then(E::as_str), Some("LegacyVar-Regular"));
+        assert_eq!(txt2_entry_axes(&fonts[fi]), Some(vec![42_598_400, 5_570_560]));
+
+        // Re-importing from TySh + exported Txt2 restores the variations.
+        let tysh = crate::psd::set_text_index(&crate::psd::build_tysh(&layer, 72.0, None).unwrap(), 0).unwrap();
+        let mut reopened = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+        crate::psd::import::apply_txt2_with(&mut reopened, &tysh, &parsed, &mut |s, raw| db.decode_txt2_variation_axes(s, raw));
+        assert_eq!(reopened.runs[0].style.variations.len(), 2);
+        assert!((reopened.runs[0].style.variations[0].value - 650.0).abs() < 1e-3);
+        assert!((reopened.runs[0].style.variations[1].value - 85.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn mismatched_txt2_font_name_ignores_txt2_axes() {
+        let mut db = FontDb::new();
+        db.register_font_data(synthetic_variable_font("Other Var", "OtherVar-Regular", &[(b"wght", 100.0, 400.0, 900.0), (b"wdth", 75.0, 100.0, 125.0)]));
+
+        // Export Txt2 under OtherVar-Regular with custom axes.
+        let txt2_layer = layer_with(
+            "Hello",
+            CharStyle {
+                font_family: "Other Var".into(),
+                postscript_name: Some("OtherVar-Regular".into()),
+                size_pt: 24.0,
+                variations: vec![FontVariation { axis: "wght".into(), value: 650.0 }, FontVariation { axis: "wdth".into(), value: 85.0 }],
+                ..Default::default()
+            },
+        );
+        let (exported, _) = build_txt2_counting_with(&[(0, &txt2_layer)], None, 72.0, &mut |s| db.txt2_variation_axes(s)).unwrap();
+        let exported_tree = parse_txt2(&exported).unwrap();
+
+        // TySh names a different face (`TyShFont-Regular`).
+        let tysh_layer = layer_with(
+            "Hello",
+            CharStyle { font_family: "TySh Font".into(), postscript_name: Some("TyShFont-Regular".into()), size_pt: 24.0, ..Default::default() },
+        );
+        let tysh = crate::psd::set_text_index(&crate::psd::build_tysh(&tysh_layer, 72.0, None).unwrap(), 0).unwrap();
+        let mut reopened = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+        crate::psd::import::apply_txt2_with(&mut reopened, &tysh, &exported_tree, &mut |s, raw| db.decode_txt2_variation_axes(s, raw));
+
+        // Mismatched Txt2 axes must not be decoded onto or preserved under TyShFont-Regular.
+        assert_eq!(reopened.runs[0].style.postscript_name.as_deref(), Some("TyShFont-Regular"));
+        assert!(reopened.runs[0].style.variations.is_empty());
+        assert!(reopened.runs[0].style.psd_variation_axes.is_empty());
     }
 }

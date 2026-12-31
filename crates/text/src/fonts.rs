@@ -1280,7 +1280,7 @@ impl FontDb {
         if !has_vars {
             return (!style.psd_variation_axes.is_empty()).then(|| style.psd_variation_axes.clone());
         }
-        match self.variable_face_for_style(style) {
+        match self.variable_face_for_style(style, false) {
             VariableFaceLookup::Variable { face, instance_axes } => {
                 let has_ital = face.axes.iter().any(|(t, ..)| t == "ital");
                 let values = face
@@ -1317,7 +1317,7 @@ impl FontDb {
         style: &photocraft_doc::text::CharStyle,
         raw_axes: &[i64],
     ) -> Option<Vec<photocraft_doc::text::FontVariation>> {
-        let VariableFaceLookup::Variable { face, .. } = self.variable_face_for_style(style) else {
+        let VariableFaceLookup::Variable { face, .. } = self.variable_face_for_style(style, true) else {
             return None;
         };
         if face.axes.len() != raw_axes.len() {
@@ -1336,7 +1336,12 @@ impl FontDb {
 
     /// Resolves the variable face (and any matching named instance's axis coordinates) for `style`,
     /// distinguishing an installed static-only family from an uninstalled font.
-    fn variable_face_for_style(&mut self, style: &photocraft_doc::text::CharStyle) -> VariableFaceLookup {
+    ///
+    /// When `allow_static_sibling` is `false` (export), a style explicitly naming a static face
+    /// stays static unless layout's [`Self::weight_axis_face`] promotes it to a variable sibling.
+    /// When `true` (import of a `Txt2` entry that already carries `/4` axes), a named static face
+    /// may resolve to its family's variable sibling so promoted styles round-trip their tagged axes.
+    fn variable_face_for_style(&mut self, style: &photocraft_doc::text::CharStyle, allow_static_sibling: bool) -> VariableFaceLookup {
         let mut family = if !style.font_family.is_empty() {
             style.font_family.clone()
         } else if let Some(ps) = &style.postscript_name {
@@ -1363,10 +1368,28 @@ impl FontDb {
             return VariableFaceLookup::NotInstalled;
         }
         let own_ps_index = style.postscript_name.as_deref().and_then(|ps| faces.iter().position(|f| f.postscript_name.as_deref() == Some(ps)));
-        let instance = match (own_ps_index, style.postscript_name.as_deref()) {
-            (None, Some(ps)) => self.named_instance(&family, &faces, ps, NameMatch::LooseBySubfamily),
-            _ => None,
-        };
+        if let Some(idx) = own_ps_index
+            && let Some(face) = faces.get(idx)
+        {
+            if let Some(promoted) = self.weight_axis_face(&family, style, face.italic, Some(idx))
+                && let Some(var_face) = faces.get(promoted).filter(|f| !f.axes.is_empty())
+            {
+                let mut instance_axes = Vec::new();
+                if let Some(width) = self.width_to_keep(&family, idx) {
+                    instance_axes.push(("wdth".to_string(), width));
+                }
+                return VariableFaceLookup::Variable { face: var_face.clone(), instance_axes };
+            }
+            if !face.axes.is_empty() {
+                return VariableFaceLookup::Variable { face: face.clone(), instance_axes: Vec::new() };
+            }
+            if !allow_static_sibling {
+                // The style explicitly names a static face that layout keeps; do not substitute a
+                // variable sibling or emit its axes under the static face's PostScript name.
+                return VariableFaceLookup::Static;
+            }
+        }
+        let instance = style.postscript_name.as_deref().and_then(|ps| self.named_instance(&family, &faces, ps, NameMatch::LooseBySubfamily));
         if let Some((idx, instance_axes)) = instance
             && let Some(face) = faces.get(idx).filter(|f| !f.axes.is_empty())
         {

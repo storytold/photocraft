@@ -117,6 +117,7 @@ fn perturbed_char() -> CharStyle {
         discretionary_ligatures: true,
         features: vec![FontFeature { tag: "\u{1}".into(), value: 9 }],
         variations: vec![FontVariation { axis: "\u{1}".into(), value: -1.0 }],
+        psd_variation_axes: vec![-1],
         language: Some("\u{1}".into()),
         digits: Digits::Malayalam,
         rotate_roman: true,
@@ -356,6 +357,11 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
         let mut fc = touched(perturbed_char(), |st| {
             apply_char_props(st, &f);
         });
+        // `apply_char_props` clears raw PSD axes on font/face edits, which must not cause a
+        // sparse style (e.g. family-only or weight-only) to store an explicit empty `psd_variation_axes`.
+        if f.get("psdVariationAxes").is_none() {
+            fc.remove("psd_variation_axes");
+        }
         let family = f.get("font").or_else(|| f.get("family")).and_then(Value::as_str);
         if let Some(family) = family
             && fc.get("font_family").and_then(Value::as_str) == Some(family)

@@ -90,23 +90,17 @@ pub(super) fn apply_txt2_with(
             if let Some(font_entry) = txt2_style.get("0").and_then(E::as_i64).and_then(|i| usize::try_from(i).ok()).and_then(|i| fonts.get(i))
                 && let Some(raw_axes) = super::build::txt2_entry_axes(font_entry)
             {
+                // `TySh` is authoritative for the run's font face; ignore `Txt2` axis coordinates
+                // when the `Txt2` font entry names a different PostScript face so positional `/4`
+                // values are never decoded against or re-saved under the wrong face.
                 let txt2_ps = font_entry.path(&["0", "0", "0"]).and_then(E::as_str).filter(|ps| !ps.is_empty());
-                let lookup_style;
-                let target = if let Some(ps) = txt2_ps
-                    && style.postscript_name.as_deref() != Some(ps)
-                {
-                    let r = guess_from_postscript(ps);
-                    lookup_style =
-                        CharStyle { font_family: r.family, weight: r.weight, italic: r.italic, postscript_name: Some(ps.to_string()), ..style.clone() };
-                    &lookup_style
-                } else {
-                    &*style
-                };
-                if let Some(decoded) = decode_axes(target, &raw_axes) {
-                    style.variations = decoded;
-                    style.psd_variation_axes.clear();
-                } else {
-                    style.psd_variation_axes = raw_axes;
+                if txt2_ps.is_none_or(|ps| style.postscript_name.as_deref() == Some(ps)) {
+                    if let Some(decoded) = decode_axes(style, &raw_axes) {
+                        style.variations = decoded;
+                        style.psd_variation_axes.clear();
+                    } else {
+                        style.psd_variation_axes = raw_axes;
+                    }
                 }
             }
         }

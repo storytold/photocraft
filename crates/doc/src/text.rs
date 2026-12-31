@@ -132,7 +132,6 @@ pub struct CharStyle {
     /// Raw 16.16 fixed-point variable-font axis coordinates from a PSD `Txt2` font entry (`/4`),
     /// preserved when the font was not installed at import time (so axis tags were unknown).
     /// Cleared when variations or font face are edited.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub psd_variation_axes: Vec<i64>,
     /// BCP-47 language tag (affects shaping and line breaking).
     pub language: Option<String>,

@@ -288,6 +288,7 @@ fn keep_requested_font(style: &mut photocraft_doc::text::CharStyle, chosen: &pho
     style.italic = chosen.italic;
     style.postscript_name.clone_from(&chosen.postscript_name);
     style.variations.clone_from(&chosen.variations);
+    style.psd_variation_axes.clone_from(&chosen.psd_variation_axes);
 }
 
 /// Runs a command that changes no character at the caret, so the style chosen there for the characters typed next stays.
@@ -335,6 +336,7 @@ pub(super) fn rebase(app: &mut PhotocraftApp, mut kept: TypeInsertionStyle, prop
     apply_toggles(&mut style, &kept.toggles);
     // An axis the change set itself wins over the chosen font's saved value; the others stay as chosen.
     if let Some(axes) = props.get("variations").and_then(serde_json::Value::as_object) {
+        style.psd_variation_axes.clear();
         for (axis, value) in axes {
             let Some(value) = value.as_f64() else { continue };
             match style.variations.iter_mut().find(|v| v.axis == *axis) {
@@ -492,6 +494,7 @@ fn run_props(
             "postscriptName": style.postscript_name,
             "features": style.features,
             "variations": variations,
+            "psdVariationAxes": style.psd_variation_axes,
             "rotateRoman": style.rotate_roman,
             "styleSheet": style_sheet,
         },
@@ -579,11 +582,15 @@ fn pending_run(p: &TypeInsertionStyle, start: usize, end: usize) -> serde_json::
     if let Some(face) = &p.style.postscript_name {
         run["postscriptName"] = json!(face);
     }
+    if !p.style.psd_variation_axes.is_empty() {
+        run["psdVariationAxes"] = json!(p.style.psd_variation_axes);
+    }
     // A pasted style replaces these as a whole; the font may have been chosen again since the paste.
     if let Some(pasted) = run.get_mut(PASTED_STYLE) {
         pasted["fontStyle"] = json!(p.style.font_style);
         pasted["postscriptName"] = json!(p.style.postscript_name);
         pasted["variations"] = json!(p.style.variations);
+        pasted["psdVariationAxes"] = json!(p.style.psd_variation_axes);
         pasted["features"] = json!(p.style.features);
         pasted["rotateRoman"] = json!(p.style.rotate_roman);
         // Paste without Formatting takes the features and axes from `pastedStyle`, but the roman rotation only as a
@@ -640,6 +647,7 @@ fn typed_runs(
             if let Some(object) = run.as_object_mut() {
                 object.remove("postscriptName");
                 object.remove("variations");
+                object.remove("psdVariationAxes");
             }
             if let Some(pasted) = run.get_mut(PASTED_STYLE) {
                 // The rest of the pasted style stays; the face is the fallback's, named as the engine names one.
@@ -651,6 +659,7 @@ fn typed_runs(
                 pasted["fontStyle"] = json!(label);
                 pasted["postscriptName"] = json!(postscript);
                 pasted["variations"] = json!([]);
+                pasted["psdVariationAxes"] = json!([]);
             }
             runs.push(run);
         } else if let Some(p) = pending {
