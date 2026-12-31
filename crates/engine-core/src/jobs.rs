@@ -2124,8 +2124,9 @@ impl Session {
         // the canvas, which Trim then refuses (#26687).
         // Merge Channels too: it refuses its sources in the command, and closes nothing when it does (#32099).
         let requires_pixels = crate::filters::requires_pixels(id);
-        // Minimum too: a piece cut away can leave its layer empty only once placed, which it then refuses (#30898).
-        let minimum = id == crate::filters::MINIMUM_ID;
+        // A cut piece can leave its layer empty only once placed (#30898, #31300).
+        // Last Filter redirects to the concrete filter, whose dispatch takes this checkpoint.
+        let empty_message = crate::filters::empty_paint_message(id);
         // Posterize, Selective Color and Threshold: a piece dropped beside the canvas can leave its layer empty (#25893, #34355).
         // Photo Filter refuses the same empty layer (#25861).
         let adjustment = matches!(
@@ -2153,7 +2154,7 @@ impl Session {
             || id == "image.trim"
             || id == "channel.merge"
             || requires_pixels
-            || minimum
+            || empty_message.is_some()
             || adjustment
             || id == "filter.distort.displace"
             || (id == "history.deleteSnapshot" && params.get("selected").and_then(Value::as_bool) == Some(true))
@@ -2197,9 +2198,9 @@ impl Session {
                 Err(EngineError::Other(format!("`{id}` failed with an internal error (logged)")))
             });
         if let Err(error) = &result
-            && (!(requires_pixels || minimum)
+            && (!(requires_pixels || empty_message.is_some())
                 || matches!(error, EngineError::Other(why) if (requires_pixels && why == crate::filters::SELECTED_AREA_EMPTY)
-                    || (minimum && why == crate::filters::MINIMUM_EMPTY)))
+                    || empty_message == Some(why.as_str())))
             && let Some((index, state, action_history)) = checkpoint
             && self.docs.get(index).is_some_and(|current| current.doc.id == state.doc.id)
         {
@@ -2650,7 +2651,7 @@ impl Session {
     /// A command that failed on a layer id the document doesn't have says which ids it does have
     /// (#5058): ids are not positions (an opened PNG's Background is not layer 1), and an agent
     /// should not need `document.inspect` to recover.
-    fn explain_missing_layer(&self, e: EngineError) -> EngineError {
+    pub(crate) fn explain_missing_layer(&self, e: EngineError) -> EngineError {
         match (e, self.active()) {
             (EngineError::NoLayer(id), Some(st)) if st.doc.layer(id).is_none() => {
                 EngineError::UnknownLayer { id, known: crate::commands::layer_listing(&st.doc) }

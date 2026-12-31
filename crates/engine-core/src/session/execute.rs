@@ -159,7 +159,7 @@ impl Session {
         }
         // Refuse Flame and Tree before dispatch drops a floating selection (#30316, #32299).
         crate::render_cmds::smart_object_refusal(self, id, &run_params)?;
-        // An empty Box Blur / Minimum target is refused before dispatch drops a floating selection (#27243, #30898).
+        // Box Blur, Minimum and Offset refuse empty targets before dispatch drops a floating selection (#27243, #30898, #31300).
         crate::filters::pre_drop_empty_refusal(self, id, &run_params)?;
         // An empty Black & White target stays enabled, but must refuse before dispatch drops a
         // floating selection: dropping it would move the selection and add a History step.
