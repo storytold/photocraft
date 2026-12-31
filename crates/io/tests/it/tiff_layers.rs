@@ -1144,3 +1144,38 @@ fn damaged_layer_data_opens_flattened_part_2() {
 fn damaged_layer_data_opens_flattened_part_3() {
     damaged_layer_data_opens_flattened_part(3);
 }
+
+/// A hidden Background of an opaque Indexed document, its colour table holding a transparent entry no pixel uses
+/// (`clear`: a clear pixel makes it the Index layer's kind of layer).
+fn indexed_hidden_background(clear: bool) -> Document {
+    let mut d = gen_doc(ColorMode::Rgb, SampleType::U8, Features::PIXELS);
+    d.mode = ColorMode::Indexed;
+    d.color_table = Some(photocraft_doc::ColorTable { colors: vec![[0, 0, 0], [255, 0, 0], [255, 255, 255]], transparent: Some(2) });
+    let layer = &mut d.layers[0];
+    layer.locks.transparency = true;
+    layer.locks.position = true;
+    layer.visible = false;
+    let surface = layer.surface_mut().unwrap();
+    let fmt = surface.format();
+    let solid = photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]);
+    surface.fill_rect(photocraft_geom::Rect::new(0, 0, d.size.width as i32, d.size.height as i32), &solid);
+    if clear {
+        surface.write_pixel(0, 0, &[0.0, 0.0, 0.0, 0.0]);
+    }
+    d
+}
+
+#[test]
+fn layered_tiff_keeps_the_locks_of_an_opaque_indexed_background_with_an_unused_transparent_entry() {
+    let d = indexed_hidden_background(false);
+    assert!(tiff_layers::would_write_layers(&d), "a hidden layer needs layer data");
+    let back = import_checked_layered_tiff(&d, &tiff(&d, true));
+    let layer = &back.layers[0];
+    assert!(layer.locks.transparency && layer.locks.position, "{:?}", layer.locks);
+
+    // With a clear pixel it is the Index layer, written as an ordinary RGB layer without its automatic locks.
+    let d = indexed_hidden_background(true);
+    let back = import_checked_layered_tiff(&d, &tiff(&d, true));
+    let layer = &back.layers[0];
+    assert!(!layer.locks.transparency && !layer.locks.position, "{:?}", layer.locks);
+}

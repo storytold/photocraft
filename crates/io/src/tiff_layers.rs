@@ -15,7 +15,7 @@ use craft_psd::tiff::{ByteOrder, ImageSourceData, resources_from_bytes, resource
 use craft_psd::{ColorMode as PsdMode, Compression, Header, ImageData, ImageResource, ResolutionInfo};
 use photocraft_codecs::{self as codecs, ChannelLayout, Format, Image, SampleType as CSample};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{AlphaChannel, Document};
+use photocraft_doc::{AlphaChannel, Document, LayerContent};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 
@@ -427,9 +427,11 @@ pub(crate) fn export_layered(doc: &Document, opts: &ExportOptions, ctl: &photocr
     let plain;
     let doc = if matches!(doc.mode, ColorMode::Indexed | ColorMode::Bitmap | ColorMode::Duotone) {
         let mut converted = Document { mode: doc.pixel_format().mode, ..doc.clone() };
-        // A layered TIFF writes the Index layer as RGB even if its pixels are opaque.
+        // A layered TIFF writes the Index layer as RGB even if its pixels are opaque. A Background that only has
+        // an unused transparent entry (no artboard lock, no clear pixel) keeps its locks and stays the Background.
         if crate::palette_map::has_transparent_entry(doc)
             && let Some(layer) = converted.layers.first_mut()
+            && (layer.locks.artboard || matches!(&layer.content, LayerContent::Raster(s) if crate::palette_map::index_layer_has_transparency(doc, s)))
         {
             layer.locks = crate::palette_map::index_layer_locks_for_rgb(layer.locks);
         }
