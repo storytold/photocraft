@@ -623,7 +623,11 @@ pub fn export(
                     // A Flame step its recorded text can't hold keeps PhotoCraft's own event (#30317).
                     // So does a Save Selection the Photoshop events can't hold (a custom overlay, another
                     // document, a channel by index): it saved as that event before they were mapped.
-                    if has_photoshop_adapter(id) && !super::steps_flame::refused_stays_native(id) && id != "select.saveSelection" {
+                    // And so does Apply Layer Mask on a named layer (#34243).
+                    if has_photoshop_adapter(id)
+                        && !super::steps_flame::refused_stays_native(id)
+                        && !["select.saveSelection", "layer.layerMask.apply"].contains(&id.as_str())
+                    {
                         let step_name = match params.get("layer") {
                             Some(Value::Number(n)) => format!("`{id}` with numeric layer {n}"),
                             _ => format!("`{id}`"),

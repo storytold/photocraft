@@ -301,3 +301,7 @@ mod canvas_size_default_anchor_tests;
 mod flame_tests;
 #[cfg(test)]
 mod save_selection_step_tests;
+
+#[cfg(test)]
+#[path = "atn_cmds/layer_mask_apply_step_tests.rs"]
+mod layer_mask_apply_step_tests;
