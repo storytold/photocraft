@@ -16,7 +16,7 @@
 use std::sync::Arc;
 
 use photocraft_doc::{Document, Layer, LayerContent};
-use photocraft_ops::LayerTarget;
+use photocraft_ops::{DELETE_SNAPSHOT_LABEL, DELETE_STATES_LABEL, Deleted, DeletedRows, LayerTarget};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, int};
@@ -61,6 +61,7 @@ fn state_index_upto(s: &Session, cmd: &str, p: &Value, later: bool) -> Result<(u
 /// history (in non-linear history only that state, also a later one:
 /// `history_options_cmds::delete_state`). The document returns to the state before it, and the
 /// deleted steps can't be redone. The oldest state (the document as opened) can't be deleted.
+/// Edit › Undo right after it brings the deleted states back, with the deleted state current (#30343).
 fn delete_state(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "history.deleteState";
     // History Options › Allow Non-Linear History: only that state goes, a later (dimmed) one too.
@@ -69,9 +70,15 @@ fn delete_state(s: &mut Session, p: &Value) -> Result<Value> {
     if i == 0 {
         return Err(bad(CMD, "the oldest state can't be deleted"));
     }
+    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+    let state = st.history.row_id(i).ok_or_else(|| bad(CMD, format!("state {i} is not held")))?;
+    // An earlier deletion can't be taken back any more: the steps back below must not undo it.
+    st.history.take_deleted();
+    // The deletion joins or drops the channel views the deleted steps kept: Undo puts these back.
+    let views = st.undo_channel_views.clone();
     let rows = crate::actions_cmds::history_rows(s);
-    if non_linear {
-        crate::history_options_cmds::delete_state(s, i, current)?;
+    let held = if non_linear {
+        crate::history_options_cmds::delete_state(s, i, current)?
     } else {
         // Step back to the state before `i`; the steps from `i` on are then redo states.
         for _ in i..=current {
@@ -79,9 +86,18 @@ fn delete_state(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(EngineError::Other("the history can't step back right now".into()));
             }
         }
-        s.active_mut().ok_or(EngineError::NoDocument)?.history.clear_redo();
-    }
+        let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+        // Undo puts these redo states back.
+        let held = st.history.clone();
+        st.history.clear_redo();
+        Some(held)
+    };
     crate::actions_cmds::reconcile_history_removal(s, &rows);
+    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+    st.deleted_channel_views = held.is_some().then_some(views);
+    if let Some(history) = held {
+        st.history.hold_deleted(Deleted { label: DELETE_STATES_LABEL, rows: DeletedRows::States { history: Box::new(history), state } });
+    }
     let entries = s.active().ok_or(EngineError::NoDocument)?.history.entries();
     Ok(json!({ "states": entries.len(), "current": entries.last() }))
 }
@@ -188,7 +204,13 @@ fn new_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     st.next_snapshot = id.saturating_add(1);
     // An action's New Snapshot with "replace existing": a snapshot of that name gives way.
     if p.get("replaceExisting").and_then(Value::as_bool) == Some(true) {
+        let count = st.snapshots().len();
         st.snapshots_mut().retain(|snap| snap.name != name);
+        // A held snapshot deletion knows its place by index, which may now be another: it can't be
+        // undone any more (#30343).
+        if st.snapshots().len() != count && st.history.deleted().is_some_and(|d| matches!(d.rows, DeletedRows::Snapshot { .. })) {
+            st.history.take_deleted();
+        }
     }
     st.snapshots_mut().push(Snapshot { id, name: name.clone(), doc, layers });
     Ok(json!({ "snapshot": id, "name": name }))
@@ -234,13 +256,20 @@ fn rename_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "snapshot": snap.id, "name": name }))
 }
 
-/// Deleting a snapshot; the document and its history are unchanged.
+/// Deleting a snapshot; the document and its history are unchanged. Edit › Undo right after it
+/// brings the snapshot back with its name and content (#30343).
 fn delete_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "history.deleteSnapshot";
     let i = snapshot_index(s, CMD, p)?;
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+    // A later edit must not merge into the current step while the deletion is held, as for deleted
+    // states: it records a step of its own, which Undo then takes back first.
+    st.coalesce = None;
     let snap = st.snapshots_mut().remove(i);
-    Ok(json!({ "snapshot": snap.id, "snapshots": st.snapshots().len() }))
+    let (id, count) = (snap.id, st.snapshots().len());
+    let Snapshot { id: _, name, doc, layers } = snap;
+    st.history.hold_deleted(Deleted { label: DELETE_SNAPSHOT_LABEL, rows: DeletedRows::Snapshot { index: i, id, name, doc, layers } });
+    Ok(json!({ "snapshot": id, "snapshots": count }))
 }
 
 /// A state other than the oldest exists to delete: a past or the current one, and with Allow
@@ -294,7 +323,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Delete State",
             menu: &[],
             shortcut: None,
-            params: r##"{"state":index?} (History entry, 0 = oldest; default the current state) → {states,current}: removes the state and every later one (with Allow Non-Linear History only that state, a later dimmed one too)"##,
+            params: r##"{"state":index?} (History entry, 0 = oldest; default the current state) → {states,current}: removes the state and every later one (with Allow Non-Linear History only that state, a later dimmed one too); `edit.undo` right after it brings them back with the deleted state current"##,
             enabled: can_delete,
             run: delete_state,
             journal: true,
@@ -344,7 +373,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Delete Snapshot",
             menu: &[],
             shortcut: None,
-            params: r##"{"snapshot":id} → {snapshot,snapshots}: the document and its history are unchanged"##,
+            params: r##"{"snapshot":id} → {snapshot,snapshots}: the document and its history are unchanged; `edit.undo` right after it brings the snapshot back"##,
             enabled: has_doc,
             run: delete_snapshot,
             journal: true,
@@ -352,6 +381,9 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+#[path = "../history_delete_undo_tests.rs"]
+mod history_delete_undo_tests;
 #[cfg(test)]
 #[path = "history_merged_snapshot_tests.rs"]
 mod history_merged_snapshot_tests;

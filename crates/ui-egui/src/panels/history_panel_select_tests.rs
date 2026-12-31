@@ -625,3 +625,98 @@ fn cached_history_rows_follow_the_language() {
     assert!(cached(&app, french).contains(&"Outil Déplacement basé sur le contenu".to_string()), "the English rows were reused");
     assert!(cached(&app, crate::i18n::Lang::EN).contains(&"Content-Aware Move Tool".to_string()));
 }
+
+/// Every row label of the active document's history in list order: the states, then the later ones.
+fn all_rows(app: &PhotocraftApp) -> Vec<String> {
+    let st = app.session.active().unwrap();
+    st.history.entries().into_iter().chain(st.history.redo_labels().map(str::to_string)).collect()
+}
+
+/// #30343: Edit › Undo right after a delete in the panel brings the rows back, whichever way the delete
+/// came: the trash (⌥-click on it sends the same event), a row dragged onto it, or with Allow Non-Linear
+/// History.
+#[test]
+fn undo_brings_back_rows_deleted_in_the_panel() {
+    // The trash on the current state.
+    let mut app = self::app();
+    let before = (all_rows(&app), state(&app).0);
+    apply(&mut app, HistoryEvent::Delete(None));
+    assert_eq!(app.perf.last_command, "history.deleteState");
+    assert_eq!(steps(&app), 4);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!((all_rows(&app), state(&app).0), before, "the deleted state is back and current");
+
+    // A past state dragged onto the trash: it and every later state go; Undo makes it current again.
+    let mut app = self::app();
+    let before = all_rows(&app);
+    let key = state_key(&app, 2);
+    apply(&mut app, HistoryEvent::Delete(Some(key)));
+    assert_eq!(steps(&app), 2);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(all_rows(&app), before);
+    assert_eq!(state(&app).0, 2, "the dragged state is current");
+
+    // Non-linear: a later (dimmed) state dragged onto the trash.
+    let mut app = self::app();
+    app.run("history.options", json!({"allowNonLinearHistory": true})).unwrap();
+    app.run("history.selectState", json!({"state": 1})).unwrap();
+    let before = all_rows(&app);
+    let key = state_key(&app, 3);
+    apply(&mut app, HistoryEvent::Delete(Some(key)));
+    assert_eq!(all_rows(&app).len(), 4, "only the dragged state goes");
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(all_rows(&app), before);
+    assert_eq!(state(&app).0, 3, "the deleted later state is current");
+    app.run("history.options", json!({"allowNonLinearHistory": false})).unwrap();
+}
+
+/// #30343: a snapshot deleted with the trash (selected) or dragged onto it comes back with Undo, with its
+/// name, in its place.
+#[test]
+fn undo_brings_back_a_snapshot_deleted_in_the_panel() {
+    let mut app = with_snapshot();
+    let id = last_snapshot(&app);
+    apply(&mut app, HistoryEvent::Select(HistoryKey::Snapshot(id)));
+    apply(&mut app, HistoryEvent::Delete(None));
+    assert_eq!(snapshots(&app), 1);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(snapshots(&app), 2);
+    assert_eq!(last_snapshot(&app), id);
+    assert_eq!(app.session.active().unwrap().snapshots()[1].name, "Snapshot 1");
+
+    let mut app = with_snapshot();
+    let first = app.session.active().unwrap().snapshots()[0].id;
+    apply(&mut app, HistoryEvent::Delete(Some(HistoryKey::Snapshot(first))));
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().snapshots()[0].id, first, "back at the top");
+}
+
+/// Draws the History panel once, as a frame with the panel shown does.
+fn draw_panel(app: &mut Box<PhotocraftApp>) {
+    let ctx = app.ctx().clone();
+    ctx.run_ui(egui::RawInput::default(), |ui| history::history(app, ui)).textures_delta.clear();
+}
+
+/// After Delete and Undo of a selected snapshot, the next trash click deletes the current state, whether or not
+/// the panel drew while the snapshot was gone: the delete settles the selection, so drawing doesn't decide the
+/// target (review of #34317).
+#[test]
+fn after_undo_of_a_snapshot_delete_the_trash_target_does_not_depend_on_a_draw() {
+    for draw in [false, true] {
+        let mut app = with_snapshot();
+        let id = last_snapshot(&app);
+        apply(&mut app, HistoryEvent::Select(HistoryKey::Snapshot(id)));
+        apply(&mut app, HistoryEvent::Delete(None));
+        if draw {
+            draw_panel(&mut app);
+        }
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(last_snapshot(&app), id, "Undo brought the snapshot back");
+        assert_eq!(selected_snapshot(&app), None, "the deleted snapshot is not selected again (draw: {draw})");
+        let before = steps(&app);
+        apply(&mut app, HistoryEvent::Delete(None));
+        assert_eq!(app.perf.last_command, "history.deleteState", "draw: {draw}");
+        assert_eq!(snapshots(&app), 2, "the snapshot stays (draw: {draw})");
+        assert_eq!(steps(&app), before - 1, "the current state is deleted (draw: {draw})");
+    }
+}

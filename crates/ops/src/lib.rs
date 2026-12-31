@@ -180,7 +180,35 @@ pub struct History {
     /// the list alone no longer tells.
     watched: Option<u64>,
     watched_left: bool,
+    /// The History panel's last deletion, while the next Undo can still take it back (#30343). Any
+    /// other change to the list forgets it ([`History::end_legacy`]).
+    deleted: Option<Box<Deleted>>,
 }
+
+/// A History panel deletion that the next Undo takes back (#30343), held by
+/// [`History::hold_deleted`] until another change to the list forgets it.
+#[derive(Clone, Debug, craft_ui_macros::PlainData)]
+pub struct Deleted {
+    /// The undo label: [`DELETE_STATES_LABEL`] or [`DELETE_SNAPSHOT_LABEL`].
+    pub label: &'static str,
+    pub rows: DeletedRows,
+}
+
+/// What a [`Deleted`] puts back.
+#[derive(Clone, Debug, craft_ui_macros::PlainData)]
+pub enum DeletedRows {
+    /// Deleted states: the history as it was with the deleted states still in it and the same
+    /// current document, and the id of the state that was deleted (the first of them), which
+    /// Undo makes current again.
+    States { history: Box<History>, state: u64 },
+    /// A deleted History panel snapshot: where it stood in the list and what it held.
+    Snapshot { index: usize, id: u64, name: String, doc: Arc<Document>, layers: LayerTarget },
+}
+
+/// The undo label of a History panel deletion of states (Edit › Undo Delete States).
+pub const DELETE_STATES_LABEL: &str = "Delete States";
+/// The undo label of a History panel deletion of a snapshot (Edit › Undo Delete Snapshot).
+pub const DELETE_SNAPSHOT_LABEL: &str = "Delete Snapshot";
 
 /// A run of Step Backward / Step Forward moves (Use Legacy Undo Shortcuts): one state change
 /// that ⌘Z takes back and puts back.
@@ -333,12 +361,14 @@ impl History {
             undo_or_redo_last: false,
             watched: None,
             watched_left: false,
+            deleted: None,
         }
     }
 
     /// Discard the state ⌘Z took off the list for good and end any run of steps: every change
     /// to the list but the legacy toggle's own does.
     fn end_legacy(&mut self) {
+        self.deleted = None;
         if let Some(state) = self.held_undone.take()
             && let Some(tiles) = &mut self.tiles
         {
@@ -526,7 +556,7 @@ impl History {
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty() || self.cleared.is_some()
+        !self.undo.is_empty() || self.cleared.is_some() || self.deleted.is_some()
     }
     /// Whether the document can step forward to a later state. The source state a step kept
     /// ([`History::discard_later_states`], #12844) is listed in that place but is not such a state.
@@ -534,6 +564,9 @@ impl History {
         self.redo.iter().any(|state| Some(state.id) != self.kept_source)
     }
     pub fn undo_label(&self) -> Option<&str> {
+        if let Some(deleted) = &self.deleted {
+            return Some(deleted.label);
+        }
         if self.cleared.is_some() {
             return Some(CLEAR_HISTORY_LABEL);
         }
@@ -889,7 +922,7 @@ impl History {
     /// back the state it took off, else take a run of steps back or put it back, else step
     /// forward when there is a later state, else take the current state off the list.
     pub fn legacy_toggle(&self) -> LegacyToggle {
-        if self.cleared.is_some() {
+        if self.cleared.is_some() || self.deleted.is_some() {
             return LegacyToggle::UndoClear;
         }
         if self.held_undone.is_some() {
@@ -938,11 +971,16 @@ impl History {
 
     /// The ids of every state that can still come back: the rows, the states Clear History took
     /// off while it can be undone, the states the latest record evicted while a rollback can put
-    /// them back, and the state legacy ⌘Z took off the list ([`Self::hold_current`]).
+    /// them back, the state legacy ⌘Z took off the list ([`Self::hold_current`]), and the states
+    /// a History panel deletion took off while Undo can put them back ([`Self::hold_deleted`]).
     pub fn kept_ids(&self) -> impl Iterator<Item = u64> + '_ {
         let cleared = self.cleared.iter().flat_map(|c| c.undo.iter().chain(c.redo.iter()));
         let evicted = self.last_record.iter().flat_map(|r| r.evicted.iter().map(|held| &held.state));
-        self.row_ids().chain(cleared.chain(evicted).chain(self.held_undone.iter()).map(|state| state.id))
+        let deleted = self.deleted.iter().flat_map(|d| match &d.rows {
+            DeletedRows::States { history, .. } => Some(history.row_ids()),
+            DeletedRows::Snapshot { .. } => None,
+        });
+        self.row_ids().chain(cleared.chain(evicted).chain(self.held_undone.iter()).map(|state| state.id)).chain(deleted.flatten())
     }
 
     /// The History panel row of the state with id `id`, if it is still held.
@@ -976,6 +1014,9 @@ impl History {
     pub fn set_brush_source(&mut self, i: usize) -> bool {
         self.changed();
         let Some(id) = self.row_id(i) else { return false };
+        // A held History panel deletion would bring back the old source with its rows: it can't
+        // be undone any more (#30343).
+        self.deleted = None;
         if self.kept_source.is_some_and(|kept| kept != id) {
             self.drop_kept_source();
         }
@@ -1000,6 +1041,52 @@ impl History {
         self.undo.len()
     }
 
+    /// Hold the History panel deletion just made, so the next Undo can take it back (#30343). Call it
+    /// after the deletion's last change to the list: any change after it forgets it again.
+    pub fn hold_deleted(&mut self, deleted: Deleted) {
+        self.changed();
+        let mut deleted = Box::new(deleted);
+        // A held history holds no deletion of its own.
+        if let DeletedRows::States { history, .. } = &mut deleted.rows {
+            history.deleted = None;
+        }
+        self.deleted = Some(deleted);
+    }
+
+    /// Whether the last change to the list was a History panel deletion the next Undo takes back.
+    pub fn is_deleted(&self) -> bool {
+        self.deleted.is_some()
+    }
+
+    /// The held History panel deletion, if the next Undo takes one back.
+    pub fn deleted(&self) -> Option<&Deleted> {
+        self.deleted.as_deref()
+    }
+
+    /// Take the held deletion for Undo to put back. Deleted states come back by
+    /// [`Self::restore_deleted`].
+    pub fn take_deleted(&mut self) -> Option<Deleted> {
+        let deleted = self.deleted.take()?;
+        self.changed();
+        Some(*deleted)
+    }
+
+    /// Put back the history a [`DeletedRows::States`] held, keeping this history's settings (the
+    /// state limit, the byte budget and non-linear history), which are not part of the list.
+    pub fn restore_deleted(&mut self, held: History) {
+        let (max_states, max_bytes, non_linear) = (self.max_states, self.max_bytes, self.non_linear);
+        *self = held;
+        self.max_states = max_states;
+        self.max_bytes = max_bytes;
+        self.non_linear = non_linear;
+        self.deleted = None;
+        self.last_record = None;
+        self.end_legacy();
+        // The tile counter counted the list without these states: rebuild it lazily.
+        self.tiles = None;
+        self.changed();
+    }
+
     /// Rename the current step (e.g. after folding several steps into one with [`Self::purge_last`]).
     pub fn set_current_label(&mut self, label: impl Into<String>) {
         self.changed();
@@ -1010,6 +1097,11 @@ impl History {
     /// compound commands use [`Self::purge_last`] to fold their records without this boundary.
     pub fn purge_undo(&mut self) -> bool {
         self.changed();
+        // Undo would take back a History panel deletion: purging forgets only that, as it forgets
+        // only Clear History's rows (#30343).
+        if self.deleted.take().is_some() {
+            return true;
+        }
         let purged = self.purge_last();
         if purged {
             self.purge_generation = self.purge_generation.wrapping_add(1);
@@ -1378,6 +1470,7 @@ impl History {
         self.redo.clear();
         self.tiles = None;
         self.cleared = None;
+        self.deleted = None;
         self.held_undone = None;
         self.step_run = None;
         self.undo_or_redo_last = false;
@@ -1388,6 +1481,8 @@ impl History {
     /// and letting go of any state a step kept only because it was the source (#12844).
     pub fn reset_brush_source(&mut self) {
         self.changed();
+        // As in [`Self::set_brush_source`]: a held deletion can't be undone any more (#30343).
+        self.deleted = None;
         self.brush_source = None;
         self.brush_source_snapshot = None;
         self.drop_kept_source();
@@ -1462,6 +1557,8 @@ impl History {
     /// must be in every state a step can lead to. The replacements keep the documents' pixels and
     /// embedded contents: the memory figures don't change.
     pub fn replace_documents(&mut self, replacement: impl Fn(&Arc<Document>) -> Option<Arc<Document>>) {
+        // A held deletion's states would come back without the change: it can't be undone any more.
+        self.deleted = None;
         let listed = self.undo.iter_mut().chain(&mut self.redo).chain(&mut self.held_undone);
         let cleared = self.cleared.iter_mut().flat_map(|c| c.undo.iter_mut().chain(&mut c.redo));
         let last = self.last_record.iter_mut().flat_map(|r| {

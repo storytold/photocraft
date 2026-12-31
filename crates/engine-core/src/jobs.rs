@@ -2350,6 +2350,9 @@ impl Session {
         self.color_restrict = None;
         self.filter_mask_layer = None;
         self.hint_before = None;
+        // A command that made the history forget a held deletion (Purge › Undo, a new step) leaves a playing action
+        // nothing to put back for it.
+        crate::action_history::forget_released_deletions(self);
         let pending = self.jobs.pending.take();
         // From here the edit is committed: a panic in the bookkeeping is logged and doesn't turn
         // the command into an error (#8604). The damage it would have noted falls back to

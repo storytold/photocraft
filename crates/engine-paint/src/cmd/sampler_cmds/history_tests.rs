@@ -164,7 +164,10 @@ fn deleting_a_sampler_history_row_preserves_the_surrounding_states() {
     let moved = samplers(&mut s);
     let current = s.active().unwrap().history.past_len();
     s.execute("history.deleteState", json!({"state": current - 1})).unwrap();
-    s.execute("edit.undo", json!({})).unwrap();
+    // Edit › Undo right after the delete would bring the row back (#30343); a click on the row
+    // before steps back over the merged step instead.
+    let current = s.active().unwrap().history.past_len();
+    s.execute("history.selectState", json!({"state": current - 1})).unwrap();
     assert_eq!(samplers(&mut s), first);
     s.execute("edit.redo", json!({})).unwrap();
     assert_eq!(samplers(&mut s), moved);

@@ -60,6 +60,9 @@ pub(crate) struct ActionHistory {
     /// The documents whose colour mode a step of the action changed, also when a later one changed
     /// it back.
     mode_steps: Vec<DocId>,
+    /// The boundaries a History panel deletion during the action changed ([`reconcile_history_removal`]), as they
+    /// were before it: Undo of that deletion puts its document's back with its rows ([`undo_history_removal`], #30343).
+    deleted: Vec<BeforeDocument>,
 }
 
 /// Active playback and retained dialog continuations keep their chosen history policy.
@@ -70,7 +73,14 @@ pub(crate) fn history_policy_in_use(s: &Session) -> bool {
 /// The outer play owns one lazy scope; nested plays share its document snapshots.
 pub(crate) fn begin(s: &mut Session, name: &str) {
     if s.action_history.is_none() && s.prefs().actions.create_single_history_state {
-        s.action_history = Some(ActionHistory { name: name.into(), external: false, before: Vec::new(), symmetry_steps: Vec::new(), mode_steps: Vec::new() });
+        s.action_history = Some(ActionHistory {
+            name: name.into(),
+            external: false,
+            before: Vec::new(),
+            symmetry_steps: Vec::new(),
+            mode_steps: Vec::new(),
+            deleted: Vec::new(),
+        });
     }
 }
 
@@ -106,6 +116,8 @@ pub(crate) fn before_edit(s: &mut Session) {
     }
     let before = BeforeDocument::capture(st);
     if let Some(group) = &mut s.action_history {
+        // A new boundary: Undo of an earlier deletion must not put an older one back.
+        group.deleted.retain(|held| held.id != before.id);
         match previous {
             Some(i) => group.before[i] = before,
             None => group.before.push(before),
@@ -154,6 +166,10 @@ pub(crate) fn history_rows(s: &Session) -> Vec<u64> {
 
 /// Apply only the user's actual row removals to the existing action boundary immediately.
 pub(crate) fn reconcile_history_removal(s: &mut Session, rows: &[u64]) {
+    let Some(id) = s.active().map(|st| st.doc.id) else { return };
+    let Some(group) = &mut s.action_history else { return };
+    // Only the latest deletion of a document can be undone.
+    group.deleted.retain(|held| held.id != id);
     let Some(st) = s.active() else { return };
     let Some(group) = &s.action_history else { return };
     let Some(index) = group.before.iter().position(|before| before.id == st.doc.id) else { return };
@@ -164,6 +180,14 @@ pub(crate) fn reconcile_history_removal(s: &mut Session, rows: &[u64]) {
     if removed.is_empty() {
         return;
     }
+    // Undo of this deletion puts the boundary back as it is now.
+    let held = group.before[index].clone();
+    if let Some(group) = &mut s.action_history {
+        group.deleted.push(held);
+    }
+    let Some(st) = s.active() else { return };
+    let Some(group) = &s.action_history else { return };
+    let prior = &group.before[index].saved.history;
     if prior.row_id(prior.past_len()).is_some_and(|id| removed.contains(&id)) {
         // The original pixels themselves were deleted. Only the post-delete document may
         // start a later grouped suffix; its accumulator excludes edits before that boundary.
@@ -187,6 +211,46 @@ pub(crate) fn reconcile_history_removal(s: &mut Session, rows: &[u64]) {
                 history.remove_later(row - current - 1);
             }
         }
+    }
+}
+
+/// Undo of a History panel deletion during the action ([`crate::Session::step_back`], #30343) put the deleted rows back:
+/// the boundary of the active document is again the one before that deletion.
+pub(crate) fn undo_history_removal(s: &mut Session) {
+    let Some(id) = s.active().map(|st| st.doc.id) else { return };
+    let Some(group) = &mut s.action_history else { return };
+    let Some(at) = group.deleted.iter().position(|held| held.id == id) else { return };
+    let held = group.deleted.remove(at);
+    if let Some(before) = group.before.iter_mut().find(|before| before.id == id) {
+        *before = held;
+    }
+}
+
+/// Drops the boundaries kept for Undo of a History panel deletion ([`reconcile_history_removal`]) whose document no
+/// longer holds that deletion: Edit › Purge › Undo, or another change to the list, forgot it, so Undo can't use them.
+pub(crate) fn forget_released_deletions(s: &mut Session) {
+    let Some(group) = &s.action_history else { return };
+    if group.deleted.is_empty() {
+        return;
+    }
+    let held: Vec<DocId> = s
+        .docs
+        .iter()
+        .filter(|st| matches!(st.history.deleted().map(|d| &d.rows), Some(photocraft_ops::DeletedRows::States { .. })))
+        .map(|st| st.doc.id)
+        .collect();
+    if let Some(group) = &mut s.action_history {
+        group.deleted.retain(|before| held.contains(&before.id));
+    }
+}
+
+/// Both lists hold the same History panel deletion: the same deleted states or the same deleted snapshot.
+fn same_deletion(a: Option<&photocraft_ops::Deleted>, b: Option<&photocraft_ops::Deleted>) -> bool {
+    use photocraft_ops::DeletedRows::{Snapshot, States};
+    match (a.map(|d| &d.rows), b.map(|d| &d.rows)) {
+        (Some(States { state: a, .. }), Some(States { state: b, .. })) => a == b,
+        (Some(Snapshot { id: a, .. }), Some(Snapshot { id: b, .. })) => a == b,
+        _ => false,
     }
 }
 
@@ -228,9 +292,22 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
                 Arc::make_mut(&mut doc).canvas_state = canvas_state;
             }
             *st.doc_mut() = doc;
+            // The list goes back to the boundary's. A History panel deletion it held that the live list no longer holds
+            // (a later step of the action forgot it, or another deletion replaced it) stays forgotten: Undo must not take
+            // it back after the action.
+            // A deletion the action made keeps the next edit from merging into the state before it, as Delete does.
+            let mut made_deletion = false;
+            if !same_deletion(history.deleted(), st.history.deleted()) {
+                let _ = history.take_deleted();
+                // A snapshot deletion the action made stands apart from the list's rows: Undo still takes it back.
+                if let Some(live) = st.history.deleted().filter(|d| matches!(d.rows, photocraft_ops::DeletedRows::Snapshot { .. })) {
+                    history.hold_deleted(live.clone());
+                    made_deletion = true;
+                }
+            }
             // A channel the action made again is the earlier one now, at the same place.
             st.channel_view.channels.iter_mut().zip(before.doc.channel_ids()).for_each(|(channel, earlier)| *channel = earlier);
-            st.coalesce = before.coalesce.clone();
+            st.coalesce = if made_deletion { None } else { before.coalesce.clone() };
             if before.clean && st.saved_revision == before.saved_revision {
                 st.saved_revision = st.revision;
             }
@@ -330,10 +407,12 @@ struct HistoryBinding {
     source: Option<usize>,
     source_snapshot: Option<u64>,
     cleared: bool,
+    /// The History panel deletion the next Undo takes back: its label and the deleted state's or snapshot's id.
+    deleted: Option<(&'static str, u64)>,
 }
 
 impl HistoryBinding {
-    /// Rows and source identity detect history changes that leave document pixels untouched.
+    /// Rows, source identity and the held deletion detect history changes that leave document pixels untouched.
     fn of(history: &History) -> Self {
         let labels = history.entries().into_iter().chain(history.redo_labels().map(str::to_string));
         Self {
@@ -342,6 +421,13 @@ impl HistoryBinding {
             source: history.brush_source(),
             source_snapshot: history.brush_source_snapshot(),
             cleared: history.is_cleared(),
+            deleted: history.deleted().map(|deleted| {
+                let id = match &deleted.rows {
+                    photocraft_ops::DeletedRows::States { state, .. } => *state,
+                    photocraft_ops::DeletedRows::Snapshot { id, .. } => *id,
+                };
+                (deleted.label, id)
+            }),
         }
     }
 }
@@ -417,6 +503,7 @@ impl ActionHistoryContinuation {
         if let Some(group) = &mut next.group {
             // Captured again at the action's next edit, from the document as the outside edit left it.
             group.before.retain(|before| before.id != edited);
+            group.deleted.retain(|held| held.id != edited);
             group.symmetry_steps.retain(|id| *id != edited);
             group.mode_steps.retain(|id| *id != edited);
         }
@@ -648,8 +735,14 @@ mod tests {
             let continuation = ActionHistoryContinuation::capture(&mut s);
             // An independently owned parent scope must never be taken, even for a paused
             // per-step action whose policy is now protected from changes.
-            s.action_history =
-                Some(ActionHistory { name: "Parent".into(), external: true, before: Vec::new(), symmetry_steps: Vec::new(), mode_steps: Vec::new() });
+            s.action_history = Some(ActionHistory {
+                name: "Parent".into(),
+                external: true,
+                before: Vec::new(),
+                symmetry_steps: Vec::new(),
+                mode_steps: Vec::new(),
+                deleted: Vec::new(),
+            });
             let before = s.active().unwrap().doc.clone();
             let rows = s.active().unwrap().history.entries();
             assert!(continuation.suspend_after_edit(&mut s).is_err());
@@ -659,5 +752,44 @@ mod tests {
             assert_eq!(s.active().unwrap().history.entries(), rows);
             finish_document_history(&mut s);
         }
+    }
+
+    /// New and three New Layers, with Create Single History State on and an action scope open.
+    fn scope_with_states() -> Session {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width":4,"height":4})).unwrap();
+        for k in 1..=3 {
+            s.execute("layer.new.layer", json!({"name": format!("L{k}")})).unwrap();
+        }
+        s.execute("actions.setHistory", json!({"singleState":true})).unwrap();
+        begin_document_history(&mut s, "Spell");
+        s
+    }
+
+    /// Review of #34317: Purge › Undo during an action forgets the held deletion of the action's start state, and the
+    /// action lets go of the boundary it kept for Undo of that deletion too.
+    #[test]
+    fn purge_undo_releases_the_actions_copy_of_a_held_deletion() {
+        let mut s = scope_with_states();
+        s.execute("history.deleteState", json!({})).unwrap();
+        assert_eq!(s.action_history.as_ref().unwrap().deleted.len(), 1, "the action keeps its boundary for Undo");
+        s.execute("edit.purge.undo", json!({})).unwrap();
+        assert!(!s.active().unwrap().history.is_deleted());
+        assert!(s.action_history.as_ref().unwrap().deleted.is_empty(), "nothing left for Undo to put back");
+        finish_document_history(&mut s);
+    }
+
+    /// Review of #34317: a paused action that deleted a state does not resume once another deletion (a snapshot)
+    /// replaced the one its Undo would take back.
+    #[test]
+    fn a_paused_action_does_not_resume_after_another_deletion() {
+        let mut s = scope_with_states();
+        s.execute("history.deleteState", json!({})).unwrap();
+        let continuation = ActionHistoryContinuation::capture(&mut s);
+        assert!(continuation.is_current(&s));
+        let snapshot = s.active().unwrap().snapshots()[0].id;
+        s.execute("history.deleteSnapshot", json!({"snapshot": snapshot})).unwrap();
+        assert!(!continuation.is_current(&s), "the held deletion is another one now");
+        assert!(continuation.resume(&mut s).is_err());
     }
 }

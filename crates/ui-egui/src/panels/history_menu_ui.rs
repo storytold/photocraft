@@ -202,6 +202,28 @@ mod tests {
         assert_eq!(states(&app).0, steps.0 - 1, "the current state is deleted");
     }
 
+    /// #30343: Delete from the panel menu is undone by Edit › Undo, for a state and for the selected snapshot.
+    #[test]
+    fn undo_brings_back_what_delete_removed() {
+        let mut app = app();
+        let before = states(&app);
+        fire(&mut app, "history.deleteState");
+        assert_eq!(states(&app).0, before.0 - 1);
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(states(&app), before);
+
+        app.run("history.newSnapshot", json!({})).unwrap();
+        let snaps = |app: &PhotocraftApp| app.session.active().unwrap().snapshots().len();
+        let count = snaps(&app);
+        let id = app.session.active().unwrap().snapshots().last().unwrap().id;
+        crate::panels::select_snapshot(&mut app, id);
+        fire(&mut app, "history.deleteState");
+        assert_eq!(snaps(&app), count - 1);
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(snaps(&app), count);
+        assert_eq!(states(&app), before, "the states are as they were");
+    }
+
     #[test]
     fn without_a_document_only_history_options_are_enabled() {
         let app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());

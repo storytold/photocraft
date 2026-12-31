@@ -448,6 +448,9 @@ impl PhotocraftApp {
             crate::type_tool::remember_history_step(self);
         }
         crate::type_tool::end_undone_mask(self, mask);
+        // A selected History snapshot that this command deleted or stepped away from is let go now, not
+        // at the panel's next draw (a hidden panel never draws).
+        crate::panels::history::forget_stale_selection(self);
         r
     }
 

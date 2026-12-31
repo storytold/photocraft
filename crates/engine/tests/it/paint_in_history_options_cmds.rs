@@ -113,7 +113,9 @@ fn stepping_over_a_recorded_visibility_change_restores_it() {
     let comp = entries(&s).len() - 2;
     s.execute("history.deleteState", json!({"state": comp})).unwrap();
     assert!(!visible(&s, id));
-    s.execute("edit.undo", json!({})).unwrap();
+    // Edit › Undo right after the delete would bring the comp's state back (#30343); a click on the
+    // row before steps back over the step after it instead.
+    s.execute("history.selectState", json!({"state": comp - 1})).unwrap();
     assert!(red(&s, id) && visible(&s, id), "back at the red fill, where the layer was shown");
 }
 
