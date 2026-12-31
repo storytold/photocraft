@@ -352,3 +352,29 @@ fn ok_after_another_document_became_active_is_refused_and_changes_neither() {
     assert_eq!((active.doc.mode, active.history.past_len()), (ColorMode::Grayscale, history), "the new document is unchanged");
     assert!(h.state().session.documents().iter().all(|d| d.doc.mode == ColorMode::Grayscale), "so is the one it opened on");
 }
+
+/// The canvas preview converts with the inks OK gives: on a Duotone document with the rows unchanged, the document's
+/// own ink colour, not the row's 8-bit copy of it.
+#[test]
+fn the_preview_keeps_the_documents_own_inks_as_ok_does() {
+    let (mut h, _) = harness();
+    let own = Duotone { inks: vec![DuotoneInk::new("Gray", [0.5; 3]), DuotoneInk::new("Other", [0.3337, 0.2, 0.0])], psd_raw: None };
+    let kept = own.clone();
+    h.state_mut()
+        .session
+        .edit("inks", |doc, _| {
+            doc.mode = ColorMode::Duotone;
+            doc.duotone = Some(kept);
+            Ok(())
+        })
+        .unwrap();
+    let ctx = h.ctx.clone();
+    let cancel = h.state().framework.dialogs.get::<HostedParamDialog>().map(craft::ui::dialog::StackDialog::id).unwrap();
+    crate::dialogs::cancel(h.state_mut(), &ctx, cancel).unwrap();
+    let id = crate::filter_dialog::open(h.state_mut(), CMD).unwrap();
+    h.run_steps(4);
+    assert!(h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().is_previewing(), "Preview is on");
+    crate::canvas::ensure_filter_preview(h.state_mut(), 0, &ctx);
+    let preview = h.state().filter_preview.as_ref().and_then(|p| p.result.clone()).expect("the preview ran");
+    assert_eq!(preview.duotone.as_ref().map(|d| d.inks.clone()), Some(own.inks), "the preview shows the document's own inks");
+}

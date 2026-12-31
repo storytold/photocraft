@@ -41,6 +41,10 @@ const GRADIENT_WIDTH: f32 = 400.0;
 /// colours, the PSD's ink data) instead of the rows' 8-bit copies. Dropped before the command runs.
 const KEEP_INKS: &str = "__keepInks";
 
+/// Set when the rows hold a recorded step's `inks` (Record Again, a paused step's dialog): OK sends them, even when
+/// they match the inks the dialog would open with. Dropped before the command runs.
+const RECORDED_INKS: &str = "__duotoneRecordedInks";
+
 /// The id of the document the dialog opened on: OK is refused if another one became active since, so its rows never
 /// replace another document's inks.
 const OPENED_DOC: &str = "__duotoneDocument";
@@ -305,6 +309,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields, map: &mut Map
     }
     map.remove(OPENED_DOC);
     map.remove(KEEP_INKS);
+    map.remove(RECORDED_INKS);
     if fields.bool(KEEP_INKS) == Some(true) {
         map.remove("inks");
         return;
@@ -312,8 +317,12 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields, map: &mut Map
     map.insert("inks".into(), Value::Array((1..=live(fields)).map(|i| row(fields, i).param()).collect()));
 }
 
-/// Whether every live row holds the ink OK would leave unchanged, so the command can keep its own.
+/// Whether every live row holds the ink OK would leave unchanged, so the command can keep its own. Rows filled from a
+/// recorded step's `inks` never do: the step's inks are sent as they are.
 fn keeps_opening_inks(app: &PhotocraftApp, fields: &DialogFields) -> bool {
+    if fields.bool(RECORDED_INKS) == Some(true) {
+        return false;
+    }
     let opening = opening_inks(app);
     (1..=live(fields)).all(|i| opening.get(i - 1).is_some_and(|ink| row(fields, i) == InkRow::of(ink)))
 }
@@ -353,6 +362,42 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, mut result: Para
         result.fields.set(KEEP_INKS, FieldValue::Bool(true));
     }
     crate::filter_dialog::run(app, ctx, result);
+}
+
+/// The canvas preview's params: without `inks` when OK would keep the inks the dialog opened with, so the preview
+/// shows what OK gives (the document's own inks, not the rows' 8-bit copies).
+pub(crate) fn preview_params(app: &PhotocraftApp, command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
+    if command == COMMAND && keeps_opening_inks(app, fields) {
+        params.remove("inks");
+    }
+}
+
+/// An editor opened on a recorded step (Record Again, a paused step's dialog): the step's `inks` go into the rows, as
+/// the command reads them for the step's type, so OK unchanged keeps the step's inks. The dialog has no field for
+/// `inks` itself.
+pub(crate) fn fill_recorded(app: &mut PhotocraftApp, command: &str, dialog: DialogId, values: &Value) {
+    if command != COMMAND {
+        return;
+    }
+    let Some(inks) = values.get("inks") else { return };
+    let Some(form) = app.framework.dialogs.get_mut_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(dialog) else { return };
+    let Ok(inks) = photocraft_engine::mode_cmds::inks_of_params(inks, live(form.fields())) else { return };
+    let mut fields = form.fields().clone();
+    for i in 1..=INKS {
+        match inks.get(i - 1) {
+            Some(ink) => set_row(&mut fields, i, &InkRow::of(ink)),
+            None => clear_row(&mut fields, i),
+        }
+    }
+    for i in 1..=INKS {
+        for key in [color_key(i), name_key(i), curve_key(i), crate::color_picker_ui::ink_field(&color_key(i))] {
+            match fields.get(&key) {
+                Some(value) => form.set_field(key, value.clone()),
+                None => form.clear_field(&key),
+            }
+        }
+    }
+    form.set_field(RECORDED_INKS, FieldValue::Bool(true));
 }
 
 /// The row of an action id: `ink2Color` → 2.

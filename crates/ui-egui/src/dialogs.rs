@@ -512,7 +512,10 @@ pub(crate) mod params {
                     let params = crate::dialogs::convert_profile_smart_alert::with_recorded(app, &result.key, params);
                     // Refuse blank Define Pattern and Brush Preset names before checking the step.
                     let named = params.as_object().map_or(Ok(()), |fields| crate::dialogs::define_name::check(app, &result.key, fields));
-                    named.and_then(|()| crate::actions::check_editor(app, id, &result.key, &params).map_err(Label::from))
+                    // Duotone Options refuses an ink without a colour or a name here too (#29009).
+                    let inked =
+                        named.and_then(|()| if result.key == super::duotone_dialog::COMMAND { super::duotone_dialog::check(app, &result) } else { Ok(()) });
+                    inked.and_then(|()| crate::actions::check_editor(app, id, &result.key, &params).map_err(Label::from))
                 } else {
                     match family_for(&result.key).and_then(|family| family.check) {
                         Some(check) => check(app, &result),

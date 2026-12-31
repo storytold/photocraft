@@ -1123,6 +1123,17 @@ pub fn default_inks(n: usize) -> Vec<DuotoneInk> {
     all.iter().take(n).map(|(name, c)| DuotoneInk::new(*name, *c)).collect()
 }
 
+/// The inks `image.mode.duotone` converts with when it is given `inks` and a type of `n` inks: missing ones are
+/// built-in inks, extra ones are dropped. The Duotone Options dialog shows a recorded step's inks with it.
+pub fn inks_of_params(inks: &Value, n: usize) -> Result<Vec<DuotoneInk>> {
+    let mut out = parse_inks("image.mode.duotone", inks, n)?;
+    if out.len() < n {
+        out.extend(default_inks(n).into_iter().skip(out.len()));
+    }
+    out.truncate(n);
+    Ok(out)
+}
+
 /// One to four inks, as the reference refuses more or none from a script (#29022); fewer than `type` asks for are still
 /// filled with built-in inks.
 fn ink_count(cmd: &str, count: usize) -> Result<()> {
