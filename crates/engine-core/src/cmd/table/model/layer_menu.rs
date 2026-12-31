@@ -6,7 +6,7 @@ use crate::cmd::{
     merge_group, move_mask, parse_blend, set_clipped, set_mask, set_mask_and_deselect,
 };
 use photocraft_color::BlendMode;
-use photocraft_doc::LabelColor;
+use photocraft_doc::{Document, LabelColor};
 
 mod replace_adjustment;
 mod reset_adjustment;
@@ -435,7 +435,7 @@ fn merging() -> Vec<CommandSpec> {
             merge_group(s, id)
         }),
         cmd!("layer.flattenImage", "Flatten Image", ["Layer"], None, "{}", has_doc, |s, _| {
-            s.edit("Flatten Image", |doc, active| {
+            let edit = |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
                 let fmt = doc.pixel_format();
                 // The composite is a layer the size of the canvas: one past the budget can't be held.
                 crate::allocation::check_layer(doc.bounds(), fmt.bytes_per_pixel() as u64, "Flatten Image")?;
@@ -450,8 +450,8 @@ fn merging() -> Vec<CommandSpec> {
                 crate::cmd::slice_cmds::keep_layer_slices(doc);
                 doc.layers = vec![bg].into();
                 Ok(())
-            })?;
-            Ok(Value::Null)
+            };
+            crate::jobs::edit_job(s, "Flatten Image", edit, |()| Value::Null)
         }),
     ]
 }
