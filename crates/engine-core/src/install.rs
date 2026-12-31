@@ -123,6 +123,7 @@ const TABLES: &[Table] = &[
     ("mask_view_cmds", crate::mask_view_cmds::specs),
     ("layer_mask_props_cmds", crate::layer_mask_props_cmds::specs),
     ("actions_cmds", crate::actions_cmds::specs),
+    ("asset_library_cmds", crate::asset_library_cmds::specs),
 ];
 
 /// This crate's command tables, in registry order.
@@ -163,6 +164,7 @@ pub fn register(install: &mut Install) {
     install.slot::<craft_tracked::Tracked<crate::presets::PresetState>>();
     install.slot::<crate::presets::gradients::GivenPresets>();
     install.slot::<Option<crate::preset_store::PresetStore>>();
+    install.slot::<crate::preset_store::UnsavedLibraries>();
 
     let hooks = &mut install.hooks;
 
