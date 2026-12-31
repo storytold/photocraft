@@ -14,6 +14,8 @@ pub struct Unsupported {
     pub step: usize,
     pub event: String,
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// What a `.atn` file imports to.
@@ -30,13 +32,16 @@ pub struct Imported {
     pub encoding: Option<String>,
 }
 
-fn photoshop_step(item: &AtnItem, label: String) -> (String, Value) {
+fn photoshop_step(item: &AtnItem, label: String, reason: Option<&str>) -> (String, Value) {
     let descriptor = item.descriptor.as_ref().map(|d| photocraft_paint::tile::b64_encode(&d.to_bytes()));
     let event_kind = match &item.event {
         AtnEvent::Code(_) => "code",
         AtnEvent::Name(_) => "name",
     };
     let mut params = json!({"event": item.event.id(), "eventKind": event_kind, "name": label, "descriptor": descriptor});
+    if let Some(reason) = reason {
+        params["reason"] = json!(reason);
+    }
     // The panel name is kept as text in `name`, so a legacy code page's bytes would be written
     // back as UTF-8. Keep the stored bytes, tied to the label they read as, when they differ.
     if item.dictionary != label.as_bytes() {
@@ -303,8 +308,14 @@ fn convert_action(file: &AtnFile, a: &AtnAction, set: &str, unsupported: &mut Ve
             }
             Mapped::Unsupported { harmless } => {
                 let label = file.item_label(item);
-                unsupported.push(Unsupported { action: name.clone(), step: i, event: item.event.id(), name: label.clone() });
-                (vec![photoshop_step(item, label)], item.enabled && !harmless)
+                unsupported.push(Unsupported { action: name.clone(), step: i, event: item.event.id(), name: label.clone(), reason: None });
+                (vec![photoshop_step(item, label, None)], item.enabled && !harmless)
+            }
+            Mapped::UnsupportedReason { reason } => {
+                let label = file.item_label(item);
+                let step = photoshop_step(item, label.clone(), Some(&reason));
+                unsupported.push(Unsupported { action: name.clone(), step: i, event: item.event.id(), name: label, reason: Some(reason) });
+                (vec![step], item.enabled)
             }
         };
         for mut s in new_steps {

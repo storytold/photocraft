@@ -366,14 +366,42 @@ pub(super) fn camera_raw_from(d: &Descriptor) -> Mapped {
             || CALIBRATION.contains(&k)
             || NEUTRAL_ONLY.iter().any(|(n, _)| *n == k)
     };
-    // An empty step (no descriptor) would play as a no-op, and a key the table doesn't know may
-    // be active processing (lens, geometry, profile, masks) that playback would leave out.
-    if d.items.is_empty() || d.items.iter().any(|(k, _)| !std::str::from_utf8(k.as_bytes()).is_ok_and(known)) {
+    // An empty step (no descriptor) would play as a no-op.
+    if d.items.is_empty() {
         return Mapped::Unsupported { harmless: false };
     }
+    // Check process version before unknown keys so legacy PV 1/2 steps (which carry old tone
+    // slider keys) and unknown versions report a clear reason naming the version (#28763).
+    const PLAYABLE_VERSIONS: &[(f64, f64)] = &[
+        (3.0, 101_122_048.0), // Process Version 3 (2012, 6.7)
+        (4.0, 167_772_160.0), // Process Version 4 (10.0)
+        (5.0, 184_549_376.0), // Process Version 5 (11.0)
+        (6.0, 251_920_384.0), // Process Version 6 (15.4)
+    ];
     let version = (get_num(d, "PrVN"), get_num(d, "PrVe"));
-    let verified = [(5.0, 184_549_376.0), (6.0, 251_920_384.0)].iter().any(|(n, v)| version == (Some(*n), Some(*v)));
+    match version.0 {
+        Some(1.0) => {
+            return Mapped::UnsupportedReason {
+                reason: "Camera Raw Filter process version 1 (2003) uses legacy tone controls that PhotoCraft cannot play".into(),
+            };
+        }
+        Some(2.0) => {
+            return Mapped::UnsupportedReason {
+                reason: "Camera Raw Filter process version 2 (2010) uses legacy tone controls that PhotoCraft cannot play".into(),
+            };
+        }
+        Some(v) if v.is_finite() && v.fract() == 0.0 && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&v) && !(3.0..=6.0).contains(&v) => {
+            return Mapped::UnsupportedReason { reason: format!("Camera Raw Filter process version {} is not supported by PhotoCraft", v as i32) };
+        }
+        _ => {}
+    }
+    let verified = PLAYABLE_VERSIONS.iter().any(|(n, v)| version == (Some(*n), Some(*v)));
     if !verified || !matches!(d.get("CrVe"), Some(D::Text(_))) {
+        return Mapped::Unsupported { harmless: false };
+    }
+    // A key the table doesn't know may be active processing (lens, geometry, profile, masks) that
+    // playback would leave out.
+    if d.items.iter().any(|(k, _)| !std::str::from_utf8(k.as_bytes()).is_ok_and(known)) {
         return Mapped::Unsupported { harmless: false };
     }
     let active = |k: &str, neutral: f64| d.get(k).is_some() && get_num(d, k) != Some(neutral);

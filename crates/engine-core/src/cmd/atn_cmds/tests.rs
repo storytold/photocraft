@@ -1540,7 +1540,7 @@ fn every_mapped_command_exports_and_imports_back() {
                 }
                 assert_eq!(back, *params, "{id}");
             }
-            Mapped::Unsupported { .. } => panic!("{id} does not import back"),
+            Mapped::Unsupported { .. } | Mapped::UnsupportedReason { .. } => panic!("{id} does not import back"),
         }
     }
     // Partial native backgrounds need no recorded preset, guide IDs or last-used color.
@@ -2543,7 +2543,7 @@ fn events_photoshop_only_runs_by_name_export_by_name_and_old_codes_still_import(
                     normalise(&mut back);
                     assert_eq!(back, *params, "{event}");
                 }
-                Mapped::Unsupported { .. } => panic!("{event} does not import back"),
+                Mapped::Unsupported { .. } | Mapped::UnsupportedReason { .. } => panic!("{event} does not import back"),
             }
         }
     }
@@ -2580,7 +2580,7 @@ fn events_photoshop_only_runs_by_name_export_by_name_and_old_codes_still_import(
     // A wrong-typed key is skipped like any other unreadable field: the step keeps the defaults.
     match (e.from)(&desc("null").with("Rds ", text("x"))) {
         Mapped::Steps(steps) => assert!(steps.iter().all(|(_, p)| p.get("radius").is_none()), "{steps:?}"),
-        Mapped::Unsupported { .. } => {}
+        Mapped::Unsupported { .. } | Mapped::UnsupportedReason { .. } => {}
     }
 }
 
@@ -4262,7 +4262,7 @@ fn hue_saturation_uses_photoshops_hue_key() {
                 assert_eq!(steps[0].1["hue"], json!(30.0), "{key:?}: {}", steps[0].1);
                 assert_eq!(steps[0].1["saturation"], json!(20.0));
             }
-            Mapped::Unsupported { .. } => panic!("{key:?} is unsupported"),
+            Mapped::Unsupported { .. } | Mapped::UnsupportedReason { .. } => panic!("{key:?} is unsupported"),
         }
     }
     // Through a whole file, saved and loaded back: the hue survives.
@@ -4792,7 +4792,7 @@ fn channel_and_color_steps_default_clamp_and_keep() {
     };
     let params = |m: Mapped| match m {
         Mapped::Steps(s) => s[0].1.clone(),
-        Mapped::Unsupported { .. } => panic!("kept"),
+        Mapped::Unsupported { .. } | Mapped::UnsupportedReason { .. } => panic!("kept"),
     };
     assert_eq!(params(from("matchColor", desc("null"))), json!({"luminance": 100, "intensity": 100, "fade": 0, "ignoreSelection": true}));
     assert_eq!(params(from("Trap", desc("null").with("Wdth", px(99_999.0)))), json!({"width": 32767.0}));
@@ -6549,7 +6549,7 @@ fn distort_filter_steps_outside_photoshops_range_are_refused() {
 fn wave_seed_loads_its_exact_32_bits_or_keeps_the_step() {
     let seed = |v: D| match distort("Wave", desc("null").with("RndS", v)) {
         Mapped::Steps(s) => Some(s[0].1["seed"].clone()),
-        Mapped::Unsupported { .. } => None,
+        Mapped::Unsupported { .. } | Mapped::UnsupportedReason { .. } => None,
     };
     assert_eq!(seed(D::LargeInteger(4_000_000_000)), Some(json!(4_000_000_000_u32)));
     assert_eq!(seed(D::LargeInteger(-1)), Some(json!(u32::MAX)));
@@ -6893,7 +6893,7 @@ fn check_spelling_reads_its_keys_in_either_order() {
         reversed.items.reverse();
         match (event.from)(&reversed) {
             Mapped::Steps(steps) => assert_eq!(steps, [("edit.checkSpelling".to_string(), json!({"allLayers": all}))]),
-            Mapped::Unsupported { .. } => panic!("Usng before null was kept: {reversed:?}"),
+            Mapped::Unsupported { .. } | Mapped::UnsupportedReason { .. } => panic!("Usng before null was kept: {reversed:?}"),
         }
     }
 }

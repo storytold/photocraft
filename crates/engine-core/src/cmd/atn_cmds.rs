@@ -142,6 +142,11 @@ fn stop_message(_: &mut Session, p: &Value) -> Result<Value> {
 fn photoshop_step_run(_: &mut Session, p: &Value) -> Result<Value> {
     let name = jstr(p, "name").filter(|n| !n.is_empty()).unwrap_or("this step");
     let event = jstr(p, "event").unwrap_or("?");
+    if let Some(reason) = jstr(p, "reason").filter(|r| !r.is_empty()) {
+        return Err(EngineError::Other(format!(
+            "Photoshop step \"{name}\" ({event}) cannot be played: {reason}; switch it off in the Actions panel to skip it"
+        )));
+    }
     Err(EngineError::Other(format!("Photoshop step \"{name}\" ({event}) has no PhotoCraft equivalent yet; switch it off in the Actions panel to skip it")))
 }
 
@@ -299,5 +304,7 @@ mod canvas_size_default_anchor_tests;
 
 #[cfg(test)]
 mod flame_tests;
+#[cfg(test)]
+mod raw_old_version_tests;
 #[cfg(test)]
 mod save_selection_step_tests;
