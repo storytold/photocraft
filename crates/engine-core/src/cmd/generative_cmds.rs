@@ -88,3 +88,7 @@ pub fn specs() -> Vec<CommandSpec> {
         journal: true,
     }]
 }
+
+#[cfg(test)]
+#[path = "generative_pixel_edits_refused_tests.rs"]
+mod generative_pixel_edits_refused_tests;

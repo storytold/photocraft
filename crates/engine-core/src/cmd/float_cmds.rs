@@ -132,6 +132,9 @@ impl CutParts {
     /// Put the piece, moved by (dx, dy), over the cut-out layer (or mask) of `doc`.
     fn place(&self, doc: &mut Document, dx: i32, dy: i32) -> Result<()> {
         let l = doc.layer_mut(self.layer).ok_or(EngineError::NoLayer(self.layer))?;
+        if !self.mask && l.generative.is_some() {
+            return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
+        }
         let surf = if self.mask {
             l.mask.as_mut().map(|m| &mut m.surface).ok_or_else(|| EngineError::Other("the layer has no mask".into()))?
         } else {
@@ -426,6 +429,8 @@ pub(crate) fn can_float_with(s: &Session, mask: bool) -> std::result::Result<(),
         }
     } else if !matches!(l.content, LayerContent::Raster(_)) {
         return Err("the active layer has no pixels to move".into());
+    } else if l.generative.is_some() {
+        return Err(crate::generative_cmds::PAINT_REFUSAL.into());
     }
     if locked_for_float(&st.doc, l) {
         return Err(format!("layer \"{}\" is locked", l.name));
@@ -456,7 +461,11 @@ fn float(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     if floating(st).is_none() {
         let layer = st.active_layer.ok_or_else(|| EngineError::Other("no active layer".into()))?;
-        let parts = CutParts::new(&st.doc, layer, copy, background, crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask)?;
+        let mask = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask;
+        if !mask && st.doc.layer(layer).is_some_and(|l| l.generative.is_some()) {
+            return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
+        }
+        let parts = CutParts::new(&st.doc, layer, copy, background, mask)?;
         // Nothing floats, so the selection stays and no step is recorded, as the reference application does (#27188).
         if parts.empty {
             return Err(EngineError::Other(EMPTY_AREA_ERROR.into()));
