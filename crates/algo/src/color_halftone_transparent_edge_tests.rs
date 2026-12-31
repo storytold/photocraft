@@ -175,3 +175,28 @@ fn dots_at_an_offset_screen_origin_still_reach_a_pixel_inside_their_coverage() {
     let extent = Rect::new(65_536, 0, 65_536 + 212, 212);
     assert_white_shape_matches_solid(extent, extent, &[Rect::new(65_705, 70, 65_706, 71)], 99.0, &[256]);
 }
+
+#[test]
+fn opaque_layers_keep_their_edge_dots_when_the_bounds_reach_past_the_canvas() {
+    // The bounds start left of the canvas, so the dot near (-3, 5.7) clamps its samples there.
+    // On an opaque layer they read the repeated edge column, as they do without alpha.
+    let canvas = Rect::new(0, 0, 40, 30);
+    let bounds = Rect::new(-20, 0, 40, 30);
+    let params = FilterParams::ColorHalftone { max_radius: 8.0, angles: [0.0; 4] };
+    let rgba = PixelFormat::new(ColorMode::Rgb, SampleType::U8, true);
+    let rgb = PixelFormat::new(ColorMode::Rgb, SampleType::U8, false);
+    let mut layer = Surface::new(rgba);
+    layer.fill_rect(canvas, &[0.0, 0.0, 0.0, 1.0]);
+    layer.fill_rect(Rect::new(0, 5, 1, 6), &[1.0; 4]);
+    let mut plain = Surface::new(rgb);
+    plain.fill_rect(canvas, &[0.0; 3]);
+    plain.fill_rect(Rect::new(0, 5, 1, 6), &[1.0; 3]);
+    for tile in [16, 256] {
+        let got = apply_tiled(&layer, &params, canvas, bounds, None, tile, Some(canvas)).read_region(canvas);
+        let want = apply_tiled(&plain, &params, canvas, bounds, None, tile, Some(canvas)).read_region(canvas);
+        let (got, want) = (got.as_chunks::<4>().0, want.as_chunks::<3>().0);
+        for (i, (g, w)) in got.iter().zip(want).enumerate() {
+            assert_eq!(&g[..3], w, "tile {tile}, pixel {i}");
+        }
+    }
+}

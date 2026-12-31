@@ -25,8 +25,9 @@ use crate::{Ctx, MezzotintType};
 /// Colour Halftone: each channel is screened at its own angle into dots
 /// whose area follows the channel's ink (1 − value in additive models, and in Lab, whose L, a and
 /// b are screened as they are: #27350).
-/// A dot that can cover a canvas pixel takes its five samples from the canvas; one wholly off it
-/// takes them where it is. With alpha, the samples and the fallback read only real source pixels
+/// A dot that can cover a canvas pixel takes its five samples from the canvas (within the layer
+/// `extent`, whose edge pixels stand in for bounds beyond it); one wholly off it takes them where
+/// it is. With alpha, the samples and the fallback read only real source pixels
 /// within `extent`, including off-canvas pixels.
 pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, extent: Rect, max_radius: f32, angles: [f32; 4]) -> Vec<f32> {
     let n = src.ch;
@@ -42,10 +43,12 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, extent: Rect, ma
     if b.is_empty() {
         return res;
     }
-    // Empty when the source tile misses the canvas: it can still hold off-canvas layer pixels.
-    let clip = b.intersect(&src.rect);
     // The source tile can include repeated edge pixels beyond the layer extent.
     let layer = src.rect.intersect(&extent);
+    // Where clamped samples land: the bounds can reach past the extent (a selection past the
+    // canvas), and clamping to the extent's edge reads the same value as the repeated edge pixel.
+    // Empty when the source tile misses the canvas: it can still hold off-canvas layer pixels.
+    let clip = b.intersect(&layer);
     // Channel value at a point averaged over five taps.
     // `rel` is the dot centre relative to the screen origin, as the coverage test sees it.
     let value = |x: f32, y: f32, rel: (f32, f32), c: usize| -> f32 {

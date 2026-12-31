@@ -14,7 +14,8 @@ pub(crate) fn halftone(src: &Image, out: Rect, ctx: &Ctx, extent: Rect, max_radi
     if b.is_empty() {
         return res;
     }
-    let clip = b.intersect(&src.rect);
+    // Samples clamp to the bounds within the layer extent: beyond it the source only repeats edges.
+    let clip = b.intersect(&src.rect).intersect(&extent);
     // Channel value at a point averaged over five taps.
     let value = |x: f32, y: f32, rel: (f32, f32), c: usize| -> f32 {
         let d = cell * 0.25;
