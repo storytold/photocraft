@@ -61,6 +61,16 @@ fn strength_separates_strands_without_stretching_them() {
 }
 
 #[test]
+fn strength_keeps_separating_strands_at_high_variance() {
+    for variance in [32.0, 64.0] {
+        let levels = [1.0, 4.0, 16.0, 64.0].map(|s| texture(variance, s));
+        for pair in levels.windows(2) {
+            assert!(pair[0].across * 1.01 < pair[1].across, "variance {variance}: {pair:?}");
+        }
+    }
+}
+
+#[test]
 fn the_opaque_pattern_follows_the_bounds_even_when_tiles_change() {
     let make = |b: Rect, tile| {
         let s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));

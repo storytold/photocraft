@@ -202,9 +202,14 @@ pub(crate) fn fibers(src: &Image, out: Rect, ctx: &Ctx, variance: f32, strength:
     let scale = if v < 1.0 { v.powf(0.42) } else { v };
     let base = if v < 1.0 { 1.56 * v.sqrt() + 0.56 * v * v } else { 2.12 + 0.15 * (v - 1.0).powf(1.5) };
     let contrast = base * (1.0 + 0.0025 * (st - 4.0));
-    // Keep the coarsest octave below one lattice step per pixel. Reduce
-    // vertical frequency slightly to offset the contrast gain at high strength.
-    let fx = (scale * (0.055 + 0.067 * st.sqrt())).min(0.875);
+    // Keep the coarsest octave below one lattice step per pixel. Where the
+    // cap would clip, share the headroom out over the whole Strength range
+    // (the same sqrt shape), so Strength keeps raising the frequency at every
+    // Variance. Reduce vertical frequency slightly to offset the contrast gain
+    // at high strength.
+    let fx_low = scale * (0.055 + 0.067);
+    let fx_high = (scale * (0.055 + 0.067 * 8.0)).min(0.875);
+    let fx = fx_low + (fx_high - fx_low) * ((st.sqrt() - 1.0) / 7.0);
     let fy = 0.077 * scale * (st / 4.0).powf(-0.04) / (1.0 + 0.002 * (st - 4.0));
     let center = 0.5 + 0.15 * (1.0 - v).max(0.0);
     let mut res = src.crop(out);
