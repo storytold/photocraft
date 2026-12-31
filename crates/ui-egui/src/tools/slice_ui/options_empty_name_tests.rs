@@ -17,14 +17,21 @@ fn first_listed(app: &mut PhotocraftApp) -> Value {
     listed["slices"][0].clone()
 }
 
-/// Opens Slice Options for the first resolved slice, sets `field` to `value`, confirms with OK.
-fn ok_with(app: &mut PhotocraftApp, field: &str, value: Value) {
+/// Opens Slice Options for the first resolved slice, sets every `(field, value)` pair in one dialog, confirms with OK.
+fn ok_with_all(app: &mut PhotocraftApp, fields: &[(&str, Value)]) {
     let number = slices::resolve(&app.session.active().unwrap().doc).into_iter().next().unwrap().number;
     app.ui.slices.selected = Some(number);
     let id = open_options(app).unwrap();
     let ctx = app.ctx().clone();
-    app.framework.dialogs.set_json_field(&ctx, id, field, value).unwrap();
+    for (field, value) in fields {
+        app.framework.dialogs.set_json_field(&ctx, id, field, value.clone()).unwrap();
+    }
     crate::dialogs::testing::confirm(app, id).unwrap();
+}
+
+/// Same as [`ok_with_all`] for a single field.
+fn ok_with(app: &mut PhotocraftApp, field: &str, value: Value) {
+    ok_with_all(app, &[(field, value)]);
 }
 
 #[test]
@@ -54,7 +61,7 @@ fn emptying_the_name_still_applies_the_other_fields() {
     let mut app = app();
     app.run("slice.new", json!({"rect": [10, 10, 50, 40]})).unwrap();
     ok_with(&mut app, "name", json!("typed"));
-    ok_with(&mut app, "url", json!("u.html"));
+    ok_with_all(&mut app, &[("name", json!("")), ("url", json!("u.html"))]);
     let listed = first_listed(&mut app);
     assert_eq!(listed["name"], "typed", "the name is kept");
     assert_eq!(listed["url"], "u.html", "the changed URL is applied");
