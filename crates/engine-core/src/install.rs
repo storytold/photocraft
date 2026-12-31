@@ -29,6 +29,7 @@ const TABLES: &[Table] = &[
     ("core::tools", crate::cmd::table::core::tools::specs),
     ("core::queries", crate::cmd::table::core::queries::specs),
     ("image::adjustments", crate::cmd::table::image::adjustments::specs),
+    ("adjustment_presets_cmds", crate::cmd::adjustment_presets_cmds::specs),
     ("layer_style", crate::layer_style::specs),
     ("contour_lib_cmds", crate::contour_lib_cmds::specs),
     ("layer_list_cmds", crate::layer_list_cmds::specs),

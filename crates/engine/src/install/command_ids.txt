@@ -113,6 +113,8 @@ image.adjustments.selectiveColor
 layer.newAdjustmentLayer.colorLookup
 image.adjustments.colorLookup
 layer.newAdjustmentLayer.clarityDehaze
+adjustment.presets.list
+adjustment.presets.apply
 layer.newAdjustmentLayer.rawDevelop
 layer.layerStyle.dropShadow
 layer.layerStyle.innerShadow
