@@ -319,7 +319,13 @@ pub fn fire_event(s: &mut Session, event: &str) -> usize {
     for b in &jobs {
         let steps = match (&b.steps, &b.script) {
             (Some(st), _) => parse_stored_steps(st, "scriptEvent"),
-            (None, Some(path)) => read_file(path).and_then(|bytes| parse_script(&String::from_utf8_lossy(&bytes))),
+            // The bound file is saved data too, in either of its forms (JSON or command lines).
+            (None, Some(path)) => read_file(path).and_then(|bytes| parse_script(&String::from_utf8_lossy(&bytes))).map(|mut steps| {
+                for (id, params) in crate::actions_cmds::pair_calls(&mut steps) {
+                    crate::actions_cmds::round_legacy_oil_paint_angle(id, params);
+                }
+                steps
+            }),
             _ => Ok(Vec::new()),
         };
         let entry = match steps {

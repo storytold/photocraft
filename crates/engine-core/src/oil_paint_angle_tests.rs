@@ -94,6 +94,31 @@ fn a_saved_script_event_with_a_fractional_angle_runs_all_its_steps() {
 }
 
 #[test]
+fn a_script_file_bound_to_an_event_runs_all_its_steps_with_a_fractional_angle() {
+    let dir = tempfile::tempdir().unwrap();
+    let json_path = dir.path().join("paint.json");
+    std::fs::write(&json_path, json!([[OIL_PAINT, {"angle": 12.5}], ["image.adjustments.invert", {}]]).to_string()).unwrap();
+    let text_path = dir.path().join("paint.txt");
+    std::fs::write(&text_path, format!("{OIL_PAINT} {{\"angle\": 12.5}}\nimage.adjustments.invert\n")).unwrap();
+    let browse = json!([["file.scripts.browse", {"steps": [[OIL_PAINT, {"angle": 12.5}], ["image.adjustments.invert", {}]]}]]);
+    for (name, binding) in [("json", json!({"script": json_path})), ("text", json!({"script": text_path})), ("browse", json!({"steps": browse}))] {
+        let mut s = crate::session();
+        let mut add = binding.clone();
+        add["event"] = json!("newDocument");
+        s.execute("file.scripts.scriptEventsManager", json!({"add": add})).unwrap();
+        s.execute("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+        let log = s.file_menu.event_log.last().expect("the event ran");
+        let results = log["results"].as_array().unwrap_or_else(|| panic!("{name}: {log}"));
+        assert!(results.iter().all(|r| r.get("error").is_none()), "{name}: {log}");
+        if name == "browse" {
+            assert_eq!(results[0]["result"]["steps"], 2, "{name}: {log}");
+        } else {
+            assert_eq!(results.len(), 2, "{name}: {log}");
+        }
+    }
+}
+
+#[test]
 fn a_saved_action_is_read_alike_in_each_wrapper() {
     let angle = |v: &Value| crate::automate_cmds::parse_action(v, "batch --actions").unwrap()[0].1["angle"].as_f64();
     let steps = json!([[OIL_PAINT, {"angle": 12.5}]]);

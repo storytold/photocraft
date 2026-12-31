@@ -319,10 +319,30 @@ pub fn playback_plan(s: &Session, p: &Value) -> Result<(usize, Action, usize)> {
 
 /// Native Oil Paint steps saved before the whole-degree contract can have fractional angles
 /// within the former half-turn range. Read them at the nearest whole degree, also those an inline
-/// Batch or Create Droplet step carries. Only for stored steps: a value supplied now stays subject
-/// to the command's whole-degree check.
+/// Batch or Create Droplet step carries, and the inline steps of a Browse step. Only for stored
+/// steps: a value supplied now stays subject to the command's whole-degree check.
 pub fn round_legacy_oil_paint_angle(id: &str, p: &mut Value) {
     visit_calls_with_droplets(std::iter::once((id, p)), true, true, &mut |id, p, _| {
+        if id == "file.scripts.browse"
+            && let Some(steps) = p.get_mut("steps").and_then(Value::as_array_mut)
+        {
+            for step in steps {
+                let call = match step {
+                    Value::Array(a) => {
+                        let Some(id) = a.first().and_then(Value::as_str).map(str::to_owned) else { continue };
+                        a.get_mut(1).map(|params| (id, params))
+                    }
+                    Value::Object(o) => {
+                        let Some(id) = o.get("command").or_else(|| o.get("id")).and_then(Value::as_str).map(str::to_owned) else { continue };
+                        o.get_mut("params").map(|params| (id, params))
+                    }
+                    _ => None,
+                };
+                if let Some((id, params)) = call {
+                    round_legacy_oil_paint_angle(&id, params);
+                }
+            }
+        }
         if id == crate::filters_ext::OIL_PAINT
             && let Some(angle) = p.get_mut("angle")
             && let Some(n) = angle.as_f64().filter(|n| (-180.0..=180.0).contains(n) && n.fract() != 0.0)
