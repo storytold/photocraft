@@ -677,3 +677,6 @@ mod median_lock_transparency_tests;
 
 #[cfg(test)]
 mod wind_modes_tests;
+
+#[cfg(test)]
+mod smart_sharpen_zero_tests;

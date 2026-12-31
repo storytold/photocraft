@@ -138,8 +138,8 @@ fn smart_sharpen_params(f: &Descriptor) -> Option<J> {
         return None;
     }
     let mut out = Map::new();
-    out.insert("amount".into(), json!(unit_in(f, "Amnt", b"#Prc", 1.0, 500.0)?));
-    out.insert("radius".into(), json!(unit_in(f, "Rds ", b"#Pxl", 0.1, 64.0)?));
+    out.insert("amount".into(), json!(unit_in(f, "Amnt", b"#Prc", 0.0, 500.0)?));
+    out.insert("radius".into(), json!(unit_in(f, "Rds ", b"#Pxl", 0.0, 64.0)?));
     out.insert("reduceNoise".into(), json!(unit_in(f, "noiseReduction", b"#Prc", 0.0, 100.0)?));
     match f.get("presetKind") {
         None => {}

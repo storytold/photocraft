@@ -5799,15 +5799,15 @@ fn smart_sharpen_amount_or_radius_in_another_unit_is_kept() {
     }
 }
 
-/// `filter.sharpen.smartSharpen` takes an amount of 1..500 %, a radius of 0.1..64 px and a noise
+/// `filter.sharpen.smartSharpen` takes an amount of 0..500 %, a radius of 0..64 px and a noise
 /// reduction of 0..100 %. Photoshop clamps a recorded value outside them when the step plays,
-/// so the import clamps it too; a step outside them is not written (#10610).
+/// so the import clamps it too; a step outside them is not written (#10610, #32032).
 #[test]
 fn smart_sharpen_outside_the_commands_limits_is_clamped_on_import_and_refused_on_export() {
     for (key, v, param, want) in [
-        ("Amnt", pct(0.5), "amount", 1.0),
+        ("Amnt", pct(-5.0), "amount", 0.0),
         ("Amnt", pct(500.5), "amount", 500.0),
-        ("Rds ", px(0.05), "radius", 0.1),
+        ("Rds ", px(-0.5), "radius", 0.0),
         ("Rds ", px(64.5), "radius", 64.0),
         ("Rds", px(1000.0), "radius", 64.0),
         ("noiseReduction", pct(-5.0), "reduceNoise", 0.0),
@@ -5816,18 +5816,17 @@ fn smart_sharpen_outside_the_commands_limits_is_clamped_on_import_and_refused_on
         let (id, p) = mapped(newer("smartSharpen", gaussian_sharpen(&[(key, v.clone())])));
         assert_eq!((id.as_str(), &p[param]), ("filter.sharpen.smartSharpen", &json!(want)), "{key:?} = {v:?}");
     }
-    for (amount, radius, noise) in [(1.0, 0.1, 0.0), (500.0, 64.0, 100.0)] {
+    for (amount, radius, noise) in [(0.0, 0.0, 0.0), (500.0, 64.0, 100.0)] {
         let d = gaussian_sharpen(&[("Amnt", pct(amount)), ("Rds ", px(radius)), ("noiseReduction", pct(noise))]);
-        assert_eq!(
-            mapped(newer("smartSharpen", d)),
-            ("filter.sharpen.smartSharpen".to_string(), json!({"amount": amount, "radius": radius, "reduceNoise": noise})),
-            "{amount} {radius}"
-        );
+        let want = json!({"amount": amount, "radius": radius, "reduceNoise": noise});
+        assert_eq!(mapped(newer("smartSharpen", d)), ("filter.sharpen.smartSharpen".to_string(), want.clone()), "{amount} {radius}");
+        let exported = export_item("filter.sharpen.smartSharpen", &want, "S").expect("in-range limits export").descriptor.unwrap();
+        assert_eq!(mapped(newer("smartSharpen", exported)), ("filter.sharpen.smartSharpen".to_string(), want), "{amount} {radius} round-trip");
     }
     for params in [
-        json!({"amount": 0.5}),
+        json!({"amount": -0.5}),
         json!({"amount": 501}),
-        json!({"radius": 0.05}),
+        json!({"radius": -0.05}),
         json!({"radius": 65}),
         json!({"reduceNoise": -1}),
         json!({"reduceNoise": 101}),

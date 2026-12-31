@@ -198,8 +198,8 @@ fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
         SMART_SHARPEN => {
             // The engine's defaults and ranges (it clamps the same way when rendering).
             d.with("useLegacy", Value::Boolean(false))
-                .with("Amnt", unit(b"#Prc", pf(p, "amount", 100.0).clamp(1.0, 500.0)))
-                .with("Rds ", unit(b"#Pxl", pf(p, "radius", 1.0).clamp(0.1, 64.0)))
+                .with("Amnt", unit(b"#Prc", pf(p, "amount", 100.0).clamp(0.0, 500.0)))
+                .with("Rds ", unit(b"#Pxl", pf(p, "radius", 1.0).clamp(0.0, 64.0)))
                 .with("noiseReduction", unit(b"#Prc", pf(p, "reduceNoise", 10.0).clamp(0.0, 100.0)))
                 .with("blur", enumv("blurType", "GsnB"))
         }
