@@ -510,15 +510,48 @@ fn hash01(x: usize, y: usize, seed: u32) -> f32 {
     (h & 0xffff) as f32 / 65535.0
 }
 
+/// Channel step for the measured Pattern/Noise cubes (`Web` -> 1/5, `Uniform` with 8 colours -> 1).
+/// Other palettes and other Uniform sizes return `None` and keep the cube-root shift at full strength.
+pub fn measured_dither_step(kind: PaletteKind, colors: usize, pal_len: usize) -> Option<f32> {
+    match kind {
+        PaletteKind::Web if pal_len == 216 => Some(1.0f32 / 5.0),
+        PaletteKind::Uniform if colors == 8 && pal_len == 8 => Some(1.0f32),
+        _ => None,
+    }
+}
+
 /// Maps every opaque pixel to its palette entry (in place) with the chosen dither; returns the
 /// index per pixel. Pixels with alpha < ½ become index `transparent` (and alpha 0) when given;
 /// otherwise alpha is kept. `amount` (0..=1) scales diffusion strength (Pattern and Noise always
 /// dither at full strength).
 pub fn quantize(px: &mut [[f32; 4]], w: usize, pal: &[Rgb8], dither: Dither, amount: f32, transparent: Option<usize>) -> Vec<u8> {
-    let lookup = Nearest::new(pal.iter().map(|c| c.map(f32::from)));
-    quantize_with(px, w, pal, dither, amount, transparent, |c| lookup.find(c.map(|v| v * 255.0)))
+    quantize_with_step(px, w, pal, dither, amount, transparent, None)
 }
 
+struct QuantizeOpts {
+    dither: Dither,
+    amount: f32,
+    transparent: Option<usize>,
+    cube_step: Option<f32>,
+}
+
+/// Like [`quantize`], with an explicit `cube_step` (e.g. from [`measured_dither_step`]) for
+/// measured uniform cubes whose Pattern and Noise dithers span one full channel step.
+pub fn quantize_with_step(
+    px: &mut [[f32; 4]],
+    w: usize,
+    pal: &[Rgb8],
+    dither: Dither,
+    amount: f32,
+    transparent: Option<usize>,
+    cube_step: Option<f32>,
+) -> Vec<u8> {
+    let lookup = Nearest::new(pal.iter().map(|c| c.map(f32::from)));
+    let opts = QuantizeOpts { dither, amount, transparent, cube_step };
+    quantize_with_cube(px, w, pal, opts, |c| lookup.find(c.map(|v| v * 255.0)))
+}
+
+#[cfg(test)]
 fn quantize_with(
     px: &mut [[f32; 4]],
     w: usize,
@@ -528,44 +561,17 @@ fn quantize_with(
     transparent: Option<usize>,
     nearest: impl Fn([f32; 3]) -> usize + Sync,
 ) -> Vec<u8> {
+    let opts = QuantizeOpts { dither, amount, transparent, cube_step: None };
+    quantize_with_cube(px, w, pal, opts, nearest)
+}
+
+fn quantize_with_cube(px: &mut [[f32; 4]], w: usize, pal: &[Rgb8], opts: QuantizeOpts, nearest: impl Fn([f32; 3]) -> usize + Sync) -> Vec<u8> {
+    let QuantizeOpts { dither, amount, transparent, cube_step } = opts;
     let h = px.len().checked_div(w).unwrap_or(0);
     let mut idx = vec![0u8; px.len()];
-    // Measured cubes (Uniform 8: {0, 255}^3, step 1; Web: {0, 51, …, 255}^3, step 1/5) dither across
-    // one full channel step. Unmeasured palettes keep the cube-root spacing at full strength (Amount
-    // has no effect on Pattern and Noise).
-    let cube_step = if pal.len() == 8 {
-        let mut mask = 0u8;
-        let ok = pal.iter().all(|&[r, g, b]| {
-            if matches!(r, 0 | 255) && matches!(g, 0 | 255) && matches!(b, 0 | 255) {
-                let bit = (u8::from(r != 0) << 2) | (u8::from(g != 0) << 1) | u8::from(b != 0);
-                mask |= 1 << bit;
-                true
-            } else {
-                false
-            }
-        });
-        (ok && mask == u8::MAX).then_some(1.0f32)
-    } else if pal.len() == 216 {
-        let mut seen = [false; 216];
-        let mut count = 0usize;
-        let ok = pal.iter().all(|&[r, g, b]| {
-            if r % 51 == 0 && g % 51 == 0 && b % 51 == 0 {
-                let i = usize::from(r / 51) * 36 + usize::from(g / 51) * 6 + usize::from(b / 51);
-                if let Some(slot) = seen.get_mut(i)
-                    && !*slot
-                {
-                    *slot = true;
-                    count += 1;
-                }
-                true
-            } else {
-                false
-            }
-        });
-        (ok && count == 216).then_some(1.0f32 / 5.0)
-    } else {
-        None
-    };
+    // Measured cubes (Web: step 1/5; Uniform 8: step 1) dither across one full channel step.
+    // Unmeasured palettes keep the cube-root spacing at full strength (Amount has no effect on
+    // Pattern and Noise).
     let spread = cube_step.unwrap_or_else(|| (1.0 / (pal.len() as f32).cbrt().max(1.0)).min(0.5));
     let pattern_shift = |x: usize, y: usize| {
         if cube_step.is_some() {
