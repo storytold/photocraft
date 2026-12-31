@@ -175,6 +175,15 @@ fn free_group(name: &str, max_bytes: usize, max_chars: usize, parens: bool, take
 }
 
 fn add_abr_presets(s: &mut Session, p: &Value, group: String, imp: photocraft_io::abr_map::AbrImport) -> Result<Value> {
+    // Refuse empty/all-unsupported files before `replace` can delete the existing group (#35774).
+    if imp.presets.is_empty() {
+        let detail = if imp.warnings.is_empty() {
+            "the file holds no brushes PhotoCraft can use".to_string()
+        } else {
+            format!("the file holds no brushes PhotoCraft can use: {}", imp.warnings.join("; "))
+        };
+        return Err(bad("brush.presets.importAbr", detail));
+    }
     let max_bytes = photocraft_io::abr_map::MAX_GROUP_NAME_BYTES;
     let max_chars = super::brush_preset_cmds::MAX_NAME;
     // A file whose name matches a group already in the library becomes a new group beside it, as
@@ -953,6 +962,52 @@ mod tests {
             assert!(s.execute("brush.presets.importAbr", p.clone()).is_err(), "{p}");
         }
         assert_eq!(s.tools.presets.len(), n);
+    }
+
+    #[test]
+    fn replacing_with_an_all_unsupported_abr_keeps_the_existing_group_and_errors() {
+        use craft_psd::abr::write_v6;
+        use craft_psd::descriptor::{Descriptor, UnicodeString, Value as DV};
+
+        let text = |s: &str| DV::Text(UnicodeString::new_nul(s));
+        let px = |v: f64| DV::UnitFloat { unit: *b"#Pxl", value: v };
+        let pct = |v: f64| DV::UnitFloat { unit: *b"#Prc", value: v };
+        let bristle = Descriptor::new("dBrush").with("Shp ", DV::Integer(0)).with("Dmtr", px(42.0)).with("Spcn", pct(2.0));
+        let bristle_preset = Descriptor::new("brushPreset").with("Nm  ", text("Flat Fan")).with("Brsh", DV::Descriptor(bristle));
+        let all_unsupported = photocraft_paint::tile::b64_encode(&write_v6(2, &[], &[], &[bristle_preset], true).unwrap());
+
+        let missing_tip = Descriptor::new("sampledBrush").with("Dmtr", px(16.0)).with("Spcn", pct(25.0)).with("sampledData", text("$missing"));
+        let missing_preset = Descriptor::new("brushPreset").with("Nm  ", text("Ghost Stamp")).with("Brsh", DV::Descriptor(missing_tip));
+        let all_missing_tips = photocraft_paint::tile::b64_encode(&write_v6(2, &[], &[], &[missing_preset], true).unwrap());
+
+        let empty_abr = photocraft_paint::tile::b64_encode(&write_v6(2, &[], &[], &[], true).unwrap());
+
+        let mut s = crate::session();
+        let seed_data = photocraft_paint::tile::b64_encode(&abr_v2());
+        s.execute("brush.presets.importAbr", json!({"data": seed_data, "group": "Kit", "select": true})).unwrap();
+        let mut own = s.tools.presets.iter().find(|p| p.group == "Kit").unwrap().clone();
+        own.name = "My Kit Ink".into();
+        std::sync::Arc::make_mut(&mut *s.tools.presets).push(own);
+
+        let snapshot: Vec<_> = s.tools.presets.iter().map(|p| (p.group.clone(), p.name.clone(), p.builtin)).collect();
+        let selected_before = s.tools.current_preset.clone();
+
+        for (payload, expected_a, expected_b) in [
+            (&all_unsupported, "no brushes PhotoCraft can use", "Flat Fan"),
+            (&all_missing_tips, "no brushes PhotoCraft can use", "Ghost Stamp"),
+            (&empty_abr, "holds no readable brushes", "not a readable brush file"),
+        ] {
+            for replace in [true, false] {
+                let err = s
+                    .execute("brush.presets.importAbr", json!({"data": payload, "group": "Kit", "replace": replace}))
+                    .expect_err("all-unsupported .abr must return an error");
+                let msg = err.to_string();
+                assert!(msg.contains(expected_a) && msg.contains(expected_b), "replace={replace}: {msg}");
+                let after: Vec<_> = s.tools.presets.iter().map(|p| (p.group.clone(), p.name.clone(), p.builtin)).collect();
+                assert_eq!(after, snapshot, "replace={replace}: existing Kit group must stay intact");
+                assert_eq!(s.tools.current_preset, selected_before, "replace={replace}: current brush selection must stay intact");
+            }
+        }
     }
 
     #[test]
