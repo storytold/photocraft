@@ -1604,6 +1604,12 @@ struct PreviewMirror {
     done: usize,
 }
 
+/// Maximum total unsealed pending dabs across all arms for which an overlapping out-of-order dab
+/// will rebuild [`LivePreview`] from the sealed frontier; beyond this bound the live display falls
+/// back to the sealed frontier until arms catch up or the stroke commits, keeping work bounded on
+/// long uneven strokes.
+const MAX_PREVIEW_REBUILD_DABS: usize = 64;
+
 /// Incremental scratch preview for symmetric Smudge when one arm is ahead of another arm's sealed
 /// frontier. Keeps the faster arm visible during live updates in O(new dabs) time while leaving
 /// `LiveDab::work` at the exact global `(step, arm)` frontier for bit-for-bit commit parity.
@@ -1613,6 +1619,12 @@ struct LivePreview {
     previous_smudge: Option<(photocraft_geom::Point, Rect)>,
     done: usize,
     mirrors: Vec<PreviewMirror>,
+    /// Highest `(step, arm)` pair applied into `work` so far (`arm == 0` is primary,
+    /// `arm == idx + 1` is `mirrors[idx]`).
+    max_applied: Option<(usize, usize)>,
+    /// Union of read neighborhoods applied per arm in this preview, used to detect whether an
+    /// out-of-order dab from another arm can affect already-previewed pixels.
+    arm_read_bounds: Vec<Rect>,
     /// Per-tile bounds written to `self.doc` from `preview.work`, so dropping or committing the
     /// preview can restore those areas from the sealed `LiveDab::work`.
     dirty: std::collections::HashMap<(i32, i32), Rect>,
@@ -1648,18 +1660,11 @@ struct TileDabCtx<'a> {
 }
 
 impl TileDabCtx<'_> {
-    /// Apply one dab to `work` and return the rectangle it wrote.
-    fn apply(
-        &self,
-        work: &mut WorkTiles,
-        previous_smudge: &mut Option<(photocraft_geom::Point, Rect)>,
-        mut effect: impl FnMut(&mut Region, &Footprint),
-        d: &photocraft_paint::Dab,
-        dab_index: usize,
-    ) -> Rect {
+    /// Compute the `(written, read)` rectangles for `d`, advancing `previous_smudge` when active.
+    fn dab_rects(&self, previous_smudge: &mut Option<(photocraft_geom::Point, Rect)>, d: &photocraft_paint::Dab) -> Option<(Rect, Rect)> {
         let r = self.ctx.dab_rect(d, false);
         if r.is_empty() {
-            return Rect::EMPTY;
+            return None;
         }
         let written = match self.neighborhood {
             DabNeighborhood::Smudge { radius, decay: Some(bounds) } => {
@@ -1668,11 +1673,26 @@ impl TileDabCtx<'_> {
             }
             _ => r,
         };
-        let mut region = work.read(self.pre_surf, self.neighborhood.read_rect(written, d));
+        Some((written, self.neighborhood.read_rect(written, d)))
+    }
+
+    /// Apply one dab to `work` and return `(written, read)` rectangles.
+    fn apply(
+        &self,
+        work: &mut WorkTiles,
+        previous_smudge: &mut Option<(photocraft_geom::Point, Rect)>,
+        mut effect: impl FnMut(&mut Region, &Footprint),
+        d: &photocraft_paint::Dab,
+        dab_index: usize,
+    ) -> (Rect, Rect) {
+        let Some((written, read)) = self.dab_rects(previous_smudge, d) else {
+            return (Rect::EMPTY, Rect::EMPTY);
+        };
+        let mut region = work.read(self.pre_surf, read);
         let fp = if self.footprint_mods { self.ctx.footprint_with_mods(d, dab_index) } else { self.ctx.footprint(d, dab_index) };
         effect(&mut region, &fp);
         work.write(self.pre_surf, &region.crop(written));
-        written
+        (written, read)
     }
 }
 
@@ -1708,10 +1728,18 @@ pub struct LiveDab {
     smudge_template: Option<Smudge>,
     /// Incremental scratch preview active only while symmetric arms have unsealed pending dabs.
     preview: Option<LivePreview>,
+    /// Set when an overlapping out-of-order dab arrived with more than [`MAX_PREVIEW_REBUILD_DABS`]
+    /// unsealed dabs queued, suppressing speculative preview until arms catch up or shrink within
+    /// budget.
+    preview_suppressed: bool,
     #[cfg(test)]
     replay_count: usize,
     #[cfg(test)]
     applied_dabs: usize,
+    #[cfg(test)]
+    preview_step_visits: usize,
+    #[cfg(test)]
+    preview_rebuilds: usize,
     pre_surf: Surface,
     colors: Option<crate::color_channels::ColorChannels>,
     work: WorkTiles,
@@ -1913,10 +1941,15 @@ impl LiveDab {
             mirrors,
             smudge_template,
             preview: None,
+            preview_suppressed: false,
             #[cfg(test)]
             replay_count: 0,
             #[cfg(test)]
             applied_dabs: 0,
+            #[cfg(test)]
+            preview_step_visits: 0,
+            #[cfg(test)]
+            preview_rebuilds: 0,
             work: WorkTiles::new(pre_surf.channels()),
             pre_surf,
             colors,
@@ -1988,8 +2021,22 @@ impl LiveDab {
         self.applied_dabs
     }
 
+    #[cfg(test)]
+    pub(super) fn preview_step_visit_count(&self) -> usize {
+        self.preview_step_visits
+    }
+
+    #[cfg(test)]
+    pub(super) fn preview_rebuild_count(&self) -> usize {
+        self.preview_rebuilds
+    }
+
     fn has_unsealed_pending(&self) -> bool {
         !self.pending.is_empty() || self.mirrors.iter().any(|m| m.distinct && !m.pending.is_empty())
+    }
+
+    fn unsealed_pending_count(&self) -> usize {
+        self.pending.len().saturating_add(self.mirrors.iter().filter(|m| m.distinct).map(|m| m.pending.len()).sum::<usize>())
     }
 
     /// Create [`LivePreview`] from the current sealed state and apply all currently unsealed
@@ -2005,39 +2052,106 @@ impl LiveDab {
             previous_smudge: self.previous_smudge,
             done: self.done,
             mirrors,
+            max_applied: None,
+            arm_read_bounds: vec![Rect::EMPTY; 1 + self.mirrors.len()],
             dirty: std::collections::HashMap::new(),
         });
         self.advance_preview()
     }
 
+    /// Whether any newly arrived unapplied dab would land before a dab already applied in
+    /// `self.preview` AND its read/write neighborhood overlaps another arm's previewed bounds.
+    /// Non-overlapping out-of-order dabs from different arms commute bit-for-bit, so they do not
+    /// require rebuilding the preview.
+    fn preview_needs_rebuild(&self) -> bool {
+        let Some(preview) = self.preview.as_ref() else {
+            return false;
+        };
+        let Some((max_step, max_arm)) = preview.max_applied else {
+            return false;
+        };
+        let tile_ctx = TileDabCtx { ctx: &self.ctx, neighborhood: self.neighborhood, footprint_mods: self.footprint_mods, pre_surf: &self.pre_surf };
+
+        let check_arm = |arm: usize,
+                         arm_done: usize,
+                         pending: &std::collections::VecDeque<photocraft_paint::Dab>,
+                         preview_done: usize,
+                         mut prev_smudge: Option<(photocraft_geom::Point, Rect)>| {
+            let start = preview_done.max(arm_done);
+            let end = arm_done.saturating_add(pending.len());
+            for step in start..end {
+                if (step, arm) >= (max_step, max_arm) {
+                    break;
+                }
+                let Some(d) = step.checked_sub(arm_done).and_then(|i| pending.get(i)) else {
+                    break;
+                };
+                let Some((_, read)) = tile_ctx.dab_rects(&mut prev_smudge, d) else {
+                    continue;
+                };
+                if preview.arm_read_bounds.iter().enumerate().any(|(other, bounds)| other != arm && !bounds.intersect(&read).is_empty()) {
+                    return true;
+                }
+            }
+            false
+        };
+
+        if check_arm(0, self.done, &self.pending, preview.done, preview.previous_smudge) {
+            return true;
+        }
+        for (idx, (mirror, pm)) in self.mirrors.iter().zip(&preview.mirrors).enumerate() {
+            if mirror.distinct && check_arm(idx.saturating_add(1), mirror.done, &mirror.pending, pm.done, pm.previous_smudge) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Apply only the newly arrived unapplied dabs across primary and distinct mirrors onto
-    /// `self.preview`. Called before `run_new_dabs(false)` pops sealed steps from `pending`, so
-    /// `preview` sees every dab at most once in O(new dabs) time.
+    /// `self.preview`, merging each arm's unapplied queue range by next available step so stationary
+    /// mirrors never cause gap scans. Called before `run_new_dabs(false)` pops sealed steps from
+    /// `pending`, so `preview` sees every dab at most once in O(new dabs) time.
     fn advance_preview(&mut self) -> Vec<Rect> {
         let Some(preview) = self.preview.as_mut() else {
             return Vec::new();
         };
-        let mut min_step = preview.done;
-        let mut max_end = self.done.saturating_add(self.pending.len());
-        for (mirror, pm) in self.mirrors.iter().zip(&preview.mirrors) {
-            if mirror.distinct {
-                min_step = min_step.min(pm.done);
-                max_end = max_end.max(mirror.done.saturating_add(mirror.pending.len()));
-            }
-        }
-        if min_step >= max_end {
-            return Vec::new();
-        }
         let tile_ctx = TileDabCtx { ctx: &self.ctx, neighborhood: self.neighborhood, footprint_mods: self.footprint_mods, pre_surf: &self.pre_surf };
         let mut arm_dmgs = vec![Rect::EMPTY; 1 + self.mirrors.len()];
-        for step in min_step..max_end {
-            if step >= preview.done
+        let primary_end = self.done.saturating_add(self.pending.len());
+        loop {
+            let mut next_step: Option<usize> = None;
+            let primary_next = preview.done.max(self.done);
+            if primary_next < primary_end {
+                next_step = Some(primary_next);
+            }
+            for (mirror, pm) in self.mirrors.iter().zip(&preview.mirrors) {
+                if !mirror.distinct {
+                    continue;
+                }
+                let m_end = mirror.done.saturating_add(mirror.pending.len());
+                let m_next = pm.done.max(mirror.done);
+                if m_next < m_end {
+                    next_step = Some(next_step.map_or(m_next, |cur| cur.min(m_next)));
+                }
+            }
+            let Some(step) = next_step else {
+                break;
+            };
+            #[cfg(test)]
+            {
+                self.preview_step_visits = self.preview_step_visits.saturating_add(1);
+            }
+            if preview.done <= step
                 && let Some(d) = step.checked_sub(self.done).and_then(|i| self.pending.get(i))
             {
-                let written = tile_ctx.apply(&mut preview.work, &mut preview.previous_smudge, |r, fp| preview.effect.dab(r, fp), d, step);
+                let (written, read) = tile_ctx.apply(&mut preview.work, &mut preview.previous_smudge, |r, fp| preview.effect.dab(r, fp), d, step);
                 LivePreview::record_dirty(&mut preview.dirty, written);
+                if let Some(bounds) = preview.arm_read_bounds.get_mut(0) {
+                    *bounds = bounds.union(&read);
+                }
                 arm_dmgs[0] = arm_dmgs[0].union(&written);
                 preview.done = step.saturating_add(1);
+                preview.max_applied = Some(preview.max_applied.map_or((step, 0), |cur| cur.max((step, 0))));
                 #[cfg(test)]
                 {
                     self.applied_dabs = self.applied_dabs.saturating_add(1);
@@ -2047,13 +2161,18 @@ impl LiveDab {
                 if !mirror.distinct {
                     continue;
                 }
-                if step >= pm.done
+                if pm.done <= step
                     && let Some(d) = step.checked_sub(mirror.done).and_then(|i| mirror.pending.get(i))
                 {
-                    let written = tile_ctx.apply(&mut preview.work, &mut pm.previous_smudge, |r, fp| pm.effect.dab(r, fp), d, step);
+                    let (written, read) = tile_ctx.apply(&mut preview.work, &mut pm.previous_smudge, |r, fp| pm.effect.dab(r, fp), d, step);
                     LivePreview::record_dirty(&mut preview.dirty, written);
-                    arm_dmgs[idx + 1] = arm_dmgs[idx + 1].union(&written);
+                    let arm = idx.saturating_add(1);
+                    if let Some(bounds) = preview.arm_read_bounds.get_mut(arm) {
+                        *bounds = bounds.union(&read);
+                    }
+                    arm_dmgs[arm] = arm_dmgs[arm].union(&written);
                     pm.done = step.saturating_add(1);
+                    preview.max_applied = Some(preview.max_applied.map_or((step, arm), |cur| cur.max((step, arm))));
                     #[cfg(test)]
                     {
                         self.applied_dabs = self.applied_dabs.saturating_add(1);
@@ -2078,7 +2197,7 @@ impl LiveDab {
             let tile_ctx = TileDabCtx { ctx: &self.ctx, neighborhood: self.neighborhood, footprint_mods: self.footprint_mods, pre_surf: &self.pre_surf };
             let mut dmg = Rect::EMPTY;
             while let Some(d) = self.pending.pop_front() {
-                let written = tile_ctx.apply(&mut self.work, &mut self.previous_smudge, |r, fp| self.effect.apply(r, fp), &d, self.done);
+                let (written, _) = tile_ctx.apply(&mut self.work, &mut self.previous_smudge, |r, fp| self.effect.apply(r, fp), &d, self.done);
                 dmg = dmg.union(&written);
                 self.done = self.done.saturating_add(1);
                 #[cfg(test)]
@@ -2118,7 +2237,7 @@ impl LiveDab {
         let mut arm_dmgs = vec![Rect::EMPTY; 1 + self.mirrors.len()];
         for _ in 0..steps_to_run {
             if let Some(d) = self.pending.pop_front() {
-                let written = tile_ctx.apply(&mut self.work, &mut self.previous_smudge, |r, fp| self.effect.apply(r, fp), &d, self.done);
+                let (written, _) = tile_ctx.apply(&mut self.work, &mut self.previous_smudge, |r, fp| self.effect.apply(r, fp), &d, self.done);
                 arm_dmgs[0] = arm_dmgs[0].union(&written);
                 self.done = self.done.saturating_add(1);
                 #[cfg(test)]
@@ -2131,7 +2250,7 @@ impl LiveDab {
                     continue;
                 }
                 if let Some(d) = mirror.pending.pop_front() {
-                    let written = tile_ctx.apply(&mut self.work, &mut mirror.previous_smudge, |r, fp| mirror.effect.dab(r, fp), &d, mirror.done);
+                    let (written, _) = tile_ctx.apply(&mut self.work, &mut mirror.previous_smudge, |r, fp| mirror.effect.dab(r, fp), &d, mirror.done);
                     arm_dmgs[idx + 1] = arm_dmgs[idx + 1].union(&written);
                     mirror.done = mirror.done.saturating_add(1);
                     #[cfg(test)]
@@ -2219,7 +2338,7 @@ impl LiveDab {
         let mut tile_bounds: std::collections::HashMap<(i32, i32), Rect> = std::collections::HashMap::new();
         for _ in 0..steps_to_run {
             if let Some(d) = primary_queue.pop_front() {
-                let written = tile_ctx.apply(&mut self.work, &mut self.previous_smudge, |r, fp| self.effect.apply(r, fp), &d, self.done);
+                let (written, _) = tile_ctx.apply(&mut self.work, &mut self.previous_smudge, |r, fp| self.effect.apply(r, fp), &d, self.done);
                 for coord in WorkTiles::coords(written) {
                     let part = written.intersect(&WorkTiles::tile_rect(coord));
                     tile_bounds.entry(coord).and_modify(|b| *b = b.union(&part)).or_insert(part);
@@ -2235,7 +2354,7 @@ impl LiveDab {
                     continue;
                 }
                 if let Some(d) = queue.pop_front() {
-                    let written = tile_ctx.apply(&mut self.work, &mut mirror.previous_smudge, |r, fp| mirror.effect.dab(r, fp), &d, mirror.done);
+                    let (written, _) = tile_ctx.apply(&mut self.work, &mut mirror.previous_smudge, |r, fp| mirror.effect.dab(r, fp), &d, mirror.done);
                     for coord in WorkTiles::coords(written) {
                         let part = written.intersect(&WorkTiles::tile_rect(coord));
                         tile_bounds.entry(coord).and_modify(|b| *b = b.union(&part)).or_insert(part);
@@ -2269,6 +2388,7 @@ impl LiveDab {
         }
         if (distinct_changed && had_points) || self.mirrors.iter().any(|m| m.distinct && m.done != self.done) {
             let old_preview_dirty: Vec<Rect> = self.preview.take().map(|p| p.dirty.into_values().collect()).unwrap_or_default();
+            self.preview_suppressed = false;
             let mut shown = self.replay_symmetric_interleaved(false);
             shown.extend(old_preview_dirty);
             if self.has_unsealed_pending() {
@@ -2278,6 +2398,7 @@ impl LiveDab {
         }
         let has_distinct = self.mirrors.iter().any(|m| m.distinct);
         if !has_distinct {
+            self.preview_suppressed = false;
             let mut shown = self.run_new_dabs(false);
             if let Some(old) = self.preview.take() {
                 shown.extend(old.dirty.into_values());
@@ -2293,6 +2414,7 @@ impl LiveDab {
             }
         }
         if min_pending == max_pending {
+            self.preview_suppressed = false;
             let mut shown = self.run_new_dabs(false);
             if let Some(old) = self.preview.take() {
                 shown.extend(old.dirty.into_values());
@@ -2300,12 +2422,31 @@ impl LiveDab {
             return shown;
         }
         if self.preview.is_some() {
-            let preview_dmg = self.advance_preview();
-            let _ = self.run_new_dabs(false);
-            preview_dmg
+            if self.preview_needs_rebuild() {
+                let old_preview_dirty: Vec<Rect> = self.preview.take().map(|p| p.dirty.into_values().collect()).unwrap_or_default();
+                let mut shown = self.run_new_dabs(false);
+                shown.extend(old_preview_dirty);
+                if self.unsealed_pending_count() <= MAX_PREVIEW_REBUILD_DABS {
+                    #[cfg(test)]
+                    {
+                        self.preview_rebuilds = self.preview_rebuilds.saturating_add(1);
+                    }
+                    shown.extend(self.start_preview());
+                } else {
+                    self.preview_suppressed = true;
+                }
+                shown
+            } else {
+                let preview_dmg = self.advance_preview();
+                let _ = self.run_new_dabs(false);
+                preview_dmg
+            }
         } else {
             let mut shown = self.run_new_dabs(false);
-            shown.extend(self.start_preview());
+            if !self.preview_suppressed || self.unsealed_pending_count() <= MAX_PREVIEW_REBUILD_DABS {
+                self.preview_suppressed = false;
+                shown.extend(self.start_preview());
+            }
             shown
         }
     }

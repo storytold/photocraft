@@ -540,3 +540,144 @@ fn live_preview_shows_faster_arm_when_mirror_collapses_and_matches_replay() {
     replay_s.execute("paint.smudge", params).unwrap();
     assert_eq!(layer_pixels(&live_s), layer_pixels(&replay_s), "committed pixels must match replay bit-for-bit");
 }
+
+#[test]
+fn collapsed_mirror_preview_visits_only_unapplied_steps() {
+    let make_session = || {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 400, "height": 400})).unwrap();
+        s.execute("layer.new.layer", json!({"name": "Paint"})).unwrap();
+        s.edit("white", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 400, 400), &[1.0, 1.0, 1.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.tools.foreground = [0.0, 0.0, 1.0, 1.0];
+        s.execute("tools.setBrush", json!({"brush": {"smoothing": {"enabled": false}, "airbrush": false}})).unwrap();
+        s.execute("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[150, 150], [250, 150], [250, 250], [150, 250]]}]}}))
+            .unwrap();
+        s.execute("paint.symmetryFromPath", json!({"name": "work"})).unwrap();
+        s
+    };
+
+    let mut live_s = make_session();
+    let mut replay_s = make_session();
+    // 130 incremental 4 px steps along the top/right/bottom edges outside the closed square:
+    // every point reflects to [200, 200] so the mirror stays at step 1 while primary advances
+    // ~1 dab per push.
+    let mut pts: Vec<[f64; 2]> = Vec::with_capacity(130);
+    for i in 0..130 {
+        let t = i as f64 * 4.0;
+        let p = if t <= 100.0 {
+            [200.0 + t, 100.0 + t]
+        } else if t <= 200.0 {
+            let u = t - 100.0;
+            [300.0 - u, 200.0 + u]
+        } else if t <= 300.0 {
+            let u = t - 200.0;
+            [200.0 - u, 300.0 - u]
+        } else {
+            let u = t - 300.0;
+            [100.0 + u, 200.0 - u]
+        };
+        pts.push(p);
+    }
+    let params = json!({
+        "points": pts,
+        "size": 16,
+        "hardness": 100,
+        "spacing": 25,
+        "strength": 90,
+        "fingerPainting": true,
+    });
+    let mut start = params.clone();
+    start["points"] = json!([pts[0]]);
+    let mut live = LiveDab::begin(&live_s, "paint.smudge", &start).unwrap();
+    let layer_id = live_s.active().unwrap().active_layer.unwrap();
+    for p in &pts[1..] {
+        live.push(&[StrokePoint::new(p[0], p[1], 1.0)]).unwrap();
+    }
+
+    assert_eq!(live.symmetric_replay_count(), 0, "collapsed mirror must not trigger full-stroke replays");
+    // Merging unapplied queue ranges visits each newly arrived step once (~180 steps), rather than
+    // scanning from the stationary mirror's pm.done = 1 on every push (>15,000 iterations).
+    assert!(
+        live.preview_step_visit_count() <= live.applied_dab_count(),
+        "preview loop must not scan gaps: visits={} applied={}",
+        live.preview_step_visit_count(),
+        live.applied_dab_count()
+    );
+    assert!(live.preview_step_visit_count() < 512, "preview step visits should stay linear, got {}", live.preview_step_visit_count());
+
+    replay_s.execute("paint.smudge", params.clone()).unwrap();
+    let live_before_commit = live.doc.layer(layer_id).unwrap().surface().unwrap().read_region(live.doc.bounds());
+    assert_eq!(live_before_commit, layer_pixels(&replay_s), "live.doc before offer_live_dab must match replay bit-for-bit");
+
+    live_s.offer_live_dab(live).unwrap();
+    let res = live_s.execute("paint.smudge", params).unwrap();
+    assert_eq!(res["fromLive"], true);
+    assert_eq!(layer_pixels(&live_s), layer_pixels(&replay_s));
+}
+
+#[test]
+fn live_preview_before_commit_matches_replay_for_overlapping_unequal_arms() {
+    let mut live_s = symmetric_bars_session();
+    let mut replay_s = symmetric_bars_session();
+    // Curved cubic Bézier work path where reflected segments have unequal arc lengths and
+    // footprints overlap across the curve.
+    let curved_path = json!({
+        "name": "work",
+        "path": {
+            "subpaths": [{
+                "knots": [
+                    {"anchor": [100, 10], "out": [135, 35]},
+                    {"anchor": [95, 90], "in": [60, 65]}
+                ]
+            }]
+        }
+    });
+    for s in [&mut live_s, &mut replay_s] {
+        s.edit("striped", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surf.fill_rect(Rect::new(70, 15, 130, 45), &[0.9, 0.2, 0.1, 1.0]);
+            surf.fill_rect(Rect::new(70, 45, 130, 65), &[0.1, 0.8, 0.2, 1.0]);
+            surf.fill_rect(Rect::new(70, 65, 130, 90), &[0.1, 0.3, 0.9, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("tools.setBrush", json!({"brush": {"smoothing": {"enabled": false}, "airbrush": false}})).unwrap();
+        s.execute("path.set", curved_path.clone()).unwrap();
+        s.execute("paint.symmetryFromPath", json!({"name": "work"})).unwrap();
+    }
+
+    // Stroke crossing and hugging the curved symmetry path with no finishing dabs: primary and
+    // mirror arms produce unequal dab counts per push while their 20 px footprints overlap.
+    let pts: Vec<[f64; 2]> = (0..=14).map(|i| [84.0 + i as f64 * 2.5, 22.0 + i as f64 * 4.2]).collect();
+    let params = json!({
+        "points": pts,
+        "size": 20,
+        "hardness": 100,
+        "spacing": 25,
+        "strength": 75,
+        "fingerPainting": true,
+    });
+    let mut start = params.clone();
+    start["points"] = json!([pts[0]]);
+    let mut live = LiveDab::begin(&live_s, "paint.smudge", &start).unwrap();
+    let layer_id = live_s.active().unwrap().active_layer.unwrap();
+    for p in &pts[1..] {
+        live.push(&[StrokePoint::new(p[0], p[1], 1.0)]).unwrap();
+    }
+
+    assert!(live.preview_rebuild_count() > 0, "fixture should exercise overlapping out-of-order preview rebuild");
+    assert_eq!(live.symmetric_replay_count(), 0, "overlapping preview rebuild must not trigger full-stroke replays");
+
+    replay_s.execute("paint.smudge", params.clone()).unwrap();
+    let live_before_commit = live.doc.layer(layer_id).unwrap().surface().unwrap().read_region(live.doc.bounds());
+    assert_eq!(live_before_commit, layer_pixels(&replay_s), "live.doc before offer_live_dab must match replay bit-for-bit so pixels do not change on release");
+
+    live_s.offer_live_dab(live).unwrap();
+    let res = live_s.execute("paint.smudge", params).unwrap();
+    assert_eq!(res["fromLive"], true);
+    assert_eq!(layer_pixels(&live_s), layer_pixels(&replay_s));
+}
