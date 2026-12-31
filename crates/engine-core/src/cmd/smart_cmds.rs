@@ -114,6 +114,14 @@ pub fn unreadable_contents_reason<'a>(path: &str, error: &'a str) -> Option<&'a 
     error.split_once(&format!("{UNREADABLE_CONTENTS} \"{}\": ", base_name(path))).map(|(_, reason)| reason)
 }
 
+/// Whether [`unreadable_contents_reason`] says that the file is artwork PhotoCraft has no importer for.
+pub fn is_vector_artwork_reason(reason: &str) -> bool {
+    reason.starts_with(VECTOR_ARTWORK)
+}
+
+/// How the refusal of AI, PDF and EPS artwork begins ([`vector_refusal`]).
+const VECTOR_ARTWORK: &str = "PhotoCraft doesn't open AI, PDF or EPS artwork";
+
 /// The error for contents that can't be read, naming the file once: `reason` often starts with its name.
 fn unreadable_contents(file_name: &str, reason: &str) -> EngineError {
     let reason = reason.strip_prefix(file_name).and_then(|rest| rest.strip_prefix(": ")).unwrap_or(reason);
@@ -131,7 +139,7 @@ fn vector_refusal(file_name: &str, bytes: &[u8]) -> Option<EngineError> {
         || matches!(file_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str(), "ai" | "pdf" | "eps");
     vector.then(|| {
         other(format!(
-            "can't read smart object contents \"{file_name}\": PhotoCraft doesn't open AI, PDF or EPS artwork; update the vector with layer.smartObjects.updateVectorSource, or replace the contents with an SVG, PNG, PSD or .pcraft file"
+            "{UNREADABLE_CONTENTS} \"{file_name}\": {VECTOR_ARTWORK}; update the vector with layer.smartObjects.updateVectorSource, or replace the contents with an SVG, PNG, PSD or .pcraft file"
         ))
     })
 }

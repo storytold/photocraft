@@ -43,6 +43,8 @@ fn unreadable() -> Vec<(&'static str, Vec<u8>)> {
         ("fake.psd", text),
         ("cut.png", cut("cut.png")),
         ("cut.psd", cut("cut.psd")),
+        // A camera raw by its name and first bytes, cut off after them.
+        ("cut.cr2", b"II*\0\x10\0\0\0CR\x02\0\0\0\0\0".to_vec()),
         ("cut.svg", b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\"".to_vec()),
     ]
 }
@@ -85,7 +87,7 @@ fn an_unreadable_file_shows_one_alert_in_plain_words() {
         assert_eq!(shown.len(), 1, "{name}: {shown:?}");
         assert_eq!(shown[0].matches(name).count(), 1, "the file is named once: {}", shown[0]);
         assert!(shown[0].contains("format PhotoCraft cannot open"), "{name}: {}", shown[0]);
-        assert!(!["codec", "PSD:", "SVG:"].iter().any(|word| shown[0].contains(word)), "{}", shown[0]);
+        assert!(!["codec", "PSD:", "SVG:", "camera raw"].iter().any(|word| shown[0].contains(word)), "{}", shown[0]);
         assert_eq!(app.ui.status, shown[0]);
         let after = document(&app);
         assert!(Arc::ptr_eq(&before.0, &after.0) && before.1 == after.1, "{name}: the document is unchanged");
@@ -115,4 +117,28 @@ fn a_missing_file_keeps_its_error() {
     app.poll_file_dialog();
     assert!(app.ui.status_error && !app.ui.status.is_empty());
     assert_eq!(alerts(&app), Vec::<String>::new());
+}
+
+/// Artwork PhotoCraft has no importer for is named as that, without the name of a command.
+#[test]
+fn artwork_without_an_importer_says_what_to_choose() {
+    for name in ["art.ai", "art.pdf", "art.eps"] {
+        let shown = relinked(name, b"ordinary text");
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert!(shown[0].contains("AI, PDF or EPS") && !shown[0].contains("smartObjects"), "{name}: {}", shown[0]);
+    }
+}
+
+/// A file that is only too large, or finds too little memory, is not called damaged.
+#[test]
+fn a_file_too_large_to_read_keeps_its_reason() {
+    for (reason, error) in [
+        ("inflates past", "can't read smart object contents \"art.svgz\": SVG: compressed SVG inflates past 16777216 bytes"),
+        ("Not enough memory", "Not enough memory to render the smart object “art.svgz” (it needs about 9 MB). Close other documents."),
+    ] {
+        let mut app = app("");
+        app.relink_read_failed("/pictures/art.svgz", error.to_owned());
+        let shown = alerts(&app);
+        assert!(shown.len() == 1 && shown[0].contains(reason) && !shown[0].contains("damaged"), "{shown:?}");
+    }
 }

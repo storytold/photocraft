@@ -282,8 +282,23 @@ fn footage_read_reason(path: &str, error: &EngineError) -> Option<String> {
 /// Whether an import failed over the file's format or data: the reader that gave up names itself first. A file that is
 /// only too large or nested too deeply says so.
 fn unreadable_format_reason(reason: &str) -> bool {
-    let readers = ["codec: ", "PSD: ", "pcraft: ", "SVG: ", "XCF: ", "Krita: ", "OpenRaster: ", "PDN: ", "unknown file format: ", "unsupported: "];
-    readers.iter().any(|reader| reason.starts_with(reader)) && !["memory", "limit", "exceed", "budget", "nested"].iter().any(|word| reason.contains(word))
+    let readers = [
+        "codec: ",
+        "PSD: ",
+        "pcraft: ",
+        "SVG: ",
+        "XCF: ",
+        "Krita: ",
+        "OpenRaster: ",
+        "PDN: ",
+        "malformed camera raw: ",
+        "unsupported camera raw: ",
+        "not a camera raw file",
+        "unknown file format: ",
+        "unsupported: ",
+    ];
+    let too_much = ["memory", "limit", "exceed", "budget", "nested", "inflates past", "too large"];
+    readers.iter().any(|reader| reason.starts_with(reader)) && !too_much.iter().any(|word| reason.contains(word))
 }
 
 // Named PSD/PSB/templates deliberately keep the PSD parser's errors for direct callers. Only
@@ -598,11 +613,18 @@ impl PhotocraftApp {
     /// Show a file that Relink to File… could not read in an OK alert, and return the alert's text (#31767). An error
     /// that is not about the file's contents is returned unchanged.
     pub(crate) fn relink_read_failed(&mut self, path: &str, error: String) -> String {
-        let Some(reason) = photocraft_engine::smart_cmds::unreadable_contents_reason(path, &error) else { return error };
+        use photocraft_engine::smart_cmds::{is_vector_artwork_reason, unreadable_contents_reason};
+        // Too little memory to draw the contents is told before they are read, as a sentence of its own.
+        let memory = || error.starts_with("Not enough memory to").then_some(error.as_str());
+        let Some(reason) = unreadable_contents_reason(path, &error).or_else(memory) else { return error };
         let name = display_name(path);
         log::warn!("{name}: {reason}");
         let message = if unreadable_format_reason(reason) {
             crate::i18n::fmt(tl!("Could not relink the smart object: \"{name}\" is damaged or in a format PhotoCraft cannot open."), &[("name", &name)])
+        } else if is_vector_artwork_reason(reason) {
+            let template =
+                "Could not relink the smart object to \"{name}\": PhotoCraft cannot open AI, PDF or EPS artwork. Choose an SVG, PNG, PSD or .pcraft file.";
+            crate::i18n::fmt(tl!(template), &[("name", &name)])
         } else {
             // Too little memory, say: the file itself may be fine.
             let template = "Could not relink the smart object to \"{name}\": {error}";
