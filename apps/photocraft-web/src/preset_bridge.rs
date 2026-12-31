@@ -749,54 +749,10 @@ impl PresetBackend for Bridge {
         Ok(())
     }
 
-    fn remove_tips_if_groups_unchanged(
-        &self,
-        expected_groups: &std::collections::HashMap<String, preset_store::RecordHash>,
-        tip_files: &[String],
-    ) -> Result<Option<Vec<Result<(), String>>>, String> {
-        for name in tip_files {
-            record_limit(name)?;
-        }
-        let mut s = self.state();
-        for (name, bytes) in s.files.iter() {
-            if name.contains('/') || !name.ends_with(".pcbrushes") {
-                continue;
-            }
-            if bytes.len() as u64 > MAX_GROUP_BYTES {
-                return Ok(None);
-            }
-            let Some(&expected_hash) = expected_groups.get(name) else {
-                return Ok(None);
-            };
-            if preset_store::record_hash(bytes) != expected_hash {
-                return Ok(None);
-            }
-        }
-        let mut results = Vec::with_capacity(tip_files.len());
-        for name in tip_files {
-            if s.preserve_tips && name.starts_with("tips/") {
-                s.rejected.remove(name);
-                results.push(Ok(()));
-                continue;
-            }
-            if !s.dirty.contains(name) && s.dirty.len() >= MAX_RECORDS {
-                let e = "too many pending preset records".to_string();
-                s.rejected.insert(name.to_string(), e.clone());
-                results.push(Err(e));
-                continue;
-            }
-            if let Some(bytes) = s.files.remove(name) {
-                if name != ACTIONS_FILE && !s.committed_base.contains_key(name) {
-                    s.committed_base.insert(name.to_string(), Some(bytes.clone()));
-                }
-                s.bytes = s.bytes.saturating_sub(bytes.len() as u64);
-                s.dirty.insert(name.to_string());
-            }
-            s.rejected.remove(name);
-            results.push(Ok(()));
-        }
-        Ok(Some(results))
-    }
+    // Intentionally inherits `PresetBackend::remove_tips_if_groups_unchanged`'s default `Ok(None)`
+    // deferral: `Bridge` holds only this tab's local staging cache and `Batch::Files` checks
+    // revisions only for dirty keys, so synchronous tip deletion cannot be atomically coordinated
+    // against untouched or newly created `.pcbrushes` group files committed by another tab.
 }
 
 #[cfg(test)]
@@ -1609,5 +1565,53 @@ mod tests {
         let oversized = [preset_store::CasWrite { name: INDEX_FILE, expected: None, max_read: MAX_INDEX_BYTES, bytes: &oversized_index }];
         assert!(matches!(fresh.compare_and_swap_batch(&oversized), Err(preset_store::CasError::Failed(_))));
         assert!(fresh.read(INDEX_FILE, MAX_INDEX_BYTES).is_err(), "oversized target must not be staged");
+    }
+
+    #[test]
+    fn two_tabs_defer_tip_deletion_when_other_tab_adds_reference_in_known_group() {
+        let make_abr = |name: &str, fill: u8| {
+            let abr = write_v12(
+                2,
+                &[LegacyBrush {
+                    name: name.into(),
+                    spacing: 25,
+                    anti_alias: true,
+                    tip: LegacyTip::Sampled(AbrSample { id: String::new(), width: 6, height: 4, depth: 8, data: vec![fill; 24] }),
+                }],
+                false,
+            )
+            .unwrap();
+            photocraft_paint::tile::b64_encode(&abr)
+        };
+
+        let mut idb = MockIdb::default();
+        let (seed_bridge, mut seed) = idb.hydrate();
+        seed.execute("brush.presets.importAbr", json!({"data": make_abr("InA", 200), "group": "GroupA"})).unwrap();
+        seed.execute("brush.presets.importAbr", json!({"data": make_abr("Other", 50), "group": "GroupB"})).unwrap();
+        assert_eq!(idb.flush(&seed_bridge, &mut seed), 0);
+
+        let shared_tips: Vec<String> = idb.records.keys().filter(|k| k.starts_with("tips/")).cloned().collect();
+        assert!(!shared_tips.is_empty());
+
+        let (bridge_a, mut tab_a) = idb.hydrate();
+        let (bridge_b, mut tab_b) = idb.hydrate();
+
+        // Tab B adds a preset referencing the same sampled tip into known group GroupB and flushes.
+        tab_b.execute("brush.presets.importAbr", json!({"data": make_abr("UsesShared", 200), "group": "GroupB"})).unwrap();
+        assert_eq!(idb.flush(&bridge_b, &mut tab_b), 0);
+
+        // Tab A (stale on GroupB) deletes InA from GroupA and flushes.
+        tab_a.execute("brush.presets.delete", json!({"name": "InA"})).unwrap();
+        let _ = idb.flush(&bridge_a, &mut tab_a);
+
+        // All tip files must still exist in IndexedDB and GroupB's preset must load with zero warnings.
+        for tip_key in &shared_tips {
+            assert!(
+                idb.records.get(tip_key).and_then(|(_, bytes)| bytes.as_ref()).is_some(),
+                "tip {tip_key} must not be deleted while another tab may reference it"
+            );
+        }
+        let (_, tab_c) = idb.hydrate();
+        assert!(tab_c.tools.presets.iter().any(|p| p.name == "UsesShared"), "GroupB preset referencing shared tip must load cleanly");
     }
 }
