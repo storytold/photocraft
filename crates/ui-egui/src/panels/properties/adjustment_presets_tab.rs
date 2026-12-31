@@ -1,5 +1,5 @@
 //! The Adjustments panel's tabs and its Presets tab (#27430): the presets by group, each a tile that shows the preset
-//! on a sample picture drawn in code. A click, Enter or Space on a tile runs `adjustment.presets.apply`, which adds
+//! on a sample picture drawn in code. A click on a tile, or Enter on the one the arrow keys reached, runs `adjustment.presets.apply`, which adds
 //! the preset's group of adjustment layers in one history state. A preset the document does not take is disabled:
 //! its picture is veiled and crossed by a diagonal line, and its tooltip says why.
 //!
