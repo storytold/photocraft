@@ -1566,12 +1566,61 @@ fn rasterize_content(s: &mut Session, id: LayerId, only: Option<&str>, key: &str
 /// rasterize"), every selected layer the command applies to, in one history step.
 pub(crate) fn rasterize(s: &mut Session, p: &Value, only: Option<&'static str>) -> Result<Value> {
     let ids = crate::layer_multi_cmds::targets(s, p)?;
+    if only == Some("fill")
+        && let [id] = ids[..]
+        && s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)))
+    {
+        return rasterize_shape_fill(s, id);
+    }
     if only == Some("smart") {
         // Refused before a step starts: a smart object under Lock All keeps its contents, as in
         // the reference application (#18460). Rasterize > Layer and All Layers were not measured.
         crate::smart_cmds::lock_all(s, &crate::smart_cmds::rasterize_targets(s, p)?)?;
     }
     rasterize_layers(s, ids, only, rasterize_one)
+}
+
+/// Why Rasterize › Fill Content doesn't take the shape layer `l` (#30586); `None` when it does. It takes a shape of one path
+/// with a fill and no stroke. Several paths were not measured, and a stroke would be lost.
+pub fn shape_fill_refusal(l: &Layer) -> Option<&'static str> {
+    let LayerContent::Shape(shape) = &l.content else { return Some("the layer is not a shape layer") };
+    if shape.stroke.as_ref().is_some_and(|stroke| stroke.width > 0.0 && stroke.opacity > 0.0) {
+        Some("the shape has a stroke, which its fill content would not keep: rasterize the shape instead")
+    } else if shape.fill.is_none() {
+        Some("the shape has no fill")
+    } else if shape.path.subpaths.len() != 1 || l.vector_mask.is_some() {
+        Some("Fill Content takes a shape of a single path only")
+    } else {
+        None
+    }
+}
+
+/// Rasterize › Fill Content on a shape layer (#30586): its fill as pixels over the whole canvas, and its path as the vector
+/// mask that shows them where the shape was. Layer effects stay live.
+fn rasterize_shape_fill(s: &mut Session, id: LayerId) -> Result<Value> {
+    s.edit(rasterize_label(Some("fill")), |doc, _| {
+        let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+        if let Some(reason) = shape_fill_refusal(l) {
+            return Err(EngineError::Other(reason.into()));
+        }
+        let LayerContent::Shape(shape) = &l.content else { return Err(nothing_to_rasterize(Some("fill"), false)) };
+        let canvas = doc.bounds();
+        check_content_area(canvas)?;
+        // With no density the path hides nothing, while the fill is still laid out on it.
+        let bare = photocraft_doc::ShapeLayer { density: 0.0, feather: 0.0, stroke: None, cache: None, psd_raw: None, ..shape.clone() };
+        let pixels = photocraft_compose::shape_paint::render_shape(doc, &bare, doc.pixel_format(), canvas);
+        // Align Edges moves the path a shape is drawn with; a vector mask has no such setting.
+        let path = photocraft_vector::align_edges::aligned_path(shape, photocraft_vector::DEFAULT_TOLERANCE).unwrap_or_else(|| shape.path.clone());
+        let mask = photocraft_doc::VectorMask { density: shape.density, feather: shape.feather, ..photocraft_doc::VectorMask::new(path) };
+        let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+        l.content = LayerContent::Raster(pixels);
+        l.vector_mask = Some(mask);
+        l.fill_cache = None;
+        // They describe a shape layer, and would reopen this one as such.
+        l.psd_blocks.retain(|(k, _)| !crate::vector_cmds::SHAPE_BLOCKS.contains(&k));
+        Ok(())
+    })?;
+    Ok(json!({"layer": id.0, "layers": [id.0]}))
 }
 
 /// The history label of a Rasterize step: the kind it was limited to, or plain "Rasterize".

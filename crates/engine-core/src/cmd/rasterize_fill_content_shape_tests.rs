@@ -1,0 +1,67 @@
+//! #30586: Layer › Rasterize › Fill Content on a shape layer keeps the shape's path as a vector mask over its fill's pixels.
+
+use photocraft_doc::{Layer, LayerContent};
+use serde_json::{Value, json};
+
+use crate::Session;
+
+const COMMAND: &str = "layer.rasterize.fillContent";
+
+/// A 60 x 40 document with a shape layer that `extra` completes, a rectangle from 10,10 to 30,30 with a stroke effect.
+fn session(extra: Value) -> Session {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 60, "height": 40})).unwrap();
+    let mut params = json!({"kind": "rect", "rect": [10, 10, 20, 20]});
+    params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    s.execute("shape.create", params).unwrap();
+    s.execute("layer.layerStyle.stroke", json!({"size": 3, "position": "outside", "color": "#0000ff"})).unwrap();
+    s
+}
+
+fn layer(s: &Session) -> &Layer {
+    let st = s.active().unwrap();
+    st.doc.layer(st.active_layer.unwrap()).unwrap()
+}
+
+fn picture(s: &Session) -> Vec<[f32; 4]> {
+    photocraft_compose::flatten(&s.active().unwrap().doc).into_px()
+}
+
+#[test]
+fn the_fill_covers_the_canvas_behind_the_shapes_path() {
+    let gradient = json!({"gradient": {"stops": [[0, "#ff0000"], [1, "#00ff00"]], "angle": 0}});
+    for (name, extra) in [
+        ("solid", json!({"fill": "#ff0000"})),
+        ("gradient", json!({"fill": gradient})),
+        ("ellipse", json!({"kind": "ellipse", "fill": "#ff0000"})),
+        ("aligned", json!({"rect": [10.4, 10.4, 19.7, 19.7], "useAlignedRendering": true, "fill": "#ff0000"})),
+    ] {
+        let mut s = session(extra);
+        let (before, steps) = (picture(&s), s.active().unwrap().history.past_len());
+        s.execute(COMMAND, json!({})).unwrap();
+        let largest = before.iter().flatten().zip(picture(&s).iter().flatten()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(largest < 0.01, "{name}: the picture stays, {largest}");
+        let LayerContent::Raster(pixels) = &layer(&s).content else { panic!("{name}: a pixel layer") };
+        assert!([(0, 0), (59, 39), (20, 20)].iter().all(|(x, y)| pixels.pixel(*x, *y)[3] == 1.0), "{name}: the whole canvas");
+        assert!(layer(&s).vector_mask.is_some() && !layer(&s).effects.items.is_empty(), "{name}");
+        let history = &s.active().unwrap().history;
+        assert_eq!((history.past_len(), history.undo_label()), (steps + 1, Some("Rasterize Fill Content")), "{name}");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(matches!(layer(&s).content, LayerContent::Shape(_)), "{name}");
+    }
+}
+
+#[test]
+fn a_stroke_or_a_second_path_is_refused_and_nothing_changes() {
+    let mut second = session(json!({"fill": "#ff0000"}));
+    let id = second.active().unwrap().active_layer.unwrap();
+    second.execute("shape.create", json!({"kind": "rect", "rect": [40, 5, 10, 10], "addTo": id.0, "op": "combine"})).unwrap();
+    let stroked = session(json!({"fill": "#ff0000", "stroke": {"width": 3, "color": "#000000"}}));
+    for (mut s, reason) in [(stroked, "stroke"), (second, "single path")] {
+        let steps = s.active().unwrap().history.past_len();
+        let error = s.execute(COMMAND, json!({})).unwrap_err().to_string();
+        assert!(error.contains(reason), "{error}");
+        assert_eq!(s.active().unwrap().history.past_len(), steps);
+        assert!(matches!(layer(&s).content, LayerContent::Shape(_)));
+    }
+}

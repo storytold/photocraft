@@ -228,7 +228,8 @@ fn kind_blocks(id: &str, l: &Layer) -> bool {
     match id {
         "layer.rasterize.type" | "layer.rasterize.rasterizeType" => !matches!(c, LayerContent::Text(_)),
         "layer.rasterize.shape" | "layer.rasterize.rasterizeShape" => !matches!(c, LayerContent::Shape(_)),
-        "layer.rasterize.fillContent" => !matches!(c, LayerContent::Fill(_)),
+        // Also a lone shape layer whose fill the command can take (#30586); `disabled_for_selection` keeps several to fill layers.
+        "layer.rasterize.fillContent" => !matches!(c, LayerContent::Fill(_)) && photocraft_engine::extra_cmds::shape_fill_refusal(l).is_some(),
         "layer.rasterize.smartObject" => !matches!(c, LayerContent::Smart(_)),
         // Vector Mask › Enable and Link are greyed with their labels (`items::name_vector_mask_rows`), Delete here (#30654).
         "layer.rasterize.vectorMask" | "layer.vectorMask.delete" => l.vector_mask.is_none(),
@@ -407,7 +408,12 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
         return disabled_for(doc, active, id) || active.is_some_and(|l| would_replace_mask(id, l));
     };
     let layers = selected.iter().filter_map(|l| doc.layer(*l));
-    let can = |l: &Layer| !disabled_for(doc, Some(l), id) && (!matches!(rule, Targets::WithoutMask) || (l.mask.is_none() && !doc.is_background(l.id)));
+    let fills_only = id == "layer.rasterize.fillContent";
+    let can = |l: &Layer| {
+        !disabled_for(doc, Some(l), id)
+            && (!fills_only || matches!(l.content, LayerContent::Fill(_)))
+            && (!matches!(rule, Targets::WithoutMask) || (l.mask.is_none() && !doc.is_background(l.id)))
+    };
     let any = match rule {
         Targets::AllButLowest => layers.skip(1).any(&can),
         Targets::Any | Targets::WithoutMask => layers.into_iter().any(can),
