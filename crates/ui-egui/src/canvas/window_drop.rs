@@ -2,10 +2,11 @@
 //! other target takes them (the tab strip takes its own) open as documents, or are placed when dropped on the canvas.
 //! Without it a drop on the Home screen, which hides the tab strip, reached no target at all (#16588).
 
-use craft::behavior::{Input, Metrics, Sense};
+use craft::behavior::{CursorIcon, CursorPriority, Input, Metrics, Sense};
 use craft::ui::contract::{Access, Common, Component, Cx, MeasureCx, NoValue, OsFiles, Outcome, Pointer as _, Props as _, Role, Show as _};
 use craft::ui::popover::WholeWindow;
 use craft::ui::runtime::env::Label;
+use craft::ui::runtime::{cursor, drag};
 use craft::ui::style::{ComponentStyle, StyleCx};
 use egui::{Rect, Response, Vec2};
 
@@ -40,12 +41,14 @@ impl Outcome for WindowFilesOutput {
 pub(crate) struct WindowFiles {
     #[common]
     common: Common,
+    /// The pointer is where no files are taken.
+    refuses: bool,
     dropped: Option<OsFiles>,
 }
 
 impl WindowFiles {
-    fn new(label: impl Into<Label>) -> Self {
-        WindowFiles { common: Common::new(), dropped: None }.label(label)
+    fn new(label: impl Into<Label>, refuses: bool) -> Self {
+        WindowFiles { common: Common::new(), refuses, dropped: None }.label(label)
     }
 }
 
@@ -72,7 +75,8 @@ impl Component for WindowFiles {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        self.dropped = cx.window_drop_target::<OsFiles, _>(&WholeWindow::new(cx.rect));
+        let refuses = self.refuses;
+        self.dropped = cx.window_drop_target::<OsFiles, _>(&WholeWindow::new(cx.rect).accepting(move |_| !refuses));
     }
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
@@ -85,9 +89,20 @@ impl Component for WindowFiles {
 }
 
 /// Registers the target over `rect` (the document area, which the drop mark outlines) for this pass and returns the
-/// files dropped on the window that no other target took.
-pub(super) fn take(ui: &mut egui::Ui, rect: Rect) -> Option<OsFiles> {
-    WindowFiles::new(tl!("Drop files to open them")).show_at(ui, rect).dropped
+/// files dropped on the window that no other target took. It refuses them over a tool's button, and the pointer shows it
+/// (#30962).
+pub(super) fn take(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect) -> Option<OsFiles> {
+    let ctx = ui.ctx().clone();
+    let files = drag::active::<OsFiles>(&ctx).is_some() || ctx.input(|i| !i.raw.dropped_files.is_empty());
+    let refuses = files && {
+        let at = app.cursor_pos(&ctx);
+        app.drop_to(&ctx, at) == DropTo::Tool
+    };
+    if refuses {
+        // The window's shell takes what is refused here and leaves it, with a pointer that would say the drop is accepted.
+        cursor::request(&ctx, CursorIcon::NotAllowed.into(), CursorPriority::Drag);
+    }
+    WindowFiles::new(tl!("Drop files to open them"), refuses).show_at(ui, rect).dropped
 }
 
 /// Opens or places `files`, by where the pointer is now ([`PhotocraftApp::drop_to`]): on the shown canvas they are
