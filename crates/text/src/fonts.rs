@@ -12,9 +12,12 @@ use std::sync::{Arc, LazyLock};
 use craft_font_catalog::{Catalog, FontEnv, Limits, Os, Source};
 use craft_font_manager::axes::{FontAxis, NamedInstance, read_axes, read_named_instances};
 use parley::FontContext;
-use parley::fontique::{Blob, Collection, CollectionOptions, FontInfoOverride, FontStyle, FontWeight, FontWidth, GenericFamily, SourceCache};
+use parley::fontique::{
+    Blob, Collection, CollectionOptions, FamilyInfo, FontInfo, FontInfoOverride, FontStyle, FontWeight, FontWidth, GenericFamily, SourceCache,
+};
+use photocraft_doc::text::Caps;
 use skrifa::raw::{FileRef, TableProvider, types::Tag};
-use skrifa::{MetadataProvider, string::StringId};
+use skrifa::{MetadataProvider, charmap::MapVariant, string::StringId};
 
 /// Family used when a style names no family or an unknown one.
 pub const DEFAULT_FAMILY: &str = "Inter";
@@ -81,6 +84,11 @@ pub const MYANMAR_FAMILIES: &[&str] = &["Myanmar Sangam MN", "Myanmar MN", "Myan
 /// Georgian-capable families: craft-fonts and Linux (Noto), Windows (Sylfaen), macOS (".SF Georgian",
 /// a hidden system face). Georgian in a font without Mkhedruli glyphs falls back to these.
 pub const GEORGIAN_FAMILIES: &[&str] = &["Noto Sans Georgian", "Noto Serif Georgian", "Sylfaen", ".SF Georgian"];
+/// Ethiopic-capable families: Linux (Noto, and SIL's Abyssinica from `fonts-sil-abyssinica`), macOS
+/// ("Kefa III" on current releases, "Kefa" on older ones) and Windows (Ebrima from Windows 8, Nyala
+/// before it). Ethiopic in a font without Ge'ez
+/// glyphs had no candidate to fall back to and drew .notdef boxes (#18046).
+pub const ETHIOPIC_FAMILIES: &[&str] = &["Noto Sans Ethiopic", "Noto Serif Ethiopic", "Abyssinica SIL", "Kefa III", "Kefa", "Ebrima", "Nyala"];
 /// Indic-script families for document text. Windows has `Nirmala UI` for all nine scripts (from
 /// Windows 8); macOS has the Kohinoor and Sangam MN families; Linux has Noto Sans. Indic text in a
 /// font without these glyphs had no candidate to fall back to and drew .notdef boxes (#218).
@@ -132,6 +140,7 @@ pub fn fallback_candidates(order: &[crate::cjk::CjkScript; 4]) -> Vec<&'static s
     v.extend_from_slice(LAO_FAMILIES);
     v.extend_from_slice(MYANMAR_FAMILIES);
     v.extend_from_slice(GEORGIAN_FAMILIES);
+    v.extend_from_slice(ETHIOPIC_FAMILIES);
     for fams in INDIC_FAMILIES {
         for f in *fams {
             // Nirmala UI covers all nine scripts and is listed by each; probe it once.
@@ -190,6 +199,22 @@ pub struct FaceInfo {
     pub font_axes: Vec<FontAxis>,
     /// The named instances of a variable face, in font order.
     pub instances: Vec<NamedInstance>,
+    /// Each named instance's PostScript name, in the same order ([`instance_postscript_names`]); `None` for an
+    /// instance that has none and whose subfamily name gives none to derive.
+    pub instance_postscript_names: Vec<Option<String>>,
+}
+
+impl FaceInfo {
+    /// Whether the face has this weight and slant: as its own, or on a variable face's weight axis.
+    fn spans(&self, weight: u16, italic: bool) -> bool {
+        let on_axis = || self.axes.iter().any(|(tag, min, _, max)| tag == "wght" && (*min..=*max).contains(&f32::from(weight)));
+        self.italic == italic && (self.weight.round() as u16 == weight || on_axis())
+    }
+
+    /// Whether `ps` is the face's own PostScript name or that of one of its named instances.
+    pub(crate) fn has_postscript_name(&self, ps: &str) -> bool {
+        self.postscript_name.as_deref() == Some(ps) || self.instance_postscript_names.iter().flatten().any(|n| n == ps)
+    }
 }
 
 /// Result of a PostScript-name lookup.
@@ -202,6 +227,17 @@ pub struct ResolvedFont {
     pub exact: bool,
 }
 
+/// A named instance of a variable face, as a style name finds it ([`FontDb::named_style_instance`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StyleInstance {
+    pub weight: u16,
+    pub italic: bool,
+    /// The instance's value on a width axis, if the face has one.
+    pub width: Option<f32>,
+    /// The instance's value on a slant axis, unless it is upright.
+    pub slant: Option<f32>,
+}
+
 pub struct FontDb {
     pub(crate) fcx: FontContext,
     system_loaded: bool,
@@ -212,15 +248,26 @@ pub struct FontDb {
     /// [`Self::fallback_stack`] (#1909). Off, only the default family shapes the text.
     missing_glyph_protection: bool,
     face_cache: HashMap<String, Vec<FaceInfo>>,
+    /// Answers of [`Self::family_draws_face`] by (family, PostScript name, weight, italic): the
+    /// type controls ask on every frame. Cleared with `face_cache`.
+    draws_cache: HashMap<(String, String, u16, bool), bool>,
+    pub(crate) match_cache: Option<Box<crate::match_font::MatchCache>>,
     /// Each family's [`crate::FamilyTraits`] (font menu filters), filled lazily; `None` for a
     /// family whose fonts can't be read.
     traits_cache: HashMap<String, Option<crate::FamilyTraits>>,
-    face_aliases: HashMap<(String, usize), String>,
+    face_aliases: HashMap<(String, usize, bool), String>,
     /// This is the shared engine's database: registrations also move [`shared_generation`].
     shared: bool,
-    /// The installed font files registered, by canonical path.
+    /// The installed font files known, registered or [waiting](Self::waiting), by [`file_key`].
     #[cfg(not(target_arch = "wasm32"))]
     installed: HashSet<std::path::PathBuf>,
+    /// The installed fonts known by name whose files are not registered yet.
+    #[cfg(not(target_arch = "wasm32"))]
+    waiting: waiting::WaitingFonts,
+    /// The Catalog to read the rest of the installed fonts from ([`Self::ask_font_service`]), while
+    /// only those of the [`folder_catalog`] were read.
+    #[cfg(not(target_arch = "wasm32"))]
+    unasked: Option<Arc<Catalog>>,
     /// The [`Catalog::generation`] the installed fonts were last read at.
     #[cfg(not(target_arch = "wasm32"))]
     catalog_seen: u64,
@@ -231,13 +278,41 @@ pub struct FontDb {
 #[cfg(not(target_arch = "wasm32"))]
 pub struct InstalledUpdate {
     generation: u64,
-    /// (canonical path, path) of each new file.
+    /// ([`file_key`], path) of each new file.
     files: Vec<(std::path::PathBuf, std::path::PathBuf)>,
     /// New faces without a file (a suitcase font).
     unfiled: Vec<craft_font_catalog::FaceInfo>,
     /// The families text lays out differently with once the update is applied: those of the new
     /// faces (legacy names too, as PSD files give them) and those removed.
     pub families: Vec<String>,
+}
+
+/// Check the glyphs for a cluster after the same offset-preserving casing that layout applies.
+fn covers_grapheme(grapheme: &str, uppercase: bool, nominal: impl Fn(char) -> bool, variant: impl Fn(char, char) -> Option<MapVariant>) -> bool {
+    let covered = |ch, selector: Option<char>| {
+        let Some(selector) = selector else { return nominal(ch) };
+        match variant(ch, selector) {
+            Some(MapVariant::UseDefault) => nominal(ch),
+            Some(MapVariant::Variant(glyph)) => glyph.to_u32() != 0,
+            None => nominal(ch) && nominal(selector),
+        }
+    };
+    let mut chars = grapheme.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let selector = chars.next_if(|&next| matches!(next, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}'));
+        let mapped = uppercase.then(|| ch.to_uppercase()).filter(|upper| upper.clone().map(char::len_utf8).sum::<usize>() == ch.len_utf8());
+        let supported = if let Some(upper) = mapped {
+            // After an expansion the selector follows the last character, just as in layout.
+            let count = upper.clone().count();
+            upper.enumerate().all(|(i, ch)| covered(ch, selector.filter(|_| i + 1 == count)))
+        } else {
+            covered(ch, selector)
+        };
+        if !supported {
+            return false;
+        }
+    }
+    true
 }
 
 impl Default for FontDb {
@@ -257,11 +332,17 @@ impl FontDb {
             fallbacks: Vec::new(),
             missing_glyph_protection: true,
             face_cache: HashMap::new(),
+            draws_cache: HashMap::new(),
+            match_cache: None,
             traits_cache: HashMap::new(),
             face_aliases: HashMap::new(),
             shared: false,
             #[cfg(not(target_arch = "wasm32"))]
             installed: HashSet::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            waiting: waiting::WaitingFonts::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            unasked: None,
             #[cfg(not(target_arch = "wasm32"))]
             catalog_seen: 0,
         };
@@ -292,8 +373,14 @@ impl FontDb {
         db
     }
 
-    /// Registers the installed fonts of the [`installed_catalog`] (its first scan finishes here).
-    /// Font files are memory-mapped lazily by fontique when a face is first used.
+    /// Takes in the installed fonts by name; a family's files are registered when the family is
+    /// first asked for ([`Self::register_waiting`]).
+    ///
+    /// The fonts come from the [`installed_catalog`] (its first scan finishes here). On Windows,
+    /// where that scan spends most of its time asking DirectWrite and GDI for their files, a
+    /// process whose Catalog has not been scanned reads the font folders and the registry's list
+    /// first, and the rest once a text needs it ([`Self::ask_font_service`]): a command that draws
+    /// one text in an installed font never waits for the font service (#27729).
     pub fn load_system_fonts(&mut self) {
         if self.system_loaded {
             return;
@@ -308,28 +395,152 @@ impl FontDb {
             {
                 let _ = installed_catalog().add_file(&path, Source::App, &Limits::default());
             }
-            self.load_installed(installed_catalog());
+            if cfg!(windows) && !CATALOG_STARTED.load(Ordering::Relaxed) && installed_catalog().generation() == 0 {
+                self.load_folder_fonts(folder_catalog(), Arc::clone(installed_catalog()));
+            } else {
+                self.load_installed(installed_catalog());
+            }
         }
     }
 
-    /// Registers the installed fonts of `catalog` (waits for its first scan).
+    /// [`Self::load_installed`] from the fonts in the font `folders`, before the font service is
+    /// asked through `all`.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn load_folder_fonts(&mut self, folders: &Catalog, all: Arc<Catalog>) {
+        self.load_installed(folders);
+        // The generations compared from here on are those of `all`, which was not read.
+        self.catalog_seen = 0;
+        self.unasked = Some(all);
+    }
+
+    /// Takes in the installed fonts only the font service knows (fonts a font manager or a Store app
+    /// activates from its own folder), if they weren't yet. Everything the folders can't answer for
+    /// certain comes here first: a family or face they lack, a character the default family lacks,
+    /// and lists of families or faces. Whether it asked, so the caller looks again.
+    pub(crate) fn ask_font_service(&mut self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(all) = self.unasked.take() {
+            // The files not registered yet are grouped anew, so a family's files from both sources
+            // register in the Catalog's order.
+            for path in self.waiting.files() {
+                self.installed.remove(&file_key(path));
+            }
+            self.load_installed(&all);
+            self.fonts_changed();
+            return true;
+        }
+        false
+    }
+
+    /// Moves the generations that layouts and font lists are cached under.
+    fn fonts_changed(&self) {
+        GENERATION.fetch_add(1, Ordering::Relaxed);
+        if self.shared {
+            SHARED_GENERATION.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Takes in the installed fonts of `catalog` (waits for its first scan).
     #[cfg(not(target_arch = "wasm32"))]
     fn load_installed(&mut self, catalog: &Catalog) {
         // After the first scan, so the faces read below are of this generation or newer.
         let _ = catalog.faces();
         self.catalog_seen = catalog.generation();
         let faces = catalog.faces();
-        // One call per file: fontique's directory scan is much slower on large folders.
-        for path in new_font_files(faces.iter().filter(|f| is_installed_face(f)), &mut self.installed) {
-            self.fcx.collection.load_fonts_from_paths([path]);
-        }
+        let files = new_font_files(faces.iter().filter(|f| is_installed_face(f)), &mut self.installed);
+        // With the versions the Catalog lists once: registering a file adds every face in it.
+        self.waiting = waiting::WaitingFonts::new(files, &catalog.faces_with_versions());
         // Faces without a file (a suitcase font, added bytes) load from the Catalog. The
         // Catalog is the source, so they register without the mirror back into it.
         self.register_unfiled(catalog, faces.iter().filter(|f| is_installed_face(f) && f.path.is_none()));
         self.ps_cache.clear();
         self.face_cache.clear();
+        self.draws_cache.clear();
         self.traits_cache.clear();
         self.refresh_generics();
+    }
+
+    /// Makes family `name` ready for a lookup in the collection: registers its installed files, asking
+    /// the font service when the font folders don't have it. Every lookup goes through here first
+    /// ([`Self::family_info`], [`Self::has_family`]).
+    fn prepare_family(&mut self, name: &str) {
+        self.register_waiting(name);
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.unasked.is_some() && !name.is_empty() && self.fcx.collection.family_id(name).is_none() {
+            self.ask_font_service();
+            self.register_waiting(name);
+        }
+    }
+
+    /// Registers the installed files that hold family `name`, if they still wait. The database
+    /// already lists the family, so no cache or generation changes.
+    fn register_waiting(&mut self, name: &str) {
+        #[cfg(not(target_arch = "wasm32"))]
+        for path in self.waiting.take(name) {
+            self.register_file(path);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = name;
+    }
+
+    /// Registers every installed file that still waits, in the Catalog's order. The database
+    /// already lists their families, so no cache or generation changes.
+    fn register_all_waiting(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        for path in self.waiting.take_all() {
+            self.register_file(path);
+        }
+    }
+
+    /// Registers one installed font file.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn register_file(&mut self, path: std::path::PathBuf) {
+        // One call per file: fontique's directory scan is much slower on large folders.
+        self.fcx.collection.load_fonts_from_paths([path]);
+    }
+
+    /// The collection's family `name`, its installed files registered.
+    pub(crate) fn family_info(&mut self, name: &str) -> Option<FamilyInfo> {
+        self.prepare_family(name);
+        self.fcx.collection.family_by_name(name)
+    }
+
+    /// Registers what shaping `text` may draw missing characters with: the installed faces of the
+    /// default family, which comes first in the [`Self::fallback_stack`], and the rest of the stack
+    /// unless every face of the default family has every character (shaping then never gets past it),
+    /// or Missing Glyph Protection is off (shaping then uses the default family only).
+    pub(crate) fn register_fallbacks_for(&mut self, text: &str) {
+        self.register_waiting(DEFAULT_FAMILY);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if !self.missing_glyph_protection {
+                return;
+            }
+            let settled = self.unasked.is_none() && !self.fallbacks.iter().any(|f| self.waiting.lists(f));
+            if settled || self.default_family_covers(text) {
+                return;
+            }
+            self.ask_font_service();
+            // The service can know more faces of it.
+            self.register_waiting(DEFAULT_FAMILY);
+            for family in self.fallbacks.clone() {
+                self.register_waiting(&family);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = text;
+    }
+
+    /// Whether every face of the default family has a glyph for every character of `text`.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn default_family_covers(&mut self, text: &str) -> bool {
+        let Some(info) = self.fcx.collection.family_by_name(DEFAULT_FAMILY) else { return false };
+        info.fonts().iter().all(|face| {
+            let Some(data) = face.load(Some(&mut self.fcx.source_cache)) else { return false };
+            let Ok(font) = skrifa::FontRef::from_index(data.as_ref(), face.index()) else { return false };
+            let cmap = font.charmap();
+            text.chars().all(|c| c.is_ascii_control() || cmap.map(c).is_some_and(|g| g.to_u32() != 0))
+        })
     }
 
     /// Registers `faces` (faces without a file) from the bytes `catalog` loads, each blob once.
@@ -353,6 +564,9 @@ impl FontDb {
     /// [`InstalledUpdate::families`] all the same.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn installed_update(&self) -> Option<InstalledUpdate> {
+        if !self.system_loaded {
+            return None;
+        }
         self.installed_update_in(installed_catalog())
     }
 
@@ -375,7 +589,7 @@ impl FontDb {
             let new = match &face.path {
                 Some(path) if is_private_font_path(path) => false,
                 Some(path) => {
-                    let key = path.canonicalize().unwrap_or_else(|_| path.clone());
+                    let key = file_key(path);
                     let new = !self.installed.contains(&key);
                     if new && new_keys.insert(key.clone()) {
                         update.files.push((key, path.clone()));
@@ -411,22 +625,26 @@ impl FontDb {
     #[cfg(not(target_arch = "wasm32"))]
     fn apply_installed_in(&mut self, catalog: &Catalog, update: InstalledUpdate) {
         self.catalog_seen = self.catalog_seen.max(update.generation);
+        // Read since generation 0, the update holds what the font service knows too.
+        self.unasked = None;
         if update.files.is_empty() && update.unfiled.is_empty() {
             return;
         }
+        // The files a family already had come before its new ones.
+        for family in &update.families {
+            self.register_waiting(family);
+        }
         for (key, path) in update.files {
-            self.fcx.collection.load_fonts_from_paths([path]);
+            self.register_file(path);
             self.installed.insert(key);
         }
         self.register_unfiled(catalog, update.unfiled.iter());
         self.ps_cache.clear();
         self.face_cache.clear();
+        self.draws_cache.clear();
         self.traits_cache.clear();
         self.refresh_generics();
-        GENERATION.fetch_add(1, Ordering::Relaxed);
-        if self.shared {
-            SHARED_GENERATION.fetch_add(1, Ordering::Relaxed);
-        }
+        self.fonts_changed();
     }
 
     /// Registers font data (TTF/OTF, or every face of a TTC/OTC). Returns the family names added.
@@ -465,6 +683,16 @@ impl FontDb {
         let Some(blob) = sanitize_font_blob(blob) else {
             return Vec::new();
         };
+        // The installed files of the same family come before these bytes. An override family is a
+        // private alias no installed file can have, so only files already waiting under it register.
+        match family {
+            Some(family) => self.register_waiting(family),
+            None => {
+                for name in family_names(blob.as_ref()) {
+                    self.prepare_family(&name);
+                }
+            }
+        }
         let added = self.fcx.collection.register_fonts(blob, family.map(|f| FontInfoOverride { family_name: Some(f), ..Default::default() }));
         let mut names = Vec::new();
         for (id, _) in added {
@@ -480,12 +708,10 @@ impl FontDb {
         names.sort_by_key(|n| (is_hidden_family(n), n.to_lowercase()));
         self.ps_cache.clear();
         self.face_cache.clear();
+        self.draws_cache.clear();
         self.traits_cache.clear();
         self.refresh_generics();
-        GENERATION.fetch_add(1, Ordering::Relaxed);
-        if self.shared {
-            SHARED_GENERATION.fetch_add(1, Ordering::Relaxed);
-        }
+        self.fonts_changed();
         names
     }
 
@@ -493,19 +719,12 @@ impl FontDb {
     /// [`shared_generation`], since its fonts replace whatever caches saw before.
     pub(crate) fn mark_shared(&mut self) {
         self.shared = true;
-        // The bundled and craft fonts were registered before the database was shared, so they
-        // reach the Catalog here, once.
-        let limits = Limits::default();
-        for (_, bytes) in BUNDLED {
-            let _ = catalog().add_bytes(bytes.to_vec(), Source::Bundled, &limits);
-        }
-        for f in crate::craft_fonts::CRAFT_FONTS {
-            let _ = catalog().add_bytes(f.bytes.to_vec(), Source::Bundled, &limits);
-        }
         SHARED_GENERATION.fetch_add(1, Ordering::Relaxed);
     }
 
     fn refresh_generics(&mut self) {
+        // Registration can change both the candidate list and which face an existing name draws.
+        self.match_cache = None;
         let c = &mut self.fcx.collection;
         if let Some(inter) = c.family_id(DEFAULT_FAMILY) {
             for g in [GenericFamily::SansSerif, GenericFamily::Serif, GenericFamily::SystemUi, GenericFamily::UiSansSerif] {
@@ -521,11 +740,20 @@ impl FontDb {
                 }
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let waiting = &self.waiting;
+        let mut known = |family: &str| {
+            #[cfg(not(target_arch = "wasm32"))]
+            if waiting.lists(family) {
+                return true;
+            }
+            c.family_id(family).is_some()
+        };
         let order = crate::cjk::ui_script_order();
-        self.fallbacks = fallback_candidates(&order).into_iter().filter(|f| c.family_id(f).is_some()).map(str::to_string).collect();
+        self.fallbacks = fallback_candidates(&order).into_iter().filter(|f| known(f)).map(str::to_string).collect();
         // Served fonts that are a script's fallback (the manifest's `scripts`), once they arrived.
         for f in crate::served::script_fallback_families() {
-            if c.family_id(&f).is_some() && !self.fallbacks.contains(&f) {
+            if known(&f) && !self.fallbacks.contains(&f) {
                 self.fallbacks.push(f);
             }
         }
@@ -540,7 +768,10 @@ impl FontDb {
 
     /// Preferences ▸ Type ▸ Missing Glyph Protection, applied by the engine's `apply_prefs`.
     pub fn set_missing_glyph_protection(&mut self, on: bool) {
-        self.missing_glyph_protection = on;
+        if self.missing_glyph_protection != on {
+            self.match_cache = None;
+            self.missing_glyph_protection = on;
+        }
     }
 
     /// Is missing glyph protection on?
@@ -548,10 +779,46 @@ impl FontDb {
         self.missing_glyph_protection
     }
 
+    /// The installed fallback family for a typed grapheme missing from the selected face.
+    /// A face that is unavailable may still be loading, so do not persist a substitute for it.
+    pub fn typing_fallback(&mut self, style: &photocraft_doc::text::CharStyle, grapheme: &str) -> Option<String> {
+        if !self.missing_glyph_protection || grapheme.is_empty() || grapheme.chars().any(char::is_control) {
+            return None;
+        }
+        let mut selected = style.clone();
+        if selected.font_family.is_empty() {
+            selected.font_family = DEFAULT_FAMILY.to_owned();
+        }
+        self.select_named_face(&mut selected);
+        if self.face_covers(&selected.font_family, selected.weight, selected.italic, selected.caps, grapheme)? {
+            return None;
+        }
+        self.ask_font_service();
+        let families: Vec<_> = self.fallback_stack().map(str::to_owned).collect();
+        families.into_iter().find(|family| self.face_covers(family, style.weight, style.italic, style.caps, grapheme) == Some(true))
+    }
+
+    /// Check the face that CSS weight and slant select, rather than guessing from the family name.
+    fn face_covers(&mut self, family: &str, weight: u16, italic: bool, caps: Caps, grapheme: &str) -> Option<bool> {
+        let family = self.family_info(family)?;
+        let slant = if italic { FontStyle::Italic } else { FontStyle::Normal };
+        let face = family.match_font(FontWidth::default(), slant, FontWeight::new(weight.clamp(1, 1000) as f32), true)?;
+        let data = face.load(Some(&mut self.fcx.source_cache))?;
+        let font = skrifa::FontRef::from_index(data.as_ref(), face.index()).ok()?;
+        let uppercase = caps == Caps::AllCaps || (caps == Caps::SmallCaps && !Self::has_gsub_feature(&font, Tag::new(b"smcp")));
+        let cmap = font.charmap();
+        Some(covers_grapheme(grapheme, uppercase, |ch| cmap.map(ch).is_some_and(|id| id.to_u32() != 0), |ch, selector| cmap.map_variant(ch, selector)))
+    }
+
     /// All family names, sorted.
     pub fn families(&mut self) -> Vec<String> {
+        self.ask_font_service();
+        // The collection lists only what it could load: a file it rejects (a font without a
+        // character map, an empty suitcase font) must not be listed by its catalog name.
+        self.register_all_waiting();
         // Private system faces (a leading '.', e.g. macOS ".SF NS") are hidden, as in Photoshop.
-        let mut v: Vec<String> = self.fcx.collection.family_names().filter(|n| !is_hidden_family(n)).map(str::to_string).collect();
+        let mut v: Vec<String> = self.fcx.collection.family_names().map(str::to_string).collect();
+        v.retain(|n| !is_hidden_family(n));
         v.sort_by_key(|s| s.to_lowercase());
         v.dedup();
         v
@@ -565,7 +832,7 @@ impl FontDb {
     pub fn localized_family_names(&mut self) -> HashMap<String, String> {
         let mut out = HashMap::new();
         for family in self.families() {
-            let Some(info) = self.fcx.collection.family_by_name(&family) else {
+            let Some(info) = self.family_info(&family) else {
                 continue;
             };
             let Some(face) = info.fonts().first() else {
@@ -589,6 +856,7 @@ impl FontDb {
     }
 
     pub fn has_family(&mut self, name: &str) -> bool {
+        self.prepare_family(name);
         self.fcx.collection.family_id(name).is_some()
     }
 
@@ -598,19 +866,102 @@ impl FontDb {
     /// regular face can lack a feature that its italic or bold sibling has (or vice versa).
     pub(crate) fn selected_face_has_feature(&mut self, family: &str, weight: u16, italic: bool, feature: Tag) -> bool {
         let family = if family.is_empty() || !self.has_family(family) { DEFAULT_FAMILY } else { family };
-        let Some(info) = self.fcx.collection.family_by_name(family) else {
+        let Some((blob, index)) = self.matched_face(family, weight, italic) else {
             return false;
         };
+        let Ok(font) = skrifa::FontRef::from_index(blob.as_ref(), index) else {
+            return false;
+        };
+        Self::has_gsub_feature(&font, feature)
+    }
+
+    /// The data and collection index of the face of `family` that CSS weight and slant select.
+    fn matched_face(&mut self, family: &str, weight: u16, italic: bool) -> Option<(Blob<u8>, u32)> {
+        // The bundled default family is complete: a weight or slant it lacks draws the nearest face.
+        if family != DEFAULT_FAMILY && !self.known_faces(family).iter().any(|f| f.spans(weight, italic)) {
+            self.ask_font_service();
+        }
+        let info = self.family_info(family)?;
         let style = if italic { FontStyle::Italic } else { FontStyle::Normal };
-        let Some(font) = info.match_font(FontWidth::default(), style, FontWeight::new(weight.clamp(1, 1000) as f32), true) else {
+        let font = info.match_font(FontWidth::default(), style, FontWeight::new(weight.clamp(1, 1000) as f32), true)?;
+        let blob = font.load(Some(&mut self.fcx.source_cache))?;
+        Some((blob, font.index()))
+    }
+
+    /// The OpenType features the face of the character run at character `ci` of `layer` offers to that character:
+    /// the face's features for the script of the text at `ci` and the run's language, falling back to the script's
+    /// default language system, or every feature the face lists for a run with no language (#18314). Past the end it
+    /// reads the last run and the script of the text before the end. The face is the one layout draws the run with,
+    /// PostScript names included. `None` when the run's family is not available (a missing font), its face can't be
+    /// read, or the face does not draw the character that decides the script (a fallback face does, which is not
+    /// read): what the face offers is unknown then.
+    pub fn opentype_features_at(&mut self, layer: &photocraft_doc::TextLayer, ci: usize) -> Option<crate::opentype_features::AvailableFeatures> {
+        self.opentype_features_over(layer, Some([ci, ci]))
+    }
+
+    /// What a command that formats the characters `range` (character indices; `None`: the whole layer) of `layer`
+    /// can apply: the features each run in it offers ([`Self::opentype_features_at`]), merged, for the scripts of
+    /// the text in it too: one style run can hold text of several scripts, which the shaper sets through different
+    /// script tables, and a layer holds runs of different languages. A range with no characters reads the run at its
+    /// position. `None` when what any of them offers is unknown (see `opentype_features_at`).
+    pub fn opentype_features_over(
+        &mut self,
+        layer: &photocraft_doc::TextLayer,
+        range: Option<[usize; 2]>,
+    ) -> Option<crate::opentype_features::AvailableFeatures> {
+        let text = &layer.text;
+        let mut merged: Option<crate::opentype_features::AvailableFeatures> = None;
+        for (style, lo, hi) in crate::opentype_features::covered_runs(layer, range) {
+            let (blob, index) = self.drawn_face(&style)?;
+            let font = skrifa::FontRef::from_index(blob.as_ref(), index).ok()?;
+            // The script comes from the text around each position, not from the run's first letter.
+            let mut positions = vec![lo];
+            positions.extend(crate::opentype_features::script_starts(text, lo, hi).into_iter().filter(|at| *at != lo));
+            for at in positions {
+                let found = crate::opentype_features::features_if_covered(&font, text, at, style.language.as_deref())?;
+                match &mut merged {
+                    Some(all) => all.merge(&found),
+                    None => merged = Some(found),
+                }
+            }
+        }
+        merged
+    }
+
+    /// The data and collection index of the face layout draws a run of `style` with: the family that holds its
+    /// PostScript face first, then the face the style names (#18314). `None` for a family that is not installed.
+    fn drawn_face(&mut self, style: &photocraft_doc::text::CharStyle) -> Option<(Blob<u8>, u32)> {
+        let mut style = style.clone();
+        crate::layout::adopt_postscript_face(self, &mut style);
+        if style.font_family.is_empty() {
+            style.font_family = DEFAULT_FAMILY.to_owned();
+        }
+        if !self.has_family(&style.font_family) {
+            return None;
+        }
+        self.select_named_face(&mut style);
+        self.matched_face(&style.font_family, style.weight, style.italic)
+    }
+
+    /// Whether the face a character style selects has the OpenType GSUB feature `tag` (four ASCII
+    /// characters, e.g. `"expt"`); `false` for any other tag.
+    pub fn style_has_feature(&mut self, style: &photocraft_doc::text::CharStyle, tag: &str) -> bool {
+        let Ok(bytes) = <[u8; 4]>::try_from(tag.as_bytes()) else {
             return false;
         };
-        let Some(blob) = font.load(Some(&mut self.fcx.source_cache)) else {
+        if !tag.is_ascii() {
             return false;
-        };
-        let Ok(font) = skrifa::FontRef::from_index(blob.as_ref(), font.index()) else {
-            return false;
-        };
+        }
+        let tag = Tag::new(&bytes);
+        // The face layout draws the run with, which CSS weight and slant alone may not name (#27104).
+        match self.drawn_face(style) {
+            Some((blob, index)) => skrifa::FontRef::from_index(blob.as_ref(), index).is_ok_and(|font| Self::has_gsub_feature(&font, tag)),
+            // A family that is not installed: the default family stands in.
+            None => self.selected_face_has_feature(&style.font_family, style.weight, style.italic, tag),
+        }
+    }
+
+    fn has_gsub_feature(font: &skrifa::FontRef<'_>, feature: Tag) -> bool {
         font.gsub()
             .ok()
             .and_then(|gsub| gsub.feature_list().ok())
@@ -619,10 +970,17 @@ impl FontDb {
 
     /// Faces of a family, preserving names even when multiple faces share CSS attributes.
     pub fn faces(&mut self, family: &str) -> Vec<FaceInfo> {
+        self.ask_font_service();
+        self.known_faces(family)
+    }
+
+    /// [`Self::faces`] without asking the font service for more faces of a family the font folders
+    /// have. For a caller that looks for one face and asks when it is not among these.
+    pub(crate) fn known_faces(&mut self, family: &str) -> Vec<FaceInfo> {
         if let Some(faces) = self.face_cache.get(family) {
             return faces.clone();
         }
-        let Some(info) = self.fcx.collection.family_by_name(family) else {
+        let Some(info) = self.family_info(family) else {
             return Vec::new();
         };
         let faces: Vec<_> = info
@@ -644,6 +1002,7 @@ impl FontDb {
                     axes: f.axes().iter().map(|a| (a.tag.to_string(), a.min, a.default, a.max)).collect(),
                     font_axes: blob.as_ref().map_or_else(Vec::new, |b| read_axes(b.as_ref(), f.index())),
                     instances: blob.as_ref().map_or_else(Vec::new, |b| read_named_instances(b.as_ref(), f.index())),
+                    instance_postscript_names: font.as_ref().map_or_else(Vec::new, instance_postscript_names),
                 }
             })
             .collect();
@@ -659,7 +1018,7 @@ impl FontDb {
             return t.clone();
         }
         let traits = (|| {
-            let info = self.fcx.collection.family_by_name(family)?;
+            let info = self.family_info(family)?;
             let face = info.fonts().iter().min_by_key(|f| (!matches!(f.style(), FontStyle::Normal), (f.weight().value() - 400.0).abs() as u32))?.clone();
             let blob = face.load(Some(&mut self.fcx.source_cache))?;
             let font = skrifa::FontRef::from_index(blob.as_ref(), face.index()).ok()?;
@@ -669,9 +1028,59 @@ impl FontDb {
         traits
     }
 
+    /// The PostScript name for an exact weight and slant. A matching explicit style takes precedence even if
+    /// that face has no PostScript name. Otherwise prefer Regular when styles share the requested attributes.
+    pub fn postscript_at_weight(&mut self, family: &str, weight: u16, italic: bool, requested_style: Option<&str>) -> Option<String> {
+        self.face_at_weight(family, weight, italic, requested_style).and_then(|face| face.postscript_name)
+    }
+
+    /// The installed face at an exact weight and slant, preferring the requested style, then Regular.
+    pub fn face_at_weight(&mut self, family: &str, weight: u16, italic: bool, requested_style: Option<&str>) -> Option<FaceInfo> {
+        let named = |face: &FaceInfo| requested_style.is_none_or(|name| face.style.eq_ignore_ascii_case(name));
+        let pick = |faces: Vec<FaceInfo>| {
+            faces
+                .into_iter()
+                .filter(|face| face.italic == italic && face.weight.round() as u16 == weight)
+                .min_by_key(|face| (!named(face), !face.style.eq_ignore_ascii_case("Regular")))
+        };
+        let face = pick(self.known_faces(family));
+        if face.as_ref().is_some_and(named) || !self.ask_font_service() { face } else { pick(self.known_faces(family)) }
+    }
+
     /// Resolve a menu style to its actual metadata instead of guessing from its spelling.
     pub fn named_face(&mut self, family: &str, style: &str) -> Option<FaceInfo> {
-        self.faces(family).into_iter().find(|f| f.style.eq_ignore_ascii_case(style))
+        let find = |faces: Vec<FaceInfo>| faces.into_iter().find(|f| f.style.eq_ignore_ascii_case(style));
+        let face = find(self.known_faces(family));
+        if face.is_some() || !self.ask_font_service() { face } else { find(self.known_faces(family)) }
+    }
+
+    /// Whether `family` has a face that draws a style naming the PostScript face `ps` at `weight`
+    /// and `italic` as stored: the face of that name, a variable face's named instance of that
+    /// name, or a face of that weight and slant (a variable face whose weight axis spans it
+    /// counts). A family with only other faces draws such text in a different face (#10142).
+    pub fn family_draws_face(&mut self, family: &str, ps: &str, weight: u16, italic: bool) -> bool {
+        let key = (family.to_string(), ps.to_string(), weight, italic);
+        if let Some(&draws) = self.draws_cache.get(&key) {
+            return draws;
+        }
+        let mut draws = self.family_draws_face_uncached(family, ps, weight, italic);
+        if !draws && self.ask_font_service() {
+            draws = self.family_draws_face_uncached(family, ps, weight, italic);
+        }
+        self.draws_cache.insert(key, draws);
+        draws
+    }
+
+    fn family_draws_face_uncached(&mut self, family: &str, ps: &str, weight: u16, italic: bool) -> bool {
+        let faces = self.known_faces(family);
+        if faces.iter().any(|f| f.postscript_name.as_deref() == Some(ps)) {
+            return true;
+        }
+        if faces.iter().any(|f| f.spans(weight, italic)) {
+            return true;
+        }
+        // The lookup rendering uses for a variable face's named instance.
+        self.named_instance(family, &faces, ps, NameMatch::LooseBySubfamily).is_some()
     }
 
     /// Select an exact face for shaping. Private aliases are runtime-only: the document keeps
@@ -682,14 +1091,26 @@ impl FontDb {
     /// ("Bahnschrift-LightCondensed"): that face is selected and the instance's axis values are
     /// added to the style's variations, keeping any axis the style sets itself (#8797). Faces are
     /// tried in this order: exact PostScript name, named instance, then style, weight and italic.
+    /// A static face found that way gives way to a variable face of the family when it is not at
+    /// the asked weight, or lacks a width the style sets ([`Self::weight_axis_face`], #27104).
     pub(crate) fn select_named_face(&mut self, style: &mut photocraft_doc::text::CharStyle) {
         let family = style.font_family.clone();
-        let faces = self.faces(&family);
+        // No family is the default one, drawn as it is: nothing to select or to ask for.
+        if family.is_empty() {
+            return;
+        }
+        let mut faces = self.known_faces(&family);
+        // The bundled default family is complete: a weight or slant it lacks (Inter has no bold or
+        // italic) draws the nearest face, so only a PostScript name it lacks asks.
+        let complete = family == DEFAULT_FAMILY && style.postscript_name.is_none();
+        if !complete && !holds_face(&faces, style) && self.ask_font_service() {
+            faces = self.known_faces(&family);
+        }
         let index = style.postscript_name.as_ref().and_then(|ps| faces.iter().position(|f| f.postscript_name.as_ref() == Some(ps)));
         // The named instance is tried before the style-and-weight fallback: a variable face's own
         // style ("Regular") can match a populated `font_style` and would drop the instance's axes.
         let instance = match (index, &style.postscript_name) {
-            (None, Some(ps)) => self.named_instance(&family, &faces, ps),
+            (None, Some(ps)) => self.named_instance(&family, &faces, ps, NameMatch::LooseBySubfamily),
             _ => None,
         };
         if let Some((_, axes)) = &instance {
@@ -707,37 +1128,184 @@ impl FontDb {
                     && f.italic == style.italic
             })
         });
-        let Some(index) = index else { return };
-        let Some(face) = faces.get(index) else { return };
-        let key = (family.clone(), index);
-        let alias = if let Some(alias) = self.face_aliases.get(&key) {
-            alias.clone()
-        } else {
-            let Some(info) = self.fcx.collection.family_by_name(&family) else { return };
-            let Some(font) = info.fonts().get(index) else { return };
-            let Some(blob) = font.load(Some(&mut self.fcx.source_cache)) else { return };
-            let Some(blob) = isolated_face(blob, font.index()) else { return };
-            let alias = format!(".PhotoCraft-face-{}-{index}", info.id().to_u64());
-            self.fcx.collection.register_fonts(blob, Some(FontInfoOverride { family_name: Some(&alias), ..Default::default() }));
-            self.face_aliases.insert(key, alias.clone());
-            alias
-        };
+        let face = index.and_then(|i| faces.get(i));
+        let italic = face.map_or(style.italic, |f| f.italic);
+        let variable = self.weight_axis_face(&family, style, italic, index);
+        // Shaping asks an upright face with a slant axis for +14, a backward slant that a
+        // forward-only axis clamps to upright: give it the axis' own forward slant.
+        if italic
+            && !style.variations.iter().any(|v| v.axis == "slnt")
+            && let Some(drawn) = variable.or_else(|| if index.is_none() { self.css_match(&family, style.weight, italic) } else { None })
+            && let Some(face) = faces.get(drawn).filter(|f| !f.italic && !f.axes.iter().any(|(tag, ..)| tag == "ital"))
+            && let Some((_, min, ..)) = face.axes.iter().find(|(tag, min, ..)| tag == "slnt" && *min < 0.0)
+        {
+            style.variations.push(photocraft_doc::text::FontVariation { axis: "slnt".into(), value: min.max(-14.0) });
+        }
+        // Shaping reads serif or sans from the family name, which an alias hides. A style that
+        // named no face kept that name before the variable face took over (#27104).
+        let serif = index.is_none() && crate::craft_fonts::is_serif_family(&family);
+        if let Some(variable) = variable
+            && let Some(alias) = self.face_alias(&family, variable, serif)
+        {
+            if let Some(index) = index
+                && !style.variations.iter().any(|v| v.axis == "wdth")
+                && let Some(width) = self.width_to_keep(&family, index)
+            {
+                style.variations.push(photocraft_doc::text::FontVariation { axis: "wdth".into(), value: width });
+            }
+            // The weight and slant stay as asked: shaping sets the face's axes from them.
+            style.font_family = alias;
+            style.italic = italic;
+            return;
+        }
+        let (Some(index), Some(face)) = (index, face) else { return };
+        let Some(alias) = self.face_alias(&family, index, false) else { return };
         style.font_family = alias;
         style.weight = face.weight.round() as u16;
-        style.italic = face.italic;
+        style.italic = italic;
+    }
+
+    /// The private family name under which face `index` of `family` is registered alone. With
+    /// `serif`, a name that [`crate::craft_fonts::is_serif_family`] reads as serif.
+    fn face_alias(&mut self, family: &str, index: usize, serif: bool) -> Option<String> {
+        let key = (family.to_string(), index, serif);
+        if let Some(alias) = self.face_aliases.get(&key) {
+            return Some(alias.clone());
+        }
+        let info = self.family_info(family)?;
+        let font = info.fonts().get(index)?;
+        let blob = isolated_face(font.load(Some(&mut self.fcx.source_cache))?, font.index())?;
+        let class = if serif { "-serif" } else { "" };
+        let alias = format!(".PhotoCraft-face-{}-{index}{class}", info.id().to_u64());
+        self.fcx.collection.register_fonts(blob, Some(FontInfoOverride { family_name: Some(&alias), ..Default::default() }));
+        self.face_aliases.insert(key, alias.clone());
+        Some(alias)
+    }
+
+    /// The face of `family` (index into its faces) that CSS matching picks for a weight and slant.
+    fn css_match(&mut self, family: &str, weight: u16, italic: bool) -> Option<usize> {
+        let slant = if italic { FontStyle::Italic } else { FontStyle::Normal };
+        self.family_info(family)?.match_index(FontWidth::default(), slant, FontWeight::new(f32::from(weight.clamp(1, 1000))), true)
+    }
+
+    /// The variable face of `family` that draws `style` when the face chosen for it cannot: `named`,
+    /// the face the style names, or without one the face CSS matching picks. CSS matching compares
+    /// nominal weights only, so beside static faces a variable face counts as its default weight and
+    /// loses to the static face nearest the asked one (#27104). The asked weight is the style's
+    /// `wght` axis value, else (for no named face) its weight. A
+    /// chosen face at that weight also gives way when the style, naming no face, sets a `wdth` value
+    /// that only the variable face reaches. The replacement draws the `wdth` and `slnt` values the
+    /// chosen face draws, a named instance's included. `None` keeps the chosen face: it draws both,
+    /// or no variable face of `italic`'s slant and that width and slant does better.
+    fn weight_axis_face(&mut self, family: &str, style: &photocraft_doc::text::CharStyle, italic: bool, named: Option<usize>) -> Option<usize> {
+        let axis_value = |tag: &str| style.variations.iter().find(|v| v.axis == tag).map(|v| v.value);
+        let weight = match (axis_value("wght"), named) {
+            (Some(w), _) => w,
+            (None, None) => f32::from(style.weight),
+            (None, Some(_)) => return None,
+        };
+        let chosen = named.or_else(|| self.css_match(family, style.weight, italic))?;
+        let info = self.family_info(family)?;
+        let fonts = info.fonts();
+        let chosen = fonts.get(chosen)?;
+        let reaches = |f: &FontInfo, tag: &str, value: f32| f.axes().iter().any(|a| a.tag == tag && (a.min..=a.max).contains(&value));
+        // A static face the style names has its own width; a width left on the style does not
+        // replace it. A variable face with a width axis is drawn at the style's value.
+        let width = axis_value("wdth").filter(|_| named.is_none() || chosen.axes().iter().any(|a| a.tag == "wdth"));
+        // The slant the chosen face draws through its axis.
+        let slant = axis_value("slnt").filter(|v| *v != 0.0 && reaches(chosen, "slnt", *v));
+        let at_width = |f: &FontInfo| width.is_none_or(|w| reaches(f, "wdth", w) || (f.width().percentage() - w).abs() < 0.5);
+        let at_weight = reaches(chosen, "wght", weight) || (chosen.weight().value() - weight).abs() < 0.01;
+        if at_weight && at_width(chosen) {
+            return None;
+        }
+        let slanted = |f: &FontInfo| !matches!(f.style(), FontStyle::Normal);
+        let slant_fits = |f: &FontInfo| slanted(f) == italic || (italic && (f.has_italic_axis() || f.has_slant_axis()));
+        let (index, face) = fonts
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| reaches(f, "wght", weight))
+            .filter(|(_, f)| slant_fits(f) || !slant_fits(chosen))
+            .filter(|(_, f)| slant.is_none_or(|s| reaches(f, "slnt", s) || (italic && slanted(f))))
+            .filter(|(_, f)| (width.is_some() && at_width(f)) || f.width() == chosen.width() || reaches(f, "wdth", chosen.width().percentage()))
+            // A width the chosen face draws is not given up for the weight.
+            .filter(|(_, f)| at_width(f) || !at_width(chosen))
+            .min_by_key(|(_, f)| (!at_width(f), slanted(f) != italic))?;
+        // A chosen face at the asked weight is only left for one that adds the asked width.
+        (!at_weight || at_width(face)).then_some(index)
+    }
+
+    /// Whether only a variable face of the style's family has the weight and width `style` asks for,
+    /// not the static face that matches it best. The style's PostScript name is not looked at.
+    pub fn needs_variable_face(&mut self, style: &photocraft_doc::text::CharStyle) -> bool {
+        self.weight_axis_face(&style.font_family, style, style.italic, None).is_some()
+    }
+
+    /// The width, in percent, of face `index` of `family` when it is not the normal width and a
+    /// variable face of the family can be set to it.
+    fn width_to_keep(&mut self, family: &str, index: usize) -> Option<f32> {
+        let info = self.family_info(family)?;
+        let width = info.fonts().get(index)?.width();
+        (width != FontWidth::default() && self.reaches_width(family, width.percentage())).then(|| width.percentage())
+    }
+
+    fn reaches_width(&mut self, family: &str, width: f32) -> bool {
+        self.faces(family).iter().any(|f| f.axes.iter().any(|(tag, min, _, max)| tag == "wdth" && (*min..=*max).contains(&width)))
+    }
+
+    /// The `wdth` and `slnt` axis values that keep the width and slant of the face or named instance
+    /// `ps` of `family` once the style no longer names it (its weight changed). Empty for a static
+    /// face of normal width, a name the family lacks, or a family with no variable face of that width.
+    pub fn named_shape_axes(&mut self, family: &str, ps: &str) -> Vec<(String, f32)> {
+        let faces = self.faces(family);
+        if let Some(index) = faces.iter().position(|f| f.postscript_name.as_deref() == Some(ps)) {
+            return self.width_to_keep(family, index).map(|width| ("wdth".to_string(), width)).into_iter().collect();
+        }
+        let axes = self.named_instance(family, &faces, ps, NameMatch::LooseBySubfamily).map(|(_, axes)| axes).unwrap_or_default();
+        axes.into_iter().filter(|(tag, value)| tag == "wdth" || (tag == "slnt" && *value != 0.0)).collect()
+    }
+
+    /// The named instance `style` of a variable face of `family`, for a style name no face has
+    /// ("Bold" beside static faces up to SemiBold), preferring the slant `italic`.
+    pub fn named_style_instance(&mut self, family: &str, style: &str, italic: bool) -> Option<StyleInstance> {
+        // An instance whose name is missing reads as an empty one.
+        if style.trim().is_empty() {
+            return None;
+        }
+        let mut found: Vec<StyleInstance> = Vec::new();
+        for face in self.faces(family) {
+            for instance in &face.instances {
+                if !instance.name.eq_ignore_ascii_case(style) {
+                    continue;
+                }
+                let axis = |tag: &[u8; 4]| instance.coordinates.iter().find(|(t, _)| t == tag).map(|(_, v)| *v);
+                found.push(StyleInstance {
+                    weight: axis(b"wght").unwrap_or(face.weight).clamp(1.0, 1000.0).round() as u16,
+                    italic: face.italic || axis(b"ital").is_some_and(|v| v >= 0.5) || axis(b"slnt").is_some_and(|v| v != 0.0),
+                    width: axis(b"wdth"),
+                    slant: axis(b"slnt").filter(|v| *v != 0.0),
+                });
+            }
+        }
+        found.into_iter().min_by_key(|i| i.italic != italic)
     }
 
     /// The variable face of `family` (index into `faces`) with a named instance whose PostScript
     /// name is `ps`, and that instance's axis values. An instance without a PostScript name of its
     /// own is named as Adobe Technical Note #5902 derives it: the variations prefix (name 25, else
     /// the family name) and the subfamily name without spaces, joined by a hyphen. Names compare
-    /// without punctuation or case, and the subfamily alone matches the part of `ps` after the
-    /// first hyphen, since the prefix a document stored can differ from the font's.
-    fn named_instance(&mut self, family: &str, faces: &[FaceInfo], ps: &str) -> Option<(usize, Vec<(String, f32)>)> {
-        let key = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect::<String>();
+    /// without punctuation or case, or, with [`NameMatch::Literal`], keeping the hyphen. With
+    /// [`NameMatch::LooseBySubfamily`], the subfamily alone also matches the part of `ps` after
+    /// the first hyphen, since the prefix a document stored can differ from the font's; that
+    /// holds only once the family is known, not in a search of every family.
+    fn named_instance(&mut self, family: &str, faces: &[FaceInfo], ps: &str, mode: NameMatch) -> Option<(usize, Vec<(String, f32)>)> {
+        let literal = mode == NameMatch::Literal;
+        let by_subfamily = mode == NameMatch::LooseBySubfamily;
+        let key = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric() || (literal && *c == '-')).map(|c| c.to_ascii_lowercase()).collect::<String>();
         let wanted = key(ps);
         let wanted_style = ps.split_once('-').map(|(_, s)| key(s));
-        let info = self.fcx.collection.family_by_name(family)?;
+        let join = if literal { "-" } else { "" };
+        let info = self.family_info(family)?;
         for (index, face) in info.fonts().iter().enumerate() {
             if faces.get(index).is_none_or(|f| f.axes.is_empty()) {
                 continue;
@@ -754,7 +1322,10 @@ impl FontDb {
                 let own = instance.postscript_name_id().and_then(name);
                 let matches = match own {
                     Some(own) => key(&own) == wanted,
-                    None => key(&prefix) + &key(&subfamily) == wanted || (!subfamily.is_empty() && wanted_style.as_deref() == Some(key(&subfamily).as_str())),
+                    None => {
+                        format!("{}{join}{}", key(&prefix), key(&subfamily)) == wanted
+                            || (by_subfamily && !subfamily.is_empty() && wanted_style.as_deref() == Some(key(&subfamily).as_str()))
+                    }
                 };
                 if matches {
                     let axes = font.axes().iter().map(|a| a.tag().to_string()).zip(instance.user_coords()).collect();
@@ -787,12 +1358,17 @@ impl FontDb {
         r
     }
 
+    /// The installed face whose PostScript name is `ps`, else the named instance of an installed
+    /// variable face that `ps` names. A PSD stores an instance's name as the font derives it,
+    /// with the variations prefix (name 25) the font declares: Google Fonts' variable fonts with an
+    /// italic companion give "JosefinSansRoman-Bold" for the family "Josefin Sans", which no face
+    /// has and the guessed family "Josefin Sans Roman" misses (#11527, #10265).
     fn find_exact(&mut self, ps: &str, family_guess: &str) -> Option<ResolvedFont> {
         let first_word = family_guess.split(' ').next().unwrap_or(family_guess).to_lowercase();
         let mut candidates = self.families();
         candidates.sort_by_key(|f| !f.to_lowercase().replace(' ', "").starts_with(&first_word));
-        for fam in candidates {
-            for face in self.faces(&fam) {
+        for fam in &candidates {
+            for face in self.faces(fam) {
                 let Some(name) = face.postscript_name else { continue };
                 let resolved = ResolvedFont { family: face.family, weight: face.weight.round() as u16, italic: face.italic, exact: true };
                 self.ps_cache.insert(name.clone(), Some(resolved.clone()));
@@ -801,8 +1377,36 @@ impl FontDb {
                 }
             }
         }
+        // A static face named exactly wins over an instance, so instances are searched after. A
+        // name that matches literally in any family wins over one that matches only once
+        // punctuation is dropped, which another installed family can also satisfy.
+        for mode in [NameMatch::Literal, NameMatch::Loose] {
+            for fam in &candidates {
+                let faces = self.faces(fam);
+                if faces.iter().all(|f| f.axes.is_empty()) {
+                    continue;
+                }
+                let Some((index, axes)) = self.named_instance(fam, &faces, ps, mode) else { continue };
+                let Some(face) = faces.get(index) else { continue };
+                let axis = |tag: &str| axes.iter().find(|(a, _)| a == tag).map(|(_, v)| *v);
+                let weight = axis("wght").unwrap_or(face.weight).clamp(1.0, 1000.0).round() as u16;
+                let italic = face.italic || axis("ital").is_some_and(|v| v >= 0.5) || axis("slnt").is_some_and(|v| v != 0.0);
+                return Some(ResolvedFont { family: face.family.clone(), weight, italic, exact: true });
+            }
+        }
         None
     }
+}
+
+/// How [`FontDb::named_instance`] compares a PostScript name with an instance's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NameMatch {
+    /// Ignoring case but keeping the hyphen.
+    Literal,
+    /// Ignoring case and punctuation.
+    Loose,
+    /// [`NameMatch::Loose`], and the subfamily alone matches the part after the first hyphen.
+    LooseBySubfamily,
 }
 
 /// Maximum faces and cumulative variation axes admitted from a single font blob.
@@ -864,6 +1468,47 @@ fn sanitize_font_blob(blob: Blob<u8>) -> Option<Blob<u8>> {
     }
 }
 
+/// Every family name, typographic or legacy, the faces in `bytes` give.
+fn family_names(bytes: &[u8]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for index in 0..u32::try_from(face_count(bytes)).unwrap_or(0) {
+        let Ok(font) = skrifa::FontRef::from_index(bytes, index) else { continue };
+        for id in [StringId::TYPOGRAPHIC_FAMILY_NAME, StringId::FAMILY_NAME] {
+            for name in font.localized_strings(id).map(|s| s.to_string()) {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+    }
+    names
+}
+
+/// The PostScript name of each named instance of `font`, in font order: the instance's own, or,
+/// without one, the name Technical Note #5902 derives: the variations prefix (name 25, else
+/// the typographic or legacy family name) and the subfamily name, each kept to ASCII letters and
+/// digits, joined by a hyphen ("Inter-ExtraLight"). [`FontDb::select_named_face`] finds the
+/// instance again by that name. A subfamily name with no ASCII letter or digit (a Japanese-only
+/// name) derives none (`None`): every such instance would get the same bare "Inter-".
+fn instance_postscript_names(font: &skrifa::FontRef<'_>) -> Vec<Option<String>> {
+    let name = |id: StringId| font.localized_strings(id).english_or_first().map(|s| s.to_string()).filter(|s| !s.is_empty());
+    let plain = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).collect::<String>();
+    let prefix = name(StringId::VARIATIONS_POSTSCRIPT_NAME_PREFIX)
+        .or_else(|| name(StringId::TYPOGRAPHIC_FAMILY_NAME))
+        .or_else(|| name(StringId::FAMILY_NAME))
+        .map(|p| plain(&p))
+        .unwrap_or_default();
+    font.named_instances()
+        .iter()
+        .map(|instance| {
+            instance.postscript_name_id().and_then(name).or_else(|| {
+                let subfamily = plain(&name(instance.subfamily_name_id()).unwrap_or_default());
+                (!subfamily.is_empty()).then(|| format!("{prefix}-{subfamily}"))
+            })
+        })
+        .collect()
+}
+
 /// Make a collection expose only the requested face without rewriting any font tables.
 /// TTC table offsets are absolute; changing its face directory preserves them verbatim.
 fn isolated_face(blob: Blob<u8>, index: u32) -> Option<Blob<u8>> {
@@ -885,7 +1530,8 @@ fn isolated_face(blob: Blob<u8>, index: u32) -> Option<Blob<u8>> {
     }
 }
 
-fn fallback_style(weight: f32, italic: bool) -> String {
+/// Standard subfamily label for a weight and slant when there is no installed face name.
+pub fn fallback_style(weight: f32, italic: bool) -> String {
     let name = match weight.round() as i32 {
         ..=150 => "Thin",
         151..=250 => "ExtraLight",
@@ -1025,19 +1671,60 @@ pub fn guess_from_postscript(ps: &str) -> ResolvedFont {
     ResolvedFont { family: family.trim().to_string(), weight, italic, exact: false }
 }
 
+/// Whether `faces` has the face `style` names (all it names of PostScript name, style name, weight and
+/// slant), so no other face of the family could be drawn instead.
+fn holds_face(faces: &[FaceInfo], style: &photocraft_doc::text::CharStyle) -> bool {
+    faces.iter().any(|f| {
+        style.postscript_name.as_ref().is_none_or(|ps| f.has_postscript_name(ps))
+            && (style.font_style.is_empty() || f.style.eq_ignore_ascii_case(&style.font_style))
+            && f.spans(style.weight, style.italic)
+    })
+}
+
+/// Set once the desktop app's Catalog scans on its own ([`start_catalog`]).
+#[cfg(not(target_arch = "wasm32"))]
+static CATALOG_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The fonts in the machine's font folders, the suite's font store and Windows' registry list,
+/// without those only the font service knows ([`FontDb::load_system_fonts`]).
+#[cfg(not(target_arch = "wasm32"))]
+fn folder_catalog() -> &'static Catalog {
+    static FOLDERS: std::sync::OnceLock<Catalog> = std::sync::OnceLock::new();
+    FOLDERS.get_or_init(|| Catalog::new(FontEnv::from_process()).with_font_service(false).with_registry(true))
+}
+
+/// What tells one installed file from another: its real path. On Windows, where resolving a path
+/// opens the file, the path the Catalog gives, which lists each real file once.
+#[cfg(not(target_arch = "wasm32"))]
+fn file_key(path: &std::path::Path) -> std::path::PathBuf {
+    if cfg!(windows) { path.to_string_lossy().to_lowercase().into() } else { path.canonicalize().unwrap_or_else(|_| path.to_path_buf()) }
+}
+
 /// The process's font Catalog: the fonts added at run time, the bundled ones and, where
 /// [`shared`](crate::shared) scans them (`uses_system_fonts`), the installed ones. The engine,
 /// the font picker and the Glyphs panel all read this one, so in tests they offer the same fixed
-/// set whatever the machine has installed.
+/// set whatever the machine has installed. It has the bundled and craft fonts from the first call on, so the font lists
+/// are complete before the engine is built.
 pub fn catalog() -> &'static Arc<Catalog> {
     static OFFERED: std::sync::OnceLock<Arc<Catalog>> = std::sync::OnceLock::new();
     OFFERED.get_or_init(|| {
-        if crate::uses_system_fonts() {
+        let catalog = if crate::uses_system_fonts() {
             Arc::clone(Catalog::global())
         } else {
             Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false))
+        };
+        for bytes in BUNDLED.iter().map(|(_, bytes)| bytes.as_slice()).chain(crate::craft_fonts::CRAFT_FONTS.iter().map(|f| f.bytes)) {
+            let _ = catalog.add_static(bytes, Source::Bundled);
         }
+        catalog
     })
+}
+
+/// Makes the [`catalog`], which has the bundled and craft fonts from its first use, for [`crate::shared`], whose database
+/// registers them itself. Called before that database reads the Catalog, whose first scan then
+/// indexes them along with the installed fonts: each font added after it rebuilds the whole index.
+pub(crate) fn offer_bundled_fonts() {
+    let _ = catalog();
 }
 
 /// The Catalog of the machine's installed fonts, for code that asks for them by name
@@ -1054,6 +1741,7 @@ pub fn installed_catalog() -> &'static Arc<Catalog> {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn start_catalog(wake: impl Fn() + Send + Sync + 'static) {
     use craft_font_catalog::app::{self, AppFonts};
+    CATALOG_STARTED.store(true, Ordering::Relaxed);
     app::start(AppFonts { on_change: Some(Arc::new(move |_: &Catalog| wake())), ..AppFonts::default() });
 }
 
@@ -1088,7 +1776,7 @@ pub fn installed_font_files() -> Vec<std::path::PathBuf> {
     new_font_files(installed_catalog().faces().iter().filter(|f| is_installed_face(f)), &mut HashSet::new())
 }
 
-/// The files of `faces` whose canonical path isn't in `seen` yet (each added to it), in order,
+/// The files of `faces` whose [`file_key`] isn't in `seen` yet (each added to it), in order,
 /// without the macOS private UI fonts.
 #[cfg(not(target_arch = "wasm32"))]
 fn new_font_files<'a>(faces: impl Iterator<Item = &'a craft_font_catalog::FaceInfo>, seen: &mut HashSet<std::path::PathBuf>) -> Vec<std::path::PathBuf> {
@@ -1098,8 +1786,7 @@ fn new_font_files<'a>(faces: impl Iterator<Item = &'a craft_font_catalog::FaceIn
         if is_private_font_path(path) {
             continue;
         }
-        let key = path.canonicalize().unwrap_or_else(|_| path.clone());
-        if seen.insert(key) {
+        if seen.insert(file_key(path)) {
             files.push(path.clone());
         }
     }
@@ -1127,6 +1814,9 @@ pub fn is_hidden_family(name: &str) -> bool {
     name.starts_with('.')
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+mod waiting;
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     /// A family the launcher installs into the font store while the app runs reaches the database
@@ -1146,16 +1836,7 @@ mod tests {
         assert!(db.installed_update_in(&catalog).is_none(), "nothing new yet");
         assert!(!db.has_family(family));
 
-        // JetBrains Mono renamed in its name table (ASCII and UTF-16BE records; same length).
-        let mut bytes = super::JETBRAINS_MONO_REGULAR.clone();
-        let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<u8>>();
-        for (from, to) in [(b"JetBrains Mono".to_vec(), family.as_bytes().to_vec()), (utf16("JetBrains Mono"), utf16(family))] {
-            let mut i = 0;
-            while let Some(at) = bytes[i..].windows(from.len()).position(|w| w == from) {
-                bytes[i + at..i + at + to.len()].copy_from_slice(&to);
-                i += at + to.len();
-            }
-        }
+        let bytes = renamed_mono(family);
         std::fs::create_dir_all(store.join(family)).unwrap();
         std::fs::write(store.join(family).join("ZetbrainsTest-Regular.ttf"), &bytes).unwrap();
         catalog.rescan();
@@ -1166,6 +1847,203 @@ mod tests {
         assert!(db.has_family(family));
         assert!(db.installed_update_in(&catalog).is_none(), "applied");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// JetBrains Mono renamed in its name table (ASCII and UTF-16BE records) to a family of the same length.
+    fn renamed_mono(family: &str) -> Vec<u8> {
+        let mut bytes = super::JETBRAINS_MONO_REGULAR.clone();
+        let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<u8>>();
+        assert_eq!(family.len(), "JetBrains Mono".len());
+        for (from, to) in [(b"JetBrains Mono".to_vec(), family.as_bytes().to_vec()), (utf16("JetBrains Mono"), utf16(family))] {
+            let mut i = 0;
+            while let Some(at) = bytes[i..].windows(from.len()).position(|w| w == from) {
+                bytes[i + at..i + at + to.len()].copy_from_slice(&to);
+                i += at + to.len();
+            }
+        }
+        bytes
+    }
+
+    /// Text the font folders can draw doesn't wait for the font service. A family, a face or a
+    /// character they lack does, and so does a list of the families; each then has what the service
+    /// knows (#27729).
+    #[test]
+    fn the_font_service_is_asked_for_what_the_folders_lack() {
+        use craft_font_catalog::{FontEnv, Os};
+        use photocraft_doc::text::{CharStyle, TextRun};
+        // One family in the folders, one only the service knows.
+        let (folder, served) = ("Zetbrains Here", "Zetbrains Else");
+        let dir = std::env::temp_dir().join(format!("photocraft-service-test-{}", std::process::id()));
+        for (place, family) in [("folders", folder), ("elsewhere", served)] {
+            std::fs::create_dir_all(dir.join(place)).unwrap();
+            std::fs::write(dir.join(place).join("Regular.ttf"), renamed_mono(family)).unwrap();
+        }
+        let catalog = |root: &std::path::Path| {
+            let env = FontEnv { os: Os::None, font_store: Some(root.to_path_buf()), ..FontEnv::default() };
+            super::Catalog::new(env).with_font_service(false)
+        };
+        let engine = || {
+            let all = std::sync::Arc::new(catalog(&dir));
+            let mut engine = crate::TextEngine::new();
+            engine.fonts.system_loaded = true;
+            engine.fonts.load_folder_fonts(&catalog(&dir.join("folders")), std::sync::Arc::clone(&all));
+            // The Catalog scans when it is first asked.
+            (engine, move || all.completed_scans() > 0)
+        };
+        let layer = |text: &str, style: CharStyle| photocraft_doc::TextLayer {
+            text: text.to_string(),
+            runs: vec![TextRun { len: text.len(), style }],
+            ..Default::default()
+        };
+        let named = |family: &str| CharStyle { font_family: family.to_string(), ..Default::default() };
+
+        for (what, asks, text, style) in [
+            ("the default family", false, "Name badge", named(super::DEFAULT_FAMILY)),
+            ("no family", false, "Name badge", named("")),
+            ("a bold, italic default family", false, "Name badge", CharStyle { weight: 700, italic: true, ..named(super::DEFAULT_FAMILY) }),
+            ("a family in the folders", false, "Name badge", named(folder)),
+            ("a family only the service knows", true, "Name badge", named(served)),
+            ("a missing family", true, "Name badge", named("No Such Font")),
+            ("a weight the folders lack", true, "Name badge", CharStyle { weight: 900, ..named(folder) }),
+            ("a character the default family lacks", true, "\u{13000}", named(folder)),
+        ] {
+            let (mut engine, asked) = engine();
+            let _ = engine.layout(&layer(text, style), 72.0);
+            assert_eq!(asked(), asks, "{what}");
+        }
+
+        // Without Missing Glyph Protection the fallback families are never used: no ask for them.
+        let (mut off, asked) = engine();
+        off.fonts.set_missing_glyph_protection(false);
+        let _ = off.layout(&layer("\u{13000}", named(super::DEFAULT_FAMILY)), 72.0);
+        assert!(!asked(), "protection off");
+
+        // More faces of the default family are there for the text that asked for them.
+        std::fs::write(dir.join("elsewhere").join("Inter.ttf"), super::INTER_REGULAR.as_slice()).unwrap();
+        let (mut late, asked) = engine();
+        let _ = late.layout(&layer("\u{13000}", named(folder)), 72.0);
+        assert!(asked() && !late.fonts.waiting.lists(super::DEFAULT_FAMILY));
+
+        let (mut engine, asked) = engine();
+        let before = engine.layout(&layer("Name badge", named(folder)), 72.0);
+        assert!(!asked());
+        let listed = engine.fonts.families();
+        assert!(asked() && [folder, served].iter().all(|f| listed.iter().any(|l| l == f)), "{listed:?}");
+        assert!(engine.fonts.has_family(served) && engine.fonts.faces(folder).len() == 1, "the registered file is not taken in twice");
+        let after = engine.layout(&layer("Name badge", named(folder)), 72.0);
+        assert_eq!(before.glyphs.iter().map(|g| g.id).collect::<Vec<_>>(), after.glyphs.iter().map(|g| g.id).collect::<Vec<_>>());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A variable face has every weight on its axis, so none of them sends a lookup to the font service.
+    #[test]
+    fn a_variable_face_holds_the_weights_on_its_axis() {
+        use photocraft_doc::text::CharStyle;
+        let mut db = super::FontDb::new();
+        let mut face = db.known_faces(super::MONO_FAMILY).remove(0);
+        let style = |weight| CharStyle { font_family: super::MONO_FAMILY.into(), weight, ..Default::default() };
+        assert!(!super::holds_face(std::slice::from_ref(&face), &style(700)), "a regular face alone");
+        face.axes = vec![("wght".into(), 100.0, 400.0, 800.0)];
+        assert!(super::holds_face(std::slice::from_ref(&face), &style(700)));
+        assert!(!super::holds_face(std::slice::from_ref(&face), &style(900)), "past the axis");
+    }
+
+    /// Each installed family's files are registered only when text needs them: by name, or for a
+    /// character the default family lacks; a list of families takes in all of them (#27729).
+    #[test]
+    fn installed_files_register_when_text_needs_them() {
+        use craft_font_catalog::{FontEnv, Os};
+        use skrifa::MetadataProvider;
+        // One plain family, and one of the fallback candidates.
+        let (plain, fallback) = ("Zetbrains Lazy", "Noto Sans Thai");
+        let dir = std::env::temp_dir().join(format!("photocraft-waiting-test-{}", std::process::id()));
+        for family in [plain, fallback] {
+            std::fs::create_dir_all(dir.join(family)).unwrap();
+            std::fs::write(dir.join(family).join("Regular.ttf"), renamed_mono(family)).unwrap();
+        }
+        let catalog = super::Catalog::new(FontEnv { os: Os::None, font_store: Some(dir.clone()), ..FontEnv::default() }).with_font_service(false);
+        let mut engine = crate::TextEngine::new();
+        engine.fonts.system_loaded = true;
+        engine.fonts.load_installed(&catalog);
+        let registered = |engine: &crate::TextEngine, family: &str| !engine.fonts.waiting.lists(family);
+        // A list registers every file (on an engine of its own, so the checks below see them wait).
+        let mut listing = crate::TextEngine::new();
+        listing.fonts.system_loaded = true;
+        listing.fonts.load_installed(&catalog);
+        let listed = listing.fonts.families();
+        assert!(listed.iter().any(|f| f == plain) && listed.iter().any(|f| f == fallback), "{listed:?}");
+        assert!(registered(&listing, plain) && registered(&listing, fallback), "a list takes in every file");
+
+        let text = |text: &str, family: &str| {
+            let mut layer = photocraft_doc::TextLayer { text: text.to_string(), ..Default::default() };
+            let style = photocraft_doc::text::CharStyle { font_family: family.to_string(), ..Default::default() };
+            layer.runs = vec![photocraft_doc::text::TextRun { len: text.len(), style }];
+            layer
+        };
+        let _ = engine.layout(&text("Name badge", super::DEFAULT_FAMILY), 72.0);
+        assert!(!registered(&engine, plain) && !registered(&engine, fallback), "plain Latin text needs neither");
+
+        let _ = engine.layout(&text("Name badge", plain), 72.0);
+        assert!(registered(&engine, plain), "the text names it");
+        assert!(!registered(&engine, fallback));
+
+        let mono = skrifa::FontRef::new(super::JETBRAINS_MONO_REGULAR.as_slice()).unwrap();
+        let inter = skrifa::FontRef::new(super::INTER_REGULAR.as_slice()).unwrap();
+        let only_mono = mono.charmap().mappings().filter_map(|(c, _)| char::from_u32(c)).find(|c| c.is_alphanumeric() && inter.charmap().map(*c).is_none());
+        let only_mono = only_mono.expect("a letter only the fallback has");
+        let layout = engine.layout(&text(&only_mono.to_string(), super::DEFAULT_FAMILY), 72.0);
+        assert!(registered(&engine, fallback), "the default family lacks {only_mono:?}");
+        assert!(layout.glyphs.iter().any(|g| g.id != 0), "the fallback draws {only_mono:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Catalog lists a font the collection cannot load (no `cmap` table); the list of families
+    /// holds only what the collection has, so a family that cannot draw is not offered.
+    #[test]
+    fn a_font_the_collection_rejects_is_not_listed() {
+        use craft_font_catalog::{FontEnv, Os};
+        let (good, rejected) = ("Zetbrains Fine", "Zetbrains Void");
+        let dir = std::env::temp_dir().join(format!("photocraft-rejected-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Good.ttf"), renamed_mono(good)).unwrap();
+        let mut bytes = renamed_mono(rejected);
+        // The table directory follows the 12-byte header, 16 bytes a table.
+        let tables = usize::from(u16::from_be_bytes([bytes[4], bytes[5]]));
+        let entry = (0..tables).map(|i| 12 + 16 * i).find(|&at| &bytes[at..at + 4] == b"cmap").expect("a cmap table");
+        bytes[entry..entry + 4].copy_from_slice(b"cmaX");
+        std::fs::write(dir.join("Void.ttf"), bytes).unwrap();
+        let catalog = super::Catalog::new(FontEnv { os: Os::None, font_store: Some(dir.clone()), ..FontEnv::default() }).with_font_service(false);
+        let mut engine = crate::TextEngine::new();
+        engine.fonts.system_loaded = true;
+        engine.fonts.load_installed(&catalog);
+        assert!(engine.fonts.waiting.lists(rejected), "the Catalog lists it");
+        let listed = engine.fonts.families();
+        assert!(listed.iter().any(|f| f == good), "{listed:?}");
+        assert!(!listed.iter().any(|f| f == rejected), "{listed:?}");
+        assert!(engine.fonts.faces(rejected).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn coverage_pairs_variation_selectors_with_the_rendered_character() {
+        use skrifa::charmap::MapVariant;
+        use skrifa::raw::types::GlyphId;
+
+        let nominal = |ch| matches!(ch, 'B' | 'S');
+        let variant = |ch, selector| match (ch, selector) {
+            ('\u{2764}', '\u{fe0f}') | ('S', '\u{fe0f}') => Some(MapVariant::Variant(GlyphId::new(2))),
+            ('B', '\u{fe0e}') | ('X', '\u{fe0e}') => Some(MapVariant::UseDefault),
+            ('\u{4e00}', '\u{e0100}') => Some(MapVariant::Variant(GlyphId::new(3))),
+            _ => None,
+        };
+        // Neither the base nor the selector needs a nominal glyph when the font maps the sequence.
+        assert!(super::covers_grapheme("\u{2764}\u{fe0f}", false, nominal, variant));
+        assert!(super::covers_grapheme("\u{4e00}\u{e0100}", false, nominal, variant));
+        assert!(!super::covers_grapheme("\u{2764}", false, nominal, variant));
+        assert!(!super::covers_grapheme("B\u{fe0f}", false, nominal, variant));
+        assert!(super::covers_grapheme("b\u{fe0e}", true, nominal, variant));
+        assert!(super::covers_grapheme("\u{df}\u{fe0f}", true, nominal, variant));
+        assert!(!super::covers_grapheme("X\u{fe0e}", false, nominal, variant));
     }
 
     #[test]
@@ -1210,7 +2088,8 @@ mod tests {
     /// The deflated fonts in the binary inflate to exactly the files in `assets/fonts`.
     #[test]
     fn bundled_fonts_inflate_to_their_files() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts");
+        let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+        let dir = std::path::Path::new(&manifest_dir).join("../../assets/fonts");
         for (name, bytes) in super::BUNDLED {
             assert_eq!(bytes.as_slice(), std::fs::read(dir.join(name)).unwrap(), "{name}");
         }

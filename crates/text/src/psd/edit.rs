@@ -28,13 +28,41 @@ pub(super) fn copies_fit(v: &E, copies: usize) -> bool {
 /// [`copies_fit`] where each copy also gains up to `extra_nodes` nodes and `extra_bytes` key bytes
 /// (keys the caller adds after copying).
 pub(super) fn copies_fit_plus(v: &E, copies: usize, extra_nodes: usize, extra_bytes: usize) -> bool {
-    let (mut nodes, mut bytes) = (MAX_COPIED_NODES, MAX_COPIED_BYTES);
-    if !fits_budget(v, &mut nodes, &mut bytes) {
-        return false;
+    CopyBudget::new().take(v, copies, extra_nodes, extra_bytes)
+}
+
+/// [`MAX_COPIED_NODES`] and [`MAX_COPIED_BYTES`] spent over several runs: the copies of every run taken from it count
+/// together, not each run against a fresh allowance.
+pub(super) struct CopyBudget {
+    nodes: usize,
+    bytes: usize,
+}
+
+impl CopyBudget {
+    pub(super) fn new() -> Self {
+        Self { nodes: MAX_COPIED_NODES, bytes: MAX_COPIED_BYTES }
     }
-    let (n, b) = (MAX_COPIED_NODES - nodes, MAX_COPIED_BYTES - bytes);
-    n.saturating_add(extra_nodes).checked_mul(copies).is_some_and(|t| t <= MAX_COPIED_NODES)
-        && b.saturating_add(extra_bytes).checked_mul(copies).is_some_and(|t| t <= MAX_COPIED_BYTES)
+
+    /// Whether `copies` copies of `v` (see [`copies_fit_plus`]) fit what is left, which they then take. A refusal
+    /// takes nothing.
+    pub(super) fn take(&mut self, v: &E, copies: usize, extra_nodes: usize, extra_bytes: usize) -> bool {
+        let (mut nodes, mut bytes) = (MAX_COPIED_NODES, MAX_COPIED_BYTES);
+        if !fits_budget(v, &mut nodes, &mut bytes) {
+            return false;
+        }
+        let (n, b) = (MAX_COPIED_NODES - nodes, MAX_COPIED_BYTES - bytes);
+        let (Some(n), Some(b)) = (n.saturating_add(extra_nodes).checked_mul(copies), b.saturating_add(extra_bytes).checked_mul(copies)) else { return false };
+        let (Some(nodes), Some(bytes)) = (self.nodes.checked_sub(n), self.bytes.checked_sub(b)) else { return false };
+        (self.nodes, self.bytes) = (nodes, bytes);
+        true
+    }
+}
+
+/// Whether every value `copies` yields fits [`MAX_COPIED_NODES`] and [`MAX_COPIED_BYTES`] taken
+/// together (stops at the first one over).
+pub(super) fn all_copies_fit<'a>(copies: impl IntoIterator<Item = &'a E>) -> bool {
+    let (mut nodes, mut bytes) = (MAX_COPIED_NODES, MAX_COPIED_BYTES);
+    copies.into_iter().all(|v| fits_budget(v, &mut nodes, &mut bytes))
 }
 
 /// Values at most this large survive [`compact`]: far above any style value Photoshop writes.
@@ -329,8 +357,11 @@ pub(super) fn with_modes(runs: Vec<E>, modes: &[(i64, usize)]) -> Option<Vec<E>>
             }
             let style = piece.get_mut("0").and_then(|v| v.get_mut("0")).and_then(|v| v.get_mut("6")).filter(|v| matches!(v, E::Dict(_)))?;
             let mode = modes.get(mi)?.0;
-            // Keep the file's value (and its number type) when the mode is the same.
-            if style.get("11").and_then(E::as_i64) != Some(mode) {
+            // Keep the file's value (and its number type) when the mode is the same. Photoshop
+            // leaves the key out for Metrics, its default: adding it made an unedited save
+            // rewrite the whole block (#9866).
+            let file_mode = style.get("11").map_or(Some(1), E::as_i64);
+            if file_mode != Some(mode) {
                 style.set("11", E::Int(mode));
             }
             out.push(piece);

@@ -3,6 +3,26 @@ use super::*;
 use std::collections::{HashMap, HashSet};
 
 #[test]
+fn coverage_only_keeps_the_formatted_pencil_tip_without_color_tiles() {
+    let mut brush = BrushSettings { aliased: true, hardness: 1.0, size: 9.0, pressure_size: false, ..Default::default() };
+    brush.color_dynamics.enabled = true;
+    let format = Some(PixelFormat::RGBA32F);
+    let mut paint = StrokeRenderer::new(&brush, format, 1.0);
+    let mut coverage = StrokeRenderer::for_coverage(&brush, format, 1.0);
+    let points = [StrokePoint::new(12.4, 8.4, 1.0)];
+    for renderer in [&mut paint, &mut coverage] {
+        renderer.push(&points);
+        renderer.finish();
+    }
+
+    let area = Rect::new(0, 0, 24, 24);
+    assert_eq!(coverage.coverage_in(area), paint.coverage_in(area));
+    assert_eq!((area.x0..area.x1).filter(|&x| coverage.coverage_at(x, 8) > 0.0).count(), 5, "the 32-bit Pencil tip stays narrow");
+    assert!(paint.cov.tiles.values().any(|tile| !tile.col.is_empty()), "ordinary paint still stores dab colour");
+    assert!(coverage.cov.tiles.values().all(|tile| tile.col.is_empty()), "coverage needs no dab colours");
+}
+
+#[test]
 fn packed_tile_coordinates_round_trip_without_collisions() {
     let values = [i32::MIN, i32::MIN + 1, -1_000_003, -1, 0, 1, 1_000_003, i32::MAX - 1, i32::MAX];
     let coords: Vec<_> = values.iter().flat_map(|&x| values.iter().map(move |&y| (x, y))).collect();
@@ -94,8 +114,10 @@ fn overlapping_accumulation_matches_dense_pixel_oracle_and_serial_path() {
     let mut zero_only = make_dab(Rect::new(384, 0, 386, 2), 6, true, true);
     zero_only.vals.fill(0.0);
     let dabs = [
-        make_dab(Rect::new(-67, -3, 68, 67), 1, false, false),   // crosses negative and positive tile edges
-        make_dab(Rect::new(-70, -130, 260, 195), 2, true, true), // lazily enables colour and depth across more tiles
+        make_dab(Rect::new(-67, -3, 68, 67), 1, false, false),     // crosses negative and positive tile edges
+        make_dab(Rect::new(-70, -130, 260, 195), 3, false, false), // coverage-only update in parallel
+        make_dab(Rect::new(-70, -130, 260, 195), 2, true, true),   // lazily enables colour and depth across more tiles
+        make_dab(Rect::new(61, 57, 121, 103), 8, false, false),    // coverage-only update on tiles with colour and depth
         make_dab(Rect::new(62, 60, 70, 68), 3, true, true),
         make_dab(Rect::new(-70, 64, -63, 70), 4, false, true), // depth continues after coverage ceiling
         make_dab(Rect::new(192, 0, 193, 1), 5, true, true),    // revisit an existing tile
@@ -257,5 +279,40 @@ fn texture_at_scaled_is_the_bilinear_of_the_wrapped_texels() {
         let want = top + (bottom - top) * ty;
         let got = ctx.texture_at(x, y);
         assert!((got - want).abs() < 1e-5, "({x}, {y}): {got} vs {want}");
+    }
+}
+
+/// An ordinary stroke is blended without the general loop's tests per pixel. With everything selected it takes that
+/// loop, and must paint the same pixels. The count of tiles that took the short loop shows which loop ran: some
+/// without a selection, none with one, and none for wet edges, which always keep the general loop.
+#[test]
+fn an_ordinary_stroke_matches_the_general_loop() {
+    let area = Rect::new(-70, -70, 130, 130);
+    let mut selection = Surface::new(PixelFormat::GRAY8);
+    selection.fill_rect(area, &[1.0]);
+    let points = [StrokePoint::new(-20.3, 10.7, 1.0), StrokePoint::new(60.0, 44.0, 1.0)];
+    let lab = |sample| PixelFormat::new(ColorMode::Lab, sample, true);
+    for format in [PixelFormat::RGBA8, PixelFormat::RGBA16, lab(SampleType::U8), lab(SampleType::U16)] {
+        for (aliased, wet_edges, opacity) in [(false, false, 0.6), (false, false, 1.0), (true, false, 0.6), (true, false, 1.0), (false, true, 0.6)] {
+            let color = [0.8, 0.3, 0.1, 1.0];
+            let brush = BrushSettings { size: 50.0, hardness: 0.2, opacity, seed: 7, color, aliased, wet_edges, ..Default::default() };
+            let mut before = Surface::new(format);
+            before.fill_rect(Rect::new(0, 0, 40, 130), &[0.1, 0.9, 0.4, 0.5]);
+            before.fill_rect(Rect::new(40, 0, 130, 130), &[0.7, 0.2, 0.9, 1.0]);
+            let (mut plain, mut general) = (before.clone(), before.clone());
+            let short_tiles = |target: &mut Surface, selection: Option<&Surface>| {
+                let pre = target.clone();
+                let mut renderer = StrokeRenderer::new(&brush, Some(target.format()), 1.0);
+                renderer.push(&points);
+                renderer.finish();
+                renderer.composite(&pre, target, selection, false, true);
+                renderer.regions.1.load(std::sync::atomic::Ordering::Relaxed)
+            };
+            let (plain_tiles, general_tiles) = (short_tiles(&mut plain, None), short_tiles(&mut general, Some(&selection)));
+            assert_eq!(plain_tiles > 0, !wet_edges, "{format:?}, wet {wet_edges}: the short loop is taken unless wet edges keep the general one");
+            assert_eq!(general_tiles, 0, "{format:?}: a selection keeps the general loop");
+            assert!(plain.read_region(area) != before.read_region(area), "the stroke painted");
+            assert!(plain.read_region(area) == general.read_region(area), "{format:?}, aliased {aliased}, wet {wet_edges}, opacity {opacity}: the same pixels");
+        }
     }
 }

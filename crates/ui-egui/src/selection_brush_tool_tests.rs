@@ -27,7 +27,7 @@ fn app() -> Box<PhotocraftApp> {
 fn pick(app: &mut PhotocraftApp) {
     app.ui.tool = Tool::SelectionBrush;
     crate::paint_mouse::sync_tool_brush(app);
-    app.sync_views();
+    crate::canvas::testing::open_fitted(app);
 }
 
 fn drag(app: &mut PhotocraftApp, from: (f64, f64), to: (f64, f64), mods: Modifiers) {
@@ -137,6 +137,12 @@ fn alt_at_the_press_subtracts_and_the_ring_shows_it() {
 #[test]
 fn shift_click_strokes_a_line_from_the_previous_stroke() {
     let mut app = app();
+    // At a zoom whose line ends on the click: at some zooms the last dab is missing (#21592).
+    crate::canvas::testing::frame(&mut app);
+    let view = &mut app.ui.views[0];
+    (view.zoom, view.center) = (0.75, [400.0, 300.0]);
+    view.clear_pending();
+    crate::canvas::testing::frame(&mut app);
     app.session.tools.brush.size = 100.0;
     // The first Shift+click in a document is a single dab.
     drag(&mut app, (700.0, 100.0), (700.0, 100.0), Modifiers::SHIFT);

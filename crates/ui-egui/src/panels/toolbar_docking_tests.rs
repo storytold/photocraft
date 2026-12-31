@@ -97,13 +97,19 @@ fn flyouts_flip_left_at_the_right_window_edge() {
     assert!(row.right() <= button.left() + 0.5, "the flyout flips to the left of the button: row {row:?}, button {button:?}");
 }
 
-/// Docked at the left edge (the default), the flyout opens to the right.
 #[test]
-fn flyouts_open_to_the_right_at_the_left_edge() {
-    let mut h = harness();
-    let (button, row) = lasso_flyout(&mut h);
-    assert!(button.left() < 80.0, "the toolbar is at the left window edge: {button:?}");
-    assert!(row.left() >= button.right() - 0.5, "the flyout opens to the right of the button: row {row:?}, button {button:?}");
+fn migrated_start_toolbar_follows_the_shell_direction() {
+    use crate::direction::{Dir, direction_scope};
+
+    for (dir, right) in [(Dir::Ltr, false), (Dir::Rtl, true)] {
+        let _direction = direction_scope(dir);
+        let mut h = harness();
+        let saved = json!({"panels": {"toolbar": true, "toolbar_side": "start"}});
+        crate::dock::apply(h.state_mut(), &saved);
+        h.run_steps(4);
+        let x = rect_of(&h, "Selection Brush Tool").expect("the migrated toolbar is drawn").center().x;
+        assert!(if right { x > SIZE.x - 80.0 } else { x < 80.0 }, "{dir:?}: toolbar at x={x}");
+    }
 }
 
 /// Where the toolbar is: in a frame of the docked tree (`Node`), in a dock column or floating.

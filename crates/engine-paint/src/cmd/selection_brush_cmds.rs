@@ -74,7 +74,14 @@ impl StrokeCoverage {
     /// The stroke along `points` with a `size` px tip of `hardness` (0..1), clipped to `canvas`.
     /// `fill_closed`: fill the inside when the stroke [`closes`].
     pub fn new(points: &[[f64; 2]], size: f32, hardness: f32, fill_closed: bool, canvas: Rect) -> Self {
+        Self::from_points(points, size, hardness, fill_closed, canvas, false)
+    }
+
+    fn from_points(points: &[[f64; 2]], size: f32, hardness: f32, fill_closed: bool, canvas: Rect, include_endpoint: bool) -> Self {
         let mut renderer = tip(size, hardness, canvas);
+        if include_endpoint {
+            renderer = renderer.with_endpoint_dab();
+        }
         let closed = fill_closed && closes(points, size);
         let mut pts: Vec<StrokePoint> = points.iter().map(|p| StrokePoint::without_pressure(p[0], p[1])).collect();
         if closed && let Some(first) = points.first() {
@@ -171,6 +178,12 @@ impl LiveStroke {
     /// An empty stroke with a `size` px tip of `hardness` (0..1), clipped to `canvas`.
     pub fn new(size: f32, hardness: f32, canvas: Rect) -> Self {
         Self { renderer: tip(size, hardness, canvas), tail: None, tail_rect: Rect::EMPTY, canvas }
+    }
+
+    /// Include the endpoint when previewing a connected click.
+    pub fn with_endpoint_dab(mut self) -> Self {
+        self.renderer = self.renderer.with_endpoint_dab();
+        self
     }
 
     /// Adds the drag's next `points` (document pixels) and returns the canvas area whose coverage may
@@ -381,8 +394,14 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::String(m)) if m == "subtract" => true,
         Some(other) => return Err(bad(format!("`mode` must be \"add\" or \"subtract\", not {other}"))),
     };
+    let include_endpoint = match p.get("includeEndpoint") {
+        None | Some(Value::Bool(false)) => false,
+        Some(Value::Bool(true)) if pts.len() == 2 => true,
+        Some(Value::Bool(true)) => return Err(bad("`includeEndpoint` requires two points")),
+        _ => return Err(bad("`includeEndpoint` must be a boolean")),
+    };
     // Subtract never fills a closed stroke.
-    let stroke = StrokeCoverage::new(&pts, size, hardness, !subtract, canvas);
+    let stroke = StrokeCoverage::from_points(&pts, size, hardness, !subtract, canvas, include_endpoint);
     let (selection, changed) = apply(st.doc.selection.as_ref(), &stroke, opacity, subtract);
     if !changed {
         return Ok(json!({"changed": false, "selected": selection.is_some()}));
@@ -410,7 +429,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: LABEL,
         menu: &[],
         shortcut: None,
-        params: r#"{"points":[[x,y],…] (document pixels),"size":1..5000=200,"hardness":0..100=100,"opacity":1..100=100,"mode":"add|subtract"="add"} → {"changed":bool,"selected":bool,"filled"?:bool,"bounds"?:[x,y,w,h]} (paints a round brush stroke into the selection; in Add mode a stroke that ends near its start also selects its inside; one history step per stroke that changes the selection)"#,
+        params: r#"{"points":[[x,y],…] (document pixels),"size":1..5000=200,"hardness":0..100=100,"opacity":1..100=100,"mode":"add|subtract"="add","includeEndpoint":bool=false (two-point line)} → {"changed":bool,"selected":bool,"filled"?:bool,"bounds"?:[x,y,w,h]} (paints a round brush stroke into the selection; in Add mode a stroke that ends near its start also selects its inside; one history step per stroke that changes the selection)"#,
         enabled: has_doc,
         run,
         journal: true,

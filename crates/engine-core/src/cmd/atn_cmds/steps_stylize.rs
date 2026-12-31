@@ -186,7 +186,6 @@ pub(super) fn to(id: &str, p: &Value) -> Option<Descriptor> {
         // Imports materialize Photoshop's defaults. Native commands retain their own defaults.
         let default = match (id, *param) {
             ("filter.pixelate.mosaic", "cellSize") => json!(10),
-            ("filter.stylize.traceContour", "edge") => json!("lower"),
             _ => kind.default(),
         };
         let mut value = p.get(param).filter(|v| !v.is_null()).unwrap_or(&default).clone();
@@ -195,6 +194,18 @@ pub(super) fn to(id: &str, p: &Value) -> Option<Descriptor> {
             && let Some(n) = value.as_f64().filter(|n| n.is_finite())
         {
             value = json!(n.round());
+        }
+        // The native command runs a scripted radius as the closest whole one the dialog allows (#27337). An exact half
+        // runs as given, and like any fraction is refused here.
+        if (id, *param) == ("filter.pixelate.colorHalftone", "maxRadius") {
+            crate::filters_ext::round_halftone_radius(&mut value);
+        }
+        // Extrude runs with the closest allowed size and depth, so the file holds that one. A fraction is still refused.
+        if matches!((id, *param), ("filter.stylize.extrude", "size" | "depth"))
+            && let Kind::Long(_, min, max) = kind
+            && let Some(n) = value.as_f64().filter(|n| n.fract() == 0.0)
+        {
+            value = json!(n.clamp(f64::from(*min), f64::from(*max)));
         }
         d = d.with(key, kind.write(&value)?);
     }

@@ -3,14 +3,16 @@
 //! `layer.layerMask.delete`, Cancel keeps the mask. A vector mask (#3119): "Delete the vector
 //! mask?" OK runs `layer.vectorMask.delete`, Cancel keeps it; a ticked "Don't show again" (kept with the
 //! other dialog preferences under [`VECTOR_PREF`], #19603) makes later vector mask drops delete without
-//! asking. A click on the Trash still deletes the targeted mask at once (#2197).
+//! asking. An Alt drop deletes either mask at once, without the prompt (#19602). A click on the Trash
+//! still deletes the targeted mask at once (#2197).
 //!
 //! The prompt is a `StandardPrompt` on the dialog host: `ui.inspect` shows it, `ui.dialog.confirm`
 //! applies (or deletes the vector mask), `ui.dialog.set` with `"skip": true` ticks the vector mask
 //! prompt's "Don't show again", `ui.dialog.set` with `"choice": "delete"` then
-//! `ui.dialog.confirm` deletes a layer mask, and `ui.dialog.cancel` keeps the mask.
+//! `ui.dialog.confirm` deletes a layer mask, and `ui.dialog.cancel` keeps the mask. OK on a vector mask whose
+//! layer has Lock All is refused over the control channel ([`refusal`]) and leaves the prompt open.
 
-use craft::ui::dialog::{PromptAnswer, PromptChoice, PromptKind, StandardPrompt};
+use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, PromptKind, StandardPrompt};
 use photocraft_doc::LayerId;
 use serde_json::{Value, json};
 
@@ -42,8 +44,12 @@ impl MaskTrash {
 }
 
 /// The action a mask thumbnail dropped on the Trash pushes; [`intercept`] turns it into the prompt.
-pub fn drop_action(layer: u64, kind: MaskKind) -> (String, Value) {
+/// An Alt drop (`alt`) deletes the mask at once, a layer mask without applying it (#19602).
+pub fn drop_action(layer: u64, kind: MaskKind, alt: bool) -> (String, Value) {
     let command = if kind == MaskKind::Vector { VECTOR_MASK_DELETE } else { LAYER_MASK_DELETE };
+    if alt {
+        return (command.into(), json!({"layer": layer}));
+    }
     (command.into(), json!({"layer": layer, MARK: true}))
 }
 
@@ -97,6 +103,17 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     }
     alerts::report(app, result);
     true
+}
+
+/// Why OK on the open vector mask prompt `id` cannot delete the mask now: its layer has Lock All, which
+/// `layer.vectorMask.delete` refuses (#30653). The control channel refuses the answer with it, so the prompt
+/// stays open and no success is reported for a mask that stays. `None` for another dialog, a layer mask, or a
+/// document or layer that changed (the answer reports that itself).
+pub(crate) fn refusal(app: &PhotocraftApp, id: DialogId) -> Option<String> {
+    let tag = alerts::prompt_tag::<MaskTrash>(app).filter(|tag| tag.vector && alerts::prompt_tagged::<MaskTrash>(app) == Some(id))?;
+    let state = app.session.active().filter(|state| state.doc.id.0 == tag.doc)?;
+    let layer = state.doc.layer(LayerId(tag.layer)).filter(|l| l.vector_mask.is_some() && l.locks.all)?;
+    Some(format!("layer \"{}\" is locked", layer.name))
 }
 
 /// Runs `command` on the mask when the document, the layer and its mask are still the ones asked about.

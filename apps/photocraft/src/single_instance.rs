@@ -10,18 +10,18 @@
 //! brings the window forward. Explorer starts one process per file when several are opened at once;
 //! the lock decides the race, so they all end up as tabs in one window.
 //!
-//! The primary answers `ok` only once the UI has taken the paths. A launch that hears anything else
-//! (the primary is still starting, hung, or quitting) keeps retrying the lock, so it becomes the
-//! primary itself as soon as the old one lets go, and when its time runs out it starts a separate
-//! instance: a file is never acknowledged and then dropped. [`Primary::shutdown`] runs when the
-//! event loop ends (and before the CPU-compatibility relaunch), so a closing PhotoCraft refuses new
-//! files and frees the lock.
+//! The primary answers `ok` once the UI has taken the paths. A launch can retry if no files
+//! were sent or the primary explicitly withdrew them. The primary takes only a whole request
+//! line, so a request whose write failed counts as not sent. When both versions support admission,
+//! losing the receipt after sending files stops the launch to avoid opening them twice.
+//! [`Primary::shutdown`] runs when the event loop ends (and before the CPU-compatibility relaunch),
+//! so a closing PhotoCraft refuses new files and frees the lock.
 //!
 //! Only for the per-user settings folder ([`skip_reason`]): a portable copy's folder beside the
 //! executable, or a `PHOTOCRAFT_CONFIG_DIR`, may be shared between users.
 //! macOS doesn't need this: LaunchServices already sends a running app an open-documents event.
 
-// Only the tests use it on macOS.
+// macOS uses only `lock_alone` outside the tests.
 #![cfg_attr(target_os = "macos", allow(dead_code))]
 
 use std::fs::{File, OpenOptions};
@@ -35,7 +35,7 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use photocraft_automation::security::{LineRead, generate_token, read_bounded_line, token_matches};
+use photocraft_automation::security::{LineRead, MAX_REQUEST_BYTES, generate_token, read_bounded_line, token_matches};
 use photocraft_ui_egui::{OsEvent, OsEventsFn};
 use serde_json::{Value, json};
 
@@ -106,12 +106,22 @@ enum Endpoint {
     Socket(PathBuf),
 }
 
+struct Contact {
+    endpoint: Endpoint,
+    token: String,
+    prepares_open: bool,
+    /// The primary ignores a request line that was cut off before its newline.
+    whole_requests: bool,
+}
+
 /// Outcome of [`claim`].
 pub enum Launch {
     /// This process is the running instance; keep [`Primary`] alive and attach it to the app.
     Primary(Primary),
     /// The running instance took the paths; this process should exit.
     Forwarded,
+    /// The paths may have reached the running instance, so opening them again would be unsafe.
+    Unconfirmed(String),
     /// Couldn't do either (reason given): run as an independent instance.
     Standalone(String),
 }
@@ -261,6 +271,13 @@ impl Primary {
         Box::new(move || shared.take())
     }
 
+    /// The files later launches have handed over so far, acknowledged to them: for a primary that
+    /// has no UI yet.
+    pub fn take_files(&self) -> Vec<String> {
+        let events = self.shared.take();
+        events.into_iter().flat_map(|event| if let OsEvent::Open(paths) = event { paths } else { Vec::new() }).collect()
+    }
+
     /// Stop taking files and release the lock: launches waiting on this one are refused and take
     /// the lock over themselves. Call when the event loop has ended, and before relaunching.
     pub fn shutdown(&self) {
@@ -268,8 +285,11 @@ impl Primary {
         // Dropping the senders refuses every connection still waiting for the UI.
         self.shared.inbox.lock().unwrap_or_else(PoisonError::into_inner).pending.clear();
         #[cfg(unix)]
-        if let Some(path) = self.socket.lock().unwrap_or_else(PoisonError::into_inner).take() {
-            let _ = std::fs::remove_file(path);
+        if let Some(path) = self.socket.lock().unwrap_or_else(PoisonError::into_inner).take()
+            && let Err(e) = std::fs::remove_file(&path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("could not remove the control socket {}: {e}", path.display());
         }
         let mut lock = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(file) = lock.take() {
@@ -367,10 +387,13 @@ pub fn claim_in(dir: &Path, paths: &[String], timing: Timing, transport: &Transp
             Err(std::fs::TryLockError::WouldBlock) => {}
             Err(std::fs::TryLockError::Error(e)) => return Launch::Standalone(format!("{}: {e}", lock_path.display())),
         }
-        if let Some((endpoint, token)) = read_info(dir) {
-            match send(&endpoint, &token, paths, deadline) {
+        if let Some(contact) = read_info(dir) {
+            match send(&contact, paths, deadline) {
                 Ok(()) => return Launch::Forwarded,
-                Err(e) => last = e,
+                Err(SendError::Retry(reason)) => last = reason,
+                Err(SendError::Unconfirmed(reason)) => return Launch::Unconfirmed(reason),
+                // No retry can fit it into one request line; the running instance never saw it.
+                Err(SendError::TooLarge(reason)) => return Launch::Standalone(reason),
             }
         }
         if Instant::now() >= deadline {
@@ -378,6 +401,15 @@ pub fn claim_in(dir: &Path, paths: &[String], timing: Timing, transport: &Transp
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// The instance lock without taking files, for a process that is not the primary. `WouldBlock`
+/// while another PhotoCraft holds it.
+pub fn lock_alone(dir: &Path) -> Result<File, std::fs::TryLockError> {
+    create_private_dir(dir).map_err(std::fs::TryLockError::Error)?;
+    let lock = open_lock(&dir.join(LOCK_FILE)).map_err(std::fs::TryLockError::Error)?;
+    lock.try_lock()?;
+    Ok(lock)
 }
 
 fn serve(dir: &Path, lock: File, timing: Timing, transport: &Transport) -> Result<Primary, String> {
@@ -484,7 +516,11 @@ impl Listener {
                     std::fs::create_dir_all(parent).map_err(at)?;
                 }
                 // This process holds the lock, so a file already there is a crashed primary's.
-                let _ = std::fs::remove_file(path);
+                if let Err(e) = std::fs::remove_file(path)
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    log::warn!("could not remove the stale socket {}: {e}", path.display());
+                }
                 let listener = UnixListener::bind(path).map_err(at)?;
                 // The runtime directory is the user's alone already; keep the socket so too.
                 std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).map_err(at)?;
@@ -564,18 +600,27 @@ impl Write for Stream {
 }
 
 /// Read one request, hand its paths to the UI and answer `ok` only if the UI took them.
-fn serve_client(stream: Stream, token: &str, shared: &Shared, timing: Timing) {
-    let taken = match read_request(&stream, timing.request) {
-        Some(line) => match parse_request(&line, token) {
-            Some((paths, wait)) => shared.hand_over(paths, wait.min(timing.ack)),
-            None => false,
-        },
-        None => return,
-    };
+fn serve_client(mut stream: Stream, token: &str, shared: &Shared, timing: Timing) {
+    let deadline = Instant::now() + timing.request;
+    let Some(mut line) = read_request(&stream, deadline) else { return };
+    if let Ok(probe) = serde_json::from_str::<Value>(&line)
+        && probe.get("prepare_open").and_then(Value::as_bool) == Some(true)
+    {
+        let authenticated = probe.get("token").and_then(Value::as_str).is_some_and(|given| token_matches(token, given));
+        if !authenticated || shared.closed.load(Ordering::Acquire) {
+            return;
+        }
+        if write_message(&mut stream, &json!({"ready": true}), deadline).is_err() {
+            return;
+        }
+        let Some(request) = read_request(&stream, deadline) else { return };
+        line = request;
+    }
+    let taken = parse_request(&line, token).is_some_and(|(paths, wait)| shared.hand_over(paths, wait.min(timing.ack)));
     let reply = if taken { json!({"ok": true}) } else { json!({"ok": false, "error": "not taken"}) };
-    let mut out = stream;
-    let _ = out.set_write_timeout(Some(timing.request));
-    let _ = writeln!(out, "{reply}").and_then(|()| out.flush());
+    if let Err(e) = write_message(&mut stream, &reply, Instant::now() + timing.request) {
+        log::debug!("could not send the reply: {e}");
+    }
 }
 
 /// A reader that fails once `until` passes, however slowly the bytes trickle in.
@@ -586,18 +631,32 @@ struct Deadline<'a> {
 
 impl Read for Deadline<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let left = self.until.checked_duration_since(Instant::now()).filter(|d| !d.is_zero());
-        let left = left.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, "request deadline passed"))?;
-        self.stream.set_read_timeout(Some(left))?;
+        self.stream.set_read_timeout(Some(time_left(self.until)?))?;
         self.stream.read_once(buf)
     }
 }
 
-/// The request line, if it arrives complete within `total`.
-fn read_request(stream: &Stream, total: Duration) -> Option<String> {
-    let mut reader = BufReader::new(Deadline { stream, until: Instant::now() + total });
+/// A request line, only if its newline arrives too: a sender whose write failed part-way keeps
+/// its files, so the primary must not take them as well.
+fn read_request(stream: &Stream, until: Instant) -> Option<String> {
+    read_line(stream, until).filter(|line| line.ends_with('\n'))
+}
+
+/// The next line, if it arrives within the length limit before `until`.
+fn read_line(stream: &Stream, until: Instant) -> Option<String> {
+    let mut reader = BufReader::new(Deadline { stream, until });
     let mut line = String::new();
     matches!(read_bounded_line(&mut reader, &mut line), Ok(LineRead::Line)).then_some(line)
+}
+
+fn time_left(deadline: Instant) -> std::io::Result<Duration> {
+    deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()).ok_or_else(|| std::io::ErrorKind::TimedOut.into())
+}
+
+fn write_message(stream: &mut Stream, message: &Value, deadline: Instant) -> std::io::Result<()> {
+    stream.set_write_timeout(Some(time_left(deadline)?))?;
+    writeln!(stream, "{message}")?;
+    stream.flush()
 }
 
 /// Endpoint and token, written to a temporary file and renamed so a reader never sees half of it.
@@ -606,7 +665,7 @@ fn read_request(stream: &Stream, total: Duration) -> Option<String> {
 fn write_info(dir: &Path, endpoint: &Endpoint, token: &str) -> Result<(), String> {
     let path = dir.join(INFO_FILE);
     let tmp = dir.join(format!("{INFO_FILE}.{}.tmp", std::process::id()));
-    let mut body = json!({"token": token, "pid": std::process::id()});
+    let mut body = json!({"token": token, "pid": std::process::id(), "prepares_open": true, "whole_requests": true});
     match endpoint {
         Endpoint::Port(port) => body["port"] = json!(port),
         #[cfg(unix)]
@@ -614,7 +673,11 @@ fn write_info(dir: &Path, endpoint: &Endpoint, token: &str) -> Result<(), String
     }
     let body = body.to_string();
     // A leftover from a crash could carry wider permissions; the mode applies only on create.
-    let _ = std::fs::remove_file(&tmp);
+    if let Err(e) = std::fs::remove_file(&tmp)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        log::warn!("could not remove the leftover {}: {e}", tmp.display());
+    }
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -630,20 +693,25 @@ fn write_info(dir: &Path, endpoint: &Endpoint, token: &str) -> Result<(), String
 fn remove_info(dir: &Path) {
     let path = dir.join(INFO_FILE);
     let pid = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v.get("pid")?.as_u64());
-    if pid == Some(u64::from(std::process::id())) {
-        let _ = std::fs::remove_file(&path);
+    if pid == Some(u64::from(std::process::id()))
+        && let Err(e) = std::fs::remove_file(&path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        log::warn!("could not remove {}: {e}", path.display());
     }
 }
 
-fn read_info(dir: &Path) -> Option<(Endpoint, String)> {
+fn read_info(dir: &Path) -> Option<Contact> {
     let v: Value = serde_json::from_slice(&std::fs::read(dir.join(INFO_FILE)).ok()?).ok()?;
     let token = v.get("token")?.as_str()?.to_string();
+    let prepares_open = v.get("prepares_open").and_then(Value::as_bool) == Some(true);
+    let whole_requests = v.get("whole_requests").and_then(Value::as_bool) == Some(true);
     #[cfg(unix)]
     if let Some(socket) = v.get("socket").and_then(Value::as_str) {
-        return Some((Endpoint::Socket(PathBuf::from(socket)), token));
+        return Some(Contact { endpoint: Endpoint::Socket(PathBuf::from(socket)), token, prepares_open, whole_requests });
     }
     let port = u16::try_from(v.get("port")?.as_u64()?).ok()?;
-    Some((Endpoint::Port(port), token))
+    Some(Contact { endpoint: Endpoint::Port(port), token, prepares_open, whole_requests })
 }
 
 /// `{"token":…,"open":[…],"wait_ms":…}`: the paths, and how long the sender will wait for the UI.
@@ -661,24 +729,60 @@ fn parse_request(line: &str, token: &str) -> Option<(Vec<String>, Duration)> {
     Some((paths, wait))
 }
 
-/// Offer `paths` to the primary at `endpoint`; `Ok` once its UI has taken them.
-fn send(endpoint: &Endpoint, token: &str, paths: &[String], deadline: Instant) -> Result<(), String> {
-    let left = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()).ok_or("out of time")?;
-    let mut stream = Stream::connect(endpoint, left).map_err(|e| e.to_string())?;
-    // The primary must answer before our deadline, so it waits a little less than we do.
-    let wait_ms = u64::try_from(left.saturating_sub(REPLY_MARGIN).as_millis()).unwrap_or(u64::MAX);
-    let request = json!({"token": token, "open": paths, "wait_ms": wait_ms});
-    stream.set_write_timeout(Some(left)).map_err(|e| e.to_string())?;
-    writeln!(stream, "{request}").and_then(|()| stream.flush()).map_err(|e| e.to_string())?;
-    let mut reader = BufReader::new(Deadline { stream: &stream, until: deadline });
-    let mut line = String::new();
-    match read_bounded_line(&mut reader, &mut line) {
-        Ok(LineRead::Line) => {}
-        Ok(_) => return Err("no reply".into()),
-        Err(e) => return Err(e.to_string()),
+#[derive(Debug)]
+enum SendError {
+    Retry(String),
+    Unconfirmed(String),
+    /// The request line would exceed what the primary reads, so it would drop it unanswered.
+    TooLarge(String),
+}
+
+/// The request line for `paths`; `wait_ms` is how long the sender will wait for the UI.
+fn open_request(token: &str, paths: &[String], wait_ms: u64) -> Value {
+    json!({"token": token, "open": paths, "wait_ms": wait_ms})
+}
+
+/// Offer `paths` to the primary; `Ok` once its UI has taken them.
+fn send(contact: &Contact, paths: &[String], deadline: Instant) -> Result<(), SendError> {
+    let retry = |error: std::io::Error| SendError::Retry(error.to_string());
+    // Measured with the longest `wait_ms` and the newline, before connecting: the primary drops a
+    // longer line without a reply, which would read as a lost receipt for files it never saw.
+    if open_request(&contact.token, paths, u64::MAX).to_string().len() + 1 > MAX_REQUEST_BYTES {
+        return Err(SendError::TooLarge(format!("the file list is over {MAX_REQUEST_BYTES} bytes")));
     }
-    let ok = serde_json::from_str::<Value>(&line).ok().and_then(|v| v.get("ok")?.as_bool()) == Some(true);
-    if ok { Ok(()) } else { Err("not taken".into()) }
+    let mut stream = Stream::connect(&contact.endpoint, time_left(deadline).map_err(retry)?).map_err(retry)?;
+    let prepare = contact.prepares_open && !paths.is_empty();
+    if prepare {
+        // At capacity a listener can close a connection before reading it. Do not send
+        // any paths until it confirms it is handling this connection.
+        write_message(&mut stream, &json!({"token": contact.token, "prepare_open": true}), deadline).map_err(retry)?;
+        if read_flag(&stream, deadline, "ready") != Some(true) {
+            return Err(SendError::Retry("the running PhotoCraft was not ready for the file request".into()));
+        }
+    }
+    // The primary must answer before our deadline, so it waits a little less than we do.
+    let left = time_left(deadline).map_err(retry)?;
+    if prepare && left <= REPLY_MARGIN {
+        // Sent now, the files could reach the primary with no time left for its receipt, and the
+        // launch would stop without opening them; retrying ends in a standalone launch instead.
+        return Err(SendError::Retry("out of time before sending the files".into()));
+    }
+    let wait_ms = u64::try_from(left.saturating_sub(REPLY_MARGIN).as_millis()).unwrap_or(u64::MAX);
+    let request = open_request(&contact.token, paths, wait_ms);
+    let unresolved = |reason| if prepare { SendError::Unconfirmed(reason) } else { SendError::Retry(reason) };
+    // The newline goes last, so after a failed write a primary that waits for it has no request.
+    // An earlier one may still read the whole JSON at the end of the stream.
+    write_message(&mut stream, &request, deadline).map_err(|error| if contact.whole_requests { retry(error) } else { unresolved(error.to_string()) })?;
+    match read_flag(&stream, deadline, "ok") {
+        Some(true) => Ok(()),
+        Some(false) => Err(SendError::Retry("the running PhotoCraft did not take the files".into())),
+        None => Err(unresolved("the running PhotoCraft did not return a file-open receipt".into())),
+    }
+}
+
+fn read_flag(stream: &Stream, deadline: Instant, field: &str) -> Option<bool> {
+    let line = read_line(stream, deadline)?;
+    serde_json::from_str::<Value>(&line).ok()?.get(field)?.as_bool()
 }
 
 /// Absolute form of a command-line path, so the running instance (another working directory)

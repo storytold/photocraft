@@ -118,8 +118,8 @@ fn adjustment_editor_reopens_stored_parameters_and_updates_instead_of_appending(
 }
 
 /// Records `command` on a Smart Object in a `mode` document, opens the filter's editor, lets it
-/// draw and confirms with no edit. The filter's stored params afterwards.
-fn stored_after_confirming_unedited(mode: &str, command: &str, recorded: &serde_json::Value) -> serde_json::Value {
+/// draw and confirms with no edit. The filter's stored params before and after.
+fn stored_after_confirming_unedited(mode: &str, command: &str, recorded: &serde_json::Value) -> (serde_json::Value, serde_json::Value) {
     let (mut app, layer) = app(8, mode);
     app.run(command, recorded.clone()).unwrap();
     let sm = smart(&app, layer).clone();
@@ -137,12 +137,13 @@ fn stored_after_confirming_unedited(mode: &str, command: &str, recorded: &serde_
     confirm(h.state_mut());
     let after = smart(h.state(), layer);
     assert_eq!(after.smart_filters.len(), sm.smart_filters.len(), "{command}: no filter was stacked");
-    after.smart_filters[index].params.clone()
+    (sm.smart_filters[index].params.clone(), after.smart_filters[index].params.clone())
 }
 
 /// Opening an adjustment smart filter and pressing OK changes nothing it renders, whichever of a
 /// setting's equivalent keys it was recorded with: the keys the dialog starts with must not be
-/// read over the recorded ones.
+/// read over the recorded ones. The baseline is the filter as the command stored it, since Levels
+/// and Curves store what the command applied (whole levels, at most 16 points), not the raw params.
 #[test]
 fn confirming_an_unedited_adjustment_smart_filter_keeps_what_it_renders() {
     use photocraft_doc::ColorMode::{Cmyk, Lab, Rgb};
@@ -179,9 +180,9 @@ fn confirming_an_unedited_adjustment_smart_filter_keeps_what_it_renders() {
     for (mode, color_mode, kind, recorded) in cases {
         let read = |params: &serde_json::Value| from_params(kind, params, None, color_mode).unwrap();
         assert_ne!(read(&recorded), default_for(kind, color_mode).unwrap(), "{mode} {kind} {recorded}: the case must record something");
-        let stored = stored_after_confirming_unedited(mode, &format!("image.adjustments.{kind}"), &recorded);
-        if read(&stored) != read(&recorded) {
-            changed.push(format!("{mode} {kind} {recorded} became {stored}"));
+        let (before, stored) = stored_after_confirming_unedited(mode, &format!("image.adjustments.{kind}"), &recorded);
+        if read(&stored) != read(&before) {
+            changed.push(format!("{mode} {kind} {recorded} stored as {before} became {stored}"));
         }
     }
     assert!(changed.is_empty(), "{}", changed.join("\n"));
@@ -440,7 +441,7 @@ fn rabbit_whole_image_curves_alias_survives_reopening() {
     }
 }
 
-/// A document switch through the control channel leaves the modal open but hides stale controls.
+/// Switching the active session document directly leaves the modal open but hides stale controls.
 #[test]
 fn rabbit_stale_tone_filter_dialog_hides_controls_until_the_original_document_returns() {
     for kind in ["levels", "curves"] {
@@ -657,4 +658,52 @@ fn a_color_lookup_smart_filter_with_its_data_cleared_uses_the_chosen_lut() {
     let params = &sm.smart_filters[0].params;
     assert!(params.get("data").is_none(), "the removed data is not stored: {params}");
     assert_eq!(params.get("lut"), Some(&json!("warm")));
+}
+
+/// Auto Color Correction Options' OK over a Levels Smart Filter whose document left the front (#25743): the dialog
+/// shows no rows then, and the answer must not write rows into it from the histograms it kept.
+#[test]
+fn auto_options_answered_over_a_stale_levels_filter_are_refused() {
+    use crate::adjust_editors::AdjustValue;
+    let (mut app, id) = adjustment_filter("rgb", "image.adjustments.levels", json!({"gamma": 2}));
+    app.run("file.new", json!({"width": 32, "height": 24, "mode": "rgb"})).unwrap();
+    assert!(app.session.set_active(0));
+    let mut h = edit_first_filter(app, id);
+    let gammas = |h: &Harness<'static, Box<PhotocraftApp>>| {
+        let open = crate::adjust_dialog::open_value(h.state()).expect("the Levels dialog is open");
+        let AdjustValue::Levels { levels } = &crate::adjust_dialog::hosted(h.state(), open.id).expect("hosted").value().value else { panic!("a Levels value") };
+        levels.iter().map(|row| row.gamma).collect::<Vec<_>>()
+    };
+    let before = gammas(&h);
+    assert!(before.contains(&2.0), "the filter's gamma is shown: {before:?}");
+    let options = h.get_by_role_and_label(egui::accesskit::Role::Button, "Options…").rect().center();
+    click(&mut h, options);
+    h.run_steps(2);
+    let child = h.state().framework.dialogs.stack().top().expect("the options dialog is on top");
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, child, "algorithm", json!("monochromatic")).expect("an algorithm that runs here");
+    h.run_steps(2);
+    // The other document takes the front, then the options dialog is confirmed.
+    assert!(h.state_mut().session.set_active(1));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(gammas(&h), before, "the rows the dialog no longer shows stay as they were");
+    assert!(h.state().ui.status_error, "the refusal is reported");
+    assert!(h.state().ui.status.contains("missing or unavailable"), "{}", h.state().ui.status);
+}
+
+/// #31333: on a smart object in a group with Lock All the filter's editor doesn't open and the user is told why; unlocked it opens.
+#[test]
+fn a_locked_smart_objects_filter_editor_says_why_it_stays_closed() {
+    let (mut app, layer) = app(8, "rgb");
+    let ctx = egui::Context::default();
+    let sm = smart(&app, layer).clone();
+    app.run("layer.groupLayers", json!({})).unwrap();
+    app.run("layer.lockLayers", json!({"all":true})).unwrap();
+    super::open_editor(&mut app, &ctx, layer.0, &sm, 0);
+    assert!(app.framework.dialogs.open_dialogs().is_empty());
+    assert!(app.ui.status_error && app.ui.status.contains("locked"), "{}", app.ui.status);
+    app.run("layer.lockLayers", json!({"all":false})).unwrap();
+    super::open_editor(&mut app, &ctx, layer.0, &sm, 0);
+    assert_eq!(app.framework.dialogs.open_dialogs().len(), 1);
 }

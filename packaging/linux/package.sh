@@ -259,6 +259,19 @@ CLI_WRAPPER
   [[ -f "$NFPM_STAGE/usr/share/zsh/site-functions/_$NFPM_CLI" ]] || DROP_ZSH_LINK='\|^  - src: /usr/share/zsh/site-functions/|,/packager: deb/d;'
   # shellcheck disable=SC2016
   sed "${DROP_LIB_TREE}${DROP_ZSH_LINK}s|\${STAGE}|$NFPM_STAGE|g;s|\${NFPM_BIN}|$NFPM_BIN|g;s|\${NFPM_CLI}|$NFPM_CLI|g" "$HERE/nfpm.yaml" >"$WORK/nfpm.yaml"
+  # RPM gives a scriptlet a count, not a package name. Stamp only the staged install
+  # hook. The removal hook and direct, unstamped RPM builds refresh desktop caches only.
+  if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$VERSION" =~ (^|\.)0[0-9] ]]; then
+    echo "error: stable package version components must not have leading zeros: $VERSION" >&2
+    exit 2
+  fi
+  package_id=skip
+  if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$NFPM_NAME" != *-nightly ]]; then
+    package_id="${NFPM_NAME}-$VERSION-1.$ARCH"
+    [[ "$package_id" =~ ^[a-zA-Z0-9._-]+$ ]] || exit 1
+  fi
+  sed "s|@ARTCRAFT_PACKAGE@|$package_id|" "$HERE/postinst.sh" >"$WORK/postinstall.sh"
+  sed -i "s|^  postinstall: packaging/linux/postinst.sh$|  postinstall: $WORK/postinstall.sh|" "$WORK/nfpm.yaml"
   for fmt in deb rpm; do
     if has "$fmt"; then (cd "$ROOT" && nfpm package -f "$WORK/nfpm.yaml" -p "$fmt" -t "$DIST/$BASENAME.$fmt"); fi
   done
@@ -272,22 +285,10 @@ if has appimage; then
   install -Dm644 "$ROOT/NOTICE" "$APPDIR/usr/share/doc/photocraft/NOTICE"
   if [[ "$IS_NIGHTLY" = 1 ]]; then
     APPIMAGE_ID="$APP_ID.nightly-v1"
-    cat >"$APPDIR/AppRun" <<'APPRUN'
-#!/bin/sh
-# The nightly AppImage runs this launcher rather than the stable desktop-integrating AppRun,
-# so an extracted or integrated AppImage starts with this channel's own launch profile too.
-set -eu
-APPDIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-case "${1-}" in
-  # The Launcher already named the profile (its version query does too); never pass it twice. A
-  # plain version query answers without touching any profile.
-  --launch-profile | --version | -V) exec "$APPDIR/usr/bin/photocraft" "$@" ;;
-esac
-profile_base="${XDG_DATA_HOME:-${HOME:?HOME is required}/.local/share}"
-exec "$APPDIR/usr/bin/photocraft" \
-  --launch-profile nightly-v1 --profile-root "$profile_base/photocraft-nightly" -- "$@"
-APPRUN
-    chmod 755 "$APPDIR/AppRun"
+    install -Dm755 "$HERE/nightly-appimage-launch.sh" "$APPDIR/AppRun"
+    # Without an AppImage mount, the CLI starts the desktop entry beside it.
+    mv "$APPDIR/usr/bin/photocraft" "$APPDIR/usr/bin/photocraft-nightly-bin"
+    ln -s ../../AppRun "$APPDIR/usr/bin/photocraft"
     sed -e "s|^Icon=$APP_ID$|Icon=$APPIMAGE_ID|" \
         -e "s|^Name=PhotoCraft$|Name=PhotoCraft Nightly|" \
         -e '/^MimeType=/d' \

@@ -15,7 +15,7 @@ fn app(tool: Tool) -> Box<PhotocraftApp> {
     app.run("edit.fill", json!({"contents": "color", "color": "#b01020"})).unwrap();
     app.sync_views();
     app.ui.tool = tool;
-    app.ui.selection_mode = 0;
+    app.ui.set_selection_mode(0);
     app
 }
 

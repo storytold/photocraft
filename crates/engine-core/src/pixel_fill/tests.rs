@@ -1,5 +1,46 @@
 use super::*;
 
+#[test]
+fn opaque_fill_matches_an_unproven_mask_and_preserves_a_hole() {
+    let bounds = Rect::new(0, 0, 2 * TILE_SIZE, 2 * TILE_SIZE);
+    let selected = Rect::new(0, 0, TILE_SIZE + 3, TILE_SIZE + 5);
+    let mut proof = Surface::new(photocraft_color::PixelFormat::GRAY8);
+    proof.fill_rect(selected, &[1.0]);
+    assert_eq!(proof.known_solid_selection(), Some(selected));
+
+    let mut unproven = Surface::new(photocraft_color::PixelFormat::GRAY8);
+    unproven.write_region(selected, &vec![1.0; selected.width() as usize * selected.height() as usize]);
+    assert_eq!(unproven.known_solid_selection(), None);
+
+    let initial = [0.0, 0.0, 1.0, 1.0];
+    let color = [1.0, 0.0, 0.0, 1.0];
+    let mut holed = proof.clone();
+    holed.fill_rect(Rect::new(4, 7, 5, 8), &[0.0]);
+    assert_eq!(holed.known_solid_selection(), None);
+
+    for depth in [8, 16, 32] {
+        let mut layer = Surface::new(format(ColorMode::Rgb, depth, true));
+        layer.fill_rect(bounds, &initial);
+        let fill = |surface: &mut Surface, selection: &Surface| {
+            let blend =
+                Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false, mask_target: false, opacity_steps: false };
+            blend_into(surface, bounds, &Source::Color(color), Some(selection), blend).unwrap();
+        };
+
+        let mut actual = layer.clone();
+        let mut expected = layer.clone();
+        fill(&mut actual, &proof);
+        fill(&mut expected, &unproven);
+        assert_eq!(actual.read_region(bounds), expected.read_region(bounds));
+        assert_eq!(actual.rgba(TILE_SIZE + 2, TILE_SIZE + 4), color, "the partial tile is covered inside the selection");
+        assert_eq!(actual.rgba(TILE_SIZE + 3, TILE_SIZE + 4), initial, "the pixel outside the selection is preserved");
+
+        fill(&mut layer, &holed);
+        assert_eq!(layer.rgba(4, 7), initial, "the hole is preserved even in an otherwise selected tile");
+        assert_eq!(layer.rgba(5, 7), color);
+    }
+}
+
 /// A surface of `fmt` whose every sample over `r` differs from its neighbours' (deterministic).
 fn noise(fmt: photocraft_color::PixelFormat, r: Rect, seed: u32) -> Surface {
     let n = fmt.channels();
@@ -32,8 +73,8 @@ fn format(mode: photocraft_color::ColorMode, depth: u32, alpha: bool) -> photocr
 #[test]
 fn paste_into_mask_per_tile_matches_the_area_buffer_at_every_depth() {
     use photocraft_color::ColorMode;
-    let bounds = Rect::new(0, 0, 700, 520);
-    let area = Rect::new(37, 21, 637, 497);
+    let bounds = Rect::new(-10, -12, 300, 290);
+    let area = Rect::new(-5, -7, 283, 277);
     for depth in [8, 16, 32] {
         let src = noise(format(ColorMode::Rgb, depth, true), bounds, 1);
         let limit = noise(photocraft_color::PixelFormat::GRAY8, bounds, 2);
@@ -57,7 +98,7 @@ fn paste_into_mask_per_tile_matches_the_area_buffer_at_every_depth() {
 /// the area would not trip it.
 #[test]
 fn paste_into_mask_needs_no_area_sized_buffer() {
-    let area = Rect::new(0, 0, 1024, 768);
+    let area = Rect::new(0, 0, 300, 290);
     let src = noise(photocraft_color::PixelFormat::RGBA8, area, 5);
     let mut mask = noise(photocraft_color::PixelFormat::GRAY8, area, 6);
     crate::allocation::fail_after_for_test(1);

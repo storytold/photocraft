@@ -66,9 +66,11 @@ fn quick_mask_overlay_is_red_over_masked_areas() {
 }
 
 #[test]
-fn quick_mask_without_selection_shows_no_overlay_in_either_mode() {
-    // #2743: nothing selected is a colourless mask, whichever way the colour reads.
-    for (before, after) in [(None, Some("selected")), (Some("selected"), None), (Some("selected"), Some("masked"))] {
+fn quick_mask_without_selection_colours_canvas_when_switched_to_selected_areas() {
+    let red_overlay = Color32::from_rgba_premultiplied(128, 0, 0, 128);
+    for (before, after, expected_overlay) in
+        [(None, Some("selected"), red_overlay), (Some("selected"), None, Color32::TRANSPARENT), (Some("selected"), Some("masked"), Color32::TRANSPARENT)]
+    {
         let mut s = session();
         if let Some(i) = before {
             s.execute("channel.options", json!({"channel": "quickMask", "indicates": i})).unwrap();
@@ -81,7 +83,7 @@ fn quick_mask_without_selection_shows_no_overlay_in_either_mode() {
             s.execute("channel.options", json!({"channel": "quickMask", "indicates": i})).unwrap();
             let st = s.active().unwrap();
             let px = render(&st.doc, &st.channel_view, st.doc.bounds(), 1, Look::default(), st.active_layer).unwrap();
-            assert!(px.iter().all(|p| *p == Color32::TRANSPARENT), "{before:?} → {i}");
+            assert!(px.iter().all(|p| *p == expected_overlay), "{before:?} → {i}");
         }
     }
     // Selected Areas with Select All: the whole canvas is coloured.
@@ -91,7 +93,7 @@ fn quick_mask_without_selection_shows_no_overlay_in_either_mode() {
     s.execute("select.editInQuickMaskMode", json!({})).unwrap();
     let st = s.active().unwrap();
     let px = render(&st.doc, &st.channel_view, st.doc.bounds(), 1, Look::default(), st.active_layer).unwrap();
-    assert!(px.iter().all(|p| *p == Color32::from_rgba_premultiplied(128, 0, 0, 128)));
+    assert!(px.iter().all(|p| *p == red_overlay));
 }
 
 #[test]
@@ -174,6 +176,54 @@ fn layer_mask_overlay_takes_its_display_options() {
     s.execute("channel.setVisible", json!({"channel": "red", "visible": false})).unwrap();
     let st = s.active().unwrap();
     assert_eq!(render(&st.doc, &st.channel_view, b, 1, green, st.active_layer).unwrap()[0], Color32::from_rgb(0, 255, 191));
+}
+
+#[test]
+fn solo_rgb_switches_keep_the_sample_grid_and_flatten_over_white() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 17, "height": 11, "background": "transparent"})).unwrap();
+    s.execute("select.rect", json!({"x": 4, "y": 3, "width": 9, "height": 5})).unwrap();
+    s.execute("edit.fill", json!({"color": "#4080c0", "opacity": 50})).unwrap();
+    for (k, name) in ["red", "green", "blue"].into_iter().enumerate() {
+        s.execute("channel.target", json!({"channel": name})).unwrap();
+        let st = s.active().unwrap();
+        let doc = &st.doc;
+        for (r, factor) in [(doc.bounds(), 1), (doc.bounds(), 3), (Rect::new(2, 1, 16, 10), 3)] {
+            let reference = composite_sampled(doc, r, factor);
+            assert!(reference.iter().any(|p| p[k] < 1.0));
+            for in_color in [false, true] {
+                let look = Look { in_color, ..Look::default() };
+                let pixels = render(doc, &st.channel_view, r, factor, look, st.active_layer).unwrap();
+                assert_eq!(pixels.len(), reference.len());
+                for (px, p) in pixels.iter().zip(&reference) {
+                    let mut rgb = [0; 3];
+                    rgb[k] = q(p[k]);
+                    let expected = if in_color { Color32::from_rgb(rgb[0], rgb[1], rgb[2]) } else { Color32::from_gray(rgb[k]) };
+                    assert_eq!(*px, expected, "{name} {r:?} {factor} {in_color}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn one_rgb_channel_still_shows_spots_and_saved_alpha() {
+    let mut doc = spot_doc(ColorMode::Rgb, photocraft_color::SampleType::U8, 1.0, 1.0);
+    let mut view = ChannelView::default();
+    view.set_color_visible(0, false);
+    view.set_color_visible(2, false);
+    let show = |doc: &Document, v: &ChannelView| render(doc, v, doc.bounds(), 1, Look::default(), None).unwrap();
+    let gray = show(&doc, &view);
+    assert_eq!(gray, vec![Color32::from_gray(102); 3]);
+    view.set_alpha_visible(0, true);
+    let spot = show(&doc, &view);
+    assert_eq!(spot[0], Color32::from_rgb(0, 153, 166));
+    assert_eq!(spot[2], gray[2]);
+    doc.channels[0].spot = None;
+    doc.channels[0].opacity = 1.0;
+    let tinted = show(&doc, &view);
+    assert_eq!(tinted[0], gray[0]);
+    assert_eq!(tinted[2], Color32::RED);
 }
 
 /// Interface ▸ Show Channels in Color (#2385): a solo RGB / CMYK channel tints the canvas
@@ -307,6 +357,39 @@ fn rgb_off_shows_alpha_quick_mask_or_the_layer_mask() {
     assert_eq!(st.channel_view.visible_colors(3), 0);
     let px = render(&st.doc, &st.channel_view, st.doc.bounds(), 1, Look::default(), st.active_layer).unwrap();
     assert_eq!(px[0], Color32::BLACK, "the hidden mask reads black, not the red layer");
+}
+
+/// #29069: with the colour channels hidden, several shown alphas and masks all tint white in their
+/// own colour; one alone stays grayscale.
+#[test]
+fn several_alphas_without_colour_tint_white() {
+    let mut s = session();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 2, "height": 4})).unwrap();
+    s.execute("channel.new", json!({"name": "A", "fill": "selection", "color": "#0000ff", "opacity": 100})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    s.execute("channel.new", json!({"name": "B", "color": "#ff0000", "opacity": 50})).unwrap();
+    let show = |s: &mut Session, eyes: [(&str, bool); 3]| {
+        for (channel, visible) in eyes {
+            s.execute("channel.setVisible", json!({"channel": channel, "visible": visible})).unwrap();
+        }
+        let st = s.active().unwrap();
+        assert_eq!(st.channel_view.visible_colors(3) == 0, !eyes[2].1);
+        let px = render(&st.doc, &st.channel_view, st.doc.bounds(), 1, Look::default(), st.active_layer).unwrap();
+        // White in A, black in A; B is black everywhere.
+        (px[0], px[5])
+    };
+    let over_composite = show(&mut s, [("A", true), ("B", true), ("composite", true)]);
+    let (inside, outside) = show(&mut s, [("A", true), ("B", true), ("composite", false)]);
+    assert!(inside.r() == 255 && inside.g() == inside.b() && (1..255).contains(&inside.g()), "only B tints: {inside:?}");
+    assert!(outside.r() > 0 && outside.b() > 0 && outside.g() == 0, "blue under red: {outside:?}");
+    assert_eq!(outside, over_composite.1, "the same tints as over the composite, where A covers it");
+    assert_eq!(show(&mut s, [("A", true), ("B", false), ("composite", false)]), (Color32::WHITE, Color32::BLACK), "A alone is grayscale");
+
+    // A Quick Mask is one more tint over white, not a tint over a grayscale A.
+    s.execute("select.editInQuickMaskMode", json!({})).unwrap();
+    s.execute("channel.options", json!({"channel": "quickMask", "indicates": "masked"})).unwrap();
+    let (_, outside) = show(&mut s, [("A", true), ("B", false), ("composite", false)]);
+    assert!(outside.b() > 0, "A keeps its blue next to the Quick Mask: {outside:?}");
 }
 
 /// A CMYK channel shows the document's ink, not the composite separated again from RGB: rich
@@ -695,16 +778,16 @@ fn solo_spot_is_grayscale_and_edits_without_layer_mask() {
         assert_eq!(st.channel_view.visible_colors(color_count(&st.doc)), 0);
         let px = render(&st.doc, &st.channel_view, st.doc.bounds(), 1, Look::default(), st.active_layer)
             .expect("solo spot channel must render without a layer mask");
-        // Selected half (x 0..4) has ink (1.0 -> white in grayscale tone), unselected half is black (0.0).
-        assert_eq!(px[0], Color32::WHITE, "{mode:?}: inked half is white tone");
-        assert_eq!(px[7], Color32::BLACK, "{mode:?}: uninked half is black tone");
+        // Selected half (x 0..4) has ink and reads dark, the unselected half has none (#28466).
+        assert_eq!(px[0], Color32::BLACK, "{mode:?}: the inked half is dark");
+        assert_eq!(px[7], Color32::WHITE, "{mode:?}: the half without ink is white");
 
         // Editing the targeted spot channel updates the solo preview.
         app.run("select.rect", json!({"x": 4, "y": 0, "width": 4, "height": 4})).unwrap();
-        app.run("edit.fill", json!({"color": "#ffffff"})).unwrap();
+        app.run("edit.fill", json!({"color": "#000000"})).unwrap();
         let st = app.session.active().unwrap();
         let px2 = render(&st.doc, &st.channel_view, st.doc.bounds(), 1, Look::default(), st.active_layer).expect("edited spot channel must render");
-        assert_eq!(px2[7], Color32::WHITE, "{mode:?}: newly filled area is now white");
+        assert_eq!(px2[7], Color32::BLACK, "{mode:?}: the area filled with black is now dark");
     }
 }
 
@@ -721,9 +804,9 @@ fn solo_spot_wins_over_an_unrelated_layer_mask() {
         let st = app.session.active().unwrap();
         assert_eq!(st.channel_view.visible_colors(color_count(&st.doc)), 0);
         let px = render(&st.doc, &st.channel_view, st.doc.bounds(), 1, Look::default(), st.active_layer).expect("solo spot renders");
-        // A revealed layer mask is all white; the spot has ink on the left half only.
-        assert_eq!(px[0], Color32::WHITE, "{mode}: inked half");
-        assert_eq!(px[7], Color32::BLACK, "{mode}: uninked half shows the spot, not the mask");
+        // A revealed layer mask is all white; the spot has ink, shown dark, on the left half only.
+        assert_eq!(px[0], Color32::BLACK, "{mode}: inked half shows the spot, not the mask");
+        assert_eq!(px[7], Color32::WHITE, "{mode}: uninked half");
     }
 }
 
@@ -798,64 +881,76 @@ fn rgb_hidden_multiple_spots_print_visible_inks_over_white() {
     assert_eq!(with_alpha[0], paper_tinted, "alpha rubylith tints over white paper");
 }
 
-/// In a Multichannel document, the channel eyes decide which spot inks print over white paper
-/// (printed once without rubylith double-tinting), and hiding an ink removes it (#15673 case B).
+/// What the canvas shows of `doc` through `v`: the view over the composite, which prints every ink.
+fn displayed(doc: &Document, v: &ChannelView) -> Vec<Color32> {
+    let under: Vec<Color32> = expected_overprint(doc, |_| true);
+    let Some(over) = render(doc, v, doc.bounds(), 1, Look::default(), None) else { return under };
+    over.into_iter().zip(under).map(|(o, u)| if o.a() == 255 { o } else { u.blend(o) }).collect()
+}
+
+/// In a Multichannel document the channel eyes alone decide which inks print over white paper, each
+/// of them once, whether a channel's row was clicked (the colour channels hidden) or not (#15673
+/// case B).
 #[test]
 fn multichannel_eyes_choose_which_spot_inks_print() {
     let doc = underbase_spot_doc(ColorMode::Multichannel);
-    // The inks are the picture when the colour channels are hidden (an ink row targeted).
-    let mut v = ChannelView { color_hidden: vec![true; 3], alpha_visible: vec![true, true, true], ..Default::default() };
-    assert!(prints_inks(&doc, &v));
-    let all_three = render(&doc, &v, doc.bounds(), 1, Look::default(), None).expect("all three eyes on");
-    let want_all = expected_overprint(&doc, |i| i < 3);
-    assert_eq!(all_three, want_all, "all three inks print once over white paper");
+    for color_hidden in [Vec::new(), vec![true; 3]] {
+        let shown = |eyes: [bool; 3]| {
+            let v = ChannelView { color_hidden: color_hidden.clone(), alpha_visible: eyes.to_vec(), alpha_eye_set: vec![true; 3], ..Default::default() };
+            displayed(&doc, &v)
+        };
+        let every_ink = shown([true, true, true]);
+        assert_eq!(every_ink, expected_overprint(&doc, |_| true), "every ink prints once");
+        assert_eq!(shown([false, true, true]), every_ink, "hiding the white Shirt must not intensify Red and Blue");
+        let without_red = shown([true, false, true]);
+        assert_eq!(without_red, expected_overprint(&doc, |i| i != 1));
+        assert_eq!(without_red[1], Color32::WHITE, "Red disappears when its eye is off");
 
-    // Turning off Shirt leaves Red and Blue identical (no double print).
-    v.set_alpha_visible(0, false);
-    assert!(prints_inks(&doc, &v));
-    let without_shirt = render(&doc, &v, doc.bounds(), 1, Look::default(), None).expect("Red + Blue eyes on");
-    assert_eq!(without_shirt, all_three, "hiding white Shirt must not intensify Red/Blue");
-
-    // Turning off Red while Shirt and Blue stay on removes Red completely.
-    v.set_alpha_visible(0, true);
-    v.set_alpha_visible(1, false);
-    let shirt_and_blue = render(&doc, &v, doc.bounds(), 1, Look::default(), None).expect("Shirt + Blue eyes on");
-    assert_eq!(shirt_and_blue, expected_overprint(&doc, |i| i == 0 || i == 2));
-    assert_eq!(shirt_and_blue[1], Color32::WHITE, "Red disappears when its eye is off");
-
-    // Turning off Shirt and Red leaves only Blue. With the colour channels hidden, a lone spot is
-    // the picture: opaque grayscale.
-    v.set_alpha_visible(0, false);
-    assert!(!prints_inks(&doc, &v));
-    let solo = render(&doc, &v, doc.bounds(), 1, Look::default(), None).expect("solo Blue");
-    assert_eq!(solo[1].a(), 255, "opaque so the composite underneath cannot show Red");
-    assert_eq!(solo[1], solo[0], "Red pixel has no Blue ink, so it matches uninked pixel 0");
-    assert_ne!(solo[3], solo[0], "Blue pixel shows Blue channel data");
-
-    // With the colour channels visible, the composite stays the base and Blue tints over it, so a
-    // new spot channel never blacks out the canvas.
-    v.color_hidden = Vec::new();
-    let only_blue = render(&doc, &v, doc.bounds(), 1, Look::default(), None).expect("only Blue eye on");
-    assert_eq!(only_blue[0], Color32::TRANSPARENT, "uninked pixels leave the composite showing");
-    assert_eq!(only_blue[1], Color32::TRANSPARENT, "Red stays out of the picture");
-    assert_ne!(only_blue[3], Color32::TRANSPARENT, "Blue tints over the composite");
+        // A lone ink is a grayscale picture, dark where it is solid, and nothing of the other inks shows.
+        let blue = shown([false, false, true]);
+        assert_eq!((blue[0], blue[1], blue[3]), (Color32::WHITE, Color32::WHITE, Color32::BLACK), "only Blue");
+        assert_eq!(shown([false; 3]), vec![Color32::WHITE; 4], "bare paper with every ink off");
+    }
 }
 
-/// In a Multichannel document with the colour channels visible, several spot eyes (or one with a
-/// Quick Mask) tint over the composite instead of blanking the canvas to white paper.
+/// A Multichannel document opens with every ink's eye on, so turning one off removes that ink, and a
+/// new spot channel leaves the picture as it was (#15673 case B).
 #[test]
-fn multichannel_spot_eyes_with_visible_colors_keep_the_composite() {
-    let mut doc = underbase_spot_doc(ColorMode::Multichannel);
-    let v = ChannelView { alpha_visible: vec![false, true, true], ..Default::default() };
-    assert!(!prints_inks(&doc, &v));
-    let two = render(&doc, &v, doc.bounds(), 1, Look::default(), None).expect("two spot eyes on");
-    assert_eq!(two[0], Color32::TRANSPARENT, "uninked pixels leave the composite showing");
-    assert!(two.iter().any(|p| *p != Color32::TRANSPARENT), "the inks tint");
+fn an_opened_multichannel_document_shows_every_ink_until_an_eye_goes_off() {
+    let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    app.session.open_document(underbase_spot_doc(ColorMode::Multichannel), None);
+    let picture = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        displayed(&st.doc, &st.channel_view)
+    };
+    let st = app.session.active().unwrap();
+    assert_eq!(st.channel_view.alpha_visible, vec![true; 3], "every ink's eye is on");
+    assert!(shows_composite(&st.doc, &st.channel_view), "the composite is the picture");
+    let opened = picture(&app);
 
-    let v = ChannelView { alpha_visible: vec![false, true, false], ..Default::default() };
+    app.run("channel.newSpot", json!({"color": "#00ff00", "solidity": 0})).unwrap();
+    assert_eq!(picture(&app), opened, "an empty new ink changes nothing");
+    app.run("channel.setVisible", json!({"channel": 1, "visible": false})).unwrap();
+    assert_eq!(picture(&app)[1], Color32::WHITE, "Red is gone");
+    app.run("channel.setVisible", json!({"channel": 1, "visible": true})).unwrap();
+    assert_eq!(picture(&app), opened, "and comes back");
+}
+
+/// The Quick Mask tints the printed inks: over the composite while every ink is on, over the chosen
+/// inks otherwise.
+#[test]
+fn quick_mask_tints_the_printed_multichannel_inks() {
+    let mut doc = underbase_spot_doc(ColorMode::Multichannel);
     let gray = Surface::new(photocraft_color::PixelFormat::new(ColorMode::Grayscale, photocraft_color::SampleType::U8, false));
     doc.quick_mask = Some(AlphaChannel::new("Quick Mask", gray));
-    assert!(!prints_inks(&doc, &v));
-    let with_quick = render(&doc, &v, doc.bounds(), 1, Look::default(), None).expect("one spot eye and Quick Mask");
-    assert!(with_quick.iter().any(|p| p.a() < 255), "the composite shows through");
+    let v = ChannelView { alpha_visible: vec![true; 3], ..Default::default() };
+    let over_all = render(&doc, &v, doc.bounds(), 1, Look::default(), None).expect("the Quick Mask shows");
+    assert!(over_all.iter().all(|p| p.a() > 0 && p.a() < 255), "a tint alone, so no ink prints twice: {over_all:?}");
+
+    let v = ChannelView { alpha_visible: vec![false, true, false], ..Default::default() };
+    assert!(prints_inks(&doc, &v));
+    let over_red = render(&doc, &v, doc.bounds(), 1, Look::default(), None).expect("Red under the Quick Mask");
+    assert!(over_red.iter().all(|p| p.a() == 255), "opaque, so the hidden Blue cannot show");
+    assert_eq!(over_red[3], over_red[0], "no Blue under the tint");
+    assert_ne!(over_red[1], over_red[0], "Red prints under the tint");
 }
