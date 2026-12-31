@@ -362,9 +362,8 @@ pub(super) enum LogReport {
     Opened(usize, u64, String),
     /// The document with this id was saved to this path.
     Saved(usize, u64, String),
-    /// A save writes a copy: the document stays where it was. The step that made the save is the one journaled
-    /// next, at this place.
-    Copied(usize),
+    /// Keep the step itself if Save All removes it from the journal before the next pass.
+    Copied(usize, Option<(String, serde_json::Value)>),
     /// The document with this id was closed.
     Closed(usize, u64),
 }
@@ -398,7 +397,11 @@ fn is_session_command(id: &str) -> bool {
 /// step after the tool that sent it, as `select.lasso` does, is logged under its label); an unknown id stands for
 /// itself.
 fn step_name(id: &str) -> &str {
-    photocraft_engine::commands::find(id).map_or(id, |c| c.label).trim_end_matches('…')
+    photocraft_engine::commands::find(id)
+        .map(|c| c.label)
+        .or_else(|| crate::menus::UI_COMMANDS.iter().find(|row| row.0 == id).map(|row| row.1))
+        .unwrap_or(id)
+        .trim_end_matches('…')
 }
 
 /// A parameter key in words: `radius` gives "Radius", `useLegacy` "Use legacy".
@@ -441,15 +444,18 @@ fn readable(value: &serde_json::Value) -> String {
     }
 }
 
-/// Detailed's parameter lines of a step, `Name: value unit`: the unit is the one the command's parameter doc names,
-/// `px` written as "pixels". Keys starting with `_` are bookkeeping and are left out.
+/// Format the public parameters of a Detailed step. The Gaussian Blur schema does not specify the unit of its radius.
 fn parameter_lines(id: &str, params: &serde_json::Value) -> Vec<String> {
     let Some(map) = params.as_object() else { return Vec::new() };
     let schema = photocraft_engine::commands::find(id).and_then(photocraft_engine::param_schema::of);
     map.iter()
         .filter(|(key, _)| !key.starts_with('_'))
         .map(|(key, value)| {
-            let unit = schema.and_then(|schema| schema.param(key)).and_then(|param| param.unit()).map(|unit| if unit == "px" { "pixels" } else { unit });
+            let unit = schema
+                .and_then(|schema| schema.param(key))
+                .and_then(|param| param.unit())
+                .or_else(|| (id == "filter.blur.gaussianBlur" && key == "radius").then_some("px"))
+                .map(|unit| if unit == "px" { "pixels" } else { unit });
             let name = key_words(&one_line(key));
             match unit {
                 Some(unit) => format!("{name}: {} {unit}", readable(value)),
@@ -534,8 +540,9 @@ fn session_events(app: &mut PhotocraftApp, start: usize, end: usize) -> Vec<(usi
                 }
                 events.push((place(at), LogEvent::Saved(path)));
             }
-            LogReport::Copied(at) => {
-                if let Some((id, params)) = copy_step(&app.session.journal, at) {
+            LogReport::Copied(at, removed) => {
+                let step = removed.as_ref().or_else(|| app.session.journal.get(at));
+                if let Some((id, params)) = step.filter(|(id, _)| matches!(id.as_str(), "file.save" | "file.saveAs")) {
                     events.push((place(at), LogEvent::Step(id.clone(), params.clone())));
                 }
             }
@@ -569,10 +576,27 @@ fn session_events(app: &mut PhotocraftApp, start: usize, end: usize) -> Vec<(usi
     found
 }
 
-/// The Save or Save As step at the journal place `step`, the one that wrote a copy. Any other step there (Save a
-/// Copy, an export) keeps its own line and needs none from the copy.
-fn copy_step(journal: &[(String, serde_json::Value)], step: usize) -> Option<&(String, serde_json::Value)> {
-    journal.get(step).filter(|step| matches!(step.0.as_str(), "file.save" | "file.saveAs"))
+impl super::Runtime {
+    /// Save All removes its save from the recorded action. Keep the log entry and adjust the later journal positions.
+    pub(crate) fn log_removed_save(&mut self, at: usize, step: (String, serde_json::Value)) {
+        if self.log_len > at {
+            self.log_len -= 1;
+        }
+        for report in &mut self.log_reports {
+            let pos = match report {
+                LogReport::Copied(pos, removed) => {
+                    if *pos == at && removed.is_none() {
+                        *removed = Some(step.clone());
+                    }
+                    pos
+                }
+                LogReport::Opened(pos, ..) | LogReport::Saved(pos, ..) | LogReport::Closed(pos, _) => pos,
+            };
+            if *pos > at {
+                *pos -= 1;
+            }
+        }
+    }
 }
 
 /// Tells the History Log that the document `doc` was opened from the file named `name` (its path or file name):
@@ -589,7 +613,7 @@ pub(crate) fn history_log_opened(app: &mut PhotocraftApp, doc: photocraft_doc::D
 /// written (and, as Save a Copy's, stays when that write fails later).
 pub(crate) fn history_log_copied(app: &mut PhotocraftApp) {
     let at = app.session.journal.len();
-    app.prefs_rt.log_reports.push(LogReport::Copied(at));
+    app.prefs_rt.log_reports.push(LogReport::Copied(at, None));
 }
 
 /// Notes the documents the History Log knows that are no longer open, after a command ran: each closed line goes
@@ -610,7 +634,14 @@ pub(crate) fn history_log_closes(app: &mut PhotocraftApp) {
 
 /// Tells the History Log that the document `doc` was saved to the file at `path`: its next pass writes the saved
 /// line, and the document's closed line names that file.
-pub(crate) fn history_log_saved(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, path: &str) {
+pub(crate) fn history_log_saved(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, path: &str, local_file: bool) {
+    // A writer with its own root supplies its own location. Only a local file uses the working directory.
+    let absolute = if local_file && std::path::Path::new(path).is_relative() && text_log(app).is_some() && app.services.append_text.is_some() {
+        std::path::absolute(path).ok()
+    } else {
+        None
+    };
+    let path = absolute.as_deref().and_then(std::path::Path::to_str).unwrap_or(path);
     let at = app.session.journal.len();
     app.prefs_rt.log_reports.push(LogReport::Saved(at, doc.0, path.to_string()));
 }
@@ -661,11 +692,13 @@ fn history_log(app: &mut PhotocraftApp) {
     append_log(app, &hl, &text);
 }
 
-/// The History Log's last lines as the application quits: what is still pending, then "PhotoCraft quit".
+/// Write the pending events and the closes for the remaining files before Quit.
 pub(crate) fn history_log_quit(app: &mut PhotocraftApp) {
     history_log(app);
     let Some(hl) = text_log(app) else { return };
-    let text = log_text(&log_stamp(), hl.detail, &[], &[(0, LogEvent::Quit)], LOG_NL);
+    let mut events: Vec<_> = app.prefs_rt.log_docs.drain(..).filter_map(|(_, name)| name.map(|name| (0, LogEvent::Closed(name)))).collect();
+    events.push((0, LogEvent::Quit));
+    let text = log_text(&log_stamp(), hl.detail, &[], &events, LOG_NL);
     append_log(app, &hl, &text);
 }
 

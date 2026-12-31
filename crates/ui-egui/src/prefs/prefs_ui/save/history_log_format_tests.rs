@@ -13,6 +13,10 @@ type Appended = Rc<RefCell<String>>;
 /// An app whose History Log writes a text file at `detail`, with everything it appends gathered in one string. With
 /// `launch_logged`, the launch pass runs before the log is turned on, so later passes write no launch line.
 fn app(detail: prefs::LogDetail, launch_logged: bool) -> (Box<PhotocraftApp>, Appended) {
+    app_with_services(detail, launch_logged, Services::default())
+}
+
+fn app_with_services(detail: prefs::LogDetail, launch_logged: bool, services: Services) -> (Box<PhotocraftApp>, Appended) {
     let file = Appended::default();
     let sink = file.clone();
     let services = Services {
@@ -23,7 +27,7 @@ fn app(detail: prefs::LogDetail, launch_logged: bool) -> (Box<PhotocraftApp>, Ap
         import: Some(Box::new(|name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions| {
             photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
         })),
-        ..Default::default()
+        ..services
     };
     let mut app = PhotocraftApp::new(Session::new(), services);
     app.background_jobs = false;
@@ -40,6 +44,8 @@ fn app(detail: prefs::LogDetail, launch_logged: bool) -> (Box<PhotocraftApp>, Ap
 }
 
 const ALL: [prefs::LogDetail; 3] = [prefs::LogDetail::SessionsOnly, prefs::LogDetail::Concise, prefs::LogDetail::Detailed];
+
+const PICTURE: &str = if cfg!(windows) { r"C:\test\out\picture.psd" } else { "/test/out/picture.psd" };
 
 /// PNG bytes of a white 4 x 3 image.
 fn png() -> Vec<u8> {
@@ -86,6 +92,27 @@ fn the_quit_line_follows_what_is_pending_at_every_level() {
 }
 
 #[test]
+fn quit_closes_each_remaining_named_file_once() {
+    for detail in ALL {
+        let (mut app, file) = app(detail, true);
+        let bytes = png();
+        app.open_bytes("first.png", &bytes).unwrap();
+        app.open_bytes("second.png", &bytes).unwrap();
+        app.run("file.new", json!({"width": 4, "height": 3})).unwrap();
+        history_log(&mut app);
+        let before = file.borrow().len();
+        app.open_bytes("last.png", &bytes).unwrap();
+        app.run("file.close", json!({})).unwrap();
+        history_log_quit(&mut app);
+        let log = file.borrow();
+        let tail = &log[before..];
+        assert_eq!(session_texts(tail), ["File last.png opened", "File last.png closed", "File first.png closed", "File second.png closed", "PhotoCraft quit"]);
+        assert_eq!(lines(tail).iter().filter(|line| **line == "\t\tClose").count(), if matches!(detail, prefs::LogDetail::Detailed) { 3 } else { 0 });
+        assert_eq!(app.session.documents().len(), 3);
+    }
+}
+
+#[test]
 fn opened_and_closed_files_get_session_lines_at_every_level() {
     for detail in ALL {
         let (mut app, file) = app(detail, true);
@@ -107,6 +134,40 @@ fn opened_and_closed_files_get_session_lines_at_every_level() {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_relative_native_save_expands_only_the_log_path() {
+    let (mut app, file) = app(prefs::LogDetail::SessionsOnly, true);
+    app.services.export = Some(Box::new(|_, _, _| Ok((Vec::new(), Vec::new()))));
+    app.services.write = Some(Box::new(|path, _| {
+        assert_eq!(path, "album.pcraft");
+        Ok(())
+    }));
+    app.run("file.new", json!({"width": 4, "height": 3})).unwrap();
+    app.save_as(Some("album.pcraft".into())).unwrap();
+    history_log(&mut app);
+    assert_eq!(app.session.active().unwrap().path.as_deref(), Some("album.pcraft"));
+    let expected = std::env::current_dir().unwrap().join("album.pcraft");
+    let path = expected.to_str().unwrap_or("album.pcraft");
+    assert!(session_texts(&file.borrow()) == [format!("File {path} saved")]);
+}
+
+#[test]
+fn an_automation_save_uses_only_the_reported_location() {
+    let (mut app, file) = app(prefs::LogDetail::SessionsOnly, true);
+    app.run("file.new", json!({"width": 4, "height": 3})).unwrap();
+    app.services.export = Some(Box::new(|_, _, _| Ok((Vec::new(), Vec::new()))));
+    app.services.automation_write = Some(Box::new(|_, _| Ok(())));
+    app.services.automation_write_location = Some(Box::new(|path| (path == "alias.psd").then(|| PICTURE.to_owned())));
+    app.save_automation(Some("unlocated.psd".into())).unwrap();
+    history_log(&mut app);
+    assert!(app.session.active().unwrap().path.is_none());
+    assert!(file.borrow().is_empty());
+    app.save_automation(Some("alias.psd".into())).unwrap();
+    history_log_quit(&mut app);
+    assert_eq!(session_texts(&file.borrow()), [format!("File {PICTURE} saved"), "File picture.psd closed".to_owned(), "PhotoCraft quit".to_owned()]);
+}
+
 #[test]
 fn a_save_writes_the_full_path_and_detailed_adds_the_event() {
     for detail in ALL {
@@ -122,10 +183,10 @@ fn a_save_writes_the_full_path_and_detailed_adds_the_event() {
         assert!(session_line(&file.borrow()[before..], |rest| rest.ends_with(" saved")).is_none(), "{detail:?}: {:?}", file.borrow());
         // The written save, as the save paths report it.
         let (doc, revision) = app.session.active().map(|d| (d.doc.id, d.revision)).unwrap();
-        app.saved(doc, revision, "/test/out/picture.psd", &[], false);
+        app.saved(doc, revision, PICTURE, &[], false);
         history_log(&mut app);
         let text = file.borrow()[before..].to_string();
-        assert!(session_line(&text, |rest| rest == "File /test/out/picture.psd saved").is_some(), "{detail:?}: {text:?}");
+        assert!(session_line(&text, |rest| rest == format!("File {PICTURE} saved")).is_some(), "{detail:?}: {text:?}");
         let event = lines(&text).contains(&"\t\tSave");
         assert_eq!(event, matches!(detail, prefs::LogDetail::Detailed), "{detail:?}: {text:?}");
     }
@@ -162,8 +223,7 @@ fn detailed_writes_the_step_its_name_again_and_readable_parameters_never_the_id_
     let got = lines(&text);
     let at = got.iter().position(|line| *line == "\tGaussian Blur").unwrap_or_else(|| panic!("the step line: {text:?}"));
     assert_eq!(got.get(at + 1), Some(&"\t\tGaussian Blur"), "{text:?}");
-    let radius = got.get(at + 2).copied().unwrap_or_default();
-    assert!(radius.starts_with("\t\t\tRadius: 1"), "{text:?}");
+    assert_eq!(got.get(at + 2), Some(&"\t\t\tRadius: 1 pixels"), "{text:?}");
     assert!(!text.contains("filter.blur.gaussianBlur") && !text.contains("\"radius\""), "{text:?}");
     // A parameter whose command names its unit is written with it, `px` in words.
     app.run("select.all", json!({})).unwrap();
@@ -192,11 +252,11 @@ fn a_document_with_no_file_gets_no_closed_line_until_it_is_saved() {
     app.run("file.new", json!({"width": 4, "height": 3})).unwrap();
     history_log(&mut app);
     let (doc, revision) = app.session.active().map(|d| (d.doc.id, d.revision)).unwrap();
-    app.saved(doc, revision, "/test/out/picture.psd", &[], false);
+    app.saved(doc, revision, PICTURE, &[], false);
     app.run("file.close", json!({})).unwrap();
     assert!(app.session.documents().is_empty());
     history_log(&mut app);
-    assert_eq!(session_texts(&file.borrow()), ["File /test/out/picture.psd saved", "File picture.psd closed"]);
+    assert_eq!(session_texts(&file.borrow()), [format!("File {PICTURE} saved"), "File picture.psd closed".to_owned()]);
 }
 
 #[test]
@@ -224,6 +284,14 @@ fn a_template_opened_from_disk_is_opened_and_closed_under_its_file_name() {
 }
 
 #[test]
+fn shell_steps_use_their_menu_labels() {
+    let steps = [(crate::export_dialog::COMMAND.to_owned(), json!({}))];
+    let events = [(0, LogEvent::Step("file.saveAs".into(), json!({})))];
+    assert_eq!(lines(&log_text("", prefs::LogDetail::Concise, &steps, &events, LOG_NL)), ["\tSave As", "\tExport As"]);
+    assert_eq!(lines(&log_text("", prefs::LogDetail::Detailed, &steps, &events, LOG_NL)), ["\tSave As", "\t\tSave As", "\tExport As", "\t\tExport As"]);
+}
+
+#[test]
 fn save_a_copy_keeps_its_step_line() {
     let (mut app, file) = app(prefs::LogDetail::Concise, true);
     app.run("file.new", json!({"width": 4, "height": 3})).unwrap();
@@ -242,7 +310,7 @@ fn session_lines_and_steps_are_written_in_the_order_they_happened() {
     history_log(&mut app);
     app.run("image.adjustments.invert", json!({})).unwrap();
     let (doc, revision) = app.session.active().map(|d| (d.doc.id, d.revision)).unwrap();
-    app.saved(doc, revision, "/test/out/picture.psd", &[], false);
+    app.saved(doc, revision, PICTURE, &[], false);
     app.run("image.adjustments.desaturate", json!({})).unwrap();
     history_log(&mut app);
     let text = file.borrow();
@@ -325,11 +393,11 @@ fn a_save_as_that_writes_a_copy_keeps_its_step_line_and_gets_no_saved_line() {
     assert_eq!(lines(&copy).len(), 1, "{copy:?}");
     assert!(lines(&copy)[0].starts_with('\t'), "a step line, not a session line: {copy:?}");
     // The same step of a save the document moved to is the saved line alone.
-    app.saved(doc, revision, "/test/out/picture.psd", &[], false);
-    app.session.journal.push(("file.saveAs".into(), json!({"path": "/test/out/picture.psd"})));
+    app.saved(doc, revision, PICTURE, &[], false);
+    app.session.journal.push(("file.saveAs".into(), json!({"path": PICTURE})));
     history_log(&mut app);
     let text = file.borrow()[copy.len()..].to_string();
-    assert_eq!(session_texts(&text), ["File /test/out/picture.psd saved"], "{text:?}");
+    assert_eq!(session_texts(&text), [format!("File {PICTURE} saved")], "{text:?}");
     assert_eq!(lines(&text).len(), 1, "{text:?}");
 }
 
@@ -360,6 +428,23 @@ fn psd(tagged: bool) -> Vec<u8> {
         doc.icc_profile = Some(craft::cms::Builtin::from_id("adobe-rgb-compat").unwrap().profile().to_bytes());
     }
     photocraft_io::export(&doc, "card.psd", &Default::default()).unwrap().bytes
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_automation_template_uses_the_name_from_the_reader() {
+    let (mut app, file) = app(prefs::LogDetail::SessionsOnly, true);
+    let bytes = psd(false);
+    app.services.automation_read = Some(Box::new(move |_| Ok(crate::AutomationReadResult { name: "card.psdt".into(), bytes: bytes.clone(), save_path: None })));
+    let ctx = app.ctx().clone();
+    let (req, _rx) = crate::ControlRequest::new("app.open", json!({"path": "alias.psdt"}));
+    assert!(matches!(crate::control::handle(&mut app, &ctx, &req), crate::control::Reply::Done(reply) if reply["ok"] == true));
+    let st = app.session.active().unwrap();
+    assert!(st.path.is_none());
+    assert_ne!(st.doc.name, "card.psdt");
+    app.run("file.close", json!({})).unwrap();
+    history_log(&mut app);
+    assert_eq!(session_texts(&file.borrow()), ["File card.psdt opened", "File card.psdt closed"]);
 }
 
 #[test]
@@ -409,7 +494,7 @@ fn a_save_a_copy_does_not_bring_back_the_line_of_an_earlier_save_as() {
     app.run("file.new", json!({"width": 4, "height": 3})).unwrap();
     let (doc, revision) = app.session.active().map(|d| (d.doc.id, d.revision)).unwrap();
     // A Save As that kept the document's name records its folder, not its path.
-    app.saved(doc, revision, "/test/out/picture.psd", &[], false);
+    app.saved(doc, revision, PICTURE, &[], false);
     app.session.journal.push(("file.saveAs".into(), json!({"folder": "/test/out", "extension": "psd"})));
     history_log(&mut app);
     let before = file.borrow().len();
@@ -456,7 +541,8 @@ fn a_background_save_as_that_writes_a_copy_keeps_its_place_among_the_steps() {
     let index = app.session.documents().iter().position(|d| d.doc.id == other).unwrap();
     app.session.set_active(index);
     app.run("image.adjustments.invert", json!({})).unwrap();
-    app.saved(other, revision, "/test/out/other.psd", &[], false);
+    let path = if cfg!(windows) { r"C:\test\out\other.psd" } else { "/test/out/other.psd" };
+    app.saved(other, revision, path, &[], false);
     app.session.journal.push(("file.save".into(), json!({})));
     release.store(true, Ordering::Release);
     for _ in 0..2000 {
@@ -469,10 +555,59 @@ fn a_background_save_as_that_writes_a_copy_keeps_its_place_among_the_steps() {
     assert!(!app.saving(), "the copy was written");
     history_log(&mut app);
     let text = file.borrow()[before..].to_string();
-    assert_eq!(session_texts(&text), ["File /test/out/other.psd saved"], "{text:?}");
+    assert_eq!(session_texts(&text), [format!("File {path} saved")], "{text:?}");
     let steps: Vec<_> = lines(&text).into_iter().filter(|line| line.starts_with('\t')).collect();
-    let (save_as, invert) = (format!("\t{}", step_name("file.saveAs")), format!("\t{}", step_name("image.adjustments.invert")));
-    assert_eq!(steps, [save_as, invert], "the copy's Save As step, once, before the step that followed it: {text:?}");
+    assert_eq!(steps, ["\tSave As", "\tInvert"], "the copy's Save As step, once, before the step that followed it: {text:?}");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn save_all_keeps_the_discard_layers_copy_in_the_log_but_not_the_recording() {
+    use craft::host::{Picked, ScriptedFiles};
+    use craft::ui::dialog::StackDialog as _;
+    use craft::ui::patterns::form_dialogs::HostedFormatOptions;
+    use photocraft_engine::actions_cmds::ActionsExt;
+
+    let services = Services {
+        files: Some(std::sync::Arc::new(ScriptedFiles::answering([Picked::Paths(vec!["copy.tif".into()])]))),
+        export: Some(Box::new(|_, _, _| Ok((Vec::new(), Vec::new())))),
+        write: Some(Box::new(|_, _| Ok(()))),
+        ..Default::default()
+    };
+    let (mut app, file) = app_with_services(prefs::LogDetail::Detailed, true, services);
+    app.run("file.new", json!({"width": 4, "height": 3})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("actions.record", json!({"name": "Saves"})).unwrap();
+    let ctx = app.ctx().clone();
+    crate::dialogs::save_all::start(&mut app, &ctx).unwrap();
+    app.poll_file_dialog();
+    let dialog = app.framework.dialogs.get::<HostedFormatOptions>().unwrap().id();
+    app.framework.dialogs.set_json_field(&ctx, dialog, "discardLayers", json!(true)).unwrap();
+    history_log(&mut app);
+    let before = file.borrow().len();
+    let at = app.session.journal.len();
+    crate::dialogs::confirm(&mut app, &ctx, dialog).unwrap();
+    assert_eq!(app.session.journal.len(), at);
+    assert!(app.session.active().unwrap().is_dirty());
+    assert!(app.session.active().unwrap().path.is_none());
+    // This save reuses the copy's journal slot before the log reads it.
+    app.save_as(Some(PICTURE.into())).unwrap();
+    assert_eq!(app.session.journal[at].0, "file.saveAs");
+    history_log(&mut app);
+    history_log(&mut app);
+    let log = file.borrow();
+    let tail = &log[before..];
+    let got = lines(tail);
+    assert_eq!(got.first(), Some(&"\tSave As"));
+    assert_eq!(got.iter().filter(|line| **line == "\tSave As").count(), 1);
+    assert!(got.contains(&"\t\t\tTiff layers: false"));
+    assert_eq!(session_texts(tail), [format!("File {PICTURE} saved")]);
+    assert_eq!(got.last(), Some(&"\t\tSave"));
+    app.run("actions.stop", json!({})).unwrap();
+    let action = app.session.actions().list.actions().iter().find(|a| a.name == "Saves").unwrap();
+    let saves: Vec<_> = action.steps.iter().filter(|s| matches!(s.command.as_str(), "file.save" | "file.saveAs")).collect();
+    assert_eq!(saves.len(), 1);
+    assert!(saves[0].params.get("tiffLayers").is_none());
 }
 
 /// An automation save journals no step: a copy it writes gives no line to a Save As journaled after it.
@@ -485,10 +620,10 @@ fn an_automation_copy_gives_no_step_line_to_the_save_as_that_follows_it() {
     let before = file.borrow().len();
     app.saved_automation(doc, revision, "flat.png", Some("/write-root/flat.png"), &[], true);
     // A Save As the document moves to: the saved line alone.
-    app.saved(doc, revision, "/test/out/picture.psd", &[], false);
-    app.session.journal.push(("file.saveAs".into(), json!({"path": "/test/out/picture.psd"})));
+    app.saved(doc, revision, PICTURE, &[], false);
+    app.session.journal.push(("file.saveAs".into(), json!({"path": PICTURE})));
     history_log(&mut app);
     let text = file.borrow()[before..].to_string();
     assert_eq!(lines(&text).len(), 1, "{text:?}");
-    assert_eq!(session_texts(&text), ["File /test/out/picture.psd saved"], "{text:?}");
+    assert_eq!(session_texts(&text), [format!("File {PICTURE} saved")], "{text:?}");
 }

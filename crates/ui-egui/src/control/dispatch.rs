@@ -1993,9 +1993,9 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
         Some(read) => read(path),
         None => Err(EngineError::Automation { code: AutomationErrorCode::PathNotAuthorized, message: "automation read authority is not configured".into() }),
     };
-    match opened.and_then(|crate::AutomationReadResult { name, bytes, save_path }| {
-        let name = app.open_name(&name);
-        let warnings = app.open_automation_bytes_typed(&name, &bytes, approved)?;
+    match opened.and_then(|crate::AutomationReadResult { name: source, bytes, save_path }| {
+        let name = app.open_name(&source);
+        let warnings = app.open_automation_bytes_typed(&name, &source, &bytes, approved)?;
         // Brushes/gradients go to the preset libraries: no document, no Open Recent entry.
         if !crate::preset_files_ui::is_preset_file(&name) {
             let recent = automation_location(app, path);

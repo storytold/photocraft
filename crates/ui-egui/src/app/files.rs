@@ -227,17 +227,17 @@ impl PhotocraftApp {
 
     /// [`Self::open_automation_bytes`] with the caller's high-memory approval for the imported bytes.
     pub fn open_automation_bytes_with_approval(&mut self, name: &str, bytes: &[u8], approved: bool) -> Result<Vec<String>, String> {
-        self.open_automation_bytes_typed(name, bytes, approved).map_err(|error| error.to_string())
+        self.open_automation_bytes_typed(name, name, bytes, approved).map_err(|error| error.to_string())
     }
 
-    pub(crate) fn open_automation_bytes_typed(&mut self, name: &str, bytes: &[u8], approved: bool) -> photocraft_engine::Result<Vec<String>> {
+    pub(crate) fn open_automation_bytes_typed(&mut self, name: &str, source: &str, bytes: &[u8], approved: bool) -> photocraft_engine::Result<Vec<String>> {
         let events_enabled = self.session.prefs().script_events.enabled;
         if events_enabled {
             self.session.edit_prefs(|prefs| prefs.script_events.enabled = false);
         }
         let result = match preset_files_ui::open(self, name, bytes) {
             Some(r) => r.map(|()| Vec::new()).map_err(photocraft_engine::EngineError::Other),
-            None => self.import_automation_document(name, bytes, approved),
+            None => self.import_automation_document(name, source, bytes, approved),
         };
         if events_enabled {
             self.session.edit_prefs(|prefs| prefs.script_events.enabled = true);
@@ -247,7 +247,7 @@ impl PhotocraftApp {
 
     /// The document half of [`open_automation_bytes`](Self::open_automation_bytes): no script
     /// events and no Color Settings policy (which may read user-configured profile paths).
-    fn import_automation_document(&mut self, name: &str, bytes: &[u8], approved: bool) -> photocraft_engine::Result<Vec<String>> {
+    fn import_automation_document(&mut self, name: &str, source: &str, bytes: &[u8], approved: bool) -> photocraft_engine::Result<Vec<String>> {
         use photocraft_engine::EngineError;
 
         self.sync_document_snap();
@@ -269,7 +269,7 @@ impl PhotocraftApp {
         }
         // The History Log's "File <name> opened" line (#25932).
         if let Some(document) = self.session.documents().get(index).map(|st| st.doc.id) {
-            crate::prefs_ui::history_log_opened(self, document, name);
+            crate::prefs_ui::history_log_opened(self, document, source);
         }
         self.sync_views();
         self.ui.status = crate::i18n::fmt(tl!("Opened {name}"), &[("name", name)]);
@@ -1030,7 +1030,8 @@ impl PhotocraftApp {
                     }
                     app.remember_stamp(doc, path);
                     // The History Log's "File <path> saved" line (#25932).
-                    crate::prefs_ui::history_log_saved(app, doc, path);
+                    let local_file = cfg!(not(target_arch = "wasm32")) && matches!(kind, SaveKind::User) && !app.services.write_unconfirmed;
+                    crate::prefs_ui::history_log_saved(app, doc, path, local_file);
                     #[cfg(not(target_arch = "wasm32"))]
                     app.automation_document_saved(doc);
                     // History Options › Automatically Create New Snapshot When Saving (#2966).
