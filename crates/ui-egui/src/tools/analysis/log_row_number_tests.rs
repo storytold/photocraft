@@ -83,5 +83,7 @@ fn the_column_has_no_header_text_and_is_not_exported() {
     let columns = photocraft_engine::analysis_cmds::log_columns(&h.state().session.analysis.log, &h.state().session.analysis.data_points);
     assert_eq!(named, columns.len());
     let csv = h.state_mut().run("measurementLog.export", json!({})).unwrap()["csv"].as_str().unwrap().to_owned();
-    assert!(!csv.contains("0001"), "{csv}");
+    // As many fields as measured columns in the header and in the row: the number is not among them. No field here holds a comma.
+    let lines: Vec<&str> = csv.lines().collect();
+    assert_eq!(lines.iter().map(|line| line.split(',').count()).collect::<Vec<_>>(), [columns.len(); 2], "{csv}");
 }
