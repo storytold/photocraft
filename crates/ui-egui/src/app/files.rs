@@ -192,9 +192,11 @@ impl PhotocraftApp {
         // A developed raw has no embedded profile to ask about.
         let developed = warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE));
         let question = self.session.color().open_question(&doc).filter(|_| !developed);
+        let gate = self.session.authorize;
         open_prompt::arrive(
             self,
             open_prompt::Held {
+                gate,
                 doc,
                 read_only: photocraft_io::affinity::is_affinity(bytes) || photocraft_io::is_tx_texture(name, bytes),
                 damage_pending: damaged,

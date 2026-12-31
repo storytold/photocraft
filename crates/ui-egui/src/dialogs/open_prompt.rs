@@ -29,6 +29,8 @@ pub(crate) struct MemoryTag {
 
 /// A file read and decoded, waiting to open.
 pub struct Held {
+    /// The opening request may end before the user answers this prompt.
+    pub gate: Option<photocraft_engine::Gate>,
     pub doc: Document,
     /// The source is read-only (an Affinity file): Save doesn't write back to it.
     pub read_only: bool,
@@ -401,7 +403,8 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
     }
     app.sync_document_snap();
     app.sync_document_show();
-    let Held { mut doc, read_only, damage_pending: _, name, path, warnings, bytes, slot, order, question, policy_applied, smart_object, smart_origins } = held;
+    let Held { gate, mut doc, read_only, damage_pending: _, name, path, warnings, bytes, slot, order, question, policy_applied, smart_object, smart_origins } =
+        held;
     let modified = action.is_some_and(|action| marks_modified(question.as_ref(), action));
     let index = if question.is_some() || policy_applied {
         if let Some(action) = action
@@ -420,6 +423,7 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
     } else {
         app.session.open_document(doc, None).0
     };
+    app.session.restore_open_link_gate(index, gate);
     // add_document may remap a persisted ID already owned by another open document.
     let document = app.session.documents().get(index).map(|st| st.doc.id).ok_or("the opened document is missing")?;
     app.session.give_smart_origins(document, smart_origins);

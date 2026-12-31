@@ -1799,6 +1799,7 @@ fn a_pathless_raw_held_behind_a_prompt_keeps_bytes_when_the_camera_raw_preferenc
     crate::open_prompt::arrive(
         &mut app,
         crate::open_prompt::Held {
+            gate: None,
             doc: (*session.active().unwrap().doc).clone(),
             read_only: false,
             damage_pending: true,

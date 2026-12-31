@@ -3672,6 +3672,14 @@ pub fn preview_document_with(
     )
 }
 
+/// Canvas previews also come from other dialogs that do not use the filter dialog's Preview checkbox.
+fn canvas_preview_command(command: &str) -> bool {
+    previews(command)
+        || is_smart_edit(command)
+        || crate::adjust_dialog::has_dialog(command)
+        || matches!(command, "image.calculations" | "layer.setFilterLayer" | "image.rotation.arbitrary")
+}
+
 /// Run the preview with the same pixel target as the final command, including individual channels.
 /// `documents` are the open documents in session order: document params (Match Color's Source,
 /// Displace's map) index into them. `color` is the app's Edit › Color Settings: Assign and Convert
@@ -3691,6 +3699,11 @@ pub(crate) fn preview_document_for_target(
     color: &ColorSettings,
     tool_colors: Option<([f32; 4], [f32; 4])>,
 ) -> Option<Document> {
+    // The command comes from dialog state an automation client can set, and the preview session
+    // runs it with no gate: only a command a dialog previews ever runs there, never a file one.
+    if !canvas_preview_command(command) {
+        return None;
+    }
     // Warp Text renders the type again from the layer model (font size, position), which a
     // reduced proxy doesn't scale: it runs at full size and the result is reduced (#218).
     // Round Corners' radius is in document pixels of a path the proxy does not scale, so it runs at full size too.
@@ -4146,6 +4159,18 @@ mod multi_channel_dialog_tests {
             _ => panic!("expected a smart object"),
         };
         assert_eq!(mask(&app.session.active().unwrap().doc), mask(&preview));
+    }
+
+    #[test]
+    fn a_preview_never_runs_a_command_no_dialog_previews() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width":8,"height":8})).unwrap();
+        let st = app.session.active().unwrap();
+        let out = std::env::temp_dir().join(format!("photocraft-preview-gate-{}.png", std::process::id()));
+        let _ = std::fs::remove_file(&out);
+        let params = json!({"path": out.to_string_lossy(), "layers": false});
+        assert!(preview_document(&st.doc, st.active_layer, "file.saveACopy", &params, 1).is_none());
+        assert!(!out.exists(), "the preview wrote a file");
     }
 
     #[test]

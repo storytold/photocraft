@@ -1547,7 +1547,8 @@ fn finish_open_bytes(
     }
     let warnings: Vec<String> =
         v.get("warnings").and_then(Value::as_array).map(|a| a.iter().filter_map(|w| w.as_str().map(str::to_string)).collect()).unwrap_or_default();
-    let held = |doc, read_only, question, policy_applied, smart_origins| crate::open_prompt::Held {
+    let held = |doc, read_only, question, policy_applied, gate, smart_origins| crate::open_prompt::Held {
+        gate,
         doc,
         read_only,
         damage_pending: v.get("damaged").and_then(Value::as_bool).unwrap_or(false),
@@ -1564,18 +1565,19 @@ fn finish_open_bytes(
     };
     // Held back for the profile prompt (Ask When Opening).
     if let Some(id) = v.get("held").and_then(Value::as_u64) {
-        let (doc, read_only) = app.session.take_held_open(id).ok_or("the open job's document is gone")?;
+        let (doc, read_only, gate) = app.session.take_held_open_with_gate(id).ok_or("the open job's document is gone")?;
         // Only Open as Smart Object records origins before its document is admitted, under a fresh id. Another
         // file can still carry the id of an open document, whose origins stay where they are.
         let smart = v.get("smartObject").and_then(Value::as_bool).unwrap_or(false);
         let origins = if smart { app.session.take_smart_origins(doc.id) } else { Vec::new() };
-        crate::open_prompt::arrive(app, held(doc, read_only, v.get("color").filter(|q| !q.is_null()).cloned(), false, origins));
+        crate::open_prompt::arrive(app, held(doc, read_only, v.get("color").filter(|q| !q.is_null()).cloned(), false, gate, origins));
         return Ok(());
     }
     // poll_jobs applies all ready jobs before the shell handles their events. An earlier
     // handler may have moved or closed tabs, so the apply-time index is no longer authority.
     let document = v.get("docId").and_then(Value::as_u64).map(DocId).ok_or("the open job returned no document identity")?;
     let index = app.session.documents().iter().position(|st| st.doc.id == document).ok_or("the open job's document is missing")?;
+    let gate = app.session.document_link_gate(index);
     // An earlier file is waiting on its prompt: this document waits after it, in order.
     if crate::open_prompt::waiting(app) {
         // Closing the document ends its origins, so they wait with it.
@@ -1584,7 +1586,7 @@ fn finish_open_bytes(
         let read_only = st.source_read_only;
         let source = st.opening_raw_source.clone();
         let doc = Arc::try_unwrap(st.into_document()).unwrap_or_else(|d| (*d).clone());
-        let mut waiting = held(doc, read_only, None, true, origins);
+        let mut waiting = held(doc, read_only, None, true, gate, origins);
         waiting.bytes = source.or(waiting.bytes);
         crate::open_prompt::arrive(app, waiting);
         return Ok(());

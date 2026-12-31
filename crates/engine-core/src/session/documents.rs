@@ -420,6 +420,15 @@ impl Session {
             doc.id = photocraft_doc::DocId::fresh();
         }
         self.open_document_order.push(doc.id);
+        // An untrusted session's document keeps that session's file authority for its links.
+        match crate::jobs::current_authorization().or(self.authorize) {
+            Some(gate) => {
+                self.link_gates.insert(doc.id.0, gate);
+            }
+            None => {
+                self.link_gates.remove(&doc.id.0);
+            }
+        }
         let mut st = DocState::new(doc, path);
         // A new document, or a file without its own, takes the Layer Mask Display Options last
         // confirmed in any document.
@@ -508,21 +517,39 @@ impl Session {
     /// Holds a decoded document back from opening (see `held_opens`); returns its id.
     pub(crate) fn hold_open(&mut self, doc: Document, source_read_only: bool) -> u64 {
         self.next_held_open = self.next_held_open.wrapping_add(1);
-        self.held_opens.push((self.next_held_open, doc, source_read_only));
+        let gate = crate::jobs::current_authorization().or(self.authorize);
+        self.held_opens.push((self.next_held_open, doc, source_read_only, gate));
         self.next_held_open
     }
 
     /// Whether a document held back for its prompt already has `name`.
     pub(crate) fn held_open_named(&self, name: &str) -> bool {
-        self.held_opens.iter().any(|(_, d, _)| d.name == name)
+        self.held_opens.iter().any(|(_, d, _, _)| d.name == name)
     }
 
     /// Takes a document a background open held back for the profile prompt: the document and
     /// whether its source is read-only. `None` when there is no such document (already taken).
     pub fn take_held_open(&mut self, id: u64) -> Option<(Document, bool)> {
-        let i = self.held_opens.iter().position(|(h, _, _)| *h == id)?;
-        let (_, doc, read_only) = self.held_opens.remove(i);
-        Some((doc, read_only))
+        self.take_held_open_with_gate(id).map(|(doc, read_only, _)| (doc, read_only))
+    }
+
+    /// Take the decoded file and the authority it must retain while waiting in the UI prompt queue.
+    pub fn take_held_open_with_gate(&mut self, id: u64) -> Option<(Document, bool, Option<crate::Gate>)> {
+        let i = self.held_opens.iter().position(|(h, _, _, _)| *h == id)?;
+        let (_, doc, read_only, gate) = self.held_opens.remove(i);
+        Some((doc, read_only, gate))
+    }
+
+    /// Keep the opening authority when a just-admitted document must wait behind another prompt.
+    pub fn document_link_gate(&self, index: usize) -> Option<crate::Gate> {
+        self.link_gates.get(&self.docs.get(index)?.doc.id.0).copied()
+    }
+
+    /// Attach a queued file's original authority to its final, possibly remapped document ID.
+    pub fn restore_open_link_gate(&mut self, index: usize, gate: Option<crate::Gate>) {
+        if let (Some(doc), Some(gate)) = (self.docs.get(index), gate) {
+            self.link_gates.insert(doc.doc.id.0, gate);
+        }
     }
 
     /// Records the file the embedded `bytes` of `contents` in `doc` came from
@@ -604,6 +631,7 @@ impl Session {
         let d = self.docs.remove(index).into_inner();
         self.release_image_processor_raw_preview(d.doc.id);
         self.pcraft_caches.remove(&d.doc.id);
+        self.link_gates.remove(&d.doc.id.0);
         self.document_instances.remove(&d.doc.id);
         self.open_serials.remove(&d.doc.id);
         self.documents_generation = self.documents_generation.wrapping_add(1);

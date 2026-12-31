@@ -225,6 +225,9 @@ pub fn active_layer_of(s: &Session) -> std::result::Result<&photocraft_doc::Laye
 /// A package folder's name for a document name ([`Session::package_folder_name`]).
 pub type PackageFolderName = std::sync::Arc<dyn Fn(&str) -> String + Send + Sync>;
 
+/// A session's command gate ([`Session::authorize`]).
+pub type Gate = fn(&str, &serde_json::Value) -> Result<()>;
+
 #[derive(Default)]
 pub struct Session {
     /// The open documents, each in a `Tracked`: views key on its revision, which every write moves.
@@ -432,6 +435,10 @@ pub struct Session {
     /// Each open document's linked smart objects' files: size and modification time when last
     /// seen ([`link_watch`]).
     pub link_stamps: std::collections::HashMap<(u64, String), state::Stamp>,
+    /// The gate an open document was admitted under ([`Self::authorize`] when it was added): its
+    /// linked smart objects follow only paths that gate allows, also when the watcher refreshes
+    /// them later, outside any request. A document the local user opened has none.
+    pub(crate) link_gates: std::collections::HashMap<u64, Gate>,
     /// The stamps being taken on a worker thread ([`LinkWatchExt::start_link_scan`](crate::link_watch::LinkWatchExt::start_link_scan)).
     pub link_scan: Option<state::LinkScan>,
     /// Each open document's linked smart objects' files that were not there when last looked at
@@ -447,10 +454,10 @@ pub struct Session {
     pub live_commit: Option<state::LiveCommit>,
     /// Documents a background open decoded but held back until the user answers the profile
     /// prompt ([`ColorState::open_question`](color_cmds::ColorState::open_question)): `(id,
-    /// document, source read-only)`. The shell takes them with [`Session::take_held_open`].
-    held_opens: Vec<(u64, Document, bool)>,
+    /// document, source read-only, opening gate)`. The shell takes them with [`Session::take_held_open`].
+    held_opens: Vec<(u64, Document, bool, Option<Gate>)>,
     next_held_open: u64,
-    pub(crate) pending_preflights: Vec<jobs::PendingPsdPreflight>,
+    pub(crate) pending_preflights: Vec<(jobs::PendingPsdPreflight, Option<Gate>)>,
     next_pending_preflight: u64,
     /// Shared native memory supervision, owned and stopped by the last session using it.
     scratch_runtime: Option<scratch::Runtime>,
