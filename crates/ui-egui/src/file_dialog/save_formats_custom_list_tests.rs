@@ -1,6 +1,6 @@
-//! #18241: Save As and Save a Copy offer only the file types left enabled in Edit › Customize Save
-//! Dialog File Formats, in the user's order, after the filtering by document state. The type the
-//! dialog starts on (the first one: the picker preselects it) stays the suggested one.
+//! #18241: Save, Save As and Save a Copy offer only the file types left enabled in Edit › Customize
+//! Save Dialog File Formats, in the user's order, after the filtering by document state. The type
+//! the dialog starts on (the first one: the picker preselects it) stays the suggested one.
 
 use std::sync::Arc;
 
@@ -173,27 +173,52 @@ fn other_save_dialogs_keep_every_type() {
     };
     customize(&mut app, &["psd", "psb"]);
     app.pick_save("Measurements.csv", |_, _| Ok(Value::Null)).unwrap();
-    assert_eq!(types(&files), default, "only Save As and Save a Copy follow the list");
+    assert_eq!(types(&files), default, "only document Save, Save As and Save a Copy follow the list");
     files.answer(craft::host::Picked::Cancelled).unwrap();
     app.poll_file_dialog();
-    // File › Save of an untitled document (not measured) keeps today's list too.
-    let ctx = app.ctx().clone();
-    menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
-    assert_eq!(types(&files).len(), SAVE_FILTERS.len());
+    // File › Save of an untitled document uses the same list as Save As (#35575).
+    assert_eq!(ask(&mut app, &files, "file.save").0, ["psd", "psb"]);
 }
 
 /// File › Save on the document's own OpenRaster file that can't hold what the document has now
-/// (an adjustment layer) reaches the dialog through Save As, but still keeps every type.
+/// (an adjustment layer) reaches the dialog through Save As, and offers the same types.
 #[test]
-fn file_save_of_an_openraster_file_that_cannot_hold_the_document_keeps_every_type() {
+fn file_save_of_an_openraster_file_that_cannot_hold_the_document_follows_save_as() {
     let (mut app, files) = layered_app();
     app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
     app.session.active_mut().unwrap().path = Some("/a/pic.ora".into());
-    let default = ask(&mut app, &files, "file.save");
-    assert_eq!(default.0.len(), SAVE_FILTERS.len());
-    assert_eq!(default.1, "pic.psd");
+    let save = ask(&mut app, &files, "file.save");
+    let save_as = ask(&mut app, &files, "file.saveAs");
+    assert_eq!(save, save_as, "File › Save offers the same types as Save As");
+    assert_eq!(save.1, "pic.psd");
+    assert!(save.0.len() < SAVE_FILTERS.len(), "the layered list is shorter than the catalogue: {:?}", save.0);
     customize(&mut app, &["psd", "psb"]);
-    assert_eq!(ask(&mut app, &files, "file.save"), default, "the custom list doesn't apply to File › Save");
+    assert_eq!(ask(&mut app, &files, "file.save").0, ["psd", "psb"], "the custom list applies to File › Save");
+}
+
+/// #35575: File › Save of an untitled document offers the same types as File › Save As, for a
+/// flat document and for a layered one, including after Customize Save Dialog File Formats.
+#[test]
+fn untitled_save_and_save_as_offer_the_same_types() {
+    let (mut app, files) = app();
+    let save = ask(&mut app, &files, "file.save").0;
+    let save_as = ask(&mut app, &files, "file.saveAs").0;
+    assert_eq!(save, save_as, "a flat document: {save:?} vs {save_as:?}");
+    assert!(save.iter().any(|id| id == "jpg"), "a flat RGB/8 document is offered JPEG: {save:?}");
+    assert!(save.len() < SAVE_FILTERS.len(), "Save no longer lists every catalogue type: {save:?}");
+
+    app.run("layer.new.layer", json!({})).unwrap();
+    let save = ask(&mut app, &files, "file.save").0;
+    let save_as = ask(&mut app, &files, "file.saveAs").0;
+    assert_eq!(save, save_as, "a layered document: {save:?} vs {save_as:?}");
+    assert!(!save.iter().any(|id| id == "jpg"), "a layered document is not offered JPEG: {save:?}");
+    for keeps in ["psd", "psb", "pcraft", "pdf", "tif"] {
+        assert!(save.iter().any(|id| id == keeps), "a layered document is offered {keeps}: {save:?}");
+    }
+
+    customize(&mut app, &["jpg", "psd", "tif", "psb"]);
+    assert_eq!(ask(&mut app, &files, "file.save").0, ask(&mut app, &files, "file.saveAs").0);
+    assert_eq!(ask(&mut app, &files, "file.save").0, ["psd", "tif", "psb"]);
 }
 
 /// [`app`] with the measured layered document: 64x48 RGB 8-bit, a Background and one pixel layer.

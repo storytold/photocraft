@@ -66,7 +66,7 @@ fn replace(app: &mut PhotocraftApp, held: HeldSave) -> Result<Value, String> {
             Ok(r)
         } else if app.session.active().is_none_or(|st| st.file_to_save() != Some(path.as_str())) {
             // Another document was, or may have been, saved over its file while the prompt was open.
-            app.save_dialog_flow(None, choices, true, true)
+            app.save_dialog_flow(None, choices, true)
         } else if app.session.active().is_some_and(|st| crate::saves_flat_in_place(&st.doc, &path)) {
             // Its own flat file: a JPEG, TIFF, Targa or DDS texture asks its format's options next (#2223).
             app.save_flat_in_place(path, choices)
@@ -75,7 +75,7 @@ fn replace(app: &mut PhotocraftApp, held: HeldSave) -> Result<Value, String> {
         } else {
             // The document changed while the prompt was open and its file can't keep it any more:
             // Save As, never a write over the original with less (#5733).
-            app.save_dialog_flow(None, choices, true, true)
+            app.save_dialog_flow(None, choices, true)
         }
     })
 }
