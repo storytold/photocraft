@@ -114,7 +114,10 @@ fn inks_of(doc: &Document) -> Vec<(String, Color, Vec<f32>)> {
             .duotone
             .iter()
             .flat_map(|d| d.inks.iter())
-            .map(|ink| (ink.name.clone(), Color::rgb(ink.color[0], ink.color[1], ink.color[2]), planes[0].iter().map(|g| ink.density(1.0 - g)).collect()))
+            .map(|ink| {
+                let curve = ink.prepare();
+                (ink.name.clone(), Color::rgb(ink.color[0], ink.color[1], ink.color[2]), planes[0].iter().map(|g| curve.density(1.0 - g)).collect())
+            })
             .collect(),
         _ => vec![("Black".to_string(), Color::BLACK, inv(&planes[0]))],
     }

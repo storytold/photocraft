@@ -123,3 +123,32 @@ fn display_adjustment_matches_render_for_steep_overshooting_curve() {
         }
     }
 }
+
+#[test]
+fn prepared_evaluators_match_single_shot_methods_bit_for_bit() {
+    let curves: &[&[(f32, f32)]] = &[
+        &[],
+        &[(0.4, 0.7)],
+        &[(0.0, 0.0), (1.0, 1.0)],
+        &[(0.0, 0.0), (0.5, 0.3), (1.0, 1.0)],
+        &[(1.0, 1.0), (0.1, 1.0), (0.5, 0.3), (0.0, 0.0)],
+        &[(0.0, 0.0), (0.5, 0.2), (0.5, 0.8), (1.0, 1.0)],
+        &[(0.0, 0.0), (f32::NAN, 0.5), (0.5, f32::INFINITY), (1.0, 1.0)],
+    ];
+    let inputs = [-0.25, 0.0, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0, 1.25, f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+    for pts in curves {
+        let ink = black_ink(pts);
+        let prepared_ink = ink.prepare();
+        let duotone =
+            Duotone { inks: vec![ink.clone(), DuotoneInk { name: "Orange".into(), color: [1.0, 0.5, 0.0], curve: ink.curve.clone() }], psd_raw: None };
+        let prepared_duotone = duotone.prepare();
+        for &x in &inputs {
+            assert_eq!(prepared_ink.density(x).to_bits(), ink.density(x).to_bits(), "ink density mismatch for {pts:?} at {x}");
+            let got = prepared_duotone.render(x);
+            let want = duotone.render(x);
+            for ch in 0..3 {
+                assert_eq!(got[ch].to_bits(), want[ch].to_bits(), "render mismatch for {pts:?} at {x} ch {ch}");
+            }
+        }
+    }
+}

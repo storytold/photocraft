@@ -21,7 +21,7 @@ use craft_cms::convert::CmykConverter;
 use craft_cms::{Builtin, ColorSpace, GamutCheck, Intent, Lut3d, Profile, SampleKind, Transform};
 use photocraft_color::convert::{CmykSpace, with_cmyk_space};
 use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{DocId, Document, Duotone, Effect, Fill, FxPaint, Layer, LayerContent, TextStyles};
+use photocraft_doc::{DocId, Document, Effect, Fill, FxPaint, Layer, LayerContent, PreparedDuotone, TextStyles};
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
@@ -1690,18 +1690,19 @@ fn ink_duotone(doc: &mut Document) {
         return;
     }
     let Some(d) = doc.duotone.take_if(|d| !d.inks.is_empty()) else { return };
-    crate::image_cmds::for_each_surface(&mut doc.layers, false, &mut |surf, _| *surf = ink_surface(surf, &d));
+    let prepared = d.prepare();
+    crate::image_cmds::for_each_surface(&mut doc.layers, false, &mut |surf, _| *surf = ink_surface_prepared(surf, &prepared));
     for l in &mut doc.layers {
         convert_layer_colors(l, ColorMode::Duotone, None, &mut |c| {
             if matches!(c.mode, ColorMode::Grayscale | ColorMode::Duotone) {
-                let [r, g, b] = d.render(c.c[0]);
+                let [r, g, b] = prepared.render(c.c[0]);
                 *c = Color::rgba(r, g, b, c.alpha);
             }
         });
     }
     convert_style_colors(&mut doc.text_styles, ColorMode::Duotone, &mut |c| {
         if matches!(c.mode, ColorMode::Grayscale | ColorMode::Duotone) {
-            let [r, g, b] = d.render(c.c[0]);
+            let [r, g, b] = prepared.render(c.c[0]);
             *c = Color::rgba(r, g, b, c.alpha);
         }
     });
@@ -1711,7 +1712,12 @@ fn ink_duotone(doc: &mut Document) {
 
 /// The RGB surface of a gray surface's ink colours (same depth and alpha), one parallel pass
 /// over the tiles. Non-gray surfaces are returned unchanged.
-fn ink_surface(s: &Surface, d: &Duotone) -> Surface {
+#[cfg(test)]
+fn ink_surface(s: &Surface, d: &photocraft_doc::Duotone) -> Surface {
+    ink_surface_prepared(s, &d.prepare())
+}
+
+fn ink_surface_prepared(s: &Surface, d: &PreparedDuotone) -> Surface {
     use rayon::prelude::*;
     let sf = s.format();
     if sf.mode != ColorMode::Grayscale {
