@@ -87,24 +87,27 @@ fn each_button_mirrors_the_layer_in_place_as_one_step() {
     assert_eq!(NAMES.map(|name| button(&h, name)), [Some(true); 2], "two colour channels");
 }
 
+/// Not measured, so as before.
 #[test]
-fn a_locked_linked_layer_greys_the_buttons() {
+fn a_linked_layer_has_no_buttons_and_an_empty_one_greyed_ones() {
     let mut h = harness();
     let app = h.state_mut();
     let shown = app.session.active().unwrap().active_layer.unwrap();
-    let linked = app.run("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    let empty = app.run("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    h.run_steps(5);
+    assert_eq!(NAMES.map(|name| button(&h, name)), [Some(false); 2], "nothing to flip");
+    let app = h.state_mut();
     app.run("layer.select", json!({"layer": shown.0, "mode": "add"})).unwrap();
     app.run("layer.linkLayers", json!({})).unwrap();
-    app.run("layer.setProps", json!({"layer": linked, "locks": {"position": true}})).unwrap();
     app.run("layer.select", json!({"layer": shown.0})).unwrap();
     h.run_steps(5);
-    assert_eq!(NAMES.map(|name| button(&h, name)), [Some(false); 2]);
-    // A selection limits the flip to this layer's pixels.
-    h.state_mut().run("select.rect", json!({"x": 100, "y": 100, "width": 50, "height": 50})).unwrap();
+    assert_eq!(NAMES.map(|name| button(&h, name)), [None; 2], "linked");
+    let app = h.state_mut();
+    app.run("layer.delete", json!({"layer": empty})).unwrap();
+    app.run("layer.select", json!({"layer": shown.0})).unwrap();
     h.run_steps(5);
-    assert_eq!(NAMES.map(|name| button(&h, name)), [Some(true); 2]);
+    assert_eq!(NAMES.map(|name| button(&h, name)), [Some(true); 2], "no partner left");
 }
-
 #[test]
 fn the_buttons_are_greyed_while_a_box_is_open_and_missing_on_the_background() {
     let mut h = harness();
@@ -129,4 +132,16 @@ fn the_buttons_are_greyed_while_a_box_is_open_and_missing_on_the_background() {
     h.state_mut().run("layer.select", json!({"layer": background.0})).unwrap();
     h.run_steps(5);
     assert_eq!(NAMES.map(|name| button(&h, name)), [None; 2], "the Background");
+}
+
+#[test]
+fn a_pending_crop_greys_the_buttons() {
+    use craft::behavior::{geometry::CropBox, kurbo::Rect as DocRect};
+    let mut h = harness();
+    h.state_mut().ui.tool = Tool::Crop;
+    h.run_steps(5);
+    h.state_mut().canvas_tools.crop.tool.crop_to(CropBox::new(DocRect::new(100.0, 100.0, 200.0, 160.0), 0.0));
+    h.run_steps(5);
+    assert!(crate::crop_ui::pending(h.state()));
+    assert_eq!(NAMES.map(|name| button(&h, name)), [Some(false); 2]);
 }

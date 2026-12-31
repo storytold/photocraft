@@ -630,19 +630,24 @@ fn angle_field(ui: &mut egui::Ui, row: TransformRow, rect: Rect) {
 }
 
 /// Whether each of Flip Horizontal and Flip Vertical works on this pixel layer (#31696). `None`: it has no such buttons. The
-/// Background and several selected layers were not measured.
+/// Background, a layer linked to others and several selected layers were not measured.
 fn pixel_flips(app: &PhotocraftApp, layer: &Layer) -> Option<[bool; 2]> {
+    use photocraft_engine::transform_cmds::{box_targets, locked_for_transform};
     let st = app.session.active()?;
-    let lone = matches!(layer.content, LayerContent::Raster(_)) && !st.doc.is_background(layer.id) && st.selected_layers().len() <= 1;
-    // Not the menu's rules, which judge the channels, mask or Quick Mask targeted: these buttons flip the layer itself, and
-    // the layers linked to it unless a selection limits the flip to its pixels.
-    use photocraft_engine::transform_cmds::{linked_layer_locked, locked_for_transform};
-    let locked = locked_for_transform(&st.doc, layer.id) || (st.doc.selection.is_none() && linked_layer_locked(&st.doc, &[layer.id]));
-    let free = app.ui.transform.is_none() && layer.visible && !locked;
-    // What stops editing whatever the layer: a comparison with the opened image, a pending crop or retouch.
-    let stopped =
-        |id| crate::canvas::compare_split::blocks(app, id) || crate::perspective_crop_ui::blocks_menu(app, id) || crate::retouch_ui::wait::blocks(app, id);
-    lone.then(|| FLIPS.map(|id| free && !stopped(id) && app.session.is_enabled_with(id, &flip_params(layer))))
+    let LayerContent::Raster(pixels) = &layer.content else { return None };
+    let lone = !st.doc.is_background(layer.id) && st.selected_layers().len() <= 1 && box_targets(&st.doc, &[layer.id]).len() == 1;
+    // Not the menu's rules, which judge the channels, mask or Quick Mask targeted: these buttons flip the layer itself.
+    let free = app.ui.transform.is_none() && layer.visible && !locked_for_transform(&st.doc, layer.id) && !pixels.content_bounds().is_empty();
+    lone.then(|| FLIPS.map(|id| free && !editing_stopped(app, id) && app.session.is_enabled_with(id, &flip_params(layer))))
+}
+
+/// Whether something stops the editing command `id` whatever the layer: a comparison with the opened image, or a pending
+/// crop or retouch.
+fn editing_stopped(app: &PhotocraftApp, id: &str) -> bool {
+    crate::canvas::compare_split::blocks(app, id)
+        || crate::crop_ui::blocks(app, id)
+        || crate::perspective_crop_ui::blocks_menu(app, id)
+        || crate::retouch_ui::wait::blocks(app, id)
 }
 
 /// What [`pixel_flips`]' buttons and a live line's send: the layer shown and its pixels.
