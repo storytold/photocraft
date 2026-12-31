@@ -570,6 +570,25 @@ pub(crate) mod params {
             {
                 range = Some(alert);
             }
+            // Both fields may already be at a limit, with no change to identify which one raised the alert.
+            // Match the form's localized bounds and write the same sentence without digit grouping (#27901).
+            if matches!(key.as_deref(), Some("filter.other.custom" | "layer.newFilterLayer.other.custom"))
+                && let Some(alert) = range.take()
+            {
+                use craft::ui::dialog::{Alert, HostedAlert};
+                let env = craft::ui::runtime::env::Env::of_root(ctx);
+                let raised = HostedAlert::new(alert).json_fields();
+                if let Some(text) = raised.as_ref().and_then(|v| v["message"].as_str()) {
+                    let words = env.words::<craft::ui::text::TextWords>();
+                    let units = env.units();
+                    let sentence = |low: &str, high: &str| words.range_integer.fill(&[("low", low), ("high", high)]);
+                    let ungrouped = [1.0, -9999.0]
+                        .into_iter()
+                        .find(|&low| sentence(&units.number(low, 0..=0), &units.number(9999.0, 0..=0)) == text)
+                        .map(|low| sentence(&units.number_ungrouped(low, 0..=0), &units.number_ungrouped(9999.0, 0..=0)));
+                    range = Some(Alert::new(tl!("Custom"), ungrouped.unwrap_or_else(|| text.to_owned())));
+                }
+            }
             // Displace's scales have no unit: their range alert goes under the filter's name, with plain ends.
             if key.as_deref() == Some("filter.distort.displace") && range.is_some() {
                 let env = craft::ui::runtime::env::Env::of_root(ctx);
@@ -1290,6 +1309,9 @@ pub(crate) mod convert_tool_presets_dialog;
 mod convert_tool_presets_dialog_tests;
 pub mod count_group_name_ui;
 pub mod credits;
+#[cfg(test)]
+mod custom_filter_range_alert_tests;
+
 #[cfg(test)]
 mod custom_smart_filter_edit_tests;
 pub mod dds_options_ui;
