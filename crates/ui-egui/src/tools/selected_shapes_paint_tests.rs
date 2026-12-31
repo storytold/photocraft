@@ -38,6 +38,21 @@ fn bar_with_three_selected() -> (Harness<'static, Box<PhotocraftApp>>, [LayerId;
     (h, ids)
 }
 
+/// The Properties panel of the shape layer `active`.
+fn properties(app: Box<PhotocraftApp>, active: LayerId) -> Harness<'static, Box<PhotocraftApp>> {
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(640.0, 800.0)).build_ui_state(
+        move |ui, app| {
+            if ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("semibold".into()))) {
+                crate::vector_ui::shape_properties(app, ui, active);
+            }
+        },
+        app,
+    );
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro_medium());
+    h.run_steps(4);
+    h
+}
+
 fn stroke_widths(h: &Harness<'static, Box<PhotocraftApp>>, ids: &[LayerId]) -> Vec<f32> {
     let st = h.state().session.active().unwrap();
     ids.iter()
@@ -90,14 +105,16 @@ fn widening_a_zero_width_stroke_keeps_its_paint() {
 
 #[test]
 fn cancelling_a_width_drag_restores_each_shapes_own_stroke() {
-    let (mut h, ids) = bar_with_three_selected();
-    let app = h.state_mut();
+    // In Properties: a drag on the options bar's Stroke width selects its text (#16814).
+    let (mut app, ids) = three_selected_shapes();
     app.run("shape.edit", json!({"layer": ids[1].0, "stroke": {"width": 7}})).unwrap();
     let no_stroke = app.run("shape.create", json!({"kind": "rect", "rect": [10, 80, 50, 50], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap();
     for id in ids {
         app.run("layer.select", json!({"layer": id.0, "mode": "add"})).unwrap();
     }
-    h.run_steps(3);
+    app.sync_views();
+    let active = app.session.active().unwrap().active_layer.unwrap();
+    let mut h = properties(app, active);
 
     let start = h.get_by_label("Stroke width").rect().center();
     let end = start + vec2(45.0, 0.0);
@@ -144,17 +161,7 @@ fn properties_uses_the_next_stroke_paint_for_shapes_without_a_stroke() {
     let (mut app, ids) = three_selected_shapes();
     app.run("shape.edit", json!({"layer": ids[1].0, "stroke": null})).unwrap();
     app.ui.tool_options.shape_stroke_color = [0.0, 0.0, 1.0, 1.0];
-    let active = ids[2];
-    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(640.0, 800.0)).build_ui_state(
-        move |ui, app| {
-            if ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("semibold".into()))) {
-                crate::vector_ui::shape_properties(app, ui, active);
-            }
-        },
-        app,
-    );
-    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro_medium());
-    h.run_steps(4);
+    let mut h = properties(app, ids[2]);
 
     h.get_by_label("Stroke width").click();
     h.run_steps(2);
