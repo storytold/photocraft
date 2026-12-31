@@ -443,15 +443,46 @@ pub fn assets_dir(doc_path: &str) -> String {
 /// File › Generate › Image Assets: toggles generation for the active document (or sets it with
 /// `on`) and, when it is on and the output folder is known, writes the assets now.
 pub(super) fn image_assets(s: &mut Session, p: &Value) -> Result<Value> {
-    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
-    let was = st.doc.image_assets;
-    let on = p.get("on").and_then(Value::as_bool).unwrap_or(!was);
-    if on != was {
-        let mut doc = (*st.doc).clone();
-        doc.image_assets = on;
-        *st.doc_mut() = std::sync::Arc::new(doc);
-        st.bump_view_revision(false);
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let (id, before) = (st.doc.id, st.doc.clone());
+    let on = p.get("on").and_then(Value::as_bool).unwrap_or(!before.image_assets);
+    // States that share a document go on sharing it, so Undo/Redo and snapshots keep the setting.
+    let mut switched: std::collections::HashMap<*const Document, std::sync::Arc<Document>> = std::collections::HashMap::new();
+    let held = st.history.documents().chain(st.type_steps.documents()).chain(st.snapshots().iter().map(|snap| &snap.doc));
+    for doc in held.chain(crate::action_history::documents(s, id)).chain([&before]) {
+        if doc.image_assets != on {
+            switched.entry(std::sync::Arc::as_ptr(doc)).or_insert_with(|| {
+                let mut new = Document::clone(doc);
+                new.image_assets = on;
+                std::sync::Arc::new(new)
+            });
+        }
     }
+    if !switched.is_empty() {
+        let replacement = |doc: &std::sync::Arc<Document>| switched.get(&std::sync::Arc::as_ptr(doc)).cloned();
+        let st = s.document_mut(id).ok_or(EngineError::NoDocument)?;
+        if let Some(new) = replacement(&before) {
+            *st.doc_mut() = new;
+        }
+        st.history.replace_documents(replacement);
+        st.type_steps.replace_documents(replacement);
+        for snap in st.snapshots_mut() {
+            if let Some(new) = replacement(&snap.doc) {
+                snap.doc = new;
+            }
+        }
+        if before.image_assets != on {
+            // A floating selection goes on floating: only the setting changed under it.
+            let floats = crate::float_cmds::floating(st).is_some();
+            st.bump_view_revision(false);
+            let revision = st.revision;
+            if let Some(piece) = st.floating.as_mut().filter(|_| floats) {
+                piece.revision = revision;
+            }
+        }
+        crate::action_history::replace_documents(s, id, replacement);
+    }
+    let st = s.active().ok_or(EngineError::NoDocument)?;
     let dir = p.get("dir").and_then(Value::as_str).map(str::to_string).or_else(|| st.path.as_deref().map(assets_dir));
     if !on {
         return Ok(json!({"enabled": false}));

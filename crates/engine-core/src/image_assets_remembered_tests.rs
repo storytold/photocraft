@@ -71,16 +71,36 @@ fn setting_same_state_does_not_mark_document_modified() {
     assert!(!s.active().unwrap().is_dirty());
     assert!(!s.active().unwrap().doc.image_assets);
 
+    let tracked_before = s.active_tracked().unwrap().revision();
     s.execute("file.generate.imageAssets", json!({"on": false})).unwrap();
     assert!(!s.active().unwrap().is_dirty(), "setting off while already off leaves document clean");
+    assert_eq!(s.active_tracked().unwrap().revision(), tracked_before, "no-op does not bump tracked revision");
 
     s.execute("file.generate.imageAssets", json!({"on": true})).unwrap();
     save(&mut s, &path);
     assert!(!s.active().unwrap().is_dirty());
     assert!(s.active().unwrap().doc.image_assets);
 
+    let tracked_before = s.active_tracked().unwrap().revision();
     s.execute("file.generate.imageAssets", json!({"on": true})).unwrap();
     assert!(!s.active().unwrap().is_dirty(), "setting on while already on leaves document clean");
+    assert_eq!(s.active_tracked().unwrap().revision(), tracked_before, "no-op does not bump tracked revision");
+}
+
+#[test]
+fn undo_and_redo_keep_image_assets_state() {
+    let mut s = session_with_asset_layer(true);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    assert!(!s.active().unwrap().doc.image_assets);
+
+    s.execute("file.generate.imageAssets", json!({"on": true})).unwrap();
+    assert!(s.active().unwrap().doc.image_assets);
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.active().unwrap().doc.image_assets, "Undo keeps Image Assets on");
+
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(s.active().unwrap().doc.image_assets, "Redo keeps Image Assets on");
 }
 
 #[test]
