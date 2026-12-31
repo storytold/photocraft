@@ -93,6 +93,10 @@ fn save_set_rename_and_delete_are_greyed_until_a_preset_is_selected() {
     for label in ["Save Set…", "Rename…", "Delete"] {
         assert!(!greyed(&h, label), "{label} takes a press with a preset selected");
     }
+    button(&h, "Save Set…").click();
+    h.run_steps(4);
+    assert!(h.state().ui.status_error);
+    assert_eq!(h.state().ui.status, "Saving a set of presets is not supported yet.");
 }
 
 #[test]
@@ -173,6 +177,28 @@ fn an_empty_name_keeps_the_name_dialog_open() {
     h.run_steps(4);
     assert_eq!(name_dialog(&h), Some(name), "the name dialog is still open");
     assert_eq!(load_names(h.state_mut(), "tools"), before);
+}
+
+#[test]
+fn keyboard_deletion_uses_the_tool_preset_confirmation() {
+    for (key, answer) in [(egui::Key::Delete, "Cancel"), (egui::Key::Backspace, "OK")] {
+        let (mut h, id) = manager();
+        let before = load_names(h.state_mut(), "tools");
+        let row = format!("{}, ", before[1]);
+        h.get_by_label_contains(&row).click();
+        h.run_steps(4);
+        assert_eq!(selected(&h, id), [1]);
+        h.key_press(key);
+        h.run_steps(4);
+        assert_eq!(load_names(h.state_mut(), "tools"), before);
+        button(&h, answer).click();
+        h.run_steps(4);
+        let mut expected = before;
+        if answer == "OK" {
+            expected.remove(1);
+        }
+        assert_eq!(load_names(h.state_mut(), "tools"), expected);
+    }
 }
 
 #[test]

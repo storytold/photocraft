@@ -82,9 +82,9 @@ fn item_actions() -> Vec<(Label, Option<Label>)> {
     vec![(tl!("Save Set…").into(), None)]
 }
 
-/// The index of Load… and of Save Set… in what the manager reports (`item_actions` count on from `actions_for`).
+/// Load… is the first general action. Save Set… is the first selection action.
 const LOAD: usize = 0;
-const SAVE_SET: usize = 1;
+const SAVE_SET: usize = 0;
 
 /// The names of `kind`'s presets, in order (the manager keys each by its index).
 fn load_names(app: &mut PhotocraftApp, kind: &str) -> Vec<String> {
@@ -177,14 +177,26 @@ pub(crate) const PRESETS_FAMILY: ParamFamily = ParamFamily::new(|key| key == IO,
 fn take_manager(app: &mut PhotocraftApp) {
     let Some(manager) = app.framework.dialogs.get_mut::<Manager>() else { return };
     let id = manager.id();
-    let taken = manager.take();
+    let mut taken = manager.take();
     let shown = manager.kind().clone();
-    if taken.kind.is_none() && taken.events.is_empty() && taken.actions.is_empty() && taken.edits.is_empty() {
+    if taken.kind.is_none() && taken.events.is_empty() && taken.actions.is_empty() && taken.item_presses.is_empty() && taken.edits.is_empty() {
         return;
     }
     let kind_changed = taken.kind.is_some();
     let kind = taken.kind.unwrap_or(shown);
-    let edits = taken.edits.len() + taken.events.iter().filter(|e| matches!(e, PresetEvent::Rename { .. } | PresetEvent::Delete(_))).count();
+    // The browser emits one Delete per row. Handle the selection as one Delete button press.
+    let mut rows = Vec::new();
+    taken.events.retain(|event| match event {
+        PresetEvent::Delete(row) => {
+            rows.push(*row);
+            false
+        }
+        _ => true,
+    });
+    if !rows.is_empty() {
+        taken.edits.push(PresetManagerEdit::Delete(rows));
+    }
+    let edits = taken.edits.len() + taken.events.iter().filter(|e| matches!(e, PresetEvent::Rename { .. })).count();
     // Each queued edit refers to the rows on screen before the first edit.
     if !kind_changed && edits != 0 && (edits > 1 || Some((id, row_stamp(app, &kind))) != app.prefs_rt.manager_rows) {
         crate::dialogs::alerts::report_error(app, tl!("The presets changed. Select them again."));
@@ -203,7 +215,7 @@ fn take_manager(app: &mut PhotocraftApp) {
             crate::dialogs::alerts::report_error(app, tl!("Loading presets of this type is not supported yet."));
         }
     }
-    if taken.actions.contains(&SAVE_SET) {
+    if !kind_changed && taken.item_presses.iter().any(|press| press.action == SAVE_SET) {
         crate::dialogs::alerts::report_error(app, tl!("Saving a set of presets is not supported yet."));
     }
     refresh_manager(app, &kind);
