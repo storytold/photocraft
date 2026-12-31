@@ -3053,8 +3053,26 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             }))
         }
         "layer.smartObjects.convertToLinked" => {
+            if let Some(why) = app.session.disabled_reason_with(id, params) {
+                return Some(Err(why));
+            }
+            let layer = match photocraft_engine::smart_cmds::convert_to_linked_selection(&app.session)? {
+                Ok(layer) => layer,
+                Err(why) => {
+                    let message = match why {
+                        photocraft_engine::smart_cmds::ConvertToLinkedRefusal::NotEmbedded => {
+                            tl!("Cannot convert to linked: the selected layer is not an embedded smart object.")
+                        }
+                        photocraft_engine::smart_cmds::ConvertToLinkedRefusal::NoneEmbedded => {
+                            tl!("Cannot convert to linked: none of the selected layers are embedded smart objects.")
+                        }
+                    };
+                    crate::dialogs::alerts::alert(app, message);
+                    return Some(Err(message.to_owned()));
+                }
+            };
             let st = app.session.active()?;
-            let (doc, layer) = (st.doc.id, st.active_layer?);
+            let doc = st.doc.id;
             let (name, bytes) = match photocraft_engine::smart_cmds::contents_of(&st.doc, layer) {
                 Ok(c) => c,
                 Err(e) => return Some(Err(e.to_string())),
