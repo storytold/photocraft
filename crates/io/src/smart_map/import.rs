@@ -21,7 +21,7 @@ pub(crate) const fn code(c: &[u8; 4]) -> i32 {
     i32::from_be_bytes(*c)
 }
 
-const KNOWN: [Known; 56] = [
+const KNOWN: [Known; 57] = [
     Known { class: "GsnB", filter_id: code(b"GsnB"), name: "Gaussian Blur...", command: "filter.blur.gaussianBlur" },
     Known { class: "boxblur", filter_id: 840, name: "Box Blur...", command: "filter.blur.boxBlur" },
     Known { class: "MtnB", filter_id: code(b"MtnB"), name: "Motion Blur...", command: "filter.blur.motionBlur" },
@@ -89,6 +89,7 @@ const KNOWN: [Known; 56] = [
     Known { class: "Fbrs", filter_id: code(b"Fbrs"), name: "Fibers...", command: "filter.render.fibers" },
     Known { class: "Clds", filter_id: code(b"Clds"), name: "Clouds", command: "filter.render.clouds" },
     Known { class: "DfrC", filter_id: code(b"DfrC"), name: "Difference Clouds", command: "filter.render.differenceClouds" },
+    Known { class: "Dntr", filter_id: code(b"Dntr"), name: "De-Interlace...", command: "filter.video.deInterlace" },
 ];
 
 /// Lens Flare's `Lns ` enum and our `lens` values. Photoshop's codes keep the old lens names:
@@ -649,6 +650,11 @@ fn stylize_filter_params(class: &str, f: &Descriptor, item: &Descriptor) -> Opti
     })
 }
 
+/// De-Interlace's `IntE` (enum `IntE`) and `IntC` (enum `IntC`) ↔ our `eliminate` and `createBy`.
+pub(super) const DEINTERLACE_ELIMINATE: [(&[u8; 4], &str); 2] = [(b"ElmO", "oddFields"), (b"ElmE", "evenFields")];
+
+pub(super) const DEINTERLACE_CREATE: [(&[u8; 4], &str); 2] = [(b"CrtD", "duplication"), (b"CrtI", "interpolation")];
+
 fn other_filter_params(class: &str, f: &Descriptor) -> Option<J> {
     Some(match (class, Some(f)) {
         ("Ofst", Some(f)) if only_keys(f, &["Hrzn", "Vrtc", "Fl  "]) => {
@@ -662,6 +668,10 @@ fn other_filter_params(class: &str, f: &Descriptor) -> Option<J> {
             let lens = enum_name(f, "Lns ", "Lns ", &LENSES)?;
             json!({"brightness": int(f, "Brgh")?, "centerX": double(centre, "Hrzn")?, "centerY": double(centre, "Vrtc")?, "lens": lens})
         }
+        ("Dntr", Some(f)) if exact_keys(f, &["IntE", "IntC"]) => json!({
+            "eliminate": enum_name(f, "IntE", "IntE", &DEINTERLACE_ELIMINATE)?,
+            "createBy": enum_name(f, "IntC", "IntC", &DEINTERLACE_CREATE)?,
+        }),
         ("Crvs", Some(f)) => curves_params(f)?,
         _ => return None,
     })

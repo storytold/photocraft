@@ -1,8 +1,8 @@
 use super::import::{
-    AUTO_COMMANDS, CHANNELS, CUSTOM_CELL, CUSTOM_OFFSET, CUSTOM_SCALE, DIFFUSE_MODES, EXTRUDE_DEPTH, EXTRUDE_DEPTHS, EXTRUDE_SIZE, EXTRUDE_TYPES,
-    GALLERY_COMMAND, Known, LENSES, MEZZOTINT_TYPES, NO_OPTIONS, OFFSET_FILL, POLAR_MODE, RADIAL_METHOD, RADIAL_QUALITY, RIPPLE_SIZE, SMART_BLUR_MODE,
-    SMART_BLUR_QUALITY, SMART_SHARPEN, SPHERIZE_MODE, TILE_COUNT, TILE_FILLS, TILE_OFFSET, TRACE_EDGES, UNDEFINED_AREAS, WAVE_TYPE, WIND_DIRECTIONS,
-    WIND_METHODS, ZIGZAG_STYLE, colour_rgbc, enum_param, from_hex, gallery_item, known_by_command, pf_range, pi_range, seed_param,
+    AUTO_COMMANDS, CHANNELS, CUSTOM_CELL, CUSTOM_OFFSET, CUSTOM_SCALE, DEINTERLACE_CREATE, DEINTERLACE_ELIMINATE, DIFFUSE_MODES, EXTRUDE_DEPTH, EXTRUDE_DEPTHS,
+    EXTRUDE_SIZE, EXTRUDE_TYPES, GALLERY_COMMAND, Known, LENSES, MEZZOTINT_TYPES, NO_OPTIONS, OFFSET_FILL, POLAR_MODE, RADIAL_METHOD, RADIAL_QUALITY,
+    RIPPLE_SIZE, SMART_BLUR_MODE, SMART_BLUR_QUALITY, SMART_SHARPEN, SPHERIZE_MODE, TILE_COUNT, TILE_FILLS, TILE_OFFSET, TRACE_EDGES, UNDEFINED_AREAS,
+    WAVE_TYPE, WIND_DIRECTIONS, WIND_METHODS, ZIGZAG_STYLE, colour_rgbc, enum_param, from_hex, gallery_item, known_by_command, pf_range, pi_range, seed_param,
 };
 use super::placed::enumv;
 use super::{
@@ -299,6 +299,9 @@ fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
                 .with("RndS", seed)
         }
         "Invr" => return Ok(None),
+        "Dntr" => d
+            .with("IntE", enum_param(p, "eliminate", "oddFields", "IntE", &DEINTERLACE_ELIMINATE)?)
+            .with("IntC", enum_param(p, "createBy", "interpolation", "IntC", &DEINTERLACE_CREATE)?),
         _ => return Err("not a recognized filter".into()),
     }))
 }
