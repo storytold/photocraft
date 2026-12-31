@@ -1955,15 +1955,14 @@ pub(crate) fn size_ratio(v: &Value) -> Option<u32> {
 /// Averages each `ratio x ratio` pixel block into one Grayscale pixel while keeping `doc.resolution_dpi` unchanged (#30435).
 /// `ratio` divides `ow` and `oh`.
 fn downsample_bitmap_blocks(doc: &mut Document, ratio: u32, ow: u32, oh: u32, nw: u32, nh: u32) {
-    let canvas = photocraft_geom::Rect::from_xywh(0, 0, ow, oh);
     crate::image_cmds::for_each_surface(&mut doc.layers, true, &mut |surf, _| {
-        *surf = block_average_surface(surf, ratio, canvas, nw, nh);
+        *surf = block_average_surface(surf, ratio);
     });
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
-        ch.surface = block_average_surface(&ch.surface, ratio, canvas, nw, nh);
+        ch.surface = block_average_surface(&ch.surface, ratio);
     }
     if let Some(sel) = &doc.selection {
-        doc.selection = Some(block_average_surface(sel, ratio, canvas, nw, nh));
+        doc.selection = Some(block_average_surface(sel, ratio));
     }
     let (sx, sy) = (f64::from(nw) / f64::from(ow.max(1)), f64::from(nh) / f64::from(oh.max(1)));
     crate::canvas_geom::transform_geometry(doc, &photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] });
@@ -1971,54 +1970,44 @@ fn downsample_bitmap_blocks(doc: &mut Document, ratio: u32, ow: u32, oh: u32, nw
     crate::canvas_geom::refresh_before_mockups(doc);
 }
 
-fn block_average_surface(surf: &Surface, ratio: u32, canvas: photocraft_geom::Rect, nw: u32, nh: u32) -> Surface {
+fn block_average_surface(surf: &Surface, ratio: u32) -> Surface {
     let fmt = surf.format();
     // Pixels with no stored tile read as the default pixel (a Reveal All mask is all default).
     let mut out = Surface::with_default(fmt, &surf.default_pixel());
-    // The tiles only tell which blocks to average: each block is read whole, default pixels included.
-    let b = surf.tile_bounds().intersect(&canvas);
-    if b.is_empty() {
-        return out;
-    }
-    let r = ratio as i32;
-    let dx0 = b.x0.div_euclid(r).max(0);
-    let dx1 = ((b.x1 - 1).div_euclid(r) + 1).min(nw as i32);
-    let dy0 = b.y0.div_euclid(r).max(0);
-    let dy1 = ((b.y1 - 1).div_euclid(r) + 1).min(nh as i32);
-    if dx0 >= dx1 || dy0 >= dy1 {
-        return out;
-    }
     let ch = fmt.channels();
-    let dw = (dx1 - dx0) as usize;
-    let sx0 = (dx0 * r).max(canvas.x0);
-    let sx1 = (dx1 * r).min(canvas.x1);
-    let sw = (sx1 - sx0) as usize;
-    let mut dst_row = vec![0.0f32; dw * ch];
-    for dy in dy0..dy1 {
-        let sy0 = (dy * r).max(canvas.y0);
-        let sy1 = ((dy + 1) * r).min(canvas.y1);
-        let sh = (sy1 - sy0) as usize;
-        let strip = surf.read_region(photocraft_geom::Rect::from_xywh(sx0, sy0, sw as u32, sh as u32));
-        for (i, dst) in dst_row.chunks_exact_mut(ch).enumerate() {
-            let dx = dx0 + i as i32;
-            let bx0 = ((dx * r).max(sx0) - sx0) as usize;
-            let bx1 = (((dx + 1) * r).min(sx1) - sx0) as usize;
-            let count = ((bx1 - bx0) * sh) as f32;
-            dst.fill(0.0);
-            for ry in 0..sh {
-                let row_off = ry * sw;
-                for rx in bx0..bx1 {
-                    let src = &strip[(row_off + rx) * ch..];
-                    for c in 0..ch {
-                        dst[c] += src[c];
+    let r = ratio as i32;
+    let count = (ratio * ratio) as f32;
+    // The stored tiles tell which blocks to average, wherever they lie: samples beyond the canvas
+    // (remnants of a moved selection, say) scale with the document like the ones inside. The blocks
+    // start at the origin, so a block never straddles the canvas edge (`ratio` divides its sides),
+    // and each is read whole, default pixels included. A block on a tile edge is met by both tiles
+    // and written twice with the same value.
+    for (tc, _) in surf.tiles() {
+        let t = tc.rect();
+        let (dx0, dx1) = (t.x0.div_euclid(r), (t.x1 - 1).div_euclid(r) + 1);
+        let (dy0, dy1) = (t.y0.div_euclid(r), (t.y1 - 1).div_euclid(r) + 1);
+        let dw = (dx1 - dx0) as usize;
+        let sx0 = dx0 * r;
+        let sw = dw * ratio as usize;
+        let mut dst_row = vec![0.0f32; dw * ch];
+        for dy in dy0..dy1 {
+            let strip = surf.read_region(photocraft_geom::Rect::from_xywh(sx0, dy * r, sw as u32, ratio));
+            for (i, dst) in dst_row.chunks_exact_mut(ch).enumerate() {
+                dst.fill(0.0);
+                for ry in 0..ratio as usize {
+                    for rx in i * ratio as usize..(i + 1) * ratio as usize {
+                        let src = &strip[(ry * sw + rx) * ch..];
+                        for c in 0..ch {
+                            dst[c] += src[c];
+                        }
                     }
                 }
+                for v in dst.iter_mut() {
+                    *v /= count;
+                }
             }
-            for v in dst.iter_mut() {
-                *v /= count;
-            }
+            out.write_region(photocraft_geom::Rect::from_xywh(dx0, dy, dw as u32, 1), &dst_row);
         }
-        out.write_region(photocraft_geom::Rect::from_xywh(dx0, dy, dw as u32, 1), &dst_row);
     }
     out
 }

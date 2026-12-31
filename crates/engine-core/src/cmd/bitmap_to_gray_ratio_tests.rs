@@ -137,6 +137,25 @@ fn bitmap_to_grayscale_ratio_keeps_the_default_pixel_of_masks() {
 }
 
 #[test]
+fn bitmap_to_grayscale_ratio_scales_samples_stored_beyond_the_canvas() {
+    let mut s = bitmap_session(600, 8, |_, _| 0.0);
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
+    let mask = &mut doc.layers[0].mask.as_mut().unwrap().surface;
+    // Whole blocks past the left, right and bottom edges, and half of a block past the left edge.
+    mask.write_region(Rect::from_xywh(-8, 0, 4, 4), &[0.0; 16]);
+    mask.write_region(Rect::from_xywh(600, 0, 4, 4), &[0.0; 16]);
+    mask.write_region(Rect::from_xywh(0, 8, 4, 4), &[0.0; 16]);
+    mask.write_region(Rect::from_xywh(-2, 0, 2, 4), &[0.0; 8]);
+    s.execute("image.mode.grayscale", json!({"ratio": 4})).unwrap();
+    assert_eq!(size(&s), (150, 2));
+    let mask = &s.active().unwrap().doc.layers[0].mask.as_ref().unwrap().surface;
+    assert_eq!((sample(mask, -2, 0), sample(mask, 150, 0), sample(mask, 0, 2)), (0.0, 0.0, 0.0));
+    assert!((sample(mask, -1, 0) - 0.5).abs() < 0.01);
+    assert_eq!((sample(mask, -3, 0), sample(mask, 151, 0), sample(mask, 1, 2)), (1.0, 1.0, 1.0));
+}
+
+#[test]
 fn bitmap_to_grayscale_ratio_averages_blocks_that_cross_a_tile_edge() {
     // Pixels 0..256 are selected: exactly the first tile. Block 85 holds pixels 255, 256 and 257.
     for (width, height) in [(300, 3), (3, 300)] {
