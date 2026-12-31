@@ -22,6 +22,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::dialogs::contact_sheet_ui::COMMAND as CONTACT_SHEET;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::dialog::{BlockingOverlay, PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::display::{Picture, Progress, Shade, Text};
@@ -1214,11 +1215,24 @@ fn quiet_layer_or_adjustment(command: &str) -> bool {
         || matches!(command, "image.autoTone" | "image.autoContrast" | "image.autoColor" | "layer.flattenImage" | "layer.mergeVisible" | "layer.stampVisible")
 }
 
-/// Whether `e` is a job that reports what it finished when stopped (Batch, RAW Develop's Save Images) ending with that
-/// report after a cancel: a stop the user asked for, not a finished operation.
+/// Whether `e` is a job that reports what it finished when stopped (Batch, Contact Sheet II, RAW Develop's Save Images)
+/// ending with that report after a cancel: a stop the user asked for, not a finished operation.
 fn stopped_with_report(e: &JobEvent) -> bool {
-    matches!(e.command.as_str(), "file.automate.batch" | photocraft_engine::file_cmds::RAW_SAVE_IMAGES)
+    matches!(e.command.as_str(), "file.automate.batch" | CONTACT_SHEET | photocraft_engine::file_cmds::RAW_SAVE_IMAGES)
         && matches!(&e.outcome, JobOutcome::Done(result) if result.get("cancelled").and_then(Value::as_bool) == Some(true))
+}
+
+/// Tells what the job `command` finished before it was stopped ([`stopped_with_report`]).
+fn tell_stopped(app: &mut PhotocraftApp, command: &str, result: &Value) {
+    match command {
+        "file.automate.batch" => crate::dialogs::batch_result(app, result),
+        CONTACT_SHEET => {
+            // The sheets made so far are open.
+            app.sync_views();
+            crate::dialogs::contact_sheet_ui::landed(app, result);
+        }
+        _ => {}
+    }
 }
 
 /// The weak-selection warning of a channel load that ran as a job, started by key or in the Channels panel.
@@ -1276,6 +1290,9 @@ fn beep_when_done(app: &PhotocraftApp, e: &JobEvent, cancelled_batch: bool) {
 fn job_warnings(app: &mut PhotocraftApp, command: &str, result: &Value) {
     if command == "image.adjustments.gradientMap" {
         crate::notices::io_result_warnings(app, result, tl!("Gradient Map"));
+    }
+    if command == CONTACT_SHEET {
+        crate::dialogs::contact_sheet_ui::landed(app, result);
     }
 }
 
@@ -1425,9 +1442,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
             }
         }
         JobOutcome::Done(ref result) if cancelled_batch => {
-            if e.command == "file.automate.batch" {
-                crate::dialogs::batch_result(app, result);
-            }
+            tell_stopped(app, &e.command, result);
             app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", &e.label)]);
             app.ui.status_error = false;
         }
@@ -1780,7 +1795,8 @@ pub fn dialog(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let j = match foreground_save(app) {
         Some(j) => j,
         None => {
-            let Some(j) = app.session.active_job() else {
+            // Contact Sheet II holds no document, but its progress is shown like that of a job that does (#30910).
+            let Some(j) = app.session.active_job().or_else(|| app.session.jobs().into_iter().find(|j| j.command == CONTACT_SHEET)) else {
                 return;
             };
             // A save shows its progress in the tab and the status bar; so does a place, which
@@ -1803,7 +1819,13 @@ pub fn dialog(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let percent_text = percent(&j);
     let out = BlockingOverlay::new(tl!(&j.label).to_owned()).opened(Bind::bound(&mut open)).card(true).cancel(tl!("Cancel").to_owned()).show(ui, |ui, _| {
         Text::new(tl!(&j.label).to_owned()).role(TypeRole::BodyStrong).show(ui);
-        let message = if j.message.is_empty() || j.message == j.label { tl!("Working…").to_owned() } else { j.message.clone() };
+        let message = if j.command == CONTACT_SHEET && !j.message.is_empty() {
+            crate::i18n::fmt(tl!("Image {position}"), &[("position", &j.message)])
+        } else if j.message.is_empty() || j.message == j.label {
+            tl!("Working…").to_owned()
+        } else {
+            j.message.clone()
+        };
         Text::new(message).shade(Shade::Muted).show(ui);
         let bar = match shown_fraction(&j) {
             Some(fraction) => Progress::new(fraction),

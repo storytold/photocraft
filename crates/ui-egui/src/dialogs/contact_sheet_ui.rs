@@ -7,11 +7,14 @@
 //! Load…, Save… and Reset… in the footer read and write the values as a settings file and restore the defaults
 //! (#13698).
 
+use craft::ui::contract::Show as _;
 use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
+use craft::ui::display::{Shade, Text};
 use craft::ui::patterns::form_dialogs::{CustomContext, DialogFields, FieldValue, HostedParamDialog, NumberUnit, Param, ParamKind, ParamResult};
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::requests::PathKind;
 use craft::ui::sections::{DialogRole, FooterButton};
+use craft::ui::style::TypeRole;
 use photocraft_engine::prefs::Unit;
 use serde_json::{Map, Value, json};
 
@@ -86,6 +89,7 @@ fn build(saved: &Value) -> Vec<Param> {
             .opens_with(FieldValue::Number(DEFAULT_FONT_PT))
             .on_set(set_font_size)
             .enabled_when("caption", true),
+        Param::custom("stopNote", Label::Empty, stop_note).full_width(),
     ]
 }
 
@@ -108,15 +112,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
     let size = font_size(&result.fields);
     match crate::filter_dialog::run_command(app, ctx, COMMAND, result) {
         Ok(reply) => {
-            if reply.get("captionWarnings").and_then(Value::as_array).is_some_and(|warnings| !warnings.is_empty()) {
-                crate::notices::post(
-                    app,
-                    "Some Contact Sheet captions did not fit",
-                    vec!["Use a smaller caption size or fewer rows.".into()],
-                    crate::notices::Tone::Neutral,
-                    None,
-                );
-            }
+            landed(app, &reply);
             if let Some(size) = size {
                 ctx.data_mut(|data| data.insert_temp(last_font_size_id(), size));
             }
@@ -126,6 +122,36 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
         }
         Err(error) => crate::notices::error(app, error),
     }
+}
+
+/// Tells what the run with this `reply` left out: captions that did not fit and, once it was cancelled (#30910), how many
+/// images it placed and which files it could not read. The reply of a run that goes on as a job says nothing yet.
+pub(crate) fn landed(app: &mut PhotocraftApp, reply: &Value) {
+    if reply.get("captionWarnings").and_then(Value::as_array).is_some_and(|warnings| !warnings.is_empty()) {
+        crate::notices::post(
+            app,
+            "Some Contact Sheet captions did not fit",
+            vec!["Use a smaller caption size or fewer rows.".into()],
+            crate::notices::Tone::Neutral,
+            None,
+        );
+    }
+    if reply.get("cancelled").and_then(Value::as_bool) == Some(true) {
+        let placed = reply.get("images").and_then(Value::as_u64).unwrap_or(0);
+        let mut lines =
+            vec![crate::i18n::trn(crate::i18n::current(), placed, "{n} image was placed before the stop.", "{n} images were placed before the stop.")];
+        let failed = reply.get("errors").and_then(Value::as_array).into_iter().flatten();
+        lines.extend(failed.map(|failure| {
+            let text = |key: &str| failure.get(key).and_then(Value::as_str).unwrap_or_default();
+            format!("{}: {}", text("file"), text("error"))
+        }));
+        crate::notices::post(app, "Contact Sheet canceled", lines, crate::notices::Tone::Neutral, None);
+    }
+}
+
+/// The last row: how to stop the run.
+fn stop_note(ui: &mut egui::Ui, _: &mut DialogFields, _: &mut CustomContext) -> egui::Response {
+    Text::new(tl!("Press Esc to stop while the sheets are being made.")).role(TypeRole::Caption).shade(Shade::Muted).show(ui)
 }
 
 /// The resolution's range in pixels/inch (#13691), the command's.
@@ -642,3 +668,7 @@ mod contact_sheet_ranges_tests;
 #[cfg(test)]
 #[path = "contact_sheet_font_tests.rs"]
 mod contact_sheet_font_tests;
+
+#[cfg(test)]
+#[path = "contact_sheet_stop_tests.rs"]
+mod contact_sheet_stop_tests;
