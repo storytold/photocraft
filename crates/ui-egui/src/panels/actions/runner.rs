@@ -256,6 +256,13 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     if id == "file.automate.batch" {
         crate::menus::view_cmds::dialogs::batch_recorded_values(&mut values);
     }
+    // Tree split flatShading into flatShadingLeaves (#32283); the editor has only the new row.
+    if id == "filter.render.tree"
+        && let Some(object) = values.as_object_mut()
+        && let Some(legacy) = object.remove("flatShading")
+    {
+        object.entry("flatShadingLeaves").or_insert(legacy);
+    }
     // The command takes the library shape of a step that names a built-in one as well (#31907).
     if id == crate::filter_dialog::rows::SHAPE_BLUR
         && let Some(object) = values.as_object_mut().filter(|object| crate::filter_dialog::rows::holds_library_shape(object))
