@@ -358,7 +358,7 @@ fn place_with_svg(
     if sm.stack_mode.is_none() && (sm.warp.is_none() || sm.tiled().is_some()) && is_svg {
         let k = vector_scale(sm);
         if let Some(tiling) = sm.tiled() {
-            let keep = omitted.is_none();
+            let keep = omitted.is_none().then(|| super::tiling::version(sm, bytes));
             let (img, per_unit) = super::source::svg_tile_image_in(bytes, doc, k, omitted)?;
             return super::tiling::place(doc, &img, Some(Raster { scale: k, per_unit }), sm, tiling, keep);
         }
@@ -384,7 +384,7 @@ fn place_with_svg(
         None => raster_source(name, bytes, doc, sm, is_svg)?,
     };
     if let Some(tiling) = sm.tiled() {
-        return super::tiling::place(doc, &img, None, sm, tiling, true);
+        return super::tiling::place(doc, &img, None, sm, tiling, Some(super::tiling::version(sm, bytes)));
     }
     // The placed stage is unclipped: a large enough placement (an image scaled to fill a huge
     // frame) would otherwise fill memory before any allocation could fail.
@@ -936,14 +936,16 @@ pub(super) fn unapplied_filter_names(filters: &[SmartFilter], enabled: bool) -> 
         .map(|f| f.params.get("name").and_then(Value::as_str).unwrap_or(&f.command))
 }
 
-/// Notes the size of the contents a tiled object was just drawn with, from the same `bytes`: the file on disk, and what is
+/// Notes the size and version of the contents a tiled object was just drawn with, from the same `bytes`: the file on disk, and what is
 /// kept from an earlier drawing of it, may differ.
 fn record_tiled_contents(doc: &Document, sm: &mut SmartObject, name: &str, bytes: &[u8], is_svg: bool) {
     if sm.tiling.is_some()
         && let Some((image, raster)) = bytes_drawn(doc, sm, name, bytes, is_svg)
     {
         super::tiling::now_shows(doc, sm, &image);
+        let version = super::tiling::version(sm, bytes);
         if let Some(tiling) = &mut sm.tiling {
+            tiling.version = version;
             let [w, h] = raster.map_or([1.0; 2], |r| r.per_unit);
             tiling.contents = Some([(f64::from(image.bounds.x1) / w) as f32, (f64::from(image.bounds.y1) / h) as f32]);
         }

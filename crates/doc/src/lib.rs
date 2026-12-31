@@ -712,6 +712,10 @@ pub struct SmartTiling {
     /// layer's pixels fill the canvas, so they don't tell where the object itself is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contents: Option<[f32; 2]>,
+    /// Which contents of a linked file the pixels show, as a digest: the file, and what is kept of it for quick redraws, may
+    /// be of another version, for example after an update is undone. Not saved.
+    #[serde(skip)]
+    pub version: [u8; 4],
 }
 
 impl SmartTiling {

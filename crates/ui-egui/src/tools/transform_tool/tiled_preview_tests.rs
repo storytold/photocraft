@@ -6,7 +6,7 @@ use photocraft_geom::Rect;
 use serde_json::json;
 
 use super::in_place_preview_tests::{add, compare, document, pixels};
-use super::several_preview_stack_order_tests::{move_box, open_box};
+use super::several_preview_stack_order_tests::{document_at, move_box, open_box, preview_points};
 use crate::PhotocraftApp;
 use crate::tools::transform_tool::styled_composite;
 
@@ -50,6 +50,27 @@ fn copies_follow_the_box_of_a_group_and_of_several_layers() {
                 compare(&mut app, zoom);
             }
         }
+    }
+}
+
+/// With contents that can't be read any more nothing moves, as the commit is refused; the copies don't vanish either.
+#[test]
+fn an_unreadable_object_and_what_moves_with_it_stay_where_they_are() {
+    let mut app = tiled(BlendMode::Normal);
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    let dot = add(&mut app, pixels("dot", Rect::new(70, 66, 86, 82), [0.2, 0.9, 0.3, 1.0]));
+    super::in_place_preview_tests::edit(&mut app, id, |l| {
+        let photocraft_doc::LayerContent::Smart(sm) = &mut l.content else { panic!("not a smart object") };
+        sm.source = photocraft_doc::SmartSource::Linked { path: "/no/such/file.png".into() };
+    });
+    app.session.execute("layer.select", json!({ "layers": [id.0, dot.0] })).unwrap();
+    open_box(&mut app);
+    move_box(&mut app, 33.0, 21.0);
+    // Inside areas of one colour of the first tile, its copies, the dot and the layer above.
+    let points = [(64, 56), (64, 70), (78, 74), (144, 56), (144, 74), (184, 120), (30, 100)];
+    for ((x, y), shown) in points.into_iter().zip(preview_points(&app, 1.0, &points)) {
+        let there = document_at(&app, x, y);
+        assert!(shown.iter().zip(there).all(|(a, b)| a.abs_diff(b) <= 2), "at {x},{y}: {shown:?} for {there:?}");
     }
 }
 

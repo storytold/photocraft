@@ -84,8 +84,8 @@ struct Shown {
 #[derive(Clone, PartialEq)]
 enum SourceId {
     Embedded(Bytes),
-    /// Forgotten when the file is decoded again ([`keep`]): the path says nothing about what is in it.
-    Linked(String),
+    /// The path says nothing about what is in the file: that is the version ([`version`]).
+    Linked(String, [u8; 4]),
 }
 
 /// The bytes of a file by where they are in memory, without holding on to them: while this refers to them, no others can be
@@ -108,10 +108,29 @@ const BUDGET: usize = 512 << 20;
 #[cfg(target_arch = "wasm32")]
 const BUDGET: usize = 128 << 20;
 
+impl Shown {
+    /// The same, with contents of another version when they are a linked file's.
+    fn at(mut self, version: [u8; 4]) -> Self {
+        if let SourceId::Linked(_, of) = &mut self.source {
+            *of = version;
+        }
+        self
+    }
+}
+
+/// What [`SmartTiling::version`] says of `sm` drawn from `bytes`. Embedded contents are known by their own bytes.
+pub(super) fn version(sm: &SmartObject, bytes: &[u8]) -> [u8; 4] {
+    let mut out = [0; 4];
+    if matches!(sm.source, SmartSource::Linked { .. }) {
+        out.iter_mut().zip(blake3::hash(bytes).as_bytes()).for_each(|(o, b)| *o = *b);
+    }
+    out
+}
+
 fn shown(sm: &SmartObject, doc: &Document) -> Shown {
     let source = match &sm.source {
         SmartSource::Embedded { bytes, .. } => SourceId::Embedded(Bytes(Arc::downgrade(bytes))),
-        SmartSource::Linked { path } => SourceId::Linked(path.clone()),
+        SmartSource::Linked { path } => SourceId::Linked(path.clone(), sm.tiling.unwrap_or_default().version),
     };
     let profile = profile_digest(doc);
     Shown {
@@ -182,8 +201,8 @@ fn held(ready: &[Ready]) -> usize {
 
 fn keep(entry: Ready) {
     let mut ready = READY.lock().unwrap_or_else(PoisonError::into_inner);
-    if matches!(entry.shown.source, SourceId::Linked(_)) {
-        // Decoded anew, the file may hold something else: what was drawn from it before is out of date.
+    if matches!(entry.shown.source, SourceId::Linked(..)) {
+        // Decoded anew, a file may hold something else than a preview of the same object was made from.
         ready.retain(|r| r.image.ptr_eq(&entry.image) || r.shown != entry.shown);
     }
     if entry.prepared.bytes() > BUDGET {
@@ -195,19 +214,11 @@ fn keep(entry: Ready) {
     }
 }
 
-/// `image`, the source of `sm` rasterised as `raster`, resampled for `plan`: kept from before, else made and kept.
-fn ready(
-    doc: &Document,
-    image: &SourceImage,
-    raster: Option<Raster>,
-    sm: &SmartObject,
-    plan: Plan,
-    repeat: Repeat,
-    interp: Interpolation,
-) -> Result<Arc<Prepared>> {
+/// `image`, the source of the object `known` rasterised as `raster`, resampled for `plan`: kept from before, else made and
+/// kept.
+fn ready(image: &SourceImage, raster: Option<Raster>, known: Shown, plan: Plan, repeat: Repeat, interp: Interpolation) -> Result<Arc<Prepared>> {
     let (rect, used) = (image.bounds, Use::Placement(plan, interp));
     let made = |r: &Ready| std::ptr::eq(r.image.as_ptr(), Arc::as_ptr(&image.surface)) && r.rect == rect && r.used == used && r.repeat == repeat;
-    let known = shown(sm, doc);
     if let Some(hit) = find(|r| made(r) && r.shown == known) {
         return Ok(hit.prepared);
     }
@@ -221,19 +232,26 @@ fn ready(
 }
 
 /// The copies of `sm` over the canvas of `doc`. `image` is its source, for a vector one rasterised as `raster`; `keep` its
-/// drawing for later moves.
-pub(super) fn place(doc: &Document, image: &SourceImage, raster: Option<Raster>, sm: &SmartObject, tiling: SmartTiling, keep: bool) -> Result<Surface> {
+/// drawing for later moves, as of that [`version`].
+pub(super) fn place(
+    doc: &Document,
+    image: &SourceImage,
+    raster: Option<Raster>,
+    sm: &SmartObject,
+    tiling: SmartTiling,
+    keep: Option<[u8; 4]>,
+) -> Result<Surface> {
     let canvas = doc.bounds();
     let (rect, repeat, interp) = (image.bounds, repeat_of(tiling), sm.sampling());
     let t = unscaled(&sm.transform, raster);
-    if !keep {
+    let Some(version) = keep else {
         return Ok(smart_tile::tile(&image.surface, rect, &t, repeat, interp, canvas)?);
-    }
+    };
     let Some(plan) = smart_tile::plan(rect, &t, repeat, interp, pixels(canvas)) else {
         // A placement without an area shows nothing, tiled or not.
         return Ok(Surface::new(image.surface.format()));
     };
-    let prepared = ready(doc, image, raster, sm, plan, repeat, interp)?;
+    let prepared = ready(image, raster, shown(sm, doc).at(version), plan, repeat, interp)?;
     Ok(smart_tile::fill(&prepared, rect, &t, canvas)?)
 }
 
@@ -269,13 +287,15 @@ pub fn layer_bounds(l: &Layer) -> Option<Rect> {
     }
 }
 
-/// Forgets what is kept of other contents of the linked file `sm` was just drawn from, `image`. Drawing it may have found the
-/// result ready elsewhere, so nothing was kept of these ([`keep`]).
+/// Forgets the previews made from other contents of the linked file `sm` was just drawn from, `image`: a transform is drawn
+/// from the file as it is now.
 pub(super) fn now_shows(doc: &Document, sm: &SmartObject, image: &SourceImage) {
-    let known = shown(sm, doc);
-    if matches!(known.source, SourceId::Linked(_)) {
+    let any = |s: Shown| s.at([0; 4]);
+    let known = any(shown(sm, doc));
+    if matches!(known.source, SourceId::Linked(..)) {
         let image = Arc::downgrade(&image.surface);
-        READY.lock().unwrap_or_else(PoisonError::into_inner).retain(|r| r.shown != known || r.image.ptr_eq(&image));
+        let other = |r: &Ready| matches!(r.used, Use::Preview { .. }) && !r.image.ptr_eq(&image) && any(r.shown.clone()) == known;
+        READY.lock().unwrap_or_else(PoisonError::into_inner).retain(|r| !other(r));
     }
 }
 
@@ -622,7 +642,7 @@ pub(super) fn set_tiling(s: &mut Session, p: &Value) -> Result<Value> {
     doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     let sm = smart(doc, id)?;
     let current = sm.tiling.unwrap_or_default();
-    let wanted = SmartTiling { across: requested(p, "across", current.across)?, down: requested(p, "down", current.down)?, contents: current.contents };
+    let wanted = SmartTiling { across: requested(p, "across", current.across)?, down: requested(p, "down", current.down)?, ..current };
     let wanted = wanted.repeating().filter(|_| on);
     check_all_unlocked(doc, id)?;
     let out = json!({"layer": id.0, "tiling": to_json(wanted)});

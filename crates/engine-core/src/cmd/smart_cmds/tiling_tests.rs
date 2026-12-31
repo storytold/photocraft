@@ -267,6 +267,38 @@ fn a_linked_file_changed_back_and_forth_shows_what_it_holds() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Undoing an update of a linked file brings back the pixels of the old one: a move adds none of the new file's to them.
+#[test]
+fn a_move_after_an_undone_update_shows_one_version_of_the_file() {
+    let dir = std::env::temp_dir().join(format!("photocraft-tiling-undo-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tile.png");
+    let write = |colour: [u8; 3]| {
+        let image = photocraft_codecs::Image::from_u8(20, 14, photocraft_codecs::ChannelLayout::Rgb, colour.repeat(20 * 14)).unwrap();
+        std::fs::write(&path, photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).unwrap()).unwrap();
+    };
+    let (mut s, id) = tiled_session(json!({}));
+    s.execute("edit.transform", json!({"rotate": 25})).unwrap();
+    write([200, 30, 30]);
+    s.edit("Link", |doc, _| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("not a smart object") };
+        sm.source = SmartSource::Linked { path: path.to_string_lossy().into_owned() };
+        refresh_or_fail_in(doc, id, &JobCtx::new())
+    })
+    .unwrap();
+    write([30, 30, 200]);
+    s.edit("Update", |doc, _| refresh_or_fail_in(doc, id, &JobCtx::new())).unwrap();
+    s.execute("history.undo", json!({})).unwrap();
+    s.execute("layer.translate", json!({"dx": 31, "dy": 22, "nest": false})).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let r = doc(&s).bounds();
+    let shown = object(doc(&s), id).cache.as_ref().unwrap().to_interleaved(r);
+    let blue = |p: &[u8; 4]| p[2] > p[0];
+    let pixels = shown.as_chunks::<4>().0;
+    // The old one, or all of the new one where another test has purged what was kept.
+    assert!(pixels.iter().all(|p| blue(p) == blue(&pixels[0])), "two versions in one picture");
+}
+
 /// Refused after all its checks passed, the command leaves a floating piece as it was.
 #[test]
 fn a_refused_tiling_leaves_a_floating_piece_floating() {
@@ -316,7 +348,7 @@ fn objects_with_the_same_contents_share_a_drawing_and_each_finds_it() {
         for l in [first, &second] {
             let (sm, tiling) = tiled(l).unwrap();
             let (image, scale) = source_drawn(doc(&s), sm).unwrap();
-            place(doc(&s), &image, scale, sm, tiling, true).unwrap();
+            place(doc(&s), &image, scale, sm, tiling, Some([0; 4])).unwrap();
         }
         let ready = READY.lock().unwrap_or_else(PoisonError::into_inner);
         let of = |known: &Shown| ready.iter().find(|r| r.shown == *known);

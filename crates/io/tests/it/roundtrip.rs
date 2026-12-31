@@ -289,7 +289,7 @@ fn smart_object_tiling_survives_psd() {
     let mut layer = Layer::new("Smart", LayerContent::Smart(sm));
     layer.psd_blocks = vec![(*b"PlLd", std::sync::Arc::new(vec![0; 4]))];
     d.layers.push(layer);
-    let mirrored = SmartTiling { across: TileRepeat::Mirror, down: TileRepeat::Off, contents: Some([5.0, 3.0]) };
+    let mirrored = SmartTiling { across: TileRepeat::Mirror, down: TileRepeat::Off, contents: Some([5.0, 3.0]), ..Default::default() };
     for tiling in [Some(mirrored), Some(SmartTiling { contents: mirrored.contents, ..Default::default() }), None] {
         let Some(LayerContent::Smart(sm)) = d.layers.last_mut().map(|l| &mut l.content) else { panic!("a smart object") };
         sm.tiling = tiling;
@@ -313,6 +313,14 @@ fn a_tiled_object_moved_by_another_program_opens_untiled() {
     d.layers.push(layer);
     let mut file = export(&d, "x.psd", &ExportOptions::default()).unwrap().bytes;
     let at = file.windows(8).position(|w| w == b"8BIMpcTl").expect("the block") + 12;
+    // Bounds of its pixels no picture has, the last four numbers of the block, are neither a panic nor a match.
+    let bounds = at + 4 + 80 + 8;
+    let mut hostile = file.clone();
+    for (i, v) in [i32::MIN, i32::MIN, i32::MAX, i32::MAX].into_iter().enumerate() {
+        hostile[bounds + 4 * i..bounds + 4 * i + 4].copy_from_slice(&v.to_be_bytes());
+    }
+    let opened = import("x.psd", &hostile).unwrap().document;
+    assert!(matches!(opened.layers.last().map(|l| &l.content), Some(LayerContent::Smart(sm)) if sm.tiling.is_none()));
     // Where the first corner was, after the four bytes of the setting and the size of the contents.
     file[at + 20..at + 28].copy_from_slice(&25.0f64.to_be_bytes());
     let opened = import("x.psd", &file).unwrap().document;

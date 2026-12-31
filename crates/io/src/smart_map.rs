@@ -173,13 +173,20 @@ impl SavedTiling {
         if !placed.iter().all(|v| v.is_finite()) || width <= 0.0 || height <= 0.0 {
             return None;
         }
-        let tiling = SmartTiling { across: repeat(*across)?, down: repeat(*down)?, contents: Some([width, height].map(|v| v as f32)) }.repeating()?;
+        let tiling =
+            SmartTiling { across: repeat(*across)?, down: repeat(*down)?, contents: Some([width, height].map(|v| v as f32)), version: Default::default() }
+                .repeating()?;
         Some(Self { tiling, corners, canvas: [w, h], shown: GeomRect::new(a, b, c, d) })
     }
 
     /// The one a layer's blocks hold.
     pub(crate) fn find<'a>(blocks: impl IntoIterator<Item = (&'a [u8; 4], &'a [u8])>) -> Option<Self> {
         blocks.into_iter().filter(|(key, _)| **key == TILING_KEY).find_map(|(_, data)| Self::read(data))
+    }
+
+    /// Whether `sm` has this tiling. The version of a linked file isn't saved.
+    pub(crate) fn is_of(&self, sm: &SmartObject) -> bool {
+        sm.tiling.is_some_and(|tiling| self.tiling == SmartTiling { version: self.tiling.version, ..tiling })
     }
 
     /// Whether `sm` still is placed as it was then, on the same canvas.
@@ -194,7 +201,7 @@ impl SavedTiling {
     pub(crate) fn still_shown(&self, sm: &SmartObject, canvas: GeomRect) -> bool {
         let now = sm.cache.as_ref().map_or(GeomRect::EMPTY, |c| c.content_bounds());
         // As far as the copies reached, but for a pixel of rounding.
-        let reaches = |r: GeomRect| r.x1 - r.x0 <= 2 || r.y1 - r.y0 <= 2 || now.contains_rect(&GeomRect::new(r.x0 + 1, r.y0 + 1, r.x1 - 1, r.y1 - 1));
+        let reaches = |r: GeomRect| r.width() <= 2 || r.height() <= 2 || now.contains_rect(&GeomRect::new(r.x0 + 1, r.y0 + 1, r.x1 - 1, r.y1 - 1));
         self.still_placed(sm, canvas) && reaches(self.shown)
     }
 }

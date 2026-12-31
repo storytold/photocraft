@@ -1366,6 +1366,8 @@ pub(crate) struct StackSource<'a> {
     /// Where the box puts the document, for the moving layers that hold a tiled smart object: their pixels are drawn
     /// anew, as the copies show around the box. `None` without one, and in perspective, where such an object shows alone.
     copies: Option<photocraft_geom::Affine>,
+    /// `quad` while the box is still.
+    rest: [Point; 4],
     unfiltered: &'a [SourcePixels],
     revision: u64,
 }
@@ -1413,8 +1415,10 @@ impl<'a> StackSource<'a> {
             .holds_copies(&st.doc)
             .then(|| super::begin::rect_to_quad_affine([r.x0, r.y0, r.x1, r.y1].map(f64::from), quad.map(|p| [p.x, p.y])))
             .flatten();
+        let at = |x: i32, y: i32| Point::new(f64::from(x), f64::from(y));
         Some(Self {
             copies,
+            rest: [at(r.x0, r.y0), at(r.x1, r.y0), at(r.x1, r.y1), at(r.x0, r.y1)],
             unfiltered: several.unfiltered.as_slice(),
             view,
             doc: &st.doc,
@@ -1482,22 +1486,32 @@ impl<'a> StackSource<'a> {
         let reduced = self.reduced(scale);
         let (scale, r) = super::in_place::reduced_area(shown, scale, reduced.k);
         let k = f64::from(reduced.k);
-        let whole = bounds_of(self.quad.map(|p| Point::new(p.x / k, p.y / k))).inflate(1);
-        let mut d = reduced.doc.clone();
+        let (mut d, mut quad) = (reduced.doc.clone(), self.quad);
+        let drawn: Vec<LayerId> = self.layers.iter().map(|(id, _)| *id).filter(|id| self.draws(*id)).collect();
+        if let Some(map) = self.copies {
+            let [a, b, c, e, x, y] = map.m;
+            let h = photocraft_algo::transform::Homography([a, c, x, b, e, y, 0.0, 0.0, 1.0]);
+            let put = |d: &mut Document, id: LayerId, map| super::in_place::put_copies(self.doc, id, d, map, reduced.k, r, self.nearest);
+            let moved = drawn.iter().all(|id| super::in_place::move_reduced(&mut d, *id, &h, Some(map), k, self.nearest) && put(&mut d, *id, &map));
+            if !moved {
+                // What can't be drawn stays where it is with all that moves along, as the commit is refused.
+                (d, quad) = (reduced.doc.clone(), self.rest);
+                drawn.iter().for_each(|id| {
+                    put(&mut d, *id, &photocraft_geom::Affine::IDENTITY);
+                });
+            }
+        }
+        let whole = bounds_of(quad.map(|p| Point::new(p.x / k, p.y / k))).inflate(1);
         for (id, textures) in self.layers {
-            if let Some(map) = self.copies.filter(|_| self.draws(*id)) {
-                let [a, b, c, e, x, y] = map.m;
-                let h = photocraft_algo::transform::Homography([a, c, x, b, e, y, 0.0, 0.0, 1.0]);
-                super::in_place::move_reduced(&mut d, *id, &h, Some(map), k, self.nearest);
-                super::in_place::put_copies(self.doc, *id, &mut d, &map, reduced.k, r, self.nearest);
+            if drawn.contains(id) {
                 continue;
             }
             let lifted = self.lifted.iter().any(|(l, _)| l == id);
-            let source_scale = PreviewMap::quad(self.quad).source_scale(textures.size());
+            let source_scale = PreviewMap::quad(quad).source_scale(textures.size());
             // The moved pixels over `cells`, in pixels `step` times larger than the documents'.
             let sample = |cells: photocraft_geom::Rect, step: i32| -> Option<Vec<[f32; 4]>> {
                 let by = k * f64::from(step);
-                let quad = self.quad.map(|p| Point::new(p.x / by, p.y / by));
+                let quad = quad.map(|p| Point::new(p.x / by, p.y / by));
                 let to_unit = Homography::unit_to_quad(quad)?.inverse()?;
                 let inside = Point::new(quad.iter().map(|p| p.x / 4.0).sum(), quad.iter().map(|p| p.y / 4.0).sum());
                 let level = PreviewTextures::choose((1.0 / by) as f32, source_scale, self.nearest).level;

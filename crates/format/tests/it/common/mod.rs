@@ -216,6 +216,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
                 across: photocraft_geom::TileRepeat::Mirror,
                 down: photocraft_geom::TileRepeat::Off,
                 contents: Some([9.5, 7.0]),
+                version: Default::default(),
             }),
         }),
     );

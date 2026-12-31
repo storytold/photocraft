@@ -1030,7 +1030,7 @@ impl Ex<'_> {
         let same_source = template.as_ref().filter(|t| t.idnt == src.uuid);
         // The pixels the file keeps from under the filters hold the copies of the tiling it was saved with, on its canvas.
         let saved = crate::smart_map::SavedTiling::find(l.psd_blocks.iter().map(|(key, data)| (key, data.as_slice())));
-        let same_tiling = saved.map(|saved| saved.tiling) == sm.tiling && saved.is_none_or(|saved| saved.still_placed(sm, self.canvas));
+        let same_tiling = saved.map_or(sm.tiling.is_none(), |saved| saved.is_of(sm) && saved.still_placed(sm, self.canvas));
         let unchanged = same_tiling && same_source.zip(sm.psd_raw.as_ref()).is_some_and(|(t, data)| self.placed_unchanged(t, data, sm, &stack));
         // Photoshop's placed-layer data does not record the sampler (ours is in [`crate::smart_map::METHOD_KEY`]). An
         // explicit choice (including Bicubic), or a placement drawn anew with the Image Interpolation preference, here
