@@ -82,6 +82,12 @@ pub fn trace_mask(values: &[f32], rect: Rect, outside: f32, tolerance: f64) -> P
     if let Some(path) = hard_rectangles(values, rect, outside, tolerance) {
         return path;
     }
+    trace_contours(values, rect, outside, tolerance)
+}
+
+/// Fit a rasterized shape without the selection-specific rectangle shortcuts. Its
+/// tolerance can be expressed in supersampled pixels rather than document pixels.
+pub fn trace_contours(values: &[f32], rect: Rect, outside: f32, tolerance: f64) -> Path {
     let loops = contours(values, rect, outside);
     let mut subpaths = Vec::new();
     // `contours` only returns loops of three or more points.
