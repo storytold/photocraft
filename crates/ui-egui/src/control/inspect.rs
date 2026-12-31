@@ -88,7 +88,7 @@ fn panel_menus(app: &PhotocraftApp) -> Value {
 /// The agent link for `ui.inspect`: its status (`port`, `launchFlags`, `error`), the suite's
 /// `AI-MCP` flag (`mcpFlag`) and the ArtCraft Launcher's switch (`launcher`).
 fn agent_link_json(app: &PhotocraftApp) -> Value {
-    let status = app.services.agent_link.as_ref().map(|link| link.status().clone()).unwrap_or_default();
+    let status = app.services.agent_link_status();
     let switch = app.services.agent_switch.as_ref();
     let mut v = json!(status);
     if let Some(m) = v.as_object_mut() {
@@ -248,6 +248,10 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     tool_options.transform.show_reference_point = app.session.prefs().tools.show_reference_point;
     // The Adjustment Brush's Subtract as its options bar shows it: a mask's black foreground is Subtract (#31172).
     tool_options.adjustment_brush_subtract = crate::adjustment_brush::subtracts(app);
+    // ...and its kind as the next stroke has it, before a frame has taken over a layer selected in this drain.
+    if let Some(followed) = crate::adjustment_brush::kind_to_follow(app) {
+        tool_options.adjustment_brush_kind = followed.into();
+    }
     // Window › Options (#16795): whether the options bar is on; where it sits (docked under the menu bar, or floating
     // with its top-left corner `at` in the document area) and whether its grip takes a drag.
     let mut options_bar = crate::workspace_ui::options_place_json(app.workspaces.options_place);
@@ -318,7 +322,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         "taskBar": task_bar,
         "dockTabs": legacy.get("dockTabs").cloned().unwrap_or(Value::Null),
         "docking": app.ui.docking,
-        "statusInfo": app.ui.chrome.status_info,
+        "statusInfo": crate::chrome_ui::status_key(&app.ui.chrome, app.session.active().map(|st| st.doc.id)),
         "view": view,
         "views": app.ui.views,
         // Read-only transient view state: the document itself and its history are unchanged.
