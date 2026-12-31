@@ -260,3 +260,43 @@ fn oversized_canvas_is_refused_before_allocating() {
     assert!(err.is_err(), "300000x300000 output channel exceeds MAX_LAYER_BYTES and must be refused");
     assert_eq!(s.active().unwrap().doc, before, "refused calculations must leave document unchanged");
 }
+
+#[test]
+fn visible_adjustment_layer_matches_whole_image_across_empty_and_populated_chunks() {
+    use photocraft_doc::{Adjustment, LayerContent};
+
+    let mut s = crate::session();
+    // 2300 x 2200 crosses the 2048 px chunk boundary; the raster layer only populates the
+    // top-left chunk (0..2048, 0..2048), leaving the other 3 chunks empty of raster tiles.
+    let mut doc = Document::new("adj-multiband", Size::new(2300, 2200), ColorMode::Rgb, SampleType::U8);
+    let mut base = Layer::raster("Base", doc.pixel_format());
+    base.surface_mut().unwrap().fill_rect(Rect::new(100, 100, 200, 200), &[0.2, 0.4, 0.6, 1.0]);
+    doc.layers.push(base);
+    doc.layers.push(Layer::new("Invert", LayerContent::Adjustment(Adjustment::Invert)));
+    s.add_document(doc, None);
+
+    let probes = [(150, 150), (500, 500), (2047, 500), (2048, 500), (500, 2048), (2200, 2100)];
+    for channel in ["composite", "red"] {
+        let params = json!({
+            "source1": {"layer": "merged", "channel": channel},
+            "source2": {"layer": "merged", "channel": channel},
+            "blending": "normal",
+            "result": "newChannel",
+        });
+        let w = s.active().unwrap().doc.size.width as usize;
+        let expected = whole_image_reference(&s, &params);
+        let res = s.execute("image.calculations", params).unwrap();
+        let idx = res["channel"].as_u64().unwrap() as usize;
+        let surface = &s.active().unwrap().doc.channels[idx].surface;
+        for (x, y) in probes {
+            let want = expected[y as usize * w + x as usize];
+            let got = surface.sample_channel(x, y, 0);
+            assert!((got - want).abs() <= 1.0 / 255.0 + 1e-5, "{channel} at ({x}, {y}): got {got}, want {want}");
+        }
+        if channel == "red" {
+            // Populated pixel (red 0.2) must be inverted to 0.8; transparent pixel stays 0.0.
+            assert!((surface.sample_channel(150, 150, 0) - 0.8).abs() <= 1.0 / 255.0);
+            assert!(surface.sample_channel(2200, 2100, 0).abs() <= 1.0 / 255.0);
+        }
+    }
+}

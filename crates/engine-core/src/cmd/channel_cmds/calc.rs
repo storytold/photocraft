@@ -226,12 +226,20 @@ fn encodes_to_default(val: f32, out: &Surface) -> bool {
 }
 
 /// Write a uniform grayscale value `val` across tile-aligned `band` into a fresh `out` surface,
-/// skipping writes when `val` matches the default pixel and sharing one CoW tile for full tiles.
-fn write_uniform_band(out: &mut Surface, band: Rect, val: f32) -> Result<()> {
+/// skipping writes when `val` matches the default pixel and sharing one CoW tile across chunks.
+fn write_uniform_band(out: &mut Surface, band: Rect, val: f32, solid_cache: &mut Option<(u32, std::sync::Arc<photocraft_raster::Tile>)>) -> Result<()> {
     if encodes_to_default(val, out) {
         return Ok(());
     }
-    let solid = out.try_solid_tile(&[val]).map_err(|e| crate::allocation::error("Calculations", &e.to_string()))?;
+    let bits = val.to_bits();
+    let solid = match solid_cache {
+        Some((cached_bits, tile)) if *cached_bits == bits => tile.clone(),
+        _ => {
+            let tile = out.try_solid_tile(&[val]).map_err(|e| crate::allocation::error("Calculations", &e.to_string()))?;
+            *solid_cache = Some((bits, tile.clone()));
+            tile
+        }
+    };
     for tc in band.tiles() {
         let tr = tc.rect().intersect(&band);
         if tr == tc.rect() {
@@ -297,6 +305,7 @@ pub(super) fn calculations(s: &mut Session, p: &Value) -> Result<Value> {
         let rows = u64::from(canvas.height()).div_ceil(step as u64).max(1);
         let total_chunks = cols.saturating_mul(rows).max(1);
         let mut done_chunks = 0u64;
+        let mut solid_cache = None;
         let mut y = i64::from(canvas.y0);
         while y < i64::from(canvas.y1) {
             let next_y = ((y.div_euclid(step) + 1) * step).min(i64::from(canvas.y1));
@@ -316,7 +325,7 @@ pub(super) fn calculations(s: &mut Session, p: &Value) -> Result<Value> {
                 if let (Some(t), Some(b), Some(m)) = (u1, u2, um) {
                     let v = (b + (blending.apply(b, t) - b) * opacity * m).clamp(0.0, 1.0);
                     let stored = if invert_to_ink { 1.0 - v } else { v };
-                    write_uniform_band(&mut out, chunk, stored)?;
+                    write_uniform_band(&mut out, chunk, stored, &mut solid_cache)?;
                 } else {
                     let p1 = s1.gray_plane_in(cmd, chunk)?;
                     let p2 = s2.gray_plane_in(cmd, chunk)?;

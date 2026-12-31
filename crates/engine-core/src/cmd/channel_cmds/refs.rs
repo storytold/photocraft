@@ -847,9 +847,19 @@ fn surface_is_uniform_in(s: &Surface, area: Rect) -> bool {
     s.tile_count() == 0 || area.tiles().all(|tc| s.tile(tc).is_none())
 }
 
+/// True when `layers` contains any visible Adjustment or Filter layer (including inside visible groups),
+/// which can modify transparent `[0, 0, 0, 0]` backdrop RGB values even when `composite_bounds` is empty.
+fn has_visible_global_layer(layers: &[photocraft_doc::Layer]) -> bool {
+    layers.iter().filter(|l| l.visible).any(|l| match &l.content {
+        LayerContent::Adjustment(_) | LayerContent::Filter(_) => true,
+        LayerContent::Group(g) => has_visible_global_layer(&g.children),
+        _ => false,
+    })
+}
+
 /// True when `photocraft_compose::render(doc, area)` is guaranteed to produce `[0.0; 4]` everywhere in `area`.
 fn merged_is_empty_in(doc: &Document, area: Rect) -> bool {
-    if doc.mode == ColorMode::Multichannel {
+    if doc.mode == ColorMode::Multichannel || has_visible_global_layer(&doc.layers) {
         return false;
     }
     let canvas = doc.bounds();
