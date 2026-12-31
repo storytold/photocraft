@@ -175,11 +175,16 @@ fn shear_grid(p: &J) -> Option<Vec<Value>> {
 fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
     let d = Descriptor::new(k.class);
     Ok(Some(match k.class {
-        "GsnB" | "boxblur" | "Mdn " | "HghP" | "Mxm " | "Mnm " => {
+        "GsnB" | "boxblur" | "Mdn " | "HghP" => {
             if p.get("preserve").and_then(J::as_str).is_some_and(|s| s == "roundness") {
                 return Err("“preserve roundness” has no PSD equivalent".into());
             }
             d.with("Rds ", unit(b"#Pxl", pf(p, "radius", 1.0)))
+        }
+        // Roundness is `preserveShape`; Squareness, the default, is written without it as before (#30885).
+        "Mxm " | "Mnm " => {
+            let d = d.with("Rds ", unit(b"#Pxl", pf(p, "radius", 1.0)));
+            if p.get("preserve").and_then(J::as_str) == Some("roundness") { d.with("preserveShape", enumv("preserveShape", "roundness")) } else { d }
         }
         "MtnB" => d.with("Angl", pi(p, "angle", 0.0)).with("Dstn", unit(b"#Pxl", pf(p, "distance", 10.0))),
         "UnsM" => d.with("Amnt", unit(b"#Prc", pf(p, "amount", 50.0))).with("Rds ", unit(b"#Pxl", pf(p, "radius", 1.0))).with("Thsh", pi(p, "threshold", 0.0)),
