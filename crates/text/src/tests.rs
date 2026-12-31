@@ -1297,6 +1297,49 @@ fn postscript_name_of_a_variable_instance_lays_out_at_that_instance() {
     assert!((instance - explicit).abs() < 0.5, "{ps}: {instance} px, its axes: {explicit} px, default instance: {family} px");
 }
 
+/// #28577: a Cylinder's seven values survive the PSD descriptor, which then has no bend, and a
+/// click on the bent glyphs finds its place in the flat line. Values that describe no cylinder,
+/// or none a renderer can hold, draw the type flat.
+#[test]
+fn a_cylinder_round_trips_and_takes_clicks() {
+    use photocraft_doc::text::TextWarp;
+    let mut e = TextEngine::new();
+    let mut t = point("WARPED TEXT", 24.0);
+    t.transform = Affine::translate(20.0, 60.0);
+    let layout = e.layout(&t, 72.0);
+    let [x0, y0, x1, y1] = crate::render::warp_box(&layout, &t).unwrap().map(f64::from);
+    let cylinder = |values: Vec<f64>| Some(TextWarp { style: "warpCylinder".into(), horizontal: true, values, ..Default::default() });
+    t.warp = cylinder(vec![x0, y1, x1, y0, 0.5, 0.5, 0.9]);
+
+    let bytes = crate::psd::build_tysh(&t, 72.0, None).unwrap();
+    assert!(crate::psd::parse_tysh(&bytes).unwrap().warp.is_some_and(|w| w.get("warpValue").is_none()));
+    assert_eq!(crate::psd::text_layer_from_tysh(&bytes, 72.0).unwrap().warp, t.warp);
+
+    // Another style's seven values are not its own: it keeps its bend.
+    let arc = TextWarp { style: "warpArc".into(), value: 60.0, values: vec![1.0; 7], ..t.warp.clone().unwrap() };
+    let bytes = crate::psd::build_tysh(&TextLayer { warp: Some(arc.clone()), ..t.clone() }, 72.0, None).unwrap();
+    assert_eq!(crate::psd::text_layer_from_tysh(&bytes, 72.0).unwrap().warp, Some(TextWarp { values: vec![], ..arc }));
+
+    let warp = crate::render::layout_warp(&layout, &t).unwrap();
+    // Ink above and below the text box (a baseline shift) keeps its height.
+    let x = (x0 + x1) / 2.0;
+    let ys = [y0 - 60.0, y0 - 30.0, y0, y1, y1 + 30.0].map(|y| warp.apply(x, y).1);
+    assert!(ys.windows(2).all(|w| w[1] - w[0] > 10.0), "{ys:?}");
+    for f in [0.2, 0.5, 0.8] {
+        let (x, y) = (x0 + f * (x1 - x0), (y0 + y1) / 2.0);
+        let drawn = warp.apply(x, y);
+        let back = warp.unapply(drawn.0, drawn.1).unwrap();
+        assert!((back.0 - x).abs() < 0.1 && (back.1 - y).abs() < 0.1, "{back:?} vs {:?}", (x, y));
+    }
+
+    for bad in [vec![], vec![x1, y1, x0, y0, 0.5, 0.5, 0.9], vec![0.0, 1.0, 1e300, 0.0, 0.5, 0.5, 0.9], vec![f64::NAN; 7]] {
+        assert!(crate::render::layout_warp(&layout, &TextLayer { warp: cylinder(bad), ..t.clone() }).is_none());
+    }
+    // The largest values still drawn must not blow up the raster.
+    t.warp = cylinder(vec![-1e7, 1e7, 1e7, -1e7, 1e7, 1e7, 1.0]);
+    let _ = e.render(&t, 72.0, PixelFormat::RGBA8);
+}
+
 #[test]
 fn warp_bends_rendered_text_and_outlines() {
     use photocraft_doc::text::TextWarp;
@@ -2215,6 +2258,46 @@ fn style_only_edit_restyles_the_kept_txt2_object() {
         }
         assert!(object.get("21").is_none(), "{what}: pen positions of the old style are dropped");
     }
+    // Tsume reaches the object too, though the file's run has none (#32330).
+    let t = styled("AV", CharStyle { tsume: 0.5, ..style });
+    let out = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &t)], Some(&prev))).unwrap();
+    let runs = out.path(&["1", "1"]).and_then(E::as_array).unwrap()[0].path(&["0", "6", "0"]).and_then(E::as_array).unwrap();
+    assert!(runs.iter().all(|run| run.path(&["0", "0", "6", "36"]).and_then(E::as_f64) == Some(0.5)), "{runs:?}");
+}
+
+/// The tsume in a `Txt2` object's style runs is read over EngineData's, so a block that is kept (a
+/// restyle refused) or restyled holds the layer's, not the file's old one, down to a share the
+/// other numbers' tolerance would have let pass (#32330).
+#[test]
+fn the_txt2_tsume_follows_the_layer_in_a_kept_block_too() {
+    use crate::engine_data::Value as E;
+    let utf16 = |s: &str| format!("(\u{fe}\u{ff}{})", s.chars().map(|c| format!("\0{c}")).collect::<String>());
+    let block = |tsume: &str| {
+        let text = format!(
+            "\n\n/98 << /0 14 >> /0 << /1 << /0 [ << /0 << /99 /CoolTypeFont /0 << /0 {} /2 1 >> >> >> ] >> >> /1 << /1 [ << /0 << /0 {} /6 << /0 [ << /0 << /0 << /0 (\u{fe}\u{ff}) /6 << /0 0 /1 12.0 /2 false /3 false /11 1 /36 {tsume} >> >> >> /1 3 >> ] >> >> /1 << /0 [ << /0 0 >> ] >> >> ] >>",
+            utf16("ArialMT"),
+            utf16("AV\r"),
+        );
+        text.chars().map(|c| c as u32 as u8).collect::<Vec<u8>>()
+    };
+    let style = CharStyle { postscript_name: Some("ArialMT".into()), size_pt: 12.0, ..Default::default() };
+    let tsume_of = |bytes: &[u8]| {
+        let out = crate::psd::parse_txt2(bytes).unwrap();
+        let runs = out.path(&["1", "1"]).and_then(E::as_array).unwrap()[0].path(&["0", "6", "0"]).and_then(E::as_array).unwrap();
+        runs.iter().map(|run| run.path(&["0", "0", "6", "36"]).and_then(E::as_f64)).collect::<Vec<_>>()
+    };
+
+    let file = block(".8");
+    let same = styled("AV", CharStyle { tsume: 0.8, ..style.clone() });
+    assert_eq!(crate::psd::keep_txt2(&[(0, &same)], Some(&file)), file, "an unedited tsume keeps the block's bytes");
+    let edited = styled("AV", CharStyle { tsume: 0.3, ..style.clone() });
+    assert_eq!(tsume_of(&crate::psd::keep_txt2(&[(0, &edited)], Some(&file))), [Some(0.3)], "a kept block holds the edited tsume");
+
+    // A share the 1e-6 tolerance of the other numbers would take for 0 is still not 0.
+    let file = block(".0000001");
+    let reset = styled("AV", CharStyle { tsume: 0.0, ..style });
+    assert_eq!(tsume_of(&crate::psd::keep_txt2(&[(0, &reset)], Some(&file))), [Some(0.0)]);
+    assert_eq!(tsume_of(&crate::psd::build_txt2(&[(0, &reset)], Some(&file))), [Some(0.0)]);
 }
 
 /// A type layer the file's `Txt2` has no object for (one added before the save, #7698) gets an
@@ -2450,7 +2533,14 @@ fn psd_round_trips_antialias_opentype_and_warp() {
     for aa in [AntiAlias::Windows, AntiAlias::WindowsLcd, AntiAlias::Crisp, AntiAlias::None] {
         let mut t = styled("1/2 Swash", style.clone());
         t.antialias = aa;
-        t.warp = Some(TextWarp { style: "warpFlag".into(), value: -35.0, horizontal_distortion: 10.0, vertical_distortion: 0.0, horizontal: false });
+        t.warp = Some(TextWarp {
+            style: "warpFlag".into(),
+            value: -35.0,
+            horizontal_distortion: 10.0,
+            vertical_distortion: 0.0,
+            horizontal: false,
+            ..Default::default()
+        });
         let bytes = crate::psd::build_tysh(&t, 72.0, None).unwrap();
         let back = crate::psd::text_layer_from_tysh(&bytes, 72.0).unwrap();
         assert_eq!(back.antialias, aa);
@@ -3619,7 +3709,14 @@ fn tysh_trailing_bounds_are_f32() {
     let plain = crate::psd::build_tysh(&point("Type", 20.0), 72.0, Some(ink)).unwrap();
     assert_eq!(tail(&plain), [0.0; 4]);
     let warped = TextLayer {
-        warp: Some(TextWarp { style: "warpArc".into(), value: 50.0, horizontal_distortion: 0.0, vertical_distortion: 0.0, horizontal: true }),
+        warp: Some(TextWarp {
+            style: "warpArc".into(),
+            value: 50.0,
+            horizontal_distortion: 0.0,
+            vertical_distortion: 0.0,
+            horizontal: true,
+            ..Default::default()
+        }),
         ..point("Type", 20.0)
     };
     let bytes = crate::psd::build_tysh(&warped, 72.0, Some(ink)).unwrap();
@@ -4323,7 +4420,14 @@ fn per_colour_passes_match_full_size_passes() {
             text: text.into(),
             runs: runs(true),
             transform: Affine::translate(10.0, 60.0),
-            warp: Some(TextWarp { style: "warpArc".into(), value: 40.0, horizontal_distortion: 0.0, vertical_distortion: 0.0, horizontal: true }),
+            warp: Some(TextWarp {
+                style: "warpArc".into(),
+                value: 40.0,
+                horizontal_distortion: 0.0,
+                vertical_distortion: 0.0,
+                horizontal: true,
+                ..Default::default()
+            }),
             ..Default::default()
         },
     ];
@@ -4443,6 +4547,23 @@ fn era_runs(block: &crate::engine_data::Value) -> Vec<(i64, crate::engine_data::
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Tsume (#32330) that a file holds only in its older named-key objects is read from there.
+#[test]
+fn tsume_is_read_from_the_older_objects() {
+    use crate::engine_data::Value as E;
+    let mut block = crate::psd::parse_txt2(&styled_era_txt2("Line 1", "ArialMT", 13.0, 1)).unwrap();
+    let runs = ["DocumentObjects", "TextObjects"].into_iter().try_fold(&mut block, |v, key| v.get_mut(key));
+    let Some(E::Array(objects)) = runs else { panic!("the objects") };
+    let runs = ["Model", "StyleRun", "RunArray"].into_iter().try_fold(&mut objects[0], |v, key| v.get_mut(key));
+    let Some(E::Array(runs)) = runs else { panic!("the style runs") };
+    let features = ["RunData", "StyleSheet", "Features"].into_iter().try_fold(&mut runs[0], |v, key| v.get_mut(key));
+    features.expect("the style").set("Tsume", E::Real(0.5));
+    let tysh = with_text_index(&crate::psd::build_tysh(&styled("Line 1", CharStyle::default()), 72.0, None).unwrap(), 0);
+    let mut back = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+    crate::psd::apply_txt2(&mut back, &tysh, &block);
+    assert!(back.char_runs().iter().all(|r| r.style.tsume == 0.5), "{:?}", back.char_runs());
 }
 
 /// Review of #8888 (CodeRabbit, psd.rs): a style-only edit (no text change) restyles the older
@@ -5036,9 +5157,9 @@ fn scaled_rtl_line_with_trailing_space_keeps_its_alignment() {
 fn justified_lines_reach_the_box_edge_beside_scaled_text() {
     let mut e = TextEngine::new();
     let base = CharStyle { font_family: "Inter".into(), size_pt: 20.0, ..Default::default() };
-    let latin = "aa bb cc dd ee ff gg hh ii jj kk ll mm nn oo pp qq rr ss tt";
+    let latin = ["aa bb cc dd ee ff gg hh ii jj kk ll mm nn oo pp qq rr ss tt"; 2].join(" ");
     let hebrew = ["שלום"; 20].join(" ");
-    for (direction, text) in [(TextDirection::Ltr, latin), (TextDirection::Rtl, hebrew.as_str())] {
+    for (direction, text) in [(TextDirection::Ltr, latin.as_str()), (TextDirection::Rtl, hebrew.as_str())] {
         let last = text.char_indices().rev().nth(1).map_or(0, |(i, _)| i);
         let runs =
             vec![TextRun { len: last, style: base.clone() }, TextRun { len: text.len() - last, style: CharStyle { horizontal_scale: 1.5, ..base.clone() } }];

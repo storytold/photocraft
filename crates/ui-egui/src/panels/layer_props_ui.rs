@@ -229,11 +229,19 @@ fn apply_move(app: &mut PhotocraftApp, layer: &Layer, before: &TransformRow, aft
         return;
     }
     let (dx, dy) = (dx.round() as i32, dy.round() as i32);
-    if dx != 0 || dy != 0 {
-        // `nest`: a move by hand keeps a smart object's pixels, so the fields land on what was typed (#28338).
-        let params = crate::move_ui::pattern_wrap(app, json!({"layer": layer.id.0, "dx": dx, "dy": dy, "nest": false}));
-        run(app, "layer.translate", params);
+    if dx == 0 && dy == 0 {
+        return;
     }
+    // `nest`: a move by hand keeps a smart object's pixels, so the fields land on what was typed (#28338).
+    let mut params = json!({"layer": layer.id.0, "dx": dx, "dy": dy, "nest": false});
+    // A smart object moved here is the reference's one "Free Transform" step (#31368). It is the same move as for any
+    // other layer (canvas, linked layers, locks, hidden layers); only the step's name differs. A move that wraps the
+    // pattern preview stays "Move".
+    if matches!(layer.content, LayerContent::Smart(_)) && !crate::view_cmds::pattern_preview_on(app) {
+        params["stepName"] = json!("Free Transform");
+    }
+    let params = crate::move_ui::pattern_wrap(app, params);
+    run(app, "layer.translate", params);
 }
 
 /// The live line of layer `id` as it is now, read again after an edit of the same pass.
@@ -430,7 +438,7 @@ fn follow_transform_hold(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// pass that reruns inside the frame gets no input events, so it applies nothing a second time.
 ///
 /// The section is a memoized view keyed by everything it shows: the layer, its box, the unit, the document's size
-/// and resolution, the link and the language. A command that changes none of them (a layer's opacity, its blend
+/// and resolution, the disclosure, the link and the language. A command that changes none of them (a layer's opacity, its blend
 /// mode) replays it while the rest of the panel runs. It applies its edits in its run, so a replay applies none.
 ///
 /// While a transform box is open (Free Transform, Edit › Transform, the Move tool's handles) the section only reads:
@@ -456,7 +464,8 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     // A live line shows its own rotated box (#13265): its ends and thickness, which a flip changes while the box
     // around the line stays the same.
     key.feed_hash(&line_row(layer, [bb[0], bb[1]]).map(|(_, _, live)| format!("{live:?}")));
-    let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box };
+    let open = ui.ctx().data(|data| data.get_temp(egui::Id::unique("properties.transform.open"))).unwrap_or(true);
+    let body = TransformBody { key: key.finish(), open, app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box };
     // The fields' rect is what the view returns: a replay returns it shifted to the section's new place, which a rect
     // saved from inside the run would not be (#18645). `show_panel` keeps it from the panel's own return, in the same way.
     // Only the part the scrolled panel shows takes a click; scrolled out of view the section still exists, so it keeps
@@ -486,6 +495,8 @@ fn reset_transform_enabled(app: &PhotocraftApp, layer: &Layer) -> Option<bool> {
 #[derive(MemoProps)]
 struct TransformBody<'a> {
     key: u128,
+    // Another layer can change the shared disclosure while this layer's view is cached.
+    open: bool,
     #[memo_props(covered_by = "key", reason = "the key holds the layer, its box, the unit, the document, the link and whether a transform box is open")]
     app: &'a mut PhotocraftApp,
     #[memo_props(covered_by = "key", reason = "the key holds the layer's id and the tolerance its kind sets")]
@@ -507,7 +518,7 @@ struct TransformBody<'a> {
 /// The Transform section's run: the fields, then the edits they report. It returns where the section's body stands
 /// (`None` for a closed section), which a replay returns moved with the section.
 fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egui::Rect> {
-    let TransformBody { app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box, .. } = body;
+    let TransformBody { app, open, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box, .. } = body;
     let (unit, dpi, ppi, dw, dh, bb) = (*unit, *dpi, *ppi, *dw, *dh, *bb);
     let [w_text, h_text, x_text, y_text] = field_texts(*units, dpi, ppi, dw, dh);
     let line = line_row(layer, [bb[0], bb[1]]);
@@ -530,10 +541,12 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
     // Only the fields go greyed or read-only: the section's header (its open and close toggle) stays usable while a
     // box is open. One nesting with or without a box, so the fields keep their ids when a box opens or closes.
     let mut body = None;
+    let key = egui::Id::unique("properties.transform.open");
+    let mut open = *open;
     // A smart object's title row ends in the Reset Transform button, which runs the Layer menu's command; it is greyed
     // where the command is. The command fires through the frame's queue, as the Quick Actions' buttons do.
     let reset = reset_transform_enabled(app, layer);
-    let mut section = Section::new(tl!("Transform"));
+    let mut section = Section::new(tl!("Transform")).open(Bind::bound(&mut open));
     if let Some(enabled) = reset {
         section = section.controls(move |ui, _| {
             IconButton::command(IconId::new("reset"), CommandRef::new(RESET_TRANSFORM))
@@ -579,6 +592,7 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
         body = Some(ui.min_rect());
         (fields, flip)
     });
+    ui.ctx().data_mut(|data| data.insert_temp(key, open));
     if boxed {
         // A click puts no caret in the fields, and a caret they held when the box opened goes: with one, Escape would
         // be the field's and not the transform's (Enter after a click is held by `properties_transform_holds_enter`,
@@ -745,7 +759,10 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, com
             crate::vector_ui::shape_properties(app, ui, layer.id);
             crate::mask_props_ui::shape_properties(app, ui, layer);
         }
-        LayerContent::Smart(sm) => smart_object_section(app, ui, layer.id, sm.interpolation, sm.sampling()),
+        LayerContent::Smart(sm) => {
+            let drawn = layer.surface().map_or(sm.sampling(), |s| photocraft_algo::warp::placement_interp(sm.sampling(), s.format()));
+            smart_object_section(app, ui, layer.id, sm.interpolation, drawn);
+        }
         _ => {}
     }
     // Re-read: a section above may have changed the layer (e.g. point to paragraph type).
@@ -796,7 +813,9 @@ fn components_transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, bb: 
     // The fields stay put while other components are selected: the selection is their edit target, so a value typed
     // and not committed is dropped when it changes, not applied to the new components.
     let target = (app.session.active().map(|s| s.doc.id), crate::path_components::selected(app).map(|(r, _, heads)| (r, heads)));
-    let shown = Section::new(tl!("Transform")).show(ui, |ui, _| {
+    let key = egui::Id::unique("properties.transform.open");
+    let mut open = ui.ctx().data(|data| data.get_temp(key)).unwrap_or(true);
+    let shown = Section::new(tl!("Transform")).open(Bind::bound(&mut open)).show(ui, |ui, _| {
         TransformFields::new(tl!("Transform"), Bind::given(row), rect, Bind::bound(&mut app.ui.properties_linked))
             .groups(groups)
             .document(Size::new(dw, dh))
@@ -807,6 +826,7 @@ fn components_transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, bb: 
             .edit_target(target.clone())
             .show(ui)
     });
+    ui.ctx().data_mut(|data| data.insert_temp(key, open));
     let Some(out) = shown.inner else { return };
     if let Some(picked) = out.length_unit_picked {
         app.ui.properties_field_units.pick(unit, picked);
@@ -871,7 +891,14 @@ const SMART_INTERPOLATIONS: [(Interpolation, &str, &str); 3] = [
 fn smart_object_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, current: Option<Interpolation>, drawn: Interpolation) {
     let entries: Vec<Entry<Option<Interpolation>>> = SMART_INTERPOLATIONS.iter().map(|(i, _, label)| Entry::new(Some(*i), tl!(*label).to_string())).collect();
     let enabled = app.ui.transform.is_none() && app.session.is_enabled(SMART_INTERPOLATION);
-    let unpicked = SMART_INTERPOLATIONS.iter().find(|(i, _, _)| *i == drawn).map_or("Bicubic", |(_, _, label)| label);
+    let unpicked = match drawn {
+        Interpolation::Nearest => "Nearest Neighbor",
+        Interpolation::Bilinear => "Bilinear",
+        Interpolation::Bicubic => "Bicubic",
+        Interpolation::BicubicSmoother => "Bicubic Smoother",
+        Interpolation::BicubicSharper => "Bicubic Sharper",
+        Interpolation::BicubicAutomatic => "Bicubic Automatic",
+    };
     let mut picked = current;
     Section::new(tl!("Smart Object")).show(ui, |ui, _| {
         Field::new(tl!("Interpolation")).enabled(enabled).show(ui, |ui, _| {
@@ -885,12 +912,20 @@ fn smart_object_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId,
     }
 }
 
-/// The Align and Distribute section: the framework's align bar. The align commands are app commands
-/// that `crate::align_bar` states and runs, so the section only shows the bar.
-fn align_and_distribute(app: &PhotocraftApp, ui: &mut egui::Ui) {
-    Section::new(tl!("Align and Distribute")).show(ui, |ui, _| {
+#[cfg(test)]
+#[path = "section_fold_state_tests.rs"]
+mod section_fold_state_tests;
+
+/// The Align and Distribute section: the framework's align bar, then Align To (#10337). The align
+/// commands are app commands that `crate::align_bar` states and runs, with Align To.
+fn align_and_distribute(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let key = egui::Id::unique("properties.align_and_distribute.open");
+    let mut open = ui.ctx().data(|data| data.get_temp(key)).unwrap_or(true);
+    Section::new(tl!("Align and Distribute")).open(Bind::bound(&mut open)).show(ui, |ui, _| {
         crate::align_bar::bar(app, ui);
+        Field::new(tl!("Align To")).show(ui, |ui, _| crate::align_bar::align_to(app, ui));
     });
+    ui.ctx().data_mut(|data| data.insert_temp(key, open));
 }
 
 /// The Layer menu's operations for several selected layers, with the same command state and dispatch.
@@ -917,7 +952,7 @@ pub(super) fn combine_shapes(app: &PhotocraftApp, ui: &mut egui::Ui) {
 
 /// Several layers selected with the Background active: Photoshop's Properties keeps Align and
 /// Distribute for the selection there, above the Document properties (#4608).
-pub fn selection_align(app: &PhotocraftApp, ui: &mut egui::Ui) {
+pub fn selection_align(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     align_and_distribute(app, ui);
 }
 
@@ -982,7 +1017,20 @@ fn quick_actions_section(app: &PhotocraftApp, ui: &mut egui::Ui, content: &Layer
     if actions.is_empty() {
         return;
     }
-    Section::new(tl!("Quick Actions")).show(ui, |ui, _| {
+    // The inspector's widget ids change with the layer. Smart objects share this choice for the session, and so do type
+    // layers among themselves (#31507).
+    let key = match content {
+        LayerContent::Smart(_) => Some(egui::Id::unique("properties.smart_object.quick_actions.open")),
+        LayerContent::Text(_) => Some(egui::Id::unique("properties.type_layer.quick_actions.open")),
+        _ => None,
+    };
+    let mut open = true;
+    let mut section = Section::new(tl!("Quick Actions"));
+    if let Some(key) = key {
+        open = ui.ctx().data(|data| data.get_temp(key)).unwrap_or(true);
+        section = section.open(Bind::bound(&mut open));
+    }
+    section.show(ui, |ui, _| {
         let columns = if ui.available_width() >= TWO_COLUMNS_FROM { TWO_COLUMNS } else { ONE_COLUMN };
         Grid::new(columns).label(tl!("Quick Actions")).sizing(Sizing::FillWidth).show(ui, |ui, _| {
             for &(label, id) in &actions {
@@ -990,7 +1038,18 @@ fn quick_actions_section(app: &PhotocraftApp, ui: &mut egui::Ui, content: &Layer
             }
         });
     });
+    if let Some(key) = key {
+        ui.ctx().data_mut(|data| data.insert_temp(key, open));
+    }
 }
+
+#[cfg(test)]
+#[path = "section_open_state_tests.rs"]
+mod section_open_state_tests;
+
+#[cfg(test)]
+#[path = "quick_actions_collapsed_tests.rs"]
+mod quick_actions_collapsed_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1306,6 +1365,9 @@ mod path_components_properties_tests;
 #[cfg(test)]
 #[path = "properties_transform_live_tests.rs"]
 mod properties_transform_live_tests;
+#[cfg(test)]
+#[path = "smart_object_position_history_tests.rs"]
+mod smart_object_position_history_tests;
 
 #[cfg(test)]
 #[path = "properties_transform_units_menu_tests.rs"]

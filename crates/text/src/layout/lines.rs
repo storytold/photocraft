@@ -8,6 +8,7 @@ use photocraft_doc::text::{CharStyle, Kerning, TextAlign};
 use skrifa::instance::NormalizedCoord;
 
 use super::area::{LineMetrics, line_metrics};
+use super::limits::{Char, split, zero_width};
 use super::shaping::Para;
 use super::style::{effective_horizontal_scale, first_ascent, squeeze_punctuation, synthetic_bold};
 use super::vertical::{VGlyph, VMetrics};
@@ -39,10 +40,30 @@ struct KernSlot {
     advance: f32,
     /// What horizontal scale adds to the shaped advance (px; negative below 100%).
     growth: f32,
+    /// What tsume does to it (px, horizontal scale included).
+    tsume: SlotTsume,
+    /// The horizontal scale in `advance`.
+    scale: f32,
+    /// Drawn as part of the ligature of the character before it.
+    continues: bool,
     /// A tab, shaped as a space; it advances to the next tab stop.
     tab: bool,
     /// Vertical type, upright glyph (its outline doesn't run along the column).
     upright: bool,
+}
+
+/// A character tightened by tsume, against the word spacing it was shaped with (see `tsume`).
+#[derive(Clone, Copy, Debug, Default)]
+struct SlotTsume {
+    /// What its shaped advance lacks of the one it is to have.
+    kern: f32,
+    /// What tsume took off its advance.
+    cut: f32,
+    /// How far its glyphs move back.
+    before: f32,
+    /// The letter spacing the shaper gave the other parts of its ligature, which the glyph's advance lacks (px, without
+    /// horizontal scale).
+    unseen: f32,
 }
 
 /// Where a line sits in its paragraph and on the page.
@@ -103,6 +124,8 @@ struct LineState {
     cursors: Vec<KernCursor>,
     seen_runs: Vec<usize>,
     vinfo: Vec<VGlyph>,
+    /// How far tsume moves each glyph back.
+    trims: Vec<f32>,
     /// Horizontal-scale growth and kerning along the line.
     extra: f32,
     owners: Owners,
@@ -128,6 +151,24 @@ struct LineCtx<'a> {
     slots: &'a [KernSlot],
     kern_px: &'a [f32],
     line_index: usize,
+    /// Width factor of the line's glyphs (see [`PlacedGlyph::x_scale`]).
+    x_scale: f32,
+}
+
+/// What [`Para::fit_to_limits`] did to a line.
+struct Fitted {
+    /// The width factor of the line's glyphs.
+    x_scale: f32,
+    /// Whether the line was wider than its room and now fills it.
+    squeezed: bool,
+    /// Whether its letters or glyphs took a part of the change.
+    letters: bool,
+}
+
+impl Default for Fitted {
+    fn default() -> Self {
+        Self { x_scale: 1.0, squeezed: false, letters: false }
+    }
 }
 
 /// The horizontal extent of one glyph run on the line.
@@ -170,6 +211,8 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
         line_runs.push(run.index());
         let scales = cluster_scales(run, env.styles);
         let hidden = (!env.wraps).then(|| hidden_clusters(run, para));
+        // None yet: a ligature's rest that starts the run has its glyph in another one.
+        let mut owner = usize::MAX;
         for (c, &hs) in run.visual_clusters().zip(&scales) {
             let mut gl = c.glyphs();
             let first = gl.next().map(|g| g.id);
@@ -197,8 +240,24 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
                 space: c.is_space_or_nbsp() && para.tabs.binary_search(&c.text_range().start).is_err(),
                 advance: c.advance() * hs,
                 growth: c.advance() * (hs - 1.0),
+                tsume: para.tightened_at(c.text_range().start).map_or(SlotTsume::default(), |t| SlotTsume {
+                    kern: (t.advance - c.advance()) * hs,
+                    cut: t.cut * hs,
+                    // With whole-pixel spacing the glyphs stay on whole pixels too.
+                    before: env.whole_pixel.map_or(t.before * hs, |px| round_to(t.before * hs, px)),
+                    unseen: if c.is_ligature_start() { c.advance() - c.glyphs().map(|g| g.advance).sum::<f32>() } else { 0.0 },
+                }),
+                scale: hs,
+                continues: c.is_ligature_continuation(),
                 tab: para.tabs.binary_search(&c.text_range().start).is_ok(),
             });
+            if c.is_ligature_continuation() && para.tightened_at(c.text_range().start).is_some() {
+                if let Some(owner) = slots.get_mut(owner) {
+                    owner.tsume.unseen += c.advance();
+                }
+            } else {
+                owner = slots.len().saturating_sub(1);
+            }
         }
     }
     slots
@@ -599,9 +658,10 @@ fn widen_spaces(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), owner
 fn rotate_to_text_space(glyphs: &mut [PlacedGlyph], vinfo: &[VGlyph], baseline: f32) {
     for (g, v) in glyphs.iter_mut().zip(vinfo) {
         let (u, cross) = (g.x, g.y);
-        g.line_center = Some(u + v.advance / 2.0);
+        g.line_center = Some(u + v.trim + v.advance / 2.0);
         if v.upright {
-            g.x = -baseline - v.advance * 0.5;
+            // Tsume tightens the column, not the character's width across it.
+            g.x = -baseline - (v.advance + v.cut) * 0.5;
             g.y = u + v.origin;
             g.orient = GlyphOrient::Upright;
         } else {
@@ -617,9 +677,9 @@ fn rotate_to_text_space(glyphs: &mut [PlacedGlyph], vinfo: &[VGlyph], baseline: 
 fn last_letter_middle(out: &TextLayout, vinfo: &[VGlyph], styles: &[CharStyle]) -> f32 {
     let last = out.glyphs.iter().rev().zip(vinfo.iter().rev()).filter(|(_, v)| v.upright).find_map(|(g, v)| {
         let f = out.faces.get(g.face as usize)?;
-        // A mark on the letter has no width of its own.
+        // A mark on the letter has no width of its own. Tsume tightens the column, not the letter across it.
         let own = VMetrics::new(&f.font, &f.coords, f.size_px).advance_width(g.id).filter(|own| *own > 0.0)?;
-        Some(own * styles.get(g.style as usize).map_or(1.0, effective_horizontal_scale) - v.advance)
+        Some(own * styles.get(g.style as usize).map_or(1.0, effective_horizontal_scale) - (v.advance + v.cut))
     });
     last.map_or(0.0, |over| over * 0.5)
 }
@@ -913,6 +973,96 @@ impl Para<'_> {
         }
     }
 
+    /// Fits a justified line to its room within the paragraph's minimum and maximum spacing, through `kern_px`: a line
+    /// that is wider than its room at the desired spacing (`Para::break_squeezed` put one more word on it) is squeezed,
+    /// one that `fills` its room gives its letters and glyphs a part of the stretch. Parley has justified the line by
+    /// its word spaces already; a stretch that only they take stays as it is, and so does a line of one word.
+    fn fit_to_limits(&self, line: &Line<'_>, f: &LineFrame, slots: &[KernSlot], kern_px: &mut [f32], hangs: &[bool], fills: bool) -> Fitted {
+        let kept = Fitted::default();
+        // The line's own text, without its list marker.
+        let visible = |s: &KernSlot| {
+            let hyphen = || self.is_soft_hyphen(&s.text_range) && !self.is_hidden_soft_hyphen(&s.text_range);
+            s.ink && s.start >= self.lead() && (!zero_width(self.text_of(s.text_range.clone())) || hyphen())
+        };
+        let (Some(first), Some(last)) = (slots.iter().position(visible), slots.iter().rposition(visible)) else { return kept };
+        let is_space = |j: usize, s: &KernSlot| s.space && j > first && j < last;
+        let inside = || slots.iter().enumerate().filter(|&(j, _)| hangs.get(j) == Some(&false));
+        let spaces = inside().filter(|(j, s)| is_space(*j, s)).count();
+        // What parley added to each space, also those before the text (before horizontal scale).
+        let m = line.metrics();
+        let added = inside().map(|(_, s)| s.advance - s.growth).sum::<f32>() - (m.advance - m.trailing_whitespace);
+        let widened_spaces = inside().filter(|(_, s)| s.space).count();
+        let added = if widened_spaces > 0 && added > 0.0 { added / widened_spaces as f32 } else { 0.0 };
+        let widened = |s: &KernSlot| if s.space { added * s.scale } else { 0.0 };
+        let natural: f32 = inside().map(|(_, s)| s.advance - widened(s)).sum();
+        let kerning: f32 = inside().filter_map(|(j, _)| kern_px.get(j)).sum();
+        let room = self.justify_avail(f);
+        let change = room - natural - kerning;
+        // Line breaking doesn't count kerning. It can bring a line that was to be squeezed back inside its room, which
+        // parley then left unjustified; a line that only kerning takes past its room stays as it is.
+        let too_wide = natural > room + 0.01;
+        let squeezed = too_wide && change < 0.0;
+        let reach = if squeezed { self.least } else { self.most };
+        let keeps = if squeezed {
+            !self.env.is_box || reach.is_zero()
+        } else {
+            !fills || spaces == 0 || change < 0.0 || (!too_wide && reach.letter == 0.0 && reach.glyph == 0.0)
+        };
+        if keeps || !change.is_finite() {
+            return kept;
+        }
+        // The most each character may change: as a word space, by its letter spacing and by its width.
+        let mut limits: Vec<[f32; 3]> = slots
+            .iter()
+            .enumerate()
+            .map(|(j, s)| {
+                if j < first || hangs.get(j) != Some(&false) || self.is_hidden_soft_hyphen(&s.text_range) {
+                    return [0.0; 3];
+                }
+                let joined = slots.get(j + 1).is_some_and(|next| next.run == s.run && next.continues);
+                let advance = if s.scale == 0.0 { 0.0 } else { (s.advance + s.tsume.kern - widened(s)) / s.scale };
+                let [word, letter, glyph] = self.changes(&reach, &Char { start: s.start, end: s.text_range.end, space: is_space(j, s), joined, advance });
+                [word * s.scale, if j < last { letter * s.scale } else { 0.0 }, glyph * s.scale]
+            })
+            .collect();
+        let sum = |limits: &[[f32; 3]]| limits.iter().fold([0.0f32; 3], |t, l| [t[0] + l[0], t[1] + l[1], t[2] + l[2]]);
+        // Text that may not break can be wider than any squeeze makes room for: it stays as it is. Kerning comes on top
+        // of the limits.
+        let spare = kerning.abs() + 0.5;
+        if squeezed && -change > sum(&limits).iter().sum::<f32>().abs() + spare {
+            return kept;
+        }
+        if squeezed {
+            // Kerning can leave a word space less than the minimum takes: it gives no more than it has. Without kerning
+            // it gives all of its minimum, which line breaking counted on, also where that alone is below nothing.
+            for (_, (s, (limit, kern))) in slots.iter().zip(limits.iter_mut().zip(kern_px.iter())).enumerate().filter(|(j, (s, _))| is_space(*j, s)) {
+                let natural = s.advance - widened(s);
+                let floor = (natural + limit.iter().sum::<f32>()).min(0.0);
+                let mut own = (natural + kern - floor).max(0.0);
+                for change in limit {
+                    *change = change.max(-own);
+                    own += change.min(0.0);
+                }
+            }
+        }
+        let (used, left) = split(change, sum(&limits));
+        let taken = |limit: &[f32; 3]| limit.iter().zip(used).map(|(limit, used)| limit * used).sum::<f32>();
+        // What much kerning adds comes off the word spaces by what each still has, so none gets narrower than nothing.
+        let still =
+            |j: usize, s: &KernSlot, kern: f32, limit: &[f32; 3]| if is_space(j, s) { (s.advance - widened(s) + kern + taken(limit)).max(0.0) } else { 0.0 };
+        let spare: f32 = inside().filter_map(|(j, s)| Some(still(j, s, *kern_px.get(j)?, limits.get(j)?))).sum();
+        let narrower = if left < 0.0 && spare > 0.0 { (left / spare).max(-1.0) } else { 0.0 };
+        let wider = if left > 0.0 && spaces > 0 { left / spaces as f32 } else { 0.0 };
+        for (j, (s, (kern, limit))) in slots.iter().zip(kern_px.iter_mut().zip(&limits)).enumerate() {
+            let rest = if is_space(j, s) { wider + narrower * still(j, s, *kern, limit) } else { 0.0 };
+            *kern += taken(limit) + rest;
+            if hangs.get(j) == Some(&false) {
+                *kern -= widened(s);
+            }
+        }
+        Fitted { x_scale: 1.0 + reach.glyph * used[2], squeezed, letters: used[1] != 0.0 || used[2] != 0.0 }
+    }
+
     /// How much too wide parley's justification made a right-to-left line, at most. It fills the
     /// line as if the whitespace at the right end of its visually first run hung off it, but that
     /// whitespace can be inside the line: the space it wraps at after a left-to-right word, or
@@ -1027,25 +1177,38 @@ impl Para<'_> {
         (left, right)
     }
 
-    /// Appends one line's clusters, glyphs, decorations and `LineInfo` to `out`.
-    pub(super) fn place_line(&self, optical: &mut crate::optical::Cache, out: &mut TextLayout, line: &Line<'_>, f: &LineFrame) {
+    /// Appends one line's clusters, glyphs, decorations and `LineInfo` to `out`. `limits`: its spacing may move to the
+    /// paragraph's minimum and maximum (`Para::fits_to_limits`).
+    pub(super) fn place_line(&self, optical: &mut crate::optical::Cache, out: &mut TextLayout, line: &Line<'_>, f: &LineFrame, limits: bool) {
         let env = self.env;
         let m = *line.metrics();
         let slots = collect_kern_slots(line, self);
         let mut kern_px = self.kerning(optical, &slots);
+        for (kern, slot) in kern_px.iter_mut().zip(&slots) {
+            *kern += slot.tsume.kern;
+        }
         let hangs = hanging_slots(&slots);
         let f = &LineFrame { hang: self.punctuation_hang(line, f, &slots, &kern_px, &hangs), ..*f };
         let justified = matches!(self.ps.align, TextAlign::JustifyLeft | TextAlign::JustifyCenter | TextAlign::JustifyRight | TextAlign::JustifyAll);
+        // Justified lines fill their width, except a paragraph's last unless it is Justify All.
+        let fills_width = env.wraps && justified && (!f.last || self.ps.align == TextAlign::JustifyAll);
+        let Fitted { x_scale, squeezed, letters } =
+            if limits { self.fit_to_limits(line, f, &slots, &mut kern_px, &hangs, fills_width) } else { Fitted::default() };
+        let fills_width = fills_width || squeezed;
         let (mut exact_kern, mut unjustified) = (None, None);
         if let Some(px) = env.whole_pixel {
-            // Justified lines fill their width, except a paragraph's last unless it is Justify All.
-            let fills_width = env.wraps && justified && (!f.last || self.ps.align == TextAlign::JustifyAll);
             if fills_width {
                 exact_kern = Some(kern_px.clone());
             } else if env.wraps {
                 unjustified = Some((kern_px.clone(), px));
             }
-            self.whole_pixel_spacing(&slots, &mut kern_px, px, if fills_width { Rounding::FillsWidth } else { Rounding::Spacing });
+            // Rounding each spacing would lose a letter's share below half a pixel to the word spaces.
+            let rounding = match (fills_width, letters) {
+                (_, true) => Rounding::Positions,
+                (true, false) => Rounding::FillsWidth,
+                (false, false) => Rounding::Spacing,
+            };
+            self.whole_pixel_spacing(&slots, &mut kern_px, px, rounding);
             self.hold_list_indent(&slots, &mut kern_px);
         }
         let (trailing_tabs, trailing_growth) = self.apply_tab_stops(&slots, &mut kern_px, exact_kern.as_deref(), f.index);
@@ -1081,10 +1244,17 @@ impl Para<'_> {
         // The text between the hanging marks is what is aligned.
         let x0 = self.line_start(f, placed - f.hang.0 - f.hang.1, span.kerning) - f.hang.0;
         let dx = x0 - lead - m.offset;
-        let lc = LineCtx { dx, baseline: f.baseline, slots: &slots, kern_px: &kern_px, line_index: out.lines.len() };
+        let lc = LineCtx { dx, baseline: f.baseline, slots: &slots, kern_px: &kern_px, line_index: out.lines.len(), x_scale };
         let (g0, c0, d0) = (out.glyphs.len(), out.clusters.len(), out.decorations.len());
-        let mut state =
-            LineState { cursors: kern_cursors(line, &slots), seen_runs: Vec::new(), vinfo: Vec::new(), extra: 0.0, owners: Owners::default(), content_x: None };
+        let mut state = LineState {
+            cursors: kern_cursors(line, &slots),
+            seen_runs: Vec::new(),
+            vinfo: Vec::new(),
+            trims: Vec::new(),
+            extra: 0.0,
+            owners: Owners::default(),
+            content_x: None,
+        };
         for item in line.items() {
             if let PositionedLayoutItem::GlyphRun(gr) = item {
                 self.emit_run(out, &lc, &mut state, &gr);
@@ -1094,7 +1264,11 @@ impl Para<'_> {
         let emitted = state.extra;
         let added = |extra: f32| if (extra - emitted).is_finite() { extra - emitted } else { 0.0 };
         if env.vertical {
-            state.extra -= squeeze_punctuation(env.text, &mut out.clusters[c0..], &mut out.glyphs[g0..], env.whole_pixel);
+            let tsume: Vec<f32> = state.owners.clusters.iter().map(|&slot| slots.get(slot).map_or(0.0, |s| s.tsume.cut)).collect();
+            state.extra -= squeeze_punctuation(env.text, &mut out.clusters[c0..], &mut out.glyphs[g0..], env.whole_pixel, &tsume);
+        }
+        for (glyph, trim) in out.glyphs[g0..].iter_mut().zip(&state.trims) {
+            glyph.x -= trim;
         }
         let extra_before = state.extra;
         let slack = self.justify_avail(f) - (width + added(state.extra));
@@ -1275,11 +1449,19 @@ impl Para<'_> {
             _ => Vec::new(),
         };
         let mut pen = gr.offset();
+        // The character the last glyph belongs to, and the width of its glyphs so far.
+        let mut drawn = (None, 0.0f32);
         let mut cursor = state.cursors.iter_mut().find(|c| c.run == run.index());
         for g in gr.glyphs() {
             let source_range = cursor.as_deref().and_then(|c| c.glyph_range.get(c.emitted)).cloned().unwrap_or_default();
             // Read before `before_glyph` moves the cursor; recorded only if the glyph is drawn.
-            let mut slot = cursor.as_deref().and_then(|c| c.glyph_slot.get(c.emitted)).copied();
+            let own = cursor.as_deref().and_then(|c| c.glyph_slot.get(c.emitted)).copied();
+            let mut slot = own;
+            let mut tsume = slot.and_then(|slot| lc.slots.get(slot)).map_or(SlotTsume::default(), |s| s.tsume);
+            // The shaper puts a character's letter spacing on its last glyph.
+            if slot.is_some() && cursor.as_deref().and_then(|c| c.glyph_slot.get(c.emitted + 1)).copied() == slot {
+                tsume = SlotTsume { before: tsume.before, ..Default::default() };
+            }
             if let Some(c) = cursor.as_deref_mut() {
                 c.before_glyph(lc.kern_px, &mut state.extra);
             }
@@ -1328,29 +1510,46 @@ impl Para<'_> {
                 let stretch = self.env.styles.get(gr.style().brush.0 as usize).map_or(1.0, |s| s.vertical_scale);
                 v.ink_middle(id).unwrap_or(0.0) * if stretch > 0.0 { stretch } else { 1.0 } - letter
             });
+            // The list marker keeps its width. A character's kerning holds what the factor changes its whole width by;
+            // between its glyphs, such as a letter and its accent, the factor applies here.
+            let x_scale = if source_range.start < self.lead() { 1.0 } else { lc.x_scale };
+            if own.is_none() || drawn.0 != own {
+                drawn = (own, 0.0);
+            }
+            // The shaper's offset of an accent from its letter is as wide as the glyphs are drawn.
+            let offset = g.x * hs;
+            let within = (drawn.1 + offset) * (x_scale - 1.0);
+            drawn.1 += g.advance * hs;
             out.glyphs.push(PlacedGlyph {
                 face,
                 id,
-                x: lc.dx + pen + g.x + state.extra,
+                x: lc.dx + pen + offset + within + state.extra,
                 y: lc.baseline + g.y,
                 style: gr.style().brush.0,
                 orient: GlyphOrient::Horizontal,
+                x_scale,
                 line_center: None,
             });
             out.glyph_ranges.push(range);
             state.owners.glyphs.push(slot);
+            // Glyph scaling stretches what tsume left of the blank before the ink, too.
+            let trim = tsume.before * x_scale;
+            state.trims.push(self.env.whole_pixel.map_or(trim, |px| round_to(trim, px)));
             if let Some(v) = &vm {
                 let upright = turned.is_none() && !owner_turned && (class == 1 || (class == 2 && !plain.contains(&g.id)));
                 state.vinfo.push(VGlyph {
                     upright,
-                    advance: g.advance * hs,
+                    advance: g.advance * hs + tsume.kern,
+                    cut: tsume.cut,
+                    trim: tsume.before,
                     origin: if upright { v.origin(g.id) } else { 0.0 },
                     // Rotated text is centred on the column: its baseline sits
                     // (ascent − descent) / 2 from the centre line.
                     centre: turned.unwrap_or((rm.ascent - rm.descent) * 0.5),
                 });
             }
-            state.extra += g.advance * (hs - 1.0);
+            // The runs after this one start where the glyphs' advances end, so what those lack goes with the line.
+            state.extra += g.advance * (hs - 1.0) + tsume.unseen * hs;
             pen += g.advance;
         }
         if let Some(c) = cursor {
