@@ -1,6 +1,24 @@
 use super::box_blur_multichannel_tests::{channels, converted, steps_of};
 use serde_json::json;
 
+#[test]
+fn equalize_with_the_background_deselected_updates_the_inks() {
+    let mut s = converted(8);
+    s.execute("select.deselectLayers", json!({})).unwrap();
+    let st = s.active().unwrap();
+    assert!(st.active_layer.is_none() && st.doc.background().is_some() && st.channel_view.all_inks);
+    let before = channels(&s);
+    assert!(s.is_enabled("image.adjustments.equalize"));
+    s.execute("image.adjustments.equalize", json!({})).unwrap();
+    let after = channels(&s);
+    for ink in 0..3 {
+        assert_ne!(after[ink], before[ink]);
+    }
+    assert_eq!(after[3], before[3]);
+    s.undo();
+    assert_eq!(channels(&s), before);
+}
+
 fn layerless(depth: u32) -> crate::Session {
     let mut s = converted(depth);
     s.edit("Layerless inks", |doc, active| {
