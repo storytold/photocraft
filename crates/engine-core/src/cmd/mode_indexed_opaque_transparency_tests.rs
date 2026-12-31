@@ -223,3 +223,63 @@ fn opaque_indexed_image_stays_background_across_rgb_hide_and_rotate() {
     assert!(doc.is_background(id));
     assert!(layer.locks.transparency && layer.locks.position && !layer.locks.artboard);
 }
+
+#[test]
+fn color_table_cleared_background_preserves_transparency_on_rotate_and_releases_rgb_locks() {
+    let solid_red = || {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 4, "height": 4, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
+        s.edit("setup", |doc, active| {
+            let bounds = doc.bounds();
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            let fmt = surf.format();
+            surf.fill_rect(bounds, &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+            Ok(())
+        })
+        .unwrap();
+        s.execute("tools.setColors", json!({"background": "#00ff00"})).unwrap();
+        s.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": false})).unwrap();
+        s.execute("image.mode.colorTable", json!({"transparent": 0})).unwrap();
+        s
+    };
+
+    // Rotation keeps the cleared pixels clear instead of compositing over the background colour.
+    let mut rotated = solid_red();
+    assert!(crate::extra_cmds::is_transparent_index(&rotated.active().unwrap().doc));
+    rotated.execute("image.rotation.arbitrary", json!({"angle": 30})).unwrap();
+    let doc = &rotated.active().unwrap().doc;
+    let surf = doc.layers[0].surface().unwrap();
+    assert_eq!(surf.rgba(0, 0)[3], 0.0, "rotated corner stays clear");
+    assert_eq!(surf.rgba(doc.size.width as i32 / 2, doc.size.height as i32 / 2)[3], 0.0, "rotated centre stays clear");
+
+    // Converting to RGB releases the Indexed-only transparency and position locks.
+    let mut rgb = solid_red();
+    let id = rgb.active().unwrap().doc.layers[0].id;
+    rgb.execute("image.mode.rgb", json!({})).unwrap();
+    let layer = rgb.active().unwrap().doc.layer(id).unwrap();
+    assert!(!layer.locks.transparency && !layer.locks.position && !layer.locks.artboard);
+
+    // By contrast, a fully opaque Indexed image with an unused transparent entry stays on the Background path.
+    let mut opaque = opaque_four_color_session(8);
+    opaque.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": true})).unwrap();
+    assert!(!crate::extra_cmds::is_transparent_index(&opaque.active().unwrap().doc));
+}
+
+#[test]
+fn opaque_two_color_computed_palettes_stay_within_two_color_budget() {
+    for palette in ["adaptive", "perceptual", "selective"] {
+        let mut s = opaque_n_color_session(2);
+        let reply =
+            s.execute("image.mode.indexedColor", json!({"palette": palette, "colors": 2, "forced": "none", "dither": "none", "transparency": true})).unwrap();
+        assert_eq!(reply, json!({"colors": 2, "transparentIndex": 1}), "{palette}");
+        let doc = &s.active().unwrap().doc;
+        let table = doc.color_table.as_ref().unwrap();
+        assert_eq!(table.colors.len(), 2, "{palette}: transparent entry counts toward 2-colour budget");
+        assert_eq!(table.transparent, Some(1), "{palette}");
+        let surf = doc.layers[0].surface().unwrap();
+        let known = doc.color_indices.as_ref().unwrap().known(doc.layers[0].id, surf, doc.bounds()).unwrap();
+        assert!(known.iter().all(|&i| i == 0), "{palette}: all opaque pixels map to the sole opaque entry");
+        assert_eq!(surf.rgba(0, 0)[3], 1.0, "{palette}");
+        assert_eq!(surf.rgba(1, 0)[3], 1.0, "{palette}");
+    }
+}

@@ -963,12 +963,41 @@ pub(crate) fn unlock_background(l: &mut Layer) {
     l.locks.position = false;
 }
 
+/// Whether `layer`'s raster surface has any non-opaque pixel within `canvas` (read directly from tiles).
+pub(crate) fn layer_has_clear_pixels(layer: &Layer, canvas: photocraft_geom::Rect) -> bool {
+    let Some(surf) = layer.surface() else { return false };
+    let fmt = surf.format();
+    let Some(alpha_channel) = fmt.channels().checked_sub(1).filter(|_| fmt.alpha) else { return false };
+    if canvas.is_empty() {
+        return false;
+    }
+    let stride = fmt.channels() * fmt.sample.bytes();
+    let is_clear = |px: &[u8]| photocraft_color::read_sample(px, fmt.sample, alpha_channel) < 1.0;
+    let default_clear = surf.default_pixel().last().is_some_and(|&alpha| alpha < 1.0);
+    canvas.tiles().any(|tc| {
+        let tr = tc.rect().intersect(&canvas);
+        match surf.tile(tc) {
+            None => default_clear,
+            Some(tile) => {
+                let bytes = tile.bytes();
+                (tr.y0..tr.y1).any(|y| {
+                    let start = ((y - tc.rect().y0) as usize * photocraft_geom::TILE_SIZE as usize + (tr.x0 - tc.rect().x0) as usize) * stride;
+                    let len = tr.width() as usize * stride;
+                    bytes.get(start..start + len).is_some_and(|row| row.chunks_exact(stride).any(is_clear))
+                })
+            }
+        }
+    })
+}
+
 /// A transparent Exact Index document: its layer's Prevent Auto-Nesting lock is an Indexed-only
 /// Background trait, so it goes with them (an RGB Background keeps one it was given itself).
+/// A Background whose pixels were cleared via Color Table also counts as transparent, while a
+/// fully opaque image with an unused transparent entry stays on the Background path.
 pub(crate) fn is_transparent_index(doc: &photocraft_doc::Document) -> bool {
     doc.mode == photocraft_color::ColorMode::Indexed
         && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
-        && doc.background().is_some_and(|layer| layer.locks.artboard)
+        && doc.background().is_some_and(|layer| layer.locks.artboard || layer_has_clear_pixels(layer, doc.bounds()))
 }
 
 /// Before `id` gets a layer mask: the Background can't have one, so it becomes a normal layer

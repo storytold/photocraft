@@ -205,15 +205,13 @@ pub(crate) fn turn_document(doc: &mut Document, deg: f64, flush: bool, interp: I
     let (cx, cy) = (f64::from(old.width) / 2.0, f64::from(old.height) / 2.0);
     let a = rotation_affine(old, new, deg, flush);
     let h = Homography([a.m[0], a.m[2], a.m[4], a.m[1], a.m[3], a.m[5], 0.0, 0.0, 1.0]);
+    let transparent_index = crate::extra_cmds::is_transparent_index(doc);
     doc.size = new;
     super::image_cmds::clear_psd_rects(&mut doc.layers);
     let canvas = doc.bounds();
     let fmt = doc.pixel_format();
     let dpi = doc.resolution_dpi;
     let background_id = doc.background().map(|l| l.id);
-    let transparent_index = doc.mode == ColorMode::Indexed
-        && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
-        && doc.background().is_some_and(|l| l.locks.artboard);
     // Type in a font that isn't installed turns its own pixels, as it can't re-render (#8860): transform_layer
     // warps them with the layer (#7278).
     for l in doc.layers.iter_mut() {
@@ -685,8 +683,8 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
             && doc.depth == SampleType::U8
             && matches!(kind, PaletteKind::Exact | PaletteKind::Web | PaletteKind::Perceptual | PaletteKind::Selective | PaletteKind::Adaptive);
         let reserve_transparent = has_clear || opaque_transparent_entry;
-        let mut pal =
-            quantize::build_palette(&px, kind, if reserve_transparent { colors.saturating_sub(1).max(2) } else { colors }, forced).map_err(|e| bad(CMD, e))?;
+        let opaque_budget = if reserve_transparent { colors.saturating_sub(1).max(1) } else { colors };
+        let mut pal = quantize::build_palette(&px, kind, opaque_budget, forced).map_err(|e| bad(CMD, e))?;
         // Exact must reserve one palette slot for clear pixels.
         if kind == PaletteKind::Exact && has_clear && pal.len() >= 256 {
             return Err(bad(CMD, "Exact with transparency needs 255 or fewer opaque palette colours plus one transparent entry"));
