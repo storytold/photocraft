@@ -127,14 +127,18 @@ fn a_renamed_preset_keeps_240_characters() {
     h.run_steps(4);
     let name = name_dialog(&h).expect("Rename… opens the name dialog");
     let long = "N".repeat(300);
+    let limit = "N".repeat(240);
+    assert_eq!(super::cut_name(&long), limit);
     let ctx = h.ctx.clone();
-    // Typed text stops at the field's limit; automation may set more, which OK cuts.
-    h.state_mut().framework.dialogs.set_json_field(&ctx, name, "name", json!(long)).unwrap();
+    let previous = fields(&h, name)["name"].clone();
+    assert!(h.state_mut().framework.dialogs.set_json_field(&ctx, name, "name", json!(long)).is_err());
+    assert_eq!(fields(&h, name)["name"], previous);
+    set(&mut h, name, "name", json!(&limit));
     h.state_mut().run("layer.layerStyle.contours.new", json!({"contour": "Cone", "name": "Other library"})).unwrap();
     crate::dialogs::confirm(h.state_mut(), &ctx, name).unwrap();
     h.run_steps(4);
     let renamed = load_names(h.state_mut(), "tools")[0].clone();
-    assert_eq!(renamed, "N".repeat(240));
+    assert_eq!(renamed, limit);
 }
 
 #[test]
