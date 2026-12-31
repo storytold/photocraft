@@ -28,11 +28,11 @@ impl MeasurementScale {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
-    /// Photoshop's "Scale" column text, e.g. `1 pixels = 1.0000 pixels`.
+    /// The log's "Scale" column text, e.g. `1 pixel(s) = 1.0000 pixels`.
     pub fn describe(&self) -> String {
         // f64 Display already drops a whole number's `.0` (`5`, `0.5`) and, unlike an i64 cast,
         // prints lengths past i64::MAX in full.
-        format!("{} pixels = {:.4} {}", self.pixel_length, self.logical_length, self.units)
+        format!("{} pixel(s) = {:.4} {}", self.pixel_length, self.logical_length, self.units)
     }
 }
 
@@ -135,7 +135,7 @@ mod tests {
     fn scale_factor_and_text() {
         let s = MeasurementScale { pixel_length: 100.0, logical_length: 2.5, units: "cm".into() };
         assert!((s.factor() - 0.025).abs() < 1e-12);
-        assert_eq!(s.describe(), "100 pixels = 2.5000 cm");
+        assert_eq!(s.describe(), "100 pixel(s) = 2.5000 cm");
         assert!(MeasurementScale::default().is_default());
         assert_eq!(MeasurementScale { pixel_length: 0.0, ..Default::default() }.factor(), 1.0);
     }
@@ -143,12 +143,12 @@ mod tests {
     #[test]
     fn scale_text_prints_large_and_fractional_pixel_lengths() {
         let big = MeasurementScale { pixel_length: 1e20, logical_length: 1.0, units: "mm".into() };
-        assert_eq!(big.describe(), "100000000000000000000 pixels = 1.0000 mm");
-        assert_eq!(MeasurementScale::default().describe(), "1 pixels = 1.0000 pixels");
+        assert_eq!(big.describe(), "100000000000000000000 pixel(s) = 1.0000 mm");
+        assert_eq!(MeasurementScale::default().describe(), "1 pixel(s) = 1.0000 pixels");
         let s = |p: f64| MeasurementScale { pixel_length: p, ..Default::default() }.describe();
-        assert_eq!(s(5.0), "5 pixels = 1.0000 pixels");
-        assert_eq!(s(0.5), "0.5 pixels = 1.0000 pixels");
-        assert_eq!(s(12.25), "12.25 pixels = 1.0000 pixels");
+        assert_eq!(s(5.0), "5 pixel(s) = 1.0000 pixels");
+        assert_eq!(s(0.5), "0.5 pixel(s) = 1.0000 pixels");
+        assert_eq!(s(12.25), "12.25 pixel(s) = 1.0000 pixels");
     }
 
     #[test]

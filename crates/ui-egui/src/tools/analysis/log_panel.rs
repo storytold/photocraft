@@ -1,6 +1,9 @@
 //! The Measurement Log panel body.
 
+use std::ops::Range;
+
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, Selection};
+use craft::i18n::{CalendarDate, DateFormat, DateLength, DateStyle, DateTime, I18n, TimeZone};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{Bind, CollectionEvent, ColumnSpec, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::layout_components::Row as LayoutRow;
@@ -44,16 +47,99 @@ impl ItemSource<u64> for Rows<'_> {}
 const HISTOGRAM: &str = "histogram";
 const CHECK_MARK: &str = "\u{2713}";
 
-fn cell_text(key: &str, value: Option<&Value>) -> String {
+/// Columns of numbers, which sit at the right edge of their cells. The others hold text.
+const NUMBERS: [&str; 14] = [
+    "scaleFactor",
+    "count",
+    "area",
+    "perimeter",
+    "circularity",
+    "height",
+    "width",
+    "grayMin",
+    "grayMax",
+    "grayMean",
+    "grayMedian",
+    "integratedDensity",
+    "length",
+    "angle",
+];
+
+/// How the log writes a cell (#30795, measured): in local time and with the system's separators. The log itself keeps numbers
+/// and ISO dates.
+fn cell_text(i18n: &I18n, key: &str, value: Option<&Value>) -> String {
     if key == HISTOGRAM {
         // The recorded levels stay in the log; the cell only says there are some. Ruler and count rows hold none.
         return if value.and_then(Value::as_array).is_some_and(|channels| !channels.is_empty()) { CHECK_MARK.to_owned() } else { String::new() };
     }
     match value {
+        Some(Value::String(s)) if key == "dateTime" => local_time(i18n, s).unwrap_or_else(|| s.clone()),
+        Some(Value::String(s)) if key == "scale" => scale_text(i18n, s).unwrap_or_else(|| s.clone()),
         Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) if key != "count" => n.as_f64().and_then(|v| number_text(i18n, v)).unwrap_or_else(|| n.to_string()),
         Some(Value::Null) | None => String::new(),
         Some(other) => other.to_string(),
     }
+}
+
+/// Six decimals without digit grouping. None for a very small or large value, which was not measured and is shown as it was
+/// recorded: six decimals would cut a small one down to a digit or two.
+fn number_text(i18n: &I18n, v: f64) -> Option<String> {
+    let text = i18n.format().number_ungrouped(v, 6);
+    let cut = v.abs() < 1e-3 && (v * 1e6).round() / 1e6 != v;
+    (!cut && v.abs() < 1e15).then_some(text)
+}
+
+/// `1 pixel(s) = 1.0000 pixels` with the system's decimal separator in both lengths. The unit is the user's own text. None
+/// for a length too large to write with all its digits, as in [`number_text`].
+fn scale_text(i18n: &I18n, text: &str) -> Option<String> {
+    let (pixels, rest) = text.split_once(" pixel(s) = ")?;
+    let (length, unit) = rest.split_once(' ')?;
+    let write = |n: &str| {
+        let length = n.parse::<f64>().ok().filter(|length| length.abs() < 1e15)?;
+        Some(i18n.format().number_ungrouped(length, n.split_once('.').map_or(0, |(_, decimals)| decimals.len())))
+    };
+    Some(format!("{} pixel(s) = {} {unit}", write(pixels)?, write(length)?))
+}
+
+/// The recorded UTC time `iso` in local time: the system's short date with all digits of the year, and a 24-hour time.
+fn local_time(i18n: &I18n, iso: &str) -> Option<String> {
+    let at = DateTime::from_unix(chrono::DateTime::parse_from_rfc3339(iso).ok()?.timestamp(), TimeZone::Local);
+    Some(format!("{} {:02}:{:02}:{:02}", short_date(&i18n.dates(), at), at.hour, at.minute, at.second))
+}
+
+/// The system's short date, with all four digits of the year where it writes two.
+fn short_date(dates: &DateFormat, at: DateTime) -> String {
+    let write = |at: DateTime, length| dates.format(at, DateStyle { date: Some(length), time: None });
+    let numbers = |text: &str| -> Vec<Range<usize>> {
+        let mut runs: Vec<Range<usize>> = Vec::new();
+        for (i, _) in text.char_indices().filter(|(_, c)| c.is_ascii_digit()) {
+            match runs.last_mut().filter(|run| run.end == i) {
+                Some(run) => run.end = i + 1,
+                None => runs.push(i..i + 1),
+            }
+        }
+        runs
+    };
+    // The long date has the whole year, of the calendar the system uses.
+    let year = |at: DateTime| {
+        let long = write(at, DateLength::Long);
+        numbers(&long).into_iter().filter_map(|run| long.get(run)).find(|number| number.len() == 4).map(str::to_owned)
+    };
+    // Where the short date writes two digits of it: in a date that has these two nowhere else.
+    let place = CalendarDate::new(2033, 11, 22).and_then(|date| {
+        let probe = DateTime { date, ..at };
+        let (short, year) = (write(probe, DateLength::Short), year(probe)?);
+        numbers(&short).into_iter().position(|run| short.get(run) == year.get(2..))
+    });
+    let mut text = write(at, DateLength::Short);
+    if let (Some(place), Some(year)) = (place, year(at))
+        && let Some(run) = numbers(&text).into_iter().nth(place)
+        && text.get(run.clone()) == year.get(2..)
+    {
+        text.replace_range(run, &year);
+    }
+    text
 }
 
 /// The tooltip of a column header: the column's name, a dash and a sentence on what the column holds. Keys are the
@@ -90,6 +176,7 @@ pub(super) fn column_tip(key: &str) -> Option<String> {
 
 /// The panel body: the actions row over the table of recorded measurements.
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let i18n = app.framework.host().i18n().unwrap_or_else(|| &**crate::i18n::framework_i18n());
     let log = &app.session.analysis.log;
     // The column keys are the static ones of `COLUMNS`, which the engine's own column list names.
     let columns: Vec<(&'static str, &'static str)> = analysis_cmds::log_columns(log, &app.session.analysis.data_points)
@@ -98,7 +185,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .collect();
     let rows: Vec<Row> = log
         .iter()
-        .map(|r| Row { id: r.id, cells: columns.iter().map(|(key, _)| (ColumnKey::new(key), cell_text(key, r.values.get(*key)))).collect() })
+        .map(|r| Row { id: r.id, cells: columns.iter().map(|(key, _)| (ColumnKey::new(key), cell_text(i18n, key, r.values.get(*key)))).collect() })
         .collect();
     let ids: Vec<u64> = rows.iter().map(|r| r.id).collect();
 
@@ -135,6 +222,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .iter()
         .map(|(key, name)| {
             let spec = ColumnSpec::new(ColumnKey::new(key), tl!(name), ColumnWidth::Content).resizable();
+            let spec = if NUMBERS.contains(key) { spec.numeric() } else { spec };
             match column_tip(key) {
                 Some(tip) => spec.tip(tip),
                 None => spec,

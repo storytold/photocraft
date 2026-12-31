@@ -135,7 +135,7 @@ fn measurement_scale_set_query_default_and_undo() {
     assert_eq!(r["default"], true);
     let r = s.execute("image.analysis.setMeasurementScale", json!({"pixelLength": 100, "logicalLength": 2.5, "units": "cm"})).unwrap();
     assert_eq!(r["factor"], 0.025);
-    assert_eq!(r["text"], "100 pixels = 2.5000 cm");
+    assert_eq!(r["text"], "100 pixel(s) = 2.5000 cm");
     assert_eq!(d(&s).measurement.scale.units, "cm");
     assert!(s.execute("image.analysis.setMeasurementScale", json!({"pixelLength": 0})).is_err());
     assert!(s.execute("image.analysis.setMeasurementScale", json!({"units": " "})).is_err());

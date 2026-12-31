@@ -1,6 +1,6 @@
 //! #24854: a calibrated area is `area × factor²`, which carries binary noise
 //! (0.00027200000000000005, 1.8888888888888886) into the Measurement Log panel and its CSV. It is
-//! rounded to six significant digits, keeping at least the four decimals of its neighbours, so a
+//! rounded to six significant digits, keeping at least the six decimals of its neighbours (#30795), so a
 //! tiny area is not rounded away (#16552) and a large one loses nothing.
 
 use super::*;
@@ -35,11 +35,11 @@ fn a_tiny_calibrated_area_shows_without_float_noise() {
 }
 
 #[test]
-fn a_repeating_calibrated_area_keeps_six_significant_digits() {
+fn a_repeating_calibrated_area_keeps_six_decimals() {
     // 3 px = 1 mm: 1/3 mm/px, 17/9 mm².
     let (panel, csv) = summary_area(&mut seventeen_px(3.0, 1.0));
-    assert_eq!(panel, "1.88889");
-    assert!(csv.contains(",1.88889,"), "{csv}");
+    assert_eq!(panel, "1.888889");
+    assert!(csv.contains(",1.888889,"), "{csv}");
 }
 
 #[test]
@@ -54,9 +54,18 @@ fn rounding_keeps_small_and_large_values() {
     assert_eq!(round_area(1.234567891e-9), 1.23457e-9, "six significant digits however small");
     assert_eq!(round_area(19_200.0), 19_200.0);
     assert_eq!(round_area(123_456_789.0), 123_456_789.0, "a large pixel count is never rounded away");
-    assert_eq!(round_area(1234.567891), 1234.5679, "never fewer decimals than the four of its neighbours");
+    assert_eq!(round_area(1234.567891234), 1234.567891, "never fewer decimals than the six of its neighbours");
     assert_eq!(round_area(0.0), 0.0);
     assert!(round_area(f64::NAN).is_nan());
     assert_eq!(round_area(f64::INFINITY), f64::INFINITY);
     assert!(round_area(f64::MIN_POSITIVE / 4.0) > 0.0, "a subnormal value is not rounded to zero");
+}
+
+/// A length can be too large to round: it stays what it is instead of becoming infinite, which JSON writes as null.
+#[test]
+fn rounding_keeps_a_huge_value() {
+    for huge in [1e303, 810_790_000_000_000.0] {
+        assert_eq!(round6(huge), huge);
+    }
+    assert_eq!(round6(1.23456789), 1.234568);
 }
