@@ -1076,6 +1076,9 @@ impl Default for ContentCredentials {
 pub struct FileHandling {
     pub image_previews: Ask,
     pub lowercase_extension: bool,
+    /// Save As and the export dialogs start in the open document's folder (on, the default), or
+    /// in the folder last saved or exported to across documents when off (#9656, #8493).
+    pub save_as_to_original_folder: bool,
     /// File › Save a Copy suggests the document's own name rather than "<name> copy" (#8080).
     pub do_not_append_copy: bool,
     /// Saves run in the background while you keep working (on), or in the foreground under a
@@ -1116,6 +1119,10 @@ pub struct FileHandling {
     pub recent_file_count: u32,
     /// Most recently opened files, newest first (File › Open Recent).
     pub recent_files: Vec<String>,
+    /// The folder the last save or export dialog was answered with, for any document: where
+    /// Save As and the export dialogs start with Save As to Original Folder off (#9656). Kept
+    /// here so it survives a restart; the dialog does not show it.
+    pub last_save_folder: String,
     /// When each file of `recent_files` was last opened or saved, by path, in seconds since the Unix epoch: the Home
     /// screen's Recent column. A path listed before these times were kept has none.
     pub recent_opened: BTreeMap<String, i64>,
@@ -1154,6 +1161,7 @@ impl Default for FileHandling {
         Self {
             image_previews: Ask::Always,
             lowercase_extension: true,
+            save_as_to_original_folder: true,
             do_not_append_copy: false,
             save_in_background: true,
             autosave: true,
@@ -1171,6 +1179,7 @@ impl Default for FileHandling {
             rasterize_svg_groups_deeper_than: photocraft_doc::MAX_GROUP_DEPTH as u32,
             recent_file_count: 20,
             recent_files: Vec::new(),
+            last_save_folder: String::new(),
             recent_opened: BTreeMap::new(),
             lut_folder: String::new(),
             scripts_folder: String::new(),

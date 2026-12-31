@@ -661,6 +661,8 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         "interface.favoriteThemes",
         "interface.density",
         "unitsAndRulers.showRulers",
+        // The folder of the last save, kept for Save As to Original Folder (#9656).
+        "fileHandling.lastSaveFolder",
         "rawDefaults.ignoreXmpSidecars",
         // The Content Credentials (Beta): Document Settings group (#16838) is drawn by a later part of the issue; until
         // then prefs.set and Reset Section reach it.
@@ -1298,6 +1300,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "darkTheme" => "Dark Theme",
         "lightTheme" => "Light Theme",
         "automaticallyCheckUpdates" => "Automatically Check for Updates",
+        "saveAsToOriginalFolder" => "Save As to Original Folder",
         "createNewLayerWhenBrushing" => "Create new layer when brushing",
         // Export › Quick Export Color Space, as the reference application writes it (#13783).
         "convertToSrgb" => "Convert to sRGB",

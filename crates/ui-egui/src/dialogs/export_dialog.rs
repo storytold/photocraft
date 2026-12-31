@@ -2012,7 +2012,17 @@ pub fn quick_export_png(app: &mut PhotocraftApp) -> Result<Value, String> {
         // that would replace the document's own file: then the save dialog asks, so replacing it
         // is the user's choice (#6599).
         if !quick_export_asks_for_path(&app.session) {
-            return quick_export(app, json!({}));
+            let prefs = app.session.prefs().export.clone();
+            let beside_document = serde_json::to_value(prefs.quick_export_location).ok().is_some_and(|v| v == "sameFolder");
+            let doc = app.session.active().map(|d| d.doc.id);
+            let done = quick_export(app, json!({}))?;
+            // Beside the document is still a folder the user exported to: remember it, once the
+            // export worked, so Save As to Original Folder off starts there next (#9656).
+            if beside_document && let Some(path) = done["path"].as_str() {
+                app.remember_save_folder(doc, path);
+                app.remember_export_folder(path);
+            }
+            return Ok(done);
         }
         let format = app.session.prefs().export.quick_export_format;
         let fmt = serde_json::to_value(format).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "png".into());

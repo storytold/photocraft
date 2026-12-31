@@ -134,6 +134,8 @@ pub(crate) fn path_strings(picked: &Picked) -> Vec<String> {
 enum SaveKind {
     Document,
     SaveAs,
+    /// File › Save asking for a name, with the document's own file suggested.
+    OwnFile,
     Unnamed,
     Export,
     DeferredLegacyExport,
@@ -318,8 +320,10 @@ impl PhotocraftApp {
     ///
     /// A bare file name (export dialogs, an untitled document) starts in the folder the active
     /// document was last saved or exported to through a dialog, else beside the document
-    /// (#1826, #1866). A caller's explicit directory is kept. The chosen folder is remembered for
-    /// the document the dialog was asked for.
+    /// (#1826, #1866). A caller's explicit directory is kept. The chosen folder is remembered, once
+    /// the write succeeded, for the document the dialog was asked for. With Preferences ▸ File
+    /// Handling › Save As to Original Folder off, a bare name starts in the folder last saved or exported to for any
+    /// document instead, else beside the document (#9656).
     pub(crate) fn pick_save(&mut self, suggested: &str, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
         self.pick_save_in(suggested, SaveKind::Document, None, Listed::All, None, then)
     }
@@ -354,10 +358,12 @@ impl PhotocraftApp {
         &mut self,
         suggested: &str,
         listed: bool,
+        own_file: bool,
         title: Option<String>,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
-        self.pick_save_in(suggested, SaveKind::SaveAs, None, if listed { Listed::KeepingLayers } else { Listed::All }, title.map(PickerTitle::Command), then)
+        let kind = if own_file { SaveKind::OwnFile } else { SaveKind::SaveAs };
+        self.pick_save_in(suggested, kind, None, if listed { Listed::KeepingLayers } else { Listed::All }, title.map(PickerTitle::Command), then)
     }
 
     /// Save a Copy filters the picker by the copied document's mode and depth, then by Edit ›
@@ -418,7 +424,11 @@ impl PhotocraftApp {
             {
                 app.save_dirs.insert(doc, PathBuf::from(&path));
             }
-            app.session.prefs.edit(|prefs| prefs.export.last_folder = path);
+            // The folder is also the last one written to, for Save As to Original Folder off.
+            app.session.prefs.edit(|prefs| {
+                prefs.file_handling.last_save_folder = path.clone();
+                prefs.export.last_folder = path;
+            });
             Ok(exported)
         })
     }
@@ -443,11 +453,17 @@ impl PhotocraftApp {
                 .and_then(|d| self.save_dirs.get(&d).cloned())
                 // An export doesn't start in a folder that is gone.
                 .filter(|dir| !export || folder_exists(dir))
-                .or_else(|| self.session.active().and_then(|d| d.path.as_deref()).and_then(|p| Path::new(p).parent()).map(Path::to_path_buf));
+                .or_else(|| self.beside_document());
+            let original_folder = self.session.prefs().file_handling.save_as_to_original_folder;
             // Successful opens and saves share the recent list across sessions. An untitled
             // document's export folder is independent of where Save As starts.
             let (remembered, fallback) = match kind {
                 SaveKind::Export | SaveKind::DeferredLegacyExport => (Some(self.session.prefs().export.last_folder.clone()), document_dir),
+                // The document's own file stays beside the document (#9656).
+                SaveKind::OwnFile if !original_folder => (None, self.beside_document()),
+                // Save As to Original Folder off: the folder last saved or exported to, for any
+                // document, else beside the document (#9656).
+                _ if !original_folder => (None, self.last_save_dir().or_else(|| self.beside_document())),
                 SaveKind::SaveAs if self.session.active().is_some_and(|d| d.path.is_none()) => (last_used_dir(&self.ui.recent_files), None),
                 _ => (None, document_dir),
             };
@@ -477,33 +493,55 @@ impl PhotocraftApp {
             if copy.is_some_and(|formats| !formats.allows_path(Path::new(&path))) {
                 return Err(tl!("Choose a file type that supports this document's colour mode and bit depth.").to_string());
             }
-            // The web answers a download name, which has no folder to remember.
-            let dir = doc.zip(Path::new(&path).parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf));
-            // An export's folder only once it has exported: a failed one doesn't move where
-            // the next export starts.
-            if !export && let Some((doc, dir)) = dir.clone() {
-                app.save_dirs.insert(doc, dir);
-            }
+            // Remember the folder only once the write was accepted: a failed or refused
+            // export must not move where the next dialog starts (#9656, #10192).
             let exported = then(app, path.clone())?;
-            if matches!(kind, SaveKind::Export) {
-                app.remember_picked_export_path(doc, Path::new(&path));
+            match kind {
+                // The compact dialog writes later, and remembers its folder then.
+                SaveKind::DeferredLegacyExport => {}
+                SaveKind::Export => app.remember_picked_export_path(doc, Path::new(&path)),
+                _ => app.remember_save_folder(doc, &path),
             }
             Ok(exported)
         })
     }
 
-    /// Update both folder memories after a picked export writes successfully.
-    pub(crate) fn remember_picked_export_path(&mut self, doc: Option<DocId>, path: &Path) {
-        let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) else { return };
+    /// Records where `path` was just written, so the next save dialog starts there (#9656). Only
+    /// call it after the write succeeded. The web answers a download name, which has no folder.
+    pub(crate) fn remember_save_folder(&mut self, doc: Option<DocId>, path: &str) {
+        let Some(dir) = Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()) else { return };
         if let Some(doc) = doc {
             self.save_dirs.insert(doc, dir.to_path_buf());
         }
-        self.remember_export_folder(&path.to_string_lossy());
+        let dir = dir.to_string_lossy().into_owned();
+        if self.session.prefs().file_handling.last_save_folder != dir {
+            self.session.prefs.edit(|p| p.file_handling.last_save_folder = dir);
+        }
+    }
+
+    /// The folder the last save or export succeeded in, for any document, when Preferences ▸ File
+    /// Handling › Save As to Original Folder is off (#9656). None when nothing is remembered or the
+    /// folder is gone (deleted, renamed, a drive unplugged), so callers fall back to beside the
+    /// document.
+    pub(crate) fn last_save_dir(&self) -> Option<PathBuf> {
+        Some(self.session.prefs().file_handling.last_save_folder.as_str()).filter(|d| !d.is_empty()).map(PathBuf::from).filter(|d| folder_exists(d))
+    }
+
+    /// The folder of the active document's file.
+    fn beside_document(&self) -> Option<PathBuf> {
+        self.session.active().and_then(|d| d.path.as_deref()).and_then(|p| Path::new(p).parent()).map(Path::to_path_buf)
+    }
+
+    /// Update both folder memories after a picked export writes successfully.
+    pub(crate) fn remember_picked_export_path(&mut self, doc: Option<DocId>, path: &Path) {
+        let path = path.to_string_lossy();
+        self.remember_save_folder(doc, &path);
+        self.remember_export_folder(&path);
     }
 
     /// Remember the folder of an export that succeeded as where the next export dialog starts.
     /// The web answers a download name, which has no folder, and leaves it alone.
-    fn remember_export_folder(&mut self, path: &str) {
+    pub(crate) fn remember_export_folder(&mut self, path: &str) {
         let Some(dir) = Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()) else { return };
         let dir = dir.to_string_lossy().into_owned();
         if self.session.prefs().export.last_folder != dir {
