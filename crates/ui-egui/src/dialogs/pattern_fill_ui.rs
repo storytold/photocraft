@@ -357,10 +357,10 @@ fn commit(app: &mut PhotocraftApp, session: &Session, options: &PatternFillOptio
     if !insertion_unchanged(app, session) {
         return Err("the layer the new fill would go above changed; reopen Pattern Fill".into());
     }
-    if unchanged(session, options) {
-        return Ok(());
+    let (cmd, mut params) = command(app, session, options).ok_or("invalid Pattern Fill dialog")?;
+    if cmd == cmds::SET {
+        params["recordUnchanged"] = json!(true);
     }
-    let (cmd, params) = command(app, session, options).ok_or("invalid Pattern Fill dialog")?;
     app.run(cmd, params).map(|_| ())
 }
 
@@ -479,3 +479,7 @@ mod tests;
 #[cfg(test)]
 #[path = "pattern_fill_preview_layer_tests.rs"]
 mod preview_layer_tests;
+
+#[cfg(test)]
+#[path = "pattern_fill_unchanged_ok_tests.rs"]
+mod unchanged_ok_tests;
