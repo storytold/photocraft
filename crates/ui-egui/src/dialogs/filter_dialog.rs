@@ -1738,6 +1738,7 @@ fn builder(
         };
         let mut params = match key.as_str() {
             "edit.colorSettings" => color_settings_greying(&params, fields),
+            "filter.blurGallery.pathBlur" => path_blur_strobe_greying(&params, fields),
             warp_text_styles::COMMAND if fields.text(warp_text_styles::KEY) != Some("cylinder") => greyed_without_warp_style(params),
             warp_text_styles::COMMAND => warp_text_styles::cylinder_greying(params, fields),
             _ => params,
@@ -2005,6 +2006,13 @@ fn layout_of(command: &str) -> ParamLayout {
 fn color_settings_greying(params: &[Param], fields: &DialogFields) -> Vec<Param> {
     let all_off = ["policyRgb", "policyCmyk", "policyGray"].iter().all(|key| fields.text(key) == Some("off"));
     params.iter().map(|p| if all_off && matches!(p.key.as_str(), "askOnPaste" | "askOnMissing") { p.clone().disabled() } else { p.clone() }).collect()
+}
+
+/// Path Blur with an empty `paths` list (`[]`, no path present): Strobe Strength and Strobe Flashes are greyed while
+/// keeping their saved values (#31522).
+fn path_blur_strobe_greying(params: &[Param], fields: &DialogFields) -> Vec<Param> {
+    let no_path = matches!(fields.get("paths"), Some(FieldValue::Json(Value::Array(paths))) if paths.is_empty());
+    params.iter().map(|p| if no_path && matches!(p.key.as_str(), "strobeStrength" | "strobeFlashes") { p.clone().disabled() } else { p.clone() }).collect()
 }
 
 /// Opens `command`'s schema dialog using the current settings and editing target. The dialog's key
