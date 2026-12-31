@@ -107,6 +107,21 @@ pub(super) fn resize_scales(m: [f64; 6], edited: usize, target: f64, linked: boo
     Some(scales)
 }
 
+/// The lowest and highest length the column `edited` of `m` can take in a linked edit, as `resize_scales` writes
+/// them: the shared scale limits, moved inward by the same correction, so the field's proposal at an end is the
+/// value the frame ends up with. An end the edit would leave as it is stays at the current length. `None` when no
+/// shared scale keeps both lengths inside `SIZE`.
+pub(super) fn linked_range(m: [f64; 6], edited: usize) -> Option<RangeInclusive<f64>> {
+    let [a, b, c, d, ..] = m;
+    let current = [a.hypot(b), c.hypot(d)];
+    shared_scales(current)?;
+    let end = |target: f64| {
+        resize_scales(m, edited, target, true).map_or(current[edited], |s| if edited == 0 { (a * s[0]).hypot(b * s[0]) } else { (c * s[1]).hypot(d * s[1]) })
+    };
+    let (low, high) = (end(0.0), end(f64::MAX));
+    Some(low.min(high)..=low.max(high))
+}
+
 /// Frame-aware Properties: W/H/X/Y edit the container; the content can be selected, fitted or replaced.
 pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
     let Some(f) = &l.frame else { return };
@@ -159,7 +174,7 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
                     }
                     // A linked field holds its value where the other side stays inside the limits too. A scrub the frame
                     // could not follow would end the field's gesture, and Escape would have nothing to cancel.
-                    let range = linked.then(|| shared_scales([w, h])).flatten().map_or(SIZE, |(low, high)| low * values[i]..=high * values[i]);
+                    let range = linked.then(|| linked_range([a, b, c, d, x, y], i)).flatten().unwrap_or(SIZE);
                     let Some((v, ch, cancelled)) = field(ui, glyph, name, tip, values[i], &range, &format!("frame:{}:{key}", id.0)) else {
                         continue;
                     };

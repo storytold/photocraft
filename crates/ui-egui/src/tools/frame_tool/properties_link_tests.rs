@@ -45,6 +45,23 @@ fn linked_subpixel_frames_keep_their_proportions_when_a_result_exists() {
 }
 
 #[test]
+fn linked_field_limits_are_the_sizes_a_linked_edit_writes() {
+    use super::properties::{linked_range, resize_scales};
+    for (m, edited) in
+        [([0.048575, 0., 0., 145.0, 50., 50.], 0), ([0.05025, 0., 0., 150.0, 0., 0.], 0), ([2.0, 0., 0., 145.0, 0., 0.], 1), ([49.0, 0., 0., 49.0, 0., 0.], 0)]
+    {
+        let range = linked_range(m, edited).expect("a proportional range");
+        for end in [*range.start(), *range.end()] {
+            let written = resize_scales(m, edited, end, true).map_or(end, |s| lens(m, s)[edited]);
+            assert_eq!(written.round(), end.round(), "{m:?} {edited}: proposed {end}, written {written}");
+            assert!((1.0..=300_000.0).contains(&end), "{m:?} {edited}: {end}");
+        }
+    }
+    // No shared scale keeps both lengths inside the limits.
+    assert_eq!(linked_range([0.5, 0., 0., 300_000.0, 0., 0.], 0), None);
+}
+
+#[test]
 fn a_linked_edit_that_clamps_back_to_the_current_size_is_no_edit() {
     use super::properties::resize_scales;
     assert_eq!(resize_scales([2.0, 0., 0., 1.0, 0., 0.], 0, 1.0, true), None);
