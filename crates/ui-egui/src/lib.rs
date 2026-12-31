@@ -2223,4 +2223,7 @@ mod new_artboard_selects_tool_tests;
 mod new_artboard_size_fields_tests;
 
 #[cfg(test)]
+mod perspective_warp_hints_tests;
+
+#[cfg(test)]
 mod twirl_grid_preview_tests;
