@@ -769,11 +769,23 @@ fn collect<T: Clone>(pending: &mut Vec<Pending>, events: &[EditEvent<T>], step: 
     }
 }
 
-fn character_step(change: &CharacterChange) -> Option<Step> {
+/// Converts a size shown in an open multi-layer transform box back to the layer's own shown scale (#35761).
+fn size_for_layer(app: &PhotocraftApp, shown_in_box: f32) -> f32 {
+    if !in_force(app)
+        && let Some(box_scale) = shown_scale_in_box(app)
+    {
+        (shown_in_box * shown_scale(app) / box_scale)
+            .clamp(photocraft_engine::type_cmds::TYPE_SIZE_MIN_PT as f32, photocraft_engine::type_cmds::TYPE_SIZE_MAX_PT as f32)
+    } else {
+        shown_in_box
+    }
+}
+
+fn character_step(app: &PhotocraftApp, change: &CharacterChange) -> Option<Step> {
     let props = match change {
         CharacterChange::Family(f) => json!({"font": f}),
         CharacterChange::Style(s) => json!({"fontStyle": s}),
-        CharacterChange::Size(v) => json!({"size": v, "metricsAsShown": true}),
+        CharacterChange::Size(v) => json!({"size": size_for_layer(app, *v), "metricsAsShown": true}),
         CharacterChange::Leading(Leading::Fixed(v)) => json!({"leading": v, "metricsAsShown": true}),
         CharacterChange::Leading(_) => json!({"leading": "auto"}),
         CharacterChange::Kerning(k) => {
@@ -849,9 +861,9 @@ fn paragraph_props(change: &ParagraphChange) -> Option<serde_json::Value> {
     })
 }
 
-fn bar_step(change: &TypeBarChange) -> Option<Step> {
+fn bar_step(app: &PhotocraftApp, change: &TypeBarChange) -> Option<Step> {
     match change {
-        TypeBarChange::Character(c) => character_step(c),
+        TypeBarChange::Character(c) => character_step(app, c),
         TypeBarChange::Paragraph(p) => paragraph_props(p).map(Step::Style),
         TypeBarChange::AntiAlias(aa) => aa_id(*aa).map(|id| Step::Command(format!("type.antiAlias.{id}"))),
         TypeBarChange::Orientation(o) => {
@@ -979,8 +991,8 @@ pub(crate) fn apply_character_events(app: &mut PhotocraftApp, events: &[EditEven
     let mixed_capped = layer_caps(app).is_some_and(|(caps, mixed)| caps == Caps::AllCaps && mixed);
     collect(&mut pending, &accepted, |change| match change {
         // The displayed All Caps button was on. A mixed selection still sets all caps.
-        CharacterChange::Caps(Caps::Normal) if mixed_capped => character_step(&CharacterChange::Caps(Caps::AllCaps)),
-        _ => character_step(change),
+        CharacterChange::Caps(Caps::Normal) if mixed_capped => character_step(app, &CharacterChange::Caps(Caps::AllCaps)),
+        _ => character_step(app, change),
     });
     run(app, pending);
     finish_gestures(app, events);
@@ -1036,7 +1048,7 @@ pub(crate) fn apply_bar_events(app: &mut PhotocraftApp, events: &[EditEvent<Type
     begin_gestures(app, events);
     let mut pending = Vec::new();
     let accepted: Vec<_> = events.iter().filter(|event| super::options_bar::gesture_matches_document(app, event)).cloned().collect();
-    collect(&mut pending, &accepted, bar_step);
+    collect(&mut pending, &accepted, |change| bar_step(app, change));
     run(app, pending);
     finish_gestures(app, events);
     super::options_bar::finish_size_gestures(app, events);
