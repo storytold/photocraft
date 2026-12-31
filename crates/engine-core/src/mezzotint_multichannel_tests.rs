@@ -30,7 +30,8 @@ fn right_after_the_conversion_every_ink_changes_as_if_it_was_targeted_alone() {
     }
 }
 
-/// Two inks with the same content are still the same afterwards, and the next run draws another pattern.
+/// Two inks with the same content are still the same afterwards, and the next run draws another pattern. So does one with a
+/// drawn seed no dialog sends.
 #[test]
 fn every_ink_takes_the_pattern_of_the_run() {
     let mut s = converted(8);
@@ -42,7 +43,7 @@ fn every_ink_takes_the_pattern_of_the_run() {
     })
     .unwrap();
     let mut runs: Vec<Vec<f32>> = Vec::new();
-    for (id, params) in [(ID, json!({})), (ID, Value::Null), (ID, json!({"seed": 0})), ("filter.lastFilter", json!({}))] {
+    for (id, params) in [(ID, json!({})), (ID, Value::Null), (ID, json!({"seed": 0})), (ID, json!({"_drawnSeed": -1})), ("filter.lastFilter", json!({}))] {
         let count = steps_of(&s);
         s.execute(id, params.clone()).unwrap();
         let inks = channels(&s);
