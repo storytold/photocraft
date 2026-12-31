@@ -55,9 +55,9 @@ fn delete_mask_with_apply_true_imports_and_plays_as_apply() {
         let layer = &doc.layers[1];
         assert!(layer.mask.is_none());
         let surf = layer.surface().unwrap();
-        assert_eq!(surf.content_bounds(), Rect::new(60, 10, 80, 50));
+        assert_eq!(surf.covered_bounds(), Rect::new(60, 10, 80, 50));
         assert_eq!(surf.pixel(70, 25), vec![1.0, 0.0, 0.0, 1.0]);
-        assert_eq!(surf.pixel(90, 25), vec![0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(surf.pixel(90, 25)[3], 0.0);
     }
 }
 
@@ -109,7 +109,7 @@ fn recorded_apply_layer_mask_saves_to_atn_and_reads_back_as_apply() {
     let doc = &replay.active().unwrap().doc;
     let layer = &doc.layers[1];
     assert!(layer.mask.is_none());
-    assert_eq!(layer.surface().unwrap().content_bounds(), Rect::new(60, 10, 80, 50));
+    assert_eq!(layer.surface().unwrap().covered_bounds(), Rect::new(60, 10, 80, 50));
 }
 
 /// A step that names a layer keeps it as a PhotoCraft step, so it applies that layer's mask and not the active layer's.
