@@ -944,6 +944,8 @@ fn path_operations(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId) {
     // Several selected layers were not measured: their Properties keep what they showed.
     let Some(st) = app.session.active().filter(|st| st.selected_layers().len() <= 1) else { return };
     let locks = st.doc.effective_locks(id);
+    // An open transform box holds its own copy of the layer, as for the Transform section ([`apply_transform`]).
+    let transforming = app.ui.transform.is_some();
     let Some(path) = st.doc.layer(id).and_then(|l| match &l.content {
         LayerContent::Shape(sh) if sh.live.is_some() => Some(sh.path.clone()),
         _ => None,
@@ -971,7 +973,7 @@ fn path_operations(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId) {
                     .label(tl!(label))
                     .tooltip(craft::ui::contract::TooltipSpec::new(tl!(label).to_string()))
                     .selected(pressed)
-                    .enabled(!(locks.all || locks.pixels))
+                    .enabled(!(locks.all || locks.pixels || transforming))
                     .show(ui)
                     .clicked();
                 if clicked && !pressed {

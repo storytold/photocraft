@@ -252,3 +252,39 @@ fn a_first_component_that_subtracts_cuts_a_hole_in_a_fill_around_it() {
     assert!(!red(&app, 200, 160), "inside the rectangle: the hole");
     assert!(red(&app, 10, 10), "outside it: the fill");
 }
+
+/// A live line's arrowhead adds a component: the mode its components shared goes with it.
+#[test]
+fn a_live_line_keeps_its_mode_when_an_arrowhead_comes_or_goes() {
+    let (mut app, _) = rectangle();
+    let id = LayerId(
+        app.run("shape.create", json!({"kind": "line", "from": [100, 300], "to": [600, 300], "weight": 20, "fill": "#ff0000"})).unwrap()["layer"]
+            .as_u64()
+            .unwrap(),
+    );
+    change(&mut app, id, "subtract", json!({})).unwrap();
+    let before = shape(&app, id).path.subpaths.len();
+    app.run("shape.edit", json!({"layer": id.0, "arrowEnd": true})).unwrap();
+    app.run("shape.edit", json!({"layer": id.0, "arrowStart": true})).unwrap();
+    let sh = shape(&app, id);
+    assert!(sh.live.is_some());
+    let heads: Vec<PathOp> = sh.path.components().into_iter().map(|c| sh.path.subpaths[c.start].op).collect();
+    assert!(heads.iter().all(|op| *op == PathOp::Subtract), "{before} -> {} subpaths: {heads:?}", sh.path.subpaths.len());
+}
+
+/// While a transform box is open the buttons are greyed: the box holds its own copy of the layer.
+#[test]
+fn the_buttons_are_greyed_while_a_transform_box_is_open() {
+    let (app, id) = rectangle();
+    let mut h = panel(app);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(h.state().ui.transform.is_some(), "Free Transform opens a box");
+    for label in LABELS {
+        assert!(h.get_by_role_and_label(Role::Button, label).accesskit_node().is_disabled(), "{label}");
+    }
+    h.get_by_role_and_label(Role::Button, "Subtract Front Shape").click();
+    h.run_steps(3);
+    assert_eq!(ops(h.state(), id), [PathOp::Combine]);
+}

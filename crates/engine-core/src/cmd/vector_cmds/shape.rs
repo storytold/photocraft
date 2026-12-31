@@ -1152,9 +1152,22 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
             && sh.live.as_ref() != Some(&l)
         {
             let mut path = vector::shapes::live_path(&l);
-            // A live shape's Path Operations mode (#31386) stays with its regenerated outline.
+            // A live shape's Path Operations mode (#31386) stays with its regenerated outline: subpath by subpath, or,
+            // when the outline gains or loses parts (a line's arrowheads), the mode all its components shared.
             if path.subpaths.len() == sh.path.subpaths.len() {
                 path.subpaths.iter_mut().zip(&sh.path.subpaths).for_each(|(new, old)| new.op = old.op);
+            } else {
+                let mut heads = sh.path.components().into_iter().filter_map(|c| sh.path.subpaths.get(c.start).map(|sp| sp.op));
+                if let Some(first) = heads.next()
+                    && first != PathOp::Combine
+                    && heads.all(|op| op == first)
+                {
+                    for c in path.components() {
+                        if let Some(sp) = path.subpaths.get_mut(c.start) {
+                            sp.op = first;
+                        }
+                    }
+                }
             }
             sh.path = path;
             sh.live = Some(l);
