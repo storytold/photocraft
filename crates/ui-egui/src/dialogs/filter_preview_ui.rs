@@ -74,6 +74,21 @@ fn picture_factor(app: &PhotocraftApp, id: DialogId, dialog: &HostedParamDialog,
     })
 }
 
+/// A click in Lens Blur's preview sets the focal distance to the depth of the document pixel under it (#30690). The pane
+/// reports the click as a point of its picture, the document reduced by the picture's proxy factor, whatever the pane's
+/// zoom; a drag pans and reports none. Only Lens Blur takes the click: other dialogs' clicks are left to them.
+fn focal_point_click(app: &mut PhotocraftApp, id: DialogId) -> bool {
+    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return false };
+    if dialog.key() != Some(crate::filter_dialog::rows::LENS_BLUR) {
+        return false;
+    }
+    let Some(click) = dialog.take_preview_click() else { return false };
+    let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id) else { return false };
+    let (Some(subject), Some(st)) = (subject(app, dialog), app.session.active()) else { return false };
+    let at = document_point(click, picture_factor(app, id, dialog, &st.doc, &subject));
+    crate::filter_dialog::set_lens_blur_focal_point(app, id, at)
+}
+
 /// Gives every open dialog that has a preview pane its picture: [`HostedParamDialog::set_preview`] each pass.
 ///
 /// A second pass in one frame hands the same picture: the first pass takes the one-shot pane composite, but the
@@ -82,6 +97,7 @@ pub(crate) fn feed(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let composite = app.filter_preview.as_mut().and_then(|p| p.pane_composite.take());
     let ids: Vec<DialogId> = app.framework.dialogs.stack().ids().collect();
     for id in ids {
+        focal_point_click(app, id);
         let Some(picture) = picture(app, ctx, id, composite.as_ref()) else { continue };
         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
             dialog.set_preview(picture.map(PreviewState::Ready));
@@ -172,7 +188,6 @@ fn picture_point(document: [f64; 2], k: u32) -> Pos2 {
 }
 
 /// The document point under `picture`, a point of a picture reduced `k` times: the inverse of [`picture_point`].
-#[cfg(test)]
 fn document_point(picture: Pos2, k: u32) -> [f64; 2] {
     let k = f64::from(k.max(1));
     [f64::from(picture.x) * k, f64::from(picture.y) * k]

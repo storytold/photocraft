@@ -60,6 +60,10 @@ const CONVERT_FLATTEN_ENABLED: &str = "__convertFlattenEnabled";
 pub(crate) const MATCH_COLOR_DESTINATION: &str = "__matchColorDestination";
 /// The key of the document id Lens Blur captures at open (see [`validate_lens_blur_document`]).
 const LENS_BLUR_DOCUMENT: &str = "lensBlurDocument";
+/// The key of Lens Blur's Set Focal Point check box (#30690): a row of the dialog, not a param of the command.
+pub(crate) const LENS_BLUR_SET_FOCAL_POINT: &str = "setFocalPoint";
+/// The key of Lens Blur's Blur Focal Distance.
+const LENS_BLUR_FOCAL_DISTANCE: &str = "focalDistance";
 
 /// Round Corners' radius is required by the command (no default), so the dialog opens at 10 px: at the
 /// range's 1 px minimum the first preview would show almost no rounding (#9820).
@@ -2750,6 +2754,54 @@ pub(crate) fn validate_lens_blur_document(app: &PhotocraftApp, command: &str, ca
     let opened = opened.as_u64();
     let active = app.session.active().map(|st| st.doc.id.0);
     if opened.is_some() && opened == active { Ok(()) } else { Err("the Lens Blur depth map channel belongs to another document".into()) }
+}
+
+/// The Blur Focal Distance that keeps document point `at` of `doc` sharp under Lens Blur with `fields`' Source and Invert
+/// (#30690): the depth of that pixel in levels (0 to 255), inverted with Invert, since the filter blurs by how far the
+/// (inverted) depth lies from the focal distance. `layer` is the layer the filter runs on: Transparency and Layer Mask
+/// read it. `None` where the source gives no depth: None, Transparency on a layer without transparency, Layer Mask on a
+/// layer without a mask, a channel the document does not have, or a point that is not finite.
+pub(crate) fn lens_blur_focal_distance(doc: &Document, layer: Option<photocraft_doc::LayerId>, fields: &DialogFields, at: [f64; 2]) -> Option<f64> {
+    if !at.iter().all(|v| v.is_finite()) || doc.size.width == 0 || doc.size.height == 0 {
+        return None;
+    }
+    // The pixel under the point: a click on the picture's far edge is on the last pixel.
+    let pixel = |v: f64, size: u32| i32::try_from(size.saturating_sub(1)).ok().map(|last| (v.floor().max(0.0) as i64).min(i64::from(last)) as i32);
+    let (x, y) = (pixel(at[0], doc.size.width)?, pixel(at[1], doc.size.height)?);
+    let sample = |surface: &photocraft_raster::Surface, channel: usize| surface.read_region(photocraft_geom::Rect::from_xywh(x, y, 1, 1)).get(channel).copied();
+    let source = fields.text("depthMap")?;
+    let depth = match source {
+        "none" => return None,
+        "transparency" => {
+            let surface = doc.layer(layer?)?.surface()?;
+            if !surface.format().alpha {
+                return None;
+            }
+            sample(surface, surface.channels().checked_sub(1)?)?
+        }
+        "layerMask" => sample(&doc.layer(layer?)?.mask.as_ref()?.surface, 0)?,
+        _ => sample(&doc.channels.get(rows::channel_of_choice(source)?)?.surface, 0)?,
+    };
+    if !depth.is_finite() {
+        return None;
+    }
+    let depth = if fields.bool("invert") == Some(true) { 1.0 - depth } else { depth };
+    Some((f64::from(depth.clamp(0.0, 1.0)) * 255.0).round())
+}
+
+/// A click in Lens Blur's preview at document point `at` with Set Focal Point on sets the dialog's Blur Focal Distance
+/// to the depth there ([`lens_blur_focal_distance`]), as the reference does (#30690). `false`, and nothing changes, for
+/// another dialog, with Set Focal Point off, or where the source gives no depth.
+pub(crate) fn set_lens_blur_focal_point(app: &mut PhotocraftApp, id: DialogId, at: [f64; 2]) -> bool {
+    let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id) else { return false };
+    if dialog.key() != Some(rows::LENS_BLUR) || dialog.fields().bool(LENS_BLUR_SET_FOCAL_POINT) == Some(false) {
+        return false;
+    }
+    let Some(st) = app.session.active() else { return false };
+    let Some(focal) = lens_blur_focal_distance(&st.doc, st.active_layer, dialog.fields(), at) else { return false };
+    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return false };
+    dialog.set_field(LENS_BLUR_FOCAL_DISTANCE, FieldValue::Number(focal));
+    true
 }
 
 /// The held-OK check: Match Color's destination and Lens Blur's depth channel document captured at open still hold.
