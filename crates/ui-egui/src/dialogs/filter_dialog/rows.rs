@@ -148,6 +148,7 @@ fn lens_correction(params: &mut [Param]) {
             "edge" => tl!("Edge"),
             "distortion" => tl!("Remove Distortion"),
             "redCyan" => tl!("Fix Red/Cyan Fringe"),
+            "greenMagenta" => tl!("Fix Green/Magenta Fringe"),
             "blueYellow" => tl!("Fix Blue/Yellow Fringe"),
             "vignetteAmount" => tl!("Vignette Amount"),
             "vignetteMidpoint" => tl!("Vignette Midpoint"),
