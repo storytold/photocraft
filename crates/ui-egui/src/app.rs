@@ -352,6 +352,8 @@ impl PhotocraftApp {
         // The dialogs' last-used values the preferences still hold move to the framework's saved
         // memory before the first frame.
         app.framework.move_memories(&mut app.session);
+        // Window › Timeline › Enable Timeline Shortcut Keys: read once here, so the per-frame panel states do not.
+        panels::timeline_ui::restore_shortcut_keys(&mut app);
         // After the saved preferences, which say whether the set was already offered.
         kys_import::offer(&mut app);
         // File › Scripts › Script Events Manager: "Start Application".
