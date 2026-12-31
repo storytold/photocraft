@@ -333,6 +333,36 @@ const ROWS: &[Case] = &[
     )
     .by(Gesture::Drag),
     row("brush with Cmd: layer picker", Tool::Brush, Modifiers::COMMAND, Place::Image, Setup::Plain, Held::Nothing, Want::Menu("Layers")),
+    row(
+        "brush with Cmd: a right drag opens the layer picker (#35777)",
+        Tool::Brush,
+        Modifiers::COMMAND,
+        Place::Image,
+        Setup::Plain,
+        Held::Nothing,
+        Want::Menu("Layers"),
+    )
+    .by(Gesture::Drag),
+    row(
+        "brush with Shift: a right drag opens the brush mode menu (#35777)",
+        Tool::Brush,
+        Modifiers::SHIFT,
+        Place::Image,
+        Setup::Plain,
+        Held::Nothing,
+        Want::EditBrush,
+    )
+    .by(Gesture::Drag),
+    row(
+        "brush with Shift+Alt: the colour HUD drag opens no menu",
+        Tool::Brush,
+        Modifiers { alt: true, shift: true, ctrl: false, mac_cmd: false, command: false },
+        Place::Image,
+        Setup::Plain,
+        Held::Nothing,
+        Want::Nothing,
+    )
+    .by(Gesture::Drag),
     row("move: layer picker", Tool::Move, NO, Place::Image, Setup::Plain, Held::Nothing, Want::Menu("Layers")),
     row("move on a guide: guide menu", Tool::Move, NO, Place::Guide, Setup::Guide, Held::Nothing, Want::Menu("Guide")),
     row("move on a guide: a moved right-click opens the guide menu", Tool::Move, NO, Place::Guide, Setup::Guide, Held::Nothing, Want::Menu("Guide"))

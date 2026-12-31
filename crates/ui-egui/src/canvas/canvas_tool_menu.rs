@@ -3593,13 +3593,18 @@ impl From<ContextRequest> for Asked {
 /// A secondary press the tool did not take that came up after moving past the click distance. The tool host asks for
 /// the canvas menu only when such a press ends as a click; a right press here opens the menu however far it moved
 /// before the button came up (a high-DPI mouse's click, a drag that ends elsewhere). A press the tool or a stand-in
-/// took ran a gesture and asks for nothing; one made with a momentary tool held, or with a modifier held (the colour
-/// HUD's Shift+Alt drag), keeps the host's click rule.
+/// took ran a gesture and asks for nothing; one made with a momentary tool held, or with another modifier held (the
+/// colour HUD's Shift+Alt drag), keeps the host's click rule. The two menu gestures count as plain here: the layer list
+/// of Cmd (Ctrl) and the brush mode menu of Shift open after a move too, as a tablet's pen moves while it presses
+/// (#35777).
 fn refused_secondary_drag(ctx: &Context, app: &PhotocraftApp, canvas: &CanvasOutput, host: &ToolHostResponse) -> Option<Asked> {
     let PressPhase::Release { start, pos, click: false, .. } = canvas.press.phase else { return None };
-    let plain = craft::ui::runtime::pointer::mods(ctx) == Mods::NONE;
-    let refused = start.button == PointerButton::Secondary && plain && host.gesture.is_none() && app.canvas_tools.momentary.held().is_none();
-    refused.then_some(Asked { at: pos, mods: Mods::NONE, momentary: None, source: ContextSource::Pointer })
+    let mods = craft::ui::runtime::pointer::mods(ctx);
+    let tool = app.ui.tool;
+    let layer_list = mods.cmd && !mods.alt && !mods.shift && crate::layer_pick_ui::is_gesture(tool, mods);
+    let menu = mods == Mods::NONE || layer_list || crate::brush_mode_menu::is_gesture(tool, mods);
+    let refused = start.button == PointerButton::Secondary && menu && host.gesture.is_none() && app.canvas_tools.momentary.held().is_none();
+    refused.then_some(Asked { at: pos, mods, momentary: None, source: ContextSource::Pointer })
 }
 
 /// Takes an ordinary Eyedropper right-click in another document's tile without changing the active document.
