@@ -112,3 +112,58 @@ fn a_call_addressing_a_smart_object_is_refused_whatever_is_active_or_targeted() 
     assert!(e.contains("not available for smart objects"), "its pixels named: {e}");
     assert_eq!((count(&s), s.active().unwrap().history.past_len()), (0, past), "its pixels named: nothing was added");
 }
+
+/// With a smart object active and its pixels targeted, a call that names another target still runs: an alpha channel,
+/// or a pixel layer named with `"layer"`. The refusal judges the call's own target and layer.
+#[test]
+fn a_call_naming_a_channel_or_a_pixel_layer_runs_while_a_smart_object_is_active() {
+    let mut s = smart_session();
+    let smart = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let pixels = s.active().unwrap().active_layer.unwrap();
+    paint_square(&mut s);
+    s.execute("channel.new", json!({"name": "Alpha"})).unwrap();
+    s.execute("layer.select", json!({"layer": smart.0})).unwrap();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    assert!(!s.is_enabled(LENS), "the menu still judges the active smart object");
+    let past = s.active().unwrap().history.past_len();
+    s.execute(LENS, json!({"radius": 4, "target": {"channel": 0}})).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), past + 1, "the alpha channel was filtered");
+    s.execute(LENS, json!({"radius": 4, "layer": pixels.0})).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), past + 2, "the named pixel layer was filtered");
+    assert_eq!(smart_filter_count(&s), 0, "no smart filter was added");
+}
+
+/// A call naming a smart object is refused before a floating selection drops: the piece still floats and History is
+/// unchanged.
+#[test]
+fn a_refusal_leaves_a_floating_selection_floating() {
+    let mut s = smart_session();
+    let smart = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    paint_square(&mut s);
+    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
+    let past = s.active().unwrap().history.past_len();
+    let e = s.execute(LENS, json!({"radius": 4, "layer": smart.0})).unwrap_err().to_string();
+    assert!(e.contains("not available for smart objects"), "{e}");
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the piece still floats");
+    assert_eq!((smart_filter_count_of(&s, smart), s.active().unwrap().history.past_len()), (0, past), "nothing was added");
+}
+
+fn smart_filter_count_of(s: &crate::Session, id: photocraft_doc::LayerId) -> usize {
+    match &s.active().unwrap().doc.layer(id).unwrap().content {
+        LayerContent::Smart(sm) => sm.smart_filters.len(),
+        other => panic!("not smart: {}", other.kind_name()),
+    }
+}
+
+/// A grey square on the active layer.
+fn paint_square(s: &mut crate::Session) {
+    s.edit("square", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(2, 2, 14, 14), &[0.5, 0.5, 0.5, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+}

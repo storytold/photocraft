@@ -420,19 +420,57 @@ pub(crate) fn has_filterable_layer(s: &Session) -> std::result::Result<(), Strin
 /// already holds renders and edits without this check.
 pub(crate) fn lens_blur_enabled(s: &Session) -> std::result::Result<(), String> {
     has_filterable_layer(s)?;
-    lens_blur_not_on_smart_object(s)
+    lens_blur_not_on_smart_object(s, &Value::Null)
 }
 
-fn lens_blur_not_on_smart_object(s: &Session) -> std::result::Result<(), String> {
+/// The precondition of a Lens Blur call, and of Last Filter repeating one, judged on the call's own `params`: the target
+/// and the `"layer"` it names, not only the Channels panel and the active layer the menu reads. Checked when the call is
+/// admitted, so a refused call drops no floating selection. `None` for other commands.
+pub(crate) fn lens_blur_call_enabled(s: &Session, id: &str, params: &Value) -> Option<std::result::Result<(), String>> {
+    match id {
+        LENS_BLUR_ID => Some(has_filterable_layer(s).and_then(|()| lens_blur_not_on_smart_object(s, params))),
+        LAST_FILTER_ID if last_filter(s).is_some_and(|(last, _)| last == LENS_BLUR_ID) => Some(last_filter_enabled(s, params)),
+        _ => None,
+    }
+}
+
+fn lens_blur_not_on_smart_object(s: &Session, params: &Value) -> std::result::Result<(), String> {
     // Judged on the target the call runs with: a layer mask, filter mask, alpha channel or Quick Mask is not the smart
     // object's pixels (Last Filter after a Lens Blur on a targeted mask, as Lens Blur itself).
-    let target = crate::channel_cmds::target_of(&crate::channel_cmds::inject_target(s, "filter.blur.lensBlur", Value::Null));
-    if target != crate::channel_cmds::Target::Pixels {
+    let params = crate::channel_cmds::inject_target(s, LENS_BLUR_ID, params.clone());
+    if crate::channel_cmds::target_of(&params) != crate::channel_cmds::Target::Pixels {
         return Ok(());
     }
     let d = s.active().ok_or("no document open")?;
-    let on_smart_object = d.active_layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Smart(_)));
+    // The layer the call names, else the active one.
+    let layer = crate::commands::layer_param(s, &params).ok();
+    let on_smart_object = layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Smart(_)));
     if on_smart_object { Err(LENS_BLUR_SMART_REFUSAL.into()) } else { Ok(()) }
+}
+
+const LENS_BLUR_ID: &str = "filter.blur.lensBlur";
+const LAST_FILTER_ID: &str = "filter.lastFilter";
+
+/// Last Filter's precondition for a call with `params` ([`Value::Null`] for the menu): the filter it repeats can run.
+fn last_filter_enabled(s: &Session, params: &Value) -> std::result::Result<(), String> {
+    let last = last_filter(s);
+    if let Some((id, _)) = last.as_ref().filter(|(id, _)| id == crate::lens_cmds::LENS) {
+        let lens = crate::commands::find(id).ok_or("unknown saved filter")?;
+        return (lens.enabled)(s);
+    }
+    // RAW Develop refuses more document modes than the other filters do. The mode comes first:
+    // a Type layer's reason offers to rasterize it, for a filter that would then refuse.
+    if last.as_ref().is_some_and(|(id, _)| id == crate::lens_cmds::RAW) {
+        crate::lens_cmds::raw_mode(s)?;
+    }
+    // On every ink of a Multichannel document it runs where the filter it repeats does (#27246).
+    if !last.as_ref().is_some_and(|(id, p)| crate::channel_cmds::filters_every_ink(s, id, p)) {
+        has_filterable_layer(s)?;
+    }
+    if last.as_ref().is_some_and(|(id, _)| id == LENS_BLUR_ID) {
+        lens_blur_not_on_smart_object(s, params)?;
+    }
+    last.map(drop).ok_or_else(|| "no filter applied yet".into())
 }
 
 /// Why Lens Blur is refused on a smart object's pixels (#30688).
@@ -756,7 +794,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     // Lens Blur is no smart filter (#30688): refused on the smart object the call addresses, also one the call names
     // while another layer is active, or whose pixels it names while the Channels panel targets a channel. The menu
     // state judges the active layer and the panel's target (`lens_blur_enabled`).
-    if id == "filter.blur.lensBlur"
+    if id == LENS_BLUR_ID
         && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
         && s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| matches!(l.content, LayerContent::Smart(_)))
     {
@@ -1231,26 +1269,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &["Filter"],
             shortcut: Some("Cmd+Alt+F"),
             params: "{}",
-            enabled: |s| {
-                let last = last_filter(s);
-                if let Some((id, _)) = last.as_ref().filter(|(id, _)| id == crate::lens_cmds::LENS) {
-                    let lens = crate::commands::find(id).ok_or("unknown saved filter")?;
-                    return (lens.enabled)(s);
-                }
-                // RAW Develop refuses more document modes than the other filters do. The mode comes first:
-                // a Type layer's reason offers to rasterize it, for a filter that would then refuse.
-                if last.as_ref().is_some_and(|(id, _)| id == crate::lens_cmds::RAW) {
-                    crate::lens_cmds::raw_mode(s)?;
-                }
-                // On every ink of a Multichannel document it runs where the filter it repeats does (#27246).
-                if !last.as_ref().is_some_and(|(id, p)| crate::channel_cmds::filters_every_ink(s, id, p)) {
-                    has_filterable_layer(s)?;
-                }
-                if last.as_ref().is_some_and(|(id, _)| id == "filter.blur.lensBlur") {
-                    lens_blur_not_on_smart_object(s)?;
-                }
-                last.map(drop).ok_or_else(|| "no filter applied yet".into())
-            },
+            enabled: |s| last_filter_enabled(s, &Value::Null),
             run: |s, p| {
                 let (id, params) = repeat_last_filter(s, "filter.lastFilter", p).ok_or_else(|| EngineError::Other("no filter applied yet".into()))?;
                 let spec = crate::commands::find(&id).ok_or_else(|| EngineError::Other("unknown saved filter".into()))?;
