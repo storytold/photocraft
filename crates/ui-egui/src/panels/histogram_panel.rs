@@ -3,7 +3,7 @@
 //! dragged tonal range, the cached-data warning and Uncached Refresh, and the adjusted histogram
 //! over the original while an adjustment previews.
 //!
-//! Histograms are counted off the UI thread (`tone::compute_histograms_at`) for the document
+//! Histograms are counted off the UI thread (`tone::compute_panel_histograms`) for the document
 //! revision, source, selection and preview they describe, and kept until one of those changes;
 //! the panel shows the last one with the cached-data warning until the new one lands. Like
 //! Photoshop's panel it follows the selection (`tone::HistScope::Selection`): a selection change
@@ -526,7 +526,7 @@ fn spawn(app: &mut PhotocraftApp, doc: Arc<Document>, key: HistKey, source: Hist
             .name("histogram".into())
             .spawn(move || {
                 let t0 = crate::gpu_canvas::now_ms();
-                let h = Arc::new(tone::compute_histograms_at(&doc, source, space, HistScope::Selection, key.max_level));
+                let h = Arc::new(tone::compute_panel_histograms(&doc, source, space, key.max_level));
                 let _ = tx.send((key, crate::gpu_canvas::now_ms() - t0, h));
             })
             .is_ok()
@@ -535,7 +535,7 @@ fn spawn(app: &mut PhotocraftApp, doc: Arc<Document>, key: HistKey, source: Hist
     let spawned = false;
     if !spawned {
         let t0 = crate::gpu_canvas::now_ms();
-        let h = Arc::new(tone::compute_histograms_at(&doc, source, space, HistScope::Selection, key.max_level));
+        let h = Arc::new(tone::compute_panel_histograms(&doc, source, space, key.max_level));
         let _ = tx.send((key, crate::gpu_canvas::now_ms() - t0, h));
     }
     app.hist_job = Some((key, rx));
@@ -766,3 +766,7 @@ pub fn inspect(app: &PhotocraftApp) -> Value {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "histogram_cmyk_inks_tests.rs"]
+mod histogram_cmyk_inks_tests;

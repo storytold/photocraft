@@ -246,6 +246,56 @@ pub fn compute_histograms_at(doc: &Document, source: HistSource, space: ToneSpac
     Histograms { tag: tag(source, space, scope, sel_tag), ch: h, lum, level, pixel_count: pixels }
 }
 
+/// What the Histogram panel shows: the selected pixels at cache level `max_level` or below. In a CMYK document the ink
+/// channels count the inks it holds, not inks worked out from the colours on screen, and the CMYK channel pools the four
+/// of them (#30364). The tone editors keep [`compute_histograms`].
+pub(crate) fn compute_panel_histograms(doc: &Document, source: HistSource, space: ToneSpace, max_level: u32) -> Histograms {
+    let mut h = compute_histograms_at(doc, source, space, HistScope::Selection, max_level);
+    if space != ToneSpace::Cmyk {
+        return h;
+    }
+    // A stack the ink compositor can't mix keeps the inks of its colours.
+    if let Some(inks) = ink_bins(doc, source, max_level) {
+        for (channel, ink) in h.ch.iter_mut().skip(1).zip(inks) {
+            *channel = ink;
+        }
+    }
+    let mut pooled = [0u32; 256];
+    for channel in h.ch.iter().skip(1) {
+        for (sum, n) in pooled.iter_mut().zip(channel) {
+            *sum = sum.saturating_add(*n);
+        }
+    }
+    if let Some(composite) = h.ch.first_mut() {
+        *composite = pooled;
+    }
+    h
+}
+
+/// One histogram per ink (255 = no ink) of the pixels [`composite_bins`] counts for the panel, read before they turn into
+/// display colours; `None` when the document isn't composited on its inks.
+fn ink_bins(doc: &Document, source: HistSource, max_level: u32) -> Option<[[u32; 256]; 4]> {
+    let Counted { doc, sel, region, .. } = counted(doc, source, HistScope::Selection, max_level);
+    let mut bins = [[0u32; 256]; 4];
+    let _ = photocraft_compose::cmyk::render_cmyk_bands(&doc, region, 0, |band| -> Result<(), ()> {
+        let w = band.rect.width().max(1) as usize;
+        for (i, [c, m, y, k, a]) in band.px.into_iter().enumerate() {
+            let kept = sel.as_ref().is_none_or(|s| s.sample_channel(band.rect.x0 + (i % w) as i32, band.rect.y0 + (i / w) as i32, 0) >= 0.5);
+            // Skips NaN alpha too.
+            if !kept || a.is_nan() || a <= 0.0 {
+                continue;
+            }
+            for (channel, ink) in bins.iter_mut().zip([c, m, y, k]) {
+                if let Some(n) = channel.get_mut(((1.0 - ink.clamp(0.0, 1.0)) * 255.0).round() as usize) {
+                    *n = n.saturating_add(1);
+                }
+            }
+        }
+        Ok(())
+    })?;
+    Some(bins)
+}
+
 /// The largest document counted pixel by pixel at the automatic cache level. The web build counts
 /// on the UI thread (it has no worker threads), so it reduces documents a quarter that size.
 fn exact_limit() -> u64 {
@@ -284,36 +334,7 @@ fn proxy_factor(doc: &Document, level: u32) -> u32 {
 /// same full composite). Larger ones count a nearest-neighbour proxy composite of about the old
 /// thumbnail's work: it only holds values the layers have.
 fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: HistScope, max_level: u32, h: &mut [[u32; 256]], pixels: &mut u64) -> u32 {
-    let mut d = doc.clone();
-    match source {
-        HistSource::BelowLayer(hide) => {
-            if let Some(l) = d.layer_mut(hide) {
-                l.visible = false;
-            }
-        }
-        HistSource::Layer(id) => {
-            isolate(&mut d.layers, id);
-        }
-        HistSource::UpTo(id) => {
-            hide_above(&mut d.layers, id);
-        }
-        HistSource::Channel { .. } | HistSource::Colors { .. } => {}
-    }
-    let sel = match scope {
-        HistScope::WholeInput => None,
-        HistScope::Selection => d.selection.clone(),
-    };
-    // A proxy can stand in only when there is no selection mask to sample.
-    let level = if sel.is_some() { 1 } else { cache_level(&d, max_level) };
-    let d = if level > 1 { photocraft_compose::proxy::proxy_document(&d, proxy_factor(&d, level)) } else { d };
-    // A selection whose default reads as unselected (marquee/lasso masks) can only pass the
-    // ≥ ½ threshold inside its content bounds, so composite just that region: a fraction of
-    // the canvas for a small selection. An inverted selection (default selected) still scans
-    // the whole canvas; an empty selection counts nothing.
-    let region = match &sel {
-        Some(m) if m.default_pixel().iter().all(|&v| v < 0.5) => m.content_bounds().intersect(&d.bounds()),
-        _ => d.bounds(),
-    };
+    let Counted { doc: d, sel, level, region } = counted(doc, source, scope, max_level);
     if region.is_empty() {
         return level;
     }
@@ -360,6 +381,49 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
         Ok(())
     });
     level
+}
+
+/// What a composite histogram counts: the document as its source shows it, or the proxy that stands in for it, the
+/// selection that masks it, its cache level and the part of the canvas that can count.
+struct Counted {
+    doc: Document,
+    sel: Option<photocraft_raster::Surface>,
+    level: u32,
+    region: photocraft_geom::Rect,
+}
+
+fn counted(doc: &Document, source: HistSource, scope: HistScope, max_level: u32) -> Counted {
+    let mut d = doc.clone();
+    match source {
+        HistSource::BelowLayer(hide) => {
+            if let Some(l) = d.layer_mut(hide) {
+                l.visible = false;
+            }
+        }
+        HistSource::Layer(id) => {
+            isolate(&mut d.layers, id);
+        }
+        HistSource::UpTo(id) => {
+            hide_above(&mut d.layers, id);
+        }
+        HistSource::Channel { .. } | HistSource::Colors { .. } => {}
+    }
+    let sel = match scope {
+        HistScope::WholeInput => None,
+        HistScope::Selection => d.selection.clone(),
+    };
+    // A proxy can stand in only when there is no selection mask to sample.
+    let level = if sel.is_some() { 1 } else { cache_level(&d, max_level) };
+    let d = if level > 1 { photocraft_compose::proxy::proxy_document(&d, proxy_factor(&d, level)) } else { d };
+    // A selection whose default reads as unselected (marquee/lasso masks) can only pass the
+    // ≥ ½ threshold inside its content bounds, so composite just that region: a fraction of
+    // the canvas for a small selection. An inverted selection (default selected) still scans
+    // the whole canvas; an empty selection counts nothing.
+    let region = match &sel {
+        Some(m) if m.default_pixel().iter().all(|&v| v < 0.5) => m.content_bounds().intersect(&d.bounds()),
+        _ => d.bounds(),
+    };
+    Counted { doc: d, sel, level, region }
 }
 
 /// Bin- and pixel-wise sum of two partial counts (saturating: a hostile canvas can exceed
