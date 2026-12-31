@@ -677,6 +677,8 @@ pub struct PhotocraftApp {
     pub(crate) system_picks: dialogs::system_color_picker::SystemPicks,
     /// The screen-colour pick in progress (`screen_picker`).
     pub(crate) screen_pick: craft::color_ui::ui::ScreenPick,
+    /// An in-window release sample waiting for its owner: (owner key, target hash, colour).
+    pub(crate) screen_pick_sample: Option<(u64, u64, craft::theme::Srgba)>,
     /// Bumped when `screen_pick` starts, finishes or records an in-window sample so memoized regions take the result.
     pub(crate) screen_pick_revision: u64,
     /// Select and Mask / Content-Aware Fill / Liquify / Gallery / Vanishing Point sessions.

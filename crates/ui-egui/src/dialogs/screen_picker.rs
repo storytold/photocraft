@@ -3,7 +3,7 @@
 //! capture windows, the loupe and the pixel mapping are the framework's
 //! (`craft::color_ui::ui::{ScreenPick, ScreenColorPicker}`).
 use crate::PhotocraftApp;
-use craft::color_ui::ui::{ScreenColorPicker, ScreenPickGesture, ScreenPickerWords};
+use craft::color_ui::ui::{ScreenColorPicker, ScreenPick, ScreenPickGesture, ScreenPickerWords};
 use craft::theme::Srgba;
 use craft::ui::runtime::env::Env;
 use egui::Context;
@@ -31,6 +31,9 @@ pub(crate) fn version(app: &PhotocraftApp) -> (u64, bool) {
 pub fn tick(app: &mut PhotocraftApp, ctx: &Context) -> bool {
     let was_busy = app.screen_pick.busy();
     let target = target_hash(app);
+    if app.screen_pick_sample.is_some_and(|(_, for_target, _)| for_target != target) {
+        app.screen_pick_sample = None;
+    }
     match &app.services.screen_capture {
         Some(make) => app.screen_pick.tick_with(ctx, target, &|| make()),
         None => app.screen_pick.tick(ctx, target),
@@ -52,11 +55,11 @@ pub fn hold(app: &mut PhotocraftApp, ctx: &Context, owner: impl Hash, gesture: S
     app.screen_pick.set_monitor(&app.session.color().monitor());
     let sampled = app.screen_pick.hold(ctx, &owner, gesture);
     if released && let Some(color) = sampled {
-        app.screen_pick.arm(&owner);
-        app.screen_pick.answer(&owner, color);
+        app.screen_pick_sample = Some((ScreenPick::key(&owner), target_hash(app), color));
         app.screen_pick_revision = app.screen_pick_revision.wrapping_add(1);
         ctx.request_repaint();
     } else if !was_busy && app.screen_pick.busy() {
+        app.screen_pick_sample = None;
         app.screen_pick_revision = app.screen_pick_revision.wrapping_add(1);
         ctx.request_repaint();
     }
@@ -65,6 +68,15 @@ pub fn hold(app: &mut PhotocraftApp, ctx: &Context, owner: impl Hash, gesture: S
 
 /// The colour `owner`'s pick ended with, once; another owner gets nothing.
 pub fn take(app: &mut PhotocraftApp, owner: impl Hash) -> Option<Srgba> {
+    let key = ScreenPick::key(&owner);
+    if let Some((sample_owner, for_target, color)) = app.screen_pick_sample {
+        if for_target != target_hash(app) {
+            app.screen_pick_sample = None;
+        } else if sample_owner == key {
+            app.screen_pick_sample = None;
+            return Some(color);
+        }
+    }
     app.screen_pick.take(owner)
 }
 
@@ -77,6 +89,7 @@ pub fn busy(app: &PhotocraftApp) -> bool {
 pub fn cancel(app: &mut PhotocraftApp) {
     let was_busy = app.screen_pick.busy();
     app.screen_pick.cancel();
+    app.screen_pick_sample = None;
     if was_busy && !app.screen_pick.busy() {
         app.screen_pick_revision = app.screen_pick_revision.wrapping_add(1);
     }

@@ -547,3 +547,75 @@ fn screen_picker_hold_queues_sample_only_on_in_window_release() {
     );
     assert!(crate::screen_picker::take(h.state_mut(), ("pen-bar", craft::draw::ui::shape::ShapePaint::Fill)).is_none(), "queued sample is consumed once");
 }
+
+/// #35685: an in-window release queues its sample for the document/layer active at release; if
+/// another document becomes active before the owner takes it, the sample is dropped and does not
+/// edit the new document's selected shape.
+#[test]
+fn screen_picker_in_window_release_sample_is_dropped_when_document_changes() {
+    use egui::{Color32, ColorImage, Event, PointerButton, ViewportCommand, ViewportId, pos2};
+
+    let mut h = shape_bar();
+    // Create a second document B with its own shape layer, then switch back to document A.
+    h.state_mut().run("file.new", json!({"width": 200, "height": 150})).unwrap();
+    square(&mut h);
+    let doc_b_fill_before = color_of(the_shape(&h).fill.as_ref().expect("doc B shape has a fill"));
+    assert!(h.state_mut().session.set_active(0));
+
+    chip(&h, "Fill:").click();
+    h.run_steps(3);
+    let button = h.get_by_label("Sample color from the screen").rect().center();
+    let drag_a = button + vec2(40.0, 40.0);
+    let ctx = h.ctx.clone();
+    let size = vec2(1800.0, 700.0);
+    let mut time = 10.0;
+    let mut step = |app: &mut PhotocraftApp, events: Vec<Event>| {
+        time += 0.25;
+        let rect = egui::Rect::from_min_size(pos2(0.0, 0.0), size);
+        let mut raw = egui::RawInput { screen_rect: Some(rect), time: Some(time), events, ..Default::default() };
+        let vp = raw.viewports.entry(ViewportId::ROOT).or_default();
+        vp.inner_rect = Some(rect);
+        vp.native_pixels_per_point = Some(1.0);
+        let mut out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                crate::screen_picker::tick(app, ui.ctx());
+                app.framework.windows.note_main(ui);
+                let tool = app.ui.tool;
+                ui.horizontal(|ui| super::options_bar(app, ui, tool));
+                crate::dialogs::run(app, ui);
+            });
+        });
+        out.textures_delta.clear();
+        out
+    };
+
+    // Press, drag inside the window to capture a green frame, then release over document A.
+    let _ = step(
+        h.state_mut(),
+        vec![Event::PointerMoved(button), Event::PointerButton { pos: button, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }],
+    );
+    let out = step(h.state_mut(), vec![Event::PointerMoved(drag_a)]);
+    if let Some(vp) = out.viewport_output.get(&ViewportId::ROOT) {
+        for cmd in &vp.commands {
+            if let ViewportCommand::Screenshot(cb) = cmd {
+                cb.clone().complete(std::sync::Arc::new(ColorImage::filled([1800, 700], Color32::from_rgb(20, 180, 90))));
+            }
+        }
+    }
+    let fill_default_before = h.state().ui.tool_options.shape_fill_color;
+    let _ = step(h.state_mut(), vec![Event::PointerButton { pos: drag_a, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+
+    // Switch to document B before the next pass consumes the queued sample.
+    assert!(h.state_mut().session.set_active(1));
+    let _ = step(h.state_mut(), Vec::new());
+
+    let doc_b_fill_after = color_of(the_shape(&h).fill.as_ref().expect("doc B shape still has a fill"));
+    assert_eq!(doc_b_fill_after, doc_b_fill_before, "in-window sample from doc A must not edit doc B's selected shape");
+    assert_eq!(h.state().ui.tool_options.shape_fill_color, fill_default_before, "dropped sample must not update the Pen fill default");
+    // Switching back to doc A must not resurrect the dropped sample.
+    assert!(h.state_mut().session.set_active(0));
+    assert!(
+        crate::screen_picker::take(h.state_mut(), ("pen-bar", craft::draw::ui::shape::ShapePaint::Fill)).is_none(),
+        "dropped sample stays gone after returning to doc A"
+    );
+}
