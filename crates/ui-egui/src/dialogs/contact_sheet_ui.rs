@@ -5,7 +5,8 @@
 //! of them are kept in the shape the dialog shows and turned into the command's at OK ([`command_params`]): the
 //! resolution's unit (the command takes pixels/inch), Bit Depth (`"8"` or `"16"`) and Place (`"across"` or `"down"`).
 //! Load…, Save… and Reset… in the footer read and write the values as a settings file and restore the defaults
-//! (#13698).
+//! (#13698). Use picks the source (#13686, [`sources`]): a folder, a list of files and open documents, or every open
+//! document.
 
 use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::patterns::form_dialogs::{CustomContext, DialogFields, FieldValue, HostedParamDialog, NumberUnit, Param, ParamKind, ParamResult};
@@ -39,7 +40,7 @@ const KEPT_TEXT: [&str; 2] = ["input", "font"];
 /// The rows of the dialog. They open with the values of the last OK (#13695); a fresh dialog has no folder chosen
 /// (#13692): not the working folder, nor that of the document in front.
 pub(crate) fn rows(app: &PhotocraftApp) -> Vec<Param> {
-    let rows = build(&app.session.prefs().dialogs.get(COMMAND).cloned().unwrap_or_default());
+    let rows = build_for(&app.session.prefs().dialogs.get(COMMAND).cloned().unwrap_or_default(), &sources::open_documents(app));
     // The caption size row is the dialog's own, which the form's memory leaves out: it opens with the last OK's.
     let Some(size) = app.ctx().data(|data| data.get_temp::<f64>(last_font_size_id())) else { return rows };
     rows.into_iter().map(|row| if row.key == "fontSize" { row.opens_with(FieldValue::Number(size)) } else { row }).collect()
@@ -48,6 +49,11 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<Param> {
 /// The rows over the folder and font `saved` keeps (`Null`: the defaults). The defaults are the reference ones (#13685):
 /// 8 x 10 in at 300 ppi, shown in cm and pixels/cm, flattened.
 fn build(saved: &Value) -> Vec<Param> {
+    build_for(saved, &[])
+}
+
+/// [`build`] over the open documents `open`: with one, Use offers Open Documents (#13686).
+fn build_for(saved: &Value, open: &[sources::OpenDocument]) -> Vec<Param> {
     let kept = |key: &str, default: &str| saved.get(key).and_then(Value::as_str).unwrap_or(default).to_owned();
     let font = kept("font", photocraft_text::fonts::DEFAULT_FAMILY);
     let resolution = vec![
@@ -56,13 +62,20 @@ fn build(saved: &Value) -> Vec<Param> {
     ];
     vec![
         Param::section(tl!("Source Images")),
-        Param::new("input", tl!("Input"), ParamKind::text(kept("input", ""))).browse(PathKind::Folder).hint(tl!("[Select Image Folder]")),
+        sources::use_row(!open.is_empty()),
+        Param::new("input", tl!("Input"), ParamKind::text(kept("input", "")))
+            .browse(PathKind::Folder)
+            .hint(tl!("[Select Image Folder]"))
+            .visible_when(sources::USE, "folder"),
         // The folder, then Include Subfolders (on) and, right below it, Group Images by Folder (off, greyed while
         // Include Subfolders is off).
-        Param::new("includeSubfolders", tl!("Include Subfolders"), ParamKind::bool(true)),
+        Param::new("includeSubfolders", tl!("Include Subfolders"), ParamKind::bool(true)).visible_when(sources::USE, "folder"),
         Param::new("groupByFolder", tl!("Group Images by Folder"), ParamKind::bool(false))
             .enabled_when("includeSubfolders", true)
-            .tooltip(tl!("Images in subfolders will start on a new Contact Sheet")),
+            .tooltip(tl!("Images in subfolders will start on a new Contact Sheet"))
+            .visible_when(sources::USE, "folder"),
+        sources::files_row(open.to_vec()),
+        sources::count_row(open.len()),
         Param::section(tl!("Document")),
         Param::new("units", tl!("Units"), ParamKind::choice(opts(&UNITS), Some("cm".into()))),
         Param::custom(UNITS_SHOWN, Label::Empty, units_row).full_width(),
@@ -90,12 +103,16 @@ fn build(saved: &Value) -> Vec<Param> {
 }
 
 /// The `ParamFamily::check` of the dialog: OK without a folder shows [`NO_FOLDER_ALERT`] over the dialog, which stays
-/// open with its values. A folder that holds no images or is gone still reaches the command and gets its error.
+/// open with its values. A folder that holds no images or is gone still reaches the command and gets its error. With
+/// Use: Files an empty list is asked for the same way ([`sources::NO_FILES_ALERT`]); Use: Open Documents needs nothing.
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
-    if result.fields.text("input").is_some_and(|dir| !dir.is_empty()) {
-        return Ok(());
-    }
-    let message = tl!(NO_FOLDER_ALERT);
+    let message = match result.fields.text(sources::USE) {
+        Some("openDocuments") => return Ok(()),
+        Some("files") if !sources::listed(&result.fields).is_empty() => return Ok(()),
+        Some("files") => tl!(sources::NO_FILES_ALERT),
+        _ if result.fields.text("input").is_some_and(|dir| !dir.is_empty()) => return Ok(()),
+        _ => tl!(NO_FOLDER_ALERT),
+    };
     // Repeated confirms (automation) keep one alert.
     crate::dialogs::alerts::alert(app, message);
     Err(Label::from(message))
@@ -442,8 +459,9 @@ fn unit_of(units: &str) -> Unit {
 }
 
 /// The dialog's values as the command takes them: the resolution in pixels/inch without its unit, `depth` a number
-/// and Place as `placeAcrossFirst`.
+/// and Place as `placeAcrossFirst`, and the sources of the Use shown ([`sources::command_params`]).
 pub(crate) fn command_params(map: &mut Map<String, Value>) {
+    sources::command_params(map);
     map.remove("resolution.unit");
     map.remove(UNITS_SHOWN);
     if let Some(depth) = map.get("depth").and_then(Value::as_str).and_then(|d| d.parse::<u64>().ok()) {
@@ -456,6 +474,9 @@ pub(crate) fn command_params(map: &mut Map<String, Value>) {
 
 #[path = "contact_sheet_settings_file.rs"]
 mod settings_file;
+
+#[path = "contact_sheet_sources.rs"]
+mod sources;
 
 /// The footer buttons after OK and Cancel, as `(action, label)`.
 pub(crate) fn footer_buttons() -> Vec<(String, FooterButton)> {
@@ -512,6 +533,7 @@ pub(crate) fn footer(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId,
             ask_reset(app, id, opens(ctx));
             Ok(Value::Null)
         }
+        sources::BROWSE | sources::ADD_OPEN => sources::action(app, id, action),
         _ => Ok(Value::Null),
     };
     if let Err(e) = outcome
@@ -527,16 +549,22 @@ fn settings_text(app: &PhotocraftApp, id: DialogId) -> Option<String> {
     Some(settings_file::write(&file_values(fields), &settings_file::Stamp::now()))
 }
 
-/// The dialog's values in the settings file's shape: the command's, with the resolution's unit.
+/// The dialog's values in the settings file's shape: the command's, with the resolution's unit. The file holds the
+/// folder whatever Use shows: a list of files and the open documents are not settings.
 fn file_values(fields: &DialogFields) -> Map<String, Value> {
     let mut map = match serde_json::to_value(fields) {
         Ok(Value::Object(map)) => map,
         _ => Map::new(),
     };
     let unit = map.get(settings_file::RES_UNIT).cloned();
+    let folder = map.get("input").cloned();
     command_params(&mut map);
     if let Some(unit) = unit {
         map.insert(settings_file::RES_UNIT.into(), unit);
+    }
+    map.remove("useOpenDocuments");
+    if let Some(folder) = folder {
+        map.insert("input".into(), folder);
     }
     map
 }
@@ -622,6 +650,10 @@ pub(crate) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut 
 #[cfg(test)]
 #[path = "contact_sheet_layout_tests.rs"]
 mod contact_sheet_layout_tests;
+
+#[cfg(test)]
+#[path = "contact_sheet_sources_ui_tests.rs"]
+mod contact_sheet_sources_ui_tests;
 
 #[cfg(test)]
 #[path = "contact_sheet_ok_validation_tests.rs"]

@@ -1168,8 +1168,13 @@ fn units_px(v: f64, unit: &str, res: f64) -> f64 {
 /// by name, bounded as Batch's walk is ([`list_images_tree`]: depth and file limits, a folder
 /// reached twice through a link walked once). `groupByFolder` (default off) makes each folder
 /// that has images its own list, so it starts on a new sheet. An array `input` is one list in its
-/// own order, whatever the two flags say.
-fn contact_sheet_sources(p: &Value, cmd: &str) -> Result<Vec<Vec<String>>> {
+/// own order, whatever the two flags say: each entry a file path or an open document,
+/// `{"document": index}` (its tab position, from 0) or `{"documentId": id}` (#13686). With
+/// `useOpenDocuments` every open document comes first, in tab order, and `input` may be left out.
+///
+/// Open documents are copied here, before the first sheet is made: the sheets of the run are never
+/// its sources, and an entry that names no open document is an error before anything is made.
+fn contact_sheet_sources(s: &Session, p: &Value, cmd: &str) -> Result<Vec<Vec<SheetSource>>> {
     let flag = |key: &str, default: bool| match p.get(key) {
         None | Some(Value::Null) => Ok(default),
         Some(Value::Bool(b)) => Ok(*b),
@@ -1177,16 +1182,92 @@ fn contact_sheet_sources(p: &Value, cmd: &str) -> Result<Vec<Vec<String>>> {
     };
     let subfolders = flag("includeSubfolders", true)?;
     let by_folder = flag("groupByFolder", false)?;
-    match p.get("input").or_else(|| p.get("files")) {
-        Some(Value::Array(a)) => Ok(vec![a.iter().filter_map(Value::as_str).map(str::to_string).collect()]),
+    let open = flag("useOpenDocuments", false)?;
+    let files = |paths: Vec<String>| paths.into_iter().map(SheetSource::File).collect::<Vec<_>>();
+    let mut groups = match p.get("input").or_else(|| p.get("files")) {
+        Some(Value::Array(a)) => vec![a.iter().enumerate().map(|(i, entry)| SheetSource::of_entry(s, entry, i, cmd)).collect::<Result<Vec<_>>>()?],
         Some(Value::String(dir)) if subfolders => {
             let tree = list_images_tree(dir, "", cmd)?;
-            let paths = |run: &[crate::file_cmds::BatchInput]| run.iter().map(|i| i.path.clone()).collect::<Vec<_>>();
+            let paths = |run: &[crate::file_cmds::BatchInput]| files(run.iter().map(|i| i.path.clone()).collect());
             // The walk lists each folder's files together, so a folder is one run of `rel_dir`.
-            Ok(if by_folder { tree.chunk_by(|a, b| a.rel_dir == b.rel_dir).map(paths).collect() } else { vec![paths(&tree)] })
+            if by_folder { tree.chunk_by(|a, b| a.rel_dir == b.rel_dir).map(paths).collect() } else { vec![paths(&tree)] }
         }
-        Some(Value::String(dir)) => Ok(vec![list_images(dir)?]),
-        _ => Err(bad(cmd, "missing \"input\" (a folder or an array of files)")),
+        Some(Value::String(dir)) => vec![files(list_images(dir)?)],
+        None | Some(Value::Null) if open => Vec::new(),
+        _ => return Err(bad(cmd, "missing \"input\" (a folder or an array of files and open documents), or \"useOpenDocuments\": true")),
+    };
+    if open {
+        let documents = s.documents().iter().map(|d| SheetSource::open(&d.doc));
+        match groups.first_mut() {
+            Some(first) => {
+                first.splice(0..0, documents);
+            }
+            None => groups.push(documents.collect()),
+        }
+    }
+    Ok(groups)
+}
+
+/// One image of a Contact Sheet II run: a file read when its cell comes up, or an open document as it was when the
+/// run started (#13686), saved or not.
+enum SheetSource {
+    File(String),
+    Open { name: String, doc: Box<photocraft_doc::Document> },
+}
+
+impl SheetSource {
+    fn open(doc: &photocraft_doc::Document) -> Self {
+        SheetSource::Open { name: doc.name.clone(), doc: Box::new(doc.clone()) }
+    }
+
+    /// Entry `at` of an array `input`: a path, `{"document": index}` or `{"documentId": id}` (the id `inspect`
+    /// reports, as a string or a number). Anything else, and a reference to no open document, is an error.
+    fn of_entry(s: &Session, entry: &Value, at: usize, cmd: &str) -> Result<Self> {
+        let unknown = || bad(cmd, format!("\"input\"[{at}]: {entry} is not an open document"));
+        match entry {
+            Value::String(path) => Ok(SheetSource::File(path.clone())),
+            Value::Object(reference) if reference.len() == 1 => {
+                let found = if let Some(index) = reference.get("document") {
+                    let index = index.as_u64().and_then(|i| usize::try_from(i).ok()).ok_or_else(unknown)?;
+                    s.documents().get(index)
+                } else if let Some(id) = reference.get("documentId") {
+                    let id = id.as_u64().or_else(|| id.as_str().and_then(|id| id.parse().ok())).ok_or_else(unknown)?;
+                    s.documents().iter().find(|d| d.doc.id.0 == id)
+                } else {
+                    None
+                };
+                Ok(SheetSource::open(&found.ok_or_else(unknown)?.doc))
+            }
+            _ => Err(bad(cmd, format!("\"input\"[{at}]: {entry} is neither a file path nor {{\"document\": index}} or {{\"documentId\": id}}"))),
+        }
+    }
+
+    /// What the reply's `errors` and `captionWarnings` name the image by: the path, or the document's name.
+    fn id(&self) -> &str {
+        match self {
+            SheetSource::File(path) => path,
+            SheetSource::Open { name, .. } => name,
+        }
+    }
+
+    /// The caption: the file's name, or the document's name as its tab shows it.
+    fn caption(&self) -> String {
+        match self {
+            SheetSource::File(path) => file_name(path),
+            SheetSource::Open { name, .. } => name.clone(),
+        }
+    }
+
+    fn is_file(&self) -> bool {
+        matches!(self, SheetSource::File(_))
+    }
+
+    /// The image: the file read and imported, or the copy of the open document.
+    fn read(&self) -> Result<photocraft_doc::Document> {
+        match self {
+            SheetSource::File(path) => read_file(path).and_then(|bytes| import(&file_name(path), &bytes)),
+            SheetSource::Open { doc, .. } => Ok((**doc).clone()),
+        }
     }
 }
 
@@ -1239,7 +1320,7 @@ fn contact_sheet_finish(s: &mut Session, flatten: bool) -> Result<()> {
 
 fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.automate.contactSheetII";
-    let groups = contact_sheet_sources(p, cmd)?;
+    let groups = contact_sheet_sources(s, p, cmd)?;
     if groups.iter().all(Vec::is_empty) {
         return Err(bad(cmd, "no images to place"));
     }
@@ -1313,9 +1394,9 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
             docs.push(s.active_index().ok_or(EngineError::NoDocument)?);
             on_sheet = 0;
         }
-        for path in group {
-            let source = read_file(path).and_then(|bytes| import(&file_name(path), &bytes));
-            let src = match source {
+        for source in group {
+            let path = source.id();
+            let src = match source.read() {
                 Ok(src) => src,
                 Err(e) => {
                     errors.push(json!({"file": path, "error": e.to_string()}));
@@ -1335,10 +1416,10 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
             let (c, r) = if across { (k % cols, k / cols) } else { (k / rows, k % rows) };
             let x0 = f64::from(c) * cell_w + ix;
             let y0 = f64::from(r) * cell_h + iy;
-            let label = stem(path);
+            let label = stem(&source.caption());
             let caption_layout = if caption {
                 let baseline = y0 + box_h + caption_px * 0.72;
-                let filename = file_name(path);
+                let filename = source.caption();
                 let mut text = json!({"x": x0 + box_w / 2.0, "y": baseline, "text": filename, "font": font, "size": font_pt, "align": "center", "color": [0.0, 0.0, 0.0], "name": filename});
                 if let Some(style) = &font_style {
                     text["fontStyle"] = json!(style);
@@ -1373,40 +1454,46 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
             });
             let thumb = (|| -> Result<(photocraft_doc::Surface, i32, i32)> {
                 let mut src = src;
-                crate::file_cmds::tag_exr_colorspace(s, &file_name(path), &mut src);
+                // A file is read as File › Open reads it. An open document is already in its own profile (#13686).
+                let file = source.is_file();
+                if file {
+                    crate::file_cmds::tag_exr_colorspace(s, &file_name(path), &mut src);
+                }
                 // As File › Open: an untagged file is in the working space of its mode. The
                 // built-in profile is the fallback when the file's own profile cannot be linked.
                 let embedded = src.icc_profile.take();
                 let builtin = crate::color_cmds::composite_profile(&src);
                 src.icc_profile = embedded;
-                // As File › Open: an untagged RGB file whose EXIF ColorSpace says sRGB is sRGB,
-                // unless Ignore EXIF Profile Tag is set.
-                let exif_srgb = crate::color_cmds::mode_space(src.mode) == craft_cms::ColorSpace::Rgb
-                    && !s.prefs().file_handling.ignore_exif_profile_tag
-                    && src.icc_profile.is_none()
-                    && src.metadata.exif.as_deref().and_then(|e| photocraft_codecs::exif_color_space(e)) == Some(photocraft_codecs::EXIF_COLOR_SPACE_SRGB);
-                if exif_srgb {
-                    src.icc_profile = Some(craft_cms::Builtin::Srgb.profile().to_bytes());
-                }
-                let own = src
-                    .icc_profile
-                    .as_ref()
-                    .and_then(|b| crate::color_cmds::profile_from_bytes(b).ok())
-                    .filter(|p| p.color_space == crate::color_cmds::mode_space(src.mode));
-                let off = s.color().settings.policy(src.mode) == crate::color_cmds::Policy::Off;
-                s.color().await_working(None, src.mode);
-                let working = s.color().working(src.mode);
-                match own {
-                    // Off discards a profile other than the working one; 32-bit linear files keep theirs.
-                    Some(own) if off && !own.same_colors(&working) => {
-                        let linear = src.depth == photocraft_color::SampleType::F32
-                            && (own.same_colors(craft_cms::Builtin::LinearSrgb.profile()) || own.same_colors(craft_cms::builtin::linear_gray()));
-                        if !linear {
-                            src.icc_profile = None;
-                        }
+                if file {
+                    // As File › Open: an untagged RGB file whose EXIF ColorSpace says sRGB is sRGB,
+                    // unless Ignore EXIF Profile Tag is set.
+                    let exif_srgb = crate::color_cmds::mode_space(src.mode) == craft_cms::ColorSpace::Rgb
+                        && !s.prefs().file_handling.ignore_exif_profile_tag
+                        && src.icc_profile.is_none()
+                        && src.metadata.exif.as_deref().and_then(|e| photocraft_codecs::exif_color_space(e)) == Some(photocraft_codecs::EXIF_COLOR_SPACE_SRGB);
+                    if exif_srgb {
+                        src.icc_profile = Some(craft_cms::Builtin::Srgb.profile().to_bytes());
                     }
-                    None if !off => src.icc_profile = Some(working.to_bytes()),
-                    _ => {}
+                    let own = src
+                        .icc_profile
+                        .as_ref()
+                        .and_then(|b| crate::color_cmds::profile_from_bytes(b).ok())
+                        .filter(|p| p.color_space == crate::color_cmds::mode_space(src.mode));
+                    let off = s.color().settings.policy(src.mode) == crate::color_cmds::Policy::Off;
+                    s.color().await_working(None, src.mode);
+                    let working = s.color().working(src.mode);
+                    match own {
+                        // Off discards a profile other than the working one; 32-bit linear files keep theirs.
+                        Some(own) if off && !own.same_colors(&working) => {
+                            let linear = src.depth == photocraft_color::SampleType::F32
+                                && (own.same_colors(craft_cms::Builtin::LinearSrgb.profile()) || own.same_colors(craft_cms::builtin::linear_gray()));
+                            if !linear {
+                                src.icc_profile = None;
+                            }
+                        }
+                        None if !off => src.icc_profile = Some(working.to_bytes()),
+                        _ => {}
+                    }
                 }
                 let mut t = Session::new();
                 t.add_document(src, None);
@@ -1524,7 +1611,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.automate.contactSheetII",
             "Contact Sheet II…",
             &["File", "Automate"],
-            r##"{"input":folder|[paths],"units":"inches|cm|mm|pixels"="inches","width":8,"height":10,"resolution":ppi=300,"mode":"rgb|gray|cmyk|lab"="rgb","depth":8|16=8,"columns":5,"rows":6,"placeAcrossFirst":bool=true,"autoSpacing":bool=true,"horizontal":units?,"vertical":units?,"rotateForBestFit":bool=false,"caption":bool=true (file name as caption),"font":family?,"fontStyle":style? (the family's face for the captions; none: the style type.create starts with, the regular face),"fontSize":4..72 pt=12,"flatten":bool=true,"includeSubfolders":bool=true (a folder input also takes its subfolders' images, depth first after its own),"groupByFolder":bool=false (with includeSubfolders: each folder starts a new sheet)} → {documents, pages, images, captionWarnings?: [{file, reason: "captionDoesNotFitRow"}]}"##,
+            r##"{"input":folder|[path|{"document":index}|{"documentId":id}…]? (an array is one list in its order: files by path and open documents by tab position from 0 or by id, unsaved ones too),"useOpenDocuments":bool=false (every open document as it is now, in tab order, before input's entries; input may then be left out),"units":"inches|cm|mm|pixels"="inches","width":8,"height":10,"resolution":ppi=300,"mode":"rgb|gray|cmyk|lab"="rgb","depth":8|16=8,"columns":5,"rows":6,"placeAcrossFirst":bool=true,"autoSpacing":bool=true,"horizontal":units?,"vertical":units?,"rotateForBestFit":bool=false,"caption":bool=true (file name as caption; an open document's name),"font":family?,"fontStyle":style? (the family's face for the captions; none: the style type.create starts with, the regular face),"fontSize":4..72 pt=12,"flatten":bool=true,"includeSubfolders":bool=true (a folder input also takes its subfolders' images, depth first after its own),"groupByFolder":bool=false (with includeSubfolders: each folder starts a new sheet)} → {documents, pages, images, captionWarnings?: [{file, reason: "captionDoesNotFitRow"}]}"##,
             native,
             contact_sheet
         ),
@@ -1592,6 +1679,10 @@ mod droplet_windows_shim_tests;
 #[cfg(test)]
 #[path = "automate_cmds/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/contact_sheet_sources_tests.rs"]
+mod contact_sheet_sources_tests;
 
 #[cfg(test)]
 #[path = "automate_cmds/contact_sheet_caption_tests.rs"]
