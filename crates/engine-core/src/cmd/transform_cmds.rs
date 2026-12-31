@@ -817,7 +817,7 @@ pub fn budget() -> u64 {
 
 /// What [`check_budget`] holds a result to: [`budget`].
 #[cfg(not(test))]
-fn active_budget() -> u64 {
+pub(crate) fn active_budget() -> u64 {
     budget()
 }
 
@@ -825,7 +825,7 @@ fn active_budget() -> u64 {
 /// 2²⁰ px of the widest format (32-bit CMYK with alpha, 20 MB), so a result within the old 2²⁰ px
 /// test limit still fits at any depth.
 #[cfg(test)]
-fn active_budget() -> u64 {
+pub(crate) fn active_budget() -> u64 {
     (1 << 20) * PixelFormat::new(ColorMode::Cmyk, SampleType::F32, true).bytes_per_pixel() as u64
 }
 

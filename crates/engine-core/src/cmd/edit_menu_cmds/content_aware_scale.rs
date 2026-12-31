@@ -76,6 +76,52 @@ fn check_selected_pixels(surf: &Surface, region: Rect) -> Result<()> {
     Err(EngineError::Other("There are no layer pixels in the selection to scale.".into()))
 }
 
+fn amount_of(p: &Value) -> f32 {
+    let amount = f32_or(p, "amount", 100.0).clamp(0.0, 100.0) / 100.0;
+    if amount.is_finite() { amount } else { 1.0 }
+}
+
+/// Refuse a relative scale whose buffers together would pass the memory budget, before any is
+/// allocated: each rectangle alone can fit while the source, the carved and resampled results and
+/// their blend do not. Saturating arithmetic: an overflow is a refusal.
+fn check_working_set(region: Rect, dst: Rect, format: PixelFormat, p: &Value, amount: f32) -> Result<()> {
+    let bpp = format.bytes_per_pixel() as u64;
+    let px = |r: Rect| u64::from(r.width()).saturating_mul(u64::from(r.height()));
+    let (src, out) = (px(region).saturating_mul(bpp), px(dst).saturating_mul(bpp));
+    let (carves, resamples) = (amount > 0.0, amount < 1.0);
+    let protects = p.get("protect").is_some_and(|v| !v.is_null() && v.as_str() != Some("none")) || bool_or(p, "protectSkinTones", false);
+    let mut total = src;
+    if protects {
+        // The protection plane, and for skin tones an RGBA copy and the skin plane.
+        total = total.saturating_add(px(region).saturating_mul(if bool_or(p, "protectSkinTones", false) { 24 } else { 4 }));
+    }
+    if carves {
+        // The carve's working copy of the source, and its result.
+        total = total.saturating_add(src).saturating_add(out);
+    }
+    if resamples {
+        total = total.saturating_add(out);
+    }
+    if carves && resamples {
+        // The blend of the two.
+        total = total.saturating_add(out);
+    }
+    let budget = crate::transform_cmds::active_budget();
+    if total > budget {
+        let mb = |b: u64| b.div_ceil(1 << 20);
+        return Err(EngineError::Other(format!(
+            "too large to scale: the buffers for a {} x {} px area scaled to {} x {} px would take {} MB, more than the {} MB Memory Usage allows (Preferences › Performance); the document was not changed",
+            region.width(),
+            region.height(),
+            dst.width(),
+            dst.height(),
+            mb(total),
+            budget >> 20
+        )));
+    }
+    Ok(())
+}
+
 fn cas_plan(s: &Session, p: &Value) -> Result<CasPlan> {
     let cmd = "edit.contentAwareScale";
     // A call naming its `"layer"` (the open box's commit) scales that layer whatever else is selected.
@@ -141,20 +187,27 @@ fn cas_plan(s: &Session, p: &Value) -> Result<CasPlan> {
     let at = |key: &str, delta: &str, cur: i32, shift: f64| -> Result<i32> {
         let absolute = p.get(key).filter(|v| !v.is_null());
         let offset = p.get(delta).filter(|v| !v.is_null());
+        let number = |name: &str, v: &Value| v.as_f64().ok_or_else(|| bad(cmd, format!("`{name}` must be a number")));
         let pos = match (absolute, offset) {
             (Some(_), Some(_)) => return Err(bad(cmd, format!("use either `{key}` or `{delta}`"))),
-            (Some(v), None) => v.as_f64(),
-            (None, Some(v)) => v.as_f64().map(|d| f64::from(cur) + shift + d),
+            (Some(v), None) => number(key, v)?,
+            (None, Some(v)) => f64::from(cur) + shift + number(delta, v)?,
             (None, None) if !relative && shift == 0.0 => return Ok(cur),
-            (None, None) => Some(f64::from(cur) + shift),
+            (None, None) => f64::from(cur) + shift,
         };
         // An absolute coordinate on one axis keeps native rounding even when the
         // other axis is an offset from a recorded reference point.
         let relative_axis = relative && absolute.is_none();
-        let parameter = if relative_axis { delta } else { key };
-        pos.filter(|x| (-CAS_POSITION_LIMIT..=CAS_POSITION_LIMIT).contains(x))
-            .map(|x| if relative_axis { (x + 0.5).floor() as i32 } else { x.round() as i32 })
-            .ok_or_else(|| bad(cmd, format!("`{parameter}` must place the box within ±300000 px")))
+        if !(-CAS_POSITION_LIMIT..=CAS_POSITION_LIMIT).contains(&pos) {
+            // Without a parameter for this axis, the layer's own position is what is out of reach.
+            let message = match (absolute, offset) {
+                (None, None) => format!("the box must stay within ±300000 px: its `{key}` position is out of reach"),
+                (Some(_), _) => format!("`{key}` must place the box within ±300000 px"),
+                (None, Some(_)) => format!("`{delta}` must place the box within ±300000 px"),
+            };
+            return Err(bad(cmd, message));
+        }
+        Ok(if relative_axis { (pos + 0.5).floor() as i32 } else { pos.round() as i32 })
     };
     let x = at("x", "dx", region.x0, (w as f64 - f64::from(nw)) * ax)?;
     let y = at("y", "dy", region.y0, (h as f64 - f64::from(nh)) * ay)?;
@@ -165,18 +218,19 @@ fn cas_plan(s: &Session, p: &Value) -> Result<CasPlan> {
         let identity = crate::smart_cmds::affine_homography(&photocraft_geom::Affine::IDENTITY);
         crate::transform_cmds::check_budget(region, &identity, "scale source", format)?;
         crate::transform_cmds::check_budget(dst, &identity, "scale result", format)?;
+        check_working_set(region, dst, format, p, amount_of(p))?;
         if doc.selection.is_some() && surf.format().alpha {
             check_selected_pixels(surf, region)?;
         }
     }
-    let amount = f32_or(p, "amount", 100.0).clamp(0.0, 100.0) / 100.0;
+    let amount = amount_of(p);
     // Protection: an alpha channel and/or skin tones.
     let protect = match p.get("protect").filter(|v| !v.is_null() && v.as_str() != Some("none")) {
         Some(v) => Some(channel_mask(&doc, v).cloned().ok_or_else(|| bad(cmd, "`protect` must name an alpha channel (index or name) or \"none\""))?),
         None => None,
     };
     let skin_tones = bool_or(p, "protectSkinTones", false);
-    Ok(CasPlan { doc, layer: id, region, dst, amount: if amount.is_finite() { amount } else { 1.0 }, protect, skin_tones })
+    Ok(CasPlan { doc, layer: id, region, dst, amount, protect, skin_tones })
 }
 
 /// The scaled pixels: `img` (`w`×`h`, `fmt`) seam-carved to `nw`×`nh` where the protection
@@ -214,7 +268,12 @@ fn cas_pixels(
     Ok(match (carved.is_empty(), plain.is_empty()) {
         (false, true) => carved,
         (true, false) => plain,
-        _ => carved.iter().zip(&plain).map(|(c, l)| l + (c - l) * amount).collect::<Vec<f32>>(),
+        _ => {
+            let mut blended = Vec::new();
+            blended.try_reserve_exact(carved.len().min(plain.len())).map_err(|_| EngineError::Other("not enough memory to blend the scaled pixels".into()))?;
+            blended.extend(carved.iter().zip(&plain).map(|(c, l)| l + (c - l) * amount));
+            blended
+        }
     })
 }
 
