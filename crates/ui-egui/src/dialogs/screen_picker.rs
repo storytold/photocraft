@@ -20,7 +20,7 @@ fn target_hash(app: &PhotocraftApp) -> u64 {
     hasher.finish()
 }
 
-/// Version key for memoized regions (`options_bar`, `properties`) that consume [`take`].
+/// Version key for memoized regions (`options_bar`, `properties`, `gradientEditor`) that consume [`take`].
 pub(crate) fn version(app: &PhotocraftApp) -> (u64, bool) {
     (app.screen_pick_revision, app.screen_pick.busy())
 }
@@ -44,13 +44,14 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &Context) -> bool {
 }
 
 /// Follows the picker button's press for `owner` (a dialog id, a popover id): a click starts a
-/// capture; a held drag inside the app's windows samples under the pointer and queues the colour
-/// for the owner's next [`take`].
+/// capture; a held drag inside the app's windows returns the live sample under the pointer, and
+/// its release inside queues the sampled colour for the owner's next [`take`].
 pub fn hold(app: &mut PhotocraftApp, ctx: &Context, owner: impl Hash, gesture: ScreenPickGesture) -> Option<Srgba> {
     let was_busy = app.screen_pick.busy();
+    let released = matches!(gesture, ScreenPickGesture::Released { .. });
     app.screen_pick.set_monitor(&app.session.color().monitor());
     let sampled = app.screen_pick.hold(ctx, &owner, gesture);
-    if let Some(color) = sampled {
+    if released && let Some(color) = sampled {
         app.screen_pick.arm(&owner);
         app.screen_pick.answer(&owner, color);
         app.screen_pick_revision = app.screen_pick_revision.wrapping_add(1);
