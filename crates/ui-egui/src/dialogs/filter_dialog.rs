@@ -1763,6 +1763,10 @@ fn builder(
             } else {
                 Label::from(tl!("PhotoCraft"))
             });
+        if key == "filter.pixelate.mezzotint" {
+            // Type is the first control. The default first-field policy skips it for Seed (#30874).
+            dialog = dialog.shaped(|dialog| dialog.initial_focus(craft::ui::runtime::focus::Initial::Control));
+        }
         if key == "edit.defineCustomShape" {
             dialog = dialog.opens_on_field(true);
         }
