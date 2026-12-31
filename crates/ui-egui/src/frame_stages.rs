@@ -3,12 +3,13 @@
 //! [`FrameStages`] is one frame's record. Each stage has one writer: the raw input hook starts
 //! the frame, `App::run` adds commands, the GPU canvas path adds damage tracking and budgeting,
 //! [`crate::gpu_canvas::Perf::record`] adds composites and uploads, and the canvas adds stroke
-//! rendering. `App::ui` closes it ([`SlowFrames::finish`]). A frame over [`SLOW_FRAME_MS`] goes
+//! rendering. `App::ui` closes it on the frame's last egui pass ([`SlowFrames::finish`]). A frame over [`SLOW_FRAME_MS`] goes
 //! into [`SlowFrames`], the last [`SLOW_FRAMES`] of them, which the control channel's `perf`
 //! output lists as `slowFrames`; one `info` log line per second names them. The stroke trace
 //! (`stroke_trace`) reads the same record, so the app times a frame in one place.
 //!
-//! On the web `now_ms()` is 0, so no frame is ever slow and the ring stays empty.
+//! The web build does the same: `now_ms()` is `performance.now()` there, and the log line goes to
+//! the browser console.
 
 use std::collections::VecDeque;
 
@@ -51,12 +52,16 @@ pub struct FrameStages {
     pub refresh_px: u64,
     /// "gpu" or "cpu": who drew the canvas.
     pub path: &'static str,
-    /// Building the UI (`App::ui`), the canvas refresh included.
+    /// Building the UI (`App::ui`, every egui pass of the frame), the canvas refresh included.
     #[serde(skip)]
     pub ui_ms: f64,
     /// Rendering stroke points (the stroke trace's `stroke`).
     #[serde(skip)]
     pub stroke_ms: f64,
+    /// A stroke was live in some egui pass of the frame, even one a later pass cancelled (a tool
+    /// change) and whose dab rendered no stroke points.
+    #[serde(skip)]
+    pub stroking: bool,
     /// Pointer moves the frame delivered.
     #[serde(skip)]
     pub moves: usize,
@@ -66,6 +71,9 @@ pub struct FrameStages {
     /// The raw input hook ran for this frame.
     #[serde(skip)]
     started: bool,
+    /// The UI build started (a later egui pass of the frame doesn't start it again).
+    #[serde(skip)]
+    ui_started: bool,
 }
 
 impl FrameStages {
@@ -77,7 +85,12 @@ impl FrameStages {
     }
 
     /// The UI build starts at `now`; `cpu_prev` is eframe's CPU time for the previous frame, in s.
+    /// A later egui pass of the same frame keeps the first pass's input time.
     pub fn ui_start(&mut self, now: f64, cpu_prev: Option<f32>) {
+        if self.ui_started {
+            return;
+        }
+        self.ui_started = true;
         if !self.started {
             self.start(now, 0);
         }
@@ -140,6 +153,10 @@ pub struct SlowFrames {
     threshold_ms: f64,
     /// The previous frame's UI build (for its `present_ms`).
     prev_ui_ms: Option<f64>,
+    /// The previous frame's start and `stroke_ms`, and the rest of the frame before it
+    /// ([`Self::rest_ms`]).
+    prev: (f64, f64),
+    prev_rest_ms: f64,
     /// When the last log line went out, and the slow frames since that weren't logged.
     logged_at: Option<f64>,
     unlogged: usize,
@@ -147,7 +164,15 @@ pub struct SlowFrames {
 
 impl Default for SlowFrames {
     fn default() -> Self {
-        Self { frames: VecDeque::with_capacity(SLOW_FRAMES), threshold_ms: SLOW_FRAME_MS, prev_ui_ms: None, logged_at: None, unlogged: 0 }
+        Self {
+            frames: VecDeque::with_capacity(SLOW_FRAMES),
+            threshold_ms: SLOW_FRAME_MS,
+            prev_ui_ms: None,
+            prev: (0.0, 0.0),
+            prev_rest_ms: 0.0,
+            logged_at: None,
+            unlogged: 0,
+        }
     }
 }
 
@@ -163,6 +188,18 @@ impl SlowFrames {
         self.threshold_ms = ms;
     }
 
+    /// How long frames take now apart from rendering stroke points, waiting for the display (or
+    /// the software renderer) included: the shorter of the last two, for the frame that started
+    /// at `start`. So one pause between frames, such as a pen held still, is not a slow frame.
+    pub(crate) fn rest_ms(&self, start: f64) -> f64 {
+        self.since_prev_ms(start).min(self.prev_rest_ms)
+    }
+
+    fn since_prev_ms(&self, start: f64) -> f64 {
+        let (t, stroke_ms) = self.prev;
+        start - t - stroke_ms
+    }
+
     /// Close frame `s` at `now`: `gpu` says the canvas is on the GPU, `gpu_ms` is the GPU's
     /// latest composite time. A slow frame is kept, and logged at most once a second.
     pub fn finish(&mut self, mut s: FrameStages, now: f64, gpu: bool, gpu_ms: Option<f64>) -> FrameStages {
@@ -172,6 +209,8 @@ impl SlowFrames {
         s.gpu_ms = gpu_ms.filter(|_| on_gpu);
         s.present_ms = s.cpu_prev_ms.zip(self.prev_ui_ms).map(|(cpu, ui)| (cpu - ui).max(0.0));
         self.prev_ui_ms = Some(s.ui_ms);
+        self.prev_rest_ms = self.since_prev_ms(s.t);
+        self.prev = (s.t, s.stroke_ms);
         if let Some(line) = self.push(&s) {
             log::info!("{line}");
         }
@@ -248,6 +287,21 @@ mod tests {
     }
 
     #[test]
+    fn the_rest_of_a_frame_leaves_out_its_stroke_and_a_single_pause() {
+        let mut r = SlowFrames::default();
+        // Each frame starts 100 ms after the one before and spends 40 of them on the stroke.
+        for k in 1..=3 {
+            let mut s = frame(f64::from(k) * 100.0, 0.0);
+            s.stroke_ms = 40.0;
+            r.finish(s, f64::from(k) * 100.0 + 50.0, false, None);
+        }
+        assert_eq!(r.rest_ms(400.0), 60.0, "a wait for the stroke doesn't count, so it can't feed itself");
+        assert_eq!(r.rest_ms(5000.0), 60.0, "the first frame after a pause");
+        r.finish(frame(5000.0, 0.0), 5050.0, false, None);
+        assert_eq!(r.rest_ms(5100.0), 100.0, "the second");
+    }
+
+    #[test]
     fn stages_never_exceed_the_frame() {
         let mut r = SlowFrames::default();
         // A command run between frames (before the hook) makes the stages longer than the clock.
@@ -295,6 +349,85 @@ mod app_tests {
 
     use crate::PhotocraftApp;
 
+    /// One frame of `passes` egui passes of `pass_ms` each, through the app's hooks: the raw input
+    /// hook starts the record once, and each pass's UI build ends in `finish_frame`. Every pass but
+    /// the last asks egui for another, as a sizing pass does. `stroke`: each pass renders stroke
+    /// points for 1 ms. Returns the first pass's input time, before any UI work.
+    fn frame(app: &mut PhotocraftApp, ctx: &egui::Context, passes: usize, pass_ms: u64, stroke: bool) -> Option<f64> {
+        let mut first_input_ms = None;
+        app.perf.stage.start(crate::gpu_canvas::now_ms(), 1);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let ctx = ui.ctx().clone();
+            let t0 = crate::gpu_canvas::now_ms();
+            app.perf.stage.ui_start(t0, None);
+            first_input_ms.get_or_insert(app.perf.stage.input_ms);
+            std::thread::sleep(std::time::Duration::from_millis(pass_ms));
+            if stroke {
+                app.perf.stage.stroke_ms += 1.0;
+            }
+            if ctx.current_pass_index() + 1 < passes {
+                ctx.request_discard("a sizing pass");
+            }
+            app.finish_frame(&ctx, crate::gpu_canvas::now_ms() - t0);
+        })
+        .drop_without_applying_deltas();
+        first_input_ms
+    }
+
+    #[test]
+    fn two_30_ms_passes_of_one_frame_are_one_60_ms_slow_frame() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let ctx = app.ctx().clone();
+        let first_input_ms = frame(&mut app, &ctx, 2, 30, false);
+        let frames: Vec<_> = app.slow_frames.frames().cloned().collect();
+        assert_eq!(frames.len(), 1, "{frames:?}");
+        let f = &frames[0];
+        assert!(f.frame_ms >= 60.0 && f.ui_ms >= 60.0, "both passes: {f:?}");
+        // Context initialization or scheduler delays before the first pass are real input time.
+        // The invariant is that a later pass does not replace it with the first pass's UI time.
+        assert_eq!(Some(f.input_ms), first_input_ms, "the first pass isn't the second's input: {f:?}");
+        assert_eq!(app.perf.stage, super::FrameStages::default(), "the last pass closed the record");
+    }
+
+    #[test]
+    fn the_stroke_trace_gets_one_row_per_frame_not_per_pass() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.stroke_trace.output = crate::stroke_trace::Output::Stderr;
+        let ctx = app.ctx().clone();
+        for _ in 0..3 {
+            assert!(frame(&mut app, &ctx, 2, 1, true).is_some(), "the frame ran at least one UI pass");
+        }
+        assert!(frame(&mut app, &ctx, 2, 1, false).is_some(), "the frame ran at least one UI pass");
+        let s = app.stroke_trace.last.clone().expect("the stroke ended");
+        assert_eq!(s.frames, 3, "{s:?}");
+        assert_eq!(s.moves, [1.0, 1.0], "each row has its frame's moves: {s:?}");
+        assert_eq!(s.stroke, [2.0, 2.0], "both passes' stroke rendering: {s:?}");
+    }
+
+    #[test]
+    fn a_stroke_live_only_in_a_discarded_pass_still_gets_its_frame_traced() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.stroke_trace.output = crate::stroke_trace::Output::Stderr;
+        let ctx = app.ctx().clone();
+        app.perf.stage.start(crate::gpu_canvas::now_ms(), 1);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let ctx = ui.ctx().clone();
+            app.perf.stage.ui_start(crate::gpu_canvas::now_ms(), None);
+            if ctx.current_pass_index() == 0 {
+                // The first pass's live stroke (its `finish_frame` saw `live_stroke`), which the
+                // last pass cancels before rendering any stroke points.
+                app.perf.stage.stroking = true;
+                ctx.request_discard("a sizing pass");
+            }
+            app.finish_frame(&ctx, 1.0);
+        })
+        .drop_without_applying_deltas();
+        assert!(app.live_stroke.is_none() && app.stroke_trace.last.is_none());
+        assert!(frame(&mut app, &ctx, 2, 1, false).is_some(), "the frame ran at least one UI pass");
+        let s = app.stroke_trace.last.clone().expect("the stroke ended");
+        assert_eq!(s.frames, 1, "the frame whose stroke the last pass cancelled: {s:?}");
+    }
+
     #[test]
     fn an_app_frame_with_a_full_refresh_records_its_stages() {
         let (w, h) = (4000u64, 3000u64);
@@ -303,7 +436,7 @@ mod app_tests {
         let layer = s.active().and_then(|d| d.active_layer).expect("the background").0;
         let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_max_steps(4).build_eframe(move |cc| {
             PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-            PhotocraftApp::new(s, crate::Services::default())
+            PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default())
         });
         harness.run_steps(6);
         // Every frame counts as slow, so the test doesn't depend on the machine's speed.

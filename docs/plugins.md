@@ -18,12 +18,19 @@ This page is the contract for plug-in authors and the reference for the host
 | `plugin.reload` | `{"path": "folder"}` (default: the preference folder) | Loads every `*.wasm` in a folder; a bad module is reported and skipped. |
 
 In the app, installed filters appear under **Filter › Plug-ins** (with a generated dialog and live
-preview when they have parameters), next to **Install Plug-in…**.
+preview when they have parameters), next to **Install Plug-in…**. **Plugins › Plugins Panel** opens a panel that
+lists them by name; choosing one there does the same. **Plugins › Manage Plugins…** (`plugin.manage`) lists what is
+installed and removes a plug-in with `plugin.remove`. A plug-in from the additional folder below keeps its file there,
+so it is loaded again at the next start.
 
 **Preference folder.** Edit › Preferences › Plug-ins › *Use Additional Plug-ins Folder* plus
 *Additional Plug-ins Folder*: when both are set, every `*.wasm` in that folder (not recursive) is
 installed at startup and whenever the preference changes (native builds only; the web build installs
-from bytes).
+from bytes). A folder that takes more than 2 s does not hold up startup; `plugin.list` reports
+`"loading": true` until it answers. Meanwhile whatever needs a plug-in that is not installed yet
+(running or removing it, a smart filter's re-render, `plugin.install` with `"replace": false`) waits
+for the folder. The exception is a dialog that reads the pixels below a smart filter (Filter Gallery,
+Liquify): it waits at most 2 s in all and then leaves the missing plug-in out of those pixels.
 
 Plug-ins are installed **per process**, not per document. A smart filter recorded from a plug-in
 (`{"command": "plugin.run", "params": {"id", "params"}}`) re-runs on re-render while that plug-in is
@@ -100,6 +107,9 @@ exports. All integers are `i32` unless noted; pointers are offsets into the modu
 - `name`: the menu label (1–64 printable characters). Any script works, but control characters and
   Unicode format characters (bidi overrides and marks, zero-width spaces, soft hyphens) are rejected,
   except the zero-width joiner and non-joiner, and at least one character must be visible.
+  Invisible padding at the ends (white space, joiners, Hangul fillers, blank Braille and other
+  default-ignorable blanks, and variation selectors cut off by them) is removed before these checks,
+  so it does not count towards the limit; marks that belong to a kept character stay.
   `kind`: `"filter"` (the only kind in v1).
 - `params`: in dialog order. Names are `[A-Za-z0-9_]`, not starting with `_`, not `id`/`layer`.
   The host validates the user's values before calling: missing values take the default, numbers are

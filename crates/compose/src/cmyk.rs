@@ -58,6 +58,18 @@ pub fn supports(doc: &Document) -> bool {
     doc.mode == ColorMode::Cmyk && stack_supported(&doc.layers, 0)
 }
 
+/// A single source can go straight through the profile. Once layers mix, including Normal
+/// over a partially transparent backdrop, converting each source first changes the result.
+/// Use the same decision for the CPU display and the RGB-only GPU planner (#24858).
+pub fn blends_on_inks(doc: &Document) -> bool {
+    fn mixes(layers: &[Layer]) -> bool {
+        let mut groups = clip_groups(layers).filter(|(base, _)| base.visible);
+        let Some((base, clipped)) = groups.next() else { return false };
+        groups.next().is_some() || clipped.iter().any(|l| l.visible) || base.children().is_some_and(mixes)
+    }
+    supports(doc) && mixes(&doc.layers)
+}
+
 /// The sibling list grouped as the compositor groups it: each base with the clipped layers above it.
 fn clip_groups(layers: &[Layer]) -> impl Iterator<Item = (&Layer, &[Layer])> {
     let mut i = 0;
@@ -127,6 +139,8 @@ fn layer_supported(l: &Layer, clipped: &[Layer], depth: u32) -> bool {
                 && stack_supported(&g.children, depth + 1)
         }
         LayerContent::Adjustment(a) => ink_adjustment(a) && separable(l.blend),
+        // A filter runs on the RGB compositor's composite.
+        LayerContent::Filter(_) => false,
     };
     content && clipped.iter().filter(|c| c.visible).all(|c| plain(c) && (cmyk_pixels(c) || adjusts_inks(c)) && separable(c.blend))
 }
@@ -311,9 +325,25 @@ pub fn normal_gamma(backdrop: Cmyka, source: Cmyka, opacity: f32, gamma: f32) ->
     [c(0), c(1), c(2), c(3), ao]
 }
 
-/// A layer's own CMYK pixels over `rect` (see [`cmyk_pixels`]), masks applied.
+/// A layer's own CMYK pixels over `rect` (see [`cmyk_pixels`]), before masking.
 fn layer_content(l: &Layer, rect: Rect, cx: &Ctx) -> CmykBuffer {
+    #[cfg(test)]
+    tests::LAYER_PIXELS.with(|n| n.set(n.get() + rect.size().area()));
     let mut out = CmykBuffer::transparent(rect);
+    if crate::split_layer_fill(l)
+        && let LayerContent::Shape(shape) = &l.content
+    {
+        let (fill, stroke) = cx.cmyk_shapes.split(shape, cx.canvas, rect, cx.depth, cx.patterns);
+        let (mut fills, mut strokes) = (Vec::new(), Vec::new());
+        fill.read_region_into(rect, &mut fills);
+        stroke.read_region_into(rect, &mut strokes);
+        for ((dst, fill), stroke) in out.px.iter_mut().zip(fills.as_chunks::<5>().0).zip(strokes.as_chunks::<5>().0) {
+            let mut fill = fill.map(clean);
+            fill[4] *= l.fill_opacity;
+            *dst = normal(fill, stroke.map(clean), 1.0);
+        }
+        return out;
+    }
     let rendered;
     let surface = match &l.content {
         LayerContent::Fill(f) => match &l.fill_cache {
@@ -340,6 +370,17 @@ fn layer_content(l: &Layer, rect: Rect, cx: &Ctx) -> CmykBuffer {
     if let Some(s) = surface {
         let ch = s.format().channels();
         let alpha = s.format().alpha;
+        // The stored channel order is already C, M, Y, K, alpha. Decode straight into
+        // the cleared tile, including where absent tiles leave transparent zeros.
+        if alpha && ch == 5 {
+            s.read_samples_into(rect, out.px.as_flattened_mut());
+            if s.format().sample == SampleType::F32 {
+                for v in out.px.as_flattened_mut() {
+                    *v = clean(*v);
+                }
+            }
+            return out;
+        }
         let mut v = Vec::new();
         s.read_region_into(rect, &mut v);
         for (o, p) in out.px.iter_mut().zip(v.chunks_exact(ch.max(1))) {
@@ -353,7 +394,6 @@ fn layer_content(l: &Layer, rect: Rect, cx: &Ctx) -> CmykBuffer {
             ];
         }
     }
-    apply_mask(l, &mut out, cx);
     out
 }
 
@@ -389,7 +429,7 @@ fn adjust_inks(adj: &Adjustment, buf: &mut CmykBuffer, depth: SampleType) {
     let luts = matches!(adj, Adjustment::Levels { .. } | Adjustment::Curves { .. }).then(|| super::adjust::tone_luts_depth(adj, Some(depth)));
     let tone = |ch: usize, v: f32| match adj {
         Adjustment::Invert => 1.0 - v,
-        Adjustment::Posterize { levels } => super::adjust::posterize(v, *levels),
+        Adjustment::Posterize { levels } => super::adjust::posterize_in(v, *levels, Some(depth)),
         _ => luts.as_ref().and_then(|t| t.get(ch)).map_or(v, |t| lut_at(t, v)),
     };
     for p in &mut buf.px {
@@ -407,16 +447,26 @@ fn adjust_inks(adj: &Adjustment, buf: &mut CmykBuffer, depth: SampleType) {
 }
 
 /// Mixes an adjustment's result back into `base` in the layer's blend mode, by its opacity and
-/// mask; coverage is unchanged (the compositor's adjustment mix). Fill below 100% in one of the
-/// special eight is part of the blend and leaves the mix to Opacity, as on the RGB compositor.
-fn mix_adjusted(l: &Layer, base: &mut CmykBuffer, adjusted: &CmykBuffer, cx: &Ctx) {
-    let special = l.fill_opacity < 1.0 && super::psblend::fill_is_special(l.blend);
-    let (opacity, fill) = if special { (l.opacity, l.fill_opacity) } else { (l.opacity * l.fill_opacity, 1.0) };
+/// mask; coverage is unchanged (the compositor's adjustment mix). `fill_special` is set for an
+/// unclipped adjustment layer, where Fill below 100% in one of Photoshop's special eight
+/// ([`super::psblend::fill_is_special`]) is part of the blend and only Opacity covers the
+/// backdrop: the compositor's adjustment mix does the same (#9501). A clipped adjustment is
+/// mixed atop its base as if the base were opaque, where the compositor keeps Fill as coverage
+/// (`composite_atop_any`), so it passes `false`.
+fn mix_adjusted(l: &Layer, base: &mut CmykBuffer, adjusted: &CmykBuffer, cx: &Ctx, fill_special: bool) {
+    let opacity = l.opacity * l.fill_opacity;
+    let special = fill_special && l.fill_opacity < 1.0 && super::psblend::fill_is_special(l.blend);
+    let fill = l.fill_opacity.clamp(0.0, 1.0);
+    if special && fill <= 0.0 {
+        // Zero Fill is the backdrop: keep its inks without a brightness round trip.
+        return;
+    }
+    let coverage = if special { l.opacity } else { opacity };
     let rect = base.rect;
     let w = (rect.width() as usize).max(1);
     let mv = mask_vals(l, rect, cx);
     for (i, (p, a)) in base.px.iter_mut().zip(&adjusted.px).enumerate() {
-        let k = opacity * mask_at(&mv, i);
+        let k = coverage * mask_at(&mv, i);
         if k <= 0.0 {
             continue;
         }
@@ -430,7 +480,9 @@ fn mix_adjusted(l: &Layer, base: &mut CmykBuffer, adjusted: &CmykBuffer, cx: &Ct
             }
             continue;
         }
-        let bl = blend_ink_fill(l.blend, [p[0], p[1], p[2], p[3]], [a[0], a[1], a[2], a[3]], fill);
+        let cb = [p[0], p[1], p[2], p[3]];
+        let cs = [a[0], a[1], a[2], a[3]];
+        let bl = if special { blend_ink_fill(l.blend, cb, cs, fill) } else { blend_ink(l.blend, cb, cs) };
         for (v, b) in p.iter_mut().zip(bl) {
             *v = if k >= 1.0 { b } else { *v + (b - *v) * k };
         }
@@ -458,11 +510,21 @@ fn composite_clipped(clipped: &[Layer], base: &mut CmykBuffer, cx: &Ctx) {
         if let LayerContent::Adjustment(adj) = &c.content {
             let mut adjusted = base.clone();
             adjust_inks(adj, &mut adjusted, cx.depth);
-            mix_adjusted(c, base, &adjusted, cx);
+            // Clipped onto its base as if opaque: the compositor keeps Fill as coverage there.
+            mix_adjusted(c, base, &adjusted, cx, false);
             continue;
         }
-        let content = layer_content(c, base.rect, cx);
-        let opacity = c.opacity * c.fill_opacity;
+        let mut content = layer_content(c, base.rect, cx);
+        if alpha_as_fill(c) {
+            blend_alpha_as_fill(base, &content, c, cx, true);
+            continue;
+        }
+        apply_mask(c, &mut content, cx);
+        // A split shape's interior has already taken Fill inside layer_content.
+        let fill = if crate::split_layer_fill(c) { 1.0 } else { c.fill_opacity };
+        if fill <= 0.0 {
+            continue;
+        }
         let gamma = super::text_gamma(c);
         let rect = base.rect;
         let w = (rect.width() as usize).max(1);
@@ -476,12 +538,13 @@ fn composite_clipped(clipped: &[Layer], base: &mut CmykBuffer, cx: &Ctx) {
                 // the clipped layer fully or not at all, by the same noise.
                 let x = rect.x0.saturating_add((i % w) as i32);
                 let y = rect.y0.saturating_add((i / w) as i32);
-                if super::dissolve_noise(x, y) < s[4] * opacity {
+                if super::dissolve_noise(x, y) < s[4] * (c.opacity * fill) {
                     *p = [s[0], s[1], s[2], s[3], alpha];
                 }
                 continue;
             }
-            let r = composite_ink(c.blend, [p[0], p[1], p[2], p[3], 1.0], *s, opacity, gamma);
+            // As on the split route, the special eight apply Fill before mixing coverage.
+            let r = composite_ink_fill(c.blend, [p[0], p[1], p[2], p[3], 1.0], *s, c.opacity, fill, gamma);
             *p = [r[0], r[1], r[2], r[3], alpha];
         }
     }
@@ -551,10 +614,7 @@ fn composite_layer(l: &Layer, clipped: &[Layer], backdrop: &mut CmykBuffer, cx: 
         }
         let mut content = CmykBuffer::transparent(rect);
         composite_stack(&g.children, &mut content, cx);
-        apply_mask(l, &mut content, cx);
-        composite_clipped(clipped, &mut content, cx);
-        // As the compositor blends an isolated group: Fill apart from opacity for the special eight.
-        blend_into_fill(backdrop, &content, l, 1.0);
+        blend_content(backdrop, content, l, clipped, cx);
         return;
     }
     // Adjustment layers transform the backdrop, then blend the result back in.
@@ -562,18 +622,61 @@ fn composite_layer(l: &Layer, clipped: &[Layer], backdrop: &mut CmykBuffer, cx: 
         let mut adjusted = backdrop.clone();
         adjust_inks(adj, &mut adjusted, cx.depth);
         composite_clipped(clipped, &mut adjusted, cx);
-        mix_adjusted(l, backdrop, &adjusted, cx);
+        mix_adjusted(l, backdrop, &adjusted, cx, true);
         return;
     }
-    let mut content = layer_content(l, rect, cx);
+    blend_content(backdrop, layer_content(l, rect, cx), l, clipped, cx);
+}
+
+fn alpha_as_fill(l: &Layer) -> bool {
+    !l.advanced.transparency_shapes && super::psblend::fill_is_special(l.blend) && !crate::split_layer_fill(l)
+}
+
+/// Clipping changes the inks but preserves the base alpha. Keep that alpha separate
+/// from the mask when it belongs inside the blend.
+fn blend_content(backdrop: &mut CmykBuffer, mut content: CmykBuffer, l: &Layer, clipped: &[Layer], cx: &Ctx) {
+    let as_fill = alpha_as_fill(l);
+    if !as_fill {
+        apply_mask(l, &mut content, cx);
+    }
     composite_clipped(clipped, &mut content, cx);
+    if as_fill {
+        return blend_alpha_as_fill(backdrop, &content, l, cx, false);
+    }
     blend_into_fill(backdrop, &content, l, super::text_gamma(l));
+}
+
+/// With Transparency Shapes Layer off, only the mask and Opacity control coverage.
+/// A clipped layer blends against an opaque base and leaves its actual alpha intact.
+fn blend_alpha_as_fill(dst: &mut CmykBuffer, src: &CmykBuffer, l: &Layer, cx: &Ctx, clipped: bool) {
+    let mask = mask_vals(l, src.rect, cx);
+    let fill = l.fill_opacity.clamp(0.0, 1.0);
+    let gamma = super::text_gamma(l);
+    for (i, (b, s)) in dst.px.iter_mut().zip(&src.px).enumerate() {
+        let cover = mask_at(&mask, i);
+        if s[4] <= 0.0 || cover <= 0.0 || (clipped && b[4] <= 0.0) {
+            continue;
+        }
+        let alpha = b[4];
+        if clipped {
+            b[4] = 1.0;
+        }
+        let source = [s[0], s[1], s[2], s[3], cover];
+        *b = composite_ink_fill(l.blend, *b, source, l.opacity, fill * s[4].min(1.0), gamma);
+        if clipped {
+            b[4] = alpha;
+        }
+    }
+    recycle_mask(mask);
 }
 
 /// A layer's own rendering onto the backdrop with its opacity and fill: for Photoshop's special
 /// eight ([`super::psblend::fill_is_special`]) Fill below 100% is part of the blend
 /// ([`composite_ink_fill`]), as on the RGB compositor; otherwise both are coverage.
 fn blend_into_fill(backdrop: &mut CmykBuffer, src: &CmykBuffer, l: &Layer, gamma: f32) {
+    if crate::split_layer_fill(l) {
+        return blend_into(backdrop, src, l.blend, l.opacity, gamma);
+    }
     if l.fill_opacity >= 1.0 || !super::psblend::fill_is_special(l.blend) {
         return blend_into(backdrop, src, l.blend, l.opacity * l.fill_opacity, gamma);
     }
@@ -588,12 +691,59 @@ fn blend_into_fill(backdrop: &mut CmykBuffer, src: &CmykBuffer, l: &Layer, gamma
 /// colour given in RGB or Lab (a fill, say) becomes ink through it, and tiles run on worker
 /// threads, which don't inherit the caller's scope.
 fn render_tile(doc: &Document, rect: Rect, cx: &Ctx, space: Option<&Arc<CmykSpace>>) -> CmykBuffer {
-    let mut b = CmykBuffer::transparent(rect);
+    photocraft_color::convert::with_cmyk_space(space, || ink_tile(doc, rect, cx))
+}
+
+fn ink_tile(doc: &Document, rect: Rect, cx: &Ctx) -> CmykBuffer {
     // Blends stay clipped to 0..1 whatever the depth: unclipped (HDR) blending would make
     // brightness above 1, i.e. negative ink. Set explicitly, since a tile can run on a thread
     // that is in the middle of an RGB composite of a 32-bit document.
-    photocraft_color::convert::with_cmyk_space(space, || super::in_blend_space(false, false, || composite_stack(&doc.layers, &mut b, cx)));
-    b
+    super::in_blend_space(false, false, false, || {
+        // A dragged photo often covers whole tiles. Read it once and only composite
+        // the layers below where an edge or a translucent pixel lets them through.
+        if let Some((top, below)) = doc.layers.split_last()
+            && !below.is_empty()
+            && top.visible
+            && !top.clipped
+            && top.blend == BlendMode::Normal
+            && top.opacity == 1.0
+            && top.fill_opacity == 1.0
+            && top.mask.is_none()
+            && top.vector_mask.is_none()
+            && matches!(top.content, LayerContent::Raster(_) | LayerContent::Smart(_))
+            && !empty_in(top, rect)
+        {
+            let photo = layer_content(top, rect, cx);
+            if photo.px.iter().all(|p| p[4] == 1.0) {
+                return photo;
+            }
+            let mut b = CmykBuffer::transparent(rect);
+            composite_stack(below, &mut b, cx);
+            blend_content(&mut b, photo, top, &[], cx);
+            return b;
+        }
+        let mut b = CmykBuffer::transparent(rect);
+        composite_stack(&doc.layers, &mut b, cx);
+        b
+    })
+}
+
+/// The caller has entered the document's profile for this tile.
+/// Convert only covered pixels, leaving the display buffer transparent black elsewhere.
+pub(super) fn display_tile<A: super::BufferAlloc>(doc: &Document, rect: Rect, cx: &Ctx, alloc: &A) -> Result<super::Buffer, A::Error> {
+    let mut out = alloc.filled(rect, [0.0; 4])?;
+    let inks = ink_tile(doc, rect, cx);
+    for (rgba, p) in out.px.iter_mut().zip(inks.px) {
+        if p[4] > 0.0 {
+            *rgba = display_pixel(p);
+        }
+    }
+    Ok(out)
+}
+
+fn display_pixel([c, m, y, k, a]: Cmyka) -> [f32; 4] {
+    let [r, g, b] = photocraft_color::convert::cmyk_to_rgb([c, m, y, k]);
+    [r, g, b, a]
 }
 
 /// Whether [`render_cmyk`] composites `doc` on ink values: on this module's exact path
@@ -616,24 +766,16 @@ pub fn render_cmyk(doc: &Document, rect: Rect) -> Option<CmykBuffer> {
 pub fn render_display(doc: &Document, rect: Rect) -> Option<super::Buffer> {
     let inks = render_cmyk(doc, rect)?;
     let space = super::cmyk_space(doc);
-    let show = |part: &[Cmyka]| -> Vec<[f32; 4]> {
-        photocraft_color::convert::with_cmyk_space(space.as_ref(), || {
-            part.iter()
-                .map(|p| {
-                    let [r, g, b] = photocraft_color::convert::cmyk_to_rgb([p[0], p[1], p[2], p[3]]);
-                    [r, g, b, p[4]]
-                })
-                .collect()
-        })
-    };
+    let show =
+        |part: &[Cmyka]| -> Vec<[f32; 4]> { photocraft_color::convert::with_cmyk_space(space.as_ref(), || part.iter().copied().map(display_pixel).collect()) };
     // Rows of tiles at a time, on every core (the profile is set per worker thread).
     let chunk = (rect.width() as usize).max(1) * RENDER_TILE as usize;
     #[cfg(not(target_arch = "wasm32"))]
-    let px: Vec<[f32; 4]> = {
+    if super::multithreaded() {
         use rayon::prelude::*;
-        inks.px.par_chunks(chunk).flat_map_iter(show).collect()
-    };
-    #[cfg(target_arch = "wasm32")]
+        let px = inks.px.par_chunks(chunk).flat_map_iter(show).collect();
+        return Some(super::Buffer { rect, px });
+    }
     let px: Vec<[f32; 4]> = inks.px.chunks(chunk).flat_map(show).collect();
     Some(super::Buffer { rect, px })
 }
@@ -641,7 +783,7 @@ pub fn render_display(doc: &Document, rect: Rect) -> Option<super::Buffer> {
 /// [`render_cmyk`] with an explicit tile size (tests check tile independence).
 pub fn render_cmyk_tiled(doc: &Document, rect: Rect, tile: i32) -> Option<CmykBuffer> {
     if supports(doc) {
-        let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_mode(doc.pixel_format().mode);
+        let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
         let cx = Ctx::for_doc(doc, &patterns);
         let space = super::cmyk_space(doc);
         return Some(render_with(rect, tile, |t| render_tile(doc, t, &cx, space.as_ref())));
@@ -688,13 +830,7 @@ fn render_with(rect: Rect, tile: i32, render_tile: impl Fn(Rect) -> CmykBuffer +
         }
         y = y1;
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    let parts: Vec<CmykBuffer> = {
-        use rayon::prelude::*;
-        tiles.par_iter().map(|t| render_tile(*t)).collect()
-    };
-    #[cfg(target_arch = "wasm32")]
-    let parts: Vec<CmykBuffer> = tiles.iter().map(|t| render_tile(*t)).collect();
+    let parts = super::par::map(&tiles, |t| render_tile(*t));
     for part in &parts {
         place(&mut out, part);
     }
@@ -708,7 +844,7 @@ pub fn render_cmyk_bands<E>(doc: &Document, rect: Rect, band_rows: i32, mut sink
     if !supports(doc) {
         return split::supports(doc).then(|| split::render_bands(doc, rect, band_rows, RENDER_TILE, sink));
     }
-    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_mode(doc.pixel_format().mode);
+    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
     let cx = Ctx::for_doc(doc, &patterns);
     let space = super::cmyk_space(doc);
     let rows = super::band_rows_for(rect.width(), band_rows);

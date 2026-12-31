@@ -1,462 +1,586 @@
-//! The Gradient Overlay page's gradient (#5177): a ramp with colour-stop markers under it, edited
-//! in place as in Photoshop's Gradient Editor (click under the ramp to add a stop with the
-//! gradient's colour there, drag a marker to move it, drag it away to delete it, double-click it
-//! or the Color swatch for the Color Picker), a Location field and Delete for the selected stop,
-//! and the Gradients panel's presets to start from. The dialog field `stops` is
-//! `[[position, "#rrggbb"], …]` and `opacityStops` `[[position, opacity %], …]` (carried through
-//! the dialog, not edited here): the engine command's own grammar, so what the page shows is what
-//! `layer.layerStyle.gradientOverlay` receives.
+//! The Gradient Overlay's gradient in the engine's command grammar and as the framework's
+//! `GradientStops`. The command's `stops` is `[[position, "#rrggbb"], …]`, `opacityStops` is
+//! `[[position, opacity %], …]` and `midpoints` is `[share of the segment, …]`, one per segment
+//! between the colour stops: what `layer.layerStyle.gradientOverlay` receives.
+//!
+//! The page's gradient field (#14911) is the framework's thumbnail with the arrow to the Gradients
+//! panel's presets in their folders: a click on the thumbnail asks for the Gradient Editor dialog
+//! here ([`GradientEditorDialog`], a child of the Layer Style dialog), and the popup's gear menu and
+//! New button ask for the preset library's commands ([`preset_action`]).
 
-use egui::{Color32, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
+use craft::color_ui::gradient::{ColorStop, GradientStops, OpacityStop};
+use craft::color_ui::ui::gradient::{GradientEditor, StopRows, StopRules};
+use craft::imaging::layer_style::{EffectId, EffectKind, StyleValue};
+use craft::imaging::ui::layer_style::{GradientAction, GradientKey, GradientPresetGroup, GradientRequest, HostedLayerStyle};
+use craft::theme::Srgba;
+use craft::ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft::ui::form::Field;
+use craft::ui::patterns::form_dialogs::FormDialog;
+use craft::ui::runtime::env::Label;
+use craft::ui::text::NumberField;
 use photocraft_color::Color;
-use photocraft_compose::gradient_fill as gf;
-use photocraft_doc::{Fill, GradientStyle};
-use photocraft_engine::gradient_fill_cmds as cmds;
-use serde_json::{Map, Value, json};
+use photocraft_engine::presets::PresetsExt as _;
+use serde_json::{Value, json};
 
-use super::{color_picker, set_param};
-use crate::theme::Tokens;
-use crate::{PhotocraftApp, color_picker_ui, widgets};
+use super::{Child, child_of, take_child};
+use crate::{PhotocraftApp, color_picker_ui};
 
-/// The dialog field holding the colour stops.
+/// The command parameter holding the colour stops.
 pub(super) const KEY: &str = "stops";
-/// The dialog field holding the transparency stops.
+/// The command parameter holding the transparency stops.
 pub(super) const OPACITY_KEY: &str = "opacityStops";
+/// The command parameter holding the colour midpoints (#14911).
+pub(super) const MIDPOINTS_KEY: &str = "midpoints";
+/// The command parameter holding the gradient's Smoothness, in percent.
+const SMOOTHNESS_KEY: &str = "smoothness";
+/// The command parameter holding the gradient's interpolation method.
+const METHOD_KEY: &str = "method";
+/// The range of a colour midpoint, as a share of its segment: the engine's and the stop bar's.
+const MIDPOINTS: std::ops::RangeInclusive<f32> = 0.05..=0.95;
 
-/// Where the last drawn ramp bar is, for tests that drive it: `(effect id, bar rect)`.
-pub(crate) fn bar_id() -> egui::Id {
-    egui::Id::unique("fx-gradient-bar")
+/// The colour stop at `t` from one entry `[t, "#rrggbb" | [r, g, b] | Color]` (`r`, `g`, `b` in `0..1`, as the
+/// command reads them); `None` for a malformed entry.
+fn color_stop(entry: &Value) -> Option<ColorStop> {
+    let t = entry.get(0)?.as_f64()?;
+    let value = entry.get(1)?;
+    let color = match value {
+        Value::String(hex) => {
+            let [r, g, b] = color_picker_ui::parse_hex(hex)?;
+            Color::rgb(r, g, b)
+        }
+        Value::Array(rgb) => {
+            let channel = |i: usize| rgb.get(i).and_then(Value::as_f64).map(|v| v as f32);
+            Color::rgb(channel(0)?, channel(1)?, channel(2)?)
+        }
+        _ => serde_json::from_value::<Color>(value.clone()).ok()?,
+    };
+    if !(t.is_finite() && color.c.iter().all(|v| v.is_finite()) && color.alpha.is_finite()) {
+        return None;
+    }
+    let [r, g, b] = color.to_rgb();
+    Some(ColorStop::new(t.clamp(0.0, 1.0) as f32, Srgba::new(r, g, b, color.alpha)))
 }
 
-/// `[[t, "#rrggbb"], …]` → stops (at least two, sorted); `None` when the value isn't that.
-pub(super) fn stops_of(v: Option<&Value>) -> Option<Vec<(f32, Color)>> {
-    let a = v?.as_array()?;
-    let mut stops: Vec<(f32, Color)> = a
+/// The transparency stop from one entry `[t, opacity %]`; `None` for a malformed entry.
+fn opacity_stop(entry: &Value) -> Option<OpacityStop> {
+    let (t, o) = (entry.get(0)?.as_f64()?, entry.get(1)?.as_f64()?);
+    (t.is_finite() && o.is_finite()).then(|| OpacityStop::new(t.clamp(0.0, 1.0) as f32, (o / 100.0).clamp(0.0, 1.0) as f32))
+}
+
+/// The gradient of an effect's command parameters `params` (`stops`, `opacityStops` and
+/// `midpoints`), stops in location order; malformed entries are skipped. `None` with fewer than two
+/// colour stops. A single transparency stop is not a list and reads as none (opaque). Midpoint `i`
+/// belongs to the segment after colour stop `i` in location order; a missing or malformed one is
+/// halfway, and one out of range is clamped to it.
+pub(super) fn stops_from_json(params: &Value) -> Option<GradientStops> {
+    let mut color: Vec<ColorStop> = params.get(KEY)?.as_array()?.iter().filter_map(color_stop).collect();
+    if color.len() < 2 {
+        return None;
+    }
+    color.sort_by(|a, b| a.location.total_cmp(&b.location));
+    let midpoints = params.get(MIDPOINTS_KEY).and_then(Value::as_array);
+    for (i, stop) in color.iter_mut().enumerate() {
+        let midpoint = midpoints.and_then(|m| m.get(i)).and_then(Value::as_f64).filter(|m| m.is_finite());
+        *stop = stop.with_midpoint(midpoint.map_or(0.5, |m| (m as f32).clamp(*MIDPOINTS.start(), *MIDPOINTS.end())));
+    }
+    let mut opacity: Vec<OpacityStop> = params.get(OPACITY_KEY).and_then(Value::as_array).into_iter().flatten().filter_map(opacity_stop).collect();
+    if opacity.len() < 2 {
+        opacity.clear();
+    }
+    opacity.sort_by(|a, b| a.location.total_cmp(&b.location));
+    Some(GradientStops::with_opacity(color, opacity))
+}
+
+/// The command's `(stops, opacityStops)` for `stops`. A colour that 8 bits hold exactly is its
+/// `#rrggbb`; any other travels as the colour itself.
+pub(super) fn stops_to_json(stops: &GradientStops) -> (Value, Value) {
+    let color = stops
+        .color
         .iter()
-        .filter_map(|s| {
-            let t = s.get(0)?.as_f64()?;
-            let value = s.get(1)?;
-            let color = if let Some(hex) = value.as_str() {
-                let [r, g, b] = color_picker_ui::parse_hex(hex)?;
-                Color::rgb(r, g, b)
+        .map(|s| {
+            let c = s.color;
+            let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            let exact = |v: f32| (v - f32::from(q(v)) / 255.0).abs() < 1e-6;
+            if c.a == 1.0 && exact(c.r) && exact(c.g) && exact(c.b) {
+                json!([s.location, color_picker_ui::hex([c.r, c.g, c.b])])
             } else {
-                serde_json::from_value::<Color>(value.clone()).ok()?
-            };
-            (t.is_finite() && color.c.iter().all(|v| v.is_finite()) && color.alpha.is_finite()).then(|| (t.clamp(0.0, 1.0) as f32, color))
+                let mut color = Color::rgb(c.r, c.g, c.b);
+                color.alpha = c.a;
+                json!([s.location, color])
+            }
         })
         .collect();
-    if stops.len() < 2 {
-        return None;
-    }
-    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
-    Some(stops)
+    let opacity = stops.opacity.iter().map(|s| json!([s.location, f64::from(s.opacity) * 100.0])).collect();
+    (Value::Array(color), Value::Array(opacity))
 }
 
-/// `[[t, opacity %], …]` → transparency stops (empty = opaque); `None` when the value isn't that.
-pub(super) fn opacity_of(v: Option<&Value>) -> Option<Vec<(f32, f32)>> {
-    let a = v?.as_array()?;
-    let mut os: Vec<(f32, f32)> = a
+/// The command's `midpoints` for `stops`: one per segment between the colour stops, in location order.
+pub(super) fn midpoints_to_json(stops: &GradientStops) -> Value {
+    let segments = stops.color.len().saturating_sub(1);
+    Value::Array(stops.color.iter().take(segments).map(|s| json!(s.midpoint)).collect())
+}
+
+/// `stops` with the colour midpoints of a document gradient (one per segment; a missing one is halfway).
+pub(super) fn with_midpoints(mut stops: GradientStops, midpoints: &[f32]) -> GradientStops {
+    for (i, stop) in stops.color.iter_mut().enumerate() {
+        let midpoint = midpoints.get(i).copied().filter(|m| m.is_finite()).map_or(0.5, |m| m.clamp(*MIDPOINTS.start(), *MIDPOINTS.end()));
+        *stop = stop.with_midpoint(midpoint);
+    }
+    stops
+}
+
+/// Whether `a` and `b` hold the same stops up to the rounding a colour picks up through the command grammar.
+pub(super) fn same(a: &GradientStops, b: &GradientStops) -> bool {
+    let near = |x: f32, y: f32| (x - y).abs() < 1e-5;
+    a.color.len() == b.color.len()
+        && a.color.iter().zip(&b.color).all(|(x, y)| {
+            near(x.location, y.location) && near(x.color.r, y.color.r) && near(x.color.g, y.color.g) && near(x.color.b, y.color.b) && near(x.color.a, y.color.a)
+        })
+        && same_opacity(a, b)
+}
+
+/// Whether `a` and `b` hold the same colour midpoints, whatever their stops' colours and places.
+pub(super) fn same_midpoints(a: &GradientStops, b: &GradientStops) -> bool {
+    let segments = a.color.len().saturating_sub(1);
+    a.color.len() == b.color.len() && a.color.iter().zip(&b.color).take(segments).all(|(x, y)| (x.midpoint - y.midpoint).abs() < 1e-5)
+}
+
+/// Whether `a` and `b` hold the same transparency stops, whatever their colour stops.
+pub(super) fn same_opacity(a: &GradientStops, b: &GradientStops) -> bool {
+    let near = |x: f32, y: f32| (x - y).abs() < 1e-5;
+    a.opacity.len() == b.opacity.len() && a.opacity.iter().zip(&b.opacity).all(|(x, y)| near(x.location, y.location) && near(x.opacity, y.opacity))
+}
+
+/// The framework's gradient for a document gradient's colour and transparency stops.
+pub(super) fn stops_of_doc(stops: &[(f32, Color)], opacity: &[(f32, f32)]) -> GradientStops {
+    let color = stops
         .iter()
-        .filter_map(|s| {
-            let (t, o) = (s.get(0)?.as_f64()?, s.get(1)?.as_f64()?);
-            (t.is_finite() && o.is_finite()).then(|| (t.clamp(0.0, 1.0) as f32, (o / 100.0).clamp(0.0, 1.0) as f32))
+        .map(|(t, c)| {
+            let [r, g, b] = c.to_rgb();
+            ColorStop::new(*t, Srgba::new(r, g, b, c.alpha))
         })
         .collect();
-    if os.len() == 1 {
-        return None;
+    GradientStops::with_opacity(color, opacity.iter().map(|(t, o)| OpacityStop::new(*t, *o)).collect())
+}
+
+// ------------------------------------------------------------------ the Gradient Editor dialog
+
+/// The Gradient Editor dialog's key.
+const EDITOR_KEY: &str = "photocraft.layerStyle.gradientEditor";
+
+/// What the Gradient Editor dialog edits: the stops (colour and transparency, with the colour midpoints) and
+/// Smoothness in percent.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct EditedGradient {
+    /// The colour and transparency stops, with the colour midpoints.
+    pub(crate) stops: GradientStops,
+    /// Smoothness, `0..=100`.
+    pub(crate) smoothness: f64,
+}
+
+/// The Gradient Editor dialog over a Gradient Overlay's gradient (#14911): the stop bar with the selected stop's or
+/// midpoint's fields, and Smoothness. It has no Method control, as in the reference application. OK answers the
+/// gradient, Cancel nothing; [`current`](GradientEditorDialog::current) holds the gradient as edited, which the
+/// Layer Style dialog previews while the editor is open.
+pub(crate) struct GradientEditorDialog {
+    draft: EditedGradient,
+}
+
+impl GradientEditorDialog {
+    /// The editor on `opening`.
+    pub(crate) fn new(opening: EditedGradient) -> Self {
+        GradientEditorDialog { draft: opening }
     }
-    os.sort_by(|a, b| a.0.total_cmp(&b.0));
-    Some(os)
-}
 
-pub(super) fn stops_json(stops: &[(f32, Color)]) -> Value {
-    Value::Array(
-        stops
-            .iter()
-            .map(|(t, c)| {
-                let [r, g, b, _] = c.to_rgba8();
-                let exact = Color::rgb(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0);
-                if *c == exact { json!([t, super::hex(c)]) } else { json!([t, c]) }
-            })
-            .collect(),
-    )
-}
-
-pub(super) fn opacity_json(os: &[(f32, f32)]) -> Value {
-    Value::Array(os.iter().map(|(t, o)| json!([t, f64::from(*o) * 100.0])).collect())
-}
-
-/// The page's gradient as a fill: the ramp, and what the stop edits are applied to.
-pub(super) fn fill_of(disp: &Value) -> Fill {
-    let stops = stops_of(disp.get(KEY)).unwrap_or_else(|| vec![(0.0, Color::BLACK), (1.0, Color::WHITE)]);
-    let mut f = Fill::gradient(stops, 0.0, 1.0, GradientStyle::Linear, false);
-    if let Fill::Gradient { opacity_stops, .. } = &mut f {
-        *opacity_stops = opacity_of(disp.get(OPACITY_KEY)).unwrap_or_default();
+    /// The gradient as edited.
+    pub(crate) fn current(&self) -> &EditedGradient {
+        &self.draft
     }
-    f
-}
 
-/// The engine's factory defaults name a From and To colour; the page models stops, so a fresh
-/// instance starts from those two as stops (and never shows From/To).
-pub(super) fn from_to_to_stops(p: &mut Value) {
-    let Some(o) = p.as_object_mut() else { return };
-    if !o.contains_key(KEY) {
-        let hex = |k: &str, d: &str| o.get(k).and_then(Value::as_str).unwrap_or(d).to_string();
-        let (from, to) = (hex("from", "#000000"), hex("to", "#ffffff"));
-        o.insert(KEY.into(), json!([[0.0, from], [1.0, to]]));
+    /// The dialog's values in the command grammar, as automation lists them.
+    fn fields(&self) -> Value {
+        let (stops, opacity) = stops_to_json(&self.draft.stops);
+        json!({KEY: stops, OPACITY_KEY: opacity, MIDPOINTS_KEY: midpoints_to_json(&self.draft.stops), SMOOTHNESS_KEY: self.draft.smoothness})
     }
-    o.remove("from");
-    o.remove("to");
-    o.entry(OPACITY_KEY).or_insert_with(|| json!([]));
 }
 
-/// Store `fill`'s stops as the effect's `stops` / `opacityStops` and show them.
-fn commit(f: &mut Map<String, Value>, effect: &str, disp: &mut Value, fill: &Fill) {
-    let Fill::Gradient { stops, opacity_stops, .. } = fill else { return };
-    let v = stops_json(stops);
-    disp[KEY] = v.clone();
-    set_param(f, effect, KEY, v);
-    let v = opacity_json(opacity_stops);
-    disp[OPACITY_KEY] = v.clone();
-    set_param(f, effect, OPACITY_KEY, v);
-}
+impl StackDialog for GradientEditorDialog {
+    type Result = EditedGradient;
 
-/// Apply one stop edit (`cmds::apply_stop`'s grammar) to the page's gradient; the new index of
-/// the edited stop, for the selection.
-fn edit(app: &PhotocraftApp, f: &mut Map<String, Value>, effect: &str, disp: &mut Value, p: Value) -> Option<usize> {
-    let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
-    let fill = fill_of(disp);
-    let new = cmds::apply_stop(&fill, &p, fg, bg).ok()?;
-    let Fill::Gradient { stops, .. } = &new else { return None };
-    // The engine keeps stops sorted: the edited one is the last with its location.
-    let at = match p.get("action").and_then(Value::as_str) {
-        Some("add" | "move") => {
-            let loc = p.get("location").and_then(Value::as_f64).unwrap_or(0.0) as f32;
-            stops.iter().rposition(|s| (s.0 - loc).abs() < 1e-6).unwrap_or(0)
+    fn id(&self) -> DialogId {
+        dialog_id(EDITOR_KEY)
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<EditedGradient>> {
+        let title = Label::from(tl!("Gradient Editor").to_string());
+        let shown = FormDialog::new(title, Bind::bound(&mut self.draft)).history(true).show(ui, |ui, _form, draft| {
+            let _ = GradientEditor::new(tl!("Gradient stops").to_string(), Bind::bound(&mut draft.stops))
+                // No more stops a row than the command takes, so the Layer Style OK cannot refuse the edit.
+                .rules(StopRules::new(StopRows::Split).stops(2, photocraft_engine::layer_style::MAX_STOPS))
+                // The document keeps the colour midpoints only; the transparency ones stay halfway.
+                .opacity_midpoints(false)
+                .color_popover(true)
+                .show(ui);
+            let label = tl!("Smoothness").to_string();
+            Field::new(label.clone()).show(ui, |ui, _| {
+                let mut smoothness = Some(draft.smoothness);
+                let _ = NumberField::new(label.clone(), Bind::bound(&mut smoothness)).range(0.0..=100.0).commit_decimals(0).unit("%").show(ui);
+                if let Some(value) = smoothness.filter(|v| v.is_finite()) {
+                    draft.smoothness = value.clamp(0.0, 100.0);
+                }
+            });
+            true
+        });
+        match (shown.accepted, shown.closed) {
+            (Some(edited), _) => Some(DialogResult::Ok(edited)),
+            (None, Some(_)) => Some(DialogResult::Cancel),
+            (None, None) => None,
         }
-        _ => 0,
+    }
+
+    fn confirm(&mut self, _ctx: &egui::Context) -> Option<EditedGradient> {
+        Some(self.draft.clone())
+    }
+
+    fn json_fields(&self) -> Option<Value> {
+        Some(self.fields())
+    }
+
+    /// `stops`, `opacityStops` and `midpoints` take the command grammar and are refused as the command refuses them
+    /// (`midpoints` one per segment between the colour stops); `smoothness` takes a number in `0..=100`. New `stops`
+    /// of another count start every segment halfway, as the command does.
+    fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
+        match field {
+            SMOOTHNESS_KEY => {
+                let smoothness = value
+                    .as_f64()
+                    .filter(|n| n.is_finite() && (0.0..=100.0).contains(n))
+                    .ok_or_else(|| format!("field `{field}` takes a number in 0..100, got {value}"))?;
+                self.draft.smoothness = smoothness;
+            }
+            KEY | OPACITY_KEY | MIDPOINTS_KEY => {
+                let mut fields = self.fields();
+                photocraft_engine::layer_style::check_gradient_params(&json!({field: value.clone()}), "ui.dialog.set").map_err(|e| e.to_string())?;
+                let segments = self.draft.stops.color.len().saturating_sub(1);
+                if field == MIDPOINTS_KEY && value.as_array().map(Vec::len) != Some(segments) {
+                    return Err(format!("field `{field}` must hold {segments} numbers, one per segment between the colour stops"));
+                }
+                if field == KEY && value.as_array().map(Vec::len) != Some(self.draft.stops.color.len()) {
+                    fields[MIDPOINTS_KEY] = json!([]);
+                }
+                let given = value.as_array().map(Vec::len);
+                fields[field] = value;
+                let stops = stops_from_json(&fields).ok_or_else(|| format!("field `{field}`: the gradient needs at least two colour stops"))?;
+                // Every stop the command takes is kept: none may go missing on the way into the editor.
+                if field == KEY && given != Some(stops.color.len()) {
+                    return Err(format!("field `{field}`: a colour the editor cannot read"));
+                }
+                self.draft.stops = stops;
+            }
+            _ => return Err(format!("the Gradient Editor has no field `{field}`")),
+        }
+        ctx.request_repaint();
+        Ok(())
+    }
+}
+
+/// The draft value of `key` (`"{instance id}/{parameter key}"`): the instance and the parameter.
+fn instance_of(key: &str) -> Option<(EffectId, &str)> {
+    let (id, field) = key.split_once('/')?;
+    Some((EffectId::from_key(id)?, field))
+}
+
+/// The instance's own value of `field` in the Layer Style dialog `parent`'s draft; `None` when it has none.
+fn own_value(app: &PhotocraftApp, parent: DialogId, id: EffectId, field: &str) -> Option<StyleValue> {
+    app.framework.dialogs.get_by_id::<HostedLayerStyle>(parent)?.draft().style.effect(id)?.params.get(field).cloned()
+}
+
+/// Opens the Gradient Editor on `request` as a child of the Layer Style dialog `parent`. The editor starts from the
+/// gradient the page shows and the instance's Smoothness (the engine's default when it has none).
+pub(super) fn open_editor(app: &mut PhotocraftApp, parent: DialogId, request: GradientRequest) {
+    let Some((instance, field)) = instance_of(&request.key) else { return };
+    let own_stops = own_value(app, parent, instance, field);
+    let own_smoothness = own_value(app, parent, instance, SMOOTHNESS_KEY);
+    let own_method = own_value(app, parent, instance, METHOD_KEY);
+    let smoothness = match &own_smoothness {
+        Some(StyleValue::Number(n)) => *n,
+        _ => f64::from(photocraft_engine::layer_style::DEFAULT_SMOOTHNESS),
     };
-    commit(f, effect, disp, &new);
-    Some(at)
+    let GradientRequest { key, stops, .. } = request;
+    let initial = EditedGradient { stops, smoothness };
+    let id = app.framework.dialogs.open_child(GradientEditorDialog::new(initial.clone()), parent);
+    app.layer_style_child = Some((parent, Child::Gradient { id, key, initial, own_stops, own_smoothness, own_method }));
 }
 
-/// Use `preset` (the Gradients panel's) as the page's gradient, resolved with the tool colours.
-pub(super) fn apply_preset(app: &PhotocraftApp, f: &mut Map<String, Value>, effect: &str, disp: &mut Value, name: &str) -> bool {
-    let Some(preset) = app.session.presets.gradients.iter().flat_map(|g| g.items.iter()).find(|p| p.name == name) else { return false };
-    let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
-    let (stops, os) = preset.fill_stops(fg, bg);
-    if stops.len() < 2 {
-        return false;
+/// Once per pass: while the editor is open its gradient is the draft's (the preview follows); when it is gone, OK
+/// keeps its gradient and Cancel puts back what the instance held when the editor opened.
+pub(super) fn answered(app: &mut PhotocraftApp, parent: DialogId) {
+    let Some(Child::Gradient { id, key, initial, own_stops, own_smoothness, own_method }) = child_of(app, parent).cloned() else { return };
+    let Some((instance, field)) = instance_of(&key) else { return };
+    let opened = Opened { stops: own_stops, smoothness: own_smoothness, method: own_method, initial };
+    if let Some(open) = app.framework.dialogs.get_by_id::<GradientEditorDialog>(id) {
+        let live = open.current().clone();
+        write_back(app, parent, instance, field, &live, &opened);
+        return;
     }
-    let mut fill = Fill::gradient(stops, 0.0, 1.0, GradientStyle::Linear, false);
-    if let Fill::Gradient { opacity_stops, .. } = &mut fill {
-        *opacity_stops = os;
-    }
-    commit(f, effect, disp, &fill);
-    true
-}
-
-/// The page's row: the preset dropdown, the ramp with its stop markers, the selected stop's
-/// Color, Location and Delete.
-pub(super) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, f: &mut Map<String, Value>, effect: &str, label: &str, disp: &mut Value) {
-    let t = Tokens::get(ui.ctx());
-    let sel_key = egui::Id::unique(("fx-gradient-selection", effect.to_string()));
-    let drag_key = egui::Id::unique(("fx-gradient-drag", effect.to_string()));
-    // Presets to start from.
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(tl!(label)).color(t.text_dim));
-        let names: Vec<(String, String)> =
-            app.session.presets.gradients.iter().flat_map(|g| g.items.iter()).map(|p| (p.name.clone(), p.name.clone())).collect();
-        let mut cur = String::new();
-        let mut opts: Vec<(String, &str)> = vec![(String::new(), "Custom")];
-        opts.extend(names.iter().map(|(id, n)| (id.clone(), n.as_str())));
-        if widgets::dropdown(ui, &format!("fx-gradient-preset-{effect}"), "Gradient preset", &mut cur, &opts, 180.0) && !cur.is_empty() {
-            apply_preset(app, f, effect, disp, &cur);
-            ui.data_mut(|d| d.insert_temp(sel_key, 0usize));
-        }
-    });
-    let fill = fill_of(disp);
-    let Fill::Gradient { stops, .. } = &fill else { return };
-    let w = ui.available_width().max(120.0);
-    let (outer, resp) = ui.allocate_exact_size(vec2(w, 46.0), Sense::click_and_drag());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), tl!("Gradient stops")));
-    let bar = Rect::from_min_max(pos2(outer.left() + 8.0, outer.top() + 2.0), pos2(outer.right() - 8.0, outer.top() + 24.0));
-    ui.data_mut(|d| d.insert_temp(bar_id(), (effect.to_string(), bar)));
-    let x_of = |loc: f32| bar.left() + loc.clamp(0.0, 1.0) * bar.width();
-    let loc_of = |x: f32| ((x - bar.left()) / bar.width().max(1.0)).clamp(0.0, 1.0);
-    if let Some(ramp) = gf::Ramp::new(&fill) {
-        crate::gradient_ui::paint_ramp(ui.painter(), bar, |u| ramp.sample(u));
-    }
-    ui.painter().rect_stroke(bar, 0.0, Stroke::new(1.0, t.field_border), StrokeKind::Outside);
-    let selected: usize = ui.data(|d| d.get_temp(sel_key)).unwrap_or(0).min(stops.len().saturating_sub(1));
-    // Markers: a triangle on the bar's lower edge over a chip of the stop's colour.
-    let hit = |p: egui::Pos2| -> Option<usize> {
-        if p.y < bar.bottom() - 2.0 || p.y > outer.bottom() + 4.0 {
-            return None;
-        }
-        stops.iter().enumerate().rev().find(|(_, s)| (x_of(s.0) - p.x).abs() <= 7.0).map(|(i, _)| i)
+    take_child(app, parent);
+    let edited = match app.framework.dialogs.take_by_id::<GradientEditorDialog>(id) {
+        Some(DialogResult::Ok(edited)) => edited,
+        _ => opened.initial.clone(),
     };
-    for (i, (loc, c)) in stops.iter().enumerate() {
-        let x = x_of(*loc);
-        let tri = vec![pos2(x, bar.bottom() + 1.0), pos2(x - 5.0, bar.bottom() + 7.0), pos2(x + 5.0, bar.bottom() + 7.0)];
-        let ink = if i == selected { t.accent } else { t.text_dim };
-        ui.painter().add(egui::Shape::convex_polygon(tri, ink, Stroke::NONE));
-        let chip = Rect::from_min_size(pos2(x - 5.0, bar.bottom() + 7.0), vec2(10.0, 10.0));
-        let [r, g, b] = c.to_rgb();
-        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-        ui.painter().rect_filled(chip, 0.0, Color32::from_rgb(q(r), q(g), q(b)));
-        ui.painter().rect_stroke(chip, 0.0, Stroke::new(if i == selected { 1.5 } else { 1.0 }, ink), StrokeKind::Outside);
+    write_back(app, parent, instance, field, &edited, &opened);
+}
+
+/// What the instance held when the editor opened: its own stops, Smoothness and method (`None` when it had none), and
+/// what the editor showed.
+struct Opened {
+    stops: Option<StyleValue>,
+    smoothness: Option<StyleValue>,
+    method: Option<StyleValue>,
+    initial: EditedGradient,
+}
+
+/// Writes `edited` into the draft of the Layer Style dialog `parent`: each value the editor changed is set, and each it
+/// shows as opened goes back to what the instance held, so an unchanged or cancelled editor leaves the draft as it was.
+/// A value already in the draft is not written again. An overlay without a recorded method (shown as `custom`, whose
+/// stops are used as they are) takes Classic, with the Smoothness the editor shows, once the editor changes a midpoint
+/// or Smoothness, which only a method bakes, so the edit reaches the document instead of being dropped. Classic bakes
+/// the stops sent with it, and a command takes at most `MAX_STOPS`: on a longer list the gradient stays as it opened
+/// and the status line says why, instead of an OK that refuses the whole dialog.
+fn write_back(app: &mut PhotocraftApp, parent: DialogId, instance: EffectId, field: &str, edited: &EditedGradient, opened: &Opened) {
+    let custom = matches!(&opened.method, Some(StyleValue::Text(method)) if method == "custom");
+    let baked = !same_midpoints(&edited.stops, &opened.initial.stops) || edited.smoothness != opened.initial.smoothness;
+    let max = photocraft_engine::layer_style::MAX_STOPS;
+    let too_long = custom && baked && edited.stops.color.len() > max;
+    if too_long {
+        app.ui.status_error = true;
+        app.ui.status = crate::i18n::fmt(tl!("Smoothness and colour midpoints need at most {count} colour stops"), &[("count", &max.to_string())]);
     }
-    // Pointer: press on a marker selects it and starts a drag; a drag moves it, and a drag that
-    // leaves the strip deletes it on release (two stops always stay); a click under the bar with
-    // no marker adds a stop; a double-click on a marker opens the Color Picker.
-    if resp.drag_started()
-        && let Some(p) = ui.input(|i| i.pointer.press_origin())
-    {
-        if let Some(i) = hit(p) {
-            ui.data_mut(|d| d.insert_temp(drag_key, i));
-            ui.data_mut(|d| d.insert_temp(sel_key, i));
-        } else {
-            ui.data_mut(|d| d.remove::<usize>(drag_key));
+    let edited = if too_long { &opened.initial } else { edited };
+    let converted = custom && baked && !too_long;
+    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(parent) else { return };
+    let stops = if edited.stops == opened.initial.stops { opened.stops.clone() } else { Some(StyleValue::Gradient(edited.stops.clone())) };
+    // The Smoothness goes with an automatic Classic: it marks the conversion as the editor's, so OK bakes the stops
+    // the editor showed even after a later session puts the midpoints back halfway, instead of rebuilding from the
+    // end colours as a method chosen on the page does.
+    let smoothness =
+        if edited.smoothness == opened.initial.smoothness && !converted { opened.smoothness.clone() } else { Some(StyleValue::Number(edited.smoothness)) };
+    let method = if converted { Some(StyleValue::Text("classic".to_owned())) } else { opened.method.clone() };
+    for (key, value) in [(field, stops), (SMOOTHNESS_KEY, smoothness), (METHOD_KEY, method)] {
+        let draft = dialog.draft_mut();
+        let Some(held) = draft.style.effect(instance).map(|e| e.params.get(key).cloned()) else { return };
+        if held == value {
+            continue;
         }
-    }
-    let dragging: Option<usize> = ui.data(|d| d.get_temp(drag_key));
-    if let (Some(i), Some(p)) = (dragging, resp.interact_pointer_pos()) {
-        let away = p.y > outer.bottom() + 24.0 || p.y < bar.top() - 24.0;
-        if resp.drag_stopped() {
-            ui.data_mut(|d| d.remove::<usize>(drag_key));
-            if away && stops.len() > 2 {
-                edit(app, f, effect, disp, json!({"action": "delete", "index": i}));
-                ui.data_mut(|d| d.insert_temp(sel_key, 0usize));
-            }
-        } else if resp.dragged() && !away {
-            let loc = loc_of(p.x);
-            if (loc - stops.get(i).map_or(loc, |s| s.0)).abs() > 1e-4
-                && let Some(at) = edit(app, f, effect, disp, json!({"action": "move", "index": i, "location": loc}))
-            {
-                ui.data_mut(|d| d.insert_temp(drag_key, at));
-                ui.data_mut(|d| d.insert_temp(sel_key, at));
-            }
-        }
-    } else if resp.drag_stopped() {
-        ui.data_mut(|d| d.remove::<usize>(drag_key));
-    }
-    if resp.double_clicked()
-        && let Some(p) = resp.interact_pointer_pos()
-        && let Some(i) = hit(p)
-    {
-        ui.data_mut(|d| d.insert_temp(sel_key, i));
-        f.insert(color_picker::REQUEST.into(), json!({"effect": effect, "field": KEY, "stop": i}));
-    } else if resp.clicked()
-        && let Some(p) = resp.interact_pointer_pos()
-    {
-        match hit(p) {
-            Some(i) => {
-                ui.data_mut(|d| d.insert_temp(sel_key, i));
-            }
-            None if p.x >= bar.left() && p.x <= bar.right() => {
-                if let Some(at) = edit(app, f, effect, disp, json!({"action": "add", "location": loc_of(p.x)})) {
-                    ui.data_mut(|d| d.insert_temp(sel_key, at));
+        match value {
+            Some(value) => draft.set_param(instance, key, value),
+            None => {
+                if let Some(e) = draft.style.effect_mut(instance) {
+                    e.params.0.remove(key);
                 }
             }
-            None => {}
         }
     }
-    // The selected stop.
-    let fill = fill_of(disp);
-    let Fill::Gradient { stops, .. } = &fill else { return };
-    let selected = selected.min(stops.len().saturating_sub(1));
-    let Some((loc, color)) = stops.get(selected).copied() else { return };
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(tl!("Color")).color(t.text_dim));
-        let [r, g, b] = color.to_rgb().map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
-        let swatch = widgets::color_swatch(ui, Color32::from_rgb(r, g, b)).on_hover_text(tl!("Color Picker (Layer Style Color)"));
-        if swatch.clicked() {
-            f.insert(color_picker::REQUEST.into(), json!({"effect": effect, "field": KEY, "stop": selected}));
+}
+
+/// Where the gradient of each Gradient Overlay and Stroke in the Layer Style dialog `parent`, as the last pass left it,
+/// is kept.
+fn seen_id(parent: DialogId) -> egui::Id {
+    egui::Id::unique(("photocraft.layerStyle.seenGradients", parent.value()))
+}
+
+/// Once per pass, after the Gradient Editor is answered: a gradient that reached an overlay or a stroke without a
+/// recorded method (shown as `custom`, whose stops are used as they are) since the last pass, with colour midpoints
+/// other than halfway (a pick in the popup brings an imported preset's), gives it Classic with the Smoothness the
+/// Gradient Editor would show, as an editor change does ([`write_back`]). Only a method bakes midpoints, so OK brings
+/// them to the document and New Style saves them, instead of dropping or refusing them. Custom chosen on the page
+/// afterwards stays: the gradient did not change.
+pub(super) fn picked(app: &mut PhotocraftApp, parent: DialogId) {
+    let ctx = app.ctx().clone();
+    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(parent) else {
+        ctx.data_mut(|d| d.remove_temp::<Vec<(EffectId, GradientStops)>>(seen_id(parent)));
+        return;
+    };
+    let seen = ctx.data(|d| d.get_temp::<Vec<(EffectId, GradientStops)>>(seen_id(parent)));
+    let mut now = Vec::new();
+    for e in dialog.draft().style.effects.iter().filter(|e| matches!(e.kind, EffectKind::GradientOverlay | EffectKind::Stroke)) {
+        if let Some(StyleValue::Gradient(stops)) = e.params.get(KEY) {
+            now.push((e.id, stops.clone()));
         }
-        ui.add_space(8.0);
-        ui.label(RichText::new(tl!("Location")).color(t.text_dim));
-        let mut pct = loc * 100.0;
-        if widgets::value_field(ui, &mut pct, 0.0..=100.0, "%", 58.0).changed()
-            && let Some(at) = edit(app, f, effect, disp, json!({"action": "move", "index": selected, "location": pct / 100.0}))
-        {
-            ui.data_mut(|d| d.insert_temp(sel_key, at));
+    }
+    for (id, stops) in &now {
+        // The first pass only records what the dialog opened with.
+        let Some(seen) = &seen else { break };
+        let changed = seen.iter().find(|(seen_id, _)| seen_id == id).is_none_or(|(_, before)| before != stops);
+        let halfway = stops.color.iter().take(stops.color.len().saturating_sub(1)).all(|s| (s.midpoint - 0.5).abs() < 1e-6);
+        let draft = dialog.draft_mut();
+        let Some(params) = draft.style.effect(*id).map(|e| &e.params) else { continue };
+        let custom = matches!(params.get(METHOD_KEY), Some(StyleValue::Text(method)) if method == "custom");
+        if !changed || halfway || !custom {
+            continue;
         }
-        ui.add_space(8.0);
-        if ui.add_enabled(stops.len() > 2, egui::Button::new(tl!("Delete"))).clicked() {
-            edit(app, f, effect, disp, json!({"action": "delete", "index": selected}));
-            ui.data_mut(|d| d.insert_temp(sel_key, 0usize));
-        }
-    });
+        let smoothness = match params.get(SMOOTHNESS_KEY) {
+            Some(StyleValue::Number(n)) => *n,
+            _ => f64::from(photocraft_engine::layer_style::DEFAULT_SMOOTHNESS),
+        };
+        draft.set_param(*id, METHOD_KEY, StyleValue::Text("classic".to_owned()));
+        draft.set_param(*id, SMOOTHNESS_KEY, StyleValue::Number(smoothness));
+    }
+    ctx.data_mut(|d| d.insert_temp(seen_id(parent), now));
+}
+
+// ------------------------------------------------------------------ the preset library
+
+/// The folders the open Layer Style dialog's gradient popup shows, and what they were built from.
+#[derive(Clone)]
+struct Shown {
+    /// The library's revision and the tool colours baked into the presets.
+    stamp: u64,
+    /// The folders, as the dialog has them.
+    groups: std::sync::Arc<Vec<GradientPresetGroup>>,
+    /// How many folders lead the list outside the library (the factory gradient).
+    lead: usize,
+    /// Where each library folder's rows sit in the library ([`super::gradient_positions`]).
+    places: std::sync::Arc<Vec<Vec<usize>>>,
+}
+
+/// Where the popup's [`Shown`] folders are kept.
+fn shown_id() -> egui::Id {
+    egui::Id::unique("photocraft.layerStyle.gradientPresets")
+}
+
+/// What the popup's folders are built from: the library's revision and the tool colours.
+fn stamp(app: &PhotocraftApp) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::hash::DefaultHasher::new();
+    app.session.presets().revision().hash(&mut hasher);
+    let tools = &app.session.tools;
+    for c in tools.foreground.iter().chain(&tools.background) {
+        c.to_bits().hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// The preset the gradient popup's `key` names: its folder's name, its own and its place in the folder, from the
+/// folders the dialog shows, so an action acts on the preset that was clicked even when the library moved since, and
+/// never on a like-named one. `None` for the factory gradient, which is no preset.
+fn preset_at(app: &PhotocraftApp, key: GradientKey) -> Option<(String, String, usize)> {
+    let GradientKey::Preset { group, index, .. } = key else { return None };
+    let shown = app.ctx().data(|d| d.get_temp::<Shown>(shown_id()))?;
+    let at = group.checked_sub(shown.lead)?;
+    let folder = shown.groups.get(group)?;
+    let (name, _) = folder.presets.get(index)?;
+    let position = *shown.places.get(at)?.get(index)?;
+    Some((folder.name.clone(), name.clone(), position))
+}
+
+/// `gradient.presets.new` params for `stops`: the colours as `#rrggbb` and the transparency in percent.
+fn preset_params(stops: &GradientStops) -> Value {
+    let color: Vec<Value> = stops.color.iter().map(|s| json!([s.location, color_picker_ui::hex([s.color.r, s.color.g, s.color.b])])).collect();
+    let mut params = json!({KEY: color});
+    if !stops.opacity.is_empty() {
+        params["transparency"] = stops.opacity.iter().map(|s| json!([s.location, f64::from(s.opacity) * 100.0])).collect();
+    }
+    params
+}
+
+/// Gives the open Layer Style dialog the gradient presets as they are now.
+fn refresh(app: &mut PhotocraftApp) {
+    let groups = super::gradient_presets(app);
+    let lead = groups.len() - super::gradient_library(app).len();
+    let places = std::sync::Arc::new(super::gradient_positions(app));
+    let shown = Shown { stamp: stamp(app), groups: std::sync::Arc::new(groups.clone()), lead, places };
+    if let Some((id, ..)) = app.layer_style_target
+        && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(id)
+    {
+        dialog.set_gradient_groups(groups);
+        app.ctx().data_mut(|d| d.insert_temp(shown_id(), shown));
+    }
+}
+
+/// Once per pass, after the dialog's asks are answered: when the gradient library or the tool colours changed since the
+/// popup's folders were built (a preset action, an import answered in a later question, an edit in the Gradients
+/// panel), the open Layer Style dialog gets them anew.
+pub(super) fn follow_library(app: &mut PhotocraftApp) {
+    let built = app.ctx().data(|d| d.get_temp::<Shown>(shown_id())).map(|shown| shown.stamp);
+    if built != Some(stamp(app)) {
+        refresh(app);
+    }
+}
+
+/// The gradient popup's gear menu and New button: New saves the gradient as a preset, Delete removes the preset,
+/// Append Default Gradients adds the default folders, Import loads a `.grd` file, all through the Gradients panel's
+/// commands. Rename and Export have no command of their own here, and the status line says so.
+pub(super) fn preset_action(app: &mut PhotocraftApp, action: GradientAction) {
+    let r = match action {
+        GradientAction::New(stops) => app.run("gradient.presets.new", preset_params(&stops)).inspect(|saved| {
+            let name = saved.get("name").and_then(Value::as_str).unwrap_or_default();
+            app.ui.status_error = false;
+            // A preset keeps neither colour midpoints nor a colour stop's own transparency: say so instead of
+            // reporting the gradient as saved whole.
+            let dropped = stops.color.iter().take(stops.color.len().saturating_sub(1)).any(|s| (s.midpoint - 0.5).abs() > 1e-6)
+                || stops.color.iter().any(|s| s.color.a < 1.0);
+            let message = if dropped {
+                tl!("Gradient {name} saved without its colour midpoints and stop transparency, which presets do not keep")
+            } else {
+                tl!("Gradient {name} saved")
+            };
+            app.ui.status = crate::i18n::fmt(message, &[("name", name)]);
+        }),
+        GradientAction::Delete(key) => match preset_at(app, key) {
+            Some((group, name, position)) => {
+                app.run("gradient.presets.edit", json!({"action": "delete", "preset": name, "group": group, "position": position}))
+            }
+            None => Err(tl!("That gradient is not a preset").to_string()),
+        },
+        GradientAction::AppendDefaults => app.run("gradient.presets.reset", json!({"append": true})),
+        GradientAction::Import => app.pick_file_bytes_filtered(&["grd"], |app, name, bytes| {
+            let opened = crate::preset_files_ui::open(app, &name, &bytes).unwrap_or_else(|| Err(tl!("Choose a gradient file (.grd).").to_string()));
+            opened.map(|()| Value::Null)
+        }),
+        GradientAction::Rename(_) => Err(tl!("Rename gradients in the Gradients panel").to_string()),
+        GradientAction::Export(_) => Err(tl!("Exporting gradients is not available yet").to_string()),
+        _ => return,
+    };
+    // The popup's folders are rebuilt once the pass's asks are answered ([`follow_library`]), not here: another Delete
+    // in the same batch names a preset by its place in the folders the popup showed.
+    if let Err(error) = r
+        && error != crate::file_dialog::CANCELLED
+    {
+        app.ui.status_error = true;
+        app.ui.status = error;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::kittest::Queryable;
 
-    fn dialog_app() -> (PhotocraftApp, u64) {
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
-        let parent = crate::layer_style::open(&mut app, Some("gradientOverlay")).unwrap();
-        (app, parent)
-    }
-
-    /// The dialog body drawn from the real dialog's fields, edits written back to it.
-    fn harness(app: PhotocraftApp, parent: u64) -> egui_kittest::Harness<'static, PhotocraftApp> {
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(900.0, 700.0)).with_step_dt(1.0 / 60.0).build_ui_state(
-            move |ui, app: &mut PhotocraftApp| {
-                if !ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
-                    return;
-                }
-                let Some(mut f) = app.ui.dialogs.iter().find(|d| d.id == parent).map(|d| d.fields.clone()) else { return };
-                crate::layer_style::body(app, ui, &mut f);
-                if let Some(d) = app.ui.dialog_mut(parent) {
-                    d.fields = f;
-                }
-            },
-            app,
-        );
-        PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ProMedium);
-        h.run_steps(3);
-        h
-    }
-
-    fn stops_in(app: &PhotocraftApp, parent: u64) -> Vec<(f32, Color)> {
-        let f = &app.ui.dialogs.iter().find(|d| d.id == parent).unwrap().fields;
-        let e = crate::layer_style::effects_of(f).iter().find(|e| e["kind"] == "gradientOverlay").unwrap();
-        stops_of(e["params"].get(KEY)).unwrap()
-    }
-
-    fn press(h: &mut egui_kittest::Harness<'static, PhotocraftApp>, p: egui::Pos2) {
-        h.event(egui::Event::PointerMoved(p));
-        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
-        h.run_steps(1);
-    }
-    fn release(h: &mut egui_kittest::Harness<'static, PhotocraftApp>, p: egui::Pos2) {
-        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
-        h.run_steps(2);
-    }
-
-    /// Photoshop's Gradient Editor gestures on the page: a click under the ramp adds a stop with
-    /// the colour there, a drag moves one, a drag away from the strip deletes it, two stay.
-    #[test]
-    fn ramp_adds_moves_and_deletes_stops() {
-        let (mut app, parent) = dialog_app();
-        let effect = crate::layer_style::effects_of(&app.ui.dialogs[0].fields)[0]["id"].as_str().unwrap().to_string();
-        set_param(&mut app.ui.dialog_mut(parent).unwrap().fields, &effect, KEY, json!([[0.0, "#000000"], [1.0, "#ffffff"]]));
-        let mut h = harness(app, parent);
-        assert!(h.query_by_label("Gradient stops").is_some());
-        let (_, bar): (String, Rect) = h.ctx.data(|d| d.get_temp(bar_id())).expect("the ramp was drawn");
-        // Add in the middle: a mid grey.
-        let mid = pos2(bar.center().x, bar.bottom() + 9.0);
-        press(&mut h, mid);
-        release(&mut h, mid);
-        let stops = stops_in(h.state(), parent);
-        assert_eq!(stops.len(), 3, "{stops:?}");
-        assert!((stops[1].0 - 0.5).abs() < 0.02 && (stops[1].1.to_rgb()[0] - 0.5).abs() < 0.06, "{stops:?}");
-        // Drag it to a quarter.
-        let quarter = pos2(bar.left() + bar.width() * 0.25, mid.y);
-        press(&mut h, mid);
-        h.event(egui::Event::PointerMoved(pos2(mid.x - 10.0, mid.y)));
-        h.run_steps(1);
-        h.event(egui::Event::PointerMoved(quarter));
-        h.run_steps(1);
-        release(&mut h, quarter);
-        let stops = stops_in(h.state(), parent);
-        assert_eq!(stops.len(), 3);
-        assert!((stops[1].0 - 0.25).abs() < 0.03, "{stops:?}");
-        // Drag it away: gone.
-        let away = pos2(quarter.x, bar.bottom() + 90.0);
-        press(&mut h, quarter);
-        h.event(egui::Event::PointerMoved(pos2(quarter.x, quarter.y + 20.0)));
-        h.run_steps(1);
-        h.event(egui::Event::PointerMoved(away));
-        h.run_steps(1);
-        release(&mut h, away);
-        let stops = stops_in(h.state(), parent);
-        assert_eq!(stops.len(), 2, "{stops:?}");
-        // The last two can't be dragged away.
-        let first = pos2(bar.left(), mid.y);
-        press(&mut h, first);
-        h.event(egui::Event::PointerMoved(away));
-        h.run_steps(1);
-        release(&mut h, away);
-        assert_eq!(stops_in(h.state(), parent).len(), 2);
-    }
-
-    /// A preset from the Gradients panel becomes the page's stops; the Delete button and the
-    /// Location field work on the selected stop.
-    #[test]
-    fn presets_delete_and_location() {
-        let (mut app, parent) = dialog_app();
-        let effect = crate::layer_style::effects_of(&app.ui.dialogs[0].fields)[0]["id"].as_str().unwrap().to_string();
-        let name = app
-            .session
-            .presets
-            .gradients
-            .iter()
-            .flat_map(|g| g.items.iter())
-            .map(|p| p.name.clone())
-            .find(|n| n.contains("Spectrum") || n.contains("Rainbow"))
-            .or_else(|| app.session.presets.gradients.first().and_then(|g| g.items.first()).map(|p| p.name.clone()))
-            .unwrap();
-        let mut f = app.ui.dialog_mut(parent).unwrap().fields.clone();
-        let mut disp = json!({});
-        assert!(apply_preset(&app, &mut f, &effect, &mut disp, &name), "{name}");
-        assert!(!apply_preset(&app, &mut f, &effect, &mut disp, "no such preset"));
-        let stops = stops_of(disp.get(KEY)).unwrap();
-        assert!(stops.len() >= 2, "{name}: {stops:?}");
-        app.ui.dialog_mut(parent).unwrap().fields = f;
-        set_param(&mut app.ui.dialog_mut(parent).unwrap().fields, &effect, KEY, json!([[0.0, "#ff0000"], [0.5, "#00ff00"], [1.0, "#0000ff"]]));
-        let mut h = harness(app, parent);
-        let (_, bar): (String, Rect) = h.ctx.data(|d| d.get_temp(bar_id())).unwrap();
-        // Select the middle stop, then Delete.
-        let mid = pos2(bar.center().x, bar.bottom() + 9.0);
-        press(&mut h, mid);
-        release(&mut h, mid);
-        h.get_by_label("Delete").click();
-        h.run_steps(2);
-        let stops = stops_in(h.state(), parent);
-        assert_eq!(stops.iter().map(|s| super::super::hex(&s.1)).collect::<Vec<_>>(), ["#ff0000", "#0000ff"], "{stops:?}");
+    fn locations(g: &GradientStops) -> Vec<f32> {
+        g.color.iter().map(|s| s.location).collect()
     }
 
     #[test]
     fn stops_round_trip_through_the_field_grammar() {
-        let stops = vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (0.5, Color::rgb(0.0, 1.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))];
-        let v = stops_json(&stops);
-        assert_eq!(v, json!([[0.0, "#ff0000"], [0.5, "#00ff00"], [1.0, "#0000ff"]]));
-        assert_eq!(stops_of(Some(&v)), Some(stops));
-        // Unsorted input is sorted, bad entries are skipped, fewer than two is nothing.
-        let v = json!([[1.0, "#ffffff"], ["x", "#ff0000"], [0.25, "#000000"], [0.5, 7]]);
-        assert_eq!(stops_of(Some(&v)).map(|s| s.iter().map(|x| x.0).collect::<Vec<_>>()), Some(vec![0.25, 1.0]));
-        assert_eq!(stops_of(Some(&json!([[0.0, "#000000"]]))), None);
-        assert_eq!(stops_of(Some(&json!("red"))), None);
-        assert_eq!(stops_of(None), None);
-        let os = vec![(0.0, 1.0), (1.0, 0.5)];
-        assert_eq!(opacity_json(&os), json!([[0.0, 100.0], [1.0, 50.0]]));
-        assert_eq!(opacity_of(Some(&opacity_json(&os))), Some(os));
-        assert_eq!(opacity_of(Some(&json!([]))), Some(vec![]), "[] is opaque");
-        assert_eq!(opacity_of(Some(&json!([[0.0, 100.0]]))), None, "one stop is not a list");
-    }
+        let params = json!({"stops": [[0.0, "#ff0000"], [0.5, "#00ff00"], [1.0, "#0000ff"]], "opacityStops": [[0.0, 100.0], [1.0, 50.0]]});
+        let g = stops_from_json(&params).unwrap();
+        assert_eq!(locations(&g), [0.0, 0.5, 1.0]);
+        assert_eq!(g.opacity.iter().map(|s| s.opacity).collect::<Vec<_>>(), [1.0, 0.5]);
+        let (stops, opacity) = stops_to_json(&g);
+        assert_eq!(stops, params["stops"]);
+        assert_eq!(opacity, params["opacityStops"]);
 
-    #[test]
-    fn factory_from_to_become_two_stops() {
-        let mut p = json!({"from": "#ff0000", "to": "#0000ff", "angle": 90});
-        from_to_to_stops(&mut p);
-        assert_eq!(p, json!({"stops": [[0.0, "#ff0000"], [1.0, "#0000ff"]], "opacityStops": [], "angle": 90}));
-        let mut p = json!({"stops": [[0.0, "#000000"], [0.5, "#ff0000"], [1.0, "#ffffff"]], "from": "#123456"});
-        from_to_to_stops(&mut p);
-        assert_eq!(p["stops"].as_array().map(Vec::len), Some(3), "explicit stops win over From/To");
-        assert!(p.get("from").is_none());
-    }
+        // Unsorted input is sorted and bad entries are skipped.
+        let g = stops_from_json(&json!({"stops": [[1.0, "#ffffff"], ["x", "#ff0000"], [0.25, "#000000"], [0.5, 7]]})).unwrap();
+        assert_eq!(locations(&g), [0.25, 1.0]);
+        assert!(g.opacity.is_empty(), "no transparency stops is opaque");
 
-    #[test]
-    fn the_fill_of_a_page_never_fails() {
-        for v in [json!({}), json!({"stops": "x"}), json!({"stops": [[0.0, "#ff0000"]], "opacityStops": [[0.5, 20.0]]}), json!({"stops": null})] {
-            let Fill::Gradient { stops, opacity_stops, .. } = fill_of(&v) else { panic!("{v}") };
-            assert_eq!(stops.len(), 2, "{v}: the default black-to-white");
-            assert!(opacity_stops.is_empty() || opacity_stops.len() >= 2, "{v}");
-        }
+        // Fewer than two colour stops, a non-list and a missing key are nothing; one transparency stop is none.
+        assert!(stops_from_json(&json!({"stops": [[0.0, "#000000"]]})).is_none());
+        assert!(stops_from_json(&json!({"stops": "red"})).is_none());
+        assert!(stops_from_json(&json!({})).is_none());
+        let g = stops_from_json(&json!({"stops": [[0.0, "#000000"], [1.0, "#ffffff"]], "opacityStops": [[0.0, 100.0]]})).unwrap();
+        assert!(g.opacity.is_empty());
     }
 }

@@ -70,7 +70,16 @@ fn help_prints_usage_and_exits_0() {
         let Run { status, stdout, stderr } = run_photocraft(&[flag]);
         assert_eq!(status.code(), Some(0), "{flag} must exit 0, stderr: {stderr}");
         assert!(stdout.contains("Usage: photocraft"), "{flag} stdout: {stdout}");
-        for option in ["--safe-gpu", "--new-instance", "--control <PORT>", "--version", "`--`", "PHOTOCRAFT_AUTOMATION_READ_ROOT", "PHOTOCRAFT_NEW_INSTANCE"] {
+        for option in [
+            "--safe-gpu",
+            "--reset-preferences",
+            "--new-instance",
+            "--control <PORT>",
+            "--version",
+            "`--`",
+            "PHOTOCRAFT_AUTOMATION_READ_ROOT",
+            "PHOTOCRAFT_NEW_INSTANCE",
+        ] {
             assert!(stdout.contains(option), "{flag} usage must list {option}: {stdout}");
         }
         assert!(!stderr.contains("Couldn't open"), "{flag} was taken as a file: {stderr}");
@@ -88,6 +97,9 @@ fn help_wins_over_later_arguments() {
 fn version_prints_the_long_version() {
     let Run { status, stdout, .. } = run_photocraft(&["--version", "--safegpu"]);
     assert_eq!(status.code(), Some(0));
+    // The binary records its checkout's commit at startup (#5247); the build script hands the
+    // same value to this test.
+    photocraft_engine::build_info::set_checkout(option_env!("PHOTOCRAFT_CHECKOUT_SHA"));
     assert_eq!(stdout, format!("photocraft {}\n", photocraft_engine::build_info::long_version()));
 }
 
