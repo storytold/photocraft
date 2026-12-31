@@ -2924,6 +2924,40 @@ fn ok_on_an_empty_layer_shows_the_translated_deinterlace_refusal() {
     assert_eq!(app.session.active().unwrap().history.past_len(), steps, "no history step");
 }
 
+/// #32280: a recorded Tree step opens on its own values, whatever the last OK left, and a seed it was recorded with stays
+/// its own.
+#[test]
+fn a_recorded_tree_step_opens_on_its_own_tree() {
+    const TREE: &str = "filter.render.tree";
+    let mut app = new_app();
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 80, "height": 60})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let sent = |app: &PhotocraftApp, id: DialogId| command_params(TREE, app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields());
+    let id = open(&mut app, TREE).unwrap();
+    passes(&mut app, 2);
+    set(&mut app, id, "arrangement", json!(9));
+    set(&mut app, id, "randomizeShapes", json!(true));
+    assert!(ok(&mut app, id));
+    for (step, want) in [
+        (json!({"seed": 700}), json!([1, false, 700])),
+        (json!({"arrangement": 5, "randomizeShapes": false}), json!([5, false, null])),
+        (json!({"arrangement": 5, "randomizeShapes": true}), json!([5, true, null])),
+    ] {
+        let id = crate::panels::actions::open_recorded_editor(&mut app, TREE, &step).unwrap();
+        passes(&mut app, 2);
+        let answer = sent(&app, id);
+        for (key, want) in ["arrangement", "randomizeShapes", "seed"].into_iter().zip(want.as_array().unwrap()) {
+            let value = &answer[key];
+            assert!(value == want || (want.is_number() && value.as_f64() == want.as_f64()), "{step}: {key} is {value}");
+        }
+        assert!(ok(&mut app, id));
+    }
+    let id = open(&mut app, TREE).unwrap();
+    passes(&mut app, 2);
+    assert!(sent(&app, id)["seed"].is_null(), "a step's seed is not left for the next opening");
+}
+
 /// #32280: Tree's dialog has Arrangement in place of the seed, and with Randomize Shapes OK draws the tree of the preview.
 #[test]
 fn tree_offers_arrangement_and_ok_draws_the_random_tree_shown() {
