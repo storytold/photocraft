@@ -529,8 +529,14 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     set_with_history(s, p, step)
 }
 
-fn set_with_history(s: &mut Session, p: &Value, step: &str) -> Result<Value> {
-    let id = frame_id(s, p)?;
+/// `layer.frame.set`'s `moveContent` and the step it needs, checked before a floating selection drops, so a refused
+/// call leaves it floating (#31341). `set_with_history` checks it again against the step it makes.
+pub(crate) fn precheck_set(p: &Value) -> Result<()> {
+    let step = p.get("historyName").and_then(Value::as_str).unwrap_or_default();
+    move_content(p, step).map(|_| ())
+}
+
+fn move_content(p: &Value, step: &str) -> Result<bool> {
     let move_content = match p.get("moveContent") {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
@@ -539,6 +545,12 @@ fn set_with_history(s: &mut Session, p: &Value, step: &str) -> Result<Value> {
     if move_content && (step != EDIT_FRAME || p.get("transform").is_none()) {
         return Err(bad("`moveContent` goes with `historyName` \"Edit Frame\" and a transform"));
     }
+    Ok(move_content)
+}
+
+fn set_with_history(s: &mut Session, p: &Value, step: &str) -> Result<Value> {
+    let id = frame_id(s, p)?;
+    let move_content = move_content(p, step)?;
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
     let warning = s.edit(step, |doc, _| {
         check_lock(doc, id)?;

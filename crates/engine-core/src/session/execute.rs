@@ -41,6 +41,9 @@ impl Session {
         if id == "layer.frame.setContent" {
             crate::frame_cmds::precheck_set_content(self, params)?;
         }
+        if id == "layer.frame.set" {
+            crate::frame_cmds::precheck_set(params)?;
+        }
         if id == "layer.setProps" {
             crate::cmd::table::model::layer_menu::refuse_locks_in_indexed(self, params)?;
         }
