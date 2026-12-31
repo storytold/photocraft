@@ -277,6 +277,10 @@ pub(crate) fn compute_panel_histograms(doc: &Document, source: HistSource, space
 fn ink_bins(doc: &Document, source: HistSource, max_level: u32) -> Option<[[u32; 256]; 4]> {
     let Counted { doc, sel, region, .. } = counted(doc, source, HistScope::Selection, max_level);
     let mut bins = [[0u32; 256]; 4];
+    // Before the ink compositor converts whole layers for a document with effects.
+    if region.is_empty() {
+        return Some(bins);
+    }
     let _ = photocraft_compose::cmyk::render_cmyk_bands(&doc, region, 0, |band| -> Result<(), ()> {
         let w = band.rect.width().max(1) as usize;
         for (i, [c, m, y, k, a]) in band.px.into_iter().enumerate() {
