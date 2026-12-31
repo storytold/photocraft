@@ -91,6 +91,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         }
         MEZZOTINT => mezzotint(params),
         "filter.noise.addNoise" => add_noise(params),
+        "filter.distort.pinch" => distortion_grid::add_pinch(params),
         _ => {}
     }
     // Which space a Blur Gallery filter's pins are in (Path Blur's included) is the dialog's own business, not a row
@@ -1114,6 +1115,9 @@ fn mezzotint(params: &mut [Param]) {
         *p = p.clone().separated_at(index);
     }
 }
+
+#[path = "distortion_grid.rs"]
+pub(crate) mod distortion_grid;
 
 #[cfg(test)]
 #[path = "replace_color_swatch_tests.rs"]

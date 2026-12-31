@@ -75,20 +75,28 @@ fn pinch_shift(d: f32) -> f32 {
     0.795 * (1.0 - d * d).powf(2.05)
 }
 
+/// Where Pinch at `amount` (-100 to 100) reads the point `(u, v)` from, both in the coordinates of the inscribed ellipse
+/// (the centre at 0, its edge at distance 1), or `None` for a point on or outside the edge, which keeps its own place.
+/// The filter and the grid in its dialog (#31629) both map through this.
+pub fn pinch_source(u: f32, v: f32, amount: f32) -> Option<(f32, f32)> {
+    let r = (u * u + v * v).sqrt();
+    if r >= 1.0 {
+        return None;
+    }
+    let k = 1.0 + (amount / 100.0).clamp(-1.0, 1.0) * pinch_shift(r);
+    Some((u * k, v * k))
+}
+
 pub(crate) fn pinch(src: &Image, out: Rect, ctx: &Ctx, amount: f32) -> Vec<f32> {
     let (cx, cy, hx, hy) = ellipse(ctx.bounds);
-    let a = (amount / 100.0).clamp(-1.0, 1.0);
     remap(src, out, ctx, Edge::Repeat, |x, y| {
         if hx <= 0.0 || hy <= 0.0 {
             return (x, y);
         }
-        let (u, v) = ((x - cx) / hx, (y - cy) / hy);
-        let r = (u * u + v * v).sqrt();
-        if r >= 1.0 {
-            return (x, y);
+        match pinch_source((x - cx) / hx, (y - cy) / hy, amount) {
+            Some((su, sv)) => (cx + su * hx, cy + sv * hy),
+            None => (x, y),
         }
-        let k = 1.0 + a * pinch_shift(r);
-        (cx + u * k * hx, cy + v * k * hy)
     })
 }
 
