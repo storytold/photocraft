@@ -1743,6 +1743,9 @@ fn stroke_materializes_an_implicit_filter_mask_without_a_selection() {
             s.execute("select.all", json!({})).unwrap();
         }
         s.execute("filter.blur.gaussianBlur", json!({"radius": 1})).unwrap();
+        if !stored {
+            s.execute("layer.smartFilter.deleteFilterMask", json!({})).unwrap();
+        }
         if s.active().unwrap().doc.selection.is_some() {
             s.execute("select.deselect", json!({})).unwrap();
         }

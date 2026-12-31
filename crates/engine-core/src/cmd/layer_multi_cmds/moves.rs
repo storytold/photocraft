@@ -281,7 +281,7 @@ fn translate_to(s: &mut Session, p: &Value, landing: Option<&Landing>) -> Result
     // Read before anything moves: auto-nesting can put a dragged layer into a dragged board.
     let sel_wraps = carry && tile.is_some() && carried_selection_wraps(&before, &roots, aim);
     let mut shift = (0, 0);
-    let preference = photocraft_geom::Interpolation::parse(s.prefs().general.image_interpolation.name());
+    let preference = photocraft_geom::Interpolation::parse_all(s.prefs().general.image_interpolation.name());
     let nested = s.edit(step_name, |doc, _| {
         let (alone, mut ids) = split_move(doc, &roots, aim);
         if ids.is_empty() && alone.is_empty() {
@@ -619,6 +619,9 @@ pub fn affected_mockups(doc: &Document, ids: &[LayerId], canvas_changed: bool) -
     mockup_dependency_order(doc, ids, canvas_changed, false).unwrap_or_default()
 }
 
+/// The refusal of an edit that would make a mockup layer read itself, directly or through other mockup layers.
+pub(crate) const MOCKUP_CYCLE: &str = "Mockup layers cannot have cyclic dependencies.";
+
 pub(crate) fn validate_mockup_dependencies(doc: &Document, id: LayerId) -> Result<()> {
     mockup_dependency_order(doc, &[id], false, true).map(|_| ())
 }
@@ -679,7 +682,7 @@ pub(crate) fn mockup_dependency_order(doc: &Document, ids: &[LayerId], canvas_ch
         }
     }
     if ordered.len() != inputs.len() {
-        return Err(EngineError::Other("Mockup layers cannot have cyclic dependencies.".into()));
+        return Err(EngineError::Other(MOCKUP_CYCLE.into()));
     }
     Ok(ordered)
 }
