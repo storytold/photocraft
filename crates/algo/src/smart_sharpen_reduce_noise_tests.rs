@@ -126,14 +126,54 @@ fn a_radius_too_large_to_run_gives_no_result() {
     assert!(crate::sharpen::smart(&src, area, &ctx, 200.0, 1e9, 100.0).is_empty());
 }
 
-/// The estimate counts the second window and the planes, which are as large as the tile with its surroundings.
+/// The estimate counts the lines looked at together and one value for each column in every line around a tile, but not the whole
+/// window around it, which has no bound a large radius would keep to.
 #[test]
-fn the_memory_estimate_grows_with_the_radius_too() {
+fn the_memory_estimate_grows_with_the_radius_and_stays_small() {
     let area = Rect::new(0, 0, 1024, 1024);
     let extra = |radius| {
         let bytes = |reduce_noise| crate::working_bytes(&FilterParams::SmartSharpen { amount: 200.0, radius, reduce_noise }, area, area, 1);
         bytes(100.0) - bytes(0.0)
     };
-    let window = |radius: u64| (256 + 2 * 3 * radius).pow(2) * 4;
-    assert!(extra(1.0) > window(1) && extra(64.0) > window(64) && extra(64.0) > extra(1.0));
+    let columns = |radius: u64| (256 + 2 * 3 * radius) * 256 * 4;
+    assert!(extra(1.0) > columns(1) && extra(64.0) > columns(64) && extra(64.0) > extra(1.0));
+    let window = (2 * 3 * 2200u64).pow(2) * 4;
+    assert!(extra(2200.0) < window, "{}", extra(2200.0));
+}
+
+/// A white pixel in the corner is no strong edge either, though the blur repeats it past the corner: the faint part of the ring
+/// around it is held back.
+#[test]
+fn a_single_pixel_in_the_corner_is_no_strong_edge() {
+    let area = Rect::new(0, 0, SIZE, SIZE);
+    let s = picture(SampleType::U16, |x, y| if (x, y) == (0, 0) { 255.0 } else { 128.0 });
+    let level = |noise: f32| crate::apply_in(&s, &params(noise), area, area, None, area).pixel(3, 0)[0] * 255.0;
+    let (none, full) = (level(0.0), level(100.0));
+    assert!(none < 127.8 && full - none > (128.0 - none) * 0.5, "{none} becomes {full}");
+}
+
+/// A tile as near to the last coordinate as the blur allows gives what it gives elsewhere.
+#[test]
+fn reduce_noise_reaches_no_farther_than_the_blur_at_the_last_coordinates() {
+    let level = |x: i32, y: i32| [20.0, 60.0, 190.0][((x / 5 + y / 4) % 3) as usize] / 255.0;
+    let sharpened = |x0: i32, y0: i32| {
+        let area = Rect::new(x0, y0, x0 + 16, y0 + 16);
+        let px: Vec<f32> = (0..256).flat_map(|i| [level(i % 16, i / 16), level(i % 16, i / 16), level(i % 16, i / 16), 1.0]).collect();
+        let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U16, true));
+        s.write_region(area, &px);
+        crate::apply_in(&s, &params(100.0), area, area, None, area).read_region(area)
+    };
+    let last = 1_000_000 - 4;
+    let elsewhere = sharpened(0, 0);
+    assert_eq!(sharpened(last - 16, last - 16), elsewhere);
+    assert_eq!(sharpened(-last, -last), elsewhere);
+}
+
+/// An amount above 0 that is 0 in the kernel sharpens nothing.
+#[test]
+fn an_amount_too_small_to_count_changes_nothing() {
+    let area = Rect::new(0, 0, SIZE, SIZE);
+    let s = edge(SampleType::F32, 60.0, 60.0);
+    let least = FilterParams::SmartSharpen { amount: f32::from_bits(1), radius: 1.0, reduce_noise: 100.0 };
+    assert_eq!(crate::apply_in(&s, &least, area, area, None, area).read_region(area), s.read_region(area));
 }

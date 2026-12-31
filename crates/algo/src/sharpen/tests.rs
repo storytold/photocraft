@@ -235,8 +235,14 @@ fn smart_sharpen_keeps_selected_pixels_identical_to_the_original_kernel() {
                     *original += 5.0 * delta;
                 }
             }
-            weak_edges::hold_back(&mut expected, &original, area, &ctx, 500.0, radius, reduce_noise);
-            same_bits(&smart(&original, area, &ctx, 500.0, radius, reduce_noise), &expected);
+            let hold_back = |data: &mut [f32], pixels: weak_edges::Pixels| {
+                weak_edges::hold_back(data, &pixels, area, &ctx, weak_edges::Settings { amount: 500.0, radius, noise: reduce_noise }, &Interrupt::NONE);
+            };
+            let mut window = expected.clone();
+            hold_back(&mut window, weak_edges::Pixels::Window(&original));
+            same_bits(&smart(&original, area, &ctx, 500.0, radius, reduce_noise), &window);
+            // The layer ends at the area, past which the window repeats its last pixels.
+            hold_back(&mut expected, weak_edges::Pixels::Layer(&surface, Some(area)));
             crate::mix_selection(&mut expected, area, &selection, &original, format.alpha);
             let mut expected_surface = surface.clone();
             expected_surface.write_region(area, &expected);
@@ -608,8 +614,8 @@ fn large_smart_sharpen_areas_match_the_per_tile_kernels_across_stripe_and_tile_s
     ];
     let params = |radius| crate::FilterParams::SmartSharpen { amount: 435.0, radius, reduce_noise: 67.0 };
     let mixed = |mut data: Vec<f32>, rect: Rect, src: &Image, radius: f32| {
-        let around = Image::read_clamped(&surface, rect.inflate(weak_edges::reach(radius)), extent);
-        weak_edges::hold_back(&mut data, &around, rect, &ctx, 435.0, radius, 67.0);
+        let layer = weak_edges::Pixels::Layer(&surface, Some(extent));
+        weak_edges::hold_back(&mut data, &layer, rect, &ctx, weak_edges::Settings { amount: 435.0, radius, noise: 67.0 }, &Interrupt::NONE);
         crate::mix_selection(&mut data, rect, &selection, src, true);
         data
     };

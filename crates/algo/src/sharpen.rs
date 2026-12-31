@@ -46,8 +46,20 @@ pub(crate) fn unsharp(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f3
 
 pub(crate) fn smart(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, reduce_noise: f32) -> Vec<f32> {
     let mut data = smart_with(src, out, ctx, amount, radius, &Interrupt::NONE).unwrap_or_default();
-    weak_edges::hold_back(&mut data, src, out, ctx, amount, radius, reduce_noise);
+    weak_edges::hold_back(
+        &mut data,
+        &weak_edges::Pixels::Window(src),
+        out,
+        ctx,
+        weak_edges::Settings { amount, radius, noise: reduce_noise },
+        &Interrupt::NONE,
+    );
     data
+}
+
+/// How far a Gaussian blur of `sigma` reads.
+pub(crate) fn blur_reach(sigma: f32) -> i32 {
+    ((sigma.max(0.0) * 3.0).ceil() as i32).saturating_add(1)
 }
 
 /// Smart Sharpen before its Reduce Noise ([`weak_edges::hold_back`]).

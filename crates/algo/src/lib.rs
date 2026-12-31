@@ -671,7 +671,7 @@ impl FilterParams {
 
     /// Pixels read outside an output tile.
     pub fn halo(&self) -> Halo {
-        let g = |sigma: f32| Halo::Radius(((sigma.max(0.0) * 3.0).ceil() as i32).saturating_add(1));
+        let g = |sigma: f32| Halo::Radius(sharpen::blur_reach(sigma));
         match self {
             // Small Gaussian radii use the calibrated seven-tap kernel as well: its reach is
             // three pixels even when ceil(3 * radius) + 1 would be smaller.
@@ -1513,16 +1513,22 @@ fn tile_buffers(params: &FilterParams) -> u64 {
     if matches!(params, FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) { 1 } else { 3 }
 }
 
-/// What Smart Sharpen's Reduce Noise holds beside the sharpened tile: each worker reads the window around its tile once more and
-/// keeps planes of that size ([`sharpen::weak_edges::PLANES`]).
+/// How far the window read for a tile goes past it: the halo, but for Smart Sharpen that of its blur alone, as Reduce Noise reads
+/// the lines it looks at itself.
+fn window_halo(params: &FilterParams, bounds: Rect) -> Halo {
+    match params {
+        FilterParams::SmartSharpen { radius, .. } => Halo::Radius(sharpen::blur_reach(*radius)),
+        _ => params.halo_for(bounds),
+    }
+}
+
+/// What Smart Sharpen's Reduce Noise holds beside the sharpened tile, in each worker ([`sharpen::weak_edges::bytes`]).
 fn reduce_noise_bytes(params: &FilterParams, tile: u64, channels: u64, threads: u64) -> u64 {
     let FilterParams::SmartSharpen { radius, reduce_noise, .. } = params else { return 0 };
     if !sharpen::weak_edges::acts(*reduce_noise) {
         return 0;
     }
-    let reach = u64::from(sharpen::weak_edges::reach(*radius).unsigned_abs());
-    let side = tile.min(2048).saturating_add(reach.saturating_mul(2));
-    side.saturating_mul(side).saturating_mul(channels.saturating_add(sharpen::weak_edges::PLANES)).saturating_mul(4).saturating_mul(threads)
+    sharpen::weak_edges::bytes(tile.min(2048), channels, *radius).saturating_mul(threads)
 }
 
 /// What Shape Blur holds beyond the float windows: each worker's f64 prefix sums over its
@@ -1704,7 +1710,7 @@ fn apply_tiled_with_impl(
     if ctl.cancelled() {
         return None;
     }
-    let halo = match (params.halo_for(bounds), preview_scale) {
+    let halo = match (window_halo(params, bounds), preview_scale) {
         (Halo::Radius(reach), Some(scale)) => Halo::Radius(reach.saturating_add(sharpen::preview::halo(scale))),
         (halo, _) => halo,
     };
@@ -1812,11 +1818,10 @@ fn apply_tiled_with_impl(
         let hold_back = |data: &mut [f32]| {
             if let FilterParams::SmartSharpen { amount, radius, reduce_noise } = *params
                 && sharpen::weak_edges::acts(reduce_noise)
-                && !data.is_empty()
             {
-                let around = t.inflate(sharpen::weak_edges::reach(radius));
-                let src = extent.map_or_else(|| Image::read(surface, around), |extent| Image::read_clamped(surface, around, extent));
-                sharpen::weak_edges::hold_back(data, &src, *t, &ctx, amount, radius, reduce_noise);
+                let layer = sharpen::weak_edges::Pixels::Layer(surface, extent);
+                let settings = sharpen::weak_edges::Settings { amount, radius, noise: reduce_noise };
+                sharpen::weak_edges::hold_back(data, &layer, *t, &ctx, settings, ctl);
             }
         };
         if let Some((src, mut data)) = prepared {
