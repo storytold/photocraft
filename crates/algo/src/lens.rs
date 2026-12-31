@@ -278,7 +278,7 @@ pub fn auto_scale(lc: &LensCorrection, frame: Rect, mode: ColorMode) -> f64 {
         // Keep the profile-only scale based on green. Manual fringe adjustments can
         // pull a colour channel inside that border, so check all three in that case,
         // where the channels are sampled separately.
-        let manual_fringe = splits_channels(mode) && (lc.red_cyan != 0.0 || lc.green_magenta != 0.0 || lc.blue_yellow != 0.0);
+        let manual_fringe = splits_channels(mode) && (lc.red_cyan != lc.green_magenta || lc.blue_yellow != lc.green_magenta);
         let inside = |x: f64, y: f64| m.sample(x, y).is_some_and(|s| in_frame(s.p) && (!manual_fringe || (in_frame(s.pr) && in_frame(s.pb))));
         // Far out, strong distortion turns back towards the centre: the border can sample inside while a ring within it
         // does not. The grid finds that ring.
