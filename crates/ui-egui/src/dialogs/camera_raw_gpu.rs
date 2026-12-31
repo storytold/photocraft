@@ -128,8 +128,15 @@ impl CameraRawGpu {
         CameraRawGpu { device, queue, health, pass, failed: Arc::default(), points: Arc::default() }
     }
 
+    /// A handle for the screen-sized develop: it starts as this one stands, but its errors (which the larger image can
+    /// meet where the proxy never does) keep only that develop on the CPU, not the dialog's previews.
+    pub(crate) fn for_screen(&self) -> Self {
+        CameraRawGpu { failed: Arc::new(AtomicBool::new(self.failed.load(Ordering::Relaxed))), ..self.clone() }
+    }
+
     /// Develops `px` (`w × h`) with `p`, or `None` when the CPU must: Calibration, the pass still
-    /// building, a fault, or a GPU error (logged; the dialog then stays on the CPU).
+    /// building, a fault, an image wider than the GPU's textures, or a GPU error (logged; the dialog then stays on the
+    /// CPU).
     /// `key` names the pixels when they are the dialog's unchanged proxy ([`source_key`]), so they
     /// upload once. Neutral settings are `None` too: the CPU develop returns them at once, a GPU
     /// round trip would only cost. `inputs` are the develop's seed, pixel scale and encoding gamma.
@@ -146,6 +153,12 @@ impl CameraRawGpu {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let Some(Some(pass)) = self.pass.get() else { return None };
+            // An image wider than the GPU's textures (the screen-sized develop can be larger than the proxy) is the
+            // CPU's, not a failure that keeps the dialog's other develops off the GPU.
+            let max = self.device.limits().max_texture_dimension_2d;
+            if u32::try_from(w).is_ok_and(|w| w > max) || u32::try_from(h).is_ok_and(|h| h > max) {
+                return None;
+            }
             let points = self.points(px, key, w, h, p, inputs);
             // PLAN: assumed `per_pixel(p, inputs, w, h, float, points)` (dialogs-w50 owns the algo signature)
             let stages = photocraft_algo::camera_raw::per_pixel(p, inputs, w, h, float, points)?;
@@ -356,10 +369,14 @@ mod gpu_tests {
                 assert!(worst <= TOL, "{depth}-bit, {spatial:?}: off by {worst}");
             }
             // And Detail: sharpening and noise reduction, alone (Whites and Blacks measured on
-            // the CPU before it) and after every other stage.
+            // the CPU before it, or not set), with Dehaze, and after every other stage.
             for detail in [
                 cr!(per_pixel.clone() => sharpen_amount: 60.0, sharpen_masking: 30.0),
                 cr!(per_pixel.clone() => noise_luminance: 40.0, noise_color: 50.0),
+                cr!(exposure: 0.4, sharpen_amount: 40.0),
+                cr!(exposure: 0.4, noise_luminance: 30.0),
+                cr!(exposure: 0.4, noise_color: 25.0),
+                cr!(per_pixel.clone() => noise_luminance: 30.0, dehaze: 20.0),
                 cr!(toned.clone() => sharpen_amount: 80.0, noise_luminance: 30.0, noise_color: 40.0, clarity: 30.0, texture: 25.0, dehaze: 20.0),
             ] {
                 let (backend, gpu, cpu) = developed(&app, detail.clone());

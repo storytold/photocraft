@@ -71,8 +71,9 @@ fn crop_step_with_dialog_toggle_pauses_and_resumes_after_aspect_ratio_adjustment
     assert_eq!(shown.angle, 0.0);
 
     // User picks a 1:1 aspect ratio in the Crop options bar and refits the frame before committing.
+    let before = app.ui.tool_options.crop.clone();
     app.ui.tool_options.crop.ratio = CropRatio::sides(1.0, 1.0);
-    crop_ui::refit(&mut app, false);
+    crop_ui::refit(&mut app, &before, false);
     let adjusted = crop_ui::frame(&app).expect("refitted crop frame");
     assert!((adjusted.rect.width() - adjusted.rect.height()).abs() < 1e-3, "1:1 square ratio: {adjusted:?}");
 
@@ -567,8 +568,9 @@ fn a_rectangle_less_crop_step_the_user_changed_crops_to_the_frame_they_chose() {
     add_action(&mut app, "SelCrop", vec![("image.crop", json!({}))], &[0]);
     play(&mut app, &json!({"action": "SelCrop"})).unwrap();
     crate::canvas::testing::frame(&mut app);
+    let before = app.ui.tool_options.crop.clone();
     app.ui.tool_options.crop.ratio = CropRatio::sides(1.0, 1.0);
-    crop_ui::refit(&mut app, false);
+    crop_ui::refit(&mut app, &before, false);
     assert!(commit(&mut app), "{}", app.ui.status);
     let (w, h) = doc_size(&app);
     assert_eq!(w, h, "the square frame is cropped to, not the selection");
@@ -680,8 +682,9 @@ fn a_rectangle_less_crop_step_with_no_selection_refuses_the_untouched_frame_as_w
     assert!(!layer_names(&app).contains(&"AfterBare".to_string()));
 
     // A frame the user chose is an explicit rectangle and crops.
+    let before = app.ui.tool_options.crop.clone();
     app.ui.tool_options.crop.ratio = CropRatio::sides(1.0, 1.0);
-    crop_ui::refit(&mut app, false);
+    crop_ui::refit(&mut app, &before, false);
     assert!(commit(&mut app), "{}", app.ui.status);
     let (w, h) = doc_size(&app);
     assert_eq!(w, h);

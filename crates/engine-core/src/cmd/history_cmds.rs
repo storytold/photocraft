@@ -90,21 +90,35 @@ fn delete_state(s: &mut Session, p: &Value) -> Result<Value> {
 /// state (the current one by default), named after that state, with a history of its own.
 fn new_document(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "history.newDocument";
-    let (i, current) = state_index(s, CMD, p)?;
+    let (i, _) = state_index(s, CMD, p)?;
+    copy_row(s, i, p.get("name").and_then(Value::as_str))
+}
+
+/// Opens a retained History panel state as a new untitled document, without moving the source cursor.
+/// The editor resolves the row from its stable identity after the user confirms the copy.
+pub fn copy_row(s: &mut Session, row: usize, name: Option<&str>) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    let src = if i == current { Some(st.doc.clone()) } else { st.history.state(i) };
-    let src = src.ok_or_else(|| bad(CMD, format!("state {i} is not held")))?;
-    let label = st.history.entries().get(i).cloned().unwrap_or_default();
+    let src = st.history.row_doc(row, &st.doc).ok_or_else(|| bad("history.newDocument", format!("state {row} is not held")))?;
+    let past = st.history.past_len();
+    let label =
+        if row <= past { st.history.entries().get(row).cloned() } else { st.history.redo_labels().nth(row - past - 1).map(str::to_owned) }.unwrap_or_default();
     let mut doc = (*src).clone();
     doc.id = photocraft_doc::DocId::fresh();
-    doc.name = match p.get("name").and_then(Value::as_str) {
+    doc.name = match name {
         Some(n) if !n.trim().is_empty() => n.to_string(),
         _ if !label.trim().is_empty() => label,
         _ => format!("{} copy", doc.name),
     };
     reidentify_copied_layers(&mut doc);
     let name = doc.name.clone();
-    let index = s.add_document(doc, None);
+    let index = s.add_unsaved_document(doc);
+    // The copy's first state is "Duplicate State", as in Photoshop (#30371); its snapshot keeps the name.
+    // With Automatically Create First Snapshot off the state stays "Open": that case isn't measured.
+    if s.prefs().history_options.automatically_create_first_snapshot
+        && let Some(st) = s.active_mut()
+    {
+        st.history.set_current_label("Duplicate State");
+    }
     Ok(json!({ "document": index, "name": name }))
 }
 
@@ -151,7 +165,16 @@ fn new_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     let (doc, layers) = match from {
         "mergedLayers" => {
             let fmt = st.doc.pixel_format();
-            one_layer(&st.doc, Layer::new("Merged Layers", LayerContent::Raster(crate::file_cmds::flattened(&st.doc, fmt))))
+            let mut merged = Layer::new("Merged Layers", LayerContent::Raster(crate::file_cmds::flattened(&st.doc, fmt)));
+            // The Index layer of a conversion with a transparent entry (#28573, #29076) is found by
+            // `background()` too, but it is no real Background: it stays an ordinary layer.
+            let index_layer = st.doc.mode == photocraft_color::ColorMode::Indexed;
+            if st.doc.background().is_some_and(|bg| bg.visible && !(index_layer && bg.locks.artboard)) {
+                merged.name = "Background".into();
+                merged.locks.transparency = true;
+                merged.locks.position = true;
+            }
+            one_layer(&st.doc, merged)
         }
         "currentLayer" => {
             let layer = st.active_layer.and_then(|id| st.doc.layer(id)).ok_or_else(|| bad(CMD, "no active layer"))?;
@@ -181,11 +204,13 @@ fn select_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let snap = s.active().and_then(|st| st.snapshots().get(i).cloned()).ok_or(EngineError::NoDocument)?;
     s.edit(&snap.name, |doc, active| {
-        // Keep the identity (colour state, views and caches are keyed by it) and the tab name.
-        let (id, name) = (doc.id, doc.name.clone());
+        // Keep the identity (colour state, views and caches are keyed by it), the tab name and what
+        // the document's file holds (#28449).
+        let (id, name, merged) = (doc.id, doc.name.clone(), doc.file_encoding.psd_merged_image);
         *doc = (*snap.doc).clone();
         doc.id = id;
         doc.name = name;
+        doc.file_encoding.psd_merged_image = merged;
         *active = snap.layers.active.filter(|l| doc.layer(*l).is_some()).or_else(|| doc.top_layer());
         Ok(())
     })?;
@@ -194,6 +219,7 @@ fn select_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
         st.selection_mut().clone_from(&snap.layers.selected);
         crate::fix_selection(st);
     }
+    crate::symmetry_cmds::follow_restored_document(st);
     Ok(json!({ "snapshot": snap.id, "name": snap.name }))
 }
 
@@ -248,7 +274,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Undo",
             menu: &[],
             shortcut: None,
-            params: "{} (the same action as `edit.undo`)",
+            params: "{} (steps the document history, as `edit.undo` does; in the desktop app an open transform, crop or dropped-patch box takes `edit.undo` for its own step, `history.undo` does not, and it discards that box's uncommitted change)",
             enabled: can_undo,
             run: |s, _| Ok(json!(s.undo())),
             journal: false,
@@ -258,7 +284,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Redo",
             menu: &[],
             shortcut: None,
-            params: "{} (the same action as `edit.redo`)",
+            params: "{} (steps the document history, as `edit.redo` does; in the desktop app an open transform, crop or dropped-patch box takes `edit.redo` for its own step, `history.redo` does not bring back a box that history.undo discarded)",
             enabled: can_redo,
             run: |s, _| Ok(json!(s.redo())),
             journal: false,
@@ -325,3 +351,11 @@ pub fn specs() -> Vec<CommandSpec> {
         },
     ]
 }
+
+#[cfg(test)]
+#[path = "history_merged_snapshot_tests.rs"]
+mod history_merged_snapshot_tests;
+
+#[cfg(test)]
+#[path = "history_new_document_name_tests.rs"]
+mod history_new_document_name_tests;

@@ -16,6 +16,8 @@ pub(crate) struct Held {
     dialog: DialogId,
     selection: Value,
     command: String,
+    /// The recorded values the editor hides; its answer keeps them ([`crate::filter_dialog::hidden_values`]).
+    hidden: serde_json::Map<String, Value>,
     document: Option<(DocId, u64, Option<LayerId>)>,
     gate: Option<super::Gate>,
     automated: bool,
@@ -47,7 +49,7 @@ fn unchanged(app: &PhotocraftApp, held: &Held) -> Result<(), String> {
 }
 
 /// Open the existing command editor and seed its controls from step `step` of `action`'s recorded values.
-pub(super) fn open(app: &mut PhotocraftApp, action: usize, step: usize) -> Result<Value, String> {
+pub(crate) fn open(app: &mut PhotocraftApp, action: usize, step: usize) -> Result<Value, String> {
     // The editor's open state is the signal: an editor closed without a result no longer holds anything.
     if app.held_record_again.as_ref().is_some_and(|held| app.framework.dialogs.stack().contains(held.dialog)) {
         return Err(tl!("Confirm or cancel the pending Record Again editor first.").into());
@@ -59,6 +61,7 @@ pub(super) fn open(app: &mut PhotocraftApp, action: usize, step: usize) -> Resul
     let mut held = Held {
         dialog: DialogId::NULL,
         selection,
+        hidden: crate::filter_dialog::hidden_values(&target.command, &target.params),
         command: target.command,
         document: app.session.active().map(|s| (s.doc.id, s.revision, s.active_layer)),
         gate,
@@ -68,6 +71,7 @@ pub(super) fn open(app: &mut PhotocraftApp, action: usize, step: usize) -> Resul
     authorize(app, &held, COMMAND, &held.selection)?;
     authorize(app, &held, &held.command, &target.params)?;
     let resolved = photocraft_engine::actions_cmds::playback_params(&app.session, &held.command, &target.params).map_err(|e| e.to_string())?;
+    crate::filter_dialog::refuse_recorded_warp_text(app, &held.command, &target.params)?;
     app.session.precheck(&held.command, &resolved).map_err(|e| e.to_string())?;
     let dialog = super::open_recorded_editor(app, &held.command, &target.params)?;
     // The editor files its OK for `check` instead of closing, so a refusal reaches the caller and the editor stays.
@@ -94,6 +98,9 @@ fn judge(app: &PhotocraftApp, held: &Held, command: &str, params: &Value) -> Res
     if command != held.command {
         return Err(tl!("The Record Again command changed.").into());
     }
+    let mut params = params.clone();
+    crate::filter_dialog::add_hidden_values(&mut params, &held.hidden);
+    let params = &params;
     let mut request = held.selection.clone();
     request["params"] = params.clone();
     authorize(app, held, COMMAND, &request)?;

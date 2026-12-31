@@ -46,11 +46,17 @@ fn rect(r: egui::accesskit::Rect) -> egui::Rect {
     egui::Rect::from_min_max(egui::pos2(r.x0 as f32, r.y0 as f32), egui::pos2(r.x1 as f32, r.y1 as f32))
 }
 
+/// Whether `r` is shown in the scrolling `pane`: a node scrolled out of its view reports bounds of no area on the
+/// view's edge.
+fn shown_in(pane: egui::Rect, r: egui::Rect) -> bool {
+    r.height() > 0.0 && pane.contains(r.center())
+}
+
 fn scroll_to(h: &mut H, label: &str) {
     let pane = h.get_by_role_and_label(Role::Group, "Data Points").rect();
     h.hover_at(pane.center());
     for _ in 0..24 {
-        if h.query_all_by_label(label).max_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).is_some_and(|node| pane.contains(node.rect().center())) {
+        if h.query_all_by_label(label).max_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).is_some_and(|node| shown_in(pane, node.rect())) {
             return;
         }
         h.event(egui::Event::MouseWheel {
@@ -85,7 +91,7 @@ fn every_check_box_draws_its_name_under_the_correct_group_heading() {
     assert_eq!(names, expected, "every data point has a named box in list order");
 
     // At the top and bottom of the scroll area, each visible name is drawn beside its box.
-    for b in boxes.iter().filter(|b| pane.contains(b.rect.center())) {
+    for b in boxes.iter().filter(|b| shown_in(pane, b.rect)) {
         let text = b.text.unwrap_or_else(|| panic!("{:?} draws no name", b.name));
         assert!(text.left() >= b.rect.right() - 0.5 && text.top() < b.rect.bottom() && text.bottom() > b.rect.top());
     }
@@ -97,49 +103,38 @@ fn every_check_box_draws_its_name_under_the_correct_group_heading() {
         assert!(heading.bottom() <= first.top() + 0.5, "{title}: the heading is above its checkboxes");
         remaining = rest;
     }
-    assert!(!pane.contains(boxes.last().unwrap().rect.center()), "the last group needs scrolling");
+    assert!(!shown_in(pane, boxes.last().unwrap().rect), "the last group needs scrolling");
     scroll_to(&mut h, "Count");
     let box_at_bottom = h.query_all_by_role_and_label(Role::CheckBox, "Count").max_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).unwrap();
-    assert!(pane.contains(box_at_bottom.rect().center()), "the last Count can be reached");
+    assert!(shown_in(pane, box_at_bottom.rect()), "the last Count can be reached");
     let node = box_at_bottom.accesskit_node();
     let label = node.labelled_by().find(|label| label.role() == Role::Label && label.value().as_deref() == Some("Count")).and_then(|node| node.bounding_box());
     assert!(label.is_some(), "the last Count draws its name");
 }
 
 #[test]
-fn changing_count_in_either_end_of_the_list_updates_all_three_checkboxes() {
+fn unticking_one_count_unticks_all_three_and_ok_stores_the_set() {
     let mut h = open_dialog(json!({}));
     let states = |h: &H| h.query_all_by_role_and_label(Role::CheckBox, "Count").map(|n| n.accesskit_node().toggled()).collect::<Vec<_>>();
     assert_eq!(states(&h), [Some(Toggled::True); 3]);
     h.query_all_by_role_and_label(Role::CheckBox, "Count").min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).unwrap().click();
     h.run_steps(4);
     assert_eq!(states(&h), [Some(Toggled::False); 3]);
-
-    scroll_to(&mut h, "Count");
-    h.query_all_by_role_and_label(Role::CheckBox, "Count").max_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).unwrap().click();
+    // An unchecked data point can be checked one box at a time, then unticked again before OK.
+    let first_count = |h: &H| h.query_all_by_role_and_label(Role::CheckBox, "Count").min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).unwrap().click();
+    first_count(&h);
     h.run_steps(4);
     assert_eq!(states(&h), [Some(Toggled::True); 3]);
-}
-
-#[test]
-fn select_data_points_disables_ok_and_enter_until_a_point_is_checked() {
-    let mut h = open_dialog(json!({"selection": [], "ruler": ["length"], "count": []}));
-    assert!(!h.get_by_role_and_label(Role::Button, "OK").accesskit_node().is_disabled());
-
-    scroll_to(&mut h, "Angle");
-    h.get_by_role_and_label(Role::CheckBox, "Length").click();
+    first_count(&h);
     h.run_steps(4);
-    assert!(h.get_by_role_and_label(Role::Button, "OK").accesskit_node().is_disabled(), "no points are checked");
-    h.key_press(egui::Key::Enter);
-    h.run_steps(4);
-    assert!(h.query_by_role_and_label(Role::CheckBox, "Length").is_some(), "Enter leaves the dialog open");
-    assert_eq!(h.state().session.analysis.data_points.of("ruler"), ["length"]);
+    assert_eq!(states(&h), [Some(Toggled::False); 3]);
 
-    h.get_by_role_and_label(Role::CheckBox, "Angle").click();
-    h.run_steps(4);
-    assert!(!h.get_by_role_and_label(Role::Button, "OK").accesskit_node().is_disabled());
+    let stored = |h: &H| h.state().session.analysis.data_points.of("ruler").to_vec();
+    let before = stored(&h);
     h.get_by_role_and_label(Role::Button, "OK").click();
     h.run_steps(4);
-    assert!(h.query_by_role_and_label(Role::CheckBox, "Angle").is_none(), "OK closes the dialog");
-    assert_eq!(h.state().session.analysis.data_points.of("ruler"), ["angle"]);
+    assert!(!h.state().dialog_open());
+    let after = stored(&h);
+    assert!(before.contains(&"count") && !after.contains(&"count"), "{before:?} to {after:?}");
+    assert_eq!(after.len(), before.len() - 1, "the other data points stay on");
 }

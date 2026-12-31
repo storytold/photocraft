@@ -9,9 +9,9 @@
 
 use photocraft_color::{BlendMode, Color, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{
-    Adjustment, ClippingPath, Effect, Fill, GlobalLight, Guides, LabelColor, LiveShape, Locks, Path, ShapeStroke, SmartFilter, VectorMask, text,
+    Adjustment, ClippingPath, Effect, Fill, FilterLayer, GlobalLight, Guides, LabelColor, LiveShape, Locks, Path, ShapeStroke, SmartFilter, VectorMask, text,
 };
-use photocraft_geom::{Affine, Size};
+use photocraft_geom::{Affine, Interpolation, Size};
 use serde::{Deserialize, Serialize};
 
 pub use craft_pcraft_format::{FORMAT_VERSION, Hash, TileRef};
@@ -26,6 +26,9 @@ pub type Manifest = craft_pcraft_format::Manifest<DocM>;
 pub struct DocM {
     pub id: u64,
     pub name: String,
+    /// Recovery metadata committed with this snapshot in an updated editor's private profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) committed_recovery: Option<serde_json::Value>,
     pub size: Size,
     pub resolution_dpi: f32,
     pub mode: ColorMode,
@@ -54,6 +57,10 @@ pub struct DocM {
     /// Quick Mask was entered with no selection.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quick_mask_unselected: bool,
+    /// Layer Mask Display Options the document holds (absent in older files and in documents that
+    /// leave them to the session).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_overlay: Option<photocraft_doc::MaskOverlay>,
     /// Patterns stored with the document.
     #[serde(default)]
     pub patterns: Vec<PatternM>,
@@ -69,8 +76,18 @@ pub struct DocM {
     /// Window › Layer Comps.
     #[serde(default)]
     pub layer_comps: Vec<LayerCompM>,
+    /// The comp with the apply marker. While `layout_comp` is set it is the comp the layers came
+    /// from instead, so that builds which do not know `layout_comp` compare the layers with it.
     #[serde(default)]
     pub last_applied_comp: Option<u32>,
+    /// The comp the layers were last laid out from, where that is not the marked comp (absent
+    /// in older files).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout_comp: Option<u32>,
+    /// The comp with the apply marker, written only with `layout_comp`; none there means no comp is
+    /// marked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marked_comp: Option<u32>,
     #[serde(default)]
     pub last_document_state: Option<LayerCompM>,
     /// Image › Variables and Data Sets.
@@ -82,6 +99,9 @@ pub struct DocM {
     /// The JPEG quality / WebP encoding File › Save reuses.
     #[serde(default, skip_serializing_if = "photocraft_doc::FileEncoding::is_empty")]
     pub file_encoding: photocraft_doc::FileEncoding,
+    /// Content Credentials on for the document (#16838); off in older files.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub content_credentials: bool,
     /// Image › Analysis: measurement scale, count groups, ruler.
     #[serde(default)]
     pub measurement: photocraft_doc::Measurement,
@@ -94,6 +114,9 @@ pub struct DocM {
     /// Web slices (user and layer-based; layer ids are remapped on load).
     #[serde(default, skip_serializing_if = "photocraft_doc::Slices::is_empty")]
     pub slices: photocraft_doc::Slices,
+    /// Top-level layers taken out of artboards, whose effects keep their artboard frame.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub from_artboard: Vec<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -152,10 +175,15 @@ pub struct NamedPathM {
     pub path: Path,
     #[serde(default)]
     pub psd_raw: Option<Hash>,
+    /// A painting symmetry path's type and whether it is the active symmetry; absent for a plain path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symmetry: Option<photocraft_doc::PathSymmetry>,
 }
 
 /// [`photocraft_doc::ColorIndices`]: the layer (by id) and its pixels' indices. Saved only while
 /// they hold for the layer as saved, so the layer's own pixels are the recorded ones on open.
+/// Indices that no longer held are saved as an empty map of another format than gray 8-bit: the
+/// marker of lost indices ([`photocraft_doc::ColorIndices::unknown`]), which holds for no pixels.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ColorIndicesM {
     pub layer: u64,
@@ -182,6 +210,17 @@ pub struct VideoDataM {
     pub fps: f32,
     #[serde(default)]
     pub show_altered: bool,
+    /// Timeline frame the clip starts at (missing in older files = 0).
+    #[serde(default)]
+    pub start: usize,
+}
+
+/// A generative layer's variations (Edit › Generative Fill), beside the pixels the layer shows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GenerativeM {
+    pub prompt: String,
+    pub variations: Vec<SurfaceM>,
+    pub selected: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -229,6 +268,9 @@ pub struct LayerM {
     /// (4-char key as hex, blob)
     pub psd_blocks: Vec<(String, Hash)>,
     pub psd_id: Option<u32>,
+    /// The PSD layer record's rect (missing in older files = none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub psd_rect: Option<photocraft_doc::Rect>,
     pub fill_cache: Option<FillCacheM>,
     /// Link Layers group (`None` = not linked).
     #[serde(default)]
@@ -248,6 +290,10 @@ pub struct LayerM {
     /// The layer's own XMP packet (missing in older files = none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xmp: Option<String>,
+    /// A generative layer's variations (missing in older files and on other layers = none; older
+    /// versions read the layer as the pixel layer it shows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generative: Option<GenerativeM>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -279,6 +325,8 @@ pub enum ContentM {
         color: Color,
         transform: Affine,
         cache: Option<SurfaceM>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_from_file: Option<bool>,
         psd_raw: Option<Hash>,
         #[serde(default)]
         runs: Vec<text::TextRun>,
@@ -292,6 +340,30 @@ pub enum ContentM {
         antialias: text::AntiAlias,
         #[serde(default)]
         warp: Option<text::TextWarp>,
+        /// Fractional widths, written only when off (`Some(false)`). Absent, the layer's `psd_raw`
+        /// EngineData says it, else it is on: files from before the field existed keep the
+        /// setting of a type layer they brought in from a PSD.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fractional_widths: Option<bool>,
+        /// Dynamic Text layout (missing in older files = ordinary type).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dynamic: Option<text::DynamicText>,
+        /// Whether `paragraphs` hold every hyphenation limit (#29151). Written only when so; files
+        /// from before the limits existed lack it, and the load then reads a type layer's limits
+        /// from its `psd_raw` and the document's shared text block, as they held them.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hyphenation_limits: bool,
+        /// Whether `paragraphs` hold every paragraph's word spacing, letter spacing and glyph scaling (#29156).
+        /// Written only when so; files from before the ranges existed lack it, and the load then reads a type
+        /// layer's ranges from its `psd_raw` and the document's shared text block, as they held them. A file whose
+        /// paragraphs carry the ranges without the marker (a build that saved them before it existed) has it set on
+        /// load instead: the ranges are the layer's own.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        paragraph_spacing: bool,
+        /// Whether `paragraphs` hold hanging punctuation (#31472). Written only when so; the load
+        /// reads the setting of a file without it from the type layer's `psd_raw`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hanging_punctuation: bool,
     },
     Shape {
         fill: Option<Fill>,
@@ -327,8 +399,12 @@ pub enum ContentM {
         #[serde(default)]
         contents_id: Option<u64>,
         source: SmartSourceM,
+        #[serde(default, deserialize_with = "read_source_size", skip_serializing_if = "Option::is_none")]
+        source_size: Option<Size>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vector_preview: Option<VectorPreviewM>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        svgz_as_vector: bool,
         transform: Affine,
         smart_filters: Vec<SmartFilter>,
         cache: Option<SurfaceM>,
@@ -341,9 +417,19 @@ pub enum ContentM {
         warp: Option<photocraft_geom::warp::Warp>,
         #[serde(default)]
         stack_mode: Option<photocraft_doc::StackMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interpolation: Option<Interpolation>,
+        /// The Image Interpolation preference the cached pixels were drawn with; older files have none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        drawn_interpolation: Option<Interpolation>,
         /// Distort / Perspective placement (row-major 3×3); absent for affine placements.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         perspective: Option<[f64; 9]>,
+    },
+    /// A filter layer (#11408): its filter's command id and parameters. Builds from before filter
+    /// layers can't read this kind, so they refuse a file that holds one.
+    Filter {
+        filter: FilterLayer,
     },
 }
 
@@ -354,8 +440,18 @@ pub struct VectorPreviewM {
     pub svg: Hash,
 }
 
+// A stale size hint can be dropped without losing the source or the saved pixels.
+fn read_source_size<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Size>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
 fn full_density() -> f32 {
     1.0
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 fn yes() -> bool {
@@ -381,6 +477,10 @@ pub struct ChannelM {
     pub opacity: f32,
     #[serde(default)]
     pub indicates: photocraft_doc::ColorIndicates,
+    /// The plane stores the gray the channel shows (#17641). Files without it stored selection
+    /// strength (white = selected) under Selected Areas too; loading inverts those planes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shown_gray: bool,
 }
 
 fn is_zero_u32(v: &u32) -> bool {
@@ -407,6 +507,20 @@ pub struct MetadataM {
     pub psd_resources: Vec<(u16, String, Hash)>,
     /// (signature hex, key hex, blob)
     pub psd_global_blocks: Vec<(String, String, Hash)>,
+    /// What each linked smart object file was when its layers last read it (older files: none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_stamps: Vec<LinkedStampM>,
+}
+
+/// A linked file's size and modification time, by the path the document stores.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedStampM {
+    pub path: String,
+    pub size: u64,
+    /// Seconds since 1970.
+    pub modified_secs: u64,
+    /// Nanoseconds past `modified_secs`.
+    pub modified_nanos: u32,
 }
 
 /// Optional historical information. Both record and binary payloads use the normal blob store.

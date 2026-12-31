@@ -144,7 +144,9 @@ pub fn park_dialog(app: &mut PhotocraftApp, path: String, copy: bool, record: &'
     let doc = app.active_doc_id()?;
     let st = app.session.active().ok_or("no document")?;
     let layered = photocraft_engine::file_cmds::tiff_would_write_layers(&st.doc);
-    let has_transparency = st.doc.background().is_none();
+    // The Index layer of a transparent Indexed Color document is its Background but holds clear pixels.
+    let has_transparency = st.doc.background().is_none()
+        || (st.doc.mode == photocraft_color::ColorMode::Indexed && st.doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some()));
     // Starts where an unset Save Transparency writes: kept unless there are alpha or spot channels.
     let transparency = st.doc.channels.is_empty() && st.doc.quick_mask.is_none();
     let layer_note = layered && app.session.prefs().file_handling.ask_before_saving_layered_tiff;
@@ -156,7 +158,7 @@ pub fn park_dialog(app: &mut PhotocraftApp, path: String, copy: bool, record: &'
     let dialog =
         HostedFormatOptions::new(app.ctx(), ExportOptionsKind::Tiff).initial(FormatOptions::Tiff(options)).tiff_document(layered, has_transparency, layer_note);
     let parked = Parked { layered, has_transparency, layer_note };
-    format_prompts::park(app, ParkedSave { doc, path, copy, record, format: ParkedFormat::Tiff(parked) }, dialog)
+    format_prompts::park(app, ParkedSave { doc, path, copy, record, picked: record != "file.save", format: ParkedFormat::Tiff(parked) }, dialog)
 }
 
 /// OK: writes the parked save with the dialog's answer, and journals it.
@@ -179,8 +181,10 @@ pub(crate) fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedS
     }
     choice.record(&mut step);
     let settings = choice.apply(save.settings(app));
-    let ParkedSave { doc, path, copy, record, .. } = save;
-    app.write_answered_save(ctx, doc, path, &settings, copy || options.discard_layers, (record, step));
+    // Saving the layers away is a copy by choice; the rest is decided again now.
+    let copy = save.copy_now(app) || options.discard_layers;
+    let ParkedSave { doc, path, record, .. } = save;
+    app.write_answered_save(ctx, doc, path, &settings, copy, (record, step));
 }
 
 #[cfg(test)]

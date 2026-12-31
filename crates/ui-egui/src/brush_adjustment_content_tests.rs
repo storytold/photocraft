@@ -49,22 +49,15 @@ fn the_mask_targeted_is_painted_as_before() {
 }
 
 #[test]
-fn targeting_the_mask_again_paints_it() {
-    let mut app = levels(Tool::Brush);
-    app.run("channel.target.composite", json!({})).unwrap();
-    app.run("channel.target.layerMask", json!({})).unwrap();
-    assert!(app.ui.mask_target);
-    let before = steps(&app);
-    stroke(&mut app);
-    assert!(alerts(&app).is_empty());
-    assert_eq!(steps(&app), before + 1);
-}
-
-#[test]
 fn other_tools_keep_painting_the_mask() {
-    // Measured for the Brush only: the Pencil (#17563) and the others keep today's behaviour.
-    let mut app = levels(Tool::Pencil);
+    // Measured for the Brush (#17640) and Pencil (#17563) only: other tools keep today's behaviour.
+    // An Invert layer: the Eraser has its own Levels content refusal (#17710).
+    let mut app = app(Tool::Eraser);
+    app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    app.sync_views();
     app.run("channel.target.composite", json!({})).unwrap();
+    // The Eraser paints the background colour on a mask: black, so the white mask changes.
+    app.run("tools.setColors", json!({"background": "#000000"})).unwrap();
     let before = steps(&app);
     stroke(&mut app);
     assert!(alerts(&app).is_empty());

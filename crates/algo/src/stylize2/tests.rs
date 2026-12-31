@@ -3,6 +3,20 @@ use crate::{FilterParams, apply_tiled};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_raster::Surface;
 
+#[test]
+fn blast_keeps_a_uniform_dark_row_at_the_coordinate_limits() {
+    for (x, from_right) in [(i32::MAX - 50, true), (i32::MIN + 45, false), (i32::MAX - 45, true)] {
+        let bounds = Rect::new(x, 0, x + 1, 32);
+        let ctx = Ctx { bounds, mode: ColorMode::Grayscale, alpha: false };
+        let mut src = Image::new(bounds.inflate(50), 1);
+        src.data.fill(-1.0);
+        for seed in 0..4 {
+            assert_eq!(wind(&src, bounds, &ctx, WindMethod::Blast, from_right, seed), src.crop(bounds), "x={x}");
+            assert_eq!(wind_direct(&src, bounds, &ctx, WindMethod::Blast, from_right, seed), src.crop(bounds), "direct x={x}");
+        }
+    }
+}
+
 fn image(rect: Rect, n: usize, kind: usize) -> Image {
     let mut img = Image::new(rect, n);
     let mut s = 0x2545_f491u32;
@@ -103,21 +117,32 @@ fn swept_blocks_match_the_pixel_search_part_3() {
 #[test]
 fn streak_scatter_matches_the_pixel_search() {
     let bounds = Rect::new(-17, -9, 39, 14);
-    for mode in MODELS {
+    let out = bounds.inflate(3);
+    for mode in MODELS.into_iter().filter(|mode| !matches!(mode, ColorMode::Bitmap | ColorMode::Duotone)) {
+        // These three modes use the same first-channel luma and pixel layout. Keep each mode on
+        // the actual path, sharing only the scalar oracle's bits.
+        let modes: &[ColorMode] = match mode {
+            ColorMode::Grayscale => &[ColorMode::Grayscale, ColorMode::Bitmap, ColorMode::Duotone],
+            _ => std::slice::from_ref(&mode),
+        };
         for alpha in [false, true] {
             let n = PixelFormat::new(mode, SampleType::F32, alpha).channels();
+            assert!(modes.iter().all(|&mode| PixelFormat::new(mode, SampleType::F32, alpha).channels() == n));
             let ctx = Ctx { bounds, mode, alpha };
             for kind in 0..5 {
                 let src = image(bounds, n, kind);
                 for method in [WindMethod::Wind, WindMethod::Blast, WindMethod::Stagger] {
                     for right in [false, true] {
                         for seed in [0, 1, 777, u32::MAX] {
-                            let out = bounds.inflate(3);
-                            assert_eq!(
-                                bits(wind(&src, out, &ctx, method, right, seed)),
-                                bits(wind_direct(&src, out, &ctx, method, right, seed)),
-                                "{mode:?} alpha {alpha} kind {kind} {method:?} right {right} seed {seed}"
-                            );
+                            let expected = bits(wind_direct(&src, out, &ctx, method, right, seed));
+                            for &mode in modes {
+                                let actual_ctx = Ctx { mode, ..ctx };
+                                assert_eq!(
+                                    bits(wind(&src, out, &actual_ctx, method, right, seed)),
+                                    expected,
+                                    "{mode:?} alpha {alpha} kind {kind} {method:?} right {right} seed {seed}"
+                                );
+                            }
                         }
                     }
                 }
@@ -151,8 +176,8 @@ fn block_bounds_cover_float_rounding_and_ties() {
         let src = image(bounds, 4, 1);
         for size in [2.0, 7.0, 19.0] {
             let spec = ExtrudeSpec { kind: ExtrudeType::Blocks, size, depth: 255.0, level_based: true, solid_front: true, mask_incomplete: false, seed: 42 };
-            assert!(extrude::blocks(&src, bounds, &ctx, &spec).is_some());
-            assert_eq!(bits(extrude(&src, bounds, &ctx, &spec)), bits(extrude_direct(&src, bounds, &ctx, &spec)));
+            let optimized = extrude::blocks(&src, bounds, &ctx, &spec).expect("supported block bounds");
+            assert_eq!(bits(optimized), bits(extrude_direct(&src, bounds, &ctx, &spec)), "offset {offset}, block size {size}");
         }
     }
 }
@@ -198,7 +223,7 @@ fn storage_selection_and_tile_sizes_match_original_kernels() {
             for p in cases {
                 let halo = match p {
                     FilterParams::Extrude { .. } => 70,
-                    _ => 40,
+                    _ => 50, // Blast can read a source 50 pixels upwind (#32457).
                 };
                 let src = Image::read_clamped(&s, area.inflate(halo), bounds);
                 let mut raw = match p {

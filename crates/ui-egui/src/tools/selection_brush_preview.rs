@@ -69,14 +69,15 @@ struct Params {
     hardness: f32,
     opacity: f32,
     subtract: bool,
+    include_endpoint: bool,
 }
 
 impl Params {
     /// The values the stroke's `select.brush` call gets (`retouch_ui::selection_brush_settings`),
     /// read back from per cent as the command reads them, so both composite with the same values.
-    fn of(app: &PhotocraftApp, alt: bool) -> Self {
+    fn of(app: &PhotocraftApp, alt: bool, include_endpoint: bool) -> Self {
         let s = crate::retouch_ui::selection_brush_settings(app, alt);
-        Params { size: s.size, hardness: s.hardness / 100.0, opacity: s.opacity / 100.0, subtract: s.subtract }
+        Params { size: s.size, hardness: s.hardness / 100.0, opacity: s.opacity / 100.0, subtract: s.subtract, include_endpoint }
     }
 }
 
@@ -85,13 +86,17 @@ impl Preview {
         let base = selection.map(|s| if s.format() == PixelFormat::GRAY8 { s.clone() } else { s.convert(PixelFormat::GRAY8) });
         let shown = base.clone().unwrap_or_else(|| Surface::new(PixelFormat::GRAY8));
         let canvas = Rect::new(0, 0, size[0] as i32, size[1] as i32);
+        let mut stroke = LiveStroke::new(params.size, params.hardness, canvas);
+        if params.include_endpoint {
+            stroke = stroke.with_endpoint_dab();
+        }
         Preview {
             doc,
             revision,
             size,
             floating: None,
             params,
-            stroke: LiveStroke::new(params.size, params.hardness, canvas),
+            stroke,
             fed: 0,
             base,
             shown,
@@ -152,7 +157,7 @@ impl Preview {
 /// Feeds the Selection Brush stroke's drag `points` (the whole stroke so far) to the preview, which
 /// the first call of a stroke makes. `alt`: Alt was held at the press. A Bitmap document shows no
 /// preview, as the command selects nothing there.
-pub(crate) fn feed(app: &mut PhotocraftApp, points: &[[f64; 3]], alt: bool) {
+pub(crate) fn feed(app: &mut PhotocraftApp, points: &[[f64; 3]], alt: bool, connected: bool) {
     let Some(st) = app.session.active() else {
         app.selection_brush_preview = None;
         return;
@@ -164,7 +169,7 @@ pub(crate) fn feed(app: &mut PhotocraftApp, points: &[[f64; 3]], alt: bool) {
     let (doc, revision, size) = (st.doc.id, st.revision, [st.doc.size.width, st.doc.size.height]);
     // A floating piece moved during the drag moves no revision but moves the selection it drops to.
     let floating = photocraft_engine::float_cmds::floating(st).map(|f| f.offset);
-    let params = Params::of(app, alt);
+    let params = Params::of(app, alt, connected && points.len() == 2);
     let stale = app
         .selection_brush_preview
         .as_ref()

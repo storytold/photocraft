@@ -19,71 +19,31 @@ use crate::{EngineError, Result};
 /// them more): not checked until their doc is completed. The list may only shrink. Each engine
 /// crate lists its own commands and hands the list to the install ([`crate::registry::Install::incomplete`]).
 pub(crate) const INCOMPLETE: &[&str] = &[
-    "actions.duplicate",
     "actions.photoshopStep",
-    "actions.play",
-    "actions.record",
-    "brush.presets.move",
-    "brush.presets.moveGroup",
-    "document.activate",
-    "edit.transform.flipVertical",
-    "edit.transform.splitWarpCrosswise",
     "file.automate.batch",
     "file.automate.createDroplet",
     "file.export.renderVideo",
-    "file.fileInfo",
-    "file.import.videoFramesToLayers",
     "file.printOneCopy",
-    "file.printers",
     "file.scripts.browse",
-    "history.setSource",
-    "image.adjustments.colorLookup",
     "image.adjustments.curves",
-    "image.adjustments.equalize",
-    "image.adjustments.hdrToning",
-    "image.adjustments.levels",
-    "image.adjustments.replaceColor",
-    "image.adjustments.selectiveColor",
-    "image.adjustments.shadowsHighlights",
-    "image.applyImage",
-    "layer.artboard.set",
-    "layer.groupLayers",
-    "layer.layerStyle.bevelEmboss",
-    "layer.layerStyle.colorOverlay",
-    "layer.layerStyle.dropShadow",
-    "layer.layerStyle.gradientOverlay",
-    "layer.layerStyle.innerGlow",
     "layer.layerStyle.innerShadow",
-    "layer.layerStyle.outerGlow",
-    "layer.layerStyle.patternOverlay",
-    "layer.layerStyle.satin",
     "layer.layerStyle.stroke",
-    "layer.mergeVisible",
-    "layer.moveTo",
     "layer.new.artboard",
-    "layer.select",
-    "layer.videoLayers.interpretFootage",
     "layer.videoLayers.newVideoLayerFromFile",
-    "layer.videoLayers.replaceFootage",
-    "path.addToSelection",
-    "path.intersectWithSelection",
-    "path.set",
     "path.stroke",
-    "path.subtractFromSelection",
-    "path.toShape",
     "path.transform",
     "plugin.run",
-    "prefs.reset",
     "prefs.set",
-    "select.modify.border",
-    "select.object",
-    "select.transformSelection",
     "shape.create",
     "shape.edit",
-    "style.presets.apply",
     "type.edit",
     "type.setStyle",
 ];
+
+/// Check documented parameter keys before a caller handles a registered command itself.
+pub fn check_command_parameter_keys(id: &str, params: &Value) -> Result<()> {
+    check(crate::registry::spec(id)?, params)
+}
 
 /// Err when `params` has a key the command's schema does not document.
 pub(crate) fn check(spec: &CommandSpec, params: &Value) -> Result<()> {
@@ -104,18 +64,29 @@ pub(crate) fn check(spec: &CommandSpec, params: &Value) -> Result<()> {
 }
 
 /// Keys accepted beyond the docs: every pixel filter runs on a named `"layer"` (the Filter
-/// Gallery and Smart Filters record it), every adjustment on a `"layer"` and a
-/// `"channel"`/`"targetChannel"` (`adjust_params` reads them for all kinds), and `_`-prefixed
-/// keys are the engine's own bookkeeping (a PSD-embedded displacement map, an imported action's
-/// descriptor), never typed by a caller.
+/// Gallery and Smart Filters record it) and takes `"rasterize"` (`filters::rasterize_then_filter`),
+/// every adjustment on a `"layer"` and a `"channel"`/`"targetChannel"` (`adjust_params` reads them
+/// for all kinds), and `_`-prefixed keys are the engine's own bookkeeping (a PSD-embedded
+/// displacement map, an imported action's descriptor), never typed by a caller.
 /// Whether `id` is on the incomplete-docs list: unknown keys are not rejected yet.
 pub fn is_incomplete(id: &str) -> bool {
     crate::registry::is_incomplete(id)
 }
 
 fn implied(id: &str, key: &str) -> bool {
-    (key == "layer" && id.starts_with("filter."))
+    (matches!(key, "layer" | "rasterize") && id.starts_with("filter."))
         || (id.starts_with("image.adjustments.") && matches!(key, "layer" | "channel" | "targetChannel"))
+        // Shared Select > Modify callers can send this flag. Border always uses the canvas edge.
+        || (id == "select.modify.border" && key == "applyAtCanvasBounds")
+        // Older Replace Color dialogs could put these UI-only values in Actions and saved filters.
+        || (id == "image.adjustments.replaceColor" && matches!(key, "sampleTool" | "resultPicked"))
+        // Older Color Lookup dialogs could put these UI-only values in Actions and saved filters.
+        || (id == "image.adjustments.colorLookup" && matches!(key, "lutCube" | "lutSize" | "lutPicked" | "lutError"))
+        // Desktop preflight supplies this typed brush transiently; it is stripped from the action journal.
+        || (id == "tool.presets.select" && key == "brushBase")
+        // A new filter layer takes the filter's parameters and, as a new adjustment layer does,
+        // the path that masks it (`filter_layer::new_filter_layer`).
+        || (id.starts_with(crate::filter_layer::NEW_PREFIX) && key == "path")
         || key.starts_with('_')
 }
 

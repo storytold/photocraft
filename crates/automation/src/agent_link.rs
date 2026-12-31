@@ -30,7 +30,7 @@ pub fn read_integrations(dir: &Path) -> Integrations {
 pub const LAUNCHER_APP_ID: &str = "photocraft";
 
 /// Whether agents may use the open window now ([`agents::agents_allowed`]): with the suite's
-/// `AI-MCP` flag the launcher's switch, without it a Control Port saved in the preferences
+/// `AI-MCP` flag the launcher's switch, without it Let Agents Connect in the preferences
 /// (`connect_agents`).
 pub fn agents_allowed_now(integrations: &Integrations) -> bool {
     agents::agents_allowed(agents::mcp_flag(), agents::launcher_allows(LAUNCHER_APP_ID), integrations.connect_agents)

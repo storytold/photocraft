@@ -50,6 +50,8 @@ fn the_brush_readout_has_a_third_row_with_the_current_opacity() {
         assert_eq!(labels(&first), ["Diameter:", "Hardness:", "Opacity:"], "opacity {opacity}: three rows, in the reference's order");
         assert_eq!(first[2].1, shown, "opacity {opacity}: the third row is the brush's opacity");
 
+        // A movement right, then one down: the Brush judges each movement on its own (#17614).
+        readout(&mut a, ToolEvent::Move { x: 130.0, y: 50.0, pressure: 1.0 });
         let dragged = readout(&mut a, ToolEvent::Move { x: 130.0, y: 70.0, pressure: 1.0 });
         assert_eq!(labels(&dragged), labels(&first), "opacity {opacity}: the same rows through the drag");
         assert_ne!(dragged[0].1, first[0].1, "opacity {opacity}: the diameter followed the drag");
