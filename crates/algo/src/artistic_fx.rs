@@ -1646,14 +1646,34 @@ fn streak_grain(p: Px, tint: Px, x: i32, y: i32, vertical: bool, intensity: f32)
 
     // Equal weights keep the three primaries equally dark. Steepen the ramp and
     // taper the noise at both ends. Vertical has darker midtones than Horizontal.
-    let mean = (p[0] + p[1] + p[2]) / 3.0;
+    // The sum is in f64: three near-maximum F32 channels overflow f32 and the mean turns to NaN.
+    let mean = ((f64::from(p[0]) + f64::from(p[1]) + f64::from(p[2])) / 3.0) as f32;
     let u = clamp01(mean + 0.11 * (brightness(&p) - mean));
     let tone = u * u / (u * u + (1.0 - u) * (1.0 - u));
     let middle = 4.0 * tone * (1.0 - tone);
     let center = if vertical { tone - 0.1 * middle * middle * middle } else { tone };
     let target = clamp01(center + middle * noise * intensity * 0.92);
     // Fade in the tone curve up to the measured default, then increase the noise.
-    mix(p, with_brightness(tint, target), (intensity / 0.4).min(1.0))
+    let replacement = with_brightness(tint, target);
+    let share = (intensity / 0.4).min(1.0);
+    // Interpolating to a full share can lose the end value to rounding with huge channels.
+    if share >= 1.0 { replacement } else { mix(p, replacement, share) }
+}
+
+/// The colour of `c` blurred with `sigma`, counting only the visible pixels with finite colours, so
+/// the hidden colour of an erased pixel (or an invalid sample) never reaches its neighbours. A
+/// pixel with nothing visible in reach keeps its own colour.
+fn visible_blur(c: &[Px], hidden: &[bool], (w, h): (usize, usize), sigma: f32) -> Vec<Px> {
+    let seen = |i: usize, p: &Px| hidden.get(i) != Some(&true) && p.iter().all(|v| v.is_finite());
+    let mut weight: Vec<f32> = c.iter().enumerate().map(|(i, p)| if seen(i, p) { 1.0 } else { 0.0 }).collect();
+    let mut colors: Vec<Px> = c.iter().zip(&weight).map(|(p, &v)| if v > 0.0 { *p } else { [0.0; 3] }).collect();
+    blur3(&mut colors, w, h, sigma);
+    blur1(&mut weight, w, h, sigma);
+    // The running sums leave a rounding residue where no visible pixel is in reach.
+    for ((q, &v), p) in colors.iter_mut().zip(&weight).zip(c) {
+        *q = if v > 1e-6 { map(*q, |t| t / v) } else { *p };
+    }
+    colors
 }
 
 /// Grain's Contrast, `co` in 0..=1. It moves the largest channel of the noisy pixel and scales the
@@ -1715,11 +1735,7 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
         F::Grain => {
             let (it, co) = (g("intensity") / 100.0, g("contrast") / 100.0);
             let ty = e.choice("grainType");
-            let tint = grain_streaks(e).then(|| {
-                let mut colors = win.c.clone();
-                blur3(&mut colors, w, h, STREAK_SIGMA);
-                colors
-            });
+            let tint = grain_streaks(e).then(|| visible_blur(&win.c, hidden, (w, h), STREAK_SIGMA));
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let hc = |c: u32| hash01(x, y, c, 211) - 0.5;

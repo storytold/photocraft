@@ -100,3 +100,21 @@ fn gray_quarters_gain_contrast_while_a_black_white_edge_stays_sharp() {
         assert!(dark < 0.15 * 64.0 * 256.0 && light > 0.85 * 64.0 * 256.0, "{kind}");
     }
 }
+
+#[test]
+fn the_colour_stored_under_transparency_does_not_tint_the_visible_edge() {
+    let build = |hidden: [f32; 3]| {
+        let mut source = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+        source.fill_rect(Rect::new(0, 0, 128, 256), &[200.0 / 255.0, 50.0 / 255.0, 50.0 / 255.0, 1.0]);
+        source.fill_rect(Rect::new(128, 0, 256, 256), &[hidden[0], hidden[1], hidden[2], 0.0]);
+        source
+    };
+    let (black, blue) = (build([0.0; 3]), build([0.0, 0.0, 1.0]));
+    for kind in ["horizontal", "vertical"] {
+        let (a, b) = (grain(&black, kind, 40.0, 256), grain(&blue, kind, 40.0, 256));
+        let near_edge =
+            |out: &[f32]| (0..256).flat_map(|y| (110..128).flat_map(move |x| (0..3).map(move |c| (y * 256 + x) * 4 + c))).map(|i| out[i]).collect::<Vec<_>>();
+        assert!(near_edge(&a) == near_edge(&b), "{kind}: the hidden colour changed the visible pixels");
+        assert!(a == grain(&black, kind, 40.0, 63), "{kind}: tile seam");
+    }
+}
