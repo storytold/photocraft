@@ -881,12 +881,23 @@ fn export_document(doc: &Document, f: &Map<String, Value>, max_side: Option<u32>
         if !session.is_enabled("image.mode.indexedColor") {
             // The visible layers are composited in the document's own mode first, with their transparency, as Indexed
             // Color would composite them: converting them one by one would blend a CMYK or Lab document in RGB.
-            let merge = session.active().is_some_and(|d| {
+            // One visible layer with live effects is composited in that mode too (an effect that blends, such as a
+            // Multiply Color Overlay, would otherwise blend in RGB): an empty layer above it gives Merge Visible two.
+            let (merge, lone_effects) = session.active().map_or((false, None), |d| {
                 let visible: Vec<_> = d.doc.layers.iter().filter(|l| l.visible).collect();
-                visible.len() > 1 || visible.iter().any(|l| l.is_group())
+                let merge = visible.len() > 1 || visible.iter().any(|l| l.is_group());
+                let lone = match visible.as_slice() {
+                    [only] if !merge && photocraft_compose::effects::has_effects(only) => Some(only.id),
+                    _ => None,
+                };
+                (merge, lone)
             });
             if merge {
                 session.execute("layer.mergeVisible", json!({})).map_err(|e| e.to_string())?;
+            } else if let Some(layer) = lone_effects {
+                for (command, params) in [("layer.select", json!({"layer": layer.0})), ("layer.new.layer", json!({})), ("layer.mergeVisible", json!({}))] {
+                    session.execute(command, params).map_err(|e| e.to_string())?;
+                }
             }
             session.execute("image.mode.rgb", json!({})).map_err(|e| e.to_string())?;
             session.execute("image.mode.bits8", json!({})).map_err(|e| e.to_string())?;
