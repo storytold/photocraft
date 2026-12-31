@@ -92,24 +92,19 @@ pub(crate) fn canvas_key(app: &PhotocraftApp) -> (Option<PreviewRequest>, Option
 }
 
 // The channel view names only the first ink when all are targeted. A filter that runs on
-// every ink needs a composite preview, except when the first ink is the only channel.
+// every ink needs a composite preview, including when there is only one ink.
 fn preview_target(
     app: &PhotocraftApp,
     st: &photocraft_engine::DocState,
     cmd: &str,
     params: &mut serde_json::Value,
 ) -> photocraft_engine::channel_cmds::ChannelTarget {
-    use photocraft_engine::channel_cmds::{ChannelTarget, INK_FILTERS, uses_multichannel_shortcuts};
+    use photocraft_engine::channel_cmds::{ChannelTarget, INK_FILTERS};
     if !st.channel_view.all_inks || !INK_FILTERS.contains(&cmd) {
         return st.channel_view.target;
     }
-    if st.doc.is_multichannel_inks_only() {
-        if !uses_multichannel_shortcuts(&st.doc) {
-            return st.channel_view.target;
-        }
-        if params.get("target").is_none_or(serde_json::Value::is_null) {
-            app.session.supply_ink_filter_colours(cmd, params);
-        }
+    if st.doc.is_multichannel_inks_only() && params.get("target").is_none_or(serde_json::Value::is_null) {
+        app.session.supply_ink_filter_colours(cmd, params);
     }
     ChannelTarget::Composite
 }

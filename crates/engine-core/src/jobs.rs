@@ -2440,14 +2440,17 @@ impl Session {
 
     /// Pointillize fills the gaps as when one ink is targeted. Capture that swatch before
     /// dispatching the plates or handing the preview to a session with its own swatches.
-    pub fn supply_ink_filter_colours(&self, id: &str, params: &mut Value) {
+    /// Returns whether the background came from the swatch and must be read again on replay.
+    pub fn supply_ink_filter_colours(&self, id: &str, params: &mut Value) -> bool {
         if id == "filter.pixelate.pointillize" && params.get("background").is_none() {
             let pair = if self.tools.mask_swatches_active() { self.tools.outer_pair().0 } else { self.tools.other_colors };
             if !params.is_object() {
                 *params = json!({});
             }
             params["background"] = json!(pair[1]);
+            return true;
         }
+        false
     }
 
     /// Every ink of a Multichannel document is the target (#19850): run `id` on each ink plate in
@@ -2455,7 +2458,7 @@ impl Session {
     /// leaves the document as it was. Runs inline: a plate's filter or stroke finishes before the
     /// next starts, so a job-capable command is not started in the background here.
     fn dispatch_on_each_ink(&mut self, id: &str, mut params: Value, inks: &[usize]) -> Result<Started> {
-        self.supply_ink_filter_colours(id, &mut params);
+        let captured_background = self.supply_ink_filter_colours(id, &mut params);
         let index = self.active.ok_or(EngineError::NoDocument)?;
         let checkpoint = self.docs.get(index).cloned().ok_or(EngineError::NoDocument)?;
         let action_history = self.action_history.clone();
@@ -2480,7 +2483,7 @@ impl Session {
                 }
                 if crate::channel_cmds::INK_FILTERS.contains(&id) {
                     let own_key = params.get("coalesce").and_then(Value::as_str).is_none();
-                    self.journal_inks_as_one_step(journal_mark, own_key);
+                    self.journal_inks_as_one_step(journal_mark, own_key, captured_background);
                     // Fade holds the last ink alone: fading it would shift the colours (#27246).
                     self.edit_state.fade = None;
                 }
@@ -2506,13 +2509,16 @@ impl Session {
 
     /// A filter that ran on every ink is one step without a channel: played in another document it
     /// finds the inks there, which may be fewer (#27246). `own_key`: the caller gave no history key.
-    fn journal_inks_as_one_step(&mut self, mark: usize, own_key: bool) {
+    fn journal_inks_as_one_step(&mut self, mark: usize, own_key: bool, captured_background: bool) {
         if self.journal.len() <= mark {
             return;
         }
         let Some((id, mut params)) = self.journal.pop() else { return };
         if let Some(object) = params.as_object_mut() {
             object.remove("target");
+            if captured_background {
+                object.remove("background");
+            }
             if own_key {
                 object.remove("coalesce");
             }
