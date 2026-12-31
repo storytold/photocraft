@@ -271,6 +271,13 @@ impl Session {
         {
             return Err(EngineError::Other(why.into()));
         }
+        // Flame on a path outside its length limits likewise (#30275).
+        if id == crate::render_cmds::FLAME
+            && crate::float_cmds::drops_for(self, id)
+            && let Some(why) = crate::render_cmds::flame_path_length_refusal_for(self, &run_params)
+        {
+            return Err(EngineError::Other(why.into()));
+        }
         // Trim based on Transparent pixels over a visible Background likewise (#26687).
         if id == "image.trim" && crate::float_cmds::drops_for(self, id) {
             crate::image_cmds::trim_refusal(self, &run_params)?;

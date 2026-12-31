@@ -215,6 +215,7 @@ fn pause_menu_item(app: &mut PhotocraftApp, action: &PlayRef, from: usize, id: &
     }
     let defaults = json!({});
     authorize_owned(app, command, &defaults, app.session.authorize, app.automation_input)?;
+    crate::filter_dialog::refuse_recorded_flame(app, command, &defaults)?;
     app.session.precheck(command, &defaults).map_err(|error| error.to_string())?;
     let receiver = app.session.active().and_then(|st| st.active_layer);
     let doc = app.session.active().map(|st| st.doc.id);
@@ -244,8 +245,8 @@ fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> R
         crate::sizing::open_with(app, command, values).ok_or_else(|| tl!("No document.").into())
     } else if command == "type.warpText" {
         crate::filter_dialog::open_recorded_warp_text(app, values)
-    } else if command == "filter.render.flame" {
-        crate::filter_dialog::open_with_recorded(app, command, Some(values))
+    } else if command == photocraft_engine::render_cmds::FLAME {
+        crate::filter_dialog::open_recorded_flame(app, values)
     } else if command == crate::equalize_ui::COMMAND && crate::equalize_ui::asks(app) {
         // The step's own choice, not the one the dialog last used by hand (#30381).
         Ok(crate::equalize_ui::open_step(app, values))
