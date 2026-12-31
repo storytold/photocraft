@@ -303,3 +303,73 @@ fn png_and_exports_without_metadata_write_no_paths() {
         assert!(reopened.clipping_path.is_none(), "{format:?} wrote clipping_path with embed_metadata=false");
     }
 }
+
+fn exif_app1_with_orientation(orientation: u16) -> Vec<u8> {
+    let mut tiff = Vec::new();
+    tiff.extend_from_slice(b"II");
+    tiff.extend_from_slice(&42u16.to_le_bytes());
+    tiff.extend_from_slice(&8u32.to_le_bytes());
+    tiff.extend_from_slice(&1u16.to_le_bytes());
+    tiff.extend_from_slice(&274u16.to_le_bytes());
+    tiff.extend_from_slice(&3u16.to_le_bytes());
+    tiff.extend_from_slice(&1u32.to_le_bytes());
+    tiff.extend_from_slice(&orientation.to_le_bytes());
+    tiff.extend_from_slice(&0u16.to_le_bytes());
+    tiff.extend_from_slice(&0u32.to_le_bytes());
+
+    let payload_len = 6 + tiff.len();
+    let seg_len = u16::try_from(payload_len + 2).unwrap();
+    let mut seg = Vec::with_capacity(2 + 2 + payload_len);
+    seg.extend_from_slice(&[0xFF, 0xE1]);
+    seg.extend_from_slice(&seg_len.to_be_bytes());
+    seg.extend_from_slice(b"Exif\0\0");
+    seg.extend_from_slice(&tiff);
+    seg
+}
+
+#[test]
+fn jpeg_with_exif_orientation_keeps_no_paths_behavior_when_turned() {
+    let doc = doc_with_all_paths();
+    let raw = resources_to_bytes(&crate::psd_export::path_resources(&doc, &mut Vec::new())).unwrap();
+    let base_jpeg = encode_with_resources(Format::Jpeg, 64, 48, raw);
+    assert_eq!(&base_jpeg[..2], &[0xFF, 0xD8]);
+
+    let app1 = exif_app1_with_orientation(6);
+    let mut rotated_jpeg = Vec::with_capacity(base_jpeg.len() + app1.len());
+    rotated_jpeg.extend_from_slice(&base_jpeg[..2]);
+    rotated_jpeg.extend_from_slice(&app1);
+    rotated_jpeg.extend_from_slice(&base_jpeg[2..]);
+
+    // Default import (`ignore_rotation = false`) turns pixels upright (48x64) and keeps existing no-path behavior.
+    let turned = import_flat("rot6.jpg", &rotated_jpeg).unwrap().document;
+    assert_eq!(turned.size, Size::new(48, 64));
+    assert!(turned.paths.is_empty());
+    assert!(turned.work_path.is_none());
+    assert!(turned.clipping_path.is_none());
+
+    // With `ignore_rotation = true`, pixels stay in stored orientation (64x48) and paths import normally.
+    let kept = super::import_flat_with_options(
+        "rot6-kept.jpg",
+        &rotated_jpeg,
+        &crate::ImportOptions { ignore_rotation: true, ..Default::default() },
+        &Interrupt::NONE,
+    )
+    .unwrap()
+    .document;
+    assert_eq!(kept.size, Size::new(64, 48));
+    assert_all_paths_match(&kept, &doc);
+}
+
+#[test]
+fn psd_undecodable_clipping_path_resource_survives_resave() {
+    let payload = vec![20, b'a', b'b'];
+    let mut file = crate::document_to_psd(&painted_doc(32, 24)).unwrap();
+    file.resources.push(ImageResource::new(vector_map::CLIPPING_PATH, payload.clone()));
+    let bytes = file.to_bytes().unwrap();
+
+    let opened = crate::import("damaged_clip.psd", &bytes).unwrap().document;
+    let resaved = crate::export(&opened, "resaved.psd", &ExportOptions::default()).unwrap();
+    let parsed = craft_psd::PsdFile::from_bytes(&resaved.bytes).unwrap();
+    let preserved = parsed.resources.iter().find(|r| r.id == vector_map::CLIPPING_PATH).expect("undecodable 2999 preserved on PSD re-save");
+    assert_eq!(preserved.data, payload);
+}

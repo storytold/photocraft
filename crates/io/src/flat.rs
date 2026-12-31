@@ -201,7 +201,8 @@ fn import_flat_impl_with_options(
                 .map_err(|e| if format == Some(Format::Png) { crate::png_size::refusal(bytes, &limits, e.into()) } else { e.into() })?;
             ctl.check().map_err(|_| IoError::Cancelled)?;
             ctl.progress(0.6);
-            (image_to_document_with(name, &img, ctl)?, Some(img))
+            let import_paths = !(format == Some(Format::Jpeg) && jpeg_turned_by_exif(bytes, decode.keep_orientation));
+            (image_to_document_with_paths(name, &img, ctl, import_paths)?, Some(img))
         }
     };
     apply_flat_format(&mut r, bytes, format, img.as_ref())?;
@@ -356,7 +357,7 @@ impl FlatBuilder {
         while !self.prune_step() {}
         let Self { name, img, mode, depth, surface, warnings, .. } = self;
         let (w, h) = img.dimensions();
-        let mut r = flat_document(&name, (w, h, img.layout(), mode, depth), surface, img.icc.clone(), &img.meta, warnings, Some(&img))?;
+        let mut r = flat_document(&name, (w, h, img.layout(), mode, depth), surface, img.icc.clone(), &img.meta, warnings, Some(&img), true)?;
         r.document.file_encoding.source_images = source_images(&img.warnings);
         apply_flat_format(&mut r, bytes, format, Some(&img))?;
         Ok(r)
@@ -1141,12 +1142,28 @@ pub fn image_to_document(name: &str, img: &Image) -> Result<ImportResult, IoErro
 /// [`image_to_document`], checking `ctl` before and after the tiles are built (progress 0.95
 /// once they are), and refusing tiles the machine can't hold beside the decoded image.
 fn image_to_document_with(name: &str, img: &Image, ctl: &Interrupt) -> Result<ImportResult, IoError> {
-    image_to_document_with_memory(name, img, ctl, crate::memory::available())
+    image_to_document_with_paths(name, img, ctl, true)
+}
+
+/// [`image_to_document_with`], controlling whether Photoshop path resources are imported.
+fn image_to_document_with_paths(name: &str, img: &Image, ctl: &Interrupt, import_paths: bool) -> Result<ImportResult, IoError> {
+    image_to_document_with_memory_and_paths(name, img, ctl, crate::memory::available(), import_paths)
 }
 
 /// [`image_to_document_with`], with the memory the machine can still use given (see
 /// [`crate::memory::available`]): `None` when it isn't known.
+#[cfg_attr(not(test), allow(dead_code))]
 fn image_to_document_with_memory(name: &str, img: &Image, ctl: &Interrupt, available: Option<u64>) -> Result<ImportResult, IoError> {
+    image_to_document_with_memory_and_paths(name, img, ctl, available, true)
+}
+
+fn image_to_document_with_memory_and_paths(
+    name: &str,
+    img: &Image,
+    ctl: &Interrupt,
+    available: Option<u64>,
+    import_paths: bool,
+) -> Result<ImportResult, IoError> {
     let warnings = flat_warnings(img);
     let (mode, target_layout, depth, csample) = flat_target(img.layout(), img.sample_type());
     let (w, h) = img.dimensions();
@@ -1161,7 +1178,7 @@ fn image_to_document_with_memory(name: &str, img: &Image, ctl: &Interrupt, avail
     }
     ctl.check().map_err(|_| IoError::Cancelled)?;
     ctl.progress(0.95);
-    let mut r = flat_document(name, (w, h, img.layout(), mode, depth), s, img.icc.clone(), &img.meta, warnings, Some(img))?;
+    let mut r = flat_document(name, (w, h, img.layout(), mode, depth), s, img.icc.clone(), &img.meta, warnings, Some(img), import_paths)?;
     r.document.file_encoding.source_images = source_images(&img.warnings);
     Ok(r)
 }
@@ -1209,6 +1226,7 @@ fn flat_target(layout: ChannelLayout, sample: CSample) -> (ColorMode, ChannelLay
 /// The single-layer document of a flat image's pixels `s` and metadata: `shape` is its size, the
 /// layout it was decoded in (whether it has alpha) and the document's mode and depth. `extras` is
 /// the decoded image, for the channels of a TIFF's extra samples.
+#[allow(clippy::too_many_arguments)]
 fn flat_document(
     name: &str,
     shape: (u32, u32, ChannelLayout, ColorMode, SampleType),
@@ -1217,6 +1235,7 @@ fn flat_document(
     meta: &codecs::Metadata,
     mut warnings: Vec<String>,
     extras: Option<&Image>,
+    import_paths: bool,
 ) -> Result<ImportResult, IoError> {
     let (w, h, layout, mode, depth) = shape;
     let mut doc = Document::new(name, Size::new(w, h), mode, depth);
@@ -1243,21 +1262,42 @@ fn flat_document(
         doc.resolution_dpi = x;
         warnings.extend(crate::unequal_resolution_warning(f64::from(x), f64::from(y)));
     }
-    apply_photoshop_resources(&mut doc, meta.photoshop_resources.as_deref());
+    apply_photoshop_resources(&mut doc, meta.photoshop_resources.as_deref(), import_paths);
     Ok(ImportResult { document: doc, warnings, source_read_only: false, preview_only: false })
+}
+
+/// Whether a JPEG's EXIF orientation (2–8) caused the decoder to turn its pixels upright.
+fn jpeg_turned_by_exif(bytes: &[u8], keep_orientation: bool) -> bool {
+    if keep_orientation {
+        return false;
+    }
+    let mut orientation = 1u16;
+    let _ = codecs::jpeg_probe::walk_jpeg_segments(bytes, |marker, _, seg| {
+        if marker == 0xE1
+            && let Some(exif) = seg.strip_prefix(b"Exif\0\0")
+        {
+            orientation = codecs::exif_orientation(exif);
+            return Ok(codecs::jpeg_probe::JpegVisit::Stop);
+        }
+        Ok(codecs::jpeg_probe::JpegVisit::Continue)
+    });
+    (2..=8).contains(&orientation)
 }
 
 /// Guides (1032) and paths (2000–2997, 1025, 2999) from the Photoshop image resources a JPEG
 /// (APP13) or flat TIFF (tag 34377) carries. Damaged or cut-off resource blocks are ignored so
-/// the image still opens.
-fn apply_photoshop_resources(doc: &mut Document, raw: Option<&[u8]>) {
+/// the image still opens. When `import_paths` is false (a JPEG whose pixels were turned upright
+/// by EXIF orientation 2–8), paths are left unimported to preserve the existing behaviour.
+fn apply_photoshop_resources(doc: &mut Document, raw: Option<&[u8]>, import_paths: bool) {
     let Some((res, _)) = raw.filter(|r| !r.is_empty()).and_then(|r| craft_psd::tiff::resources_from_bytes(r).ok()) else {
         return;
     };
     if let Some(g) = res.iter().find(|r| r.id == 1032) {
         crate::psd_import::parse_guides(&g.data, doc);
     }
-    crate::psd_import::import_path_resources(&res, doc.size.width, doc.size.height, doc);
+    if import_paths {
+        crate::psd_import::import_path_resources(&res, doc.size.width, doc.size.height, doc);
+    }
 }
 
 /// A PNG opened straight into the tiles of its layer, a group of rows at a time, so the whole
@@ -1401,7 +1441,7 @@ impl RowStream {
         let (mode, _, depth, _) = flat_target(header.layout, header.sample);
         let images = source_images(warnings);
         let warnings = warnings.iter().map(ToString::to_string).collect();
-        let mut r = flat_document(name, (header.width, header.height, header.layout, mode, depth), surface, icc, meta, warnings, None)?;
+        let mut r = flat_document(name, (header.width, header.height, header.layout, mode, depth), surface, icc, meta, warnings, None, true)?;
         r.document.file_encoding.source_images = images;
         Ok(r)
     }
@@ -1558,7 +1598,7 @@ fn single_layer_document(
         doc.resolution_dpi = x;
         warnings.extend(crate::unequal_resolution_warning(f64::from(x), f64::from(y)));
     }
-    apply_photoshop_resources(&mut doc, meta.photoshop_resources.as_deref());
+    apply_photoshop_resources(&mut doc, meta.photoshop_resources.as_deref(), true);
     ImportResult { document: doc, warnings, source_read_only: false, preview_only: false }
 }
 

@@ -1589,8 +1589,10 @@ enum PathResource {
 }
 
 /// Imports one saved-path (2000–2997), work-path (1025) or clipping-path (2999) resource into
-/// `doc`. Damaged path payloads are skipped without failing the import.
-fn import_path_resource(resource: &craft_psd::ImageResource, w: u32, h: u32, doc: &mut Document) -> PathResource {
+/// `doc`. Damaged path payloads are skipped without failing the import. When
+/// `keep_undecodable_clipping` is true (PSD import), an undecodable clipping-path payload still
+/// records an empty-name entry so re-saving preserves the raw resource bytes verbatim.
+fn import_path_resource(resource: &craft_psd::ImageResource, w: u32, h: u32, doc: &mut Document, keep_undecodable_clipping: bool) -> PathResource {
     match resource.id {
         id if crate::vector_map::SAVED_PATHS.contains(&id) => match crate::vector_map::path_from_resource(&resource.data, w, h) {
             Some(path) => {
@@ -1614,8 +1616,9 @@ fn import_path_resource(resource: &craft_psd::ImageResource, w: u32, h: u32, doc
             PathResource::Other
         }
         crate::vector_map::CLIPPING_PATH => {
-            if let Some(raw_name) = craft_psd::path::clipping_path_name(&resource.data) {
-                let name = String::from_utf8_lossy(raw_name).into_owned();
+            let raw_name = craft_psd::path::clipping_path_name(&resource.data);
+            if raw_name.is_some() || keep_undecodable_clipping {
+                let name = String::from_utf8_lossy(raw_name.unwrap_or_default()).into_owned();
                 doc.clipping_path = Some(photocraft_doc::ClippingPath { name, flatness: crate::vector_map::clipping_flatness(&resource.data) });
             }
             doc.metadata.psd_resources.push((resource.id, decode_resource_name(&resource.name), Arc::new(resource.data.clone())));
@@ -1629,7 +1632,7 @@ fn import_path_resource(resource: &craft_psd::ImageResource, w: u32, h: u32, doc
 /// Photoshop image resources carried by a flat TIFF (tag 34377) or JPEG (APP13).
 pub(crate) fn import_path_resources(resources: &[craft_psd::ImageResource], w: u32, h: u32, doc: &mut Document) {
     for resource in resources {
-        import_path_resource(resource, w, h, doc);
+        import_path_resource(resource, w, h, doc, false);
     }
 }
 
@@ -1681,7 +1684,7 @@ fn read_initial_metadata(
                 }
             }
             id if crate::vector_map::SAVED_PATHS.contains(&id) || id == crate::vector_map::WORK_PATH || id == crate::vector_map::CLIPPING_PATH => {
-                if let PathResource::Saved(decoded) = import_path_resource(resource, header.width, header.height, doc) {
+                if let PathResource::Saved(decoded) = import_path_resource(resource, header.width, header.height, doc, true) {
                     if decoded {
                         path_ordinals.push(saved_paths);
                     }
