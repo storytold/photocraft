@@ -539,7 +539,8 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
     let entries = field_unit_entries(boxed);
     let greyed = boxed && (*type_box || matches!(layer.content, LayerContent::Shape(_)));
     // Only the fields go greyed or read-only: the section's header (its open and close toggle) stays usable while a
-    // box is open. One nesting with or without a box, so the fields keep their ids when a box opens or closes.
+    // box is open, and a smart object's Reset Transform button there greys with its command. One nesting with or
+    // without a box, so the fields keep their ids when a box opens or closes.
     let mut body = None;
     let key = egui::Id::unique("properties.transform.open");
     let mut open = *open;
