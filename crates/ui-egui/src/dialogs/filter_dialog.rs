@@ -4497,3 +4497,29 @@ fn a_saved_copy_of_a_listed_builtin_selects_that_builtin() {
     std::fs::write(&file, &bytes).unwrap();
     assert_eq!(builtin_copy("edit.colorSettings", path), None);
 }
+
+#[cfg(test)]
+#[test]
+fn smart_sharpen_radius_keeps_a_nonlinear_scale_at_zero_min() {
+    let spec = photocraft_engine::commands::find("filter.sharpen.smartSharpen").expect("command registered").params;
+    let layer = format!("{}sharpen.smartSharpen", photocraft_engine::filter_layer::NEW_PREFIX);
+    for command in ["filter.sharpen.smartSharpen", layer.as_str()] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let rows = params(&mut app, command, spec);
+        let range_of = |key: &str| {
+            rows.iter().find_map(|p| match p.kind {
+                ParamKind::Range { min, max, scale, .. } if p.key == key => Some((min, max, scale)),
+                _ => None,
+            })
+        };
+        let (amount_min, amount_max, _) = range_of("amount").expect("amount row");
+        assert_eq!((amount_min, amount_max), (0.0, 500.0), "{command}: amount");
+        let (min, max, scale) = range_of("radius").expect("radius row");
+        assert_eq!((min, max), (0.0, 64.0), "{command}: radius");
+        let range = min..=max;
+        assert!(scale.position(&range, 0.0).abs() < 1e-6, "{command}: left end");
+        assert!((scale.position(&range, 64.0) - 1.0).abs() < 1e-6, "{command}: right end");
+        assert!(scale.position(&range, 1.0) > SliderScale::Linear.position(&range, 1.0) + 0.1, "{command}: small radii keep room on the track");
+        assert!(scale.value_at(&range, 0.5) < 16.0, "{command}: midpoint stays in the low-radius range");
+    }
+}

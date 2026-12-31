@@ -788,7 +788,7 @@ fn in_unit(unit: [u8; 4]) -> impl Fn(&D) -> Option<f64> {
 /// `filter.sharpen.smartSharpen`'s amount, radius and noise reduction limits, in
 /// `smart_sharpen_params`' key order. Photoshop clamps a recorded value outside them when the step
 /// plays, so the import clamps it too; export refuses one, as the dialog cannot hold it.
-const SMART_SHARPEN_LIMITS: &[(&str, f64, f64)] = &[("amount", 1.0, 500.0), ("radius", 0.1, 64.0), ("reduceNoise", 0.0, 100.0)];
+const SMART_SHARPEN_LIMITS: &[(&str, f64, f64)] = &[("amount", 0.0, 500.0), ("radius", 0.0, 64.0), ("reduceNoise", 0.0, 100.0)];
 
 /// Smart Sharpen (`smartSharpen`) in the one form the command plays, the same form PSD smart
 /// filters map (`photocraft-io`'s `smart_map`): the newer filter (`useLegacy` false) removing a
