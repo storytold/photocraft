@@ -480,7 +480,12 @@ pub fn intercept_filter(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
 /// targeted and one whose text is being edited were not measured and stay greyed, as the engine greys them. Waiting
 /// Remove strokes, a pending crop and a running job grey it too, so OK's re-check refuses them before anything is written.
 pub fn pin_warp_needs(app: &PhotocraftApp, id: &str) -> Option<photocraft_doc::LayerId> {
-    if !matches!(id, PUPPET | PERSPECTIVE) || app.ui.transform.is_some() || app.ui.text_edit.is_some() || app.distort.puppet.is_some() || app.distort.perspective.is_some() {
+    if !matches!(id, PUPPET | PERSPECTIVE)
+        || app.ui.transform.is_some()
+        || app.ui.text_edit.is_some()
+        || app.distort.puppet.is_some()
+        || app.distort.perspective.is_some()
+    {
         return None;
     }
     let (Kind::Type, layer) = target(app)? else { return None };
@@ -708,7 +713,8 @@ fn rasterize_then_pin_warp(app: &mut PhotocraftApp, ctx: &egui::Context, warp: &
             // with no session. The checkpoint puts the document and its history back whole: the list reads as before
             // the step, with its redo states (linear history too) and the states the History States limit dropped for
             // it, and Toggle Last State as it was.
-            if (if warp == PERSPECTIVE { app.distort.perspective.is_none() } else { app.distort.puppet.is_none() }) {
+            let no_session = if warp == PERSPECTIVE { app.distort.perspective.is_none() } else { app.distort.puppet.is_none() };
+            if no_session {
                 let before = app.ui.status.clone();
                 let before_error = app.ui.status_error;
                 if let Err(why) = checkpoint.restore(&mut app.session) {
