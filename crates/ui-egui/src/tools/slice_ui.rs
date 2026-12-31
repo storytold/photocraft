@@ -586,7 +586,8 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SliceTool, _response: &
 
 /// Selects the slice under the document point `at`, or none.
 fn select_at(app: &mut PhotocraftApp, at: [f64; 2]) {
-    app.ui.slices.selected = slice_at(app, at).and_then(|number| usize::try_from(number).ok());
+    let number = slice_at(app, at).and_then(|number| usize::try_from(number).ok());
+    select(app, number, false);
 }
 
 /// The alert a press on the slices opens while View › Lock Slices is on: OK only, and nothing changes (#26589). One
@@ -836,7 +837,15 @@ pub(crate) fn select_for_menu(app: &mut PhotocraftApp, number: u32) -> bool {
     if resolved(app, n).is_none() {
         return false;
     }
-    app.ui.slices.selected = Some(n);
+    let s = &mut app.ui.slices;
+    if let Some(i) = s.also_selected.iter().position(|&other| other == n) {
+        s.also_selected.remove(i);
+        if let Some(first) = s.selected.replace(n).filter(|&first| first != n) {
+            s.also_selected.insert(0, first);
+        }
+    } else if s.selected != Some(n) {
+        select(app, Some(n), false);
+    }
     app.canvas_tools.slice.selected(Some(n));
     true
 }
@@ -845,7 +854,7 @@ pub(crate) fn select_for_menu(app: &mut PhotocraftApp, number: u32) -> bool {
 pub(crate) fn select_stored(app: &mut PhotocraftApp, id: Option<u64>) {
     let number =
         app.session.active().and_then(|st| slices::resolve(&st.doc).into_iter().find(|r| r.id.is_some() && r.id.map(u64::from) == id)).map(|r| r.number);
-    app.ui.slices.selected = number;
+    select(app, number, false);
     app.canvas_tools.slice.selected(number);
 }
 
@@ -1132,7 +1141,7 @@ fn take_options(app: &mut PhotocraftApp) {
                 params["background"] = background;
             }
             match app.run("slice.set", params) {
-                Ok(v) => app.ui.slices.selected = v.get("number").and_then(Value::as_u64).map(|n| n as usize),
+                Ok(v) => select(app, v.get("number").and_then(Value::as_u64).map(|n| n as usize), false),
                 Err(e) => report(app, e),
             }
         }

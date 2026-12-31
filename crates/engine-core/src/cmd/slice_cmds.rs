@@ -514,8 +514,10 @@ fn promote(s: &mut Session, p: &Value) -> Result<Value> {
 fn ids_param(s: &mut Session, p: &Value, cmd: &str) -> Result<Vec<u32>> {
     if let Some(a) = p.get("slices").and_then(Value::as_array) {
         let d = s.active().ok_or(EngineError::NoDocument)?;
-        let ids: Vec<u32> = a.iter().map(|v| crate::commands::u32_id(cmd, "slices", v)).collect::<Result<Vec<_>>>()?;
-        let ids: Vec<u32> = ids.into_iter().filter(|id| d.doc.slices.get(*id).is_some()).collect();
+        let mut ids = a.iter().map(|v| crate::commands::u32_id(cmd, "slices", v)).collect::<Result<Vec<_>>>()?;
+        ids.sort_unstable();
+        ids.dedup();
+        ids.retain(|id| d.doc.slices.get(*id).is_some());
         if ids.is_empty() {
             return Err(bad(cmd, "none of the slices exist"));
         }

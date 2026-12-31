@@ -116,6 +116,39 @@ fn delete_removes_only_the_slice_under_the_pointer_in_one_step() {
 }
 
 #[test]
+fn context_options_edit_only_the_slice_under_the_pointer() {
+    let (mut app, [a, b, c]) = measured(Tool::SliceSelect);
+    let (na, nb) = (number_of(&app, a), number_of(&app, b));
+    super::select(&mut app, Some(na), false);
+    super::select(&mut app, Some(nb), true);
+    right_click(&mut app, IN_C);
+    assert_eq!(choose(&mut app, "slice.set")["ok"], true);
+    assert_eq!(super::selected_numbers(&app), [number_of(&app, c)]);
+    let id = app.ui.slices.options.as_ref().unwrap().0;
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, "url", json!("c.html")).unwrap();
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    let slices = &app.session.active().unwrap().doc.slices;
+    assert_eq!(slices.get(c).unwrap().url, "c.html");
+    assert!(slices.get(a).unwrap().url.is_empty());
+    assert!(slices.get(b).unwrap().url.is_empty());
+}
+
+#[test]
+fn context_options_on_a_selected_member_keep_the_group() {
+    let (mut app, [a, b, _]) = measured(Tool::SliceSelect);
+    let (na, nb) = (number_of(&app, a), number_of(&app, b));
+    super::select(&mut app, Some(na), false);
+    super::select(&mut app, Some(nb), true);
+    assert!(!super::select_for_menu(&mut app, u32::MAX));
+    assert_eq!(super::selected_numbers(&app), [na, nb]);
+    right_click(&mut app, IN_B);
+    assert_eq!(choose(&mut app, "slice.set")["ok"], true);
+    assert_eq!(super::selected_numbers(&app), [nb, na]);
+    assert_eq!(app.ui.slices.options_many.as_ref().unwrap().0, [b, a]);
+}
+
+#[test]
 fn the_dialog_rows_open_their_dialogs_for_the_slice_under_the_pointer() {
     let (mut app, [a, b, _]) = measured(Tool::SliceSelect);
     let before = steps(&app);

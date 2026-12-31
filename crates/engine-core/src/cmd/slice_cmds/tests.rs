@@ -436,6 +436,22 @@ fn slice_options_after_an_explicit_promote_is_its_own_step() {
 }
 
 #[test]
+fn delete_counts_each_stored_slice_once() {
+    let mut s = session(8);
+    let id = s.execute("slice.new", json!({"rect": [0, 0, 10, 10]})).unwrap()["slice"].as_u64().unwrap() as u32;
+    let before = doc(&s).slices.clone();
+    let past = s.active().unwrap().history.past_len();
+    let result = s.execute("slice.delete", json!({"slices": [id, id]})).unwrap();
+    assert_eq!(result["deleted"], 1);
+    assert!(doc(&s).slices.is_empty());
+    let history = &s.active().unwrap().history;
+    assert_eq!(history.past_len(), past + 1);
+    assert_eq!(history.entries().last().map(String::as_str), Some("Delete Slice"));
+    assert!(s.undo());
+    assert_eq!(doc(&s).slices, before);
+}
+
+#[test]
 fn out_of_range_slice_ids_are_rejected_not_wrapped() {
     // #914: 2^32 + 1 used to wrap to slice 1 and delete it.
     let mut s = session(8);
