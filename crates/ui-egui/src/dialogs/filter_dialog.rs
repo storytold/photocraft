@@ -825,6 +825,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if command == rows::SHAPE_BLUR && rows::LIBRARY_SHAPE_KEYS.contains(&p.key.as_str()) {
                 return false;
             }
+            // Flame's dialog shows Arrangement (1..=100) instead of Seed; the command keeps seed for recorded steps (#30279).
+            if command == "filter.render.flame" && p.key == "seed" {
+                return false;
+            }
             !(matches!(
                 command,
                 "edit.fade" | "edit.findAndReplaceText" | "edit.defineBrushPreset" | "edit.defineCustomShape" | "edit.autoAlignLayers" | "edit.autoBlendLayers"
@@ -4266,4 +4270,27 @@ fn a_saved_copy_of_a_listed_builtin_selects_that_builtin() {
     bytes[24] ^= 1;
     std::fs::write(&file, &bytes).unwrap();
     assert_eq!(builtin_copy("edit.colorSettings", path), None);
+}
+
+#[cfg(test)]
+#[test]
+fn flame_dialog_shows_arrangement_instead_of_seed_while_tree_and_frame_keep_seed() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let flame_spec = photocraft_engine::commands::find("filter.render.flame").unwrap();
+    let flame_rows = params(&mut app, "filter.render.flame", flame_spec.params);
+    assert!(!flame_rows.iter().any(|p| p.key == "seed"), "Flame dialog hides seed");
+    let rand_idx = flame_rows.iter().position(|p| p.key == "randomizeShapes").expect("randomizeShapes row");
+    let arr_idx = flame_rows.iter().position(|p| p.key == "arrangement").expect("arrangement row");
+    assert_eq!(arr_idx, rand_idx + 1, "Arrangement is the last of the detail fields");
+    let ParamKind::Range { min, max, default, .. } = flame_rows[arr_idx].kind else {
+        panic!("Arrangement should be a range slider");
+    };
+    assert_eq!((min, max, default), (1.0, 100.0, 1.0));
+
+    for cmd in ["filter.render.tree", "filter.render.pictureFrame"] {
+        let spec = photocraft_engine::commands::find(cmd).unwrap();
+        let rows = params(&mut app, cmd, spec.params);
+        let seed = rows.iter().find(|p| p.key == "seed").unwrap_or_else(|| panic!("{cmd} keeps seed"));
+        assert!(matches!(seed.kind, ParamKind::Int { .. }), "{cmd} seed stays an Int row");
+    }
 }
