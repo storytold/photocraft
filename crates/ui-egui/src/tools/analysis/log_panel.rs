@@ -124,7 +124,7 @@ fn buttons(app: &mut PhotocraftApp, ui: &mut egui::Ui, ids: &[u64]) {
             for (action, icon, name, tip, enabled) in [
                 (Action::SelectAll, "list_checks", tl!("Select All"), tl!("Select all measurements"), !all),
                 (Action::DeselectAll, "list", tl!("Deselect All"), tl!("Deselect all measurements"), some),
-                (Action::Export, "export", tl!("Export selected measurements (CSV)"), tl!("Export selected measurements"), some),
+                (Action::Export, "export", tl!("Export selected measurements"), tl!("Export selected measurements"), some),
                 (Action::Delete, "trash", tl!("Delete selected measurements"), tl!("Delete selected measurements"), some),
             ] {
                 if IconButton::new(IconId::new(icon)).label(Label::from(name)).tooltip(tip).enabled(enabled).show(ui).clicked() {

@@ -14,7 +14,7 @@ use crate::{PhotocraftApp, Services};
 const RECORD: &str = "Record Measurements";
 const SELECT: &str = "Select All";
 const DESELECT: &str = "Deselect All";
-const EXPORT: &str = "Export selected measurements (CSV)";
+const EXPORT: &str = "Export selected measurements";
 const DELETE: &str = "Delete selected measurements";
 const ICONS: [&str; 4] = [SELECT, DESELECT, EXPORT, DELETE];
 const WIDTH: f32 = 700.0;
