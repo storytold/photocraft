@@ -435,23 +435,237 @@ fn rgba_edit_in(s: &mut Session, label: &str, p: &Value, in_selection: bool, mut
     crate::jobs::edit_job(s, label, edit, |()| Value::Null)
 }
 
-/// Replace Color's destructive edit step: extends composite opaque-default raster layers over the
-/// canvas so an untouched tile-free Background or alpha-less surface matches [`has_visible_pixels`]
-/// instead of recording a no-op, while delegating non-pixel and single-colour-channel targets to
-/// [`rgba_edit`] unchanged.
-fn replace_color_rgba_edit(s: &mut Session, p: &Value, mut f: impl FnMut(&mut Vec<[f32; 4]>, Rect) + Send + 'static) -> Result<Value> {
-    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || is_single_color_channel_target(s, p) {
-        return rgba_edit(s, "Replace Color", p, f);
+/// Maximum side length (in pixels) of one Replace Color chunk.
+/// Aligned to `TILE_SIZE` (256) so dense chunks never straddle tile boundaries across iterations:
+/// 1024 × 1024 = 1 MP keeps peak per-chunk working buffers under ~100 MiB even for 5-channel CMYK+A.
+const REPLACE_COLOR_CHUNK_SIDE: i32 = photocraft_geom::TILE_SIZE * 4;
+
+/// Fallible counterpart of [`crate::pixels::mix_through_selection`]: mixes `edited` over `orig`
+/// through `selection` into a fallibly allocated native-channel buffer.
+fn mix_through_selection_fallible(
+    fmt: &photocraft_color::PixelFormat,
+    r: Rect,
+    orig: &[[f32; 4]],
+    edited: &[[f32; 4]],
+    selection: Option<&Surface>,
+) -> Result<Vec<f32>> {
+    let w = (r.width() as usize).max(1);
+    let channels = fmt.channels();
+    let out_len = orig.len().checked_mul(channels).ok_or_else(|| crate::allocation::error("Replace Color", "requested size overflowed"))?;
+    let mut out = crate::allocation::capacity::<f32>(out_len, "Replace Color")?;
+    let mut coverage = crate::allocation::filled(w, 1.0f32, "Replace Color")?;
+    for (j, (edited_row, orig_row)) in edited.chunks(w).zip(orig.chunks(w)).enumerate() {
+        if let Some(sel) = selection {
+            sel.sample_row_strided(r.y0.saturating_add(j as i32), r.x0, 1, 0, &mut coverage);
+        }
+        for ((a, o), k) in edited_row.iter().zip(orig_row).zip(&coverage) {
+            let mixed: [f32; 4] = std::array::from_fn(|c| o[c] * (1.0 - k) + a[c] * k);
+            let mut enc = [0.0f32; 8];
+            let m = photocraft_raster::from_rgba_into(fmt, mixed, &mut enc);
+            out.extend_from_slice(&enc[..m.min(enc.len())]);
+        }
     }
+    Ok(out)
+}
+
+/// Runs pointwise Replace Color callback `f` on one bounded `chunk`, skipping writes when no pixel
+/// changed and using fallible allocations throughout so an OOM leaves the document untouched.
+fn process_replace_color_chunk(surf: &mut Surface, chunk: Rect, selection: Option<&Surface>, f: &mut dyn FnMut(&mut Vec<[f32; 4]>, Rect)) -> Result<bool> {
+    if chunk.is_empty() {
+        return Ok(false);
+    }
+    let fmt = surf.format();
+    let n = fmt.channels();
+    // Native read and blended output (`n` f32 each), plus edited and original RGBA (`[f32; 4]` each).
+    crate::allocation::check_dense(chunk, (n as u64).saturating_mul(8).saturating_add(32), "Replace Color")?;
+    let raw = crate::allocation::read_region(surf, chunk, "Replace Color")?;
+    let count = raw.len() / n;
+    let mut px = crate::allocation::capacity::<[f32; 4]>(count, "Replace Color")?;
+    for q in raw.chunks_exact(n) {
+        px.push(to_rgba(&fmt, q));
+    }
+    drop(raw);
+    let mut orig = crate::allocation::capacity::<[f32; 4]>(count, "Replace Color")?;
+    orig.extend_from_slice(&px);
+    f(&mut px, chunk);
+    let changed = px.iter().zip(&orig).any(|(a, b)| a.iter().zip(b).any(|(x, y)| x.to_bits() != y.to_bits()));
+    if !changed {
+        return Ok(false);
+    }
+    let mixed = mix_through_selection_fallible(&fmt, chunk, &orig, &px, selection)?;
+    surf.try_write_region(chunk, &mixed).map_err(|e| crate::allocation::error("Replace Color", &e.to_string()))?;
+    Ok(true)
+}
+
+/// Splits `area` into grid-aligned `chunk_side × chunk_side` chunks, checking cancellation before
+/// each chunk so large panoramas stay bounded in working memory and stop promptly when cancelled.
+fn process_replace_color_chunks(
+    surf: &mut Surface,
+    area: Rect,
+    selection: Option<&Surface>,
+    ctx: &crate::jobs::JobCtx,
+    chunk_side: i32,
+    f: &mut dyn FnMut(&mut Vec<[f32; 4]>, Rect),
+) -> Result<bool> {
+    if area.is_empty() {
+        return Ok(false);
+    }
+    let mut any_changed = false;
+    let step = i64::from(chunk_side.max(1));
+    let cy0 = i64::from(area.y0).div_euclid(step);
+    let cy1 = (i64::from(area.y1) - 1).div_euclid(step);
+    let cx0 = i64::from(area.x0).div_euclid(step);
+    let cx1 = (i64::from(area.x1) - 1).div_euclid(step);
+    for cy in cy0..=cy1 {
+        let y0 = (cy * step).max(i64::from(area.y0)) as i32;
+        let y1 = ((cy + 1) * step).min(i64::from(area.y1)) as i32;
+        for cx in cx0..=cx1 {
+            if ctx.cancelled() {
+                return Err(EngineError::Cancelled);
+            }
+            let x0 = (cx * step).max(i64::from(area.x0)) as i32;
+            let x1 = ((cx + 1) * step).min(i64::from(area.x1)) as i32;
+            any_changed |= process_replace_color_chunk(surf, Rect::new(x0, y0, x1, y1), selection, f)?;
+        }
+    }
+    Ok(any_changed)
+}
+
+/// Runs pointwise Replace Color callback `f` across `r` of `surf` in bounded chunks, skipping
+/// unstored tiles that cannot change (transparent/unmatched default or zero-default selection).
+fn process_replace_color_surface(
+    surf: &mut Surface,
+    r: Rect,
+    selection: Option<&Surface>,
+    ctx: &crate::jobs::JobCtx,
+    f: &mut dyn FnMut(&mut Vec<[f32; 4]>, Rect),
+) -> Result<()> {
+    process_replace_color_surface_in(surf, r, selection, ctx, REPLACE_COLOR_CHUNK_SIDE, f)
+}
+
+fn process_replace_color_surface_in(
+    surf: &mut Surface,
+    r: Rect,
+    selection: Option<&Surface>,
+    ctx: &crate::jobs::JobCtx,
+    chunk_side: i32,
+    f: &mut dyn FnMut(&mut Vec<[f32; 4]>, Rect),
+) -> Result<()> {
+    if ctx.cancelled() {
+        return Err(EngineError::Cancelled);
+    }
+    let sel_sparse = selection.filter(|mask| mask.default_pixel().first() == Some(&0.0));
+    let bounds = match sel_sparse {
+        Some(mask) => r.intersect(&mask.content_bounds()),
+        None => r,
+    };
+    if bounds.is_empty() {
+        return Ok(());
+    }
+    let fmt = surf.format();
+    let default_rgba = to_rgba(&fmt, &surf.default_pixel());
+    let mut probe = vec![default_rgba];
+    f(&mut probe, Rect::from_xywh(bounds.x0, bounds.y0, 1, 1));
+    let default_changes = probe[0].iter().zip(default_rgba).any(|(a, b)| a.to_bits() != b.to_bits());
+
+    let sparse_tiles: Option<Vec<photocraft_geom::TileCoord>> = match (sel_sparse, default_changes) {
+        (Some(mask), false) => {
+            let (iter_surf, other) = if surf.tile_count() <= mask.tile_count() { (surf as &Surface, mask) } else { (mask, surf as &Surface) };
+            let matching = || iter_surf.tiles().map(|(tc, _)| *tc).filter(|tc| other.tile(*tc).is_some() && !tc.rect().intersect(&bounds).is_empty());
+            let mut tiles = crate::allocation::capacity(matching().count(), "Replace Color tile coordinates")?;
+            tiles.extend(matching());
+            Some(tiles)
+        }
+        (Some(mask), true) => {
+            let matching = || mask.tiles().map(|(tc, _)| *tc).filter(|tc| !tc.rect().intersect(&bounds).is_empty());
+            let mut tiles = crate::allocation::capacity(matching().count(), "Replace Color tile coordinates")?;
+            tiles.extend(matching());
+            Some(tiles)
+        }
+        (None, false) => {
+            let matching = || surf.tiles().map(|(tc, _)| *tc).filter(|tc| !tc.rect().intersect(&bounds).is_empty());
+            let mut tiles = crate::allocation::capacity(matching().count(), "Replace Color tile coordinates")?;
+            tiles.extend(matching());
+            Some(tiles)
+        }
+        (None, true) => {
+            crate::allocation::check_layer_tiles(bounds, &fmt, "Replace Color")?;
+            None
+        }
+    };
+
+    if let Some(mut tiles) = sparse_tiles {
+        tiles.sort_unstable_by_key(|tc| (tc.ty, tc.tx));
+        // Replace Color is spatially invariant: with no selection, a solid or shared `Arc<Tile>`
+        // (such as a solid Background layer) only needs to be evaluated once. Holding the original
+        // `Arc<Tile>` in `seen` prevents address reuse while the loop runs.
+        let mut seen: std::collections::HashMap<usize, (std::sync::Arc<photocraft_raster::Tile>, Option<std::sync::Arc<photocraft_raster::Tile>>)> =
+            std::collections::HashMap::new();
+        for tc in tiles {
+            if ctx.cancelled() {
+                return Err(EngineError::Cancelled);
+            }
+            let area = tc.rect().intersect(&bounds);
+            let full_tile = bounds.contains_rect(&tc.rect());
+            let shared_tile = if selection.is_none() { surf.tile(tc).filter(|t| std::sync::Arc::strong_count(t) > 1).cloned() } else { None };
+            if let Some(ref tile) = shared_tile {
+                let ptr = std::sync::Arc::as_ptr(tile) as usize;
+                if let Some((_, cached)) = seen.get(&ptr) {
+                    match cached {
+                        None => continue,
+                        Some(updated) if full_tile => {
+                            surf.put_tiles([(tc, updated.clone())]);
+                            continue;
+                        }
+                        Some(_) => {}
+                    }
+                }
+            }
+            let changed = process_replace_color_chunks(surf, area, selection, ctx, chunk_side, f)?;
+            if full_tile && let Some(tile) = shared_tile {
+                let ptr = std::sync::Arc::as_ptr(&tile) as usize;
+                let updated = if changed { surf.tile(tc).cloned() } else { None };
+                seen.entry(ptr).or_insert((tile, updated));
+            }
+        }
+    } else {
+        process_replace_color_chunks(surf, bounds, selection, ctx, chunk_side, f)?;
+    }
+    Ok(())
+}
+
+/// Replace Color's destructive edit step: runs in bounded, sparse-aware chunks across all targets.
+/// Extends composite opaque-default raster layers over the canvas so an untouched tile-free
+/// Background or alpha-less surface matches [`has_visible_pixels`] instead of recording a no-op,
+/// while non-pixel and single-colour-channel targets stay within their stored content bounds.
+fn replace_color_rgba_edit(s: &mut Session, p: &Value, mut f: impl FnMut(&mut Vec<[f32; 4]>, Rect) + Send + 'static) -> Result<Value> {
     let id = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { crate::commands::layer_param(s, p).ok() };
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        let p = p.clone();
+        let edit = move |doc: &mut Document, _: &mut Option<photocraft_doc::LayerId>, ctx: &crate::jobs::JobCtx| {
+            let sel = doc.selection.clone();
+            if let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, id, &p)? {
+                let r = surf.content_bounds();
+                process_replace_color_surface(surf, r, sel.as_ref(), ctx, &mut f)?;
+                surf.prune();
+            }
+            Ok(())
+        };
+        return crate::jobs::edit_job(s, "Replace Color", edit, |()| Value::Null);
+    }
+    let extend_to_canvas = !is_single_color_channel_target(s, p);
     let id = id.ok_or_else(|| EngineError::Other("no active layer".into()))?;
-    let edit = move |doc: &mut Document, _: &mut Option<photocraft_doc::LayerId>, _: &crate::jobs::JobCtx| {
+    let edit = move |doc: &mut Document, _: &mut Option<photocraft_doc::LayerId>, ctx: &crate::jobs::JobCtx| {
         let canvas = doc.bounds();
         let sel = doc.selection.clone();
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
         let fmt = surf.format();
-        let r = if !fmt.alpha || surf.default_pixel().last().is_some_and(|a| *a > 0.0) { surf.content_bounds().union(&canvas) } else { surf.content_bounds() };
-        process_surface_in(surf, r, sel.as_ref(), &mut f)
+        let r = if extend_to_canvas && (!fmt.alpha || surf.default_pixel().last().is_some_and(|a| *a > 0.0)) {
+            surf.content_bounds().union(&canvas)
+        } else {
+            surf.content_bounds()
+        };
+        process_replace_color_surface(surf, r, sel.as_ref(), ctx, &mut f)
     };
     crate::jobs::edit_job(s, "Replace Color", edit, |()| Value::Null)
 }
@@ -1344,7 +1558,8 @@ pub(crate) fn adjust_as_filter(
     let mut out = surf.clone();
     if kind == "replaceColor" {
         let Ok((c, fuzz, h, sat, l)) = replace_color_params("image.adjustments.replaceColor", p, [0.0, 0.0, 0.0, 1.0]) else { return Ok(None) };
-        process_surface(&mut out, None, &mut |px, _| {
+        let r = out.content_bounds();
+        process_replace_color_surface(&mut out, r, None, &crate::jobs::JobCtx::default(), &mut |px, _| {
             tone::replace_color(px, [c[0], c[1], c[2]], fuzz, h, sat, l);
         })?;
     } else if kind == "desaturate" {
@@ -2059,6 +2274,9 @@ mod hdr_toning_curve_validation_tests;
 
 #[cfg(test)]
 mod replace_color_availability_tests;
+
+#[cfg(test)]
+mod replace_color_banded_tests;
 
 #[cfg(test)]
 mod posterize_refusals_tests;

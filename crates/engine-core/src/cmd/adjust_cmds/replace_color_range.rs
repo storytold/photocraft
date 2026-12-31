@@ -126,57 +126,68 @@ pub(super) fn apply(s: &mut Session, p: &Value) -> Result<Option<Value>> {
         // Validation still runs, but a zero shift must not re-separate native inks.
         return Ok(Some(Value::Null));
     }
-    s.edit("Replace Color", |doc, _| {
-        let canvas = doc.bounds();
-        let selected = doc.selection.clone();
-        let surface = crate::commands::paint_surface(doc, id, &Value::Null)?;
-        let transparent_default = format.alpha && surface.default_pixel().last().is_some_and(|a| a.is_nan() || *a <= 0.0);
-        let content = surface.content_bounds();
-        // A nontransparent default is visible across the canvas even without stored tiles.
-        let extent = if transparent_default { content } else { content.union(&canvas) };
-        let bounds = edit_bounds(extent, selected.as_ref());
-        let mut default = surface.default_pixel();
-        let mut default_lab = [[0.0, 0.0, 0.0, 1.0]];
-        transform.convert_f32(&default, format.channels(), default_lab.as_flattened_mut(), 4, true).map_err(crate::color_cmds::cms_err)?;
-        let default_selected = selected.as_ref().map_or(1.0, |mask| mask.default_pixel()[0]);
-        let default_changes = replace_sample(&format, &mut default, &default_lab[0], &range, fuzz, [h, sat, l], default_selected);
-        let tiles = work_tiles(surface, selected.as_ref(), bounds, default_changes)?;
-        // Matching and tone changes are pointwise, so pixel work stays tile-sized.
-        let mut process_tile = |tile: TileCoord| -> Result<()> {
-            let rect = tile.rect().intersect(&bounds);
-            if rect.is_empty() {
-                return Ok(());
+    crate::jobs::edit_job(
+        s,
+        "Replace Color",
+        move |doc, _, ctx| {
+            if ctx.cancelled() {
+                return Err(EngineError::Cancelled);
             }
-            let mut raw = crate::allocation::read_region(surface, rect, "Replace Color")?;
-            let mut lab = crate::allocation::filled(raw.len() / format.channels(), [0.0, 0.0, 0.0, 1.0], "Replace Color")?;
-            transform.convert_f32(&raw, format.channels(), lab.as_flattened_mut(), 4, true).map_err(crate::color_cmds::cms_err)?;
-            let width = rect.width() as usize;
-            let mut selection_row = crate::allocation::filled(width, 1.0, "Replace Color")?;
-            let mut changed = false;
-            for (y, (row, lab_row)) in raw.chunks_exact_mut(width * format.channels()).zip(lab.chunks_exact(width)).enumerate() {
-                if let Some(selected) = selected.as_ref() {
-                    selected.sample_row_strided(rect.y0.saturating_add(y as i32), rect.x0, 1, 0, &mut selection_row);
+            let canvas = doc.bounds();
+            let selected = doc.selection.clone();
+            let surface = crate::commands::paint_surface(doc, id, &Value::Null)?;
+            let transparent_default = format.alpha && surface.default_pixel().last().is_some_and(|a| a.is_nan() || *a <= 0.0);
+            let content = surface.content_bounds();
+            // A nontransparent default is visible across the canvas even without stored tiles.
+            let extent = if transparent_default { content } else { content.union(&canvas) };
+            let bounds = edit_bounds(extent, selected.as_ref());
+            let mut default = surface.default_pixel();
+            let mut default_lab = [[0.0, 0.0, 0.0, 1.0]];
+            transform.convert_f32(&default, format.channels(), default_lab.as_flattened_mut(), 4, true).map_err(crate::color_cmds::cms_err)?;
+            let default_selected = selected.as_ref().map_or(1.0, |mask| mask.default_pixel()[0]);
+            let default_changes = replace_sample(&format, &mut default, &default_lab[0], &range, fuzz, [h, sat, l], default_selected);
+            let tiles = work_tiles(surface, selected.as_ref(), bounds, default_changes)?;
+            // Matching and tone changes are pointwise, so pixel work stays tile-sized.
+            let mut process_tile = |tile: TileCoord| -> Result<()> {
+                if ctx.cancelled() {
+                    return Err(EngineError::Cancelled);
                 }
-                for ((pixel, sample), selected) in row.chunks_exact_mut(format.channels()).zip(lab_row).zip(&selection_row) {
-                    changed |= replace_sample(&format, pixel, sample, &range, fuzz, [h, sat, l], *selected);
+                let rect = tile.rect().intersect(&bounds);
+                if rect.is_empty() {
+                    return Ok(());
                 }
-            }
-            if changed {
-                surface.try_write_region(rect, &raw).map_err(|e| crate::allocation::error("Replace Color", &e.to_string()))?;
+                let mut raw = crate::allocation::read_region(surface, rect, "Replace Color")?;
+                let mut lab = crate::allocation::filled(raw.len() / format.channels(), [0.0, 0.0, 0.0, 1.0], "Replace Color")?;
+                transform.convert_f32(&raw, format.channels(), lab.as_flattened_mut(), 4, true).map_err(crate::color_cmds::cms_err)?;
+                let width = rect.width() as usize;
+                let mut selection_row = crate::allocation::filled(width, 1.0, "Replace Color")?;
+                let mut changed = false;
+                for (y, (row, lab_row)) in raw.chunks_exact_mut(width * format.channels()).zip(lab.chunks_exact(width)).enumerate() {
+                    if let Some(selected) = selected.as_ref() {
+                        selected.sample_row_strided(rect.y0.saturating_add(y as i32), rect.x0, 1, 0, &mut selection_row);
+                    }
+                    for ((pixel, sample), selected) in row.chunks_exact_mut(format.channels()).zip(lab_row).zip(&selection_row) {
+                        changed |= replace_sample(&format, pixel, sample, &range, fuzz, [h, sat, l], *selected);
+                    }
+                }
+                if changed {
+                    surface.try_write_region(rect, &raw).map_err(|e| crate::allocation::error("Replace Color", &e.to_string()))?;
+                }
+                Ok(())
+            };
+            if let Some(tiles) = tiles {
+                for tile in tiles {
+                    process_tile(tile)?;
+                }
+            } else {
+                for tile in bounds.tiles() {
+                    process_tile(tile)?;
+                }
             }
             Ok(())
-        };
-        if let Some(tiles) = tiles {
-            for tile in tiles {
-                process_tile(tile)?;
-            }
-        } else {
-            for tile in bounds.tiles() {
-                process_tile(tile)?;
-            }
-        }
-        Ok(Value::Null)
-    })
+        },
+        |()| Value::Null,
+    )
     .map(Some)
 }
 
