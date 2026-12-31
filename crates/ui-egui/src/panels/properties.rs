@@ -298,6 +298,10 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     let target = (doc.id, active, app.ui.mask_target, app.ui.vector_mask_target, app.ui.properties_layer, layer.map(|l| l.id));
     // The page the header's buttons chose keys the inspector as well, so no body is replayed for the other page.
     let pages = layer.filter(|l| page_buttons_for(&doc, l, selected)).map(|l| page_of(app, ui.ctx(), doc.id, l));
+    if pages.is_none() {
+        // A layer without the buttons hands no page on: the next layer with them opens on the page of its target.
+        ui.ctx().data_mut(|data| data.remove::<PageMemory>(page_memory_id()));
+    }
     let target = (target, pages);
     // Photoshop shows the Document properties when nothing or the Background layer is selected,
     // with Align and Distribute above them when the Background is one of several (#4608).
@@ -654,16 +658,18 @@ fn page_of(app: &PhotocraftApp, ctx: &egui::Context, doc: photocraft_doc::DocId,
     pages
 }
 
-/// A click on a mask thumbnail in the Layers panel opens the mask page, also when the mask is the target already and
-/// a header button had picked the layer page (#31686).
-pub(super) fn open_mask_page(ctx: &egui::Context) {
-    pick_page(ctx, Page::Mask);
+/// A click on a mask thumbnail of `layer` in the Layers panel opens the mask page, also when the mask is the target
+/// already and a header button had picked the layer page (#31686). Nothing when the panel last showed another layer:
+/// that layer's page is not this click's to change.
+pub(super) fn open_mask_page(ctx: &egui::Context, layer: LayerId) {
+    pick_page(ctx, Some(layer), Page::Mask);
 }
 
-/// Sets the page kept for the layer the panel last showed; nothing without one.
-fn pick_page(ctx: &egui::Context, page: Page) {
+/// Sets the page kept for the layer the panel last showed, when that is `layer` (`None`: whichever it is); nothing
+/// without one.
+fn pick_page(ctx: &egui::Context, layer: Option<LayerId>, page: Page) {
     ctx.data_mut(|data| {
-        if let Some(mut memory) = data.get_temp::<PageMemory>(page_memory_id()) {
+        if let Some(mut memory) = data.get_temp::<PageMemory>(page_memory_id()).filter(|m| layer.is_none_or(|id| m.layer == id)) {
             memory.pages.page = page;
             data.insert_temp(page_memory_id(), memory);
         }
@@ -716,7 +722,7 @@ fn page_tabs(ui: &mut egui::Ui, room: egui::Rect, tabs: &PageTabs, page: Page) {
         if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
             && let Some(key) = keys.into_iter().last()
         {
-            pick_page(ui.ctx(), if key == 0 { Page::Layer } else { Page::Mask });
+            pick_page(ui.ctx(), None, if key == 0 { Page::Layer } else { Page::Mask });
         }
     }
 }

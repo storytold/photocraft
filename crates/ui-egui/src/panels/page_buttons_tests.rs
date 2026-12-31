@@ -359,3 +359,23 @@ fn applying_or_deleting_the_mask_shows_the_layer_page_without_the_mask_button() 
         }
     }
 }
+
+/// A mask thumbnail click on a layer without page buttons does not open the mask page of the layer shown before it.
+#[test]
+fn a_mask_thumbnail_click_on_a_group_leaves_the_other_layers_page_alone() {
+    let (mut session, layer) = pixel_session();
+    session.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    let group = session.execute("layer.new.group", json!({})).unwrap()["layer"].as_u64().unwrap();
+    session.execute("layer.layerMask.revealAll", json!({"layer": group})).unwrap();
+    session.execute("layer.select", json!({"layer": layer})).unwrap();
+    let mut h = harness_of(session);
+    assert_layer_page(&h, "the pixel layer");
+    layers_click(&mut h, group, Some(LayerPart::LayerMask));
+    assert_eq!(h.state().session.active().unwrap().active_layer, Some(LayerId(group)));
+    assert!(buttons(&h).is_empty(), "the group has no page buttons");
+    assert_live_mask(&h, "the group's targeted mask");
+    layers_click(&mut h, layer, Some(LayerPart::Pixels));
+    assert_eq!(targets(&h), (false, false));
+    assert_eq!(buttons(&h), [(LAYER.to_owned(), true), (MASKS.to_owned(), false)]);
+    assert_layer_page(&h, "the pixel layer again");
+}

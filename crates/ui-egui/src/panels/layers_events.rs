@@ -570,13 +570,13 @@ fn target_on_click(app: &mut PhotocraftApp, l: &Layer, was_active: bool, part: O
         Some(LayerPart::VectorMask) => {
             app.ui.selected_path = Some("layer".into());
             app.ui.selected_path_saved = false;
-            super::properties::open_mask_page(app.ctx());
+            super::properties::open_mask_page(app.ctx(), l.id);
             actions.push(("ui.vectorMaskTarget".into(), json!(true)));
         }
         Some(LayerPart::LayerMask) => {
             // The mask thumbnail also switches Properties to the mask (#3369).
             app.ui.properties_layer = None;
-            super::properties::open_mask_page(app.ctx());
+            super::properties::open_mask_page(app.ctx(), l.id);
             actions.push(("ui.maskTarget".into(), json!(true)));
         }
         Some(LayerPart::FilterMask) => actions.push(("ui.filterMaskTarget".into(), json!(l.id.0))),
