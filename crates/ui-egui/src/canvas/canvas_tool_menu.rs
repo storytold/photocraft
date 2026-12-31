@@ -3400,13 +3400,18 @@ fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, com
     if pending && !crate::vector_ui::pen_commit(app, false) {
         return Err(app.ui.status.clone());
     }
+    // The Clipping Path dialog chooses its path itself, so it opens with no path targeted and with the Work Path
+    // targeted too (#29184). Over a shape layer or vector mask with no saved path selected (#27723) nothing opens, as
+    // before.
+    if command == "path.clippingPath.set" {
+        if menu.path_name.as_deref() == Some("layer") && !menu.path_saved {
+            return Err(NO_PATH.to_string());
+        }
+        pen_dialogs::open_clipping(app, menu.path_name.as_deref().filter(|_| !pending && targets_saved_path(menu)));
+        return Ok(());
+    }
     let name =
         if pending { Some(if pending_layer { "layer" } else { "work" }.to_string()) } else { menu.path_name.clone() }.ok_or_else(|| NO_PATH.to_string())?;
-    // Only a saved path can be the clipping path. The row is also enabled over a shape layer or vector mask with no
-    // saved path selected (#27723), whose own path the dialog's OK could only refuse.
-    if command == "path.clippingPath.set" && !targets_saved_path(menu) {
-        return Err(NO_PATH.to_string());
-    }
     // Fill Subpath…, Stroke Subpath… and Make Selection… act on the selected components only (#13289, #29267); Fill
     // and Stroke also on the subpaths with selected anchors (#33081) and on the shape the Ellipse or the Line drew
     // last (#33967). Make Selection… takes a path that is selected whole as the path itself, inversion included.
@@ -3424,7 +3429,7 @@ fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, com
             let id = app.session.active().and_then(|st| st.active_layer).ok_or_else(|| "No path is available for this action".to_string())?;
             app.run("layer.delete", json!({"layer": id.0}))?;
         }
-        "edit.defineCustomShape" | "path.toSelection" | "path.fill" | "path.stroke" | "path.clippingPath.set" | "path.transform" => {
+        "edit.defineCustomShape" | "path.toSelection" | "path.fill" | "path.stroke" | "path.transform" => {
             pen_dialogs::open_target(app, command, &name, !pending && menu.path_saved);
         }
         // The engine refuses these with no layer named unless two or more shape layers are selected and nothing
@@ -4021,3 +4026,7 @@ mod two_shapes_rows_tests;
 #[cfg(test)]
 #[path = "canvas_tool_menu/copy_no_stroke_tests.rs"]
 mod copy_no_stroke_tests;
+
+#[cfg(test)]
+#[path = "canvas_tool_menu/clipping_path_list_tests.rs"]
+mod clipping_path_list_tests;

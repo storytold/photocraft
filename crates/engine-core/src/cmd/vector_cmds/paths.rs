@@ -308,9 +308,11 @@ pub(super) fn clipping_path_set(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "name": name, "flatness": flatness }))
 }
 
+/// Removes the clipping path. The step is Clipping Path, as for a set, and is added with no clipping path to remove
+/// too: that is what the Clipping Path dialog's None does (#29184).
 pub(super) fn clipping_path_clear(s: &mut Session, _p: &Value) -> Result<Value> {
-    s.edit("Clear Clipping Path", |doc, _| {
-        doc.clipping_path.take().ok_or_else(|| EngineError::Other("no clipping path".into()))?;
+    s.edit("Clipping Path", |doc, _| {
+        doc.clipping_path = None;
         Ok(())
     })?;
     Ok(Value::Null)

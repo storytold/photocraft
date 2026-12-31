@@ -214,7 +214,14 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             clipping_path_set
         ),
-        spec!("path.clippingPath.clear", "Clear Clipping Path", [], r##"{}"##, has_doc, clipping_path_clear),
+        spec!(
+            "path.clippingPath.clear",
+            "Clear Clipping Path",
+            [],
+            r##"{} (removes the clipping path; no error when there is none)"##,
+            has_doc,
+            clipping_path_clear
+        ),
         spec!("path.style.copyFill", "Copy Fill", [], r##"{} (copies active shape layer fill)"##, has_shape_fill, copy_shape_fill),
         spec!("path.style.copyStroke", "Copy Complete Stroke", [], r##"{} (copies active shape layer stroke)"##, has_shape_stroke, copy_shape_stroke),
         spec!(
