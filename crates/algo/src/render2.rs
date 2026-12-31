@@ -1579,7 +1579,11 @@ impl FrameLayout {
         let short = (canvas.width().min(canvas.height()) as f32).max(8.0);
         let margin = short * (0.04 + 0.0022 * spec.margin.clamp(1.0, 100.0));
         let unit = short * (0.008 + spec.size.clamp(1.0, 100.0) / 100.0 * 0.05);
-        let thick = (unit * 0.04 + short * 0.00012 * spec.thickness.clamp(1.0, 200.0)).max(0.6);
+        // Below 0.6 px the radius is compressed into 0.4–0.6 instead of being floored: hairlines stay
+        // visible on smaller canvases, low thickness values (1–10) still differ, and the value is
+        // continuous at 0.6.
+        let raw_thick = unit * 0.04 + short * 0.00012 * spec.thickness.clamp(1.0, 200.0);
+        let thick = if raw_thick < 0.6 { 0.4 + raw_thick / 3.0 } else { raw_thick };
         // 1–100 keeps its original spacing; 101–200 continues towards denser ornaments.
         let arrangement = spec.arrangement.clamp(1.0, 200.0);
         let spacing = if arrangement <= 100.0 { unit * (4.0 - 3.2 * arrangement / 100.0) } else { unit * (0.8 - 0.4 * (arrangement - 100.0) / 100.0) };
