@@ -422,5 +422,28 @@ fn values_set_from_outside_are_checked_and_never_reach_the_command_as_the_rows_o
     assert_eq!(shown(&h).as_deref(), Some("Wedge"));
     assert!(put(&mut h, "shape", json!("ring")));
     assert_eq!(Value::Object(sent(&h, id)), json!({"radius": 10.0, "shape": "ring"}));
+    // The same name again holds the library shape again, in place of the built-in one.
+    assert!(put(&mut h, "shapeName", json!("Wedge")));
+    assert_eq!(Value::Object(sent(&h, id)), json!({"radius": 10.0, "shapeName": "Wedge"}));
+    // A shape set by name is the confirmed one at the next opening too.
     click(&mut h, "OK", Modifiers::NONE);
+    let id = open(&mut h);
+    assert_eq!(text(&sent(&h, id), "shapeName"), Some("Wedge"));
+    assert_eq!(shown(&h).as_deref(), Some("Wedge"));
+}
+
+#[test]
+fn a_recorded_outline_the_library_shape_no_longer_has_is_on_no_thumbnail() {
+    let mut h = app(false);
+    let old = json!({"subpaths": [{"closed": true, "knots": [[0, 0], [10, 0], [10, 90], [0, 90]]}]});
+    let step = json!({"radius": 8, "shapeId": "test-wedge", "shapeName": "Wedge", "shapePath": old});
+    let id = crate::panels::actions::open_recorded_editor(h.state_mut(), COMMAND, &step).unwrap();
+    h.run_steps(4);
+    assert_eq!(sent(&h, id).get("shapePath"), Some(&old), "the step's own outline");
+    // A click on the library's thumbnail of that name takes the library's outline.
+    let group = listed(&mut h).0.into_iter().find(|(_, shapes)| shapes.iter().any(|shape| shape == "Wedge")).unwrap().0;
+    open_picker(&mut h);
+    expand(&mut h, &group);
+    pick(&mut h, "Wedge");
+    assert_eq!(sent(&h, id).get("shapePath"), Some(&outline(&h, "Wedge", 0)));
 }

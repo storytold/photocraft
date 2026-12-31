@@ -172,8 +172,9 @@ fn set(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String>
         Some(FieldValue::Json(held)) => *held == value,
         _ => false,
     };
-    if held {
-        // A recorded step's editor is filled with the values it opened on.
+    if held && token(fields) == Some(LIBRARY_SHAPE) {
+        // A recorded step's editor is filled with the values it opened on. Beside a built-in shape the value is a
+        // leftover of the library shape held before, and setting it holds that shape again.
         return Ok(());
     }
     if key != "shapeOriginType" {
@@ -213,10 +214,15 @@ fn open_values(app: &PhotocraftApp, fields: &mut DialogFields) {
     let saved = saved_value::<Option<DialogFields>>(app.ctx(), &memory()).unwrap_or_default();
     fields.set(REMEMBERED, true);
     match token(&saved) {
-        Some(LIBRARY_SHAPE) | None => match text(&saved, SHAPE_KEY).and_then(|key| library.shape(key).map(|shape| (key, shape))) {
-            Some((key, shape)) => hold(fields, key, shape),
-            None => hold_first(fields, &library),
-        },
+        Some(LIBRARY_SHAPE) | None => {
+            // By its thumbnail, or by its name when the thumbnail's key went to another shape or it was set by name.
+            let by_key = text(&saved, SHAPE_KEY).and_then(|key| library.shape(key).map(|shape| (key, shape)));
+            let by_name = || text(&saved, "shapeName").and_then(|name| library.shapes().find(|(_, shape)| shape.name == name));
+            match by_key.or_else(by_name) {
+                Some((key, shape)) => hold(fields, key, shape),
+                None => hold_first(fields, &library),
+            }
+        }
         Some(shape) if builtin_shapes().iter().any(|(id, _)| id == shape) => fields.set(SHAPE, shape.to_owned()),
         Some(_) => hold_first(fields, &library),
     }
@@ -233,15 +239,11 @@ pub(crate) fn recorded_values(app: &PhotocraftApp, recorded: &Map<String, Value>
     fields.set(SHAPE, LIBRARY_SHAPE);
     let library = ShapeLibrary::of(&app.session);
     let text = |key: &str| recorded.get(key).and_then(Value::as_str);
-    let by_id = text("shapeId").and_then(|id| library.shapes().find(|(_, shape)| shape.id.as_deref() == Some(id)));
-    let by_name = || {
-        let name = text("shapeName")?;
-        let outline = recorded.get("shapePath").filter(|path| !path.is_null());
-        library
-            .shapes()
-            .filter(|(_, shape)| shape.name == name)
-            .find(|(_, shape)| outline.is_none_or(|outline| photocraft_engine::vector_cmds::path_json(&shape.path) == *outline))
-    };
+    // A thumbnail stands for its shape's outline, so a recorded outline that the library's shape no longer has is on none.
+    let outline = recorded.get("shapePath").filter(|path| !path.is_null());
+    let same = |shape: &ShapePreset| outline.is_none_or(|outline| photocraft_engine::vector_cmds::path_json(&shape.path) == *outline);
+    let by_id = text("shapeId").and_then(|id| library.shapes().find(|(_, shape)| shape.id.as_deref() == Some(id) && same(shape)));
+    let by_name = || text("shapeName").and_then(|name| library.shapes().find(|(_, shape)| shape.name == name && same(shape)));
     if let Some((key, _)) = by_id.or_else(by_name) {
         fields.set(SHAPE_KEY, key);
     }
@@ -253,9 +255,11 @@ pub(crate) fn remember(ctx: &egui::Context, fields: &DialogFields) {
     let key = memory();
     let mut saved = saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
     saved.set(SHAPE, shape.to_owned());
-    match text(fields, SHAPE_KEY).filter(|_| shape == LIBRARY_SHAPE) {
-        Some(picked) => saved.set(SHAPE_KEY, picked.to_owned()),
-        None => drop(saved.remove(SHAPE_KEY)),
+    for key in [SHAPE_KEY, "shapeName"] {
+        match text(fields, key).filter(|_| shape == LIBRARY_SHAPE) {
+            Some(held) => saved.set(key, held.to_owned()),
+            None => drop(saved.remove(key)),
+        }
     }
     set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
 }
