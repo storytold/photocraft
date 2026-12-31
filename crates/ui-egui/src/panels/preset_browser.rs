@@ -1487,6 +1487,45 @@ fn shape_rows((groups, top): &(Vec<(String, Vec<Swatch>)>, Vec<Swatch>), _: &Env
     rows
 }
 
+/// The shape library as a dialog's picker lists it (#31908): the Shape picker's groups, rows and thumbnails, taken
+/// once, so the dialog's row draws without the session.
+#[derive(Clone)]
+pub(crate) struct ShapeLibrary(Arc<ShapePickerData>);
+
+/// What [`shape_picker_data`] gives: the groups with their swatches, and the swatches after the last group.
+type ShapePickerData = (Vec<(String, Vec<Swatch>)>, Vec<Swatch>);
+
+impl ShapeLibrary {
+    /// The library of `session` as it is now.
+    pub(crate) fn of(session: &photocraft_engine::Session) -> Self {
+        ShapeLibrary(Arc::new(shape_picker_data(session)))
+    }
+
+    /// The picker's presets: every group with its shapes, then the defined shapes.
+    pub(crate) fn source(&self) -> PresetSource<'static, String> {
+        PresetSource::new((*self.0).clone(), PresetFns::new(shape_rows))
+    }
+
+    /// Every shape with its picker key ([`shape_keys`]), in the picker's order.
+    pub(crate) fn shapes(&self) -> impl Iterator<Item = (&str, &ShapePreset)> {
+        let (groups, top) = &*self.0;
+        groups.iter().flat_map(|(_, shapes)| shapes).chain(top).filter_map(|swatch| match &swatch.art {
+            Art::Shape(shape) => Some((swatch.key.as_str(), &**shape)),
+            Art::Pattern(_) | Art::RepeatedPattern(_) => None,
+        })
+    }
+
+    /// The shape of the picker `key`.
+    pub(crate) fn shape(&self, key: &str) -> Option<&ShapePreset> {
+        self.shapes().find(|(each, _)| *each == key).map(|(_, shape)| shape)
+    }
+
+    /// Whether the picker `key` is a group's row, which holds no shape.
+    pub(crate) fn is_group(key: &str) -> bool {
+        key.starts_with(SHAPE_GROUP)
+    }
+}
+
 /// Custom Shape tool drag: places the selected shape in the dragged rect (⇧ keeps proportions).
 /// `add_to` joins the shape to that shape layer with the given path operation instead of making a
 /// new layer: the tool's `fill` and `stroke` are then not sent, and no placement is recorded (a

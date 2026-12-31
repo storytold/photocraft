@@ -361,7 +361,8 @@ pub(crate) fn indexed_matte_seed(colors: &MatteColors, value: &str) -> Option<[f
 
 /// The parameters that hold a shape of the library instead of a built-in one.
 pub(crate) const LIBRARY_SHAPE_KEYS: [&str; 4] = ["shapeId", "shapeName", "shapePath", "shapeOriginType"];
-/// The Shape menu's entry for the library shape that the edited smart filter or recorded step holds.
+/// What the Shape row's `shape` holds while the dialog holds a library shape: one picked in the row
+/// ([`super::shape_blur_picker`]), or the one of the edited smart filter or recorded step.
 pub(crate) const LIBRARY_SHAPE: &str = "__libraryShape";
 
 /// Whether the Shape Blur parameters `recorded` name a library shape, by its id, its name or its path.
@@ -369,23 +370,12 @@ pub(crate) fn holds_library_shape(recorded: &serde_json::Map<String, Value>) -> 
     ["shapeId", "shapeName", "shapePath"].iter().any(|key| recorded.get(*key).is_some_and(|value| !value.is_null()))
 }
 
-/// Adds the library shape in `recorded` to the Shape menu under its name; whether there is one.
-pub(crate) fn offer_library_shape(params: &mut [Param], recorded: &serde_json::Map<String, Value>) -> bool {
-    if !holds_library_shape(recorded) {
-        return false;
-    }
-    let name = recorded.get("shapeName").and_then(Value::as_str).filter(|name| !name.is_empty()).unwrap_or(tl!("Custom Shape"));
-    if let Some(ParamKind::Choice { options, .. }) = row(params, "shape").map(|shape| &mut shape.kind) {
-        options.push((LIBRARY_SHAPE.to_owned(), Label::from(name.to_owned())));
-    }
-    true
-}
-
-/// Shape Blur's recorded library shape goes along only while the Shape menu stays on it.
+/// Shape Blur's library shape goes along only while the Shape row holds it, and the row's own keys never do.
 pub(crate) fn library_shape_params(command: &str, params: &mut serde_json::Map<String, Value>) {
     if super::filter_of(command) != SHAPE_BLUR {
         return;
     }
+    super::shape_blur_picker::PRIVATE_KEYS.iter().for_each(|key| drop(params.remove(*key)));
     if params.get("shape").and_then(Value::as_str) == Some(LIBRARY_SHAPE) {
         params.remove("shape");
     } else {

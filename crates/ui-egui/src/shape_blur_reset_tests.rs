@@ -21,7 +21,7 @@ fn reset_goes_back_to_the_last_confirmed_values() {
     let id = open(&mut h);
     set(&mut h, id, &json!({"radius": 40, "shape": "heart"}));
     click(&mut h, "Cancel", egui::Modifiers::ALT);
-    assert_eq!(values(&h, id), at(10.0, "circle"), "at the first use");
+    assert_eq!(values(&h, id), (Some(10.0), None), "at the first use: a library shape (#31908)");
     set(&mut h, id, &json!({"radius": 12, "shape": "star"}));
     click(&mut h, "OK", egui::Modifiers::NONE);
 
