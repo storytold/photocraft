@@ -173,6 +173,26 @@ fn mask_incomplete_respects_image_grid_and_selection_edges() {
 }
 
 #[test]
+fn only_a_hard_rectangle_moves_the_grid_to_the_image() {
+    let params = crate::filters::params_for(EXTRUDE, &extrude_params("blocks", 16, 30, true)).unwrap();
+    let canvas = Rect::new(0, 0, 64, 64);
+    let by_canvas = |s: &Session| {
+        let selection = s.active().unwrap().doc.selection.clone();
+        crate::filters::frame_by_canvas(&params, selection.as_ref(), canvas)
+    };
+    let mut s = grey_session(64, 64);
+    assert!(by_canvas(&s), "no selection");
+    s.execute("select.rect", json!({"x": 20, "y": 20, "width": 24, "height": 24})).unwrap();
+    assert!(by_canvas(&s), "hard rectangle");
+    s.execute("select.deselect", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 20, "y": 20, "width": 24, "height": 24, "feather": 4})).unwrap();
+    assert!(!by_canvas(&s), "soft rectangle keeps the selection's bounds as its frame");
+    s.execute("select.deselect", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 40, "height": 40, "ellipse": true})).unwrap();
+    assert!(!by_canvas(&s), "an ellipse keeps the selection's bounds as its frame");
+}
+
+#[test]
 fn selection_without_mask_incomplete_matches_full_image_run_inside_selection() {
     let full = Rect::new(0, 0, 64, 64);
     let sel = Rect::new(11, 13, 47, 51);

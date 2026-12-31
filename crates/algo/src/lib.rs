@@ -771,8 +771,15 @@ impl FilterParams {
         matches!(self, FilterParams::Fibers { .. } | FilterParams::Clouds { difference: false, .. })
     }
 
+    /// Whether the filter places and sizes its grid by the canvas under a hard-edged rectangular
+    /// selection, and by the selection's bounds under any other (Extrude, #29803). The caller judges the
+    /// selection; see `sizes_by_canvas` for the filters that go by the canvas whatever the selection is.
+    pub fn sizes_by_canvas_under_hard_rect(&self) -> bool {
+        matches!(self, FilterParams::Extrude { .. })
+    }
+
     /// Whether the filter places and sizes its pattern by the canvas even with a selection
-    /// (Clouds, Fibers, Extrude, #29803), moves the whole canvas under it (Offset, #31289), limits its working
+    /// (Clouds, Fibers), moves the whole canvas under it (Offset, #31289), limits its working
     /// area to the canvas (Average), or compares a pixel with neighbours past the selection's edge
     /// (Trace Contour, #32265). The output area is still clipped to the selection; Average also
     /// weights its mean by that coverage.
@@ -781,7 +788,6 @@ impl FilterParams {
             self,
             FilterParams::Clouds { .. }
                 | FilterParams::Fibers { .. }
-                | FilterParams::Extrude { .. }
                 | FilterParams::SetAlpha { .. }
                 | FilterParams::AlphaCurve { .. }
                 | FilterParams::AlphaToColor
