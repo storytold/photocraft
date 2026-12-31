@@ -80,8 +80,9 @@ fn save_set_is_greyed_without_a_selection_and_writes_only_the_selected_contours(
     let files = Arc::new(ScriptedFiles::held());
     let (mut h, id) = manager(files.clone());
     assert!(!save_set_enabled(&h), "Save Set… is greyed with nothing selected");
-    select(&mut h, id, &[STANDARD, STANDARD + 2]);
+    select(&mut h, id, &[STANDARD + 1, STANDARD + 2]);
     assert!(save_set_enabled(&h), "a selection makes Save Set… live");
+    h.state_mut().session.execute("layer.layerStyle.contours.delete", json!({"name": "Hill"})).unwrap();
 
     press(&mut h, SAVE_SET);
     let request = last_request(&files);
@@ -94,7 +95,20 @@ fn save_set_is_greyed_without_a_selection_and_writes_only_the_selected_contours(
 
     let mut fresh = photocraft_engine::Session::new();
     fresh.execute("layer.layerStyle.contours.load", json!({"path": path.to_string_lossy()})).unwrap();
-    assert_eq!(user_contours(&mut fresh), ["Hill", "Ridge"], "the file holds the two selected contours only");
+    assert_eq!(user_contours(&mut fresh), ["Valley", "Ridge"], "the file holds the two selected contours after their rows moved");
+}
+
+#[test]
+fn a_deleted_selected_contour_stops_the_whole_save() {
+    let files = Arc::new(ScriptedFiles::held());
+    let (mut h, id) = manager(files.clone());
+    let rows = [STANDARD, STANDARD + 1];
+    select(&mut h, id, &rows);
+    h.state_mut().session.execute("layer.layerStyle.contours.delete", json!({"name": "Valley"})).unwrap();
+    press(&mut h, SAVE_SET);
+    assert!(files.requests().is_empty());
+    assert!(h.state().ui.status_error && h.state().ui.status.contains("Valley"));
+    assert_eq!(h.state().framework.dialogs.get::<super::Manager>().unwrap().selected(), rows);
 }
 
 #[test]

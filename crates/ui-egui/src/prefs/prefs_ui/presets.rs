@@ -159,17 +159,16 @@ fn take_manager(app: &mut PhotocraftApp) {
     let Some(manager) = app.framework.dialogs.get_mut::<Manager>() else { return };
     let taken = manager.take();
     let shown = manager.kind().clone();
-    // The selected rows, read before the events and the new names below change the rows they index.
-    let selected = manager.selected();
     if taken.kind.is_none() && taken.events.is_empty() && taken.actions.is_empty() {
         return;
     }
     let kind_changed = taken.kind.is_some();
     let kind = taken.kind.unwrap_or(shown);
     // Contours' Save Set… names the selected rows as they were shown, before this pass's events.
+    let save_only = taken.events.is_empty() && taken.actions.iter().all(|&action| action == SAVE_SET);
     let set: Vec<String> = if kind == "contours" && !kind_changed && taken.actions.contains(&SAVE_SET) {
-        let rows = load_names(app, &kind);
-        selected.iter().filter_map(|at| rows.get(*at).cloned()).collect()
+        let fields = manager.json_fields().unwrap_or_default();
+        manager.selected().into_iter().map(|at| fields["rows"][at].as_str().map(str::to_owned)).collect::<Option<Vec<_>>>().unwrap_or_default()
     } else {
         Vec::new()
     };
@@ -189,9 +188,12 @@ fn take_manager(app: &mut PhotocraftApp) {
                 let r = load_contours(app);
                 report(app, r);
             }
-            if taken.actions.contains(&SAVE_SET) {
-                let r = save_contour_set(app, set);
-                report(app, r);
+            if taken.actions.contains(&SAVE_SET) && let Err(e) = save_contour_set(app, set) {
+                report(app, Err(e));
+                if save_only {
+                    // A refresh would clear the selection if another command changed the library.
+                    return;
+                }
             }
         }
         _ => {}
