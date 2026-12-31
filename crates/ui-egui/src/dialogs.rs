@@ -812,6 +812,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::workspace_ui::answer_reset_par,
     crate::workspace_ui::answer_delete,
     crate::workspace_ui::answer_replace,
+    crate::filter_dialog::filter_presets::answer,
 ];
 
 /// [`prompts_take`] over the rows `rows`.
@@ -902,6 +903,8 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::filter_dialog::reconcile_color_settings(app, ctx);
     // Artboard from Layers' Preset fills the size and follows its edits (#14575).
     crate::filter_dialog::reconcile_artboard_preset(app);
+    // Flame's and Picture Frame's Preset menu follows each pick and edit (#30308, #31602).
+    crate::filter_dialog::reconcile_filter_presets(app, ctx);
     // Edit › Fade's Opacity typed past its range (#13811).
     fade_opacity::show_alert(app, ctx);
     // Emboss's Angle typed past its range (#29756).
@@ -1348,6 +1351,8 @@ pub(crate) mod find_replace_ui;
 #[cfg(test)]
 mod flame_color_default_tests;
 #[cfg(test)]
+mod flame_presets_tests;
+#[cfg(test)]
 mod flame_type_order_tests;
 pub(crate) mod format_prompts;
 pub(crate) mod full_screen_notice;
@@ -1422,6 +1427,8 @@ mod paths_export_default_tests;
 #[cfg(test)]
 mod paths_export_document_bounds_tests;
 pub(crate) mod pattern_fill_ui;
+#[cfg(test)]
+mod picture_frame_presets_tests;
 #[cfg(test)]
 mod picture_frame_swatches_tests;
 pub mod preset_group_prompt;

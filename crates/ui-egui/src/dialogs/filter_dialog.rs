@@ -33,7 +33,9 @@ use crate::PhotocraftApp;
 pub(crate) mod artboard_from_layers_preset;
 mod color_settings_presets;
 pub(crate) mod emboss_angle;
+pub(crate) mod filter_presets;
 pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_preset;
+pub(crate) use filter_presets::reconcile as reconcile_filter_presets;
 pub(crate) mod rows;
 pub(crate) mod warp_text_styles;
 pub(crate) use color_settings_presets::{
@@ -1041,6 +1043,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 *param = param.clone().enabled_when(CONVERT_FLATTEN_ENABLED, true).disabled_value(false);
             }
         }
+    }
+    // Flame's and Picture Frame's Preset menu stands above every other row (#30308, #31602).
+    if filter_presets::offers(command) {
+        list.insert(0, filter_presets::row(command));
     }
     list
 }
