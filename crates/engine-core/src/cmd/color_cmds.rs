@@ -2417,7 +2417,11 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
     let (id, doc) = (st.doc.id, st.doc.clone());
     let name = p.get("profile").and_then(Value::as_str).unwrap_or("working-cmyk").to_string();
     let profile = proof_profile(s, &name, &doc)?;
-    let preserve_numbers = bool_param(p, "preserveNumbers", false);
+    let preserve_numbers = match p.get("preserveNumbers") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(EngineError::BadParams { cmd: "view.proofSetup".into(), msg: "preserveNumbers must be a boolean".into() }),
+    };
     if preserve_numbers {
         if preserve_numbers_label(doc.mode, doc.depth, profile.color_space).is_none() {
             return Err(EngineError::Other("Preserve Numbers is not available for this document and proof profile".into()));

@@ -2004,13 +2004,20 @@ fn finish_profile_load(app: &mut PhotocraftApp, id: DialogId, cmd: &str, importe
     {
         dialog.set_field(key, FieldValue::Text(path.to_owned()));
         if cmd == "view.proofSetup" && key == "profile" {
+            let was_on = dialog.fields().bool("preserveNumbers") == Some(true);
             let enabled = proof_preserve_label_for(doc_kind, proof_profile_space(path, Some(space))).is_some();
-            if !space.is_empty() {
+            if space.is_empty() {
+                dialog.clear_field(PROOF_LOADED_SPACE);
+            } else {
                 dialog.set_field(PROOF_LOADED_SPACE, FieldValue::Text(space.to_owned()));
             }
             dialog.set_field(PROOF_PRESERVE_ENABLED, FieldValue::Bool(enabled));
             if !enabled {
                 dialog.set_field("preserveNumbers", FieldValue::Bool(false));
+                if was_on {
+                    dialog.set_field("intent", FieldValue::Text("relative".into()));
+                    dialog.set_field("bpc", FieldValue::Bool(true));
+                }
             }
         }
         true
@@ -4505,7 +4512,23 @@ fn proof_setup_preserve_numbers_dialog_labels_and_intent_bpc_rules() {
     h.run_steps(4);
     assert_eq!(checkbox(&h, "Preserve RGB Numbers"), (true, true));
     assert_eq!(checkbox(&h, "Black Point Compensation"), (false, false));
-    let _ = id2;
+
+    // Loading a CMYK profile via Load… while Preserve Numbers is checked restores intent/BPC and clears stale loaded space.
+    finish_profile_load(
+        h.state_mut(),
+        id2,
+        "view.proofSetup",
+        &json!({"class": "output", "colorSpace": "cmyk", "path": "custom-cmyk.icc", "description": "Custom CMYK"}),
+    );
+    h.run_steps(2);
+    assert_eq!(checkbox(&h, "Preserve Numbers"), (false, false));
+    assert_eq!(checkbox(&h, "Black Point Compensation"), (true, true));
+    let loaded_fields = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id2).unwrap().fields().clone();
+    assert_eq!(loaded_fields.text("intent"), Some("relative"));
+    assert_eq!(loaded_fields.bool("bpc"), Some(true));
+    finish_profile_load(h.state_mut(), id2, "view.proofSetup", &json!({"class": "output", "colorSpace": "", "path": "unknown.icc", "description": "Unknown"}));
+    h.run_steps(2);
+    assert_eq!(h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id2).unwrap().fields().text(PROOF_LOADED_SPACE), None);
 }
 
 #[cfg(test)]

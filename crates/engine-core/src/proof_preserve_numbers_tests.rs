@@ -14,7 +14,7 @@ fn eval_rgb(t: &craft_cms::Transform, rgb: [f32; 3]) -> [f32; 3] {
 }
 
 fn new_doc_with_pixel(mode: Option<&str>, depth: Option<u8>) -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     let mut params = json!({"width": 8, "height": 8});
     if let Some(d) = depth {
         params["depth"] = json!(d);
@@ -68,6 +68,13 @@ fn proof_setup_command_defaults_and_returns_preserve_numbers() {
     assert_eq!(res["preserveNumbers"], json!(true));
     assert!(s.color().proof(doc_id).setup.preserve_numbers);
     assert!(s.color().proof(doc_id).enabled);
+
+    // Non-boolean values must be rejected without modifying the current setup.
+    let before = s.color().proof(doc_id);
+    for bad in [json!("true"), json!(1)] {
+        assert!(s.execute("view.proofSetup", json!({"profile": "display-p3", "preserveNumbers": bad})).is_err());
+        assert_eq!(s.color().proof(doc_id), before);
+    }
 }
 
 #[test]
