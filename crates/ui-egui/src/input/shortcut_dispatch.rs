@@ -1009,6 +1009,7 @@ pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
         .and_then(|_| app.session.disabled_reason_with(command, &app.with_mask_target(command, serde_json::Value::Null)))
         .unwrap_or_else(|| match id {
             _ if locked_filter(app, id) => LAYER_LOCKED.into(),
+            _ if crate::enable_rules::deletes_every_layer(app, id) => "a document must keep at least one layer".into(),
             "tools.decreaseBrushHardness" | "tools.increaseBrushHardness" => "the current tool has no brush tip".into(),
             "file.revert" if crate::menus::revert_changes_nothing(app) => REVERT_NOTHING.into(),
             _ if app.session.active().is_none() => "no document open".into(),

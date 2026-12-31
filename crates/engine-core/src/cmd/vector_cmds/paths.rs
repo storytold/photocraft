@@ -838,11 +838,40 @@ fn crossing_x(top: (f64, f64), bottom: (f64, f64), centre: f64) -> f64 {
     near.0 + (bottom.0 / 2.0 - top.0 / 2.0) * ratio * 2.0
 }
 
+/// Where Make Selection's last Feather Radius and Anti-aliased are kept: the preferences' `dialogs` map.
+pub const MAKE_SELECTION: &str = "path.toSelection";
+
+/// The Feather Radius and Anti-aliased Make Selection last ran with: 0 and on before the first time.
+pub fn make_selection_values(s: &Session) -> (f64, bool) {
+    let kept = s.prefs().dialogs.get(MAKE_SELECTION);
+    let feather = kept.and_then(|v| v.get("feather")).and_then(Value::as_f64).filter(|n| n.is_finite()).map(|n| n.clamp(0.0, 250.0));
+    let aa = kept.and_then(|v| v.get("antiAlias")).and_then(Value::as_bool);
+    (feather.unwrap_or(0.0), aa.unwrap_or(true))
+}
+
+/// Keep the values a `path.toSelection` call gave; one left out stays as it was.
+fn remember_make_selection(s: &mut Session, p: &Value) {
+    let (feather, aa) = make_selection_values(s);
+    let feather = p.get("feather").and_then(Value::as_f64).unwrap_or(feather);
+    let aa = p.get("antiAlias").and_then(Value::as_bool).unwrap_or(aa);
+    let kept = json!({ "feather": feather, "antiAlias": aa });
+    if s.prefs().dialogs.get(MAKE_SELECTION) != Some(&kept) {
+        s.prefs.edit(|prefs| prefs.dialogs.insert(MAKE_SELECTION.into(), kept));
+    }
+}
+
 pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.toSelection")?;
+    // `"remember": false` (the shortcuts, the Paths panel's other loads) neither reads nor stores the kept values.
+    let remember = match p.get("remember") {
+        None => true,
+        Some(Value::Bool(v)) => *v,
+        _ => return Err(bad("path.toSelection", "`remember` must be a boolean")),
+    };
     // Validate before rasterizing or touching selection history. An unchecked feather value
     // could silently become zero (string), or expand into an excessive blur.
     let feather = match p.get("feather") {
+        None if remember => make_selection_values(s).0 as f32,
         None => 0.0,
         Some(v) => v
             .as_f64()
@@ -884,6 +913,9 @@ pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
         };
         Ok(doc.selection.is_some())
     })?;
+    if remember && (p.get("feather").is_some() || p.get("antiAlias").is_some()) {
+        remember_make_selection(s, p);
+    }
     Ok(json!({ "selected": selected }))
 }
 
@@ -956,6 +988,7 @@ pub(super) fn path_to_selection_with_mode(s: &mut Session, p: &Value, mode: &str
         _ => json!({}),
     };
     q["mode"] = json!(mode);
+    q["remember"] = json!(false);
     path_to_selection(s, &q)
 }
 
