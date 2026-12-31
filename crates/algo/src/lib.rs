@@ -314,6 +314,13 @@ pub enum FilterParams {
         radius: f32,
         threshold: f32,
     },
+    /// Unsharp Mask with the sampled Gaussian kernel at all radii, for Sharpen, Sharpen More,
+    /// Sharpen Edges, and Preserve Details resampling. `UnsharpMask` uses measured weights at small radii (#32356).
+    UnsharpMaskGaussian {
+        amount: f32,
+        radius: f32,
+        threshold: f32,
+    },
     /// Amount %, radius px, noise reduction % (basic: Gaussian unsharp).
     SmartSharpen {
         amount: f32,
@@ -711,7 +718,7 @@ impl FilterParams {
             // three pixels even when ceil(3 * radius) + 1 would be smaller.
             FilterParams::GaussianBlur { radius } | FilterParams::HighPass { radius } if (0.05..1.0).contains(radius) => Halo::Radius(3),
             FilterParams::GaussianBlur { radius } | FilterParams::HighPass { radius } => g(*radius),
-            FilterParams::UnsharpMask { radius, .. } => Halo::Radius(sharpen::exact::halo(*radius)),
+            FilterParams::UnsharpMask { radius, .. } | FilterParams::UnsharpMaskGaussian { radius, .. } => Halo::Radius(sharpen::exact::halo(*radius)),
             FilterParams::SmartSharpen { radius, .. } => g(*radius),
             FilterParams::BoxBlur { radius }
             | FilterParams::SurfaceBlur { radius, .. }
@@ -830,7 +837,7 @@ impl FilterParams {
             FilterParams::MotionBlur { .. } => "Motion Blur",
             FilterParams::RadialBlur { .. } => "Radial Blur",
             FilterParams::SurfaceBlur { .. } => "Surface Blur",
-            FilterParams::UnsharpMask { .. } => "Unsharp Mask",
+            FilterParams::UnsharpMask { .. } | FilterParams::UnsharpMaskGaussian { .. } => "Unsharp Mask",
             FilterParams::SmartSharpen { .. } => "Smart Sharpen",
             FilterParams::HighPass { .. } => "High Pass",
             FilterParams::AddNoise { .. } => "Add Noise",
@@ -1037,6 +1044,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         }
         FilterParams::SurfaceBlur { radius, threshold } => blur::surface(src, out, ctx, *radius, *threshold),
         FilterParams::UnsharpMask { amount, radius, threshold } => sharpen::unsharp(src, out, ctx, *amount, *radius, *threshold),
+        FilterParams::UnsharpMaskGaussian { amount, radius, threshold } => sharpen::unsharp_gaussian(src, out, ctx, *amount, *radius, *threshold),
         FilterParams::SmartSharpen { amount, radius, reduce_noise } => sharpen::smart(src, out, ctx, *amount, *radius, *reduce_noise),
         FilterParams::HighPass { radius } => sharpen::high_pass(src, out, ctx, *radius),
         FilterParams::AddNoise { amount, distribution, monochromatic, seed } => noise::add(src, out, ctx, *amount, *distribution, *monochromatic, *seed, false),
@@ -1690,7 +1698,7 @@ fn apply_tiled_with_impl(
     if ctl.cancelled() {
         return None;
     }
-    if let FilterParams::UnsharpMask { amount, radius, threshold } = *params
+    if let FilterParams::UnsharpMask { amount, radius, threshold } | FilterParams::UnsharpMaskGaussian { amount, radius, threshold } = *params
         && (!sharpen::exact::valid_params(amount, radius, threshold)
             || !sharpen::exact::valid_area(area)
             || !sharpen::exact::valid_area(bounds)
@@ -1726,7 +1734,7 @@ fn apply_tiled_with_impl(
     }
     // The public tile override must not create a zero-step loop or an
     // unbounded scratch buffer for these checked filters. Automatic tiles are unchanged.
-    let checked_sharpen = matches!(params, FilterParams::UnsharpMask { .. } | FilterParams::SmartSharpen { .. });
+    let checked_sharpen = matches!(params, FilterParams::UnsharpMask { .. } | FilterParams::UnsharpMaskGaussian { .. } | FilterParams::SmartSharpen { .. });
     let tile =
         if checked_sharpen || matches!(params, FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) { tile.clamp(1, 2048) } else { tile };
     let fmt = surface.format();
@@ -1891,6 +1899,9 @@ fn apply_tiled_with_impl(
                     Some(noise::add(src, *t, &ctx, amount, distribution, monochromatic, seed, dither_noise))
                 }
                 FilterParams::UnsharpMask { amount, radius, threshold } => sharpen::exact::run(src, *t, &ctx, amount, radius, threshold, ctl),
+                FilterParams::UnsharpMaskGaussian { amount, radius, threshold } => {
+                    sharpen::exact::run_gaussian(src, *t, &ctx, (amount, radius, threshold), ctl)
+                }
                 // Only 8-bit Custom in an RGB document rounds in whole numbers, and a kernel is told
                 // neither the depth nor the document's mode (Indexed and Multichannel layers are RGB too).
                 FilterParams::Custom { kernel: ref weights, scale, offset } if rgb_document && fmt.sample == photocraft_color::SampleType::U8 => {
@@ -2398,3 +2409,5 @@ mod wind_streak_length_tests;
 
 #[cfg(test)]
 mod find_edges_transparency_tests;
+#[cfg(test)]
+mod unsharp_mask_small_radius_tests;
