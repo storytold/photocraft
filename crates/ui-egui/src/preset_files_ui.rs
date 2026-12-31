@@ -38,7 +38,7 @@ pub(crate) fn is_contour_file(name: &str) -> bool {
 /// The document and its history stay as they are. `path` is read when it is absolute, else `bytes`.
 pub(crate) fn add_dropped_contours(app: &mut PhotocraftApp, name: &str, path: Option<&std::path::Path>, bytes: Option<&[u8]>) -> Result<(), String> {
     let params = match (path.filter(|p| p.is_absolute()), bytes) {
-        (Some(path), _) => json!({"path": path.to_string_lossy()}),
+        (Some(path), _) => json!({"path": crate::file_open::path_text(path, false)?}),
         (None, Some(bytes)) => json!({"data": photocraft_engine::paint::tile::b64_encode(bytes)}),
         (None, None) => return Err(tl!("couldn't read the file").to_string()),
     };

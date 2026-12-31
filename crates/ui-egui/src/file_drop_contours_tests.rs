@@ -76,3 +76,21 @@ fn on_the_canvas_and_the_window_the_file_adds_no_contours() {
         assert_eq!(names(&mut app), ["Mine"], "{to:?}");
     }
 }
+
+/// A dropped `.shc` whose path is not valid Unicode is refused with the rename hint, as other dropped files are; a
+/// lossy copy of the path would name another file.
+#[cfg(unix)]
+#[test]
+fn a_contour_file_whose_path_is_not_unicode_is_refused_with_the_rename_hint() {
+    use std::os::unix::ffi::OsStrExt;
+    let (mut app, _) = app_and_shc();
+    let mut f = file("Shapes.shc", b"");
+    f.bytes = None;
+    f.path = Some(std::path::PathBuf::from(std::ffi::OsStr::from_bytes(b"/tmp/Shapes-\xff.shc")));
+    let ctx = app.ctx().clone();
+    app.open_dropped(&ctx, vec![f], DropTo::Slot(0));
+    let (status, is_error) = (app.ui.status.clone(), app.ui.status_error);
+    assert!(is_error, "{status}");
+    assert!(status.contains("not valid Unicode"), "{status}");
+    assert_eq!(names(&mut app), ["Mine"]);
+}
