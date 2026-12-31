@@ -499,9 +499,13 @@ pub(crate) fn interpolation_method_value(src: &GradientInterpolation) -> Value {
 /// Opacity stops of a `Grdn` descriptor with Photoshop's smoothness, opacity midpoints and
 /// interpolation method applied (densely sampled; as stored when the interpolation is plain).
 /// Gradient fill layers and the gradient layer effects share it: Photoshop renders their
-/// transparency identically.
+/// transparency identically. A fully opaque gradient has no curve to sample: its stops stay as
+/// stored, so an editor shows those and not the samples (#35979).
 fn baked_opacity_stops(grad: &Descriptor, method: Option<&[u8]>) -> Vec<(f32, f32)> {
     let (stops, mids) = raw_opacity_stops(grad);
+    if stops.iter().all(|o| (o.1 - 1.0).abs() < 1e-4) {
+        return stops;
+    }
     let smooth = num(grad.get("Intr")).map_or(0.0, |v| (v / 4096.0) as f32);
     crate::gradient_bake::bake_opacity(stops, &mids, smooth, crate::gradient_bake::Method::from_code(method))
 }
