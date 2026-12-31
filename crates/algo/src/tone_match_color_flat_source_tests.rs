@@ -79,22 +79,37 @@ fn almost_flat_source_scale_is_continuous_with_flat_source() {
     let target_pixels: Vec<[f32; 4]> = (0..16).map(|i| pixel([i * 16, i * 16, i * 16])).collect();
     let target = lab_stats(&target_pixels, None).unwrap();
     let flat = LabStats { mean: [50.0, 10.0, -20.0], std: [0.0; 3], opponent_mean: [0.0; 3], opponent_std: [0.0; 3] };
-    // This probe is inside the numerical low-spread guard, where continuity is intended.
-    let almost_flat = LabStats { std: [1.0e-6; 3], ..flat };
-
     let run = |source: &LabStats| {
         let mut pixels = target_pixels.clone();
         match_color(&mut pixels, &target, Some(source), &MatchColor::default());
         pixels
     };
-    let (flat_out, almost_out) = (run(&flat), run(&almost_flat));
-    for (a, b) in flat_out.iter().zip(&almost_out) {
-        for i in 0..3 {
-            assert!((a[i] - b[i]).abs() < 0.02, "{a:?} vs {b:?}");
+    for spread in [1.0e-6, 1.0e-3] {
+        // Near-flat noise or single stray pixels should stay continuous with a truly flat source.
+        let almost_flat = LabStats { std: [spread; 3], ..flat };
+
+        let (flat_out, almost_out) = (run(&flat), run(&almost_flat));
+        for (a, b) in flat_out.iter().zip(&almost_out) {
+            for i in 0..3 {
+                assert!((a[i] - b[i]).abs() < 0.02, "spread {spread}: {a:?} vs {b:?}");
+            }
         }
+        let distinct: BTreeSet<[u8; 3]> = almost_out.iter().map(|p| std::array::from_fn(|i| (p[i] * 255.0).round() as u8)).collect();
+        assert!(distinct.len() > 8, "spread {spread}: an almost flat source keeps the target's detail");
     }
-    let distinct: BTreeSet<[u8; 3]> = almost_out.iter().map(|p| std::array::from_fn(|i| (p[i] * 255.0).round() as u8)).collect();
-    assert!(distinct.len() > 8, "an almost flat source keeps the target's detail");
+}
+
+#[test]
+fn soft_edged_near_flat_selection_preserves_target_strip_detail() {
+    // A nearly flat source selection with a tiny soft-edge contribution has spread ~1e-3
+    // rather than exact 0, and must still keep the target strips distinct.
+    let mut source_pixels = vec![pixel(FLAT); 256];
+    source_pixels.push(pixel([42, 60, 160]));
+    let mut mask = vec![1.0; 256];
+    mask.push(0.05);
+    let selected_source = lab_stats(&source_pixels, Some(&mask)).unwrap();
+    assert!(selected_source.std.iter().any(|&s| s > 1.0e-4 && s < 0.05), "got {:?}", selected_source.std);
+    keeps_strip_detail(&selected_source);
 }
 
 #[test]
@@ -114,6 +129,15 @@ fn low_but_measurable_source_uses_its_full_contrast_ratio() {
 
     let matched = lab_stats(&pixels, None).unwrap();
     assert!((matched.std[0] - source.std[0]).abs() < 0.02, "measurable source contrast should match its measured spread, got {}", matched.std[0]);
+
+    // A genuine near-neutral source ([80, 80, 80] and [180, 181, 180], b* std ~0.19) keeps its exact chroma ratio.
+    let near_neutral = lab_stats(&[pixel([80, 80, 80]), pixel([180, 181, 180])], None).unwrap();
+    assert!(near_neutral.std[2] > 0.1 && near_neutral.std[2] < 0.3, "unexpected b* std: {:?}", near_neutral.std);
+    let mut target_strips: Vec<[f32; 4]> = COLOR_STRIPS.map(pixel).to_vec();
+    let target_strip_stats = lab_stats(&target_strips, None).unwrap();
+    match_color(&mut target_strips, &target_strip_stats, Some(&near_neutral), &MatchColor::default());
+    let matched_strips = lab_stats(&target_strips, None).unwrap();
+    assert!(matched_strips.std[2] < 1.0, "near-neutral source should neutralize target chroma, got {}", matched_strips.std[2]);
 }
 
 #[test]
