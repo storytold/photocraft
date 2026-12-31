@@ -2709,8 +2709,9 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
                     if app.ui.transform.is_some() {
                         // A commit that failed says why itself; one that still runs has said nothing yet.
                         if crate::transform_tool::committing(app).is_some() {
-                            app.ui.status = tl!("The shape was not placed: the transform before it is still being applied. Drop it again.").into();
-                            app.ui.status_error = true;
+                            // A notice, as the end of that commit takes the status line.
+                            let message = tl!("The shape was not placed: the transform before it is still being applied. Drop it again.");
+                            crate::notices::error(app, message.into());
                         }
                         continue;
                     }

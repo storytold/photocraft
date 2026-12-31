@@ -148,5 +148,6 @@ fn a_drop_during_a_running_commit_says_so() {
     drop_shape(&mut app, 0.0);
     assert!(crate::transform_tool::committing(&app).is_some(), "the commit runs in the background");
     assert_eq!(layers(&app), before);
-    assert!(app.ui.status_error && app.ui.status.contains("not placed"), "{}", app.ui.status);
+    // A notice too: the end of the commit takes the status line.
+    assert!(app.ui.status_error && app.ui.notices.iter().any(|notice| notice.title.contains("not placed")), "{}", app.ui.status);
 }
