@@ -50,32 +50,34 @@ fn motion_blur_odd_distances_angle_0_match_measured_dot_edge_and_corner() {
         },
     ];
 
-    for case in cases {
-        let distance = case.distance;
-        let params = FilterParams::MotionBlur { angle: 0.0, distance };
-        let out = apply_in(&source, &params, bounds, bounds, None, bounds);
+    for angle in [0.0_f32, 180.0] {
+        for case in &cases {
+            let distance = case.distance;
+            let params = FilterParams::MotionBlur { angle, distance };
+            let out = apply_in(&source, &params, bounds, bounds, None, bounds);
 
-        // Dot at (60, 60): uniform across `distance + 1` pixels, zero immediately outside.
-        assert_eq!(level_u8(&out, case.dot_x0 - 1, 60), 0, "d={distance} left of dot");
-        for x in case.dot_x0..=case.dot_x1 {
-            assert_level_near(level_u8(&out, x, 60), case.dot_level, &format!("d={distance} dot at x={x}"));
-        }
-        assert_eq!(level_u8(&out, case.dot_x1 + 1, 60), 0, "d={distance} right of dot");
+            // Dot at (60, 60): uniform across `distance + 1` pixels, zero immediately outside.
+            assert_eq!(level_u8(&out, case.dot_x0 - 1, 60), 0, "angle={angle} d={distance} left of dot");
+            for x in case.dot_x0..=case.dot_x1 {
+                assert_level_near(level_u8(&out, x, 60), case.dot_level, &format!("angle={angle} d={distance} dot at x={x}"));
+            }
+            assert_eq!(level_u8(&out, case.dot_x1 + 1, 60), 0, "angle={angle} d={distance} right of dot");
 
-        // Vertical edge at x = 150 (checked at y = 60, away from y = 0 corner).
-        let edge_x0 = 150 - (distance as i32 + 1) / 2;
-        assert_eq!(level_u8(&out, edge_x0 - 1, 60), 0, "d={distance} left of edge");
-        for (i, &expected) in case.edge_levels.iter().enumerate() {
-            let x = edge_x0 + i as i32;
-            assert_level_near(level_u8(&out, x, 60), expected, &format!("d={distance} edge at x={x}"));
-        }
+            // Vertical edge at x = 150 (checked at y = 60, away from y = 0 corner).
+            let edge_x0 = 150 - (distance as i32 + 1) / 2;
+            assert_eq!(level_u8(&out, edge_x0 - 1, 60), 0, "angle={angle} d={distance} left of edge");
+            for (i, &expected) in case.edge_levels.iter().enumerate() {
+                let x = edge_x0 + i as i32;
+                assert_level_near(level_u8(&out, x, 60), expected, &format!("angle={angle} d={distance} edge at x={x}"));
+            }
 
-        // Corner pixel at (0, 0) with repeated border pixels.
-        for (i, &expected) in case.corner_levels.iter().enumerate() {
-            let x = i as i32;
-            assert_level_near(level_u8(&out, x, 0), expected, &format!("d={distance} corner at x={x}"));
+            // Corner pixel at (0, 0) with repeated border pixels.
+            for (i, &expected) in case.corner_levels.iter().enumerate() {
+                let x = i as i32;
+                assert_level_near(level_u8(&out, x, 0), expected, &format!("angle={angle} d={distance} corner at x={x}"));
+            }
+            assert_eq!(level_u8(&out, case.corner_levels.len() as i32, 0), 0, "angle={angle} d={distance} past corner");
         }
-        assert_eq!(level_u8(&out, case.corner_levels.len() as i32, 0), 0, "d={distance} past corner");
     }
 }
 

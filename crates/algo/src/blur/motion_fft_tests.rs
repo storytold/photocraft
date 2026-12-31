@@ -545,3 +545,54 @@ fn motion_fft_output_outside_extent_retains_upstream_boundary_reads() {
     let actual = crate::apply_tiled(&source, &params, area, extent, None, 64, Some(extent));
     assert_eq!(actual.read_region(area), expected);
 }
+
+#[test]
+fn motion_fft_wide_odd_distance_501_matches_even_integer_spread_and_rows() {
+    let distance = 501.0_f32;
+    let expected = 1.0_f32 / 502.0;
+
+    // Horizontal (angle 0): dot at x = 300 spreads uniformly over 49..=550 (502 pixels).
+    let bounds_h = Rect::new(0, 0, 600, 16);
+    let mut source_h = Surface::new(PixelFormat::RGBA32F);
+    source_h.fill_rect(bounds_h, &[0.0, 0.0, 0.0, 1.0]);
+    source_h.write_pixel(300, 8, &[1.0, 1.0, 1.0, 1.0]);
+    let params_h = FilterParams::MotionBlur { angle: 0.0, distance };
+    let out_h = super::motion_apply::apply_for_bench(&source_h, &params_h, bounds_h, bounds_h, None, Some(bounds_h), 64, &Interrupt::NONE)
+        .expect("FFT specialization must run for distance 501 at angle 0")
+        .expect("not cancelled");
+    assert!(out_h.sample_channel(48, 8, 0).abs() < 1e-6, "FFT angle=0 left of streak");
+    for x in 49..=550 {
+        let got = out_h.sample_channel(x, 8, 0);
+        assert!((got - expected).abs() < 1e-5, "FFT angle=0 x={x}: got {got}, expected {expected}");
+    }
+    assert!(out_h.sample_channel(551, 8, 0).abs() < 1e-6, "FFT angle=0 right of streak");
+
+    let crate::Halo::Radius(reach) = params_h.halo() else { panic!("local motion halo") };
+    let src_h = Image::read_clamped(&source_h, bounds_h.inflate(reach), bounds_h);
+    let rows_h = motion_rows(&src_h, bounds_h, &Ctx { bounds: bounds_h, mode: ColorMode::Rgb, alpha: true }, 0.0, distance);
+    for (i, (&a, &b)) in out_h.read_region(bounds_h).iter().zip(&rows_h).enumerate() {
+        assert!((a - b).abs() < 1e-5, "FFT vs rows angle=0 sample {i}: {a} vs {b}");
+    }
+
+    // Vertical (angle 90): dot at y = 300 spreads uniformly over 49..=550 (extra pixel above).
+    let bounds_v = Rect::new(0, 0, 16, 600);
+    let mut source_v = Surface::new(PixelFormat::RGBA32F);
+    source_v.fill_rect(bounds_v, &[0.0, 0.0, 0.0, 1.0]);
+    source_v.write_pixel(8, 300, &[1.0, 1.0, 1.0, 1.0]);
+    let params_v = FilterParams::MotionBlur { angle: 90.0, distance };
+    let out_v = super::motion_apply::apply_for_bench(&source_v, &params_v, bounds_v, bounds_v, None, Some(bounds_v), 64, &Interrupt::NONE)
+        .expect("FFT specialization must run for distance 501 at angle 90")
+        .expect("not cancelled");
+    assert!(out_v.sample_channel(8, 48, 0).abs() < 1e-6, "FFT angle=90 above streak");
+    for y in 49..=550 {
+        let got = out_v.sample_channel(8, y, 0);
+        assert!((got - expected).abs() < 1e-5, "FFT angle=90 y={y}: got {got}, expected {expected}");
+    }
+    assert!(out_v.sample_channel(8, 551, 0).abs() < 1e-6, "FFT angle=90 below streak");
+
+    let src_v = Image::read_clamped(&source_v, bounds_v.inflate(reach), bounds_v);
+    let rows_v = motion_rows(&src_v, bounds_v, &Ctx { bounds: bounds_v, mode: ColorMode::Rgb, alpha: true }, 90.0, distance);
+    for (i, (&a, &b)) in out_v.read_region(bounds_v).iter().zip(&rows_v).enumerate() {
+        assert!((a - b).abs() < 1e-5, "FFT vs rows angle=90 sample {i}: {a} vs {b}");
+    }
+}
