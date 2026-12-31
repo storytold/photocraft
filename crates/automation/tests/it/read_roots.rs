@@ -259,12 +259,19 @@ fn a_work_directory_symlink_cannot_write_into_another_read_root() {
     std::os::unix::fs::symlink(&roots.library, roots.work.join("library-link")).unwrap();
     #[cfg(windows)]
     if let Err(error) = std::os::windows::fs::symlink_dir(&roots.library, roots.work.join("library-link")) {
-        if error.kind() == std::io::ErrorKind::PermissionDenied {
-            eprintln!("symlink regression requires Windows symlink permission: {error}");
-            return;
+        // A non-elevated shell without Developer Mode reports ERROR_PRIVILEGE_NOT_HELD (#35901).
+        // A junction still exercises the write checks across the two roots.
+        if error.kind() != std::io::ErrorKind::PermissionDenied && error.raw_os_error() != Some(1314) {
+            panic!("create test symlink: {error}");
         }
-        panic!("create test symlink: {error}");
+        let status = std::process::Command::new("cmd.exe")
+            .current_dir(&roots.work)
+            .args(["/D", "/C", "mklink", "/J", "library-link", r"..\library"])
+            .status()
+            .expect("run mklink for the test junction");
+        assert!(status.success(), "create test junction: {status}");
     }
+    assert_eq!(roots.work.join("library-link").canonicalize().unwrap(), roots.library.canonicalize().unwrap());
     let mut headless = roots.headless();
     headless.open(Path::new("same.pcraft")).unwrap();
     edit(&mut headless, "Cannot follow the write link");
