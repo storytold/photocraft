@@ -270,8 +270,20 @@ fn endless_shape(shape: &photocraft_doc::ShapeLayer) -> bool {
     shape.fill.is_some() && (shape.path.inverted || (shape.density.is_finite() && shape.density < 1.0))
 }
 
-/// Keep a layer's bounded paint and recurse through its children for measurement.
-fn bound_layer(layer: &mut Layer, parent_visible: bool) {
+/// Which picture of the layers a measurement takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    /// What the layers paint with an end of their own.
+    Paint,
+    /// The layers clipped to an endless base that Blend If judges, with the base in place.
+    With,
+    /// The same without those clipped layers: where [`Pass::With`] differs, they show.
+    Without,
+}
+
+/// Keep a layer's bounded paint and recurse through its children for measurement. Whether Blend If judged a clipping
+/// base's layers inside.
+fn bound_layer(layer: &mut Layer, parent_visible: bool, pass: Pass) -> bool {
     layer.visible &= !endless_fill(layer);
     if let LayerContent::Shape(shape) = &mut layer.content
         && endless_shape(shape)
@@ -279,37 +291,52 @@ fn bound_layer(layer: &mut Layer, parent_visible: bool) {
         limit_to_path(shape);
     }
     let visible = parent_visible && layer.visible;
-    if let Some(children) = layer.children_mut() {
-        hide_endless_fills(children, visible);
-    }
+    layer.children_mut().is_some_and(|children| hide_endless_fills(children, visible, pass))
 }
 
-/// Keeps the bounded paint of shapes and the coverage that endless bases give their clipped layers.
-fn hide_endless_fills(layers: &mut Vec<Layer>, parent_visible: bool) {
+/// Blend If of the base or of a clipped layer decides by the base's colour, which the measurement does not paint.
+fn judged_by_base(base: &Layer, clipped: &[Layer]) -> bool {
+    !base.blend_if.is_default() || clipped.iter().any(|child| child.visible && !child.blend_if.is_default())
+}
+
+/// Keeps the bounded paint of shapes and the coverage that endless bases give their clipped layers. A base whose layers
+/// Blend If judges stays whole in [`Pass::With`] and [`Pass::Without`]; the result says whether there was one.
+fn hide_endless_fills(layers: &mut Vec<Layer>, parent_visible: bool, pass: Pass) -> bool {
+    let mut judged = false;
     let mut remaining = std::mem::take(layers).into_iter().peekable();
     while let Some(mut layer) = remaining.next() {
         let visible = parent_visible && layer.visible;
         let mut clipped = Vec::new();
         if !layer.clipped {
             while let Some(mut child) = remaining.next_if(|next| next.clipped) {
-                bound_layer(&mut child, visible);
+                judged |= bound_layer(&mut child, visible, pass);
                 clipped.push(child);
             }
         }
         let shape = matches!(&layer.content, LayerContent::Shape(shape) if endless_shape(shape));
         if visible && clipped.iter().any(|child| child.visible) && (shape || endless_fill(&layer)) {
-            if shape {
+            let by_base = judged_by_base(&layer, &clipped);
+            judged |= by_base;
+            if shape && (pass == Pass::Paint || !by_base) {
                 let mut bounded = layer.clone();
-                bound_layer(&mut bounded, parent_visible);
+                judged |= bound_layer(&mut bounded, parent_visible, pass);
                 layers.push(bounded);
             }
-            keep_clipped_paint(layer, clipped, layers);
+            if !by_base {
+                keep_clipped_paint(layer, clipped, layers);
+            } else if pass != Pass::Paint {
+                layers.push(layer);
+                if pass == Pass::With {
+                    layers.extend(clipped);
+                }
+            }
         } else {
-            bound_layer(&mut layer, parent_visible);
+            judged |= bound_layer(&mut layer, parent_visible, pass);
             layers.push(layer);
             layers.extend(clipped);
         }
     }
+    judged
 }
 
 /// Measure only what the clipped layers paint, through the original clipping base's coverage.
@@ -354,26 +381,42 @@ fn keep_clipped_paint(mut layer: Layer, mut clipped: Vec<Layer>, out: &mut Vec<L
 }
 
 /// The canvas grown to the pixels the layers of `doc` show within `reach`, read from the layers alone: the colour the
-/// crop fills with, a channel view and a fill layer without an end would cover all of it.
+/// crop fills with, a channel view and a fill layer without an end would cover all of it. Layers clipped to such a base
+/// that Blend If judges are measured against the base itself: they count where the base alone differs.
 fn shown_extent(doc: &Document, reach: DRect, canvas: DRect, look: Look) -> DRect {
     if canvas.contains_rect(&reach) {
         return canvas;
     }
     let look = Look { fill: None, delete: false, sampled: false, ..look };
-    let mut doc = doc.clone();
-    hide_endless_fills(&mut doc.layers, true);
-    let Some(scratch) = Scratch::new(&doc, reach, canvas, look) else { return canvas };
-    let pictures = scratch.images(&ring(reach, canvas), look, |buf| display_image(None, buf), None);
-    pictures.iter().fold(canvas, |all, picture| all.union(&shown(picture, look.factor)))
+    let pictures = |pass: Pass| {
+        let mut doc = doc.clone();
+        let judged = hide_endless_fills(&mut doc.layers, true, pass);
+        let scratch = Scratch::new(&doc, reach, canvas, look)?;
+        Some((scratch.images(&ring(reach, canvas), look, |buf| display_image(None, buf), None), judged))
+    };
+    let Some((paint, judged)) = pictures(Pass::Paint) else { return canvas };
+    let mut all = paint.iter().fold(canvas, |all, picture| all.union(&shown(picture, None, look.factor)));
+    if judged && let (Some((with, _)), Some((without, _))) = (pictures(Pass::With), pictures(Pass::Without)) {
+        // Blend If tests the base's colour, so the clipped layers show where the base alone differs.
+        all = with.iter().zip(&without).fold(all, |all, (with, without)| all.union(&shown(with, Some(&without.2), look.factor)));
+    }
+    all
 }
 
-/// The document area of the texels in a band's picture that show anything.
-fn shown((rect, origin, image): &(DRect, [i32; 2], ColorImage), factor: u32) -> DRect {
+/// The document area of the texels in a band's picture that show anything, or with `against` (the same band without
+/// the layers in question) that differ from it.
+fn shown((rect, origin, image): &(DRect, [i32; 2], ColorImage), against: Option<&ColorImage>, factor: u32) -> DRect {
     let k = i32::try_from(factor).unwrap_or(i32::MAX);
+    let width = image.width().max(1);
     let mut all = DRect::EMPTY;
-    for (y, row) in (0i32..).zip(image.pixels.chunks_exact(image.width().max(1))) {
-        let Some(first) = row.iter().position(|px| px.a() > 0) else { continue };
-        let last = row.iter().rposition(|px| px.a() > 0).unwrap_or(first);
+    for (row_no, row) in image.pixels.chunks_exact(width).enumerate() {
+        let y = i32::try_from(row_no).unwrap_or(i32::MAX);
+        let lit = |x: usize| match against {
+            None => row[x].a() > 0,
+            Some(other) => other.pixels.get(row_no * width + x) != Some(&row[x]),
+        };
+        let Some(first) = (0..row.len()).find(|&x| lit(x)) else { continue };
+        let last = (0..row.len()).rfind(|&x| lit(x)).unwrap_or(first);
         let at = |texel: usize| i32::try_from(texel).unwrap_or(i32::MAX).saturating_mul(k).saturating_add(origin[0]);
         let top = y.saturating_mul(k).saturating_add(origin[1]);
         all = all.union(&DRect::new(at(first), top, at(last + 1), top.saturating_add(k)));

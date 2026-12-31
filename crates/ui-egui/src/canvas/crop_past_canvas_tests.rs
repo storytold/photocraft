@@ -333,6 +333,49 @@ fn a_soft_or_inverted_clipping_base_keeps_its_coverage() {
     }
 }
 
+/// Blend If tests the colour of the base a layer is clipped to: where it hides the clipped layer, the layer does not
+/// widen the area, the base being white here.
+#[test]
+fn blend_if_hides_what_is_clipped_to_an_endless_base() {
+    use photocraft_doc::{BlendIf, BlendRange};
+    let canvas = DRect::from_xywh(0, 0, CANVAS[0] as u32, CANVAS[1] as u32);
+    let mut clipped = patch(&document(), "Clipped", RED, [1.0, 0.0, 0.0, 1.0]);
+    let patch_extent = extent_of(vec![clipped.clone()]);
+    clipped.clipped = true;
+    let ranges = |this: BlendRange, underlying: BlendRange| {
+        let mut blend_if = BlendIf::default();
+        blend_if.set(0, [this, underlying]);
+        blend_if
+    };
+    let up_to = |white: u8| BlendRange { black: [0, 0], white: [white, white] };
+    let shape = photocraft_doc::ShapeLayer {
+        path: polygon(&[(10.0, 10.0), (60.0, 10.0), (60.0, 50.0), (10.0, 50.0)], true),
+        fill: Some(Fill::Solid(Color::WHITE)),
+        ..Default::default()
+    };
+    let bases = [Layer::new("Shape", LayerContent::Shape(shape)), Layer::new("Fill", LayerContent::Fill(Fill::Solid(Color::WHITE)))];
+    for base in bases {
+        for grouped in [true, false] {
+            let mut base = base.clone();
+            base.advanced.blend_clipped = grouped;
+            let with = |base: Layer, clipped: Layer| extent_of(vec![base, clipped]);
+            assert_eq!(with(base.clone(), clipped.clone()), patch_extent, "no Blend If, grouped {grouped}");
+
+            // The base's own colour above its white cutoff hides the group it clips; one by one, only the base.
+            let mut hides = base.clone();
+            hides.blend_if = ranges(up_to(200), BlendRange::FULL);
+            assert_eq!(with(hides.clone(), clipped.clone()), if grouped { canvas } else { patch_extent }, "This Layer, grouped {grouped}");
+            hides.blend_if = ranges(up_to(255), BlendRange::FULL);
+            assert_eq!(with(hides, clipped.clone()), patch_extent, "a cutoff that hides nothing, grouped {grouped}");
+
+            // The colour beneath the clipped layer is the base's.
+            let mut under = clipped.clone();
+            under.blend_if = ranges(BlendRange::FULL, up_to(128));
+            assert_eq!(with(base.clone(), under), canvas, "Underlying Layer, grouped {grouped}");
+        }
+    }
+}
+
 #[test]
 fn endless_fill_clipping_uses_the_bases_opacity() {
     let canvas = DRect::from_xywh(0, 0, CANVAS[0] as u32, CANVAS[1] as u32);
