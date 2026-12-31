@@ -145,3 +145,14 @@ fn a_pending_crop_greys_the_buttons() {
     assert!(crate::crop_ui::pending(h.state()));
     assert_eq!(NAMES.map(|name| button(&h, name)), [Some(false); 2]);
 }
+
+/// The command flips the selected pixels, so a selection beside them leaves nothing to flip.
+#[test]
+fn a_selection_without_pixels_of_the_layer_greys_the_buttons() {
+    let mut h = harness();
+    for (x, works) in [(400, false), (250, true)] {
+        h.state_mut().run("select.rect", json!({"x": x, "y": 120, "width": 100, "height": 50})).unwrap();
+        h.run_steps(5);
+        assert_eq!(NAMES.map(|name| button(&h, name)), [Some(works); 2], "from {x}");
+    }
+}
