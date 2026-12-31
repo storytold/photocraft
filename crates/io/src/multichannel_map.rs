@@ -210,7 +210,10 @@ pub(crate) fn layerless_file(
         {
             continue;
         }
-        let mut r = ImageResource::new(*id, crate::psd_export::imported_resource_data(*id, data, clipping_flatness));
+        let Some(bytes) = crate::psd_export::imported_resource_data(doc, *id, data, clipping_flatness) else {
+            continue;
+        };
+        let mut r = ImageResource::new(*id, bytes);
         r.name = encode_resource_name(name);
         resources.push(r);
     }

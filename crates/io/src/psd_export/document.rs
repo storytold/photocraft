@@ -385,7 +385,10 @@ fn export_supported_document(
         if *id == crate::channel_map::ALPHA_IDENTIFIERS {
             continue;
         }
-        let mut r = ImageResource::new(*id, imported_resource_data(*id, data, clipping_flatness));
+        let Some(bytes) = imported_resource_data(doc, *id, data, clipping_flatness) else {
+            continue;
+        };
+        let mut r = ImageResource::new(*id, bytes);
         r.name = encode_resource_name(name);
         resources.push(r);
     }
