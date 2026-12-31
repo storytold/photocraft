@@ -397,6 +397,44 @@ fn doc_save_rejects_a_bad_quality_instead_of_ignoring_or_clamping_it() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// #35748: `doc.save` takes `webpLossless` and `webpQuality` (0–100, including 0), with explicit
+/// WebP params taking precedence over `quality`, and rejects out-of-range or wrong-type values.
+#[test]
+fn doc_save_takes_webp_lossless_and_webp_quality_including_zero() {
+    let dir = std::env::temp_dir().join(format!("pc-rpc-save-webp-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = Headless::trusted_local();
+    h.handle("doc.new", json!({"width": 32, "height": 32})).unwrap();
+    h.handle("engine.execute", json!({"command": "filter.noise.addNoise", "params": {"amount": 50}})).unwrap();
+
+    let low = dir.join("low.webp");
+    let high = dir.join("high.webp");
+    let lossless = dir.join("lossless.webp");
+    h.handle("doc.save", json!({"path": low.to_string_lossy(), "webpQuality": 0})).unwrap();
+    h.handle("doc.save", json!({"path": high.to_string_lossy(), "webpLossless": false, "webpQuality": 100})).unwrap();
+    h.handle("doc.save", json!({"path": lossless.to_string_lossy(), "quality": 50, "webpLossless": true})).unwrap();
+
+    let low_bytes = std::fs::read(&low).unwrap();
+    let high_bytes = std::fs::read(&high).unwrap();
+    let lossless_bytes = std::fs::read(&lossless).unwrap();
+    assert!(low_bytes.windows(4).any(|c| c == b"VP8 "), "webpQuality 0 writes lossy VP8");
+    assert!(high_bytes.windows(4).any(|c| c == b"VP8 "), "webpQuality 100 writes lossy VP8");
+    assert!(lossless_bytes.windows(4).any(|c| c == b"VP8L"), "webpLossless: true overrides quality and writes VP8L");
+    assert!(low_bytes.len() < high_bytes.len(), "quality 0 ({}) should be smaller than quality 100 ({})", low_bytes.len(), high_bytes.len());
+
+    let bad = dir.join("bad.webp");
+    for params in [
+        json!({"path": bad.to_string_lossy(), "webpQuality": -1}),
+        json!({"path": bad.to_string_lossy(), "webpQuality": 101}),
+        json!({"path": bad.to_string_lossy(), "webpQuality": "50"}),
+        json!({"path": bad.to_string_lossy(), "webpLossless": "yes"}),
+    ] {
+        assert!(h.handle("doc.save", params.clone()).is_err(), "{params}");
+        assert!(!bad.exists(), "{params} wrote a file");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// #8064: `doc.save` takes `maximizeCompatibility` for a layered PSD's merged image (false: the
 /// placeholder, flagged in resource 1057); anything but a boolean writes nothing.
 #[test]

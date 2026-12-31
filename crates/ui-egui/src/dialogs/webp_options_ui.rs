@@ -20,7 +20,7 @@ use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 use craft::ui::patterns::form_dialogs::FormDialog;
-use craft::ui::runtime::env::Label;
+use craft::ui::runtime::env::{Env, Label};
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use craft::ui::style::TypeRole;
 use egui::Ui;
@@ -103,6 +103,10 @@ pub struct Start {
     pub lossless: bool,
     pub quality: u8,
     pub preview: bool,
+    /// The opened WebP file's own `(lossless, quality)` encoding, when the document came from a
+    /// WebP. Confirmed unchanged, the previously remembered defaults stay intact (matching
+    /// `jpeg_options_ui`).
+    pub own: Option<(bool, Option<u8>)>,
 }
 
 impl Start {
@@ -118,10 +122,11 @@ impl Start {
         if let Some(enc) = app.session.active().map(|st| &st.doc.file_encoding)
             && let Some(own_lossless) = enc.webp_lossless
         {
-            let quality = enc.webp_quality.map(|q| q.min(MAX_QUALITY)).unwrap_or(fallback_quality);
-            return Start { lossless: own_lossless, quality, preview };
+            let own_quality = enc.webp_quality.map(|q| q.min(MAX_QUALITY));
+            let quality = own_quality.unwrap_or(fallback_quality);
+            return Start { lossless: own_lossless, quality, preview, own: Some((own_lossless, own_quality)) };
         }
-        Start { lossless: last.lossless.unwrap_or(prefs.webp_lossless), quality: fallback_quality, preview }
+        Start { lossless: last.lossless.unwrap_or(prefs.webp_lossless), quality: fallback_quality, preview, own: None }
     }
 }
 
@@ -142,12 +147,15 @@ fn remembered(app: &PhotocraftApp) -> Remembered {
     Remembered { lossless: saved.lossless, quality: saved.quality.filter(|&q| q <= MAX_QUALITY), preview: saved.preview }
 }
 
-fn remember(ctx: &egui::Context, work: Work) {
-    set_saved_value(
-        ctx,
-        &REMEMBER_KEY,
-        Remembered { lossless: Some(work.lossless), quality: Some(work.quality.min(MAX_QUALITY)), preview: Some(work.preview) },
-    );
+/// Records an answered dialog for the next one. Leaving an opened WebP at its own encoding keeps
+/// the earlier remembered compression and quality so re-saving opened WebPs doesn't overwrite the
+/// user's default for new documents.
+fn remember(app: &PhotocraftApp, ctx: &egui::Context, work: Work, own: Option<(bool, Option<u8>)>) {
+    let unchanged_own =
+        own.is_some_and(|(own_lossless, own_quality)| work.lossless == own_lossless && (own_lossless || own_quality == Some(work.quality.min(MAX_QUALITY))));
+    let prev = remembered(app);
+    let (lossless, quality) = if unchanged_own { (prev.lossless, prev.quality) } else { (Some(work.lossless), Some(work.quality.min(MAX_QUALITY))) };
+    set_saved_value(ctx, &REMEMBER_KEY, Remembered { lossless, quality, preview: Some(work.preview) });
 }
 
 /// Compression mode radio value.
@@ -249,7 +257,7 @@ impl StackDialog for WebpOptionsDialog {
                 let size_text = match estimate {
                     Estimate::Pending => tl!("…").to_owned(),
                     Estimate::Unavailable => tl!("—").to_owned(),
-                    Estimate::Bytes(bytes) => format_file_size(bytes),
+                    Estimate::Bytes(bytes) => Env::of(ui).units().file_size(bytes),
                 };
                 Field::new(label(tl!("File Size"))).id_salt("fileSize").show(ui, |ui, _| {
                     Text::new(label(&size_text)).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
@@ -309,9 +317,11 @@ impl StackDialog for WebpOptionsDialog {
     }
 }
 
-/// What a parked WebP save keeps besides the dialog's answer: its size & preview cache.
+/// What a parked WebP save keeps besides the dialog's answer: its opened-file encoding and its
+/// size & preview cache.
 #[derive(Default)]
 pub struct Parked {
+    own: Option<(bool, Option<u8>)>,
     cache: preview::Cache,
 }
 
@@ -334,8 +344,20 @@ pub fn park(app: &mut PhotocraftApp, path: String, copy: bool, record: &'static 
 /// [`park`], returning the id of the dialog it opened.
 pub fn park_dialog(app: &mut PhotocraftApp, path: String, copy: bool, record: &'static str) -> Result<DialogId, String> {
     let doc = app.active_doc_id()?;
-    let dialog = WebpOptionsDialog::new(Start::for_active(app));
-    format_prompts::park(app, ParkedSave { doc, path, copy, record, picked: record != "file.save", format: ParkedFormat::Webp(Parked::default()) }, dialog)
+    let start = Start::for_active(app);
+    let dialog = WebpOptionsDialog::new(start);
+    format_prompts::park(
+        app,
+        ParkedSave {
+            doc,
+            path,
+            copy,
+            record,
+            picked: record != "file.save",
+            format: ParkedFormat::Webp(Parked { own: start.own, cache: preview::Cache::default() }),
+        },
+        dialog,
+    )
 }
 
 /// Updates the live size readout and in-document WebP preview while the dialog is open.
@@ -408,8 +430,12 @@ pub fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 
 /// OK: writes the parked save with the dialog's WebP compression and quality, and journals it.
 fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedSave, answer: Answer) {
+    let own = match &save.format {
+        ParkedFormat::Webp(parked) => parked.own,
+        _ => None,
+    };
     let work = answer.work;
-    remember(ctx, work);
+    remember(app, ctx, work, own);
     let choice = WebpChoice { lossless: work.lossless, quality: (!work.lossless).then_some(work.quality.min(MAX_QUALITY)) };
     let step = if save.record == "file.save" {
         plain_save_step(Some(choice))
@@ -426,19 +452,6 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedSave, answer
 
 fn label(text: &str) -> Label {
     Label::from(text.to_owned())
-}
-
-/// Human-readable file size for the WebP Options readout.
-fn format_file_size(bytes: u64) -> String {
-    const KB: f64 = 1024.0;
-    const MB: f64 = 1024.0 * 1024.0;
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / KB)
-    } else {
-        format!("{:.2} MB", bytes as f64 / MB)
-    }
 }
 
 #[cfg(test)]
@@ -468,14 +481,6 @@ mod tests {
         ] {
             assert!(choice_param(&bad, "file.saveAs").is_err(), "{bad}");
         }
-    }
-
-    #[test]
-    fn file_size_formatting() {
-        assert_eq!(format_file_size(0), "0 B");
-        assert_eq!(format_file_size(512), "512 B");
-        assert_eq!(format_file_size(1536), "1.5 KB");
-        assert_eq!(format_file_size(2 * 1024 * 1024), "2.00 MB");
     }
 
     /// Lossless, lossy quality 0 and lossy quality 100 all reach the real WebP encoder via

@@ -75,7 +75,10 @@ impl FormatChoices {
         };
         match self.webp {
             Some(w) => w.apply(settings),
-            None => settings,
+            None => match self.jpeg.and_then(|j| j.quality) {
+                Some(q) => ExportSettings { webp_quality: Some(photocraft_engine::file_cmds::jpeg_quality(f64::from(q))), webp_lossless: false, ..settings },
+                None => settings,
+            },
         }
     }
 

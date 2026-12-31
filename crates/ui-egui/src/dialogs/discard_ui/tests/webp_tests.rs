@@ -180,10 +180,20 @@ fn save_a_copy_to_webp_records_and_replays_without_prompt() {
     assert!(writes.borrow()[0].1.windows(4).any(|w| w == b"VP8 "));
 }
 
-/// Re-saving an opened WebP starts at its own encoding (`file_encoding`), whether lossy or lossless.
+/// Re-saving an opened WebP starts at its own encoding (`file_encoding`), whether lossy or lossless,
+/// and confirming it unchanged preserves the previously remembered defaults for new documents.
 #[test]
 fn resaving_an_opened_webp_starts_at_its_own_encoding() {
     let (mut h, _writes) = webp_app("unused.webp");
+    // Seed a remembered choice from a normal document save (lossy at quality 30).
+    h.state_mut().save_as(Some("seed.webp".into())).unwrap();
+    h.run_steps(2);
+    set_webp_field(&mut h, "compression", json!("lossy"));
+    set_webp_field(&mut h, "quality", json!(30));
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(saved_value::<Remembered>(&h.ctx, &REMEMBER_KEY).quality, Some(30));
+
     {
         let doc = Arc::make_mut(h.state_mut().session.active_mut().unwrap().doc_mut());
         doc.file_encoding.webp_lossless = Some(false);
@@ -193,8 +203,11 @@ fn resaving_an_opened_webp_starts_at_its_own_encoding() {
     h.run_steps(2);
     let f = webp_fields(&h);
     assert_eq!((f["lossless"].as_bool(), f["quality"].as_u64()), (Some(false), Some(60)));
-    h.key_press(Key::Escape);
-    h.run_steps(2);
+    // Confirming unchanged keeps the previously remembered defaults (lossy, 30).
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    let kept: Remembered = saved_value(&h.ctx, &REMEMBER_KEY);
+    assert_eq!((kept.lossless, kept.quality), (Some(false), Some(30)), "unchanged opened WebP does not overwrite remembered defaults");
 
     {
         let doc = Arc::make_mut(h.state_mut().session.active_mut().unwrap().doc_mut());
@@ -204,10 +217,15 @@ fn resaving_an_opened_webp_starts_at_its_own_encoding() {
     h.state_mut().save_as(Some("again2.webp".into())).unwrap();
     h.run_steps(2);
     assert_eq!(webp_fields(&h)["lossless"].as_bool(), Some(true));
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    let kept2: Remembered = saved_value(&h.ctx, &REMEMBER_KEY);
+    assert_eq!((kept2.lossless, kept2.quality), (Some(false), Some(30)), "unchanged lossless opened WebP does not overwrite remembered defaults");
 }
 
-/// Explicit `webpLossless` / `webpQuality` params bypass WebP Options, and automation can also
-/// open, configure and confirm WebP Options through `format_prompts::open`.
+/// Explicit `webpLossless` / `webpQuality` params and legacy `quality` (0–12) bypass WebP Options
+/// and reach the encoder, and automation can also open, configure and confirm WebP Options through
+/// `format_prompts::open`.
 #[test]
 fn explicit_params_bypass_prompt_and_automation_drives_webp_options() {
     let (mut h, writes) = webp_app("unused.webp");
@@ -217,6 +235,25 @@ fn explicit_params_bypass_prompt_and_automation_drives_webp_options() {
     assert!(h.state().parked_save.is_none(), "explicit WebP params bypass the dialog");
     assert_eq!(writes.borrow().len(), 1);
     assert!(writes.borrow()[0].1.windows(4).any(|w| w == b"VP8 "));
+
+    // Legacy `quality` (0–12) bypasses WebP Options and writes lossy VP8 at the mapped quality
+    // rather than silently writing lossless VP8L.
+    writes.borrow_mut().clear();
+    let legacy_low = crate::FormatChoices::from_params(&json!({"quality": 0}), "file.saveAs").unwrap();
+    let legacy_high = crate::FormatChoices::from_params(&json!({"quality": 12}), "file.saveAs").unwrap();
+    h.state_mut().save_as_with(Some("legacy_low.webp".into()), legacy_low).unwrap();
+    h.state_mut().save_as_with(Some("legacy_high.webp".into()), legacy_high).unwrap();
+    h.run_steps(2);
+    assert!(h.state().parked_save.is_none(), "legacy quality bypasses WebP Options");
+    assert_eq!(writes.borrow().len(), 2);
+    assert!(writes.borrow()[0].1.windows(4).any(|w| w == b"VP8 "), "legacy quality 0 writes lossy VP8");
+    assert!(writes.borrow()[1].1.windows(4).any(|w| w == b"VP8 "), "legacy quality 12 writes lossy VP8");
+    assert!(
+        writes.borrow()[0].1.len() < writes.borrow()[1].1.len(),
+        "legacy quality 0 ({}) should be smaller than legacy quality 12 ({})",
+        writes.borrow()[0].1.len(),
+        writes.borrow()[1].1.len()
+    );
 
     // Automation `formatOptions` with `format: "webp"` opens WebP Options.
     writes.borrow_mut().clear();

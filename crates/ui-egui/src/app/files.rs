@@ -1338,8 +1338,10 @@ impl PhotocraftApp {
         let mut settings = self.with_pdf_choice(&choices, &state.doc, &target, settings, true).map_err(invalid)?;
         if let Some(quality) = quality_percent {
             settings.jpeg_quality = Some(quality);
-            settings.webp_quality = Some(quality);
-            settings.webp_lossless = false;
+            if choices.webp.is_none() {
+                settings.webp_quality = Some(quality);
+                settings.webp_lossless = false;
+            }
         }
         // #2017: the File › Save worker path, so the encode doesn't block the frame loop.
         if self.background_jobs
