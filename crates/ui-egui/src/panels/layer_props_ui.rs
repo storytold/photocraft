@@ -634,7 +634,9 @@ fn angle_field(ui: &mut egui::Ui, row: TransformRow, rect: Rect) {
 fn pixel_flips(app: &PhotocraftApp, layer: &Layer) -> Option<[bool; 2]> {
     let st = app.session.active()?;
     let lone = matches!(layer.content, LayerContent::Raster(_)) && !st.doc.is_background(layer.id) && st.selected_layers().len() <= 1;
-    lone.then(|| FLIPS.map(|id| app.ui.transform.is_none() && crate::menus::is_enabled(app, id)))
+    // The menu's rules judge a targeted channel or Quick Mask, but these buttons flip the layer itself, so its locks count too.
+    let free = app.ui.transform.is_none() && !photocraft_engine::transform_cmds::locked_for_transform(&st.doc, layer.id);
+    lone.then(|| FLIPS.map(|id| free && crate::menus::is_enabled(app, id)))
 }
 
 /// The commands of [`flip_buttons`].

@@ -71,6 +71,9 @@ fn each_button_mirrors_the_layer_in_place_as_one_step() {
         assert_eq!((history.past_len(), history.undo_label()), (before + 1, Some(name)));
     }
     assert_eq!(h.state().session.active().unwrap().doc.channels, channels);
+    h.state_mut().run("layer.setProps", json!({"locks": {"all": true}})).unwrap();
+    h.run_steps(5);
+    assert_eq!(NAMES.map(|name| button(&h, name)), [Some(false); 2], "a locked layer, whatever the channel allows");
 }
 
 #[test]
