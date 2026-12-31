@@ -184,7 +184,7 @@ pub(crate) fn emboss(src: &Image, out: Rect, ctx: &Ctx, angle: f32, height: f32,
 /// Empty neighbors supply the model's white, regardless of their hidden color.
 ///
 /// In Lab the picture is neutral: the edges of the lightness on white, with a and b at 128/255 (#30261).
-/// `one_channel` says that the filter runs on a single channel; a or b on its own is then filtered like any other.
+/// `one_channel` says that the filter doesn't run on all channels together; a and b are then filtered like any other.
 pub(crate) fn find_edges(src: &Image, out: Rect, ctx: &Ctx, one_channel: bool) -> Vec<f32> {
     let n = src.ch;
     let neutral_ab = ctx.mode == ColorMode::Lab && !one_channel;

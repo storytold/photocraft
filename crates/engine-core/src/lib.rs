@@ -610,6 +610,8 @@ mod dense_budget_tests;
 #[cfg(test)]
 mod despeckle_32_bit_tests;
 #[cfg(test)]
+mod find_edges_lab_target_tests;
+#[cfg(test)]
 mod new_layer_cmyk_neutral_tests;
 #[cfg(test)]
 mod offset_selection_tests;

@@ -990,7 +990,8 @@ fn lens_blur_kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx, le
 }
 
 /// Runs `f`, a filter applied to one of the document's colour channels alone, so that High Pass
-/// in a 16-bit Lab document keeps adding 0.5 to a and b (#30324).
+/// in a 16-bit Lab document keeps adding 0.5 to a and b (#30324). Find Edges on some channels of a Lab
+/// document runs in it too, so that each keeps its own edges (#30261).
 pub fn with_one_channel<R>(f: impl FnOnce() -> R) -> R {
     sharpen::with_one_channel(f)
 }
