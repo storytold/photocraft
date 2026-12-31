@@ -242,6 +242,8 @@ mod transform_preset_refusal_tests;
 #[cfg(test)]
 mod transform_presets_background_tests;
 #[cfg(test)]
+mod tree_defaults_tests;
+#[cfg(test)]
 mod tree_selection_tests;
 pub mod type_cmds;
 #[cfg(test)]
