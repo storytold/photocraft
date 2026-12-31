@@ -22,9 +22,9 @@ use craft::menu::shortcuts::{
 };
 use craft::theme::Srgba;
 use craft::theme::Variant;
-use craft::ui::buttons::{IconButton, ToggleButton};
+use craft::ui::buttons::{Button, IconButton, ToggleButton};
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, clicked};
 use craft::ui::controls::disclosure::Disclosure;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::display::Text;
@@ -1529,7 +1529,7 @@ fn set_row(ui: &mut egui::Ui, draft: &mut MenusDraft) {
     let entries = set_entries(draft);
     let mut picked = draft.set.clone();
     ui.horizontal(|ui| {
-        ui.label(tl!("Set:"));
+        Text::new(tl!("Set:")).show(ui);
         Select::new(tl!("Set").to_string(), Bind::bound(&mut picked), &entries).show(ui);
         let save = IconButton::new(IconId::new("save"))
             .label(tl!("Save all changes to the current set of menus"))
@@ -1858,7 +1858,7 @@ fn menus_body(
             search.match_case = on;
         }
     });
-    if ui.button(tl!("Show All Menu Items")).clicked() {
+    if clicked(&Button::new(tl!("Show All Menu Items")).show(ui)) {
         draft.hidden.clear();
     }
     // Where the colours are switched off (#25065): the tab keeps showing and setting them either way.
