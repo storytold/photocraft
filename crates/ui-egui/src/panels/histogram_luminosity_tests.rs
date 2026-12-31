@@ -92,6 +92,15 @@ fn other_colours_are_within_one_level_of_the_old_sum() {
     assert_eq!(only_level(&histograms("#000032", 8, ToneSpace::Rgb).lum), 6);
 }
 
+/// A composite sample between levels (blending at partial opacity) only rounds to pure red or a grey: it was not
+/// measured, so it keeps the rounded weighted sum. RGB (254.75, 0.25, 0.25) stays at 77, not pure red's 76.
+#[test]
+fn a_sample_between_levels_keeps_the_old_sum() {
+    let v = |level: f32| level / 255.0;
+    assert_eq!(tone::luminosity_bin(true, [v(254.75), v(0.25), v(0.25)]), 77);
+    assert_eq!(tone::luminosity_bin(true, [v(255.0), v(0.0), v(0.0)]), 76, "pure red itself");
+}
+
 /// Colours that are not on a half keep today's levels too.
 #[test]
 fn colours_off_a_tie_keep_their_level() {

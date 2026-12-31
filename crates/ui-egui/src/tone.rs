@@ -385,12 +385,17 @@ const LUMINOSITY_Q14: [usize; 3] = [4915, 9667, 1802];
 /// The Luminosity level of a straight RGB pixel (0..1 samples). With `whole_levels` (an 8-bit RGB document) and one of
 /// the colours measured in the reference application (pure red, cyan and the neutral greys) it is
 /// `(4915 R + 9667 G + 1802 B + 8192) >> 14` on the 8-bit levels, which puts pure red at 76 and cyan at 179 and every
-/// neutral grey at its own level (#30400). Every other colour, and every other document, rounds the weighted sum of the
-/// samples, as before: other colours were not measured.
+/// neutral grey at its own level (#30400). Every other colour, a sample between two levels (a blend at partial
+/// opacity), and every other document, rounds the weighted sum of the samples, as before: those were not measured.
 pub fn luminosity_bin(whole_levels: bool, rgb: [f32; 3]) -> usize {
     let level = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as usize;
+    // On a level up to the rounding of a stored 8-bit sample read as 0..1.
+    let on_level = rgb.iter().all(|v| {
+        let x = v.clamp(0.0, 1.0) * 255.0;
+        (x - x.round()).abs() < 1e-3
+    });
     let [r, g, b] = rgb.map(level);
-    let measured = (r == g && g == b) || [r, g, b] == [255, 0, 0] || [r, g, b] == [0, 255, 255];
+    let measured = on_level && ((r == g && g == b) || [r, g, b] == [255, 0, 0] || [r, g, b] == [0, 255, 255]);
     if whole_levels && measured {
         ((LUMINOSITY_Q14[0] * r + LUMINOSITY_Q14[1] * g + LUMINOSITY_Q14[2] * b + 8192) >> 14).min(255)
     } else {
