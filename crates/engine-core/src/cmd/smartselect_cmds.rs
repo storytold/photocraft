@@ -1384,6 +1384,11 @@ fn parse_output<'a>(cmd: &str, p: &'a Value, default: &'a str) -> Result<&'a str
     Ok(output)
 }
 
+/// The `check_params` hook: an invalid `output` is refused before a floating selection drops.
+pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == "select.focusArea" { parse_output(id, p, "selection").map(|_| ()) } else { Ok(()) }
+}
+
 struct OutputOptions<'a> {
     history_label: &'a str,
     new_doc_layer_name: Option<&'a str>,

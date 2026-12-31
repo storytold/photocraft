@@ -198,6 +198,7 @@ pub fn register(install: &mut Install) {
     hooks.admit.push(crate::filters::admit_surface_blur_target);
     hooks.check_params.push(|_, id, p| crate::filters::validate_params(id, p));
     hooks.check_params.push(crate::mode_cmds::check_duotone_inks);
+    hooks.check_params.push(crate::smartselect_cmds::check_params);
     hooks.run_params.push(crate::filters_ext::journal_shape_path);
     hooks.run_params.push(crate::filters_ext::journal_drawn_seed);
     hooks.run_params.push(crate::filters_ext::journal_halftone_radius);

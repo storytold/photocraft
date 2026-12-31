@@ -48,6 +48,8 @@ fn flat_document() -> Session {
 fn invalid_output_is_refused_with_valid_list_and_changes_nothing() {
     let mut s = sharp_document("rgb", 8);
     s.execute("select.rect", json!({"x": 0, "y": 0, "width": 20, "height": 20})).unwrap();
+    s.execute("select.float", json!({"dx": 8, "dy": 4})).unwrap();
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
     let before = s.active().unwrap();
     let doc_before = before.doc.clone();
     let steps_before = before.history.past_len();
@@ -61,6 +63,7 @@ fn invalid_output_is_refused_with_valid_list_and_changes_nothing() {
             assert!(msg.contains(valid), "{bad_value}: error should list {valid}: {msg}");
         }
         let after = s.active().unwrap();
+        assert!(crate::float_cmds::floating(after).is_some(), "{bad_value}: floating selection dropped");
         assert!(std::sync::Arc::ptr_eq(&after.doc, &doc_before), "{bad_value}: doc changed");
         assert_eq!(after.history.past_len(), steps_before, "{bad_value}: history changed");
         assert_eq!(s.documents().len(), docs_before, "{bad_value}: document count changed");
