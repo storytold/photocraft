@@ -1202,6 +1202,7 @@ fn canvas_controls(
     crate::distort_ui::show_in_canvas(app, ui, rect);
     if primary && app.session.active_index() == Some(host.idx) {
         crate::blur_pins::overlay(app, ui, rect);
+        crate::blur_paths::overlay(app, ui, rect);
     }
     let doc = app.session.documents()[host.idx].doc.id;
     if let Some(shown) = crate::vector_ui::overlay::show_paths(app, ui, rect, doc, &space.view) {

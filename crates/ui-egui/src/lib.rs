@@ -203,6 +203,7 @@ pub use dialogs::adjust_dialog;
 pub use dialogs::adjust_editors;
 pub use dialogs::adjust_preview;
 pub(crate) use dialogs::bitmap_dialog;
+pub use dialogs::blur_paths;
 pub use dialogs::blur_pins;
 pub use dialogs::brush_preset_dialog;
 pub use dialogs::caf_ui;
@@ -1682,6 +1683,8 @@ mod new_layer_button_tests;
 #[cfg(test)]
 mod smart_filter_rows_tests;
 
+#[cfg(test)]
+mod blur_paths_tests;
 #[cfg(test)]
 mod blur_pins_tests;
 

@@ -89,6 +89,12 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
                 params.push(crate::blur_pins::blur_row(kind, bounds, canvas, crate::blur_pins::smart_layer_active(app), start));
             }
         }
+        _ if crate::blur_paths::handles(command) => {
+            if let Some(bounds) = crate::blur_pins::document_bounds(app, true) {
+                let canvas = crate::blur_pins::canvas_bounds(app).unwrap_or(bounds);
+                crate::blur_paths::rows(params, bounds, canvas, crate::blur_pins::smart_layer_active(app));
+            }
+        }
         MEZZOTINT => mezzotint(params),
         "filter.noise.addNoise" => add_noise(params),
         _ => {}
