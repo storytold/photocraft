@@ -177,13 +177,14 @@ mod tests {
             let key = egui::Id::unique(("transparent-entry", format));
             let px = vec![[1.0, 0.0, 0.0, 1.0], [0.0; 4]];
             let p = json!({"format": format, "transparency": true, "colorTable": ["#ff0000", "#0000ff"], "dither": "none"});
-            let run = |shifted: &[([u8; 3], [u8; 3])]| optimized(&ctx, key, "fixture", &p, shifted, |_| Ok((px.clone(), 2, 1))).unwrap().rgba;
-            let before = run(&[]);
-            let after = run(&[([255, 0, 0], [0, 255, 0])]);
-            assert_eq!(&after[..4], &[0, 255, 0, 255]);
-            assert_eq!(before[7], 0);
-            assert_ne!(&before[4..7], &[0, 0, 0]);
-            assert_eq!(&after[4..], &before[4..]);
+            let run = |shifted: &[([u8; 3], [u8; 3])]| optimized(&ctx, key, "fixture", &p, shifted, |_| Ok((px.clone(), 2, 1))).unwrap();
+            let (before, after) = (run(&[]), run(&[([255, 0, 0], [0, 255, 0])]));
+            assert_eq!(&after.rgba[..4], &[0, 255, 0, 255], "the opaque pixel takes the edit");
+            assert_eq!(before.rgba[7], 0);
+            assert_ne!(&before.rgba[4..7], &[0, 0, 0], "the transparent entry keeps the encoder's nonblack RGB");
+            assert_eq!(&after.rgba[4..], &before.rgba[4..], "the edit leaves the transparent pixel's RGB and alpha");
+            assert_eq!(after.indices, before.indices, "the edit leaves every pixel's colour table entry");
+            assert_ne!(after.indices[0], after.indices[1]);
         }
     }
 
