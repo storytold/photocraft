@@ -23,7 +23,7 @@ type Handler = fn(&mut PhotocraftApp, &egui::Context, &ControlRequest) -> Option
 type Write = Box<dyn FnOnce(&mut PhotocraftApp)>;
 
 pub(super) fn dispatch(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest) -> Reply {
-    const HANDLERS: [Handler; 5] = [engine_methods, shell_methods, dialog_methods, input_methods, app_methods];
+    const HANDLERS: [Handler; 6] = [engine_methods, shell_methods, dialog_methods, input_methods, app_methods, super::playback::methods];
     HANDLERS.iter().find_map(|handler| handler(app, ctx, req)).unwrap_or_else(|| {
         control_error(EngineError::Automation {
             code: AutomationErrorCode::UnknownCommand,
