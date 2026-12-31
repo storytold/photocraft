@@ -2119,7 +2119,7 @@ impl Session {
         // frame back to its footage, which Duplicate and Restore then refuse, and Reload Frame refuses a file it can't read.
         // New Video Layer from File too: it refuses an unnumbered still after the drop (#30185).
         let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
-            || matches!(id, "edit.fill" | "path.fill")
+            || matches!(id, "edit.fill" | "path.fill" | "path.stroke" | "image.adjustments.equalize" | "filter.vanishingPoint" | "edit.deleteAndFillSelection")
             || crate::channel_cmds::FILL_KEY_IDS.contains(&id)
             || id == "edit.transform.warp"
             || id == "edit.contentAwareScale"

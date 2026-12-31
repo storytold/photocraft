@@ -90,3 +90,31 @@ fn fill_path_vp_equalize_and_float_refuse_a_generative_layer() {
     let alt_surf = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().rgba(0, 0);
     assert!((alt_surf[1] - 0.7).abs() < 0.02, "variation 1 stays intact: {alt_surf:?}");
 }
+
+#[test]
+fn refused_pixel_edits_leave_a_generative_layer_mask_floating() {
+    let cases = [
+        ("image.adjustments.equalize", json!({"target": "pixels"})),
+        ("path.stroke", json!({"tool": "brush", "target": "pixels"})),
+        (
+            "filter.vanishingPoint",
+            json!({"planes": [{"corners": [[10, 10], [90, 10], [90, 70], [10, 70]]}], "clone": [{"source": [20, 20], "points": [[60, 40], [70, 40]], "size": 10}]}),
+        ),
+        ("edit.deleteAndFillSelection", json!({"target": "pixels"})),
+    ];
+    for (command, params) in cases {
+        let mut s = crate::session();
+        let id = generative_layer(&mut s);
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+        s.execute("select.rect", json!({"x": 20, "y": 20, "width": 30, "height": 20})).unwrap();
+        s.execute("select.float", json!({"dx": 4, "target": "mask"})).unwrap();
+        let before = s.active().unwrap().history.past_len();
+        let err = s.execute(command, params).unwrap_err().to_string();
+        assert!(err.contains("must be rasterized"), "{command}: {err}");
+        let st = s.active().unwrap();
+        assert_eq!(st.history.past_len(), before, "{command}: History");
+        assert_eq!(crate::float_cmds::floating(st).map(|f| f.offset), Some((4, 0)), "{command}: float");
+        assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(20, 20, 50, 40), "{command}: selection");
+        assert!(st.doc.layer(id).unwrap().generative.is_some());
+    }
+}

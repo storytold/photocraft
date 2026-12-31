@@ -143,10 +143,18 @@ fn the_erasers_refused_on_a_generative_layer_leave_the_piece_floating() {
                 })
                 .unwrap();
             }
+            let plain = LayerId(s.execute("layer.new.layer", json!({"name": "plain"})).unwrap()["layer"].as_u64().unwrap());
+            s.edit("paint", |doc, _| {
+                doc.layer_mut(plain).unwrap().surface_mut().unwrap().fill_rect(AREA, &RED);
+                Ok(())
+            })
+            .unwrap();
             s.execute("select.rect", json!({"x": 25, "y": 25, "width": 10, "height": 10})).unwrap();
             let steps = s.active().unwrap().history.past_len();
             s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap();
-            let refused = s.execute(command, params.clone()).unwrap_err().to_string();
+            let mut params = params.clone();
+            params["layer"] = json!(id.0);
+            let refused = s.execute(command, params).unwrap_err().to_string();
             let expected = if locked { "is locked" } else { "rasterized" };
             assert!(refused.contains(expected), "{command} (locked: {locked}): {refused}");
             let st = s.active().unwrap();
