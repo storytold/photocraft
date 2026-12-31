@@ -1,6 +1,23 @@
 use photocraft_geom::Rect;
 use serde_json::json;
 
+#[test]
+fn a_visible_gray_mask_keeps_hard_edges_instead_of_sampling_hidden_rgb() {
+    let mut s = strip(8, &[[0.0; 3], [0.5; 3]]);
+    let rect = json!({"x":0,"y":0,"width":1,"height":1});
+    s.execute("select.rect", rect.clone()).unwrap();
+    s.execute("layer.layerMask.revealSelection", json!({})).unwrap();
+    s.execute("view.layerMask", json!({"mode":"gray"})).unwrap();
+    assert!(super::shown_gray(&s).is_some());
+    for cmd in ["select.grow", "select.similar"] {
+        s.execute("select.rect", rect.clone()).unwrap();
+        s.execute(cmd, json!({"tolerance":0,"antiAlias":true})).unwrap();
+        let mask = super::current_mask(&s.active().unwrap().doc).1;
+        assert_eq!(mask[0], 1.0);
+        assert_eq!(mask[1], 0.0);
+    }
+}
+
 fn compare_masks(s: &mut crate::Session, tolerance: u8) {
     let mask = |s: &crate::Session| super::current_mask(&s.active().unwrap().doc).1;
     for (cmd, contiguous) in [("select.grow", true), ("select.similar", false)] {

@@ -133,6 +133,11 @@ fn current_mask(doc: &Document) -> (Rect, Vec<f32>) {
 /// visible alpha, Quick Mask, or the active layer's mask. The Magic Wand selects from this
 /// so a white alpha stays one region instead of breaking up along the RGB underneath.
 fn shown_gray(s: &Session) -> Option<(Rect, Vec<[u8; 4]>)> {
+    let (area, surf) = shown_gray_surface(s)?;
+    Some((area, sel::rgba8_image(surf, area)))
+}
+
+fn shown_gray_surface(s: &Session) -> Option<(Rect, &Surface)> {
     let st = s.active()?;
     let doc = &st.doc;
     let area = doc.bounds();
@@ -153,7 +158,7 @@ fn shown_gray(s: &Session) -> Option<(Rect, Vec<[u8; 4]>)> {
     } else {
         return None;
     };
-    Some((area, sel::rgba8_image(surf, area)))
+    Some((area, surf))
 }
 
 /// 8-bit RGBA of the active layer (or the composite with `all_layers`) over the canvas. A layer
@@ -207,17 +212,6 @@ struct DocumentChannels {
 }
 
 impl DocumentChannels {
-    fn fringe_sample(&self, i: usize) -> [u8; 5] {
-        let start = i * self.channels;
-        let components = self.alpha.unwrap_or(self.channels);
-        let mut sample = [0, 0, 0, 0, 255];
-        sample[..components].copy_from_slice(&self.levels[start..start + components]);
-        if let Some(alpha) = self.alpha {
-            sample[4] = self.levels[start + alpha];
-        }
-        sample
-    }
-
     fn pixels(&self) -> sel::WandPixels<'_> {
         sel::WandPixels { area: self.area, data: &self.levels, channels: self.channels, alpha: self.alpha }
     }
@@ -245,7 +239,7 @@ enum WandPicture {
 /// The rest of the table keeps today's sampling, because that is what it says: RGB and Grayscale
 /// documents at 8, 16 and 32 bits, Lab and CMYK documents at 16 and 32 bits and Sample All Layers
 /// are all marked *not measured* there.
-fn wand_document_channels(s: &Session, all_layers: bool) -> Option<DocumentChannels> {
+fn wand_native_surface(s: &Session, all_layers: bool) -> Option<(Rect, &Surface)> {
     let d = s.active()?;
     if all_layers || d.doc.depth != photocraft_doc::SampleType::U8 || !matches!(d.doc.mode, photocraft_doc::ColorMode::Lab | photocraft_doc::ColorMode::Cmyk) {
         return None;
@@ -257,7 +251,12 @@ fn wand_document_channels(s: &Session, all_layers: bool) -> Option<DocumentChann
     if fmt.mode != d.doc.mode || fmt.sample != photocraft_doc::SampleType::U8 || fmt.channels() > sel::MAX_WAND_CHANNELS {
         return None;
     }
-    let area = d.doc.bounds();
+    Some((d.doc.bounds(), surf))
+}
+
+fn wand_document_channels(s: &Session, all_layers: bool) -> Option<DocumentChannels> {
+    let (area, surf) = wand_native_surface(s, all_layers)?;
+    let fmt = surf.format();
     let mut d =
         DocumentChannels { area, levels: sel::stored_levels_planes(surf, area), channels: fmt.channels(), alpha: fmt.alpha.then_some(fmt.channels() - 1) };
     if let Some(colors) = selected_wand_colors(s) {
@@ -894,7 +893,8 @@ fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
     let tolerance = f(p, "tolerance", 32.0);
     let tol = tolerance / 255.0;
     let all_layers = b(p, "sampleAllLayers", false);
-    let anti_alias = b(p, "antiAlias", false);
+    // Gray mask views have no measured soft edge. Never derive one from the hidden image.
+    let anti_alias = b(p, "antiAlias", false) && shown_gray_surface(s).is_none();
     let (area, mut px) = sample_pixels(s, all_layers, None)?;
     // A hidden RGB channel must not stop the region before the visible edge. The default
     // non-antialiased commands keep comparing the full picture.
@@ -962,11 +962,24 @@ fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
         let distance = wand_distance(s);
         let any_opacity = !all_layers && s.active().is_some_and(|d| d.active_layer.and_then(|id| d.doc.layer(id)).and_then(|l| l.surface()).is_some());
         drop(matcher);
-        let native = wand_document_channels(s, all_layers);
+        let native = wand_native_surface(s, all_layers);
+        let colors = selected_wand_colors(s);
         let bound = if native.is_some() { sel::WandBound::Below } else { sel::WandBound::AtMost };
         let sample = |i: usize| {
-            if let Some(d) = &native {
-                return d.fringe_sample(i);
+            // Only seeds and the one-pixel border need native levels. Read into a stack
+            // buffer instead of allocating another plane for the entire canvas.
+            if let Some((bounds, surf)) = native {
+                let mut pixel = [0.0; 5];
+                surf.read_pixel(bounds.x0 + (i % w) as i32, bounds.y0 + (i / w) as i32, &mut pixel);
+                let components = surf.channels() - usize::from(surf.format().alpha);
+                let mut sample = pixel.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+                let alpha = if surf.format().alpha { sample[components] } else { 255 };
+                sample[components..4].fill(0);
+                sample[4] = alpha;
+                if let Some(colors) = colors {
+                    keep_wand_colors(&mut sample, 5, components, colors);
+                }
+                return sample;
             }
             let [r, g, b, a] = px[i].map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
             [r, g, b, 0, a]
@@ -981,11 +994,13 @@ fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
                 continue;
             }
             let (x, y) = (i % w, i / w);
-            let neighbours = (y.saturating_sub(1)..=(y + 1).min(h - 1))
+            let mut neighbours = (y.saturating_sub(1)..=(y + 1).min(h - 1))
                 .flat_map(|row| (x.saturating_sub(1)..=(x + 1).min(w - 1)).map(move |col| row * w + col))
                 .filter(|&j| out[j] != 0.0)
-                .map(sample);
-            *value = fringe.coverage(sample(i), neighbours);
+                .peekable();
+            if neighbours.peek().is_some() {
+                *value = fringe.coverage(sample(i), neighbours.map(sample));
+            }
         }
         out = m;
     }
