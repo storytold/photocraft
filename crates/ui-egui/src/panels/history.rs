@@ -107,6 +107,8 @@ pub(crate) fn can_delete(app: &PhotocraftApp, key: &HistoryKey) -> bool {
     let Some(st) = app.session.active() else { return false };
     match *key {
         HistoryKey::Snapshot(id) => st.snapshots().iter().any(|snap| snap.id == id),
+        // An open Puppet or Perspective Warp refuses Delete State (`distort_ui::intercept`); a snapshot stays deletable.
+        HistoryKey::State(_) if crate::distort_ui::is_enabled(app, "history.deleteState") == Some(false) => false,
         HistoryKey::State(id) => match st.history.row_of(id) {
             None | Some(0) => false,
             Some(row) if row > st.history.past_len() => st.history.non_linear && app.session.is_enabled("history.deleteState"),
@@ -119,7 +121,7 @@ pub(crate) fn can_delete(app: &PhotocraftApp, key: &HistoryKey) -> bool {
 
 /// The footer buttons. They stay in place, as in the reference (#30375): with no document open all three show, greyed
 /// by the disabled panel, and the trash always shows, greyed while the current row is one it cannot delete ([`can_delete`]:
-/// only the first state, or a Type Mask being typed). With a snapshot selected it deletes that.
+/// only the first state, a Type Mask being typed, or a state while a warp is open). With a snapshot selected it deletes that.
 fn footer(app: &PhotocraftApp) -> HistoryFooter {
     let all = HistoryFooter::default().delete(true);
     if app.session.active().is_none() {

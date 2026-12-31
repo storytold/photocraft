@@ -6,6 +6,8 @@ use egui_kittest::Harness;
 use photocraft_doc::Document;
 use serde_json::{Value, json};
 
+use craft::ui::runtime::commands::CommandState;
+
 use crate::PhotocraftApp;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
@@ -80,6 +82,12 @@ fn undo_and_redo_step_an_open_pin_warp_not_the_document() {
     h.state_mut().run("edit.undo", json!({})).unwrap();
     h.state_mut().run("edit.redo", json!({})).unwrap();
     assert_eq!(pins(&h), 1);
+    // The History aliases of Undo and Redo are the same action.
+    assert!(enabled(&h, "history.undo"));
+    h.state_mut().run("history.undo", json!({})).unwrap();
+    assert_eq!(pins(&h), 0);
+    h.state_mut().run("history.redo", json!({})).unwrap();
+    assert_eq!(pins(&h), 1);
     assert_eq!(history(&h), before, "the document never moved");
 
     ui_call(&mut h, "edit.puppetWarp", json!({"ui": {"cancel": true}}));
@@ -134,9 +142,70 @@ fn undo_and_redo_step_an_open_perspective_warp_not_the_document() {
     assert_eq!(planes(&h), 0);
     h.state_mut().run("edit.redo", json!({})).unwrap();
     assert_eq!(planes(&h), 1);
+    // The History aliases of Undo and Redo are the same action.
+    assert!(enabled(&h, "history.undo"));
+    h.state_mut().run("history.undo", json!({})).unwrap();
+    assert_eq!(planes(&h), 0);
+    h.state_mut().run("history.redo", json!({})).unwrap();
+    assert_eq!(planes(&h), 1);
     assert_eq!(history(&h), before, "the document never moved");
 
     ui_call(&mut h, "edit.perspectiveWarp", json!({"ui": {"cancel": true}}));
     press(&mut h, Modifiers::COMMAND, Key::Z);
     assert_eq!(history(&h).0, before.0 - 1, "after the session Undo works on the document again");
+}
+
+/// A Curvature Pen path still being drawn waits under the warp: Undo is the session's.
+#[test]
+fn an_unfinished_pen_path_does_not_take_undo_from_an_open_warp() {
+    use crate::canvas::{ToolEvent, tool_event};
+    let mut h = harness();
+    h.state_mut().ui.tool = crate::Tool::CurvaturePen;
+    for (x, y) in [(20.0, 20.0), (80.0, 40.0), (140.0, 20.0)] {
+        tool_event(h.state_mut(), ToolEvent::Down { x, y, pressure: 1.0 }, Modifiers::NONE);
+        tool_event(h.state_mut(), ToolEvent::Up { x, y }, Modifiers::NONE);
+    }
+    let anchors = |h: &H| h.state().ui.pen.as_ref().map_or(0, |pen| pen.draft.knots.len());
+    assert_eq!(anchors(&h), 3);
+    ui_call(&mut h, "edit.puppetWarp", json!({}));
+    assert_eq!((enabled(&h, "edit.undo"), enabled(&h, "edit.redo")), (false, false), "nothing to step in a new session");
+
+    let edit = add_pin(&h);
+    crate::puppet_ui::session_apply(h.state_mut(), edit).unwrap();
+    h.run_steps(2);
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!((pins(&h), anchors(&h)), (0, 3), "Undo takes back the pin, not an anchor");
+}
+
+#[test]
+fn toggle_last_state_and_history_steps_are_refused_while_a_warp_is_open() {
+    const MOVES: [&str; 6] =
+        ["edit.toggleLastState", "history.stepBackward", "history.stepForward", "history.selectState", "history.selectSnapshot", "history.deleteState"];
+    for command in ["edit.puppetWarp", "edit.perspectiveWarp"] {
+        let mut h = harness();
+        ui_call(&mut h, command, json!({}));
+        let before = history(&h);
+        for id in MOVES {
+            assert!(!enabled(&h, id), "{id} is off while {command} is open");
+            let error = h.state_mut().run(id, json!({"state": 0})).unwrap_err();
+            assert!(error.to_string().contains("Commit or cancel the warp first"), "{id}: {error}");
+        }
+        assert_eq!(history(&h), before, "the document never moved under {command}");
+
+        // The History panel's menu and trash offer only what runs.
+        let panel_on = |h: &H, id: &str| {
+            let states = crate::panels::history_menu_ui::command_states(h.state());
+            states.iter().find(|(c, _)| c.id == id).is_some_and(|(_, state)| *state == CommandState::new().enabled(true))
+        };
+        for id in ["history.stepForward", "history.stepBackward", "history.deleteState"] {
+            assert!(!panel_on(&h, id), "the panel's {id} is off while {command} is open");
+        }
+        let key = crate::panels::history::current_key(h.state()).unwrap();
+        assert!(!crate::panels::history::can_delete(h.state(), &key), "the trash skips the current state while {command} is open");
+
+        ui_call(&mut h, command, json!({"ui": {"cancel": true}}));
+        assert!(enabled(&h, "history.stepBackward"), "History steps work again after {command} is cancelled");
+        assert!(panel_on(&h, "history.stepBackward"), "the panel's Step Backward is back after {command} is cancelled");
+        assert!(crate::panels::history::can_delete(h.state(), &key), "the trash works again after {command} is cancelled");
+    }
 }
