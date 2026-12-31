@@ -11,6 +11,7 @@ mod buffer_reuse;
 mod clarity_dehaze_tiles;
 mod clipped_pass_through_group;
 mod darker_lighter_levels;
+mod filter_layer_stack;
 mod hdr_pass_through;
 mod hostile;
 mod interrupt_surface;

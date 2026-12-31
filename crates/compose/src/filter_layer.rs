@@ -6,29 +6,26 @@
 //! the backdrop as it is.
 //!
 //! A filter reads a neighbourhood around each pixel, so a tile's result needs the composite beneath
-//! the layer past the tile's edges. The layers below it in its stack are composited again over the
-//! tile grown by the filter's reach (the whole canvas when the reach is not bounded), starting from
-//! the stack's starting backdrop repeated outward from its edges. Every stack that holds a filter
+//! the layer past the tile's edges. When a stack holds visible filter layers at its root,
+//! [`super::composite::composite_stack_at_with`] walks the stack backwards to compute the expanded
+//! rect each layer needs (clamped to the canvas) and then composites the stack in a single forward
+//! pass: every layer is composited once and every filter runs once, shrinking the working buffer
+//! down to the next layer's required rect as each filter finishes. Every stack that holds a filter
 //! layer starts from a backdrop that is the same everywhere: transparent in a group (a pass-through
 //! group renders isolated while a visible filter layer is among its own layers, see
-//! [`root_filter`]), the document's
-//! backdrop at the top level (which a [`crate::PrefixCache`] then does not shortcut). So the grown
-//! composite is what the neighbouring tiles hold, and a tiled render matches a whole one.
-//!
-//! Known limit: each level of filter layers inside another's input composites the layers beneath
-//! it again, so the work doubles with every level. Past [`MAX_NESTED`] levels the input beyond a
-//! tile is the stack's starting backdrop alone, and pixels within the deepest filters' reach of a
-//! tile edge can differ from a whole-canvas render (docs/filter-layers.md).
+//! [`root_filter`]), the document's backdrop at the top level (which a [`crate::PrefixCache`] then
+//! does not shortcut). So the grown composite is what the neighbouring tiles hold, and a tiled
+//! render matches a whole one for any number of stacked filter layers in O(N) work.
 
-use std::cell::Cell;
 use std::sync::OnceLock;
 
 use photocraft_doc::{Document, FilterLayer, Layer, LayerContent};
+use photocraft_geom::Rect;
 
-use super::composite::{adjustment_quantum, blend_adjusted_with, composite_stack_at_with};
+use super::composite::adjustment_quantum;
 use super::ctx::Ctx;
 use super::extents::{mask_vals, recycle_mask};
-use super::{Buffer, BufferAlloc, advanced};
+use super::{Buffer, BufferAlloc};
 
 /// Runs a filter layer's filter for the compositor.
 pub trait FilterLayerRenderer: Send + Sync {
@@ -103,174 +100,104 @@ pub(crate) fn root_filter(layers: &[Layer]) -> bool {
     layers.iter().any(|l| l.visible && is_filter(l))
 }
 
-/// The stack a filter layer sits in, as the compositor reached it.
-#[derive(Clone, Copy)]
-pub(crate) struct Stack<'a> {
-    /// The layers below the filter layer in its stack, bottom first.
-    pub below: &'a [Layer],
-    /// The backdrop the stack started from, before any of its layers.
-    pub start: &'a Buffer,
-    pub scope: advanced::Scope,
+/// The input rect `filter` needs to produce exact output over `out` on `canvas`.
+pub(crate) fn input_rect(filter: &FilterLayer, out: Rect, canvas: Rect) -> Rect {
+    if out.is_empty() {
+        return out;
+    }
+    let Some(renderer) = RENDERER.get().copied() else {
+        return out;
+    };
+    let wide = match renderer.reach(filter, canvas) {
+        Some(m) => out.inflate(m.max(0)).intersect(&canvas),
+        None => canvas,
+    };
+    wide.union(&out)
 }
 
-thread_local! {
-    /// Filter layers whose input is being composited on this thread, one inside another's. Every
-    /// render of a tile starts from 0 ([`from_top`]): a thread waiting inside a filter's input can
-    /// run another tile's rayon job, which must not inherit the count.
-    static NESTED: Cell<u32> = const { Cell::new(0) };
-}
+/// Recycles a mask buffer if dropped before being handed off.
+struct MaskGuard(Option<Vec<f32>>);
 
-/// Past this many filter layers inside one another's input, a filter's input beyond the tile is
-/// the stack's starting backdrop alone: each level composites the layers beneath it again, so the
-/// work doubles with each level. A deeper filter can then differ from a whole-canvas render within
-/// its reach of a tile edge (the module's known limit).
-const MAX_NESTED: u32 = 4;
-
-/// Sets [`NESTED`] to `value` and puts the previous value back when dropped, also on unwind.
-struct Nesting(u32);
-
-impl Nesting {
-    fn set(value: u32) -> Self {
-        Self(NESTED.with(|n| n.replace(value)))
+impl MaskGuard {
+    fn take(&mut self) -> Option<Vec<f32>> {
+        self.0.take()
     }
 }
 
-impl Drop for Nesting {
+impl Drop for MaskGuard {
     fn drop(&mut self) {
-        NESTED.with(|n| n.set(self.0));
+        recycle_mask(self.0.take());
     }
 }
 
-/// Runs `f`, the render of a tile, band or document, with no filter layer input being composited
-/// on this thread, then restores the count (also on unwind). A tile's render must not depend on
-/// which thread runs it.
-pub(crate) fn from_top<R>(f: impl FnOnce() -> R) -> R {
-    let _top = Nesting::set(0);
-    f()
+/// Output of [`prepare_with`]: the shrunk backdrop, the filter's result over `out_rect` (when the
+/// layer is active), and its mask values over `out_rect`.
+pub(crate) struct Prepared {
+    pub backdrop: Buffer,
+    pub filtered: Option<Buffer>,
+    pub mask: Option<Vec<f32>>,
 }
 
-/// Composite the filter layer `layer` (with the layers `clipped` to it) onto `backdrop`, which holds
-/// `stack.below` composited over `stack.start`. With `own_result`, returns the layer's own result
-/// (the filtered backdrop, before the clipped layers and before it is mixed in), which Blend If
-/// judges "This Layer" by; `None` when the layer is skipped (fully masked or transparent).
-pub(crate) fn composite_with<A: BufferAlloc>(
+/// Run the filter layer `layer` on `backdrop` (which holds the composite beneath it over at least
+/// `input_rect(filter, out_rect, cx.canvas)`), returning the backdrop cropped to `out_rect`, the
+/// filter's result over `out_rect` (or `None` when the layer is skipped or leaves the backdrop
+/// unchanged with no visible clipped layers), and the layer's mask values over `out_rect`.
+pub(crate) fn prepare_with<A: BufferAlloc>(
     layer: &Layer,
     clipped: &[Layer],
-    stack: Stack<'_>,
-    backdrop: &mut Buffer,
+    backdrop: Buffer,
+    out_rect: Rect,
     cx: &Ctx,
-    own_result: bool,
     alloc: &A,
-) -> Result<Option<Buffer>, A::Error> {
-    let LayerContent::Filter(filter) = &layer.content else { return Ok(None) };
-    let rect = backdrop.rect;
-    if rect.is_empty() {
-        return Ok(None);
+) -> Result<Prepared, A::Error> {
+    let LayerContent::Filter(filter) = &layer.content else {
+        let backdrop = if backdrop.rect == out_rect { backdrop } else { crop_with(&backdrop, out_rect, alloc)? };
+        return Ok(Prepared { backdrop, filtered: None, mask: None });
+    };
+    if out_rect.is_empty() {
+        let backdrop = if backdrop.rect == out_rect { backdrop } else { alloc.filled(out_rect, [0.0; 4])? };
+        return Ok(Prepared { backdrop, filtered: None, mask: None });
     }
     let opacity = layer.opacity * layer.fill_opacity;
-    let mv = mask_vals(layer, rect, cx);
-    if mv.as_ref().is_some_and(|values| values.iter().all(|&value| opacity * value <= 0.0)) {
-        recycle_mask(mv);
-        return Ok(None);
+    let mut mv = MaskGuard(mask_vals(layer, out_rect, cx));
+    if mv.0.as_ref().is_some_and(|values| values.iter().all(|&value| opacity * value <= 0.0)) {
+        let backdrop = if backdrop.rect == out_rect { backdrop } else { crop_with(&backdrop, out_rect, alloc)? };
+        return Ok(Prepared { backdrop, filtered: None, mask: None });
     }
-    let filtered = match RENDERER.get().copied().map(|renderer| filtered_with(filter, renderer, stack, backdrop, cx, alloc)) {
-        Some(Ok(Some(filtered))) => filtered,
+    let raw_out = RENDERER.get().copied().and_then(|renderer| renderer.apply(filter, &backdrop, cx.canvas));
+    // Shrink the backdrop to `out_rect` and drop the wider input before allocating blend buffers.
+    let next = if backdrop.rect == out_rect { backdrop } else { crop_with(&backdrop, out_rect, alloc)? };
+    let filtered = match raw_out {
+        Some(out) => {
+            let mut filtered = if out.rect == out_rect {
+                out
+            } else if out.rect.contains_rect(&out_rect) {
+                crop_with(&out, out_rect, alloc)?
+            } else {
+                let mut f = alloc.clone(&next)?;
+                paste(&out, &mut f);
+                f
+            };
+            // An integer document clips a filter's result as storing it on a layer would, before it
+            // is mixed in; sharpening and noise go past 0..1.
+            if adjustment_quantum(cx.depth).is_some() {
+                for v in filtered.px.as_flattened_mut() {
+                    *v = v.clamp(0.0, 1.0);
+                }
+            }
+            filtered
+        }
         // The filter didn't run: its result is the backdrop. Without clipped layers to show on it,
         // that changes nothing.
-        None | Some(Ok(None)) if !clipped.iter().any(|c| c.visible) => {
-            recycle_mask(mv);
-            return own_result.then(|| alloc.clone(backdrop)).transpose();
-        }
-        None | Some(Ok(None)) => match alloc.clone(backdrop) {
-            Ok(unchanged) => unchanged,
-            Err(e) => {
-                recycle_mask(mv);
-                return Err(e);
-            }
-        },
-        Some(Err(e)) => {
-            recycle_mask(mv);
-            return Err(e);
-        }
+        None if !clipped.iter().any(|c| c.visible) => return Ok(Prepared { backdrop: next, filtered: None, mask: None }),
+        None => alloc.clone(&next)?,
     };
-    let own = if own_result {
-        match alloc.clone(&filtered) {
-            Ok(own) => Some(own),
-            Err(e) => {
-                recycle_mask(mv);
-                return Err(e);
-            }
-        }
-    } else {
-        None
-    };
-    blend_adjusted_with(layer, clipped, filtered, mv, backdrop, cx, alloc)?;
-    Ok(own)
-}
-
-/// The filter's result over the tile `backdrop.rect`, or `None` when the renderer leaves the
-/// backdrop unchanged.
-fn filtered_with<A: BufferAlloc>(
-    filter: &FilterLayer,
-    renderer: &dyn FilterLayerRenderer,
-    stack: Stack<'_>,
-    backdrop: &Buffer,
-    cx: &Ctx,
-    alloc: &A,
-) -> Result<Option<Buffer>, A::Error> {
-    let input = input_with(filter, renderer, stack, backdrop, cx, alloc)?;
-    let Some(mut out) = renderer.apply(filter, &input, cx.canvas) else { return Ok(None) };
-    // An integer document clips a filter's result as storing it on a layer would, before it is
-    // mixed in; sharpening and noise go past 0..1.
-    if adjustment_quantum(cx.depth).is_some() {
-        for v in out.px.as_flattened_mut() {
-            *v = v.clamp(0.0, 1.0);
-        }
-    }
-    let mut filtered = alloc.clone(backdrop)?;
-    paste(&out, &mut filtered);
-    Ok(Some(filtered))
-}
-
-/// The composite beneath the filter layer over the tile `backdrop.rect` grown by the filter's reach
-/// (within the canvas); the tile itself is `backdrop`.
-fn input_with<A: BufferAlloc>(
-    filter: &FilterLayer,
-    renderer: &dyn FilterLayerRenderer,
-    stack: Stack<'_>,
-    backdrop: &Buffer,
-    cx: &Ctx,
-    alloc: &A,
-) -> Result<Buffer, A::Error> {
-    let rect = backdrop.rect;
-    let wide = match renderer.reach(filter, cx.canvas) {
-        Some(m) => rect.inflate(m.max(0)).intersect(&cx.canvas),
-        None => cx.canvas,
-    };
-    if rect.contains_rect(&wide) {
-        return alloc.clone(backdrop);
-    }
-    let wide = wide.union(&rect);
-    let mut input = alloc.filled(wide, [0.0; 4])?;
-    extend_from(stack.start, &mut input);
-    let nested = NESTED.with(Cell::get);
-    if nested < MAX_NESTED {
-        let _deeper = Nesting::set(nested + 1);
-        composite_stack_at_with(stack.below, &mut input, cx, stack.scope, alloc)?;
-        // A spatial adjustment beneath (Clarity and Dehaze) is exact only a margin inside the tile's
-        // edges, and the wider composite is exact as far as the filter reads.
-        if super::render::spatial_margin_in(stack.below) > 0 {
-            return Ok(input);
-        }
-    }
-    // The tile holds what the stack composited there; only the margin is recomposited.
-    paste(backdrop, &mut input);
-    Ok(input)
+    Ok(Prepared { backdrop: next, filtered: Some(filtered), mask: mv.take() })
 }
 
 /// Fill `out` from `start`, each pixel from the nearest pixel of `start` (its edge pixels repeated
 /// outward).
-fn extend_from(start: &Buffer, out: &mut Buffer) {
+pub(crate) fn extend_from(start: &Buffer, out: &mut Buffer) {
     let s = start.rect;
     let w = out.rect.width() as usize;
     if s.is_empty() || w == 0 {
@@ -283,6 +210,13 @@ fn extend_from(start: &Buffer, out: &mut Buffer) {
             *p = start.get(x, y);
         }
     }
+}
+
+/// Copy the sub-rectangle `rect` out of `src` into a newly allocated buffer.
+pub(crate) fn crop_with<A: BufferAlloc>(src: &Buffer, rect: Rect, alloc: &A) -> Result<Buffer, A::Error> {
+    let mut out = alloc.filled(rect, [0.0; 4])?;
+    paste(src, &mut out);
+    Ok(out)
 }
 
 /// Copy the pixels of `src` that lie inside `dst` into it.
