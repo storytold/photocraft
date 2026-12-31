@@ -17,7 +17,7 @@ mod screen;
 #[cfg(test)]
 mod tests;
 
-use crate::fxutil::{MAXC, cell_point, native, ncol, rgba, set_rgba, subtractive, via_rgb, xy};
+use crate::fxutil::{MAXC, cell_point, native, ncol, subtractive, via_rgb, xy};
 use crate::image::Image;
 use crate::noise::hash01;
 use crate::{Ctx, MezzotintType};
@@ -258,16 +258,16 @@ pub(crate) fn mezzo_threshold(kind: MezzotintType, x: i32, y: i32, c: u32, seed:
 pub(crate) fn mezzotint(src: &Image, out: Rect, ctx: &Ctx, kind: MezzotintType, seed: u32) -> Vec<f32> {
     let n = src.ch;
     let cc = ncol(ctx, n);
-    let rgb = via_rgb(ctx);
+    let lab = via_rgb(ctx);
     let mut res = src.crop(out);
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
-        if rgb {
-            let mut c = rgba(ctx, px);
-            for (k, v) in c.iter_mut().enumerate().take(3) {
-                *v = if *v > mezzo_threshold(kind, x, y, k as u32, seed) { 1.0 } else { 0.0 };
+        if lab {
+            // Lab thresholds L, a and b directly to their two stored extremes using one shared value (#30873).
+            let t = mezzo_threshold(kind, x, y, 0, seed);
+            for v in px.iter_mut().take(cc) {
+                *v = if *v > t { 1.0 } else { 0.0 };
             }
-            set_rgba(ctx, px, c);
         } else {
             for (k, v) in px.iter_mut().enumerate().take(cc) {
                 *v = if *v > mezzo_threshold(kind, x, y, k as u32, seed) { 1.0 } else { 0.0 };
