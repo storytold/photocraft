@@ -2110,8 +2110,8 @@ impl Session {
         // the canvas, which Trim then refuses (#26687).
         // Merge Channels too: it refuses its sources in the command, and closes nothing when it does (#32099).
         let requires_pixels = crate::filters::requires_pixels(id);
-        // Minimum too: a piece cut away can leave its layer empty only once placed, which it then refuses (#30898).
-        let minimum = id == crate::filters::MINIMUM_ID;
+        // A cut piece can leave its layer empty only once placed (#30898, #31300).
+        let empty_message = crate::filters::empty_paint_rollback(self, id);
         // Posterize, Selective Color and Threshold: a piece dropped beside the canvas can leave its layer empty (#25893, #34355).
         let adjustment = matches!(id, crate::adjust_cmds::POSTERIZE_ID | crate::adjust_cmds::SELECTIVE_COLOR_ID | crate::adjust_cmds::THRESHOLD_ID);
         // Displace too, for its refusal of a map file that is not 8 bits per channel (#29512), which
@@ -2131,7 +2131,7 @@ impl Session {
             || id == "image.trim"
             || id == "channel.merge"
             || requires_pixels
-            || minimum
+            || empty_message.is_some()
             || adjustment
             || id == "filter.distort.displace"
             || crate::video_cmds::PIXEL_CHECKED_IDS.contains(&id)
@@ -2172,9 +2172,9 @@ impl Session {
                 Err(EngineError::Other(format!("`{id}` failed with an internal error (logged)")))
             });
         if let Err(error) = &result
-            && (!(requires_pixels || minimum)
+            && (!(requires_pixels || empty_message.is_some())
                 || matches!(error, EngineError::Other(why) if (requires_pixels && why == crate::filters::SELECTED_AREA_EMPTY)
-                    || (minimum && why == crate::filters::MINIMUM_EMPTY)))
+                    || empty_message == Some(why.as_str())))
             && let Some((index, state, action_history)) = checkpoint
             && self.docs.get(index).is_some_and(|current| current.doc.id == state.doc.id)
         {
