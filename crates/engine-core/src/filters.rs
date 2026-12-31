@@ -190,8 +190,8 @@ fn plain_params(id: &str, p: &Value) -> Option<FilterParams> {
             threshold: f(p, "threshold", 0.0).clamp(0.0, 255.0),
         },
         "filter.sharpen.smartSharpen" => FilterParams::SmartSharpen {
-            amount: f(p, "amount", 100.0).clamp(1.0, 500.0),
-            radius: f(p, "radius", 1.0).clamp(0.1, 64.0),
+            amount: f(p, "amount", 100.0).clamp(0.0, 500.0),
+            radius: f(p, "radius", 1.0).clamp(0.0, 64.0),
             reduce_noise: f(p, "reduceNoise", 10.0).clamp(0.0, 100.0),
         },
         "filter.other.highPass" => FilterParams::HighPass { radius: f(p, "radius", 10.0).clamp(0.1, 1000.0) },
@@ -1332,7 +1332,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "filter.sharpen.smartSharpen",
             "Smart Sharpen…",
             ["Filter", "Sharpen"],
-            r##"{"amount":1..500=100,"radius":0.1..64=1,"reduceNoise":0..100=10}"##
+            r##"{"amount":0..500=100,"radius":0..64=1,"reduceNoise":0..100=10}"##
         ),
         filter_cmd!(
             "filter.noise.addNoise",

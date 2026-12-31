@@ -80,13 +80,14 @@ fn run_unsharp(
         return None;
     }
     let (amount, threshold) = (amount / 100.0, threshold / 255.0);
-    run_with_kernel(src, out, ctx, radius, kernel, ctl, |original, blurred| {
+    let combine = |original: f32, blurred: f32| {
         let difference = original - blurred;
         if difference.abs() + 1e-6 >= threshold { original + amount * difference } else { original }
-    })
+    };
+    run_with_kernel(src, out, ctx, radius, kernel, ctl, Some(combine))
 }
 
-pub(super) fn run_with(src: &Image, out: Rect, ctx: &Ctx, radius: f32, ctl: &Interrupt, combine: impl Fn(f32, f32) -> f32) -> Option<Vec<f32>> {
+pub(super) fn run_with(src: &Image, out: Rect, ctx: &Ctx, radius: f32, ctl: &Interrupt, combine: Option<impl Fn(f32, f32) -> f32>) -> Option<Vec<f32>> {
     run_with_kernel(src, out, ctx, radius, super::gaussian_kernel, ctl, combine)
 }
 
@@ -97,7 +98,7 @@ fn run_with_kernel(
     radius: f32,
     kernel: fn(f32) -> Vec<f32>,
     ctl: &Interrupt,
-    combine: impl Fn(f32, f32) -> f32,
+    combine: Option<impl Fn(f32, f32) -> f32>,
 ) -> Option<Vec<f32>> {
     if ctl.cancelled() || radius.is_nan() || radius > MAX_RADIUS || !valid_area(out) || !valid_area(src.rect) {
         return None;
@@ -112,10 +113,20 @@ fn run_with_kernel(
     if out.is_empty() {
         return Some(Vec::new());
     }
-    let kernel = kernel(radius);
-    let r = kernel.len() / 2;
     let (ow, oh) = (out.width() as usize, out.height() as usize);
     let row_len = ow.checked_mul(n)?;
+    let Some(combine) = combine else {
+        let mut result = zeros(row_len.checked_mul(oh)?)?;
+        for (y, row) in (out.y0..out.y1).zip(result.chunks_exact_mut(row_len)) {
+            if ctl.cancelled() {
+                return None;
+            }
+            read_row(src, out.x0, out.x1, y, row)?;
+        }
+        return Some(result);
+    };
+    let kernel = kernel(radius);
+    let r = kernel.len() / 2;
     let th = oh.checked_add(2 * r)?;
     let ww = ow.checked_add(2 * r)?;
     let pass = Pass { src, out, ctx, kernel: &kernel, ctl, n, row_len };
