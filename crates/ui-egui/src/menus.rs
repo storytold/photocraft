@@ -233,6 +233,9 @@ mod appearance_menu_trials;
 mod open_recent_position_tests;
 
 #[cfg(test)]
+mod file_menu_package_block_tests;
+
+#[cfg(test)]
 mod dynamic_text_menu_tests;
 
 #[cfg(test)]

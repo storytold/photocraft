@@ -6,7 +6,7 @@ use serde_json::json;
 use super::*;
 
 /// The ids of the top-level `File` entries `ui.menu.list` returns; a separator is `"---"`.
-fn file_list(app: &mut PhotocraftApp, ctx: &egui::Context) -> Vec<String> {
+pub(super) fn file_list(app: &mut PhotocraftApp, ctx: &egui::Context) -> Vec<String> {
     let (req, _rx) = crate::control::ControlRequest::new("ui.menu.list", json!({}));
     let reply = match crate::control::handle(app, ctx, &req) {
         crate::control::Reply::Done(v) => v,
