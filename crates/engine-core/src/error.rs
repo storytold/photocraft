@@ -239,6 +239,19 @@ pub fn io_open_error(name: &str, error: photocraft_io::IoError) -> EngineError {
     }
 }
 
+/// The message for a `.raw` file the camera raw reader refused, for opens without the GUI (CLI and
+/// automation, #29381): a raw file without a header, whose bytes don't say its size, opens only through
+/// `file.openAs` with the size given. `None` for any other failure, and for other names. The app's
+/// File › Open asks in Raw Options instead.
+pub fn headerless_raw_error(name: &str, error: &photocraft_io::IoError) -> Option<String> {
+    let raw_name = std::path::Path::new(name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("raw"));
+    (raw_name && matches!(error, photocraft_io::IoError::Raw(photocraft_raw::RawError::NotRaw))).then(|| {
+        format!(
+            "{name}: not a camera raw file. A raw file without a header needs its width and height: open it with file.openAs and \"as\": \"raw\", \"width\" and \"height\""
+        )
+    })
+}
+
 /// [`io_open_error`] for Open As: `name` is the real file name and `as_ext` the format asked for,
 /// so a file that cannot be read as it says so instead of naming a made-up `<stem>.<as>` file.
 pub(crate) fn io_open_as_error(name: &str, as_ext: &str, error: photocraft_io::IoError) -> EngineError {
@@ -263,6 +276,19 @@ impl From<photocraft_raster::AllocationError> for EngineError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #29381: the hint is only for a `.raw` file the camera raw reader refused as not being one.
+    #[test]
+    fn the_headerless_raw_hint_is_only_for_a_raw_name_that_is_not_a_camera_raw() {
+        use photocraft_io::IoError;
+        let not_raw = || IoError::Raw(photocraft_raw::RawError::NotRaw);
+        let message = headerless_raw_error("ramp16.RAW", &not_raw()).unwrap();
+        assert!(message.starts_with("ramp16.RAW: not a camera raw file. ") && message.contains("width and height"), "{message}");
+        assert!(message.contains("file.openAs and \"as\": \"raw\""), "{message}");
+        assert_eq!(headerless_raw_error("a.dng", &not_raw()), None);
+        assert_eq!(headerless_raw_error("a.raw", &IoError::Raw(photocraft_raw::RawError::Malformed("cut".into()))), None);
+        assert_eq!(headerless_raw_error("a.raw", &IoError::Read("gone".into())), None);
+    }
 
     fn hard(free_memory: Option<u64>) -> EngineError {
         EngineError::PsdHardBudget { name: "big.psd".into(), required: 9000, limit: 4000, free_memory }

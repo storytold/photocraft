@@ -39,6 +39,8 @@ photocraft-text = { workspace = true }
 craft-font-manager = { workspace = true }
 photocraft-vector = { workspace = true }
 photocraft-io = { workspace = true }
+# Tells a `.raw` file the camera raw reader refused from one it read (#29381).
+photocraft-raw = { workspace = true }
 craft-xml = { workspace = true }
 roxmltree = "0.21"
 craft-psd = { workspace = true }

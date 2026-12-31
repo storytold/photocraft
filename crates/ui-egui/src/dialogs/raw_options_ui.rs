@@ -116,6 +116,38 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Re
     Some(Ok(json!({"rawOptions": true})))
 }
 
+/// File › Open of one `.raw` file without a header (#29381): no reader recognises its bytes, so Raw
+/// Options asks how to read it, as Open As does, and OK runs `file.openAs` with `"as": "raw"`. Returns
+/// false, having done nothing, for every other file, which opens as before: a camera raw, bytes of
+/// another known format, another extension, a file of 0 or 1 byte or one that can't be read.
+pub(crate) fn open_headerless(app: &mut PhotocraftApp, path: &str) -> bool {
+    let file = std::path::Path::new(path);
+    if !file.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("raw")) {
+        return false;
+    }
+    let Ok((head, len)) = photocraft_format::read_head(file, HEAD) else { return false };
+    let name = crate::file_open::display_name(path);
+    if !headerless(&name, &head, len) || is_open(app) || app.raw_options_check.is_some() {
+        return false;
+    }
+    // File › Open shows a file that is already open rather than reading it again.
+    if !app.show_if_open(path) {
+        open(app, json!({"path": path, "as": "raw"}), &name, len);
+    }
+    true
+}
+
+/// Whether the file `name` of `len` bytes starting with `head` is a raw file without a header: one the
+/// open would hand to the camera raw reader by its extension alone, which refuses it. A file longer than
+/// `head` that starts like a ZIP, gzip or TIFF container is left to the open, which reads all of it.
+fn headerless(name: &str, head: &[u8], len: u64) -> bool {
+    let container = [&b"PK"[..], b"\x1f\x8b", b"II", b"MM"].iter().any(|sig| head.starts_with(sig));
+    len >= 2
+        && !(container && len > head.len() as u64)
+        && !photocraft_io::raw::is_raw(head)
+        && matches!(photocraft_formats::detect(name, head), Some(photocraft_formats::Format::Raw))
+}
+
 /// The bytes read on the UI thread to tell a camera raw: every signature, and the whole structure of the
 /// TIFF-based ones that keep it at the start of the file.
 const HEAD: u64 = 1 << 20;

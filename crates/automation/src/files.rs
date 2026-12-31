@@ -32,8 +32,17 @@ pub fn open_bytes_with_options(name: &str, bytes: &[u8], opts: &photocraft_io::I
         }
         return Ok(Opened { warnings: photocraft_io::open_warnings(&document), document, source_read_only: false });
     }
-    let r = photocraft_io::import_with_options(name, bytes, opts)?;
+    let r = photocraft_io::import_with_options(name, bytes, opts).map_err(|e| import_error(name, e))?;
     Ok(Opened { document: r.document, warnings: r.warnings, source_read_only: r.source_read_only })
+}
+
+/// An import failure, with a `.raw` file the camera raw reader refused explained: without a header
+/// it opens through `file.openAs` with its size (#29381).
+fn import_error(name: &str, error: photocraft_io::IoError) -> AutomationError {
+    match photocraft_engine::error::headerless_raw_error(name, &error) {
+        Some(message) => AutomationError::Other(message),
+        None => error.into(),
+    }
 }
 
 /// Open a document from disk. Directory bundles and `.pcraft` ZIPs load
@@ -70,7 +79,7 @@ pub(crate) fn open_with_raw_source(
         }
         .map_err(|e| match e {
             photocraft_io::IoError::Read(msg) => AutomationError::Io(msg),
-            e => e.into(),
+            e => import_error(&name, e),
         })?;
         Ok((Opened { document: r.document, warnings: r.warnings, source_read_only: r.source_read_only }, source))
     }
