@@ -130,6 +130,79 @@ fn layers(h: &H, doc: usize) -> usize {
 }
 
 #[test]
+fn a_file_dropped_on_another_artboard_is_centred_on_the_active_one() {
+    check_artboard_drop(false);
+}
+
+#[test]
+fn a_browser_file_drop_keeps_the_artboard_active_at_the_drop_while_its_bytes_are_read() {
+    check_artboard_drop(true);
+}
+
+/// Measured in the reference application (#22469): a file dropped on one board, or between two, is centred on the active
+/// one, above the active layer.
+fn check_artboard_drop(browser: bool) {
+    let (dir, file) = png_file(if browser { "artboard-browser" } else { "artboard-desktop" });
+    let mut h = harness(1);
+    let mut board = |name, rect| {
+        let result = h.state_mut().run("layer.new.artboard", json!({"rect": rect, "name": name})).unwrap();
+        photocraft_doc::LayerId(result["layer"].as_u64().unwrap())
+    };
+    let other = board("Left", [20, 20, 120, 150]);
+    let target = board("Right", [160, 20, 150, 170]);
+    // Two layers on the active board, the lower one active: the file goes between them.
+    let mut layer = |params| photocraft_doc::LayerId(h.state_mut().run("layer.new.layer", params).unwrap()["layer"].as_u64().unwrap());
+    let lower = layer(json!({}));
+    let upper = layer(json!({}));
+    h.state_mut().run("layer.select", json!({"layer": lower.0})).unwrap();
+    h.run_steps(6);
+    assert_eq!(h.state().session.active().unwrap().doc.artboard_of(lower), Some(target));
+
+    // Over the board that is not active.
+    let at = crate::canvas::testing::to_screen(h.state(), if browser { [22.0, 125.0] } else { [75.0, 125.0] });
+    if browser {
+        h.state_mut().run("prefs.set", json!({"path": "general.alwaysCreateSmartObjectsWhenPlacing", "value": false})).unwrap();
+        let inbox: crate::PlaceInbox = Default::default();
+        h.state_mut().services.place_inbox = Some(inbox.clone());
+        h.event(egui::Event::PointerMoved(at));
+        h.step();
+        let ctx = h.ctx.clone();
+        let (places, destination) = h.state_mut().dropped_on_canvas(&ctx, &["photo.png".to_owned()]);
+        assert_eq!(places, [true]);
+        assert!(matches!(destination, Some(crate::file_open::CanvasDropTarget::Artboard(id)) if id == target));
+        let doc = h.state().session.active().unwrap().doc.id;
+        h.state_mut().run("layer.select", json!({"layer": other.0})).unwrap();
+        h.step();
+        inbox.lock().unwrap().push((doc, "photo.png".into(), std::fs::read(&file).unwrap(), destination));
+    } else {
+        drop_at(&mut h, &file, at);
+    }
+    step_until(&mut h, |h| h.state().session.active().unwrap().active_layer != Some(if browser { other } else { lower }));
+    let st = h.state().session.active().unwrap();
+    let id = st.active_layer.expect("the drop places a layer");
+    let placed = st.doc.layer(id).unwrap();
+    assert_eq!(placed.name, "photo");
+    assert_eq!(doc_names(&h), ["doc-1.png"]);
+    let bounds = photocraft_compose::layer_bounds(placed, st.doc.bounds());
+    let rect = st.doc.layer(target).unwrap().artboard().unwrap().rect;
+    assert!(
+        (bounds.x0 + bounds.x1 - rect.x0 - rect.x1).abs() <= 2 && (bounds.y0 + bounds.y1 - rect.y0 - rect.y1).abs() <= 2,
+        "the placed image is centred on the board {rect:?}, got {bounds:?}"
+    );
+    assert_eq!(st.doc.artboard_of(id), Some(target), "the file goes to the board active at the drop");
+    let order: Vec<_> = st.doc.layer(target).unwrap().children().unwrap().iter().map(|l| l.id).collect();
+    let want = if browser { [lower, upper, id] } else { [lower, id, upper] };
+    assert_eq!(order, want, "above the active layer, or on top of a board left meanwhile");
+
+    crate::transform_tool::commit(h.state_mut());
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    let st = h.state().session.active().unwrap();
+    assert!(st.doc.layer(id).is_none(), "one undo removes the placed layer");
+    assert!(st.doc.layer(target).is_some() && st.doc.layer(other).is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_file_dropped_on_another_arranged_pane_is_placed_in_that_pane_s_document() {
     let (dir, file) = png_file("tile");
     let mut h = harness(2);
@@ -284,14 +357,15 @@ fn a_file_dropped_on_an_embedded_floating_document_canvas_is_placed_in_that_docu
     assert_eq!(h.state().session.active_index(), Some(0));
 
     let win_id = h.state().ui.document_windows.floating[0].0.id;
-    let host = crate::canvas::document_display::CanvasHost { idx: 1, window: Some(win_id) };
+    let doc2 = h.state().session.documents()[1].doc.id;
+    let host = crate::canvas::document_display::CanvasHost { idx: 1, window: Some(win_id), view: crate::state::ViewKey::first(doc2).view };
     let canvas = craft::ui::canvas::ToolHost::shown_space(&ctx, host.canvas_id()).expect("floating canvas is shown").view.rect;
 
     // Web builds route through `dropped_on_canvas`: hovering/dropping on the floating canvas
     // must classify as placement and activate that floating document before reading `active()`.
     h.event(egui::Event::PointerMoved(canvas.center()));
     h.step();
-    assert_eq!(h.state_mut().dropped_on_canvas(&ctx, &["probe.png".to_string()]), vec![true]);
+    assert_eq!(h.state_mut().dropped_on_canvas(&ctx, &["probe.png".to_string()]).0, vec![true]);
     assert_eq!(h.state().session.active_index(), Some(1));
 
     crate::menus::invoke(h.state_mut(), &ctx, "document.activate", json!({"document": 0})).unwrap();
@@ -347,7 +421,7 @@ fn a_file_dropped_on_a_native_floating_document_window_places_on_its_canvas_and_
         let id = viewport.ids.this;
         let (input, infos_snapshot) = {
             let mut h = render_host.borrow_mut();
-            let pos = viewport.builder.position.unwrap_or(egui::pos2(120.0, 90.0));
+            let pos = viewport.builder.position.unwrap_or(egui::pos2(1320.0, 90.0));
             let size = viewport.builder.inner_size.unwrap_or(vec2(500.0, 400.0));
             let rect = *h.windows.entry(id).or_insert_with(|| egui::Rect::from_min_size(pos, size));
             let infos = h.infos();
@@ -380,7 +454,14 @@ fn a_file_dropped_on_a_native_floating_document_window_places_on_its_canvas_and_
         use craft::window::policy::{CaptionFamily, Captions, Decision, Desktop, DesktopKind, Frame};
         let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout: craft::window::Layout::default() });
         let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
-        PhotocraftApp::setup_window(&cc.egui_ctx, crate::theme::AppTheme::pro(), Decision { frame, overridden: None, desktop }, None);
+        PhotocraftApp::setup_window_with_preferences(
+            &cc.egui_ctx,
+            crate::theme::AppTheme::pro(),
+            Decision { frame, overridden: None, desktop },
+            None,
+            &photocraft_engine::prefs::Interface::default(),
+            Arc::new(craft::window::system::NoWindows),
+        );
         cc.egui_ctx.set_embed_viewports(false);
         let cursor_host = Rc::clone(&cursor_host);
         let services = crate::Services {
@@ -394,7 +475,7 @@ fn a_file_dropped_on_a_native_floating_document_window_places_on_its_canvas_and_
         app.run("file.new", json!({"width": 320, "height": 240, "name": "doc-1.png"})).unwrap();
         app.run("file.new", json!({"width": 320, "height": 240, "name": "doc-2.png"})).unwrap();
         let doc2 = app.session.documents()[1].doc.id;
-        app.ui.document_windows.float(&doc2, egui::Rect::from_min_size(egui::pos2(120.0, 90.0), vec2(500.0, 400.0))).unwrap();
+        app.ui.document_windows.float(&crate::state::ViewKey::first(doc2), egui::Rect::from_min_size(egui::pos2(1320.0, 90.0), vec2(500.0, 400.0))).unwrap();
         app.run("document.activate", json!({"document": 0})).unwrap();
         app
     });
@@ -421,8 +502,12 @@ fn a_file_dropped_on_a_native_floating_document_window_places_on_its_canvas_and_
     }
     let child_vp = *host.borrow().windows.keys().next().expect("native floating viewport opened");
     let win_id = h.state().ui.document_windows.floating[0].0.id;
-    let space = craft::ui::canvas::ToolHost::shown_space(&h.ctx, crate::canvas::document_display::CanvasHost { idx: 1, window: Some(win_id) }.canvas_id())
-        .expect("floating canvas rendered");
+    let doc2 = h.state().session.documents()[1].doc.id;
+    let space = craft::ui::canvas::ToolHost::shown_space(
+        &h.ctx,
+        crate::canvas::document_display::CanvasHost { idx: 1, window: Some(win_id), view: crate::state::ViewKey::first(doc2).view }.canvas_id(),
+    )
+    .expect("floating canvas rendered");
     let canvas = space.view.rect;
 
     // 1. Drop onto the floating window's canvas: places as a layer in doc-2.png and focuses the child viewport.
@@ -434,12 +519,13 @@ fn a_file_dropped_on_a_native_floating_document_window_places_on_its_canvas_and_
         step_native(&mut h, &host);
     }
     host.borrow_mut().hovered.remove(&child_vp);
+    host.borrow_mut().events.entry(child_vp).or_default().push(egui::Event::PointerMoved(canvas.center()));
     host.borrow_mut().dropped.entry(child_vp).or_default().push(Arc::new(DroppedPath(file.clone())));
     let t = std::time::Instant::now();
-    while layers(&h, 1) == before.1 && t.elapsed() < std::time::Duration::from_secs(30) {
+    while layers(&h, 1) == before.1 && doc_names(&h).len() == 2 && t.elapsed() < std::time::Duration::from_secs(10) {
         step_native(&mut h, &host);
     }
-    assert_eq!((layers(&h, 0), layers(&h, 1)), (before.0, before.1 + 1), "placed in floating document");
+    assert_eq!((layers(&h, 0), layers(&h, 1)), (before.0, before.1 + 1), "placed in floating document (docs={:?})", doc_names(&h));
     assert_eq!(doc_names(&h), vec!["doc-1.png".to_string(), "doc-2.png".to_string()], "canvas drop opens no new document");
     assert_eq!(h.state().session.active_index(), Some(1), "canvas drop activates floating document");
     assert!(host.borrow().focused_cmds.contains(&child_vp), "floating viewport received focus");
@@ -458,6 +544,7 @@ fn a_file_dropped_on_a_native_floating_document_window_places_on_its_canvas_and_
         step_native(&mut h, &host);
     }
     host.borrow_mut().hovered.remove(&child_vp);
+    host.borrow_mut().events.entry(child_vp).or_default().push(egui::Event::PointerMoved(bar_point));
     host.borrow_mut().dropped.entry(child_vp).or_default().push(Arc::new(DroppedPath(second_file.clone())));
     let t = std::time::Instant::now();
     while doc_names(&h).len() < 3 && t.elapsed() < std::time::Duration::from_secs(30) {
@@ -485,7 +572,8 @@ fn a_drop_on_an_inactive_floating_document_commits_the_previous_document_s_trans
 
     let main_canvas = h.state().drop_canvas_rect.expect("main canvas is shown");
     let win_id = h.state().ui.document_windows.floating[0].0.id;
-    let host = crate::canvas::document_display::CanvasHost { idx: 1, window: Some(win_id) };
+    let doc2 = h.state().session.documents()[1].doc.id;
+    let host = crate::canvas::document_display::CanvasHost { idx: 1, window: Some(win_id), view: crate::state::ViewKey::first(doc2).view };
     let floating_canvas = craft::ui::canvas::ToolHost::shown_space(&ctx, host.canvas_id()).expect("floating canvas is shown").view.rect;
 
     let before = (layers(&h, 0), layers(&h, 1));
@@ -502,36 +590,4 @@ fn a_drop_on_an_inactive_floating_document_commits_the_previous_document_s_trans
     assert_eq!(layers(&h, 1), before.1 + 1, "second file placed in floating document");
     assert_eq!(doc_names(&h), vec!["doc-1.png".to_string(), "doc-2.png".to_string()]);
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn root_window_drop_yields_while_a_child_viewport_owns_an_os_drop() {
-    use super::{OsDropOwner, allow_window_drop};
-
-    let root = egui::ViewportId::ROOT;
-    let child = egui::ViewportId::from_hash_of("floating-doc-window");
-    let mut owner: Option<OsDropOwner> = None;
-
-    // 1. Child viewport claims hover; ROOT must yield even if ROOT also sees hovered files
-    //    (e.g. overlapping native windows) or runs on the next pass with no raw files.
-    assert!(allow_window_drop(&mut owner, child, true, false));
-    assert!(!allow_window_drop(&mut owner, root, true, false), "ROOT must not overwrite child hover");
-    assert!(!allow_window_drop(&mut owner, root, false, false), "ROOT must stay blocked while child hovers");
-
-    // 2. Child receives the drop; ROOT remains blocked on subsequent passes while the drop resolves.
-    assert!(allow_window_drop(&mut owner, child, false, true));
-    assert!(!allow_window_drop(&mut owner, root, false, true), "ROOT must not steal active child drop");
-    assert!(allow_window_drop(&mut owner, child, false, false), "child may still collect resolved drop");
-
-    // 3. Clearing ownership (as window_drop::take does when the drop is delivered) restores ROOT.
-    owner = None;
-    assert!(allow_window_drop(&mut owner, root, true, false));
-    assert!(allow_window_drop(&mut owner, root, false, true));
-
-    // 4. If a child hover is cancelled without a drop, stale ownership expires and ROOT recovers.
-    owner = None;
-    assert!(allow_window_drop(&mut owner, child, true, false));
-    assert!(!allow_window_drop(&mut owner, root, false, false));
-    assert!(!allow_window_drop(&mut owner, root, false, false));
-    assert!(allow_window_drop(&mut owner, root, false, false), "stale child ownership expires");
 }

@@ -40,6 +40,9 @@ fn turn_off(app: &mut PhotocraftApp) {
 #[test]
 fn choosing_any_target_while_snap_is_off_activates_only_that_target() {
     let mut app = app();
+    app.ui.view.extras = true;
+    app.ui.extras.grid = true;
+    app.ui.view.show.slices = true;
     let history_before = app.session.active().unwrap().history.past_len();
     let journal_before = app.session.journal.len();
 

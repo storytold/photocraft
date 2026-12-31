@@ -12,7 +12,10 @@ fn indexed_background_from_layer_preserves_the_layer_palette_and_history() {
             Ok(())
         })
         .unwrap();
-    session.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": true})).unwrap();
+    session.execute("image.mode.indexedColor", json!({"palette": "adaptive", "forced": "none", "dither": "none", "transparency": true})).unwrap();
+    // The Index layer has the Background traits (#29076); an opacity below 1 makes it the ordinary layer this fixture needs.
+    let index = session.active().unwrap().active_layer.unwrap();
+    session.execute("layer.setProps", json!({"layer": index.0, "opacity": 0.5})).unwrap();
 
     let before = session.active().unwrap();
     assert_eq!(before.doc.mode, ColorMode::Indexed);

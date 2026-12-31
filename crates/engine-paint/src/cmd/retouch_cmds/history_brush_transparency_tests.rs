@@ -6,6 +6,7 @@
 use serde_json::json;
 
 use super::*;
+use crate::retouch_cmds::LiveRetouchExt;
 
 const W: i32 = 48;
 const H: i32 = 16;
@@ -14,8 +15,12 @@ const RED: [f32; 4] = [0.8, 0.1, 0.1, 1.0];
 /// A `depth` RGB document with a layer over the Background holding a red subject on its left
 /// half (History row 2), then the subject moved to the right half (row 3, the current state).
 fn moved(depth: u64) -> Session {
+    moved_in_color_mode(depth, "rgb")
+}
+
+fn moved_in_color_mode(depth: u64, mode: &str) -> Session {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": W, "height": H, "depth": depth, "mode": "rgb"})).unwrap();
+    s.execute("file.new", json!({"width": W, "height": H, "depth": depth, "mode": mode})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
     for left in [true, false] {
         s.edit("setup", |doc, active| {
@@ -83,6 +88,41 @@ fn live_history_brush_shows_the_restored_transparency() {
         let (left, right) = (layer_rgba(&live.doc, &s, 8, 8), layer_rgba(&live.doc, &s, 40, 8));
         assert!(close(left, RED, 0.01), "depth {depth}: {left:?}");
         assert!(right[3] < 0.01, "depth {depth}: the live stroke clears the moved subject: {right:?}");
+    }
+}
+
+#[test]
+fn pencil_erase_to_history_uses_the_same_footprint_as_the_pencil_eraser() {
+    const CMD: &str = "paint.historyBrush";
+    for (mode, depth) in [("rgb", 8), ("rgb", 16), ("rgb", 32), ("grayscale", 32)] {
+        for size in [2, 4, 9] {
+            let points = [[12.4, 8.4]];
+            let area = |doc: &Document, s: &Session, restored: bool| -> Vec<_> {
+                (2..15).flat_map(|y| (6..19).map(move |x| (x, y))).filter(|&(x, y)| (layer_rgba(doc, s, x, y)[3] > 0.5) == restored).collect()
+            };
+            let mut plain = moved_in_color_mode(depth, mode);
+            plain.execute("edit.undo", json!({})).unwrap();
+            plain.execute("paint.pencil", json!({"points": points, "size": size, "erase": true})).unwrap();
+            let expected = area(&plain.active().unwrap().doc, &plain, false);
+            assert_eq!(expected.is_empty(), depth == 32 && size < 9, "{mode} {depth}-bit size {size}");
+            if size == 9 {
+                let widest_row = expected.iter().filter(|(_, y)| *y == 8).count();
+                assert_eq!(widest_row, if depth == 32 { 5 } else { 9 }, "{mode} {depth}-bit");
+            }
+
+            let mut history = moved_in_color_mode(depth, mode);
+            let params = json!({"points": points, "size": size, "eraseToHistory": true, "pencil": true, "state": 2});
+            let live = super::super::LiveRetouch::begin(&history, CMD, &params).unwrap();
+            assert_eq!(area(&live.doc, &history, true), expected, "{mode} {depth}-bit size {size}: preview");
+            history.offer_live_retouch(live).unwrap();
+            let committed = history.execute(CMD, params.clone()).unwrap();
+            assert_eq!(committed["fromLive"], true);
+            assert_eq!(area(&history.active().unwrap().doc, &history, true), expected, "{mode} {depth}-bit size {size}: live commit");
+
+            let mut replay = moved_in_color_mode(depth, mode);
+            replay.execute(CMD, params).unwrap();
+            assert_eq!(area(&replay.active().unwrap().doc, &replay, true), expected, "{mode} {depth}-bit size {size}: replay");
+        }
     }
 }
 

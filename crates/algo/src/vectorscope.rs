@@ -40,7 +40,7 @@ pub fn hue_saturation([r, g, b]: [f32; 3]) -> (f32, f32) {
     let high = r.max(g).max(b);
     let low = r.min(g).min(b);
     let delta = high - low;
-    if delta <= f32::EPSILON || high <= 0.0 {
+    if delta <= 0.0 || high <= 0.0 {
         return (0.0, 0.0);
     }
     let h = if high == r {
@@ -68,5 +68,42 @@ mod tests {
         assert_eq!(v.counts[0], 1);
         assert_eq!(v.counts[SATURATIONS - 1], 1);
         assert_eq!(v.counts.iter().map(|&c| u64::from(c)).sum::<u64>(), v.samples);
+    }
+
+    #[test]
+    fn near_black_chromatic_pixels_keep_hue_saturation_and_bins() {
+        let mut pixels = Vec::new();
+        let mut expected = vec![0; HUES * SATURATIONS];
+        for level in [f32::MIN_POSITIVE * 2.0, f32::EPSILON / 2.0, f32::EPSILON, f32::EPSILON * 2.0] {
+            for (rgb, hue, bin) in [
+                ([0.0, level, 0.0], 1.0 / 3.0, 42),
+                ([level, 0.0, 0.0], 0.0, 0),
+                ([0.0, 0.0, level], 2.0 / 3.0, 85),
+                ([level, level, 0.0], 1.0 / 6.0, 21),
+                ([0.0, level, level], 0.5, 64),
+                ([level, 0.0, level], 5.0 / 6.0, 106),
+            ] {
+                let (h, s) = hue_saturation(rgb);
+                assert!((h - hue).abs() < 1e-6, "{rgb:?}: hue {h}, expected {hue}");
+                assert_eq!(s, 1.0, "{rgb:?}");
+                pixels.push([rgb[0], rgb[1], rgb[2], 1.0]);
+                expected[bin * SATURATIONS + SATURATIONS - 1] += 1;
+            }
+            let rgb = [level / 2.0, level, level / 2.0];
+            let (h, s) = hue_saturation(rgb);
+            assert!((h - 1.0 / 3.0).abs() < 1e-6);
+            assert_eq!(s, 0.5);
+            pixels.push([rgb[0], rgb[1], rgb[2], 1.0]);
+            expected[42 * SATURATIONS + 32] += 1;
+            assert_eq!(hue_saturation([level; 3]), (0.0, 0.0));
+            pixels.push([level, level, level, 1.0]);
+            expected[0] += 1;
+        }
+        assert_eq!(hue_saturation([0.0; 3]), (0.0, 0.0));
+        pixels.push([0.0, 0.0, 0.0, 1.0]);
+        expected[0] += 1;
+        let scope = Vectorscope::from_rgba(&pixels);
+        assert_eq!(scope.samples, pixels.len() as u64);
+        assert_eq!(scope.counts, expected);
     }
 }

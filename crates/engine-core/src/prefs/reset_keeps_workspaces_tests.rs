@@ -15,6 +15,7 @@ fn with_saved_workspace() -> Session {
             }],
             "current": "retouch"
         });
+        prefs.deleted_workspaces.insert("motion".into(), true);
         prefs
             .workspace_extras
             .insert("retouch".into(), json!({"toolbar": prefs.toolbar, "shortcuts": prefs.shortcuts, "menus": {"colors": {"edit.fill": "red"}}}));
@@ -35,6 +36,7 @@ fn full_reset_keeps_saved_workspaces_and_captures_after_reload() {
     assert_eq!(reset["toolbar"], defaults["toolbar"]);
     assert_eq!(reset["shortcuts"], defaults["shortcuts"]);
     assert_eq!(reset["workspaceSet"], before["workspaceSet"]);
+    assert_eq!(reset["deletedWorkspaces"], json!({"motion": true}));
     assert_eq!(reset["workspaceExtras"], before["workspaceExtras"]);
 
     reloaded.load_prefs_json(&session.prefs_to_json()).unwrap();
@@ -68,4 +70,16 @@ fn full_reset_keeps_legacy_workspaces_pending_migration() {
 
     session.execute("prefs.reset", json!({})).unwrap();
     assert_eq!(session.prefs().workspaces, before);
+}
+
+#[test]
+fn prefs_set_and_reset_cannot_change_the_deleted_workspaces() {
+    let mut s = with_saved_workspace();
+    for (path, value) in
+        [("deletedWorkspaces", json!({"motion": false})), ("deletedWorkspaces.motion", json!(false)), ("", json!({"deletedWorkspaces": {"motion": false}}))]
+    {
+        assert!(s.execute("prefs.set", json!({"path": path, "value": value})).is_err(), "{path}");
+    }
+    assert!(s.execute("prefs.reset", json!({"path": "deletedWorkspaces"})).is_err());
+    assert_eq!(s.prefs().deleted_workspaces.get("motion"), Some(&true));
 }

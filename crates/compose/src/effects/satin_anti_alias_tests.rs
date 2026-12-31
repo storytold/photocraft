@@ -60,7 +60,8 @@ fn gaussian() -> Contour {
     )
 }
 
-/// The Ring contour as the built-in preset carries it (`layer_style::CONTOURS`).
+/// The Ring contour as the built-in preset carries it (`layer_style::CONTOURS`), with the point at
+/// 0.914 lifted from 0.547 to 0.5625 (#17342).
 fn ring() -> Contour {
     curve(
         "Ring",
@@ -86,7 +87,7 @@ fn ring() -> Contour {
             (0.836, 0.234),
             (0.859, 0.344),
             (0.891, 0.445),
-            (0.914, 0.547),
+            (0.914, 0.5625),
             (0.945, 0.734),
             (0.977, 0.875),
             (1.0, 1.0),
@@ -199,14 +200,13 @@ fn anti_aliased_gaussian_gives_the_measured_column() {
     assert_column(&issue_map(gaussian(), true), &expand(GAUSSIAN_ON), 3.0, &[], "Gaussian, Anti-aliased");
 }
 
-/// Done when: Ring with Anti-aliased gives the measured column within 3 levels. One row is the
-/// exception: at y 100 the Ring's off path on main already sits 3 levels from the measured
-/// Anti-aliased-off column (61 against 64, `without_anti_alias_the_columns_stay_as_today`), and the
-/// same row lands 4 levels off with the flag on (68 against 72). That residue is the off path's,
-/// not the offset's; every other row of the column lands within 3.
+/// Done when: Ring with Anti-aliased gives the measured column within 3 levels on every row. Row
+/// y 100 needed its own allowance of 4 (68 against 72) until the Ring point at 0.914 was lifted
+/// (#17342); the off path was low at the same row (61 against 64), so the residue was the
+/// contour's, not the offset's.
 #[test]
 fn anti_aliased_ring_gives_the_measured_column() {
-    assert_column(&issue_map(ring(), true), &expand(RING_ON), 3.0, &[(100, 4.0)], "Ring, Anti-aliased");
+    assert_column(&issue_map(ring(), true), &expand(RING_ON), 3.0, &[], "Ring, Anti-aliased");
 }
 
 /// The flag moves both bands, so neither column can be met by the off path: the measured
@@ -221,17 +221,18 @@ fn anti_aliased_moves_both_bands() {
     }
 }
 
-/// Done when: without Anti-aliased the columns stay as today. The whole maps keep the hashes they
-/// had on main 610c86b969, and the columns sit within 3 levels of the issue's measured
-/// Anti-aliased-off tables. The row y 150 stays 128 and the layer centre stays uncovered in every
-/// case, as measured.
+/// Done when: without Anti-aliased the columns stay as today. The whole Gaussian map keeps the hash
+/// it had on main 610c86b969; the Ring map's hash is the one after its point at 0.914 was lifted
+/// (#17342), which moves the off column towards the measured one. Both columns sit within 3 levels
+/// of the issue's measured Anti-aliased-off tables. The row y 150 stays 128 and the layer centre
+/// stays uncovered in every case, as measured.
 #[test]
 fn without_anti_alias_the_columns_stay_as_today() {
     let gauss = issue_map(gaussian(), false);
     assert_eq!(bit_hash(&gauss), 0x287f_b22f_d709_0159, "the Gaussian Satin map (Anti-aliased off) moved");
     assert_column(&gauss, &mirrored(GAUSSIAN_OFF), 3.0, &[], "Gaussian, Anti-aliased off");
     let ring_off = issue_map(ring(), false);
-    assert_eq!(bit_hash(&ring_off), 0x6581_1338_3ebc_56d5, "the Ring Satin map (Anti-aliased off) moved");
+    assert_eq!(bit_hash(&ring_off), 0x10ac_17de_7d6a_4ded, "the Ring Satin map (Anti-aliased off) moved");
     assert_column(&ring_off, &mirrored(RING_OFF), 3.0, &[], "Ring, Anti-aliased off");
     for contour in [Contour::Linear, gaussian(), ring()] {
         for aa in [false, true] {

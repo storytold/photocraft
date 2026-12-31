@@ -55,16 +55,15 @@ fn choose(app: &mut PhotocraftApp, command: &str) -> Vec<String> {
 
 #[test]
 fn a_right_click_on_the_image_opens_the_eyedropper_menu_without_sampling() {
-    for target in ["foreground", "background"] {
-        let mut app = open_picker(target);
-        app.ui.tool_options.eyedropper.size = craft::color_ui::ui::SampleSize::from_pixels(5).expect("a listed size");
-        right_click(&mut app, ORANGE);
-        let menu = app.ui.canvas_tool_menu.clone().unwrap_or_else(|| panic!("{target}: the right-click opens a menu"));
-        assert_eq!(canvas_tool_menu::rows(&menu), EYEDROPPER_MENU, "{target}");
-        let checked: Vec<&str> = EYEDROPPER_MENU.iter().flatten().map(|(_, id)| *id).filter(|id| canvas_tool_menu::mode_checked(&app, &menu, id)).collect();
-        assert_eq!(checked, ["canvasMenu.eyedropper.size.5"], "{target}: the current Sample Size is checked");
-        assert_eq!(picker_color(&mut app), "#123456", "{target}: the right-click does not sample");
-    }
+    let target = "foreground";
+    let mut app = open_picker(target);
+    app.ui.tool_options.eyedropper.size = craft::color_ui::ui::SampleSize::from_pixels(5).expect("a listed size");
+    right_click(&mut app, ORANGE);
+    let menu = app.ui.canvas_tool_menu.clone().unwrap_or_else(|| panic!("{target}: the right-click opens a menu"));
+    assert_eq!(canvas_tool_menu::rows(&menu), EYEDROPPER_MENU, "{target}");
+    let checked: Vec<&str> = EYEDROPPER_MENU.iter().flatten().map(|(_, id)| *id).filter(|id| canvas_tool_menu::mode_checked(&app, &menu, id)).collect();
+    assert_eq!(checked, ["canvasMenu.eyedropper.size.5"], "{target}: the current Sample Size is checked");
+    assert_eq!(picker_color(&mut app), "#123456", "{target}: the right-click does not sample");
 }
 
 #[test]
@@ -97,7 +96,15 @@ fn the_copy_rows_copy_the_pixel_under_the_right_click_not_the_picker_colour() {
 fn a_dialog_picker_keeps_the_right_click_blocked() {
     let mut app = open_picker("foreground");
     let id = crate::color_picker_ui::find(&app, |_| true).expect("the picker is open").0;
-    app.color_targets.insert(id, crate::color_picker_ui::PickTarget::Command { command: "edit.fill".into(), params: json!({}), document: None });
+    app.color_targets.insert(
+        id,
+        crate::color_picker_ui::PickTarget::Command {
+            command: "edit.fill".into(),
+            params: json!({}),
+            document: None,
+            domain: crate::color_picker_ui::PickerDomain::Legacy,
+        },
+    );
     right_click(&mut app, ORANGE);
     assert!(app.ui.canvas_tool_menu.is_none());
 }

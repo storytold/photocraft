@@ -20,8 +20,8 @@ photocraft-raster = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 rustfft = "6.4.1"
-# `craft::imaging::fold_order`, `RawDevelopSettings` and `WideAngleSession`; the facade's `ui` stays off, so algo is egui-free.
-craft = { workspace = true, features = ["imaging"] }
+# `craft::imaging::fold_order`, `RawDevelopSettings` and `WideAngleSession`, and `craft::cutout`; the facade's `ui` stays off, so algo is egui-free.
+craft = { workspace = true, features = ["cutout", "imaging"] }
 
 # Parallel tiles on native; wasm builds stay single-threaded.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

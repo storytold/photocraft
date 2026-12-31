@@ -28,11 +28,11 @@ pub fn check_preview(width: u32, height: u32, max_side: u32) -> Result<(), Autom
         return Err(bad("automation preview requires nonzero document dimensions"));
     }
     if u64::from(width) * u64::from(height) > MAX_RENDER_SOURCE_PIXELS {
-        return Err(bad(format!("automation preview source exceeds {MAX_RENDER_SOURCE_PIXELS} pixels")));
+        return Err(AutomationError::BudgetExceeded(format!("automation preview source exceeds {MAX_RENDER_SOURCE_PIXELS} pixels")));
     }
     let side = if max_side == 0 { width.max(height) } else { max_side };
     if side > MAX_PREVIEW_SIDE {
-        return Err(bad(format!("automation preview side exceeds {MAX_PREVIEW_SIDE} pixels")));
+        return Err(AutomationError::BudgetExceeded(format!("automation preview side exceeds {MAX_PREVIEW_SIDE} pixels")));
     }
     Ok(())
 }
@@ -40,7 +40,7 @@ pub fn check_preview(width: u32, height: u32, max_side: u32) -> Result<(), Autom
 /// Check before base64 encoding or writing a rendered PNG.
 pub fn check_png(bytes: usize) -> Result<(), AutomationError> {
     if bytes > MAX_PNG_BYTES {
-        return Err(bad(format!("automation PNG exceeds {MAX_PNG_BYTES} bytes")));
+        return Err(AutomationError::BudgetExceeded(format!("automation PNG exceeds {MAX_PNG_BYTES} bytes")));
     }
     Ok(())
 }
@@ -48,11 +48,13 @@ pub fn check_png(bytes: usize) -> Result<(), AutomationError> {
 struct LimitedWriter {
     bytes: Vec<u8>,
     maximum: usize,
+    exceeded: bool,
 }
 
 impl Write for LimitedWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if buf.len() > self.maximum.saturating_sub(self.bytes.len()) {
+            self.exceeded = true;
             return Err(io::Error::new(io::ErrorKind::InvalidData, format!("response exceeds {} bytes", self.maximum)));
         }
         self.bytes.try_reserve(buf.len()).map_err(|error| io::Error::other(format!("response allocation failed: {error}")))?;
@@ -71,8 +73,11 @@ pub fn json_bytes(value: &impl Serialize) -> Result<Vec<u8>, AutomationError> {
 }
 
 fn encode_with_limit(value: &impl Serialize, maximum: usize) -> Result<Vec<u8>, AutomationError> {
-    let mut writer = LimitedWriter { bytes: Vec::new(), maximum };
-    serde_json::to_writer(&mut writer, value).map_err(|error| bad(format!("response encoding failed: {error}")))?;
+    let mut writer = LimitedWriter { bytes: Vec::new(), maximum, exceeded: false };
+    if let Err(error) = serde_json::to_writer(&mut writer, value) {
+        let message = format!("response encoding failed: {error}");
+        return Err(if writer.exceeded { AutomationError::BudgetExceeded(message) } else { AutomationError::Other(message) });
+    }
     Ok(writer.bytes)
 }
 
@@ -128,7 +133,7 @@ impl BatchReplyBudget {
         // Compact JSON has no raw control characters, so only `"` and `\` grow when escaped.
         let size = if self.escaped { bytes.len() + bytes.iter().filter(|&&b| b == b'"' || b == b'\\').count() } else { bytes.len() };
         if size > limit {
-            return Err(bad(format!("response exceeds {limit} bytes once escaped")));
+            return Err(AutomationError::BudgetExceeded(format!("response exceeds {limit} bytes once escaped")));
         }
         self.remaining = self.remaining.saturating_sub(size + 1);
         Ok(())

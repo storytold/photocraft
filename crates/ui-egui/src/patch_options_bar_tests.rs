@@ -1,5 +1,6 @@
 //! #12128: Content-Aware Patch uses the same whole-number ranges for typing and its popup sliders;
 //! Normal Patch's Source/Destination is one segmented control with the measured tooltips.
+//! #23492: the Patch dropdown (Normal / Content-Aware) carries the measured tooltip.
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -65,6 +66,21 @@ fn patch_source_and_destination_are_one_segmented_control_with_their_tooltips() 
     h.run_steps(3);
     assert_eq!(h.state().ui.tool_options.patch_mode, "source");
     assert_eq!(segment(&h, "Source").accesskit_node().toggled(), Some(Toggled::True));
+}
+
+#[test]
+fn the_patch_dropdown_carries_the_measured_tooltip() {
+    for content_aware in [true, false] {
+        let mut h = bar();
+        h.state_mut().ui.tool_options.patch_content_aware = content_aware;
+        h.run_steps(3);
+        let dropdown = h.get_by_role_and_label(Role::ComboBox, "Patch");
+        assert_eq!(
+            dropdown.accesskit_node().description().as_deref(),
+            Some("Choose a patch mode"),
+            "the Patch dropdown's accessibility description is its measured tooltip (Content-Aware: {content_aware})"
+        );
+    }
 }
 
 fn number(h: &Bar, field: &str) -> f64 {

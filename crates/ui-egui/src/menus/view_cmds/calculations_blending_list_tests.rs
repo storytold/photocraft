@@ -60,33 +60,3 @@ fn every_listed_calculations_blending_mode_is_accepted_by_the_engine() {
         assert!(res.is_ok(), "engine rejected Calculations blending mode `{mode}`: {res:?}");
     }
 }
-
-#[test]
-fn apply_image_keeps_its_blending_list() {
-    let app = app_with_doc();
-    let row = blending(&app, "image.applyImage");
-    let ParamKind::Choice { options, default, .. } = &row.kind else { panic!("Apply Image Blending is a plain choice, not {:?}", row.kind) };
-    let ids: Vec<&str> = options.iter().map(|(id, _)| id.as_str()).collect();
-    assert_eq!(
-        ids,
-        [
-            "multiply",
-            "screen",
-            "normal",
-            "overlay",
-            "softLight",
-            "hardLight",
-            "darken",
-            "lighten",
-            "colorDodge",
-            "colorBurn",
-            "linearBurn",
-            "linearDodge",
-            "difference",
-            "exclusion",
-            "add",
-            "subtract",
-        ]
-    );
-    assert_eq!(default.as_deref(), Some("multiply"));
-}

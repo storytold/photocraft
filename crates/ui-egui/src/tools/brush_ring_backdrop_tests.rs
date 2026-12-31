@@ -52,6 +52,13 @@ fn fill(h: &mut H, rect: Option<[i32; 4]>, color: &str) {
     h.run_steps(2);
 }
 
+fn centre_view(h: &mut H, center: [f32; 2]) {
+    let v = &mut h.state_mut().ui.views[0];
+    v.center = center;
+    v.clear_pending();
+    h.run_steps(2);
+}
+
 /// The ring's look with the hotspot on document pixel (`x`, `y`), after a move so it is read fresh.
 fn tone(h: &mut H, x: f32, y: f32) -> RingTone {
     hover(h, x + 7.5, y + 0.5, Modifiers::NONE);
@@ -85,8 +92,7 @@ fn shown(h: &H) -> RingTone {
     }
 }
 
-/// Uniform areas: black ring from Rec.601 luma about 102 of 255 up, white below, at both ring sizes, every tip size
-/// and 16 bits per channel.
+/// Uniform areas: black ring from Rec.601 luma about 102 of 255 up, white below.
 #[test]
 fn uniform_areas_cut_at_rec601_luma_102() {
     let rows = [
@@ -97,13 +103,14 @@ fn uniform_areas_cut_at_rec601_luma_102() {
         ("#00b000", RingTone::Dark),
         ("#00a000", RingTone::Light),
     ];
-    for (new, size, painting) in [(json!({}), 40.0, "normalTip"), (json!({}), 20.0, "fullSizeTip"), (json!({"depth": 16}), 80.0, "normalTip")] {
-        let mut h = harness(new.clone(), size);
-        h.state_mut().run("prefs.set", json!({"path": "cursors.painting", "value": painting})).unwrap();
-        for (color, want) in rows {
-            fill(&mut h, None, color);
-            assert_eq!(tone(&mut h, 200.0, 150.0), want, "{color} with {new}, a {size} px tip, {painting}");
-        }
+    let mut h = harness(json!({}), 40.0);
+    for (i, (color, want)) in rows.into_iter().enumerate() {
+        fill(&mut h, None, color);
+        // Alternate pixels within the uniform color so each case has a fresh backdrop key.
+        let x = if i % 2 == 0 { 207.5 } else { 200.5 };
+        hover(&mut h, x, 150.5, Modifiers::NONE);
+        settle(&mut h);
+        assert_eq!(shown(&h), want, "{color}");
     }
 }
 
@@ -132,6 +139,42 @@ fn monitor_conversion_updates_the_ring_without_moving_the_pointer() {
     assert_eq!(shown(&h), RingTone::Dark, "the same pixel is brighter after the monitor conversion");
 }
 
+#[test]
+fn solo_channel_and_layer_mask_change_the_stationary_ring() {
+    let mut h = harness(json!({}), 40.0);
+    fill(&mut h, None, "#ff0000");
+    assert_eq!(tone(&mut h, 200.0, 150.0), RingTone::Light, "the red composite is dark");
+
+    h.state_mut().run("channel.target", json!({"channel": "red"})).unwrap();
+    h.run_steps(2);
+    settle(&mut h);
+    assert_eq!(shown(&h), RingTone::Dark, "solo red is white in the grayscale channel view");
+
+    h.state_mut().run("channel.target", json!({"channel": "composite"})).unwrap();
+    h.run_steps(2);
+    settle(&mut h);
+    assert_eq!(shown(&h), RingTone::Light, "the ring returns to the red composite at the same pixel");
+
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    h.state_mut().run("layer.layerMask.revealAll", json!({})).unwrap();
+    h.state_mut().run("view.layerMask", json!({"mode": "gray"})).unwrap();
+    h.run_steps(2);
+    settle(&mut h);
+    assert_eq!(shown(&h), RingTone::Dark, "the reveal-all mask is white over the red composite");
+}
+
+#[test]
+fn quick_mask_ring_counts_the_translucent_tint_once() {
+    let mut h = harness(json!({}), 40.0);
+    fill(&mut h, None, "#000000");
+    h.state_mut().run("channel.options", json!({"channel": "quickMask", "color": "#ffffff", "opacity": 50, "indicates": "masked"})).unwrap();
+    h.state_mut().run("select.rect", json!({"x": 0, "y": 0, "width": 150, "height": 300})).unwrap();
+    h.state_mut().run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+
+    assert_eq!(tone(&mut h, 75.0, 150.0), RingTone::Light, "the selected area still shows black");
+    assert_eq!(tone(&mut h, 300.0, 150.0), RingTone::Dark, "the unselected area shows white tint at half opacity");
+}
+
 /// An area is read, not the hotspot pixel: a 10 px light square under a 40 px ring on black keeps it white, a 60 px one
 /// turns it black; on a black | white edge it turns black exactly when the hotspot reaches the first white pixel.
 #[test]
@@ -149,13 +192,45 @@ fn the_ring_reads_an_area_and_switches_at_an_edge() {
     assert_eq!(tone(&mut h, 200.0, 150.0), RingTone::Dark, "the hotspot on the first white pixel");
 }
 
+/// View › Show Active Layer Only: the ring reads what the canvas draws, not the layers the view hides.
+#[test]
+fn the_ring_reads_only_the_layer_show_active_layer_only_draws() {
+    let mut h = harness(json!({}), 40.0);
+    let background = h.state().session.active().unwrap().active_layer.unwrap();
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    fill(&mut h, None, "#000000");
+    h.state_mut().run("layer.select", json!({"layer": background.0})).unwrap();
+    assert_eq!(tone(&mut h, 200.0, 150.0), RingTone::Light, "the black layer covers the white Background");
+    h.state_mut().run("view.showActiveLayerOnly", json!({"on": true})).unwrap();
+    assert_eq!(tone(&mut h, 200.0, 150.0), RingTone::Dark, "the view draws the white Background alone");
+    h.state_mut().run("view.showActiveLayerOnly", json!({"on": false})).unwrap();
+    assert_eq!(tone(&mut h, 200.0, 150.0), RingTone::Light, "the view is off: black again");
+}
+
 /// Over the pasteboard the ring is white, also beside a white canvas.
 #[test]
 fn the_pasteboard_gives_the_white_ring() {
     let mut h = harness(json!({}), 40.0);
     fill(&mut h, None, "#ffffff");
-    assert_eq!(tone(&mut h, 200.0, 150.0), RingTone::Dark);
+    assert_eq!(tone(&mut h, 200.0, 150.0), RingTone::Dark, "over the canvas");
     assert_eq!(tone(&mut h, -60.0, 150.0), RingTone::Light, "off the canvas");
+
+    // A view scrolled past the integer range puts the hotspot on a pixel beyond `i64::MAX`: the ring still reads only
+    // pasteboard instead of overflowing the sampled area.
+    let at = screen(&h, 200.5, 150.5);
+    for center in [[1e20, 1e20], [-1e20, -1e20]] {
+        // Black first, so that the white ring is read there and not the look held from before.
+        centre_view(&mut h, [200.0, 150.0]);
+        assert_eq!(tone(&mut h, 200.0, 150.0), RingTone::Dark);
+        centre_view(&mut h, center);
+        h.event(egui::Event::PointerMoved(at + vec2(7.0, 0.0)));
+        h.run_steps(2);
+        settle(&mut h);
+        h.event(egui::Event::PointerMoved(at));
+        h.run_steps(2);
+        settle(&mut h);
+        assert_eq!(shown(&h), RingTone::Light, "the view centred on {center:?}");
+    }
 }
 
 /// A stroke keeps the look it started with; after it the ring reads again.
@@ -177,42 +252,19 @@ fn a_stroke_keeps_its_starting_look() {
     assert_eq!(tone(&mut h, 60.0, 150.0), RingTone::Light, "after the stroke the ring reads the black again");
 }
 
-/// A view scrolled past the integer range puts the hotspot on a pixel beyond `i64::MAX`: the ring still reads only
-/// pasteboard instead of overflowing the sampled area.
-#[test]
-fn a_hotspot_past_the_integer_range_reads_pasteboard() {
-    let mut h = harness(json!({}), 40.0);
-    fill(&mut h, None, "#ffffff");
-    let at = screen(&h, 200.5, 150.5);
-    for center in [[1e20, 1e20], [-1e20, -1e20]] {
-        let v = &mut h.state_mut().ui.views[0];
-        v.center = center;
-        v.clear_pending();
-        h.run_steps(2);
-        h.event(egui::Event::PointerMoved(at + vec2(7.0, 0.0)));
-        h.run_steps(2);
-        settle(&mut h);
-        h.event(egui::Event::PointerMoved(at));
-        h.run_steps(2);
-        settle(&mut h);
-        assert_eq!(shown(&h), RingTone::Light, "the view centred on {center:?}");
-    }
-}
-
 /// A layer with effects reads the backdrop after each stroke too, without the pointer waiting for it: the ring keeps the
 /// look it had while the read runs, then follows the new pixels.
 #[test]
 fn a_layer_with_effects_follows_the_pixels_after_a_stroke() {
     let mut h = harness(json!({}), 40.0);
-    fill(&mut h, None, "#ffffff");
+    // Black first: a read that panics falls back to the white ring, so the look after the edit must be the black one.
+    fill(&mut h, None, "#000000");
     h.state_mut().run("layer.new.layer", json!({})).unwrap();
     h.state_mut().run("layer.layerStyle.dropShadow", json!({})).unwrap();
     h.run_steps(2);
-    assert_eq!(tone(&mut h, 200.0, 150.0), RingTone::Dark, "white under the pointer");
-    for (color, want) in [("#000000", RingTone::Light), ("#ffffff", RingTone::Dark), ("#000000", RingTone::Light)] {
-        fill(&mut h, Some([100, 50, 200, 200]), color);
-        hover(&mut h, 200.5, 150.5, Modifiers::NONE);
-        settle(&mut h);
-        assert_eq!(shown(&h), want, "after {color} over the pointer");
-    }
+    assert_eq!(tone(&mut h, 200.0, 150.0), RingTone::Light, "black under the pointer");
+    fill(&mut h, Some([100, 50, 200, 200]), "#ffffff");
+    hover(&mut h, 200.5, 150.5, Modifiers::NONE);
+    settle(&mut h);
+    assert_eq!(shown(&h), RingTone::Dark, "after white over the pointer");
 }

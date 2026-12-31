@@ -93,9 +93,10 @@ fn a_picker_size_drag_runs_only_the_regions_that_show_the_brush() {
     h.run_steps(4);
     let picker = node_rect(&h, Role::Slider, "Size").expect("the picker's Size slider");
     let (journal, steps) = (h.state().session.journal.len(), h.state().session.active().unwrap().history.past_len());
-    let from = egui::pos2(picker.left() + picker.width() * 0.2, picker.center().y);
-    // From a size of one digit to three: the chip's caption gains digits on the way.
-    let (hover, moves) = drag(&mut h, from, 3.0, 30, |h| h.state().session.tools.brush.size);
+    let from = egui::pos2(picker.left() + picker.width() * 0.03, picker.center().y);
+    // From a size of one digit to three: the chip's caption gains digits on the way (the track gives about 2 px per
+    // percent up to its middle, #25069).
+    let (hover, moves) = drag(&mut h, from, 4.0, 30, |h| h.state().session.tools.brush.size);
     assert!(!hover.is_empty(), "a hover frame replays the settled regions");
     let sizes: Vec<f32> = moves.iter().map(|m| m.read).collect();
     assert!(sizes.iter().any(|&s| s < 10.0) && sizes.iter().any(|&s| s >= 100.0), "the drag spans one to three digits: {sizes:?}");

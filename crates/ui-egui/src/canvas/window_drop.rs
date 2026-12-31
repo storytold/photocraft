@@ -84,86 +84,24 @@ impl Component for WindowFiles {
     }
 }
 
-/// The viewport that currently owns an in-progress OS file hover or drop.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct OsDropOwner {
-    viewport: egui::ViewportId,
-    /// `true` once `viewport` saw `raw.dropped_files` (rather than hover only).
-    dropping: bool,
-    /// Passes seen without raw OS files since `viewport` last reported them.
-    idle_passes: u8,
-}
-
-/// Updates OS drop viewport ownership and reports whether `vp` may register its catch-all
-/// [`WindowFiles`] target in this pass.
-///
-/// A non-root floating window takes priority over `ViewportId::ROOT` while hovering or dropping
-/// so `ROOT` cannot steal or duplicate a drop targeting an overlapping native floating window.
-pub(crate) fn allow_window_drop(owner: &mut Option<OsDropOwner>, vp: egui::ViewportId, has_hovered: bool, has_dropped: bool) -> bool {
-    let is_root = vp == egui::ViewportId::ROOT;
-    if !is_root {
-        if has_dropped {
-            *owner = Some(OsDropOwner { viewport: vp, dropping: true, idle_passes: 0 });
-            return true;
-        }
-        if has_hovered {
-            if let Some(current) = *owner
-                && current.viewport != vp
-                && current.dropping
-            {
-                return false;
-            }
-            *owner = Some(OsDropOwner { viewport: vp, dropping: false, idle_passes: 0 });
-            return true;
-        }
-        return match owner {
-            Some(current) if current.viewport == vp => {
-                current.idle_passes = current.idle_passes.saturating_add(1);
-                if current.idle_passes > 2 {
-                    *owner = None;
-                }
-                true
-            }
-            None => true,
-            Some(_) => false,
-        };
+/// Records which viewport last saw OS hovered or dropped files and reports whether the running
+/// viewport should register its catch-all [`WindowFiles`] target this pass. A viewport with raw
+/// OS files always claims ownership immediately (so real drops on `ROOT` are never skipped),
+/// while a viewport without raw OS files yields when another viewport owns the active OS drop.
+fn os_drop_for_viewport(app: &mut PhotocraftApp, ctx: &egui::Context) -> bool {
+    let vp = ctx.viewport_id();
+    let has_raw = ctx.input(|i| !i.raw.hovered_files.is_empty() || !i.raw.dropped_files.is_empty());
+    if has_raw {
+        app.os_drop_viewport = Some(vp);
+        return true;
     }
-
-    // `ViewportId::ROOT` must yield while a native child viewport owns an active hover or drop.
-    if let Some(current) = owner
-        && current.viewport != egui::ViewportId::ROOT
-    {
-        if has_dropped && !current.dropping {
-            *owner = Some(OsDropOwner { viewport: vp, dropping: true, idle_passes: 0 });
-            return true;
-        }
-        current.idle_passes = current.idle_passes.saturating_add(1);
-        if current.idle_passes > 2 {
-            *owner = None;
-        } else {
-            return false;
-        }
-    }
-
-    if has_dropped {
-        *owner = Some(OsDropOwner { viewport: vp, dropping: true, idle_passes: 0 });
-    } else if has_hovered {
-        *owner = Some(OsDropOwner { viewport: vp, dropping: false, idle_passes: 0 });
-    } else if let Some(current) = owner {
-        current.idle_passes = current.idle_passes.saturating_add(1);
-        if current.idle_passes > 2 {
-            *owner = None;
-        }
-    }
-    true
+    app.os_drop_viewport.is_none_or(|owner| owner == vp)
 }
 
 /// Registers the target over `rect` (the document area, which the drop mark outlines) for this pass and returns the
 /// files dropped on the window that no other target took.
 pub(super) fn take(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect) -> Option<OsFiles> {
-    let vp = ui.ctx().viewport_id();
-    let (has_hovered, has_dropped) = ui.ctx().input(|i| (!i.raw.hovered_files.is_empty(), !i.raw.dropped_files.is_empty()));
-    if !allow_window_drop(&mut app.os_drop_viewport, vp, has_hovered, has_dropped) {
+    if !os_drop_for_viewport(app, ui.ctx()) {
         return None;
     }
     let dropped = WindowFiles::new(tl!("Drop files to open them")).show_at(ui, rect).dropped;
@@ -179,8 +117,8 @@ pub(super) fn take(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect) -> Op
 pub(super) fn open(app: &mut PhotocraftApp, ctx: &egui::Context, files: OsFiles) {
     let at = app.cursor_pos(ctx);
     if let Some((window, shown, doc_at)) = app.floating_canvas_drop(ctx, at) {
-        if app.session.active_index() != Some(shown) {
-            app.session.set_active(shown);
+        if super::document_windows::active_key(app) != Some(shown) {
+            super::document_windows::activate_view(app, shown);
         }
         super::document_windows::raise_in_stacking(ctx, Some(window));
         app.open_dropped(ctx, files.files, DropTo::Canvas { at: doc_at });
@@ -188,35 +126,38 @@ pub(super) fn open(app: &mut PhotocraftApp, ctx: &egui::Context, files: OsFiles)
     }
     let mut to = app.drop_to(ctx, at);
     // The files go to the document the canvas shows there, which the drop activates, as a press does: on a pane of
-    // Window › Arrange's n-up or Tile arrangement that pane's document; on the single canvas while the active document
-    // floats, the docked document it shows.
+    // Window › Arrange's n-up or Tile arrangement that pane's view; on the single canvas while the active document
+    // floats, the docked view it shows.
     if matches!(to, DropTo::Canvas { .. })
         && let Some(p) = at
-        && let Some(shown) = match super::arranged_cells(app, app.last_canvas_rect) {
-            Some(cells) => cells.into_iter().find(|(_, cell)| cell.contains(p)).map(|(pane, _)| pane),
-            None => super::tabs::main_canvas_document(app),
-        }
-        && app.session.active_index() != Some(shown)
+        && activate_shown(app, p)
     {
-        app.session.set_active(shown);
         to = app.drop_to(ctx, at);
     }
     app.open_dropped(ctx, files.files, to);
 }
 
-/// Opens or places `files` dropped onto a native floating document window (`window`, showing `doc`),
-/// using `canvas` in the child viewport's points: on the uncovered canvas they are placed in `doc`,
-/// anywhere else (title bar, status bar, under a modal) they open as documents.
-pub(super) fn open_in_document_window(app: &mut PhotocraftApp, ctx: &egui::Context, window: u64, doc: photocraft_doc::DocId, canvas: Rect, files: OsFiles) {
+/// Opens or places `files` dropped onto a native floating document window (`window`, showing `key`),
+/// using `canvas` in the child viewport's points: on the uncovered canvas they are placed in `key`'s
+/// document, anywhere else (title bar, status bar, under a modal) they open as documents.
+pub(super) fn open_in_document_window(
+    app: &mut PhotocraftApp,
+    ctx: &egui::Context,
+    window: u64,
+    key: crate::state::ViewKey,
+    layer: egui::LayerId,
+    canvas: Rect,
+    files: OsFiles,
+) {
     let at = app.cursor_pos(ctx);
-    let uncovered = !app.dialog_open() && at.is_some_and(|p| ctx.layer_id_at(p).is_none_or(|l| l.order == egui::Order::Background));
-    let to = match (at.filter(|_| uncovered), super::tabs::document_index(app, doc)) {
+    let uncovered = !app.dialog_open() && at.is_some_and(|p| ctx.layer_id_at(p).is_none_or(|l| l == layer || l.order == egui::Order::Background));
+    let to = match (at.filter(|_| uncovered), super::tabs::document_index(app, key.doc)) {
         (Some(p), Some(idx)) if canvas.contains(p) => {
-            if app.session.active_index() != Some(idx) {
-                app.session.set_active(idx);
+            if super::document_windows::active_key(app) != Some(key) {
+                super::document_windows::activate_view(app, key);
             }
             super::document_windows::raise_in_stacking(ctx, Some(window));
-            let host = super::document_display::CanvasHost { idx, window: Some(window) };
+            let host = super::document_display::CanvasHost { idx, window: Some(window), view: key.view };
             let doc_at = craft::ui::canvas::ToolHost::shown_space(ctx, host.canvas_id()).map(|space| {
                 let d = space.view.to_doc(p);
                 [d.x, d.y]
@@ -226,6 +167,20 @@ pub(super) fn open_in_document_window(app: &mut PhotocraftApp, ctx: &egui::Conte
         _ => DropTo::Window,
     };
     app.open_dropped(ctx, files.files, to);
+}
+
+/// Activates the view the canvas shows at `p`. Returns whether another one was active.
+pub(crate) fn activate_shown(app: &mut PhotocraftApp, p: egui::Pos2) -> bool {
+    let shown = match super::document_area::arranged_view_cells(app, app.last_canvas_rect) {
+        Some(cells) => cells
+            .into_iter()
+            .find(|(_, _, cell)| cell.contains(p))
+            .and_then(|(host, d, _)| Some(crate::state::ViewKey { doc: app.session.documents().get(d)?.doc.id, view: host.view })),
+        None => super::tabs::main_canvas_key(app),
+    };
+    let Some(shown) = shown.filter(|shown| super::document_windows::active_key(app) != Some(*shown)) else { return false };
+    super::document_windows::activate_view(app, shown);
+    true
 }
 
 #[cfg(test)]

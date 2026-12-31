@@ -83,12 +83,280 @@ pub fn subfolder_order(presets: &[BrushPreset], g: &str, parent: &[String]) -> V
 }
 
 fn index_of(presets: &[BrushPreset], name: &str) -> Option<usize> {
-    presets.iter().position(|x| x.name.eq_ignore_ascii_case(name))
+    nth_index(presets, name, 0)
 }
 
-fn find(s: &Session, p: &Value, k: &str, cmd: &str) -> Result<usize> {
-    let name = text(p, k, cmd)?;
-    index_of(&s.tools.presets, &name).ok_or_else(|| bad(cmd, format!("no brush preset named `{name}`")))
+/// Where the `nth` preset called `name` (ignoring ASCII case) is in the library: presets may share a name, and
+/// `nth` counts the earlier ones.
+pub fn nth_index(presets: &[BrushPreset], name: &str, nth: usize) -> Option<usize> {
+    presets.iter().enumerate().filter(|(_, x)| x.name.eq_ignore_ascii_case(name)).nth(nth).map(|(i, _)| i)
+}
+
+/// How many presets before preset `i` share its name: the `nth` that [`nth_index`] finds it by.
+pub fn occurrence_of(presets: &[BrushPreset], i: usize) -> usize {
+    presets.get(i).map_or(0, |p| presets[..i].iter().filter(|x| x.name.eq_ignore_ascii_case(&p.name)).count())
+}
+
+/// The param `k` telling which of the presets sharing a name is meant; 0, the first, when absent.
+pub fn occurrence_param(p: &Value, k: &str, cmd: &str) -> Result<usize> {
+    match p.get(k) {
+        None | Some(Value::Null) => Ok(0),
+        Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(cmd, format!("`{k}` must be a whole number"))),
+    }
+}
+
+/// The name `given` addresses a preset by: as given when a preset has it, because a preset's name may start or end
+/// with a space (an imported or typed one, #28232); any other is trimmed.
+fn stored_name<'a>(presets: &[BrushPreset], given: &'a str) -> &'a str {
+    if index_of(presets, given).is_some() { given } else { given.trim() }
+}
+
+/// The preset the name param `k` and the occurrence param `nth_key` address.
+pub fn addressed(s: &Session, p: &Value, k: &str, nth_key: &str, cmd: &str) -> Result<usize> {
+    let missing = || bad(cmd, format!("missing `{k}`"));
+    let given = p.get(k).and_then(Value::as_str).ok_or_else(missing)?;
+    let name = stored_name(&s.tools.presets, given);
+    if name.is_empty() {
+        return Err(missing());
+    }
+    let nth = occurrence_param(p, nth_key, cmd)?;
+    nth_index(&s.tools.presets, name, nth).ok_or_else(|| {
+        bad(cmd, if nth == 0 { format!("no brush preset named `{name}`") } else { format!("no brush preset named `{name}` at {nth_key} {nth}") })
+    })
+}
+
+/// The tip source of each preset in `refs` (a name and occurrence), which stays with the preset while the library is
+/// edited; `None` for a name only one preset has, which finds it by itself.
+fn shared_sources(s: &mut Session, refs: &[(String, usize)]) -> Vec<Option<u64>> {
+    // The library is indexed once, so many followed presets cost one pass over it each, not one scan per preset.
+    let names = NameIndex::new(&s.tools.presets);
+    if !refs.iter().any(|(name, _)| names.nth(name, 1).is_some()) {
+        return vec![None; refs.len()];
+    }
+    // Making the library unique keeps its order, so the indices still hold.
+    let lib = std::sync::Arc::make_mut(&mut *s.tools.presets);
+    refs.iter()
+        .map(|(name, nth)| {
+            names.nth(name, 1)?;
+            lib.get(names.nth(name, *nth)?).map(|p| p.brush.tip.source())
+        })
+        .collect()
+}
+
+/// Where the presets of each name (ignoring ASCII case) are in the library, in order: [`nth_index`] for many lookups.
+struct NameIndex(std::collections::HashMap<String, Vec<usize>>);
+
+impl NameIndex {
+    fn new(presets: &[BrushPreset]) -> Self {
+        let mut at: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::new();
+        for (i, p) in presets.iter().enumerate() {
+            at.entry(p.name.to_ascii_lowercase()).or_default().push(i);
+        }
+        Self(at)
+    }
+
+    /// Where the `nth` preset called `name` is, as [`nth_index`] finds it.
+    fn nth(&self, name: &str, nth: usize) -> Option<usize> {
+        self.0.get(&name.to_ascii_lowercase())?.get(nth).copied()
+    }
+}
+
+/// Where the presets with each tip source are in the library, with each one's name and occurrence: [`Self::find`] for
+/// many lookups.
+struct SourceIndex<'a> {
+    presets: &'a [BrushPreset],
+    at: std::collections::HashMap<u64, usize>,
+    occurrence: Vec<usize>,
+}
+
+impl<'a> SourceIndex<'a> {
+    fn new(presets: &'a [BrushPreset]) -> Self {
+        let mut at = std::collections::HashMap::new();
+        let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut occurrence = Vec::with_capacity(presets.len());
+        for (i, p) in presets.iter().enumerate() {
+            at.entry(p.brush.tip.source()).or_insert(i);
+            let count = seen.entry(p.name.to_ascii_lowercase()).or_default();
+            occurrence.push(*count);
+            *count += 1;
+        }
+        Self { presets, at, occurrence }
+    }
+
+    /// The name and occurrence of the preset whose tip has `source`.
+    fn find(&self, source: u64) -> Option<(String, usize)> {
+        let i = *self.at.get(&source)?;
+        Some((self.presets[i].name.clone(), self.occurrence[i]))
+    }
+}
+
+/// Has the shell follow each preset whose lower-case name is in `names` through the preset store's merge, not only the
+/// ones it noted: the names the store adds or removes. A view may hold a preset's name and occurrence as its selection
+/// (the Brushes panel's), and the merge puts the stored presets before the session's own, so a key that nobody followed
+/// would name a stored namesake afterwards. The other presets keep their keys. Following them would make
+/// [`noted_sources`] copy the built-in list that sessions share.
+pub(crate) fn follow_named(s: &mut Session, names: &std::collections::HashSet<String>) {
+    if names.is_empty() {
+        return;
+    }
+    let mut followed: std::collections::HashSet<(String, usize)> =
+        s.tools.followed_presets.iter().map(|f| (f.noted.0.to_ascii_lowercase(), f.noted.1)).collect();
+    let new: Vec<_> = listed_presets(&s.tools.presets)
+        .into_iter()
+        .filter(|(name, nth)| {
+            let name = name.to_ascii_lowercase();
+            names.contains(&name) && followed.insert((name, *nth))
+        })
+        .collect();
+    s.tools.followed_presets.extend(new.into_iter().map(|noted| crate::FollowedPreset { now: Some(noted.clone()), noted }));
+}
+
+/// The tip sources of the presets set aside for the other tools, then of the ones the shell follows; `None` for one
+/// not in the library. [`follow_noted`] finds them again after the preset store's library joined this one.
+pub(crate) fn noted_sources(s: &mut Session) -> Vec<Option<u64>> {
+    let tools = &s.tools;
+    let noted: Vec<Option<(String, usize)>> =
+        tools.tool_presets.iter().map(|(_, name, nth)| Some((name.clone(), *nth))).chain(tools.followed_presets.iter().map(|f| f.now.clone())).collect();
+    if noted.is_empty() {
+        return Vec::new();
+    }
+    // Cloning the library gives the tips fresh sources, so it is made unique first.
+    let lib = std::sync::Arc::make_mut(&mut *s.tools.presets);
+    let names = NameIndex::new(lib);
+    noted.into_iter().map(|n| n.and_then(|(name, nth)| names.nth(&name, nth)).map(|i| lib[i].brush.tip.source())).collect()
+}
+
+/// Point what [`noted_sources`] looked up at where those presets are now, and forget the ones that are gone.
+pub(crate) fn follow_noted(s: &mut Session, sources: Vec<Option<u64>>) {
+    let located = SourceIndex::new(&s.tools.presets);
+    let mut sources = sources.into_iter();
+    s.tools.tool_presets.retain_mut(|(_, name, nth)| {
+        let Some(source) = sources.next().flatten() else { return true };
+        let Some(now) = located.find(source) else { return false };
+        (*name, *nth) = now;
+        true
+    });
+    for (followed, source) in s.tools.followed_presets.iter_mut().zip(sources) {
+        if let Some(source) = source {
+            followed.now = located.find(source);
+        }
+    }
+}
+
+/// A library edit can move, rename, or remove one of several equal names. Each tip's
+/// tracked source survives these operations. Capture it after making the library unique
+/// because cloning the library gives the cloned tips fresh sources.
+///
+/// The presets set aside for the other tools ([`crate::ToolState::tool_presets`]) and the ones the shell follows
+/// ([`crate::ToolState::followed_presets`]) follow the same way.
+pub fn preserve_selection<T>(s: &mut Session, edit: impl FnOnce(&mut Session) -> T) -> T {
+    follow_shared_names(s);
+    let mut refs: Vec<(String, usize)> = s.tools.tool_presets.iter().map(|(_, name, nth)| (name.clone(), *nth)).collect();
+    let tools: Vec<String> = s.tools.tool_presets.iter().map(|(tool, ..)| tool.clone()).collect();
+    // The edit can forget a followed preset or add one at the end, so each source keeps its place in the list.
+    let places: Vec<usize> = s.tools.followed_presets.iter().enumerate().filter(|(_, f)| f.now.is_some()).map(|(at, _)| at).collect();
+    refs.extend(s.tools.followed_presets.iter().filter_map(|f| f.now.clone()));
+    let listed = listed_presets(&s.tools.presets);
+    let tracked: std::collections::HashSet<(String, usize)> =
+        s.tools.followed_presets.iter().filter_map(|f| f.now.as_ref()).map(|(name, nth)| (name.to_ascii_lowercase(), *nth)).collect();
+    let sources = shared_sources(s, &refs);
+    let result = preserve_current(s, edit);
+    let (tool_sources, followed_sources) = sources.split_at(tools.len());
+    let located = SourceIndex::new(&s.tools.presets);
+    s.tools.tool_presets.retain_mut(|(tool, name, nth)| {
+        let Some(source) = tools.iter().zip(tool_sources).find(|(t, _)| *t == tool).and_then(|(_, source)| *source) else { return true };
+        let Some(now) = located.find(source) else { return false };
+        (*name, *nth) = now;
+        true
+    });
+    for (at, source) in places.into_iter().zip(followed_sources) {
+        if let Some((followed, source)) = s.tools.followed_presets.get_mut(at).zip(*source) {
+            followed.now = located.find(source);
+        }
+    }
+    forget_unfollowed_removals(s, listed, &tracked);
+    result
+}
+
+/// Has the shell follow every preset that shares its name with another before an edit. A command that adds a namesake
+/// (Define Brush Preset, an import) can run before the shell has read the list again, and an edit then moves the
+/// occurrences of the presets with that name: a view's selection of the first of them, which nobody followed, would
+/// name the new one afterwards. A name only one preset has needs no following here (`follow_rename` and
+/// `forget_unfollowed_removals` cover it), so a library without shared names stays untouched.
+fn follow_shared_names(s: &mut Session) {
+    let mut count: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for p in s.tools.presets.iter() {
+        *count.entry(p.name.to_ascii_lowercase()).or_default() += 1;
+    }
+    count.retain(|_, n| *n > 1);
+    if count.is_empty() {
+        return;
+    }
+    let names: std::collections::HashSet<String> = count.into_keys().collect();
+    follow_named(s, &names);
+}
+
+/// Every preset of the library by its name and which of that name it is, in library order.
+fn listed_presets(presets: &[BrushPreset]) -> Vec<(String, usize)> {
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    presets
+        .iter()
+        .map(|p| {
+            let count = seen.entry(p.name.to_ascii_lowercase()).or_default();
+            *count += 1;
+            (p.name.clone(), *count - 1)
+        })
+        .collect()
+}
+
+/// After an edit: a preset whose name no preset has any more, and that the shell did not follow, is reported gone, so
+/// that a view's selection of it ends. A preset created later under the same name is another preset, which the
+/// selection must not pass to. `listed` is the library before the edit ([`listed_presets`]); `tracked` the presets the
+/// shell followed then, by lower-case name and occurrence.
+fn forget_unfollowed_removals(s: &mut Session, listed: Vec<(String, usize)>, tracked: &std::collections::HashSet<(String, usize)>) {
+    let still: std::collections::HashSet<String> = s.tools.presets.iter().map(|p| p.name.to_ascii_lowercase()).collect();
+    // A rename gave the preset an entry of its own.
+    let noted: std::collections::HashSet<(String, usize)> = s.tools.followed_presets.iter().map(|f| (f.noted.0.to_ascii_lowercase(), f.noted.1)).collect();
+    for (name, nth) in listed {
+        let key = (name.to_ascii_lowercase(), nth);
+        if still.contains(&key.0) || tracked.contains(&key) || noted.contains(&key) {
+            continue;
+        }
+        s.tools.followed_presets.push(crate::FollowedPreset { noted: (name, nth), now: None });
+    }
+}
+
+fn preserve_current<T>(s: &mut Session, edit: impl FnOnce(&mut Session) -> T) -> T {
+    // A restored selection belongs to the disk library. Edits can only affect the
+    // currently loaded rows, even if a factory row happens to have its name.
+    if s.tools.pending_preset_entry.is_some() {
+        let saved_name = s.tools.current_preset.take();
+        let result = edit(s);
+        s.tools.current_preset = saved_name;
+        return result;
+    }
+    let Some(name) = s.tools.current_preset.as_deref() else { return edit(s) };
+    if s.tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case(name)).nth(1).is_none() {
+        return edit(s);
+    }
+    let occurrence = s.tools.current_preset_occurrence;
+    let saved_entry = s.tools.remembered_preset_entry();
+    let source =
+        std::sync::Arc::make_mut(&mut *s.tools.presets).iter().filter(|p| p.name.eq_ignore_ascii_case(name)).nth(occurrence).map(|p| p.brush.tip.source());
+    let result = edit(s);
+    let picked = source.and_then(|id| s.tools.presets.iter().position(|p| p.brush.tip.source() == id));
+    let (name, occurrence) = picked.map_or((None, 0), |i| {
+        let name = &s.tools.presets[i].name;
+        (Some(name.clone()), s.tools.presets[..i].iter().filter(|p| p.name.eq_ignore_ascii_case(name)).count())
+    });
+    if s.tools.current_preset != name || s.tools.current_preset_occurrence != occurrence {
+        s.tools.current_preset = name;
+        s.tools.current_preset_occurrence = occurrence;
+        s.tools.brush_changed();
+    } else if saved_entry != s.tools.remembered_preset_entry() {
+        s.tools.brush_changed();
+    }
+    result
 }
 
 /// Groups in panel order (first appearance).
@@ -108,28 +376,31 @@ fn position_in_group(presets: &[BrushPreset], i: usize) -> usize {
 
 fn rename(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "brush.presets.rename";
-    let i = find(s, p, "name", cmd)?;
+    let i = addressed(s, p, "name", "occurrence", cmd)?;
     let new = text(p, "newName", cmd)?;
-    rename_at(s, i, &new, cmd)?;
+    preserve_selection(s, |s| rename_at(s, i, &new, cmd))?;
     Ok(json!({ "name": new }))
 }
 
 /// Rename preset `i` (shared by Brush Settings and Edit › Presets › Preset Manager): refuses a
-/// name another preset has (case-insensitively), makes the preset the user's and keeps the
-/// current preset pointing at it.
+/// name another preset has (case-insensitively; a preset that already shares its name may change the case), makes the preset the user's and keeps the
+/// current preset and the other tools' (`ToolState::tool_presets`) pointing at it.
 pub(crate) fn rename_at(s: &mut Session, i: usize, new: &str, cmd: &str) -> Result<()> {
-    if index_of(&s.tools.presets, new).is_some_and(|j| j != i) {
+    let same_name = s.tools.presets.get(i).is_some_and(|p| p.name.eq_ignore_ascii_case(new));
+    if !same_name && index_of(&s.tools.presets, new).is_some() {
         return Err(bad(cmd, format!("a brush preset named `{new}` already exists")));
     }
-    let pr = std::sync::Arc::make_mut(&mut *s.tools.presets).get_mut(i).ok_or_else(|| bad(cmd, "no such preset"))?;
+    let lib = std::sync::Arc::make_mut(&mut *s.tools.presets);
+    let pr = lib.get(i).ok_or_else(|| bad(cmd, "no such preset"))?;
     if pr.name != new {
-        let was_current = s.tools.current_preset.as_ref().is_some_and(|c| c.eq_ignore_ascii_case(&pr.name));
-        pr.name = new.to_string();
+        let unique = nth_index(lib, &pr.name, 1).is_none();
+        let pr = &mut lib[i];
+        let old = std::mem::replace(&mut pr.name, new.to_string());
         pr.builtin = false;
-        if was_current {
-            s.tools.current_preset = Some(new.to_string());
-            s.tools.brush_changed();
+        if unique {
+            s.tools.follow_rename(&old, new);
         }
+        s.tools.rename_preset_refs(&old, new);
         s.brush_presets_changed();
     }
     Ok(())
@@ -137,11 +408,11 @@ pub(crate) fn rename_at(s: &mut Session, i: usize, new: &str, cmd: &str) -> Resu
 
 fn move_preset(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "brush.presets.move";
-    let i = find(s, p, "name", cmd)?;
+    let i = addressed(s, p, "name", "occurrence", cmd)?;
     let before = match p.get("before") {
         None | Some(Value::Null) => None,
         Some(_) => {
-            let b = find(s, p, "before", cmd)?;
+            let b = addressed(s, p, "before", "beforeOccurrence", cmd)?;
             if b == i {
                 return Err(bad(cmd, "`before` names the preset being moved"));
             }
@@ -178,7 +449,8 @@ fn move_preset(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(cmd, "`before` is not in that folder"));
         }
     }
-    let before_name = before_pr.map(|b| b.name.clone());
+    // Where `before` is once the moved preset is taken out.
+    let before = before.map(|b| if b > i { b - 1 } else { b });
     let mut pr = lib.remove(i);
     if pr.group != target || pr.folder != target_folder {
         pr.group = target.clone();
@@ -189,8 +461,8 @@ fn move_preset(s: &mut Session, p: &Value) -> Result<Value> {
     let members: Vec<usize> = lib.iter().enumerate().filter(|(_, x)| x.group == target).map(|(k, _)| k).collect();
     // Appended: after the folder's last preset (or the group's, for a new folder).
     let end = lib.iter().rposition(|x| in_folder(x, &target, &target_folder)).or(members.last().copied()).map_or(lib.len(), |k| k + 1);
-    let pos = match (before_name, index) {
-        (Some(n), _) => index_of(lib, &n).unwrap_or(lib.len()),
+    let pos = match (before, index) {
+        (Some(b), _) => b,
         (None, Some(n)) => match members.get(n.min(usize::MAX as u64) as usize) {
             Some(&k) => k,
             None => members.last().map_or(lib.len(), |k| k + 1),
@@ -200,9 +472,13 @@ fn move_preset(s: &mut Session, p: &Value) -> Result<Value> {
     let pos = pos.min(lib.len());
     let name = pr.name.clone();
     lib.insert(pos, pr);
-    let at = position_in_group(lib, pos);
+    let (at, occurrence) = (position_in_group(lib, pos), occurrence_of(lib, pos));
     s.brush_presets_changed();
-    Ok(json!({ "name": name, "group": target, "folder": target_folder, "index": at }))
+    let mut reply = json!({ "name": name, "group": target, "folder": target_folder, "index": at });
+    if occurrence > 0 {
+        reply["occurrence"] = json!(occurrence);
+    }
+    Ok(reply)
 }
 
 fn group_block(s: &Session, g: &str, cmd: &str) -> Result<()> {
@@ -266,9 +542,12 @@ type Dest = Option<(String, Vec<String>)>;
 fn into_param(s: &Session, p: &Value, cmd: &str) -> Result<Option<Dest>> {
     let into = match p.get("into") {
         None | Some(Value::Null) => return Ok(None),
-        Some(v @ Value::Object(_)) => v,
-        Some(_) => return Err(bad(cmd, "`into` must be an object {group?, folder?}")),
+        Some(v) => v,
     };
+    let fields = into.as_object().ok_or_else(|| bad(cmd, "`into` must be an object {group?, folder?}"))?;
+    if let Some(key) = fields.keys().find(|key| !matches!(key.as_str(), "group" | "folder")) {
+        return Err(bad(cmd, format!("unknown parameter `into.{key}` (expected: group, folder)")));
+    }
     let Some(g) = group_param(into, "group", cmd)? else {
         if folder_param(into, cmd)?.is_some_and(|f| !f.is_empty()) {
             return Err(bad(cmd, "`into.folder` needs `into.group`"));
@@ -441,10 +720,7 @@ fn delete_group(s: &mut Session, p: &Value) -> Result<Value> {
     let (g, f) = target_folder(s, p, cmd)?;
     let before = s.tools.presets.len();
     std::sync::Arc::make_mut(&mut *s.tools.presets).retain(|x| !in_folder(x, &g, &f));
-    if s.tools.current_preset.as_ref().is_some_and(|c| !s.tools.presets.iter().any(|x| x.name.eq_ignore_ascii_case(c))) {
-        s.tools.current_preset = None;
-        s.tools.brush_changed();
-    }
+    s.tools.forget_missing_presets();
     s.brush_presets_changed();
     Ok(json!({ "deleted": before - s.tools.presets.len(), "count": s.tools.presets.len() }))
 }
@@ -458,30 +734,35 @@ macro_rules! spec {
 /// Brush preset organisation specs.
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        spec!("brush.presets.rename", "Rename Brush", r##"{"name":string,"newName":string} → {name}"##, rename),
+        spec!(
+            "brush.presets.rename",
+            "Rename Brush",
+            r##"{"name":string,"occurrence":n?=0 (which of the presets named `name`, 0 the first),"newName":string} → {name}"##,
+            rename
+        ),
         spec!(
             "brush.presets.move",
             "Move Brush",
-            r##"{"name":string,"group":string?=its group ("" = ungrouped),"folder":[name]? (nested folder names in the group, outermost first; [] = the group itself)=before's folder, else its own if it stays in its group, else [],"before":name? (preset to land before, in that folder) | "index":n? (position in the group)=end of the folder} → {name, group, folder, index}"##,
-            move_preset
+            r##"{"name":string,"occurrence":n?=0 (which of the presets named `name`, 0 the first),"group":string?=its group ("" = ungrouped),"folder":[name]? (nested folder names in the group, outermost first; [] = the group itself)=before's folder, else its own if it stays in its group, else [],"before":name? (preset to land before, in that folder, taking precedence over index),"beforeOccurrence":n?=0 (which of the presets named `before`),"index":n? (position in the group)=end of the folder} → {name, occurrence? (a later preset of a shared name), group, folder, index}"##,
+            |s, p| preserve_selection(s, |s| move_preset(s, p))
         ),
         spec!(
             "brush.presets.moveGroup",
             "Move Brush Group",
-            r##"{"group":string,"folder":[name]? (move this nested folder instead),"into":{"group":string?,"folder":[name]?}? (move it inside that folder of that group, [] = directly in the group; no group = out to the top level as a group of its own; the folder keeps its content),"before":group? (or sibling folder name, in its new place with `into`) | "index":n? (group or sibling folder position, without `into`)=end} → {group, folder?, index}"##,
-            move_group
+            r##"{"group":string,"folder":[name]? (move this nested folder instead),"into":{"group":string?,"folder":[name]?}? (move it inside that folder of that group, [] = directly in the group; no group = out to the top level as a group of its own; the folder keeps its content),"before":group? (or sibling folder name, in its new place with `into`; takes precedence over index without `into`),"index":n? (group or sibling folder position, without `into`)=end} → {group, folder?, index}"##,
+            |s, p| preserve_selection(s, |s| move_group(s, p))
         ),
         spec!(
             "brush.presets.renameGroup",
             "Rename Brush Group",
             r##"{"group":string,"folder":[name]? (rename this nested folder instead),"newName":string} → {group, folder?}"##,
-            rename_group
+            |s, p| preserve_selection(s, |s| rename_group(s, p))
         ),
         spec!(
             "brush.presets.deleteGroup",
             "Delete Brush Group",
             r##"{"group":string,"folder":[name]? (delete this nested folder instead)} → {deleted, count}"##,
-            delete_group
+            |s, p| preserve_selection(s, |s| delete_group(s, p))
         ),
     ]
 }
