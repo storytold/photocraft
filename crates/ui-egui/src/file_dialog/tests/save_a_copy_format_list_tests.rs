@@ -7,7 +7,7 @@ fn new_document(app: &mut PhotocraftApp, mode: &str, depth: u8) {
 /// Every save type, in the catalogue order: what Save a Copy offers before its mode and depth
 /// filter. Save As offers fewer, only the types that keep the whole document (#26060).
 fn catalogue() -> Vec<String> {
-    photocraft_engine::prefs::save_formats::SAVE_FILTERS.iter().map(|(_, exts)| exts[0].to_string()).collect()
+    photocraft_engine::prefs::save_formats::SAVE_FILTERS.iter().map(|(_, exts)| exts[0].to_string()).filter(|id| id != "wbmp").collect()
 }
 
 fn formats(files: &ScriptedFiles) -> Vec<String> {

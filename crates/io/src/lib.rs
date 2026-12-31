@@ -55,6 +55,7 @@ pub mod gradient_bake;
 pub mod guides_map;
 mod png_size;
 mod png_steps;
+mod wbmp;
 pub use gradient_bake::{Method as GradientMethod, bake as bake_gradient, bake_smooth_opacity as bake_gradient_smooth_opacity};
 mod duotone_map;
 mod kra;
@@ -1595,6 +1596,15 @@ fn export_stages_with_renderer(
         }
         return Ok(EncodedExport { encoded: Encoded::Psd(Box::new(file)), warnings });
     }
+    if ext == "wbmp" {
+        ctl.check().map_err(|_| IoError::Cancelled)?;
+        let mut res = wbmp::export(doc, ctl)?;
+        if let Some(r) = renderer {
+            res.warnings.push("Wireless Bitmap export uses CPU compositor; GPU rendering applies to flat formats".into());
+            res.warnings.extend(r.drain_diagnostics());
+        }
+        return Ok(res.into());
+    }
     let format = photocraft_formats::from_extension(&ext)
         .and_then(photocraft_formats::Format::raster_codec)
         .ok_or_else(|| IoError::UnknownFormat(name_or_ext.to_string()))?;
@@ -1795,6 +1805,9 @@ pub fn merged_composite(file: &PsdFile) -> Result<Vec<[f32; 4]>, IoError> {
 
 #[cfg(test)]
 mod character_styles_empty_round_trip_tests;
+
+#[cfg(test)]
+mod wireless_bitmap_save_tests;
 
 #[cfg(test)]
 mod tests {

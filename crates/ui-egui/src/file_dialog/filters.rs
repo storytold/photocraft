@@ -121,7 +121,7 @@ const SAVE_COPY_ROWS: &[SaveCopyRow] = &[
     SaveCopyRow { mode: ColorMode::Lab, depth: Some(SampleType::U8), measured: &["pdf", "tif"], own: &[] },
     SaveCopyRow { mode: ColorMode::Lab, depth: Some(SampleType::U16), measured: &["pdf", "tif"], own: &[] },
     SaveCopyRow { mode: ColorMode::Indexed, depth: None, measured: &["bmp", "gif", "iff", "pdf", "png", "tga", "tif"], own: &[] },
-    SaveCopyRow { mode: ColorMode::Bitmap, depth: None, measured: &["bmp", "gif", "iff", "pdf", "png", "pnm", "tif"], own: &[] },
+    SaveCopyRow { mode: ColorMode::Bitmap, depth: None, measured: &["bmp", "gif", "iff", "pdf", "png", "pnm", "tif", "wbmp"], own: &[] },
 ];
 
 /// Save a Copy has measured type lists for these mode/depth combinations.
@@ -146,7 +146,7 @@ impl SaveCopyFormats {
 
     fn includes(self, ext: &str) -> bool {
         match self {
-            Self::Rgb8 => !matches!(ext, "cin" | "exr" | "hdr"),
+            Self::Rgb8 => !matches!(ext, "cin" | "exr" | "hdr" | "wbmp"),
             // JPEG XL can read floats, but its writer reduces them to integer samples.
             Self::Rgb32 => {
                 matches!(ext, "psd" | "psb" | "pcraft")
@@ -247,7 +247,8 @@ fn save_filters(suggested: &Path, copy: Option<SaveCopyFormats>, formats: Option
     };
     let mut v: Vec<(String, Vec<String>)> = types
         .into_iter()
-        .filter(|(_, exts)| copy.is_none_or(|formats| formats.includes(exts[0])))
+        // Wireless Bitmap is Bitmap mode's alone: only that mode's Save a Copy list offers it (#30977).
+        .filter(|(_, exts)| copy.map_or(exts[0] != "wbmp", |formats| formats.includes(exts[0])))
         .map(|(name, exts)| (name.to_string(), exts.iter().map(|e| e.to_string()).collect()))
         .collect();
     // The type the extension is first for (`.psb` starts on PSB, not on PSD's second extension),

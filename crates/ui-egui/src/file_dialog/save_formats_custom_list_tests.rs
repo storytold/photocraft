@@ -179,7 +179,8 @@ fn other_save_dialogs_keep_every_type() {
     // File › Save of an untitled document (not measured) keeps today's list too.
     let ctx = app.ctx().clone();
     menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
-    assert_eq!(types(&files).len(), SAVE_FILTERS.len());
+    // Wireless Bitmap is only in a Bitmap document's Save a Copy list (#30977).
+    assert_eq!(types(&files).len(), SAVE_FILTERS.len() - 1);
 }
 
 /// File › Save on the document's own OpenRaster file that can't hold what the document has now
@@ -190,7 +191,8 @@ fn file_save_of_an_openraster_file_that_cannot_hold_the_document_keeps_every_typ
     app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
     app.session.active_mut().unwrap().path = Some("/a/pic.ora".into());
     let default = ask(&mut app, &files, "file.save");
-    assert_eq!(default.0.len(), SAVE_FILTERS.len());
+    // Wireless Bitmap is only in a Bitmap document's Save a Copy list (#30977).
+    assert_eq!(default.0.len(), SAVE_FILTERS.len() - 1);
     assert_eq!(default.1, "pic.psd");
     customize(&mut app, &["psd", "psb"]);
     assert_eq!(ask(&mut app, &files, "file.save"), default, "the custom list doesn't apply to File › Save");

@@ -8,7 +8,7 @@ use photocraft_color::{ColorMode, SampleType};
 
 /// Every save type in the catalogue order: what an unmeasured mode is offered.
 fn catalogue() -> Vec<String> {
-    photocraft_engine::prefs::save_formats::SAVE_FILTERS.iter().map(|(_, exts)| exts[0].to_string()).collect()
+    photocraft_engine::prefs::save_formats::SAVE_FILTERS.iter().map(|(_, exts)| exts[0].to_string()).filter(|id| id != "wbmp").collect()
 }
 
 /// The type IDs the Save a Copy picker lists for a document of `mode` and `depth`.
@@ -49,7 +49,7 @@ const ROWS: &[(ColorMode, SampleType, &[&str])] = &[
     (ColorMode::Lab, SampleType::U8, &["psd", "psb", "pcraft", "pdf", "tif"]),
     (ColorMode::Lab, SampleType::U16, &["psd", "psb", "pcraft", "pdf", "tif"]),
     (ColorMode::Indexed, SampleType::U8, &["psd", "psb", "pcraft", "iff", "bmp", "gif", "pdf", "png", "tga", "tif"]),
-    (ColorMode::Bitmap, SampleType::U8, &["psd", "psb", "pcraft", "iff", "bmp", "gif", "pnm", "pdf", "png", "tif"]),
+    (ColorMode::Bitmap, SampleType::U8, &["psd", "psb", "pcraft", "iff", "bmp", "gif", "pnm", "pdf", "png", "tif", "wbmp"]),
 ];
 
 #[test]
@@ -228,4 +228,33 @@ fn save_as_is_unchanged_by_the_copy_lists() {
     // Save As follows its own list (#26060), which keeps the whole document.
     let expected: Vec<String> = catalogue().into_iter().filter(|id| crate::file_dialog::save_as_keeps(&app.session.active().unwrap().doc, id)).collect();
     assert_eq!(save_as, expected);
+}
+
+/// #30977: Wireless Bitmap is in Bitmap mode's list and in no other: not in the lists of the
+/// other measured modes and depths, nor in the three older ones, nor in the lists of the modes
+/// that keep every type, nor in Save As.
+#[test]
+fn wireless_bitmap_is_offered_for_bitmap_mode_only() {
+    assert!(listed(ColorMode::Bitmap, SampleType::U8).contains(&"wbmp".to_string()));
+    for (mode, depth) in [
+        (ColorMode::Rgb, SampleType::U8),
+        (ColorMode::Rgb, SampleType::U16),
+        (ColorMode::Rgb, SampleType::F32),
+        (ColorMode::Grayscale, SampleType::U8),
+        (ColorMode::Grayscale, SampleType::U16),
+        (ColorMode::Grayscale, SampleType::F32),
+        (ColorMode::Cmyk, SampleType::U8),
+        (ColorMode::Cmyk, SampleType::U16),
+        (ColorMode::Cmyk, SampleType::F32),
+        (ColorMode::Lab, SampleType::U8),
+        (ColorMode::Lab, SampleType::U16),
+        (ColorMode::Lab, SampleType::F32),
+        (ColorMode::Indexed, SampleType::U8),
+        (ColorMode::Multichannel, SampleType::U8),
+        (ColorMode::Duotone, SampleType::U8),
+    ] {
+        assert!(!listed(mode, depth).contains(&"wbmp".to_string()), "{mode:?}/{depth:?}");
+    }
+    let save_as: Vec<String> = save_request("document", "Sample.psd", None, None).filters.into_iter().map(|f| f.extensions[0].clone()).collect();
+    assert!(!save_as.contains(&"wbmp".to_string()), "Save As");
 }
