@@ -1045,7 +1045,7 @@ impl PhotocraftApp {
                 if hooks {
                     crate::canvas::compare_split::end_before_scripts(app, "saveDocument");
                 }
-                let run_hooks = |s: &mut photocraft_engine::Session| photocraft_engine::automate_cmds::document_saved(s, doc);
+                let run_hooks = |s: &mut photocraft_engine::CoreSession| photocraft_engine::automate_cmds::document_saved(s, doc);
                 let ran = match kind {
                     // Playing the recorded save runs them again, so their steps stay out of the action.
                     SaveKind::User { recorded: true } => photocraft_engine::actions_cmds::outside_recording(&mut app.session, run_hooks),

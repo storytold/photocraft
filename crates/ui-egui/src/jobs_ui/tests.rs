@@ -3,6 +3,7 @@
 //! overlay, and Esc / Cancel leave the document unchanged.
 //! What only the job, the document or the reply shows runs on an app without its window ([`windowless`]).
 
+use photocraft_engine::actions_cmds::ActionsExt;
 use photocraft_engine::color_cmds::ColorExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
