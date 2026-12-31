@@ -128,6 +128,10 @@ pub(crate) fn open(app: &mut PhotocraftApp, result: ParamResult, params: Value, 
         fields.set(UNIT_KEY, FieldValue::Text(unit.to_owned()));
     }
     let document = app.session.active().map(|st| st.doc.id);
+    // A conversion still waiting here (a script confirmed another Bitmap dialog meanwhile) ends: this one takes its place.
+    if let Some(superseded) = take_parked(&ctx) {
+        release(app, &superseded);
+    }
     ctx.data_mut(|data| data.insert_temp(parked_id(), Some(Parked { result, params, captured, then, document })));
     let id = params::open_param_unsaved(app, KEY, fields, json!({"document": document.map(|id| id.0)}), build());
     Ok(crate::menus::invoke::dialog_reply(id))
@@ -150,7 +154,11 @@ fn release(app: &mut PhotocraftApp, parked: &Parked) {
 
 /// Cancel or Escape: the conversion ends here. The document and its history are as they were, and the Bitmap dialog
 /// does not reopen.
-pub(crate) fn cancel(app: &mut PhotocraftApp, ctx: &egui::Context, _dialog: craft::ui::dialog::DialogId) {
+pub(crate) fn cancel(app: &mut PhotocraftApp, ctx: &egui::Context, dialog: craft::ui::dialog::DialogId) {
+    // A dialog that is open again under the same id belongs to a later conversion, which keeps what it parked.
+    if app.framework.dialogs.stack().contains(dialog) {
+        return;
+    }
     if let Some(parked) = take_parked(ctx) {
         release(app, &parked);
     }

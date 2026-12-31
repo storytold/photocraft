@@ -380,3 +380,17 @@ fn a_playing_actions_halftone_step_asks_for_the_screen_and_goes_on_after_ok() {
     assert!(current.doc.selection.is_none(), "Select All did not play");
     assert_eq!(app.ui.status, "Action playback stopped");
 }
+
+#[test]
+fn a_second_bitmap_dialog_confirmed_meanwhile_converts_once_with_its_own_output() {
+    let mut app = app();
+    let history = app.session.active().unwrap().history.past_len();
+    to_halftone(&mut app, 144.0);
+    // A script opens and confirms the Bitmap dialog again while the Halftone Screen dialog waits.
+    let second = to_halftone(&mut app, 72.0);
+    assert_eq!(app.framework.dialogs.open_dialogs().iter().filter(|open| open.key.as_deref() == Some(HALFTONE)).count(), 1);
+    confirm(&mut app, second);
+    assert!(!app.dialog_open());
+    let current = app.session.active().unwrap();
+    assert_eq!((current.doc.mode, current.doc.size.width, current.history.past_len()), (ColorMode::Bitmap, 40, history + 1), "the later dialog's Output, once");
+}
